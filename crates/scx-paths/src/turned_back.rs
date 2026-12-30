@@ -347,6 +347,7 @@ impl Walls {
         if (count as u64).saturating_mul(count as u64 + 1) / 2 > MOST_PAIRS {
             return Err(Halt::Unread);
         }
+        work.charge(segs.len())?;
         let along = (t0 - normal * normal.dot(t0))
             .normalized()
             .ok_or(Halt::Unread)?
@@ -441,6 +442,11 @@ impl Walls {
                 round += both.hi - both.lo;
             }
         }
+        // and at a ring's own join
+        if let (true, Some(a), Some(b)) = (self.ring, self.parts.last(), self.parts.first()) {
+            let both = a.turn.hull(sum(b.turn, self.whole_turns()?));
+            round += both.hi - both.lo;
+        }
         let rise = rise?;
         let tilt = lift * (2.0 + round) * (1.0 + gamma(64));
         let side = 2.0 * tilt * arm * (1.0 + gamma(8));
@@ -463,8 +469,8 @@ impl Walls {
         })
     }
 
-    /// The units a pair is charged: its stretches are looked for among all the path's parts.
-    /// What one look over the path costs: its pieces, or the parts they were read closer in.
+    /// The units a pair is charged: its stretches are looked for among all the path's parts, as
+    /// many as they have been read in ([`Self::read_until_forward`]).
     fn unit(&self) -> usize {
         1 + self.segs.len().max(self.parts.len())
     }
@@ -887,30 +893,49 @@ impl Walls {
         Ok([self.along(work)?, off.ok_or(Halt::Unread)?])
     }
 
-    /// Whether two points of the profile at one height, one of each of the `offsets`, that lie on
-    /// sections of `both` at places whose tangents have turned by `turns`, are two places.
+    /// Whether two points `p` and `q` of the profile, one of each of the `offsets`, that lie on
+    /// sections of `both` at places `s` and `t` whose tangents have turned by `turns`, are two
+    /// places.
     ///
-    /// The later less the earlier is the track one of them runs between the two sections, and
-    /// their distance `r` along one of the sections: along the later's for the earlier point's
-    /// track, along the earlier's for the later's. Let every velocity of both points lie within a
-    /// half turn: the directions `e` it makes gains along are an open range. Where one of them
-    /// lies to the left of one of the sections' normals, the sum has a part along it for `r`
-    /// to the left, and where one lies to the right of one, for `r` to the right.
+    /// Suppose they were one: `p` at `s` is `q` at `t`. Carry `p` on from `s` to `t`, or `q` from
+    /// `t` back to `s`. In the frame's own terms both tracks are the one vector `D`, from `q` to
+    /// `p` in the section at `t`, and in the section at `s`: whichever way the profile leans out
+    /// of the path's plane, `D` lies in the profile's own plane, tilted as the section is.
     ///
-    /// Off its plane the path tilts that distance by the tilt of the frames, and by that of the
-    /// two points' heights through the section's own lean.
+    /// **On a path in its plane** every point keeps its height, so `D` has none, and lies on the
+    /// line the section cuts the path's plane in: along `x`, square to the part `m` of the
+    /// section's normal in the plane. Let the directions of both tracks' velocities lie in an open
+    /// range less than a half turn wide. Every direction `e` within a quarter turn of all of that
+    /// range is one `D` gains along. If such an `e` lies to the left of one section's `m`, `D`
+    /// does not point right along that section's `x`; if one lies to the right of a section's
+    /// `m`, it does not point left along that one's. So `D` is nothing, and the tracks have
+    /// no length: the two places on the path are one too.
+    ///
+    /// **Off its plane** the carried velocity strays from the flat one by [`Part::strays`], `z`
+    /// per unit of path: that much in the plane, and that much out of it, so that `D` climbs by
+    /// at most the sum of `z`. In a section whose normal has the part `across` in the plane, a
+    /// climb of `h` moves `D` off the line of `x` by at most `h / across`. That part grows with
+    /// the track as the velocity's own does, so it is taken as one more stray velocity of
+    /// `z / across`. The section itself is tilted by `tilt` or less, which turns `D` off the line by
+    /// `tilt / across` of its length and of its climb: the slack on each angle is four times the
+    /// first, and a second `z / across` is over the last while `4 tilt` is under `across`.
+    ///
+    /// The slack comes off both ends of the range of `e`, which must keep some width.
     fn runs_on(&self, offsets: [[Ivl; 2]; 2], turns: [Ivl; 2], both: &[Part]) -> bool {
-        let ways = offsets.map(|w| self.directions(w, both, |p| p.strays(&self.leaves)));
-        let [Some(a), Some(b)] = ways else {
+        let lean = 4.0 * self.leaves.tilt / self.across;
+        if lean >= 1.0 || lean.is_nan() {
+            return false;
+        }
+        let by = |p: &Part| p.strays(&self.leaves) * (1.0 + 2.0 / self.across) * (1.0 + gamma(16));
+        let [Some(a), Some(b)] = offsets.map(|w| self.directions(w, both, by)) else {
             return false;
         };
         let d = a.hull(b);
-        let slack = 4.0 * self.leaves.tilt / self.across + ANGLE_SLACK;
-        // the slack comes off both ends of the open range, which must keep some width
-        if d.hi - d.lo >= PI - 2.0 * slack {
+        let slack = lean + ANGLE_SLACK;
+        let (least, most) = (d.hi - FRAC_PI_2 + slack, d.lo + FRAC_PI_2 - slack);
+        if least >= most {
             return false;
         }
-        let (least, most) = (d.hi - FRAC_PI_2 + slack, d.lo + FRAC_PI_2 - slack);
         let normals = turns.map(|t| sum(t, self.lean));
         normals
             .iter()
@@ -952,8 +977,9 @@ impl Walls {
     }
 
     /// Whether the whole strip the sections sweep in the path's plane covers no place twice, as
-    /// [`Self::clear`]: every offset the profile has at any height, held at every height ([`Self::runs_on`]). What it
-    /// clears is clear for any outline of that width, at a hundredth of the outline's own pairs.
+    /// [`Self::clear`]: every offset the profile has at any height, held at every height
+    /// ([`Self::runs_on`]). What it clears is clear for any outline of that width, at a hundredth
+    /// of the outline's own pairs.
     fn strip_clear(&mut self, work: &mut Work<'_>) -> Result<Option<[f64; 2]>, Halt> {
         let [along, off] = self.across_and_off(work)?;
         let [c, s] = turned(Ivl::from(self.lean));

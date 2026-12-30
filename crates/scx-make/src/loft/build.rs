@@ -661,7 +661,7 @@ fn uncapped_within(
     let to = Holds {
         connectors: &how.connectors,
         corners: &how.corners,
-            motions: &how.motions,
+        motions: &how.motions,
         uncapped: true,
         ..Holds::default()
     };
@@ -742,7 +742,7 @@ fn loft_searched(
     let holds = |way: Way| Holds {
         connectors: &how.connectors,
         corners: &how.corners,
-            motions: &how.motions,
+        motions: &how.motions,
         way,
         piecewise,
         ..Holds::default()

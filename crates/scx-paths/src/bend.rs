@@ -557,6 +557,29 @@ mod tests {
     use super::*;
     use crate::space_path::SpaceBezier;
 
+    /// 800 cubics end to end along a line lie in no one plane; the last control point off the line
+    /// gives them one, and one more off that plane takes it away again.
+    #[test]
+    fn a_plane_is_found_from_the_farthest_points() {
+        let line = |last: [Point3; 2]| -> Vec<PathSeg> {
+            (0..800)
+                .map(|i| {
+                    let x = |j: u32| Point3::new(f64::from(3 * i + j), 0.0, 0.0);
+                    let [c, d] = if i == 799 { last } else { [x(2), x(3)] };
+                    PathSeg::Bezier(SpaceBezier::cubic([x(0), x(1), c, d]).unwrap())
+                })
+                .collect()
+        };
+        let on = Point3::new(2399.0, 0.0, 0.0);
+        let end = Point3::new(2400.0, 0.0, 0.0);
+        assert!(one_plane(&line([on, end])).is_none());
+        let up = Point3::new(2400.0, 1e-3, 0.0);
+        let normal = one_plane(&line([on, up])).unwrap().as_vec();
+        assert!((normal.z.abs() - 1.0).abs() < 1e-12, "{normal:?}");
+        let off = Point3::new(2399.0, 0.0, 1e-3);
+        assert!(one_plane(&line([off, up])).is_none());
+    }
+
     /// A quarter turn of radius `r` and one of `1.1 r` on from it.
     fn turns(r: f64) -> Vec<PathSeg> {
         let turn = |x: f64, r: f64| {

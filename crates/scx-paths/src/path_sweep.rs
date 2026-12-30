@@ -810,9 +810,11 @@ fn swept(
     // `B x n0`, on the side the path bends towards, reaches the lean
     let across = match frame {
         PathFrame::Shaped(shape) if *shape == Shape::PLAIN => {
-            // the path's points are gone over for its plane, the profile's for its two sides
+            // the path's points are gone over for its plane, the profile's sides for how far they
+            // reach each way: a unit each, before they are
+            let sides: usize = profile.loops().iter().map(|l| l.len()).sum();
             budget
-                .charge(1 + segs.len() as u64)
+                .charge(1 + (segs.len() + sides) as u64)
                 .map_err(|e| MakeError::Loft(LoftError::Exhausted(e)))?;
             cx.stop.check().map_err(MakeError::from)?;
             across_one_plane(&segs, profile, plane, start)
@@ -919,7 +921,7 @@ fn swept(
             if !matches!(shape.orientation, scx_make::Orientation::Parallel { .. }) =>
         {
             let round = Reach::Round(reach * most);
-            let mut held = |reach: Reach, fold: SweepFold| {
+            let held = |reach: Reach, fold: SweepFold, budget: &mut Budget| {
                 crate::bend::clear_of_bends(&segs, reach, zone, fold, bound, budget, cx.stop)
             };
             // a plain profile on a path in one plane is folded only by what it reaches towards
@@ -932,48 +934,48 @@ fn swept(
                 sides: a.sides.map(|side| side.min(reach)),
             });
             let bends = match sided {
-                None => held(round, fold)?,
+                None => held(round, fold, budget)?,
                 Some(sided) => {
-                    let bends = held(sided, fold)?;
+                    let bends = held(sided, fold, budget)?;
                     let past = |k: &f64| k * (round.most() + zone) >= 1.0;
-                    // perf: a profile this rough bound does not clear for its whole reach is
-                    // read twice, and one that reaches past a bend's radius then proves its walls
-                    if bends.folds.is_empty() && !bends.most.iter().any(past) {
+                    // perf: a profile this rough bound does not clear for its whole reach proves
+                    // its walls, and one whose walls are not proved is read again for that reach,
+                    // as any other is
+                    let stands = if !bends.folds.is_empty() {
+                        Standing::Undecided(None)
+                    } else if bends.most.iter().any(past) {
+                        standing(None, budget, cx.stop)?
+                    } else {
+                        Standing::Clear
+                    };
+                    if stands == Standing::Clear {
                         bends
                     } else {
-                        let whole = held(round, SweepFold::Allow)?;
+                        let whole = held(round, SweepFold::Allow, budget)?;
                         let first = whole.folds.first().copied();
-                        match first {
-                            None => whole,
-                            Some(_) if !bends.folds.is_empty() => whole,
-                            Some(f) => match standing(None, budget, cx.stop)? {
-                                Standing::Clear => bends,
-                                _ if fold == SweepFold::Allow => whole,
-                                other => {
-                                    let near = match other {
-                                        Standing::Undecided(near) => near,
-                                        _ => None,
-                                    };
-                                    let places =
-                                        near.map(|near| near.map(|(i, x)| walk.fraction(i, x)));
-                                    // two places nearer along the path than its bend's radius
-                                    // are the bend's own
-                                    let refusal = match places {
-                                        Some([first, second])
-                                            if (second - first) * walk.total > f.radius =>
-                                        {
-                                            Refusal::MeetsItself { first, second }
-                                        }
-                                        _ => Refusal::TightArc {
-                                            piece: f.piece,
-                                            radius: f.radius,
-                                            reach: f.reach,
-                                        },
-                                    };
-                                    return Err(MakeError::Refused(refusal).into());
+                        if let Some(f) = first.filter(|_| fold != SweepFold::Allow) {
+                            // two places nearer along the path than its bend's radius are the
+                            // bend's own
+                            let places = match stands {
+                                Standing::Undecided(near) => near,
+                                _ => None,
+                            }
+                            .map(|near| near.map(|(i, x)| walk.fraction(i, x)));
+                            let refusal = match places {
+                                Some([first, second])
+                                    if (second - first) * walk.total > f.radius =>
+                                {
+                                    Refusal::MeetsItself { first, second }
                                 }
-                            },
+                                _ => Refusal::TightArc {
+                                    piece: f.piece,
+                                    radius: f.radius,
+                                    reach: f.reach,
+                                },
+                            };
+                            return Err(MakeError::Refused(refusal).into());
                         }
+                        whole
                     }
                 }
             };
@@ -1373,8 +1375,9 @@ fn fit_holds(
 }
 
 /// An open path with no corner: each loop's tube the loft through the sections, cut at the
-/// sections `creases` ([`creases`]), carried by `motions` where they are known, the holes' subtracted from the outer one's. The walls may
-/// meet themselves and the ends only between the sections of `folds` ([`Walk::folding`]).
+/// sections `creases` ([`creases`]), carried by `motions` where they are known, the holes'
+/// subtracted from the outer one's. The walls may meet themselves and the ends only between the
+/// sections of `folds` ([`Walk::folding`]).
 fn lofted(
     region: &Region,
     run: &[Placed],
@@ -2837,11 +2840,7 @@ impl<'a> Walk<'a> {
     /// there: along the path's tangent, turning about the plane's normal at its curvature, on both
     /// sides of a joint. A joint where the profile's own rates jump by less than a thousandth
     /// ([`RATE_STEP`]) of the least of them is taken as one, their mean.
-    fn motions(
-        &self,
-        run: &[Placed],
-        across: &Across,
-    ) -> Result<Vec<Motion>, PathSweepCause> {
+    fn motions(&self, run: &[Placed], across: &Across) -> Result<Vec<Motion>, PathSweepCause> {
         let joints = self.joints();
         let far = across.sides[0].max(across.sides[1]);
         run.iter()

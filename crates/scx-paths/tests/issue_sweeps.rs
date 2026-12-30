@@ -20,6 +20,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::BooleanOp;
 use scx_brep::op::Proofs;
 use scx_brep::{Brep, FaceId};
+use scx_make::loft::LoftError;
 use scx_make::{MakeError, Orientation, PathFrame, Refusal, Shape};
 use scx_num::budget::Budget;
 use scx_num::fmath::{cos, sin};
@@ -172,8 +173,10 @@ fn area_and_moment(c: &[[f64; 2]]) -> (f64, f64) {
 }
 
 /// `c` in the plane square to the path but for `tilt` degrees about z, swept along `spans`, which
-/// turn left by `turn` in all: its volume by hand is its area times the length, less its first
-/// moment times the turn (Pappus), times the cosine of the tilt.
+/// turn left by `turn` in all. Its volume by hand: a point `r` along the profile's x moves by
+/// `T - kappa r x` per unit of path, `T` the tangent, which crosses the profile at the cosine of the
+/// tilt less `kappa r`. So it is the area times the length times that cosine, less the first moment
+/// times the turn (Pappus).
 fn along(
     k: Kit,
     c: &[[f64; 2]],
@@ -183,7 +186,7 @@ fn along(
     let (sn, cs) = (sin(tilt.to_radians()), cos(tilt.to_radians()));
     let f = frame([0.0; 3], [cs, sn, 0.0], [-sn, cs, 0.0]);
     let (area, moment) = area_and_moment(c);
-    let want = (area * length(spans) - moment * turn) * cs;
+    let want = area * length(spans) * cs - moment * turn;
     (swept(k, &f, polygon(c), flat(spans)), want)
 }
 
@@ -240,7 +243,7 @@ fn a_tall_bar_is_swept_round_a_flat_bend() {
 fn the_side_facing_the_bend_counts() {
     let mut wrong = Wrong::default();
     let right = [QUARTER.map(|[x, y]| [x, -y])];
-    // tightest radius 8.11 each way
+    // tightest radius 10.42 each way
     let both = [[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [20.0, 10.0]]];
     for k in BOTH.map(Kit) {
         for (what, spans, turn, x, reach) in [
@@ -301,8 +304,111 @@ fn a_tall_bar_is_swept_round_a_closed_egg() {
         );
         let r = r.map_err(|e| short(&e));
         wrong.solid(("egg", k), r, (want, 1e-7 * want), Some(4));
+        // tightest radius 3.17898: a hundredth short of it, low and tall
+        for h in [1.0, 20.0] {
+            let c = tall([-2.0, 3.169], h);
+            let (r, want) = along(k, &c, &ring(5.0, 6.0, 8.0), (2.0 * PI, 0.0));
+            let r = r.map_err(|e| short(&e));
+            let what = format!("egg, 3.169 in, {h} high");
+            wrong.solid((&what, k), r, (want, 1e-7 * want), Some(4));
+        }
     }
     wrong.done();
+}
+
+/// Half a turn of radius 6 in two cubics, 14 straight before and after: its curvature starts and
+/// ends at the lines all at once, and its tightest radius is 5.9523.
+fn hairpin() -> Vec<PathSeg> {
+    let k = 6.0 * 0.552_284_749_830_793_4;
+    let line = |a: [f64; 2], b: [f64; 2]| {
+        let [a, b] = [a, b].map(|[x, y]| Point3::new(x, y, 0.0));
+        PathSeg::Line { a, b }
+    };
+    let mut segs = vec![line([0.0, 0.0], [14.0, 0.0])];
+    segs.extend(flat(&[
+        [[14.0, 0.0], [14.0 + k, 0.0], [20.0, 6.0 - k], [20.0, 6.0]],
+        [[20.0, 6.0], [20.0, 6.0 + k], [14.0 + k, 12.0], [14.0, 12.0]],
+    ]));
+    segs.push(line([14.0, 12.0], [0.0, 12.0]));
+    segs
+}
+
+/// A profile that almost reaches a bend's centre, its walls there turning about a few microns:
+/// they run on as its sections do, to the last of them, at every height and size. With less left
+/// than the fitted walls follow, it is refused for the bend, at every height too.
+#[test]
+fn a_bar_is_swept_almost_to_the_bend_s_centre() {
+    let mut wrong = Wrong::default();
+    let arc = length(&[[
+        [14.0, 0.0],
+        [17.313_708_498_984_76, 0.0],
+        [20.0, 2.686_291_501_015_239_6],
+        [20.0, 6.0],
+    ]]);
+    for k in BOTH.map(Kit) {
+        for (left, scale) in [(0.003, 1.0), (0.003, 0.1), (0.003, 10.0), (0.0002, 1.0)] {
+            for h in [1.0, 20.0] {
+                let what = format!("{left} left, {h} high, {scale} times");
+                let x = 6.0 - left;
+                let c = tall([-x * scale, x * scale], h * scale);
+                let span = [QUARTER.map(|p| p.map(|x| x * scale))];
+                let (r, want) = along(k, &c, &span, (FRAC_PI_2, 0.0));
+                if left > 0.001 {
+                    let r = r.map_err(|e| short(&e));
+                    wrong.solid((&what, k), r, (want, 1e-7 * want), Some(6));
+                } else {
+                    too_tight(&mut wrong, (&what, k), r, [6.0, x]);
+                }
+            }
+        }
+        // where a line runs into the bend: 5.5 and 5.7 of 5.9523 towards it
+        for w in [10.5, 11.0, 11.4] {
+            for h in [1.0, 20.0] {
+                let c = polygon(&tall([-0.5 * w, 0.5 * w], h));
+                let r = swept(k, &frame([0.0; 3], X, Y), c, hairpin());
+                let want = w * h * (28.0 + 2.0 * arc);
+                let r = r.map_err(|e| short(&e));
+                let what = format!("hairpin {w} x {h}");
+                wrong.solid((&what, k), r, (want, 1e-7 * want), None);
+            }
+        }
+    }
+    wrong.done();
+}
+
+/// The path's plane is looked for in two passes over its points, which are paid for before: 800
+/// cubics along one line, which lie in none, cost no more units than there are pieces and sides.
+#[test]
+fn the_look_for_the_path_s_plane_is_paid() {
+    let spans: Vec<[[f64; 2]; 4]> = (0..800)
+        .map(|i| [0, 1, 2, 3].map(|j| [f64::from(3 * i + j), 0.0]))
+        .collect();
+    let k = Kit(Proofs::Sample);
+    let region = k.region(polygon(&tall([-2.0, 2.0], 2.0)));
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(flat(&spans))],
+    };
+    let how = PathFrame::Shaped(Shape {
+        orientation: Orientation::Perpendicular,
+        twist: 0.0,
+        end_scale: 1.0,
+    });
+    for limit in [0, 10, 804] {
+        let mut budget = Budget::new(limit);
+        let r = k.cx(|cx| {
+            let f = frame([0.0; 3], X, Y);
+            sweep_point_path(&region, &f, &path, &how, cx, &mut budget).map(|m| m.body)
+        });
+        assert!(
+            matches!(
+                r,
+                Err(PathSweepCause::Make(MakeError::Loft(LoftError::Exhausted(x)))) if x.limit == limit
+            ),
+            "{limit}: {}",
+            short(&r.map(|_| "built"))
+        );
+        assert!(budget.used() <= 805, "{budget:?}");
+    }
 }
 
 /// A profile that reaches out from every bend folds at none, but round one and a half turns of a
