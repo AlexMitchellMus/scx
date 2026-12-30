@@ -17,6 +17,9 @@
 //! across the opening belongs to both pieces**. The new edges on the walls that meet end to end are
 //! read as one, so an edge across a bore belongs to both also where the bore's seam parts it.
 
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, FaceId, Origin, Origins, Vertex, VertexId};
 use scx_curve::Curve;
@@ -49,13 +52,36 @@ struct Piece {
 }
 
 /// The picked pieces, to tell which of them a part of the blend belongs to ([module docs](self)).
+/// None where a single edge is picked: all is that one's.
 pub(super) struct Pieces(Vec<Piece>);
+
+/// Pieces of one edge, each with the planes it ends at beside the others of them.
+pub(super) struct Group<'a>(Vec<(&'a Piece, Vec<(Point3, Until)>)>);
 
 impl Pieces {
     /// The `picked` edges of `body`, the blend ended flat at the `notches`.
     ///
-    /// **Cost.** The faces about the ends of the picks, once.
-    pub(super) fn of(body: &Brep, picked: &[EdgeId], notches: &[Notch]) -> Self {
+    /// # Errors
+    ///
+    /// A spent budget and a stop: each pick pays for the notches and for the edges about its ends.
+    pub(super) fn of(
+        body: &Brep,
+        picked: &[EdgeId],
+        notches: &[Notch],
+        m: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Result<Self, InsertError> {
+        if picked.len() < 2 {
+            return Ok(Self(Vec::new()));
+        }
+        for &pick in picked {
+            m.pay(1 + notches.len() as u64, cx)?;
+            for v in body.edge(pick).into_iter().flat_map(Edge::ends) {
+                for e in body.vertex(v).into_iter().flat_map(Vertex::edges) {
+                    m.pay(1 + e.fins().count() as u64, cx)?;
+                }
+            }
+        }
         let piece = |&pick: &EdgeId| {
             let edge = body.edge(pick)?;
             let sides = faces_of(body, pick);
@@ -83,96 +109,147 @@ impl Pieces {
                 flats: flats.filter_map(Notch::until).collect(),
             })
         };
-        Self(picked.iter().filter_map(piece).collect())
+        Ok(Self(picked.iter().filter_map(piece).collect()))
     }
 
-    /// Those of the picks `among`, pieces of one edge, that what goes through the points `at` belongs
-    /// to; all of them where it would be none.
+    /// The picks `among`, pieces of one edge, as they part it between them.
     ///
-    /// **Cost.** The picks against each other, and each with every point: the caller's to charge.
-    pub(super) fn beside(
+    /// # Errors
+    ///
+    /// A spent budget and a stop: every pick against each other.
+    pub(super) fn group(
         &self,
-        among: &[EdgeId],
-        at: &[Point3],
+        among: &BTreeSet<EdgeId>,
         body: &Brep,
-        cx: &Cx<'_>,
-    ) -> Vec<EdgeId> {
+        m: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Result<Group<'_>, InsertError> {
+        m.pay(self.0.len() as u64, cx)?;
         let named: Vec<&Piece> = self.0.iter().filter(|p| among.contains(&p.pick)).collect();
-        let past = |p: &Piece| {
-            let until = p.until(&named, body, cx);
-            at.iter().all(|x| p.past(&until, *x))
-        };
-        let own: Vec<EdgeId> = named.iter().filter(|p| !past(p)).map(|p| p.pick).collect();
-        if own.is_empty() { among.to_vec() } else { own }
+        let mut group = Vec::with_capacity(named.len());
+        for p in &named {
+            m.pay(named.len() as u64, cx)?;
+            group.push((*p, p.until(&named, body, cx)));
+        }
+        Ok(Group(group))
     }
 
     /// Takes the pieces it does not lie beside out of the origins of each new edge on the faces
     /// `made`.
     ///
-    /// **Cost.** Each new edge once. Those that name more than one pick against each other, and the
-    /// picks of each against each other.
-    ///
     /// # Errors
     ///
-    /// A spent budget.
+    /// A spent budget and a stop: each entry of the changes is paid for, and each edge that names more
+    /// than one pick against those picks.
     pub(super) fn give_back(
         &self,
         changes: &mut Changes,
         out: &Brep,
         body: &Brep,
-        made: &[FaceId],
+        made: &BTreeSet<FaceId>,
         m: &mut Meter,
         cx: &mut Cx<'_>,
     ) -> Result<(), InsertError> {
         if self.0.len() < 2 {
             return Ok(());
         }
-        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
-        let new = changes.edges.created.len() + changes.edges.merged.len();
-        m.charge(count(new), cx)?;
-        let mut left = self.shared(changes, out, body, made);
-        let named = left
-            .iter()
-            .map(|s| s.picks.len().saturating_mul(s.picks.len()));
-        let named = named.fold(0, usize::saturating_add);
-        let each = left.len().saturating_mul(left.len());
-        m.charge(count(each.saturating_add(named)), cx)?;
-        while let Some(first) = left.pop() {
-            let mut run = vec![first];
-            let mut i = 0;
-            while let Some(of) = run.get(i) {
-                i += 1;
-                let meets = |s: &mut Shared| {
-                    !of.along && !s.along && s.ends.iter().any(|v| of.ends.contains(v))
-                };
-                let next: Vec<Shared> = left.extract_if(.., meets).collect();
-                run.extend(next);
+        let shared = self.shared((changes, out), (body, made), m, cx)?;
+        if shared.is_empty() {
+            return Ok(());
+        }
+        // the edges at each vertex that do not run along the picks: those that meet are one run
+        let mut at_vertex: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+        for (i, s) in shared.iter().enumerate().filter(|(_, s)| !s.along) {
+            for v in s.ends {
+                at_vertex.entry(v).or_default().push(i);
             }
+        }
+        let mut groups: BTreeMap<&BTreeSet<EdgeId>, Group<'_>> = BTreeMap::new();
+        let mut taken: BTreeSet<usize> = BTreeSet::new();
+        // the picks each edge is not of
+        let mut off: BTreeMap<EdgeId, BTreeSet<EdgeId>> = BTreeMap::new();
+        for (first, one) in shared.iter().enumerate() {
+            if !taken.insert(first) {
+                continue;
+            }
+            let mut run = vec![one];
+            let mut i = 0;
+            while let Some(of) = run.get(i).copied().filter(|of| !of.along) {
+                i += 1;
+                for v in of.ends {
+                    // each vertex once: its edges are the run's then
+                    for next in at_vertex.remove(&v).into_iter().flatten() {
+                        if taken.insert(next) {
+                            run.extend(shared.get(next));
+                        }
+                    }
+                }
+            }
+            m.pay(run.len() as u64, cx)?;
             let at = run.iter().flat_map(|s| {
                 let ends = s.ends.into_iter().filter_map(|v| out.vertex(v));
                 ends.map(Vertex::point).chain(edge_middle(out, s.edge))
             });
             let at: Vec<Point3> = at.collect();
+            let mut own: BTreeMap<&BTreeSet<EdgeId>, Vec<EdgeId>> = BTreeMap::new();
             for s in &run {
-                let own = self.beside(&s.picks, &at, body, cx);
-                for &pick in s.picks.iter().filter(|p| !own.contains(p)) {
-                    disown(changes, pick, |e| e != s.edge);
+                let own = match own.entry(&s.picks) {
+                    Entry::Occupied(o) => o.into_mut(),
+                    Entry::Vacant(o) => {
+                        let group = match groups.entry(&s.picks) {
+                            Entry::Occupied(g) => g.into_mut(),
+                            Entry::Vacant(g) => g.insert(self.group(&s.picks, body, m, cx)?),
+                        };
+                        o.insert(group.beside(&at, m, cx)?)
+                    }
+                };
+                m.pay(s.picks.len() as u64, cx)?;
+                let own: BTreeSet<EdgeId> = own.iter().copied().collect();
+                let others: BTreeSet<EdgeId> = s.picks.difference(&own).copied().collect();
+                if !others.is_empty() {
+                    off.insert(s.edge, others);
                 }
             }
         }
-        Ok(())
+        disown(changes, &off, m, cx)
     }
 
     /// The new edges on the faces `made` that name more than one pick.
-    fn shared(&self, changes: &Changes, out: &Brep, body: &Brep, made: &[FaceId]) -> Vec<Shared> {
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn shared(
+        &self,
+        (changes, out): (&Changes, &Brep),
+        (body, made): (&Brep, &BTreeSet<FaceId>),
+        m: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Result<Vec<Shared>, InsertError> {
+        let picked: BTreeSet<EdgeId> = self.0.iter().map(|p| p.pick).collect();
+        // what became of the picks' own faces
+        let faces = changes.faces.kept_index(|n| m.pay(n as u64, cx))?;
+        let mut sides: BTreeMap<EdgeId, BTreeSet<FaceId>> = BTreeMap::new();
+        for &pick in &picked {
+            for f in faces_of(body, pick) {
+                for g in faces.of(f) {
+                    m.pay(1, cx)?;
+                    sides.entry(pick).or_default().insert(g);
+                }
+            }
+        }
         let created = changes.edges.created.iter();
         let created = created.map(|(e, os)| (*e, os.as_slice()));
         let merged = changes.edges.merged.iter();
         let merged = merged.map(|m| (m.survivor, m.taken.as_slice()));
         let mut all = Vec::new();
         for (edge, os) in created.chain(merged) {
-            let picks = self.0.iter().map(|p| p.pick);
-            let picks: Vec<EdgeId> = picks.filter(|p| os.contains(&Origin::Edge(*p))).collect();
+            m.pay(1 + os.len() as u64, cx)?;
+            let picks = os.iter().filter_map(|o| match o {
+                Origin::Edge(e) if picked.contains(e) => Some(*e),
+                _ => None,
+            });
+            let picks: BTreeSet<EdgeId> = picks.collect();
             let Some(e) = out.edge(edge).filter(|_| picks.len() > 1) else {
                 continue;
             };
@@ -181,9 +258,10 @@ impl Pieces {
             if blend.is_empty() {
                 continue;
             }
+            m.pay(picks.len() as u64, cx)?;
             let side = |p: &EdgeId| {
-                let mut sides = faces_of(body, *p).into_iter();
-                sides.any(|f| changes.faces.kept(f).iter().any(|g| beside.contains(g)))
+                let on = sides.get(p);
+                on.is_some_and(|on| beside.iter().any(|g| on.contains(g)))
             };
             all.push(Shared {
                 edge,
@@ -192,7 +270,34 @@ impl Pieces {
                 picks,
             });
         }
-        all
+        Ok(all)
+    }
+}
+
+impl Group<'_> {
+    /// Those of the pieces that what goes through the points `at` belongs to; all of them where it
+    /// would be none.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop: each piece with every point.
+    pub(super) fn beside(
+        &self,
+        at: &[Point3],
+        m: &mut Meter,
+        cx: &mut Cx<'_>,
+    ) -> Result<Vec<EdgeId>, InsertError> {
+        let mut own = Vec::new();
+        for (p, until) in &self.0 {
+            m.pay(at.len() as u64, cx)?;
+            if !at.iter().all(|x| p.past(until, *x)) {
+                own.push(p.pick);
+            }
+        }
+        if own.is_empty() {
+            own.extend(self.0.iter().map(|(p, _)| p.pick));
+        }
+        Ok(own)
     }
 }
 
@@ -203,7 +308,7 @@ struct Shared {
     /// Whether it runs along the picks, on one of their own faces: such a one joins the edges at one
     /// opening to those at the next.
     along: bool,
-    picks: Vec<EdgeId>,
+    picks: BTreeSet<EdgeId>,
 }
 
 impl Piece {
@@ -246,36 +351,65 @@ impl Piece {
     }
 }
 
-/// Takes the edge `from` out of the origins of the new edges that are not its `own`.
-fn disown(changes: &mut Changes, from: EdgeId, own: impl Fn(EdgeId) -> bool) {
-    let origin = Origin::Edge(from);
+/// Takes out of the origins of each new edge of `off` the picks it is not of, in one pass.
+///
+/// # Errors
+///
+/// A spent budget and a stop: each entry of the edges' changes, and what it names.
+fn disown(
+    changes: &mut Changes,
+    off: &BTreeMap<EdgeId, BTreeSet<EdgeId>>,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<(), InsertError> {
+    let none = BTreeSet::new();
+    let of = |e: &EdgeId| off.get(e).unwrap_or(&none);
+    let keep =
+        |o: &Origin, not: &BTreeSet<EdgeId>| !matches!(o, Origin::Edge(e) if not.contains(e));
     for (id, os) in &mut changes.edges.created {
-        if os.contains(origin) && !own(*id) {
-            *os = Origins::new(os.iter().copied().filter(|o| *o != origin).collect());
+        m.pay(1, cx)?;
+        let not = of(id);
+        if !not.is_empty() {
+            m.pay(os.as_slice().len() as u64, cx)?;
+            *os = Origins::new(os.iter().copied().filter(|o| keep(o, not)).collect());
         }
     }
-    for split in changes.edges.split.iter_mut().filter(|s| s.from == from) {
-        split.pieces.retain(|p| own(*p));
+    let from: BTreeSet<EdgeId> = off.values().flatten().copied().collect();
+    for split in &mut changes.edges.split {
+        m.pay(1 + split.pieces.len() as u64, cx)?;
+        let whole = split.from;
+        split.pieces.retain(|p| !of(p).contains(&whole));
     }
     // one piece left is that edge with a new name, which its origin says
-    changes
-        .edges
-        .split
-        .retain(|s| s.from != from || s.pieces.len() > 1);
-    for m in &mut changes.edges.merged {
-        if m.taken.contains(&origin) && !own(m.survivor) {
-            m.taken.retain(|o| *o != origin);
+    let split = &mut changes.edges.split;
+    split.retain(|s| !from.contains(&s.from) || s.pieces.len() > 1);
+    for merge in &mut changes.edges.merged {
+        m.pay(1, cx)?;
+        let not = of(&merge.survivor);
+        if !not.is_empty() {
+            m.pay(merge.taken.len() as u64, cx)?;
+            merge.taken.retain(|o| keep(o, not));
         }
     }
+    Ok(())
 }
 
 /// The corners of the face `f`.
-pub(super) fn corners(body: &Brep, f: FaceId) -> Vec<Point3> {
-    let face = body.face(f).into_iter();
-    let uses = face
-        .flat_map(scx_brep::Face::loops)
-        .flat_map(scx_brep::Loop::uses);
-    let ends = uses.flat_map(|u| Edge::ends(u.edge()));
-    let ends = ends.filter_map(|v| body.vertex(v));
-    ends.map(Vertex::point).collect()
+///
+/// # Errors
+///
+/// A spent budget and a stop: one for each of its edges.
+pub(super) fn corners(
+    body: &Brep,
+    f: FaceId,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Point3>, InsertError> {
+    let mut at = Vec::new();
+    for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+        m.pay(1, cx)?;
+        let ends = u.edge().ends().into_iter().filter_map(|v| body.vertex(v));
+        at.extend(ends.map(Vertex::point));
+    }
+    Ok(at)
 }

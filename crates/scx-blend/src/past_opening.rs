@@ -4150,30 +4150,37 @@ fn built(
     // the made faces as they are after the cuts (and the heal), each named by the asked edge it runs on
     // (a run-on edge by its ask's first edge)
     let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e)).unwrap_or(0);
-    let pieces = own_ends::Pieces::of(body, picked, notches);
+    // perf: PF12349: at two or more picks, what lies about their ends, each entry of the changes, and
+    // each new face and edge that several of them share against those
+    let pieces = own_ends::Pieces::of(body, picked, notches, m, cx)?;
+    // the pieces an opening parts are one edge here, found by each of them
+    let mut finders: BTreeMap<EdgeId, BTreeSet<EdgeId>> = BTreeMap::new();
+    for &(e, pick) in &found_by {
+        finders.entry(e).or_default().insert(pick);
+    }
+    let mut groups_on: BTreeMap<EdgeId, own_ends::Group<'_>> = BTreeMap::new();
     let mut faces = Vec::new();
     for mf in made {
-        // the pieces an opening parts are one edge here, found by each of them
-        let on: Vec<EdgeId> = found_by
-            .iter()
-            .filter(|(e, _)| *e == mf.edge)
-            .map(|x| x.1)
-            .collect();
-        if on.len() > 1 {
-            let each = on.len().saturating_mul(on.len());
-            m.charge(u64::try_from(each).unwrap_or(u64::MAX), cx)?;
+        let on = finders.get(&mf.edge);
+        if let Some(on) = on.filter(|on| on.len() > 1)
+            && !groups_on.contains_key(&mf.edge)
+        {
+            groups_on.insert(mf.edge, pieces.group(on, body, m, cx)?);
         }
+        let group = groups_on.get(&mf.edge);
         for f in cuts.faces.kept(mf.face) {
             if out.face(f).is_none() {
                 continue;
             }
-            let at = own_ends::corners(&out, f);
-            let beside = pieces.beside(&on, &at, body, cx);
+            let beside = match group {
+                Some(group) => {
+                    let at = own_ends::corners(&out, f, m, cx)?;
+                    group.beside(&at, m, cx)?.first().copied()
+                }
+                None => on.and_then(|on| on.first()).copied(),
+            };
             let went = |p: &EdgeId| before.edges.kept(*p).contains(&mf.edge);
-            let original = picked
-                .iter()
-                .copied()
-                .find(|p| beside.contains(p))
+            let original = beside
                 .or_else(|| picked.iter().copied().find(went))
                 .or_else(|| groups.get(mf.ask)?.edges.first().copied());
             if let Some(edge) = original {
@@ -4192,7 +4199,7 @@ fn built(
     }
     changes = changes.then(cuts, &out, |o| o);
     let mut changes = own(changes, &faces);
-    let on: Vec<FaceId> = faces.iter().map(|f| f.face).collect();
+    let on: BTreeSet<FaceId> = faces.iter().map(|f| f.face).collect();
     pieces.give_back(&mut changes, &out, body, &on, m, cx)?;
     // the pin's round past an opening, tried after the blend's refusal (PF4577)
     if retry {

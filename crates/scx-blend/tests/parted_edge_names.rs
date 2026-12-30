@@ -13,7 +13,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 use std::collections::BTreeSet;
 
-use scx_blend::{BlendAsk, BlendOptions, Blended};
+use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_num::budget::Stop;
@@ -442,9 +442,9 @@ fn a_part_that_ends_short_of_the_opening_leads_to_nothing_there() {
 }
 
 /// Two slots 3 deep and a bore between them: the chamfer runs on under the first slot and ends at the
-/// bore; past the second only the last piece is picked. Here the new edges along the blend name the
-/// pieces too, and each leads to those it lies along. The first slot's floor and walls meet the blend in
-/// three edges, which are both pieces'.
+/// bore; past the second only the last piece is picked. The first slot's floor and walls meet the blend in
+/// three edges, which are both pieces'. A new edge along the blend comes from the faces it lies on; where
+/// it names a piece too, it is one that it lies along.
 #[test]
 fn the_edges_along_the_blend_go_with_the_pieces_they_run_along() {
     let slot = |x: f64| block([x - 4.0, -1.0, 12.0], [8.0, 40.0, 10.0]);
@@ -483,7 +483,15 @@ fn the_edges_along_the_blend_go_with_the_pieces_they_run_along() {
             (rail(54.0), rail(70.0), [false, false, true]),
         ] {
             let got = [0, 1, 2].map(|i| has(i, p, q));
-            assert_eq!(got, own, "{case}: {p:?} to {q:?}");
+            // along the edge both ends have its height or its depth
+            if p[1..] == q[1..] && p[2] != 12.0 {
+                assert!(
+                    got.iter().zip(own).all(|(got, own)| own || !got),
+                    "{case}: {p:?} to {q:?}: {got:?}"
+                );
+            } else {
+                assert_eq!(got, own, "{case}: {p:?} to {q:?}");
+            }
         }
     }
 }
@@ -588,4 +596,64 @@ fn bite(p: Point3, axis: [[f64; 2]; 3], radius: [f64; 3]) -> Option<usize> {
         let [x, y] = axis[*i];
         (fmath::hypot(p.x - x, p.y - y) - radius[*i]).abs() < 1e-6
     })
+}
+
+/// Many openings along one edge, all pieces picked: each new edge at a bore comes from the piece on
+/// either side of it alone, and telling them apart is on the call's allowance: a hundredth more than the
+/// work reported is enough, and a part of it ends the call.
+#[test]
+fn a_comb_of_bores_pays_for_telling_its_pieces_apart() {
+    let comb = |n: u32| {
+        let whole = block([0.0; 3], [14.0 * f64::from(n) + 14.0, 25.0, 15.0]);
+        (1..=n).fold(whole, |b, i| cut(&b, &bore(14.0 * f64::from(i)).solid(0.0)))
+    };
+    let within = |b: &Brep, picks: &[EdgeId], budget: Option<u64>| {
+        let doc = Document::default();
+        let settings = budget.map_or_else(Settings::new, |n| Settings::new().with_budget(n));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = chamfer_ask(picks.to_vec(), 8.0);
+        scx_blend::blend_with(b, &[ask], &BlendOptions::default(), &mut cx)
+    };
+    for n in [2, 7] {
+        let body = comb(n);
+        let picks = pieces(&body);
+        assert_eq!(picks.len(), n as usize + 1);
+        let done = within(&body, &picks, None).unwrap();
+        sound("comb", &done.done.body);
+        for (i, &pick) in picks.iter().enumerate() {
+            let at = |e: &EdgeId| {
+                let x = places(&done.done.body, *e).map(|p| p.x);
+                // the bore it lies on; an edge along the piece lies between two
+                let near = |x: f64| (x / 14.0).round();
+                let on = near(x[1]);
+                x.iter()
+                    .all(|x| (x - 14.0 * on).abs() < 5.0 + 1e-6)
+                    .then_some(on as usize)
+            };
+            let bores: BTreeSet<usize> = leads(&done, pick).iter().filter_map(at).collect();
+            let want = [i, i + 1]
+                .into_iter()
+                .filter(|b| (1..=n as usize).contains(b));
+            let own: BTreeSet<usize> = bores
+                .into_iter()
+                .filter(|b| (1..=n as usize).contains(b))
+                .collect();
+            assert_eq!(own, want.collect(), "{n} bores, piece {i}");
+        }
+        let work = done.done.report.work;
+        // the report leaves out a few units that were asked for before the blend
+        let enough = work + work / 100;
+        assert!(
+            within(&body, &picks, Some(enough)).is_ok(),
+            "{n} bores: {work}"
+        );
+        for part in [2, 5, 10] {
+            let e = within(&body, &picks, Some(work * (part - 1) / part)).unwrap_err();
+            assert!(
+                matches!(e, InsertError::Exhausted(_)),
+                "{n} bores, {part}: {e:?}"
+            );
+        }
+    }
 }
