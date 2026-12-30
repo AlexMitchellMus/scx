@@ -3133,6 +3133,15 @@ impl fmt::Display for InsertError {
                 "something no pick is on stands in what the blend takes or adds: an arm of the \
                  part, another solid, or a sheet, a wire or a loose vertex (row PF9243)"
             ),
+            Self::TooLarge {
+                fits,
+                site: Some(FitSite { face, .. }),
+                ..
+            } if *fits > 0.0 => write!(
+                f,
+                "the size asked along the edge is too large for the face {face}; {fits} mm \
+                 builds, and a larger size may too (rows BL42, BL43, PF9047)"
+            ),
             Self::TooLarge { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the size asked along the edge is too large; {fits} mm builds, and a larger \

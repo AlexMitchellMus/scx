@@ -32,7 +32,8 @@
 //! round is taken only where its rail runs off a plane square to the axis across convex rims
 //! onto planar walls square to that plane (row PF2225, the pin's #28050 keep-surface
 //! overflow): each wall, continued up into the void, trims the round, its turned region kept
-//! behind it ([`fill_walls`]); any other stays refused.
+//! behind it ([`fill_walls`]); any other stays refused. A chamfer wider than a side that then
+//! bends away goes on over the bend to where its flat lands ([`landing`], issue #3223).
 //!
 //! **Taken.** Every chain of the plan convex (or every one concave, above), every link a line edge between two planes, the
 //! ask a circular round or a chord. A NURBS edge proved a line and a NURBS face proved a
@@ -202,6 +203,7 @@ pub(crate) mod ceiling;
 mod clear;
 mod end_piece;
 mod end_reads;
+mod landing;
 mod lone;
 mod tip;
 
@@ -424,6 +426,9 @@ struct Round {
     across: Vec<FaceId>,
     /// The smooth edges of its supports the trim has an answer for ([`over_round`], row `PF12262`).
     beside: Vec<over_round::Beside>,
+    /// For a concave chamfer on a side shorter than its setback, where its flat lands past the
+    /// side's rim ([`landing`]), in the order of `feet`: the region's section ends there.
+    landed: [landing::Landing; 2],
 }
 
 /// The round of a linear radius law between two planes along a straight edge (row
@@ -489,6 +494,20 @@ impl Taper {
 }
 
 impl Round {
+    /// Whether the flat lands past either side's rim ([`landing`]).
+    fn lands(&self) -> bool {
+        self.landed.iter().any(|l| l.end().is_some())
+    }
+
+    /// The corners of a straight round's section from its edge: the edge's own, the feet, and
+    /// where a flat goes on past a foot the rims it goes over and where it lands.
+    fn corners(&self) -> impl Iterator<Item = Vec3> + '_ {
+        let landed = self.landed.iter().flat_map(|l| l.over.iter().copied());
+        [Vec3::new(0.0, 0.0, 0.0), self.feet[0], self.feet[1]]
+            .into_iter()
+            .chain(landed)
+    }
+
     /// Whether either support is a [`Wall`].
     fn walled(&self) -> bool {
         self.walls.iter().any(Option::is_some)
@@ -3327,6 +3346,16 @@ fn cut_rounds(
                     *off |= cut.is_some();
                 }
             }
+            // a flat past a side shorter than its setback goes on to the faces past the side
+            if fill {
+                for k in 0..2 {
+                    let landed = landing::landing(body, &r, k, tol, budget, cx.stop)?;
+                    r.across.extend(&landed.onto);
+                    if let Some(slot) = r.landed.get_mut(k) {
+                        *slot = landed;
+                    }
+                }
+            }
             // a concave turned round is taken only where its rail runs off a plane square to
             // the axis across convex rims onto planar walls, which trim it (row PF2225, the
             // pin's #28050); otherwise not: its region's checks (`strayed`) read what a
@@ -3565,6 +3594,20 @@ fn cut_rounds(
                         && cut.wall.is_none() =>
                 {
                     fill_cap(body, r, v, g, &flats, tol).unwrap_or(cut)
+                }
+                // what is added past a side's rim (issue #3223) ends on the end face's plane where that
+                // face has an edge at each corner of its section, as beside one short side
+                None if fill && r.turned.is_none() && cut.cliff.is_some() => {
+                    let walls = walls_of.get(i).map_or(&[][..], Vec::as_slice);
+                    let ends = match cut.on {
+                        Some(g) => {
+                            let on = (g, cut.at, cut.normal);
+                            landing::ends_on(body, (r, walls), on, tol, budget, cx.stop)?
+                        }
+                        None => false,
+                    };
+                    let cliff = cut.cliff.filter(|_| !ends);
+                    Cut { cliff, ..cut }
                 }
                 _ => cut,
             };
@@ -6176,6 +6219,7 @@ fn section(
         arcs: Vec::new(),
         across: Vec::new(),
         beside: Vec::new(),
+        landed: <[_; 2]>::default(),
     }))
 }
 
@@ -11525,7 +11569,8 @@ fn near_segment(q: Point3, a: Point3, b: Point3, tol: f64) -> bool {
 /// The mitre plane of `r` and `o` at `v`, certified: `o`'s section is `r`'s mirrored in it.
 fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> {
     // a round on a wall is not mirrored: the walls' circles are not compared
-    if r.walled() || o.walled() {
+    // (nor is where a flat lands past a side's rim)
+    if r.walled() || o.walled() || r.lands() != o.lands() {
         return Err(RollWhy::NotMirror { vertex: v });
     }
     let (d1, rf, rc) = at_end(r, v);
@@ -11550,7 +11595,14 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
         (None, None) => true,
         _ => false,
     };
-    if !(feet && circles) {
+    let lands = |x: &Round, y: &Round, by: &dyn Fn(Vec3) -> Vec3| {
+        x.landed.iter().filter_map(landing::Landing::end).all(|p| {
+            let mut ends = y.landed.iter().filter_map(landing::Landing::end);
+            ends.any(|q| near(by(p), q))
+        })
+    };
+    let landed = lands(r, o, &mirror) && lands(o, r, &mirror);
+    if !(feet && circles && landed) {
         return Err(RollWhy::NotMirror { vertex: v });
     }
     Ok(Cut {
@@ -11714,7 +11766,11 @@ fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -
         return true;
     }
     // An added corner can reach beyond the straight section.
-    if rc.iter().chain(oc).all(|c| c.gap.is_none()) && opposite_rounds((r, rc), (o, oc), gap) {
+    let lands = r.lands() || o.lands();
+    if !lands
+        && rc.iter().chain(oc).all(|c| c.gap.is_none())
+        && opposite_rounds((r, rc), (o, oc), gap)
+    {
         return true;
     }
     let sides = |x: &Round, c: &[Cut; 2]| {
@@ -11744,8 +11800,8 @@ fn heights(r: &Round, cuts: &[Cut; 2], n: Vec3) -> Option<(f64, f64)> {
     let iv = |v: Vec3| v.map(Ivl::from);
     let (start, dir, up) = (iv(r.start.to_vec()), iv(r.dir), iv(n));
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for foot in [Vec3::new(0.0, 0.0, 0.0), r.feet[0], r.feet[1]] {
-        let q = start + iv(foot);
+    for corner in r.corners() {
+        let q = start + iv(corner);
         for c in cuts {
             // on along the edge from the ridge's point to the cut
             let m = iv(c.normal);
@@ -12416,7 +12472,7 @@ fn region(
     }
     let doc = cx.doc;
     let [fa, fb] = r.feet;
-    let size = fa.length().max(fb.length());
+    let size = r.corners().map(Vec3::length).fold(0.0, f64::max);
     let (Some(ua), Some(ub)) = (unit(fa), unit(fb)) else {
         return Ok(Err(RollWhy::Section));
     };
@@ -12428,18 +12484,30 @@ fn region(
     // a chamfer's region passes clear of its supports where nothing stands there ([`Clear`])
     // perf: PF9562: one descent of the body's face boxes a chamfer, which its Boolean reads too,
     // and the edges or net of each face whose box meets what the region passes over
-    let wide = match Clear::of(r, cuts).filter(|_| walls.is_empty() && foot.is_none()) {
+    let wide = match Clear::of(r, cuts).filter(|_| walls.is_empty() && foot.is_none() && !r.lands())
+    {
         Some(c) if c.holds_nothing(body, budget, cx.stop)? => Some(c),
         _ => None,
     };
     // a parallelogram about the section, a little wider: the slab's lines along the edge
     let eps = 0.05 * size + bulge + if wide.is_some() { CLEAR * size } else { 0.0 };
-    let (sa, sb) = (fa.length(), fb.length());
+    // (a flat that lands past a rim reaches past both feet's directions)
+    let across = ua.cross(ub);
+    let square = across.dot(across);
+    let ([mut la, mut lb], [mut sa, mut sb]) = ([0.0_f64; 2], [fa.length(), fb.length()]);
+    for q in r.landed.iter().flat_map(|l| &l.over) {
+        let (a, b) = (
+            q.cross(ub).dot(across) / square,
+            ua.cross(*q).dot(across) / square,
+        );
+        (la, sa) = (la.min(a), sa.max(a));
+        (lb, sb) = (lb.min(b), sb.max(b));
+    }
     let quad = [
-        ua * -eps + ub * -eps,
-        ua * (sa + eps) + ub * -eps,
+        ua * (la - eps) + ub * (lb - eps),
+        ua * (sa + eps) + ub * (lb - eps),
         ua * (sa + eps) + ub * (sb + eps),
-        ua * -eps + ub * (sb + eps),
+        ua * (la - eps) + ub * (sb + eps),
     ];
     let mut corners = Vec::with_capacity(8);
     let mut ts = [[0.0_f64; 2]; 4];
@@ -12532,6 +12600,25 @@ fn region(
         None => Segment::line(from, to),
     };
     let segs = match &wide {
+        // along the faces to where the flat lands on either side, and back along the flat
+        None if r.lands() => {
+            let [out, back] = &r.landed;
+            let side = |l: &landing::Landing, foot: Point2| -> Vec<Point2> {
+                if l.over.is_empty() {
+                    vec![foot]
+                } else {
+                    l.over.iter().map(|q| local(*q)).collect()
+                }
+            };
+            let mut ring = vec![p];
+            ring.extend(side(out, a));
+            ring.extend(side(back, b).into_iter().rev());
+            let next = ring.iter().cycle().skip(1);
+            ring.iter()
+                .zip(next)
+                .map(|(from, to)| Segment::line(*from, *to))
+                .collect()
+        }
         Some(c) => {
             let [p, a, b] = c.section.map(local);
             vec![
@@ -14453,7 +14540,8 @@ fn line_fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
     let mut walls: Vec<FillWall> = Vec::new();
     for (k, f) in r.faces.iter().enumerate() {
         let face = body.face(*f)?;
-        if !matches!(face.surface(), Surface::Plane(_)) {
+        // (a flat that lands past the rim ends there: [`landing`])
+        if !matches!(face.surface(), Surface::Plane(_)) || r.landed.get(k)?.end().is_some() {
             continue;
         }
         let rail = r.start + r.feet.get(k).copied()?;
@@ -16128,6 +16216,7 @@ mod tests {
             arcs: Vec::new(),
             across: Vec::new(),
             beside: Vec::new(),
+            landed: <[_; 2]>::default(),
         };
         (r, [cut(x0, 1.0), cut(x0 + 10.0, -1.0)])
     }
@@ -17199,6 +17288,7 @@ mod tests {
             arcs: Vec::new(),
             across: Vec::new(),
             beside: Vec::new(),
+            landed: <[_; 2]>::default(),
         };
         let asks = [BlendAsk {
             edges: vec![edge.id()],

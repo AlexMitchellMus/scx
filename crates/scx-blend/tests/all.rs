@@ -674,6 +674,7 @@ mod shoulder_onto_torus;
 mod side_edge_turn;
 mod side_edges;
 mod side_flat;
+mod side_shorter_than_chamfer;
 mod side_trim;
 mod six_edge_vertex;
 mod size;
