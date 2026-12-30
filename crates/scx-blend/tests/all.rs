@@ -89,6 +89,7 @@ mod chamfer_between_net_walls;
 mod chamfer_by_radius;
 mod chamfer_corner;
 mod chamfer_corner_net;
+mod chamfer_end_beside;
 mod chamfer_end_disc;
 mod chamfer_ends_cross;
 mod chamfer_ends_cross_links;
