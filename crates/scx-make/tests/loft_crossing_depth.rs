@@ -480,7 +480,8 @@ fn two_folds_of_a_wall_share_one_resolution() {
 
 #[test]
 fn a_fold_no_deeper_than_the_resolution_is_built() {
-    for b in [1e-9, 1e-7, 1e-6, 5.0e-6, 9.0e-6, 9.99e-6] {
+    // At 0 the wall stops at one point and does not run back.
+    for b in [0.0, 1e-9, 1e-7, 1e-6, 5.0e-6, 9.0e-6, 9.99e-6] {
         let e = with_back(b);
         for first in 0..5 {
             let sections = [

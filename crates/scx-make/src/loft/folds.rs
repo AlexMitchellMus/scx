@@ -679,8 +679,8 @@ impl Slices<'_> {
         // each goes against `h` and along it.
         let mut back = [Ivl::from(0.0); 2];
         let mut aside = [[Ivl::from(0.0); 2]; 2];
-        // How far at least the slices of `V` go on along `g` before the first place that runs back, and
-        // since the last one.
+        // How far at least the slices of `V` come along `g` before the first place that runs back by
+        // more than rounding, and since the last one.
         let (mut lead, mut since) = (None::<f64>, Ivl::from(0.0));
         let knots = [a, b].map(|c| c.knot_vector().knots());
         spend(budget, stop, knots.iter().map(|k| k.len() as u64).sum())?;
@@ -734,8 +734,8 @@ impl Slices<'_> {
                 for (sum, (most, _)) in back.iter_mut().zip(runs) {
                     *sum = *sum + most;
                 }
-                // A sum of nought is enclosed a hair above it.
-                if [&s, &t].iter().any(|net| steps(net, g).any(|s| s.lo < 0.0)) {
+                // What a piece may count too much is no fold, as beside a place where the wall only stops.
+                if runs.iter().any(|(most, _)| most.hi > gap * SLACK) {
                     lead.get_or_insert(since.lo);
                     since = Ivl::from(0.0);
                 } else {
