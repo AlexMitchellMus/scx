@@ -9040,9 +9040,9 @@ pub(crate) fn trim_rail_at(
 }
 
 /// Moves end `k` of `rail` to spine parameter `t` and rebuilds its closed-form pcurves on
-/// the blend's `surface` and its support there; a pcurve that is not a closed form (on a
-/// net, or a traced rail on the support) is kept, by the same parameter, and the run of a
-/// NURBS rail may then only shorten (row `PF1717`).
+/// the blend's `surface` (on the rail's own turn, [`crate::turn::on_own_turn`]) and its support
+/// there; a pcurve that is not a closed form (on a net, or a traced rail on the support) is
+/// kept, by the same parameter, and the run of a NURBS rail may then only shorten (row `PF1717`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn retrim(
     body: &Brep,
@@ -9071,7 +9071,10 @@ pub(crate) fn retrim(
         return Err(bad);
     }
     if !(nurbs && net) {
-        rail.on_blend = pcurve_of(&rail.curve, surface, over, res).map_err(CornerError::Pcurve)?;
+        // on the turn the face's other rail is on (row PF12246): with the top of a slot rounded too,
+        // its upright's rail came back a turn away, and the mitre at the upright's foot was looked
+        // for in a box round the other way
+        rail.on_blend = crate::turn::on_own_turn(rail, surface, over, res)?;
     }
     if !nurbs || rail.closed_form {
         rail.on_support = pcurve_of(&rail.curve, support, over, res)
