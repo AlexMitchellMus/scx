@@ -482,20 +482,26 @@ fn march_joined(
         .map(|l| l.owes)
         .chain(seam.map(Basis::debts))
         .fold(first.joined, Debts::with);
+    // a sampled march has a joint only where a support turns across a line, a certified one at each
+    // line it crosses. The net cuts a support at the last joint on a line, so a first link traced
+    // certified keeps, before a sampled leg, only the joints the leg would have too: at one more,
+    // the leg's part of the net is on the wrong side of it (0.49 off the rails, issue 3391)
+    let certified = run.sampled.is_none() && !run.blend.held_along();
+    // perf: one turn test per joint of the first link, only where the leg is sampled and it is not
+    let own_joints = (run.joints.iter())
+        .filter(|j| !(certified && tracer.sampled()) || tracer.blend.turns_at_joint(j, tol));
     let (spans, joints): (Vec<RailSpan>, Vec<_>) = if end == 0 {
         (
             leg.spans.iter().rev().chain(&run.spans).copied().collect(),
-            leg.joints
-                .iter()
-                .rev()
-                .chain(&run.joints)
+            (leg.joints.iter().rev())
+                .chain(own_joints)
                 .copied()
                 .collect(),
         )
     } else {
         (
             run.spans.iter().chain(&leg.spans).copied().collect(),
-            run.joints.iter().chain(&leg.joints).copied().collect(),
+            own_joints.chain(&leg.joints).copied().collect(),
         )
     };
     let own = tracer.blend.supports();

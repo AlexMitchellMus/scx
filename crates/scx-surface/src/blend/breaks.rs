@@ -28,7 +28,7 @@ use scx_nurbs_surface::{KnotLine as KnotLineAt, NurbsSurface, ParamAxis};
 
 use super::spine::Spine;
 use super::walk::{Walk, whole};
-use super::{Blend, KnotLine, station};
+use super::{Blend, KnotLine, NetJoint, station};
 use crate::Surface;
 use crate::patch::Patch;
 use crate::procedural::base;
@@ -952,6 +952,18 @@ impl Blend {
                     )
             })
         })
+    }
+
+    /// Whether a sampled trace to `tol` would stop at the joint `j` too: its support turns across
+    /// the line there ([`super::Support::turns_across`]), as [`Blend::rail_joint_sampled`] asks it.
+    /// A certified trace has a joint at every line its rails cross.
+    #[must_use]
+    pub fn turns_at_joint(&self, j: &NetJoint, tol: f64) -> bool {
+        let i = j.line.index();
+        let other = at(j.x.map(Ivl::mid), i ^ 1);
+        let over = j.x.get(i ^ 1).map_or([other; 2], |x| [x.lo, x.hi]);
+        let reach = self.reach([j.ts.lo, j.ts.hi]);
+        turns_at(self, i, j.line.knot, (other, over), reach, tol)
     }
 
     /// The one interior knot line of a NURBS support that the feet cross from `from` to `to`

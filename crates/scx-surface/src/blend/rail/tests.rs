@@ -738,6 +738,28 @@ fn a_blend_net_folded_down_its_section_is_joined_past_the_tolerance() {
     }
 }
 
+/// Issue 3391: a joint is told to turn where a sampled step to the same tolerance stops at its line,
+/// and not where the step runs on across it: at a fold, and at a certified trace's joint on a smooth
+/// line.
+#[test]
+fn a_joint_turns_where_a_sampled_step_would_stop_at_it() {
+    for (s, net) in [(1e-3, false), (1e-3, true), (1e-6, false), (1e-6, true)] {
+        let (b, line, from) = ridge_round_down(s, net);
+        let joined = |tol: f64| {
+            b.rail_joint_sampled(line, &from, None, 0.01, None, tol)
+                .unwrap()
+        };
+        let j = joined(1e-7).unwrap();
+        for tol in [1e-3, 1e-5, 1e-6] {
+            let stops = joined(tol).is_some();
+            assert_eq!(b.turns_at_joint(&j.net, tol), stops, "{s} {net} {tol}");
+        }
+    }
+    let (b, line, seed) = wall_round(1.0);
+    let j = b.rail_joint(line, 1.0, seed, 1.0).unwrap();
+    assert!(!b.turns_at_joint(&j.net, 1e-5));
+}
+
 /// Row PF6129 (t2 1222zP): a fold down a blend net's section is passed over only for a size
 /// that bounds the centre's offsets over the whole step. Here every size stands the centre 1
 /// off the wall at the step's start, and the fold of `2e-6` moves it by less than half of
