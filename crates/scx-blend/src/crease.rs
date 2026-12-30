@@ -164,6 +164,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given};
@@ -224,11 +225,13 @@ use crate::{
 };
 
 mod nets;
+mod over_round;
 mod own_seam;
 mod passed;
 mod past_rims;
 pub(crate) use lone::{Lone, Under};
 pub(crate) use nets::Nets;
+pub(crate) use over_round::{over_round, wall_gone};
 mod past_touch;
 mod rings;
 mod sides;
@@ -418,6 +421,8 @@ struct Round {
     /// arcs and the walls between them. A foot's round: the blends its floor runs on up into, and the
     /// faces beside those (row `PF10873`, [`fill_walls`]).
     across: Vec<FaceId>,
+    /// The smooth edges of its supports the trim has an answer for ([`over_round`], row `PF12262`).
+    beside: Vec<over_round::Beside>,
 }
 
 /// The round of a linear radius law between two planes along a straight edge (row
@@ -3210,6 +3215,7 @@ fn cut_rounds(
     };
     let mut rounds = Vec::new();
     let mut flats = Flats::default();
+    let mut smooth = over_round::Smooth::default();
     // every chain concave (row `BL36d`): the regions are added. Only an overflow's own
     // chains, every one concave, are taken so; a mix of bends is refused as before.
     let fill = entry == Entry::Overflow
@@ -3364,6 +3370,9 @@ fn cut_rounds(
                 }
             }
             walls_of.push(walls);
+            if !fill {
+                r.beside = over_round::read(body, &r, (&mut flats, &mut smooth), budget, cx)?.0;
+            }
             rounds.push(r);
         }
     }
@@ -3443,6 +3452,7 @@ fn cut_rounds(
     // so the regions are proved apart below
     let mut near = None;
     let mut links = Links::of(body, plan, &named, &mut paced, budget, cx.stop)?;
+    let mut trims = over_round::Trims::new(body, &rounds, tol);
     // the flat last asked whether its crossing rims return to it, and the answer
     let mut returning: Option<(FaceId, bool)> = None;
     for o in plan.overflows() {
@@ -3462,14 +3472,21 @@ fn cut_rounds(
         if taken {
             continue;
         }
-        near = links.near(
-            plan,
-            (*chain, *edge, *face),
-            (fill, tol),
-            &mut paced,
-            budget,
-            cx.stop,
-        )?;
+        // two that leave some of the face are trimmed where they cross (row PF12262)
+        let mut after = None;
+        near = loop {
+            let at = (*chain, *edge, *face);
+            let found = links.near(plan, at, (fill, tol, after), &mut paced, budget, cx.stop)?;
+            match found {
+                Some(c)
+                    if !fill
+                        && trims.part_left([*chain, c], *face, &mut paced, budget, cx.stop)? =>
+                {
+                    after = found;
+                }
+                found => break found,
+            }
+        };
         if near.is_some() {
             break;
         }
@@ -6133,6 +6150,7 @@ fn section(
         note,
         arcs: Vec::new(),
         across: Vec::new(),
+        beside: Vec::new(),
     }))
 }
 
@@ -8011,6 +8029,9 @@ fn line_cap(
         };
         if ends == Some(true)
             || left(plan, r, k, o, at, d, tol)
+            // over an earlier round the ball does not fit in, short of which the side edge ends
+            // (row PF12262): the round ends on the end face, as beside the whole edge
+            || r.beside.iter().any(|b| b.holds(k, q, tol))
             || (into && runs_into(body, r, k, es, at, (g, n), tol))
         {
             continue;
@@ -13895,12 +13916,13 @@ impl<'a> Links<'a> {
 
     /// The first chain that rounds another edge of `face`, which the round of `edge` in `chain` is off, by a
     /// link that does not hold `edge`; not one of two feet known to meet, or to lie apart on their
-    /// floor, where the regions are added (`fill`, row `PF10873`).
+    /// floor, where the regions are added (`fill`, row `PF10873`). Only chains past `after` are asked: a
+    /// search goes on from the last one found.
     pub(crate) fn near(
         &mut self,
         plan: &Plan,
         (chain, edge, face): (usize, EdgeId, FaceId),
-        (fill, tol): (bool, f64),
+        (fill, tol, after): (bool, f64, Option<usize>),
         paced: &mut Paced,
         budget: &mut Budget,
         stop: &Stop,
@@ -13916,7 +13938,9 @@ impl<'a> Links<'a> {
             self.on.insert(face, links);
         }
         let own = self.of.get(&edge);
-        for (c, links) in self.on.get(&face).into_iter().flatten() {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let on = self.on.get(&face).into_iter();
+        for (c, links) in on.flat_map(|on| on.range((from, Bound::Unbounded))) {
             paced.pay::<InsertError>(1, budget, stop)?;
             if *c == chain {
                 continue;
@@ -16074,6 +16098,7 @@ mod tests {
             note: None,
             arcs: Vec::new(),
             across: Vec::new(),
+            beside: Vec::new(),
         };
         (r, [cut(x0, 1.0), cut(x0 + 10.0, -1.0)])
     }
@@ -17144,6 +17169,7 @@ mod tests {
             note: None,
             arcs: Vec::new(),
             across: Vec::new(),
+            beside: Vec::new(),
         };
         let asks = [BlendAsk {
             edges: vec![edge.id()],

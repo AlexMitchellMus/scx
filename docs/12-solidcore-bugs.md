@@ -10742,9 +10742,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 **The rounds of an upright edge and of a leaning one across from it are refused as soon as they use up the top edge between them.**
 
 - Input (case lab `leaning_side_rounds`, #1309, Sample): a block 20 deep and 10 high, `w` wide at its foot, its side at `x = w` leaning in 45 degrees; the upright edge across from that side and the leaning edge beside it rounded 5, in either order or in one blend. The rounds meet at the top where `w` is under 10 + 5 + 5 √2 = 22.071.
-- Truth: the rounds trim each other, as two rounds of one wall do. By integration without a kernel: 2870.502717 at `w` 20 (point `twice_r`), 3270.476334 at 22.
+- Truth: the rounds trim each other, as two rounds of one wall do. By integration without a kernel: 2870.502717 at `w` 20 (point `twice_r`), 3270.476334 at 22; at `w` 20 with both rounds 6, 2813.972887.
 - solidcore (pin 6589c047a1, run): `TooLarge` at `w` 20 in all three orders, and at 22 with either edge first; `NoRoomBecause` at 22 in one blend. At 22.1, where a piece of the top edge stays, all three orders are right. Run at pin 97225bb2a3 only: `TooLarge` at 20 on NURBS faces too, and 26 right.
-- scx (PF11635): right at 20 and 22 with the upright edge first and in one blend. Open: the leaning edge first is refused at both (PF11671), and so is the NURBS twin at 20 (PF11674).
+- solidcore at `w` 20 and rounds of 6 (lab binary of the pin, run 12-30): `BlendFailed` with the upright edge first, `TooLarge` with the leaning one first and in one blend. Leaning first it builds again from 7.5, where that round has taken the whole of the wall's top edge: 2712.775611 at 7.5, 2659.874102 at 8.2, the integral's and scx's.
+- The same rule beside a slanted round (`run_out.rs`): a prism's bottom edge rounded 2, then the edge beside it 3 or 4. The pin refuses, naming 1.8359; by integration 571.458034 and 556.601564.
+- scx (PF11635, PF12262): right in all three orders while the wall keeps a foot between the rounds (at `w` 20 up to 8.2843 for equal ones); a second round past the wall's end names the size that leaves some of it. A second ball smaller than the first round rolls over it, as solidcore's does. Open: the NURBS twins (PF11674).
 - Row: none (scx right). Evidence: scx-blend `tests/leaning_round_past_upright.rs`.
 
 ### `wall-beside-a-round-on-an-edge`

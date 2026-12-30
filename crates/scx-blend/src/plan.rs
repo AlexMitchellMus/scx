@@ -2031,9 +2031,10 @@ fn clear_over(
 
 /// Whether the face the crossing `l` rolls onto holds a ball of radius `scale` there: it
 /// curves no tighter than the ball on the ball's side (inside the material for a convex
-/// edge, outside for a concave one; the trace's focal test, [`TraceError::TooTight`]). Where
-/// it does not, the part-way roll is not planned and the round is refused past its fit as
-/// the pin does (row `PF1143`, `run_out` `a_rail_leaving_partway_onto_a_round_is_too_large`).
+/// edge, outside for a concave one). A round of the ball's own radius holds it in one place only,
+/// where nothing rolls. Where it does not, the part-way roll is not planned: two rounds trim each
+/// other ([`crate::crease::over_round`], row `PF12262`, `run_out`
+/// `a_rail_leaving_partway_onto_a_smaller_round_is_trimmed_by_it`), any other is refused past its fit as the pin does (row `PF1143`).
 ///
 /// The decision site [`Owed::EndReads`] (row `PF7319`): shown everywhere the crossing may be
 /// ([`crate::end_tight::holds_ball`]), and not held where it is not shown; under
@@ -2074,7 +2075,8 @@ fn holds_ball(
     } else {
         -*n
     };
-    let held = 1.0 - scale * crate::trace::curvature_toward(s, uv, to) >= -crate::trace::FOCAL;
+    let bends = crate::trace::curvature_toward(s, uv, to);
+    let held = bends <= 0.0 || 1.0 / bends - scale > body.resolution().approx().mm();
     // perf: the answer `false` permits nothing, so the proof, which would halve
     // cells to its limit there, is asked only where the read says it holds
     if !held || ends_read(run.proofs()).is_some() {
