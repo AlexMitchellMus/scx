@@ -5637,7 +5637,13 @@ fn section(
     let (start, dir, turned) = match curve {
         Curve::Line(_) | Curve::Nurbs(_) => {
             // a NURBS curve only where it is proved a line (`flat`)
-            let Some((start, dir)) = line_of(curve, *interval, tol) else {
+            // perf: each pole read is paid for, at every call: the edge is read anew by each
+            let line = curve.line_within_paid(*interval, tol, || {
+                #[cfg(test)]
+                crate::trace::sets_the_stop(cx.stop, budget.used());
+                crate::insert::spend(budget, cx.stop)
+            })?;
+            let Some((start, dir)) = line else {
                 return Ok(Err(RollWhy::NotLine { edge }));
             };
             (start, dir, None)
@@ -14765,6 +14771,98 @@ fn line_fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
     (!walls.is_empty()).then_some(walls)
 }
 
+/// Whether the rail of the concave blend of `edge`, in `chain`, runs off the face `f` over a rim the
+/// blend is kept under whole ([`square_rim`]: a wall's dished top), so the crease trim takes it. A
+/// class that refuses every concave blend past its face does not (scx issue 1189).
+///
+/// # Errors
+///
+/// As [`section`].
+pub(crate) fn under_dished_top(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    (chain, edge, f): (usize, EdgeId, FaceId),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(planned) = plan.chains().get(chain) else {
+        return Ok(false);
+    };
+    let (Some(ask), Bend::Concave) = (asks.get(planned.ask()), planned.bend()) else {
+        return Ok(false);
+    };
+    // a law is read as its one size: reading it for the edge may walk all of the edge's curve, and
+    // the trim takes no concave blend of a size that varies
+    let one;
+    let ask = if let Size::Law(l) = &ask.size {
+        let mut size = None;
+        for v in (0..l.pieces()).flat_map(|j| l.values(j)) {
+            crate::insert::spend(budget, cx.stop)?;
+            if size.is_some_and(|s: f64| s.total_cmp(v).is_ne()) {
+                return Ok(false);
+            }
+            size = Some(*v);
+        }
+        let Some(v) = size.map(Length::from_mm) else {
+            return Ok(false);
+        };
+        one = BlendAsk {
+            edges: vec![edge],
+            size: match l.measure() {
+                Measure::Radius => Size::Radius(v),
+                Measure::ChordWidth => Size::ChordWidth(v),
+            },
+            section: ask.section,
+        };
+        &one
+    } else {
+        ask
+    };
+    let (nets, mut flats) = (Nets::default(), Flats::default());
+    let read = section(
+        body,
+        chain,
+        planned.ask(),
+        ask,
+        edge,
+        true,
+        &nets,
+        &mut flats,
+        budget,
+        cx,
+    )?;
+    let (Ok(r), Some(face)) = (read, body.face(f)) else {
+        return Ok(false);
+    };
+    let Some(k) = r.faces.iter().position(|&g| g == f) else {
+        return Ok(false);
+    };
+    if r.turned.is_some() {
+        return Ok(false);
+    }
+    let tol = cx.doc.resolution().approx().mm();
+    for u in face.uses() {
+        crate::insert::spend(budget, cx.stop)?;
+        let e = u.record().edge;
+        if e == r.edge {
+            continue;
+        }
+        let across = body
+            .edge(e)
+            .and_then(|x| x.fins().map(|x| x.face).find(|&g| g != f));
+        if let Some(g) = across
+            && matches!(
+                square_rim(body, &r, k, (e, g), tol),
+                Some(SquareRim::Wall(_))
+            )
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Row `PF5114`: the one wall about the flat face `f` beside `edge`, where every other edge of
 /// the face leads to it: a cylinder about an axis square to the face, its material inside.
 /// Topology and the surfaces' frames only, left at the first edge that leads elsewhere.
@@ -15470,6 +15568,7 @@ mod tests {
 
     use super::*;
 
+    mod dished_top;
     mod over_supports;
     mod past_piece;
     mod short_of_walls;

@@ -22785,6 +22785,9 @@ fn once_made(
             let groove = crate::groove_rim::takes(body, plan, tol);
             // nor of a boss's foot on a flat floor, which the floor's rims end (row PF10786)
             let judged = cx.scratch.owed_mark();
+            // the class's refusal of a blend under a dished top, given where the trim has none that
+            // says more
+            let mut held = None;
             if !groove
                 && foot.is_none()
                 && let Some(refused) = off_no_room(body, plan, asks, (&overflow, true), budget, cx)?
@@ -22800,8 +22803,26 @@ fn once_made(
                     }
                     _ => false,
                 };
-                if !plate {
+                // nor of a rail over a wall's dished top, which the trim keeps the blend under (scx
+                // issue 1189)
+                let dished = match overflow {
+                    Overflow::Off { chain, edge, face } if !plate => {
+                        crate::crease::under_dished_top(
+                            body,
+                            plan,
+                            asks,
+                            (chain, edge, face),
+                            budget,
+                            cx,
+                        )?
+                    }
+                    _ => false,
+                };
+                if !plate && !dished {
                     return Err(refused);
+                }
+                if dished {
+                    held = Some(refused);
                 }
                 drop(cx.scratch.take_owed(judged));
             }
@@ -22854,6 +22875,9 @@ fn once_made(
                     });
                 }
                 Err(refused @ InsertError::Unrolled { .. }) => {
+                    if let Some(held) = held {
+                        return Err(held);
+                    }
                     return Err(
                         off_retried(body, plan, asks, &overflow, budget, cx)?.unwrap_or(refused)
                     );
