@@ -11,12 +11,13 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, InsertError, Size, blend_with};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Origin};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -287,4 +288,133 @@ fn a_part_past_the_side_is_never_cut() {
             );
         }
     }
+}
+
+/// `body` with the edges of the box at `at` of `size` drawn on it.
+fn drawn(body: &Brep, at: [f64; 3], size: [f64; 3]) -> Brep {
+    let tool = block(at, size);
+    with_cx(Proofs::Prove, |cx| imprint(body, &tool, Imprint::Edges, cx))
+        .unwrap()
+        .body
+}
+
+/// The straight edges of `body` whose ends both hold `on`, each by its ends, lowest first.
+fn lines(body: &Brep, on: impl Fn(Point3) -> bool) -> Vec<[[f64; 3]; 2]> {
+    let round = |p: Point3| [p.x, p.y, p.z].map(|x| (x * 1e6).round() / 1e6 + 0.0);
+    let mut out: Vec<_> = body
+        .edges()
+        .map(|e| [e.start().point(), e.end().point()])
+        .filter(|ends| ends.iter().all(|p| on(*p)))
+        .map(|ends| {
+            let mut ends = ends.map(round);
+            ends.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            ends
+        })
+        .collect();
+    out.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    out
+}
+
+/// A square drawn on the floor's corner clear of the round, and a second solid beside the block: both
+/// are there after as they were, the square a face of its own and every face of the other solid the one
+/// it was.
+#[test]
+fn a_mark_on_the_floor_and_a_second_solid_stay() {
+    let cube = block([-10.0, -10.0, -20.0], [20.0; 3]);
+    let other = block([20.0, -5.0, -20.0], [4.0, 10.0, 25.0]);
+    let body = joined(&joined(&cube, &boss(5.0)), &other);
+    let body = drawn(&body, [8.5, 8.5, -1.0], [1.0, 1.0, 2.0]);
+    let marked = |p: Point3| p.z.abs() < 1e-9 && p.x > 8.4 && p.y > 8.4 && p.x < 9.6 && p.y < 9.6;
+    let apart = |b: &Brep| -> Vec<_> {
+        b.faces()
+            .filter(|f| f.uses().all(|u| u.start().point().x > 15.0))
+            .map(|f| (f.id(), f.surface().clone(), f.uses().count()))
+            .collect()
+    };
+    let square = lines(&body, marked);
+    assert_eq!((square.len(), apart(&body).len()), (4, 6));
+    let solids = |b: &Brep| b.regions().filter(|r| r.is_solid()).count();
+    let mark = |b: &Brep| {
+        let all = |f: &scx_brep::Face<'_>| f.uses().all(|u| marked(u.start().point()));
+        b.faces().filter(all).count()
+    };
+    for proofs in BOTH {
+        let made = rounded(&body, 6.5, proofs).unwrap();
+        let out = &made.done.body;
+        let (got, want) = (checked(out, proofs) - vol(&body), added(6.5, 5.0));
+        assert!((got - want).abs() < 1e-4, "{proofs:?}: {got} {want}");
+        assert_eq!(lines(out, marked), square, "{proofs:?}");
+        assert_eq!((mark(&body), mark(out)), (1, 1), "{proofs:?}");
+        assert_eq!((solids(&body), solids(out)), (2, 2), "{proofs:?}");
+        assert_eq!(apart(out), apart(&body), "{proofs:?}");
+    }
+}
+
+/// Two lines drawn down the block's side from the rim the round passes: where the size is built they
+/// still run all the way up to the round.
+#[test]
+fn a_line_on_the_side_under_the_round_is_never_lost() {
+    let body = joined(&block([-10.0, -10.0, -20.0], [20.0; 3]), &boss(0.0));
+    let body = drawn(&body, [8.0, -1.0, -30.0], [5.0, 3.0, 40.0]);
+    let side = |y: f64| move |p: Point3| (p.x - 10.0).abs() < 1e-6 && (p.y - y).abs() < 1e-6;
+    let length =
+        |b: &Brep, y: f64| -> f64 { lines(b, side(y)).iter().map(|[a, b]| b[2] - a[2]).sum() };
+    assert_eq!([-1.0, 2.0].map(|y| length(&body, y)), [20.0; 2]);
+    for proofs in BOTH {
+        // a volume the check passes is not enough: the round is over the side at both lines
+        if let Ok(made) = rounded(&body, 9.0, proofs) {
+            let (got, want) = (
+                checked(&made.done.body, proofs) - vol(&body),
+                added(9.0, 0.0),
+            );
+            assert!((got - want).abs() < 1e-4, "{proofs:?}: {got} {want}");
+            for y in [-1.0, 2.0] {
+                assert!(length(&made.done.body, y) > 20.1, "{proofs:?} {y}");
+            }
+        }
+    }
+}
+
+/// Short of work, or stopped, is the answer wherever it happens: never that the size does not fit,
+/// and never another body.
+#[test]
+fn a_short_grant_is_never_a_refusal() {
+    let body = joined(&block([-10.0, -10.0, -20.0], [20.0; 3]), &boss(0.0));
+    let doc = Document::default();
+    let run = |limit: u64, stop: &Stop| {
+        let ask = BlendAsk {
+            edges: foot(&body),
+            size: Size::Radius(mm(5.0)),
+            section: Section::Circle,
+        };
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(limit);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        blend_with(&body, &[ask], &BlendOptions::default(), &mut cx)
+    };
+    let whole = run(u64::MAX, &Stop::new()).unwrap();
+    let work = whole.done.report.work;
+    let mut short = 0;
+    for part in [0, 1, 5, 20, 50, 100, 200, 400, 600, 800, 900, 950, 990] {
+        match run(work / 1000 * part, &Stop::new()) {
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{part}: {e:?}");
+                short += 1;
+            }
+            Ok(b) => assert_eq!(
+                vol(&b.done.body).to_bits(),
+                vol(&whole.done.body).to_bits(),
+                "{part}"
+            ),
+        }
+    }
+    assert!(short > 6, "{short}");
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(
+        run(u64::MAX, &stop).unwrap_err().kind(),
+        ErrorKind::Cancelled
+    );
 }

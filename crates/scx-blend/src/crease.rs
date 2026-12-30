@@ -12840,7 +12840,11 @@ fn outline_of(
     t: &Turned,
 ) -> Option<(Outline, Vec<EdgeId>)> {
     let frame = crate::fill_past_rim::frame_square_to(t.centre, t.axis)?;
-    let (region, along) = crate::fill_past_rim::outline_at(body, &[f], rim, &frame)?;
+    let free = |_| Ok::<_, core::convert::Infallible>(());
+    let (region, along) = match crate::fill_past_rim::outline_at(body, &[f], rim, &frame, free) {
+        Ok(found) => found?,
+        Err(never) => match never {},
+    };
     let start = crate::fill_past_rim::seen(&frame, r.start);
     matches!(region.classify(start), Ok(Place::Inside))
         .then_some((Outline { region, frame }, along))

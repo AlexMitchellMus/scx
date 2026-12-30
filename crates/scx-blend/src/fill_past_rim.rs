@@ -37,6 +37,8 @@
 //! the outer loop is the largest, and [`Region::new`] orients it counter-clockwise and the
 //! holes clockwise, as the pin does by their signed areas.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -636,39 +638,64 @@ pub(crate) fn faces_profile(body: &Brep, faces: &[FaceId], frame: &Frame) -> Opt
 /// may lean, and with the loop's holes left out; and the edges the loop runs along. `None` where `rim` is not between `faces` and a
 /// face not among them, a side of its loop is neither a line, a circle nor on a wall that holds the
 /// direction, or the loop bounds no region.
-pub(crate) fn outline_at(
+///
+/// `pay` is asked for the work before each use is read, each side is followed and the region is made: the
+/// successors are looked up, never searched.
+///
+/// # Errors
+///
+/// The first `pay` gives.
+pub(crate) fn outline_at<E>(
     body: &Brep,
     faces: &[FaceId],
     rim: EdgeId,
     frame: &Frame,
-) -> Option<(Region, Vec<EdgeId>)> {
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<(Region, Vec<EdgeId>)>, E> {
     let d: Vec3 = frame.z().into();
     let zone = body.resolution().zone().mm();
+    let ours: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut left = Vec::new();
+    // the sides not yet followed that start at each vertex
+    let mut starts: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+    let mut first = None;
     for &floor in faces {
-        for u in body.face(floor)?.loops().flat_map(scx_brep::Loop::uses) {
+        let Some(face) = body.face(floor) else {
+            return Ok(None);
+        };
+        for u in face.loops().flat_map(scx_brep::Loop::uses) {
+            pay(1)?;
             let edge = u.edge();
             let mut beside = edge.uses().map(|x| x.face().id());
-            if beside.clone().all(|g| faces.contains(&g)) {
+            if beside.clone().all(|g| ours.contains(&g)) {
                 continue;
             }
-            left.push((
-                u.start().id(),
-                u.end().id(),
-                u,
-                beside.find(|g| !faces.contains(g))?,
-            ));
+            let Some(wall) = beside.find(|g| !ours.contains(g)) else {
+                return Ok(None);
+            };
+            if edge.id() == rim && first.is_none() {
+                first = Some(left.len());
+            }
+            starts.entry(u.start().id()).or_default().push(left.len());
+            left.push((u, wall));
         }
     }
-    let first = left.iter().position(|(_, _, u, _)| u.edge().id() == rim)?;
+    let Some((first, from)) = first.and_then(|i| Some((i, left.get(i)?.0.start().id()))) else {
+        return Ok(None);
+    };
+    if let Some(on) = starts.get_mut(&from) {
+        on.retain(|i| *i != first);
+    }
     let (mut sides, mut along) = (Vec::new(), Vec::new());
     let mut next = Some(first);
-    let from = left.get(first)?.0;
     while let Some(i) = next {
-        let (_, end, u, wall) = left.swap_remove(i);
-        let edge = u.edge();
+        pay(1)?;
+        let Some(&(u, wall)) = left.get(i) else {
+            return Ok(None);
+        };
+        let (edge, end) = (u.edge(), u.end().id());
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
-            return None;
+            return Ok(None);
         };
         let trace = match curve {
             Curve::Line(l) => Trace::through(l.origin(), l.direction(), frame),
@@ -678,10 +705,15 @@ pub(crate) fn outline_at(
                     radius: c.radius().mm(),
                 })
             }
-            _ => Ruling::of(body.face(wall)?.surface())
+            _ => body
+                .face(wall)
+                .and_then(|w| Ruling::of(w.surface()))
                 .filter(|r| r.holds(d))
                 .and_then(|r| Trace::of(r, frame)),
-        }?;
+        };
+        let Some(trace) = trace else {
+            return Ok(None);
+        };
         let (start, stop) = (u.start(), u.end());
         let side = Side {
             trace,
@@ -697,23 +729,24 @@ pub(crate) fn outline_at(
             .into_iter()
             .any(|p| side.trace.off(p) > side.allow)
         {
-            return None;
+            return Ok(None);
         }
         sides.push(side);
         along.push(edge.id());
         next = if end == from {
             None
         } else {
-            let mut on = left.iter().enumerate().filter(|(_, s)| s.0 == end);
-            let (i, _) = on.next()?;
-            if on.next().is_some() {
-                return None;
+            // two that go on from here: the loop pinches
+            match starts.get_mut(&end).map(core::mem::take).as_deref() {
+                Some(&[i]) => Some(i),
+                _ => return Ok(None),
             }
-            Some(i)
         };
     }
-    let region = Region::new(loop_segments(&sides)?, Vec::new(), body.resolution()).ok()?;
-    Some((region, along))
+    pay(2 * sides.len())?;
+    let region = loop_segments(&sides)
+        .and_then(|segments| Region::new(segments, Vec::new(), body.resolution()).ok());
+    Ok(region.map(|region| (region, along)))
 }
 
 /// A loop's segments from its sides in order: a whole circle for a lone closed circular
