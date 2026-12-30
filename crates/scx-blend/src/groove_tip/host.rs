@@ -1709,10 +1709,13 @@ const STEPS: usize = 8;
 ///
 /// Read off each wall's whole rim, the cut of its plane with the host, past the wall's own edges too:
 /// the bevel's foot of a station is `s` on along the host square to the rim, on the circle the host
-/// bends by there. On a ball that is the foot itself, wherever the net's poles and its seam are; on
-/// another net it is near it. The nearest foot to the bisector is looked for on a grid of the net and
-/// then along the rim. That is no bound, and none is needed: it picks the construction, and either one
-/// builds option F or refuses.
+/// bends by there. On a ball that is the foot itself, wherever the net's poles and its seam are. On
+/// another net it is only near it, the chamfer's own foot being `s` along the section (ruling D59): on
+/// a ball squashed to half across the groove (radius 10, the root 6.15 up, walls at 5 degrees) the
+/// bevels run round from 1.4491 and are read to from about 1.4577. The nearest foot to the bisector is
+/// looked for on a grid of the net and then along the rim, on no bound. So this only picks a
+/// construction, and shows nothing of the body: in between the mitre is asked for, which refused at
+/// each size tried there.
 ///
 /// # Errors
 ///
@@ -2314,7 +2317,7 @@ mod tests {
         (Point3::new(0.0, 0.0, za), axes, Vec3::X, star)
     }
 
-    /// The bevels of a groove in a ball's net run round from the size they do in closed form, told a
+    /// The bevels of a groove in a ball's own net run round from the size they do in closed form, told a
     /// millionth of it either side, whichever wall is first and wherever the net's poles and seam are.
     #[test]
     fn the_size_bevels_run_round_from_is_read_off_the_net() {

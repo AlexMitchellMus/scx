@@ -41,6 +41,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -73,9 +74,14 @@ fn grooved_at(proofs: Proofs, ball: &Frame, za: f64, half: f64) -> Brep {
 
 /// [`grooved_at`] with every length `k` times as long.
 fn grooved_by(k: f64, proofs: Proofs, ball: &Frame, za: f64, half: f64) -> Brep {
+    let ball = with_cx(proofs, |cx| sphere(ball, mm(k * 10.0), cx).unwrap().body);
+    cut_by(k, proofs, &ball, za, half)
+}
+
+/// `ball` less the groove of [`grooved_by`].
+fn cut_by(k: f64, proofs: Proofs, ball: &Brep, za: f64, half: f64) -> Brep {
     let za = k * za;
     with_cx(proofs, |cx| {
-        let ball = sphere(ball, mm(k * 10.0), cx).unwrap().body;
         let (sn, c) = fmath::sin_cos(half.to_radians());
         let mut slab = |at: Point3, z: Vec3, x: Vec3| {
             let f = Frame::new(at, z, x).unwrap();
@@ -94,7 +100,7 @@ fn grooved_by(k: f64, proofs: Proofs, ball: &Frame, za: f64, half: f64) -> Brep 
             Vec3::new(c, 0.0, sn),
         );
         let groove = boolean(&wa, &wb, BooleanOp::Intersect, cx).unwrap().body;
-        boolean(&ball, &groove, BooleanOp::Subtract, cx)
+        boolean(ball, &groove, BooleanOp::Subtract, cx)
             .unwrap()
             .body
     })
@@ -524,5 +530,54 @@ fn a_tiny_groove_s_creased_bevel_is_not_given_out() {
             "{cause}"
         ),
         Err(e) => panic!("{e}"),
+    }
+}
+
+/// A net with two poles that is no ball: the ball's, squashed to half its width across the groove.
+/// There the bevels run round from 1.449105 (`hypot(5 cos t, 10 sin t)` integrated to the root of
+/// `5 sin t = (10 cos t + 6.15) tan 5`), which the look at the rims reads as about 1.4577. Whichever
+/// construction it picks, the body is right or there is none: between the two, at 1.453, the chamfer is
+/// built to the truth or refused as a mitre.
+///
+/// Truth: the strips by quadrature, sections square to each wall's whole rim, the foot `s` along the
+/// section, each kept on its own side of the bisector (on the ball it gives [`runs_round`]'s).
+#[test]
+fn a_squashed_ball_s_groove_is_chamfered_right_or_not_at_all() {
+    let proofs = Proofs::Sample;
+    let doc = Document::default();
+    let ball = with_cx(proofs, |cx| {
+        sphere(&Frame::WORLD, mm(10.0), cx).unwrap().body
+    });
+    let mut draft = twin_of(&ball).edit();
+    let half = Vec3::new(0.5, 0.0, 0.0);
+    let squash = Affine::from_axes(half, Vec3::Y, Vec3::Z, Point3::ORIGIN);
+    draft.transform(&squash, &doc).unwrap();
+    let body = cut_by(1.0, proofs, &draft.finish(&doc).unwrap().0, 6.15, 5.0);
+    let host = |f: &scx_brep::FaceId| matches!(body.face(*f).unwrap().surface(), Surface::Nurbs(_));
+    let edges: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| {
+            let on: Vec<bool> = e.fins().map(|f| host(&f.face)).collect();
+            on.contains(&true) && on.contains(&false)
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let whole = vol(&body, "squashed");
+    for (s, strips, round) in [
+        (1.44, 62.207_489, 0),
+        (1.453, 63.565_192, 2),
+        (1.459, 64.199_137, 2),
+    ] {
+        match chamfered(&body, &edges, s, proofs) {
+            Ok((out, closed)) => {
+                let taken = whole - vol(&out, "chamfered");
+                assert!((taken - strips).abs() <= 2.2e-4, "{s}: {taken}");
+                assert_eq!(closed.len(), round, "{s}");
+            }
+            Err(e) => assert!(
+                s == 1.453 && matches!(e, InsertError::Mitre { .. }),
+                "{s}: {e:?}"
+            ),
+        }
     }
 }
