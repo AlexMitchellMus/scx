@@ -16,7 +16,7 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve};
@@ -476,4 +476,56 @@ fn a_loop_with_a_tangent_corner_open_only_at_its_last_join_names_the_two_curves_
 fn a_gap_at_the_last_join_within_the_resolution_is_closed() {
     is_its_region(&open_at_the_last_join(0.7e-5), 120.0, 2e-4, true);
     misses_at_the_last_join(&open_at_the_last_join(1.3e-5), 1.3e-5);
+}
+
+/// Reading the loop costs more the more numbers its curves store, before anything is built, and a
+/// short grant or a stop ends it there.
+#[test]
+fn reading_a_flat_loop_is_paid_for_by_what_its_curves_store() {
+    let run = |spans: usize, inward: f64, grant: u64, stopped: bool| {
+        let place = places()[0];
+        let [_, b, c, d] = lines([[0.0, 0.0], [20.0, 0.0], [inward, inward], [0.0, 20.0]])
+            .map(|s| place.curve(&s));
+        // the first line as a cubic spline of many spans
+        let knots = core::iter::repeat_n(0.0, 3)
+            .chain((0..=spans).map(|k| k as f64))
+            .chain(core::iter::repeat_n(spans as f64, 3))
+            .collect();
+        let knots = KnotVector::new(3, knots).unwrap();
+        let points = (0..spans + 3)
+            .map(|k| {
+                let at: f64 = (k + 1..k + 4).map(|i| knots.knots()[i]).sum();
+                [20.0 * at / (3.0 * spans as f64), 0.0, 0.0]
+            })
+            .collect();
+        let line = NurbsCurve::<3>::new(knots, points, None).unwrap();
+        let over = Extent1d::new(0.0, spans as f64).unwrap();
+        let a = BoundaryCurve {
+            source: CurveSource::Side(PatchSide::new(Curve::Nurbs(Arc::new(line)), over)),
+            order: EndOrder::G0,
+            strength: 1.0,
+        };
+        let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+        if stopped {
+            stop.set();
+        }
+        let settings = Settings::new().with_budget(grant);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = boundary_surface(&[a, c], &[d, b], &mut cx);
+        (got.map(|m| area_of(&m.body)), scratch.charged())
+    };
+    let (few, some) = run(100, 6.0, u64::MAX, false);
+    let (many, more) = run(1000, 6.0, u64::MAX, false);
+    for area in [few, many] {
+        assert!((area.unwrap() - 120.0).abs() < 1e-9);
+    }
+    assert!(more - some >= 2 * 900, "{some} {more}");
+    for inward in [6.0, 14.0] {
+        // no more than the numbers are asked for before the loop is known to be flat
+        let (got, used) = run(1000, inward, 1500, false);
+        assert!(matches!(got, Err(BridgeError::Exhausted(_))), "{got:?}");
+        assert!(used <= 2100, "{used}");
+        let (got, _) = run(1000, inward, u64::MAX, true);
+        assert!(matches!(got, Err(BridgeError::Stopped(_))), "{got:?}");
+    }
 }

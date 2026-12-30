@@ -2187,7 +2187,7 @@ pub fn boundary_surface(
         if let Some(corner) = corner {
             return flat_loop(&sides, corner, cx);
         }
-        if let Some(flat) = PlaneLoop::of(&sides, zone)
+        if let Some(flat) = PlaneLoop::of(&sides, cx)?
             && flat.points_in(zone)
         {
             return flat.face(true, cx);
@@ -2550,7 +2550,7 @@ fn flat_loop(
     cx: &mut Cx<'_>,
 ) -> Result<Made<BoundaryFace>, BridgeError> {
     let refused = BridgeError::FlatCorner { u, v, at };
-    let Some(flat) = PlaneLoop::of(sides, cx.doc.resolution().zone().mm()) else {
+    let Some(flat) = PlaneLoop::of(sides, cx)? else {
         return Err(refused);
     };
     match flat.face(false, cx) {
@@ -2573,9 +2573,26 @@ struct PlaneLoop {
 }
 
 impl PlaneLoop {
-    /// The loop of `sides`, `None` for one that does not close within the `zone`, or one that no
-    /// plane holds within it.
-    fn of(sides: &[PatchSide; 4], zone: f64) -> Option<Self> {
+    /// The loop of `sides`, `None` for one that does not close within the document's zone, or one
+    /// that no plane holds within it. The plane and the corners are read from every number the
+    /// curves store, so those are paid for first.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn of(sides: &[PatchSide; 4], cx: &mut Cx<'_>) -> Result<Option<Self>, BridgeError> {
+        cx.stop.check()?;
+        let mut budget = cx.budget();
+        let paid = sides
+            .iter()
+            .try_for_each(|s| budget.charge(numbers(&s.curve)));
+        cx.scratch.note_charged(budget.used());
+        paid?;
+        Ok(Self::read(sides, cx.doc.resolution().zone().mm()))
+    }
+
+    /// [`PlaneLoop::of`] the four sides, paid for.
+    fn read(sides: &[PatchSide; 4], zone: f64) -> Option<Self> {
         let sides = sides.each_ref();
         let runs = loop_runs(&sides, zone)?;
         let mut pieces: Vec<(Curve, Extent1d)> = Vec::with_capacity(sides.len());
@@ -2684,6 +2701,14 @@ impl PlaneLoop {
                 basis: None,
             },
         })
+    }
+}
+
+/// The knots and poles a curve stores, one for a curve that is not a spline.
+fn numbers(c: &Curve) -> u64 {
+    match c {
+        Curve::Nurbs(n) => (n.points().len() + n.knots().len()) as u64,
+        _ => 1,
     }
 }
 
