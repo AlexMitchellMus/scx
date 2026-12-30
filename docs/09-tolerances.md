@@ -172,6 +172,12 @@ drawing excused is refused by its two sides' names when the outline is placed ne
 outline through more than planes and turns (a screw, a sweep, a blended revolution, a face on a curved surface) takes no
 wall that rounding alone holds apart, and an open or closed chain none at all.
 A move writes on an edge's vertices only what it rounds along that edge.
+The loops of a body's flat face are read by the same rule (`planar::loops_hold`, asked by `local::LeastGap`), and the
+rounding there is that of the body's own places, as the body check has it. Where these are so far out that it is no
+small part of the resolution, it is that of the two sides' own places in space. A gap, a strip within one loop, an edge
+and an arc's radius are all read so, however many of them are that near.
+Where the body one step of a move leaves keeps two loops exactly the resolution apart on a face the step changed, it is not
+handed on to a Boolean: the move is made in one.
 Not yet (later slices of PF10945): the cuts, joins, rounds and direct edits still read two places exactly the
 resolution apart as one. A body with such a wall that the check calls clean is no promise for a later edit: a Boolean on
 it fails today, with `Piece` or `Trace`; a cut that leaves a floor of it opens it; a move of exactly the resolution

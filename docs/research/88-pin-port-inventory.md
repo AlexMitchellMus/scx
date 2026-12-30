@@ -179729,3 +179729,12 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Its work.** Each use of an edge or a face, each edge at a corner and each pole of the pick or a side stored as a spline is paid for before it is read, and the stop asked; both go on to the caller.
 - sampled: none. retries: none. slow-downs: at an end on a square wall, the wall's edges read once more. splits: none.
 - Tests: `run_on_past_a_step.rs`, `end_rule_run_on.rs`, `insert/ends_widening.rs` (a side of 32,769 poles).
+
+## PF10945 as built (12-30, on 0.5.0), the first part: what is exactly the resolution is two places in the check, the finish, outlines and flat faces
+
+- **One rule, asked in one place.** What is proved thinner than the resolution goes, exactly the resolution stays (D190), and the rounding of the coordinates counts along the separation alone. `scx_planar`'s `Zone` holds it. An outline asks with its own two sides (`Region::new`), and again with the places a body has (`Region::stands_in`). A body's flat faces ask with the body's places (`loops_hold`, through `scx_local::LeastGap`), the body check with `Limit`.
+- **What it replaces.** 0.5.0 read a flat face with `bounds_region`, which let one corner stand exactly the resolution off one side of another loop, and refused a second one, two parallel sides and a strip within one loop. `bounds_region`, `loops_bound`, `Region::walls_past` and the replacement's own `too_near` are gone.
+- **What builds now.** A top turned down until its far wall is exactly 1e-5 high, on a boss of any of the shapes of the table and in every pose; two corners each exactly 1e-5 off another loop; a hole's wall exactly 1e-5 off the outline.
+- **A step on the way.** Where the body a step leaves keeps two loops exactly the resolution apart on a face the step changed, no Boolean is given it.
+- **Pin.** No pin function was ported.
+- **Left** for the later slices: the Boolean, the intersections, rounds and direct edits keep their own limit, and a Boolean on a body with such a wall is refused.
