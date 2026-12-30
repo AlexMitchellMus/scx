@@ -5985,11 +5985,11 @@ pub(crate) fn picked_whole(
     if let Some(made) = crate::cone_flat::first(body, asks, opts, cx)? {
         return Ok(made);
     }
-    let read = match crate::touching_rims::first(body, asks, opts, cx)? {
-        Ok(made) => return Ok(made),
-        Err(read) => read,
-    };
-    // on one allowance with that search, whose work is in the report too
+    if let Ok(made) = crate::touching_rims::first(body, asks, opts, cx)? {
+        return Ok(made);
+    }
+    // on one allowance with that search and the readings before it, whose work is in the report too
+    let read = cx.scratch.charged().saturating_sub(since);
     let mut left = cx.settings.budget();
     left.record(read);
     let mut made = cx.metered(&mut left, |cx| {
@@ -6007,6 +6007,7 @@ pub(crate) fn past_touching_rims(
     earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    let since = cx.scratch.charged();
     if let Some(made) = crate::touching_faces::first(body, asks, opts, cx)? {
         return Ok(made);
     }

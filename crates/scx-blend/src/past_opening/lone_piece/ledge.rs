@@ -30,16 +30,17 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
 
 use super::super::slot::Slot;
 use super::super::{
     FIND, Quadric, Stands, closest_to_point, end_onward, free_ends_paid, pay, stands,
 };
-use super::{Feet, Forms, LoneEnd, Side, about, allowance, resolved};
+use super::{Feet, Forms, LoneEnd, Side, about, allowance, resolved, stands_off};
 use crate::carry_on::{stopped, stops};
 use crate::insert::{Blended, InsertError};
 use crate::plan::{Character, character};
-use crate::{Bend, BlendAsk, CornerKind, EndKind};
+use crate::{Bend, BlendAsk, CornerKind, EndKind, Size};
 
 use passage::runs_under;
 
@@ -443,6 +444,12 @@ fn end(
         return Ok(open);
     };
     let reach = about.iter().map(|c| c.length()).fold(0.0, f64::max);
+    let ball = match ask.size {
+        Size::Radius(_) if ask.section == Section::Circle => {
+            stands_off(&sides, onward, [size.1; 2], Bend::Convex).map(|c| (c, size.1))
+        }
+        _ => None,
+    };
     let near = allowance(body, at, reach, cx);
     let fine = resolved(body, at, reach, cx);
     // the feet: each side's last corner
@@ -527,6 +534,7 @@ fn end(
         onward,
         plane: (at, normal * across.signum()),
         about,
+        ball,
         far: f64::INFINITY,
         sides,
         bend: Bend::Convex,

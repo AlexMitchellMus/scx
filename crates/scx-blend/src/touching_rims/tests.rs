@@ -181,8 +181,19 @@ fn a_search_that_misses_is_on_the_blend_s_allowance() {
     let body = cube();
     let asks = asked_at_1(vec![body.edges().next().unwrap().id()]);
     let opts = BlendOptions::default();
-    let search = noted(None, |cx| first(&body, &asks, &opts, cx)).1;
-    assert_eq!(search, 8);
+    // the readings before it are on the same allowance
+    let search = noted(None, |cx| {
+        assert!(!crate::rim_after_rim::names_none(&asks, cx).unwrap());
+        assert!(
+            crate::cone_flat::first(&body, &asks, &opts, cx)
+                .unwrap()
+                .is_none()
+        );
+        let before = cx.scratch.charged();
+        assert!(first(&body, &asks, &opts, cx).unwrap().is_err());
+        assert_eq!(cx.scratch.charged() - before, 8);
+    })
+    .1;
     let told =
         |made: Result<Blended, InsertError>| made.map(|m| m.done.report.work).map_err(|e| e.kind());
     let (mut built, mut refused) = (0, 0);
