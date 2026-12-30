@@ -81,7 +81,9 @@ fn separate(
         [] => disjoint(w, f, budget, stop),
         &[id] => {
             let edge = f.uses().find(|u| u.edge().id() == id)?.edge();
-            if super::super::seam(edge, f) || super::super::seam(edge, w) {
+            // Counted first: both proofs need it, and it bounds the walk of the seam tests.
+            if edge.fins().len() != 2 || super::super::seam(edge, f) || super::super::seam(edge, w)
+            {
                 return None;
             }
             if n.degree(V) == 1 {
@@ -206,9 +208,6 @@ fn inner<const N: usize>(
         return None;
     }
     let edge = f.uses().find(|t| t.edge().id() == id)?;
-    if edge.edge().fins().len() != 2 {
-        return None;
-    }
     let EdgeShape::Curve {
         curve: Curve::Nurbs(q),
         interval,
