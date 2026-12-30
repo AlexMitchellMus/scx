@@ -179729,3 +179729,11 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Its work.** Each use of an edge or a face, each edge at a corner and each pole of the pick or a side stored as a spline is paid for before it is read, and the stop asked; both go on to the caller.
 - sampled: none. retries: none. slow-downs: at an end on a square wall, the wall's edges read once more. splits: none.
 - Tests: `run_on_past_a_step.rs`, `end_rule_run_on.rs`, `insert/ends_widening.rs` (a side of 32,769 poles).
+
+## PF12665 as built (2026-12-30): the round of a lofted foot between two radii (issue #3376)
+
+- **Was:** the foot of a loft from a circle to a hexagon, rounded: refused `blend_finish` at radii 0.85 to 1, built below and above. With two neighbouring edges the order they were picked in decided. The two rounds leave the crease between their walls apart, by 3.3e-5 at 0.95. Up to the reach they meet half way; past the corner tolerance each has its own vertex; between the two they end at one vertex (row PF4528, the pin's `adjust_concave_corner_topology`), which was the crossing of the round picked first.
+- **Why it failed:** not the vertex, whose record held the whole gap. The section both rounds end on runs to that vertex. Where the first round's crossing was the one farther from the corner, the section ran 3.2e-5 past the second round's rail, which is where its net ends, and the finish found the edge outside the face (`OutsideDomain`).
+- **Now:** the vertex is the crossing nearer the corner (`net_mitre`). It lies on both rounds, and the other's rail ends the recorded gap from it. The answer is the same in either order. No tolerance is changed, and nothing is tried twice.
+- sampled: none new. retries: none. slow-downs: none.
+- Tests: `lofted_foot_order.rs`, the volumes of the issue's table, both sizes, both orders at every corner, mirrored and turned.

@@ -1452,15 +1452,6 @@ pub(crate) fn net_mitre(
     } else {
         [a, b]
     };
-    let (fa, fb) = (face(all, a)?, face(all, b)?);
-    let (sa, da) = net_of(fa)?;
-    // each face's rails as (shared support, beside the sharp edge)
-    let (Some((a0, a1)), Some((b0, b1))) = (
-        pair_at(body, v, seams, fa, fb),
-        pair_at(body, v, seams, fb, fa),
-    ) else {
-        return Err(CornerError::Faces);
-    };
     let ([xa, xb], on_edge) = side_ends_on_edge(body, v, seams, all, [a, b], reach, budget, stop)?;
     let gap = (xa - xb).length();
     if !(gap <= within) {
@@ -1472,6 +1463,28 @@ pub(crate) fn net_mitre(
     // (`calc_rail_int_edgeuse`, its first fillet geometry's rail), the other rail's end a
     // gap from it that its vertex records
     let one_vertex = !(gap <= reach);
+    // row PF12665: the first is the round that leaves the sharp edge nearer the corner,
+    // whichever was picked first. Its crossing lies on both rounds; the other's lies past the
+    // first one's rail, where its net ends
+    let from = body.vertex(v).ok_or(CornerError::Faces)?.point();
+    let other_first = one_vertex
+        && !line
+        && face(all, b)?.exact.is_none()
+        && (xb - from).length() < (xa - from).length();
+    let ([a, b], [xa, xb]) = if other_first {
+        ([b, a], [xb, xa])
+    } else {
+        ([a, b], [xa, xb])
+    };
+    let (fa, fb) = (face(all, a)?, face(all, b)?);
+    let (sa, da) = net_of(fa)?;
+    // each face's rails as (shared support, beside the sharp edge)
+    let (Some((a0, a1)), Some((b0, b1))) = (
+        pair_at(body, v, seams, fa, fb),
+        pair_at(body, v, seams, fb, fa),
+    ) else {
+        return Err(CornerError::Faces);
+    };
     let x = if one_vertex { xa } else { xa + (xb - xa) * 0.5 };
     // the decision site TwoPointDirect (rows PF4598, PF4656), chosen up front: under Sample
     // the pin's upright gate on the section mitre (`section_pair`) and its two-point trace
