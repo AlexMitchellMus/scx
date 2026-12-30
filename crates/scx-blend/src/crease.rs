@@ -4090,7 +4090,29 @@ fn short_of_walls(
                 picks: [0.0, end],
                 size,
             };
-            for (face, at, n) in crate::past_wall::walls(body, &run, &reach, budget, cx.stop)? {
+            let walls = crate::past_wall::walls(body, &run, &reach, budget, cx.stop)?;
+            if walls.is_empty() {
+                continue;
+            }
+            let failed = |e| InsertError::Crease {
+                chain: r.chain,
+                cause: CreaseError::Boolean(e),
+            };
+            // what this cut takes of the part
+            let met = boolean(body, &tool.body, BooleanOp::Intersect, cx).map_err(failed)?;
+            for wall in walls {
+                let (face, at, n) = (wall.face, wall.at, wall.out);
+                let past = Some((at, n));
+                if !crate::past_wall::meets(
+                    &met.body,
+                    &[&met.changes],
+                    &wall.risers,
+                    past,
+                    budget,
+                    cx.stop,
+                )? {
+                    continue;
+                }
                 let blocked = InsertError::Unrolled {
                     overflow: Box::new(ready.overflow),
                     why: RollWhy::Blocked { face },
@@ -4100,12 +4122,7 @@ fn short_of_walls(
                 let Some(past) = crate::carry_on::beyond((at, n), line, long, r.edge, cx)? else {
                     return Err(blocked);
                 };
-                let done = boolean(&tool.body, &past, BooleanOp::Subtract, cx).map_err(|e| {
-                    InsertError::Crease {
-                        chain: r.chain,
-                        cause: CreaseError::Boolean(e),
-                    }
-                })?;
+                let done = boolean(&tool.body, &past, BooleanOp::Subtract, cx).map_err(failed)?;
                 let mut faces: BTreeMap<FaceId, (usize, bool)> = BTreeMap::new();
                 for (g, owner) in &tool.faces {
                     faces.extend(done.changes.faces.kept(*g).into_iter().map(|f| (f, *owner)));

@@ -1778,36 +1778,38 @@ enum Standing {
 impl RunOut {
     /// What of `body` the prism of a cut would take that is none of its picks': what stands on the ends
     /// of the picks within `piece`, what the prism takes ([`Self::on_ends`]), or in a round's band
-    /// ([`Self::stands_in_band`]).
+    /// ([`Self::stands_in_band`]). `steps` lead from
+    /// `piece` back to `body`, the last first.
     ///
     /// # Errors
     ///
-    /// The refusal for what stands on a strip that is taken whole ([`Self::nothing_on_strip`]), a spent
+    /// The refusal for what stands on a strip that is taken whole ([`Self::clear_strip`]), a spent
     /// budget and a stop.
     fn standing(
         &self,
         body: &Brep,
-        piece: &Brep,
+        (piece, steps): (&Brep, &[&Changes]),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Standing, InsertError> {
         if self.concave {
             return Ok(Standing::Nothing);
         }
-        self.nothing_on_strip(body, budget, stop)?;
+        self.clear_strip(body, budget, stop)?;
         if self.stands_in_band(body, budget, stop)? {
             return Ok(Standing::NotTold);
         }
-        self.on_ends(body, piece, budget, stop)
+        self.on_ends(body, (piece, steps), budget, stop)
     }
 
     /// What stands on the ends of the picks, or on a wall beside them ([`crate::past_wall`]), within
-    /// `piece`, what the prism takes of `body` (row `PF8065`). The blend of an edge takes its corner off as far as the edge goes. The prism runs on
-    /// past the edge, for ends that lean or curve, and so took a boss on the end face with the corner,
-    /// or cut into one that stands half over it.
+    /// `piece`, what the prism takes of `body` (row `PF8065`). The blend of an edge takes its corner off
+    /// as far as the edge goes. The prism runs on past the edge, for ends that lean or curve, and so took
+    /// a boss on the end face with the corner, or cut into one that stands half over it.
     ///
-    /// Something stands on an end where a face rises from it: across a sharp concave edge of the end's
-    /// that the piece's box meets. The end is that of a pick at the run's own end, past which no other
+    /// Something stands on an end where a face rises from it, across a sharp concave edge of the end's,
+    /// and the piece has some of that face past the end ([`crate::past_wall::meets`]): a boss beside the
+    /// prism changes nothing. The end is that of a pick at the run's own end, past which no other
     /// edge of the body goes on along the pick's line: there the prism runs on through the part, or
     /// ends at its picks ([`bound_run`]). The faces an end is split into in one plane are read as one.
     ///
@@ -1816,7 +1818,7 @@ impl RunOut {
     fn on_ends(
         &self,
         body: &Brep,
-        piece: &Brep,
+        (piece, steps): (&Brep, &[&Changes]),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Standing, InsertError> {
@@ -1889,10 +1891,13 @@ impl RunOut {
             picks: self.picks,
             size: self.reach,
         };
-        let mut cuts: Vec<(Point3, Vec3)> =
-            (crate::past_wall::walls(body, &run, &reach, budget, stop)?.into_iter())
-                .map(|(_, at, n)| (at, n))
-                .collect();
+        let mut cuts: Vec<(Point3, Vec3)> = Vec::new();
+        for wall in crate::past_wall::walls(body, &run, &reach, budget, stop)? {
+            let past = (wall.at, wall.out);
+            if crate::past_wall::meets(piece, steps, &wall.risers, Some(past), budget, stop)? {
+                cuts.push(past);
+            }
+        }
         while let Some(id) = todo.pop() {
             let Some(face) = body.face(id) else { continue };
             let plane = match face.surface() {
@@ -1911,14 +1916,19 @@ impl RunOut {
                 match character(body, e.id(), self.reach, budget, stop)
                     .map_err(InsertError::Plan)?
                 {
-                    Character::Sharp(crate::plan::Bend::Concave) => match plane {
-                        Some(cut) => {
-                            if !cuts.contains(&cut) {
-                                cuts.push(cut);
-                            }
+                    Character::Sharp(crate::plan::Bend::Concave) => {
+                        if plane.is_some_and(|cut| cuts.contains(&cut)) {
+                            continue;
                         }
-                        None => return Ok(Standing::NotTold),
-                    },
+                        let risers = e.fins().map(|x| x.face).filter(|&f| f != id).collect();
+                        if !crate::past_wall::meets(piece, steps, &risers, plane, budget, stop)? {
+                            continue;
+                        }
+                        let Some(cut) = plane else {
+                            return Ok(Standing::NotTold);
+                        };
+                        cuts.push(cut);
+                    }
                     Character::Sharp(crate::plan::Bend::Convex) => {}
                     Character::Smooth => {
                         let Some((o, n)) = plane else { continue };
@@ -1943,7 +1953,7 @@ impl RunOut {
     }
 
     /// The sharp concave edges of `face` that lie over the picks and, in a `band`, less than its width
-    /// along its direction from the run-out's line, by their boxes.
+    /// along its direction from the run-out's line ([`crate::past_wall::range`]).
     fn rising(
         &self,
         body: &Brep,
@@ -1962,20 +1972,11 @@ impl RunOut {
             .map(scx_brep::Use::edge)
         {
             crate::past_wall::pay_edge(e, budget, stop)?;
-            let over = |d: Vec3| {
-                e.bounding_box().map(|b| {
-                    let at = b.corners().map(|p| (p - self.origin).dot(d));
-                    at.iter()
-                        .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], &t| {
-                            [lo.min(t), hi.max(t)]
-                        })
-                })
+            let clear = |d: Vec3, [from, to]: [f64; 2]| {
+                let [lo, hi] = crate::past_wall::range(e, self.origin, d);
+                lo >= to - zone || hi <= from + zone
             };
-            let clear = |span: Option<[f64; 2]>, [from, to]: [f64; 2]| {
-                span.is_some_and(|[lo, hi]| lo >= to - zone || hi <= from + zone)
-            };
-            if clear(over(along), self.picks)
-                || band.is_some_and(|(into, wide)| clear(over(into), [0.0, wide]))
+            if clear(along, self.picks) || band.is_some_and(|(into, wide)| clear(into, [0.0, wide]))
             {
                 continue;
             }
@@ -2014,9 +2015,19 @@ impl RunOut {
     }
 
     /// Refuses the one round or chamfer of a strip's two picks where something stands on the strip: it
-    /// takes the strip whole, and with it the corner over the strip that is air in the part. A low boss
+    /// takes the strip whole and with it the corner over the strip that is air in the part. A low boss
     /// there went with it, a high one was left as a loose piece.
-    fn nothing_on_strip(
+    ///
+    /// One that stands on the strip alone, all its foot over the picks, has nothing left to stand on, and
+    /// is said to have lost its support. That is proved by its faces: those reached from its foot
+    /// without crossing the strip have no edge on another face. One that reaches a face beside the strip,
+    /// as a bridge from it to the part's end or side does, may be held there; so may one whose foot goes
+    /// past the picks. The cut would go through it, so it is in the way.
+    ///
+    /// # Errors
+    ///
+    /// Those refusals, a spent budget and a stop.
+    fn clear_strip(
         &self,
         body: &Brep,
         budget: &mut Budget,
@@ -2029,21 +2040,38 @@ impl RunOut {
         if rim.is_empty() {
             return Ok(());
         }
-        // its faces: those reached from its foot without crossing the strip
+        let zone = body.resolution().zone().mm();
+        let along = self.x.cross(self.y);
         let mut feature: BTreeSet<FaceId> = BTreeSet::new();
-        let mut todo: Vec<FaceId> = rim
-            .iter()
-            .filter_map(|&e| body.edge(e))
-            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
-            .collect();
+        let mut todo: Vec<FaceId> = Vec::new();
+        for e in rim.iter().filter_map(|&e| body.edge(e)) {
+            todo.extend(e.fins().map(|x| x.face).filter(|&f| f != strip.face));
+        }
         while let Some(f) = todo.pop() {
-            if f == strip.face || self.faces.contains(&f) || !feature.insert(f) {
+            if !feature.insert(f) {
                 continue;
             }
             stop.check()?;
             budget.charge(1).map_err(InsertError::Exhausted)?;
-            let beside = body.face(f).into_iter().flat_map(scx_brep::Face::uses);
-            todo.extend(beside.flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>()));
+            if self.faces.contains(&f) {
+                return Err(InsertError::InTheWay { edge: self.edge });
+            }
+            for e in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+                let e = e.edge();
+                crate::past_wall::pay_edge(e, budget, stop)?;
+                for g in e.fins().map(|x| x.face) {
+                    if g != strip.face {
+                        if !feature.contains(&g) {
+                            todo.push(g);
+                        }
+                        continue;
+                    }
+                    let [lo, hi] = crate::past_wall::range(e, self.origin, along);
+                    if lo < self.picks[0] - zone || hi > self.picks[1] + zone {
+                        return Err(InsertError::InTheWay { edge: self.edge });
+                    }
+                }
+            }
         }
         Err(InsertError::Kept {
             face: strip.face,
@@ -2241,23 +2269,27 @@ pub(crate) fn without(within: &Brep, others: &[RegionId], cx: &mut Cx<'_>) -> St
 /// that side (the pin's `blend_running_out`, #34776). `None` where a step gives nothing, the
 /// prism so ended does not cover its pick, or an edge past a stop would not be left as it was.
 ///
+/// `source` is `body`, or `out` with the changes to it from `body`.
+///
 /// The cut's tool is the prism where the piece is all the material in it ([`cutter`]), the piece
 /// where the prism holds others that stay.
 fn carried(
     out: &Brep,
-    source: &Brep,
+    (source, before): (&Brep, Option<&Changes>),
     body: &Brep,
     p: &RunOut,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<scx_boolean::NoItems>>, InsertError> {
-    let (within, mut prism) = if p.concave {
-        (backed(source, p, cx)?, None)
+    let (within, changes, mut prism) = if p.concave {
+        (backed(source, p, cx)?, Changes::default(), None)
     } else {
         let Some(prism) = p.prism(cx)? else {
             return Ok(None);
         };
         let met = op(source, &prism, BooleanOp::Intersect, p.edge, cx)?;
-        (met.map(|d| d.body), Some(prism))
+        let (met, changes) =
+            met.map_or_else(|| (None, Changes::default()), |d| (Some(d.body), d.changes));
+        (met, changes, Some(prism))
     };
     let Some(mut within) = within else {
         return Ok(None);
@@ -2268,7 +2300,8 @@ fn carried(
     // what stands on the strip, in the band or on the part's end is none of the picks' to take
     // (row `PF8065`)
     let mut budget = cx.budget();
-    let standing = p.standing(body, &piece, &mut budget, cx.stop);
+    let steps: Vec<&Changes> = [Some(&changes), before].into_iter().flatten().collect();
+    let standing = p.standing(body, (&piece, &steps), &mut budget, cx.stop);
     cx.scratch.note_charged(budget.used());
     let ends = match standing? {
         Standing::Nothing => Vec::new(),
@@ -2794,9 +2827,9 @@ fn build(
         }
         // an earlier fill on the same line can have changed what stands behind this one
         let source = if p.cut_together || (p.concave && (p.has_stops() || p.shared)) {
-            body
+            (body, None)
         } else {
-            &out
+            (&out, changes.as_ref())
         };
         let Some(done) = carried(&out, source, body, &p, cx)? else {
             return Ok(None);
@@ -3725,7 +3758,7 @@ mod tests {
     #[test]
     fn a_defect_in_a_step_of_a_slab_fill_is_its_answer() {
         let (ell, p) = ell_run_out();
-        let filled = |cx: &mut Cx<'_>| carried(&ell, &ell, &ell, &p, cx);
+        let filled = |cx: &mut Cx<'_>| carried(&ell, (&ell, None), &ell, &p, cx);
         assert!(with_cx(filled).unwrap().is_some());
         let [boolean, make, _, transform] = faults();
         // the slab, the part within it, that part moved, the prism, the prism within it

@@ -6,49 +6,82 @@
 //! of what a feature stands on, though, the feature is left as a piece of its own beside the part. The
 //! pin counts the solids of a strip's blend and refuses it so (`ChamferUnderBoss`, or as too large).
 //!
-//! **The proof is the topology's.** Each solid of the result is asked which solid of the body as given
-//! it is of. Where the body had more than one, a corner of the piece that is a corner of the body tells;
-//! where none does, its faces do: a face that kept its id is that face, a new one names its origins,
-//! and the solid is in all of them. Each solid is judged by itself: two pieces of one mean that it came
-//! apart, whatever becomes of another. Only pieces that neither tells are judged together, by their
-//! number against that of the solids they can be of. No volume is read.
+//! **What is asked.** Each solid of the result is a piece of a solid of the body given, and no two are
+//! pieces of one. Which it can be of is read from its record: a face that kept its id is that face and
+//! what a merge joined to it, a new one is of its origins, and the solid it is of is in all of them.
+//! Where that leaves several, a vertex the piece kept tells. The blend is refused where the pieces cannot
+//! each have a solid of their own (a matching): two pieces of one solid came apart, whatever became of
+//! the others and however many solids there are.
+//!
+//! **What is not told.** A piece whose record names no solid, or solids that contradict each other, can
+//! be of any: it only counts against how many there are. So where one solid came apart, another went, and
+//! the record leaves both pieces open, that is not seen. No point or volume is read.
 //!
 //! Solids that were loose before, and one of them that the blend does not reach, each hold their own
 //! faces alone and are not concerned; nor is a feature still held elsewhere, being one solid with
 //! the part.
 //!
-//! perf: PF8065: a result of one solid is counted and no more; one of several has each of its
-//! faces' two sides and origins read once. Where the body had several solids too, a piece's corners are
-//! held against the body's until one tells.
+//! perf: PF8065: a result of one solid is counted and no more; one of several has each of its faces'
+//! sides and origins read once, and the vertices of the pieces that these leave open.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, Face, FaceId, FaceSide, Origin, RegionId, Vertex};
-use scx_num::budget::{Budget, Stop};
+use scx_brep::{Brep, Changes, Face, FaceId, FaceSide, Origin, RegionId, VertexId};
 
 use crate::keep_features::KeepError;
 use crate::{BlendAsk, Blended, InsertError};
 
+/// Pays for some work and asks the stop.
+type Pay<'a> = dyn FnMut(usize) -> Result<(), InsertError> + 'a;
+
+/// The solids of the body given that a piece can be of, by their numbers.
+#[derive(Clone, Debug, PartialEq)]
+enum Of {
+    /// Nothing read names one.
+    Open,
+    /// Two things read name solids that have none in common: no solid is told.
+    Torn,
+    /// One of these.
+    One(BTreeSet<usize>),
+}
+
+impl Of {
+    /// Something of the piece is of one of `told`, where that names any.
+    fn narrow(&mut self, told: BTreeSet<usize>) {
+        if told.is_empty() {
+            return;
+        }
+        match self {
+            Self::Open => *self = Self::One(told),
+            Self::Torn => {}
+            Self::One(of) => {
+                of.retain(|r| told.contains(r));
+                if of.is_empty() {
+                    *self = Self::Torn;
+                }
+            }
+        }
+    }
+
+    /// Whether more could tell which it is.
+    fn is_loose(&self) -> bool {
+        match self {
+            Self::Open => true,
+            Self::Torn => false,
+            Self::One(of) => of.len() > 1,
+        }
+    }
+}
+
 /// A solid of the result.
-#[derive(Default)]
+#[derive(Clone, Debug)]
 struct Piece {
-    /// The solids of the body it can be of.
-    of: BTreeSet<RegionId>,
+    of: Of,
     /// The body's faces it holds something of.
     faces: BTreeSet<FaceId>,
     /// Whether the blend made a face of it.
     made: bool,
-}
-
-impl Piece {
-    /// Something of the piece is of one of `told`. Nothing is learnt from one that names none of the
-    /// solids it can still be of.
-    fn narrow(&mut self, told: &BTreeSet<RegionId>) {
-        if !self.of.is_disjoint(told) {
-            self.of.retain(|r| told.contains(r));
-        }
-    }
 }
 
 /// The solid on one side of `f`; `None` where neither side is solid, or both are.
@@ -61,7 +94,7 @@ fn solid_of(f: Face<'_>) -> Option<RegionId> {
 }
 
 /// Refuses `done`, the blend of `asks` on `body`, where a solid of the body came apart (module docs).
-/// The work done.
+/// `spent` is the work done on the blend before. The work done here.
 ///
 /// # Errors
 ///
@@ -71,165 +104,273 @@ pub(crate) fn refused(
     body: &Brep,
     asks: &[BlendAsk],
     done: &Blended,
+    spent: u64,
     cx: &mut Cx<'_>,
 ) -> Result<u64, InsertError> {
+    if done.done.body.lumps().take(2).count() < 2 {
+        return Ok(0);
+    }
+    let mut budget = cx.budget();
+    budget.record(spent);
+    let mut pay = |units: usize| {
+        cx.stop.check()?;
+        budget.charge(units as u64).map_err(InsertError::Exhausted)
+    };
+    let why = why(body, asks, done, &mut pay);
+    let work = budget.used().saturating_sub(spent);
+    cx.scratch.note_charged(work);
+    why?.map_or(Ok(work), Err)
+}
+
+/// The refusal of `done`, a blend of several solids; `None` where none came apart.
+fn why(
+    body: &Brep,
+    asks: &[BlendAsk],
+    done: &Blended,
+    pay: &mut Pay<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    pay(done.made.len() + done.corners.iter().map(|c| c.faces().len()).sum::<usize>())?;
     let made: BTreeSet<FaceId> = crate::room::new_faces(&done.made, &done.corners)
         .into_iter()
         .map(|(f, _)| f)
         .collect();
-    let mut budget = cx.budget();
-    let out = &done.done.body;
-    let read = parted(body, out, &done.done.changes, &made, &mut budget, cx.stop);
-    cx.scratch.note_charged(budget.used());
-    let Some([loose, part]) = read? else {
-        return Ok(budget.used());
+    let given = solids(body, pay)?;
+    let pieces = pieces(
+        body,
+        &done.done.body,
+        &done.done.changes,
+        (&made, &given),
+        pay,
+    )?;
+    let Some([loose, part]) = apart(pieces, given.len(), pay)? else {
+        return Ok(None);
     };
     // a pick's own face is what the feature stands on, though all that is left of it is the
     // feature's foot
-    let picks = faces_of_picks(body, asks);
+    let picks = faces_of_picks(body, asks, pay)?;
+    pay(loose.len())?;
     let own: Vec<FaceId> = (loose.difference(&part).copied())
         .filter(|f| !picks.contains(f))
         .collect();
     let feature = if own.is_empty() {
-        loose.iter().copied().collect()
+        loose.into_iter().collect()
     } else {
         own
     };
-    taken(body, &picks, feature).map_or(Ok(budget.used()), Err)
+    taken(body, &picks, feature, pay)
 }
 
-/// The faces of `body` that a loose piece holds something of, and those of the part it came off, where a
-/// solid of `body` is more than one in `out` (module docs). `made` are the blend's own faces.
-///
-/// # Errors
-///
-/// A spent budget and a stop.
-fn parted(
+/// The solids of `b` by their numbers.
+fn solids(b: &Brep, pay: &mut Pay<'_>) -> Result<BTreeMap<RegionId, usize>, InsertError> {
+    let mut out = BTreeMap::new();
+    for r in b.lumps() {
+        pay(1)?;
+        out.insert(r, out.len());
+    }
+    Ok(out)
+}
+
+/// The solids of `out`, a result `changes` lead to from `body`, and what each can be of among `given`,
+/// `body`'s solids. `made` are the blend's own faces.
+fn pieces(
     body: &Brep,
     out: &Brep,
     changes: &Changes,
-    made: &BTreeSet<FaceId>,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<[BTreeSet<FaceId>; 2]>, InsertError> {
-    let solids: Vec<RegionId> = out.lumps().collect();
-    if solids.len() < 2 {
-        return Ok(None);
-    }
-    let given: BTreeSet<RegionId> = body.lumps().collect();
-    let mut pieces: Vec<Piece> = solids
-        .iter()
-        .map(|_| Piece {
-            of: given.clone(),
-            ..Piece::default()
-        })
-        .collect();
-    let mut pay = |units: usize| {
-        stop.check()?;
-        budget.charge(units as u64).map_err(InsertError::Exhausted)
+    (made, given): (&BTreeSet<FaceId>, &BTreeMap<RegionId, usize>),
+    pay: &mut Pay<'_>,
+) -> Result<Vec<Piece>, InsertError> {
+    let at = solids(out, pay)?;
+    let mut pieces = vec![
+        Piece {
+            of: Of::Open,
+            faces: BTreeSet::new(),
+            made: false,
+        };
+        at.len()
+    ];
+    let number = |f: FaceId| {
+        body.face(f)
+            .and_then(solid_of)
+            .and_then(|r| given.get(&r).copied())
     };
-    // a corner first: a step that closes a cut and opens it again joins faces of two solids, and what it
-    // names as a face's origin afterwards can be the other solid's
-    if given.len() > 1 {
-        pay(body.vertices().count())?;
-        let corners: Vec<Vertex<'_>> = body.vertices().collect();
-        let zone = body.resolution().zone().mm();
-        for f in out.faces() {
-            let Some(piece) = solid_of(f)
-                .and_then(|r| solids.iter().position(|&s| s == r))
-                .and_then(|k| pieces.get_mut(k))
-            else {
-                continue;
-            };
-            for v in f.uses().map(|u| u.edge().start()) {
-                if piece.of.len() < 2 {
-                    break;
-                }
-                pay(corners.len())?;
-                let mut there: BTreeSet<RegionId> = BTreeSet::new();
-                for c in (corners.iter()).filter(|c| (c.point() - v.point()).length() <= zone) {
-                    for e in c.edges() {
-                        pay(1)?;
-                        let faces = e.fins().filter_map(|x| body.face(x.face));
-                        there.extend(faces.filter_map(solid_of));
-                    }
-                }
-                piece.narrow(&there);
-            }
-        }
-    }
     for f in out.faces() {
         pay(1)?;
-        let Some(piece) = solid_of(f)
-            .and_then(|r| solids.iter().position(|&s| s == r))
-            .and_then(|k| pieces.get_mut(k))
+        let Some(piece) = (solid_of(f).and_then(|r| at.get(&r))).and_then(|&k| pieces.get_mut(k))
         else {
             continue;
         };
         piece.made |= made.contains(&f.id());
-        let from: Vec<FaceId> = match changes.faces.origins(f.id()) {
-            None => vec![f.id()],
-            Some(from) => from
-                .iter()
-                .filter_map(|o| match *o {
-                    Origin::Face(w) => Some(w),
-                    _ => None,
-                })
-                .collect(),
+        let from = crate::past_wall::given(changes, f.id());
+        pay(from.len())?;
+        // a new face with no origin keeps nothing
+        piece
+            .faces
+            .extend(from.iter().filter(|&&w| body.face(w).is_some()));
+        piece
+            .of
+            .narrow(from.into_iter().filter_map(number).collect());
+    }
+    if !pieces.iter().any(|p| p.of.is_loose()) {
+        return Ok(pieces);
+    }
+    // the first read of a vertex's edges makes the table of them all
+    pay(body.edges().count())?;
+    let mut seen: BTreeSet<VertexId> = BTreeSet::new();
+    for f in out.faces() {
+        pay(1)?;
+        let Some(piece) = (solid_of(f).and_then(|r| at.get(&r))).and_then(|&k| pieces.get_mut(k))
+        else {
+            continue;
         };
-        let from: Vec<Face<'_>> = from.into_iter().filter_map(|w| body.face(w)).collect();
-        piece.faces.extend(from.iter().map(|w| w.id()));
-        if piece.of.len() > 1 {
-            piece.narrow(&from.into_iter().filter_map(solid_of).collect());
-        }
-    }
-    // the pieces that share a solid they can be of, each such set against its solids
-    let mut groups: Vec<(BTreeSet<RegionId>, Vec<&Piece>)> = Vec::new();
-    for piece in &pieces {
-        let (mut of, mut with) = (piece.of.clone(), vec![piece]);
-        groups.retain(|(solids, others)| {
-            let apart = solids.is_disjoint(&piece.of);
-            if !apart {
-                of.extend(solids);
-                with.extend(others);
+        for u in f.uses() {
+            if !piece.of.is_loose() {
+                break;
             }
-            apart
-        });
-        groups.push((of, with));
-    }
-    Ok(groups.into_iter().find_map(|(of, mut with)| {
-        if of.is_empty() || with.len() <= of.len() {
-            return None;
+            pay(1)?;
+            let v = u.edge().start().id();
+            if !seen.insert(v) {
+                continue;
+            }
+            let Some(w) = kept_vertex(changes, v).and_then(|w| body.vertex(w)) else {
+                continue;
+            };
+            let mut told = BTreeSet::new();
+            for e in w.edges() {
+                pay(1 + e.fins().count())?;
+                told.extend(e.fins().filter_map(|x| number(x.face)));
+            }
+            piece.of.narrow(told);
         }
-        // the part last: it has the blend's faces, and the most of its own
-        with.sort_by_key(|p| (p.made, p.faces.len()));
-        Some([with.first()?.faces.clone(), with.last()?.faces.clone()])
-    }))
+    }
+    Ok(pieces)
+}
+
+/// The vertex of the body given that the vertex `v` of a result is: itself where it kept its id and took
+/// in no other, else the one it is a piece of; none where that is not one.
+fn kept_vertex(changes: &Changes, v: VertexId) -> Option<VertexId> {
+    let merged = &changes.vertices.merged;
+    if merged.binary_search_by_key(&v, |m| m.survivor).is_ok() {
+        return None;
+    }
+    match changes.vertices.origins(v) {
+        None => Some(v),
+        Some(from) => match *from.as_slice() {
+            [Origin::Vertex(w)] => Some(w),
+            _ => None,
+        },
+    }
+}
+
+/// The faces of a loose piece and those of the part it came off, where the `pieces` cannot each be of a
+/// solid of their own among `solids`: the pieces that then share too few solids, the part last, as it has
+/// the blend's faces, and the most of its own. Which are named does not hang on the pieces' order.
+fn apart(
+    mut pieces: Vec<Piece>,
+    solids: usize,
+    pay: &mut Pay<'_>,
+) -> Result<Option<[BTreeSet<FaceId>; 2]>, InsertError> {
+    pay(pieces.iter().map(|p| 1 + p.faces.len()).sum())?;
+    pieces.sort_by(|a, b| {
+        let key = |p: &Piece| (p.made, p.faces.len());
+        key(a).cmp(&key(b)).then_with(|| a.faces.cmp(&b.faces))
+    });
+    let ends = |of: &BTreeSet<usize>| {
+        let faces = |k: &usize| pieces.get(*k).map(|p| p.faces.clone());
+        let part = (of.len() > 1).then(|| of.last().and_then(faces)).flatten();
+        Some([of.first().and_then(faces)?, part.unwrap_or_default()])
+    };
+    // the piece each solid is given to, and the solid each piece has
+    let mut owner: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut has: BTreeMap<usize, usize> = BTreeMap::new();
+    for (k, piece) in pieces.iter().enumerate() {
+        let Of::One(_) = piece.of else { continue };
+        // the solids reached from this piece, each with the piece it was reached from
+        let mut from: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut asked = BTreeSet::from([k]);
+        let mut todo = VecDeque::from([k]);
+        let mut free = None;
+        'search: while let Some(p) = todo.pop_front() {
+            let Some(Of::One(of)) = pieces.get(p).map(|p| &p.of) else {
+                continue;
+            };
+            for &r in of {
+                pay(1)?;
+                if from.contains_key(&r) {
+                    continue;
+                }
+                from.insert(r, p);
+                match owner.get(&r) {
+                    None => {
+                        free = Some(r);
+                        break 'search;
+                    }
+                    Some(&q) => {
+                        asked.insert(q);
+                        todo.push_back(q);
+                    }
+                }
+            }
+        }
+        let Some(mut r) = free else {
+            return Ok(ends(&asked));
+        };
+        // each piece on the way hands its solid on
+        while let Some(&p) = from.get(&r) {
+            pay(1)?;
+            owner.insert(r, p);
+            match has.insert(p, r) {
+                Some(had) => r = had,
+                None => break,
+            }
+        }
+    }
+    if pieces.len() <= solids {
+        return Ok(None);
+    }
+    // more pieces than solids, and none of them told: those that are open
+    let open = |p: &Piece| !matches!(&p.of, Of::One(of) if of.len() == 1);
+    let open: BTreeSet<usize> = (pieces.iter().enumerate())
+        .filter(|(_, p)| open(p))
+        .map(|(k, _)| k)
+        .collect();
+    Ok(ends(&open))
 }
 
 /// The faces the picks of `asks` lie between.
-fn faces_of_picks(body: &Brep, asks: &[BlendAsk]) -> BTreeSet<FaceId> {
-    asks.iter()
-        .flat_map(|a| &a.edges)
-        .filter_map(|&e| body.edge(e))
-        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
-        .collect()
+fn faces_of_picks(
+    body: &Brep,
+    asks: &[BlendAsk],
+    pay: &mut Pay<'_>,
+) -> Result<BTreeSet<FaceId>, InsertError> {
+    let mut out = BTreeSet::new();
+    for &e in asks.iter().flat_map(|a| &a.edges) {
+        pay(1)?;
+        let Some(e) = body.edge(e) else { continue };
+        pay(e.fins().count())?;
+        out.extend(e.fins().map(|f| f.face));
+    }
+    Ok(out)
 }
 
 /// The refusal of a blend between the faces `picks` of `body`, which takes all that `feature` stands
 /// on. The face it stands on is one across its foot: a pick's, where one of those is. `None` for no
 /// pick with a face, which no blend is asked with.
-fn taken(body: &Brep, picks: &BTreeSet<FaceId>, feature: Vec<FaceId>) -> Option<InsertError> {
-    let under: BTreeSet<FaceId> = feature
-        .iter()
-        .filter_map(|&f| body.face(f))
-        .flat_map(|f| {
-            f.uses()
-                .flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>())
-                .collect::<Vec<_>>()
-        })
-        .filter(|f| !feature.contains(f))
-        .collect();
+fn taken(
+    body: &Brep,
+    picks: &BTreeSet<FaceId>,
+    feature: Vec<FaceId>,
+    pay: &mut Pay<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let own: BTreeSet<FaceId> = feature.iter().copied().collect();
+    let mut under: BTreeSet<FaceId> = BTreeSet::new();
+    for f in feature.iter().filter_map(|&f| body.face(f)) {
+        pay(1)?;
+        for u in f.uses() {
+            let e = u.edge();
+            pay(1 + e.fins().count())?;
+            under.extend(e.fins().map(|x| x.face).filter(|f| !own.contains(f)));
+        }
+    }
     let support = under
         .intersection(picks)
         .next()
@@ -238,11 +379,11 @@ fn taken(body: &Brep, picks: &BTreeSet<FaceId>, feature: Vec<FaceId>) -> Option<
     // a loose piece of the blend's own faces alone has no face of the body: a pick's names it
     let face = support
         .or_else(|| feature.first().copied())
-        .or_else(|| picks.first().copied())?;
-    Some(InsertError::Kept {
+        .or_else(|| picks.first().copied());
+    Ok(face.map(|face| InsertError::Kept {
         face,
         cause: KeepError::SupportTaken { support, feature },
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -251,9 +392,13 @@ mod tests {
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::fmath;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_planar::{Region, Segment};
 
     use super::*;
 
@@ -277,16 +422,11 @@ mod tests {
 
     fn came_apart(body: &Brep, tools: &Brep) -> (usize, bool) {
         let (out, changes) = both(body, tools, BooleanOp::Subtract);
-        let mut budget = Budget::new(1_000_000);
-        let read = parted(
-            body,
-            &out,
-            &changes,
-            &BTreeSet::new(),
-            &mut budget,
-            &Stop::new(),
-        );
-        (out.lumps().count(), read.unwrap().is_some())
+        let pay: &mut Pay<'_> = &mut |_| Ok(());
+        let given = solids(body, pay).unwrap();
+        let read = pieces(body, &out, &changes, (&BTreeSet::new(), &given), pay).unwrap();
+        let told = apart(read, given.len(), pay).unwrap();
+        (out.lumps().count(), told.is_some())
     }
 
     /// Each solid is judged by itself: a bar cut in two came apart, also where the block beside it goes in
@@ -305,5 +445,216 @@ mod tests {
         assert_eq!(came_apart(&two, &and_gone), (2, true));
         assert_eq!(came_apart(&two, &ends), (2, false));
         assert_eq!(came_apart(&bar, &middle), (2, true));
+    }
+
+    /// Pieces that can be of the solids `of`, an empty list for one that nothing tells, each with a face
+    /// of its own number.
+    fn told(of: &[&[usize]], solids: usize) -> Option<[BTreeSet<FaceId>; 2]> {
+        let list = of.iter().enumerate().map(|(k, of)| {
+            let mut can = Of::Open;
+            can.narrow(of.iter().copied().collect());
+            Piece {
+                of: can,
+                faces: BTreeSet::from([FaceId::from_raw(u32::try_from(k).unwrap())]),
+                made: false,
+            }
+        });
+        let list: Vec<Piece> = list.collect();
+        let mut turned = list.clone();
+        turned.reverse();
+        let got = apart(list, solids, &mut |_| Ok(())).unwrap();
+        let back = apart(turned, solids, &mut |_| Ok(())).unwrap();
+        assert_eq!(got, back, "the order of the pieces");
+        got
+    }
+
+    /// Two pieces of one solid came apart though the pieces are no more than the solids; pieces that
+    /// can each have one did not. A piece that nothing tells counts only against how many there are.
+    #[test]
+    fn a_solid_in_two_pieces_is_told_whatever_the_numbers_are() {
+        let (a, b, c) = (0, 1, 2);
+        let faces = |k: [u32; 2]| k.map(|k| BTreeSet::from([FaceId::from_raw(k)]));
+        assert_eq!(told(&[&[a], &[a], &[a, b, c]], 3), Some(faces([0, 1])));
+        assert_eq!(told(&[&[a], &[b], &[a, b, c]], 3), None);
+        assert_eq!(told(&[&[a, b], &[b, c], &[a, c]], 3), None);
+        assert!(told(&[&[a, b], &[a, b], &[a, b], &[c]], 4).is_some());
+        assert_eq!(told(&[&[a, b], &[a], &[b, c]], 3), None);
+        assert_eq!(told(&[&[a], &[]], 2), None);
+        assert!(told(&[&[a], &[b], &[]], 2).is_some());
+    }
+
+    /// What contradicts itself tells no solid, and nothing read after that makes it tell one.
+    #[test]
+    fn a_contradiction_tells_nothing() {
+        let mut of = Of::Open;
+        of.narrow(BTreeSet::from([0, 1]));
+        of.narrow(BTreeSet::new());
+        assert_eq!(of, Of::One(BTreeSet::from([0, 1])));
+        of.narrow(BTreeSet::from([2]));
+        of.narrow(BTreeSet::from([0]));
+        assert_eq!(of, Of::Torn);
+    }
+
+    /// Two hundred solids beside the part cost a few steps for each of their faces, and a part cut in two
+    /// among them is still told. A budget that is short of the read, and a stop at any step of it down to
+    /// the naming, end it.
+    #[test]
+    fn many_solids_are_read_in_steps_that_are_paid() {
+        let bar = block([0.0; 3], [12.0, 2.0, 2.0]);
+        let mut body = bar;
+        let mut row = block([0.0, 10.0, 0.0], [1.0; 3]);
+        for k in 1..200_u32 {
+            let one = block([2.0 * f64::from(k), 10.0, 0.0], [1.0; 3]);
+            row = both(&row, &one, BooleanOp::Union).0;
+        }
+        body = both(&body, &row, BooleanOp::Union).0;
+        let (out, changes) = both(
+            &body,
+            &block([5.0, -1.0, -1.0], [2.0, 4.0, 4.0]),
+            BooleanOp::Subtract,
+        );
+        let read = |pay: &mut Pay<'_>| {
+            let given = solids(&body, pay)?;
+            let read = pieces(&body, &out, &changes, (&BTreeSet::new(), &given), pay)?;
+            let Some([loose, _]) = apart(read, given.len(), pay)? else {
+                return Ok(None);
+            };
+            taken(&body, &BTreeSet::new(), loose.into_iter().collect(), pay)
+        };
+        let mut calls = 0;
+        let mut budget = Budget::unlimited();
+        let why = read(&mut |n| {
+            calls += 1;
+            budget.charge(n as u64).map_err(InsertError::Exhausted)
+        });
+        assert!(matches!(why, Ok(Some(InsertError::Kept { .. }))), "{why:?}");
+        assert!(budget.used() < 20 * 1206, "{} units", budget.used());
+        let mut short = Budget::new(budget.used() - 1);
+        let why = read(&mut |n| short.charge(n as u64).map_err(InsertError::Exhausted));
+        assert!(matches!(why, Err(InsertError::Exhausted(_))), "{why:?}");
+        for last in [1, calls / 2, calls - 1] {
+            let (stop, mut done) = (Stop::new(), 0);
+            let why = read(&mut |_| {
+                stop.check()?;
+                done += 1;
+                if done == last {
+                    stop.set();
+                }
+                Ok(())
+            });
+            assert!(matches!(why, Err(InsertError::Stopped)), "{last}: {why:?}");
+            assert_eq!(done, last);
+        }
+    }
+
+    /// A post with a foot of 160 sides: the naming of what it stands on pays for every side it reads, so
+    /// a budget for its faces alone is too small, and a stop within it ends it.
+    #[test]
+    fn a_long_foot_is_paid_for_by_its_sides() {
+        const SIDES: u32 = 160;
+        let corners = (0..SIDES).map(|k| {
+            let (sin, cos) =
+                fmath::sin_cos(f64::from(k) * core::f64::consts::TAU / f64::from(SIDES));
+            Point2::new(5.0 + 2.0 * cos, 5.0 + 2.0 * sin)
+        });
+        let corners: Vec<Point2> = corners.collect();
+        let outer = (corners.iter())
+            .zip(corners.iter().cycle().skip(1))
+            .map(|(&start, &end)| Segment::Line { start, end })
+            .collect();
+        let doc = Document::default();
+        let at = Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        let span = scx_make::Span::new(Length::ZERO, Length::from_mm(3.0));
+        let mut plain = PlainCx::new();
+        let post = scx_make::extrude(&region, &at, span, &mut plain.cx(&doc)).unwrap();
+        let plate = block([0.0; 3], [10.0, 10.0, 1.0]);
+        let body = both(&plate, &post.body, BooleanOp::Union).0;
+        let feature: Vec<FaceId> = body
+            .faces()
+            .filter(|f| f.uses().any(|u| u.edge().start().point().z > 1.5))
+            .map(Face::id)
+            .collect();
+        assert_eq!(feature.len(), 161);
+        // four edges of each side and those of the end, each with its two faces
+        let sides = 161 + 3 * (4 * 160 + 160);
+        let run = |limit: u64| {
+            let mut budget = Budget::new(limit);
+            let mut calls = 0;
+            let why = taken(&body, &BTreeSet::new(), feature.clone(), &mut |n| {
+                calls += 1;
+                budget.charge(n as u64).map_err(InsertError::Exhausted)
+            });
+            (why, budget.used(), calls)
+        };
+        let (why, used, calls) = run(1_000_000);
+        assert!(matches!(why, Ok(Some(InsertError::Kept { .. }))), "{why:?}");
+        assert_eq!(used, sides);
+        assert!(calls > 800, "{calls}");
+        assert!(matches!(run(sides - 1).0, Err(InsertError::Exhausted(_))));
+        assert!(matches!(run(2 * 161).0, Err(InsertError::Exhausted(_))));
+        let stop = Stop::new();
+        let mut done = 0;
+        let why = taken(&body, &BTreeSet::new(), feature.clone(), &mut |_| {
+            stop.check()?;
+            done += 1;
+            if done == 700 {
+                stop.set();
+            }
+            Ok(())
+        });
+        assert!(matches!(why, Err(InsertError::Stopped)), "{why:?}");
+        assert_eq!(done, 700);
+    }
+
+    /// The check goes on with what the blend left of its allowance, and what it did is noted on every
+    /// way out.
+    #[test]
+    fn the_check_is_paid_from_what_the_blend_left() {
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        let body = both(
+            &block([0.0; 3], [6.0; 3]),
+            &block([20.0, 0.0, 0.0], [2.0; 3]),
+            BooleanOp::Union,
+        )
+        .0;
+        let edge = body
+            .edges()
+            .find(|e| {
+                [e.start(), e.end()].iter().all(|v| {
+                    let p = v.point();
+                    p.x.abs() + p.y.abs() < 1e-9
+                })
+            })
+            .unwrap()
+            .id();
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: crate::Size::Radius(Length::from_mm(1.0)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        let doc = Document::default();
+        let done = crate::blend_with(
+            &body,
+            std::slice::from_ref(&ask),
+            &crate::BlendOptions::default(),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        let run = |limit: u64, spent: u64| {
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = refused(&body, std::slice::from_ref(&ask), &done, spent, cx);
+            (got, scratch.charged())
+        };
+        let (work, noted) = run(1_000_000, 0);
+        let work = work.unwrap();
+        assert!(work > 12, "{work}");
+        assert_eq!(noted, work);
+        assert!(run(900 + work, 900).0.is_ok());
+        let (short, noted) = run(900 + work - 1, 900);
+        assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+        assert!(noted > 0);
     }
 }

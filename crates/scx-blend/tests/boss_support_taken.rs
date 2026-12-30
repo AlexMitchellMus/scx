@@ -500,6 +500,201 @@ fn chamfers_of_both_edges_take_none_of_a_peg_on_the_wall() {
     }
 }
 
+/// A round peg on that wall, its foot over the line where the cut leaves it: whole, and the same volume,
+/// wherever its seam is, with its foot in one arc or two, with one edge picked and with both in either
+/// order. One of the two orders is refused, as a peg on the other wall is
+/// ([`chamfers_of_both_edges_take_none_of_a_peg_on_the_wall`]): wherever the seam is, or nowhere.
+#[test]
+fn where_a_round_peg_s_seam_is_makes_no_difference() {
+    let s = 5.4;
+    let part = HERE.part();
+    let peg = |seam| {
+        union(
+            &part,
+            &HERE.pin([0.0, 3.4, 5.0], [-1.0, 0.0, 0.0], [0.45, 3.0, seam]),
+        )
+    };
+    let more = PI * 0.45 * 0.45 * 3.0;
+    let mut pegs: Vec<(Brep, f64)> = [0.0, 45.0, 90.0, 180.0, 270.0]
+        .map(|seam| (peg(seam), seam))
+        .to_vec();
+    for seam in [0.0, 90.0] {
+        let b = peg(seam);
+        let foot = b
+            .edges()
+            .find(|e| {
+                matches!(e.shape(), scx_brep::EdgeShape::Curve { curve: scx_curve::Curve::Circle(c), .. }
+                    if c.frame().origin().x.abs() < 1e-9)
+            })
+            .unwrap();
+        let scx_brep::EdgeShape::Curve { interval, .. } = foot.shape() else {
+            panic!("a circle")
+        };
+        let mid = 0.5 * (interval.min() + interval.max());
+        let id = foot.id();
+        let two = with_cx(|cx| scx_local::split_edge(&b, id, mid, cx).unwrap().done.body);
+        pegs.push((two, seam));
+    }
+    for proofs in MODES {
+        let orders = |b: &Brep| {
+            let [x, y] = [[BACK, 0.0, 5.0], [0.0, BACK, 3.0]].map(|p| edge_at(b, p));
+            [vec![x], vec![x, y], vec![y, x]]
+        };
+        let bare = orders(&part)
+            .map(|picks| vol(&blended(&part, &picks, (Kind::Chamfer, s), proofs).unwrap()));
+        let mut both: [Vec<Option<f64>>; 2] = [Vec::new(), Vec::new()];
+        for (b, seam) in &pegs {
+            for (k, picks) in orders(b).into_iter().enumerate() {
+                let what = format!("seam {seam}, picks {k}, {proofs:?}");
+                let made = blended(b, &picks, (Kind::Chamfer, s), proofs);
+                if k == 0 {
+                    let o = made.unwrap_or_else(|e| panic!("{what}: {e:.300}"));
+                    sound(&what, &o);
+                    let want = bare[0] + more;
+                    assert!(
+                        (vol(&o) - want).abs() < 1e-6,
+                        "{what}: {} for {want}",
+                        vol(&o)
+                    );
+                } else {
+                    both[k - 1].push(made.ok().map(|o| {
+                        sound(&what, &o);
+                        vol(&o)
+                    }));
+                }
+            }
+        }
+        // its own edge's chamfer leaves the column under the foot, less what the other takes of it
+        let n = 40_000;
+        let t = fmath::tan(PI / 8.0);
+        let under: f64 = (0..n)
+            .map(|i| {
+                let u = 0.45 * (2.0 * (f64::from(i) + 0.5) / f64::from(n) - 1.0);
+                let y = 3.4 + u;
+                let deep = (s + BACK - y) * t - (s + BACK - y / t).max(0.0);
+                2.0 * (0.45 * 0.45 - u * u).sqrt() * deep.max(0.0) * 0.9 / f64::from(n)
+            })
+            .sum();
+        let want = bare[1] + more + under;
+        assert!(
+            both.iter().flatten().any(Option::is_some),
+            "{proofs:?}: refused in both orders"
+        );
+        for (v, order) in both.iter().flat_map(|o| o.iter().map(move |v| (v, o))) {
+            assert_eq!(v.is_some(), order[0].is_some(), "{proofs:?}: {both:?}");
+            assert!(
+                v.is_none_or(|v| (v - want).abs() < 1e-4),
+                "{want}: {both:?}"
+            );
+        }
+    }
+}
+
+/// A low boss on that wall just past the chamfer, in the box round the cut and not in the cut, changes
+/// nothing of it: neither beside a pocket and a peg whose foot is rounded, which the chamfer meets, nor
+/// alone.
+#[test]
+fn a_boss_beside_the_cut_changes_none_of_it() {
+    let s = 5.4;
+    let part = HERE.part();
+    let rounded = {
+        let b = union(
+            &part,
+            &HERE.pin([0.0, 3.3, 5.0], [-1.0, 0.0, 0.0], [0.5, 2.0, 0.0]),
+        );
+        let foot = edge_at(&b, [0.0, 3.3, 5.5]);
+        blended(&b, &[foot], (Kind::Round, 0.2), Proofs::Prove).unwrap()
+    };
+    let pocket = cut(&part, &HERE.block([-1.0, 3.0, 5.0], [3.0, 0.6, 0.8]));
+    // the cut goes on past the wall to y = 3.2723 + 0.4142 d at a distance d from it
+    let far = HERE.block([-0.2, 3.6, 9.0], [0.2, 0.8, 0.8]);
+    let mut built = 0;
+    for proofs in MODES {
+        for (b, what) in [
+            (&part, "alone"),
+            (&pocket, "a pocket"),
+            (&rounded, "a rounded foot"),
+        ] {
+            let one = |b: &Brep| {
+                let edge = edge_at(b, [BACK, 0.0, 3.0]);
+                blended(b, &[edge], (Kind::Chamfer, s), proofs)
+            };
+            let (before, after) = (one(b), one(&union(b, &far)));
+            match (before, after) {
+                (Ok(before), Ok(after)) => {
+                    built += 1;
+                    sound(what, &after);
+                    let more = vol(&after) - vol(&before);
+                    assert!((more - 0.128).abs() < 1e-7, "{what}, {proofs:?}: {more}");
+                }
+                (Err(_), Err(_)) => {}
+                (before, after) => panic!(
+                    "{what}, {proofs:?}: {:?} and {:?}",
+                    before.map(|b| vol(&b)),
+                    after.map(|b| vol(&b))
+                ),
+            }
+        }
+    }
+    assert!(built >= 4, "{built}");
+}
+
+/// A bridge from the strip to the wall past it or to the part's end, both strip edges rounded wider than
+/// the strip. It is still held there, so it is not said to have lost its support: the round would go
+/// through its foot, and it is refused as in the way. The same foot alone is refused by name, and the leg
+/// on the end alone stays whole over the round.
+#[test]
+fn a_bridge_from_the_strip_is_in_the_way_and_not_loose() {
+    // boxes in the strip's frame: along it, up, and out of it
+    let on_strip = |[u, z, d]: [f64; 3], size: [f64; 3]| {
+        let (q, m) = (FRAC_1_SQRT_2, 0.5 * BACK);
+        let at = frame(
+            [m + (u - d) * q, m - (u + d) * q, z],
+            [-q, -q, 0.0],
+            [q, -q, 0.0],
+        );
+        let [w, h, l] = size;
+        crate::sc::extrude_in(
+            &at,
+            polygon(&[[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]),
+            Vec::new(),
+            0.0,
+            l,
+        )
+    };
+    let foot = union(&HERE.part(), &on_strip([-0.4, 6.0, 0.0], [0.8, 0.8, 4.0]));
+    let over = union(&foot, &on_strip([-0.4, 6.0, 3.0], [12.0, 0.8, 1.0]));
+    let to_wall = union(&over, &on_strip([11.0, 6.0, -11.0], [0.5, 0.8, 15.0]));
+    let leg = on_strip([-0.4, 12.0, -9.0], [0.8, 2.0, 13.0]);
+    let up = union(&foot, &on_strip([-0.4, 6.0, 3.0], [0.8, 8.0, 1.0]));
+    let to_end = union(&up, &leg);
+    let on_end = union(&HERE.part(), &leg);
+    let plain = HERE.part();
+    for proofs in MODES {
+        for size in [5.0, 6.0, 8.0] {
+            let what = format!("{size}, {proofs:?}");
+            let run = |b: &Brep| blended(b, &HERE.strip(b), (Kind::Round, size), proofs);
+            let (_, feature) = named(run(&foot), &what);
+            assert_eq!(
+                feature.len(),
+                5,
+                "{what}: the foot's four sides and its end"
+            );
+            for bridge in [&to_wall, &to_end] {
+                let why = run(bridge).map(|o| vol(&o));
+                assert!(
+                    matches!(why, Err(InsertError::InTheWay { .. })),
+                    "{what}: {why:?}"
+                );
+            }
+            let o = run(&on_end).unwrap();
+            sound(&what, &o);
+            let more = vol(&o) - vol(&run(&plain).unwrap());
+            assert!((more - 20.8).abs() < 1e-6, "{what}: {more}");
+        }
+    }
+}
+
 /// A solid that was loose before the blend is none of its features.
 #[test]
 fn a_solid_that_was_loose_before_stays() {

@@ -3919,7 +3919,8 @@ fn placed_whole(
     done.done.report.work += crate::gap_under::refused(body, asks, opts, &done, spent, cx)?;
     done.corners = made_corner::as_asked(body, asks, done.corners, cx)?;
     // a boss left loose, all it stands on taken (row `PF8065`)
-    done.done.report.work += crate::came_apart::refused(body, asks, &done, cx)?;
+    let spent = cx.scratch.charged().saturating_sub(before);
+    done.done.report.work += crate::came_apart::refused(body, asks, &done, spent, cx)?;
     // a cavity or a loose solid the blend took or filled whole (row `PF7378`)
     done.done.report.work += crate::nested::placed(body, &done, cx)?;
     // an end asked to go straight on from a face that follows it instead says so on its edge
