@@ -2830,7 +2830,6 @@ pub(crate) fn rims_meet(
         || !asks
             .iter()
             .all(|a| a.section == Section::Circle && matches!(a.size, Size::Radius(_)))
-        || (count == 2 && matches!(asks, [a, b] if a.size == b.size))
     {
         return Ok(false);
     }
@@ -3885,7 +3884,10 @@ fn prepare(
             pieces.push((i, j, piece));
         }
     }
-    let tools = tools_of(&rounds, (regions, sections), pieces, tol, budget, cx)?;
+    let mut tools = tools_of(&rounds, (regions, sections), pieces, tol, budget, cx)?;
+    if !fill && shallower_second(body, &rounds, gap, cx) {
+        tools.reverse();
+    }
     let walls = ends_cuts.iter().flatten().flatten();
     let tips = walls
         .filter_map(|c| c.end_wall)
@@ -3964,6 +3966,29 @@ impl Tool {
         }
         owned
     }
+}
+
+/// Whether `rounds` are two crossing whole rims on one flat (#649) of which the deeper would be cut
+/// first. The shallower cut goes first: it leaves the other cylinder intact at the deeper round's wall
+/// contact. The deeper cut first can split the opposite wall below the shallow round and leave a short
+/// span beside its seam for the second Boolean to follow. Only the tools change order. Each still
+/// names its own round in the plan.
+///
+/// Under Sample only. Where proofs run the two cuts stay in plan order: what stops them there is two
+/// tori that nearly touch, not proved apart or crossing, and either order builds some sizes the other
+/// refuses.
+fn shallower_second(body: &Brep, rounds: &[Round], gap: f64, cx: &Cx<'_>) -> bool {
+    let [a, b] = rounds else {
+        return false;
+    };
+    let (Some((_, r)), Some((_, s))) = (a.circle, b.circle) else {
+        return false;
+    };
+    cx.samples()
+        && r > s
+        && a.faces
+            .iter()
+            .any(|&face| b.faces.contains(&face) && returning_pair(body, [a, b], None, face, gap))
 }
 
 /// The [`Tool`]s of the regions and corner pieces, in plan order of each one's first round:
@@ -4446,7 +4471,7 @@ fn taken(
         overflow: Box::new(overflow),
         why,
     };
-    // the Booleans, in plan order, their changes composed into one edit of `body`
+    // the Booleans, in tool order, their changes composed into one edit of `body`
     // (step `i`'s region is the composed edit's operand `i + 1`)
     let mut at = body.clone();
     let mut changes: Option<Changes> = None;

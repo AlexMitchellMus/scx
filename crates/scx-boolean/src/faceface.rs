@@ -51,7 +51,7 @@ use scx_bodyq::BodyqError;
 use scx_brep::{
     Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId,
 };
-use scx_curve::circle_gap::{arc_gap, circle_on_arc, ellipse_on_arc};
+use scx_curve::circle_gap::{arc_gap, circle_on_arc, ellipse_on_arc, piece_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
@@ -17770,7 +17770,8 @@ fn on_edge(
 /// the arc is within its sagitta of its chord (`PT18b`: a cap circle grazing a box side a
 /// hair inside its tangent, where the window opens past the corner the merge holds). A circle
 /// also holds on a circular boundary edge whose arc it stays within coincidence of over the
-/// whole gap ([`circle_on_arc`], `PF2233`), and so does an ellipse ([`ellipse_on_arc`], PF6779). On a closed curve the point beyond may be a period
+/// whole gap ([`circle_on_arc`], `PF2233`), and so does an ellipse
+/// ([`ellipse_on_arc`], PF6779) and any other curve by its hull ([`piece_on_arc`]). On a closed curve the point beyond may be a period
 /// on or back. A piece open at both ends has each end carried so, to two different points.
 /// `None` for any other edge, or no such point.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
@@ -17868,20 +17869,23 @@ fn bridged(
     })
 }
 
-/// Whether a circle or an ellipse over `t` is within `reach` of `rim` over `interval`; `false` for any
-/// other curve.
-fn conic_on_arc(
+/// Whether `curve` over `t` is within `reach` of `rim` over `interval`: a conic by its own bound, any
+/// other curve by its hull, which is charged piece by piece: a spent budget or a stop is an error here,
+/// never a gap that is off the arc.
+pub(crate) fn gap_on_arc(
     curve: &Curve,
     t: Extent1d,
     rim: &scx_curve::Circle,
     interval: Extent1d,
     reach: f64,
-) -> bool {
-    match curve {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    Ok(match curve {
         Curve::Circle(c) => circle_on_arc(c, t, rim, interval, reach),
         Curve::Ellipse(e) => ellipse_on_arc(e, t, rim, interval, reach),
-        _ => false,
-    }
+        _ => piece_on_arc(curve, t, rim, interval, reach, budget, stop).map_err(enclosed::ended)?,
+    })
 }
 
 /// Whether the gap of `curve` from its open end `open` to the cut at `at` (the merged point
@@ -17930,33 +17934,38 @@ fn gap_on_edge(
     // the edge's coincidence as below.
     // An ellipse too, by [`ellipse_on_arc`] (PF6779: a pocket's leaning side cuts a hole's wall in
     // one, and at the hole's rim runs 4e-6 inside the point the two are merged at).
-    if let (Curve::Circle(_) | Curve::Ellipse(_), Some(gap)) = (curve, gap) {
+    // Any other curve but a line by its hull, [`piece_on_arc`], charged for each edge it is read against (#649: the edge a round's torus cuts a
+    // bore's wall in, stored 5e-6 off the wall, meets the foot of another round's cut at a shallow
+    // angle: the window closes on the foot, the merged point a hair past it).
+    if let (false, Some(gap)) = (matches!(curve, Curve::Line(_)), gap) {
         let size = |x: Point3| x.x.abs().max(x.y.abs()).max(x.z.abs());
-        let arc = first.iter().any(|&e| {
-            (second.contains(&e) || holds(e))
-                && body.edge(e).is_some_and(|ed| {
-                    let EdgeShape::Curve {
-                        curve: Curve::Circle(rim),
-                        interval,
-                    } = ed.shape()
-                    else {
-                        return false;
-                    };
-                    let far = size(curve.point(open))
-                        .max(size(curve.point(at)))
-                        .max(size(rim.frame().origin()) + rim.radius().mm());
-                    let reach = coincidence_reach_3d(
-                        ops.a.resolution(),
-                        recorded(ed.accuracy()).unwrap_or(Accuracy::ZERO),
-                        acc.unwrap_or(Accuracy::ZERO),
-                        far,
-                    )
-                    .mm();
-                    conic_on_arc(curve, gap, rim, *interval, reach)
-                })
-        });
-        if arc {
-            return Ok(true);
+        for &e in &first {
+            if !(second.contains(&e) || holds(e)) {
+                continue;
+            }
+            let Some(ed) = body.edge(e) else {
+                continue;
+            };
+            let EdgeShape::Curve {
+                curve: Curve::Circle(rim),
+                interval,
+            } = ed.shape()
+            else {
+                continue;
+            };
+            let far = size(curve.point(open))
+                .max(size(curve.point(at)))
+                .max(size(rim.frame().origin()) + rim.radius().mm());
+            let reach = coincidence_reach_3d(
+                ops.a.resolution(),
+                recorded(ed.accuracy()).unwrap_or(Accuracy::ZERO),
+                acc.unwrap_or(Accuracy::ZERO),
+                far,
+            )
+            .mm();
+            if gap_on_arc(curve, gap, rim, *interval, reach, budget, stop)? {
+                return Ok(true);
+            }
         }
     }
     let straight: Vec<EdgeId> = first
