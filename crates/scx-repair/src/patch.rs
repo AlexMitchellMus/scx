@@ -452,7 +452,8 @@ pub fn patch_holes(
 /// plane. What else the body holds stays, and where some of it stands in the way of the patch, a sheet or
 /// a solid in a hole that was open, it is [`PatchCause::Obstructed`]. A face that stood on the sheet
 /// without being joined to it may go on standing there. It is refused where it also meets a hole, the rim
-/// of the hole included, or has a vertex in common with the sheet that is not on the outline.
+/// of the hole included, or has a vertex in common with the sheet that is not on the outline. A vertex
+/// also on the picked outline stays on the patch and may still hold the old contact.
 ///
 /// Through points, or crowned at G1 or G2, such a loop is still taken as a hole. So is one of several rims whose side is not proved, and the
 /// patch can then cover the sheet a second time.
