@@ -382,7 +382,7 @@ fn rows_are_compared_no_further_than_they_are_paid_for() {
 
 /// A rim in many edges on one curve costs a little more than in one, and each copy of the curve
 /// costs the reading of its knots and poles, whether the wall is cleared or not. A short grant
-/// clears nothing, and a stop set before ends it with nothing paid.
+/// clears nothing that it can't pay, and a stop set before ends it with nothing paid.
 #[test]
 fn a_rim_in_many_edges_pays_for_each_copy_of_its_curve() {
     let (band, weights) = round();
@@ -416,8 +416,11 @@ fn a_rim_in_many_edges_pays_for_each_copy_of_its_curve() {
                 let (clear, all) = ask(Budget::unlimited(), &Stop::new());
                 assert_eq!(clear, low, "{n} {copied} {across:?}");
                 for limit in (0..20).chain((0..all).step_by(97)).chain([all - 1]) {
-                    let (clear, _) = ask(Budget::new(limit), &Stop::new());
-                    assert!(!clear, "{limit} of {all}");
+                    // a trim's bound is first tried on a share of what is left (`gaps::compose`), so a
+                    // little under the full price it can be cleared for less, without that trial
+                    let (clear, used) = ask(Budget::new(limit), &Stop::new());
+                    let near = all - limit <= BLOCK as u64 && used <= limit;
+                    assert!(!clear || near, "{used} for {limit} of {all}");
                 }
                 let stop = Stop::new();
                 stop.set();
