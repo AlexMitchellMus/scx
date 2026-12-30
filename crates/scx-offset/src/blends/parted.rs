@@ -17,6 +17,7 @@
 //! no one record, and faces at one height that no edge joins: the faces beside a slot are two
 //! supports, not one.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done};
@@ -188,16 +189,24 @@ fn one_surface(
         .all(|x| x.is_some_and(|x| apart(a, b, &x, res) <= res.zone().mm()))
 }
 
+/// A piece, its [`heights`], and by what it is put in order where they agree: its record's [`key`] and
+/// the ends of its box.
+type Ranked<'b> = (Face<'b>, [f64; 8], Option<[f64; 12]>, [Point3; 2]);
+
 /// The pieces of one support, each with its box.
 struct Pieces<'b> {
     faces: BTreeMap<FaceId, Boxed<'b>>,
 }
 
 impl Pieces<'_> {
-    /// The one of `along` that the round is made on: of the pieces along it the one with the
-    /// greatest [`heights`] at the first corner of the box about all the pieces where they differ. It hangs on where
-    /// the pieces lie, not on their ids nor on their frames. Heights within a thousandth of what one
-    /// surface may differ by are equal: that is their rounding.
+    /// The one of `along` that the round is made on, from where the pieces lie and not from their ids.
+    ///
+    /// The [`heights`] at the corners of the box about all the pieces are gone through in turn: at each
+    /// stay the pieces no lower than the greatest of those left by more than a thousandth of what one
+    /// surface may differ by, the rounding of a record in another frame. So the winner is not found by
+    /// pairs, which can beat each other in a ring. Those left lie as good as together, and the greatest
+    /// is taken by [`key`]. Pieces with no such key stand behind those with one; `None` where none has
+    /// one and they lie on more than one record. Pieces of one record in one box are told apart by id.
     fn stands(
         &self,
         body: &Brep,
@@ -211,22 +220,57 @@ impl Pieces<'_> {
             .filter_map(|x| x.1)
             .reduce(Extent3d::union);
         let same = alike(body).map_or(0.0, |r| r.zone().mm() / 1e3);
-        let mut best: Option<(FaceId, [f64; 8])> = None;
-        for (&f, (face, _)) in self.faces.iter().filter(|(f, _)| along.contains(f)) {
+        let mut left: Vec<Ranked<'_>> = Vec::new();
+        for &(face, own) in along.iter().filter_map(|f| self.faces.get(f)) {
             step(balance, cx)?;
-            let high = over.map_or([0.0; 8], |over| heights(*face, &over));
-            let higher = best.is_none_or(|(_, than)| {
-                let by = high.iter().zip(&than).map(|(h, t)| h - t);
-                by.into_iter()
-                    .find(|d| d.abs() > same)
-                    .is_some_and(|d| d > 0.0)
-            });
-            if higher {
-                best = Some((f, high));
+            let high = over.map_or([0.0; 8], |over| heights(face, &over));
+            let own = own.map_or([Point3::ORIGIN; 2], |b| [b.min(), b.max()]);
+            left.push((face, high, key(face.surface()), own));
+        }
+        if left.iter().any(|x| x.2.is_some()) {
+            left.retain(|x| x.2.is_some());
+        } else if let Some((first, ..)) = left.first() {
+            for (face, ..) in &left {
+                poles(face.surface(), balance, cx)?;
+                if face.surface() != first.surface() {
+                    return Ok(None);
+                }
             }
         }
-        Ok(best.map(|(f, _)| f))
+        for k in 0..8 {
+            let at = |h: &[f64; 8]| h.get(k).copied().unwrap_or(0.0);
+            let most = left.iter().map(|x| at(&x.1)).fold(f64::MIN, f64::max);
+            left.retain(|x| at(&x.1) >= most - same);
+        }
+        let ranked = left.iter().map(|(face, high, record, own)| {
+            let mut by = high.to_vec();
+            by.extend(record.iter().flatten());
+            by.extend(own.iter().flat_map(|p| [p.x, p.y, p.z]));
+            (face.id(), by)
+        });
+        let one = ranked.max_by(|(_, a), (_, b)| {
+            let by = a.iter().zip(b).map(|(a, b)| a.total_cmp(b));
+            by.fold(Ordering::Equal, Ordering::then)
+        });
+        Ok(one.map(|(f, _)| f))
     }
+}
+
+/// The numbers of a plane's, a cylinder's or a cone's record, by which two of them are put in order; `None`
+/// for another surface.
+fn key(s: &Surface) -> Option<[f64; 12]> {
+    let (f, size) = match s {
+        Surface::Plane(p) => (p.frame(), [0.0; 3]),
+        Surface::Cylinder(c) => (c.frame(), [c.radius().mm(), 0.0, c.sense().sign()]),
+        Surface::Cone(c) => (
+            c.frame(),
+            [c.radius().mm(), c.half_angle(), c.sense().sign()],
+        ),
+        _ => return None,
+    };
+    let (o, z, x) = (f.origin(), f.z().as_vec(), f.x().as_vec());
+    let [a, b, c] = size;
+    Some([o.x, o.y, o.z, z.x, z.y, z.z, x.x, x.y, x.z, a, b, c])
 }
 
 /// A number for each corner of `over` by which faces on nearly one surface are told apart: how far a flat
@@ -361,7 +405,10 @@ pub(super) fn supports(
             return Ok(None);
         };
         left.retain(|g| !all.faces.contains_key(g));
-        on.push(all.stands(body, along, &mut balance, cx)?.unwrap_or(f));
+        let Some(one) = all.stands(body, along, &mut balance, cx)? else {
+            return Ok(None);
+        };
+        on.push(one);
     }
     Ok(on.try_into().ok())
 }

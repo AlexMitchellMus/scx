@@ -1113,6 +1113,52 @@ fn the_frame_of_a_piece_makes_no_difference() {
     none(&bad);
 }
 
+/// Three pieces of the lid turned by a third of a hair each and lifted by 1e-9 mm each: by pairs, the
+/// first stood over the second, the second over the third and the third over the first, and the new
+/// round was the one of whichever had the lowest id. It is one round now, to the bit.
+#[test]
+fn three_pieces_that_beat_each_other_in_a_ring_give_one_round() {
+    let x = [1.0, 0.0, 0.0];
+    let b = split(&whole(), LID, [13.0, 0.0, 0.0], x);
+    let b = split(&b, LID, [26.0, 0.0, 0.0], x);
+    let round = face_at(&b, ROUND);
+    let mut lid = [6.0, 20.0, 33.0].map(|x| face_at(&b, [x, 20.0, 20.0]));
+    lid.sort_unstable();
+    let doc = Document::default();
+    for h in [0.0, 1e-7, 1.8e-7] {
+        let mut draft = b.edit();
+        for (f, k) in lid.into_iter().zip([0.0, 1.0, 2.0]) {
+            let about = Point3::new(0.0, 3.0, 20.0);
+            let turn = Affine::rotation(about, Vec3::X, h * (1.0 - k) / 27.0).unwrap();
+            let map = Affine::translation(Vec3::Z * (1e-9 * k)) * turn;
+            let s = b.face(f).unwrap().surface();
+            let (new, _) = s.transformed(&map).unwrap();
+            draft.edit_face(f, |r| r.surface = new).unwrap();
+        }
+        let laid = draft.finish(&doc).map_err(|e| e.cause).unwrap().0;
+        let sound = with_cx(|cx| scx_check::check(&laid, cx, Scope::Full).unwrap());
+        assert!(sound.is_clean(), "{h:e}: {sound:?}");
+        let [p, q, r] = lid;
+        let numbered = [
+            laid.clone(),
+            exchanged(&laid, p, r),
+            exchanged(&laid, q, r),
+            exchanged(&laid, p, q),
+            exchanged(&exchanged(&laid, p, q), q, r),
+            exchanged(&exchanged(&laid, p, r), q, r),
+        ];
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let made = numbered.each_ref().map(|b| {
+                let made = offset(b, &[(round, 1.0)], proofs).unwrap().body;
+                let found = wrong(&made, left(0.0, 0.0, 2.0));
+                assert_eq!(found, None, "{h:e} {proofs:?}");
+                made.face(round).unwrap().surface().clone()
+            });
+            assert!(made.iter().all(|s| *s == made[0]), "{h:e}: {made:?}");
+        }
+    }
+}
+
 /// A round whose rail on the lid is in 200 pieces, a relief beside the last of them. The proofs of its
 /// rails are on one allowance: short of what they take together it says so, and never that the round is
 /// none.
