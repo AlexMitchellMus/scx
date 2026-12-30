@@ -6806,14 +6806,16 @@ fn spline_round_a_ring(r: f64, lean: f64, tube: f64, knots: u32) -> (Curve, Exte
 #[test]
 fn a_torus_search_that_far_ends_early_is_fars_alone() {
     let aim = Aim::Width(1e-6);
-    for (r, lean, tube, knots) in [
-        (300.0, 0.05, 0.02, 0),
-        (4.0, 1.5, 0.02, 400),
-        (3.0, 0.05, 0.2, 0),
+    // The last runs along the inner line of a thick tube, for more work than a thin one may take.
+    for (r, lean, tube, knots, long) in [
+        (300.0, 0.05, 0.02, 0, false),
+        (4.0, 1.5, 0.02, 400, false),
+        (2.8, 0.0, 0.2, 0, true),
     ] {
         let (c, o, s) = spline_round_a_ring(r, lean, tube, knots);
         let case = format!("circle {r}, lean {lean}, tube {tube}, {knots} knots");
         let far = by_one_bound(&c, &o, &s, aim);
+        assert_eq!(far.1 > 2 * FAR_FIRST, long, "{case}: {}", far.1);
         let mut budget = Budget::new(100_000);
         let got = curve_surface_gap(&c, &o, &s, aim, &mut budget, &Stop::new());
         assert_eq!((got, budget.used()), far, "{case}");

@@ -1878,7 +1878,8 @@ enum Kind {
 const FAR_FIRST: u64 = 1280;
 
 /// The share of a torus's major radius up to which its tube is thin: only a thin tube is searched
-/// again by both bounds, as `near` saves less on a thicker one than the first search costs.
+/// again by both bounds. A measured choice: on a tube of a fifteenth `near` saves little more than
+/// the first search costs.
 const THIN: f64 = 0.0625;
 
 /// The square of the distance from the middle of a torus's tube: what `far`, `q - 2 R rho + R^2`,
