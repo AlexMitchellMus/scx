@@ -183,38 +183,48 @@ fn short(body: &Brep, id: EdgeId, by: [f64; 2], (mm, basis): (f64, Basis), ends:
     d.finish(&Document::default()).unwrap().0
 }
 
-fn loose(list: &[Finding], id: EdgeId) -> usize {
+/// How many findings name the edge's record: a bridge, or, past the limit, the width.
+fn records(list: &[Finding], id: EdgeId) -> usize {
     (list.iter())
-        .filter(|f| matches!(f, Finding::LooseEdge { edge, .. } if *edge == id))
+        .filter(|f| match f {
+            Finding::LooseEdge { edge, .. } | Finding::WideEdge { edge, .. } => *edge == id,
+            _ => false,
+        })
         .count()
 }
 
-/// An edge that ends 0.0004 mm short of its vertex, at either end, was no fault while an importer stated its
-/// record or while the vertex's record reached over the gap. Once the step takes that away the fault is new.
+/// An edge that ends 0.0004 mm short of its vertex, at either end, has no fault there while an importer stated
+/// its record or while the vertex's record reaches over the gap. Once the step takes that away the fault is new,
+/// also in an edge that was too wide before, whose one finding names the width alone.
 #[test]
-fn an_end_that_was_bridged_otherwise_before_is_a_new_loose_edge() {
+fn an_end_that_was_bridged_otherwise_before_is_a_new_fault() {
     let whole = plain();
     let id = whole.edges().next().unwrap().id();
-    for by in [[4e-4, 0.0], [0.0, 4e-4]] {
-        let bare = |basis| short(&whole, id, by, (1e-3, basis), [0.0; 2]);
+    let own = |now: &Brep, was: &Brep| {
+        let found = step(now, was);
+        let parts = (records(&found.list, id), records(&found.carried, id));
+        assert!(parts == (1, 0) || parts == (0, 1), "{found:?}");
+        parts.0 == 1
+    };
+    for (mm, by) in [1e-3, 0.015]
+        .into_iter()
+        .flat_map(|mm| [(mm, [4e-4, 0.0]), (mm, [0.0, 4e-4])])
+    {
         let held = by.map(|b| if b > 0.0 { 5e-4 } else { 0.0 });
-        let reached = short(&whole, id, by, (1e-3, Basis::Measured), held);
-        let now = bare(Basis::Measured);
-        for was in [bare(Basis::Stated), reached] {
-            assert_eq!(loose(&step(&was, &whole).list, id), 0);
-            let found = step(&now, &was);
-            assert_eq!((loose(&found.list, id), found.carried.len()), (1, 0));
-        }
-        // the same fault before is an old one
-        let found = step(&now, &now.clone());
-        assert_eq!((found.list.len(), loose(&found.carried, id)), (0, 1));
+        let made = |by, basis, ends| short(&whole, id, by, (mm, basis), ends);
+        let now = made(by, Basis::Measured, [0.0; 2]);
+        // the same fault before, a vertex's record that reached, an importer's, and an edge that ran to its ends
+        assert!(!own(&now, &now.clone()), "{mm} {by:?}");
+        assert!(own(&now, &made(by, Basis::Measured, held)), "{mm} {by:?}");
+        assert!(own(&now, &made(by, Basis::Stated, [0.0; 2])), "{mm} {by:?}");
+        let full = made([0.0; 2], Basis::Measured, [0.0; 2]);
+        assert!(own(&now, &full), "{mm} {by:?}");
         // the other end's fault does not answer for it
-        let both = short(&whole, id, [4e-4; 2], (1e-3, Basis::Measured), [0.0; 2]);
-        let other = by.map(|b| if b > 0.0 { 5e-4 } else { 0.0 });
-        let one = short(&whole, id, [4e-4; 2], (1e-3, Basis::Measured), other);
-        assert_eq!(loose(&step(&one, &whole).list, id), 1);
-        let found = step(&both, &one);
-        assert_eq!((loose(&found.list, id), found.carried.len()), (1, 0));
+        let both = made([4e-4; 2], Basis::Measured, [0.0; 2]);
+        assert!(
+            own(&both, &made([4e-4; 2], Basis::Measured, held)),
+            "{mm} {by:?}"
+        );
     }
 }
 

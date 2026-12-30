@@ -10,9 +10,10 @@
 //!
 //! - **a wide or loose edge**: an edge of the base that has the finding itself ([`wide_edge`], with its
 //!   record, basis and ends), recorded as wide or wider, on the same curve over the same stretch or a longer
-//!   one, between faces on the same surfaces. Each end is asked alone ([`Piece::end_held`]): an end that is
-//!   bridged now is the base's own and was bridged there; an end the step made stands [`Piece::beside`] its
-//!   vertex. One end never answers for the other;
+//!   one, between faces on the same surfaces. Each end is asked alone ([`Piece::end_held`]), whichever
+//!   finding the edge has: an end only its record bridges now ([`end_loose`]) is the base's own and was so
+//!   bridged there; an end the step made stands [`Piece::beside`] its vertex. One end never answers for the
+//!   other;
 //! - **a wide vertex**: a vertex of the base at the same point that has the finding itself, recorded as wide
 //!   or wider, where every edge that ends at it now is such a piece of one that ended there;
 //! - **a curve's shape**: an edge of the base on the same curve, read with its own faces and its own ends
@@ -40,7 +41,7 @@ use scx_nurbs::Approach;
 use crate::curves::{self, section::Sections};
 use crate::error::CheckError;
 use crate::findings::Finding;
-use crate::gaps::{EdgeEnd, end_bridged, wide_edge, wide_vertex};
+use crate::gaps::{EdgeEnd, end_loose, wide_edge, wide_vertex};
 
 /// Why a question about the base has no answer.
 enum Halt {
@@ -69,17 +70,23 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// The first of `all` that `is`, a unit for each looked at, [`BLOCK`] at a time.
+    /// The first of `all` that `is`, a unit for each of the `slots` of the table they stand in, holes too,
+    /// before the first is looked at. The stop is asked at each [`BLOCK`] of either.
     fn find<T: Copy>(
         &mut self,
-        all: impl ExactSizeIterator<Item = T>,
+        slots: usize,
+        all: impl Iterator<Item = T>,
         mut is: impl FnMut(T, &mut Self) -> Result<bool, Halt>,
     ) -> Result<Option<T>, Halt> {
-        let mut left = all.len();
+        let mut left = slots;
+        while left > 0 {
+            let block = left.min(BLOCK);
+            self.pay(block)?;
+            left -= block;
+        }
         for (i, one) in all.enumerate() {
             if i % BLOCK == 0 {
-                self.pay(left.min(BLOCK))?;
-                left = left.saturating_sub(BLOCK);
+                self.pay(0)?;
             }
             if is(one, self)? {
                 return Ok(Some(one));
@@ -151,7 +158,6 @@ impl<'a> Old<'a> {
             return Ok(false);
         };
         let kind = core::mem::discriminant(&found);
-        let loose = matches!(found, Finding::LooseEdge { .. });
         self.edge_that(id, &mut work, |was, work| {
             let Some(piece) = Piece::of(now, was) else {
                 return Ok(false);
@@ -159,8 +165,8 @@ impl<'a> Old<'a> {
             let zone = res.zone().mm();
             Ok(no_wider(now.accuracy(), was.accuracy())
                 && wide_edge(was, res).is_some_and(|w| core::mem::discriminant(&w) == kind)
-                && piece.end_held(EdgeEnd::Start, loose, self.base, zone)
-                && piece.end_held(EdgeEnd::End, loose, self.base, zone)
+                && piece.end_held(EdgeEnd::Start, self.base, zone)
+                && piece.end_held(EdgeEnd::End, self.base, zone)
                 && same_curve(now, was, work)?
                 && between_same(body, now, self.base, was, work)?)
         })
@@ -189,7 +195,9 @@ impl<'a> Old<'a> {
         work.pay(1)?;
         let was = match self.base.vertex(id).filter(|&v| alike(v)) {
             Some(v) => Some(v),
-            None => work.find(self.base.vertices(), |v, _| Ok(alike(v)))?,
+            None => work.find(self.base.vertex_slots(), self.base.vertices(), |v, _| {
+                Ok(alike(v))
+            })?,
         };
         let Some(was) = was else {
             return Ok(false);
@@ -284,7 +292,9 @@ impl<'a> Old<'a> {
         {
             return Ok(Some(was));
         }
-        work.find(self.base.edges(), |was, work| is(was, work))
+        work.find(self.base.edge_slots(), self.base.edges(), |was, work| {
+            is(was, work)
+        })
     }
 }
 
@@ -383,11 +393,11 @@ impl<'n, 'w> Piece<'n, 'w> {
     }
 
     /// Whether what the end shows now is no fault of the step's: the base's own end, or
-    /// [`beside`](Self::beside) its vertex. In a `loose` edge an end that is bridged is the fault itself, and
-    /// is the base's own that was bridged there.
-    fn end_held(self, end: EdgeEnd, loose: bool, base: &Brep, zone: f64) -> bool {
-        if loose && end_bridged(self.now, end, zone) {
-            return self.own(end) && end_bridged(self.was, end, zone);
+    /// [`beside`](Self::beside) its vertex. An end that only the edge's record bridges is a fault itself,
+    /// also under a wide edge's finding, and is the base's own that was so bridged there.
+    fn end_held(self, end: EdgeEnd, base: &Brep, zone: f64) -> bool {
+        if end_loose(self.now, end, zone) {
+            return self.own(end) && end_loose(self.was, end, zone);
         }
         self.own(end) || self.beside(end, base, zone)
     }

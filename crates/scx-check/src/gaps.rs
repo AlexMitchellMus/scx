@@ -714,7 +714,7 @@ fn each_edge(
 /// vertex's past twice that (the pin's Test #82 with `GROWTH_PAST_RATIO`; from once to twice
 /// it the vertex is held by its clearance, [`crate::tube`]); and an edge's past the zone but
 /// short of the limit whose curve ends off its vertex past the zone, [`Finding::LooseEdge`]
-/// (`PF3406`, [`bridged`]: the pin has no such test, its tolerances being raised freely).
+/// (`PF3406`, [`end_bridged`]: the pin has no such test, its tolerances being raised freely).
 fn wide(body: &Brep, res: Resolution, out: &mut Found) {
     out.list
         .extend(body.vertices().filter_map(|v| wide_vertex(v, res)));
@@ -745,13 +745,23 @@ pub(crate) fn wide_edge(e: Edge<'_>, res: Resolution) -> Option<Finding> {
             limit: Length::from_mm(limit),
         });
     }
-    (accuracy.mm() > zone.mm() && constructed(e) && bridged(e, zone.mm())).then(|| {
-        Finding::LooseEdge {
+    [EdgeEnd::Start, EdgeEnd::End]
+        .into_iter()
+        .any(|end| end_loose(e, end, zone.mm()))
+        .then(|| Finding::LooseEdge {
             edge: e.id(),
             accuracy,
             zone,
-        }
-    })
+        })
+}
+
+/// Whether the record of `e`, its construction's and past the zone, is all that reaches from its curve to its
+/// vertex at `end` ([`end_bridged`]): the fault [`Finding::LooseEdge`] names, asked of the one end, also of an
+/// edge whose finding is another ([`Finding::WideEdge`] goes first).
+pub(crate) fn end_loose(e: Edge<'_>, end: EdgeEnd, zone: f64) -> bool {
+    e.accuracy().is_some_and(|r| r.acc.length().mm() > zone)
+        && constructed(e)
+        && end_bridged(e, end, zone)
 }
 
 /// Whether `e`'s record is its construction's, not an importer's statement: a `Stated`
@@ -763,19 +773,6 @@ fn constructed(e: Edge<'_>) -> bool {
         .is_some_and(|r| !matches!(r.basis, Basis::Stated))
 }
 
-/// Whether an end of the curve edge `e` stands off its vertex past the zone and the
-/// vertex's own record (with the rounding of the two points): a gap only the edge's own
-/// record reaches across (`PF3406`). An edge whose recorded accuracy is past the zone is
-/// legitimate where the record is its construction's bound (a blend traced to its
-/// tolerance, a section through nets, 09 §3); where its curve does not run to its vertex,
-/// the record is a raise covering that gap, which a constructed edge may not make (09 §6).
-/// Two curve points per edge past the zone.
-fn bridged(e: Edge<'_>, zone: f64) -> bool {
-    [EdgeEnd::Start, EdgeEnd::End]
-        .into_iter()
-        .any(|end| end_bridged(e, end, zone))
-}
-
 /// One end of an edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EdgeEnd {
@@ -783,8 +780,14 @@ pub(crate) enum EdgeEnd {
     End,
 }
 
-/// [`bridged`] of the one end `end`.
-pub(crate) fn end_bridged(e: Edge<'_>, end: EdgeEnd, zone: f64) -> bool {
+/// Whether the curve edge `e` stands off its vertex at `end` past the zone and the
+/// vertex's own record (with the rounding of the two points): a gap only the edge's own
+/// record reaches across (`PF3406`). An edge whose recorded accuracy is past the zone is
+/// legitimate where the record is its construction's bound (a blend traced to its
+/// tolerance, a section through nets, 09 §3); where its curve does not run to its vertex,
+/// the record is a raise covering that gap, which a constructed edge may not make (09 §6).
+/// One curve point.
+fn end_bridged(e: Edge<'_>, end: EdgeEnd, zone: f64) -> bool {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return false;
     };
