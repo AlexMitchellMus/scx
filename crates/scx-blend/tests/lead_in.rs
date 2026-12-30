@@ -15,9 +15,12 @@
 
 use std::f64::consts::{PI, TAU};
 
-use scx_blend::{BlendAsk, Blended, InsertError, PlanError, Size, SizeError, TraceError, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, InsertError, PlanError, Size, SizeError, TraceError, blend,
+    blend_ends, blend_step, classify, plan, plan_across_seams, plan_under, setbacks,
+};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{PlainCx, Proofs, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -352,5 +355,160 @@ fn a_circle_touched_is_asked_of_a_lead_in_only_and_above_zero() {
     }
     for size in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert_eq!(refused(size, section(1.0)).name(), "size_not_positive");
+    }
+}
+
+/// An ask of no edge is refused as it is for any other size, alone and beside one that has an edge,
+/// by every entry that reads the circle.
+#[test]
+fn a_circle_touched_on_no_edge_is_refused_by_name() {
+    let block = block();
+    let edge = edge_through(&block, Point3::new(20.0, 30.0, 20.0));
+    let doc = Document::default();
+    let opts = BlendOptions::default();
+    let ask = |edges: Vec<EdgeId>| BlendAsk {
+        edges,
+        size: Size::Touches(mm(2.0)),
+        section: section(1.0),
+    };
+    for (asks, nth) in [
+        (vec![ask(vec![])], 0),
+        (vec![ask(vec![edge]), ask(vec![])], 1),
+    ] {
+        let mut own = PlainCx::new();
+        let cx = &mut own.cx(&doc);
+        let blends = [
+            blend(&block, &asks, cx).map(drop),
+            blend_step(&block, &asks, &opts, cx).map(drop),
+        ];
+        let (mut budget, stop, tol) = (Budget::unlimited(), Stop::new(), doc.resolution().zone());
+        let plans = [
+            plan(&block, &asks, tol, &mut budget, &stop),
+            plan_under(&block, &asks, tol, &mut budget, &stop, Proofs::Prove.into()),
+            plan_across_seams(&block, &asks, tol, &mut budget, &stop),
+        ];
+        let plans = plans.map(|r| r.map(drop).map_err(InsertError::Plan));
+        for got in blends.into_iter().chain(plans) {
+            let Err(InsertError::Plan(PlanError::NoEdges { ask })) = got else {
+                panic!("{got:?}");
+            };
+            assert_eq!(ask, nth);
+        }
+        // it has no end, and those of the edge asked are read
+        let ends = blend_ends(&block, &asks, &opts, cx).unwrap();
+        assert_eq!(ends.len(), 2 * nth);
+    }
+}
+
+/// What is read of a corner of a plan is the same for the circle touched as for its ball.
+#[test]
+fn a_corner_is_read_the_same_by_the_circle_touched_and_by_its_ball() {
+    let block = block();
+    let meet = edges_where(&block, |p| {
+        [p.x, p.y, p.z].iter().filter(|x| x.abs() < 1e-9).count() == 2
+    });
+    assert_eq!(meet.len(), 3);
+    let ball = LeadIn::new(1.0).unwrap().ball(mm(1.5));
+    let doc = Document::default();
+    let opts = BlendOptions::default();
+    let read = |size: Size| {
+        let asks = [BlendAsk {
+            edges: meet.clone(),
+            size,
+            section: section(1.0),
+        }];
+        let (mut budget, stop, tol) = (Budget::unlimited(), Stop::new(), doc.resolution().zone());
+        let plan = plan(&block, &asks, tol, &mut budget, &stop).unwrap();
+        let corner = (plan.corners().iter())
+            .find(|c| c.blended().len() == 3)
+            .unwrap();
+        (
+            classify(&block, &plan, &asks, corner, &opts),
+            setbacks(&block, &plan, &asks, corner, &opts, &mut budget, &stop).unwrap(),
+        )
+    };
+    assert_eq!(read(Size::Touches(mm(1.5))), read(Size::Radius(ball)));
+}
+
+/// Beside a face that bends across the round a lead-in would miss its circle, and a large one would
+/// add to the part: it is refused by name, whatever size it is asked by, on the face itself and on
+/// its spline. The same edge takes the round of equal area.
+#[test]
+fn a_lead_in_beside_a_face_that_bends_across_it_is_refused_by_name() {
+    let doc = Document::default();
+    let bar = made::cylinder(&Frame::WORLD, mm(12.0), mm(14.0), &doc)
+        .unwrap()
+        .body;
+    // a flat along the bar, 6 from its axis
+    let corner = Frame::new(Point3::new(-20.0, -20.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let keep = made::block(&corner, [26.0, 40.0, 20.0].map(mm), &doc)
+        .unwrap()
+        .body;
+    let mut plain = PlainCx::new();
+    let flat = boolean(&bar, &keep, BooleanOp::Intersect, &mut plain.cx(&doc))
+        .unwrap()
+        .body;
+    // the bar cut on a slant
+    let up = Vec3::new(0.5, 0.0, 1.0);
+    let slant = Frame::new(Point3::new(0.0, 0.0, 7.0), up, Vec3::new(1.0, 0.0, -0.5)).unwrap();
+    let low = slant.to_world(Point3::new(-40.0, -40.0, 0.0));
+    let slant = Frame::new(low, up, Vec3::new(1.0, 0.0, -0.5)).unwrap();
+    let off = made::block(&slant, [80.0; 3].map(mm), &doc).unwrap().body;
+    let slanted = boolean(&bar, &off, BooleanOp::Subtract, &mut plain.cx(&doc))
+        .unwrap()
+        .body;
+    let splines = scx_bodyq::nurbs_twin(&flat, &[]).unwrap().body;
+    let ruling = Point3::new(6.0, 108.0_f64.sqrt(), 7.0);
+    let along = |b: &Brep| edges_where(b, |p| (p - ruling).length() < 1e-6);
+    let across = edges_where(&slanted, |p| (0.5 * p.x + p.z - 7.0).abs() < 1e-6);
+    let ball = LeadIn::USUAL.ball(mm(0.5));
+    for (body, edges) in [
+        (&flat, along(&flat)),
+        (&splines, along(&splines)),
+        (&slanted, across),
+    ] {
+        assert!(!edges.is_empty());
+        for size in [Size::Touches(mm(0.5)), Size::Radius(ball)] {
+            let e = round(body, edges.clone(), size, section(1.0)).unwrap_err();
+            let InsertError::Plan(PlanError::Read {
+                cause: TraceError::Size { cause, .. },
+                ..
+            }) = e
+            else {
+                panic!("{e:?}");
+            };
+            assert_eq!(cause.name(), "size_lead_in_beside_bend");
+        }
+    }
+    let equal_area = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    round(&flat, along(&flat), Size::Radius(ball), equal_area).unwrap();
+}
+
+/// Flat faces and a bar's rim stored as splines are read as what they are.
+#[test]
+fn a_lead_in_on_splines_is_the_one_on_the_faces_they_are() {
+    let doc = Document::default();
+    let bar = made::cylinder(&Frame::WORLD, mm(12.0), mm(14.0), &doc)
+        .unwrap()
+        .body;
+    let (length, area, moment) = LEFT_OUT[0];
+    let off = TAU * (12.0 * area - moment);
+    for (body, on, whole, off) in [
+        (block(), Point3::new(20.0, 30.0, 20.0), 24000.0, 40.0 * area),
+        (bar, Point3::new(-12.0, 0.0, 14.0), 144.0 * PI * 14.0, off),
+    ] {
+        let nets = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let edges = edges_where(&nets, |p| {
+            (p.z - on.z).abs() < 1e-6 && (hypot(p.x, p.y) - hypot(on.x, on.y)).abs() < 1e-6
+        });
+        let (v, e) = volume_of(&sound(&nets, edges, 1.0, length), 1e-9);
+        assert!(
+            (v - (whole - off)).abs() <= 1e-6 * whole + e,
+            "{v} (error {e}) against {}",
+            whole - off
+        );
     }
 }

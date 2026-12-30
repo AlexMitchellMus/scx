@@ -120,10 +120,13 @@ pub enum Size {
     Radius(Length),
     /// The circle of this radius, whose middle a **lead-in** touches
     /// ([`Fullness::LeadIn`](scx_surface::blend::Fullness::LeadIn), the one section it is asked
-    /// with): the circular round of that radius on the same edges and the lead-in pass through one
-    /// middle. The blend and its plan read it as the ball whose feet the rails are, a larger one
-    /// ([`LeadIn::ball`](scx_surface::blend::LeadIn::ball)); that one is the size of the definition
-    /// the made face keeps, and every size a refusal names is the circle's (module docs).
+    /// with): between two flat faces the circular round of that radius on the same edge and the
+    /// lead-in pass through one middle, and so they do along the rim of a cylinder or a cone.
+    /// Beside a face that bends across the round it is refused
+    /// ([`SizeError::LeadInBesideBend`]). The blend and its plan read it as the ball whose feet the
+    /// rails are, a larger one ([`LeadIn::ball`](scx_surface::blend::LeadIn::ball)); that one is the
+    /// size of the definition the made face keeps, and every size a refusal names is the circle's
+    /// (module docs).
     Touches(Length),
     /// The distance between the two feet, the same at every station; the radius follows
     /// from the wedge.
@@ -1473,6 +1476,15 @@ pub enum SizeError {
         /// The section asked.
         section: Section,
     },
+    /// A lead-in ([`Fullness::LeadIn`]), whatever its size, beside a face that bends across the
+    /// round: its sections square to the edge are not proved straight, at one angle with the other
+    /// face's all along it. The section would miss the middle of the circle there and may leave the
+    /// part (`crate::touching`). Two flat faces, and the rim of a cylinder or a cone with a flat or
+    /// another such face about its axis, are straight.
+    LeadInBesideBend {
+        /// The edge.
+        edge: EdgeId,
+    },
     /// A chamfer by its offsets ([`Chamfer::Offsets`], the pin's constant round with a second
     /// radius) was asked with a section other than [`Section::Chord`] (module docs).
     OffsetsNeedChord {
@@ -1643,6 +1655,7 @@ impl SizeError {
         | Self::LawChain { edge, .. }
         | Self::ChamferThroughFace { edge, .. }
         | Self::AngleNotHeld { edge, .. }
+        | Self::LeadInBesideBend { edge }
         | Self::ConicNotStraight { edge, .. }
         | Self::ConicFolds { edge, .. }
         | Self::ConicNoRoom { edge, .. } = &mut self
@@ -1674,6 +1687,7 @@ impl SizeError {
             Self::ChamferNeedsChord { .. } => "size_chamfer_needs_chord",
             Self::OffsetsNeedChord { .. } => "size_offsets_need_chord",
             Self::TouchesNeedsLeadIn { .. } => "size_touches_needs_lead_in",
+            Self::LeadInBesideBend { .. } => "size_lead_in_beside_bend",
             Self::Law { .. } => "size_law",
             Self::LawNotOnEdge { .. } => "size_law_not_on_edge",
             Self::LawNotMapped { .. } => "size_law_not_mapped",
@@ -1740,6 +1754,11 @@ impl fmt::Display for SizeError {
             Self::TouchesNeedsLeadIn { section } => write!(
                 f,
                 "only a lead-in is asked by the circle it touches, not a {section} section"
+            ),
+            Self::LeadInBesideBend { .. } => write!(
+                f,
+                "a lead-in is built between two flat faces or along the rim of a round one, and a \
+                 face at the edge bends across the round"
             ),
             Self::Law { cause } => write!(f, "the size law does not build: {cause}"),
             Self::LawNotOnEdge { .. } => write!(
@@ -1852,6 +1871,7 @@ impl scx_brep::Located for SizeError {
             | Self::LawLength { edge, .. }
             | Self::LawChain { edge }
             | Self::AngleNotHeld { edge }
+            | Self::LeadInBesideBend { edge }
             | Self::ConicNotStraight { edge }
             | Self::ConicFolds { edge } => edge.loci(),
             Self::NotAlong { edge, face }

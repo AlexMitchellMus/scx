@@ -3542,10 +3542,11 @@ fn same_body(text: &str) {
     );
 }
 
-/// Bodies format version 37 wrote, before the lead-in: the block 40 x 30 x 20 with its edge through
-/// (20, 30, 20) rounded at 3 to the second order, equal-area and unimodal.
+/// Bodies format versions 37 and 38 wrote, before the lead-in: the block 40 x 30 x 20 with its edge
+/// through (20, 30, 20) rounded at 3 to the second order, equal-area and unimodal.
 #[test]
 fn smooth_rounds_written_before_the_lead_in_read_back_the_same() {
     same_body(include_str!("data/body_v37_smooth_equal_area.txt"));
     same_body(include_str!("data/body_v37_smooth_unimodal.txt"));
+    same_body(include_str!("data/body_v38_smooth_equal_area.txt"));
 }

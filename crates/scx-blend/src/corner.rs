@@ -1599,6 +1599,7 @@ pub fn classify(
     corner: &Corner,
     opts: &BlendOptions,
 ) -> CornerRoute {
+    let asks = &*crate::touching::as_balls(asks);
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     classify_within(body, plan, asks, corner, opts, &mut budget, &stop).unwrap_or(
         // not reached: no budget to run out, and nothing stops it
@@ -7753,6 +7754,7 @@ pub fn setbacks(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<EdgeSetback>, SetbackError> {
+    let asks = &*crate::touching::as_balls(asks);
     // on faces neither closed form takes (a NURBS face, a torus, a quadric beside a sharp
     // edge): solved on the faces themselves (row PF6266), chosen from the faces' surfaces as
     // `least_setback` chooses
@@ -7881,6 +7883,7 @@ pub fn least_setback(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<LeastSetback, SetbackError> {
+    let asks = &*crate::touching::as_balls(asks);
     let largest = |least: Vec<f64>| Length::from_mm(least.into_iter().fold(0.0, f64::max));
     // on faces no closed form takes (a NURBS face, a torus, a quadric beside a sharp edge):
     // solved on the faces themselves (row PF6266), chosen from the faces' surfaces

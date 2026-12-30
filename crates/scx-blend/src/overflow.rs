@@ -1763,6 +1763,10 @@ pub fn plan_overflow(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<OverflowPlan, InsertError> {
+    if let Some(read) = crate::touching::read(asks).map_err(InsertError::Plan)? {
+        return plan_overflow(body, plan, &read.asks, tol, res, budget, stop)
+            .map_err(|e| read.refused(e));
+    }
     let mut rolls = Vec::new();
     let mut slivers = Vec::new();
     for o in plan.overflows() {

@@ -4265,6 +4265,10 @@ fn plan_ends(
         promotes,
         &mut tried,
     );
+    let plan = plan.and_then(|plan| {
+        crate::touching::beside_straight(body, &plan, asks, budget, stop)?;
+        Ok(plan)
+    });
     (plan, tried)
 }
 

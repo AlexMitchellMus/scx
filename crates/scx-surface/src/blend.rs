@@ -654,9 +654,11 @@ pub enum Fullness {
 ///
 /// The blend's size stays the ball whose feet are the rails, as for every section. That ball is
 /// [`LeadIn::ball`] of the circle touched. Between two planes both hold exactly: where the section
-/// starts, and that its middle is the circle's. Beside a curved support the weight is the one two
-/// planes at the feet's normals would have, so the section passes near the middle of a circular
-/// round and not through it.
+/// starts, and that its middle is the circle's; so they do at a rim whose sections are straight.
+/// Beside a support that bends across the round the weight is the one two planes at the feet's
+/// normals would have. The section is drawn to where those planes meet, which is not the edge: it
+/// misses the middle of the circular round, by more the larger the ball, and can pass outside the
+/// supports' own edge. `scx_blend` refuses a lead-in there.
 ///
 /// A second-order section's curvature climbs from each support to one peak, in the middle, between
 /// planes that meet at up to a right angle or a little more. On a very open edge it has two faint
