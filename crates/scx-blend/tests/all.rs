@@ -698,6 +698,7 @@ mod slot_rim_chamfer;
 mod slotted_hole;
 mod small_round_on_lid;
 mod small_turn;
+mod small_unlike_rounds;
 mod smooth_beside_bend;
 mod smooth_end_crease;
 mod smooth_end_twice;
