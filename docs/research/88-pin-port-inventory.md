@@ -179752,9 +179752,14 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
   and under Prove the route was declined.
 - Still refused: the hub's rim picked in the same call as the arm's edges, once the arm's blend reaches under the hub's top. Rounded
   after the arm's edges it builds; a chamfer is refused in either order.
-- A hub exactly as high as the arm is another case, unchanged: the edge ends at the hub's side, and by the rule of t2 1301U
-  the round ends on the plane that touches it at that vertex, 9.9e-4 more than on the cylinder at size 1. `SurfaceExtension` follows
-  the wall itself.
+- A hub exactly as high as the arm is another case, unchanged: the edge ends at the hub's side, and the caller's
+  `SurfaceExtension` says how the round ends there (D120): under `Tangent`, the default, on the plane that touches the hub at that
+  vertex, 9.9e-4 more than on the cylinder at size 1. Beside a lower hub `Tangent` and `Follow` give one body: a wall that covers part of the
+  edge's side is no end of the edge.
+- Work: every foot, pair of feet, edge at a pick's end and edge round an end face is charged as it is looked at, with the poles
+  of a foot's net, and a stop ends the read there. The walls of a run are read once, an end face once for all picks.
+- `cut_by_cylinder`'s two lines are places to look at, not proved crossings: beside a cylinder that all but touches the plane one
+  may end within the strip.
 - Truth: at each height a rectangle and a disc, less what they share, summed over the height; equal to the body joined after the blend.
 - Tests: scx-blend `arm_into_hub`. sampled: none new. retries: none new, `Route::PinRetry` is the pin's own and owes `PinRetry` as before.
   slow-downs: on that route only, with a round wall: the distance of each foot from the picks, and per end over the hub two Booleans.

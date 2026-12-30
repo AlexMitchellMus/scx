@@ -154,8 +154,11 @@ impl Strip {
 
     /// Where the cylinder `c` cuts the strip's plane, its axis along that plane: in the two lines of
     /// it there, each the plane's square to the strip's along it (row PF12540). `None` where the
-    /// axis leans to the plane, or the cylinder comes so near to touching it that the lines are not
-    /// placed to the tolerance over the strip.
+    /// axis leans to the plane more than moves a line by the tolerance over the strip, to first order.
+    ///
+    /// They are places to look at, not proved crossings: where the cylinder all but touches the plane
+    /// and its axis leans a little, one may end within the strip. A place where nothing changes adds a
+    /// division and no material.
     fn cut_by_cylinder(&self, c: &Cylinder) -> Option<[CutBy; 2]> {
         let (axis, r) = (c.frame().z().as_vec(), c.radius().mm());
         let from = self.start - c.frame().origin();
