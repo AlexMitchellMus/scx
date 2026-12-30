@@ -89,11 +89,42 @@ const STEPS: usize = 32;
 /// run together never are.
 const HALVINGS: usize = 512;
 
-/// The work one distance of a point from a curve may take.
-const DISTANCE: u64 = 1 << 16;
-
 /// The most pairs of whole spans looked at.
 const MAX_PAIRS: usize = 1 << 16;
+
+/// What a closed form may still spend, in units of a [`Budget`], and the stop it looks at. One is
+/// shared by every step of a pair, those that find nothing too: with nothing left, or stopped,
+/// nothing is told and the pair is the general method's.
+pub(in super::super) struct Work<'a> {
+    left: u64,
+    stop: &'a Stop,
+}
+
+impl<'a> Work<'a> {
+    pub(in super::super) const fn new(units: u64, stop: &'a Stop) -> Self {
+        Self { left: units, stop }
+    }
+
+    /// Takes `units` before they are spent; `None` where there are not so many, and from then on.
+    pub(in super::super) fn pay(&mut self, units: u64) -> Option<()> {
+        let left = self.left.checked_sub(units);
+        self.left = left.unwrap_or(0);
+        left.filter(|_| !self.stop.is_set()).map(|_| ())
+    }
+
+    /// The distance of `p` from the foot found on `c` over `over`, out of what is left.
+    fn distance(&mut self, c: &Curve, p: Vec3, over: &Extent1d) -> Option<f64> {
+        let mut budget = Budget::new(self.left);
+        let found = c.invert_within(pt([p.x, p.y, p.z]), Some(over), &mut budget, self.stop);
+        self.left = budget.remaining();
+        Some(found.ok()?.foot().distance)
+    }
+}
+
+/// The units of one pass over `n` control points: a copy, a cut, a scan.
+pub(in super::super) const fn pass(n: usize) -> u64 {
+    1 + n as u64 / 128
+}
 
 /// One operand: its profile, its window, and the height of each ruling's ends over its profile
 /// point, along the pair's direction.
@@ -260,6 +291,11 @@ impl Wall {
             heights,
             up,
         })
+    }
+
+    /// The units of a piece cut out of the profile.
+    fn cost(&self) -> u64 {
+        pass(self.sw.profile.points().len())
     }
 
     fn piece(&self, cut: Cut) -> Option<Piece> {
@@ -442,15 +478,18 @@ pub(in super::super) fn pair(
     if w.is_nan() || w > 0.25 * tol {
         return None;
     }
+    // perf: under its own caps alone, as before.
+    let stop = Stop::new();
+    let mut work = Work::new(u64::MAX, &stop);
     let view = View {
         e,
         w,
         tol,
         zone: res,
     };
-    let meets = view.meets(&a, &b)?;
+    let meets = view.meets(&a, &b, &mut work)?;
     let (mut curves, mut points) = (Vec::new(), Vec::new());
-    for (m, [t0, t1]) in view.once(&a, &b, meets)? {
+    for (m, [t0, t1]) in view.once(&a, &b, meets, &mut work)? {
         let ([p, q], [dp, dq]) = (m.points, m.slopes);
         let across = view.flat((p + q) * 0.5);
         let origin = pt([across.x, across.y, across.z]);
@@ -498,7 +537,8 @@ pub(in super::super) struct Crossing {
 
 /// Where two plane curves meet, each meeting once (module docs), what is read of either standing
 /// `w` at most off what it is read for: the walls of the two over one stretch of the plane's normal.
-/// `None` where that is not proved, or where it is not whether a lens between two crossings is
+/// `None` where that is not proved or `work` does not reach, or where it is not proved whether a
+/// lens between two crossings is
 /// thinner than `zone`: within `w` of it, what is read of a lens may be on the one side and a part
 /// of the surfaces' own on the other.
 pub(in super::super) fn sections(
@@ -506,6 +546,7 @@ pub(in super::super) fn sections(
     w: f64,
     tol: f64,
     zone: f64,
+    work: &mut Work<'_>,
 ) -> Option<Vec<Crossing>> {
     let e = Vec3::new(0.0, 0.0, 1.0);
     let wall = |s: Section| -> Option<Wall> {
@@ -542,15 +583,16 @@ pub(in super::super) fn sections(
         contact: m.meet.contact,
     };
     let view = View { e, w, tol, zone };
-    let meets = view.meets(&a, &b)?;
-    let met = view.once(&a, &b, meets)?;
+    let meets = view.meets(&a, &b, work)?;
+    let met = view.once(&a, &b, meets, work)?;
     // Two that stay two are a lens not proved thinner than the zone; here it is to be proved no
     // thinner, by the slack more in what is read. Every lens has a side on either curve, so the one curve's stretches tell of all.
     if met.len() > 1 {
         let at = |i: usize| -> Option<Vec<f64>> {
             met.iter().map(|(m, _)| m.meet.at.get(i).copied()).collect()
         };
-        if !parted(&a, &b, at(0)?, zone + w)? && !parted(&b, &a, at(1)?, zone + w)? {
+        let by = zone + w;
+        if !parted(&a, &b, at(0)?, by, work)? && !parted(&b, &a, at(1)?, by, work)? {
             return None;
         }
     }
@@ -567,13 +609,14 @@ const PROOFS: usize = 4;
 
 /// Whether on every stretch of `a` between two of its places `at`, in its own domain, that follow one
 /// another in its window, a point is proved `by` or more away from all of `b` ([`clear`]). `None`
-/// where a distance is not told. A closed `a`'s window starts in its own domain.
+/// where a distance is not told or `work` does not reach. A closed `a`'s window starts in its own domain.
 ///
 /// The distance to the foot an inversion finds is one that is attained: it says where to look, and
 /// proves nothing. `by` holds the slack of what is read.
 // perf: one distance and one proof for a stretch that is plainly that far off at its middle; the
 // corners and some 80 distances more for one that is hardly or not.
-fn parted(a: &Wall, b: &Wall, mut at: Vec<f64>, by: f64) -> Option<bool> {
+fn parted(a: &Wall, b: &Wall, mut at: Vec<f64>, by: f64, work: &mut Work<'_>) -> Option<bool> {
+    work.pay(b.cost())?;
     let (lo, hi) = a.sw.profile.knot_vector().ends();
     let [p0, p1] = a.window;
     // those before the window's start are past the seam
@@ -595,13 +638,13 @@ fn parted(a: &Wall, b: &Wall, mut at: Vec<f64>, by: f64) -> Option<bool> {
         let read = a.read(t, Approach::Above);
         Some(read.or_else(|| a.read(t, Approach::Below))?[0])
     };
-    let off = |t: f64| -> Option<f64> {
-        let p = point(t)?;
-        let (mut budget, stop) = (Budget::new(DISTANCE), Stop::new());
-        let found = other.invert_within(pt([p.x, p.y, p.z]), Some(&domain), &mut budget, &stop);
-        Some(found.ok()?.foot().distance)
+    let off = |t: f64, work: &mut Work<'_>| -> Option<f64> {
+        work.pay(1)?;
+        work.distance(&other, point(t)?, &domain)
     };
     for (&s, &t) in at.iter().zip(at.iter().skip(1)) {
+        // the knots are gone through for each stretch
+        work.pay(a.cost())?;
         // the stretch in the curve's own domain, in two over the seam; none between one place and
         // itself
         let parts = if s < t {
@@ -612,18 +655,18 @@ fn parted(a: &Wall, b: &Wall, mut at: Vec<f64>, by: f64) -> Option<bool> {
             return Some(false);
         };
         let mut proofs = 0;
-        let mut far = |t: f64, off: f64| -> Option<bool> {
+        let mut far = |t: f64, off: f64, work: &mut Work<'_>| -> Option<bool> {
             if off < by || proofs == PROOFS {
                 return Some(false);
             }
             proofs += 1;
-            clear(point(t)?, b, over, by)
+            clear(point(t)?, b, over, by, work)
         };
         let mut proved = false;
         for &[x, y] in &parts {
             let knots = a.sw.profile.knots().iter().copied();
             for k in core::iter::once(0.5 * (x + y)).chain(knots) {
-                proved = proved || (k > x && k < y && far(k, off(k)?)?);
+                proved = proved || (k > x && k < y && far(k, off(k, work)?, work)?);
             }
             let (mut x, mut y) = (x, y);
             for _ in 0..NARROWINGS {
@@ -631,12 +674,12 @@ fn parted(a: &Wall, b: &Wall, mut at: Vec<f64>, by: f64) -> Option<bool> {
                 if proved || p <= x || q <= p || q >= y {
                     break;
                 }
-                let (m, n) = (off(p)?, off(q)?);
+                let (m, n) = (off(p, work)?, off(q, work)?);
                 if m < n {
-                    proved = far(q, n)?;
+                    proved = far(q, n, work)?;
                     x = p;
                 } else {
-                    proved = far(p, m)?;
+                    proved = far(p, m, work)?;
                     y = q;
                 }
             }
@@ -650,10 +693,11 @@ fn parted(a: &Wall, b: &Wall, mut at: Vec<f64>, by: f64) -> Option<bool> {
 
 /// Whether the point `p` is proved `by` or more away from the profile of `b` over `[s0, s1]` of its
 /// own domain: the profile in its spans, halved until the hull of each part's points is that far off
-/// along one direction, rounded outward. Not proved is not nearer. `None` where a part is not read.
+/// along one direction, rounded outward. Not proved is not nearer. `None` where a part is not read or
+/// `work` does not reach.
 // perf: a few parts for each halving about the foot, and one or two for a span plainly farther off;
-// HALVINGS at most.
-fn clear(p: Vec3, b: &Wall, [s0, s1]: [f64; 2], by: f64) -> Option<bool> {
+// HALVINGS at most. Each part is paid for before it is cut, the spans too.
+fn clear(p: Vec3, b: &Wall, [s0, s1]: [f64; 2], by: f64, work: &mut Work<'_>) -> Option<bool> {
     let whole = |range: [f64; 2]| {
         b.piece(Cut {
             range,
@@ -665,6 +709,7 @@ fn clear(p: Vec3, b: &Wall, [s0, s1]: [f64; 2], by: f64) -> Option<bool> {
     let inside = b.sw.profile.knots().iter().copied();
     for k in inside.filter(|&k| k > s0 && k < s1).chain([s1]) {
         if k > at {
+            work.pay(b.cost())?;
             todo.push(whole([at, k])?);
             at = k;
         }
@@ -703,6 +748,7 @@ fn clear(p: Vec3, b: &Wall, [s0, s1]: [f64; 2], by: f64) -> Option<bool> {
         if halvings > HALVINGS {
             return Some(false);
         }
+        work.pay(2 * b.cost())?;
         let Some(halves) = b.halves(&x) else {
             return Some(false);
         };
@@ -733,12 +779,13 @@ impl View {
         x.cross(y).dot(self.e) / (x.length() * y.length())
     }
 
-    fn meets(&self, a: &Wall, b: &Wall) -> Option<Vec<Found>> {
+    fn meets(&self, a: &Wall, b: &Wall, work: &mut Work<'_>) -> Option<Vec<Found>> {
         let (xs, ys) = (a.cuts()?, b.cuts()?);
         if xs.len() * ys.len() > MAX_PAIRS {
             return None;
         }
-        let whole = |c: &Wall, cuts: Vec<Cut>| -> Option<Vec<Piece>> {
+        let mut whole = |c: &Wall, cuts: Vec<Cut>| -> Option<Vec<Piece>> {
+            work.pay(cuts.len() as u64 * c.cost())?;
             cuts.into_iter().map(|k| c.piece(k)).collect()
         };
         let (xs, ys) = (whole(a, xs)?, whole(b, ys)?);
@@ -746,13 +793,17 @@ impl View {
         // only the spans near one another are asked whether their parameters place a point
         let mut asked = vec![false; ys.len()];
         for x in &xs {
+            work.pay(pass(ys.len()))?;
             let before = todo.len();
             for (y, asked) in ys.iter().zip(&mut asked) {
                 if self.apart((a, x), (b, y)) {
                     continue;
                 }
-                if !*asked && !b.placed(y.range, self.w)? {
-                    return None;
+                if !*asked {
+                    work.pay(b.cost())?;
+                    if !b.placed(y.range, self.w)? {
+                        return None;
+                    }
                 }
                 *asked = true;
                 todo.push((x.clone(), y.clone()));
@@ -765,6 +816,8 @@ impl View {
         let mut out: Vec<Found> = Vec::new();
         let mut halvings = 0;
         while let Some((x, y)) = todo.pop() {
+            // the steps to a meeting, and the pieces it is halved to
+            work.pay(4 + a.cost() + b.cost())?;
             let met = if self.one_way(&x, &y) {
                 self.meet(a, b, &x, &y).map(Touch::At)
             } else {
@@ -830,7 +883,13 @@ impl View {
     /// Each meeting once, with the heights both walls have there (module docs): those placed
     /// first, then the pieces' ends by their distance. `None` where one does not hold on its
     /// own or with those counted in it, or may or may not be another.
-    fn once(&self, a: &Wall, b: &Wall, found: Vec<Found>) -> Option<Vec<(Found, [f64; 2])>> {
+    fn once(
+        &self,
+        a: &Wall,
+        b: &Wall,
+        found: Vec<Found>,
+        work: &mut Work<'_>,
+    ) -> Option<Vec<(Found, [f64; 2])>> {
         let mut found: Vec<(Found, [f64; 2])> = found
             .into_iter()
             .filter_map(|m| self.heights(a, b, &m).map(|t| (m, t)))
@@ -854,6 +913,8 @@ impl View {
                 if (p - q).length() > reach {
                     continue;
                 }
+                // the ways between them, each cut out of its profile
+                work.pay(2 * (a.cost() + b.cost()))?;
                 let apart = t[0].max(s[0]) - t[1].min(s[1]) > self.tol;
                 let alike = t
                     .iter()
@@ -867,7 +928,7 @@ impl View {
                 let shallow = [m.meet.contact, k.meet.contact].contains(&Contact::Tangent);
                 if let Some(((_, x), (_, y))) = &beside
                     && shallow
-                    && !self.joined(a, b, k, [x.as_slice(), y.as_slice()])?
+                    && !self.joined(a, b, k, [x.as_slice(), y.as_slice()], work)?
                 {
                     continue;
                 }
@@ -1308,7 +1369,14 @@ impl View {
     /// graph over one direction, that of the first at `k`, over which their heights are read. A
     /// height is no further from its chord than its greatest second derivative times an eighth
     /// of the chord's length squared.
-    fn joined(&self, a: &Wall, b: &Wall, k: &Found, ways: [&[[f64; 2]]; 2]) -> Option<bool> {
+    fn joined(
+        &self,
+        a: &Wall,
+        b: &Wall,
+        k: &Found,
+        ways: [&[[f64; 2]]; 2],
+        work: &mut Work<'_>,
+    ) -> Option<bool> {
         let most = self.tol + self.w;
         // whether the stretch `[lo, hi]` of `c`, in the hull of its points, keeps that near `x`
         let keeps = |c: &Wall, [lo, hi]: [f64; 2], x: Vec3| -> Option<bool> {
@@ -1333,7 +1401,10 @@ impl View {
         let d = Vec3::from(self.flat(first).normalized()?);
         let axes = [d, self.e.cross(d)];
         let o = self.flat(at_a);
-        let (xs, ys) = (self.runs(a, way_a, o, axes)?, self.runs(b, way_b, o, axes)?);
+        let (xs, ys) = (
+            self.runs(a, way_a, o, axes, work)?,
+            self.runs(b, way_b, o, axes, work)?,
+        );
         let covers = |runs: &[Run]| {
             let ends = runs.iter().map(|r| r.over);
             ends.reduce(|[s, t], [u, v]| [s.min(u), t.max(v)])
@@ -1383,6 +1454,7 @@ impl View {
         let [_, n] = axes;
         let mut halvings = 0;
         while let Some((x, y, lo, hi)) = todo.pop() {
+            work.pay(2)?;
             let read = |t: f64| -> Option<(f64, [f64; 2])> {
                 let p = self.foot(a, &x.piece, o, d, t)?;
                 let q = self.foot(b, &y.piece, o, d, t)?;
@@ -1413,7 +1485,14 @@ impl View {
     /// The stretches `way` of `c` cut at its knots and halved until each is proved a graph over
     /// `d`, seen from `o`; `None` where one is not, where they do not all run one way, or where
     /// one does not start where the last ended.
-    fn runs(&self, c: &Wall, way: &[[f64; 2]], o: Vec3, [d, n]: [Vec3; 2]) -> Option<Vec<Run>> {
+    fn runs(
+        &self,
+        c: &Wall,
+        way: &[[f64; 2]],
+        o: Vec3,
+        [d, n]: [Vec3; 2],
+        work: &mut Work<'_>,
+    ) -> Option<Vec<Run>> {
         let mut todo: Vec<[f64; 2]> = Vec::new();
         for &[lo, hi] in way {
             let knots = c.sw.profile.knots().iter().copied();
@@ -1428,6 +1507,7 @@ impl View {
         let mut out: Vec<Run> = Vec::new();
         let mut halvings = 0;
         while let Some([lo, hi]) = todo.pop() {
+            work.pay(1)?;
             let Some(bend) = c.bend([lo, hi], [d, n]) else {
                 halvings += 1;
                 let mid = 0.5 * (lo + hi);

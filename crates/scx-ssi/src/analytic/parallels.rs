@@ -32,11 +32,13 @@
 //! meetings stay two where the lens is the resolution deep or more all the way round, are one touch
 //! where it is thinner all the way round, and else the pair falls through ([`sections`]).
 //!
-//! **What it costs** is not on the caller's meter, as for every closed form. A net is read whole to
-//! prove it a revolution, and copied first where it turns along `v`. The plane problem has its own
-//! caps (its pairs of spans and its halvings); its meetings are sorted, and each lens between two
-//! asks distances of a point from a curve and proves one from the curve's hulls. Each circle reads
-//! the surface at every quarter or knot of the turn and between them.
+//! **What it costs** is not on the caller's meter, as for every closed form, and is bounded by one
+//! allowance of its own for the pair ([`ALLOWANCE`]), which every step pays from before it is taken:
+//! a net read whole to prove it a revolution, and copied first where it turns along `v`; the plane
+//! problem's spans, pairs and halvings; the distances and the proof each lens between two meetings
+//! asks; and the places of the surface read for each circle, at every quarter or knot of the turn and
+//! between them. Where it does not reach, the pair is the general method's, which charges the caller
+//! and looks at its stop.
 //!
 //! `None` (the general method's, as before) for a generator in no half-plane of the axis, meridians
 //! that meet on the axis or run together, an extent whose turn is not told (past the end of one that
@@ -46,6 +48,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::budget::Stop;
 use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -59,8 +62,11 @@ use scx_surface::{Definition, Surface, net_revolution_proved};
 
 use super::clip::{Axes, Clip, Part, Raw, Shape};
 use super::coaxial::{self, Form};
-use super::swept::pair::{Section, sections};
+use super::swept::pair::{Section, Work, pass, sections};
 use super::{Contact, Intersection};
+
+/// What one pair may take, in the units of a budget.
+const ALLOWANCE: u64 = 1 << 18;
 
 /// The rounding of a parameter relative to its size, in its own domain.
 const STORED: f64 = 4.0 * f64::EPSILON;
@@ -96,8 +102,8 @@ struct Turned<'a> {
 
 impl<'a> Turned<'a> {
     /// `s` over `e`, `None` where it is no revolution by its definition or its net, or where `e` is
-    /// not carried into its own domain.
-    fn of(s: &'a Surface, e: &Extent2d, tol: f64) -> Option<Self> {
+    /// not carried into its own domain or `work` does not reach.
+    fn of(s: &'a Surface, e: &Extent2d, tol: f64, work: &mut Work<'_>) -> Option<Self> {
         let (u, v) = ([e.min().x, e.max().x], [e.min().y, e.max().y]);
         match s {
             Surface::Procedural(p) => {
@@ -107,6 +113,7 @@ impl<'a> Turned<'a> {
                 // The turn is the pin's quarter-arc parameter: a quarter turn each quarter.
                 let held = Held::of(u, &[0.0, 0.25, 0.5, 0.75, 1.0], p.domain().u.period())?;
                 let meridian = r.generator_nurbs()?;
+                work.pay(pass(meridian.points().len()))?;
                 Some(Self {
                     surface: s,
                     centre: r.origin(),
@@ -121,6 +128,7 @@ impl<'a> Turned<'a> {
                 })
             }
             Surface::Nurbs(n) => {
+                work.pay(pass(n.points().points().len()))?;
                 let r = net_revolution_proved(n)?;
                 let (turn, window, across) = match r.turn {
                     ParamAxis::U => (u, v, ParamAxis::V),
@@ -178,36 +186,43 @@ impl<'a> Turned<'a> {
     /// starts, all the way round where it holds a whole turn, else step by step to where it ends.
     /// `None` where the steps do not all go one way round, or are not told to be less than a half
     /// turn, or do not come to a whole turn where the window holds one, and where an end of the
-    /// window is not told to a quarter of the tolerance on the circle. A knot span may turn by a
-    /// quarter however short it is, so what an end leaves open is read off the surface about it.
+    /// window is not told to a quarter of the tolerance on the circle: all the arc it may lie on is
+    /// gone along, knot by knot, for a span may turn by a quarter however short it is, and two places
+    /// near one another may have most of the turn between them.
     // perf: a surface point at each quarter or knot the window holds and between them, for each
     // circle; not on the caller's meter (module docs).
-    fn angles(&self, p: f64, on: &Axes) -> Option<[f64; 2]> {
+    fn angles(&self, p: f64, on: &Axes, work: &mut Work<'_>) -> Option<[f64; 2]> {
         // An angle rounds as its place does, over its distance from the axis.
         let stored = ROUNDING * (self.centre.to_vec().length() + self.reach());
-        let place = |t: f64| self.surface.point(self.uv(t, p));
-        // The turn runs one way, so an end is between what is read on either side of it.
-        for &(t, by) in &self.held.ends {
-            let [s0, s1] = self.held.beside(t, by);
-            if by > 0.0 && (place(s0) - place(s1)).length() > 0.25 * self.tol {
+        // Where it starts, how far it goes on and back, how loosely that is told, and its radius.
+        let mut along = |steps: &[f64]| -> Option<(f64, [f64; 2], f64, f64)> {
+            work.pay(steps.len() as u64)?;
+            let mut at = steps.iter().map(|&t| {
+                let [x, y, _] = on.local(self.surface.point(self.uv(t, p)));
+                let rho = fmath::hypot(x, y);
+                (fmath::atan2(y, x), stored / rho, rho)
+            });
+            let (first, mut loose, mut far) = at.next()?;
+            let (mut last, mut ahead, mut back) = (first, 0.0_f64, 0.0_f64);
+            for (a, by, rho) in at {
+                let step = (a - last + PI).rem_euclid(TAU) - PI;
+                loose += 2.0 * by;
+                if step.is_nan() || step.abs() >= PI - loose {
+                    return None;
+                }
+                (ahead, back) = (ahead + step.max(0.0), back + (-step).max(0.0));
+                (last, far) = (a, far.max(rho));
+            }
+            Some((first, [ahead, back], loose, far))
+        };
+        for &(t, by) in self.held.ends.iter().filter(|(_, by)| *by != 0.0) {
+            let (_, [ahead, back], _, far) = along(&self.held.about(t, by)?)?;
+            let told = (ahead + back) * far <= 0.25 * self.tol;
+            if !told {
                 return None;
             }
         }
-        let mut at = self.held.steps.iter().map(|&t| {
-            let [x, y, _] = on.local(place(t));
-            (fmath::atan2(y, x), stored / fmath::hypot(x, y))
-        });
-        let (first, mut loose) = at.next()?;
-        let (mut last, mut ahead, mut back) = (first, 0.0_f64, 0.0_f64);
-        for (a, by) in at {
-            let step = (a - last + PI).rem_euclid(TAU) - PI;
-            loose += 2.0 * by;
-            if step.is_nan() || step.abs() >= PI - loose {
-                return None;
-            }
-            (ahead, back) = (ahead + step.max(0.0), back + (-step).max(0.0));
-            last = a;
-        }
+        let (first, [ahead, back], loose, _) = along(&self.held.steps)?;
         let turned = ahead - back;
         if ahead.min(back) > loose || turned.abs() > TAU + loose {
             return None;
@@ -255,7 +270,8 @@ fn carried([t0, t1]: [f64; 2], [lo, hi]: [f64; 2], l: f64) -> Option<Carried> {
             let (whole_turns, low) = two_prod(k, l);
             let (r, e0) = two_sum(t, -whole_turns);
             let (r, e1) = two_sum(r, -low);
-            let off = e0.abs() + e1.abs() + k.abs() * uneven;
+            // (more than the sum, by its own rounding; none for an exact remainder)
+            let off = (e0.abs() + e1.abs() + k.abs() * uneven) * (1.0 + 4.0 * f64::EPSILON);
             if r >= hi {
                 past = true;
                 k += 1.0;
@@ -332,9 +348,8 @@ struct Held {
     whole: bool,
     /// Its ends there, and how far off each may be.
     ends: [(f64, f64); 2],
-    /// The turn's own domain, and whether it repeats.
-    domain: [f64; 2],
-    repeats: bool,
+    /// The marks of the turn's own domain, from its first to its last.
+    marks: Vec<f64>,
 }
 
 impl Held {
@@ -350,8 +365,7 @@ impl Held {
                 steps: over([t0, t1]),
                 whole: false,
                 ends: [(t0, 0.0), (t1, 0.0)],
-                domain: [lo, hi],
-                repeats: false,
+                marks: marks.to_vec(),
             });
         };
         let carried = carried([t0, t1], [lo, hi], l)?;
@@ -370,19 +384,35 @@ impl Held {
             steps,
             whole: carried.whole,
             ends: carried.ends,
-            domain: [lo, hi],
-            repeats: true,
+            marks: marks.to_vec(),
         })
     }
 
-    /// The places `by` before and after `t`, over the seam where the turn repeats.
-    fn beside(&self, t: f64, by: f64) -> [f64; 2] {
-        let [lo, hi] = self.domain;
-        [t - by, t + by].map(|t| match self.repeats {
-            true if t < lo => (hi - (lo - t)).max(lo),
-            true if t > hi => (lo + (t - hi)).min(hi),
-            _ => t.clamp(lo, hi),
-        })
+    /// The places from `by` before the end `t` of a turn that repeats to `by` after it, rounded
+    /// outward, with the marks between and the middles, over the seam where that lies between.
+    /// `None` where they are a whole turn or more: nothing of the end is told then.
+    fn about(&self, t: f64, by: f64) -> Option<Vec<f64>> {
+        let (&lo, &hi) = self.marks.first().zip(self.marks.last())?;
+        let (a, b) = ((t - by).next_down(), (t + by).next_up());
+        let part = |a: f64, b: f64| through([a, b], self.marks.iter().copied());
+        let short = (b - a).next_up() < (hi - lo).next_down();
+        if !short || (a < lo && b > hi) {
+            return None;
+        }
+        let (before, after) = if a < lo {
+            (part((hi - (lo - a)).next_down().max(lo), hi), part(lo, b))
+        } else if b > hi {
+            (part(a, hi), part(lo, (lo + (b - hi)).next_up().min(hi)))
+        } else {
+            return Some(part(a, b));
+        };
+        // the seam once
+        Some(
+            before
+                .into_iter()
+                .chain(after.into_iter().skip(1))
+                .collect(),
+        )
     }
 }
 
@@ -424,11 +454,11 @@ struct Placed {
 }
 
 impl<'a> Member<'a> {
-    fn of(s: &'a Surface, e: &Extent2d, tol: f64) -> Option<Self> {
+    fn of(s: &'a Surface, e: &Extent2d, tol: f64, work: &mut Work<'_>) -> Option<Self> {
         Some(match s {
             Surface::Plane(p) => Self::Flat(p.frame().origin(), *p.frame().z(), Part::plane(p, e)),
             Surface::Procedural(_) | Surface::Nurbs(_) => {
-                Self::Turned(Box::new(Turned::of(s, e, tol)?))
+                Self::Turned(Box::new(Turned::of(s, e, tol, work)?))
             }
             _ => Self::Round(coaxial::Revolution::of(s, e)?, Part::of(s, e)?),
         })
@@ -585,9 +615,9 @@ impl<'a> Member<'a> {
     }
 
     /// Its extent, as a clip takes it, at its meridian's `p`.
-    fn part(&self, on: &Axes, p: f64) -> Option<Part<'a>> {
+    fn part(&self, on: &Axes, p: f64, work: &mut Work<'_>) -> Option<Part<'a>> {
         Some(match self {
-            Self::Turned(t) => Part::turn(*on, t.angles(p, on)?),
+            Self::Turned(t) => Part::turn(*on, t.angles(p, on, work)?),
             Self::Round(_, part) | Self::Flat(_, _, part) => *part,
         })
     }
@@ -650,8 +680,6 @@ fn arc(
 
 /// Where `a` over `ae` and `b` over `be` meet, one of them at least a revolution with a section of
 /// its own and both on one axis (module docs). `None` falls through to the general method.
-// perf: a definition match, or one pass over a net of degree 2 one way, per pair that no closed form
-// before this one took; the plane problem where both stand on one axis.
 pub(super) fn meet(
     a: &Surface,
     ae: &Extent2d,
@@ -660,11 +688,31 @@ pub(super) fn meet(
     tol: f64,
     zone: f64,
 ) -> Option<Intersection> {
+    let stop = Stop::new();
+    meet_within(
+        (a, ae),
+        (b, be),
+        tol,
+        zone,
+        &mut Work::new(ALLOWANCE, &stop),
+    )
+}
+
+/// [`meet`] with what `work` has left.
+// perf: a definition match, or one pass over a net of degree 2 one way, per pair that no closed form
+// before this one took; the plane problem where both stand on one axis.
+fn meet_within(
+    (a, ae): (&Surface, &Extent2d),
+    (b, be): (&Surface, &Extent2d),
+    tol: f64,
+    zone: f64,
+    work: &mut Work<'_>,
+) -> Option<Intersection> {
     let general = |s: &Surface| matches!(s, Surface::Procedural(_) | Surface::Nurbs(_));
     if !general(a) && !general(b) {
         return None;
     }
-    let (ma, mb) = (Member::of(a, ae, tol)?, Member::of(b, be, tol)?);
+    let (ma, mb) = (Member::of(a, ae, tol, work)?, Member::of(b, be, tol, work)?);
     // A kind's own axis and frame before those of a section's turn.
     let on = [&ma, &mb]
         .into_iter()
@@ -681,7 +729,7 @@ pub(super) fn meet(
     let w = pa.off
         + pb.off
         + ROUNDING * (ma.stored() + mb.stored() + size(&pa.section) + size(&pb.section));
-    let met = sections([pa.section, pb.section], w, tol, zone)?;
+    let met = sections([pa.section, pb.section], w, tol, zone, work)?;
     let (mut curves, mut points) = (Vec::new(), Vec::new());
     for m in met {
         let [p, q] = m.points;
@@ -726,7 +774,7 @@ pub(super) fn meet(
             circle: true,
         };
         // The turn has no normal, so the clip leaves the sense given here.
-        let clip = Clip::new(ma.part(&on, s)?, mb.part(&on, t)?, tol);
+        let clip = Clip::new(ma.part(&on, s, work)?, mb.part(&on, t, work)?, tol);
         let first = curves.len();
         clip.clip(vec![Raw::new(shape, m.contact)], &mut curves, &mut points)?;
         let stand = (p - q).length() + w;

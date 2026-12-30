@@ -406,6 +406,93 @@ fn a_turn_whose_ends_are_not_told_is_left() {
     assert!(held.whole && held.steps.len() == 9);
 }
 
+/// Far out the two places on either side of an end may be one place while all the turn lies between
+/// them: the ends of these windows are open by half the turn, or by more than all of it. No circle
+/// is told, in either order.
+#[test]
+fn an_end_open_by_most_of_the_turn_is_left() {
+    let (s, e) = bar(25.0);
+    let ring = Surface::Nurbs(Arc::new(turn_over([0.1, 1.2], 0.25)));
+    let left = |from: f64, to: f64| {
+        let on = extent([from, to], [0.0, 1.0]);
+        assert!(meet(&ring, &on, &s, &e, TOL, TOL).is_none(), "{from}..{to}");
+        assert!(meet(&s, &e, &ring, &on, TOL, TOL).is_none(), "{from}..{to}");
+    };
+    let t = 7_265_807_398_824_399.0;
+    for by in [-1e10, -2.0, -1.0, 0.0, 1.0, 2.0, 1e10] {
+        left(t + by, t + by + 1.0);
+    }
+    let far = 18_014_398_509_481_984.0_f64;
+    left(far, far.next_up());
+}
+
+/// What an end leaves open is gone along knot by knot, over the seam too, and is nothing told where
+/// it comes to the whole turn.
+#[test]
+fn the_arc_an_end_may_lie_on_holds_its_marks() {
+    let marks = [0.0, 0.25, 0.5, 0.75, 1.0];
+    let held = Held::of([0.0, 0.5], &marks, Some(1.0)).unwrap();
+    let over = held.about(0.125, 0.25).unwrap();
+    for t in [0.875, 1.0, 0.25] {
+        assert!(over.iter().any(|&x| (x - t).abs() < 1e-12), "{t}: {over:?}");
+    }
+    let past = held.about(0.875, 0.25).unwrap();
+    for t in [0.75, 1.0, 0.125] {
+        assert!(past.iter().any(|&x| (x - t).abs() < 1e-12), "{t}: {past:?}");
+    }
+    let whole_or_more = [0.5, 0.55, 1.36, f64::INFINITY, f64::NAN];
+    assert!(
+        whole_or_more
+            .iter()
+            .all(|&by| held.about(0.5, by).is_none())
+    );
+}
+
+/// The pair pays every step from one allowance: the least that tells it is far under what a pair is
+/// given, less tells nothing, and a stop is seen. A section of 400 spans more is dearer.
+#[test]
+fn a_pair_is_told_within_its_allowance_alone() {
+    let (s, e) = bar(25.0);
+    let plain = turn_over([0.0, 1.0], 0.25);
+    let mut long = plain.clone();
+    for i in 1..400 {
+        let t = f64::from(i) / 400.0;
+        if i % 100 != 0 {
+            long = long.insert_knot(ParamAxis::V, t, 1).unwrap();
+        }
+    }
+    let on = extent([0.0, 1.0], [0.0, 1.0]);
+    let least = |net: scx_nurbs_surface::NurbsSurface<3>| {
+        let ring = Surface::Nurbs(Arc::new(net));
+        let clear = Stop::new();
+        let told = |units: u64, stop: &Stop| {
+            let mut work = Work::new(units, stop);
+            meet_within((&ring, &on), (&s, &e), TOL, TOL, &mut work).is_some()
+        };
+        assert!(told(ALLOWANCE, &clear));
+        let (mut none, mut some) = (0, ALLOWANCE);
+        assert!(!told(none, &clear));
+        while some - none > 1 {
+            let mid = u64::midpoint(none, some);
+            if told(mid, &clear) {
+                some = mid;
+            } else {
+                none = mid;
+            }
+        }
+        for part in [2, 3, 10] {
+            assert!(!told(some / part, &clear), "{some} / {part}");
+        }
+        let set = Stop::new();
+        set.set();
+        assert!(!told(ALLOWANCE, &set));
+        some
+    };
+    let (short, dear) = (least(plain), least(long));
+    assert!(short < ALLOWANCE / 100, "{short}");
+    assert!(dear > 400 && dear < ALLOWANCE / 10, "{dear}");
+}
+
 /// The net of the elliptic ring at 20 degrees that repeats, its turn laid over `[lo, hi]` with the
 /// last quarter in the share `g` of it, every pole and weight as it is.
 fn turn_over([lo, hi]: [f64; 2], g: f64) -> scx_nurbs_surface::NurbsSurface<3> {
