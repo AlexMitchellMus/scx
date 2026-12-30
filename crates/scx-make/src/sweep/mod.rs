@@ -2135,7 +2135,8 @@ fn open_joined(
 
 /// The plain open sweep of a chain where it is swept from: the one place that has the profile,
 /// its plane and the path as the walls are made of them, so a closed sheet's side is told here
-/// ([`crate::closed_walls_face_out`]), on what the call has left since `before`.
+/// ([`crate::closed_walls_face_out`]). Walls and side are made on what the call has left since
+/// `before`.
 fn open_from_start(
     profile: &Polycurve,
     joins: &[Vec<bool>],
@@ -2153,14 +2154,16 @@ fn open_from_start(
         None => None,
     };
     let (profile, plane) = on.as_ref().map_or((profile, plane), |(c, f)| (c, f));
+    let mut left = cx.settings.budget();
+    left.record(cx.scratch.charged().saturating_sub(before));
     let mut made = if cornered::takes(path, doc.resolution()) {
-        cornered::open(profile, joins, plane, path, cx)?
+        cx.metered(&mut left, |cx| {
+            cornered::open(profile, joins, plane, path, cx)
+        })?
     } else {
         walls::build_open(profile, joins, plane, path, doc)?
     };
     if profile.closed() {
-        let mut left = cx.settings.budget();
-        left.record(cx.scratch.charged().saturating_sub(before));
         // the chain's length, area and middle are read for the direction
         cx.stop.check()?;
         let work = 3 * profile.segments().len() as u64;
