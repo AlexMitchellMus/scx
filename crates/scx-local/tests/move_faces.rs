@@ -238,37 +238,125 @@ fn a_step_counts_the_same_far_from_the_origin() {
 }
 
 /// The part of a translation that counts: along a plane's normal, square to a cylinder's axis, all of it
-/// for a sphere. A slide a thousand times the body does not hide a step or make one.
+/// for a sphere. A slide beside it of any length does not hide a step or make one.
 #[test]
 fn the_part_of_a_step_that_moves_the_surface_counts() {
+    use scx_num::fmath::{cos, sin};
     use scx_surface::{Cylinder, Plane, Sphere};
     let res = doc().resolution();
     let zone = res.zone().mm();
+    let cylinder = |f: Frame| Surface::Cylinder(Cylinder::new(f, mm(2.0), Sense::Forward).unwrap());
+    let parts = [
+        (1.1e-5, true),
+        (zone, true),
+        (zone.next_down(), true),
+        (9.99999e-6, false),
+        (9.9e-6, false),
+    ];
     for o in [Point3::ORIGIN, Point3::new(1e9, -1e9, 1e9)] {
         let f = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
         let plane = Surface::Plane(Plane::new(f));
-        let hole = Surface::Cylinder(Cylinder::new(f, mm(2.0), Sense::Forward).unwrap());
+        let hole = cylinder(f);
         let ball = Surface::Sphere(Sphere::new(f, mm(2.0), Sense::Forward).unwrap());
-        for slide in [0.0, 1e4] {
-            for (part, counts) in [(zone, true), (zone.next_down(), true), (0.99 * zone, false)] {
+        for (part, counts) in parts {
+            for slide in [0.0, 1e4, 2e7, 1e8, 1e15] {
+                let what = format!("{part} beside {slide}");
                 let up = Motion::Translate(Vec3::new(slide, 0.0, part));
-                assert_eq!(
-                    up.steps_off(&plane, res),
-                    Some(counts),
-                    "{o:?} {slide} {part}"
-                );
-                let across = Motion::Translate(Vec3::new(0.6 * part, 0.8 * part, slide));
-                assert_eq!(
-                    across.steps_off(&hole, res),
-                    Some(counts),
-                    "{o:?} {slide} {part}"
-                );
+                assert_eq!(up.steps_off(&plane, res), Some(counts), "{what}");
+                let across = Motion::Translate(Vec3::new(part, 0.0, slide));
+                assert_eq!(across.steps_off(&hole, res), Some(counts), "{what}");
+            }
+            let by = Motion::Translate(Vec3::new(0.6 * part, 0.8 * part, 0.0));
+            assert_eq!(by.steps_off(&ball, res), Some(counts), "{part}");
+        }
+        assert_eq!(Motion::Offset(mm(1.0)).steps_off(&plane, res), None);
+        let lost = Motion::Translate(Vec3::new(f64::NAN, 0.0, 0.0));
+        assert_eq!(lost.steps_off(&plane, res), None);
+    }
+    // A leaning direction times the resolution comes out a rounding under it, and counts as it.
+    let mut under = 0;
+    for i in 0..400 {
+        let i = f64::from(i);
+        let z = Vec3::new(sin(7.0 * i), cos(11.0 * i), 0.3 + sin(3.0 * i));
+        let f = Frame::new(Point3::ORIGIN, z, Vec3::new(0.3, 0.9, -0.2)).unwrap();
+        let (plane, hole) = (Surface::Plane(Plane::new(f)), cylinder(f));
+        let (n, x) = (f.z().as_vec(), f.x().as_vec());
+        under += usize::from((n * zone).dot(n) < zone);
+        for (part, counts) in [(zone, true), (9.99999e-6, false)] {
+            for part in [part, -part] {
+                let [along, across] = [n, x].map(|d| Motion::Translate(d * part));
+                assert_eq!(along.steps_off(&plane, res), Some(counts), "{i} {part}");
+                assert_eq!(across.steps_off(&hole, res), Some(counts), "{i} {part}");
             }
         }
-        let by = Motion::Translate(Vec3::new(0.0, 0.0, 0.99 * zone));
-        assert_eq!(by.steps_off(&ball, res), Some(false));
-        assert_eq!(by.steps_off(&hole, res), Some(false));
-        assert_eq!(Motion::Offset(mm(1.0)).steps_off(&plane, res), None);
+    }
+    assert!(under > 0, "no step rounds to under the resolution");
+    // Beside a slide exactly square to it, whose digits are coarser than the step's.
+    for i in 1..400 {
+        let i = f64::from(i);
+        let z = Vec3::new(cos(i), sin(i), 0.0);
+        let f = Frame::new(Point3::ORIGIN, z, Vec3::Z).unwrap();
+        let (plane, hole) = (Surface::Plane(Plane::new(f)), cylinder(f));
+        let n = f.z().as_vec();
+        let x = Vec3::new(n.y, -n.x, 0.0);
+        for (part, counts) in [(zone, true), (9.99999e-6, false)] {
+            for slide in [0.0037, 0.37, 370.0, -370.0] {
+                let along = Motion::Translate(n * part + x * slide);
+                let across = Motion::Translate(x * part + n * slide);
+                let what = format!("{i} {part} {slide}");
+                assert_eq!(along.steps_off(&plane, res), Some(counts), "{what}");
+                assert_eq!(across.steps_off(&hole, res), Some(counts), "{what}");
+            }
+        }
+    }
+}
+
+/// The same on the move itself: a hole across its axis and a leaning top, both with a long slide in the
+/// surface beside the step.
+#[test]
+fn a_long_slide_makes_no_step() {
+    let d = doc();
+    let cx = &mut PlainCx::new();
+    let cube = scx_make::block(&Frame::WORLD, [mm(10.0); 3], &mut cx.cx(&d)).unwrap();
+    let at = Frame::new(Point3::new(4.0, 5.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let rod = scx_make::cylinder(&at, mm(2.0), mm(12.0), &mut cx.cx(&d)).unwrap();
+    let bored = boolean(&cube.body, &rod.body, BooleanOp::Subtract, &mut cx.cx(&d));
+    let bored = bored.unwrap().body;
+    let axis = |b: &Brep| {
+        let on = b.faces().find_map(|f| match f.surface() {
+            Surface::Cylinder(c) => Some((f.id(), c.frame().origin().x)),
+            _ => None,
+        });
+        on.unwrap()
+    };
+    let (wall, from) = axis(&bored);
+    for slide in [0.0, 1e4, 2e7, 1e8] {
+        for (part, moves) in [(1e-5, true), (9.99999e-6, false), (9.9e-6, false)] {
+            let made = mv(
+                &bored,
+                &[wall],
+                Motion::Translate(Vec3::new(part, 0.0, slide)),
+            );
+            let went = axis(&made.unwrap().body).1 - from;
+            let want = if moves { part } else { 0.0 };
+            assert!((went - want).abs() < 1e-14, "{part} beside {slide}: {went}");
+        }
+    }
+    let lean = Frame::new(Point3::ORIGIN, Vec3::new(3.0, 4.0, 0.0), Vec3::Z).unwrap();
+    let m = scx_make::block(&lean, [mm(10.0); 3], &mut cx.cx(&d)).unwrap();
+    let n = m.body.face(m.faces.top).unwrap().outward_flat().unwrap().1;
+    for (step, slide, moves) in [
+        (9.9e-6, 0.0, false),
+        (9.9e-6, 2e7, false),
+        (9.99999e-6, 0.0, false),
+        (9.99999e-6, 0.0037, false),
+        (1e-5, 0.0037, true),
+        (1e-5, 0.0, true),
+        (1.1e-5, 2e7, true),
+    ] {
+        let by = n * step + Vec3::new(0.8, -0.6, 0.0) * slide;
+        let made = mv(&m.body, &[m.faces.top], Motion::Translate(by)).unwrap();
+        assert_eq!(!made.changes.is_empty(), moves, "{step} beside {slide}");
     }
 }
 
