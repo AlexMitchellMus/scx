@@ -5,7 +5,7 @@
 
 **Purpose:** Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2).
 
-**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 605 (605 with a doc comment)
+**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 606 (606 with a doc comment)
 
 ### Entry-point functions
 
