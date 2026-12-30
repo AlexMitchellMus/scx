@@ -2425,7 +2425,15 @@ fn has_strip(face: Face<'_>, res: Resolution, meter: &mut Meter<'_>) -> Result<b
     let r = res.zone().mm();
     for lp in face.loops() {
         let sides: Vec<[Point3; 2]> = (lp.uses().map(|u| u.edge()))
-            .filter(|e| matches!(e.curve(), Curve::Line(_)))
+            .filter(|e| {
+                matches!(
+                    e.shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                )
+            })
             .map(|e| [e.start().point(), e.end().point()])
             .collect();
         for (i, &[p, q]) in sides.iter().enumerate() {
