@@ -46,7 +46,9 @@ use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_brep::record::{EdgeShape, FaceRecord, Fin, LoopRecord, UseGeom};
-use scx_brep::{Brep, Changes, Draft, EdgeId, FaceId, Origin, PcurveWriteError, UvSide, VertexId};
+use scx_brep::{
+    Brep, Changes, Draft, EdgeId, Face, FaceId, Origin, PcurveWriteError, UvSide, VertexId,
+};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
@@ -61,6 +63,7 @@ use scx_surface::{Cylinder, Surface, curve_surface_gap};
 use crate::error::LocalError;
 use crate::part::{slots, stored, stored_uv, touching_edges};
 use crate::replace::record_aim;
+use crate::runs_on::Meter;
 
 /// A body with closed crevices opened, or with faces in lobes parted ([`lobes_at`]).
 pub(crate) struct Opened {
@@ -686,60 +689,118 @@ fn split_all<'a>(
     Ok(Some(pieces))
 }
 
-/// `body` with every face in its pieces ([`split_lobes`]) that is in lobes at an end of an edge along
-/// which a face of `moved` touches another; `None` where no face is. The tops of two bosses that touch
-/// along an upright line, written as one face: where the walls part, that face would have two outer
-/// loops.
-///
-/// perf: the body's edge ids are gone through once, and its uses where an edge touches,
-/// and again for the check of a copy that is made; all of it is paid.
-pub(crate) fn lobes_at(
-    body: &Brep,
+/// How many fins or ids are read between two payments ([`any_moved`], [`each_face`]).
+const BLOCK: usize = 256;
+
+/// Whether one of `fins` is of a face of `moved`: each block of them paid for before it is read, those
+/// that hold none too.
+fn any_moved(
+    fins: &[Fin],
     moved: &BTreeMap<FaceId, Surface>,
-    cx: &Cx<'_>,
-    budget: &mut Budget,
-) -> Result<Option<Opened>, LocalError> {
-    let at: BTreeSet<VertexId> = touching_edges(body, budget, cx.stop)?
-        .into_iter()
-        .filter_map(|e| body.edge(e))
-        .filter(|e| e.fins().any(|x| moved.contains_key(&x.face)))
-        .flat_map(scx_brep::Edge::ends)
-        .collect();
-    if at.is_empty() {
-        return Ok(None);
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    for some in fins.chunks(BLOCK) {
+        meter.spend(some.len())?;
+        if some.iter().any(|x| moved.contains_key(&x.face)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `read` on every face of `body`, each block of the ids ever given to one paid for before it is looked
+/// up, those of faces that are gone too.
+fn each_face<'b>(
+    body: &'b Brep,
+    meter: &mut Meter<'_>,
+    mut read: impl FnMut(Face<'b>, &mut Meter<'_>) -> Result<(), LocalError>,
+) -> Result<(), LocalError> {
+    let slots = body.face_slots();
+    for from in (0..slots).step_by(BLOCK) {
+        let to = slots.min(from + BLOCK);
+        meter.spend(to - from)?;
+        for i in from..to {
+            let face = u32::try_from(i).ok().map(FaceId::from_raw);
+            if let Some(f) = face.and_then(|f| body.face(f)) {
+                read(f, meter)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The faces of `body` with a loop that passes an end of one of the edges `touching` twice, each with
+/// those ends, of the edges along which a face of `moved` touches another.
+fn passed_twice(
+    body: &Brep,
+    touching: &[EdgeId],
+    moved: &BTreeMap<FaceId, Surface>,
+    meter: &mut Meter<'_>,
+) -> Result<BTreeMap<FaceId, BTreeSet<VertexId>>, LocalError> {
+    let mut at: BTreeSet<VertexId> = BTreeSet::new();
+    for e in touching.iter().filter_map(|&e| body.edge(e)) {
+        if any_moved(&e.adjacency().fins, moved, meter)? {
+            at.extend(e.ends());
+        }
     }
     let mut twice: BTreeMap<FaceId, BTreeSet<VertexId>> = BTreeMap::new();
-    for f in body.faces() {
+    if at.is_empty() {
+        return Ok(twice);
+    }
+    each_face(body, meter, |f, meter| {
         for l in f.loops() {
+            meter.spend(1)?;
             let mut seen = BTreeSet::new();
             for u in l.uses() {
-                cx.stop.check().map_err(Halted::from)?;
-                budget.charge(1).map_err(Halted::from)?;
+                meter.spend(1)?;
                 let v = u.start().id();
                 if at.contains(&v) && !seen.insert(v) {
                     twice.entry(f.id()).or_default().insert(v);
                 }
             }
         }
-    }
+        Ok(())
+    })?;
+    Ok(twice)
+}
+
+/// `body` with every face in its pieces ([`split_lobes`]) that is in lobes at an end of an edge along
+/// which a face of `moved` touches another; `None` where no face is. The tops of two bosses that touch
+/// along an upright line, written as one face: where the walls part, that face would have two outer
+/// loops.
+///
+/// perf: the body's edge ids are gone through once, with the fins where an edge touches; where a moved
+/// face touches, the face ids and the uses too, and again for the check of a copy that is made. All of it
+/// is paid before it is read, whether or not a face is found.
+pub(crate) fn lobes_at(
+    body: &Brep,
+    moved: &BTreeMap<FaceId, Surface>,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Opened>, LocalError> {
+    let touching = touching_edges(body, budget, cx.stop)?;
+    let meter = &mut Meter::new(budget, cx.stop);
+    let twice = passed_twice(body, &touching, moved, meter)?;
     if twice.is_empty() {
         return Ok(None);
     }
+    meter.spend(slots(body))?;
     let mut draft = body.edit();
     let faces = twice.iter().map(|(&f, at)| (f, at));
     let pieces = split_all(&mut draft, faces, budget, cx.stop)?;
     let Some(pieces) = pieces.filter(|p| !p.is_empty()) else {
         return Ok(None);
     };
-    let all = u64::try_from(slots(body)).unwrap_or(u64::MAX);
-    budget.charge(all).map_err(Halted::from)?;
+    let meter = &mut Meter::new(budget, cx.stop);
+    // a split adds a face, no edge and no vertex
+    meter.spend(slots(body) + pieces.len())?;
     // the copy is checked round every face of a shell that changed, as in [`crate::part`]
-    for u in body.faces().flat_map(scx_brep::Face::uses) {
-        cx.stop.check().map_err(Halted::from)?;
-        let along = stored_uv(u.geom()) + stored(u.edge().shape());
-        let along = u64::try_from(along).unwrap_or(u64::MAX);
-        budget.charge(along).map_err(Halted::from)?;
-    }
+    each_face(body, meter, |f, meter| {
+        for u in f.uses() {
+            meter.spend(stored_uv(u.geom()) + stored(u.edge().shape()))?;
+        }
+        Ok(())
+    })?;
     Ok(draft.finish(cx.doc).ok().map(|(body, changes)| Opened {
         body,
         changes,
@@ -780,7 +841,7 @@ pub fn split_lobes(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Option<FaceId>>, Halted> {
-    let Some(rec) = draft.face(face).map(scx_brep::Face::record) else {
+    let Some(rec) = draft.face(face).map(Face::record) else {
         return Ok(None);
     };
     let mut twice = None;
@@ -1170,5 +1231,43 @@ mod part_tests {
         let mut budget = Budget::unlimited();
         pay(&l, &mut budget, &Stop::new()).unwrap();
         assert_eq!(budget.used(), 1 + 401 + 403);
+    }
+}
+
+/// Row `PF12548`: what the look for a face in lobes pays, found or not.
+#[cfg(test)]
+mod look_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use scx_num::error::ErrorKind;
+    use scx_num::frame::Frame;
+    use scx_surface::Plane;
+
+    /// Many walls at one touch: a moved one at the end, or none, is told for a unit each. A grant one short
+    /// is the budget's answer, and a stop set on the way is heard at the next block.
+    #[test]
+    fn every_fin_of_a_touch_is_paid_found_or_not() {
+        let many = 10 * BLOCK as u32;
+        let fins: Vec<Fin> = (0..many)
+            .map(|i| Fin::new(FaceId::from_raw(i), Sense::Forward))
+            .collect();
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let all = u64::from(many);
+        for (face, found) in [(many - 1, true), (many, false)] {
+            let moved = BTreeMap::from([(FaceId::from_raw(face), plane.clone())]);
+            let look = |grant: u64, stop_after: Option<u64>| {
+                let (budget, stop) = (&mut Budget::new(grant), Stop::new());
+                let mut meter = Meter::new(budget, &stop);
+                meter.stop_after = stop_after;
+                let told = any_moved(&fins, &moved, &mut meter);
+                (told, budget.used())
+            };
+            assert_eq!(look(all, None), (Ok(found), all));
+            let (short, _) = look(all - 1, None);
+            assert_eq!(short.unwrap_err().kind(), ErrorKind::Exhausted, "{found}");
+            let (stopped, used) = look(all, Some(all / 2));
+            assert_eq!(stopped, Err(LocalError::Stopped), "{found}");
+            assert_eq!(used, all / 2, "{found}");
+        }
     }
 }

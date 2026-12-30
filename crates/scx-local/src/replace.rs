@@ -175,6 +175,8 @@ mod nodes;
 mod odd_corner;
 mod one_visit;
 mod oval;
+#[cfg(test)]
+mod parted_whole_tests;
 mod past_tangent;
 mod reach;
 #[cfg(test)]

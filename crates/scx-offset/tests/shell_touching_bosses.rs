@@ -160,6 +160,65 @@ fn bosses_whose_tops_are_one_face_keep_their_lids() {
     holds(&b, &bosses, 2.0, "one top");
 }
 
+#[test]
+fn every_boss_of_a_row_of_four_keeps_its_lid() {
+    let bosses = [(-13.5, 4.5), (-4.5, 4.5), (4.5, 4.5), (13.5, 4.5)];
+    for turn in [0.0, 41.0] {
+        let name = format!("four in a row, turned {turn}");
+        holds(&part(&bosses, turn), &bosses, 1.5, &name);
+    }
+}
+
+/// A bore down through one boss has a wall of its own in the hollow; a post on one boss is hollow too, and
+/// its lid stands higher.
+#[test]
+fn a_bore_or_a_post_in_a_touching_boss_costs_no_lid() {
+    let bosses = [(-7.5, 7.5), (7.5, 7.5)];
+    let (pair, t) = (part(&bosses, 0.0), 1.5);
+    let round = |r: f64, z: f64, h: f64| cylinder([7.5, 0.0, z], [0.0, 0.0, 1.0], r, h);
+    let bored = crate::sc_b11::cut(&pair, &round(2.0, -1.0, TOP + 2.0));
+    let tube = PI * (3.5 * 3.5 * (TOP - t) - 2.0 * 2.0 * TOP);
+    let posted = union(&pair, &round(2.5, TOP - 1.0, 4.0));
+    let post = PI * (2.5 * 2.5 * 3.0 - 3.0);
+    for (b, more, higher) in [(bored, tube, 0), (posted, post, 1)] {
+        let want = walls(&bosses, t, false) + more;
+        for proofs in BOTH {
+            let made = shelled(&b, &level(&b, 0.0), t, proofs).unwrap();
+            assert!(
+                (vol(&made) - want).abs() < 1e-5,
+                "{} for {want}",
+                vol(&made)
+            );
+            assert_eq!(level(&made, TOP - t).len(), 2);
+            assert_eq!(level(&made, TOP + 3.0 - t).len(), higher);
+            assert!(clean(&made));
+        }
+    }
+}
+
+/// The shared top and both walls moved in one call: both pieces of the top go down.
+#[test]
+fn a_shared_top_goes_down_whole_as_its_walls_part() {
+    let b = part(&[(-8.0, 8.0), (8.0, 8.0)], 0.0);
+    let tops = level(&b, TOP);
+    assert_eq!(tops.len(), 1);
+    let round = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)));
+    let asks: Vec<_> = (round.map(scx_brep::Face::id).chain(tops))
+        .map(|f| (f, mm(-1.5)))
+        .collect();
+    let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx).unwrap()).body;
+    let want = SIDE * SIDE * THICK + 2.0 * PI * 6.5 * 6.5 * (TOP - 1.5 - THICK);
+    assert!(
+        (vol(&made) - want).abs() < 1e-5,
+        "{} for {want}",
+        vol(&made)
+    );
+    assert_eq!(level(&made, TOP - 1.5).len(), 2);
+    assert!(clean(&made));
+}
+
 /// Only the walls of the bosses move here, and the one top follows them in two pieces.
 #[test]
 fn the_walls_of_bosses_under_one_top_move_in() {
