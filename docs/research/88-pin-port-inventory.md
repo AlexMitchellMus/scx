@@ -159110,6 +159110,7 @@ keeps its older route.
 - Nothing is said yet of the walls used up on the way (D128); that follows PF7500's warnings.
 - Lab case `post_pushed_back`. solidcore refuses its planes from flush on, but for the boss exactly flush. With `nurbs` on, where nets are not read as planes, scx refuses from flush
   on too, and there solidcore builds that boss (row PF7816). Main refuses the same boss of nets at flush even where it may read them.
+  Since PF7816 (12-30, at the end of this document) those moves of nets are built.
 
 sampled: none. retries: none. slow-downs: a body with a net near the end is read again as its analytic faces, whole (`// perf:` in `pull.rs`); another lump near the prism costs one more Boolean (`// perf:` in `shoulder.rs`). Instructions for one call, optimised build with
 debug assertions, main then this branch: side post at 13, direct move 68.9M, 24.8M; face offset 7.5M, 24.8M; boss at 13, 44.9M, 20.5M and 5.4M, 20.6M. Short of flush and on a plain box
@@ -179272,3 +179273,16 @@ Pinned: `a_box_is_cut_as_the_whole_net_is` (both kinds of factor), `a_small_box_
 - **A foot at the corner of an offset's box.** The walk to a point's foot (`part_foot`) ended at the domain of an offset's base and read the normal a rounding past the box the offset is proved over, where there is none. So a thickening of an offset sheet cropped out of a net refused its own corner (`Sheet(Corner)`), or not, by the last digits of the corner's place. The walk now ends at that box's sides. The new skins moved those digits.
 - **What pays:** the motions are one pass over the sections and the segments they lie on, a unit for each; each loop's copy of them a unit a section; the skin's rates a unit a point of a section; the reading of the walls a unit for each edge, face and knot span, and an edge's points and knots before its part is cut out. The stop is looked at every 256 units at most.
 - Tests: `issue_sweeps.rs`, `turned_back/tests.rs`, `bend.rs`. sampled: `fit_holds`, under the sweep's own `Owed::PathSkin`. retries: none. slow-downs: a profile the rough bound does not clear for its whole reach is asked the walls' proof, and is read against the bends again for that reach only where the proof does not clear it, so a refusal far from the origin can take seconds; from three quarters of a radius the built walls are read once more.
+
+## PF7816 as built (12-30), PR #2620 (maxwxyz): faces held as nets are moved past an end and stay nets
+
+- **What it does.** Where a flat net, or a flat face between nets, is moved past other faces, the move is made on the body's analytic reading, and every face that came from a net then goes back on that net (`scx_local::NetsRead`, `scx_boolean::with_nets`). With geometry promotion on, the nets a Boolean reads stay read, as in its results, and the flat nets it does not read go back; with promotion off all go back. This replaces the rule of PF7149 and PF6995 of 12-24, which made no body of the reading. `MoveRefusal::PassesAsNet` stays for a body where one face does not go back.
+- **Which net.** A face goes back on its own net. One that a merge made of several takes its own net first, else the net of the face that comes first by place. A new flat face takes the nearest net on its plane, ties by place. No id decides. A new curved face stays analytic.
+- **How far a net goes.** Where the face runs past its net, the net is continued, no more than the face takes. A face that runs off its net by less than the resolution is continued under as well (ours): the writer accepts that loop, and the edge stood up to 1.2e-5 off its face. A continued net has to stay within 1e-5 of the plane it was read as; a bowed one that does not is refused.
+- **Edges** are written on the net by a proved fit, without a raised tolerance; a gap is recorded. Otherwise the face does not go back.
+- **A bar's flat** moved by the face offset to within the resolution of its side closes up, as the direct move has it. Exactly 1e-5 of the flat left is a flat (D190).
+- **A draft** of a face with pockets that is refused on the nets is made on the reading (declared, `Owed::PinRetry`). Where that is refused too, the first refusal is the answer.
+- **Refused as before:** a cut ring whose one spline is whole round its seam, a ring cut by a plane beside its axis, one piece of a cut ring moved alone, and with promotion off a flat of a round wall that is itself a net.
+- Tests: scx-offset `nets_past_an_end.rs`, `flat_to_a_bars_side.rs`, `ring_in_pieces.rs`; scx-local `nets_back.rs`; lab case `post_pushed_back`, whose `_nurbs` points now build.
+
+sampled: none. retries: the draft above. slow-downs: a body with a net near the end is read whole and its nets are written back; a body with no net near pays one look at the faces beside the moved one.

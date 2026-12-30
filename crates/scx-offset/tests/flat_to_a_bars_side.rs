@@ -144,3 +144,20 @@ fn a_flat_of_a_bar_on_nets_goes_where_the_nets_may_be_read() {
         assert!(named, "nets kept: {made:?}");
     }
 }
+
+/// Less of the flat left than the resolution is none, and more is a flat.
+#[test]
+fn a_flat_thinner_than_the_resolution_is_taken_off() {
+    let b = cut(&bar(Vec3::X), Vec3::X, 10.5);
+    let f = flat(&b);
+    for (left, faces) in [(2e-5, 4), (1.1e-5, 4), (9e-6, 3), (-9e-6, 3)] {
+        for made in offsets(&b, f, 0.5 - left) {
+            is(
+                &made.unwrap(),
+                faces,
+                PI * 121. * 17.,
+                &format!("{left} left"),
+            );
+        }
+    }
+}

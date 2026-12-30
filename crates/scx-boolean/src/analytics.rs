@@ -126,7 +126,7 @@ fn write(
         } else {
             continue;
         };
-        if !put(draft, f, read.surface, (doc, proofs), budget, stop)? {
+        if put(draft, f, read.surface, (doc, proofs), budget, stop)?.is_none() {
             continue;
         }
         if let (Some(repairs), Some(repair)) = (repairs.as_mut(), repair) {
@@ -137,7 +137,8 @@ fn write(
 }
 
 /// The face `f` of `draft` put on `found`, its loops written again there: exactly, or by a proved fit
-/// that raises no edge. `false`, and the face as it was, where they are not.
+/// that raises no edge. The farthest a fitted loop stands off its edge comes back, or `None`, and the face as
+/// it was, where they are not.
 ///
 /// # Errors
 ///
@@ -149,9 +150,9 @@ fn put(
     (doc, proofs): (Document, Proofs),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, BooleanError> {
+) -> Result<Option<f64>, BooleanError> {
     let Some(view) = draft.face(f) else {
-        return Ok(false);
+        return Ok(None);
     };
     let loops: Vec<Vec<(EdgeId, Sense)>> = view
         .record()
@@ -170,7 +171,7 @@ fn put(
                 cause: FitCause::Stopped,
                 ..
             }) => return Err(BooleanError::Cancelled),
-            Ok(_) | Err(_) => return Ok(false),
+            Ok(_) | Err(_) => return Ok(None),
         };
     crate::imprint::record_left_off(
         draft,
@@ -181,6 +182,7 @@ fn put(
         budget,
         stop,
     )?;
+    let off = fitted.iter().map(|u| u.bound).fold(0.0, f64::max);
     draft.edit_face(f, |r| {
         let uses = r.loops.iter().flat_map(|l| &l.uses);
         let was: Vec<_> = uses
@@ -190,7 +192,7 @@ fn put(
         r.surface = found;
         r.loops = written;
     });
-    Ok(true)
+    Ok(Some(off))
 }
 
 /// The repair that puts `f` on the sphere `read` though a pole it reaches is one by rounding alone
@@ -413,27 +415,34 @@ pub fn with_nets(
         let own = n.domain();
         // A unit for each point of the net, each time it is read, continued or held to the plane.
         let points = n.points().points().len() as u64;
-        let mut pay = |times: u64, budget: &mut Budget| {
+        let pay = |times: u64, budget: &mut Budget| {
             budget
                 .charge(points.saturating_mul(times))
                 .map_err(BooleanError::of_budget)
         };
         pay(1, budget)?;
-        if put(&mut draft, f, net.clone(), (*doc, proofs), budget, stop)? {
+        let ends = [own.min(), own.max(), Point2::new(own.min().x, own.max().y)];
+        let ends = ends.map(|uv| net.point(uv));
+        // The writer takes a loop that runs off a net by a little more than the zone too, past its end or held
+        // at it: the net is continued under it.
+        if let Some(off) = put(&mut draft, f, net.clone(), (*doc, proofs), budget, stop)?
+            && off <= doc.resolution().zone().mm()
+            && let Some(uv) = draft.face(f).and_then(scx_brep::Face::uv_box)
+            && runs_off(n, uv, ends) <= HAIR * doc.resolution().zone().mm()
+        {
             continue;
         }
         stop.check()?;
         pay(3, budget)?;
-        let ends = [own.min(), own.max(), Point2::new(own.min().x, own.max().y)];
         let far = face.bounding_box().map(|b| {
-            let reach = ends.map(|uv| b.max_distance_to_point(net.point(uv)));
+            let reach = ends.map(|p| b.max_distance_to_point(p));
             reach.into_iter().fold(0.0, f64::max)
         });
         let grown = far.map(|far| scx_surface::grown_by(&net, own, far));
         let Some(Ok(long)) = grown.map(|to| scx_surface::extend(&net, to)) else {
             return Ok(None);
         };
-        if !put(&mut draft, f, long.surface, (*doc, proofs), budget, stop)? {
+        if put(&mut draft, f, long.surface, (*doc, proofs), budget, stop)?.is_none() {
             return Ok(None);
         }
         // The same parameters over no more than the face takes: its loops stand.
@@ -462,6 +471,37 @@ pub fn with_nets(
 /// net's own side comes a rounding past it, and a span as short as that is a point to the check. It places
 /// a side no face reaches, and decides nothing.
 const LEAST_SPAN: f64 = 1.0 / 64.0;
+
+/// The share of the zone that a face may run off its net by and count as ending on the net's own side: the
+/// rounding of a loop written there.
+const HAIR: f64 = 1e-3;
+
+/// How far the region `uv` runs off the domain of `net`, about, by the chords between its points `ends` at its
+/// least corner, its greatest, and the corner of the least `u` and the greatest `v`. Round a direction that
+/// repeats nothing is run off.
+fn runs_off(net: &NurbsSurface<3>, uv: Extent2d, [low, high, side]: [Point3; 3]) -> f64 {
+    let own = net.domain();
+    let past = |axis, own: Extent1d, uv: Extent1d, long: f64| {
+        if net.period(axis).is_some() {
+            return 0.0;
+        }
+        let out = (own.min() - uv.min()).max(uv.max() - own.max());
+        out.max(0.0) / own.length() * long
+    };
+    let u = past(
+        ParamAxis::U,
+        own.x_interval(),
+        uv.x_interval(),
+        high.distance(side),
+    );
+    let v = past(
+        ParamAxis::V,
+        own.y_interval(),
+        uv.y_interval(),
+        side.distance(low),
+    );
+    u.max(v)
+}
 
 /// The domain `own` of a net, continued past each side that the region `uv` passes.
 fn past(own: Extent2d, uv: Extent2d) -> Option<Extent2d> {

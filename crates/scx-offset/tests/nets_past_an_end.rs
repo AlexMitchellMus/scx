@@ -13,6 +13,7 @@ use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, Face, FaceId};
 use scx_local::{DraftAngle, Motion};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{acos, atan, powf};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -305,5 +306,56 @@ fn a_side_drafted_past_a_pocket_of_nets_opens_it() {
                 assert!(promoted || made.faces().all(|f| on_net(&f)), "{name}");
             }
         }
+    }
+}
+
+/// `b` with `f` on a net whose directions stand turned in its plane, no larger than the face takes.
+fn turned_net(b: &Brep, f: FaceId) -> Brep {
+    let face = b.face(f).unwrap();
+    let Surface::Plane(p) = face.surface() else {
+        panic!("no plane");
+    };
+    let (o, z) = (p.frame().origin(), p.frame().z().as_vec());
+    let (x, y) = (p.frame().x().as_vec(), p.frame().y().as_vec());
+    let (x, y) = (x * 0.8 + y * 0.6, y * 0.8 - x * 0.6);
+    let ends = |d: Vec3| {
+        let along = face.uses().map(|u| (u.start().point() - o).dot(d));
+        along.fold([f64::MAX, f64::MIN], |[lo, hi], t| [lo.min(t), hi.max(t)])
+    };
+    let ([x0, x1], [y0, y1]) = (ends(x), ends(y));
+    let large = Plane::new(Frame::new(o + x * x0 + y * y0, z, x).unwrap());
+    let over = Extent2d::from_bounds(0., 0., x1 - x0, y1 - y0).unwrap();
+    let net = Surface::Nurbs(Arc::new(Surface::Plane(large).to_nurbs(&over).unwrap()));
+    let doc = Document::default();
+    let mut draft = b.edit();
+    let loops = face.record().loops.iter();
+    let loops: Vec<Vec<_>> = loops
+        .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+        .collect();
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let written = draft.fitted_loops(&net, &loops, &[], &doc, Proofs::Prove, budget, stop);
+    let written = written.unwrap().0;
+    draft.edit_face(f, |r| {
+        r.surface = net;
+        r.loops = written;
+    });
+    draft.finish(&doc).unwrap().0
+}
+
+/// The top of a step, 4 above the rest, moved down to 2e-5 under it, every face on a net that stands turned in
+/// it. The wall left is 2e-5 high and runs off its net by less than the resolution: the net is continued under
+/// it all the same, so that no edge stands off its face.
+#[test]
+fn a_net_is_continued_under_a_wall_that_runs_off_it_by_a_hair() {
+    let low = block([-15., -10., 0.], [15., 10., 10.]);
+    let high = block([-15., -10., 10.], [-1., 10., 14.]);
+    let mut b = both(&low, &high, BooleanOp::Union);
+    let faces: Vec<FaceId> = b.faces().map(Face::id).collect();
+    for f in faces {
+        b = turned_net(&b, f);
+    }
+    let top = at(&b, 2, 14.);
+    for by in [4.00002, 4.5] {
+        moved_as_nets(&b, top, -by, 6000. + 280. * (4. - by));
     }
 }

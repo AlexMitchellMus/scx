@@ -1419,9 +1419,11 @@ pub(crate) fn to_tangency(
             };
             let (axis, r) = (c.frame(), c.radius().mm());
             let off = (p - axis.origin()).dot(out);
+            // Exactly the resolution of the flat left is a flat.
+            let left = r - off - d.mm();
             axis.z().as_vec().dot(out).abs() <= EFF_ZERO
                 && off.abs() < r - zone
-                && (off + d.mm() - r).abs() <= zone
+                && (-zone..zone).contains(&left)
         };
         if !beside(b, &ends) {
             return Ok(None);
