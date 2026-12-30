@@ -14,16 +14,16 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, Located, Locus};
 use scx_check::{Class, Scope};
 use scx_make::MakeError;
-use scx_make::loft::{Loft, LoftError, LoftRefusal, Section, loft};
+use scx_make::loft::{Loft, LoftError, LoftRefusal, Section, SectionPoint, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::Segment;
+use scx_planar::{Bezier, Segment};
 
 const LOW: f64 = -3.0;
 const HIGH: f64 = 6.0;
@@ -103,6 +103,7 @@ fn a_fold_says_where_it_is_and_how_deep() {
                     panic!("{b} {first}: {got:?}");
                 };
                 let text = error.to_string();
+                let error_place = error.loci();
                 let MakeError::Loft(LoftError::Refused(LoftRefusal::WallsFold {
                     section: 0,
                     place,
@@ -119,8 +120,70 @@ fn a_fold_says_where_it_is_and_how_deep() {
                     "{b} {first} {mirrored}: {place:?}"
                 );
                 assert!(text.contains(" mm near ("), "{text}");
+                assert_eq!(error_place, [Locus::Point(place)]);
             }
         }
+    }
+}
+
+/// The curved side in two halves of degree 6 that stand still where they meet, `t = -r^2 / 2` before
+/// the middle and `r^2 / 2` after it: the same curve, no speed at its middle, and there is no way
+/// to tell from there how thin the wall is. The fold is found and placed as before.
+#[test]
+fn a_fold_whose_middle_stands_still_is_found() {
+    // The Bezier points of c0 + c2 r^2 + c4 r^4 + c6 r^6.
+    let raised = |c: [f64; 4]| {
+        let over = |i: usize, k: usize| {
+            let choose = |n: usize| (0..k).fold(1.0, |x, j| x * (n as f64 - j as f64));
+            choose(i) / choose(6)
+        };
+        [0, 1, 2, 3, 4, 5, 6].map(|i| (0..4).map(|m| c[m] * over(i, 2 * m)).sum::<f64>())
+    };
+    let halves = |y: f64, e: f64| {
+        let c = 10.0 + e;
+        let (x, up) = (
+            [5.0, 3.0 * (5.0 - 0.5 * c), 0.0, 6.0 * c - 20.0],
+            [0.5 * y, 1.5 * y, 0.0, -2.0 * y],
+        );
+        [-1.0, 1.0].map(|way: f64| {
+            let of = |c: [f64; 4]| {
+                let h = 0.5 * way;
+                raised([c[0], c[1] * h, c[2] * h * h, c[3] * h * h * h])
+            };
+            let (x, y) = (of(x), of(up));
+            let mut points: Vec<Point2> = (0..7).map(|i| Point2::new(x[i], y[i])).collect();
+            if way < 0.0 {
+                points.reverse();
+            }
+            Segment::Bezier(Bezier::new(&points).unwrap())
+        })
+    };
+    for b in [5.0e-4, 0.03, 1.0] {
+        let e = with_back(b);
+        let sections = [(0.0, LOW), (10.0, HIGH)].map(|(z, y)| {
+            let whole = section(z, y, e, 0, false);
+            let mut sides = halves(y, e).to_vec();
+            sides.extend_from_slice(&whole.segments[1..]);
+            let joins = (0..sides.len()).map(|i| i == 1).collect();
+            Section::new(whole.frame, sides).with_joins(joins)
+        });
+        // Runs are paired by their lengths: the corners are held corner to corner.
+        let corner = |segment| {
+            let fraction = 0.0;
+            vec![SectionPoint { segment, fraction }; 2]
+        };
+        let how = Loft::new().with_connectors([0, 2, 3, 4, 5].map(corner).to_vec());
+        let doc = Document::default();
+        let got = loft(&sections, &how, &mut PlainCx::new().cx(&doc));
+        let got = got.map(|m| m.body.faces().count());
+        let Err(MakeError::Loft(LoftError::Refused(LoftRefusal::WallsFold { place, by, .. }))) =
+            got
+        else {
+            panic!("{b}: {got:?}");
+        };
+        assert!((by - b).abs() < 1e-2 * b, "{b}: {by}");
+        let want = Point3::new(5.0, 0.0, 10.0 / 3.0);
+        assert!(place.distance(want) < 0.02, "{b}: {place:?}");
     }
 }
 

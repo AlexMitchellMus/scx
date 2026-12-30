@@ -342,21 +342,31 @@ impl Ruled<'_> {
         let part = (to - from) / parts;
         let places = (0..parts as usize).map(|i| from + (i as f64 + 0.5) * part);
         let by = if inside {
-            let back = places.filter_map(|s| self.turned(s, t));
+            let back = places.clone().filter_map(|s| self.turned(s, t));
             back.map(|x| x.max(0.0) * part).sum()
         } else {
             let (p, _, q, _) = self.at(from)?;
             let wide = places
+                .clone()
                 .chain([to])
                 .filter_map(|s| self.at(s))
                 .map(|(x, _, y, _)| [x.distance(p), y.distance(q)])
                 .fold([0.0; 2], |[a, b]: [f64; 2], [x, y]| [a.max(x), b.max(y)]);
             wide[0].min(wide[1])
         };
-        let (p, a, q, b) = self.steps(f64::midpoint(from, to))?;
-        let v = (a.dot(a - b) / (a - b).length_squared()).clamp(0.0, 1.0);
-        let place = p + (q - p) * v;
-        place.is_finite().then_some(Fold { place, by })
+        // Where it is the thinnest along its line. In the middle of the stretch both curves may
+        // stand still, as at a joint of two that do, and say nothing of it: then as near as one does.
+        let middle = f64::midpoint(from, to);
+        let thinnest = |s: f64| {
+            let (p, a, q, b) = self.steps(s)?;
+            let v = (a.dot(a - b) / (a - b).length_squared()).clamp(0.0, 1.0);
+            let place = p + (q - p) * v;
+            place.is_finite().then_some(place)
+        };
+        let mut near: Vec<f64> = places.collect();
+        near.sort_by(|a, b| (a - middle).abs().total_cmp(&(b - middle).abs()));
+        let place = core::iter::once(middle).chain(near).find_map(thinnest)?;
+        Some(Fold { place, by })
     }
 }
 

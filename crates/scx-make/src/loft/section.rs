@@ -270,10 +270,8 @@ pub(super) fn connectors_on(
                 *p
             }
         }
-        _ => SectionPoint {
-            segment: usize::MAX,
-            ..*p
-        },
+        // past the last given, and so past the last kept
+        _ => *p,
     };
     let one = |c: &Vec<SectionPoint>| c.iter().enumerate().map(place).collect();
     connectors.iter().map(one).collect()

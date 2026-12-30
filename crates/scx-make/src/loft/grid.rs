@@ -30,7 +30,9 @@
 //! direction, that stretch is one edge, which the caps share. The rest of each side is where the
 //! wall beside it runs along the line from one section's corner to the other's: that wall's own edge,
 //! which the cap shares with it ([`OnLine`]). Sides on one line that share no stretch of it, or
-//! that more than two sections have, are refused as [`LoftRefusal::Folded`].
+//! that more than two sections have, are refused as [`LoftRefusal::Folded`]. So is a wall that
+//! leaves the line between them, as where a section between has a curve there: it comes back to
+//! the line the caps meet in.
 
 use std::sync::Arc;
 
@@ -231,6 +233,8 @@ enum Rows {
     Together(OnLine),
     /// They cover no stretch together, or run against each other.
     Apart,
+    /// The wall leaves the line between them.
+    Bowed,
 }
 
 /// How the two rows of a wall lie on the one line all its sides run along, both the same way and
@@ -651,7 +655,7 @@ impl Grid<'_> {
                         out.push(wall);
                         continue;
                     }
-                    if solid && let Some(rows) = on_line(&sides, zone) {
+                    if solid && let Some(rows) = wall.on_line(&sides, zone) {
                         // One band round the loop, for the edges beside it to be the caps'.
                         let one = self.vs.len() == 2 && self.round && !self.across;
                         let (true, Rows::Together(lined)) = (one, rows) else {
@@ -828,6 +832,40 @@ impl Wall {
         })
     }
 
+    /// How the rows of the wall lie on the line of the first, where each of its `sides`
+    /// ([`Wall::sides`]) runs along it within `zone`; `None` where one does not. They are together
+    /// where they share more than `zone` of it.
+    fn on_line(&self, sides: &[Vec<Point3>; 4], zone: f64) -> Option<Rows> {
+        let [first, _, last, _] = sides;
+        // the last row's side runs round the wall, against the row
+        let ([a0, .., a1], [b1, .., b0]) = (first.as_slice(), last.as_slice()) else {
+            return None;
+        };
+        let way: Vec3 = (*a1 - *a0).normalized()?.into();
+        let at = |p: Point3| (p - *a0).dot(way);
+        let near = |p: &Point3| (*p - *a0 - way * at(*p)).length() <= zone;
+        if !sides
+            .iter()
+            .all(|s| straight(s, zone) && s.iter().all(near))
+        {
+            return None;
+        }
+        // The sides' points are not all: a section between the first and the last may leave the line.
+        let net = self.skin.points().rows().flatten();
+        if !net.copied().map(Point3::from_array).all(|p| near(&p)) {
+            return Some(Rows::Bowed);
+        }
+        let [a1, b0, b1] = [at(*a1), at(*b0), at(*b1)];
+        Some(if a1.min(b1) - b0.max(0.0) > zone {
+            Rows::Together(OnLine {
+                before: b0 >= 0.0,
+                past: a1 > b1,
+            })
+        } else {
+            Rows::Apart
+        })
+    }
+
     /// The control points of the four sides round the wall: `v0`, `u1`, `v1`, `u0`, each the
     /// way the loop runs.
     fn sides(&self) -> [Vec<Point3>; 4] {
@@ -965,35 +1003,6 @@ impl Wall {
         self.plane = Some(Plane::new(frame));
         Ok(None)
     }
-}
-
-/// How the rows of a wall of these `sides` ([`Wall::sides`]) lie on the line of the first, where
-/// every side runs along it within `zone`; `None` where one does not. They are together where they
-/// share more than `zone` of it.
-fn on_line(sides: &[Vec<Point3>; 4], zone: f64) -> Option<Rows> {
-    let [first, _, last, _] = sides;
-    // the last row's side runs round the wall, against the row
-    let ([a0, .., a1], [b1, .., b0]) = (first.as_slice(), last.as_slice()) else {
-        return None;
-    };
-    let way: Vec3 = (*a1 - *a0).normalized()?.into();
-    let at = |p: Point3| (p - *a0).dot(way);
-    let near = |p: &Point3| (*p - *a0 - way * at(*p)).length() <= zone;
-    if !sides
-        .iter()
-        .all(|s| straight(s, zone) && s.iter().all(near))
-    {
-        return None;
-    }
-    let [a1, b0, b1] = [at(*a1), at(*b0), at(*b1)];
-    Some(if a1.min(b1) - b0.max(0.0) > zone {
-        Rows::Together(OnLine {
-            before: b0 >= 0.0,
-            past: a1 > b1,
-        })
-    } else {
-        Rows::Apart
-    })
 }
 
 fn longer(a: &Vec3, b: &Vec3) -> core::cmp::Ordering {

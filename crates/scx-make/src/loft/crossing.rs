@@ -225,16 +225,26 @@ fn walls_cross(skin: &NurbsSurface<3>, at: [f64; 2], how: Crossed, by: f64) -> L
     })
 }
 
-/// How far a signed distance `read` across the sections gets on the one side of `at`, where it goes
-/// through 0, and on the other, before it is 0 again: the less of the two. Read at [`ALONG`]
-/// places a span between the `knots`, and nearer and nearer `at`.
-fn either_way(at: f64, knots: &[f64], read: impl Fn(f64, Approach) -> Option<f64>) -> f64 {
+/// How far a signed distance `read` across the sections gets before the stretch `on`, in which it
+/// goes through 0, and after it, before it is 0 again: the less of the two. Read at [`ALONG`]
+/// places a span between the `knots`, and nearer and nearer `on`, but not in it: where in it the
+/// distance is 0 is not known.
+fn either_way(on: [f64; 2], knots: &[f64], read: impl Fn(f64, Approach) -> Option<f64>) -> f64 {
+    let [from, to] = on;
     let spans = knots.windows(2).flat_map(|w| parts(w, ALONG));
     let ends = [knots.first(), knots.last()].into_iter().flatten();
-    let near = ends.flat_map(|&end| (0..CLOSE).map(move |k| at + (end - at) * powi(0.5, k)));
+    let near = ends.zip([from, to]).flat_map(|(&end, at)| {
+        let nearer = (0..CLOSE).map(move |k| at + (end - at) * powi(0.5, k));
+        nearer.chain([at])
+    });
+    // At one place alone the distance is 0 but for its rounding, which has any sign.
     let mut places: Vec<f64> = spans.chain(near).collect();
+    places.retain(|&v| from < to || v != from);
     places.sort_by(f64::total_cmp);
-    let (before, after) = places.split_at(places.partition_point(|&v| v <= at));
+    let before = places.iter().take_while(|&&v| v <= from).count();
+    let past = places.partition_point(|&v| v < to);
+    let (before, after) = (places.get(..before), places.get(past..));
+    let (before, after) = (before.unwrap_or_default(), after.unwrap_or_default());
     let last = knots.last().copied();
     let most = |ways: &mut dyn Iterator<Item = &f64>| {
         let mut most = 0.0_f64;
@@ -264,7 +274,7 @@ fn centred(walls: &Walls<'_>, zone: f64) -> Result<Option<Scale>, LoftError> {
     match found {
         Some(Scale::Crosses(v)) => {
             let at = [walls.us.first().copied().unwrap_or(0.0), v];
-            let by = turned_over(walls.skin, at).max(zone);
+            let by = turned_over(walls.skin, at, zone).max(zone);
             Err(walls_cross(walls.skin, at, Crossed::Centre, by))
         }
         _ => Ok(found),
@@ -273,26 +283,28 @@ fn centred(walls: &Walls<'_>, zone: f64) -> Result<Option<Scale>, LoftError> {
 
 /// About how wide `skin`, whose slices are copies of one shape, is where it is turned over beside
 /// `at`, or where it is not where that is less: from the rail there to the place of the first
-/// section farthest from it.
-fn turned_over(skin: &NurbsSurface<3>, at: [f64; 2]) -> f64 {
+/// section farthest from it, or of the last where the first is a point.
+fn turned_over(skin: &NurbsSurface<3>, at: [f64; 2], zone: f64) -> f64 {
     let dom = skin.domain();
     let point = |u: f64, v: f64, side: Approach| {
         let p = skin.point([u, v], [Approach::Above, side]).ok()?;
         Some(Point3::from_array(p))
     };
     let to = |u: f64, v: f64, side| Some(point(u, v, side)? - point(at[0], v, side)?);
-    let first = |u: f64| to(u, dom.y_min(), Approach::Above);
-    let us = parts(&[dom.x_min(), dom.x_max()], AROUND);
-    let far = us.max_by(|&a, &b| {
-        let [a, b] = [a, b].map(|u| first(u).map_or(0.0, Vec3::length_squared));
-        a.total_cmp(&b)
-    });
-    let Some((far, d)) = far.and_then(|u| Some((u, Vec3::from(first(u)?.normalized()?)))) else {
+    let widest = |v: f64, side: Approach| {
+        let from = |u: f64| to(u, v, side).map_or(0.0, Vec3::length);
+        let us = parts(&[dom.x_min(), dom.x_max()], AROUND);
+        let far = us.max_by(|&a, &b| from(a).total_cmp(&from(b)))?;
+        let way = to(far, v, side).filter(|d| d.length() > zone)?;
+        Some((far, Vec3::from(way.normalized()?)))
+    };
+    let far = widest(dom.y_min(), Approach::Above);
+    let Some((far, d)) = far.or_else(|| widest(dom.y_max(), Approach::Below)) else {
         return 0.0;
     };
     let across = skin.knot_vector(ParamAxis::V);
     let knots: Vec<f64> = across.breakpoints().map(|(t, _)| t).collect();
-    either_way(at[1], &knots, |v, side| Some(to(far, v, side)?.dot(d)))
+    either_way([at[1]; 2], &knots, |v, side| Some(to(far, v, side)?.dot(d)))
 }
 
 /// Whether a point of `skin` off its first row (its last where not `first`) is proved on the end
@@ -558,9 +570,8 @@ fn swapped(
             next,
             prev,
         };
-        if let Some(v) = rail.changes(zone) {
-            let knots: Vec<f64> = across.breakpoints().map(|(t, _)| t).collect();
-            return Some(([u, v], either_way(v, &knots, |v, side| rail.off(v, side))));
+        if let Some((v, by)) = rail.crosses(zone) {
+            return Some(([u, v], by));
         }
     }
     None
@@ -817,19 +828,19 @@ impl Rail {
             && self.together(Ivl::new(mid, v.hi), halvings - 1)
     }
 
-    /// The place between the two of `on` at which the walls are proved to change places through an
-    /// angle of 0: clear of each other either side of it, the way of `before` at the first, and
+    /// The stretch between the two places `on` in which the walls are proved to change places through
+    /// an angle of 0: clear of each other either side of it, the way of `before` at the first, and
     /// on one side of the rail from the one to the other. The walls may turn right round the rail
     /// close by, so the stretch is halved toward the change while that is not proved. Both places
     /// are of one span, each read from inside it: at a corner of the rail the walls turn at once.
-    fn through(&self, on: [f64; 2], before: f64, zone: f64) -> Option<f64> {
+    fn through(&self, on: [f64; 2], before: f64, zone: f64) -> Option<[f64; 2]> {
         let [mut from, mut to] = on;
         for _ in 0..NEARER {
             if self.together(Ivl::new(from, to), HALVED) {
                 let changed = self.sign(from, Approach::Above, zone)
                     * self.sign(to, Approach::Below, zone)
                     < 0.0;
-                return changed.then(|| f64::midpoint(from, to));
+                return changed.then_some([from, to]);
             }
             let mid = f64::midpoint(from, to);
             let off = self.off(mid, Approach::Above).filter(|o| o.abs() > zone)?;
@@ -842,9 +853,9 @@ impl Rail {
         None
     }
 
-    /// Where along the rail the walls are proved to change places through an angle of 0, from
-    /// [`RAIL_PARTS`] places a span.
-    fn on_grid(&self, zone: f64) -> Option<f64> {
+    /// Between which places along the rail the walls are proved to change places through an angle of
+    /// 0, from [`RAIL_PARTS`] places a span.
+    fn on_grid(&self, zone: f64) -> Option<[f64; 2]> {
         let ends: Vec<f64> = self
             .on
             .knot_vector()
@@ -872,19 +883,30 @@ impl Rail {
         })
     }
 
-    /// Where along the rail the walls are proved to change places through an angle of 0: clear
-    /// of each other at two places ([`sign`](Self::sign)), the other way round at the second,
-    /// and on one side of the rail all the way between them.
+    /// About where along the rail the walls are proved to change places
+    /// ([`changes`](Self::changes)), and about how far they stand off each other on the side of it
+    /// they do less on.
+    fn crosses(&self, zone: f64) -> Option<(f64, f64)> {
+        let on = self.changes(zone)?;
+        let across = self.on.knot_vector();
+        let knots: Vec<f64> = across.breakpoints().map(|(t, _)| t).collect();
+        let by = either_way(on, &knots, |v, side| self.off(v, side));
+        Some((f64::midpoint(on[0], on[1]), by))
+    }
+
+    /// Between which places along the rail the walls are proved to change places through an angle of
+    /// 0: clear of each other at two places ([`sign`](Self::sign)), the other way round at the
+    /// second, and on one side of the rail all the way between them.
     ///
     /// The rail is read at places of a grid ([`on_grid`](Self::on_grid)), and what is found there
     /// stands. The [search by its forms](Self::read) is asked after it, for a change the grid
     /// steps over or cannot narrow down to, as one close to a section. Neither proves that there is
     /// none.
-    fn changes(&self, zone: f64) -> Option<f64> {
+    fn changes(&self, zone: f64) -> Option<[f64; 2]> {
         self.on_grid(zone).or_else(|| self.read(zone).0)
     }
 
-    /// A change of places by the rail's forms, with the number of stretches read.
+    /// The stretch of a change of places by the rail's forms, with the number of stretches read.
     ///
     /// Each span is read whole, from its two forms' coefficients ([`turns`](Self::turns)), and
     /// halved only as far as it takes. A way round is ruled out over a stretch where the order,
@@ -900,7 +922,7 @@ impl Rail {
     /// more than [`STEPS`] times, nor one whose order is all within its rounding for a clear place.
     // perf: `beside` is made and stretches are halved only for a span that may be clear both ways:
     // halving a rail that ends smoothly 52 times to its end took more than the rest of the loft.
-    fn read(&self, zone: f64) -> (Option<f64>, usize) {
+    fn read(&self, zone: f64) -> (Option<[f64; 2]>, usize) {
         let mut stretches = 0;
         let Some(turns) = self.turns() else {
             return (None, 0);
@@ -929,7 +951,7 @@ impl Rail {
         halvings: u32,
         zone: f64,
         seen: &mut Seen<'_>,
-    ) -> Option<f64> {
+    ) -> Option<[f64; 2]> {
         let [a, b] = turn.ends;
         let (order, least) = (enclosed(&turn.order), turn.least(zone));
         let (down, up) = (order.lo < -least, order.hi > least);
@@ -963,7 +985,7 @@ impl Rail {
                 if let Some((before, was, true)) = seen.last
                     && was * now < 0.0
                 {
-                    return Some(f64::midpoint(before, v));
+                    return Some([before, v]);
                 }
                 seen.last = Some((v, now, true));
             }
@@ -1009,6 +1031,11 @@ mod tests {
         NurbsCurve::new(knots, points.to_vec(), None).unwrap()
     }
 
+    /// The middle of a stretch.
+    fn middle(on: Option<[f64; 2]>) -> Option<f64> {
+        on.map(|[a, b]| f64::midpoint(a, b))
+    }
+
     /// The rail through `on`, its walls' lines `next` and `prev` off it there.
     fn rail(on: [P; 3], next: [P; 3], prev: [P; 3]) -> Rail {
         let off = |by: [P; 3]| {
@@ -1041,9 +1068,29 @@ mod tests {
 
         let straight = [[0.0; 3], up, [0.0, 0.0, 2.0]];
         let passed = rail(straight, [a; 3], [b, b, [1.0, -1.0, 0.0]]);
-        let at = passed.changes(1.0e-5).unwrap();
+        let at = middle(passed.changes(1.0e-5)).unwrap();
         assert!((0.7..0.8).contains(&at), "{at}");
         assert_eq!(rail(straight, [a; 3], [b; 3]).changes(1.0e-5), None);
+    }
+
+    /// How deep walls cross is read beside the stretch they change places in, wherever in it they do.
+    /// The one's line stands off the other's by `y` from 1 to `end`, over the rail's second half: the
+    /// sine of their angle times the wider wall is `y / sqrt(1 + y^2)`, most at the ends of the
+    /// rail, and its less is that of `end`. (Read from the middle of the stretch, what is left of it
+    /// past the change was taken for the one side: a hundredth of this.)
+    #[test]
+    fn how_deep_walls_cross_does_not_hang_on_where_in_a_stretch_they_do() {
+        let (a, b) = ([1.0, 0.0, 0.0], [1.0, 1.0, 0.0]);
+        let straight = [[0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 2.0]];
+        for k in 1u32..40 {
+            let end = -0.025 * f64::from(k);
+            let rail = rail(straight, [a; 3], [b, b, [1.0, end, 0.0]]);
+            let (at, by) = rail.crosses(1.0e-5).unwrap();
+            let zero = 0.5 + 0.5 / (1.0 - end);
+            assert!((at - zero).abs() < 1.0 / 32.0, "{end}: {at} {zero}");
+            let want = -end / (1.0 + end * end).sqrt();
+            assert!((by - want).abs() < 1e-9, "{end}: {by} {want}");
+        }
     }
 
     /// A rail whose walls keep their places is read as one stretch a span (it was read at 16
@@ -1056,7 +1103,7 @@ mod tests {
         assert_eq!(rail(straight, [a; 3], [b; 3]).read(1.0e-5), (None, 2));
         let (at, stretches) = rail(straight, [a; 3], [b, b, [1.0, -1.0, 0.0]]).read(1.0e-5);
         assert!(
-            (0.7..0.8).contains(&at.unwrap()) && stretches <= 2 + 2 * 52,
+            (0.7..0.8).contains(&middle(at).unwrap()) && stretches <= 2 + 2 * 52,
             "{stretches}"
         );
         // the second wall's line starts 1e-6 to one side of the first's and ends far to the other
@@ -1067,7 +1114,7 @@ mod tests {
         );
         let (at, stretches) = near.read(1.0e-9);
         assert!(
-            at.unwrap() < 1.0e-5 && stretches <= 2 + 2 * 52,
+            middle(at).unwrap() < 1.0e-5 && stretches <= 2 + 2 * 52,
             "{at:?} {stretches}"
         );
     }
@@ -1107,7 +1154,7 @@ mod tests {
             for depth in [1.0 / 64.0, 1.0e-3, 1.0e-4, 2.0e-5] {
                 let (at, stretches) = bowed(&lobe(64.0 * depth), turned).read(zone);
                 assert!(
-                    at.is_some_and(|v| (0.0..0.5).contains(&v)) && stretches < 256,
+                    middle(at).is_some_and(|v| (0.0..0.5).contains(&v)) && stretches < 256,
                     "{turned} {depth}: {at:?} {stretches}"
                 );
             }
@@ -1121,7 +1168,7 @@ mod tests {
             // clear one way in the open half before 1/2 alone, touching at the end itself
             let (at, _) = bowed(&[0.0, 0.25, -0.5], turned).read(zone);
             assert!(
-                at.is_some_and(|v| (0.0..1.0).contains(&v)),
+                middle(at).is_some_and(|v| (0.0..1.0).contains(&v)),
                 "{turned}: {at:?}"
             );
         }
@@ -1136,7 +1183,7 @@ mod tests {
         for turned in [false, true] {
             let at = bowed(&f, turned).changes(zone);
             assert!(
-                at.is_some_and(|v| (0.1..0.6).contains(&v)),
+                middle(at).is_some_and(|v| (0.1..0.6).contains(&v)),
                 "{turned}: {at:?}"
             );
         }

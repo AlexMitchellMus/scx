@@ -931,26 +931,34 @@ impl Chain {
             pieces.push((unit(&form.clamped()?)?, SectionCurve { section, curve }));
         }
         // Each curve ends where the next starts, within the resolution.
-        let gap = |pieces: &[(NurbsCurve<3>, SectionCurve)]| {
-            pieces.windows(2).find_map(|w| match w {
-                [(a, at), (b, _)] if end(a, End::End).distance(end(b, End::Start)) > zone => {
-                    Some(refused(LoftRefusal::Gap {
-                        section,
-                        curve: at.curve,
-                    }))
-                }
-                _ => None,
-            })
+        let apart = |a: &NurbsCurve<3>, b: &NurbsCurve<3>| {
+            end(a, End::End).distance(end(b, End::Start)) > zone
         };
-        if let Some(e) = gap(&pieces) {
+        let gap = |pieces: &[(NurbsCurve<3>, SectionCurve)], round: bool| {
+            let next = pieces
+                .iter()
+                .skip(1)
+                .chain(pieces.first().filter(|_| round));
+            let (_, at) =
+                (pieces.iter().zip(next)).find_map(|(a, b)| apart(&a.0, &b.0).then_some(a))?;
+            Some(refused(LoftRefusal::Gap {
+                section,
+                curve: at.curve,
+            }))
+        };
+        if let Some(e) = gap(&pieces, false) {
             return Err(e);
         }
         let all: Vec<Point3> = pieces.iter().flat_map(|(c, _)| points_of(c)).collect();
         let point = one_point(&all, zone).then(|| mean(&all));
+        // A closed section stays closed without the curves left out below, its last curve then
+        // meeting its first within the resolution, or is refused.
+        let round = point.is_none()
+            && (pieces.first().zip(pieces.last())).is_some_and(|(a, b)| !apart(&b.0, &a.0));
         let short = |c: &NurbsCurve<3>| one_point(&points_of(c), zone);
         if let Some(narrow) = narrow.filter(|n| !n.is_empty()) {
             pieces.retain(|(_, of)| !narrow.contains(&of.curve));
-            if let Some(e) = gap(&pieces) {
+            if let Some(e) = gap(&pieces, round) {
                 return Err(e);
             }
         }
@@ -965,7 +973,7 @@ impl Chain {
             if pieces.is_empty() {
                 return Err(refused(LoftRefusal::Degenerate { section, segment }));
             }
-            if let Some(e) = gap(&pieces) {
+            if let Some(e) = gap(&pieces, round) {
                 return Err(e);
             }
         }

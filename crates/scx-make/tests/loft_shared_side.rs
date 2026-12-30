@@ -215,3 +215,50 @@ fn sides_that_share_no_stretch_of_the_hinge_are_refused() {
         };
     }
 }
+
+/// Sections between the first and the last whose sides run off the hinge and back to it: the wall
+/// leaves the line and comes back to it, a flap of no thickness through three sections (all of it lies
+/// in the plane of the middle one) and a lobe turned inside out through four. No body has it. It was
+/// left out unsaid, so that three sections gave 1474.670512 mm3, the volume with straight sides, in
+/// five faces with nothing for the check to find, and four 1403.279554 of the 1378.239959 their
+/// walls go round.
+#[test]
+fn a_wall_that_bows_off_the_hinge_between_the_sections_is_refused() {
+    let bowed = |degrees: f64, x: [f64; 2], by: f64| {
+        let mut s = rectangle(X_AXIS, degrees, x, 10.0, 0);
+        let third = (x[1] - x[0]) / 3.0;
+        s.segments[0] = Segment::Cubic {
+            start: Point2::new(x[0], 0.0),
+            c1: Point2::new(x[0] + third, by),
+            c2: Point2::new(x[1] - third, by),
+            end: Point2::new(x[1], 0.0),
+        };
+        s
+    };
+    let at = |k: usize, count: usize, right: f64, by: f64| {
+        let i = f64::from(u32::try_from(k).unwrap());
+        let (degrees, x) = (
+            if count == 3 { 45.0 } else { 30.0 } * i,
+            [i, 20.0 - right * i],
+        );
+        if k == 0 || k + 1 == count {
+            rectangle(X_AXIS, degrees, x, 10.0, 0)
+        } else {
+            bowed(degrees, x, by)
+        }
+    };
+    for (count, right) in [(3, 0.0), (3, 0.5), (4, 0.0), (4, 0.5)] {
+        for by in [-3.0, -1.0, -1e-3, -3e-5] {
+            let sections: Vec<Section> = (0..count).map(|k| at(k, count, right, by)).collect();
+            let e = lofted(&sections).map(|b| counts(&b)).unwrap_err();
+            let MakeError::Loft(LoftError::Refused(LoftRefusal::Folded { .. })) = e else {
+                panic!("{count} {right} {by}: {e:?}");
+            };
+        }
+        // On the hinge to the resolution it is the wedge, its wall left out as between two sections.
+        let sections: Vec<Section> = (0..count).map(|k| at(k, count, right, -1e-7)).collect();
+        let body = lofted(&sections).unwrap_or_else(|e| panic!("{count} {right}: {e}"));
+        assert_eq!(body.faces().count(), 5);
+        assert!(checked(&body).is_clean(), "{count} {right}");
+    }
+}

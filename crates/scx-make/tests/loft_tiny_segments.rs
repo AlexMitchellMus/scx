@@ -231,6 +231,36 @@ fn what_is_left_must_still_meet() {
     assert_eq!(e, MakeError::Loft(LoftError::Refused(open)));
 }
 
+/// The hull reads its sections the same way: what is left of either must close.
+#[test]
+fn what_is_left_of_a_hulls_section_must_still_meet() {
+    let hull = |l: f64, first: bool| {
+        let (own, other) = (square(Kind::Line, l, 2), plain());
+        let (a, b) = if first { (own, other) } else { (other, own) };
+        with_cx(|cx| loft_hull(&[at(0.0, a), at(10.0, b)], cx)).map(|m| m.body)
+    };
+    let to_point = |l: f64| {
+        let s = at(0.0, square(Kind::Line, l, 2));
+        with_cx(|cx| loft_hull_to_point(&s, Point3::new(5.0, 5.0, 10.0), cx)).map(|m| m.body)
+    };
+    let open = |section| {
+        let segment = 0;
+        MakeError::Loft(LoftError::Refused(LoftRefusal::Open { section, segment }))
+    };
+    for (first, section) in [(true, 0), (false, 1)] {
+        is_right(hull(4e-6, first), true, 6, 1000.0, "a hull that meets");
+        assert_eq!(hull(9e-6, first).unwrap_err(), open(section));
+    }
+    is_right(
+        to_point(4e-6),
+        true,
+        5,
+        1000.0 / 3.0,
+        "a pyramid that meets",
+    );
+    assert_eq!(to_point(9e-6).unwrap_err(), open(0));
+}
+
 /// A section of points only has nothing to loft.
 #[test]
 fn a_section_of_tiny_segments_only_is_refused() {
@@ -387,5 +417,48 @@ fn a_column_of_points_is_left_out_where_the_caller_matched_the_sections() {
             MakeError::Loft(LoftError::Refused(none)),
             "{l:e}"
         );
+    }
+}
+
+/// Where the columns left out are at the end of closed sections, their last curve must still meet
+/// their first: it is no open sheet then.
+#[test]
+fn closed_sections_must_still_close_without_a_column_of_points() {
+    let side = |a: [f64; 3], b: [f64; 3]| {
+        let (a, b) = (Point3::from_array(a), Point3::from_array(b));
+        let on = Extent1d::new(0.0, 1.0).unwrap();
+        PatchSide::new(Curve::Line(Line::new(a, b - a).unwrap()), on)
+    };
+    // The last side ends 3 l above the corner and two of length l come down to it, each a gap below
+    // the one before.
+    let row = |z: f64, l: f64| {
+        vec![
+            side([0.0, 0.0, z], [10.0, 0.0, z]),
+            side([10.0, 0.0, z], [10.0, 10.0, z]),
+            side([10.0, 10.0, z], [0.0, 10.0, z]),
+            side([0.0, 10.0, z], [0.0, 4.0 * l, z]),
+            side([0.0, 3.0 * l, z], [0.0, 2.0 * l, z]),
+            side([0.0, l, z], [0.0, 0.0, z]),
+        ]
+    };
+    let sections = |l: f64| [row(0.0, l), row(10.0, l)];
+    let sheet = |l: f64| {
+        with_cx(|cx| loft_sheet(&sections(l), 1, [Leave::default(); 2], cx)).map(|m| m.body)
+    };
+    let capped = |l: f64| with_cx(|cx| loft_capped(&sections(l), 1, cx)).map(|m| m.body);
+    is_right(sheet(2e-6), false, 4, 400.0, "a sheet that closes");
+    is_right(capped(2e-6), true, 6, 1000.0, "a solid that closes");
+    for l in [3e-6, 9e-6] {
+        for section in [sheet(l), capped(l)] {
+            let gap = LoftRefusal::Gap {
+                section: 0,
+                curve: 3,
+            };
+            assert_eq!(
+                section.unwrap_err(),
+                MakeError::Loft(LoftError::Refused(gap)),
+                "{l:e}"
+            );
+        }
     }
 }

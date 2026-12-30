@@ -98,6 +98,9 @@ pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFa
         closed(k, &s.segments, res)?;
     }
     let kept = [first, second].map(|s| s.without_points(res));
+    for (k, own) in kept.iter().enumerate() {
+        still_closed(k, own, res)?;
+    }
     let n0 = *first.frame.z();
     let a = *first.frame.x();
     let o = first.frame.origin();
@@ -179,7 +182,9 @@ pub fn loft_hull_to_point(
     }
     let n = if rise > 0.0 { n0 } else { -n0 };
     let s = n.cross(a);
-    let lower = hull_pieces(0, &section.without_points(res), a, s)?;
+    let kept = section.without_points(res);
+    still_closed(0, &kept, res)?;
+    let lower = hull_pieces(0, &kept, a, s)?;
     let tip = Point2::new(step.dot(a), step.dot(s));
     let reach = lower
         .iter()
@@ -204,6 +209,12 @@ pub fn loft_hull_to_point(
             walls: built.walls,
         },
     })
+}
+
+/// Refuses the section `i` where what is `kept` of it does not close within `res`: each segment left
+/// out met its neighbours, and several in a row may bridge more than that.
+fn still_closed(i: usize, kept: &Kept<'_>, res: f64) -> Result<(), LoftError> {
+    closed(i, &kept.section.segments, res).map_err(|e| kept.named(e))
 }
 
 /// The section's pieces in the plane of `a`, `s`; refused when a piece is free-form, which
