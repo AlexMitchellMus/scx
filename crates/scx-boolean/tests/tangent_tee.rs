@@ -195,3 +195,54 @@ fn the_web_with_the_seam_on_the_other_lobe_or_at_the_node() {
         web(10., 0.00005, seam, Proofs::Prove);
     }
 }
+
+/// Two bars 80 long, 45 degrees apart, touching along no more than the point where both meet the plane `y = 0`
+/// from below. At one depth each is a strip as wide as when they cross squarely, and the strips' common
+/// parallelogram is larger by one over the sine of the angle. A seam lies across a lobe in each pair of turns.
+#[test]
+fn nearly_equal_bars_at_45_degrees() {
+    let lean = 0.25 * PI;
+    let (sin, cos) = scx_num::fmath::sin_cos(lean);
+    let bar = |r: f64, z: [f64; 3], turn: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(turn);
+        let from = [-40.0 * z[0], -r, -40.0 * z[2]];
+        let seam = [s * z[2], c, -s * z[0]];
+        let [r, h] = [r, 80.0].map(Length::from_mm);
+        made::cylinder(&frame(from, z, seam), r, h, &Document::default())
+            .unwrap()
+            .body
+    };
+    for big in [6.000_02, 6.000_1, 6.000_2] {
+        let common = common_volume(big, big - 6.0) / sin;
+        let both = 80.0 * PI * (36.0 + big * big);
+        for turns in [[0.05, 1.5], [3.0, 0.3]] {
+            let a = bar(6.0, [0.0, 0.0, 1.0], turns[0]);
+            let b = bar(big, [sin, 0.0, cos], turns[1]);
+            for (op, want) in [
+                (BooleanOp::Intersect, common),
+                (BooleanOp::Union, both - common),
+            ] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let what = format!("{big} {turns:?} {op:?} {proofs:?}");
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (doc, stop) = (Document::default(), Stop::new());
+                    let mut scratch = Scratch::new();
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let out = boolean(&a, &b, op, &mut cx)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                        .body;
+                    let said = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+                    assert!(
+                        said.is_clean() && said.undecided.is_empty(),
+                        "{what}: {said:?}"
+                    );
+                    let got = volume(&out);
+                    assert!(
+                        (got - want).abs() < 1e-9 * want,
+                        "{what}: {got} against {want}"
+                    );
+                }
+            }
+        }
+    }
+}
