@@ -678,7 +678,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 |---|---|---|---|
 | A, f = 11 | 1484 | 1484 | 1484 |
 | A, f = 10.01 | 1480.04 | 1480.04 | 1480.04 |
-| A, f = 10, the floor flat on the cube | 1480 | 1480 | refused (its floor lies on the top) |
+| A, f = 10, the floor flat on the cube | 1480 | 1480 | 1480 |
 | A, f = 9.99 | 1480 | 1479.96, valid | refused |
 | A, f = 9 | 1480 | 1476, valid | refused |
 | B, clear of each other | 3380 | 3380 | 3380 |
