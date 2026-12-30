@@ -1286,6 +1286,7 @@ pub(crate) struct Touched(
     OwnCrossings,
     Clear,
     SeamMemo,
+    crate::fitted_touch::TouchMemo,
 );
 
 /// Each plane pair's rims ([`crate::geom::rims`]) once read, by the pair's face of `a` and of
@@ -1345,6 +1346,11 @@ impl Touched {
             Side::A => rims,
             Side::B => rims.swapped(),
         }
+    }
+
+    /// The lines the pairs read for a fitted rim touch along ([`crate::fitted_touch`]).
+    pub(crate) const fn touch_lines(&self) -> &crate::fitted_touch::TouchMemo {
+        &self.5
     }
 
     /// Where the surfaces of `faces`, of `a` and of `b`, go on over their seams ([`OverSeams`]).
