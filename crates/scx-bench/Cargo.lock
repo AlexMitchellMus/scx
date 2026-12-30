@@ -915,6 +915,7 @@ dependencies = [
  "scx-ssi",
  "scx-stitch",
  "scx-surface",
+ "scx-taper",
 ]
 
 [[package]]
@@ -1038,6 +1039,22 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
+]
+
+[[package]]
+name = "scx-taper"
+version = "0.3.0"
+dependencies = [
+ "scx-boolean",
+ "scx-brep",
+ "scx-curve",
+ "scx-make",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-planar",
+ "scx-ssi",
+ "scx-surface",
 ]
 
 [[package]]

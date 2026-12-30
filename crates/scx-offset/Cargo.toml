@@ -38,14 +38,14 @@ scx-stitch = { path = "../scx-stitch", version = "=0.4.0" }
 # thicken's crease between faces not both planes: the meet of their offsets (PF1049).
 scx-ssi = { path = "../scx-ssi", version = "=0.4.0" }
 scx-surface = { path = "../scx-surface", version = "=0.4.0" }
+# The shell of a drafted prism: its cavity is a drafted extrusion too (PF12069).
+scx-taper = { path = "../scx-taper", version = "=0.4.0" }
 # A thin feature's NURBS faces read by their control nets (the pin's #23953).
 scx-nurbs-surface = { path = "../scx-nurbs-surface", version = "=0.4.0" }
 # A closed sheet's side read by the sign of the volume it encloses (thicken's room, PF4474).
 scx-mass = { path = "../scx-mass", version = "=0.4.0" }
 
 [dev-dependencies]
-# Drafted prisms to shell (PF12068).
-scx-taper = { path = "../scx-taper" }
 scx-record = { path = "../scx-record" }
 # A G2 corner's matched fill, shelled under (PF2212).
 scx-repair = { path = "../scx-repair" }

@@ -2508,6 +2508,7 @@ dependencies = [
  "scx-ssi",
  "scx-stitch",
  "scx-surface",
+ "scx-taper",
 ]
 
 [[package]]

@@ -1585,6 +1585,14 @@ pub(crate) fn hollow_on(
     {
         return Ok(done);
     }
+    // A drafted prism whose corners' cones the wall uses up, on the way up or whole: the cavity is a
+    // drafted extrusion of its own (row `PF12069`), decided up front from the cones' radii.
+    if t < 0.0
+        && join == Join::Extend
+        && let Some(done) = crate::regions::corner_used_up(body, &opened, outer, t, cx)?
+    {
+        return Ok(done);
+    }
     // An inward wall past a round's radius drops the round from the cavity's source, decided
     // from the faces' closed forms (the pin's collapsed-face drop, the `drop` module).
     if t < 0.0 && join == Join::Extend {
