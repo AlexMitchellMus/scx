@@ -178898,3 +178898,16 @@ A round or a chamfer that uses up a flat ring leaves one rim for two walls, and 
   `a_loft_curved_along_its_joints_shells_open_to_its_integrated_volume`.
 - sampled: the run-on's stations are the image's own (`Owed::CreaseStations`), as before; no new
   site. retries: none. slow-downs: none: two surface evaluations a check in place of two inversions.
+
+## PF11819 as built (12-29): how wide a ruled strip may be, and where it folds first
+
+A ruled strip that folds over itself stays refused (`StripRefusal::Folds`), but the refusal said neither where nor how wide a strip fits. `ruled::fold_measured` gives both, as `MeasuredFold { at, widest }`: solidcore's `fold_limit` (#41196), which puts them on a strip it builds.
+
+- **The width.** The rulings are square to the edge `B` all along, so with `r . B' = 0` the velocity of a strip's far edge, `w` wide, has zero component along the edge tangent at `w = |B'|^2 / (r . B'')`: the radius of the edge's bend over the cosine of the angle between the ruling and the side the edge bends to. No turn of the rulings is read, which solidcore takes from differences. The parabola through (0, 0) and (20, 0) with its top at (10, 8) gives 6.25 at the top, and 12.5 for a strip that leans 60 degrees.
+- **Unlike solidcore**, rulings that pass each other at different heights, as the steps of a spiral stair do, set a limit too: this crate refuses such a strip once its far edge runs back.
+- **Where:** both ends of each span from inside it, 16 steps between, and a golden section beside each place tighter than its neighbours; the first measured along the chain where several are as tight to a part in 1e12. A corner inside an edge that turns towards the rulings gives the width 0.
+- **`None`** where it is not known: a straight edge, the outside of a bend, a limit past the widest strip there is, rulings along one direction, a strip on handles.
+- **A function, not fields of `Folds`:** the variant can be matched and made outside the crate, so fields would break callers, and the length search of `law_up_to` would pay for the measuring at every strip it tries. The function also serves beside `FarStrays`: a strip far past its fold on a very large edge is refused as that first.
+- The values are measured, never proved, and nothing is built or accepted by them. A bend shorter than a sixteenth of its span can be missed: `None` can mean that, and a width can be too large.
+- **Paid before it is done:** the place asked and the settings are looked at first, then the chain, the faces beside it and a net's conversion are paid and the stop asked before each. Only the edge asked for is converted, and a neighbour where the choice of a face is carried past it. The chain is found by its vertices, without a search of all edges at each, in the same order as before; the makers use the same setup and pay for it too.
+- Tests: `ruled_width.rs` in `scx-surfacing` (sizes 0.01 to 1000, 1e5 out, both ways along the edge, a joint, a corner, an arc, a line). sampled: the two values, by their name. retries: none. slow-downs: none, no maker calls it.
