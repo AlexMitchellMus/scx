@@ -375,6 +375,7 @@ mod thicken_sphere_rim;
 mod thicken_spline;
 mod thicken_spot_mark;
 mod thicken_tilted_rim;
+mod thicken_walls_on_a_line;
 mod thread_bands;
 mod thread_land_gone;
 mod thread_past_land;

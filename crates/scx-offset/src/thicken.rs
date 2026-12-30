@@ -44,7 +44,8 @@
 //! fitted.
 //!
 //! A sheet with an edge of three or more faces, a floor with a rib on it, is thickened as one
-//! piece where the wall is the same on both sides (row `PF7243`, `crate::shared_edge`).
+//! piece where the wall is the same on both sides (row `PF7243`, `crate::shared_edge`), and one
+//! whose walls pair into bends round the edge with any wall (row `PF12774`).
 //!
 //! **Not built** (research 74 §91 Open): a crease whose offsets meet past a spline face's
 //! net (the convex side of a crease beside a spline face: the net is not extended); a spline
@@ -119,6 +120,10 @@ use crate::thick_tip::{self, Tip};
 /// side is the outside, whichever way the faces look: after a mirror or a turn of the normals `Out`
 /// still adds outside, and in a bore, which is outside too, so the bore gets narrower. A closed sheet
 /// with one shell round both sides of its faces records no inside, and its up side is its faces'.
+///
+/// **Walls that make bends round one line** (four or more, none running on into another): the up side is
+/// inside the bends, where each has less than a half turn between its walls, whichever way the faces look
+/// and in whatever order they were stitched. A [`Thicken::Toward`] point does not say a side there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Thicken {
     /// The solid on the natural normal's side of the sheet, this thick; outside a sheet that records
@@ -162,7 +167,7 @@ impl Thicken {
     }
 
     /// The parts as given, each of which must be finite and not negative.
-    fn parts(self) -> [f64; 2] {
+    pub(crate) fn parts(self) -> [f64; 2] {
         match self {
             Self::Out(t) | Self::In(t) | Self::Toward { thickness: t, .. } => [t.mm(), t.mm()],
             Self::Both { out, inside } => [out.mm(), inside.mm()],

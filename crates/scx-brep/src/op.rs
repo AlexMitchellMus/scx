@@ -1810,7 +1810,7 @@ pub enum WarningKind {
     /// takes in. The body is right. The entity is a face of the part, of the sheet given, the
     /// one with the lowest id. A part of which something still stands out is not named.
     PartInsideWall {
-        /// How far to each side of the sheet the wall reaches.
+        /// How far from the sheet the wall reaches: to each side, or to the one it reaches farther to.
         reach: Mm,
     },
     /// Both edges of a step lower than its two rounds are blended, and the flat at its foot is

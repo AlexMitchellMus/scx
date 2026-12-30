@@ -682,8 +682,11 @@ pub enum ShellWhy {
 #[non_exhaustive]
 pub enum SharedWhy {
     /// No two of the faces run on smoothly into each other through the edge, so none of them is
-    /// the floor the others stand on.
+    /// the floor the others stand on, and their number is odd, so they do not pair into bends either.
     NoneRunsOn,
+    /// No two of an even number of faces run on, and the two ways to pair neighbours into bends have
+    /// the same sum of angles, within half a degree: neither is taken.
+    PairsAlike,
     /// Which faces run on into each other is not clear: one has more than one possible
     /// continuation, or the proof leaves a pair open.
     Unclear,
@@ -700,7 +703,10 @@ impl SharedWhy {
     pub const fn words(&self) -> &'static str {
         match self {
             Self::NoneRunsOn => {
-                "three or more faces meet in an edge and no two of them run on through it"
+                "an odd number of faces meet in an edge and no two of them run on through it"
+            }
+            Self::PairsAlike => {
+                "faces that meet in an edge pair into bends in two ways, and the angles of both add up to the same"
             }
             Self::Unclear => {
                 "three or more faces meet in an edge and it is not clear which of them run on through it"

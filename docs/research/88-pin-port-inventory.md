@@ -179729,3 +179729,28 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Its work.** Each use of an edge or a face, each edge at a corner and each pole of the pick or a side stored as a spline is paid for before it is read, and the stop asked; both go on to the caller.
 - sampled: none. retries: none. slow-downs: at an end on a square wall, the wall's edges read once more. splits: none.
 - Tests: `run_on_past_a_step.rs`, `end_rule_run_on.rs`, `insert/ends_widening.rs` (a side of 32,769 poles).
+
+## PF12774 as built (2026-12-30): walls that meet in one line are thickened as bends
+
+`scx_offset::thicken` takes a sheet with an edge of an even number of faces none of which runs on into another (issue 3492); before, it
+was refused (`SharedWhy::NoneRunsOn`). The module docs of `crates/scx-offset/src/shared_edge.rs` hold the rule.
+
+- **Pairs.** Neighbours round the edge make bends. Of the two ways to pair a ring the one with the smaller sum of angles is taken, the
+  angles read between the faces' tangents where the edge starts, at its middle and where it ends. Those places are the rule, so nothing is
+  sampled; where they do not agree it is `Unclear`. Two sums
+  within half a degree (`SMOOTH_ANGLE`) are refused, `SharedWhy::PairsAlike`. The order round the edge is its fins', which the body's check holds.
+- **One part already.** Two walls joined past the end of the edge, as two that are higher than the others and go on as one bend, are a pair at the
+  edge whatever their angle: any other pairing makes a part that stands on itself. Where they are no neighbours it is `OnItself`.
+- **The side.** `Out` is inside the bends, less than a half turn between the walls, whichever way the faces look; `In` is outside. A part whose
+  bends open to different sides has no such side: `SideNotSaid`, and only a wall equal on both sides is built. `Toward` is `SideNotSaid` too.
+  Two walls alone are as before: `Out` is the side the faces look to.
+- **The body.** Each bend is thickened alone with its mitre, its faces turned to look one way in the copy, and the union joins them. To the inside the
+  bends touch along the line alone: two solids of one body, with an edge of four faces. To the outside and to both sides they overlap, counted once.
+- **Still refused:** an odd number (`NoneRunsOn`); a bend of two walls of different heights, by itself as among others (`Corner`).
+- **solidcore** sews such walls two by two in the order given, so which make a bend, and the side, go by that order.
+- **Table**, volumes from the section by hand (areas of four-sided figures, less what they share), full check, exact and sampled proofs: the issue's walls in 24 orders and
+  with each of the 16 choices of faces turned; 57 drawn fans of four and six walls, walls 0.05, 0.5 and 3, sizes 1/100, 1 and 100, 1,848 tries. None wrong, none refused.
+  Walls too thick for the mitre to end before the shorter wall does were left out.
+- sampled: none. retries: none. slow-downs: none; the new reading is behind the old refusal. splits: none.
+- Tests: `crates/scx-offset/tests/thicken_walls_on_a_line.rs`; `thicken_shared_edge.rs` (four slants that were refused now build, so the refusal is
+  shown on four whose pairings are alike, and the grant on a fan of 41).
