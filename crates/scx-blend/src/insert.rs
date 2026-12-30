@@ -5526,6 +5526,11 @@ fn picked_whole(
     earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // an ask that names no edge is refused before any of the asks is built
+    if asks.iter().any(|a| a.edges.is_empty()) {
+        return blend_rims(body, asks, opts, earlier, cx);
+    }
+    let since = cx.scratch.charged();
     // rounds whose chain passes a vertex where two plane faces only touch: the round between
     // those faces cut first, then the chain on what it left (row `PF2082`, pin #26813)
     // the rounds of a cone's rim and a flat's outline on it that run into each other, touch or
@@ -5537,11 +5542,18 @@ fn picked_whole(
         return Ok(made);
     }
     // a rim of a ball after the round of another rim has run over it: the same body as both
-    // rounds asked together (issue 2585)
-    if let Some(made) = crate::rim_after_rim::first(body, asks, opts, cx)? {
+    // rounds asked together (issue 2585). It has what the readings above left, and the rounds
+    // below what it left: one budget, whichever route builds
+    let mut left = cx.budget();
+    left.record(cx.scratch.charged().saturating_sub(since));
+    if let Some(made) = crate::rim_after_rim::first(body, asks, opts, &mut left, cx)? {
         return Ok(made);
     }
-    blend_rims(body, asks, opts, earlier, cx)
+    let read = left.used();
+    let mut rest = Budget::new(left.remaining());
+    let mut made = cx.metered(&mut rest, |cx| blend_rims(body, asks, opts, earlier, cx))?;
+    made.done.report.work = made.done.report.work.saturating_add(read);
+    Ok(made)
 }
 
 /// A request of several edges, some of whose blends would each keep a wall's foot if asked alone (row

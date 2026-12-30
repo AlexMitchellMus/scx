@@ -12501,7 +12501,7 @@ fn paid(
 }
 
 /// [`keep_side`], with the Boolean's report.
-fn half_of(
+pub(crate) fn half_of(
     w: &Brep,
     foot: Point3,
     n: Vec3,
