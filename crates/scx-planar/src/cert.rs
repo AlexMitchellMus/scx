@@ -219,8 +219,8 @@ impl IP {
 /// both their coordinates along `n` ([`rounding_along`]), `at` one of them and the other no
 /// more than about `r` farther out: one at the origin has the other's rounding. A side drawn as
 /// exactly `r` far from the origin is stored a rounding over or under it, and stays either
-/// way. The same rule as [`scx_num::tol::least_apart_along`]: where the rounding is no small
-/// part of `r`, `r` itself.
+/// way. As [`scx_num::tol::least_apart_along`], but where the rounding grows to a sixteenth of `r`
+/// this gives `r` itself, and that one gives `None`.
 fn least(r: f64, n: Vec2, at: Point2) -> f64 {
     let n = Vec3::new(n.x, n.y, 0.0);
     let off = 2.0 * rounding_along(n, [at.x.abs() + r, at.y.abs() + r, 0.0]).mm();
