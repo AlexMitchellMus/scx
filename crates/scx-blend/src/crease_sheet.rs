@@ -101,6 +101,7 @@ use scx_surface::extend_by_margin;
 use scx_surface::{Definition, Procedural};
 use scx_surface::{Surface, SurfaceError};
 
+use crate::balance::Share;
 use crate::crease_trim::{Creased, Cut};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_sheet};
 use crate::trace::Piece;
@@ -305,7 +306,12 @@ impl CreaseSheet {
     /// # Errors
     ///
     /// A spent budget or a stop.
-    fn sectioned(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Sectioned>, InsertError> {
+    fn sectioned(
+        &self,
+        body: &Brep,
+        (share, budget): (Share, &mut Budget),
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Sectioned>, InsertError> {
         let tol = cx.doc.resolution().approx().mm();
         let on_plane = |b: &Brep, e: EdgeId, c: &Cut| {
             b.edge(e).is_some_and(|x| {
@@ -371,7 +377,13 @@ impl CreaseSheet {
             (body.clone(), Changes::default())
         } else {
             let tools: Vec<Tool<'_>> = planes.iter().map(|(_, p)| Tool::Surface(p)).collect();
-            match split_faces(body, &split, &tools, cx) {
+            let done = share.run(
+                budget,
+                cx,
+                |cx| split_faces(body, &split, &tools, cx),
+                |r| r.as_ref().map_or(0, |d| d.report.work),
+            )?;
+            match done {
                 Ok(d) => (d.body, d.changes),
                 Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
                 Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
@@ -435,6 +447,21 @@ impl CreaseSheet {
     ///
     /// A spent budget or a stop.
     pub fn inside(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Inside>, InsertError> {
+        self.inside_on(body, (Share::Apart, &mut Budget::new(0)), cx)
+    }
+
+    /// [`Self::inside`], its split and its readings by `share` of `budget`.
+    fn inside_on(
+        &self,
+        body: &Brep,
+        (share, budget): (Share, &mut Budget),
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Inside>, InsertError> {
+        let mut own = cx.budget();
+        let budget = match share {
+            Share::Apart => &mut *own,
+            Share::One => budget,
+        };
         // a concave round's sheet lies in the void it fills (the pin keeps its pieces outside
         // the body); not taken here, as the crease trim takes no concave chain
         if self.bend != Bend::Convex {
@@ -524,7 +551,13 @@ impl CreaseSheet {
             (self.body.clone(), Changes::default())
         } else {
             let asked: Vec<FaceId> = self.faces.iter().map(SheetFace::face).collect();
-            match split_faces(&self.body, &asked, &tools, cx) {
+            let split = share.run(
+                budget,
+                cx,
+                |cx| split_faces(&self.body, &asked, &tools, cx),
+                |r| r.as_ref().map_or(0, |d| d.report.work),
+            )?;
+            match split {
                 Ok(done) => (done.body, done.changes),
                 Err(BooleanError::Exhausted { limit }) => {
                     return Err(Exhausted { limit }.into());
@@ -535,7 +568,6 @@ impl CreaseSheet {
         };
         // each piece kept where its inner point is in the body's material; one on its
         // boundary is not decided (the pin refuses it, `PieceOnBoundaryAwayFromCreases`)
-        let mut budget = cx.budget();
         let Some(past) = self.cut_off(&pieces, &changes, first_end, cx.stop)? else {
             return Ok(None);
         };
@@ -559,20 +591,16 @@ impl CreaseSheet {
                 continue;
             }
             cx.rest_on_nets(body);
-            let class = match scx_bodyq::classify_point_under(
-                body,
-                p,
-                cx.settings.proofs,
-                &mut budget,
-                cx.stop,
-            ) {
-                Ok(c) => c,
-                Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
-                    return Err(Exhausted { limit }.into());
-                }
-                Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
-                Err(_) => return Ok(None),
-            };
+            let class =
+                match scx_bodyq::classify_point_under(body, p, cx.settings.proofs, budget, cx.stop)
+                {
+                    Ok(c) => c,
+                    Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+                        return Err(Exhausted { limit }.into());
+                    }
+                    Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
+                    Err(_) => return Ok(None),
+                };
             match class {
                 PointClass::In(r) if body.region(r).is_some_and(scx_brep::Region::is_solid) => {}
                 PointClass::In(_) => gone.push(f.id()),
@@ -597,8 +625,7 @@ impl CreaseSheet {
             };
             kept
         };
-        let Some(on) = self.lying_on(body, &kept, &of, &changes, first_end, &mut budget, cx)?
-        else {
+        let Some(on) = self.lying_on(body, &kept, &of, &changes, first_end, budget, cx)? else {
             return Ok(None);
         };
         Ok(Some(Inside { body: kept, of, on }))
@@ -1088,15 +1115,16 @@ impl Inside {
     /// # Errors
     ///
     /// A spent budget or a stop.
-    pub(crate) fn sewn_into(
+    fn sewn_into(
         &self,
         sheet: &CreaseSheet,
         body: &Brep,
+        (share, budget): (Share, &mut Budget),
         cx: &mut Cx<'_>,
     ) -> Result<Option<Sewn>, InsertError> {
         let mut chain: Vec<EdgeId> = sheet.rounds().map(SheetFace::edge).collect();
         chain.dedup();
-        let Some(cut) = sheet.sectioned(body, cx)? else {
+        let Some(cut) = sheet.sectioned(body, (share, &mut *budget), cx)? else {
             return Ok(None);
         };
         let chain: Vec<EdgeId> = chain
@@ -1108,7 +1136,7 @@ impl Inside {
                     .map_or_else(|| vec![e], |s| s.pieces.clone())
             })
             .collect();
-        let Some(imprint) = self.imprinted(&cut, &chain, cx)? else {
+        let Some(imprint) = self.imprinted(&cut, &chain, (share, &mut *budget), cx)? else {
             return Ok(None);
         };
         let openings = match &sheet.spent {
@@ -1135,7 +1163,13 @@ impl Inside {
         }
         let mut parts: Vec<&Brep> = vec![&open, &self.body];
         parts.extend(closers.iter());
-        let done = match scx_stitch::stitch(&parts, Want::Solid, cx) {
+        let sewn = share.run(
+            budget,
+            cx,
+            |cx| scx_stitch::stitch(&parts, Want::Solid, cx),
+            |r| r.as_ref().map_or(0, |s| s.done.report.work),
+        )?;
+        let done = match sewn {
             Ok(s) => s.done,
             Err(StitchError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
             Err(StitchError::Cancelled) => return Err(InsertError::Stopped),
@@ -1213,8 +1247,14 @@ impl Inside {
         &self,
         cut: &Sectioned,
         chain: &[EdgeId],
+        (share, budget): (Share, &mut Budget),
         cx: &mut Cx<'_>,
     ) -> Result<Option<Imprint>, InsertError> {
+        let mut own = cx.budget();
+        let budget = match share {
+            Share::Apart => &mut *own,
+            Share::One => budget,
+        };
         let body = &cut.body;
         let mut by_face: Vec<(FaceId, Vec<BoolCut>)> = Vec::new();
         for (e, lies) in &self.on {
@@ -1279,7 +1319,6 @@ impl Inside {
         let mut out = body.clone();
         let mut changes: Option<Changes> = Some(cut.changes.clone());
         let mut edges: Vec<EdgeId> = cut.edges.clone();
-        let mut budget = cx.budget();
         let mut chain = chain.to_vec();
         // the body's edges a step's side runs along, each with the pieces it is cut into
         let mut sides: Vec<(EdgeId, Vec<EdgeId>)> = Vec::new();
@@ -1293,7 +1332,13 @@ impl Inside {
         }
         for (f, cuts) in by_face {
             cx.stop.check()?;
-            let done = match imprint_curves(&out, f, &cuts, cx) {
+            let imprinted = share.run(
+                budget,
+                cx,
+                |cx| imprint_curves(&out, f, &cuts, cx),
+                |r| r.as_ref().map_or(0, |d| d.done.report.work),
+            )?;
+            let done = match imprinted {
                 Ok(d) => d.done,
                 Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
                 Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
@@ -1345,7 +1390,7 @@ impl Inside {
                             continue;
                         }
                         for c in &cuts {
-                            if runs_along((curve, *interval), c, tol, &mut budget, cx)? {
+                            if runs_along((curve, *interval), c, tol, budget, cx)? {
                                 taken.insert(p);
                                 edges.push(p);
                                 break;
@@ -1629,7 +1674,7 @@ pub(crate) fn sheet_trim(
 ) -> Result<Option<Creased>, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     match crease_sheet(body, asks, reads, tolerance, budget, cx)? {
-        Some(sheet) => trimmed_in(body, &sheet, cx),
+        Some(sheet) => trimmed_in(body, &sheet, (Share::Apart, budget), cx),
         None => Ok(None),
     }
 }
@@ -1708,23 +1753,27 @@ pub(crate) fn wall_taken_whole(
             onto: Some(floor),
         },
     };
-    trimmed_in(body, &sheet, cx)?.map(Some).ok_or(refused)
+    trimmed_in(body, &sheet, (Share::Apart, budget), cx)?
+        .map(Some)
+        .ok_or(refused)
 }
 
 /// `body` with `sheet`'s pieces in its material sewn in, a ring's steps merged into their walls
-/// ([`steps_merged`]); `None` where a step is refused.
+/// ([`steps_merged`]); `None` where a step is refused. The split, the readings, the imprints and the
+/// stitch are by `share` of `budget`; what only a sheet with a step or a spent wall does is not.
 fn trimmed_in(
     body: &Brep,
     sheet: &CreaseSheet,
+    (share, budget): (Share, &mut Budget),
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
-    let Some(inside) = sheet.inside(body, cx)? else {
+    let Some(inside) = sheet.inside_on(body, (share, &mut *budget), cx)? else {
         return Ok(None);
     };
     if inside.bare_edge(sheet).is_some() {
         return Ok(None);
     }
-    let Some(sewn) = inside.sewn_into(sheet, body, cx)? else {
+    let Some(sewn) = inside.sewn_into(sheet, body, (share, budget), cx)? else {
         return Ok(None);
     };
     let Some((done, changes)) = steps_merged(sewn, sheet, cx)? else {

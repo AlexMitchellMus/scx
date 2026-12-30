@@ -40,7 +40,7 @@ use scx_surface::blend::Section;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::chain;
-use crate::corner::{BlendOptions, CornerChoice};
+use crate::corner::{BlendOptions, CornerChoice, TurnChoice};
 use crate::crease_sheet::{Arc1, Rim, Touch, Uncut, rims_trim};
 use crate::crease_trim::{Creased, Cut};
 use crate::insert::reported;
@@ -76,6 +76,61 @@ struct Touching {
 /// The edges asked, each with its ask and its radius.
 type Asked = BTreeMap<EdgeId, (usize, f64)>;
 
+/// One step of `budget`, the stop asked.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn step(budget: &mut Budget, stop: &Stop) -> Result<(), PlanError> {
+    stop.check().map_err(|_| PlanError::Stopped)?;
+    budget.charge(1).map_err(PlanError::Exhausted)
+}
+
+/// [`BlendOptions::any_swept`], a step a rule read.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn any_swept(opts: &BlendOptions, budget: &mut Budget, stop: &Stop) -> Result<bool, PlanError> {
+    if opts.edge_turns.is_empty() {
+        return Ok(opts.any_swept());
+    }
+    for t in &opts.edge_turns {
+        step(budget, stop)?;
+        if t.turn == TurnChoice::Swept {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The first touch of `found` where another corner than the line is asked: the line is what
+/// [`CornerChoice::Auto`] makes of a touch, and no other is made there. Of two choices for one vertex the
+/// last holds ([`BlendOptions::corner_style`]). A step a choice and a touch.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn styled(
+    opts: &BlendOptions,
+    found: &[Touching],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<VertexId>, PlanError> {
+    let mut at = BTreeMap::new();
+    for c in &opts.corner_at {
+        step(budget, stop)?;
+        at.insert(c.vertex, c.corner);
+    }
+    for t in found {
+        step(budget, stop)?;
+        if at.get(&t.vertex).copied().unwrap_or(opts.corner) != CornerChoice::Auto {
+            return Ok(Some(t.vertex));
+        }
+    }
+    Ok(None)
+}
+
 /// The edges asked; `None` where an ask is not a circular round of one radius.
 ///
 /// # Errors
@@ -84,25 +139,30 @@ type Asked = BTreeMap<EdgeId, (usize, f64)>;
 fn picked(asks: &[BlendAsk], budget: &mut Budget, stop: &Stop) -> Result<Option<Asked>, PlanError> {
     let mut out = Asked::new();
     for (k, a) in asks.iter().enumerate() {
-        stop.check().map_err(|_| PlanError::Stopped)?;
-        budget.charge(1).map_err(PlanError::Exhausted)?;
+        step(budget, stop)?;
         let (Size::Radius(r), Section::Circle) = (&a.size, a.section) else {
             return Ok(None);
         };
         for &e in &a.edges {
-            stop.check().map_err(|_| PlanError::Stopped)?;
-            budget.charge(1).map_err(PlanError::Exhausted)?;
+            step(budget, stop)?;
             out.entry(e).or_insert_with(|| (k, r.mm()));
         }
     }
     Ok(Some(out))
 }
 
-/// The four edge ends at `v`; `None` at a vertex of any other number, no more than a fifth read.
-fn four_ends(body: &Brep, v: VertexId, budget: &mut Budget) -> Result<Option<[End; 4]>, PlanError> {
+/// The four edge ends at `v`; `None` at a vertex of any other number, no more than a fifth read. (The
+/// first read of any vertex's edges makes the body's table of them, once a body whoever asks: that is the
+/// body's own and in no operation's work.)
+fn four_ends(
+    body: &Brep,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[End; 4]>, PlanError> {
     let mut out = Vec::with_capacity(4);
     for e in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
-        budget.charge(1).map_err(PlanError::Exhausted)?;
+        step(budget, stop)?;
         for (at, start) in [(e.start(), true), (e.end(), false)] {
             if at.id() == v {
                 out.push(End {
@@ -132,7 +192,7 @@ fn touch_at(
     stop: &Stop,
 ) -> Result<Option<Touching>, PlanError> {
     let tol = body.resolution().approx().mm();
-    let Some(ends) = four_ends(body, v, budget)? else {
+    let Some(ends) = four_ends(body, v, budget, stop)? else {
         return Ok(None);
     };
     let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
@@ -282,9 +342,9 @@ fn rim_of(
     let tol = body.resolution().approx().mm();
     let mut found = None;
     'loops: for l in (body.face(side.face).into_iter()).flat_map(scx_brep::Face::loops) {
-        stop.check().map_err(|_| PlanError::Stopped)?;
+        step(budget, stop)?;
         for u in l.uses() {
-            budget.charge(1).map_err(PlanError::Exhausted)?;
+            step(budget, stop)?;
             if u.edge().id() == side.edge {
                 found = Some(l);
                 break 'loops;
@@ -294,7 +354,7 @@ fn rim_of(
     let mut size = None;
     let mut arcs = Vec::new();
     for u in found.into_iter().flat_map(scx_brep::Loop::uses) {
-        budget.charge(1).map_err(PlanError::Exhausted)?;
+        step(budget, stop)?;
         let edge = u.edge().id();
         let (Some((centre, radius)), Some(&(ask, r))) = (circle_of(body, edge), asked.get(&edge))
         else {
@@ -334,6 +394,7 @@ fn planned(
     let mut rim_of_edge: BTreeMap<EdgeId, usize> = BTreeMap::new();
     let mut touches = Vec::with_capacity(found.len());
     for t in found {
+        step(budget, stop)?;
         let [a, b] = &t.sides;
         if (a.radius - b.radius).abs() > tol {
             return Ok(Err(t.vertex));
@@ -372,14 +433,14 @@ fn planned(
     }
     let mut met: BTreeSet<VertexId> = found.iter().map(|t| t.vertex).collect();
     for &e in rim_of_edge.keys() {
-        stop.check().map_err(|_| PlanError::Stopped)?;
+        step(budget, stop)?;
         for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
             if !met.insert(v) {
                 continue;
             }
             let mut ends = 0_usize;
             for x in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
-                budget.charge(1).map_err(PlanError::Exhausted)?;
+                step(budget, stop)?;
                 if asked.contains_key(&x.id()) {
                     ends += x.ends().iter().filter(|at| **at == v).count();
                 }
@@ -393,8 +454,9 @@ fn planned(
 }
 
 /// `asks` with the rounds of rims that touch on a net wall meeting in a sharp line at each touch,
-/// while geometry promotion is off (module docs). `None`, nothing built, where no two of them
-/// touch so, promotion is on, a setback is asked or a turn may be swept.
+/// while geometry promotion is off (module docs). `Err`, nothing built, where no two of them
+/// touch so, promotion is on, a setback is asked or a turn may be swept: what the search for them came
+/// to, noted in the scratch, which the route that goes on has to take off its allowance and to report.
 ///
 /// # Errors
 ///
@@ -405,21 +467,21 @@ pub(crate) fn first(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
-) -> Result<Option<Blended>, InsertError> {
-    if cx.promotes() || !opts.setbacks.is_empty() || opts.any_swept() {
-        return Ok(None);
+) -> Result<Result<Blended, u64>, InsertError> {
+    if cx.promotes() || !opts.setbacks.is_empty() {
+        return Ok(Err(0));
     }
     let mut budget = cx.budget();
     let before = cx.scratch.charged();
     let made = built(body, asks, opts, &mut budget, cx);
-    // the splits and the stitch are noted as they are done; the rest here, built or not
+    // the splits, the imprints and the stitches are noted as they are done; the rest here, built or not
     let noted = cx.scratch.charged().saturating_sub(before);
     cx.scratch.note_charged(budget.used().saturating_sub(noted));
     let Some((body, changes, made, corners)) = made? else {
-        return Ok(None);
+        return Ok(Err(budget.used()));
     };
     let report = reported(&body, budget.used());
-    Ok(Some(Blended::new(
+    Ok(Ok(Blended::new(
         Done::new(body, changes, report),
         made,
         corners,
@@ -434,6 +496,9 @@ fn built(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
+    if any_swept(opts, budget, cx.stop).map_err(InsertError::Plan)? {
+        return Ok(None);
+    }
     let found = searched(body, asks, budget, cx.stop).map_err(InsertError::Plan)?;
     let Some((asked, found)) = found else {
         return Ok(None);
@@ -445,10 +510,8 @@ fn built(
         overflow: Box::new(Overflow::Touches { chain: 0, vertex }),
         why: RollWhy::TouchUncut { vertex },
     };
-    // the line is what [`CornerChoice::Auto`] makes of a touch: no other corner is made there
-    let styled = |t: &&Touching| opts.corner_style(t.vertex) != CornerChoice::Auto;
-    if let Some(t) = found.iter().find(styled) {
-        return Err(uncut(t.vertex));
+    if let Some(vertex) = styled(opts, &found, budget, cx.stop).map_err(InsertError::Plan)? {
+        return Err(uncut(vertex));
     }
     let Planned { rims, touches } = planned(body, &found, &asked, budget, cx.stop)
         .map_err(InsertError::Plan)?
@@ -488,4 +551,4 @@ fn searched(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

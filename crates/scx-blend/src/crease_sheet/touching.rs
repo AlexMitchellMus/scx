@@ -21,9 +21,22 @@
 //! has no angle at its ends: both are tangent to the wall there, and so to each other, and don't
 //! tell where on it the line ends. The plane crosses each of them, and the wall, at a wide angle.
 //!
+//! **Which side a piece is on** is read at one point inside it, and that tells nothing of the rest of
+//! it: a plane that crosses a face twice beside a place where it only touches may leave a thin piece
+//! uncut. So each piece is proved to lie on its side whole, within the tolerance ([`one_side`]), and a
+//! cut that leaves one on both sides is not taken. That is all it proves: that the pieces are cut
+//! through where the plane goes, not that the rounds meet, which the line's own proof tells.
+//!
 //! The lamina is then sewn into the body as any crease sheet is ([`super::trimmed_in`]).
 
-use scx_brep::UseGeom;
+use scx_brep::{Face, UseGeom, UvSide};
+use scx_curve::CurveError;
+use scx_num::budget::Stop;
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
+use scx_num::units::Length;
+use scx_num::vector3d::UnitVec3;
+use scx_nurbs_surface::ParamAxis;
 use scx_stitch::{Seam, stitch_along};
 use scx_surface::{PcurveAim, PcurveFitError, spline_pcurve};
 
@@ -33,7 +46,7 @@ use super::{
     Recorded, START, SheetFace, StitchError, Surface, Tool, Want, place, section_plane,
     split_faces, trimmed_in, written,
 };
-use crate::balance::on_balance;
+use crate::balance::{Share, on_balance};
 use crate::{Trace, TraceError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -70,12 +83,41 @@ pub(crate) struct Uncut(pub(crate) Option<usize>);
 struct Ring {
     sheet: CreaseSheet,
     /// The edges each cut left, with the touch it was made for.
-    cuts: Vec<(usize, Vec<EdgeId>)>,
+    cuts: BTreeMap<usize, Vec<EdgeId>>,
+}
+
+/// One step of `budget`, the stop asked.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn step(budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    steps(1, budget, stop)
+}
+
+/// `n` steps at once ([`step`]).
+fn steps(n: u64, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    stop.check()?;
+    Ok(budget.charge(n)?)
+}
+
+/// What a pass over the whole of `body` is charged: a unit a face and an edge.
+fn whole(body: &Brep) -> u64 {
+    body.faces().len() as u64 + body.edges().len() as u64
+}
+
+/// The error of a curve's reading that ran out or was stopped; `None` for one it does not tell.
+const fn ended(e: &CurveError) -> Option<InsertError> {
+    match e {
+        CurveError::Exhausted(x) => Some(InsertError::Exhausted(*x)),
+        CurveError::Stopped => Some(InsertError::Stopped),
+        _ => None,
+    }
 }
 
 /// `body` with every one of `rims` rounded, those that touch meeting in a sharp line (module
-/// docs). The splits of the rings and the stitch of the lamina are on `budget` with the rest and
-/// noted in the scratch ([`on_balance`]).
+/// docs). The splits of the rings, the stitch of the lamina and its trim into the body are on
+/// `budget` with the rest; what they do not note in the scratch themselves is the caller's to note.
 ///
 /// # Errors
 ///
@@ -91,7 +133,7 @@ pub(crate) fn rims_trim(
 ) -> Result<Result<Creased, Uncut>, InsertError> {
     let mut cuts: Vec<Vec<(usize, Cut)>> = vec![Vec::new(); rims.len()];
     for (k, t) in touches.iter().enumerate() {
-        budget.charge(1)?;
+        step(budget, cx.stop)?;
         let c = t.plane;
         for (rim, normal) in t.rims.into_iter().zip([c.normal, -c.normal]) {
             if let Some(cuts) = cuts.get_mut(rim) {
@@ -104,10 +146,10 @@ pub(crate) fn rims_trim(
         let Some(mut sheet) = ring(body, asks, rim, reads, budget, cx)? else {
             return Ok(Err(Uncut(None)));
         };
-        budget.charge(rim.arcs.len() as u64)?;
+        steps(rim.arcs.len() as u64, budget, cx.stop)?;
         let ask_of: BTreeMap<EdgeId, usize> = rim.arcs.iter().map(|a| (a.edge, a.ask)).collect();
         for f in &mut sheet.faces {
-            budget.charge(1)?;
+            step(budget, cx.stop)?;
             (f.chain, f.ask) = (k, ask_of.get(&f.edge).copied().unwrap_or(f.ask));
         }
         let Some(ring) = cut_back(sheet, cuts, budget, cx)? else {
@@ -125,7 +167,10 @@ pub(crate) fn rims_trim(
     let Some(sheet) = joined(rings, &seams, budget, cx)? else {
         return Ok(Err(Uncut(None)));
     };
-    Ok(trimmed_in(body, &sheet, cx)?.ok_or(Uncut(None)))
+    // its passes over the body and the sheet, beside the operations it runs
+    steps(whole(body) + whole(&sheet.body), budget, cx.stop)?;
+    let made = trimmed_in(body, &sheet, (Share::One, budget), cx)?;
+    Ok(made.ok_or(Uncut(None)))
 }
 
 /// The round of the whole of `rim` as one ring. `None` where the trace of an arc is not one run,
@@ -209,7 +254,7 @@ fn ring(
 
 /// The round `sheet` of a rim cut by the plane of each of its touches (`cuts`, each with its
 /// touch's place, its normal toward the rim), the pieces on the rim's own side of all of them kept.
-/// `None` where a cut is refused or a piece is not told to be on either side.
+/// `None` where a cut is refused, or a piece is not proved to be on one side of every plane.
 fn cut_back(
     sheet: CreaseSheet,
     cuts: &[(usize, Cut)],
@@ -217,15 +262,17 @@ fn cut_back(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Ring>, InsertError> {
     if cuts.is_empty() {
-        let cuts = Vec::new();
+        let cuts = BTreeMap::new();
         return Ok(Some(Ring { sheet, cuts }));
     }
-    let Some(planes) = (cuts.iter())
-        .map(|(_, c)| section_plane(*c))
-        .collect::<Option<Vec<Surface>>>()
-    else {
-        return Ok(None);
-    };
+    let mut planes: Vec<Surface> = Vec::with_capacity(cuts.len());
+    for (_, c) in cuts {
+        step(budget, cx.stop)?;
+        let Some(plane) = section_plane(*c) else {
+            return Ok(None);
+        };
+        planes.push(plane);
+    }
     let tools: Vec<Tool<'_>> = planes.iter().map(Tool::Surface).collect();
     let asked: Vec<FaceId> = sheet.faces.iter().map(SheetFace::face).collect();
     let split = on_balance(
@@ -240,39 +287,31 @@ fn cut_back(
         Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
         Err(_) => return Ok(None),
     };
-    let zone = cx.doc.resolution().zone().mm();
-    let mut gone: BTreeSet<FaceId> = BTreeSet::new();
-    for f in done.body.faces() {
-        cx.stop.check()?;
-        budget.charge(1 + cuts.len() as u64)?;
-        let Some(p) = f.inner_point() else {
-            return Ok(None);
-        };
-        let sides = || cuts.iter().map(|(_, c)| (p - c.at).dot(c.normal));
-        if sides().any(|d| d.is_nan() || d.abs() <= zone) {
-            return Ok(None);
-        }
-        if sides().any(|d| d < 0.0) {
-            gone.insert(f.id());
-        }
-    }
+    let res = cx.doc.resolution();
+    let near = [res.zone(), res.approx()].map(Length::mm);
+    let Some(gone) = past_a_cut(&done.body, cuts, near, budget, cx.stop)? else {
+        return Ok(None);
+    };
     let (mut faces, mut blends) = (Vec::new(), Vec::new());
     for (f, blend) in sheet.faces.iter().zip(&sheet.blends) {
+        step(budget, cx.stop)?;
         let pieces = (done.changes.faces.split_of(f.face))
             .map_or_else(|| vec![f.face], |s| s.pieces.clone());
+        steps(pieces.len() as u64, budget, cx.stop)?;
         for face in pieces.into_iter().filter(|p| !gone.contains(p)) {
             faces.push(SheetFace { face, ..f.clone() });
             blends.push(blend.clone());
         }
     }
     let gone: Vec<FaceId> = gone.into_iter().collect();
+    steps(whole(&done.body), budget, cx.stop)?;
     let Ok(body) = done.body.without_faces(&gone, cx.doc) else {
         return Ok(None);
     };
     // the edges each plane left, the planes the operands after the sheet
-    let mut left: Vec<(usize, Vec<EdgeId>)> = cuts.iter().map(|c| (c.0, Vec::new())).collect();
+    let mut left: Vec<Vec<EdgeId>> = vec![Vec::new(); cuts.len()];
     for (e, os) in &done.changes.edges.created {
-        budget.charge(1 + os.as_slice().len() as u64)?;
+        steps(1 + os.as_slice().len() as u64, budget, cx.stop)?;
         if body.edge(*e).is_none() {
             continue;
         }
@@ -283,12 +322,12 @@ fn cut_back(
             })
             .collect();
         for tool in by {
-            if let Some((_, edges)) = left.get_mut(tool) {
+            if let Some(edges) = left.get_mut(tool) {
                 edges.push(*e);
             }
         }
     }
-    let cuts = left;
+    let cuts = cuts.iter().map(|c| c.0).zip(left).collect();
     let sheet = CreaseSheet {
         body,
         faces,
@@ -296,6 +335,153 @@ fn cut_back(
         ..sheet
     };
     Ok(Some(Ring { sheet, cuts }))
+}
+
+/// The faces of `body`, a round split by the planes of `cuts`, that lie past one of them. `None` where one
+/// is not proved to be on one side of every plane: its inner point is within `zone` of it, or all of it is
+/// not on that point's side within `tol` ([`one_side`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn past_a_cut(
+    body: &Brep,
+    cuts: &[(usize, Cut)],
+    [zone, tol]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<BTreeSet<FaceId>>, InsertError> {
+    let mut gone: BTreeSet<FaceId> = BTreeSet::new();
+    for f in body.faces() {
+        steps(1 + cuts.len() as u64, budget, stop)?;
+        match f.read_region_within(budget, stop) {
+            Ok(()) => {}
+            Err(e) => return ended(&e).map_or(Ok(None), Err),
+        }
+        let Some(p) = f.inner_point_by(|n| steps(n, budget, stop))? else {
+            return Ok(None);
+        };
+        for (_, c) in cuts {
+            let Some(n) = c.normal.normalized() else {
+                return Ok(None);
+            };
+            let d = (p - c.at).dot(n.into());
+            if d.is_nan() || d.abs() <= zone {
+                return Ok(None);
+            }
+            let own = if d < 0.0 { -n } else { n };
+            if !one_side(f, (c.at, own), tol, budget, stop)? {
+                return Ok(None);
+            }
+            if d < 0.0 {
+                gone.insert(f.id());
+            }
+        }
+    }
+    Ok(Some(gone))
+}
+
+/// The most cells [`one_side`] reads of one face.
+const MOST_CELLS: u32 = 1 << 12;
+
+/// Whether all of `face` is proved to lie on the side of the plane through `at` that `up` points to,
+/// or within `tol` of the plane.
+///
+/// Its edges by the enclosed heights of their curves. Over the inside the height has its least value on
+/// the edges unless it has one of its own, where neither of its slopes along the surface has a sign: the
+/// parts of the face that are not proved higher are halved until each has such a slope or is proved off
+/// the face. What the halvings do not settle is not proved.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: a few pieces an edge and a few cells a face, unless the plane is all but tangent to it
+fn one_side(
+    face: Face<'_>,
+    (at, up): (Point3, UnitVec3),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    for u in face.uses() {
+        step(budget, stop)?;
+        let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+            return Ok(false);
+        };
+        let low = match curve.heights_over(*interval, at, up, tol / 8.0, budget, stop) {
+            Ok(r) => r.map(|r| r.least.lo),
+            Err(e) => return ended(&e).map_or(Ok(false), Err),
+        };
+        if !low.is_some_and(|x| x >= -tol) {
+            return Ok(false);
+        }
+    }
+    let uv = match face.uv_enclosure_within(budget, stop) {
+        Ok(Some(uv)) => uv,
+        Ok(None) => return Ok(false),
+        Err(e) => return ended(&e).map_or(Ok(false), Err),
+    };
+    let (surface, n) = (face.surface(), up.into());
+    let level = [(at.x, up.x), (at.y, up.y), (at.z, up.z)]
+        .into_iter()
+        .fold(Ivl::from(0.0), |sum, (a, n)| {
+            sum + Ivl::from(a) * Ivl::from(n)
+        });
+    let mut cells = vec![uv];
+    let mut read = 0;
+    while let Some(cell) = cells.pop() {
+        step(budget, stop)?;
+        read += 1;
+        if read > MOST_CELLS {
+            return Ok(false);
+        }
+        // a cell that ends where a slope may step is read past it
+        let past = surface.past_steps(cell, uv);
+        let mut wide = true;
+        if let Some(a) = surface.along(n, past.uv) {
+            let slope = |axis, d| {
+                let d = past.told(axis, d);
+                d.lo > 0.0 || d.hi < 0.0
+            };
+            if (a.range - level).lo >= -tol
+                || slope(ParamAxis::U, a.du)
+                || slope(ParamAxis::V, a.dv)
+                || face.side_of_cell(cell) == Some(UvSide::Outside)
+            {
+                continue;
+            }
+            let (w, h) = (cell.x_max() - cell.x_min(), cell.y_max() - cell.y_min());
+            wide = a.du.mag() * w >= a.dv.mag() * h;
+        }
+        let Some(halves) = halved(cell, wide) else {
+            return Ok(false);
+        };
+        cells.extend(halves);
+    }
+    Ok(true)
+}
+
+/// `cell` cut in the middle, across `u` where `wide`; `None` where it has no middle.
+fn halved(cell: Extent2d, wide: bool) -> Option<[Extent2d; 2]> {
+    let (lo, hi) = (cell.min(), cell.max());
+    let (mx, my) = (0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+    let middle = if wide {
+        lo.x < mx && mx < hi.x
+    } else {
+        lo.y < my && my < hi.y
+    };
+    let halves = if wide {
+        [
+            Extent2d::from_bounds(lo.x, lo.y, mx, hi.y)?,
+            Extent2d::from_bounds(mx, lo.y, hi.x, hi.y)?,
+        ]
+    } else {
+        [
+            Extent2d::from_bounds(lo.x, lo.y, hi.x, my)?,
+            Extent2d::from_bounds(lo.x, my, hi.x, hi.y)?,
+        ]
+    };
+    middle.then_some(halves)
 }
 
 /// The edges the two `rims` that touch at the touch `touch` meet in, by pairs: the second
@@ -308,10 +494,8 @@ fn met(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<Seam>>, InsertError> {
-    let of = |r: &Ring| {
-        let cut = r.cuts.iter().find(|c| c.0 == touch);
-        cut.map_or_else(Vec::new, |c| c.1.clone())
-    };
+    step(budget, cx.stop)?;
+    let of = |r: &Ring| r.cuts.get(&touch).cloned().unwrap_or_default();
     let [Some(first), Some(second)] = rims.map(|r| rings.get(r)) else {
         return Ok(None);
     };
@@ -319,6 +503,7 @@ fn met(
     if mine.is_empty() || mine.len() != others.len() {
         return Ok(None);
     }
+    steps(mine.len() as u64, budget, cx.stop)?;
     let lines: Vec<(EdgeId, Drawn)> = (mine.iter())
         .filter_map(|&e| Some((e, Drawn::of(&first.sheet.body, e)?)))
         .collect();
@@ -328,12 +513,8 @@ fn met(
     let mut at = second.sheet.body.clone();
     let mut seams = Vec::with_capacity(lines.len());
     for (e, line) in lines {
-        // the piece whose ends are the nearest; that it is the same line is for the proof
-        let far = |x: &EdgeId| Drawn::of(&at, *x).map_or(f64::INFINITY, |d| line.apart(&d).0);
-        let Some(k) = (0..others.len()).min_by(|&a, &b| {
-            let of = |k: usize| others.get(k).map_or(f64::INFINITY, far);
-            of(a).total_cmp(&of(b))
-        }) else {
+        // that it is the same line is for the proof
+        let Some(k) = nearest(&at, &others, &line, budget, cx.stop)? else {
             return Ok(None);
         };
         let other = others.swap_remove(k);
@@ -350,6 +531,30 @@ fn met(
         ring.sheet.body = at;
     }
     Ok(Some(seams))
+}
+
+/// The place among the edges `of` of `body` of the one whose ends are the nearest to `line`'s, the first of
+/// such; a step an edge.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn nearest(
+    body: &Brep,
+    of: &[EdgeId],
+    line: &Drawn,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<usize>, InsertError> {
+    let mut least: Option<(usize, f64)> = None;
+    for (k, e) in of.iter().enumerate() {
+        step(budget, stop)?;
+        let far = Drawn::of(body, *e).map_or(f64::INFINITY, |d| line.apart(&d).0);
+        if least.is_none_or(|(_, l)| far.total_cmp(&l).is_lt()) {
+            least = Some((k, far));
+        }
+    }
+    Ok(least.map(|(k, _)| k))
 }
 
 /// The curve of an edge as it is drawn, with the edge's own record.
@@ -387,7 +592,7 @@ impl Drawn {
 
 /// `body` with its open edge `edge` drawn as `line`, proved to lie on the edge's face within the
 /// tolerance, the proof recorded with its pcurve there. `None` where it is not proved.
-// perf: one pcurve fitted and one gap certified for each piece of a sharp line
+// perf: one pcurve fitted, one gap certified and the ring finished again for each piece of a sharp line
 fn redrawn(
     body: &Brep,
     edge: EdgeId,
@@ -422,6 +627,8 @@ fn redrawn(
         Ok(None) | Err(_) => return Ok(None),
     };
     let (_, along) = line.apart(&was);
+    // the whole body is finished again for each piece of a line
+    steps(whole(body), budget, cx.stop)?;
     let mut draft = body.edit();
     let Some(e) = draft.edge_mut(edge) else {
         return Ok(None);
@@ -482,7 +689,7 @@ fn joined(
     let mut made: BTreeMap<(usize, FaceId), FaceId> = BTreeMap::new();
     for (g, os) in &sewn.done.changes.faces.created {
         for o in os.as_slice() {
-            budget.charge(1)?;
+            step(budget, cx.stop)?;
             if let Origin::Operand(op, Entity::Face(f)) = o {
                 made.entry((op.raw() as usize, *f)).or_insert(*g);
             }
@@ -491,7 +698,7 @@ fn joined(
     let (mut faces, mut blends) = (Vec::new(), Vec::new());
     for (k, r) in rings.iter().enumerate() {
         for (f, blend) in r.sheet.faces.iter().zip(&r.sheet.blends) {
-            budget.charge(1)?;
+            step(budget, cx.stop)?;
             // the first sheet's faces keep their ids
             let face = if k == 0 {
                 Some(f.face)
