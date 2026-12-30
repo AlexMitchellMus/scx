@@ -215,6 +215,7 @@ pub use extend::{
     extend_ruling_within_over, extend_short_of_itself, extend_sides, extend_sides_over,
     extend_sides_over_by, extend_to_hold, extend_turned_arc, extended_within, grown_by,
     grown_by_sides, grown_to_hold, ruled_short_of_crossing, short_of_poles, swept_along_net,
+    turned_arc_along_meridian,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, PcurveStart, fit_pcurve,

@@ -79,6 +79,17 @@ impl Wall {
         self.radii[0] - side * z * (z - 2.0 * m) / (root(z - m) + root(m))
     }
 
+    /// The wall moved out by `d`, for one that bulges: the arc `d` farther from the same centre.
+    fn moved_out(&self, d: f64) -> Self {
+        let ([c, m], r) = self.circle();
+        let far = r + d;
+        let at = |z: f64| c + (far * far - (z - m) * (z - m)).sqrt();
+        Self {
+            radii: [0.0, -0.5 * self.high, -self.high].map(at),
+            high: self.high,
+        }
+    }
+
     /// What the wall holds from `lo` to `hi`: Simpson's rule on 4000 strips.
     fn holds(&self, lo: f64, hi: f64) -> f64 {
         let n = 4000_u32;
@@ -135,6 +146,35 @@ impl Wall {
             scx_make::revolve(&region, frame, turn, cx).unwrap().body
         })
     }
+}
+
+/// The profile `sides`, its axis along `y`, turned a full turn about z.
+fn solid(sides: Vec<Segment>) -> Brep {
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+    cx_run(Proofs::Prove, |cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        scx_make::revolve(&region, &frame, Turn::Full, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// The arc `(-4 + 10 cos t, 7.2 sin t)` of an ellipse from (6, 0) to (2, -5.76), turned.
+fn ellipse() -> Brep {
+    let p = Point2::new;
+    solid(vec![
+        Segment::line(p(0.0, 0.0), p(6.0, 0.0)),
+        Segment::Ellipse {
+            centre: p(-4.0, 0.0),
+            major: Vec2::new(10.0, 0.0),
+            ratio: 0.72,
+            start: p(6.0, 0.0),
+            end: p(2.0, -5.76),
+            sense: Sense::Reversed,
+        },
+        Segment::line(p(2.0, -5.76), p(0.0, -5.76)),
+        Segment::line(p(0.0, -5.76), p(0.0, 0.0)),
+    ])
 }
 
 /// The flat ends of `b` that are `moved` (the lower, the upper).
@@ -332,39 +372,138 @@ fn a_barrels_end_moves_beside_the_walls_of_a_hole() {
     }
 }
 
-/// The barrel's wall moved out by 0.17 and its upper end by 0.6 in one call. A wall that is asked
-/// itself goes straight on past the ends of its offset (row PF9013), not round its arc as one that
-/// is only met by the moved end does: the arc 0.17 farther from the same centre up to where the
-/// drawn wall's end comes to, and a cone from there.
-#[test]
-fn a_barrels_wall_and_its_end_move_together() {
-    let ([c, m], r) = BARREL.circle();
-    let far = r + 0.17;
-    let root = |z: f64| (far * far - (z - m) * (z - m)).sqrt();
-    let out = Wall {
-        radii: [0.0, -4.5, -9.0].map(|z| c + root(z)),
-        high: 9.0,
-    };
-    let end = m - m * far / r;
-    let (low, slope) = (c + root(end), (m - end) / root(end));
-    let high = low + slope * (0.6 - end);
-    let cone = PI * (0.6 - end) / 3.0 * (low * low + low * high + high * high);
-    let want = out.holds(-9.0, end) + cone;
-    let b = BARREL.body(SEAM, &[]);
-    let top = ends(&b, [false, true]);
-    let mut asks: Vec<_> = top.iter().map(|&f| (f, Length::from_mm(0.6))).collect();
-    let wall = b
+/// The wall of `b` moved by `wall` and its flat ends by `[lower, upper]`, in one call, the asks in the
+/// order given or turned round.
+fn both(b: &Brep, wall: f64, [low, up]: [f64; 2], turned: bool, proofs: Proofs) -> Brep {
+    let mut asks: Vec<_> = b
         .faces()
-        .filter(|f| !matches!(f.surface(), Surface::Plane(_)));
-    asks.extend(wall.map(|f| (f.id(), Length::from_mm(0.17))));
-    assert_eq!(asks.len(), 2);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let made = cx_run(proofs, |cx| offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
-        // the wall's offset is a fit: 5.3e-6 mm^3 over 600 mm^2 of it
-        let got = vol(&made.body);
-        assert!((got - want).abs() < 2e-5, "{proofs:?}: {got} is not {want}");
-        right(&made.body, 3, got, &format!("{proofs:?}"));
+        .map(|f| match f.surface() {
+            Surface::Plane(p) if p.frame().origin().z > -1e-9 => (f.id(), up),
+            Surface::Plane(_) => (f.id(), low),
+            _ => (f.id(), wall),
+        })
+        .filter(|a| a.1 != 0.0)
+        .map(|(f, d)| (f, Length::from_mm(d)))
+        .collect();
+    if turned {
+        asks.reverse();
     }
+    cx_run(proofs, |cx| offset_faces(b, &asks, Join::Extend, cx))
+        .unwrap()
+        .body
+}
+
+/// As [`right`], for a wall whose own offset is a fit: a few 1e-6 mm^3 over 600 mm^2 of it.
+fn fitted_right(b: &Brep, want: f64, what: &str) {
+    let got = vol(b);
+    assert!((got - want).abs() < 2e-5, "{what}: {got} is not {want}");
+    right(b, 3, got, what);
+}
+
+/// Row PF12894: the barrel's wall and its ends moved in one call. The wall is the arc `d` farther from
+/// the same centre up to the moved ends, as it is where an end moves alone; it went on straight from
+/// the end of its own offset (3674.4509 for 3674.4035 at 0.17 and 0.6).
+#[test]
+fn a_barrels_wall_moved_with_its_ends_follows_its_arc() {
+    let b = BARREL.body(SEAM, &[]);
+    for d in [0.17, 1.5, -0.17, -1.5] {
+        let out = BARREL.moved_out(d);
+        for ends in [
+            [0.0, 0.0],
+            [0.0, 0.6],
+            [0.6, 0.0],
+            [0.6, 0.6],
+            [2.0, 2.0],
+            [0.0, -0.6],
+            [-0.6, 0.6],
+        ] {
+            for turned in [false, true] {
+                let made = both(&b, d, ends, turned, Proofs::Sample);
+                let want = out.holds(-9.0 - ends[0], ends[1]);
+                fitted_right(&made, want, &format!("{d} {ends:?} {turned}"));
+            }
+        }
+    }
+    let made = both(&b, 0.17, [0.0, 0.6], false, Proofs::Prove);
+    let want = BARREL.moved_out(0.17).holds(-9.0, 0.6);
+    assert!((want - 3_674.403_542_265).abs() < 1e-8, "{want}");
+    fitted_right(&made, want, "proved");
+}
+
+/// The walls that went on as themselves there still do: a cylinder, a cone, a ball's zone and the
+/// outer side of a torus.
+#[test]
+fn a_plain_walls_offset_goes_on_as_itself_beside_a_moved_end() {
+    let p = Point2::new;
+    let (d, up) = (0.17, 0.6);
+    for (top, low) in [(5.0, 5.0), (10.0, 11.5)] {
+        let b = solid(vec![
+            Segment::line(p(0.0, 0.0), p(top, 0.0)),
+            Segment::line(p(top, 0.0), p(low, -9.0)),
+            Segment::line(p(low, -9.0), p(0.0, -9.0)),
+            Segment::line(p(0.0, -9.0), p(0.0, 0.0)),
+        ]);
+        let slope = (top - low) / 9.0;
+        let at = |z: f64| top + d * fmath::hypot(1.0, slope) + slope * z;
+        let (r0, r1) = (at(-9.0), at(up));
+        let want = PI * (9.0 + up) / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1);
+        let made = both(&b, d, [0.0, up], false, Proofs::Sample);
+        right(&made, 3, want, &format!("{top} {low}"));
+    }
+    let ball = fmath::hypot(8.0, 4.5);
+    for wall in [
+        Wall {
+            radii: [8.0, ball, 8.0],
+            high: 9.0,
+        },
+        // a tube of radius 6 about a circle of 5
+        Wall {
+            radii: [5.0 + 15.75_f64.sqrt(), 11.0, 5.0 + 15.75_f64.sqrt()],
+            high: 9.0,
+        },
+    ] {
+        let made = both(&wall.body(0.0, &[]), d, [0.0, up], false, Proofs::Sample);
+        let want = wall.moved_out(d).holds(-9.0, up);
+        right(&made, 3, want, &format!("{:?}", wall.radii));
+    }
+}
+
+/// A wall turned from no circle keeps row PF9013's rule: straight on from the end of its own offset.
+/// The ellipse is upright there, so a cylinder of radius 6.17 above it.
+#[test]
+fn an_ellipses_wall_moved_with_its_end_goes_straight_on() {
+    let (d, up) = (0.17, 0.6);
+    // the wall's offset at `t`: its radius and height
+    let at = |t: f64| {
+        let (s, c) = (fmath::sin(t), fmath::cos(t));
+        let n = fmath::hypot(7.2 * c, 10.0 * s);
+        (
+            -4.0 + 10.0 * c + d * 7.2 * c / n,
+            7.2 * s + d * 10.0 * s / n,
+        )
+    };
+    // where it comes to the lower end
+    let (mut lo, mut hi) = (-0.95, -0.85);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if at(mid).1 < -5.76 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    // disc by disc between heights, their mean radius squared by the trapezoid's exact frustum
+    let n = 400_000_u32;
+    let mut want = PI * 6.17 * 6.17 * up;
+    let mut was = at(lo);
+    for i in 1..=n {
+        let now = at(lo * (1.0 - f64::from(i) / f64::from(n)));
+        let ((a, y), (b, z)) = (was, now);
+        want += PI * (z - y) / 3.0 * (a * a + a * b + b * b);
+        was = now;
+    }
+    let made = both(&ellipse(), d, [0.0, up], false, Proofs::Sample);
+    fitted_right(&made, want, "ellipse");
 }
 
 /// A wall that is an ellipse's arc turned, `(-4 + 10 cos t, 7.2 sin t)` from (6, 0) to
@@ -372,27 +511,7 @@ fn a_barrels_wall_and_its_end_move_together() {
 /// upright there: a cylinder of radius 6 above the old end.
 #[test]
 fn the_end_of_a_wall_turned_from_an_ellipse_moves_along_its_end_tangent() {
-    let p = Point2::new;
-    let profile = vec![
-        Segment::line(p(0.0, 0.0), p(6.0, 0.0)),
-        Segment::Ellipse {
-            centre: p(-4.0, 0.0),
-            major: Vec2::new(10.0, 0.0),
-            ratio: 0.72,
-            start: p(6.0, 0.0),
-            end: p(2.0, -5.76),
-            sense: Sense::Reversed,
-        },
-        Segment::line(p(2.0, -5.76), p(0.0, -5.76)),
-        Segment::line(p(0.0, -5.76), p(0.0, 0.0)),
-    ];
-    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
-    let b = cx_run(Proofs::Prove, |cx| {
-        let region = Region::new(profile, vec![], cx.doc.resolution()).unwrap();
-        scx_make::revolve(&region, &frame, Turn::Full, cx)
-            .unwrap()
-            .body
-    });
+    let b = ellipse();
     // the integral of `(10 sqrt(1 - (z / 7.2)^2) - 4)^2` from the bottom to `hi`
     let holds = |hi: f64| {
         let whole = |z: f64| {
