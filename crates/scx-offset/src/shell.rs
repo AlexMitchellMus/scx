@@ -86,6 +86,7 @@
 //! the wall taken off, shelled round and put back), a body already hollow, and everything
 //! `offset_faces` refuses.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -109,9 +110,10 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Definition, OffsetError as SurfaceOffsetError, ProceduralError, Surface};
 
@@ -421,8 +423,9 @@ fn shelled(
             let mut said = first.report.clone();
             let told = said.work;
             let spent = tried.work(cx).max(told);
+            let named: BTreeSet<FaceId> = covered.iter().copied().collect();
             said.warnings.retain(|w| {
-                matches!(w.entity, Entity::Face(f) if covered.contains(&f))
+                matches!(w.entity, Entity::Face(f) if named.contains(&f))
                     && matches!(w.kind, WarningKind::PickNotHonoured { .. })
             });
             said.skipped.clear();
@@ -460,15 +463,11 @@ fn shelled(
             // the other pieces of that face have to be covered too
             let (done, shut) = on_balance(done, cx, |done, budget, cx| {
                 let said = &done.report.warnings;
-                pay(budget, open.len(), cx.stop)?;
+                pay(budget, open.len() + said.len(), cx.stop)?;
+                let shut = not_opened(said);
                 let pieces = pieces_of(body, &open.iter().copied().collect(), face, budget, cx)?;
-                for f in &pieces {
-                    pay(budget, said.len(), cx.stop)?;
-                    if !said.iter().any(|w| not_opened(w, *f)) {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
+                pay(budget, pieces.len(), cx.stop)?;
+                Ok(pieces.is_subset(&shut))
             })?;
             if !shut {
                 let Report { work, .. } = done.report;
@@ -591,22 +590,24 @@ fn declared_openings(
     let (mut own, mut ends) = (Vec::new(), Vec::new());
     // the pieces of each covered face, looked at once for them all, and whether that face is the end of a wall: `None` where a
     // piece of it opens, as the others are part of that opening
-    let mut groups: Vec<(BTreeSet<FaceId>, Option<bool>)> = Vec::new();
+    let mut known: BTreeMap<FaceId, Option<bool>> = BTreeMap::new();
+    pay(budget, covered.len(), cx.stop)?;
+    let whole: BTreeSet<FaceId> = covered.iter().copied().collect();
     for &f in &covered {
-        pay(budget, 1 + groups.len(), cx.stop)?;
-        let end = if let Some(g) = groups.iter().find(|g| g.0.contains(&f)) {
-            g.1
+        pay(budget, 1, cx.stop)?;
+        let end = if let Some(&end) = known.get(&f) {
+            end
         } else {
             let pieces = pieces_of(body, &picks, f, budget, cx)?;
-            pay(budget, pieces.len().saturating_mul(covered.len()), cx.stop)?;
-            let end = if pieces.iter().all(|p| covered.contains(p)) {
+            pay(budget, pieces.len(), cx.stop)?;
+            let end = if pieces.is_subset(&whole) {
                 Some(ends_a_wall(
                     body, &picks, &pieces, t, &done.body, budget, cx,
                 )?)
             } else {
                 None
             };
-            groups.push((pieces, end));
+            known.extend(pieces.into_iter().map(|p| (p, end)));
             end
         };
         match end {
@@ -794,11 +795,15 @@ fn as_unpicked(
     spent: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
-    let covered = |f: FaceId| said.warnings.iter().any(|w| w.entity == Entity::Face(f));
-    let picks: Vec<FaceId> = open.iter().copied().filter(|&f| !covered(f)).collect();
     let mut budget = cx.budget();
     budget.record(spent);
-    match cx.metered(&mut budget, |cx| shell(body, &picks, thickness, join, cx)) {
+    let made = pay(&mut budget, open.len() + said.warnings.len(), cx.stop).and_then(|()| {
+        let covered: BTreeSet<Entity> = said.warnings.iter().map(|w| w.entity).collect();
+        let left = |f: &FaceId| !covered.contains(&Entity::Face(*f));
+        let picks: Vec<FaceId> = open.iter().copied().filter(left).collect();
+        cx.metered(&mut budget, |cx| shell(body, &picks, thickness, join, cx))
+    });
+    match made {
         Ok(mut done) => {
             done.report.extend(said);
             Ok(done)
@@ -829,13 +834,7 @@ fn kept_thin(
     cx: &Cx<'_>,
 ) -> Result<bool, OffsetError> {
     pay(budget, open.len() + done.report.warnings.len(), cx.stop)?;
-    let shut: BTreeSet<FaceId> = (done.report.warnings.iter())
-        .filter(|w| matches!(w.kind, WarningKind::PickNotHonoured { .. }))
-        .filter_map(|w| match w.entity {
-            Entity::Face(f) => Some(f),
-            _ => None,
-        })
-        .collect();
+    let shut = not_opened(&done.report.warnings);
     let proved =
         !open.iter().all(|f| shut.contains(f)) && said_behind(body, covered, t, done, budget, cx)?;
     done.report.warnings.sort();
@@ -860,21 +859,22 @@ fn said_thin(
         let opened = open.iter().copied().collect();
         let thin =
             crate::strip::opening::thin_lips(body, &opened, -t, &done.body, budget, cx.stop)?;
-        for w in thin {
-            pay(budget, done.report.warnings.len(), cx.stop)?;
-            // a shell made part by part has said its own
-            if !done.report.warnings.contains(&w) {
-                done.report.warnings.push(w);
-            }
-        }
+        pay(budget, thin.len() + done.report.warnings.len(), cx.stop)?;
+        // a shell made part by part has said its own
+        let mut said: BTreeSet<Warning> = done.report.warnings.iter().copied().collect();
+        (done.report.warnings).extend(thin.into_iter().filter(|w| said.insert(*w)));
         done.report.warnings.sort();
     }
     Ok(())
 }
 
-/// Whether `w` says that the pick `f` was not honoured.
-fn not_opened(w: &Warning, f: FaceId) -> bool {
-    w.entity == Entity::Face(f) && matches!(w.kind, WarningKind::PickNotHonoured { .. })
+/// The picks that `said` names as not honoured.
+fn not_opened(said: &[Warning]) -> BTreeSet<FaceId> {
+    let named = said.iter().filter_map(|w| match (w.entity, w.kind) {
+        (Entity::Face(f), WarningKind::PickNotHonoured { .. }) => Some(f),
+        _ => None,
+    });
+    named.collect()
 }
 
 /// How much of a face asked open a shell left ([`unopened`]).
@@ -907,11 +907,12 @@ fn unopened(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<(FaceId, Left)>, OffsetError> {
-    let said = &done.report.warnings;
+    pay(budget, done.report.warnings.len(), cx.stop)?;
+    let said = not_opened(&done.report.warnings);
     let mut found = Vec::new();
     for &f in open {
-        pay(budget, 1 + said.len(), cx.stop)?;
-        if said.iter().any(|w| not_opened(w, f)) {
+        pay(budget, 1, cx.stop)?;
+        if said.contains(&f) {
             continue;
         }
         if let Some(asked) = body.face(f)
@@ -965,17 +966,20 @@ fn left_of(
     if on == Some(false) {
         return Ok(None);
     }
-    let shapes = |f: scx_brep::Face<'_>| -> Vec<EdgeShape> {
-        f.uses().map(|u| u.edge().shape().clone()).collect()
-    };
     // one of them bounded by the asked face's own edges alone, with a point inside that face on it, is that face: the
     // others may be walls of the cavity in its plane, beside it, whose rims need no look
-    let (own, zone) = (shapes(asked), res.zone().mm());
+    let (own, zone) = (rims(asked.uses(), budget, cx.stop)?, res.zone().mm());
     if on == Some(true) {
         for f in &left {
-            let uses = f.uses().count();
-            pay(budget, uses.saturating_mul(own.len()), cx.stop)?;
-            if !f.uses().all(|u| runs_on(u.edge().shape(), &own, zone)) {
+            let mut within = true;
+            for u in f.uses() {
+                pay(budget, 1 + own.len(), cx.stop)?;
+                if !runs_on(u.edge().shape(), &own, zone) {
+                    within = false;
+                    break;
+                }
+            }
+            if !within {
                 continue;
             }
             let itself = settled(asked, |uv| {
@@ -989,7 +993,8 @@ fn left_of(
         }
     }
     pay(budget, body.faces().len(), cx.stop)?;
-    let edges: Vec<EdgeShape> = body.faces().filter(same).flat_map(shapes).collect();
+    let there = body.faces().filter(same).flat_map(scx_brep::Face::uses);
+    let edges = rims(there, budget, cx.stop)?;
     // An edge with these faces on all its sides (a seam, a line between two pieces) bounds
     // nothing of them.
     let bounds = |e: &scx_brep::Edge<'_>| {
@@ -1010,6 +1015,24 @@ fn left_of(
         }
     }
     Ok(Some(if known { Left::Whole } else { Left::Unknown }))
+}
+
+/// The edges of `uses`, a unit and a look at the stop for each as it is read: one plane may have thousands of holes.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`], [`OffsetError::Stopped`].
+fn rims<'a>(
+    uses: impl Iterator<Item = scx_brep::Use<'a>>,
+    budget: &mut Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<Vec<&'a EdgeShape>, OffsetError> {
+    let mut found = Vec::new();
+    for u in uses {
+        pay(budget, 1, stop)?;
+        found.push(u.edge().shape());
+    }
+    Ok(found)
 }
 
 /// What `read` says at a point inside `face`: its answer at [`Face::inner_uv`](scx_brep::Face::inner_uv),
@@ -1112,11 +1135,12 @@ fn enters(
 /// of it in common, however short it is: over the stretches of its own
 /// curve they hold, or, a line's, over the lines on it within `tol` (two pieces' lines made one
 /// keep neither's record).
-fn runs_on(e: &EdgeShape, by: &[EdgeShape], tol: f64) -> bool {
+fn runs_on(e: &EdgeShape, by: &[impl Borrow<EdgeShape>], tol: f64) -> bool {
+    let by = || by.iter().map(Borrow::borrow);
     let EdgeShape::Curve { curve, interval } = e else {
-        return by.iter().any(|x| matches!(x, EdgeShape::Collapsed));
+        return by().any(|x| matches!(x, EdgeShape::Collapsed));
     };
-    let (stretches, slack) = shared(curve, *interval, by, tol);
+    let (stretches, slack) = shared(curve, *interval, by(), tol);
     let reached = stretches.iter().fold(interval.min(), |at, s| {
         if s[0] <= at + slack { at.max(s[1]) } else { at }
     });
@@ -1381,9 +1405,8 @@ fn on_outside(
             let (near, mid) = (curve.enclose_over(a, b), 0.5 * (a + b));
             let p = curve.point(mid);
             let far = [(near.x, p.x), (near.y, p.y), (near.z, p.z)];
-            let [x, y, z] = far.map(|(over, at)| (over.hi - at).max(at - over.lo));
             // no point of the stretch is farther from its middle than the farthest corner of its box
-            let reach = scx_num::vector3d::Vec3::new(x, y, z).length();
+            let reach = norm3_upper(far.map(|(over, at)| (over - Ivl::from(at)).mag()));
             // the way to the nearest edge of `face`, whether every edge is clear of the whole stretch, and whether it runs on one
             let (mut gap, mut clear, mut runs) = (f64::INFINITY, true, false);
             for u in face.uses().map(scx_brep::Use::edge) {
@@ -1427,37 +1450,42 @@ fn on_outside(
 /// How far `curve` over `[a, b]` stays from the line of the edge `u` at least, 0 where that is not told or `u` is no line, and whether all of
 /// it runs on `u` to within `fine`. Read at the middle and by how fast the curve leaves the line there: where it touches the
 /// line, that is slowly, and a few halvings tell, where balls round its points would need thousands.
+///
+/// All in intervals rounded outward: the place at the middle, the way in the parameter from that middle, as rounded, to either end, and the
+/// curve's derivative over the whole stretch, coordinate by coordinate. So where the parameter's own steps are coarse the distance is told
+/// as less, never as more.
 fn beside_line(curve: &Curve, [a, b]: [f64; 2], u: &EdgeShape, fine: f64) -> (f64, bool) {
-    use scx_num::vector3d::Vec3;
     let EdgeShape::Curve {
-        curve: Curve::Line(line),
+        curve: line @ Curve::Line(_),
         interval,
     } = u
     else {
         return (0.0, false);
     };
-    let (start, end) = (line.point(interval.min()), line.point(interval.max()));
-    let long = (end - start).length();
-    if !long.is_finite() || long <= fine {
+    let at = |t: f64| line.enclose_over(t, t);
+    let start = at(interval.min());
+    let run = at(interval.max()) - start;
+    let length = |v: Vec3<Ivl>| (v.x.square() + v.y.square() + v.z.square()).sqrt();
+    let long = length(run);
+    if !long.is_finite() || long.lo <= fine {
         return (0.0, false);
     }
-    let along = (end - start) * (1.0 / long);
+    let mid = 0.5 * (a + b);
+    let way = Ivl::new(
+        Ivl::difference(a, mid).lo.min(0.0),
+        Ivl::difference(b, mid).hi.max(0.0),
+    );
+    let from = curve.enclose_over(mid, mid) - start;
     let [d] = curve.enclose_jet_over(a, b).d;
-    // the curve's motion: the middle of its box and the box's half diagonal
-    let speed = Vec3::new(d.x.mid(), d.y.mid(), d.z.mid());
-    let round = Vec3::new(d.x.hi - speed.x, d.y.hi - speed.y, d.z.hi - speed.z)
-        .length()
-        .max(Vec3::new(speed.x - d.x.lo, speed.y - d.y.lo, speed.z - d.z.lo).length());
-    let half = 0.5 * (b - a);
-    let aside = (speed.cross(along).length() + round) * half;
-    let forward = (speed.dot(along).abs() + round) * half;
-    if !aside.is_finite() || !forward.is_finite() {
+    // the way from the line, times its length, and the way along it, also times that, anywhere on the stretch: at the middle, and
+    // by the mean value theorem in each coordinate no more than the derivative's range on top
+    let off = length(from.cross(run) + d.cross(run) * way) / long;
+    let along = (from.dot(run) + d.dot(run) * way) / long;
+    if !off.is_finite() || !along.is_finite() {
         return (0.0, false);
     }
-    let from = curve.point(0.5 * (a + b)) - start;
-    let (off, at) = (from.cross(along).length(), from.dot(along));
-    let on = off + aside <= fine && at - forward >= -fine && at + forward <= long + fine;
-    ((off - aside).max(0.0), on)
+    let on = off.hi <= fine && along.lo >= -fine && along.hi <= long.lo + fine;
+    (off.lo.max(0.0), on)
 }
 
 /// What a shell made behind a face it was asked to open and left whole ([`behind`]).
@@ -5329,6 +5357,72 @@ mod tests {
             beside_line(&circle, [-1e-4, 1e-4], &line, 1e-9),
             (0.0, false)
         );
+    }
+
+    /// A straight stretch 3/8192 long that runs up to an edge square to it, across it at `y` = 3e-5 and short of it at -3e-5, with its parameter
+    /// from 0 and from places where a step of the parameter is coarse: at 1e12 the middle is rounded to two thirds of the way. Never told as
+    /// farther than it is, and told where the steps are fine (review 1408M).
+    #[test]
+    fn a_stretch_is_never_told_farther_from_a_line_than_it_is_however_coarse_its_parameter() {
+        let long = 3.0 / 8192.0;
+        for (y, least) in [(3e-5, 0.0), (-3e-5, 3e-5)] {
+            let line =
+                scx_curve::Line::through(Point3::new(-1.0, y, 0.0), Point3::new(1.0, y, 0.0));
+            let edge = EdgeShape::Curve {
+                curve: Curve::Line(line.unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            for a in [0.0, 1e3, 1e6, 1e9, 1e12, -1e12] {
+                let own = scx_curve::Line::new(Point3::new(0.0, -a, 0.0), Vec3::Y).unwrap();
+                let (apart, on) = beside_line(&Curve::Line(own), [a, a + long], &edge, 1e-9);
+                assert!(!on && apart >= 0.0 && apart <= least, "{y} {a}: {apart}");
+                assert!(a != 0.0 || apart >= 0.999 * least, "{y}: {apart}");
+            }
+        }
+    }
+
+    /// The edges of a face are paid for as they are read, not after: a short grant and a stop end the reading on the way, and the
+    /// look for what a shell left of the face with them.
+    #[test]
+    fn the_rims_of_a_face_are_paid_for_one_by_one() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let (body, made) = posts(16, cx);
+        let face = body.faces().max_by_key(|f| f.uses().count()).unwrap();
+        let all = face.uses().count();
+        assert!(all > 16, "{all}");
+        let stop = Stop::new();
+        for grant in [0, 1, all / 2, all - 1] {
+            let mut read = 0;
+            let uses = face.uses().inspect(|_| read += 1);
+            let got = rims(uses, &mut Budget::new(grant as u64), &stop);
+            assert!(matches!(got, Err(OffsetError::Exhausted)), "{grant}");
+            assert_eq!(read, grant + 1);
+        }
+        let mut read = 0;
+        let uses = face.uses().inspect(|_| {
+            read += 1;
+            if read == 5 {
+                stop.set();
+            }
+        });
+        let got = rims(uses, &mut Budget::unlimited(), &stop);
+        assert!(matches!(got, Err(OffsetError::Stopped)));
+        assert_eq!(read, 5);
+        let look = |grant: u64| {
+            let budget = &mut Budget::new(grant);
+            (left_of(&body, face, &made, budget, cx), budget.used())
+        };
+        let (left, whole) = look(u64::MAX);
+        assert_eq!(left.unwrap(), Some(Left::Whole));
+        for grant in (0..64).map(|k| whole * k / 64).chain([whole - 1]) {
+            assert!(
+                matches!(look(grant).0, Err(OffsetError::Exhausted)),
+                "{grant}"
+            );
+        }
+        assert_eq!(look(whole).1, whole);
     }
 
     /// An opening is whole where it stays itself and no other goes into it, as `kept` says face by face,
