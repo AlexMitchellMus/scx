@@ -259,9 +259,9 @@ pub struct CreaseTurns {
 /// **A turn close to an end** (issue #1378). Past such a turn the faces may part by less than
 /// `smooth` as far as the edge goes, where a seam cuts it a quarter of a degree on: no sample
 /// counts there. The end itself tells it then, where its side is known apart from rounding and is
-/// not that of the counted sample next to it, the sides change once between the two, and the turn
-/// is another point than the end. A side is the faces' own only where they open all the way from
-/// the turn to the end, and by more than they are known to: a crease that closes at the end turns
+/// not that of the counted sample next to it, the sides change once between the two at the points
+/// read there, and the turn is another point than the end. A side is the faces' own only where they open at each of
+/// 15 points from the turn to the end, one after the other, and by more than they are known to: a crease that closes at the end turns
 /// by no more than their recorded accuracy, and one that goes on smooth has no such way. An edge
 /// whose faces part by less than `smooth` all along has no turn.
 ///

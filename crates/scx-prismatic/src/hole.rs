@@ -52,7 +52,8 @@
 //!   opening inside it (a crease through the origin, a bore's seam on the axis): the face
 //!   meets that hole's rim, an edge it shares with a cylinder or cone about a line through
 //!   the origin (PF3800). So do the faces of a crease through the origin that were cut open there
-//!   by anything else, a square pilot say, where the opening closes round the axis (issue #1378).
+//!   by anything else, a square pilot say, where the opening is proved to close round the axis
+//!   (issue #1378).
 //!   A seam is not geometry, and a hole drilled first does not change the result. A wall
 //!   beside the hole has no piece of the face the datum sits on, so it stays kept;
 //! - every other lump is not the hole's (a plate across a gap, a body floating over the
@@ -1131,8 +1132,7 @@ fn sits_on<'b>(
     if !opened.is_empty() {
         let start = on.iter().filter(|s| !s.across).map(|s| s.face.id());
         let start = start.chain(opened.iter().map(|f| f.id())).collect();
-        let round = faces_round(body, &start, at, cx.stop)
-            .map_err(|_| query(scx_bodyq::BodyqError::Cancelled))?;
+        let round = faces_round(body, &start, at, &mut budget, cx.stop).map_err(query)?;
         opened.retain(|f| round.contains(&f.id()));
         on.extend(opened.into_iter().map(|face| SitsOn {
             face,
