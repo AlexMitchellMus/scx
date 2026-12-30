@@ -105,6 +105,12 @@ them.
 A file that names no length or angle unit is refused unless the caller says what to assume. A body
 that cannot be built is reported with its cause, and the rest of the file is still built.
 
+To check a no-splice area, put a 4 mm by 3 mm rectangle on ply Q.
+Give another ply the same material and angle. Reorder the plies, then
+read the file back and check the outline and frame on Q. Repeat with
+another instruction sharing the shape. Removing Q must leave a broken
+reference, even when the other ply looks identical.
+
 ## Writing a scan
 
 Give `write::Scan::new` the name, part index and local points in millimetres. Set
