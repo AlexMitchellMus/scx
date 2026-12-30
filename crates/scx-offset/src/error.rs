@@ -674,6 +674,14 @@ pub enum ShellWhy {
         /// The piece.
         face: FaceId,
     },
+    /// The hollow would touch itself along a line: a wall put outside a body that touches itself along
+    /// this edge, as a plate whose round holes touch does (row `PF12294`). The body is the hollow there,
+    /// touch and all, and the walls either side of the line could not be made. A closed wall round it
+    /// may still build.
+    HollowTouches {
+        /// The body's edge it touches itself along.
+        edge: EdgeId,
+    },
 }
 
 /// Why the walls of three or more faces that meet in one edge are not joined there
@@ -837,6 +845,9 @@ impl fmt::Display for OffsetUnsupported {
             Self::Apex { .. } => "a cone's apex under a round join is not built",
             Self::Shell(ShellWhy::SplitBall { .. }) => {
                 "the open pieces of a ball could not be put on one ball"
+            }
+            Self::Shell(ShellWhy::HollowTouches { .. }) => {
+                "the hollow would touch itself along a line, because the body does"
             }
             Self::Shell(_) => "this shell is not built yet",
             Self::Sheet(SheetWhy::Shared { why, .. }) => why.words(),
@@ -1680,6 +1691,7 @@ impl scx_brep::Located for ShellWhy {
             | Self::WallInCap { face }
             | Self::SplitBall { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
+            Self::HollowTouches { edge } => edge.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),
         }
     }

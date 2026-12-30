@@ -106,7 +106,7 @@ use scx_curve::{Curve, Curve2};
 use scx_local::{
     LocalCause, LocalDefect, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported,
 };
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -1647,9 +1647,13 @@ pub(crate) fn hollow_on(
     // Bores whose grown interiors are proved to overlap: the feature split is the shell's
     // route, and handles their common material (row `PF7690`, `crate::features`). A body with
     // a pin has a concave foot and is not read here: the pin comes off first, below.
-    if t < 0.0 && join == Join::Extend && crate::features::bores_meet(body, &opened, t, cx)? {
+    // So it is for holes that touch, with either join (row `PF12294`).
+    let read = crate::features::touching(body, &opened, t, look, cx)?;
+    if read.is_some()
+        || (t < 0.0 && join == Join::Extend && crate::features::bores_meet(body, &opened, t, cx)?)
+    {
         return crate::features::shell_by_features(
-            body, &opened, outer, thickness, join, look, cx,
+            body, read, &opened, outer, thickness, join, look, cx,
         )?
         .ok_or(OffsetError::Unsupported(
             OffsetUnsupported::TopologyChanges {
@@ -2254,7 +2258,7 @@ fn a_hole_leaves(
     rims: &BTreeMap<FaceId, Rim>,
     kept: &BTreeSet<FaceId>,
     budget: &mut Budget,
-    stop: &scx_num::budget::Stop,
+    stop: &Stop,
 ) -> Result<bool, OffsetError> {
     for (&f, rim) in rims {
         crate::terms::pay(budget, stop, 1)?;
@@ -2280,7 +2284,7 @@ fn hole_leaves_its_face(
     o: FaceId,
     rim: &Rim,
     budget: &mut Budget,
-    stop: &scx_num::budget::Stop,
+    stop: &Stop,
 ) -> Result<bool, OffsetError> {
     let (Rim::Hole, Some(own), Some(new)) = (rim, body.face(o), made.face(o)) else {
         return Ok(false);
@@ -2639,11 +2643,101 @@ fn cut_by(
             ShellWhy::NoCavity,
         )));
     }
-    uncontacted(&done).map_err(OffsetError::Boolean)?;
+    let looked = cx.own_budget(|look, cx| {
+        no_new_contact(body, &done, t < 0.0, look, cx.stop).map_err(|e| match joined {
+            None if t > 0.0 => hollow_touches(body, &done, e, look, cx.stop),
+            _ => e,
+        })?;
+        Ok::<_, OffsetError>(look.used())
+    })?;
     let changes = own_lineage(done.changes, &done.body, other_changes, t < 0.0);
     // The steps before, the offset's and the Boolean's reports all stand (row `PF3482`).
-    let report = before.then(other_report).then(done.report.kind());
+    let mut report = before.then(other_report).then(done.report.kind());
+    report.extend(Report::empty(looked));
     Ok(Done::new(done.body, changes, report))
+}
+
+/// Why an outward shell of `body` was refused for a contact, `refused`: [`ShellWhy::HollowTouches`] where
+/// the shell made, `done`, is shown to touch itself along an edge of `body` that `body` touches itself
+/// along, all its walls there the body's own, which is the hollow (row `PF12294`). Any other contact
+/// keeps its own cause and place. The look is out of `look`.
+fn hollow_touches(
+    body: &Brep,
+    done: &Done<NoItems>,
+    refused: OffsetError,
+    look: &mut Budget,
+    stop: &Stop,
+) -> OffsetError {
+    // the body is what was taken off, the second operand
+    let of_body = |o: &Origin| match o {
+        Origin::Operand(op, x) if op.raw() == 1 => Some(*x),
+        _ => None,
+    };
+    let lines = match scx_local::touching_edges(&done.body, look, stop) {
+        Ok(lines) => lines,
+        Err(e) => return OffsetError::of_read(e),
+    };
+    for e in lines.into_iter().filter_map(|e| done.body.edge(e)) {
+        let was = (done.changes.edges.origins(e.id()).into_iter())
+            .flat_map(|of| of.iter())
+            .find_map(|o| match of_body(o)? {
+                Entity::Edge(e) => body.edge(e).filter(|e| e.fins().len() > 2),
+                _ => None,
+            });
+        let Some(was) = was else {
+            continue;
+        };
+        let walls: BTreeSet<FaceId> = was.fins().map(|f| f.face).collect();
+        let own = e.fins().all(|f| {
+            (done.changes.faces.origins(f.face).into_iter())
+                .flat_map(|of| of.iter())
+                .any(|o| matches!(of_body(o), Some(Entity::Face(f)) if walls.contains(&f)))
+        });
+        if own {
+            let edge = was.id();
+            return OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::HollowTouches {
+                edge,
+            }));
+        }
+    }
+    refused
+}
+
+/// Whether the Boolean `done` opened a line its operands touch along: such a line is no edge of the
+/// result, so it cannot be told from one that was there before.
+pub(crate) fn opened_a_line(done: &Done<NoItems>) -> bool {
+    let how = scx_brep::op::Removal::Opened;
+    (done.report.warnings.iter()).any(|w| {
+        w.kind == WarningKind::FeatureRemoved { how } && matches!(w.entity, Entity::Edge(_))
+    })
+}
+
+/// Refuses `done`, the Boolean of a shell of `body`, where its walls meet along a line ([`uncontacted`]).
+/// With `inward` the Boolean takes the cavity off `body`, and an edge `body` touches itself along stays
+/// as it was (row `PF12294`): the cavity stands the wall away from it. Only a piece of such an edge with
+/// the same faces is let through ([`touches_as_before`]), so a cavity that comes to touch a wall or
+/// itself is refused as before.
+///
+/// A result with no contact is let through at once; the rest of the look is out of `look`.
+///
+/// # Errors
+///
+/// The contact, and [`OffsetError::Stopped`] and [`OffsetError::Exhausted`], which are none.
+pub(crate) fn no_new_contact(
+    body: &Brep,
+    done: &Done<NoItems>,
+    inward: bool,
+    look: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    let refused = match uncontacted(done) {
+        Ok(()) => return Ok(()),
+        Err(e) => OffsetError::Boolean(e),
+    };
+    if !inward || opened_a_line(done) {
+        return Err(refused);
+    }
+    crate::by_shell::touches_as_before(body, &done.body, &done.changes, look, stop)
 }
 
 /// Whether the shell of `body` by `t` with the faces `opened` open, made as `made`, lost its
@@ -2757,7 +2851,7 @@ fn by_features(
     ) {
         return Err(wall(e, thickness, body));
     }
-    crate::features::shell_by_features(body, opened, outer, thickness, join, look, cx)?
+    crate::features::shell_by_features(body, None, opened, outer, thickness, join, look, cx)?
         .ok_or_else(|| wall(e, thickness, body))
 }
 
