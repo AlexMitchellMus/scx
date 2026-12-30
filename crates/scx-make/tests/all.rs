@@ -284,6 +284,7 @@ mod spline_bump;
 mod spline_flare;
 mod spline_side_flush;
 mod split_by_sheets;
+mod split_height;
 mod split_spline_face;
 mod split_strip;
 mod stacked_spline_extrusions;

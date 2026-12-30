@@ -14,6 +14,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::KnotVector;
 use scx_surface::Surface;
 
 use super::*;
@@ -885,7 +886,7 @@ fn spline(degree: usize, points: &[Point3]) -> Piece {
     knots.extend((1..=inner).map(|k| k as f64 / (inner + 1) as f64));
     knots.extend(vec![1.0; degree + 1]);
     let net = NurbsCurve::new(
-        scx_nurbs::KnotVector::new(degree, knots).unwrap(),
+        KnotVector::new(degree, knots).unwrap(),
         points.iter().map(|q| q.to_array()).collect(),
         None,
     )
@@ -1097,4 +1098,409 @@ fn a_flat_spline_a_hair_past_a_fold_drops_the_thin_end() {
             "{x:?} {y:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Strips between two heights ([`sweep_between`]).
+
+fn between(
+    pieces: &[Piece],
+    dir: Vec3,
+    below: f64,
+    above: f64,
+) -> Result<Vec<HeightStrip>, SweepError> {
+    let heights = Heights {
+        below: Length::from_mm(below),
+        above: Length::from_mm(above),
+    };
+    let dir = UnitVec3::checked(dir).unwrap();
+    let mut budget = Budget::unlimited();
+    match sweep_between(pieces, dir, heights, RES, &mut budget, &Stop::new()) {
+        Ok(strips) => Ok(strips),
+        Err(HeightError::Sweep(e)) => Err(e),
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+#[test]
+fn a_flat_strip_s_work_is_paid_and_stops() {
+    let heights = Heights {
+        below: Length::from_mm(5.0),
+        above: Length::from_mm(2.0),
+    };
+    let run = |budget: &mut Budget, stop: &Stop| {
+        sweep_between(&on_rod(), UnitVec3::X, heights, RES, budget, stop).map(|s| s.len())
+    };
+    let mut free = Budget::unlimited();
+    assert_eq!(run(&mut free, &Stop::new()), Ok(4));
+    let used = free.used();
+    assert_eq!(run(&mut Budget::new(used), &Stop::new()), Ok(4));
+    for limit in [0, 3, used - 1] {
+        assert_eq!(
+            run(&mut Budget::new(limit), &Stop::new()),
+            Err(HeightError::Exhausted(Exhausted { limit }))
+        );
+    }
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(
+        run(&mut Budget::unlimited(), &stop),
+        Err(HeightError::Stopped(Stopped))
+    );
+}
+
+/// The closed curve on the rod of radius 12 about z: arcs at z = 6 and 18, lines along z at
+/// y = -7.5 and 7.5.
+fn on_rod() -> Vec<Piece> {
+    let a = fmath::asin(7.5 / 12.0);
+    let x = (144.0_f64 - 56.25).sqrt();
+    vec![
+        arc(
+            p(0.0, 0.0, 6.0),
+            Vec3::Z,
+            Vec3::X,
+            12.0,
+            Sense::Forward,
+            -a,
+            a,
+        ),
+        line(p(x, 7.5, 6.0), p(x, 7.5, 18.0)),
+        arc(
+            p(0.0, 0.0, 18.0),
+            -Vec3::Z,
+            Vec3::X,
+            12.0,
+            Sense::Forward,
+            -a,
+            a,
+        ),
+        line(p(x, -7.5, 18.0), p(x, -7.5, 6.0)),
+    ]
+}
+
+/// The outline of a flat strip in space, `n` points a side.
+fn outline(s: &HeightStrip, n: u32) -> Vec<Point3> {
+    let region = s.region.as_ref().unwrap();
+    region
+        .outer()
+        .segments()
+        .iter()
+        .flat_map(|g| (0..n).map(|k| g.point_at(f64::from(k) / f64::from(n))))
+        .map(|q| s.swept.surface.point(q))
+        .collect()
+}
+
+#[test]
+fn flat_strips_end_at_the_heights_of_their_own_curve() {
+    let strips = between(&on_rod(), Vec3::X, 5.0, 2.0).unwrap();
+    assert_eq!(strips.len(), 4);
+    let x = (144.0_f64 - 56.25).sqrt();
+    // Moved along the sweep, the curve covers its run across (15, or 12) times the height 7.
+    for (s, want) in strips.iter().zip([105.0, 84.0, 105.0, 84.0]) {
+        let area = s.region.as_ref().unwrap().area();
+        assert!((area - want).abs() < 1e-11, "{area}, by hand {want}");
+    }
+    // The arcs' strips: every point of the outline is on the arc moved by -5 or by 2, or on a
+    // line along x through an end of it.
+    for (s, z) in [(&strips[0], 6.0), (&strips[2], 18.0)] {
+        for q in outline(s, 16) {
+            assert!((q.z - z).abs() < 1e-12, "{q:?}");
+            let h = q.x - (144.0 - q.y * q.y).sqrt();
+            let on = (h + 5.0).abs() < 1e-12
+                || (h - 2.0).abs() < 1e-12
+                || ((q.y.abs() - 7.5).abs() < 1e-12 && h > -5.0 && h < 2.0);
+            assert!(on, "{q:?} is {h} from the arc");
+        }
+    }
+    // The lines' strips are rectangles from x - 5 to x + 2.
+    for (s, y) in [(&strips[1], 7.5), (&strips[3], -7.5)] {
+        let c = outline(s, 1);
+        assert_eq!(c.len(), 4);
+        for q in &c {
+            assert!((q.y - y).abs() < 1e-12, "{q:?}");
+            assert!(
+                (q.x - x + 5.0).abs() < 1e-12 || (q.x - x - 2.0).abs() < 1e-12,
+                "{q:?}"
+            );
+            assert!(
+                (q.z - 6.0).abs() < 1e-12 || (q.z - 18.0).abs() < 1e-12,
+                "{q:?}"
+            );
+        }
+    }
+    // Neighbours end on one line: each corner of the chain, at both heights, is on both strips.
+    for k in 0..4 {
+        let at = on_rod()[k].end();
+        for h in [-5.0, 2.0] {
+            let want = at + Vec3::X * h;
+            for s in [&strips[k], &strips[(k + 1) % 4]] {
+                assert!(
+                    outline(s, 1).iter().any(|q| q.distance(want) < 1e-12),
+                    "corner {k} at {h}"
+                );
+            }
+        }
+    }
+    // The box holds the region, and the fronts are the whole sweep's.
+    let whole = sweep(
+        &on_rod(),
+        UnitVec3::X,
+        &boxed(p(-50.0, -50.0, -50.0), p(50.0, 50.0, 50.0)),
+        RES,
+    )
+    .unwrap();
+    for (s, w) in strips.iter().zip(&whole) {
+        assert_eq!(s.swept.surface, w.surface);
+        let (u, v) = (s.swept.u.unwrap(), s.swept.v.unwrap());
+        for g in s.region.as_ref().unwrap().outer().segments() {
+            let q = g.start();
+            assert!(q.x >= u.min() && q.x <= u.max() && q.y >= v.min() && q.y <= v.max());
+        }
+    }
+}
+
+#[test]
+fn a_leaning_line_sweeps_a_parallelogram() {
+    // A triangle on the roof z = x: two lines lean to the sweep down, one is level.
+    let c = [p(0.0, 0.0, 0.0), p(4.0, 0.0, 4.0), p(4.0, 3.0, 4.0)];
+    let chain: Vec<Piece> = (0..3).map(|i| line(c[i], c[(i + 1) % 3])).collect();
+    let strips = between(&chain, -Vec3::Z, 1.0, 2.0).unwrap();
+    for (i, s) in strips.iter().enumerate() {
+        let got = outline(s, 1);
+        assert_eq!(got.len(), 4);
+        for at in [c[i], c[(i + 1) % 3]] {
+            // Against the sweep is up here.
+            for want in [at + Vec3::Z, at - Vec3::Z * 2.0] {
+                assert!(
+                    got.iter().any(|q| q.distance(want) < 1e-12),
+                    "{want:?}: {got:?}"
+                );
+            }
+        }
+        // Seen along the sweep the lines are 4, 3 and 5 long.
+        let area = s.region.as_ref().unwrap().area();
+        assert!(
+            (area - 3.0 * [4.0, 3.0, 5.0][i]).abs() < 1e-12,
+            "{i}: {area}"
+        );
+    }
+}
+
+#[test]
+fn cylinder_and_extrusion_strips_run_the_same_heights() {
+    // A circle about the sweep, turned either way about it; a circle tilted to it; a closed
+    // spline off every plane. A point of the curve moves by -1.5 and by 4 along the sweep.
+    let ring = |z: Vec3| arc(p(1.0, 2.0, 3.0), z, Vec3::X, 5.0, Sense::Forward, 0.0, TAU);
+    let tilted = arc(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.6, 0.8),
+        Vec3::X,
+        5.0,
+        Sense::Forward,
+        0.0,
+        TAU,
+    );
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![
+        [0.0, 0.0, 0.0],
+        [9.0, 0.0, 2.0],
+        [9.0, 9.0, -1.0],
+        [0.0, 9.0, 3.0],
+        [0.0, 0.0, 0.0],
+    ];
+    let loop_ = Piece {
+        curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap())),
+        span: span(0.0, 1.0),
+    };
+    for piece in [ring(Vec3::Z), ring(-Vec3::Z), tilted, loop_] {
+        for d in [Vec3::Z, -Vec3::Z] {
+            let strips = between(std::slice::from_ref(&piece), d, 1.5, 4.0).unwrap();
+            assert_eq!(strips.len(), 1);
+            let s = &strips[0];
+            assert!(s.region.is_none());
+            let (u, v) = (s.swept.u.unwrap(), s.swept.v.unwrap());
+            assert!((v.max() - v.min() - 5.5).abs() < 1e-12);
+            for k in 0..=8 {
+                let t = u.min() + (u.max() - u.min()) * f64::from(k) / 8.0;
+                let ends = [v.min(), v.max()].map(|v| at(&s.swept.surface, t, v).0);
+                // One end is 1.5 against the sweep from a point of the curve, the other 4 along it.
+                let (low, high) = if (ends[1] - ends[0]).dot(d) > 0.0 {
+                    (ends[0], ends[1])
+                } else {
+                    (ends[1], ends[0])
+                };
+                let [a, b] = [low + d * 1.5, high - d * 4.0];
+                assert!(a.distance(b) < 1e-12, "{a:?} {b:?}");
+                // An extrusion of a spline runs in the spline's own parameter.
+                let on = if matches!(piece.curve, Curve::Nurbs(_)) {
+                    piece.curve.point(t)
+                } else {
+                    let foot = piece.curve.invert(a, None).unwrap().foot().at;
+                    piece.curve.point(foot)
+                };
+                assert!(a.distance(on) < 1e-9, "{a:?}, the curve is at {on:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_has_no_strip_between_heights_is_refused_by_name() {
+    let refused = |r: Result<Vec<HeightStrip>, SweepError>| match r {
+        Err(e) => e,
+        Ok(s) => panic!("built {} strips", s.len()),
+    };
+    let rod = on_rod();
+    assert_eq!(
+        refused(between(&[], Vec3::X, 1.0, 1.0)),
+        SweepRefusal::NoPieces.into()
+    );
+    assert_eq!(
+        refused(between(&rod[..3], Vec3::X, 1.0, 1.0)),
+        SweepRefusal::Open.into()
+    );
+    for (below, above) in [
+        (-1.0, 3.0),
+        (3.0, -1.0),
+        (0.0, 0.0),
+        (4e-6, 5.9e-6),
+        (f64::NAN, 1.0),
+        (1.0, f64::INFINITY),
+    ] {
+        assert_eq!(
+            refused(between(&rod, Vec3::X, below, above)),
+            SweepRefusal::Heights.into(),
+            "{below} {above}"
+        );
+    }
+    // Exactly the resolution is still a height, on one side alone too. A flat arc's strip is
+    // then thinner than its height where the arc leans to the sweep.
+    let ring = [arc(
+        p(0.0, 0.0, 0.0),
+        Vec3::Z,
+        Vec3::X,
+        5.0,
+        Sense::Forward,
+        0.0,
+        TAU,
+    )];
+    assert!(between(&ring, Vec3::Z, 1e-5, 0.0).is_ok());
+    assert_eq!(
+        refused(between(&rod, Vec3::X, 1e-5, 0.0)),
+        SweepRefusal::ThinStrip(0).into()
+    );
+    // The sweep in the plane of the whole curve: a triangle, and a circle.
+    let c = [p(0.0, 0.0, 0.0), p(4.0, 0.0, 1.0), p(2.0, 0.0, 3.0)];
+    let flat: Vec<Piece> = (0..3).map(|i| line(c[i], c[(i + 1) % 3])).collect();
+    let disc = [arc(
+        p(0.0, 0.0, 0.0),
+        Vec3::Y,
+        Vec3::X,
+        5.0,
+        Sense::Forward,
+        0.0,
+        TAU,
+    )];
+    for chain in [flat.as_slice(), &disc] {
+        assert_eq!(
+            refused(between(chain, Vec3::X, 1.0, 1.0)),
+            SweepRefusal::OwnPlane.into()
+        );
+    }
+    // A line of the curve along the sweep: the rod's lines, swept along the axis.
+    assert_eq!(
+        refused(between(&rod, Vec3::Z, 1.0, 1.0)),
+        SweepRefusal::AlongSweep(1).into()
+    );
+}
+
+/// An arc that runs past the rod's side turns back across the sweep there: a strip for each part,
+/// ending on one line. One that ends exactly there is one strip; one that ends less than the
+/// resolution behind it has no strip there.
+#[test]
+fn an_arc_that_turns_back_is_a_strip_each_way() {
+    let closed_by = |a: f64| {
+        let (y, x) = (12.0 * fmath::sin(a), 12.0 * fmath::cos(a));
+        let arc = arc(
+            p(0.0, 0.0, 6.0),
+            Vec3::Z,
+            Vec3::X,
+            12.0,
+            Sense::Forward,
+            0.0,
+            a,
+        );
+        vec![
+            arc,
+            line(p(x, y, 6.0), p(x, y, 18.0)),
+            line(p(x, y, 18.0), p(12.0, 0.0, 6.0)),
+        ]
+    };
+    let areas = |a: f64| -> Vec<f64> {
+        let strips = between(&closed_by(a), Vec3::X, 1.0, 1.0).unwrap();
+        let n = strips.len() - 2;
+        strips[..n]
+            .iter()
+            .map(|s| s.region.as_ref().unwrap().area())
+            .collect()
+    };
+    for (got, want) in [
+        (areas(1.4), vec![24.0 * fmath::sin(1.4)]),
+        (areas(FRAC_PI_2), vec![24.0]),
+        (areas(2.0), vec![24.0, 24.0 * (1.0 - fmath::sin(2.0))]),
+    ] {
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g - w).abs() < 1e-11, "{got:?}, by hand {want:?}");
+        }
+    }
+    // 12 (1 - cos 1e-3) = 6e-6 behind the turn.
+    assert!(matches!(
+        between(&closed_by(FRAC_PI_2 + 1e-3), Vec3::X, 1.0, 1.0),
+        Err(SweepError::Refused(SweepRefusal::ThinStrip(0)))
+    ));
+}
+
+#[test]
+fn flat_splines_are_strips_with_their_own_sides() {
+    // The arc of the rod's curve as a rational quadratic, and a cubic S across the sweep.
+    let a = fmath::asin(7.5 / 12.0);
+    let x = (144.0_f64 - 56.25).sqrt();
+    let quarter = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = vec![
+        [x, -7.5, 6.0],
+        [12.0 / fmath::cos(a), 0.0, 6.0],
+        [x, 7.5, 6.0],
+    ];
+    let conic = NurbsCurve::new(quarter, net, Some(vec![1.0, fmath::cos(a), 1.0])).unwrap();
+    let mut chain = on_rod();
+    chain[0] = Piece {
+        curve: Curve::Nurbs(Arc::new(conic)),
+        span: span(0.0, 1.0),
+    };
+    let strips = between(&chain, Vec3::X, 5.0, 2.0).unwrap();
+    assert!((strips[0].region.as_ref().unwrap().area() - 105.0).abs() < 1e-11);
+    for q in outline(&strips[0], 16) {
+        let h = q.x - (144.0 - q.y * q.y).sqrt();
+        assert!((-5.0 - 1e-12..=2.0 + 1e-12).contains(&h), "{q:?}: {h}");
+    }
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = vec![
+        [0.0, 0.0, 0.0],
+        [6.0, 3.0, 0.0],
+        [-6.0, 6.0, 0.0],
+        [0.0, 9.0, 0.0],
+    ];
+    let s_shape = Piece {
+        curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, net, None).unwrap())),
+        span: span(0.0, 1.0),
+    };
+    let up = p(0.0, 4.0, 7.0);
+    let chain = [
+        s_shape,
+        line(p(0.0, 9.0, 0.0), up),
+        line(up, p(0.0, 0.0, 0.0)),
+    ];
+    let strips = between(&chain, Vec3::X, 1.0, 3.0).unwrap();
+    assert!((strips[0].region.as_ref().unwrap().area() - 36.0).abs() < 1e-11);
 }

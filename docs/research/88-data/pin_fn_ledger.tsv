@@ -47346,9 +47346,9 @@ solidcore::geom::certificates::Certificates::refuse	solidcore-kernel	geom/certif
 solidcore::geom::context::Context::notify_is_lent	solidcore-kernel	geom/context.rs	890	3	core	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::geom::curve_sweep::span_on_faces	solidcore-kernel	geom/curve_sweep.rs	112	23	boolean	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::geom::curve_sweep::slant	solidcore-kernel	geom/curve_sweep.rs	139	3	boolean	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
-solidcore::geom::curve_sweep::span_on_axis	solidcore-kernel	geom/curve_sweep.rs	146	8	boolean	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
+solidcore::geom::curve_sweep::span_on_axis	solidcore-kernel	geom/curve_sweep.rs	146	8	boolean	replaced	scx_boolean::curve_sweep::sweep_between	MEASURED	PF12814	a strip's cylinder always runs against the sweep, so its heights are read one way
 solidcore::geom::curve_sweep::past_span	solidcore-kernel	geom/curve_sweep.rs	159	13	boolean	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
-solidcore::geom::curve_sweep::extruded_rows_within	solidcore-kernel	geom/curve_sweep.rs	339	55	boolean	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
+solidcore::geom::curve_sweep::extruded_rows_within	solidcore-kernel	geom/curve_sweep.rs	339	55	boolean	replaced	scx_boolean::curve_sweep::sweep_between	MEASURED	PF12814	the extrusion, the cylinder and the plane strips between two heights, exact; a flat curved piece a planar region (the pin's folded patch)
 solidcore::geom::datum::curve::beside	solidcore-kernel	geom/datum/curve.rs	222	40	num	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::geom::global_solver::solve_branch_in_run	solidcore-kernel	geom/global_solver.rs	2072	22	algo	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::geom::global_solver::keeps_only_best	solidcore-kernel	geom/global_solver.rs	2151	15	algo	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
