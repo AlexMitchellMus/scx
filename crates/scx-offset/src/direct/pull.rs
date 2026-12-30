@@ -1388,10 +1388,10 @@ pub(super) fn closed(
     request: Request<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let Some(asks) = super::levels(body, faces, request) else {
+    let mut budget = cx.budget();
+    let Some(asks) = super::levels(body, faces, request, &mut budget, cx)? else {
         return Ok(None);
     };
-    let mut budget = cx.budget();
     let Some(nets) = cx.metered(&mut budget, |cx| read_all(body, &asks, cx))? else {
         return Ok(None);
     };
