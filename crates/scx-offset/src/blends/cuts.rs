@@ -32,7 +32,9 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{Carried, Route, at_an_angle, parted, rail_normal, rules, unsupported};
+use super::{
+    Carried, Route, at_an_angle, normal_at_middle, parted, rail_normal, rules, unsupported,
+};
 use crate::error::{BlendWhy, OffsetError};
 
 /// The two faces the cylinder or torus `f` of `radius` rolls on where cuts run along it too, one
@@ -130,7 +132,7 @@ fn tangent(
 /// - [`BlendWhy::Cut`]: a round between two supports that a cut runs along.
 /// - [`BlendWhy::Supports`]: any other, as one with the faces beside a slot through its side.
 ///
-/// **Cost.** That of [`read`], and a normal for each face it rolls on.
+/// **Cost.** That of [`read`], and a normal for each edge it rolls along.
 pub(super) fn picked(
     body: &Brep,
     f: FaceId,
@@ -144,18 +146,7 @@ pub(super) fn picked(
     if on.len() < 2 || on.iter().all(|&g| parted::by(asked, g) == d) {
         return Ok(());
     }
-    let mut normals = Vec::new();
-    for &g in &on {
-        match rail_normal(body, f, g, cx) {
-            Ok(n) => normals.push(n),
-            Err(e) if e.spent() => return Err(e),
-            Err(_) => {}
-        }
-    }
-    let rounds = normals
-        .split_first()
-        .is_some_and(|(&m, rest)| rest.iter().any(|&n| at_an_angle([m, n])));
-    if !rounds {
+    if !rounds_edges(body, f, &on, cx)? {
         return Ok(());
     }
     if let Some(&(_, edge)) = unsure.last() {
@@ -169,6 +160,37 @@ pub(super) fn picked(
         _ => BlendWhy::Supports,
     };
     Err(unsupported(f, why))
+}
+
+/// Whether two of the faces `on` the sides of `f` meet at an angle ([`at_an_angle`]), so that `f` rounds
+/// an edge. The end of a slot, between parallel walls, does not, in however many pieces they are. A
+/// normal that is not read says nothing.
+///
+/// **Cost.** One walk of the edges of `f`, the stop polled at each; no search.
+pub(super) fn rounds_edges(
+    body: &Brep,
+    f: FaceId,
+    on: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let Some(face) = body.face(f) else {
+        return Ok(false);
+    };
+    let mut first = None;
+    for u in face.uses() {
+        cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+        if !u.edge().fins().any(|n| on.contains(&n.face)) {
+            continue;
+        }
+        let Some(n) = normal_at_middle(face, u) else {
+            continue;
+        };
+        // (normals all parallel to the first are parallel to one another)
+        if at_an_angle([*first.get_or_insert(n), n]) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The faces along the rulings of the round `c` that it does not roll on: the walls of cuts that run

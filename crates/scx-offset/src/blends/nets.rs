@@ -31,8 +31,8 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{
-    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, identified, parted, rail_middle,
-    rail_normal, unsupported,
+    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, cuts, identified, parted,
+    rail_middle, rail_normal, unsupported,
 };
 use crate::margin::outward_sign;
 use crate::round_left::Left;
@@ -311,7 +311,9 @@ fn round(
                 })
             }
             // a round it is, on more than two faces: never moved, or left behind, as a mere net
-            (Some(_), None) if split && comes_apart(on, g, asked) => {
+            (Some(_), None)
+                if split && comes_apart(on, g, asked) && cuts::rounds_edges(body, g, on, cx)? =>
+            {
                 return Err(unsupported(g, BlendWhy::Supports));
             }
             _ => None,

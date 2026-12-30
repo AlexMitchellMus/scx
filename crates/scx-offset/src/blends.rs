@@ -940,7 +940,8 @@ fn picked(
         // (a round it is, of a chain or on more than two faces: never moved as a mere cylinder)
         Err(e)
             if e.spent()
-                || is_blend(&e, BlendWhy::Supports)
+                || (is_blend(&e, BlendWhy::Supports)
+                    && cuts::rounds_edges(body, f, &flanks, cx)?)
                 || (is_blend(&e, BlendWhy::Chain) && rounds_an_edge(body, f, &flanks, cx)?) =>
         {
             return Err(e);
