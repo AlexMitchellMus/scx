@@ -7228,16 +7228,14 @@ fn rim_on_forms(
         cx,
     )
     .and_then(|()| {
-        let both = [&first, &done.changes];
-        crate::closed_rim::pay_to_tell(both, corners.len(), &mut telling, cx)
+        crate::closed_rim::told(first, done.changes, corners, &done.body, &mut telling, cx)
     });
     let last = telling.used();
     // the blend built, and no report carries it now
-    told.inspect_err(|_| cx.scratch.note_unreported(work.saturating_add(last)))?;
+    let (changes, corners) =
+        told.inspect_err(|_| cx.scratch.note_unreported(work.saturating_add(last)))?;
     cx.scratch.note_charged(last);
     done.report.work += last;
-    let corners = made_corner::traced(corners, &first);
-    let changes = first.then(done.changes, &done.body, |o| o);
     Ok(Blended::new(
         Done::new(done.body, changes, done.report),
         made,

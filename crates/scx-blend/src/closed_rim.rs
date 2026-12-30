@@ -34,9 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Raise};
-use scx_brep::{
-    Brep, Changes, Edge, EdgeId, EdgeShape, Entity, EntityChanges, Face, FaceId, VertexId,
-};
+use scx_brep::{Brep, Changes, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::cert::Recorded;
@@ -48,6 +46,7 @@ use scx_surface::blend::Section;
 use crate::edge_reach::{Found, Framed, Piece, poles};
 use crate::flat::{Flats, OnPlanes};
 use crate::insert::InsertError;
+use crate::made_corner::{self, MadeCorner};
 use crate::{BlendAsk, Chamfer, Size};
 
 /// A closed run of picked edges, each with its two faces.
@@ -109,9 +108,6 @@ const SPANS: usize = 16;
 /// chamfer: each is one look-up, as [`crate::touch_strip`] reads an edge's ends. A request of fewer pays
 /// nothing.
 const A_UNIT: u64 = 64;
-
-/// How many entries of a history one unit pays for: each is moved and looked up, no geometry read.
-const ENTRIES: usize = 64;
 
 /// Asks the stop, then pays `n` units.
 fn pay(n: u64, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
@@ -595,30 +591,28 @@ pub(crate) fn raised_from(
     Ok(())
 }
 
-/// Pays for `then` told after `first` ([`Changes::then`]) with `corners` corners: a unit for each
-/// [`ENTRIES`] of what the two list.
+/// `then`, the changes that made `body`, told after `first`'s, with `corners`, the blend's, at the vertices
+/// `first` was given. The composer is paid for each entry it reads and for the outline of each piece it puts in
+/// order ([`Changes::then_by`]), and here each corner for its look-up and for those before it, all before
+/// it is done.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-pub(crate) fn pay_to_tell(
-    [first, then]: [&Changes; 2],
-    corners: usize,
+pub(crate) fn told(
+    first: Changes,
+    then: Changes,
+    corners: Vec<MadeCorner>,
+    body: &Brep,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<(), InsertError> {
-    fn listed<I>(c: &EntityChanges<I>) -> usize {
-        let made: usize = c.created.iter().map(|(_, o)| 1 + o.as_slice().len()).sum();
-        let merged: usize = (c.merged.iter())
-            .map(|m| 1 + m.absorbed.len() + m.taken.len())
-            .sum();
-        let split: usize = c.split.iter().map(|s| 1 + s.pieces.len()).sum();
-        made + merged + split + c.replaced.len() + c.coincident.len() + c.removed.len()
+) -> Result<(Changes, Vec<MadeCorner>), InsertError> {
+    for k in 0..corners.len() {
+        pay(1 + k as u64, budget, cx)?;
     }
-    let lists = |c: &Changes| listed(&c.faces) + listed(&c.edges) + listed(&c.vertices);
-    // each corner is looked for among those before it
-    let entries = lists(first) + lists(then) + corners.saturating_mul(corners);
-    pay(1 + (entries / ENTRIES) as u64, budget, cx)
+    let corners = made_corner::traced(corners, &first);
+    let changes = first.then_by(then, body, |o| o, |n| pay(n as u64, budget, cx))?;
+    Ok((changes, corners))
 }
 
 #[cfg(test)]
@@ -629,15 +623,15 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::Document;
     use scx_brep::op::{NoTrace, Proofs, Scratch, Settings};
+    use scx_brep::{Document, Origin, Origins};
     use scx_num::budget::Stop;
     use scx_num::fmath;
     use scx_num::units::{Accuracy, Length};
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
-    use crate::{BlendOptions, blend_with};
+    use crate::{BlendOptions, CornerShape, blend_with};
 
     /// By the address of a stop, how many looks at it go before the one it is set at.
     static LOOKS: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
@@ -848,29 +842,93 @@ mod tests {
         assert!(looks(blended) > 10);
     }
 
-    /// A history is paid for by its entries, a unit for [`ENTRIES`] and one more, and by its corners' pairs.
+    /// A rod whose foot rim is in `n` pieces: its wall has that many edges besides the rim's and the seam's.
+    fn rod_on_pieces(n: u32) -> (Brep, FaceId) {
+        let rod = rod(0.0, 0.0, [12.0, 9.0]);
+        let mut d = rod.edit();
+        let mut at = circle_at(&rod, 12.0, 0.0);
+        let Some(EdgeShape::Curve { interval, .. }) = rod.edge(at).map(|e| e.shape().clone())
+        else {
+            panic!("no curve");
+        };
+        let cuts: Vec<f64> = (1..n)
+            .map(|k| interval.min() + interval.length() * f64::from(k) / f64::from(n))
+            .collect();
+        d.split_edge_at(at, &cuts).unwrap();
+        let body = d.finish(&Document::default()).unwrap().0;
+        at = circle_at(&body, 12.0, 9.0);
+        let beside = body.edge(at).unwrap().fins().map(|u| u.face);
+        let round = |f: &FaceId| matches!(body.face(*f).unwrap().surface(), Surface::Cylinder(_));
+        let wall = beside.into_iter().find(round).unwrap();
+        (body, wall)
+    }
+
+    /// The wall of a rim, cut in two by the blend and still there: the history puts the two pieces in order by
+    /// their outlines, and pays for every use of them. A grant one short is spent, and a stop is heard at every
+    /// payment.
     #[test]
-    fn a_history_is_paid_for_by_its_entries() {
-        let made = Changes::made(&rod(0.0, 0.0, [12.0, 9.0]));
-        let none = Changes::default();
-        let pay = |both: [&Changes; 2], corners: usize, limit: u64| {
-            run(limit, None, |cx| {
+    fn a_history_is_paid_for_by_the_outlines_it_reads() {
+        let mut works = Vec::new();
+        for n in [8, 64, 256] {
+            let (body, wall) = rod_on_pieces(n);
+            let uses = body.face(wall).unwrap().uses().count() as u64;
+            assert!(uses >= u64::from(n));
+            let piece = body.faces().map(Face::id).find(|&f| f != wall).unwrap();
+            let from = Origins::new(vec![Origin::Face(wall)]);
+            let mut then = Changes::default();
+            then.faces.created.push((piece, from));
+            let tell = |limit: u64, at: Option<usize>| {
+                run(limit, at, |cx| {
+                    let mut budget = Budget::new(limit);
+                    let first = Changes::default();
+                    let got = told(first, then.clone(), Vec::new(), &body, &mut budget, cx);
+                    (got.map(|(c, _)| c), budget.used())
+                })
+            };
+            let (changes, work) = tell(u64::MAX, None);
+            let changes = changes.unwrap();
+            assert_eq!(changes, Changes::default().then(then.clone(), &body, |o| o));
+            let split = &changes.faces.split;
+            assert_eq!(split.len(), 1);
+            assert_eq!((split[0].from, split[0].pieces.len()), (wall, 2));
+            assert!(work >= uses, "{work} units for {uses} uses");
+            for grant in [0, work / 2, work - 1] {
+                let (short, _) = tell(grant, None);
+                assert!(matches!(short, Err(InsertError::Exhausted(_))), "{grant}");
+            }
+            assert!(tell(work, None).0.is_ok());
+            assert!(looks(|at| tell(u64::MAX, at).0) > 0);
+            works.push(work);
+        }
+        let [a, b, c] = works[..] else { panic!() };
+        assert!(b >= a + 56 && c >= b + 192, "{works:?}");
+    }
+
+    /// Corners are paid for by their pairs, as each is looked for among those before it.
+    #[test]
+    fn corners_are_paid_for_by_their_pairs() {
+        let (body, _) = rod_on_pieces(8);
+        let corners: Vec<MadeCorner> = body
+            .vertices()
+            .filter_map(|v| MadeCorner::new(&body, v.id(), CornerShape::Other, Vec::new()))
+            .collect();
+        let n = corners.len() as u64;
+        assert!(n > 4);
+        let tell = |limit: u64, at: Option<usize>| {
+            run(limit, at, |cx| {
                 let mut budget = Budget::new(limit);
-                let paid = pay_to_tell(both, corners, &mut budget, cx);
-                (paid, budget.used())
+                let none = Changes::default();
+                let got = told(none.clone(), none, corners.clone(), &body, &mut budget, cx);
+                (got.map(|(_, c)| c.len() as u64), budget.used())
             })
         };
-        for (both, corners, units) in [
-            ([&none, &none], 0, 1),
-            ([&none, &none], 2 * ENTRIES, 1 + 4 * ENTRIES as u64),
-            ([&made, &made], 0, 1),
-        ] {
-            let (paid, used) = pay(both, corners, u64::MAX);
-            paid.unwrap();
-            assert_eq!(used, units);
-            let (short, _) = pay(both, corners, units - 1);
-            assert!(matches!(short, Err(InsertError::Exhausted(_))));
-        }
+        let (told, work) = tell(u64::MAX, None);
+        assert_eq!((told.unwrap(), work), (n, n * (n + 1) / 2));
+        assert!(matches!(
+            tell(work - 1, None).0,
+            Err(InsertError::Exhausted(_))
+        ));
+        assert_eq!(looks(|at| tell(u64::MAX, at).0) as u64, n);
     }
 
     /// An edge raised by the forms and twice more by the chamfer keeps its last lengths and is told from
