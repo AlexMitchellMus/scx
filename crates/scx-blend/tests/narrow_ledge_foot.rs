@@ -91,3 +91,30 @@ fn a_foot_on_a_narrow_ledge_rests_on_its_edge_whatever_is_asked_with_it() {
         }
     }
 }
+
+/// Asked in one ask of one radius, the foot with the top's round or with the edge that has nothing to do with it, in
+/// either order: the same body as asked apart.
+#[test]
+fn a_foot_on_a_narrow_ledge_asked_in_one_ask_with_another_is_right_in_either_order() {
+    let b = part();
+    let v = 36.0 * (24.0 * 10.0 + (24.0 - LEDGE) * 9.0);
+    for r in [2.25, 3.5, 4.25] {
+        for (a, c) in [(FOOT, TOP), (TOP, FOOT), (FOOT, BACK), (BACK, FOOT)] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{a:?} then {c:?}, {r}, {proofs:?}");
+                let settings = Settings::new().with_proofs(proofs);
+                let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let ask = BlendAsk {
+                    edges: vec![edge_at(&b, a), edge_at(&b, c)],
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                };
+                let done = blend(&b, &[ask], &mut cx).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let off = (vol(&done.done.body) - (v + fill(r) - taken(r))).abs();
+                assert!(off < 1e-5, "{what}: off by {off:e}");
+                sound(&what, &done.done.body);
+            }
+        }
+    }
+}
