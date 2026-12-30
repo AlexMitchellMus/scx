@@ -211,6 +211,14 @@ trait Reduced: Number + From<f64> {
     fn can_start(x: &[Self]) -> bool;
 }
 
+/// Whether a sum of squares is in `[2^-128, 2^128]`, far from where a square leaves the range:
+/// its terms are finite, and those that underflow are too small to count. Not for 0 or a NaN.
+pub(crate) fn in_plain_range(squares: f64) -> bool {
+    const LEAST: f64 = f64::from_bits((1023 - 128) << 52);
+    const MOST: f64 = f64::from_bits((1023 + 128) << 52);
+    (LEAST..=MOST).contains(&squares)
+}
+
 /// `2^-R` and `2^R`, `R` = 350: a reduction starts in doubles where every entry of its columns
 /// is 0 or of a size between them.
 ///
