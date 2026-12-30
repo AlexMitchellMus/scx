@@ -203,6 +203,10 @@ fn a_refused_offset_tells_what_its_reading_took() {
     assert!(made.is_err());
     let alone = cx.scratch.unreported() - before;
     let before = cx.scratch.unreported();
-    assert!(crate::join::offset_faces_by(&rod, &asks, crate::Join::Extend, cx).is_err());
+    assert!(crate::join::offset_faces_looked(&rod, &asks, cx).is_err());
     assert_eq!(cx.scratch.unreported() - before, alone + read);
+    // asked by itself it looks for a notched bevel as well, 9 units here
+    let before = cx.scratch.unreported();
+    assert!(crate::join::offset_faces_by(&rod, &asks, crate::Join::Extend, cx).is_err());
+    assert_eq!(cx.scratch.unreported() - before, alone + read + 9);
 }
