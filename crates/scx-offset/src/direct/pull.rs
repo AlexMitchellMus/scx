@@ -55,7 +55,7 @@ use scx_brep::op::Report;
 use scx_brep::{EdgeShape, Face, Use};
 use scx_curve::{Curve, Line};
 use scx_local::blend::Recognised;
-use scx_local::{Meter, NetsRead};
+use scx_local::{LocalError, Meter, NetsRead};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::math::EFF_ZERO;
@@ -790,9 +790,12 @@ pub(crate) fn offset_past_flush(
         _ => None,
     };
     let on = healed.as_ref().map_or(body, |h| &h.body);
+    let since = cx.scratch.unreported();
     let made = cx.metered(&mut budget, |cx| past_flush(on, asks, cx));
     if !matches!(made, Ok(Some(_))) {
-        cx.scratch.note_unreported(budget.used());
+        // The look for nets has told its own part, which is on this budget too: it counts once.
+        let told = cx.scratch.take_unreported(since);
+        cx.scratch.note_unreported(budget.used().max(told));
     }
     Ok(made?.map(|made| match healed {
         Some(healed) => healed.then(made),
@@ -1330,28 +1333,52 @@ pub(super) fn closed(
 }
 
 /// Whether `asks` is every face of `body`, and those are two or more pieces of one torus, sphere or net.
-pub(super) fn in_pieces(body: &Brep, asks: &[(FaceId, Length)]) -> bool {
-    let round = |s: &Surface| {
-        matches!(
-            s,
-            Surface::Torus(_) | Surface::Sphere(_) | Surface::Nurbs(_)
-        )
+///
+/// # Errors
+///
+/// A stop; the budget's exhaustion.
+// perf: a unit for each face, and one for each point of the nets compared, only where every face is asked.
+pub(super) fn in_pieces(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let count = body.faces().len();
+    let Some(first) = body.faces().next().map(Face::surface) else {
+        return Ok(false);
     };
-    let mut faces = body.faces();
-    let Some(first) = faces.next().map(Face::surface) else {
-        return false;
-    };
-    let one = |f: Face<'_>| {
-        let over = f.bounding_box();
-        over.is_some_and(|b| same_surface(first, f.surface(), &b, body.resolution()))
-    };
+    let round = matches!(
+        first,
+        Surface::Torus(_) | Surface::Sphere(_) | Surface::Nurbs(_)
+    );
+    if !round || count < 2 || asks.len() < count {
+        return Ok(false);
+    }
+    meter.spend(asks.len())?;
     let picked: BTreeSet<FaceId> = asks.iter().map(|a| a.0).collect();
-    round(first) && body.faces().len() > 1 && picked.len() == body.faces().len() && faces.all(one)
+    if picked.len() != count {
+        return Ok(false);
+    }
+    for f in body.faces() {
+        let points = match f.surface() {
+            Surface::Nurbs(net) => net.points().points().len(),
+            _ => 0,
+        };
+        meter.spend(1 + points)?;
+        let one = f
+            .bounding_box()
+            .is_some_and(|b| same_surface(first, f.surface(), &b, body.resolution()));
+        if !one {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `body` with the flat of a round bar moved out to exactly where the round wall beside it ends:
 /// the flat is gone and the wall is whole, as the direct move has it. `None` where `asks` is any other move;
-/// past that end the wall does not meet it, which `crate::closes` names.
+/// past that end the wall does not meet it, which `crate::closes` names. All it reads and makes is on
+/// `budget`; a refusal has yet to note it.
 ///
 /// # Errors
 ///
@@ -1360,6 +1387,7 @@ pub(super) fn in_pieces(body: &Brep, asks: &[(FaceId, Length)]) -> bool {
 pub(crate) fn to_tangency(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let &[(id, d)] = asks else {
@@ -1370,11 +1398,18 @@ pub(crate) fn to_tangency(
         let walls = b.face(id).map_or_default(neighbours);
         walls.iter().any(|w| b.face(*w).is_some_and(takes))
     };
-    let round = |f: Face<'_>| scx_local::flat_face(f, zone).is_none();
-    if !d.mm().is_finite() || d.mm() <= zone || !beside(body, &round) {
+    if !d.mm().is_finite() || d.mm() <= zone {
         return Ok(None);
     }
-    let made = on_planes(body, asks, cx, |b, cx| {
+    // A wall that may be round: a cylinder, or a net that isn't flat.
+    let stop = cx.stop;
+    let round = crate::bend_holes::paid(cx, budget, |b| {
+        may_be_round(body, id, &mut Meter::new(b, stop)).map_err(OffsetError::of_move)
+    })?;
+    if !round {
+        return Ok(None);
+    }
+    let make = |b: &Brep, cx: &mut Cx<'_>| {
         let Some((p, out)) = b.face(id).and_then(outward_plane) else {
             return Ok(None);
         };
@@ -1393,8 +1428,40 @@ pub(crate) fn to_tangency(
         }
         let by = Request::Motion(Motion::Offset(d));
         Ok(super::end::recess(b, id, by, None, cx)?.map(super::own))
-    })?;
-    Ok(made.map(Done::kind))
+    };
+    let made = crate::join::counted(
+        budget,
+        cx,
+        |cx| on_planes(body, asks, cx, make),
+        |d| d.as_ref().map(|d| &d.report),
+    )??;
+    made.map(|d| crate::join::settled(d.kind(), budget))
+        .transpose()
+}
+
+/// Whether a face beside `id` is a cylinder, or a net that is not read as flat.
+///
+/// # Errors
+///
+/// A stop; the budget's exhaustion.
+fn may_be_round(body: &Brep, id: FaceId, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
+    let Some(face) = body.face(id) else {
+        return Ok(false);
+    };
+    for _ in face.uses() {
+        meter.spend(1)?;
+    }
+    for w in neighbours(face) {
+        let round = match body.face(w) {
+            Some(f) if matches!(f.surface(), Surface::Cylinder(_)) => true,
+            Some(f) if matches!(f.surface(), Surface::Nurbs(_)) => meter.flat(f)?.is_none(),
+            _ => false,
+        };
+        if round {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The ends of `asks` whose pull in `made` left their lump of `b` in more
@@ -1689,7 +1756,7 @@ fn runs_past_on(
     asks: &[(FaceId, Length)],
     zone: f64,
     meter: &mut Meter<'_>,
-) -> Result<bool, scx_local::LocalError> {
+) -> Result<bool, LocalError> {
     let mut goes = Vec::new();
     for &(f, d) in asks {
         meter.spend(1)?;

@@ -29,10 +29,12 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath::atan2;
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
+use scx_num::vector3d::Point3;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Plane, Surface, same_surface};
 
 use crate::error::LocalError;
+use crate::runs_on::Meter;
 
 /// A body with its nets read, and the nets to put back.
 #[derive(Debug)]
@@ -54,6 +56,14 @@ const fn on_net(f: Face<'_>) -> bool {
     matches!(f.surface(), Surface::Nurbs(_))
 }
 
+/// The control points of `s`, a net: what reading, moving or copying it costs.
+fn points(s: &Surface) -> usize {
+    match s {
+        Surface::Nurbs(net) => net.points().points().len(),
+        _ => 0,
+    }
+}
+
 impl NetsRead {
     /// `body` with its nets read as the surfaces they are proved to be over their whole domains;
     /// `None` where it has none.
@@ -61,17 +71,20 @@ impl NetsRead {
     /// # Errors
     ///
     /// [`LocalError::Boolean`] where the reading fails, [`LocalError::Stopped`].
-    // perf: each net's points read once more for a plane that a Boolean leaves, and a certificate for each flat one.
+    // perf: a unit a face and one a point of each net a Boolean leaves, and a certificate for each flat one.
     pub fn of(body: &Brep, budget: &mut Budget, cx: &Cx<'_>) -> Result<Option<Self>, LocalError> {
         let (doc, proofs, stop) = (cx.doc, cx.settings.proofs, cx.stop);
         let promoted = with_analytics(body, doc, proofs, budget, stop).map_err(failed)?;
         let at = promoted.as_ref().unwrap_or(body);
         let tol = doc.resolution().approx().mm();
-        let flat: BTreeSet<FaceId> = at
-            .faces()
-            .filter(|f| crate::loops::flat_net(f.surface(), tol).is_some())
-            .map(Face::id)
-            .collect();
+        let mut meter = Meter::new(budget, stop);
+        let mut flat = BTreeSet::new();
+        for f in at.faces() {
+            meter.spend(1 + points(f.surface()))?;
+            if crate::loops::flat_net(f.surface(), tol).is_some() {
+                flat.insert(f.id());
+            }
+        }
         let flats = if flat.is_empty() {
             None
         } else {
@@ -104,37 +117,54 @@ impl NetsRead {
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Option<Done<K>>, LocalError> {
-        let mut nets: BTreeMap<FaceId, Surface> = BTreeMap::new();
-        for (&f, net) in &self.own {
-            let Some(was) = self.body.face(f) else {
-                continue;
-            };
-            for g in done.changes.faces.kept(f) {
-                let Some(now) = done.body.face(g) else {
-                    continue;
-                };
-                // Where two faces became one, its own net counts first.
-                if on_net(now) || (nets.contains_key(&g) && g != f) {
+        let mut meter = Meter::new(budget, cx.stop);
+        let goes = done.changes.faces.kept_index(|n| meter.spend(n))?;
+        // The face that each face of the result has its net from.
+        let mut from: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+        for &f in self.own.keys() {
+            for g in goes.of(f) {
+                meter.spend(1)?;
+                if done.body.face(g).is_none_or(on_net) {
                     continue;
                 }
-                let Some(net) = carried(net, was.surface(), now) else {
-                    return Ok(None);
-                };
-                nets.insert(g, net);
+                // Where faces became one, its own net counts first, then the one in the first place.
+                from.entry(g)
+                    .and_modify(|e| {
+                        if *e != g && (f == g || self.place(f) < self.place(*e)) {
+                            *e = f;
+                        }
+                    })
+                    .or_insert(f);
             }
         }
+        let mut nets: BTreeMap<FaceId, Surface> = BTreeMap::new();
+        for (g, f) in from {
+            let (Some(net), Some(was), Some(now)) =
+                (self.own.get(&f), self.body.face(f), done.body.face(g))
+            else {
+                continue;
+            };
+            meter.spend(points(net))?;
+            let Some(net) = carried(net, was.surface(), now) else {
+                return Ok(None);
+            };
+            nets.insert(g, net);
+        }
         // A wall that runs on past what it bounded is a new face, on the plane of a net that may be gone.
-        let flat = |f: &Face<'_>| matches!(f.surface(), Surface::Plane(_));
-        let planes = self
-            .body
-            .faces()
-            .filter(|f| flat(f) && !self.own.contains_key(&f.id()));
-        let kept = planes.flat_map(|f| done.changes.faces.kept(f.id()));
-        let kept: BTreeSet<FaceId> = kept.collect();
-        for now in done.body.faces().filter(flat) {
-            if !kept.contains(&now.id())
+        let flat = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
+        let mut kept: BTreeSet<FaceId> = BTreeSet::new();
+        for f in self.body.faces() {
+            meter.spend(1)?;
+            if flat(f) && !self.own.contains_key(&f.id()) {
+                kept.extend(goes.of(f.id()));
+            }
+        }
+        for now in done.body.faces() {
+            meter.spend(1)?;
+            if flat(now)
+                && !kept.contains(&now.id())
                 && !nets.contains_key(&now.id())
-                && let Some(net) = self.under(now)
+                && let Some(net) = self.under(now, &mut meter)?
             {
                 nets.insert(now.id(), net);
             }
@@ -151,20 +181,46 @@ impl NetsRead {
         }))
     }
 
-    /// The net nearest the face `now` of those read as the surface it is on, on its side.
-    fn under(&self, now: Face<'_>) -> Option<Surface> {
-        let at = now.bounding_box()?;
-        let on = |(f, net): (&FaceId, &Surface)| {
-            let was = self.body.face(*f)?;
-            let over = was.bounding_box()?;
-            let net = one_surface(was.surface(), now.surface(), &at.union(over))
-                .then(|| carried(net, was.surface(), now))??;
-            Some((over.min_distance(&at), net))
+    /// Where the face `f` lies, to choose between faces by: no id tells them apart.
+    fn place(&self, f: FaceId) -> Place {
+        let over = self.body.face(f).and_then(Face::bounding_box);
+        Place(over.map(|b| [b.min(), b.max()].map(Point3::to_array)))
+    }
+
+    /// The net of the face nearest the face `now`, of those read as the surface it is on, its side `now`'s;
+    /// of two as near, the one in the first place.
+    fn under(&self, now: Face<'_>, meter: &mut Meter<'_>) -> Result<Option<Surface>, LocalError> {
+        let Some(at) = now.bounding_box() else {
+            return Ok(None);
         };
-        let all = self.own.iter().filter_map(on);
-        all.min_by(|a, b| a.0.total_cmp(&b.0)).map(|x| x.1)
+        let mut near: Option<(f64, Place, FaceId)> = None;
+        for &f in self.own.keys() {
+            meter.spend(1)?;
+            let Some((was, over)) = self.body.face(f).and_then(|w| Some((w, w.bounding_box()?)))
+            else {
+                continue;
+            };
+            let far = over.min_distance(&at);
+            let first = near.as_ref().is_none_or(|(d, place, _)| {
+                far < *d || (far.total_cmp(d).is_eq() && self.place(f) < *place)
+            });
+            if first && one_surface(was.surface(), now.surface(), &at.union(over)) {
+                near = Some((far, self.place(f), f));
+            }
+        }
+        let Some((net, was)) =
+            near.and_then(|(_, _, f)| Some((self.own.get(&f)?, self.body.face(f)?)))
+        else {
+            return Ok(None);
+        };
+        meter.spend(points(net))?;
+        Ok(carried(net, was.surface(), now))
     }
 }
+
+/// The corners of a face's box, in the order of their coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+struct Place(Option<[[f64; 3]; 2]>);
 
 /// Whether `a` and `b` are one surface over the box `over`: two copies of it apart by their records' rounding
 /// alone, as a Boolean merges a face onto a net (`scx-boolean`'s `net_over`).

@@ -411,9 +411,19 @@ pub fn with_nets(
             return Ok(None);
         };
         let own = n.domain();
+        // A unit for each point of the net, each time it is read, continued or held to the plane.
+        let points = n.points().points().len() as u64;
+        let mut pay = |times: u64, budget: &mut Budget| {
+            budget
+                .charge(points.saturating_mul(times))
+                .map_err(BooleanError::of_budget)
+        };
+        pay(1, budget)?;
         if put(&mut draft, f, net.clone(), (*doc, proofs), budget, stop)? {
             continue;
         }
+        stop.check()?;
+        pay(3, budget)?;
         let ends = [own.min(), own.max(), Point2::new(own.min().x, own.max().y)];
         let far = face.bounding_box().map(|b| {
             let reach = ends.map(|uv| b.max_distance_to_point(net.point(uv)));
