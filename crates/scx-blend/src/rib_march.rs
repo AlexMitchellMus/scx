@@ -381,6 +381,8 @@ struct Pair<'a> {
     tol: f64,
     /// The fin the round runs on over past the tangent end ([`between_past_fin`]).
     fin: Option<Fin>,
+    /// Where the caller's construction has the two surfaces touch ([`between_rounds_touching`]).
+    touch: Option<Point3>,
 }
 
 impl Pair<'_> {
@@ -442,6 +444,7 @@ impl Pair<'_> {
             dom: [None; 2],
             tol: self.tol,
             fin: self.fin,
+            touch: self.touch,
         };
         let Some((st, ..)) =
             Rate::along(cur, t).and_then(|lead| free.stepped(cur, &lead, t, h, |st| st.tangent(t)))
@@ -501,6 +504,7 @@ impl Pair<'_> {
             dom,
             tol: self.tol,
             fin: self.fin,
+            touch: self.touch,
         }
     }
 
@@ -872,10 +876,13 @@ impl Pair<'_> {
     /// the size of the move there and an estimate of it farther on, no bound: the angle changes
     /// along the cut. Where the surfaces do meet at the end it is nothing.
     ///
-    /// So too for what two surfaces that are to touch at the end stand off touching there, an angle
-    /// no more than [`EFF_ZERO_SQRT`] (row PF12455: two nets fitted to rounds that part by 6e-3 rad
-    /// a mm stand 3e-8 rad off, and their cut passes the end by 8e-6 mm): over the way left it
-    /// lifts one off the other by the angle times the way.
+    /// So too for what two surfaces that touch at the end by their construction stand off touching
+    /// there, an angle no more than [`EFF_ZERO_SQRT`] (row PF12455: two nets fitted to rounds that
+    /// part by 6e-3 rad a mm stand 3e-8 rad off, and their cut passes the end by 8e-6 mm): over the
+    /// way left it lifts one off the other by the angle times the way. That is for the place the
+    /// caller names alone ([`between_rounds_touching`]). An end read off the surfaces may be a crossing of
+    /// its own at as small an angle, on a branch beside the cut's (review 1408U: two straight cuts
+    /// three resolutions apart), and the angle there says nothing of where this cut goes.
     ///
     /// Over a fin ([`Pair::fin`]) the cut does not go to the end at all: it comes back to the
     /// rail line past it, and the fin between the two goes with the run-on. So the cut may come to
@@ -914,6 +921,7 @@ impl Pair<'_> {
         if let Some(([a, b], place)) = near {
             let work = Pair {
                 s: [&a, &b],
+                touch: self.touch.map(|c| Point3::ORIGIN + (c - place)),
                 ..*self
             };
             let here = |st: &State| {
@@ -927,7 +935,12 @@ impl Pair<'_> {
         }
         let (shift, still) = (a.p - b.p, Vec3::new(0.0, 0.0, 0.0));
         let off = end.turn().map_or(0.0, Vec3::length);
-        let tilt = if off <= EFF_ZERO_SQRT { off * way } else { 0.0 };
+        let meant = (self.touch).is_some_and(|c| (end.p - c).length() <= self.tol);
+        let tilt = if meant && off <= EFF_ZERO_SQRT {
+            off * way
+        } else {
+            0.0
+        };
         let by = self.tol + (shift.length() + tilt) / angle;
         if self.runs_into((cur, end), t, still, by, shift, budget, stop)? {
             return Ok(true);
@@ -1810,7 +1823,34 @@ pub(crate) fn between(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Marched, Miss> {
-    between_past_fin(a, b, dom, ends, tol, reach, round, None, budget, stop)
+    let landing = (None, None);
+    marched(a, b, dom, ends, tol, reach, round, landing, budget, stop)
+}
+
+/// [`between`] for two rounds that both touch one face along their rails on it, `ends[1]` where
+/// those rails cross (row PF12455). There both have the face's normal, so an angle between the two
+/// is their nets' fit, and [`Pair::leads_to`] allows for it. No second cut runs past beside
+/// the crossing for that allowance to join: near it each round stands off the face by the square of the
+/// way to its own rail over twice its radius, the two are level where those are equal, and that is two
+/// lines through the crossing itself.
+///
+/// # Errors
+///
+/// As [`between`]'s.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn between_rounds_touching(
+    a: &Surface,
+    b: &Surface,
+    dom: [Option<Extent2d>; 2],
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+    reach: f64,
+    round: Option<&Extent2d>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Marched, Miss> {
+    let landing = (None, Some(ends[1].0));
+    marched(a, b, dom, ends, tol, reach, round, landing, budget, stop)
 }
 
 /// [`between`], its tangent end an end the round runs on past over material it takes off, no
@@ -1836,11 +1876,35 @@ pub(crate) fn between_past_fin(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Marched, Miss> {
+    let landing = (fin, None);
+    marched(a, b, dom, ends, tol, reach, round, landing, budget, stop)
+}
+
+/// The march of [`between`], [`between_past_fin`] and [`between_rounds_touching`]: `fin` and `touch` are
+/// [`Pair`]'s.
+///
+/// # Errors
+///
+/// As [`between`]'s.
+#[allow(clippy::too_many_arguments)]
+fn marched(
+    a: &Surface,
+    b: &Surface,
+    dom: [Option<Extent2d>; 2],
+    ends: [(Point3, [Point2; 2]); 2],
+    tol: f64,
+    reach: f64,
+    round: Option<&Extent2d>,
+    (fin, touch): (Option<Fin>, Option<Point3>),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Marched, Miss> {
     let pair = Pair {
         s: [a, b],
         dom,
         tol,
         fin,
+        touch,
     };
     let [(p0, uv0), (p1, uv1)] = ends;
     let chord = p1 - p0;
@@ -2007,6 +2071,7 @@ pub(crate) fn chord_between(
         dom,
         tol,
         fin: None,
+        touch: None,
     };
     let [first, last] = near_tangent_ends(&pair, ends, reach).ok_or(Miss::Declined)?;
     budget.charge(1)?;
@@ -2760,6 +2825,7 @@ pub(crate) fn between_touching(
         dom,
         tol,
         fin: None,
+        touch: None,
     };
     let start = pair.state(ends[0].1).ok_or(Miss::Declined)?;
     let fin = pair.state(ends[1].1).ok_or(Miss::Declined)?;
@@ -2894,6 +2960,7 @@ pub(crate) fn way_into(
         dom,
         tol,
         fin: None,
+        touch: None,
     };
     let [(_, from), (_, to)] = ends;
     let (from, to) = (pair.state(from)?, pair.state(to)?);
@@ -3290,6 +3357,7 @@ pub(crate) fn tangent_end(
         dom,
         tol,
         fin: None,
+        touch: None,
     };
     let [(p0, uv0), (p1, uv1)] = ends;
     let chord = p1 - p0;
@@ -3380,6 +3448,7 @@ fn from_tangent_end_at(
         dom,
         tol,
         fin: None,
+        touch: None,
     };
     let [(p0, uv0), (p1, uv1)] = ends;
     let chord = p1 - p0;
@@ -4447,6 +4516,7 @@ pub(crate) fn onward(
         dom,
         tol,
         fin: None,
+        touch: None,
     };
     let mut h = len / 32.0;
     let Some(at) = pair.state(from.1) else {
@@ -4925,6 +4995,7 @@ mod tests {
             dom: [None, None],
             tol: TOL,
             fin: None,
+            touch: None,
         };
         let guess = feet(&flat, &flat, Point3::new(8.0, 2.5, 5.0)).1[0];
         let at = section_point(&pair, 0, 0.3, 0.6, guess, None).unwrap();
@@ -5316,6 +5387,7 @@ mod tests {
             dom: [None, None],
             tol: TOL,
             fin: None,
+            touch: None,
         };
         let rib = |z: f64| {
             let x = 1.0 + (1.0 - z * z).sqrt();
@@ -5561,6 +5633,7 @@ mod tests {
             dom: [None, None],
             tol: 5e-6,
             fin: None,
+            touch: None,
         };
         let on = |side: f64, y: f64| {
             let x = (9.0 - y * y).sqrt();
@@ -5901,6 +5974,7 @@ mod tests {
             dom: [None, None],
             tol: TOL,
             fin: None,
+            touch: None,
         };
         let (f0, e0) = (start.1[0], start.1[1]);
         let (f1, _) = (far.1[0], far.1[1]);
@@ -5970,6 +6044,7 @@ mod tests {
             dom: [None, None],
             tol: TOL,
             fin: None,
+            touch: None,
         };
         let (f0, e0, f1) = (ends[0].1[0], ends[0].1[1], ends[1].1[0]);
         let ts = transverse_start(&pair, 0, 1, f0, e0, f1.x - f0.x, f1.y - f0.y).unwrap();
@@ -6027,6 +6102,7 @@ mod tests {
             dom: [None, None],
             tol: TOL,
             fin: None,
+            touch: None,
         };
         let (_, [f0, e0]) = feet(&round, &end, Point3::new(10.0, 0.0, 0.0));
         assert!(transverse_start(&pair, 0, 2, f0, e0, 1.2, 0.5).is_none());
@@ -6300,6 +6376,7 @@ mod tests {
             dom: [None, None],
             tol: TOL,
             fin: None,
+            touch: None,
         };
         assert!(
             zero_speed_ends(&pair, 0, 1.0, Point2::new(0.0, 0.0), Point2::new(0.0, 0.5)).is_none()
@@ -6311,6 +6388,7 @@ mod tests {
             dom: [None, None],
             tol: TOL,
             fin: None,
+            touch: None,
         };
         let (x2, on, uv) = zero_speed_ends(
             &pair,
@@ -6850,6 +6928,7 @@ mod tests {
                 dom: [None, None],
                 tol: 5e-6,
                 fin: None,
+                touch: None,
             };
             let states = [0.0, 1.0, 2.5].map(|x| {
                 pair.state([Point2::new(x * h, f(x)), Point2::new(x * h, 0.0)])
@@ -7210,6 +7289,7 @@ mod tests {
                     dom: [None, None],
                     tol,
                     fin: None,
+                    touch: None,
                 };
                 let state = |u: f64| {
                     let uv = [Point2::new(u, 0.0), Point2::new(u - a, 0.0)];
@@ -7489,6 +7569,7 @@ mod tests {
                 dom: [None, None],
                 tol: 5e-6,
                 fin: None,
+                touch: None,
             };
             let own = 1e-4 * pair.tol;
             for cut in [0.0, 4.0, -4.0, 40.0] {
@@ -7543,6 +7624,7 @@ mod tests {
                     dom: [None, None],
                     tol: 5e-6,
                     fin: None,
+                    touch: None,
                 };
                 for (a, b, over) in [
                     (-1e-9, 1e-9, true),
@@ -7588,6 +7670,7 @@ mod tests {
                 dom: [None, None],
                 tol: 5e-6,
                 fin: None,
+                touch: None,
             };
             let run = [(-1e-9, 1e-4), (1e-9, 0.9999)].map(|(u, v)| [Point2::new(u, v); 2]);
             let mut budget = Budget::new(limit);
@@ -7624,6 +7707,7 @@ mod tests {
             dom: [None, None],
             tol: 5e-6,
             fin: None,
+            touch: None,
         };
         for (off, lines) in [(1e-9, vec![]), (1e-6, vec![0.5])] {
             let run = [Point2::new(-off, 0.5), Point2::new(off, 0.1)].map(|q| [q; 2]);
@@ -7694,6 +7778,7 @@ mod tests {
             dom: [None, None],
             tol: 5e-6,
             fin: None,
+            touch: None,
         };
         let run = [0.0, 4e-4].map(|v| [Point2::new(0.0, v); 2]);
         for (from, to) in [(run[0], run[1]), (run[1], run[0])] {
@@ -7909,6 +7994,7 @@ mod tests {
             dom: [None, None],
             tol: 5e-6,
             fin: None,
+            touch: None,
         };
         let pair = of([&level, &lean]);
         let ([a, b], first) = pair.moved_beside(q).unwrap();
@@ -7948,6 +8034,7 @@ mod tests {
                     dom: [None, None],
                     tol: 5e-6,
                     fin: None,
+                    touch: None,
                 };
                 assert_eq!(pair.beside(q).is_some(), moves, "{x}");
             }
@@ -8030,6 +8117,7 @@ mod tests {
                 dom: [None, None],
                 tol,
                 fin: None,
+                touch: None,
             };
             match pair.correct([Point2::new(0.45, 0.55); 2], o, c) {
                 Some(st) => assert!((st.p - o).length() < 1e-2 * tol, "{i}: {:?}", st.p),
@@ -8037,5 +8125,92 @@ mod tests {
             }
         }
         assert!(lost.is_empty(), "{} of 200: {lost:?}", lost.len());
+    }
+
+    /// Review 1408U: `z = s(x) y (y - d) / d` on the plane `z = 0`, its cuts the lines `y = 0` and
+    /// `y = d` three resolutions apart, crossed at the angle `s`, `h` at `x = 0` and `steep` at `x = 0.1`.
+    fn two_straight_cuts(h: f64, steep: f64) -> (Surface, Surface) {
+        let s = |x: f64| h + (steep - h) * x / 0.1;
+        let rows = [0.0, 0.2].into_iter().flat_map(|x| {
+            [(-APART, 2.0), (0.5 * APART, -2.5), (2.0 * APART, 2.0)]
+                .map(|(y, z)| [x, y, APART * s(x) * z])
+        });
+        (
+            net(2, 3, rows.collect(), None),
+            plane(Point3::ORIGIN, Vec3::Z),
+        )
+    }
+
+    const APART: f64 = 3e-5;
+
+    fn on_cuts(x: f64, y: f64) -> (Point3, [Point2; 2]) {
+        let on = [
+            Point2::new(x / 0.2, (y + APART) / (3.0 * APART)),
+            Point2::new(x, y),
+        ];
+        (Point3::new(x, y, 0.0), on)
+    }
+
+    /// A march along one of two cuts does not end on the other, however small the angle the
+    /// surfaces cross at there.
+    #[test]
+    fn a_march_along_one_cut_does_not_end_on_the_one_beside_it() {
+        for steep in [0.00125, 0.0005] {
+            for h in [5e-7, 1.5e-6] {
+                let (sheet, flat) = two_straight_cuts(h, steep);
+                for (y, own) in [(0.0, true), (APART, false)] {
+                    let got = between(
+                        &sheet,
+                        &flat,
+                        [None, None],
+                        [on_cuts(0.1, 0.0), on_cuts(0.0, y)],
+                        1e-5,
+                        1e-5,
+                        None,
+                        &mut Budget::new(1_000_000),
+                        &Stop::new(),
+                    );
+                    // both ends readable crossings under a thousandth: neither is a tangent
+                    // end to march to, and the cut's own end is declined too
+                    let crossings = steep < TOUCH && h > EFF_ZERO_SQRT;
+                    assert_eq!(got.is_ok(), own && !crossings, "steep {steep} h {h} y {y}");
+                }
+            }
+        }
+    }
+
+    /// The same asked of the close alone; the allowance for a touch is the caller's word for one
+    /// place and holds at no other.
+    #[test]
+    fn a_close_onto_the_cut_beside_is_refused_unless_the_caller_has_them_touch_there() {
+        let back = Vec3::new(-1.0, 0.0, 0.0);
+        for steep in [0.00125, 0.0005] {
+            for h in [5e-7, 1.5e-6] {
+                let (sheet, flat) = two_straight_cuts(h, steep);
+                let ask = |y: f64, touch: Option<f64>| {
+                    let pair = Pair {
+                        s: [&sheet, &flat],
+                        dom: [None, None],
+                        tol: 1e-5,
+                        fin: None,
+                        touch: touch.map(|y| Point3::new(0.0, y, 0.0)),
+                    };
+                    let [cur, end] =
+                        [(0.1, 0.0), (0.0, y)].map(|(x, y)| pair.state(on_cuts(x, y).1).unwrap());
+                    let (budget, stop) = (&mut Budget::new(1_000_000), &Stop::new());
+                    let leads = pair.leads_to(&cur, &end, back, budget, stop).unwrap();
+                    let run = close(&pair, &cur, &end, back, Pieces::One, budget, stop).unwrap();
+                    (leads, run.is_some())
+                };
+                let what = format!("steep {steep} h {h}");
+                assert_eq!(ask(0.0, None), (true, true), "{what}");
+                assert_eq!(ask(APART, None), (false, false), "{what}");
+                assert_eq!(
+                    ask(APART, Some(0.0)),
+                    (false, false),
+                    "{what}, a touch at the other"
+                );
+            }
+        }
     }
 }

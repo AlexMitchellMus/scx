@@ -1522,6 +1522,7 @@ pub(crate) fn net_mitre(
             body,
             radius: one_radius([fa, fb]),
             touching: touches_support(fa) && touches_support(fb),
+            slow: false,
             v,
             edges: [fa, fb].map(|f| f.at_vertex(body, v)),
         };
@@ -1557,6 +1558,7 @@ pub(crate) fn net_mitre(
             body,
             radius: one_radius([fa, fb]),
             touching: touches_support(fa) && touches_support(fb),
+            slow: false,
             v,
             edges: [fa, fb].map(|f| f.at_vertex(body, v)),
         };
@@ -2146,6 +2148,7 @@ pub(crate) fn net_side_turn(
         body,
         radius: one_radius([fa, fb]),
         touching,
+        slow,
         v,
         edges: ends,
     };
@@ -2711,6 +2714,8 @@ struct Nets<'a> {
     /// row PF4598) is read off the faces with it.
     body: &'a Brep,
     radius: Option<f64>,
+    /// Whether the two rounds part slowly ([`parts_slowly`]).
+    slow: bool,
     /// Whether both rounds touch the shared support along their rails ([`touches_support`]), so
     /// that they touch each other where those cross.
     touching: bool,
@@ -3292,7 +3297,13 @@ fn marched_mitre(
     };
     let tol = res.approx().mm();
     let band = n.band(&ends, reach);
-    let m = match crate::rib_march::between(
+    // where both touch the shared face and the two part slowly the march is told that they touch at `c`
+    let march = if n.slow {
+        crate::rib_march::between_rounds_touching
+    } else {
+        crate::rib_march::between
+    };
+    let m = match march(
         n.s[0],
         n.s[1],
         n.d.map(Some),
@@ -6981,7 +6992,9 @@ pub(crate) fn first_meeting(
 /// meeting is read to within the zone of the net. Two rounds that part slowly cross at a small angle
 /// there, and a mitre from it is off by the distance over that angle: 8e-7 at 5e-3 rad is 1.7e-4,
 /// past what the mitre's end may stand off (row PF12455). A meeting no crossing is proved at stays
-/// as it was read.
+/// as it was read, and so does one whose crossing lies nearer another meeting along the rail: a proof
+/// that the rail crosses the net at a place does not say it is the crossing the meeting was read for.
+/// Beside a crossing the search has missed it still cannot tell.
 ///
 /// # Errors
 ///
@@ -6999,11 +7012,22 @@ fn first_crossing(
     let mut hits = scx_surface::intersect_curve(curve, &over, cut, &d, res, budget, stop)
         .map_err(meeting_refused)?;
     if let Surface::Nurbs(net) = cut {
+        let mut read = Vec::with_capacity(hits.len());
+        for h in &hits {
+            if let CurveSurfaceHit::Point { t, .. } = h {
+                read.push(*t);
+            }
+        }
         for h in &mut hits {
-            budget.charge(1).map_err(CornerError::Exhausted)?;
+            budget
+                .charge(1 + read.len() as u64)
+                .map_err(CornerError::Exhausted)?;
             if let CurveSurfaceHit::Point { t, uv, point, .. } = h
                 && let Some(c) =
                     crossing_from(curve, cut, net, (*t, *uv)).and_then(|r| r.over(curve, over))
+                && read
+                    .iter()
+                    .all(|o| o == t || (c.t - *t).abs() < (c.t - o).abs())
             {
                 (*t, *uv, *point) = (c.t, c.uv, c.point);
             }
