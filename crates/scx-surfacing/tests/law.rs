@@ -895,6 +895,82 @@ fn flat(o: Point3, n: Vec3, x: Vec3, pts: &[(f64, f64)]) -> Brep {
         .body
 }
 
+/// A 40 by 20 sheet runs another 10 to an upright sheet. The line at x = 50 is
+/// either its bottom edge or the join of two faces (#2702). Both the straight
+/// reach cut back from x = 60 and the sewn law strip must end on that line.
+#[test]
+fn an_extension_stops_at_a_sheets_free_edge_or_join() {
+    use scx_boolean::stop::{Reach, Start, Stop as Stopped, stop_at_bodies};
+    use scx_check::{Class, Scope, check};
+    use scx_local::extend_sheet_to_cut;
+    use scx_stitch::{Want, stitch};
+
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let rect = |a, b, c, d| [(a, c), (b, c), (b, d), (a, d)];
+    let s = flat(Point3::ORIGIN, z, x, &rect(0.0, 40.0, 0.0, 20.0));
+    let end = [edge_at(&s, p(40.0, 10.0, 0.0))];
+    let long = with_cx(|cx| {
+        extend_sheet_to_cut(
+            &s,
+            &end,
+            mm(20.0),
+            Continuation::Natural,
+            Measure::AtMiddle,
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let start = Start {
+        edges: &[edge_at(&long, p(0.0, 10.0, 0.0))],
+        along: x,
+    };
+    let cut = |tool: &Brep| {
+        with_cx(|cx| stop_at_bodies(&long, start, Reach::Extension { original: &s }, &[tool], cx))
+            .unwrap()
+    };
+    let wall = |lo, hi| flat(p(50.0, 0.0, 0.0), x, y, &rect(-5.0, 25.0, lo, hi));
+    let free = wall(0.0, 15.0);
+    let joined = with_cx(|cx| stitch(&[&free, &wall(-15.0, 0.0)], Want::Sheets, cx))
+        .unwrap()
+        .done
+        .body;
+    assert_eq!(joined.edges().filter(|e| e.fins().len() == 2).count(), 1);
+    for tool in [&free, &joined] {
+        let Stopped::Stopped(done) = cut(tool) else {
+            panic!("the extension missed the edge")
+        };
+        for out in [done.body, up_to_body(&s, &end, 0.0, tool).unwrap()] {
+            let found = with_cx(|cx| check(&out, cx, Scope::Full)).unwrap();
+            assert!(
+                found.is_clean() && found.class == Class::Sheet,
+                "{:?}",
+                found.list
+            );
+            assert!(rel(area_of(&out), 50.0 * 20.0) < 1e-9, "{}", area_of(&out));
+            let (lo, hi) = vertex_box(&out);
+            assert!(lo.distance(Point3::ORIGIN) < 1e-9 && hi.distance(p(50.0, 20.0, 0.0)) < 1e-9);
+        }
+    }
+
+    // The plane still meets the reach, but its bounded sheet starts 20 nm above it.
+    let past = wall(2e-5, 15.0);
+    assert!(matches!(cut(&past), Stopped::Clear { .. }));
+    assert_eq!(
+        up_to_body(&s, &end, 0.0, &past).unwrap_err(),
+        LawError::Refused(LawRefusal::Missed)
+    );
+
+    // Neither the outline of a sheet lying on the reach nor a rim covering
+    // just part of its width parts the reach.
+    let on = flat(Point3::ORIGIN, z, x, &rect(45.0, 55.0, -5.0, 25.0));
+    let part = flat(p(50.0, 0.0, 0.0), x, y, &rect(5.0, 15.0, 0.0, 15.0));
+    assert!(matches!(cut(&on), Stopped::Clear { .. }));
+    assert!(matches!(cut(&part), Stopped::Clear { .. }));
+}
+
 /// The solid `a` and the sheet `b` in one body, not united.
 fn with_sheet(a: &Brep, b: &Brep) -> Brep {
     let mut d = a.edit();

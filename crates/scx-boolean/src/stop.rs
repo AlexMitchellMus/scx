@@ -5,7 +5,8 @@
 //! the next bodies) and `scx_surfacing::law_up_to_body` (a law extension up to a body).
 //!
 //! The walls are a sheet whose generators run `along` from its start edges. Each body in the
-//! way is imprinted on them ([`imprint`], sections only), and a piece of the walls is kept
+//! way is imprinted on them. Walls take sections alone. An extension also stops at a
+//! sheet's rim or join lying across it. A piece of the walls is kept
 //! when it is reached from the start edges without crossing an edge a body cut. Every edge a
 //! kept piece shares with a body must then be proved to have that piece behind it, against
 //! `along` ([`side()`]): a piece that lies past a cut over any part of it runs on beside the
@@ -54,7 +55,7 @@ use scx_num::units::{Accuracy, coincident};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use crate::imprint_op::{imprint_telling, imprint_with_slits};
+use crate::imprint_op::{Lines, imprint_telling, imprint_with_slits};
 use crate::{BooleanError, NoItems};
 
 /// Where the walls start and which way they run.
@@ -292,7 +293,7 @@ fn stopped_at(
 
     if let Reach::Extension { original } = reach {
         for (k, body) in bodies.iter().enumerate() {
-            let (done, _) = imprint_telling(original, body, budget, cx)
+            let (done, _) = imprint_telling(original, body, Lines::Extension, budget, cx)
                 .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: k, cause }))?;
             if done
                 .changes
@@ -306,6 +307,10 @@ fn stopped_at(
         }
     }
 
+    let lines = match reach {
+        Reach::Walls => Lines::Sections,
+        Reach::Extension { .. } => Lines::Extension,
+    };
     // One imprint per body, chained; `changes` stays against `walls`.
     let mut cur = walls.clone();
     let mut changes: Option<Changes> = None;
@@ -313,7 +318,7 @@ fn stopped_at(
     let mut ending: Vec<(usize, &Brep)> = Vec::new();
     for (k, &body) in bodies.iter().enumerate() {
         cx.stop.check().map_err(halted(Phase::Imprint))?;
-        let (done, dropped) = imprint_telling(&cur, body, budget, cx)
+        let (done, dropped) = imprint_telling(&cur, body, lines, budget, cx)
             .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: k, cause }))?;
         if dropped {
             ending.push((k, body));
@@ -617,7 +622,7 @@ fn stop_extension_on(
     let mark = cx.scratch.owed_mark();
     let units = u64::try_from(1 + seeds.len()).unwrap_or(u64::MAX);
     budget.charge(units).map_err(spent(Phase::Params))?;
-    let (first, _) = imprint_telling(original, body, budget, cx)
+    let (first, _) = imprint_telling(original, body, Lines::Extension, budget, cx)
         .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
     if first
         .changes
@@ -1417,7 +1422,7 @@ struct Imprinted {
     dropped: bool,
 }
 
-/// `long` imprinted by `body` (sections only), and its pieces joined to the faces `seeds` (or
+/// `long` imprinted by `body` (sections and sheet edges), its pieces joined to `seeds` (or
 /// pieces of them) across `long`'s own edges, never across a section: the pin's imprint and
 /// `regions_at` of `stop_extension` and `faces_met_first`. `None` where the imprint changes
 /// nothing.
@@ -1428,7 +1433,7 @@ fn imprinted_kept(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Imprinted>, Error> {
-    let (done, dropped) = imprint_telling(long, body, budget, cx)
+    let (done, dropped) = imprint_telling(long, body, Lines::Extension, budget, cx)
         .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
     if done.changes.is_empty() {
         return Ok(None);

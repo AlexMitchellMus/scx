@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, RegionId, ShellId, VertexId};
+use scx_brep::{Brep, EdgeId, FaceSide, RegionId, ShellId, VertexId};
 use scx_num::budget::Budget;
 
 use crate::boolean::{NoItems, interfere};
@@ -55,23 +55,37 @@ pub fn imprint(
     what: Imprint,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    Ok(imprinted(target, tool, what, Dangling::Dropped, cx)?.0)
+    let lines = match what {
+        Imprint::Edges => Lines::Sections,
+        Imprint::EdgesAndFaces => Lines::Outlines,
+    };
+    cx.own_budget(|budget, cx| {
+        Ok(imprinted_on(target, tool, lines, Dangling::Dropped, budget, cx)?.0)
+    })
 }
 
-/// [`imprint`] with [`Imprint::Edges`], and whether a section that ends inside a target face was
-/// left out of it: the tool crosses the target there, and the result does not show it. On the
-/// caller's `budget`: the result's work is what that has spent, with what the caller spent before.
-///
-/// # Errors
-///
-/// As [`imprint`].
+/// Which lines to write inside the target's faces.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Lines {
+    /// Surface sections, as in [`Imprint::Edges`].
+    Sections,
+    /// Sections and sheet edges that part an extension.
+    Extension,
+    /// Include the outlines of faces lying on the target ([`Imprint::EdgesAndFaces`]).
+    Outlines,
+}
+
+/// Imprint for a stop, reporting whether a dangling cut was dropped. Only a section
+/// can stop part of the width: a sheet edge has to part the reach to stop it.
+/// The second look with slits therefore still reads sections alone.
 pub(crate) fn imprint_telling(
     target: &Brep,
     tool: &Brep,
+    lines: Lines,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<NoItems>, bool), BooleanError> {
-    imprinted_on(target, tool, Imprint::Edges, Dangling::Dropped, budget, cx)
+    imprinted_on(target, tool, lines, Dangling::Dropped, budget, cx)
 }
 
 /// [`imprint`] with [`Imprint::Edges`], a section that ends inside a target face kept as a
@@ -92,26 +106,14 @@ pub(crate) fn imprint_with_slits(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    Ok(imprinted_on(target, tool, Imprint::Edges, Dangling::Slits, budget, cx)?.0)
+    Ok(imprinted_on(target, tool, Lines::Sections, Dangling::Slits, budget, cx)?.0)
 }
 
-/// [`imprint`], the dangling cuts of the target's faces as `dangling` says, and whether one was
-/// dropped.
-fn imprinted(
-    target: &Brep,
-    tool: &Brep,
-    what: Imprint,
-    dangling: Dangling,
-    cx: &mut Cx<'_>,
-) -> Result<(Done<NoItems>, bool), BooleanError> {
-    cx.own_budget(|budget, cx| imprinted_on(target, tool, what, dangling, budget, cx))
-}
-
-/// [`imprinted`] on `budget`.
+/// Imprint on the caller's budget, reporting whether a dangling cut was dropped.
 fn imprinted_on(
     target: &Brep,
     tool: &Brep,
-    what: Imprint,
+    lines: Lines,
     dangling: Dangling,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -129,11 +131,26 @@ fn imprinted_on(
     let ops = drawn.ops(ops);
     let mut found = interfere(ops, budget, cx.stop)?;
     let mut ff = face_face(ops, &mut found, budget, cx.stop)?;
-    if what == Imprint::Edges {
-        // The tool's edges inside the target's faces are the outlines of tool faces lying
-        // on them; an edge along a target edge cuts no face and stays.
-        ff.lying
-            .retain(|l| !(l.side == Side::B && l.along.is_none()));
+    if lines != Lines::Outlines {
+        // Stage 4 records a sheet standing on the extension by its rim or a join
+        // as a lying edge, without a section. Keep those stretches, excluding the
+        // outlines of faces that lie on the extension and the edges of solids.
+        // A run along a target edge cuts no face and always stays.
+        let stops = |l: &crate::faceface::Lying| {
+            let Some(edge) = ops.b.edge(l.edge) else {
+                return false;
+            };
+            edge.fins().len() > 0
+                && edge.uses().all(|u| {
+                    let f = u.face();
+                    let solid = |side| f.shell(side).region().is_solid();
+                    !FaceSide::BOTH.into_iter().any(solid)
+                        && !ff.coincident.iter().any(|c| c.faces == [l.face, f.id()])
+                })
+        };
+        ff.lying.retain(|l| {
+            l.side != Side::B || l.along.is_some() || (lines == Lines::Extension && stops(l))
+        });
     }
     let m = stage5(
         ops,
