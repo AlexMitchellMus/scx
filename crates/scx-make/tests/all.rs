@@ -189,6 +189,7 @@ mod revolve_outline;
 mod revolve_runs;
 mod revolve_sheet_tp;
 mod revolved_cup_contact;
+mod rim_cut_spline_walls;
 mod rim_line_direction;
 mod rims_off_a_plane;
 mod ring_slide;
