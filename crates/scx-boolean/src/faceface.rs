@@ -6100,6 +6100,7 @@ impl Found {
                 && !speck
                 && !side
                 && !general::runs_along_seam(&b.pcurves, surfaces, res.zone().mm())
+                && !general::share_a_circle(surfaces, res)
             {
                 // The march's sampled arm (MarchCert's fork, PF3302) emits the branch as the
                 // pin's marcher does: Hermite cubic spans within the approximation tolerance,
@@ -6111,6 +6112,10 @@ impl Found {
                 // the zone of a seam along its whole length keeps the march's spans
                 // ([`general::runs_along_seam`], row PF5119), so it still reads along the
                 // seam's edge as under Prove.
+                // So does a crossing of two bends that share a circle
+                // ([`general::share_a_circle`], PF12532), whose spans are bound to the crossing: a
+                // re-trace within the tolerance of both walls stood 1.06e-5 aside of it beside the
+                // circle, and the two walls crossed there.
                 // perf: one Hermite re-trace per branch under `Proofs::Sample` (row PF4809)
                 let walls = c.walls.clone();
                 match refit_keeping(
