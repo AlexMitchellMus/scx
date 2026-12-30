@@ -103,6 +103,7 @@ use super::lies_back::lies_back;
 use super::nurbs;
 use super::rails::Crossing;
 use super::rolled::Rolled;
+use super::rules::LoftRules;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
 use super::slab::{At, ChordEnds, SectionPlane, skinned};
@@ -223,6 +224,8 @@ pub struct Loft {
     /// How each section moves on through the loft ([`Loft::with_motions`]); empty for a loft
     /// that finds its own way.
     pub motions: Vec<Motion>,
+    /// The rules it is made by ([`Loft::with_rules`]).
+    pub rules: LoftRules,
 }
 
 /// How a section carried along a path moves there: at the loft's parameter `at`, its point `p`
@@ -332,7 +335,14 @@ impl Loft {
             corners: Vec::new(),
             folds: Vec::new(),
             motions: Vec::new(),
+            rules: LoftRules::new(),
         }
+    }
+
+    /// Made by `rules`.
+    #[must_use]
+    pub fn with_rules(self, rules: LoftRules) -> Self {
+        Self { rules, ..self }
     }
 
     /// Leaving the first section by `start` and the last by `end`.

@@ -109,6 +109,7 @@ mod loft_soft_vertices;
 mod loft_sources;
 mod loft_spirals;
 mod loft_stacked_bands;
+mod loft_steady_halves;
 mod loft_to_point;
 mod loft_walls;
 mod loft_walls_fold;

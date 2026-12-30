@@ -63,6 +63,7 @@ use super::grid::{Cap, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, me
 use super::leave::{Drift, Leave, Leaves, Left, Swell, leaves_of, left, plane_of};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
+use super::rules::LoftRules;
 use super::runs::{RunSection, end, moved, strip_runs, whole};
 use super::section::{Piece, Placed, Section, carried, faces_back, nearest, pieces_in, stations};
 use super::slab::{ChordEnds, SectionPlane, skinned};
@@ -476,7 +477,21 @@ pub fn loft_open(
     connectors: &[Vec<SectionPoint>],
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    let (rows, _) = open_rows(sections, connectors, cx)?;
+    loft_open_by(sections, connectors, LoftRules::new(), cx)
+}
+
+/// [`loft_open`] by `rules`. A new loft should ask for [`LoftRules::steady_halves`].
+///
+/// # Errors
+///
+/// As [`loft_open`].
+pub fn loft_open_by(
+    sections: &[Section],
+    connectors: &[Vec<SectionPoint>],
+    rules: LoftRules,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftSheet>, MakeError> {
+    let (rows, _) = open_rows(sections, connectors, rules, cx)?;
     sheet(&rows, false, MAX_DEGREE, None, cx)
 }
 
@@ -491,7 +506,21 @@ pub fn open_connectors(
     connectors: &[Vec<SectionPoint>],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Connector>, MakeError> {
-    let (rows, given) = open_rows(sections, connectors, cx)?;
+    open_connectors_by(sections, connectors, LoftRules::new(), cx)
+}
+
+/// [`open_connectors`] for the sheet [`loft_open_by`] makes by the same `rules`.
+///
+/// # Errors
+///
+/// As [`open_connectors`].
+pub fn open_connectors_by(
+    sections: &[Section],
+    connectors: &[Vec<SectionPoint>],
+    rules: LoftRules,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Connector>, MakeError> {
+    let (rows, given) = open_rows(sections, connectors, rules, cx)?;
     let mut shown: Vec<Connector> = given
         .into_iter()
         .map(|given| Connector {
@@ -600,13 +629,14 @@ impl Open {
     }
 }
 
-/// The curves of [`loft_open`]'s rows: section by section, its piece or run `j` on `[j, j + 1]`.
+/// The curves of [`loft_open_by`]'s rows: section by section, its piece or run `j` on `[j, j + 1]`.
 pub(super) fn open_curves(
     sections: &[Section],
     connectors: &[Vec<SectionPoint>],
+    rules: LoftRules,
     cx: &Cx<'_>,
 ) -> Result<Vec<NurbsCurve<3>>, MakeError> {
-    let (rows, _) = open_rows(sections, connectors, cx)?;
+    let (rows, _) = open_rows(sections, connectors, rules, cx)?;
     Ok(rows.into_iter().map(|r| r.curve).collect())
 }
 
@@ -615,6 +645,7 @@ pub(super) fn open_curves(
 fn open_rows(
     sections: &[Section],
     connectors: &[Vec<SectionPoint>],
+    rules: LoftRules,
     cx: &Cx<'_>,
 ) -> Result<(Vec<Row>, Vec<Option<usize>>), MakeError> {
     let refused = |r| LoftError::Refused(r);
@@ -669,7 +700,7 @@ fn open_rows(
             for (j, [from, to]) in own.into_iter().enumerate() {
                 let j = if turned { inside.len() - j } else { j };
                 let mut strip = pieces.get(from..to).ok_or_else(bad)?.to_vec();
-                halve(&mut strip, *strips.get(j).ok_or_else(bad)?);
+                halve(&mut strip, *strips.get(j).ok_or_else(bad)?, rules);
                 all.extend(strip);
             }
             pieces = all;
@@ -707,7 +738,7 @@ fn open_rows(
     }
     if runs {
         strips.clear();
-        let made = strip_runs(&given, &held, false, zone)?;
+        let made = strip_runs(&given, &held, false, zone, rules)?;
         if let (Some(runs), Some(held)) = (made.first(), held.first()) {
             let at = |i: &usize| runs.partition_point(|r| r.pieces.first() < Some(i));
             let mut from = 0;
@@ -785,14 +816,11 @@ pub(super) fn few_enough(count: usize) -> Result<(), LoftError> {
     Ok(())
 }
 
-/// Cuts the longest piece (the last of equal ones) in half until there are `most`.
-pub(super) fn halve(pieces: &mut Vec<(Piece, usize)>, most: usize) {
+/// Cuts the longest piece (the last of equal ones, by `rules`) in half until there are `most`.
+pub(super) fn halve(pieces: &mut Vec<(Piece, usize)>, most: usize, rules: LoftRules) {
     while pieces.len() < most {
-        let longest = pieces
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.0.length().total_cmp(&b.1.0.length()));
-        let Some((i, &(piece, from))) = longest else {
+        let longest = rules.longest(pieces.iter().map(|(p, _)| p.length()));
+        let Some((i, &(piece, from))) = longest.and_then(|i| Some((i, pieces.get(i)?))) else {
             return;
         };
         let (a, b) = piece.split(0.5);
