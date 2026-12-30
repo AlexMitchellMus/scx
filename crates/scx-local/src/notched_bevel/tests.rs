@@ -402,7 +402,7 @@ fn a_floor_with_a_curved_edge_is_read_between_its_corners() {
         for u in top.uses() {
             assert!((12.0 - u.start().point().z - 2.0).abs() < 1e-9);
         }
-        let near = nearest(top, end, budget, cx).unwrap();
+        let near = nearest(top, end, budget, cx).unwrap().low;
         assert!(near <= 1.99 + 1e-9 && near > 1.9899, "{near}");
         let zone = b.resolution().zone().mm();
         let mut at = |depth| passed(top, end, depth, zone, budget, cx).unwrap();

@@ -1029,8 +1029,8 @@ fn from_afar(floor: f64, cx: &mut Cx<'_>) -> Brep {
 /// The end and the top moved in together, the top level with the bottom of the notch or a hair to either side of
 /// it, the end short of the notch's back wall and past it. Past the bottom nothing of the bevel or the notch is
 /// left, and the body is the box between the new faces. The box goes as deep as it was asked to,
-/// at exactly the resolution on both sides as well. A notch left exactly that deep is refused; a post left
-/// exactly that high goes (PF10945).
+/// at exactly the resolution on both sides as well. A notch or a post left exactly that high is
+/// refused (PF10945).
 #[test]
 fn a_top_moved_in_to_the_notchs_bottom_goes_as_far_as_it_was_asked() {
     let past: [f64; 13] = [
@@ -1078,12 +1078,8 @@ fn a_top_moved_in_to_the_notchs_bottom_goes_as_far_as_it_was_asked() {
                 let want = 20.0 * side * side + layer;
                 // Up to the resolution the layer over the notch may go, and no more.
                 let exact = past == -1e-5;
-                let hair = if exact || past.abs() < 1e-5 {
-                    layer.abs()
-                } else {
-                    0.0
-                };
-                let refused = exact && layer < 0.0;
+                let hair = if past.abs() < 1e-5 { layer.abs() } else { 0.0 };
+                let refused = exact;
                 for way in [Way::Offset, Way::Replace, Way::Plain] {
                     let mut picks = [(end(&b), -depth), (top, -depth)];
                     for _ in 0..2 {
@@ -1097,6 +1093,74 @@ fn a_top_moved_in_to_the_notchs_bottom_goes_as_far_as_it_was_asked() {
                                 let got = clean(&made.body, &of, cx) - want;
                                 if got.abs() > 1e-7 + hair {
                                     off.push(format!("{of}: {got:.2e} off"));
+                                }
+                            }
+                            Err(e) => off.push(format!("{of}: {:?}", e.kind())),
+                        }
+                    }
+                }
+            }
+        });
+    }
+    assert!(off.is_empty(), "{} off: {off:#?}", off.len());
+}
+
+/// `b` moved by `by`.
+fn shifted(b: &Brep, by: Vec3) -> Brep {
+    let doc = Document::default();
+    let mut d = b.edit();
+    d.transform(&Affine::translation(by), &doc).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The same far from the origin: how high the layer over the notch's bottom is does not hang on where the body
+/// stands. From a hundredth over the resolution on a notch keeps its depth and a post its height, exactly
+/// the resolution is refused, and below the bottom the top goes where it was asked to. What is stored
+/// at 2^24 is 4e-9 apart: the heights are read there, the volumes about the origin again.
+#[test]
+fn a_layer_over_the_notch_is_as_high_wherever_the_body_stands() {
+    let mut off = Vec::new();
+    for (floor, up) in [5.5, 8.5]
+        .into_iter()
+        .flat_map(|f| [0, 20, 24].map(|n| (f, if n == 0 { 0.0 } else { f64::from(1 << n) })))
+    {
+        let p = Part {
+            notch: [Some(Notch { floor, ..NOTCH }), None],
+            ..part([3.0, 1.0])
+        };
+        with(Proofs::Prove, |cx| {
+            let b = shifted(&p.build(cx), Vec3::Z * up);
+            let high = |f: &FaceId| b.face(*f).unwrap().outward_flat().unwrap().0.z - up > 9.0;
+            let top = facing(&b, Vec3::Z).into_iter().find(high).unwrap();
+            for zones in [
+                -1.1, -1.05, -1.01, -1.0, -0.99, 0.0, 0.99, 1.0, 1.01, 1.05, 1.08, 1.1, 2.0,
+            ] {
+                let h = zones * 1e-5;
+                let side = 17.0 + h;
+                let layer = 5.0 * (floor - 7.0 - h) * h.max(0.0);
+                let want = 20.0 * side * side + layer;
+                let hair = if zones == 0.99 { layer.abs() } else { 0.0 };
+                for way in [Way::Offset, Way::Replace, Way::Plain] {
+                    let mut picks = [(end(&b), h - 3.0), (top, h - 3.0)];
+                    for _ in 0..2 {
+                        picks.reverse();
+                        let of = format!("{way:?}, wall {floor}, up {up:e}, {zones} zones");
+                        match together(way, &b, &picks, cx) {
+                            Err(e) if zones == 1.0 && passes_end(&e) => {}
+                            Ok(_) if zones == 1.0 => off.push(format!("{of}: built")),
+                            Ok(made) => {
+                                let back = shifted(&made.body, Vec3::Z * -up);
+                                let got = clean(&back, &of, cx) - want;
+                                if got.abs() > 2e-6 + hair {
+                                    off.push(format!("{of}: {got:.2e} off"));
+                                }
+                                let to = made
+                                    .body
+                                    .vertices()
+                                    .map(|v| v.point().z - up)
+                                    .fold(f64::NEG_INFINITY, f64::max);
+                                if (to - (7.0 + h)).abs() > 2e-8 {
+                                    off.push(format!("{of}: top {:.3e} off", to - 7.0 - h));
                                 }
                             }
                             Err(e) => off.push(format!("{of}: {:?}", e.kind())),

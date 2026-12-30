@@ -36,8 +36,8 @@
 //!
 //! Where another pick comes in over the bevels and all of the notches ([`taken`]), nothing of them is left: the
 //! walls of the notches are deleted first, so that no face of theirs stops a pick that ends a hair short of it, level
-//! with it or a hair past it, and nothing is cut again. A notch that would be left exactly as deep as the resolution
-//! is refused by name. Where a notch with leaning walls stands beside a straight one, neither way does for both. Then the walls of all of
+//! with it or a hair past it, and nothing is cut again. A notch, or a post, that would be left exactly as
+//! high as the resolution is refused by name. Where a notch with leaning walls stands beside a straight one, neither way does for both. Then the walls of all of
 //! them are deleted ([`Bevel::walls`]) and the notches cut again at the end. So are straight ones that the
 //! filled corner would close in, where the move can't pass the floor of an opening ([`shut_in`]).
 //!
@@ -147,39 +147,49 @@ struct Bevel {
 /// Where another pick comes in to over a bevel and its notches.
 #[derive(Clone, Copy, Debug)]
 struct Taken {
-    /// The way the pick looks, and how far along it its new plane lies, mm.
-    out: Vec3,
-    level: f64,
-    /// Whether a layer of the notch exactly as thick as the resolution is left.
+    /// The pick's plane before the move and its way out, and how far out of the material it goes, mm.
+    plane: (Point3, Vec3),
+    by: f64,
+    /// Whether it can't be told if a layer of the notch as thick as the resolution is left.
     layer: bool,
 }
 
-/// What rounding can put into the difference of two places near `level`, mm: corners come from Booleans, a few
-/// steps of rounding each.
-fn rounds(level: f64) -> f64 {
-    256.0 * f64::EPSILON * level.abs().max(1.0)
+/// What rounding can put into the way `d . (p - at)` between two stored points, mm. The difference is taken
+/// first, so only the digits the two were stored with count for their distance from the origin: a step of
+/// rounding or two each.
+fn rounds((at, d): (Point3, Vec3), p: Point3) -> f64 {
+    let size = |v: Vec3| (v.x * d.x).abs() + (v.y * d.y).abs() + (v.z * d.z).abs();
+    4.0 * f64::EPSILON * (size(at.to_vec()) + size(p.to_vec()) + (p - at).length())
 }
 
-/// Whether the end of `of`, moved in by `depth`, goes past all of the notches' walls, by certified ranges.
-fn goes_past(
+/// Whether a flat face of `body` that looks along the pick's way stands over its new plane by the whole
+/// resolution, as far as can be told: the pick, or what was cut again after it, stopped level with something.
+fn stands_over(
     body: &Brep,
-    of: &Bevel,
-    depth: f64,
+    t: Taken,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, LocalError> {
-    let Some((at, out)) = body.face(of.end).and_then(outward) else {
-        return Ok(false);
-    };
-    let to = at.to_vec().dot(out) - depth;
-    for g in of.walls.iter().filter_map(|&g| body.face(g)) {
-        let read = Ranged::new(g, &mut paying(budget, cx))?;
-        let on = read.along(out, &mut paying(budget, cx))?;
-        if on.is_none_or(|x| x.lo < to) {
-            return Ok(false);
+    let zone = body.resolution().zone().mm();
+    let (at, out) = t.plane;
+    for f in body.faces() {
+        pay(1, budget, cx)?;
+        let Some((_, n)) = outward(f).filter(|(_, n)| n.dot(out) > FLOOR) else {
+            continue;
+        };
+        if !square_to(f, n, out, zone, budget, cx)? {
+            continue;
+        }
+        for u in f.uses() {
+            pay(1, budget, cx)?;
+            let p = u.start().point();
+            let (over, e) = ((p - at).dot(out) - t.by, rounds(t.plane, p));
+            if over >= zone - e && over <= zone + e {
+                return Ok(true);
+            }
         }
     }
-    Ok(true)
+    Ok(false)
 }
 
 /// What is cut into a bevel that an end passes.
@@ -377,28 +387,47 @@ fn straight_along(
     Ok(off <= 0.0 || off * width(face, d, budget, cx)? <= SQUARE * zone)
 }
 
-/// The least depth of the flat `face` behind the plane through `at` with the normal `out`, mm. A face with
-/// straight edges alone has it at a corner. One with a curved edge can come nearer between its corners: there
-/// it is read from the certified range, which may say too little and never too much.
+/// The least depth of a face behind a plane ([`nearest`]), mm.
+#[derive(Clone, Copy, Debug)]
+struct Depth {
+    /// Nothing of the face is nearer than this.
+    low: f64,
+    /// A corner of it is this near.
+    seen: f64,
+    /// What rounding may have put into either.
+    e: f64,
+}
+
+/// The least depth of `face` behind the plane through `at` with the normal `out`. A flat face with
+/// straight edges alone has it at a corner. Any other can come nearer between its corners: there it is
+/// read from the certified range, which may say too little and never too much.
 fn nearest(
     face: Face<'_>,
     (at, out): (Point3, Vec3),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<f64, LocalError> {
-    let (mut near, mut lines) = (f64::INFINITY, true);
+) -> Result<Depth, LocalError> {
+    let mut near = Depth {
+        low: f64::INFINITY,
+        seen: f64::INFINITY,
+        e: rounds((at, out), at),
+    };
+    let mut lines = matches!(face.surface(), Surface::Plane(_));
     for u in face.uses() {
         pay(1, budget, cx)?;
-        near = near.min((at - u.start().point()).dot(out));
+        let p = u.start().point();
+        near.seen = near.seen.min((at - p).dot(out));
+        near.e = near.e.max(rounds((at, out), p));
         lines &= is_line(u.edge());
     }
-    if lines {
-        return Ok(near);
+    near.low = near.seen;
+    if !lines {
+        let read = Ranged::new(face, &mut paying(budget, cx))?;
+        let on = read.along(out, &mut paying(budget, cx))?;
+        let hi = on.map_or(f64::INFINITY, |x| x.hi);
+        near.low = near.low.min(at.to_vec().dot(out) - hi);
     }
-    let read = Ranged::new(face, &mut paying(budget, cx))?;
-    let on = read.along(out, &mut paying(budget, cx))?;
-    let hi = on.map_or(f64::INFINITY, |x| x.hi);
-    Ok(near.min(at.to_vec().dot(out) - hi))
+    Ok(near)
 }
 
 /// Whether `edge` is a straight line.
@@ -486,7 +515,7 @@ fn in_notch(
             }
         }
         if let Some((_, n)) = outward(f) {
-            if n.dot(out) > FLOOR && nearest(f, (at, out), budget, cx)? > zone {
+            if n.dot(out) > FLOOR && nearest(f, (at, out), budget, cx)?.low > zone {
                 *back.get_or_insert(false) |= square_to(f, n, out, zone, budget, cx)?;
             } else if !straight_along(f, n, out, zone, budget, cx)? {
                 skew |= !roof || !straight_along(f, n, level, zone, budget, cx)?;
@@ -519,6 +548,10 @@ fn one_turn(body: &Brep, edge: Edge<'_>) -> bool {
     let EdgeShape::Curve { curve, .. } = edge.shape() else {
         return false;
     };
+    // More than two make no such edge, however many.
+    if edge.fins().nth(2).is_some() {
+        return false;
+    }
     edge.fins().all(|x| {
         let Some(face) = body.face(x.face) else {
             return false;
@@ -741,8 +774,12 @@ fn shut_in(
 }
 
 /// The plane that a pick of `asks` other than `end` comes in to over the whole of `faces` ([`nearest`]).
-/// A layer of them that would be left counts up to the resolution: a pick that ends so near to a wall of the
-/// notch stops level with it instead.
+/// A layer of them thinner than the resolution may be left: a pick that ends so near to a wall of the
+/// notch stops level with it instead. One that is thicker, however little, stays, and the move is any other.
+/// Between the two it is not told ([`Taken::layer`]).
+///
+/// The layer is the way the pick goes less the depth of the faces behind the pick's own plane: both are lengths on
+/// the body, wherever that stands.
 fn taken(
     body: &Brep,
     end: FaceId,
@@ -752,28 +789,37 @@ fn taken(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Taken>, LocalError> {
     let zone = body.resolution().zone().mm();
+    let mut untold = None;
     for &(f, by) in asks {
         pay(1, budget, cx)?;
-        let Some((at, out)) = body.face(f).and_then(outward).filter(|_| f != end) else {
+        let plane = body.face(f).and_then(outward).filter(|_| f != end);
+        let Some((at, out)) = plane else {
             continue;
         };
-        let level = at.to_vec().dot(out) + by;
-        let (mut whole, mut low) = (true, level);
+        let (mut stays, mut layer) = (false, false);
         for g in faces.iter().filter_map(|&g| body.face(g)) {
-            // How far its lowest point is over the pick's own plane: at a corner, where its edges are straight.
+            // How far its lowest point is over the pick's own plane.
             let over = nearest(g, (at, -out), budget, cx)?;
-            low = low.min(at.to_vec().dot(out) + over);
-            whole = level - low <= zone + rounds(level);
-            if !whole {
+            stays = by - over.seen - over.e > zone;
+            layer |= by - over.low + over.e >= zone;
+            if stays {
                 break;
             }
         }
-        if whole {
-            let layer = level - low >= zone - rounds(level);
-            return Ok(Some(Taken { out, level, layer }));
+        if stays {
+            continue;
         }
+        let taken = Taken {
+            plane: (at, out),
+            by,
+            layer,
+        };
+        if !layer {
+            return Ok(Some(taken));
+        }
+        untold = untold.or(Some(taken));
     }
-    Ok(None)
+    Ok(untold)
 }
 
 /// The bevels of `body` whose notch an end of `asks` passes the roof of, each face of `asks` moved out of
@@ -1001,7 +1047,7 @@ fn passed(
     let Some((_, n)) = outward(face).filter(|(_, n)| n.dot(out) > FLOOR) else {
         return Ok(None);
     };
-    let near = nearest(face, (at, out), budget, cx)?;
+    let near = nearest(face, (at, out), budget, cx)?.low;
     if depth - near <= zone {
         return Ok(None);
     }
@@ -1271,12 +1317,9 @@ pub fn without_notched_bevels(
             }
             .into()
         };
-        // A notch as deep as the resolution would stay in front of the end, and can't be cut (row PF10945).
+        // A notch, or a post, as high as the resolution would stay, and can't be made (row PF10945).
         if b.taken.is_some_and(|t| t.layer) {
-            let depth = by.get(&b.end).map_or(0.0, |d| -d);
-            if !goes_past(body, b, depth, &mut budget, cx)? {
-                return Err(passes());
-            }
+            return Err(passes());
         }
         let on = made.as_ref().map_or(body, |d| &d.body);
         let apart = !b.walls.is_empty();
@@ -1436,14 +1479,14 @@ fn behind(
             return Ok(false);
         };
         // Or behind the plane another pick came in to: the bevel and its notches are all beyond that.
-        let (out, far) = match b.taken {
-            Some(t) => (t.out, t.level + TIE),
-            None => (out, at.to_vec().dot(out) - b.back + TIE),
+        let (plane, depth) = match b.taken {
+            Some(t) => (t.plane, -t.by),
+            None => ((at, out), b.back),
         };
+        // Told from the plane itself, so that where the body stands counts for its stored digits alone.
         for f in made.faces() {
-            let read = Ranged::new(f, &mut paying(budget, cx))?;
-            let on = read.along(out, &mut paying(budget, cx))?;
-            if on.is_none_or(|x| x.hi > far) {
+            let near = nearest(f, plane, budget, cx)?;
+            if near.low < depth - TIE.max(near.e) {
                 return Ok(false);
             }
         }
@@ -1660,6 +1703,15 @@ impl Unbevelled {
             // What the body has under a floor does not come down to the end: a piece would hang free.
             let faces = vec![post.end, post.bevel];
             return Err(MoveRefusal::PassesEnd { faces }.into());
+        }
+        // The pick that took a notch away is where it was asked to go, and no resolution short of it.
+        for b in &self.bevels {
+            if let Some(t) = b.taken
+                && stands_over(&whole.body, t, &mut budget, cx)?
+            {
+                let faces = vec![b.end, b.face];
+                return Err(MoveRefusal::PassesEnd { faces }.into());
+            }
         }
         let mut whole = whole;
         let went = whole
