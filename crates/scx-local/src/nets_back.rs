@@ -201,7 +201,7 @@ impl NetsRead {
 
     /// The face of `near` in the first place: by the corners of its box, then by the middle of its outline's corners,
     /// which two halves of a square have unlike ([`foremost`]). `None` where unlike nets are left: no id tells them
-    /// apart.
+    /// apart. One without a box has no place, and may be the first: then none is left out, and only like nets do.
     fn first(
         &self,
         near: &[FaceId],
@@ -220,8 +220,13 @@ impl NetsRead {
                 at.push((f, [a, b, c, d, e, g]));
             }
         }
-        let mut left = foremost(at, zone);
-        if left.len() > 1 {
+        let placed = at.len() == near.len();
+        let mut left = if placed {
+            foremost(at, zone)
+        } else {
+            near.to_vec()
+        };
+        if placed && left.len() > 1 {
             let mut at = Vec::new();
             for f in left {
                 at.push((f, middle(&self.body, f, meter)?.to_array()));
@@ -382,6 +387,13 @@ fn onto(p: &Plane, q: &Plane, over: &Extent3d) -> Option<Affine> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+
     use super::*;
 
     const ORDERS: [[usize; 3]; 6] = [
@@ -415,5 +427,41 @@ mod tests {
         assert!(kept(level).iter().all(|k| k == &[0, 1]));
         let edge = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
         assert!(kept(edge).iter().all(|k| k == &[0, 1]));
+    }
+
+    /// Two faces that one came from, one of them without a box: which is first is not known, so unlike nets are
+    /// declined, whichever comes first, and like ones are one answer.
+    #[test]
+    fn a_face_without_a_box_is_not_left_out_of_the_choice() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let size = [1.0, 2.0, 3.0].map(Length::from_mm);
+        let body = scx_make::block(&Frame::WORLD, size, &mut plain.cx(&doc))
+            .unwrap()
+            .body;
+        let faces: Vec<FaceId> = body.faces().take(2).map(Face::id).collect();
+        let [a, b] = faces[..] else {
+            panic!("a block has six faces");
+        };
+        let on = |f| body.face(f).unwrap().surface().clone();
+        let first = |nets: [Surface; 2], near: [FaceId; 2], unread: Option<FaceId>| {
+            let read = NetsRead {
+                body: body.clone(),
+                own: [a, b].into_iter().zip(nets).collect(),
+            };
+            let mut boxes = Boxes(unread.into_iter().map(|f| (f, None)).collect());
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut meter = Meter::new(&mut budget, &stop);
+            read.first(&near, &mut boxes, &mut meter).unwrap()
+        };
+        let known = first([on(a), on(b)], [a, b], None);
+        assert!(known.is_some());
+        for near in [[a, b], [b, a]] {
+            assert_eq!(first([on(a), on(b)], near, None), known);
+            for unread in [a, b] {
+                assert_eq!(first([on(a), on(b)], near, Some(unread)), None);
+                assert!(first([on(a), on(a)], near, Some(unread)).is_some());
+            }
+        }
     }
 }
