@@ -194,7 +194,8 @@ impl Rolling for Wall {
 
     fn clear(&self, over: &Station<Ivl>, middle: &Station<Ivl>) -> bool {
         // runs() has split at every branch change that leaves the resolution or more on both
-        // sides. Check the branch to within that in its interior and keep the cone foot strictly above the apex throughout.
+        // sides. Check the branch to within that in its interior, and keep the cone foot strictly
+        // above the apex throughout.
         let axis = self.axes[0].map(Ivl::from);
         let x = coefficient(&middle.centre, 0).dot(axis);
         let (sin, cos) = Ivl::from(self.half).sin_cos();

@@ -460,3 +460,93 @@ fn the_plane_round_respects_a_stop_a_short_grant_and_a_body_in_the_way() {
         Err(scx_blend::InsertError::InTheWay { .. })
     ));
 }
+
+/// A pin of radius 5 with a 45 degree tip 1 mm under the top of a plate at z = 0, leaning by
+/// `lean` degrees; the whole part turned by `turn` degrees about (1, 2, 3) and moved by `off`.
+fn placed(lean: f64, turn: f64, off: Vec3) -> (Brep, Vec<scx_brep::EdgeId>) {
+    let about = Vec3::new(1.0, 2.0, 3.0) * (1.0 / 14.0_f64.sqrt());
+    let (s, c) = scx_num::fmath::sincosd(turn);
+    let to = |v: Vec3| v * c + about.cross(v) * s + about * (about.dot(v) * (1.0 - c));
+    let at = |v: Vec3| p3(0.0, 0.0, 0.0) + off + to(v);
+    let size = [40.0, 40.0, 20.0].map(mm);
+    let low = frame(at(Vec3::new(-20.0, -20.0, -20.0)), to(Vec3::Z), to(Vec3::X));
+    let plate = with_cx(|cx| scx_make::block(&low, size, cx)).unwrap().body;
+    let (sin, cos) = scx_num::fmath::sincosd(lean);
+    let axis = Vec3::new(sin, 0.0, cos);
+    let side = Vec3::new(cos, 0.0, -sin);
+    let foot = frame(at(-axis), to(axis), to(side));
+    let rod = with_cx(|cx| scx_make::cylinder(&foot, mm(5.0), mm(20.0), cx))
+        .unwrap()
+        .body;
+    let end = edge_at(&rod, at(side * 5.0 - axis));
+    let pin = with_cx(|cx| blend(&rod, &[chamfer_ask(vec![end], 5.0)], cx))
+        .unwrap()
+        .done
+        .body;
+    let body = union(&plate, &pin);
+    let ring = body
+        .edges()
+        .filter(|e| {
+            let on =
+                |f: fn(&Surface) -> bool| e.fins().any(|u| f(body.face(u.face).unwrap().surface()));
+            on(|s| matches!(s, Surface::Cone(_))) && on(|s| matches!(s, Surface::Plane(_)))
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    (body, ring)
+}
+
+/// What a round adds to [`placed`], clean at the full check.
+fn added(body: &Brep, ring: &[scx_brep::EdgeId], r: f64, proofs: Proofs) -> f64 {
+    let settings = Settings::new().with_proofs(proofs);
+    let ask = round_ask(ring.to_vec(), r);
+    let got = with_settings(&settings, |cx| blend(body, &[ask], cx))
+        .unwrap_or_else(|e| panic!("{r} {proofs:?}: {e:?}"));
+    let out = &got.done.body;
+    let found = with_settings(&settings, |cx| scx_check::check(out, cx, Scope::Full)).unwrap();
+    assert!(found.is_clean(), "{r} {proofs:?}: {found:?}");
+    vol(out) - vol(body)
+}
+
+/// At r = 4 the ball meets the shaft at its very rim. That is so wherever the part stands: the
+/// rounding of a turned or a moved body leaves no strip of the shaft and does not lean the pin.
+/// The volumes are the report's.
+#[test]
+fn the_size_that_just_covers_the_tip_builds_in_every_place() {
+    for (turn, off) in [
+        (0.0, Vec3::new(0.0, 0.0, 0.0)),
+        (33.0, Vec3::new(0.0, 0.0, 0.0)),
+        (117.0, Vec3::new(1000.0, 700.0, -1300.0)),
+    ] {
+        let (body, ring) = placed(0.0, turn, off);
+        for (r, want) in [(4.0, 311.453_293), (4.5, 348.276_092)] {
+            let got = added(&body, &ring, r, Proofs::Prove);
+            close_abs(got, want, 1e-3, &format!("turned {turn}, r {r}"));
+        }
+    }
+}
+
+/// Sizes a little either side of a change of contact. What the ball would leave of the shaft or
+/// of the cone there is thinner than the resolution of 1e-5 or little more. Square to the wall
+/// the strip of the shaft is `r - 4` wide. Leaning by one degree the ball first touches the shaft
+/// at 3.845024, and last touches the cone at 2.411491. The volumes are integrals over the angle
+/// about the pin, made without a kernel; they are continuous there.
+#[test]
+fn sizes_beside_a_change_of_contact_build() {
+    let (square, ring) = placed(0.0, 0.0, Vec3::new(0.0, 0.0, 0.0));
+    for d in [1e-9, 1e-6, 9e-6, 1.1e-5, 1e-4] {
+        for r in [4.0 - d, 4.0 + d] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let got = added(&square, &ring, r, proofs);
+                close_abs(got, 311.453_293, 0.01, "square");
+            }
+        }
+    }
+    let (leaning, ring) = placed(1.0, 0.0, Vec3::new(0.0, 0.0, 0.0));
+    for (r, want) in [(3.845_023_83, 300.478_281), (2.411_490_65, 160.818_161)] {
+        for d in [-1e-4, -1e-6, 0.0, 1e-6, 3e-6, 1e-5, 3e-5, 1e-4] {
+            let got = added(&leaning, &ring, r + d, Proofs::Sample);
+            close_abs(got, want, 0.02, &format!("leaning, {r} and {d}"));
+        }
+    }
+}
