@@ -11795,6 +11795,7 @@ mod chained;
 pub(crate) mod clear;
 pub(crate) mod end_panel;
 mod lone_cross;
+mod loose_corners;
 mod net_floor;
 mod old_ends;
 mod over_feet;
@@ -24142,6 +24143,8 @@ fn once_routed(
     remeasured(&mut draft, &rail_ends);
     leaves_measured(&mut draft, &leave_ends);
     held_measured(&mut draft, &made, res.zone().mm());
+    let faces = made.iter().map(|m| m.face);
+    loose_corners::corners_on_loose(&mut draft, body, faces, res.zone().mm(), budget, cx.stop)?;
     for v in seams_ended {
         // past what the distance itself is known to: a seam met at its own end stands off by
         // rounding alone, and records nothing
