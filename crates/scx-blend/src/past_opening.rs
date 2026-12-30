@@ -2488,6 +2488,13 @@ pub(crate) fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(B
 /// The edges of a body with the faces beside each, gathered once for the reads of [`edges_through`].
 pub(crate) struct Beside(Vec<(EdgeId, Vec<FaceId>)>);
 
+impl Beside {
+    /// The edges, in the order of their ids.
+    pub(crate) fn edges(&self) -> impl ExactSizeIterator<Item = EdgeId> {
+        self.0.iter().map(|(e, _)| *e)
+    }
+}
+
 /// The edges of `body` that have a face, in the order of their ids: every slot, a deleted edge's too, and
 /// every fin is paid for before it is read.
 ///

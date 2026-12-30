@@ -17,10 +17,16 @@
 //! the face over the wall, which the corners of the one blend are not built with. [`blend`] then:
 //!
 //! 1. sinks the floor by [`SINK`] sizes and blends the picks but the floor's rim on that part;
-//! 2. takes the part under the floor, out past all the chamfers of step 1 take there
-//!    ([`Mouth::behind`]), and blends the floor's rim on it, along the faces it is on;
+//! 2. takes all of the part under the floor, down to its end and out past all the chamfers of step 1 take
+//!    there ([`Mouth::behind`]), and blends the floor's rim on it, along the faces it is on;
 //! 3. joins the two and their histories: outside the mouth each has what the part has, whatever else
 //!    stands or is cut there.
+//!
+//! So over the floor the part loses what step 1 takes, and under it only what both steps take. Step 1 is
+//! free to take more there than the mouth's own: the sunk slot may meet another one from below, and an
+//! upright then be one edge with that slot's, which nobody picked. And neither takes less, for the route is
+//! left to the ordinary blend where anything else of the part is in the chamfers' way under the floor
+//! ([`Mouth::clear`]).
 //!
 //! Where a step gives nothing the ordinary blend answers, on what is left of the one allowance, and
 //! its refusal names the size.
@@ -38,15 +44,15 @@ use scx_curve::Curve;
 use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
-use scx_num::extent3d::Hull3d;
+use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Surface, same_surface};
 
 use crate::balance::{noted, on_balance};
 use crate::carry_on::{concave_edge, failed, own_by};
@@ -575,24 +581,92 @@ impl Mouth {
             .collect()
     }
 
+    /// Whether nothing of the part but the mouth is where its chamfers run under the floor: then the uprights and the
+    /// floor's rim run on there whole, and what both steps of [`steps`] take is what the mouth's chamfers take.
+    /// A hole or a groove across either would leave stock standing past it that no edge there is chamfered for.
+    ///
+    /// The place is a slab one size deep under the floor, as far behind the walls as [`Self::behind`] says and
+    /// one size in from a flat side of the rim. A face is let into it that lies on the surface of such a side, or whose
+    /// plane has the whole part behind it: that one ends the chamfers and parts nothing. Any other is told by
+    /// its box, so one close to the place may be taken for one in it, and the ordinary blend answers. What reaches
+    /// in by no more than `near`, a little over the resolution and how far a box is grown, is not in it.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn clear(
+        &self,
+        body: &Brep,
+        over: &Extent3d,
+        near: f64,
+        left: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        let behind = self.reach.map(|r| SPARE * (1.0 + r) * self.size);
+        // a flat side by a point of it and its normal out of the part
+        let mut sides: BTreeMap<FaceId, Option<(Point3, Vec3)>> = BTreeMap::new();
+        for &(e, side) in &self.rim {
+            pay(left, cx.stop, 1)?;
+            sides.entry(side).or_insert_with(|| {
+                let mid = edge_middle(body, e)?;
+                Some((mid, flat_out(body, side, mid)?))
+            });
+        }
+        let res = body.resolution();
+        for f in body.faces() {
+            pay(left, cx.stop, 1 + self.walls.len() + sides.len())?;
+            let Some(corners) = f.bounding_box().map(|b| b.corners()) else {
+                return Ok(false);
+            };
+            let local = corners.map(|p| self.floor.to_local(p));
+            let least = |of: &dyn Fn(&Point3) -> f64, at: &[Point3]| {
+                at.iter().map(of).fold(f64::INFINITY, f64::min)
+            };
+            let under =
+                least(&|p| p.z, &local) < -near && -least(&|p| -p.z, &local) > near - self.size;
+            let by_walls = self.walls.iter().all(|(o, n)| {
+                let before = |p: &Point3| (p.x - o[0]) * n[0] + (p.y - o[1]) * n[1];
+                behind.is_none_or(|b| -least(&|p| -before(p), &local) > -b)
+            });
+            let by_side = sides.values().any(|s| {
+                s.is_none_or(|(o, n)| least(&|p| (o - *p).dot(n), &corners) < self.size - near)
+            });
+            if !(under && by_walls && by_side) {
+                continue;
+            }
+            let on_side = sides.keys().any(|side| {
+                let side = body.face(*side);
+                side.is_some_and(|s| same_surface(s.surface(), f.surface(), over, res))
+            });
+            if !on_side && !bounds_all(body, f.id(), near, left, cx)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The pieces `picks` of the uprights on `sunk`, the part with its floor sunk, with what runs on down from each:
     /// where a line drawn on the part ends at the upright, or at the floor's corner under it, the upright is
     /// more than one edge there, and its chamfer takes them all. Gives each such piece with the pick's own.
+    ///
+    /// How far down that goes, and whether what is met there is the upright's or an edge of something else on
+    /// one line with it, does not matter: under the floor only what the rim's chamfer takes too is gone
+    /// ([`steps`]).
     ///
     /// # Errors
     ///
     /// A spent budget or a stop.
     fn run_down(
         &self,
-        sunk: &Brep,
+        (sunk, edges): (&Brep, &Beside),
         picks: &mut Vec<Piece>,
         zone: f64,
         left: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<RunOn, InsertError> {
         let local = |v: VertexId| Some(self.floor.to_local(sunk.vertex(v)?.point()));
-        // an upright edge's lower end
-        let low = |x: EdgeId| {
+        // an upright edge's ends, the lower first
+        let ends = |x: EdgeId| {
             let edge = sunk.edge(x)?;
             let EdgeShape::Curve {
                 curve: Curve::Line(_),
@@ -604,20 +678,31 @@ impl Mouth {
             let [a, b] = edge.ends();
             let (p, q) = (local(a)?, local(b)?);
             let upright = fmath::hypot(p.x - q.x, p.y - q.y) <= zone;
-            upright.then_some(if p.z < q.z { a } else { b })
+            upright.then_some(if p.z < q.z { [a, b] } else { [b, a] })
         };
+        let mut under: BTreeMap<VertexId, Vec<(EdgeId, VertexId)>> = BTreeMap::new();
+        for y in edges.edges() {
+            pay(left, cx.stop, 1)?;
+            if let Some([low, high]) = ends(y) {
+                under.entry(high).or_default().push((y, low));
+            }
+        }
         let mut held: BTreeSet<EdgeId> = picks.iter().map(|p| p.0).collect();
         let mut run = RunOn::new();
-        let mut at = 0;
-        while let Some(&(now, pick)) = picks.get(at) {
-            at += 1;
-            pay(left, cx.stop, 1)?;
-            let Some(v) = low(now) else { continue };
-            for y in sunk.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+        for at in 0..picks.len() {
+            let Some(&(own, pick)) = picks.get(at) else {
+                continue;
+            };
+            let mut next = ends(own).map(|[low, _]| low);
+            while let Some(v) = next.take() {
                 pay(left, cx.stop, 1)?;
-                if low(y.id()).is_some_and(|end| end != v) && held.insert(y.id()) {
-                    picks.push((y.id(), pick));
-                    run.insert(y.id(), run.get(&now).copied().unwrap_or(now));
+                for (y, low) in under.remove(&v).into_iter().flatten() {
+                    pay(left, cx.stop, 1)?;
+                    if held.insert(y) {
+                        picks.push((y, pick));
+                        run.insert(y, own);
+                        next = Some(low);
+                    }
                 }
             }
         }
@@ -692,6 +777,57 @@ impl Mouth {
 
 /// Edges chamfered only because a pick runs on along them, each with that pick's own.
 type RunOn = BTreeMap<EdgeId, EdgeId>;
+
+/// Whether face `f` is flat and the whole of `body` lies behind its plane: a flat face by its vertices, another
+/// by its box.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn bounds_all(
+    body: &Brep,
+    f: FaceId,
+    near: f64,
+    left: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let at = body.face(f).and_then(|f| f.uses().next());
+    let Some(at) = at.map(|u| u.start().point()) else {
+        return Ok(false);
+    };
+    let Some(out) = flat_out(body, f, at) else {
+        return Ok(false);
+    };
+    let behind = |p: Point3| (p - at).dot(out) <= near;
+    for g in body.faces() {
+        pay(left, cx.stop, 1)?;
+        if matches!(g.surface(), Surface::Plane(_)) {
+            for u in g.uses() {
+                pay(left, cx.stop, 1)?;
+                let line = matches!(
+                    u.edge().shape(),
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                );
+                // a bend may stand out past its ends
+                if !behind(u.start().point()) || (!line && !boxed_behind(g.bounding_box(), &behind))
+                {
+                    return Ok(false);
+                }
+            }
+        } else if !boxed_behind(g.bounding_box(), &behind) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether every corner of `b` is `behind`.
+fn boxed_behind(b: Option<Extent3d>, behind: &impl Fn(Point3) -> bool) -> bool {
+    b.is_some_and(|b| b.corners().into_iter().all(behind))
+}
 
 /// The edges of `body`, `edges` with their faces, through the middle of the pick `e` of `from`
 /// ([`edges_through`]), on what is `left`; `None` where the pick has no middle.
@@ -977,6 +1113,11 @@ fn steps(
         size: first.size.clone(),
         section: first.section,
     };
+    if !noted(left, cx, |left, cx| {
+        m.clear(body, &bb, 3.0 * zone, left, cx)
+    })? {
+        return Ok(None);
+    }
     // the floor sunk, the walls and their upright rims run on down in one piece
     cx.trace.event(Event::Phase("mouth.sink"));
     let Some(slot) = m.under(&vec![0.0; m.walls.len()], sink, far, left, cx)? else {
@@ -1021,18 +1162,20 @@ fn steps(
         picks.extend(through.into_iter().map(|now| (now, e)));
     }
     let down = noted(left, cx, |left, cx| {
-        m.run_down(&sunk, &mut picks, zone, left, cx)
+        m.run_down((&sunk, &beside), &mut picks, zone, left, cx)
     })?;
     let edges: BTreeSet<EdgeId> = picks.iter().map(|p| p.0).collect();
     let edges = edges.into_iter().collect();
     let Some(walls) = step(&sunk, &ask(edges), opts, left, cx)? else {
         return Ok(None);
     };
-    // the part under the floor, the floor's rim run on behind the walls
+    // the part under the floor all the way down, the floor's rim run on behind the walls: whatever the sinking
+    // and the chamfers of the step before took under the floor comes back with it, but for what the rim's
+    // chamfers take of it as well
     cx.trace.event(Event::Phase("mouth.under"));
     paid(m.rim.len() * m.walls.len(), left, cx)?;
     let behind = m.behind(body, far);
-    let Some(slab) = m.under(&behind, sink, far, left, cx)? else {
+    let Some(slab) = m.under(&behind, far, far, left, cx)? else {
         return Ok(None);
     };
     let Some(slab) = m.booled(body, &slab, BooleanOp::Intersect, left, cx)? else {
@@ -1061,7 +1204,7 @@ fn steps(
         paid(sides.len(), left, cx)?;
         let one = |side: &FaceId| {
             let side = body.face(*side);
-            side.is_some_and(|s| scx_surface::same_surface(s.surface(), f.surface(), &bb, res))
+            side.is_some_and(|s| same_surface(s.surface(), f.surface(), &bb, res))
         };
         if !along.contains_key(&f.id())
             && let Some((_, &e)) = sides.iter().find(|(side, _)| one(side))

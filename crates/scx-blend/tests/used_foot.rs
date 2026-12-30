@@ -555,6 +555,90 @@ fn a_line_drawn_to_the_floors_corner_keeps_what_is_left_of_it() {
     }
 }
 
+/// What else is cut from the part under the mouth stays as it is, also where the slot sunk by twice the
+/// chamfer meets it: another slot from below in line with the upper one, whose uprights are then one edge with
+/// the upper one's, or a hole. The upper slot's floor is 14 over 0, the chamfers go down to 7 over it.
+#[test]
+fn a_slot_under_the_mouth_that_nobody_picked_stays_square() {
+    const DEEP: f64 = 16.0;
+    for by in MAKERS {
+        let stock = block([-OUT, -OUT, -DEEP], [40.0, 40.0, TOP + DEEP], by);
+        let top = less(&stock, &block([0.0, -3.0, 14.0], [40.0, 6.0, 20.0], by));
+        for (sides, h) in [
+            ([-3.0, 3.0], -0.1),
+            ([-3.0, 3.0], 0.0),
+            ([-3.0, 3.0], 0.1),
+            ([-3.0, 3.0], 5.0),
+            ([-2.0, 3.0], 1.0),
+            ([-3.1, 3.1], 1.0),
+        ] {
+            let wide = sides[1] - sides[0];
+            let slot = block([0.0, sides[0], -20.0], [40.0, wide, 20.0 + h], by);
+            let part = less(&top, &slot);
+            for proofs in PROOFS {
+                let tag = format!("{sides:?} up to {h} by {by:?}");
+                let picks = slot_mouth(&part);
+                assert_eq!(picks.len(), 6, "{tag}");
+                let done = chamfered(&part, &ask(picks, 7.0), proofs)
+                    .unwrap_or_else(|e| panic!("{tag} {proofs:?}: {e}"));
+                let (out, c) = (&done.done.body, &done.done.changes);
+                let want = SLOT_7 + 1600.0 * DEEP - 20.0 * wide * (DEEP + h);
+                let v = vol(out);
+                assert!((v - want).abs() < 1e-6, "{tag} {proofs:?}: {v}, {want}");
+                full_clean(out, proofs, &tag);
+                // the lower slot's edges are themselves
+                for e in part.edges().map(scx_brep::Edge::id) {
+                    let on = at_e(&part, e);
+                    if on.iter().any(|p| p[2] < 70_000) {
+                        let to: Vec<_> = c.edges.kept(e).iter().map(|&x| at_e(out, x)).collect();
+                        assert_eq!(to, [on], "{tag} {proofs:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where something else is cut across the way of the chamfers under the floor, an upright or the floor's rim is
+/// in pieces there: the answer is what the chamfers take of the part without it, or none.
+#[test]
+fn a_cut_across_the_chamfers_leaves_no_stock_standing() {
+    let by = Maker::Make;
+    let top = slotted(by);
+    for d in [5.0, 7.0] {
+        let plain = chamfered(&top, &ask(slot_mouth(&top), d), Proofs::Prove).unwrap();
+        let cut = less(&top, &plain.done.body);
+        let mut built = 0;
+        for (at, size) in [
+            ([18.0, 4.0, -1.0], [9.0, 2.0, 30.0]),
+            ([18.0, -6.0, -1.0], [9.0, 2.0, 30.0]),
+            ([0.0, -5.0, -1.0], [30.0, 10.0, 11.0]),
+            ([0.0, -5.0, -1.0], [30.0, 10.0, 13.0]),
+            ([0.0, 5.0, 11.0], [30.0, 4.0, 30.0]),
+            ([0.0, 9.0, 11.0], [30.0, 4.0, 30.0]),
+            ([18.0, 2.0, 9.0], [9.0, 2.0, 2.0]),
+        ] {
+            let part = less(&top, &block(at, size, by));
+            let want = vol(&less(&part, &cut));
+            for proofs in PROOFS {
+                match chamfered(&part, &ask(slot_mouth(&part), d), proofs) {
+                    Ok(done) => {
+                        let v = vol(&done.done.body);
+                        assert!((v - want).abs() < 1e-6, "{at:?} {d}: {v}, {want}");
+                        built += 1;
+                    }
+                    Err(e) => assert!(
+                        matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+                        "{at:?} {d}: {e}"
+                    ),
+                }
+            }
+        }
+        // at 5 the ordinary blend builds some of them
+        assert!(d > 6.0 || built > 0);
+    }
+}
+
 /// A convex outline cut by the half plane `n . p >= c`.
 fn clipped(p: &[P2], n: P2, c: f64) -> Vec<P2> {
     let h = |q: &P2| q[0] * n[0] + q[1] * n[1] - c;
