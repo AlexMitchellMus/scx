@@ -335,10 +335,64 @@ pub(super) fn put(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Put, OffsetError> {
-    cx.own_budget(|budget, cx| put_on(body, stays, asks, budget, cx))
+    cx.own_budget(|budget, cx| {
+        let Some(still) = as_cylinders(body, stays, budget, cx)? else {
+            return put_on(body, stays, asks, budget, cx);
+        };
+        let (done, left) = put_on(&still.body, stays, asks, budget, cx)?;
+        Ok((settled(still.then(done), budget)?, left))
+    })
 }
 
-/// [`put`], all its work on `budget`.
+/// `body` with the rounds of `stays` stored as nets on their cylinders, where they are; `None` where
+/// none is a net.
+///
+/// The replacement turns a new surface to face as the old one did. For two of one kind their senses
+/// tell it. For a net and a cylinder it is read at the foot of an old corner, which lies on the far
+/// side of the new round where the round is carried about its radius or more: a lid raised by 3 over a
+/// round of 3 took the other three quarters of the circle away, 26391.770 for 27522.743, clean. In its
+/// own place the foot is the corner itself.
+///
+/// perf: a replacement of its own for each move with such a round.
+fn as_cylinders(
+    body: &Brep,
+    stays: &[Stays],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let mut with: Vec<(FaceId, Surface)> = Vec::new();
+    for s in stays {
+        let net = |f: Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
+        if body.face(s.face).is_some_and(net) {
+            // read as a round at samples ([`super::rebuild`])
+            cx.scratch.owe(Owed::FilletRibs, Some(Entity::Face(s.face)));
+            let here = Stays { to: s.from, ..*s };
+            with.push((s.face, rolled(body, &here, &BTreeMap::new(), cx)?));
+        }
+    }
+    if with.is_empty() {
+        return Ok(None);
+    }
+    let known = (
+        BTreeMap::new(),
+        Vec::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    );
+    let done = counted(
+        budget,
+        cx,
+        |cx| {
+            let (given, faces) = ((BTreeMap::new(), BTreeMap::new()), Offsetting::Faces);
+            scx_local::replace_faces_opened(body, &with, given, known, BTreeMap::new(), faces, cx)
+        },
+        |d| Some(&d.report),
+    )?
+    .map_err(|e| crate::join::replaced(body, &[], e, budget))?;
+    Ok(Some(done.kind()))
+}
+
+/// [`put`], no round of which is stored as a net, all its work on `budget`.
 fn put_on(
     body: &Brep,
     stays: &[Stays],
@@ -351,13 +405,6 @@ fn put_on(
     let mut moved: BTreeMap<FaceId, Length> = BTreeMap::new();
     for s in stays {
         with.push((s.face, rolled(body, s, &asked, cx)?));
-        if body
-            .face(s.face)
-            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
-        {
-            // read as a round at samples ([`super::rebuild`])
-            cx.scratch.owe(Owed::FilletRibs, Some(Entity::Face(s.face)));
-        }
         for &on in s.on.iter().filter(|&&f| by(&asked, f) != 0.0) {
             let d = Length::from_mm(by(&asked, on));
             let all = pieces(body, on, &asked, budget, cx)?
@@ -396,7 +443,7 @@ fn put_on(
     let left = asks
         .iter()
         .copied()
-        .filter(|(f, _)| with.iter().all(|(g, _)| g != f))
+        .filter(|(f, _)| !new.contains_key(f))
         .collect();
     Ok((settled(done.kind(), budget)?, left))
 }
