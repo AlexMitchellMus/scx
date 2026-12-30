@@ -349,6 +349,113 @@ fn a_sheared_fold_goes_by_its_depth_in_space() {
     }
 }
 
+/// The polynomial with the coefficients `c` at `t`.
+fn poly(c: &[f64], t: f64) -> f64 {
+    c.iter().rev().fold(0.0, |sum, c| sum * t + c)
+}
+
+/// The side from (0, 0) to (10, y) whose x turns back between `turns[0]` and `turns[1]` and between
+/// `turns[2]` and `turns[3]` of its parameter less a half, while y goes on evenly: x is
+/// `10 (F(t) - F(-1/2)) / (F(1/2) - F(-1/2))`, `F'` the product of `t - turns[i]`. With it, `x(t)`.
+fn twice_back(turns: [f64; 4]) -> ([f64; 6], impl Fn(f64) -> f64) {
+    let mut slope = vec![1.0];
+    for r in turns {
+        let up = core::iter::once(0.0).chain(slope.iter().copied());
+        let down = slope.iter().map(|c| -r * c).chain([0.0]);
+        slope = up.zip(down).map(|(a, b)| a + b).collect();
+    }
+    let mut c = vec![0.0];
+    c.extend(slope.iter().zip(1_u32..).map(|(c, k)| c / f64::from(k)));
+    let (lo, hi) = (poly(&c, -0.5), poly(&c, 0.5));
+    c[0] -= lo;
+    for c in &mut c {
+        *c *= 10.0 / (hi - lo);
+    }
+    // The Bezier point i is the polynomial's blossom at i times 1/2 and 5 - i times -1/2: each t^m gives
+    // the mean of the products of m of them.
+    let points = core::array::from_fn(|i| {
+        let mut sums = vec![1.0];
+        for j in 0..5 {
+            let t = if j < i { 0.5 } else { -0.5 };
+            let more = core::iter::once(0.0).chain(sums.iter().map(|s| s * t));
+            let same = sums.iter().copied().chain([0.0]);
+            sums = more.zip(same).map(|(a, b)| a + b).collect();
+        }
+        let choose = [1.0, 5.0, 10.0, 10.0, 5.0, 1.0];
+        (0..6).map(|m| c[m] * sums[m] / choose[m]).sum()
+    });
+    (points, move |t| poly(&c, t))
+}
+
+/// The body lofted from a section whose side goes to y = -10 to one where it goes to 10, x the same.
+fn folded_twice(x: [f64; 6]) -> Result<Brep, MakeError> {
+    let sections = [(0.0, -10.0), (10.0, 10.0)].map(|(z, y)| {
+        let whole = section(z, y, 0.0, 0, false);
+        let mut sides = whole.segments.clone();
+        let points: Vec<Point2> = (x.iter().zip(0_u32..))
+            .map(|(&x, i)| Point2::new(x, y * f64::from(i) / 5.0))
+            .collect();
+        sides[0] = Segment::Bezier(Bezier::new(&points).unwrap());
+        Section::new(whole.frame, sides)
+    });
+    let corner = |segment| {
+        let fraction = 0.0;
+        vec![SectionPoint { segment, fraction }; 2]
+    };
+    let how = Loft::new().with_connectors((0..5).map(corner).collect());
+    let doc = Document::default();
+    loft(&sections, &how, &mut PlainCx::new().cx(&doc)).map(|m| m.body)
+}
+
+/// A wall that folds twice, each time thinner than the resolution. In the slice halfway up, the line
+/// y = 0, x runs back twice, and one loop may take in both folds: what counts is how far all of the
+/// wall runs back. (Two folds 7.34e-6 deep with one loop 1.306e-5 wide were built, with no finding.)
+#[test]
+fn two_folds_of_a_wall_share_one_resolution() {
+    let near = |b: f64| [-b, -0.01, 0.01, b];
+    // Each about one of the 33 samples, 3 / 16 to either side of the middle.
+    let apart = |w: f64| [-0.1875 - w, -0.1875 + w, 0.1875 - w, 0.1875 + w];
+    // The second fold lies between two samples, and none sees it.
+    let unseen = [-0.1895, -0.1855, 0.192, 0.212];
+    for (turns, built) in [
+        (near(0.035), true),
+        (near(0.039), false),
+        (near(0.042), false),
+        (apart(0.0021), true),
+        (apart(0.0030), false),
+        (unseen, false),
+    ] {
+        let (points, x) = twice_back(turns);
+        let deep = [x(turns[0]) - x(turns[1]), x(turns[2]) - x(turns[3])];
+        assert!(deep.iter().all(|&d| d > 1e-6), "{turns:?}: {deep:?}");
+        assert_eq!(deep[0] + deep[1] < 1e-5, built, "{turns:?}: {deep:?}");
+        match folded_twice(points) {
+            Ok(body) if built => {
+                assert_eq!(body.faces().count(), 7);
+                let doc = Document::default();
+                let mut cx = PlainCx::new();
+                let found = scx_check::check(&body, &mut cx.cx(&doc), Scope::Full).unwrap();
+                assert!(found.list.is_empty(), "{turns:?}: {found:?}");
+            }
+            Err(MakeError::Loft(LoftError::Refused(LoftRefusal::WallsFold { .. }))) if !built => {}
+            got => panic!("{turns:?}: {:?}", got.map(|b| b.faces().count())),
+        }
+    }
+    // The case the rule was found wanting on, by its control points.
+    let (points, _) = twice_back(near(0.039));
+    let found = [
+        0.0,
+        10.043599962402688,
+        -0.06549834985012648,
+        10.065498349850127,
+        -0.0435999624026886,
+        10.0,
+    ];
+    for (a, b) in points.iter().zip(found) {
+        assert!((a - b).abs() < 1e-12, "{points:?}");
+    }
+}
+
 #[test]
 fn a_fold_no_deeper_than_the_resolution_is_built() {
     for b in [1e-9, 1e-7, 1e-6, 5.0e-6, 9.0e-6, 9.99e-6] {
