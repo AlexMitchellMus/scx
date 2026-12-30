@@ -459,9 +459,10 @@ pub enum BooleanUnsupported {
         /// The faces.
         faces: [FaceId; 2],
     },
-    /// A difference whose result has an edge known too loosely (PF12521): to a thousand times the resolution or more, or
-    /// so that another edge of its faces lies along it. The full check would find that body faulty. Asked only
-    /// where a crossing within the resolution of a corner was left out. It is no fault of the operands.
+    /// A difference whose result has an edge known too loosely (PF12521): to a thousand times the resolution or more,
+    /// which the full check finds faulty, or so that it may run along another edge of its faces, read at a few
+    /// places. Asked only where a crossing within the resolution of a corner was left out. It is no fault of the
+    /// operands.
     EdgeTooLoose {
         /// The middle of the edge.
         at: Point3,

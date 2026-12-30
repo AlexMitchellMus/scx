@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Brep, Edge, EdgeShape, FaceId, Vertex};
+use scx_brep::{Brep, Edge, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::frame::Frame;
@@ -396,12 +396,14 @@ pub(crate) fn fold(
     Ok(())
 }
 
-/// The refusal of `body`, built with crossings left out, where the full check would find it faulty for an edge known
-/// too loosely: recorded at the most an edge may be ([`MAX_ACCURACY_RATIO`]) or past it, or so far that another edge
-/// of its faces starts, ends or has its middle on it. Every edge recorded past the resolution is asked, whatever the
-/// operands' own are: a loose edge of theirs says nothing of the ones beside this one.
+/// The refusal of `body`, built with crossings left out, for an edge known too loosely: recorded at the most an edge
+/// may be ([`MAX_ACCURACY_RATIO`]) or past it, which the full check finds faulty, or so far that it may run along
+/// another edge of its faces ([`runs_along`]). The second is cautious: it reads the run at a few places. Every edge
+/// recorded past the resolution is asked, whatever the operands' own are: a loose edge of theirs says nothing of the
+/// ones beside this one.
 // perf: a unit for up to 64 edges, then for each edge recorded past the resolution a unit for up to 64 uses of its
-// faces and three feet for each edge there, a unit a span on a spline.
+// faces, and for each edge there four feet, and three to six more where a run joins two ends; a unit a span on a
+// spline.
 fn too_loose(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Option<Loose>, BooleanError> {
     let mut looks = Looks {
         left: 0,
@@ -428,22 +430,14 @@ fn too_loose(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Option<Loo
     Ok(None)
 }
 
-/// Whether another edge of a face of `e` starts, ends or has its middle within `accuracy` of `e`, but at a corner the
-/// two share. A middle no farther than ten times that from an end of `e` says nothing: the full check calls no
-/// shorter run an overlap.
+/// Whether another edge of a face of `e`, recorded to `accuracy`, may run along it ([`runs_along`]).
 fn runs_beside(
     body: &Brep,
     e: Edge<'_>,
     accuracy: f64,
     looks: &mut Looks<'_>,
 ) -> Result<bool, BooleanError> {
-    let ends = e.ends();
-    let near_end = |p: Point3| {
-        (ends.iter().filter_map(|v| body.vertex(*v)))
-            .any(|v| v.point().distance(p) <= 10.0 * accuracy)
-    };
     let mut asked = BTreeSet::from([e.id()]);
-    let mut corners = BTreeSet::from(ends);
     for f in e.fins() {
         looks.take(1)?;
         let Some(face) = body.face(f.face) else {
@@ -455,25 +449,135 @@ fn runs_beside(
             if !asked.insert(beside.id()) {
                 continue;
             }
-            let starts = (beside.ends().into_iter())
-                .filter(|v| corners.insert(*v))
-                .filter_map(|v| body.vertex(v))
-                .map(Vertex::point);
-            let middle = match beside.shape() {
-                EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
-                EdgeShape::Collapsed => None,
-            };
-            for p in starts.chain(middle.filter(|p| !near_end(*p))) {
-                looks.take(1)?;
-                let foot =
-                    edge_foot_by_span(e, Side::A, p, accuracy, &mut *looks.budget, looks.stop)?;
-                if foot.is_some_and(|f| f.distance <= accuracy) {
-                    return Ok(true);
-                }
+            // the wider record of the two, as the full check reads them
+            let own = recorded(beside.accuracy()).map_or(0.0, |a| a.length().mm());
+            if runs_along([e, beside], accuracy.max(own), looks)? {
+                return Ok(true);
             }
         }
     }
     Ok(false)
+}
+
+/// An overlap is longer than this many times what its edges lie within, as in the full check.
+const LONG: f64 = 10.0;
+
+/// A place where an end of one of two edges is on the other: the parameter on each, and whether both end there, at a
+/// corner they share.
+type Mark = ([f64; 2], bool);
+
+/// Whether the two edges `pair` may lie along each other within `same` over more than [`LONG`] times that: a run
+/// from an end of either to another end, each within `same` of the other edge, and the run too at three places of
+/// it. The full check asks no less of an overlap, and proves the whole run and what follows past its ends besides:
+/// so this holds wherever it finds one, and may where it finds none. A corner the two share is one end of a run like
+/// any other; between two such corners the full check finds no fault for sure, and nothing is said.
+fn runs_along(pair: [Edge<'_>; 2], same: f64, looks: &mut Looks<'_>) -> Result<bool, BooleanError> {
+    let [a, b] = pair;
+    let (Some(ta), Some(tb)) = (limits(a), limits(b)) else {
+        return Ok(false);
+    };
+    let mut marks: Vec<Mark> = Vec::new();
+    let joint = |v: usize, w: usize| a.ends().get(v) == b.ends().get(w);
+    for (v, t) in ta.into_iter().enumerate() {
+        for (w, s) in tb.into_iter().enumerate() {
+            if joint(v, w) {
+                marks.push(([t, s], true));
+            }
+        }
+    }
+    for (v, t) in ta.into_iter().enumerate() {
+        if !(joint(v, 0) || joint(v, 1))
+            && let Some(s) = place(b, a, t, same, looks)?
+        {
+            marks.push(([t, s], false));
+        }
+    }
+    for (w, s) in tb.into_iter().enumerate() {
+        if !(joint(0, w) || joint(1, w))
+            && let Some(t) = place(a, b, s, same, looks)?
+        {
+            marks.push(([t, s], false));
+        }
+    }
+    // the furthest two apart along the one, then along the other (where the first is closed)
+    let by_a = |x: &&Mark, y: &&Mark| x.0[0].total_cmp(&y.0[0]);
+    let by_b = |x: &&Mark, y: &&Mark| x.0[1].total_cmp(&y.0[1]);
+    let first = marks.iter().min_by(by_a).zip(marks.iter().max_by(by_a));
+    let second = marks.iter().min_by(by_b).zip(marks.iter().max_by(by_b));
+    for ((on, other), run) in [((a, b), first), ((b, a), second)] {
+        let Some((from, to)) = run else {
+            continue;
+        };
+        let [lo, hi] = [from, to].map(|m| if on.id() == a.id() { m.0[0] } else { m.0[1] });
+        if !(from.1 && to.1) && lies_along(on, other, [lo, hi], same, looks)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `on` over `[lo, hi]` is longer than [`LONG`] times `same`, and within `same` of `other` in the middle and
+/// an eighth from each end.
+fn lies_along(
+    on: Edge<'_>,
+    other: Edge<'_>,
+    [lo, hi]: [f64; 2],
+    same: f64,
+    looks: &mut Looks<'_>,
+) -> Result<bool, BooleanError> {
+    let EdgeShape::Curve { curve, .. } = on.shape() else {
+        return Ok(false);
+    };
+    let at = |k: u32| lo + (hi - lo) * (f64::from(k) / 8.0);
+    looks.take(8)?;
+    let length: f64 = (0..8)
+        .map(|k| curve.point(at(k)).distance(curve.point(at(k + 1))))
+        .sum();
+    if length <= LONG * same {
+        return Ok(false);
+    }
+    for k in [4, 1, 7] {
+        if place(other, on, at(k), same, looks)?.is_none() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The two ends of the interval of `e`; `None` where it has no curve.
+fn limits(e: Edge<'_>) -> Option<[f64; 2]> {
+    match e.shape() {
+        EdgeShape::Curve { interval, .. } => Some([interval.min(), interval.max()]),
+        EdgeShape::Collapsed => None,
+    }
+}
+
+/// Where on `e` the point of `from` at `t` is within `same` of it: its foot, else the nearer end, which no foot
+/// stands for ([`edge_foot_by_span`]); `None` where it is not.
+fn place(
+    e: Edge<'_>,
+    from: Edge<'_>,
+    t: f64,
+    same: f64,
+    looks: &mut Looks<'_>,
+) -> Result<Option<f64>, BooleanError> {
+    let (EdgeShape::Curve { curve, .. }, EdgeShape::Curve { curve: own, .. }) =
+        (from.shape(), e.shape())
+    else {
+        return Ok(None);
+    };
+    looks.take(1)?;
+    let p = curve.point(t);
+    let foot = edge_foot_by_span(e, Side::A, p, same, &mut *looks.budget, looks.stop)?;
+    if let Some(f) = foot.filter(|f| f.distance <= same) {
+        return Ok(Some(f.t));
+    }
+    let ends = limits(e).into_iter().flatten();
+    Ok(ends
+        .map(|s| (s, own.point(s).distance(p)))
+        .filter(|(_, d)| *d <= same)
+        .min_by(|x, y| x.1.total_cmp(&y.1))
+        .map(|(s, _)| s))
 }
 
 /// An edge of a result known too loosely: its middle, and what it is recorded to.
@@ -525,8 +629,9 @@ mod tests {
     use std::sync::Arc;
 
     use scx_brep::op::PlainCx;
-    use scx_brep::{Brep, Document, FaceId};
-    use scx_check::{Scope, check};
+    use scx_brep::{Brep, Document, EdgeShape, FaceId, Vertex};
+    use scx_check::{Finding, Scope, check};
+    use scx_curve::Curve;
     use scx_num::budget::{Budget, Stop};
     use scx_num::cert::{Basis, Recorded};
     use scx_num::error::ErrorKind;
@@ -534,6 +639,7 @@ mod tests {
     use scx_num::units::{Accuracy, Length};
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
     use super::{Looks, Loose, Spot, dangling, guard, too_loose, way};
@@ -737,8 +843,8 @@ mod tests {
 
     const X_EDGE: [[f64; 3]; 2] = [[0.0; 3], [1.0, 0.0, 0.0]];
 
-    /// The guard names the edge it finds and agrees with the full check: a block 0.001 deep whose edge is known to 0.002
-    /// has another along it, one 1 deep has none, and past a thousand resolutions the edge alone is enough.
+    /// The guard names the edge it finds and agrees with the full check: a block 0.001 deep whose edge is known to
+    /// 0.002 has another along it, one 1 deep has none, and past a thousand resolutions the edge alone is enough.
     #[test]
     fn an_edge_known_too_loosely_is_found_as_the_full_check_finds_it() {
         for (body, acc, found) in [
@@ -760,6 +866,97 @@ mod tests {
             assert_eq!(guard(false, &body, &mut budget, &stop), Ok(()));
             assert_eq!(guard(true, &body, &mut budget, &stop).is_err(), found);
         }
+    }
+
+    /// Whether the full check finds an edge along another on `body`, and whether the guard finds one.
+    fn along(body: &Brep) -> [bool; 2] {
+        let doc = Document::default();
+        let full = check(body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        let overlaps = |f: &Finding| matches!(f, Finding::EdgesOverlap { .. });
+        let found = too_loose(body, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        [full.list.iter().any(overlaps), found.is_some()]
+    }
+
+    /// A flat prism whose edge of length `l`, known to 0.002, is beside one longer by `e` at either end, `deep` off:
+    /// the longer one's ends are past the shorter's, whose own are on the longer. The run is the shorter edge whole,
+    /// told from ten times 0.002 on, however near its middle is to an end. The longer edge known as loosely is the
+    /// same.
+    #[test]
+    fn an_edge_along_a_longer_one_is_found_by_the_length_of_the_run() {
+        let flat =
+            |l: f64, e: f64, deep: f64| prism(&[[0.0, 0.0], [l, 0.0], [l + e, deep], [-e, deep]]);
+        for e in [0.0021, 0.003, 0.005] {
+            for (l, runs) in [
+                (0.019, false),
+                (0.021, true),
+                (0.030, true),
+                (0.039, true),
+                (0.041, true),
+                (1.0, true),
+            ] {
+                let body = flat(l, e, 0.001);
+                let short = [[0.0; 3], [l, 0.0, 0.0]];
+                let long = [[-e, 0.001, 0.0], [l + e, 0.001, 0.0]];
+                for edge in [short, long] {
+                    assert_eq!(
+                        along(&known(&body, edge, 2e-3)),
+                        [runs; 2],
+                        "{l} {e} {edge:?}"
+                    );
+                }
+            }
+        }
+        let apart = known(&flat(1.0, 0.1, 0.0021), X_EDGE, 2e-3);
+        assert_eq!(along(&apart), [false; 2]);
+    }
+
+    /// Longer at one end only, so that the longer edge's middle is not over the run at all.
+    #[test]
+    fn a_run_is_found_where_the_longer_edge_has_its_middle_elsewhere() {
+        let body = prism(&[
+            [0.0, 0.0],
+            [0.03, 0.0],
+            [0.03, -1.0],
+            [1.0, -1.0],
+            [1.0, 1e-3],
+            [-3e-3, 1e-3],
+        ]);
+        let edge = [[0.0; 3], [0.03, 0.0, 0.0]];
+        assert_eq!(along(&known(&body, edge, 2e-3)), [true; 2]);
+    }
+
+    /// Two edges that leave a corner they share at a small angle are within any allowance over some length, and are no
+    /// run: nothing ends on the other but that corner.
+    #[test]
+    fn edges_that_part_from_a_corner_they_share_are_no_run() {
+        let wedge = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 0.01]]);
+        assert_eq!(along(&known(&wedge, X_EDGE, 2e-3)), [false; 2]);
+        // the other side ends on the edge: a spike
+        let spike = prism(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.5, 1e-3]]);
+        assert!(along(&known(&spike, X_EDGE, 2e-3))[1]);
+    }
+
+    /// A spline edge with another along the whole of it: every foot is beside an end of its own or within it.
+    #[test]
+    fn a_run_along_the_whole_of_a_spline_is_found() {
+        let flat = known(&block(1e-3), X_EDGE, 2e-3);
+        let edge = flat.edges().find(|e| e.accuracy().is_some()).unwrap();
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            panic!("the edge has a curve");
+        };
+        let (ends, id, interval) = ([edge.start(), edge.end()], edge.id(), *interval);
+        let [p, q] = ends.map(Vertex::point);
+        let (lo, hi) = (interval.min(), interval.max());
+        let knots = KnotVector::new(2, vec![lo, lo, lo, hi, hi, hi]).unwrap();
+        let points = [p, Point3::midpoint(p, q), q].map(|p| [p.x, p.y, p.z]);
+        let spline = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+        let mut d = flat.edit();
+        d.edge_mut(id).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(spline)),
+            interval,
+        };
+        let body = d.finish(&Document::default()).unwrap().0;
+        assert_eq!(along(&body), [true; 2]);
     }
 
     /// The guard pays for each use before it looks at it and hears the stop, on a face of many sides. One edge at the
