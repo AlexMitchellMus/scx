@@ -226,6 +226,7 @@ mod g2_boss_rim;
 mod g2_corner_insert;
 mod g2_corner_truth;
 mod g2_hook;
+mod g2_mixed_everything;
 mod g2_perf_bench;
 mod g2_pocket_floor;
 mod g2_rolling_ball;

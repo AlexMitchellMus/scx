@@ -117,32 +117,55 @@ fn snap(h: &mut [f64; 4], face: &FacePlane) {
     h[2] -= g * face.normal.z;
 }
 
-/// Returns whether every side's end section has `cols` columns lying on both adjacent face
-/// planes within `tolerance`.
-fn sections_have_face_cols(sides: &[FillSide], cols: usize, tolerance: f64) -> bool {
-    sides
-        .iter()
-        .zip(sides.iter().cycle().skip(1))
-        .all(|(side, next)| {
-            let Some(q) = side.section.len().checked_sub(1) else {
-                return false;
-            };
-            if q + 1 < 2 * cols {
-                return false;
-            }
-            for (k, face) in [&side.face, &next.face].into_iter().enumerate() {
-                for c in 0..cols {
+/// Returns the highest plane-contact column count (`4`, `3`, or `2`) satisfied by a single
+/// side's end section on BOTH adjacent face planes.
+///
+/// Degree-7 G2 sections carry 3 (or 4) columns on each plane; degree-2 exact circular arcs
+/// `[p0, w*m, p2]` share their middle control point `m` on both planes and carry 2 columns
+/// on each plane.
+fn side_face_cols(side: &FillSide, next: &FillSide, tolerance: f64) -> usize {
+    let Some(q) = side.section.len().checked_sub(1) else {
+        return 0;
+    };
+    for cols in (2..=4).rev() {
+        let min_len = if cols == 2 { 3 } else { 2 * cols };
+        if q + 1 < min_len {
+            continue;
+        }
+        let ok = [&side.face, &next.face]
+            .into_iter()
+            .enumerate()
+            .all(|(k, face)| {
+                (0..cols).all(|c| {
                     let col = if k == 0 { c } else { q - c };
-                    let Some(h) = side.section.get(col) else {
-                        return false;
-                    };
-                    if offset(h, face).abs() > tolerance * h[3].abs().max(1.0) {
-                        return false;
-                    }
-                }
-            }
-            true
-        })
+                    side.section
+                        .get(col)
+                        .is_some_and(|h| offset(h, face).abs() <= tolerance * h[3].abs().max(1.0))
+                })
+            });
+        if ok {
+            return cols;
+        }
+    }
+    0
+}
+
+/// Projects `h` onto the intersection of two non-parallel planes (used for the shared apex
+/// control point `col == 1` of a degree-2 circular arc on oblique corners).
+fn snap_two_planes(h: &mut [f64; 4], f0: &FacePlane, f1: &FacePlane) {
+    let g0 = offset(h, f0);
+    let g1 = offset(h, f1);
+    let d = f0.normal.dot(f1.normal);
+    let det = 1.0 - d * d;
+    if det > 1.0e-12 {
+        let a0 = (g0 - d * g1) / det;
+        let a1 = (g1 - d * g0) / det;
+        h[0] -= a0 * f0.normal.x + a1 * f1.normal.x;
+        h[1] -= a0 * f0.normal.y + a1 * f1.normal.y;
+        h[2] -= a0 * f0.normal.z + a1 * f1.normal.z;
+    } else {
+        snap(h, f0);
+    }
 }
 
 /// Univariate Bernstein polynomial helpers (all on `[0, 1]`).
@@ -596,7 +619,11 @@ fn build_round(
                 if offset(pt, face).abs() > tolerance * w0.abs().max(1.0) {
                     return Err(refuse(PlanarFillRefusal::RoundOffFaces));
                 }
-                snap(pt, face);
+                if face_cols == 2 && c == 1 && col == q - col {
+                    snap_two_planes(pt, faces[0], faces[1]);
+                } else {
+                    snap(pt, face);
+                }
             }
         }
     }
@@ -621,25 +648,42 @@ pub(crate) fn star_fill_g2(
         return super::mvs::mvs_fill_g2(sides, tolerance, work);
     }
     let is_mixed = certify::axis(sides).is_none();
-    let has_g3 = sections_have_face_cols(sides, 4, tolerance);
+    let round_fc: Vec<usize> = sides
+        .iter()
+        .zip(sides.iter().cycle().skip(1))
+        .map(|(side, next)| side_face_cols(side, next, tolerance))
+        .collect();
+    let min_fc = round_fc.iter().copied().min().unwrap_or(0);
+    let has_g3 = min_fc >= 4;
+    let mixed_with_circle = min_fc == 2;
 
     if is_mixed {
         // Mixed-convexity corners: try bending-dominated MVS smoothing with Fusion's spring
-        // alpha first, then minimum-bending alpha, using face_cols=4 when available else 3.
+        // alpha first, then minimum-bending alpha, using face_cols=4 when available else 3
+        // (each round caps itself at its own `round_fc[m]`, so G1 circles use 2).
         let face_cols = if has_g3 { 4 } else { 3 };
         let mut last = Err(refuse(PlanarFillRefusal::NoInteriorMap));
-        for &(alpha, fc, w2, w3) in &[
-            (ALPHA_FUSION, face_cols, MIXED_W2, MIXED_W3),
-            (ALPHA_MIN_BEND, face_cols, MIXED_W2, MIXED_W3),
-            (ALPHA_MIN_BEND, 3, MIXED_W2, MIXED_W3),
-            (ALPHA_FUSION, 3, MIXED_W2, 0.005),
+        for &(alpha, fc, w2, w3, s_q_reg) in &[
+            (ALPHA_FUSION, face_cols, MIXED_W2, MIXED_W3, 0.03),
+            (ALPHA_MIN_BEND, face_cols, MIXED_W2, MIXED_W3, 0.03),
+            (ALPHA_MIN_BEND, 3, MIXED_W2, MIXED_W3, 0.03),
+            (ALPHA_FUSION, 3, MIXED_W2, 0.005, 0.03),
+            // Stronger discrete control-net stabilizer when asymmetric radii or mixed G1+G2
+            // rounds cause a high-degree Bernstein row to wiggle backward despite a smooth surface.
+            (ALPHA_MIN_BEND, 3, MIXED_W2, 0.0, 0.15),
+            (ALPHA_FUSION, 3, MIXED_W2, 0.0, 0.25),
+            (ALPHA_MIN_BEND, 3, MIXED_W2, 0.0, 0.6),
+            (ALPHA_TIGHT, 3, MIXED_W2, 0.0, 0.6),
         ] {
-            match star_fill_g2_one(sides, tolerance, work, alpha, fc, w2, w3, false) {
+            match star_fill_g2_one(
+                sides, &round_fc, tolerance, work, alpha, fc, w2, w3, s_q_reg, false, false,
+            ) {
                 Err(FillError::Planar(
-                    PlanarFillRefusal::NetTurnsBack
+                    why @ (PlanarFillRefusal::NetTurnsBack
                     | PlanarFillRefusal::MayFold
-                    | PlanarFillRefusal::NoInteriorMap,
+                    | PlanarFillRefusal::NoInteriorMap),
                 )) => {
+                    last = Err(refuse(why));
                     continue;
                 }
                 other => {
@@ -652,29 +696,59 @@ pub(crate) fn star_fill_g2(
     }
 
     // One-convexity corners: try certified fills preferring smooth highlight + minimal alpha.
+    // The original `(fc=4, s_q_reg=0.12, refine_qp=false)` candidates run first so existing
+    // equal-radius G2 corners remain bit-for-bit identical; adaptive fine-grid refinement and
+    // exact-G2 (`fc=3`) / stronger-stabilizer candidates run only if those do not certify.
     let mut fallback: Option<PlanarFill> = None;
-    let candidates: &[(f64, usize, f64, f64)] = if has_g3 {
+    let candidates: &[(f64, usize, f64, f64, f64, bool)] = if has_g3 {
         &[
-            (ALPHA_MIN_BEND, 4, 1.0, 0.0),
-            (ALPHA_TIGHT, 4, 1.0, 0.0),
-            (0.47, 4, 1.0, 0.0),
-            (0.50, 4, 1.0, 0.0),
-            (ALPHA_FUSION, 4, 1.0, 0.0),
-            (ALPHA_MIN_BEND, 4, CONVEX_W2, CONVEX_W3),
-            (ALPHA_TIGHT, 4, CONVEX_W2, CONVEX_W3),
-            (ALPHA_FUSION, 4, CONVEX_W2, CONVEX_W3),
+            (ALPHA_MIN_BEND, 4, 1.0, 0.0, 0.12, false),
+            (ALPHA_TIGHT, 4, 1.0, 0.0, 0.12, false),
+            (0.47, 4, 1.0, 0.0, 0.12, false),
+            (0.50, 4, 1.0, 0.0, 0.12, false),
+            (ALPHA_FUSION, 4, 1.0, 0.0, 0.12, false),
+            (ALPHA_MIN_BEND, 4, CONVEX_W2, CONVEX_W3, 0.12, false),
+            (ALPHA_TIGHT, 4, CONVEX_W2, CONVEX_W3, 0.12, false),
+            (ALPHA_FUSION, 4, CONVEX_W2, CONVEX_W3, 0.12, false),
+            // Stronger control-net stabilizer + adaptive fine-grid QP when unequal radii
+            // certify convexity with slight Bernstein wiggle under `s_q_reg = 0.12`.
+            (ALPHA_FUSION, 4, CONVEX_W2, CONVEX_W3, 0.5, true),
+            (ALPHA_MIN_BEND, 4, CONVEX_W2, CONVEX_W3, 0.5, true),
+            // Exact G2 (3 plane cols) fallback when O(v^4) plane matching over-constrains
+            // strongly asymmetric unequal-radius corners (e.g. 1:3 or 4-edge unequal).
+            (ALPHA_MIN_BEND, 3, CONVEX_W2, CONVEX_W3, 0.25, true),
+            (ALPHA_FUSION, 3, CONVEX_W2, CONVEX_W3, 0.25, true),
+            (ALPHA_MIN_BEND, 3, CONVEX_W2, 0.0, 0.5, true),
+            (ALPHA_FUSION, 3, CONVEX_W2, 0.0, 0.5, true),
+            (ALPHA_TIGHT, 3, CONVEX_W2, 0.0, 0.5, true),
+        ]
+    } else if mixed_with_circle {
+        // Mixed G1+G2: allow G2 halves to keep O(v^3) (3 cols) or O(v^4) (4 cols) contact
+        // while circular rounds keep exact G1 (2 cols) contact on their adjacent planes.
+        &[
+            (ALPHA_MIN_BEND, 3, CONVEX_W2, CONVEX_W3, 0.12, true),
+            (ALPHA_FUSION, 3, CONVEX_W2, CONVEX_W3, 0.12, true),
+            (ALPHA_TIGHT, 3, CONVEX_W2, CONVEX_W3, 0.12, true),
+            (ALPHA_MIN_BEND, 3, CONVEX_W2, 0.0, 0.5, true),
+            (ALPHA_FUSION, 3, CONVEX_W2, 0.0, 0.5, true),
+            (ALPHA_TIGHT, 3, CONVEX_W2, 0.0, 0.5, true),
+            (ALPHA_MIN_BEND, 4, CONVEX_W2, CONVEX_W3, 0.25, true),
+            (ALPHA_TIGHT, 4, CONVEX_W2, CONVEX_W3, 0.25, true),
         ]
     } else {
         &[
-            (ALPHA_MIN_BEND, 3, CONVEX_W2, CONVEX_W3),
-            (ALPHA_FUSION, 3, CONVEX_W2, CONVEX_W3),
-            (ALPHA_TIGHT, 3, CONVEX_W2, CONVEX_W3),
+            (ALPHA_MIN_BEND, 3, CONVEX_W2, CONVEX_W3, 0.12, false),
+            (ALPHA_FUSION, 3, CONVEX_W2, CONVEX_W3, 0.12, false),
+            (ALPHA_TIGHT, 3, CONVEX_W2, CONVEX_W3, 0.12, false),
+            (ALPHA_MIN_BEND, 3, CONVEX_W2, 0.0, 0.5, true),
         ]
     };
 
     let mut last_err = PlanarFillRefusal::NoInteriorMap;
-    for &(alpha, fc, w2, w3) in candidates {
-        match star_fill_g2_one(sides, tolerance, work, alpha, fc, w2, w3, true) {
+    for &(alpha, fc, w2, w3, s_q_reg, refine_qp) in candidates {
+        match star_fill_g2_one(
+            sides, &round_fc, tolerance, work, alpha, fc, w2, w3, s_q_reg, refine_qp, true,
+        ) {
             Ok(fill) if fill.shaped => return Ok(fill),
             Ok(fill) => {
                 if fallback.is_none() {
@@ -693,17 +767,21 @@ pub(crate) fn star_fill_g2(
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn star_fill_g2_one(
     sides: &[FillSide],
+    round_fc: &[usize],
     tolerance: f64,
     work: &mut Work<'_>,
     alpha: f64,
     face_cols: usize,
     w2: f64,
     w3: f64,
+    s_q_reg: f64,
+    refine_qp: bool,
     check_convex: bool,
 ) -> Result<PlanarFill, FillError> {
     let n = sides.len();
     let m2 = 2 * n;
     work.unit()?;
+    let eff_fc: Vec<usize> = (0..n).map(|m| round_fc[m].min(face_cols).max(2)).collect();
 
     let q_max = sides
         .iter()
@@ -751,7 +829,8 @@ fn star_fill_g2_one(
     let shifted_rounds: Vec<RoundData> = shifted
         .iter()
         .zip(shifted.iter().cycle().skip(1))
-        .map(|(side, next)| build_round(side, [&side.face, &next.face], face_cols, tolerance))
+        .enumerate()
+        .map(|(m, (side, next))| build_round(side, [&side.face, &next.face], eff_fc[m], tolerance))
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut sum_len = 0.0_f64;
@@ -786,7 +865,8 @@ fn star_fill_g2_one(
     let rounds: Vec<RoundData> = local
         .iter()
         .zip(local.iter().cycle().skip(1))
-        .map(|(side, next)| build_round(side, [&side.face, &next.face], face_cols, tol_local))
+        .enumerate()
+        .map(|(m, (side, next))| build_round(side, [&side.face, &next.face], eff_fc[m], tol_local))
         .collect::<Result<Vec<_>, _>>()?;
 
     // 2. Canonical regular 2n-gon chart constants.
@@ -1592,7 +1672,6 @@ fn star_fill_g2_one(
         }
     }
     // Suppress degree-D Bernstein (-1)^{i+j} checkerboard modes in the 3D control net too.
-    let s_q_reg = if check_convex { 0.12 } else { 0.03 };
     for k in 0..m2 {
         for i in 0..=deg - 2 {
             for j in 0..=deg {
@@ -1720,11 +1799,15 @@ fn star_fill_g2_one(
         let even_k = 2 * m_prev;
         let odd_k = 2 * m_prev + 1;
         let face = &at(&local, f)?.face;
-        for off in 1..face_cols {
+        let fc_e = eff_fc[m_prev];
+        let fc_o = eff_fc[f];
+        for off in 1..fc_e {
             let j_plane = deg - off;
             for i in 0..=deg {
                 push_plane_row(q_idx(even_k, i, j_plane), face);
             }
+        }
+        for off in 1..fc_o {
             let i_plane = deg - off;
             for j in 0..=deg {
                 push_plane_row(q_idx(odd_k, i_plane, j), face);
@@ -1792,7 +1875,7 @@ fn star_fill_g2_one(
             let f1n = local[(m + 1) % n].face.normal;
             let even_k = 2 * m;
             let odd_k = (2 * m + m2 - 1) % m2;
-            let max_t = deg.saturating_sub(face_cols);
+            let max_t = deg.saturating_sub(eff_fc[m]);
             for step_in in (0..=deg - 3).rev() {
                 for tt in 0..=max_t {
                     let s_even = 0.5 + 0.5 * (tt as f64) / (deg as f64);
@@ -1928,10 +2011,12 @@ fn star_fill_g2_one(
             let even_k = 2 * m_prev;
             let odd_k = 2 * m_prev + 1;
             let face = &local[f].face;
-            for off in 0..face_cols {
+            for off in 0..eff_fc[m_prev] {
                 for i in 0..=deg {
                     snap(&mut out[even_k].pts[i * dp1 + (deg - off)], face);
                 }
+            }
+            for off in 0..eff_fc[f] {
                 for j in 0..=deg {
                     snap(&mut out[odd_k].pts[(deg - off) * dp1 + j], face);
                 }
@@ -1962,7 +2047,8 @@ fn star_fill_g2_one(
                 }
                 plane_sides[2 * k + 1] = true;
             }
-            certify::certified_convex(&oriented, &plane_sides, e, w_ctx)
+            let ok = certify::certified_convex(&oriented, &plane_sides, e, w_ctx)?;
+            Ok(ok)
         };
 
     let mut x_xyz: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
@@ -2006,7 +2092,7 @@ fn star_fill_g2_one(
         let even_k = 2 * m_prev;
         let odd_k = 2 * m_prev + 1;
         let face = &at(&local, f)?.face;
-        for off in 0..face_cols {
+        for off in 0..eff_fc[m_prev] {
             for i in 0..=deg {
                 let h = &mut nets[even_k].pts[i * dp1 + (deg - off)];
                 if offset(h, face).abs() > tol_local * h[3].abs().max(1.0) {
@@ -2014,6 +2100,8 @@ fn star_fill_g2_one(
                 }
                 snap(h, face);
             }
+        }
+        for off in 0..eff_fc[f] {
             for j in 0..=deg {
                 let h = &mut nets[odd_k].pts[(deg - off) * dp1 + j];
                 if offset(h, face).abs() > tol_local * h[3].abs().max(1.0) {
@@ -2039,7 +2127,7 @@ fn star_fill_g2_one(
 
     if check_convex
         && !shaped
-        && face_cols >= 4
+        && face_cols >= 3
         && let Some(e_axis) = certify::axis(&local)
     {
         // First run a single-shot exact ker(B)-projected dual QP using the exact rational
@@ -2048,7 +2136,6 @@ fn star_fill_g2_one(
         // rounds symmetrically across all 2n quads until `certify::certified_convex` proves K >= 0.
         let w_orig = w_sol.clone();
         let conv_flags = side_convexities(&local);
-        let off_row = deg - face_cols;
         let f_dists: Vec<(Vec3, f64)> = (0..n)
             .map(|f| {
                 let d_sign = if conv_flags[f].unwrap_or(true) {
@@ -2115,32 +2202,47 @@ fn star_fill_g2_one(
             }
         };
 
-        // Precompute Bernstein basis values/derivs on the symmetric 13x13 sampling grid.
-        const GRID: usize = 12;
-        let b_grid: Vec<(f64, Vec<f64>, Vec<f64>, Vec<f64>)> = (0..=GRID)
-            .map(|t| {
-                let s = (t as f64) / (GRID as f64);
-                (
-                    s,
-                    bern_val(deg, s),
-                    bern_deriv(deg, s, 1),
-                    bern_deriv(deg, s, 2),
-                )
-            })
-            .collect();
+        const GRID_COARSE: usize = 12;
+        const GRID_REFINE: usize = 16;
+        const GRID_FINE: usize = 32;
+        let base_grid = if refine_qp { GRID_REFINE } else { GRID_COARSE };
+        let max_rounds = if refine_qp { 24usize } else { 10usize };
+        let min_t_plane = if refine_qp { 0.02 } else { 0.06 };
+        let max_ineq = if refine_qp { 320usize } else { 260usize };
+        let build_bgrid = |g: usize| -> Vec<(f64, Vec<f64>, Vec<f64>, Vec<f64>)> {
+            (0..=g)
+                .map(|t| {
+                    let s = (t as f64) / (g as f64);
+                    (
+                        s,
+                        bern_val(deg, s),
+                        bern_deriv(deg, s, 1),
+                        bern_deriv(deg, s, 2),
+                    )
+                })
+                .collect()
+        };
+        let b_grid = build_bgrid(base_grid);
+        let b_fine = if refine_qp {
+            build_bgrid(GRID_FINE)
+        } else {
+            Vec::new()
+        };
 
         // Accumulate permanent `d_in(i_0, off_row) >= 2e-4` guards + active principal-curvature rows.
-        // Deduplicate by grid slot `(k, iu, iv)` so repeated rounds tighten the RHS instead of
+        // Deduplicate by slot `(k, iu, iv)` so repeated rounds tighten the RHS instead of
         // duplicating near-collinear rows in the Gram matrix (preserving exact symmetry to <1e-13).
+        let slot_dim = if refine_qp { GRID_FINE } else { base_grid };
         let mut p_c: Vec<Vec<f64>> = Vec::new();
         let mut d_vec: Vec<f64> = Vec::new();
-        let mut slot_of: Vec<Option<usize>> = vec![None; m2 * (GRID + 1) * (GRID + 1)];
-        let g_slot = |k: usize, iu: usize, iv: usize| (k * (GRID + 1) + iu) * (GRID + 1) + iv;
+        let mut slot_of: Vec<Option<usize>> = vec![None; m2 * (slot_dim + 1) * (slot_dim + 1)];
+        let g_slot =
+            |k: usize, iu: usize, iv: usize| (k * (slot_dim + 1) + iu) * (slot_dim + 1) + iv;
         for f in 0..n {
             let m_prev = (f + n - 1) % n;
             let (d_in, f_off) = f_dists[f];
-            let i0_e = q_idx(2 * m_prev, 0, off_row);
-            let i0_o = q_idx(2 * m_prev + 1, off_row, 0);
+            let i0_e = q_idx(2 * m_prev, 0, deg - eff_fc[m_prev]);
+            let i0_o = q_idx(2 * m_prev + 1, deg - eff_fc[f], 0);
             for idx in [i0_e, i0_o] {
                 push_q_row(
                     &[(idx, 1.0 / weights[idx])],
@@ -2154,21 +2256,27 @@ fn star_fill_g2_one(
         let mut best_try: Option<Vec<HomNet>> = None;
         let mut cur_nets = nets.clone();
         let margin_k = 0.005_f64;
+        let mut use_fine = false;
 
-        for round in 0..10usize {
+        for round in 0..max_rounds {
             let mut added = 0usize;
             let mut worst_k = f64::INFINITY;
+            let (active_g, active_b, stride): (usize, &[_], usize) = if use_fine {
+                (GRID_FINE, &b_fine, 1)
+            } else {
+                (base_grid, &b_grid, slot_dim / base_grid)
+            };
             // Collect violating (score, slot, terms, n_in, target) symmetrically per quad.
             let mut round_cands: Vec<(f64, usize, Vec<(usize, f64)>, Vec3, f64)> = Vec::new();
             for k in 0..m2 {
                 let is_even = k % 2 == 0;
                 let mut quad_cands: Vec<(f64, usize, Vec<(usize, f64)>, Vec3, f64)> = Vec::new();
-                for iu in 0..GRID {
-                    let (_u, bu0, bu1, bu2) = &b_grid[iu];
-                    for iv in 0..GRID {
-                        let (_v, bv0, bv1, bv2) = &b_grid[iv];
+                for iu in 0..active_g {
+                    let (_u, bu0, bu1, bu2) = &active_b[iu];
+                    for iv in 0..active_g {
+                        let (_v, bv0, bv1, bv2) = &active_b[iv];
                         let t_plane = if is_even { 1.0 - *_v } else { 1.0 - *_u };
-                        if t_plane < 0.06 {
+                        if t_plane < min_t_plane {
                             continue;
                         }
                         let (mut h00, mut hu, mut hv) = ([0.0; 4], [0.0; 4], [0.0; 4]);
@@ -2237,7 +2345,8 @@ fn star_fill_g2_one(
                         if k_min < worst_k {
                             worst_k = k_min;
                         }
-                        let target = margin_k * t_plane * t_plane * (1.0 + 0.25 * round as f64);
+                        let target =
+                            margin_k * t_plane * t_plane * (1.0 + 0.25 * round.min(12) as f64);
                         if k_min < target {
                             let (a11, a12, a22) =
                                 (l2 - k_min * e1, m2c - k_min * f1, n2 - k_min * g1);
@@ -2281,7 +2390,7 @@ fn star_fill_g2_one(
                             }
                             quad_cands.push((
                                 k_min - target,
-                                g_slot(k, iu, iv),
+                                g_slot(k, iu * stride, iv * stride),
                                 terms,
                                 n_in,
                                 target,
@@ -2301,12 +2410,15 @@ fn star_fill_g2_one(
                     }
                 }
             }
+            if refine_qp && !use_fine && worst_k >= -5.0e-5 {
+                use_fine = true;
+            }
             let new_count = round_cands
                 .iter()
                 .filter(|c| slot_of[c.1].is_none())
                 .count();
             // Never truncate mid-round across quads: preserve exact rotational/mirror symmetry.
-            if p_c.len() + new_count > 260 {
+            if p_c.len() + new_count > max_ineq {
                 break;
             }
             for (_, slot, terms, n_in, target) in round_cands {
@@ -2409,11 +2521,13 @@ fn star_fill_g2_one(
         let even_k = 2 * m_prev;
         let odd_k = 2 * m_prev + 1;
         let face = &at(sides, f)?.face;
-        for off in 0..face_cols {
+        for off in 0..eff_fc[m_prev] {
             for i in 0..=deg {
                 let h = &mut nets[even_k].pts[i * dp1 + (deg - off)];
                 snap(h, face);
             }
+        }
+        for off in 0..eff_fc[f] {
             for j in 0..=deg {
                 let h = &mut nets[odd_k].pts[(deg - off) * dp1 + j];
                 snap(h, face);
