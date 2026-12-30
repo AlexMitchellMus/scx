@@ -26,10 +26,13 @@
 //! free to take more there than the mouth's own: the sunk slot may meet another one from below, and an
 //! upright then be one edge with that slot's, which nobody picked. And neither takes less, for the route is
 //! left to the ordinary blend where anything else of the part is in the chamfers' way under the floor
-//! ([`Mouth::clear`]).
+//! ([`Mouth::about`]).
 //!
-//! Where a step gives nothing the ordinary blend answers, on what is left of the one allowance, and
-//! its refusal names the size.
+//! Where anything else of the part stands near the mouth, the body is then compared with what the same mouth's
+//! chamfers take of a part that has nothing else in it ([`compare`]), within the cut and beside it.
+//!
+//! Where a step gives nothing, or the comparison does not hold, the ordinary blend answers, on what is left of
+//! the one allowance, and its refusal names the size.
 //!
 //! The pin refuses such a chamfer (docs/12 `mouth-chamfer-past-the-slot-s-depth-refused`).
 
@@ -38,19 +41,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, Event, Report, settle};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, Origins, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, Face, FaceId, Operand, Origin, Origins, VertexId,
 };
 use scx_curve::Curve;
-use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
-use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 use scx_surface::{Surface, same_surface};
 
@@ -81,6 +80,12 @@ const STEEP: f64 = 0.8;
 /// line by no more than the resolution over the length it is used on ([`mouth`]).
 const SQUARE: f64 = 1.0e-9;
 
+/// How far a point of a face may stand off a plane it is taken to be on, in resolutions: the rounding of
+/// positions, and no step anyone could have drawn ([`Mouth::about`]).
+const ROUNDING: f64 = 1.0e-3;
+
+mod compare;
+
 /// A wall's plane in the floor's coordinates: a point on its foot and its unit normal out of the
 /// part.
 type Side = ([f64; 2], [f64; 2]);
@@ -104,6 +109,10 @@ pub(crate) struct Mouth {
     others: Vec<EdgeId>,
     /// The floor's own edges and vertices.
     bounds: Gone,
+    /// The floor and its walls.
+    own: BTreeSet<FaceId>,
+    /// The picked edges over the walls, each with the face over the wall.
+    tops: Vec<(EdgeId, FaceId)>,
     /// Of all picks, the ones over a wall lower than the chamfer is wide.
     past: Vec<EdgeId>,
     /// The least height of a picked edge over the floor.
@@ -367,6 +376,8 @@ fn mouth(
         size,
         named,
         floor,
+        own: walls.keys().copied().chain([f]).collect(),
+        tops: lines.iter().map(|o| (o.edge, o.top)).collect(),
         walls: walls.into_values().collect(),
         rim,
         past: past.map(|o| o.edge).collect(),
@@ -581,27 +592,33 @@ impl Mouth {
             .collect()
     }
 
-    /// Whether nothing of the part but the mouth is where its chamfers run under the floor: then the uprights and the
-    /// floor's rim run on there whole, and what both steps of [`steps`] take is what the mouth's chamfers take.
-    /// A hole or a groove across either would leave stock standing past it that no edge there is chamfered for.
+    /// What else of the part stands about the mouth. Nothing may be where its chamfers run under the floor: then the
+    /// uprights and the floor's rim run on there whole, and what both steps of [`steps`] take is what the mouth's
+    /// chamfers take. A hole or a groove across either would leave stock standing past it that no edge there is
+    /// chamfered for, millimetres of it however little the groove goes in.
     ///
-    /// The place is a slab one size deep under the floor, as far behind the walls as [`Self::behind`] says and
-    /// one size in from a flat side of the rim. A face is let into it that lies on the surface of such a side, or whose
-    /// plane has the whole part behind it: that one ends the chamfers and parts nothing. Any other is told by
-    /// its box, so one close to the place may be taken for one in it, and the ordinary blend answers. What reaches
-    /// in by no more than `near`, a little over the resolution and how far a box is grown, is not in it.
+    /// That place is a slab one size deep under the floor, as far behind the walls as [`Self::behind`] says and
+    /// one size in from a flat side of the rim, and its bounds are in it. Known faces are let into it by what they are, not
+    /// by how far they reach in: the floor and its walls, those on the surface of a side of the rim, and a plane
+    /// that has the whole part behind it, which ends the chamfers and parts nothing. Any other is told by its
+    /// ends or its box, so one close to the place may be taken for one in it, and the ordinary blend answers.
+    /// Only rounding is allowed for ([`ROUNDING`]): a face that ends on the floor's level is over the place, one
+    /// that goes under it by any more is in it.
+    ///
+    /// A face is near the mouth within one size more to the sides, from the sunk floor up, but for the floor, the walls and the faces beside the picks themselves and a plane with the
+    /// whole part behind it: a line drawn on such a face makes another face of it, which counts.
     ///
     /// # Errors
     ///
     /// A spent budget or a stop.
-    fn clear(
+    fn about(
         &self,
         body: &Brep,
         over: &Extent3d,
-        near: f64,
         left: &mut Budget,
         cx: &Cx<'_>,
-    ) -> Result<bool, InsertError> {
+    ) -> Result<About, InsertError> {
+        let near = ROUNDING * cx.doc.resolution().zone().mm();
         let behind = self.reach.map(|r| SPARE * (1.0 + r) * self.size);
         // a flat side by a point of it and its normal out of the part
         let mut sides: BTreeMap<FaceId, Option<(Point3, Vec3)>> = BTreeMap::new();
@@ -612,37 +629,65 @@ impl Mouth {
                 Some((mid, flat_out(body, side, mid)?))
             });
         }
+        let mut beside: BTreeSet<FaceId> = sides.keys().copied().collect();
+        pay(left, cx.stop, self.tops.len())?;
+        beside.extend(self.tops.iter().map(|t| t.1));
         let res = body.resolution();
+        let mut about = About::Bare;
         for f in body.faces() {
-            pay(left, cx.stop, 1 + self.walls.len() + sides.len())?;
-            let Some(corners) = f.bounding_box().map(|b| b.corners()) else {
-                return Ok(false);
+            pay(left, cx.stop, 1)?;
+            if self.own.contains(&f.id()) {
+                continue;
+            }
+            let Some(at) = held_by(f, left, cx)? else {
+                return Ok(About::InTheWay);
             };
-            let local = corners.map(|p| self.floor.to_local(p));
+            pay(
+                left,
+                cx.stop,
+                at.len() * (2 + self.walls.len() + sides.len()),
+            )?;
+            let local: Vec<Point3> = at.iter().map(|p| self.floor.to_local(*p)).collect();
             let least = |of: &dyn Fn(&Point3) -> f64, at: &[Point3]| {
                 at.iter().map(of).fold(f64::INFINITY, f64::min)
             };
-            let under =
-                least(&|p| p.z, &local) < -near && -least(&|p| -p.z, &local) > near - self.size;
-            let by_walls = self.walls.iter().all(|(o, n)| {
+            let low = least(&|p| p.z, &local);
+            let deep = least(&|p| -p.z, &local);
+            let back = self.walls.iter().map(|(o, n)| {
                 let before = |p: &Point3| (p.x - o[0]) * n[0] + (p.y - o[1]) * n[1];
-                behind.is_none_or(|b| -least(&|p| -before(p), &local) > -b)
+                least(&|p| -before(p), &local)
             });
-            let by_side = sides.values().any(|s| {
-                s.is_none_or(|(o, n)| least(&|p| (o - *p).dot(n), &corners) < self.size - near)
-            });
-            if !(under && by_walls && by_side) {
+            let back = back.fold(f64::NEG_INFINITY, f64::max);
+            let inward = sides
+                .values()
+                .map(|s| s.map_or(f64::NEG_INFINITY, |(o, n)| least(&|p| (o - *p).dot(n), &at)));
+            let inward = inward.fold(f64::INFINITY, f64::min);
+            // within `more` of the place to the sides
+            let within =
+                |more: f64| behind.is_none_or(|b| back <= b + more) && inward <= self.size + more;
+            let in_place = low < -near && deep <= self.size + near && within(near);
+            let is_near = about == About::Bare
+                && !beside.contains(&f.id())
+                && deep <= SINK * self.size + near
+                && within(self.size);
+            if !in_place && !is_near {
                 continue;
             }
+            pay(left, cx.stop, sides.len())?;
             let on_side = sides.keys().any(|side| {
                 let side = body.face(*side);
                 side.is_some_and(|s| same_surface(s.surface(), f.surface(), over, res))
             });
-            if !on_side && !bounds_all(body, f.id(), near, left, cx)? {
-                return Ok(false);
+            if (!on_side || is_near) && !bounds_all(body, f.id(), near, left, cx)? {
+                if in_place && !on_side {
+                    return Ok(About::InTheWay);
+                }
+                if is_near {
+                    about = About::Near;
+                }
             }
         }
-        Ok(true)
+        Ok(about)
     }
 
     /// The pieces `picks` of the uprights on `sunk`, the part with its floor sunk, with what runs on down from each:
@@ -710,11 +755,11 @@ impl Mouth {
     }
 
     /// The prism on the space between the walls, each moved back by its own of `behind`, out to `far` from the
-    /// floor's frame, from `down` under the floor up to it; `None` where it is not made.
+    /// floor's frame, over the heights `span` from the floor; `None` where it is not made.
     fn under(
         &self,
         behind: &[f64],
-        down: f64,
+        span: [f64; 2],
         far: f64,
         left: &mut Budget,
         cx: &mut Cx<'_>,
@@ -739,19 +784,7 @@ impl Mouth {
             }
             at = kept;
         }
-        let corner = |p: &[f64; 2]| Point2::new(p[0], p[1]);
-        let sides = at.iter().zip(at.iter().cycle().skip(1));
-        let sides = sides.map(|(p, q)| Segment::line(corner(p), corner(q)));
-        let Ok(region) = Region::new(sides.collect(), Vec::new(), cx.doc.resolution()) else {
-            return Ok(None);
-        };
-        let span = Span::new(Length::from_mm(-down), Length::from_mm(0.0));
-        let make = |cx: &mut Cx<'_>| scx_make::extrude(&region, &self.floor, span, cx);
-        // the maker charges the scratch itself
-        match on_balance(left, cx, make, |_| 0)? {
-            Ok(made) => Ok(Some(made.body)),
-            Err(e) => failed(e, self.named, cx).map(|()| None),
-        }
+        self.prism(&self.floor, &at, span, left, cx)
     }
 
     /// `a` with `b` by `how` on what is `left`; `None` where it is refused.
@@ -775,11 +808,54 @@ impl Mouth {
     }
 }
 
+/// What of the part stands about its mouth ([`Mouth::about`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum About {
+    /// Nothing near it.
+    Bare,
+    /// Something near it and nothing where its chamfers run under the floor.
+    Near,
+    /// Something where they run.
+    InTheWay,
+}
+
 /// Edges chamfered only because a pick runs on along them, each with that pick's own.
 type RunOn = BTreeMap<EdgeId, EdgeId>;
 
-/// Whether face `f` is flat and the whole of `body` lies behind its plane: a flat face by its vertices, another
-/// by its box.
+/// Points whose convex hull holds face `f`: its corners where it is flat between straight edges, else those of
+/// its box; `None` where it has none.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn held_by(
+    f: Face<'_>,
+    left: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec<Point3>>, InsertError> {
+    if matches!(f.surface(), Surface::Plane(_)) {
+        let mut at = Vec::new();
+        let mut straight = true;
+        for u in f.uses() {
+            pay(left, cx.stop, 1)?;
+            straight &= matches!(
+                u.edge().shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                }
+            );
+            at.push(u.start().point());
+        }
+        if straight && !at.is_empty() {
+            return Ok(Some(at));
+        }
+    }
+    Ok(f.surface_box().map(|b| b.corners().to_vec()))
+}
+
+/// Whether face `f` is flat and the whole of `body` lies behind its plane, by the points that hold each face
+/// ([`held_by`]).
 ///
 /// # Errors
 ///
@@ -798,35 +874,21 @@ fn bounds_all(
     let Some(out) = flat_out(body, f, at) else {
         return Ok(false);
     };
-    let behind = |p: Point3| (p - at).dot(out) <= near;
     for g in body.faces() {
         pay(left, cx.stop, 1)?;
-        if matches!(g.surface(), Surface::Plane(_)) {
-            for u in g.uses() {
-                pay(left, cx.stop, 1)?;
-                let line = matches!(
-                    u.edge().shape(),
-                    EdgeShape::Curve {
-                        curve: Curve::Line(_),
-                        ..
-                    }
-                );
-                // a bend may stand out past its ends
-                if !behind(u.start().point()) || (!line && !boxed_behind(g.bounding_box(), &behind))
-                {
-                    return Ok(false);
-                }
-            }
-        } else if !boxed_behind(g.bounding_box(), &behind) {
+        // its own points are on it, but for rounding
+        if g.id() == f {
+            continue;
+        }
+        let Some(held) = held_by(g, left, cx)? else {
+            return Ok(false);
+        };
+        pay(left, cx.stop, held.len())?;
+        if held.iter().any(|p| (*p - at).dot(out) > near) {
             return Ok(false);
         }
     }
     Ok(true)
-}
-
-/// Whether every corner of `b` is `behind`.
-fn boxed_behind(b: Option<Extent3d>, behind: &impl Fn(Point3) -> bool) -> bool {
-    b.is_some_and(|b| b.corners().into_iter().all(behind))
 }
 
 /// The edges of `body`, `edges` with their faces, through the middle of the pick `e` of `from`
@@ -888,11 +950,28 @@ pub(crate) fn blend(
     let Some(m) = noted(left, cx, |left, cx| read(body, asks, opts, left, cx))? else {
         return Ok(None);
     };
+    let Some(first) = asks.first() else {
+        return Ok(None);
+    };
     let mark = cx.scratch.owed_mark();
-    let Some((mut out, changes, faces)) = steps(body, asks, opts, &m, left, cx)? else {
+    let Some((mut out, changes, faces, about)) = steps(body, asks, opts, &m, left, cx)? else {
         drop(cx.scratch.take_owed(mark));
         return Ok(None);
     };
+    // what stands near the mouth may be in the chamfers' way unseen: then the ordinary blend answers
+    if about != About::Bare {
+        let told = cx.scratch.owed_mark();
+        let ask = BlendAsk {
+            edges: asks.iter().flat_map(|a| a.edges.iter().copied()).collect(),
+            ..first.clone()
+        };
+        let right = m.is_what_the_cut_leaves(body, &out, &ask, opts, left, cx)?;
+        drop(cx.scratch.take_owed(told));
+        if !right {
+            drop(cx.scratch.take_owed(mark));
+            return Ok(None);
+        }
+    }
     let mut warnings = settle(&mut out, cx.scratch, mark);
     if opts.edge_overflow != EdgeOverflow::RollPast {
         warnings.extend(m.past.iter().map(|&e| crate::insert::rolled_past(e)));
@@ -1082,7 +1161,7 @@ fn joined<E>(
     Ok(out)
 }
 
-/// The steps of [`blend`]: the body, its changes and the faces made.
+/// The steps of [`blend`]: the body, its changes, the faces made and what stands about the mouth.
 #[allow(clippy::type_complexity, clippy::too_many_lines)]
 fn steps(
     body: &Brep,
@@ -1091,7 +1170,7 @@ fn steps(
     m: &Mouth,
     left: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<(Brep, Changes, Vec<MadeFace>)>, InsertError> {
+) -> Result<Option<(Brep, Changes, Vec<MadeFace>, About)>, InsertError> {
     let zone = cx.doc.resolution().zone().mm();
     let paid = |n: usize, left: &mut Budget, cx: &mut Cx<'_>| {
         noted(left, cx, |left, cx| pay(left, cx.stop, n))
@@ -1113,14 +1192,13 @@ fn steps(
         size: first.size.clone(),
         section: first.section,
     };
-    if !noted(left, cx, |left, cx| {
-        m.clear(body, &bb, 3.0 * zone, left, cx)
-    })? {
+    let about = noted(left, cx, |left, cx| m.about(body, &bb, left, cx))?;
+    if about == About::InTheWay {
         return Ok(None);
     }
     // the floor sunk, the walls and their upright rims run on down in one piece
     cx.trace.event(Event::Phase("mouth.sink"));
-    let Some(slot) = m.under(&vec![0.0; m.walls.len()], sink, far, left, cx)? else {
+    let Some(slot) = m.under(&vec![0.0; m.walls.len()], [-sink, 0.0], far, left, cx)? else {
         return Ok(None);
     };
     let Some(sunk) = m.booled(body, &slot, BooleanOp::Subtract, left, cx)? else {
@@ -1175,7 +1253,7 @@ fn steps(
     cx.trace.event(Event::Phase("mouth.under"));
     paid(m.rim.len() * m.walls.len(), left, cx)?;
     let behind = m.behind(body, far);
-    let Some(slab) = m.under(&behind, far, far, left, cx)? else {
+    let Some(slab) = m.under(&behind, [-far, 0.0], far, left, cx)? else {
         return Ok(None);
     };
     let Some(slab) = m.booled(body, &slab, BooleanOp::Intersect, left, cx)? else {
@@ -1309,7 +1387,7 @@ fn steps(
         let changes = own_by(changes, &faces, &mut pay)?;
         Ok::<_, InsertError>((faces, changes))
     })?;
-    Ok(Some((out, changes, faces)))
+    Ok(Some((out, changes, faces, about)))
 }
 
 #[cfg(test)]
@@ -1319,8 +1397,12 @@ mod tests {
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Document, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, UseGeom, VertexRecord};
     use scx_curve::Line;
+    use scx_make::Span;
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Sense;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
 
     use super::*;
 
@@ -1419,6 +1501,44 @@ mod tests {
             section: Section::Chord,
         };
         (body, ask)
+    }
+
+    /// The comparison with the cut tells the route's body from one with stock left within the cut, from one that lost
+    /// stock beside it, and from one with as much of either, a box of 0.5 each time.
+    #[test]
+    fn the_comparison_tells_stock_left_from_stock_lost() {
+        let (body, ask) = slotted();
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (opts, asks) = (BlendOptions::default(), core::slice::from_ref(&ask));
+        let mut left = Budget::unlimited();
+        let m = read(&body, asks, &opts, &mut left, cx).unwrap().unwrap();
+        let made = steps(&body, asks, &opts, &m, &mut left, cx).unwrap();
+        let (made, .., about) = made.unwrap();
+        assert_eq!(about, About::Bare);
+        let mut small = |at: [f64; 3]| {
+            let at = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, [Length::from_mm(0.5); 3], cx)
+                .unwrap()
+                .body
+        };
+        // the chamfers' foot over the side is at z 7, the wall's edge on the top 7 behind the slot
+        let (within, beside) = (small([19.4, 0.0, 9.0]), small([-19.0, 0.0, 3.0]));
+        let mut op = |a: &Brep, b: &Brep, how| boolean(a, b, how, cx).unwrap().body;
+        let stands = op(&made, &within, BooleanOp::Union);
+        let lost = op(&made, &beside, BooleanOp::Subtract);
+        let both = op(&lost, &within, BooleanOp::Union);
+        for (b, right) in [
+            (&made, true),
+            (&stands, false),
+            (&lost, false),
+            (&both, false),
+        ] {
+            let told = m.is_what_the_cut_leaves(&body, b, &ask, &opts, &mut left, cx);
+            assert_eq!(told.unwrap(), right);
+        }
     }
 
     fn edge_at(b: &Brep, [x, y, z]: [f64; 3]) -> EdgeId {
@@ -1536,7 +1656,7 @@ mod tests {
         for i in 0..n {
             draft.append(&made(f64::from(i + 1) * 3.0)).unwrap();
         }
-        let faces: Vec<_> = draft.faces().map(scx_brep::Face::id).collect();
+        let faces: Vec<_> = draft.faces().map(Face::id).collect();
         for f in faces.into_iter().filter(|&f| one.face(f).is_none()) {
             draft.remove_face(f).unwrap();
         }

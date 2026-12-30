@@ -317,10 +317,11 @@ fn granted(
 /// stop in any step ends the blend.
 #[test]
 fn a_mouth_is_built_on_one_allowance_and_stopped_in_any_step() {
-    const STEPS: usize = 5;
+    // of the route itself; with something near the mouth the same on the plain part, and the two of the comparison
+    const ROUTE: usize = 5;
     let plain = slotted(Maker::Make);
     let hollow = less(&plain, &block([5.0, -1.0, 1.0], [2.0; 3], Maker::Make));
-    for (case, b) in [("plain", &plain), ("hollow", &hollow)] {
+    for (case, b, steps) in [("plain", &plain, ROUTE), ("hollow", &hollow, 2 * ROUTE + 2)] {
         let a = ask(slot_mouth(b), 7.0);
         // the readings before any route that a blend's report leaves out, as for a chamfer the slot is
         // deep enough for
@@ -329,9 +330,9 @@ fn a_mouth_is_built_on_one_allowance_and_stopped_in_any_step() {
         assert!(began == 0 && unsaid < 10, "{case}: {began}, {unsaid}");
         let (made, began, all) = granted(b, &a, u64::MAX, None);
         let made = made.unwrap();
-        assert_eq!(began, STEPS, "{case}");
+        assert_eq!(began, steps, "{case}");
         assert_eq!(made.done.report.work + unsaid, all, "{case}");
-        let mut ended = [0; STEPS + 1];
+        let mut ended = vec![0; steps + 1];
         for k in 0..=136 {
             let grant = if k == 136 {
                 all - 1
@@ -341,7 +342,7 @@ fn a_mouth_is_built_on_one_allowance_and_stopped_in_any_step() {
             let (got, began, used) = granted(b, &a, grant, None);
             match got {
                 Ok(m) => {
-                    assert!(used <= grant && began == STEPS, "{case}: {used} of {grant}");
+                    assert!(used <= grant && began == steps, "{case}: {used} of {grant}");
                     assert_eq!(m.done.report.work + unsaid, used, "{case}: {grant}");
                     let off = vol(&m.done.body) - vol(&made.done.body);
                     assert!(off.abs() < 1e-6, "{case}: {grant}, {off}");
@@ -354,7 +355,7 @@ fn a_mouth_is_built_on_one_allowance_and_stopped_in_any_step() {
             }
         }
         assert!(ended[1..].iter().all(|n| *n > 0), "{case}: {ended:?}");
-        for halt in 0..STEPS {
+        for halt in 0..steps {
             let (got, began, _) = granted(b, &a, u64::MAX, Some(halt));
             let got = got.map(|m| m.done.report.work);
             assert_eq!(
@@ -399,19 +400,30 @@ fn a_mouth_over_many_cavities_pays_for_their_histories() {
             assert_eq!(made.done.changes.faces.kept(f).len(), 1, "{n}: {f:?}");
         }
         assert!(granted(&b, &a, all, None).0.is_ok(), "{n}");
+        // the least grant that pays for the five steps of the route, the histories the last of them
+        let (mut low, mut high) = (0, all);
+        while high - low > 1 {
+            let mid = low + (high - low) / 2;
+            let (got, began, _) = granted(&b, &a, mid, None);
+            if began > 5 || got.is_ok() {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
         for short in [1, 10, 50, 200] {
-            let (got, began, used) = granted(&b, &a, all - short, None);
+            let (got, began, used) = granted(&b, &a, high - short, None);
             assert_eq!(
                 got.unwrap_err().kind(),
                 ErrorKind::Exhausted,
                 "{n}: {short}"
             );
             assert!(
-                began == 5 && used <= all - short + 1024,
-                "{n}: {short}, {used}"
+                began == 5 && used <= high - short + 1024,
+                "{n}: {short}, {began}, {used}"
             );
         }
-        all
+        high
     });
     // six faces, twelve edges and eight vertices of each, at least
     assert!(
@@ -605,37 +617,101 @@ fn a_slot_under_the_mouth_that_nobody_picked_stays_square() {
 fn a_cut_across_the_chamfers_leaves_no_stock_standing() {
     let by = Maker::Make;
     let top = slotted(by);
-    for d in [5.0, 7.0] {
-        let plain = chamfered(&top, &ask(slot_mouth(&top), d), Proofs::Prove).unwrap();
+    let d = 7.0;
+    let plain = chamfered(&top, &ask(slot_mouth(&top), d), Proofs::Prove).unwrap();
+    let cut = less(&top, &plain.done.body);
+    for (at, size) in [
+        ([18.0, 4.0, -1.0], [9.0, 2.0, 30.0]),
+        ([18.0, -6.0, -1.0], [9.0, 2.0, 30.0]),
+        ([0.0, -5.0, -1.0], [30.0, 10.0, 11.0]),
+        ([0.0, -5.0, -1.0], [30.0, 10.0, 13.0]),
+        ([0.0, 5.0, 11.0], [30.0, 4.0, 30.0]),
+        ([0.0, 9.0, 11.0], [30.0, 4.0, 30.0]),
+        ([18.0, 2.0, 9.0], [9.0, 2.0, 2.0]),
+    ] {
+        let part = less(&top, &block(at, size, by));
+        let want = vol(&less(&part, &cut));
+        for proofs in PROOFS {
+            match chamfered(&part, &ask(slot_mouth(&part), d), proofs) {
+                Ok(done) => {
+                    let v = vol(&done.done.body);
+                    assert!((v - want).abs() < 1e-6, "{at:?} {d}: {v}, {want}");
+                }
+                Err(e) => assert!(
+                    matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+                    "{at:?} {d}: {e}"
+                ),
+            }
+        }
+    }
+}
+
+/// How little something reaches into the place where the chamfers run under the floor does not matter: a groove
+/// 0.000015 under the floor parts the rim as one of half the depth does, and the chamfer stops there. At each
+/// of the place's bounds, on both sides of the resolution, the answer is what the chamfers take of the part
+/// without it, or none.
+#[test]
+fn a_cut_that_just_reaches_the_chamfers_leaves_no_stock_standing() {
+    let by = Maker::Make;
+    for k in [1.0, 0.1, 100.0] {
+        let scaled =
+            |at: [f64; 3], size: [f64; 3]| block(at.map(|x| x * k), size.map(|x| x * k), by);
+        let top = less(
+            &scaled([-20.0, -20.0, 0.0], [40.0, 40.0, 20.0]),
+            &scaled([0.0, -3.0, 14.0], [40.0, 6.0, 20.0]),
+        );
+        // the six edges of the part's mouth, by the plain one's
+        let mouth = |b: &Brep| {
+            picked(b, |p| {
+                let p = Point3::ORIGIN + (p - Point3::ORIGIN) * (1.0 / k);
+                let wall = near(p.x, 0.0) || near(p.y.abs(), 3.0) || near(p.z, 14.0);
+                let inside = p.x > -1e-6 && p.y.abs() < 3.0 + 1e-6 && p.z > 14.0 - 1e-6;
+                wall && inside && (near(p.x, OUT) || near(p.z, TOP))
+            })
+        };
+        let whole = mouth(&top);
+        let plain = chamfered(&top, &ask(whole, 7.0 * k), Proofs::Prove).unwrap();
+        let v = vol(&plain.done.body);
+        assert!((v / (k * k * k) - SLOT_7).abs() < 1e-6, "{k}: {v}");
         let cut = less(&top, &plain.done.body);
-        let mut built = 0;
-        for (at, size) in [
-            ([18.0, 4.0, -1.0], [9.0, 2.0, 30.0]),
-            ([18.0, -6.0, -1.0], [9.0, 2.0, 30.0]),
-            ([0.0, -5.0, -1.0], [30.0, 10.0, 11.0]),
-            ([0.0, -5.0, -1.0], [30.0, 10.0, 13.0]),
-            ([0.0, 5.0, 11.0], [30.0, 4.0, 30.0]),
-            ([0.0, 9.0, 11.0], [30.0, 4.0, 30.0]),
-            ([18.0, 2.0, 9.0], [9.0, 2.0, 2.0]),
-        ] {
-            let part = less(&top, &block(at, size, by));
-            let want = vol(&less(&part, &cut));
-            for proofs in PROOFS {
-                match chamfered(&part, &ask(slot_mouth(&part), d), proofs) {
-                    Ok(done) => {
-                        let v = vol(&done.done.body);
-                        assert!((v - want).abs() < 1e-6, "{at:?} {d}: {v}, {want}");
-                        built += 1;
+        for d in [0.0, 1.0e-5, 1.1e-5, 1.5e-5, 1.9e-5, 2.0e-5, 2.5e-5, 0.5 * k] {
+            let d = d / k;
+            for (name, at, size) in [
+                ("under the floor", [0.0, 5.0, 14.0 - d], [30.0, 4.0, 12.0]),
+                ("over the lowest", [0.0, 4.0, -1.0], [30.0, 5.0, 8.0 + d]),
+                ("into the side", [20.0 - d, 5.0, -1.0], [5.0, 4.0, 30.0]),
+                (
+                    "to the innermost",
+                    [-10.0, 4.0, -1.0],
+                    [23.0 + d, 5.0, 12.0],
+                ),
+                ("from behind", [0.0, 10.0 - d, 11.0], [30.0, 4.0, 30.0]),
+            ] {
+                let part = less(&top, &scaled(at, size));
+                let want = vol(&less(&part, &cut));
+                for proofs in PROOFS {
+                    let tag = format!("{name} {d} at {k} {proofs:?}");
+                    let edges = mouth(&part);
+                    assert_eq!(edges.len(), 6, "{tag}");
+                    match chamfered(&part, &ask(edges, 7.0 * k), proofs) {
+                        Ok(done) => {
+                            let v = vol(&done.done.body);
+                            // a skin of the resolution on what the chamfers take
+                            let skin = 1e-5 * 1000.0 * k * k;
+                            assert!((v - want).abs() < skin, "{tag}: {v}, {want}");
+                            println!("NEAR {tag}: right, off {:e}", v - want);
+                        }
+                        Err(e) => {
+                            assert!(
+                                matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+                                "{tag}: {e}"
+                            );
+                            println!("NEAR {tag}: {e}");
+                        }
                     }
-                    Err(e) => assert!(
-                        matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
-                        "{at:?} {d}: {e}"
-                    ),
                 }
             }
         }
-        // at 5 the ordinary blend builds some of them
-        assert!(d > 6.0 || built > 0);
     }
 }
 

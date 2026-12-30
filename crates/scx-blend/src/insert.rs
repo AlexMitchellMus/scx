@@ -8539,10 +8539,13 @@ fn blend_beside_openings(
     // them are on one allowance, and the report counts all of it
     // perf: PF12247: on three equal chamfers of one size or more, a walk round the faces beside them; at
     // a floor with a picked rim, its bends and a few points told against the faces over its walls;
-    // where the mouth is one, three Booleans and two blends
+    // where the mouth is one, three Booleans and two blends; where anything else stands near it, the same on a
+    // part with nothing but the mouth, six to nine Booleans to make that part and compare the two, and the
+    // volumes of the part and the result
     let mut left = cx.budget();
     left.charge(cx.scratch.charged().saturating_sub(before))?;
     if let Some(made) = crate::used_foot::blend(body, asks, opts, &mut left, cx)? {
+        // where another face is near the mouth, held already against all its chamfers take of the part
         left.charge(0)?;
         return Ok(made);
     }
