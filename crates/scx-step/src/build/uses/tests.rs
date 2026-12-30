@@ -562,8 +562,8 @@ fn a_surface_is_read_once_and_only_as_a_plane() {
     assert_eq!(voids.seen.surfaces, [plane, trimmed]);
 }
 
-/// Curves on one surface pay for its poles once, as the reader keeps it; where it cannot be read
-/// each of them pays for it. Their curves in space stand either way.
+/// Curves on one surface pay for its poles once, as the reader keeps it, whether it reads or not.
+/// Their curves in space stand either way.
 #[test]
 fn a_surface_curve_pays_for_its_surface() {
     const POLES: usize = 1_000;
@@ -585,9 +585,8 @@ fn a_surface_curve_pays_for_its_surface() {
         assert_eq!(flat, VOIDS);
         // Its poles, its knots and their multiplicities.
         let net = 4 * POLES as u64;
-        let times = if bad { VOIDS as u64 } else { 1 };
         let used = work.used();
-        assert!((times * net..(times + 1) * net).contains(&used), "{used}");
+        assert!((net..2 * net).contains(&used), "{used}");
     }
 }
 
