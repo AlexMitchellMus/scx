@@ -339,6 +339,7 @@ mod step_fillet;
 mod step_frames;
 mod step_landing;
 mod swallowed_hollow;
+mod swallowed_post;
 mod swept_bar_shell;
 mod swept_round_shell;
 mod tab_rounds_past_bore;
