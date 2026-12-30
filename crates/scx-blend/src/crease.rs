@@ -239,6 +239,7 @@ mod sides;
 pub(crate) use rings::{rims_touch, rings, rings_meet};
 mod square_rim;
 mod tied_end;
+mod walls_past;
 pub(crate) use end_piece::past_its_piece;
 pub(crate) use end_reads::EndLinks;
 use end_reads::{along_line, below_corner, three_edges};
@@ -3739,6 +3740,8 @@ fn prepare(
             }
         }
     }
+    // the end faces carried on past a joint, by the rounds beyond it
+    let past_joints = walls_past::passed(body, &rounds, &ends_of, tol, budget)?.map_err(refuse)?;
     let ends_cuts = ends_of.clone();
     for (i, ((r, cuts), walls)) in rounds.iter().zip(ends_of).zip(&walls_of).enumerate() {
         budget.charge(1)?;
@@ -3760,6 +3763,11 @@ fn prepare(
                 walls.as_slice()
             };
             region(r, &[c0, c1], walls, foot, body, budget, cx)
+        };
+        let over = past_joints.get(i).map_or(&[][..], Vec::as_slice);
+        let made = match made {
+            Ok(Ok(made)) if !over.is_empty() => walls_past::end(made, over, (r, body), budget, cx),
+            made => made,
         };
         // a region that is not made, run on or not, answers its own cause (row PF1965: a
         // run-on's was named `Cap`, which hid it)
@@ -12168,68 +12176,10 @@ fn end_walls(
             return Ok(Err(RollWhy::Crowded { vertex: v }));
         }
         walled = Some(v);
-        let Some(b) = w.bounding_box() else {
-            return Ok(Err(RollWhy::Section));
+        w = match ended_on(&w, &e, body, cx)? {
+            Ok(w) => w,
+            Err(why) => return Ok(Err(why)),
         };
-        let made = if e.is_capped() {
-            e.solid.hull_made(cx)
-        } else {
-            e.solid.made_on(&b, body, cx)
-        };
-        let Some(solid) = made.map_err(CreaseError::Make)? else {
-            return Ok(Err(RollWhy::Section));
-        };
-        let op = if e.inside {
-            BooleanOp::Intersect
-        } else {
-            BooleanOp::Subtract
-        };
-        let Some(c) = e.crease() else {
-            w = boolean(&w, &solid, op, cx)
-                .map_err(CreaseError::Boolean)?
-                .body;
-            continue;
-        };
-        // past a crease the plane face beyond it ends the region (row PF7049): the region is
-        // split at the crease, and each surface cuts its own side only
-        // perf: three half-space cuts and a union more, at such an end only
-        let big = 1.0
-            + 2.0
-                * b.corners()
-                    .iter()
-                    .map(|q| (*q - c.at).length())
-                    .fold(0.0, f64::max);
-        let Some(along) = unit(c.beyond.cross(c.up)) else {
-            return Ok(Err(RollWhy::Section));
-        };
-        let near = keep_side(&w, c.at, -c.beyond, along, big, cx)?;
-        let near = boolean(&near, &solid, op, cx)
-            .map_err(CreaseError::Boolean)?
-            .body;
-        let beyond = keep_side(&w, c.at, c.beyond, along, big, cx)?;
-        let beyond = if c.both {
-            boolean(&beyond, &solid, op, cx)
-                .map_err(CreaseError::Boolean)?
-                .body
-        } else {
-            beyond
-        };
-        // a second crease parts what lies beyond the first in two (row PF6974)
-        // perf: three half-space cuts and a union more, at an end past two creases only
-        let beyond = if let Some((at, up)) = c.then {
-            let mid = keep_side(&beyond, at, -c.beyond, along, big, cx)?;
-            let mid = keep_side(&mid, c.at, c.up, along, big, cx)?;
-            let last = keep_side(&beyond, at, c.beyond, along, big, cx)?;
-            let last = keep_side(&last, at, up, along, big, cx)?;
-            boolean(&mid, &last, BooleanOp::Union, cx)
-                .map_err(CreaseError::Boolean)?
-                .body
-        } else {
-            keep_side(&beyond, c.at, c.up, along, big, cx)?
-        };
-        w = boolean(&near, &beyond, BooleanOp::Union, cx)
-            .map_err(CreaseError::Boolean)?
-            .body;
     }
     if let Some(vertex) = walled
         && !in_one_piece(&w, budget, cx.stop)?
@@ -12237,6 +12187,74 @@ fn end_walls(
         return Ok(Err(RollWhy::Cap { vertex }));
     }
     Ok(Ok(w))
+}
+
+/// The region `w` ended on the end wall `e` ([`end_walls`], [`walls_past`]).
+fn ended_on(
+    w: &Brep,
+    e: &EndWall,
+    body: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<Check<Brep>, CreaseError> {
+    let Some(b) = w.bounding_box() else {
+        return Ok(Err(RollWhy::Section));
+    };
+    let made = if e.is_capped() {
+        e.solid.hull_made(cx)
+    } else {
+        e.solid.made_on(&b, body, cx)
+    };
+    let Some(solid) = made.map_err(CreaseError::Make)? else {
+        return Ok(Err(RollWhy::Section));
+    };
+    let op = if e.inside {
+        BooleanOp::Intersect
+    } else {
+        BooleanOp::Subtract
+    };
+    let Some(c) = e.crease() else {
+        let cut = boolean(w, &solid, op, cx).map_err(CreaseError::Boolean)?;
+        return Ok(Ok(cut.body));
+    };
+    // past a crease the plane face beyond it ends the region (row PF7049): the region is
+    // split at the crease, and each surface cuts its own side only
+    // perf: three half-space cuts and a union more, at such an end only
+    let big = 1.0
+        + 2.0
+            * b.corners()
+                .iter()
+                .map(|q| (*q - c.at).length())
+                .fold(0.0, f64::max);
+    let Some(along) = unit(c.beyond.cross(c.up)) else {
+        return Ok(Err(RollWhy::Section));
+    };
+    let near = keep_side(w, c.at, -c.beyond, along, big, cx)?;
+    let near = boolean(&near, &solid, op, cx)
+        .map_err(CreaseError::Boolean)?
+        .body;
+    let beyond = keep_side(w, c.at, c.beyond, along, big, cx)?;
+    let beyond = if c.both {
+        boolean(&beyond, &solid, op, cx)
+            .map_err(CreaseError::Boolean)?
+            .body
+    } else {
+        beyond
+    };
+    // a second crease parts what lies beyond the first in two (row PF6974)
+    // perf: three half-space cuts and a union more, at an end past two creases only
+    let beyond = if let Some((at, up)) = c.then {
+        let mid = keep_side(&beyond, at, -c.beyond, along, big, cx)?;
+        let mid = keep_side(&mid, c.at, c.up, along, big, cx)?;
+        let last = keep_side(&beyond, at, c.beyond, along, big, cx)?;
+        let last = keep_side(&last, at, up, along, big, cx)?;
+        boolean(&mid, &last, BooleanOp::Union, cx)
+            .map_err(CreaseError::Boolean)?
+            .body
+    } else {
+        keep_side(&beyond, c.at, c.up, along, big, cx)?
+    };
+    let whole = boolean(&near, &beyond, BooleanOp::Union, cx).map_err(CreaseError::Boolean)?;
+    Ok(Ok(whole.body))
 }
 
 /// Whether the solid `w` holds together: its faces are joined over edges of two uses. One of two

@@ -106,6 +106,8 @@ mod chamfer_round_wall;
 mod chamfer_sides_beside_a_run;
 mod chamfer_sides_chain;
 mod chamfer_spline_notch;
+mod chamfer_split_edge_end;
+mod chamfer_split_floor_end;
 mod chamfer_through_wall;
 mod chamfer_turn;
 mod chamfer_under_overhang;
