@@ -179214,3 +179214,16 @@ A flat side that leaned already took its new angle from the pull (#96: 7 degrees
 - **Left:** a side moved straight in until it meets an upright hole touches it along a line. With the hole's seam on that line or a quarter turn from it, or at a slot's round end, it is refused as before (`WallsTouch`, `LoopsCross`).
 - docs/12: `touch-at-a-hole-s-seam-refused`.
 - Tests: scx-offset `walls_touch_hole`. sampled: none new. retries: none. slow-downs: a plane face of two loops or more is read into one box tree, and where two loops' boxes meet it is read as a region once more; where that finds a touch its edges are met.
+
+### PF11534 as built, slice 1 (2026-12-30): a box of a net is cut from the spans it meets
+
+A restriction of a net (`NurbsSurface::restrict`, `restrict_direct`) split the whole net at each end of its box, so every
+pole was copied and transposed several times for a box of one span. A search that cuts a net into its patches (the leaves of
+the curve-against-surface search) paid that for each patch, the square of the net's length. The spans the box meets are now
+taken first, both ways in one copy (`spans_both`, row PF3327), and the splits read those lines alone, bit for bit as on the
+whole net. The plane test's clip in scx-ssi does the same.
+
+A closed shell of 1.2 round an M6x1 thread of 15 turns whose grown turns meet copied 2.82e9 poles into its cuts, and copies
+1.53e7. Its CPU time went from 219 s to 80 s, and the instructions of the whole run, the body made and measured too, from
+1,698 G to 1,163 G; the result has the same bits and the same work units. A box, a filleted plate and a net part make no such cut and count the same.
+Pinned: `a_box_is_cut_as_the_whole_net_is` (both kinds of factor), `a_small_box_of_a_long_net_is_cut_from_the_points_it_meets`.
