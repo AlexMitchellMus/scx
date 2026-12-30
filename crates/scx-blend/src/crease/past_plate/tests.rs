@@ -159,8 +159,7 @@ fn an_outline_is_followed_once() {
             };
             let up = (&BTreeSet::new(), 0.0);
             let floor = [top];
-            let found =
-                crate::fill_past_rim::outline_at(&body, &floor, rim, &frame, up, &mut step);
+            let found = crate::fill_past_rim::outline_at(&body, &floor, rim, &frame, up, &mut step);
             (found, calls)
         };
         let (found, calls) = run(rim, usize::MAX);
@@ -200,14 +199,17 @@ fn what_a_step_loses_is_told() {
     removed.removed.push(one);
     let told = |steps: [&EntityChanges<EdgeId>; 3], near: Near, live: [bool; 3], moved: bool| {
         let (mut budget, stop) = free();
-        let was = edges
-            .iter()
-            .map(|e| (*e, if *e == one { near } else { Near::Clear }, 1));
+        let was = |i: u32| {
+            let e = body.edge(EdgeId::from_raw(i))?.id();
+            Some((e, if e == one { near } else { Near::Clear }, 1))
+        };
         let [a, b, c] = live.map(|l| move |e: EdgeId| l || e != one);
         // the one is as it was where it is there and `moved` does not say otherwise
         let same = [live[0] && !moved, live[2] && !moved].map(|s| move |e: EdgeId| s || e != one);
         let [d, e] = &same;
-        nothing_lost(was, steps, [&a, &b, &c], [d, e], &mut budget, &stop).unwrap()
+        let live: [&dyn Fn(EdgeId) -> bool; 3] = [&a, &b, &c];
+        let slots = body.edge_slots();
+        nothing_lost(slots, was, steps, live, [d, e], &mut budget, &stop).unwrap()
     };
     let ask = |steps, near, live| told(steps, near, live, false);
     let there = [true; 3];
@@ -244,8 +246,166 @@ fn what_a_step_loses_is_told() {
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
     let two = boolean(&body, &other.unwrap().body, BooleanOp::Union, &mut cx).unwrap();
-    assert_eq!(solids(&two.body), 2);
+    let count = |b: &Brep| solids(b, &mut Budget::unlimited(), &stop).unwrap();
+    assert_eq!([count(&body), count(&two.body)], [1, 2]);
     let kept = |a: &Brep, b: &Brep| regions_kept(a, b, &mut Budget::unlimited(), &stop).unwrap();
     assert!(kept(&two.body, &two.body));
     assert!(!kept(&two.body, &body));
+}
+
+/// An edge that ends on a rim, cut in two by the round: the cut must leave both pieces, whichever of them
+/// it would take.
+#[test]
+fn each_piece_the_round_left_must_stay() {
+    let (e, d) = (EdgeId::from_raw(0), EdgeId::from_raw(1));
+    let none = EntityChanges::<EdgeId>::default();
+    let mut split = none.clone();
+    split.split.push(scx_brep::Split {
+        from: e,
+        pieces: vec![e, d],
+    });
+    let there = |_: EdgeId| true;
+    for near in [Near::Ends, Near::Clear] {
+        for lost in [None, Some(e), Some(d)] {
+            let mut cut = none.clone();
+            cut.removed.extend(lost);
+            let left = |x: EdgeId| Some(x) != lost;
+            let (mut budget, stop) = free();
+            let kept = nothing_lost(
+                1,
+                |_| Some((e, near, 1)),
+                [&none, &split, &cut],
+                [&there, &there, &left],
+                [&there, &left],
+                &mut budget,
+                &stop,
+            );
+            assert_eq!(kept.unwrap(), lost.is_none(), "{near:?} {lost:?}");
+        }
+    }
+}
+
+/// `body` with `holes` slots of deleted entities after its own, of each kind.
+fn with_holes(body: &Brep, holes: u32) -> Brep {
+    use scx_brep::EntityKind::{Edge, Face, Region, Vertex};
+    let mut draft = body.edit();
+    for kind in [Region, Face, Edge, Vertex] {
+        draft.skip(kind, holes).unwrap();
+    }
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// The empty slots at the end of a table are paid for as any other, a block at a time: a grant that ends
+/// among them is spent there, and a stop is heard.
+#[test]
+fn a_walk_pays_for_the_slots_left_empty() {
+    type Walk<'a> = &'a dyn Fn(&Brep, &mut Budget, &Stop) -> Result<bool, InsertError>;
+    let none = EntityChanges::<EdgeId>::default();
+    let lost = |b: &Brep, budget: &mut Budget, stop: &Stop| {
+        let was = |i: u32| Some((b.edge(EdgeId::from_raw(i))?.id(), Near::Clear, 1));
+        let there = |_: EdgeId| true;
+        nothing_lost(
+            b.edge_slots(),
+            was,
+            [&none; 3],
+            [&there; 3],
+            [&there; 2],
+            budget,
+            stop,
+        )
+    };
+    // each with the tables it walks to their ends
+    let walks: [(&str, Walk<'_>, u64); 3] = [
+        ("solids", &|b, m, s| Ok(solids(b, m, s)? == 1), 1),
+        ("regions", &|b, m, s| regions_kept(b, b, m, s), 3),
+        ("lost", &lost, 1),
+    ];
+    let (dense, _) = plate(5);
+    let holes = 65_536;
+    let sparse = with_holes(&dense, holes);
+    for (name, walk, tables) in walks {
+        let cost = |b: &Brep| {
+            let (mut budget, stop) = free();
+            assert!(walk(b, &mut budget, &stop).unwrap(), "{name}");
+            budget.used()
+        };
+        let (few, all) = (cost(&dense), cost(&sparse));
+        assert_eq!(all, few + tables * u64::from(holes), "{name}");
+        for grant in [few, all / 2, all - 1] {
+            let mut budget = Budget::new(grant);
+            let short = walk(&sparse, &mut budget, &Stop::new());
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{name}");
+            assert!(budget.used() <= grant + BLOCK as u64, "{name}");
+        }
+        assert!(walk(&sparse, &mut Budget::new(all), &Stop::new()).unwrap());
+        let stop = Stop::new();
+        stop.set();
+        let halted = walk(&sparse, &mut Budget::unlimited(), &stop);
+        assert!(matches!(halted, Err(InsertError::Stopped)), "{name}");
+    }
+}
+
+/// A step that notes 3 in the scratch and reports 10, or fails, beside 2 no report carries: the blend's
+/// budget and one round the blend both see the same, and a grant one short ends it.
+#[test]
+fn a_step_is_paid_for_once_inside_and_out() {
+    let doc = Document::default();
+    // what the budget and the scratch hold after, the blend's own note made
+    let run = |grant: u64, fails: bool| {
+        let (settings, mut scratch) = (scx_brep::op::Settings::new(), scx_brep::op::Scratch::new());
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let mut budget = Budget::new(grant);
+        let step = |cx: &mut Cx<'_>| {
+            cx.scratch.note_charged(3);
+            cx.scratch.note_unreported(2);
+            if fails { Err(()) } else { Ok(()) }
+        };
+        let made = on_rest(&mut budget, &mut cx, step, |()| 10);
+        assert_eq!(cx.scratch.charged(), 3);
+        assert_eq!(cx.scratch.unreported(), 0);
+        (made, budget.used())
+    };
+    assert_eq!(run(12, false), (Ok(Ok(())), 12));
+    assert_eq!(run(5, true), (Ok(Err(())), 5));
+    for (grant, fails, used) in [(11, false, 12), (4, true, 5)] {
+        let (made, spent) = run(grant, fails);
+        assert!(made.is_err() && spent == used, "{grant}: {spent}");
+    }
+}
+
+/// What the round says on the body with the wide floor is said of the body given: its picks by the
+/// edges asked, a raised accuracy where its edge went, and no Sampled entry, which the result's
+/// records give.
+#[test]
+fn what_the_round_says_is_kept() {
+    let (body, _) = plate(5);
+    let edges: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+    let (asked, wide, was) = (edges[0], EdgeId::from_raw(900), edges[1]);
+    let on = |e: EdgeId, kind: WarningKind| Warning {
+        entity: e.into(),
+        kind,
+    };
+    let fell = WarningKind::PickNotHonoured {
+        why: scx_brep::op::NotHonoured::DistanceStopsAtEdge { edge: wide },
+    };
+    let told = WarningKind::PickNotHonoured {
+        why: scx_brep::op::NotHonoured::DistanceStopsAtEdge { edge: asked },
+    };
+    let owed = scx_num::cert::Owed::PinRetry;
+    let mut cut = Changes::default();
+    cut.edges.removed.push(edges[2]);
+    let raised = WarningKind::AccuracyRaised;
+    let said = [
+        on(was, raised),
+        on(edges[2], raised),
+        on(was, WarningKind::Sampled { owed }),
+    ];
+    let noted = vec![on(wide, fell), on(wide, fell)];
+    let picks = BTreeMap::from([(wide, asked)]);
+    let before = Changes::default();
+    let got = warnings((&said, noted), &body, (&before, &picks), (&cut, &body));
+    let mut want = vec![on(was, raised), on(asked, told)];
+    want.sort();
+    assert_eq!(got, want);
 }

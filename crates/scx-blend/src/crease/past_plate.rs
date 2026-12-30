@@ -34,16 +34,20 @@
 //! and the cut may meet no wall of the boss ([`RollWhy::Blocked`]): a part of the body beside or over
 //! the floor that the slab or the cut met is told so. Widening and cutting back change no edge or
 //! vertex but the rims reached and what ends on them or on the foot ([`nothing_lost`]), so a line drawn on
-//! the floor or on a wall stays drawn, and every solid and void of the body keeps its own faces
-//! ([`regions_kept`]).
+//! the floor or on a wall stays drawn as far as the round leaves it, and every solid and void of the body
+//! keeps its own faces ([`regions_kept`]). What the round itself covers is the round's, as at any foot: a
+//! line on the floor it shortens or takes whole is not told of. Only one it cuts in two is
+//! ([`crate::cut_edges`]).
 //!
 //! **Work.** The foot is enclosed once ([`Boxes`]), each curve paid for by its spans; every walk is paid
-//! for before it is made and polls the stop.
+//! for before it is made and polls the stop, one over a body's table by its slots, those left empty too
+//! ([`blocks`]). What the steps note in the scratch is told to the blend this is a part of ([`fill`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceId, FaceSide, KeptIndex, Origin, RegionId,
     VertexId,
@@ -64,7 +68,7 @@ use scx_planar::{Place, Region, Segment};
 use scx_surface::blend::Section;
 
 use super::sides::pay;
-use super::{Continued, CreaseError, Creased, own_region, solids, without_rewritten};
+use super::{Continued, CreaseError, Creased, own_region, without_rewritten};
 use crate::fill_past_rim::seen;
 use crate::{
     Bend, BlendAsk, BlendOptions, CornerKind, InsertError, JoinKind, MadeFace, NamedFit, Overflow,
@@ -705,13 +709,15 @@ fn kept(
         pay(1, budget, stop)?;
         under.insert(u.start().id());
     }
-    for v in body.vertices() {
-        pay(1, budget, stop)?;
-        let p = v.point();
-        let below = -(p - frame.origin()).dot(foot.up);
-        let on = Extent2d::from_point(seen(&frame, p)).and_then(|p| p.intersect(strip));
-        if below > tol && (on.is_some() || under.contains(&v.id())) {
-            depth = depth.min(below);
+    for block in blocks(body.vertex_slots()) {
+        pay(block.len(), budget, stop)?;
+        for v in block.filter_map(|i| body.vertex(VertexId::from_raw(i))) {
+            let p = v.point();
+            let below = -(p - frame.origin()).dot(foot.up);
+            let on = Extent2d::from_point(seen(&frame, p)).and_then(|p| p.intersect(strip));
+            if below > tol && (on.is_some() || under.contains(&v.id())) {
+                depth = depth.min(below);
+            }
         }
     }
     let depth = PAST * depth;
@@ -726,9 +732,20 @@ fn kept(
     }))
 }
 
+/// The slots of a body's table a walk reads from one payment, and poll of the stop, to the next.
+const BLOCK: usize = 256;
+
+/// The slots of a table in blocks of [`BLOCK`], each to be paid for before it is read: one left empty is
+/// read as any other, and a body may have many more of them than entities.
+fn blocks(slots: usize) -> impl Iterator<Item = Range<u32>> {
+    let end = u32::try_from(slots).unwrap_or(u32::MAX);
+    let block = move |from: u32| from..end.min(from.saturating_add(BLOCK as u32));
+    (0..end).step_by(BLOCK).map(block)
+}
+
 /// `f` run on what `budget` has left and charged to it, built or not, once: what the scratch notes
-/// inside, and what only its report (`work`) or its failure carries. `budget` is noted in the scratch by
-/// the blend it is of ([`super::paid`]), so nothing is noted here.
+/// inside, and what only its report (`work`) or its failure carries. The scratch keeps the first and is
+/// not told of the rest: the blend `budget` is of notes that, less what [`fill`] says is there already.
 ///
 /// # Errors
 ///
@@ -788,10 +805,13 @@ fn index<I: scx_brep::Tracked>(
 /// after; every other is the one it was: the same curve between the same ends, the same point (`same`:
 /// from the body to the wide one, and from the round's result to the cut one). The history alone does not
 /// say it: a Boolean lists an edge as changed too where it only states its bound anew. What the round between the two steps
-/// did is its own to answer for: the cut is held to what that left.
+/// did is its own to answer for: the cut is held to what that left, to each piece of it, for no piece of
+/// the body lies outside the floor's outline, where the cut is made. `was` gives what
+/// is in each of the `slots` of the body's table, with what it costs to compare.
 #[allow(clippy::too_many_arguments)]
 fn nothing_lost<I: scx_brep::Tracked>(
-    was: impl Iterator<Item = (I, Near, usize)>,
+    slots: usize,
+    was: impl Fn(u32) -> Option<(I, Near, usize)>,
     [wide, blended, cut]: [&EntityChanges<I>; 3],
     [in_wide, in_blended, in_cut]: [&dyn Fn(I) -> bool; 3],
     same: [&dyn Fn(I) -> bool; 2],
@@ -801,33 +821,48 @@ fn nothing_lost<I: scx_brep::Tracked>(
     let to_wide = index(wide, budget, stop)?;
     let to_blended = index(blended, budget, stop)?;
     let to_cut = index(cut, budget, stop)?;
-    for (id, near, work) in was {
-        pay(1, budget, stop)?;
-        if near == Near::Taken {
-            continue;
-        }
-        let ends = near == Near::Ends;
-        if !ends {
-            pay(2 * work, budget, stop)?;
-            if !same[0](id) {
-                return Ok(false);
+    for block in blocks(slots) {
+        pay(block.len(), budget, stop)?;
+        for (id, near, work) in block.filter_map(&was) {
+            if near == Near::Taken {
+                continue;
             }
-        }
-        let (mut on, mut left, mut stays) = (false, false, false);
-        for w in to_wide.of(id).filter(|w| in_wide(*w)) {
-            on = true;
-            for b in to_blended.of(w).filter(|b| in_blended(*b)) {
-                pay(1, budget, stop)?;
-                left = true;
-                if !ends && b == id {
-                    stays = same[1](b);
-                } else {
-                    stays |= to_cut.of(b).any(&in_cut);
+            let ends = near == Near::Ends;
+            if !ends {
+                pay(2 * work, budget, stop)?;
+                if !same[0](id) {
+                    return Ok(false);
                 }
             }
-        }
-        if !on || (left && !stays) {
-            return Ok(false);
+            let mut on = false;
+            for w in to_wide.of(id) {
+                pay(1, budget, stop)?;
+                if !in_wide(w) {
+                    continue;
+                }
+                on = true;
+                for b in to_blended.of(w) {
+                    pay(1, budget, stop)?;
+                    if !in_blended(b) {
+                        continue;
+                    }
+                    let mut stays = false;
+                    if !ends && b == id {
+                        stays = same[1](b);
+                    } else {
+                        for c in to_cut.of(b) {
+                            pay(1, budget, stop)?;
+                            stays |= in_cut(c);
+                        }
+                    }
+                    if !stays {
+                        return Ok(false);
+                    }
+                }
+            }
+            if !on {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
@@ -862,20 +897,82 @@ fn regions_kept(
         let (a, b) = (of(FaceSide::Front), of(FaceSide::Back));
         if b.1 && !a.1 { [b, a] } else { [a, b] }
     };
-    for f in body.faces() {
-        pay(1, budget, stop)?;
-        let Some(g) = out.face(f.id()) else {
-            continue;
-        };
-        for ((a, was), (b, is)) in sides(f).into_iter().zip(sides(g)) {
-            if was != is || *to.entry(a).or_insert(b) != b || *from.entry(b).or_insert(a) != a {
+    for block in blocks(body.face_slots()) {
+        pay(block.len(), budget, stop)?;
+        for f in block.filter_map(|i| body.face(FaceId::from_raw(i))) {
+            let Some(g) = out.face(f.id()) else {
+                continue;
+            };
+            for ((a, was), (b, is)) in sides(f).into_iter().zip(sides(g)) {
+                if was != is || *to.entry(a).or_insert(b) != b || *from.entry(b).or_insert(a) != a {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    for (b, met) in [(body, &to), (out, &from)] {
+        for block in blocks(b.region_slots()) {
+            pay(block.len(), budget, stop)?;
+            let mut there = block.map(RegionId::from_raw);
+            if there.any(|r| b.region(r).is_some() && !met.contains_key(&r)) {
                 return Ok(false);
             }
         }
     }
-    pay(body.regions().count() + out.regions().count(), budget, stop)?;
-    Ok(body.regions().all(|r| to.contains_key(&r.id()))
-        && out.regions().all(|r| from.contains_key(&r.id())))
+    Ok(true)
+}
+
+/// The separate solids of `body`.
+fn solids(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<usize, InsertError> {
+    let mut n = 0;
+    for block in blocks(body.region_slots()) {
+        pay(block.len(), budget, stop)?;
+        let there = block.filter_map(|i| body.region(RegionId::from_raw(i)));
+        n += there.filter(|r| r.is_solid()).count();
+    }
+    Ok(n)
+}
+
+/// `first` and then `next`, an edit of its result that made `body`, as one edit, paid for before it is
+/// composed.
+fn then(
+    first: Changes,
+    next: Changes,
+    body: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Changes, InsertError> {
+    crate::crease_trim::corners::pay_composed(&first, &next, body, budget, stop)?;
+    Ok(first.then(next, body, |o| o))
+}
+
+/// The warnings of the round built on another body than `body`, of the whole blend: what it said in its
+/// report (`said`) and noted in the scratch (`noted`). One names what it says of the body given it by
+/// `body`'s own ([`crate::insert::as_asked`]: `before` made that body, `picks` gives the pick each of its
+/// asked edges is), and a raised accuracy by what `after` made of its entity in the result `out`. The
+/// result's own records give the Sampled and Decided ones.
+fn warnings(
+    (said, noted): (&[Warning], Vec<Warning>),
+    body: &Brep,
+    (before, picks): (&Changes, &BTreeMap<EdgeId, EdgeId>),
+    (after, out): (&Changes, &Brep),
+) -> Vec<Warning> {
+    let mut all = Vec::new();
+    for mut w in said.iter().copied().chain(noted) {
+        match w.kind {
+            WarningKind::Sampled { .. } | WarningKind::Decided { .. } => {}
+            WarningKind::AccuracyRaised => {
+                all.extend(scx_brep::op::carried(&[w], None, after, out));
+            }
+            _ => {
+                crate::insert::as_asked(&mut w, body, before, picks);
+                all.push(w);
+            }
+        }
+    }
+    all.sort();
+    all.dedup();
+    all
 }
 
 /// The rectangle `b`.
@@ -887,7 +984,9 @@ fn rectangle(b: Extent2d, cx: &Cx<'_>) -> Option<Region> {
     Region::new(sides.collect(), Vec::new(), cx.doc.resolution()).ok()
 }
 
-/// The body with the foot `foot` of `plan` rounded past the floor's rims (module docs).
+/// The body with the foot `foot` of `plan` rounded past the floor's rims (module docs). `in_scratch`
+/// grows by what of `budget` the steps have noted in the scratch themselves, built or not: the blend
+/// notes the rest.
 ///
 /// # Errors
 ///
@@ -896,6 +995,23 @@ fn rectangle(b: Extent2d, cx: &Cx<'_>) -> Option<Region> {
 /// finish; the round's own on the wide floor; a spent budget or a stop.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fill(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    foot: &Foot,
+    opts: &BlendOptions,
+    (budget, in_scratch): (&mut Budget, &mut u64),
+    cx: &mut Cx<'_>,
+) -> Result<Creased, InsertError> {
+    let noted = cx.scratch.charged();
+    let made = filled(body, plan, asks, foot, opts, budget, cx);
+    *in_scratch += cx.scratch.charged().saturating_sub(noted);
+    made
+}
+
+/// [`fill`], what its steps note in the scratch left there.
+#[allow(clippy::too_many_arguments)]
+fn filled(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
@@ -911,14 +1027,12 @@ pub(crate) fn fill(
     let edges = foot.links.iter().map(|(e, _)| *e);
     let with = crate::flat::wall_flats(body, edges, budget, cx)?;
     if !with.is_empty() {
-        let (flat, first) = cx
-            .metered(budget, |cx| {
-                crate::flat::flatten_beside_procedural(body, &with, tol, cx)
-            })
-            .map_err(|e| InsertError::Crease {
-                chain: 0,
-                cause: CreaseError::Flatten(e),
-            })?;
+        let flat = |cx: &mut Cx<'_>| crate::flat::flatten_beside_procedural(body, &with, tol, cx);
+        let (flat, first) = on_rest(budget, cx, flat, |_| 0)?.map_err(|e| InsertError::Crease {
+            chain: 0,
+            cause: CreaseError::Flatten(e),
+        })?;
+        let mark = cx.scratch.owed_mark();
         let made = on_rest(
             budget,
             cx,
@@ -929,8 +1043,15 @@ pub(crate) fn fill(
             |b| b.done.report.work,
         )??;
         let corners = crate::made_corner::traced(made.corners, &first);
-        let changes = first.then(made.done.changes, &made.done.body, |o| o);
-        return Ok((made.done.body, changes, made.made, corners));
+        let done = made.done;
+        let said = (&done.report.warnings[..], cx.scratch.take_warnings(mark));
+        pay(said.0.len() + said.1.len(), budget, cx.stop)?;
+        let after = (&Changes::default(), &done.body);
+        for w in warnings(said, body, (&first, &BTreeMap::new()), after) {
+            cx.scratch.note_warning(w);
+        }
+        let changes = then(first, done.changes, &done.body, budget, cx.stop)?;
+        return Ok((done.body, changes, made.made, corners));
     }
     let refuse = |why| InsertError::Unrolled {
         overflow: Box::new(foot.overflow),
@@ -1001,6 +1122,7 @@ pub(crate) fn fill(
         named_fit: NamedFit::Estimated,
         ..opts.clone()
     };
+    let mark = cx.scratch.owed_mark();
     let rounded = on_rest(
         budget,
         cx,
@@ -1027,7 +1149,7 @@ pub(crate) fn fill(
     let ring = joined(&around, &within, BooleanOp::Subtract, budget, cx).map_err(failed)?;
     let blended = rounded.done;
     let cut = joined(&blended.body, &ring.body, BooleanOp::Subtract, budget, cx).map_err(failed)?;
-    if solids(&cut.body) != solids(body) {
+    if solids(&cut.body, budget, cx.stop)? != solids(body, budget, cx.stop)? {
         return Err(blocked());
     }
     // a new face of the cut alone, none of it the body's: it stands free
@@ -1097,11 +1219,22 @@ pub(crate) fn fill(
     if !unharmed(body, foot, &kept, steps, budget, cx.stop)? {
         return Err(blocked());
     }
-    let changes = wide
-        .changes
-        .then(blended.changes, &blended.body, |o| o)
-        .then(cut.changes, &cut.body, |o| o);
+    let said = (&blended.report.warnings[..], cx.scratch.take_warnings(mark));
+    pay(said.0.len() + said.1.len(), budget, cx.stop)?;
+    let after = (&cut.changes, &cut.body);
+    for w in warnings(said, body, (&wide.changes, &edges), after) {
+        cx.scratch.note_warning(w);
+    }
+    let changes = then(
+        wide.changes,
+        blended.changes,
+        &blended.body,
+        budget,
+        cx.stop,
+    )?;
+    let changes = then(changes, cut.changes, &cut.body, budget, cx.stop)?;
     // the slab and the cut are no operands of the blend's
+    crate::crease_trim::corners::pay_changes(&changes, budget, cx.stop)?;
     let (changes, _) = own_region(changes, Vec::new(), BTreeMap::new());
     let mut ok = &walls | &kept.walls;
     ok.insert(foot.floor);
@@ -1128,15 +1261,17 @@ fn unharmed(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
+    // the set made, and the ends of each read
+    pay(2 * (kept.rims.len() + foot.links.len()), budget, stop)?;
     let mut ours = kept.rims.clone();
     ours.extend(foot.links.iter().map(|(e, _)| *e));
-    pay(ours.len(), budget, stop)?;
     let ends: BTreeSet<VertexId> = ours
         .iter()
         .filter_map(|e| body.edge(*e))
         .flat_map(scx_brep::Edge::ends)
         .collect();
-    let edges = body.edges().map(|e| {
+    let edges = |i: u32| {
+        let e = body.edge(EdgeId::from_raw(i))?;
         let near = if ours.contains(&e.id()) {
             Near::Taken
         } else if e.ends().iter().any(|v| ends.contains(v)) {
@@ -1148,16 +1283,17 @@ fn unharmed(
             EdgeShape::Curve { curve, .. } => price(curve),
             EdgeShape::Collapsed => 1,
         };
-        (e.id(), near, work)
-    });
-    let vertices = body.vertices().map(|v| {
+        Some((e.id(), near, work))
+    };
+    let vertices = |i: u32| {
+        let v = body.vertex(VertexId::from_raw(i))?;
         let near = if ends.contains(&v.id()) {
             Near::Taken
         } else {
             Near::Clear
         };
-        (v.id(), near, 1)
-    });
+        Some((v.id(), near, 1))
+    };
     let in_edges = steps.map(|(b, _)| move |e: EdgeId| b.edge(e).is_some());
     let in_vertices = steps.map(|(b, _)| move |v: VertexId| b.vertex(v).is_some());
     let ([a, b, c], [x, y, z]) = (&in_edges, &in_vertices);
@@ -1178,18 +1314,23 @@ fn unharmed(
         steps.map(|(_, c)| &c.edges),
         steps.map(|(_, c)| &c.vertices),
     );
-    Ok(
-        nothing_lost(edges, of_edges, [a, b, c], same_edges, budget, stop)?
-            && nothing_lost(
-                vertices,
-                of_vertices,
-                [x, y, z],
-                same_vertices,
-                budget,
-                stop,
-            )?
-            && regions_kept(body, cut, budget, stop)?,
-    )
+    Ok(nothing_lost(
+        body.edge_slots(),
+        edges,
+        of_edges,
+        [a, b, c],
+        same_edges,
+        budget,
+        stop,
+    )? && nothing_lost(
+        body.vertex_slots(),
+        vertices,
+        of_vertices,
+        [x, y, z],
+        same_vertices,
+        budget,
+        stop,
+    )? && regions_kept(body, cut, budget, stop)?)
 }
 
 /// `a` and `b` under `op`, its work `budget`'s.

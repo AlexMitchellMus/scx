@@ -418,3 +418,51 @@ fn a_short_grant_is_never_a_refusal() {
         ErrorKind::Cancelled
     );
 }
+
+/// A budget round the whole blend sees the work past the sides once, as it sees an ordinary foot's (r 3, on
+/// the floor): what a Boolean notes in the scratch on the way and reports again is not counted twice,
+/// whether the blend is built or a grant ends in one of its steps. The least grant that builds is found,
+/// and one unit less ends the blend.
+#[test]
+fn a_budget_round_the_blend_sees_its_work_once() {
+    let body = joined(&block([-10.0, -10.0, -20.0], [20.0; 3]), &boss(0.0));
+    let doc = Document::default();
+    let run = |r: f64, limit: u64| {
+        let ask = BlendAsk {
+            edges: foot(&body),
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut outer = Budget::new(limit);
+        let made = cx.metered(&mut outer, |cx| {
+            blend_with(&body, &[ask], &BlendOptions::default(), cx)
+        });
+        let made = made.map(|b| b.done.report.work).map_err(|e| e.kind());
+        (made, outer.used())
+    };
+    // what a blend states in its report alone, of the reads before any route
+    let apart = |r: f64| {
+        let (made, seen) = run(r, u64::MAX);
+        let work = made.unwrap();
+        (work, work.checked_sub(seen).unwrap())
+    };
+    let ((_, plain), (work, own)) = (apart(3.0), apart(5.0));
+    assert!(own == plain && plain < 100, "{own} {plain}");
+    let (mut short, mut enough) = (0, work);
+    while enough - short > 1 {
+        let grant = short + (enough - short) / 2;
+        let (made, seen) = run(5.0, grant);
+        match made {
+            Ok(_) => enough = grant,
+            Err(e) => {
+                assert_eq!(e, ErrorKind::Exhausted, "{grant}");
+                assert!(seen <= grant + 1000, "{seen} of {grant}");
+                short = grant;
+            }
+        }
+    }
+    assert!(enough > work / 10 * 9, "{enough} of {work}");
+}

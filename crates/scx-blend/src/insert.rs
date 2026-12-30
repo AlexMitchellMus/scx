@@ -10559,7 +10559,12 @@ fn places_in_turns(
 /// pieces of, after the edits `before`; `picks` gives the pick each edge the turn blends is of.
 /// What the warning says of the turn's result keeps its name: only the warnings of a pick, and of
 /// what a blend does beside one, name the body given.
-fn as_asked(w: &mut Warning, body: &Brep, before: &Changes, picks: &BTreeMap<EdgeId, EdgeId>) {
+pub(crate) fn as_asked(
+    w: &mut Warning,
+    body: &Brep,
+    before: &Changes,
+    picks: &BTreeMap<EdgeId, EdgeId>,
+) {
     // an entity cut, by its piece, or one made again from it alone
     fn whole<I: Copy + PartialEq>(split: &[scx_brep::Split<I>], x: I) -> Option<I> {
         split.iter().find(|s| s.pieces.contains(&x)).map(|s| s.from)
@@ -18978,8 +18983,8 @@ fn passes(
         // does not hold
         let replanned = ran_out.is_some();
         let tried = match &ran_out {
-            Some((plan, routes)) => once(body, plan, asks, routes, opts, budget, cx),
-            None => once(body, plan, asks, routes, opts, budget, cx),
+            Some((plan, routes)) => once(body, plan, asks, routes, opts, (budget, in_scratch), cx),
+            None => once(body, plan, asks, routes, opts, (budget, in_scratch), cx),
         };
         // row PF9048: an open convex chain whose rails leave a face of every link partway is that
         // trim's too, its ends cut by their end faces' surfaces run on; one it does not take
@@ -19163,11 +19168,12 @@ fn passes(
             });
         }
     }
-    mixed_passes(body, plan, routes, asks, opts, cx, budget)
+    mixed_passes(body, plan, routes, asks, opts, cx, budget, in_scratch)
 }
 
 /// [`passes`] at a plan with Mixed corners: each connected group of chains in the order its own
 /// corners ask ([`crate::mixed_order`], row `PF7198`), chosen up front from the plan.
+#[allow(clippy::too_many_arguments)] // the blend's own, and the two accounts
 fn mixed_passes(
     body: &Brep,
     plan: &Plan,
@@ -19176,13 +19182,15 @@ fn mixed_passes(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
+    in_scratch: &mut u64,
 ) -> Result<Blended, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     let order = crate::mixed_order::order(plan, asks, routes)
         .map_err(|vertex| InsertError::MixedOrder { vertex })?;
     if order.count() == 1 {
         let routes = filled(routes, &order);
-        let (out, changes, made, corners) = once(body, plan, asks, &routes, opts, budget, cx)?;
+        let (out, changes, made, corners) =
+            once(body, plan, asks, &routes, opts, (budget, in_scratch), cx)?;
         let report = reported(&out, budget.used());
         let done = Done::new(out, changes, report);
         return Ok(Blended::new(done, made, corners));
@@ -19354,7 +19362,8 @@ fn mixed_passes(
                 why: SetbackWhy::MixedConvexity,
             });
         }
-        let (out, changes, made, corners) = once(&at, &p, &part, &r, opts, budget, cx)?;
+        let (out, changes, made, corners) =
+            once(&at, &p, &part, &r, opts, (budget, in_scratch), cx)?;
         at = out;
         laid.extend(made.iter().map(MadeFace::face));
         laid.extend(made_corner::fill_faces(&corners));
@@ -22025,14 +22034,15 @@ fn leaves_judged(ask: &BlendAsk, wall_foot: WallFoot) -> bool {
 /// [`InsertError::EndFaces`], the step's own refusal kept as its cause. A turn of a cylinder and a torus on one plane support (row
 /// `BL54d`) is tried the same way: past it, an unfinished pass answers its refusal before
 /// the row ([`SetbackWhy::NotPlanar`]). A defect, a spent budget or a stop is answered as
-/// it is.
+/// it is. `in_scratch` grows by what of `budget` a step has noted in the scratch itself.
+#[allow(clippy::too_many_arguments)] // the blend's own, and the two accounts
 fn once(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
     opts: &BlendOptions,
-    budget: &mut Budget,
+    (budget, in_scratch): (&mut Budget, &mut u64),
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
     // a chain on nets read off its face, though its width is read short of that face's end (row PF9280)
@@ -22275,7 +22285,15 @@ fn once(
     if leaving.is_none()
         && let Some(foot) = &foot
     {
-        let made = crate::crease::past_plate::fill(body, plan, asks, foot, opts, budget, cx)?;
+        let made = crate::crease::past_plate::fill(
+            body,
+            plan,
+            asks,
+            foot,
+            opts,
+            (budget, in_scratch),
+            cx,
+        )?;
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
@@ -22344,8 +22362,15 @@ fn once(
             }
             // the foot read above, rounded on the floor made wide and cut off at its outline
             if let Some(foot) = &foot {
-                let made =
-                    crate::crease::past_plate::fill(body, plan, asks, foot, opts, budget, cx)?;
+                let made = crate::crease::past_plate::fill(
+                    body,
+                    plan,
+                    asks,
+                    foot,
+                    opts,
+                    (budget, in_scratch),
+                    cx,
+                )?;
                 crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
                 return Ok(made);
             }

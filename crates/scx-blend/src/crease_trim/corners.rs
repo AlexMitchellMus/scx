@@ -272,7 +272,7 @@ fn read<'a>(os: &'a Origins, budget: &mut Budget, stop: &Stop) -> Result<&'a [Or
 
 /// Pays for one walk over all that `c` holds of faces, edges and vertices: a kind's entries before the
 /// first is looked at, then each entry's own origins, entities or pieces.
-fn pay_changes(c: &Changes, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+pub(crate) fn pay_changes(c: &Changes, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
     fn kind<I: Tracked>(
         k: &EntityChanges<I>,
         budget: &mut Budget,
@@ -324,7 +324,7 @@ fn stands_for(c: &Changes, o: Origin) -> usize {
 /// Pays for `next`, whose result is `body`, composed after the edits `before` ([`Changes::then`]): the whole
 /// of both histories walked, every origin of `next` written out in the first body's terms, and the outline of
 /// each new face read for every origin it may be a piece of.
-fn pay_composed(
+pub(crate) fn pay_composed(
     before: &Changes,
     next: &Changes,
     body: &Brep,
