@@ -62,7 +62,8 @@
 //! - `D` is monotone or bends one way, and the crossings that leaves are no deeper than the
 //!   allowance: the dip between two of them is within it (a tangent contact), or an edge
 //!   ends within it of the other (a vertex on an edge, two edges leaving a shared vertex in
-//!   one direction). An end contact needs a distance bound in space. A dip must also
+//!   one direction). An end contact needs a distance bound in space;
+//!   one in the frame's plane alone is cut on. A dip must also
 //!   bound the gap off the plane and lie on one sheet over it: a second projected zero
 //!   on a twisted strip need not be a second crossing. A crossing's depth is at most the distance its shortest arm gets to.
 //!
@@ -868,6 +869,12 @@ fn look(
     if clear(w.slope) {
         if same || stops(l, l_end, w.lo) || stops(r, r_end, w.hi) {
             return Look::Clear;
+        }
+        // An end that meets the other edge in this plane and not in space may hide a gap along
+        // the normal: that root need be no crossing. Shorter pieces have a frame of their own there.
+        let near = |d: Ivl, e: bool| e && d.mag() <= end;
+        if near(l, l_end) || near(r, r_end) {
+            return Look::Cut;
         }
         return Look::Once;
     }
