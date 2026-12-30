@@ -40,7 +40,7 @@ use crate::ids::{edge_id, edge_index, face_id, face_index};
 use crate::mesh::{EdgePolyline, Mesh};
 use crate::parts::Parts;
 use crate::sampled::Quality;
-use crate::spec::{Ask, PlanarFaces, SpecAsk as _, TessSpec};
+use crate::spec::{PlanarFaces, SpecAsk as _, TessSpec};
 use crate::stats::{
     AveragedPole, OverChord, PinchedSide, PlanStats, RefineCap, RefusedFace, Unshaped,
 };
@@ -1610,8 +1610,7 @@ fn mesh_face(
                     plane,
                     scratch,
                     points,
-                    &spec.ask(),
-                    spec.resolution().zone().mm(),
+                    spec,
                     budget,
                     stop,
                 )?;
@@ -2835,6 +2834,22 @@ fn plane_boundary(
     Ok(chord)
 }
 
+/// A disk sharing its one rim with a cone that ends at an apex.
+fn cone_base(face: Face<'_>) -> bool {
+    let mut rim = face.uses();
+    let Some(first) = rim.next() else {
+        return false;
+    };
+    rim.next().is_none()
+        && first.edge().uses().any(|side| {
+            let wall = side.face();
+            matches!(wall.surface(), Surface::Cone(_))
+                && wall
+                    .uses()
+                    .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+        })
+}
+
 /// The planar `face` triangulated with inner points, shaped to `points.shape`
 /// ([`crate::shape`]): its boundary as [`plane_face`]'s, a plane's triangles holding any chord.
 #[allow(clippy::too_many_arguments)]
@@ -2845,8 +2860,7 @@ fn shaped_plane_face(
     plane: &Plane,
     s: &mut FaceScratch,
     points: &mut Points,
-    ask: &Ask,
-    zone: f64,
+    spec: &TessSpec,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), TessError> {
@@ -2890,23 +2904,36 @@ fn shaped_plane_face(
         &s.segments,
         loops.iter().map(Vec::as_slice),
     );
+    let ask = spec.ask();
+    let zone = spec.resolution().zone().mm();
+    // A cone's disk can have long diagonals even when the rim and the
+    // wall meet the edge limit. Refine them along with the size field.
+    let edge = spec
+        .edge_length()
+        .filter(|_| points.shape.is_some() && cone_base(face));
     let plain = |_: &Corners| Ok(Held::FLAT);
     let sized = |t: &Corners| {
+        if let Some(e) = edge {
+            t.check_edge(e.mm())?;
+        }
         if let Some(over) = ask.long_corners(t.at, SLACK) {
             Err(Miss::field(over))
         } else {
             Ok(Held::FLAT)
         }
     };
-    let bound: &dyn Fn(&Corners) -> Result<Held, Miss> = if ask.is_set() { &sized } else { &plain };
+    let bound: &dyn Fn(&Corners) -> Result<Held, Miss> = if edge.is_some() || ask.is_set() {
+        &sized
+    } else {
+        &plain
+    };
     refine(
         mesh,
         face,
         points,
         &Chart::Scaled(1.0, 1.0),
         chord,
-        // A plane holds any chord; a side longer than the size field asks at its middle
-        // gets a point.
+        // A plane holds any chord. Give a side over its size limit a point.
         bound,
         &|_, _, _| false,
         None,

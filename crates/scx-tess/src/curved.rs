@@ -1944,6 +1944,19 @@ pub(crate) struct Corners {
 }
 
 impl Corners {
+    /// Check the longest triangle side against the requested edge length in mm.
+    pub(crate) fn check_edge(&self, e: f64) -> Result<(), Miss> {
+        let [a, b, c] = self.at;
+        let longest = [(b - a), (c - b), (a - c)]
+            .iter()
+            .map(|v| v.length_squared())
+            .fold(0.0, f64::max);
+        if longest > e * e * (1.0 + SLACK) {
+            return Err(Miss::over(Check::Edge, sqrt(longest), e));
+        }
+        Ok(())
+    }
+
     /// The farthest a corner lies from the surface's point there: by it at most the triangle's
     /// points move off those, at the same weights, of the triangle through the surface's.
     fn gap(&self) -> f64 {
@@ -3525,13 +3538,7 @@ fn sampled_bound(
 ) -> Result<Held, Miss> {
     let [a, b, c] = t.at;
     if let Some(e) = rules.edge {
-        let longest = [(b - a), (c - b), (a - c)]
-            .iter()
-            .map(|v| v.length_squared())
-            .fold(0.0, f64::max);
-        if longest > e * e * (1.0 + SLACK) {
-            return Err(Miss::over(Check::Edge, sqrt(longest), e));
-        }
+        t.check_edge(e)?;
     }
     let n = (b - a).cross(c - a);
     let ns = surface
@@ -6976,8 +6983,25 @@ fn cylinder_rows(
     s: &mut Points,
     cost: &mut Cost<'_>,
 ) -> Result<(), TessError> {
-    let Some((dphi, dv)) = isometric_step(rules, lo.y, hi.y) else {
+    let Some((mut dphi, mut dv)) = isometric_step(rules, lo.y, hi.y) else {
         return Ok(());
+    };
+    // On a cone ending at a pole, a coarse chord can put the first rows many
+    // edge lengths apart. Shaping then flips across the narrow end, joining
+    // the two copies of the seam (#2729). Start at the requested spacing at
+    // the broad rim, or closer where the chord or turn calls for it.
+    let cone = if let Kind::Ruled { r0, slope, slant } = rules.kind
+        && slope != 0.0
+        && s.shape.is_some()
+        && s.pole.contains(&true)
+        && let Some(e) = rules.edge
+    {
+        let rho = widest(rules, (lo.y, hi.y));
+        dphi = dphi.min(e / rho);
+        dv = ROW * dphi * rho / slant;
+        Some((r0, slope, rho))
+    } else {
+        None
     };
     let (phi0, phi1) = (rules.u.angle(lo.x), rules.u.angle(hi.x));
     let span_u = phi1 - phi0;
@@ -6991,18 +7015,74 @@ fn cylinder_rows(
     }
     let step = (hi.y - lo.y) / n;
     let wide = dphi.min(WIDE * step * scale.1 / (du_per_rad * scale.0));
+    if let Some((r0, slope, rho)) = cone {
+        // Even the wider half alone needs at least half the rim's sites
+        // per row. Reject enormous walks before enumerating their rows.
+        let count = ((n - 2.0) * 0.5).floor();
+        let sites = (span_u / (2.0 * wide)).ceil();
+        check_walk(
+            count * sites,
+            (count as u64).saturating_mul(row_work(sites, s)),
+            cost,
+        )?;
+        // Keep the arc length of a step as the circles shrink. Once the
+        // angular step reaches its limit, shrink the row spacing in the same
+        // ratio, so triangles stay well proportioned right up to the fan.
+        // Leave the same clearance to the fan's ring as to a boundary in
+        // place().
+        let bottom = (r0 + slope * lo.y).abs() < (r0 + slope * hi.y).abs();
+        let apex = if bottom { lo.y } else { hi.y };
+        let ring = ruling_nodes(s, lo, hi)
+            .into_iter()
+            .map(|v| (v - apex).abs())
+            .fold(step, f64::min);
+        let width = wide * rho;
+        let mut distance = hi.y - lo.y - step;
+        let rows = core::iter::from_fn(move || {
+            if distance <= ring {
+                return None;
+            }
+            let y = if bottom {
+                lo.y + distance
+            } else {
+                hi.y - distance
+            };
+            let r = (r0 + slope * y).abs();
+            let turn = (width / r).min(SIDE * rules.ruled_step(r));
+            let dy = step.min(step * r * turn / width);
+            let next = distance - dy;
+            if distance <= ring + CLEAR * dy || !next.is_finite() || next >= distance {
+                return None;
+            }
+            distance = next;
+            Some((y, dy, turn))
+        });
+        // Count the actual rows without storing them. A uniform grid at
+        // the rim's spacing would overcharge the shrinking circles.
+        let mut points = 0.0;
+        let mut walk = 0_u64;
+        for (_, _, turn) in rows.clone() {
+            cost.stop.check()?;
+            let sites = (span_u / turn).ceil();
+            points += sites;
+            walk = walk.saturating_add(row_work(sites, s));
+            check_walk(points, walk, cost)?;
+        }
+        return place(
+            rules,
+            surface,
+            rows,
+            (phi0, phi1),
+            du_per_rad,
+            s,
+            cost,
+            true,
+        );
+    }
     let sites = (span_u / wide).ceil();
     let points = (n - 1.0) * sites;
-    if points.is_nan() || points >= f64::from(u32::MAX / 4) {
-        return Err(TessError::Refused(TessRefusal::FaceTooFine {
-            face: cost.face,
-            needed: points,
-        }));
-    }
     let walk = (n as u64 - 1).saturating_mul(row_work(sites, s));
-    if walk > cost.budget.remaining() {
-        cost.budget.charge(walk)?;
-    }
+    check_walk(points, walk, cost)?;
     let rows = (1..n as u32).map(|k| (lo.y + f64::from(k) * step, step, wide));
     place(
         rules,
@@ -7014,6 +7094,21 @@ fn cylinder_rows(
         cost,
         true,
     )
+}
+
+/// Check the index and work limits before placement. Only a failed
+/// budget check charges here: successful walks pay in [`row_sites`].
+fn check_walk(points: f64, walk: u64, cost: &mut Cost<'_>) -> Result<(), TessError> {
+    if !points.is_finite() || points >= f64::from(u32::MAX / 4) {
+        return Err(TessError::Refused(TessRefusal::FaceTooFine {
+            face: cost.face,
+            needed: points,
+        }));
+    }
+    if walk > cost.budget.remaining() {
+        cost.budget.charge(walk)?;
+    }
+    Ok(())
 }
 
 /// The work of a row of `sites` places: each is tried, and the row is cut with each boundary side.
@@ -8553,6 +8648,67 @@ mod tests {
         let (done, laid) = run(20.0, &mut Budget::new(all.used() - 1), &go);
         assert!(matches!(done, Err(TessError::Exhausted { .. })), "{done:?}");
         assert_eq!(laid, 0);
+    }
+
+    /// #2729: the shrinking rows at the apex are sized before any sites are placed.
+    #[test]
+    fn a_cones_varying_rows_fit_their_exact_budget_or_lay_nothing() {
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let cone = scx_testkit::bodies::made::cone(&frame, [mm(10.), mm(0.)], mm(60.), &doc)
+            .unwrap()
+            .body;
+        let surface = cone
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cone(_)))
+            .unwrap()
+            .surface();
+        let (lo, hi) = (Point2::new(0., 0.), Point2::new(1., 60.));
+        let run = |edge, budget: &mut Budget, stop: &Stop| {
+            let spec = TessSpec::new(mm(1.), doc.resolution())
+                .unwrap()
+                .with_edge_length(mm(edge))
+                .unwrap()
+                .with_min_angle(crate::MESH_MIN_ANGLE)
+                .unwrap();
+            let rules = Rules::of(surface, &spec).unwrap().with_most(edge);
+            let mut s = Points {
+                uv: vec![lo, Point2::new(1., 0.), hi, Point2::new(0., 60.)],
+                pole: vec![false, false, true, true],
+                shape: spec.min_angle(),
+                segments: vec![[0, 1], [1, 2], [2, 3], [3, 0]],
+                ..Points::default()
+            };
+            let by = scale(&rules, lo, hi).unwrap();
+            let mut cost = Cost {
+                face: FaceIndex::new(7),
+                budget,
+                stop,
+            };
+            let done = cylinder_rows(&rules, surface, lo, hi, by, &mut s, &mut cost);
+            (done, s.uv.len() - 4)
+        };
+        let go = Stop::new();
+        let mut all = Budget::unlimited();
+        let (done, laid) = run(1.5, &mut all, &go);
+        done.unwrap();
+        assert!(laid > 0 && all.used() >= laid as u64);
+        assert_eq!(run(1.5, &mut Budget::new(all.used()), &go), (Ok(()), laid));
+        assert!(matches!(
+            run(1.5, &mut Budget::new(all.used() - 1), &go),
+            (Err(TessError::Exhausted { .. }), 0)
+        ));
+        assert!(matches!(
+            run(1e-4, &mut Budget::unlimited(), &go),
+            (Err(TessError::Refused(TessRefusal::FaceTooFine { .. })), 0)
+        ));
+        let halt = Stop::new();
+        halt.set();
+        assert_eq!(
+            run(1.5, &mut Budget::unlimited(), &halt),
+            (Err(TessError::Cancelled), 0)
+        );
     }
 
     /// PR #966's review: a size field cuts a row's step after the walk was sized. On a cone 8,000
