@@ -23283,7 +23283,7 @@ fn once_routed(
     crate::turn::hold_end_joints(plan, &mut all, res, budget, cx.stop)
         .map_err(|_| InsertError::Stopped)?;
     // a support whose poles all lie in a closed chain's band keeps no seam (issue 1087)
-    let gone = crate::pole_in_band::gone(body, plan, &all);
+    let gone = crate::pole_in_band::gone(body, plan, &all, budget, cx.stop)?;
     let without = (!gone.is_empty()).then(|| plan.clone().with_poles_gone(gone));
     let plan = without.as_ref().unwrap_or(plan);
     let mut setbacks = Vec::with_capacity(fills.len());
