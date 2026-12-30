@@ -795,33 +795,25 @@ fn walls_out(b: &Brep, walls: [FaceId; 2]) -> [Result<Done<Offset>, OffsetError>
 /// The wedge over the bevel of [`angle`] goes where it is thinner than 1e-5 all along (the walls still had 0.7 of
 /// that to go), and the report says so; at 1e-5 it stays, and over it at one end only.
 ///
-/// At one end alone under 1e-5 high the bevel's edge there is under two resolutions long, and the join draws it
-/// into one corner. Up to 0.7e-5 that corner is within the resolution of its planes. Over that it is not, and the move
-/// is refused by the bevel's name (row PF11477).
+/// At one end alone under 1e-5 high the wedge stays too. The bevel's edge there is twice as long as the wedge is high,
+/// and is one corner only where its ends stand within the resolution (row PF11477).
 #[test]
 fn a_wedge_under_the_resolution_all_along_goes_and_at_it_stays() {
-    let (goes, stays, refused) = (Some(false), Some(true), None);
-    for (high, want) in [
+    let (goes, stays) = (false, true);
+    for (high, stays) in [
         ([0.99e-5, 0.99e-5], goes),
         ([0.8e-5, 0.99e-5], goes),
         ([1e-5, 1e-5], stays),
         ([1.01e-5, 1.01e-5], stays),
         ([0.5e-5, 1.01e-5], stays),
         ([1.01e-5, 0.7e-5], stays),
-        ([0.72e-5, 1.01e-5], refused),
-        ([0.8e-5, 1.01e-5], refused),
-        ([1.01e-5, 0.8e-5], refused),
-        ([0.95e-5, 1.2e-5], refused),
+        ([0.72e-5, 1.01e-5], stays),
+        ([0.8e-5, 1.01e-5], stays),
+        ([1.01e-5, 0.8e-5], stays),
+        ([0.95e-5, 1.2e-5], stays),
     ] {
         let (b, walls, bevel, [with, bare]) = angle(high);
         for made in walls_out(&b, walls) {
-            let Some(stays) = want else {
-                let said = made.err().unwrap_or_else(|| panic!("{high:?}"));
-                let what = format!("{said:?}");
-                assert!(what.contains("TopologyChanges"), "{high:?}: {what}");
-                assert!(what.contains(&format!("{bevel:?}")), "{high:?}: {what}");
-                continue;
-            };
             let made = made.unwrap_or_else(|e| panic!("{high:?}: {e}"));
             assert!(off_their_planes(&made.body) <= 0.0, "{high:?}");
             let off = measured(&made.body) - if stays { with } else { bare };
@@ -854,7 +846,6 @@ fn measured(b: &Brep) -> f64 {
 /// A wedge 1e-5 high at one end of [`angle`] and 3e-5 at the other: the bevel's edge at the low end is 2e-5 long, and
 /// each of its corners belongs on its wall.
 #[test]
-#[ignore = "PF11477: the edge comes out as one corner 1.41e-5 off a wall, with no record of it"]
 fn a_bevel_low_at_one_end_keeps_its_corners_on_the_walls() {
     for high in [[1e-5, 3e-5], [3e-5, 1e-5]] {
         let (b, walls, _, [with, _]) = angle(high);

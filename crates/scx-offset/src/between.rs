@@ -1207,9 +1207,8 @@ pub(crate) fn staged(
 }
 
 /// The faces of `made` that are left of the `hairs` ([`Closings::hairs`]) of the move of `asks`, each with its
-/// hair, if each corner of them stands on its planes. A hair wider at one end than at the other may be two
-/// resolutions wide at the narrow one, and the join draws an edge that short into one corner. That is off one of
-/// the walls by up to 1.4 resolutions, and no record says so (row PF11477).
+/// hair, if each corner of them stands on its planes. The join draws an edge no longer than the resolution into
+/// one corner. Where that is off one of the walls by more than the resolution, no record says so (row PF11477).
 ///
 /// # Errors
 ///
