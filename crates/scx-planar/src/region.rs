@@ -1582,6 +1582,7 @@ fn apart_at_equality(
     };
     let less = r - off;
     less > 0.0
+        && !runs_along(sa, sb, r)
         && contact(
             &Shape::new(sa),
             &Shape::new(sb),
@@ -1589,6 +1590,28 @@ fn apart_at_equality(
             less,
         ) == Contact::Apart
         && !(a.in_loop == b.in_loop && sliver(la, less))
+}
+
+/// Whether two straight segments run along each other within `r` for longer than `r`. What is between them is
+/// a strip, and the check of a body reads its width from the stored places alone, with no error of theirs: a
+/// strip that falls short of the resolution by one rounding is a finding there, so it does not hold here.
+fn runs_along(a: &Segment, b: &Segment, r: f64) -> bool {
+    let (&Segment::Line { start, end }, &Segment::Line { start: p, end: q }) = (a, b) else {
+        return false;
+    };
+    let (length, way) = (start.distance(end), end - start);
+    if length <= 0.0 {
+        return false;
+    }
+    let u = way * (1.0 / length);
+    let [(s0, h0), (s1, h1)] = [p, q].map(|x| {
+        let d = x - start;
+        (d.dot(u), u.x * d.y - u.y * d.x)
+    });
+    // the run they share along `a`, and how far `b` stands off at its ends
+    let (lo, hi) = (s0.min(s1).max(0.0), s0.max(s1).min(length));
+    let off = |at: f64| (h0 + (h1 - h0) * ((at - s0) / (s1 - s0))).abs();
+    hi - lo > r && off(lo) <= r && off(hi) <= r
 }
 
 /// The error of the separation of `a` and `b` where they stand within `2 r` of each other: both
