@@ -295,22 +295,41 @@ fn stopped_at(
             let from = (start.edges, along);
             stopped_by(walls, from, reach, bodies, Lines::Sections, budget, cx)
         }
-        Reach::Extension { .. } => sections_if_refused(walls, |of, before, lines| {
-            let starts: Vec<EdgeId> = match before {
-                None => start.edges.to_vec(),
-                Some(c) => of
-                    .edges()
-                    .map(Edge::id)
-                    .filter(|&e| piece_of(c, e, start.edges))
-                    .collect(),
-            };
-            stopped_by(of, (&starts, along), reach, bodies, lines, budget, cx)
-        }),
+        Reach::Extension { .. } => {
+            let first: BTreeSet<EdgeId> = start.edges.iter().copied().collect();
+            let made = sections_if_refused(walls, |of, before, lines| {
+                if lines == Lines::Sections || before.is_some() {
+                    cx.trace.event(Event::Phase("stop.again"));
+                }
+                let Some(c) = before else {
+                    return stopped_by(of, (start.edges, along), reach, bodies, lines, budget, cx);
+                };
+                let mut starts = Vec::new();
+                for e in of.edges().map(Edge::id) {
+                    cx.stop.check().map_err(halted(Phase::Params))?;
+                    budget.charge(1).map_err(spent(Phase::Params))?;
+                    if piece_of(c, e, &first) {
+                        starts.push(e);
+                    }
+                }
+                stopped_by(of, (&starts, along), reach, bodies, lines, budget, cx)
+            });
+            made.map(|m| with_work(m, budget.used()))
+        }
     }
 }
 
+/// `made`, its work what all the looks behind it spent together.
+fn with_work(mut made: Stop, spent: u64) -> Stop {
+    match &mut made {
+        Stop::Clear { work } => *work = spent,
+        Stop::Stopped(done) => done.report.work = spent,
+    }
+    made
+}
+
 /// Whether `e` is one of `of`, or a piece of one by `changes`.
-fn piece_of(changes: &Changes, e: EdgeId, of: &[EdgeId]) -> bool {
+fn piece_of(changes: &Changes, e: EdgeId, of: &BTreeSet<EdgeId>) -> bool {
     match changes.edges.origins(e) {
         None => of.contains(&e),
         Some(o) => {
@@ -329,11 +348,13 @@ fn piece_of(changes: &Changes, e: EdgeId, of: &[EdgeId]) -> bool {
 /// edge runs along a section of another sheet of the body. What the sections leave ends on that
 /// section, so the edges are looked at once more on it: `by` takes a sheet and, for one already
 /// cut, its changes. Only an edge that parts it, or a look that finds none, is an answer.
+///
+/// A look that runs out of budget or is stopped, also inside an imprint, ends the search.
 fn sections_if_refused(
     walls: &Brep,
     mut by: impl FnMut(&Brep, Option<&Changes>, Lines) -> Result<Stop, Error>,
 ) -> Result<Stop, Error> {
-    let ends = |e: &Error| matches!(e.cause, StopCause::Exhausted | StopCause::Cancelled);
+    let ends = |e: &Error| matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled);
     let parts_not = |e: &Error| {
         matches!(
             e.cause,
@@ -341,6 +362,7 @@ fn sections_if_refused(
         )
     };
     let first = match by(walls, None, Lines::Extension) {
+        Err(e) if ends(&e) => return Err(e),
         Err(e) if parts_not(&e) || matches!(e.cause, StopCause::Imprint { .. }) => e,
         found => return found,
     };
@@ -670,11 +692,18 @@ pub fn stop_extension(
     body: &Brep,
     cx: &mut Cx<'_>,
 ) -> Result<Stop, Error> {
-    cx.own_budget(|budget, cx| {
-        sections_if_refused(long, |of, before, lines| {
+    // the notes of every look are the result's, as in `stop_at_bodies`
+    let mark = cx.scratch.owed_mark();
+    let mut out = cx.own_budget(|budget, cx| {
+        let made = sections_if_refused(long, |of, before, lines| {
+            if lines == Lines::Sections || before.is_some() {
+                cx.trace.event(Event::Phase("stop.again"));
+            }
             let Some(c) = before else {
                 return stop_extension_on(of, original, seeds, far, along, body, lines, budget, cx);
             };
+            let read = u64::try_from(of.faces().len() + of.edges().len()).unwrap_or(u64::MAX);
+            budget.charge(read).map_err(spent(Phase::Params))?;
             // Cut at the body, `long` ends at the section.
             let seeds: Vec<FaceId> = seeded(of, c, seeds);
             let far: Vec<EdgeId> = of
@@ -683,11 +712,16 @@ pub fn stop_extension(
                 .filter(|&e| !of_long(c, e))
                 .collect();
             stop_extension_on(of, original, &seeds, &far, along, body, lines, budget, cx)
-        })
-    })
+        });
+        made.map(|m| with_work(m, budget.used()))
+    })?;
+    if let Stop::Stopped(done) = &mut out {
+        done.report.warnings = settle(&mut done.body, cx.scratch, mark);
+    }
+    Ok(out)
 }
 
-/// [`stop_extension`] by the `lines` the body writes, on `budget`.
+/// [`stop_extension`] by the `lines` the body writes, on `budget`, before its notes are settled.
 #[allow(clippy::too_many_arguments)] // the public call's, and its budget
 fn stop_extension_on(
     long: &Brep,
@@ -710,7 +744,6 @@ fn stop_extension_on(
     {
         return Err(fail(Phase::Params, StopCause::NotOfExtension));
     }
-    let mark = cx.scratch.owed_mark();
     let units = u64::try_from(1 + seeds.len()).unwrap_or(u64::MAX);
     budget.charge(units).map_err(spent(Phase::Params))?;
     let (first, _) = imprint_telling(original, body, lines, budget, cx)
@@ -778,7 +811,7 @@ fn stop_extension_on(
             )?;
         }
     }
-    let (mut out, last) =
+    let (out, last) =
         without(&cur, &kept, *cx.doc).ok_or_else(|| fail(Phase::Select, StopCause::Build))?;
     if dropped {
         sampled |= none_inside(&out, Some(original), &[(0, body)], &against, budget, cx)?;
@@ -787,9 +820,8 @@ fn stop_extension_on(
         // Sampled: the side at the pin's seven fractions only (Owed doc).
         cx.scratch.owe(Owed::ExtensionSide, None);
     }
-    let warnings = settle(&mut out, cx.scratch, mark);
     let changes = changes.then(last, &out, |op| op);
-    let report = Report::new(warnings, Vec::new(), Vec::new(), budget.used());
+    let report = Report::empty(budget.used());
     Ok(Stop::Stopped(Box::new(Done::new(out, changes, report))))
 }
 

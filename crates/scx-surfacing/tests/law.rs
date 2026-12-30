@@ -1988,3 +1988,77 @@ fn a_grown_offset_s_net_is_proved_in_either_mode() {
         assert!(owed.iter().all(|&(_, o)| o != Owed::OffsetFit), "{owed:?}");
     }
 }
+
+/// The looks an extension takes at a body spend one budget, reported whole, and one that runs
+/// out or is stopped ends the search, whichever look it is in: never another refusal in its
+/// place, also where the imprint ran out (review 1410H). A wall crossed at 57 and, with it in one
+/// body: a rim across the width at 47 (one look); a rim on the original sheet, alone and with
+/// that one (two looks); a sheet in the plane that ends in the wall (three looks).
+///
+/// The third row is a known limit: right is 940, the rim at 47 (#3470).
+#[test]
+fn the_looks_at_a_body_spend_one_budget_and_hear_the_stop() {
+    use scx_boolean::stop::{Reach, Start, Stop as Stopped, StopError, stop_at_bodies};
+
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let rect = |a, b, c, d| [(a, c), (b, c), (b, d), (a, d)];
+    let s = flat(Point3::ORIGIN, z, x, &rect(0.0, 40.0, 0.0, 20.0));
+    let end = [edge_at(&s, p(40.0, 10.0, 0.0))];
+    let long = flat(Point3::ORIGIN, z, x, &rect(0.0, 60.0, 0.0, 20.0));
+    let start = Start {
+        edges: &[edge_at(&long, p(0.0, 10.0, 0.0))],
+        along: x,
+    };
+    let up = |at: f64, lo| flat(p(at, 0.0, 0.0), x, y, &rect(-5.0, 25.0, lo, 10.0));
+    let wall = up(57.0, -10.0);
+    let floor = flat(Point3::ORIGIN, z, x, &rect(47.0, 57.0, -5.0, 25.0));
+    let on = beside(&wall, &up(25.0, 0.0));
+    let rows = [
+        (beside(&wall, &up(47.0, 0.0)), 940.0, 76, 1),
+        (on.clone(), 1140.0, 51, 2),
+        (beside(&on, &up(47.0, 0.0)), 1140.0, 51, 2),
+        (beside(&wall, &floor), 940.0, 76, 3),
+    ];
+    for (tool, area, grant, looks) in &rows {
+        let natural = |cx: &mut Cx<'_>| {
+            let reach = Reach::Extension { original: &s };
+            match stop_at_bodies(&long, start, reach, &[tool], cx)? {
+                Stopped::Stopped(done) => Ok::<_, StopError>(done),
+                Stopped::Clear { .. } => panic!("missed the wall"),
+            }
+        };
+        let made = with_cx(natural).unwrap();
+        assert!(rel(area_of(&made.body), *area) < 1e-9);
+        let work = made.report.work;
+        for limit in (1..work).step_by(3).chain([*grant, work - 1]) {
+            match limited(limit, natural) {
+                Ok(_) => assert!(limit >= work, "{limit} of {work}"),
+                Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e}"),
+            }
+        }
+        if *looks == 1 {
+            assert!(work <= *grant, "{work}");
+        }
+        reports_its_whole_work(|cx| law_up_to_body(&s, &end, 0.0, tool, cx));
+
+        for at in 1..=*looks {
+            let d = Document::default();
+            let (settings, mut scratch) = (Settings::default(), Scratch::new());
+            let stop = Stop::new();
+            let trace = StopAt {
+                stop: &stop,
+                name: "stop.again",
+                at,
+                seen: std::sync::atomic::AtomicUsize::new(0),
+            };
+            let got = natural(&mut Cx::new(&d, &settings, &mut scratch, &stop, &trace));
+            // the first look has no phase of its own: `looks - 1` can be stopped
+            match got {
+                Ok(_) => assert_eq!(at, *looks),
+                Err(e) => assert!(at < *looks && e.kind() == ErrorKind::Cancelled, "{at}: {e}"),
+            }
+        }
+    }
+}
