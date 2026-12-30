@@ -106,3 +106,120 @@ fn a_slope_goes_on_up_past_the_level_beside_it() {
         }
     }
 }
+
+/// A 12 by 12 plate, 4 thick, carrying a bar 2 wide which leans 6 over its height of 8.
+/// Cut it out of a taller block or extrude the entire outline in one piece (#2653).
+fn leaning_bar(cut: bool) -> Brep {
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    with_cx(Proofs::Prove, |cx| {
+        let prism = |points: &[[f64; 2]], pad: f64, cx: &mut Cx<'_>| {
+            let at = |&[x, z]: &[f64; 2]| Point2::new(x, z);
+            let edges = points
+                .iter()
+                .zip(points.iter().cycle().skip(1))
+                .map(|(p, q)| Segment::line(at(p), at(q)))
+                .collect();
+            let region = Region::new(edges, vec![], cx.doc.resolution()).unwrap();
+            let plane = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+            let span = scx_make::Span::new(mm(-12.0 - pad), mm(pad));
+            scx_make::extrude(&region, &plane, span, cx).unwrap().body
+        };
+        if cut {
+            let stock = block([0.0; 3], [12.0, 12.0, 14.0], cx);
+            let tool = prism(
+                &[
+                    [-1., 4.],
+                    [2., 4.],
+                    [8., 12.],
+                    [10., 12.],
+                    [4., 4.],
+                    [13., 4.],
+                    [13., 15.],
+                    [-1., 15.],
+                ],
+                1.0,
+                cx,
+            );
+            boolean(&stock, &tool, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        } else {
+            prism(
+                &[
+                    [0., 0.],
+                    [12., 0.],
+                    [12., 4.],
+                    [4., 4.],
+                    [10., 12.],
+                    [8., 12.],
+                    [2., 4.],
+                    [0., 4.],
+                ],
+                0.0,
+                cx,
+            )
+        }
+    })
+}
+
+/// The bar's top is 2 by 12 at every height. Its side is 10 by 12 (a run of 6, rise of 8)
+/// wherever it stands between the top and the plate. The sole is 12 square. Each volume
+/// change is therefore exactly the corresponding area times the signed normal displacement.
+#[test]
+fn a_flat_face_moves_by_exactly_the_resolution() {
+    for cut in [true, false] {
+        let body = leaning_bar(cut);
+        let before = clean_volume(&body, "before");
+        assert!((before - (12. * 4. + 2. * 8.) * 12.).abs() < 1e-9);
+        let zone = body.resolution().zone().mm();
+        for (n, area) in [
+            (Vec3::Z, 24.),
+            (-Vec3::Z, 144.),
+            (Vec3::new(0.8, 0., -0.6), 120.),
+        ] {
+            let mut matching = body.faces().filter(|f| {
+                f.outward_flat().is_some_and(|(p, m)| {
+                    (m - n).length() < 1e-10 && (n != Vec3::Z || (p.z - 12.).abs() < 1e-10)
+                })
+            });
+            let id = matching.next().unwrap().id();
+            assert!(matching.next().is_none());
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for step in [0.9 * zone, zone, 1.1 * zone] {
+                    for d in [step, -step] {
+                        let shift = Motion::Translate(n * d);
+                        let offset = Motion::Offset(mm(d));
+                        let made = with_cx(proofs, |cx| {
+                            [
+                                scx_local::move_faces(&body, &[id], shift, cx).unwrap().body,
+                                direct::move_faces(&body, &[id], shift, cx).unwrap().body,
+                                direct::move_faces(&body, &[id], offset, cx).unwrap().body,
+                                offset_faces(&body, &[(id, mm(d))], Join::Extend, cx)
+                                    .unwrap()
+                                    .body,
+                            ]
+                        });
+                        // Below the resolution a translation within the same plane is ignored.
+                        // A normal offset and the direct edit of the sole already take that step.
+                        let local = if step < zone { 0. } else { d };
+                        let direct = if n == -Vec3::Z { d } else { local };
+                        let asks = [
+                            ("local", local),
+                            ("direct", direct),
+                            ("normal", d),
+                            ("offset", d),
+                        ];
+                        for ((way, travel), result) in asks.into_iter().zip(made) {
+                            let what = format!("cut {cut}, {n:?}, {d}, {way}, {proofs:?}");
+                            let got = clean_volume(&result, &what) - before;
+                            let want = area * travel;
+                            assert!((got - want).abs() < 1e-9, "{what}: {got} for {want}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

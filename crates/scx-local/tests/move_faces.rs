@@ -141,6 +141,30 @@ fn a_box_face_translated() {
 }
 
 #[test]
+fn only_the_normal_step_counts_at_the_resolution() {
+    let m = cube();
+    let zone = m.body.resolution().zone().mm();
+    // At z = 10 all three heights round to the same coordinate. The translation
+    // along the face is much larger and cannot decide whether the plane moves.
+    for (dz, rise) in [
+        (zone.next_down(), 0.0),
+        (zone, zone),
+        (zone.next_up(), zone.next_up()),
+    ] {
+        let shift = Vec3::new(1.0, 0.0, dz);
+        let by = Motion::TurnThenShift {
+            point: Point3::ORIGIN,
+            axis: unit(0.0, 1.0, 0.0),
+            angle: 0.0,
+            shift,
+        };
+        for motion in [Motion::Translate(shift), by] {
+            moved(&m.body, &[m.faces.top], motion, 1000.0 + 100.0 * rise);
+        }
+    }
+}
+
+#[test]
 fn a_box_face_turned_about_its_edge_is_the_wedge() {
     // x = 10 about the y axis through (10, 0, 0): the plane x = 10 + z tan(a).
     let m = cube();

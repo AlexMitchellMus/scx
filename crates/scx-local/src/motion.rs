@@ -166,6 +166,19 @@ pub enum Motion {
 }
 
 impl Motion {
+    /// The translation requested where there is no turn.
+    fn translation(self) -> Option<Vec3> {
+        match self {
+            Self::Translate(t)
+            | Self::TurnThenShift {
+                angle: 0.0,
+                shift: t,
+                ..
+            } => Some(t),
+            _ => None,
+        }
+    }
+
     /// The rigid map it is; `None` for an offset, or a turn that is not finite.
     #[must_use]
     pub fn rigid(self) -> Option<Affine> {
@@ -550,13 +563,7 @@ fn moved_by_route(
     };
     // The rounds in the inside corners of a flat face moved straight go with it (row PF11620). A step
     // of another operation has taken its rounds off or named them all.
-    let straight = match by {
-        Motion::Translate(t) => Some(t),
-        Motion::TurnThenShift {
-            angle: 0.0, shift, ..
-        } => Some(shift),
-        _ => None,
-    };
+    let straight = by.translation();
     // No round is left behind by the whole body moved as one, nor by no move.
     let whole = moved.len() == body.faces().len();
     let asked = |t: &Vec3| sweep.0 == Sweep::Asked && !whole && *t != Vec3::ZERO;
@@ -1009,15 +1016,24 @@ fn moved_as_given(
     // that changes no face's surface leaves the body as it was (the pin's `transform_face` on
     // an invariant support).
     let over = body.bounding_box();
+    let res = cx.doc.resolution();
     let changed: BTreeSet<FaceId> = with
         .iter()
         .filter(|(f, s)| {
             body.face(*f).is_some_and(|face| {
-                face.surface() != s
-                    && !(map.is_some()
-                        && over.is_some_and(|o| {
-                            same_surface(face.surface(), s, &o, cx.doc.resolution())
-                        }))
+                let old = face.surface();
+                if old == s {
+                    return false;
+                }
+                // A step of one resolution counts (#2653). Read the normal travel from
+                // the translation itself. Subtracting the two rounded plane origins can
+                // put that step below the resolution. A slide in the plane adds nothing.
+                if let (Surface::Plane(p), Some(t)) = (old, by.translation())
+                    && t.dot(*p.frame().z()).abs() >= res.zone().mm()
+                {
+                    return true;
+                }
+                map.is_none() || !over.is_some_and(|o| same_surface(old, s, &o, res))
             })
         })
         .map(|(f, _)| *f)
