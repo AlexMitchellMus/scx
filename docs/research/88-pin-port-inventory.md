@@ -179057,3 +179057,16 @@ solidcore reads a face of up to 100,000 bounds since #41387 (10,000 before), as 
   - `nest_loops`: #2468 (0.4.0) asks a loop only of the holes whose uv box holds its sample, but on a surface with a period it still asked every pair. There the sample is now looked for at each of its lifts by whole periods that the boxes can hold; past 64 lifts along a direction every pair is asked, as before.
   - The seam's points where loops have shrunk to a point were put on their face one edit at a time (`assemble/seam/tips.rs`): one edit now.
   - An edge found its use on a face by a walk over the face's loops (`At::fin_use`). A finished body now keeps a sorted table of the uses of a face of more than 64, among its own cells and not with the face's record: a record can be copied, written and put back whole, and would bring an old table along. A draft walks.
+
+## PF12263 as built (2026-12-29), PR #2411 (donmahallem): an IGES spline curve's start and end parameter
+
+An IGES B-spline curve (126) is the part of its spline from V0 to V1. `scx-iges` read the whole spline, as the pin does (`bug:iges-spline-range-not-read`).
+
+- **The part** is cut with `NurbsCurve::trimmed`. An end within a billionth of the knots' range of a knot is that knot, one past the knots is their end. A range that is absent, equal, reversed or all of it leaves the spline whole, and so do knots that can't be cut.
+- **A range that is not the curve's.** Files may state 0 and 1 for every spline over knots 0 to 5. Those faces read well before and must still.
+  - A trim loop (142, 141, or a bare curve) is read with the stated parts. If they don't all meet within the file's tolerance, it is read again with whole splines, and those are taken where they fit as well or better. It is all or none for one loop.
+  - An edge (504) takes the part if it ends at the edge's vertices within the file's tolerance, or nearly there and nearer than the whole spline's ends do. Else the whole spline, which the vertices bound wherever on it they are.
+  - The better fit has fewer ends left open (more than 0.1 mm or 5 percent of the shorter piece apart, what the sewing doesn't close), then the smaller sum of gaps wider than the tolerance. So a curve that meets its corner beats one the sewing would have to move there, and a gap elsewhere in the loop, which both have, decides nothing.
+- **Swept and revolved surfaces** (122, 120) keep the whole curve, since the face bounds them. The direction of 122 is from the stated start to the point given.
+- **Not read:** a trim piece on a closed spline that runs on past the spline's own start (V0 = 3, V1 = 5 on knots 0 to 4). Its loop stays open, as before. As an edge between vertices the whole spline is right.
+- Tests: `crates/scx-iges/tests/iges.rs`. sampled: none. retries: none, but a loop whose stated parts don't meet is read twice. slow-downs: none measured.
