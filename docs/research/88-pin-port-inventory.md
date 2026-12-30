@@ -179958,6 +179958,6 @@ Under Sample all ten build with nothing open. With the more accurate walls that 
 - **What stays:** a chain not proved so, one with any vertex proved on the face's own part, and one that comes to the axis, where the two parts meet. A pair with such a loose piece is refused as before. No tolerance is wider.
 - **Near parts:** the uncertainty of a vertex is one along the net. It widens the place, and is not counted again as a distance off the net, for the curve lies on the net. So parts 0.01 apart are told, with vertices known to 4e-4.
 - **Also built now:** a ring inside a pitted ball that crosses the ball's inner part alone. The two have no point in common, and the pair was refused.
-- **Prove** does not come here.
+- **The Boolean** does not use this route under Prove. The public `general::intersect_spindles` does.
 - sampled: none new; the pair is traced under `Owed::MarchCert` as before. retries: none. slow-downs: each chain of two spindles pays a unit, and one more for every 64 vertices; a chain on the other part pays a unit a vertex.
 - Tests: `general/tests/difference.rs`: `two_disc_sides_meet_halfway_alone`, `a_curve_on_the_other_part_is_told_as_far_as_it_is_off_the_axis`, `a_ring_across_the_inner_part_alone_meets_nothing`.
