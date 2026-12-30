@@ -470,7 +470,7 @@ type Ring = (Cycle, bool, FaceRecord);
 enum Cycle {
     /// Traced, and its pcurves written afresh.
     Traced(ExactLoop),
-    /// A hole of a plane face that nothing reached ([`Build::kept_holes`]): its record as the
+    /// A hole of a plane face that nothing reached ([`kept_holes`]): its record as the
     /// operand has it.
     Kept(LoopRecord),
 }
@@ -3528,20 +3528,31 @@ impl Build<'_> {
                 .flat_map(|g| g.ends)
                 .collect();
             given.retain(|g| poles.vertex(g.edge).is_none_or(|v| !cut_at.contains(&v)));
+            let ends = |e: EdgeId, s: Sense| {
+                let g = self.geometry(e)?;
+                Some([g.start(s), g.end(s)])
+            };
+            let mut kept = kept_holes(
+                view.surface(),
+                &loops,
+                ends,
+                &cut_at,
+                &pinches,
+                budget,
+                stop,
+            )?;
             // A loop starts at a pinch where it has one: started elsewhere, at a vertex the loop
             // passes twice itself (two bores' rims touching inside, the wider one's seam on the
             // touch line), the walk is back at its start with pinches still open, and
             // [`pinched_cycles`] leaves them unsplit.
-            let kept = self.kept_holes(view.surface(), &loops, &cut_at, &pinches);
             let mut boundary = Boundary {
                 uses: Vec::new(),
                 of: Vec::new(),
                 kept: Vec::new(),
             };
             for (i, l) in loops.iter().enumerate() {
-                if kept.contains(&i) {
-                    let uses = l.iter().map(|(p, s, u)| restricted(p, *s, u)).collect();
-                    boundary.kept.push((i, LoopRecord::new(uses)));
+                if let Some(l) = kept.remove(&i) {
+                    boundary.kept.push((i, l));
                     continue;
                 }
                 let mut uses: Vec<(EdgeId, Sense)> = l
@@ -3761,56 +3772,6 @@ impl Build<'_> {
             .reduce(f64::max)
     }
 
-    /// The holes of a face on `surface`, by the index of their loop in `loops`, that the cuts do not
-    /// reach (#2478): a loop after the first, the outer one, whose edges are whole, each once and its own,
-    /// not one of the other operand's, and at whose vertices no cut ends (`cut_at`), no other loop
-    /// passes and no pinch stands. The walk could only go round it as it runs, so the operand's
-    /// record of it stands, as it does on a face with no cut, and it is a hole still. Which piece it
-    /// is a hole of is asked as of any other ([`Build::trace`]).
-    ///
-    /// Of a plane alone: on a surface with a period a loop may be moved by one to lie beside the
-    /// piece it goes to, and one that runs round the surface is no hole.
-    // perf: a map of the boundary's vertices; what it saves is each such loop's pcurves, its signed
-    // area and its walk.
-    fn kept_holes(
-        &self,
-        surface: &Surface,
-        loops: &[Vec<(Piece, Sense, &EdgeUse)>],
-        cut_at: &BTreeSet<VertexId>,
-        pinches: &BTreeSet<VertexId>,
-    ) -> BTreeSet<usize> {
-        if !matches!(surface, Surface::Plane(_)) || loops.len() < 2 {
-            return BTreeSet::new();
-        }
-        let ends = |p: &Piece, s: Sense| {
-            let g = self.geometry(p.edge)?;
-            Some([g.start(s), g.end(s)])
-        };
-        let mut passes: BTreeMap<VertexId, usize> = BTreeMap::new();
-        for (p, s, _) in loops.iter().flatten() {
-            if let Some([from, _]) = ends(p, *s) {
-                *passes.entry(from).or_default() += 1;
-            }
-        }
-        let alone = |v: VertexId| {
-            passes.get(&v) == Some(&1) && !cut_at.contains(&v) && !pinches.contains(&v)
-        };
-        let whole = |(p, _, u): &(Piece, Sense, &EdgeUse)| {
-            !p.shared
-                && matches!((&u.geom, p.t), (UseGeom::Pcurve { interval, .. }, Some(t)) if *interval == t)
-        };
-        let round = |l: &[(Piece, Sense, &EdgeUse)]| {
-            let next = l.iter().cycle().skip(1);
-            l.iter().zip(next).all(|((p, s, _), (q, t, _))| {
-                matches!((ends(p, *s), ends(q, *t)), (Some([a, b]), Some([c, _])) if b == c && alone(a))
-            })
-        };
-        (loops.iter().enumerate().skip(1))
-            .filter(|(_, l)| !l.is_empty() && l.iter().all(whole) && round(l))
-            .map(|(i, _)| i)
-            .collect()
-    }
-
     /// The pieces of a face on `surface` whose boundary runs through `boundary`'s uses
     /// (the first the face's first) and whose cuts are `cuts`, each with whether it holds
     /// the first boundary use. The loops `boundary` keeps are holes as they are, in the order the
@@ -3927,11 +3888,12 @@ impl Build<'_> {
         // area turns where a chord's sag outweighs a thin loop's area), and the point test
         // of a piece, filled on first read.
         let sides = [ShellId::from_raw(0); 2]; // unread by the area and the uv test
-        // Each ring by the loop it starts on and where in the boundary; a cut's own come last.
-        let mut placed: Vec<((usize, usize), Ring)> = Vec::with_capacity(alone.len() + kept.len());
+        // Each ring by the loop it starts on, a cut's own last. The traced ones run in the loops'
+        // order, those of one loop in the order they were split in, which stands.
+        let mut placed: Vec<(usize, Ring)> = Vec::with_capacity(alone.len() + kept.len());
         for (lr, cycle) in alone.into_iter().zip(&cycles) {
             let start = *cycle.first().ok_or_else(trace_err)?;
-            let place = (of.get(start).copied().unwrap_or(usize::MAX), start);
+            let place = of.get(start).copied().unwrap_or(usize::MAX);
             let rec = FaceRecord::new(surface.clone(), sides, vec![lr.record().clone()]);
             // A slit (PF3945): a cycle that runs out along its edges and back, each edge used
             // both ways (a tangent contact kept inside a piece, `build::slit`, BO31b),
@@ -3948,7 +3910,7 @@ impl Build<'_> {
         }
         for (i, l) in kept {
             let rec = FaceRecord::new(surface.clone(), sides, vec![l.clone()]);
-            placed.push(((i, 0), (Cycle::Kept(l), false, rec)));
+            placed.push((i, (Cycle::Kept(l), false, rec)));
         }
         placed.sort_by_key(|(place, _)| *place);
         let rings: Vec<Ring> = placed.into_iter().map(|(_, ring)| ring).collect();
@@ -4892,6 +4854,74 @@ impl Build<'_> {
             },
         })
     }
+}
+
+/// The holes of a face on `surface`, by the index of their loop in `loops`, that the cuts do not
+/// reach (#2478): a loop after the first, the outer one, whose edges are whole, each once and its own,
+/// not one of the other operand's, and at whose vertices no cut ends (`cut_at`), no other loop
+/// passes and no pinch stands. `ends` are a draft edge's vertices as a use runs it.
+///
+/// The walk could only go round it as it runs, so the operand's record of it stands, as it does on
+/// a face with no cut, and it is a hole still. Which piece it is a hole of is asked as of any other ([`Build::trace`]). That it runs as a hole does is not
+/// asked again: no body finishes with a later loop that does not (`LoopOrientation`).
+///
+/// Of a plane alone: on a surface with a period a loop may be moved by one to lie beside the
+/// piece it goes to, and one that runs round the surface is no hole.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+// perf: two walks over the pieces the uses were cut into, one for a map of their vertices and one
+// that asks each loop and copies the kept ones: a unit and a look at the stop for each 64 pieces
+// visited. What it saves is each such loop's pcurves, its signed area and its walk.
+fn kept_holes(
+    surface: &Surface,
+    loops: &[Vec<(Piece, Sense, &EdgeUse)>],
+    ends: impl Fn(EdgeId, Sense) -> Option<[VertexId; 2]>,
+    cut_at: &BTreeSet<VertexId>,
+    pinches: &BTreeSet<VertexId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<usize, LoopRecord>, BooleanError> {
+    let mut kept = BTreeMap::new();
+    if !matches!(surface, Surface::Plane(_)) || loops.len() < 2 {
+        return Ok(kept);
+    }
+    let mut visited = 0_usize;
+    let mut visit = || -> Result<(), BooleanError> {
+        visited += 1;
+        if visited.is_multiple_of(64) {
+            stop.check()?;
+            budget.charge(1)?;
+        }
+        Ok(())
+    };
+    let mut passes: BTreeMap<VertexId, usize> = BTreeMap::new();
+    for (p, s, _) in loops.iter().flatten() {
+        visit()?;
+        if let Some([from, _]) = ends(p.edge, *s) {
+            *passes.entry(from).or_default() += 1;
+        }
+    }
+    let alone =
+        |v: VertexId| passes.get(&v) == Some(&1) && !cut_at.contains(&v) && !pinches.contains(&v);
+    for (i, l) in loops.iter().enumerate().skip(1) {
+        let mut uses = Vec::new();
+        for ((p, s, u), (q, t, _)) in l.iter().zip(l.iter().cycle().skip(1)) {
+            visit()?;
+            let whole = !p.shared
+                && matches!((&u.geom, p.t), (UseGeom::Pcurve { interval, .. }, Some(t)) if *interval == t);
+            let on = matches!((ends(p.edge, *s), ends(q.edge, *t)), (Some([a, b]), Some([c, _])) if b == c && alone(a));
+            if !(whole && on) {
+                break;
+            }
+            uses.push(restricted(p, *s, u));
+        }
+        if !uses.is_empty() && uses.len() == l.len() {
+            kept.insert(i, LoopRecord::new(uses));
+        }
+    }
+    Ok(kept)
 }
 
 /// A use of piece `p` in `sense` with the operand use `u`'s pcurve over the piece.
@@ -6733,6 +6763,94 @@ mod planes_shift_tests {
             forms_shift([&up, &across], &ellipse, half, [4e-6, 3e-6]),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod kept_holes_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::collections::BTreeSet;
+
+    use scx_brep::{EdgeId, EdgeUse, UseGeom, VertexId};
+    use scx_curve::{Curve2, Line2};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_surface::{Plane, Surface};
+
+    use super::{Piece, kept_holes};
+    use crate::BooleanError;
+
+    /// A hole of a thousand sides in a square: the walks that find it kept visit each side twice, the
+    /// square's once, and pay a unit and ask the stop at every 64 of them, not once before they start.
+    /// So a stop or the end of a budget is heard within a large face, one hole though it has.
+    #[test]
+    fn the_walk_over_a_large_hole_is_paid_for_in_blocks() {
+        const HOLE: u32 = 1000;
+        let wall = Surface::Plane(Plane::new(Frame::WORLD));
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        // edges 0 to 3 round the square, then the hole's
+        let uses: Vec<EdgeUse> = (0..4 + HOLE)
+            .map(|k| {
+                let line = Line2::new(Point2::new(f64::from(k), 0.0), Vec2::new(1.0, 0.0));
+                let geom = UseGeom::Pcurve {
+                    curve: Curve2::Line(line.unwrap()),
+                    interval: unit,
+                };
+                EdgeUse::new(EdgeId::from_raw(k), Sense::Forward, geom)
+            })
+            .collect();
+        let run = |of: &[u32]| -> Vec<_> {
+            (of.iter())
+                .map(|&k| {
+                    let edge = EdgeId::from_raw(k);
+                    let piece = Piece {
+                        edge,
+                        reversed: false,
+                        shared: false,
+                        t: Some(unit),
+                        ends: [VertexId::from_raw(k); 2],
+                    };
+                    (piece, Sense::Forward, &uses[k as usize])
+                })
+                .collect()
+        };
+        let [square, hole]: [Vec<u32>; 2] = [(0..4).collect(), (4..4 + HOLE).collect()];
+        let loops = [run(&square), run(&hole)];
+        let ends = |e: EdgeId, _: Sense| {
+            let k = (0..4 + HOLE).find(|&k| EdgeId::from_raw(k) == e)?;
+            let next = match k {
+                3 => 0,
+                k if k == 3 + HOLE => 4,
+                k => k + 1,
+            };
+            Some([k, next].map(VertexId::from_raw))
+        };
+        let none = BTreeSet::new();
+        let walk = |budget: &mut Budget, stop: &Stop| {
+            kept_holes(&wall, &loops, ends, &none, &none, budget, stop)
+        };
+        let mut budget = Budget::unlimited();
+        let kept = walk(&mut budget, &Stop::new()).unwrap();
+        assert_eq!(kept.keys().copied().collect::<Vec<_>>(), [1]);
+        assert_eq!(budget.used(), u64::from(4 + 2 * HOLE) / 64);
+        for short in 0..budget.used() {
+            let got = walk(&mut Budget::new(short), &Stop::new());
+            assert!(
+                matches!(got, Err(BooleanError::Exhausted { .. })),
+                "{short}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let mut paid = Budget::unlimited();
+        assert!(matches!(
+            walk(&mut paid, &stop),
+            Err(BooleanError::Cancelled)
+        ));
+        assert_eq!(paid.used(), 0, "heard at the first block");
     }
 }
 

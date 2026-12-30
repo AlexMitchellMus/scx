@@ -698,12 +698,13 @@ fn a_crossing_lost_from_both_solids_is_refused() {
 
 /// A plate `n` holes by `n`, 5 apart, and one more hole between four of them (#2478): the holes it
 /// does not reach keep their records as they are, pcurves and what those owe, and are not walked,
-/// so the imprint's work is the same beside 4 holes and beside 36.
+/// so the imprint's work is the same beside 4 holes and beside 16. What finds them walks every use
+/// twice, one unit for each 64.
 #[test]
 fn the_work_of_a_hole_does_not_grow_with_the_holes_beside_it() {
     let doc = Document::default();
     let mut works = Vec::new();
-    for n in [2_u32, 6] {
+    for n in [2_u32, 4, 8] {
         let wide = 5.0 * f64::from(n);
         let mut plate = cuboid([0.0; 3], [wide, wide, 5.0], doc);
         let (settings, stop) = (scx_brep::op::Settings::new(), Stop::new());
@@ -734,4 +735,7 @@ fn the_work_of_a_hole_does_not_grow_with_the_holes_beside_it() {
         }
     }
     assert_eq!(works[0], works[1], "{works:?}");
+    // 68 uses round the top and as many round the bottom, less the outline's 4 the second time:
+    // two units for the walks over each
+    assert_eq!(works[2], works[0] + 4, "{works:?}");
 }

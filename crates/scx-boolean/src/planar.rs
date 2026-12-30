@@ -305,15 +305,15 @@ pub(crate) fn face_region_reading(
     face_region_edges(face, side, frame, res, reads).map(|(region, _)| region)
 }
 
-/// [`face_region_reading`] of the face's loops that `keeps` names alone: the face's region with
-/// the holes left out filled in. A caller asks it for a place those holes do not reach.
+/// [`face_region_reading`] with a hole left out, filled in, where `keeps` does not hold of its
+/// segments as the region would have them. A caller asks it for a place those holes do not reach.
 pub(crate) fn face_region_keeping(
     face: scx_brep::Face<'_>,
     side: Side,
     frame: &Frame,
     res: Resolution,
     reads: Reads,
-    keeps: &dyn Fn(scx_brep::Loop<'_>) -> bool,
+    keeps: &dyn Fn(&[Segment]) -> bool,
 ) -> Result<Region, BooleanError> {
     face_loops_edges(face, side, frame, res, reads, keeps).map(|(region, _)| region)
 }
@@ -332,14 +332,14 @@ fn face_region_edges(
     face_loops_edges(face, side, frame, res, reads, &|_| true)
 }
 
-/// [`face_region_edges`] of the loops that `keeps` names.
+/// [`face_region_edges`] of the outer loop and the holes `keeps` holds of.
 fn face_loops_edges(
     face: scx_brep::Face<'_>,
     side: Side,
     frame: &Frame,
     res: Resolution,
     reads: Reads,
-    keeps: &dyn Fn(scx_brep::Loop<'_>) -> bool,
+    keeps: &dyn Fn(&[Segment]) -> bool,
 ) -> Result<FaceReading, BooleanError> {
     let zone = res.zone().mm();
     let id = face.id();
@@ -354,7 +354,7 @@ fn face_loops_edges(
     }
     let mut loops: Vec<Vec<Segment>> = Vec::new();
     let mut edges: Vec<(EdgeId, Segment)> = Vec::new();
-    for lp in face.loops().filter(|&lp| keeps(lp)) {
+    for lp in face.loops() {
         let mut segs = Vec::with_capacity(lp.len());
         for u in lp.uses() {
             let (s, h) = local(frame, u.start().point());
@@ -478,8 +478,11 @@ fn face_loops_edges(
                 _ => return Err(unsupported(edge.id())),
             }
         }
-        loops.push(segs.iter().map(|&(_, seg)| seg).collect());
-        edges.extend(segs);
+        let run: Vec<Segment> = segs.iter().map(|&(_, seg)| seg).collect();
+        if loops.is_empty() || keeps(&run) {
+            loops.push(run);
+            edges.extend(segs);
+        }
     }
     let mut it = loops.into_iter();
     let Some(outer) = it.next() else {
