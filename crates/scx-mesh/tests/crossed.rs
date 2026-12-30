@@ -27,8 +27,8 @@ use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
 use scx_mesh::stl::{self, Format};
 use scx_mesh::{
-    Fit, Form, NotCrossed, Proof, Recognised, Reconstructed, Short, TriMesh, Weld, crossed,
-    reconstruct, weld,
+    Fit, Form, MeshError, NotCrossed, Proof, Recognised, Reconstructed, Short, TriMesh, Weld,
+    crossed, reconstruct, weld,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -231,6 +231,35 @@ fn a_blind_bore_is_declined_by_name() {
     );
     let r = run(&mesh);
     assert!(!matches!(r.form, Form::Crossed { .. }));
+}
+
+/// A run that spends its budget says so wherever it was, also while the solid it has built is measured. It does not
+/// say that the mesh is no intersection of extrusions.
+#[test]
+fn a_spent_budget_is_not_told_as_a_mesh_that_is_not_crossed() {
+    let [frame, _] = frames();
+    let mesh = tessellated(&bored(&frame, true, true));
+    let fit = Fit { deviation: mm(FIT) };
+    let doc = doc();
+    let within = |limit: u64| {
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        crossed(&mesh, fit, &mut cx)
+    };
+    let (mut short, mut enough) = (0, 1 << 25);
+    assert!(matches!(within(enough), Ok(Recognised::Found(_))));
+    while enough - short > 1 {
+        let limit = short + (enough - short) / 2;
+        match within(limit) {
+            Ok(Recognised::Found(_)) => enough = limit,
+            Err(MeshError::Exhausted(e)) => {
+                assert_eq!(e.limit, limit);
+                short = limit;
+            }
+            other => panic!("{limit}: {other:?}"),
+        }
+    }
 }
 
 /// The block `[0, 60] x [0, 40] x [0, 30]` in `frame`, bored along X at `(y, z) = (20, x_z)`
