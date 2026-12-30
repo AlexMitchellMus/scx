@@ -298,9 +298,10 @@ impl SeamsHeld {
     pub(crate) const fn by(overflow: &Overflow) -> Self {
         match *overflow {
             // a circle's own two are read when a plan is inserted, never in one
-            Overflow::Unsettled { .. } | Overflow::UsesUp { .. } | Overflow::Touches { .. } => {
-                Self::Unsettled
-            }
+            Overflow::Unsettled { .. }
+            | Overflow::UsesUp { .. }
+            | Overflow::Touches { .. }
+            | Overflow::Cusp { .. } => Self::Unsettled,
             Overflow::Leaves { leave, .. } => Self::Meets {
                 face: leave.onto(),
                 at: Some(leave.point()),
@@ -1819,7 +1820,8 @@ pub fn plan_overflow(
             | Overflow::End { .. }
             | Overflow::Crosses { .. }
             | Overflow::UsesUp { .. }
-            | Overflow::Touches { .. } => {
+            | Overflow::Touches { .. }
+            | Overflow::Cusp { .. } => {
                 return Err(refuse(RollWhy::Partway));
             }
             Overflow::Off { chain, edge, face } => {

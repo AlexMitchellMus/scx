@@ -225,6 +225,7 @@ use crate::{
 };
 
 mod nets;
+mod over_edge;
 mod over_round;
 mod own_seam;
 mod passed;
@@ -236,6 +237,7 @@ pub(crate) use over_round::{over_round, wall_gone};
 mod past_touch;
 mod rings;
 mod sides;
+pub(crate) use over_edge::over_edge;
 pub(crate) use rings::{rims_touch, rings, rings_meet};
 mod square_rim;
 mod tied_end;
@@ -360,7 +362,8 @@ pub(crate) fn leaves(
             | Overflow::End { .. }
             | Overflow::Crosses { .. }
             | Overflow::UsesUp { .. }
-            | Overflow::Touches { .. } => false,
+            | Overflow::Touches { .. }
+            | Overflow::Cusp { .. } => false,
         };
         if takes {
             return Ok(Some(*o));
@@ -958,6 +961,29 @@ struct Ready {
     tips: Vec<Tip>,
     /// Each end of a round with the one it shares its section with ([`sides::pairs`]).
     pairs: BTreeMap<sides::End, sides::End>,
+}
+
+impl Ready {
+    /// Convex rounds of analytic faces whose `tools` end on nothing but their own planes.
+    fn plain(overflow: Overflow, rounds: Vec<Round>, tools: Vec<Tool>, tol: f64) -> Self {
+        Self {
+            overflow,
+            rounds,
+            tools,
+            cuts_of: Vec::new(),
+            cliffs_of: Vec::new(),
+            besides_of: Vec::new(),
+            touches_of: Vec::new(),
+            net_ends: Vec::new(),
+            ledges_of: Vec::new(),
+            flats: Flats::default(),
+            tol,
+            fill: false,
+            walls_of: Vec::new(),
+            tips: Vec::new(),
+            pairs: BTreeMap::new(),
+        }
+    }
 }
 
 /// Rounds whose rails run out on one planar end face from either side (row `PF978`, pin
@@ -2665,7 +2691,8 @@ pub(crate) const fn overflow_chain(o: &Overflow) -> usize {
         | Overflow::End { chain, .. }
         | Overflow::Crosses { chain, .. }
         | Overflow::UsesUp { chain, .. }
-        | Overflow::Touches { chain, .. } => chain,
+        | Overflow::Touches { chain, .. }
+        | Overflow::Cusp { chain, .. } => chain,
     }
 }
 
@@ -10572,62 +10599,69 @@ fn joined_arcs(
 /// wall's seam moves round, and the floor's circle starts under the new one). For the checks of what a
 /// region reached ([`changed_off`], [`changed_on`]; row PF6508).
 ///
-/// perf: a pass over the edges of the faces replaced, on each region's Boolean.
+/// perf: a pass over the edges of the faces replaced, on each region's Boolean; `charge` is asked
+/// before each is read ([`joined_arcs`], [`same_edges`]).
 fn without_rewritten<'c>(
     at: &Brep,
     out: &Brep,
     changes: &'c Changes,
     charge: &mut dyn FnMut() -> Result<(), InsertError>,
 ) -> Result<Cow<'c, Changes>, InsertError> {
-    let mut joined = BTreeSet::new();
+    let mut rewritten = BTreeSet::new();
     for (f, _) in &changes.faces.replaced {
-        if joined_arcs(at, out, *f, charge)? {
-            joined.insert(*f);
+        if joined_arcs(at, out, *f, charge)? || same_edges(at, out, *f, charge)? {
+            rewritten.insert(*f);
         }
     }
-    let edges = |b: &Brep, f: FaceId| -> Option<Vec<Vec<(EdgeId, Sense)>>> {
-        Some(
-            b.face(f)?
-                .record()
-                .loops
-                .iter()
-                .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
-                .collect(),
-        )
-    };
-    let rewritten = |f: FaceId| {
-        if joined.contains(&f) {
-            return true;
-        }
-        let net = |b: &Brep| {
-            b.face(f)
-                .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
-        };
-        let same = |((e, s), (g, t)): (&(EdgeId, Sense), &(EdgeId, Sense))| {
-            let (Some(a), Some(b)) = (at.edge(*e), out.edge(*g)) else {
-                return false;
-            };
-            let round = |x: &scx_brep::Edge<'_>| x.ends()[0] == x.ends()[1];
-            e == g
-                && (s == t && a.shape() == b.shape()
-                    || round(&a) && round(&b) && turned_start((a.shape(), *s), (b.shape(), *t)))
-        };
-        let surface = |b: &Brep| b.face(f).map(|x| x.surface().clone());
-        ((net(at) && !net(out)) || surface(at) == surface(out))
-            && edges(at, f).zip(edges(out, f)).is_some_and(|(was, now)| {
-                was.len() == now.len()
-                    && was
-                        .iter()
-                        .zip(&now)
-                        .all(|(was, now)| was.len() == now.len() && was.iter().zip(now).all(same))
-            })
-    };
-    if !changes.faces.replaced.iter().any(|(f, _)| rewritten(*f)) {
+    if rewritten.is_empty() {
         return Ok(Cow::Borrowed(changes));
     }
     let mut cut = changes.clone();
-    cut.faces.replaced.retain(|(f, _)| !rewritten(*f));
+    cut.faces.replaced.retain(|(f, _)| !rewritten.contains(f));
     Ok(Cow::Owned(cut))
+}
+
+/// Whether face `f` is in `out` on the surface it has in `at`, or on another where that was a net,
+/// with each edge as it was, or a whole circle started at another point ([`turned_start`]).
+/// `charge` pays for each loop, and for the edges of both sides at each place on it, before they
+/// are read.
+fn same_edges(
+    at: &Brep,
+    out: &Brep,
+    f: FaceId,
+    charge: &mut dyn FnMut() -> Result<(), InsertError>,
+) -> Result<bool, InsertError> {
+    let (Some(a), Some(b)) = (at.face(f), out.face(f)) else {
+        return Ok(false);
+    };
+    let net = |s: &Surface| matches!(s, Surface::Nurbs(_));
+    if !(net(a.surface()) && !net(b.surface()) || a.surface() == b.surface())
+        || a.record().loops.len() != b.record().loops.len()
+    {
+        return Ok(false);
+    }
+    let round = |x: &scx_brep::Edge<'_>| x.ends()[0] == x.ends()[1];
+    for (was, now) in a.record().loops.iter().zip(&b.record().loops) {
+        charge()?;
+        if was.uses.len() != now.uses.len() {
+            return Ok(false);
+        }
+        for (u, v) in was.uses.iter().zip(&now.uses) {
+            charge()?;
+            let (Some(x), Some(y)) = (at.edge(u.edge), out.edge(v.edge)) else {
+                return Ok(false);
+            };
+            if u.edge != v.edge
+                || !(u.sense == v.sense && x.shape() == y.shape()
+                    || round(&x)
+                        && round(&y)
+                        && turned_start((x.shape(), u.sense), (y.shape(), v.sense)))
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Whether a step (`changes`, an edit of its input `at`) changed face `g` of `body`, or any

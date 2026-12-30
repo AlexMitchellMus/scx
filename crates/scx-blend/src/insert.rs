@@ -14235,7 +14235,8 @@ fn runs_out_first(
             | Overflow::End { .. }
             | Overflow::Crosses { .. }
             | Overflow::UsesUp { .. }
-            | Overflow::Touches { .. } => true,
+            | Overflow::Touches { .. }
+            | Overflow::Cusp { .. } => true,
             Overflow::Unsettled { .. } => false,
         };
         if kept {
@@ -22483,6 +22484,17 @@ fn once_made(
     // PF6404): each circle's region taken away, decided from the circles' reaches before any
     // corner is judged (no corner is left where the edge was)
     if let Some(made) = crate::crease::rings(body, plan, asks, budget, cx)? {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
+    // blends of a flat's outline that take a short side beside a notch whole (row PF11098): each
+    // edge's region taken away, decided from the outline before any corner is judged; its blends
+    // meet mitred and end as they always did, so no other turn, corner or end is asked
+    if mitres_free(opts)
+        && opts.ends == crate::EndStyle::AsBefore
+        && opts.end_at.is_empty()
+        && let Some(made) = crate::crease::over_edge(body, plan, asks, budget, cx)?
+    {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
