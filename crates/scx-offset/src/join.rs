@@ -2662,35 +2662,58 @@ enum Asked<'a> {
 fn gated_pairs(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     let mut budget = cx.budget();
     charged_on(&mut budget, cx, |budget, stop| {
-        loops_hold(body, |gaps, f| flat_loops_hold(gaps, body, f, budget, stop))
+        let left = left_unread(body, budget, stop)?;
+        curved_loops_hold(body, &left, budget, stop)
     })?;
-    curved_loops_hold(body, &mut budget, cx)?;
     pairs_asked(body, asked, &mut budget, cx)
 }
 
-/// No two edges of a face the planar read leaves are proved to cross ([`loops_apart`]), and none of its
-/// loops to lie outside its outline ([`scx_check::loops_unnested`]). The faces of a
+/// Every face's loops hold as [`flat_loops_hold`] reads them; the faces it does not read, or not wholly:
+/// those not on a plane, and one on a plane with another edge than a line or an arc.
+fn left_unread<'b>(
+    body: &'b Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Face<'b>>, OffsetError> {
+    let mut gaps = LeastGap::new(body);
+    let mut left = Vec::new();
+    for f in body.faces() {
+        let read = flat_loops_hold(&mut gaps, body, f, budget, stop)?;
+        loop_verdict(f.id(), &read)?;
+        if matches!(read, Loops::Unread) {
+            left.push(f);
+        }
+    }
+    Ok(left)
+}
+
+/// No two edges of a face of `faces`, those the planar read left, are proved to cross ([`loops_apart`]),
+/// and none of its loops to lie outside its outline ([`scx_check::loops_unnested_paid`]). The faces of a
 /// body offset whole keep their neighbours, and where one of them grows further than the face it stands
 /// on, their common edge runs out over that face's other edges: a pipe on the side of a disc, over the
 /// rounds of the disc's rims (issue 2622). The pairs of faces need not tell: the pipe's wall ends on the
 /// surface of the disc's side, which runs on outside the rounds, so it stays clear of them.
-// perf: issue 2622: the edges of each such face are searched in pairs where their boxes meet.
-fn curved_loops_hold(body: &Brep, budget: &mut Budget, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    charged_on(budget, cx, |budget, stop| {
-        loops_hold(body, |_, f| {
-            if in_plane(f).is_some() {
-                return Ok(Loops::Hold);
-            }
-            // An edge that lies past another by no more than their accuracy is not proved to cross it,
-            // but its loop is then proved to lie outside the outline.
-            let loops = f.loops().count();
-            crate::terms::pay(budget, stop, loops * loops)?;
-            if loops > 1 && scx_check::loops_unnested(f) {
-                return Ok(Loops::Fail);
-            }
-            loops_apart(body, f, budget, stop)
-        })
-    })
+// perf: issue 2622: the loops of each such face are read, and its edges searched in pairs where their
+// boxes meet.
+fn curved_loops_hold(
+    body: &Brep,
+    faces: &[Face<'_>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    for &f in faces {
+        crate::terms::pay(budget, stop, 1)?;
+        // An edge that lies past another by no more than their accuracy is not proved to cross it,
+        // but its loop is then proved to lie outside the outline.
+        let read = match scx_check::loops_unnested_paid(f, budget, stop) {
+            Ok(true) => Loops::Fail,
+            Ok(false) => loops_apart(body, f, budget, stop)?,
+            Err(scx_check::CheckError::Cancelled) => return Err(OffsetError::Stopped),
+            Err(_) => return Err(OffsetError::Exhausted),
+        };
+        loop_verdict(f.id(), &read)?;
+    }
+    Ok(())
 }
 
 /// Check the result against the construction's remaining allowance.
@@ -2766,7 +2789,7 @@ fn charged_on<T>(
 /// whose region is not settled.
 fn loop_verdict(face: FaceId, read: &Loops) -> Result<(), OffsetError> {
     match read {
-        Loops::Hold => Ok(()),
+        Loops::Hold | Loops::Unread => Ok(()),
         Loops::Touch(contact) => Err(OffsetError::WallsTouch {
             face,
             contact: *contact,
@@ -3371,6 +3394,9 @@ fn prior_pairs(
 enum Loops {
     /// They make a region, or the face is left to the full check.
     Hold,
+    /// The planar read does not take the face, or not all of it: the edges of a net in a plane are only
+    /// held against each other. Nothing else is said against it ([`flat_loops_hold`]).
+    Unread,
     /// Two loops (or the one loop of a face of one) touch without crossing, away from the
     /// vertices they share, or run along one another: the pin's `walls_touch`
     /// (`cut_at_crossings_refusing_touch`, solidcore#1442).
@@ -3496,7 +3522,10 @@ fn flat_loops_hold(
     stop: &Stop,
 ) -> Result<Loops, OffsetError> {
     match face.surface() {
-        Surface::Nurbs(_) => flat_net_loops_hold(body, face, budget, stop),
+        Surface::Nurbs(_) => Ok(match flat_net_loops_hold(body, face, budget, stop)? {
+            Loops::Hold => Loops::Unread,
+            told => told,
+        }),
         _ => plane_loops_hold(gaps, body, face.id(), budget, stop),
     }
 }
@@ -3528,7 +3557,7 @@ fn plane_loops_hold(
         return Ok(Loops::Hold);
     };
     let Some(loops) = in_plane(face) else {
-        return Ok(Loops::Hold);
+        return Ok(Loops::Unread);
     };
     if loops.is_empty() {
         return Ok(Loops::Hold);
@@ -3839,6 +3868,53 @@ mod tests {
 
     fn p(x: f64, y: f64) -> Point2 {
         Point2::new(x, y)
+    }
+
+    /// The planar read leaves the walls of a bore, and a plane they meet in an ellipse; the planes it
+    /// reads are not asked again. What it leaves is paid for, and hears a stop.
+    #[test]
+    fn only_what_the_planar_read_leaves_is_read_in_space() {
+        use scx_num::budget::Budget;
+        use scx_num::frame::Frame;
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let block = scx_make::block(&Frame::WORLD, [mm(10.0); 3], cx)
+            .unwrap()
+            .body;
+        let mut bored = |lean: f64| {
+            let axis = Vec3::new(lean, 0.0, 1.0);
+            let at = Point3::new(5.0, 5.0, 5.0) - axis * 20.0;
+            let at = Frame::new(at, axis, Vec3::Y).unwrap();
+            let rod = scx_make::cylinder(&at, mm(1.0), mm(60.0), cx).unwrap().body;
+            scx_boolean::boolean(&block, &rod, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body
+        };
+        for (body, planes, walls) in [
+            (bored(0.0), 0, 1),
+            (bored(0.2), 2, 1),
+            (block.clone(), 0, 0),
+        ] {
+            let budget = &mut Budget::unlimited();
+            let left = left_unread(&body, budget, &Stop::new()).unwrap();
+            let flat = left.iter().filter(|f| f.outward_flat().is_some()).count();
+            assert_eq!((flat, left.len()), (planes, planes + walls));
+            let before = budget.used();
+            curved_loops_hold(&body, &left, budget, &Stop::new()).unwrap();
+            let used = budget.used() - before;
+            assert_eq!(used > 0, !left.is_empty());
+            if used > 0 {
+                let short =
+                    curved_loops_hold(&body, &left, &mut Budget::new(used - 1), &Stop::new());
+                assert_eq!(short, Err(OffsetError::Exhausted));
+                let stop = Stop::new();
+                stop.set();
+                let stopped = curved_loops_hold(&body, &left, &mut Budget::unlimited(), &stop);
+                assert_eq!(stopped, Err(OffsetError::Stopped));
+            }
+        }
     }
 
     /// Row PF9764: a block's side moved out, which the winding route builds. It is asked where

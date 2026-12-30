@@ -7,13 +7,18 @@
 //! rounded rims stays as high as it is, and a pipe on it grows out over the rounds. The foot then crosses
 //! the face's other edges and the join is refused.
 //!
-//! **Why it holds.** Let the body be `A` and `B` together: `A` is the body with the boss deleted, `B` what
+//! **Why it should hold.** Let the body be `A` and `B` together: `A` is the body with the boss deleted, `B` what
 //! that took away, both by the Boolean, which also shows that `A` has nothing the body has not. A point
 //! lies within the wall of the body exactly when it lies within the wall of `A` or of `B`, so the grown
 //! body is `grow(A) ∪ grow(B)`. The joins match the offset's. The edges `A` and `B` meet in, the foot, are
 //! concave along their whole length, and there the union lets the moved walls run into each other as the
 //! offset does, on whatever face of `A` the boss's wall comes to. Every other edge is an edge of `A` or of
 //! `B` with its two faces, and is joined there.
+//!
+//! That is an argument, not a proof. That the walls are the same by distance says nothing by itself of
+//! [`Join::Extend`]'s mitres at sharp edges, nor of openings; what carries it is that the walls go on at
+//! the concave foot and that every other join is kept. Where bosses meet each other once grown, or a wall
+//! meets one it was not beside, the volumes were compared with the same part modelled grown.
 //!
 //! **The cap.** `B` ends on `A` in a cap, a piece of the face the boss stands on, which is no face of the
 //! body. It stays where it is while the walls of `B` grow and run on along its surface. The union is taken
