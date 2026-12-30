@@ -29,6 +29,7 @@
 //! there is undecided. The rule runs after the faces' check, which has put each use's
 //! pcurve on the edge.
 
+use std::convert::Infallible;
 use std::f64::consts::TAU;
 
 use scx_curve::Curve;
@@ -46,7 +47,7 @@ use super::geometry::reach;
 use super::{Sel, each};
 use crate::finish::GeometryCause;
 use crate::id::EdgeId;
-use crate::record::{EdgeShape, Fin, UseGeom};
+use crate::record::{EdgeShape, EdgeUse, FaceRecord, Fin, UseGeom};
 use crate::tables::Tables;
 
 /// The fractions of the edge's interval sampled, in turn, while a sample is undecided.
@@ -116,7 +117,9 @@ fn edge_order(
     id: EdgeId,
     fins: &[Fin],
 ) -> Result<Option<Owed>, GeometryCause> {
-    match decided(t, res, id, fins) {
+    let uses = uses_of(t, id, fins);
+    let Ok(found) = decided(t, res, id, &uses, &mut |_| Ok::<(), Infallible>(()));
+    match found {
         Some((Order::Right(owed), _)) => Ok(owed),
         Some((Order::Wrong(None), at)) => Err(GeometryCause::RadialOrder { edge: id, at }),
         Some((Order::Wrong(Some(owed)), at)) => {
@@ -126,96 +129,136 @@ fn edge_order(
     }
 }
 
+/// A fin's use, with its face; `None` where the face does not hold it.
+pub(crate) type Found<'a> = Option<(&'a FaceRecord, &'a EdgeUse)>;
+
+/// The use behind each of an edge's `fins`.
+fn uses_of<'a>(t: &'a Tables, id: EdgeId, fins: &[Fin]) -> Vec<Found<'a>> {
+    (fins.iter())
+        .map(|fin| {
+            let face = t.faces.get(fin.face)?;
+            let mut uses = face.loops.iter().flat_map(|l| &l.uses);
+            let u = uses.find(|u| u.edge == id && u.sense == fin.sense)?;
+            Some((&**face, u))
+        })
+        .collect()
+}
+
+/// The faces read from one look to the next.
+const BLOCK: usize = 64;
+
 /// The order at the first sample that decides it, and its parameter; `None` where none does, or the
 /// edge is collapsed: it has no direction to turn about.
-fn decided(t: &Tables, res: Resolution, id: EdgeId, fins: &[Fin]) -> Option<(Order, f64)> {
-    let edge = t.edges.get(id)?;
+///
+/// `look` is asked before each block of faces read, with how many they are; its error ends the reading.
+fn decided<E>(
+    t: &Tables,
+    res: Resolution,
+    id: EdgeId,
+    uses: &[Found<'_>],
+    look: &mut (impl FnMut(usize) -> Result<(), E> + ?Sized),
+) -> Result<Option<(Order, f64)>, E> {
+    let Some(edge) = t.edges.get(id) else {
+        return Ok(None);
+    };
     let EdgeShape::Curve { curve, interval } = &edge.shape else {
-        return None;
+        return Ok(None);
     };
     let re = reach(edge.accuracy.as_ref(), res);
     let (lo, hi) = (interval.min(), interval.max());
-    SAMPLES.into_iter().find_map(|f| {
+    for f in SAMPLES {
         let s = lo + (hi - lo) * f;
-        let order = sample(t, res, id, curve, s, re, fins);
-        (order != Order::Undecided).then_some((order, s))
-    })
+        let order = sample(res, curve, s, re, uses, look)?;
+        if order != Order::Undecided {
+            return Ok(Some((order, s)));
+        }
+    }
+    Ok(None)
 }
 
 /// An order found right, and the proof it owes where an estimate found it so.
 pub(crate) struct Right(pub(crate) Option<Owed>);
 
-/// Whether the order of an edge's `fins` is found right at a sample; `None` where no sample decides it.
-/// It is what the finish let stand, read again.
-pub(crate) fn found_right(t: &Tables, res: Resolution, id: EdgeId, fins: &[Fin]) -> Option<Right> {
-    match decided(t, res, id, fins)?.0 {
-        Order::Right(owed) => Some(Right(owed)),
-        Order::Wrong(_) | Order::Undecided => None,
-    }
-}
-
-/// The unit direction in which the face of each of an edge's `fins` leaves it at the fraction `f` of its
-/// interval, and how far that may be from the true one, in radians; `None` where one is not read.
-pub(crate) fn ways(
+/// Whether the order of an edge's fins, by their `uses`, is found right at a sample; `None` where no sample
+/// decides it. It is what the finish let stand, read again. `look` as in [`decided`].
+pub(crate) fn found_right<E>(
     t: &Tables,
     res: Resolution,
     id: EdgeId,
-    fins: &[Fin],
+    uses: &[Found<'_>],
+    look: &mut (impl FnMut(usize) -> Result<(), E> + ?Sized),
+) -> Result<Option<Right>, E> {
+    Ok(match decided(t, res, id, uses, look)? {
+        Some((Order::Right(owed), _)) => Some(Right(owed)),
+        _ => None,
+    })
+}
+
+/// The unit direction in which the face of each of an edge's `uses` leaves it at the fraction `f` of its
+/// interval, and how far that may be from the true one, in radians; `None` where one is not read. `look`
+/// as in [`decided`].
+pub(crate) fn ways<E>(
+    t: &Tables,
+    res: Resolution,
+    id: EdgeId,
+    uses: &[Found<'_>],
     f: f64,
-) -> Option<Vec<(Vec3, f64)>> {
-    let edge = t.edges.get(id)?;
+    look: &mut (impl FnMut(usize) -> Result<(), E> + ?Sized),
+) -> Result<Option<Vec<(Vec3, f64)>>, E> {
+    let Some(edge) = t.edges.get(id) else {
+        return Ok(None);
+    };
     let EdgeShape::Curve { curve, interval } = &edge.shape else {
-        return None;
+        return Ok(None);
     };
     let s = interval.min() + (interval.max() - interval.min()) * f;
-    let tan = curve.tangent_dir(s, Approach::Above)?.as_vec();
+    let Some(tan) = curve.tangent_dir(s, Approach::Above) else {
+        return Ok(None);
+    };
     let re = reach(edge.accuracy.as_ref(), res);
-    (leaving(t, res, id, (s, tan), re, fins).into_iter())
+    let all = leaving(res, (s, tan.as_vec()), re, uses, look)?;
+    Ok((all.into_iter())
         .map(|l| l.map(|l| (l.d, l.spread)))
-        .collect()
+        .collect())
 }
 
 /// The fins' order at parameter `s` of the edge.
-fn sample(
-    t: &Tables,
+fn sample<E>(
     res: Resolution,
-    id: EdgeId,
     curve: &Curve,
     s: f64,
     re: f64,
-    fins: &[Fin],
-) -> Order {
+    uses: &[Found<'_>],
+    look: &mut (impl FnMut(usize) -> Result<(), E> + ?Sized),
+) -> Result<Order, E> {
     let Some(tan) = curve.tangent_dir(s, Approach::Above) else {
-        return Order::Undecided;
+        return Ok(Order::Undecided);
     };
     let tan = tan.as_vec();
-    order(tan, &leaving(t, res, id, (s, tan), re, fins))
+    Ok(order(tan, &leaving(res, (s, tan), re, uses, look)?))
 }
 
-/// How the face of each fin leaves the edge at its parameter `s`, where its unit tangent is `tan`.
-fn leaving(
-    t: &Tables,
+/// How the face of each use leaves the edge at its parameter `s`, where its unit tangent is `tan`.
+fn leaving<E>(
     res: Resolution,
-    id: EdgeId,
     (s, tan): (f64, Vec3),
     re: f64,
-    fins: &[Fin],
-) -> Vec<Option<Leaving>> {
-    fins.iter()
-        .map(|fin| {
-            let face = t.faces.get(fin.face)?;
-            let u = face
-                .loops
-                .iter()
-                .flat_map(|l| &l.uses)
-                .find(|u| u.edge == id && u.sense == fin.sense)?;
+    uses: &[Found<'_>],
+    look: &mut (impl FnMut(usize) -> Result<(), E> + ?Sized),
+) -> Result<Vec<Option<Leaving>>, E> {
+    let mut out = Vec::with_capacity(uses.len());
+    for block in uses.chunks(BLOCK) {
+        look(block.len())?;
+        out.extend(block.iter().map(|found| {
+            let (face, u) = (*found)?;
             let UseGeom::Pcurve { curve: pc, .. } = &u.geom else {
                 return None;
             };
             let rho = reach(u.bound.as_ref(), res) + re;
-            leaves(&face.surface, pc.point(s), fin.sense, tan, rho)
-        })
-        .collect()
+            leaves(&face.surface, pc.point(s), u.sense, tan, rho)
+        }));
+    }
+    Ok(out)
 }
 
 /// How a face on `surface` leaves the edge at `uv`, its use in `sense`, the edge's unit

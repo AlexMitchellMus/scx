@@ -304,6 +304,36 @@ fn a_face_on_both_sides_of_the_edge_is_paired_across_the_space() {
 }
 
 #[test]
+fn an_edge_of_two_uses_names_the_touching_piece_it_lies_on() {
+    let body = add(&prism(0.0), &prism(180.0));
+    let axis = on_axis(&body)[0];
+    let limits = scx_record::Limits::default();
+    let back = scx_record::decode(&scx_record::encode(&body).unwrap(), &doc(), limits).unwrap();
+    for b in [&body, &back] {
+        let pairs = read(b);
+        // the pieces of the edges in the quadrant of the one block, and of the other
+        let mut pieces = [BTreeSet::new(), BTreeSet::new()];
+        for e in b.edges().filter(|e| e.id() != axis) {
+            let Some(EdgePairs::Pairs(p)) = pairs.of(e.id()) else {
+                panic!("two uses");
+            };
+            assert_eq!((p.len(), p[0].across), (1, Across::Material));
+            let mid = e.middle().unwrap();
+            pieces[usize::from(mid.x + mid.y < 0.0)].insert(p[0].piece.unwrap());
+        }
+        assert!(pieces.iter().all(|p| p.len() == 1), "{pieces:?}");
+        assert!(pieces[0].is_disjoint(&pieces[1]));
+        // the shared edge's pairs name the same two
+        let Some(EdgePairs::Pairs(p)) = pairs.of(axis) else {
+            panic!("two pairs");
+        };
+        let named: BTreeSet<Piece> = p.iter().map(|p| p.piece.unwrap()).collect();
+        assert_eq!(named, &pieces[0] | &pieces[1]);
+    }
+    saved(&body, "two blocks");
+}
+
+#[test]
 fn each_piece_is_paired_by_itself() {
     // a block stands on the touched side with its own edge on the line: its wedge stays a pair, while
     // the side below it meets itself across it

@@ -11,10 +11,10 @@
 //!   across the space between its wedges instead, as long as no face is then in two pairs; else they stay
 //!   paired across the material.
 //! - **In a sheet** two uses are a pair and every other one stands alone. The two are those whose faces
-//!   run on into each other the straightest: the through plate of a T. They are read at
-//!   the edge's middle and near both its ends and nowhere else, and have to be the same two there, and straighter than any other two by more than the
-//!   directions' uncertainty. Three sheets at even angles or a cross have no such two:
-//!   [`EdgePairs::Tied`]. A piece of a divided edge is judged by itself, so where the angles between the
+//!   run on into each other the straightest: the through plate of a T. They are read at the edge's middle
+//!   and near both its ends and nowhere else. They have to be the same two at all three places, and
+//!   straighter than any other two by more than the directions' uncertainty. Three sheets at even angles
+//!   or a cross have no such two: [`EdgePairs::Tied`]. A piece of a divided edge is judged by itself, so where the angles between the
 //!   faces change along the edge a piece may have a pair that the whole edge has not.
 //! - **An edge of two uses** is one pair, also where its faces are tangent; an edge of one use, one
 //!   single; an edge without a use has none.
@@ -40,7 +40,7 @@ use scx_num::vector3d::Vec3;
 
 use crate::brep::Brep;
 use crate::check::after;
-use crate::check::radial::{Right, found_right, ways};
+use crate::check::radial::{Found, Right, found_right, ways};
 use crate::draft::TIED;
 use crate::id::{EdgeId, FaceId};
 use crate::need::Unsettled;
@@ -49,15 +49,16 @@ use crate::record::{FaceSide, Fin};
 /// Where a sheet's straightest two are read, as fractions of the edge: its middle and near both ends.
 const PLACES: [f64; 3] = [0.5, 0.01, 0.99];
 
-/// The table slots, loops or uses read from one payment, and look at the stop, to the next.
+/// The table slots, uses or pairs of faces read from one payment, and look at the stop, to the next.
 const BLOCK: usize = 256;
 
 /// A piece of material, named by the lowest of the face sides that bound it.
 ///
-/// Two are equal exactly where the walls are of one piece ([module](self)). A saved body
-/// keeps its ids, so the name is the same when it is read back. An operation or [`Brep::compact`] may
-/// number the faces anew and so name the same piece by another; which uses share a piece does not change
-/// with the numbers.
+/// Two are equal exactly where the walls are of one piece ([module](self)). The name is local to its body.
+/// It stands for face sides that join, not for a solid: the walls of a cavity can have a name of their
+/// own, so the names are no count of solids and don't say what lies in what. A saved body keeps its ids, so
+/// the name is the same when it is read back. An operation or [`Brep::compact`] may number the faces anew
+/// and so name the same piece by another; which uses share a piece does not change with the numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub struct Piece {
@@ -98,7 +99,8 @@ pub struct UsePair {
 }
 
 /// An edge's pairs of uses, or why it has none and then all its uses, each once, by their faces' ids and
-/// of one face the forward one first: a caller can still go through them.
+/// of one face the forward one first: a caller can still go through them. A match on it needs an arm for
+/// answers yet to come.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EdgePairs {
@@ -114,7 +116,7 @@ pub enum EdgePairs {
         uses: Vec<Fin>,
     },
     /// A sheet's edge of three uses or more at which no two faces run on into each other straighter than
-    /// any other two, or not the same two all along it.
+    /// any other two at its middle and near both its ends, or not the same two at all three places.
     Tied {
         /// The edge's uses.
         uses: Vec<Fin>,
@@ -153,16 +155,23 @@ const fn slot(face: FaceId, side: FaceSide) -> usize {
     2 * face.index() + side as usize
 }
 
-fn pay(work: usize, budget: &mut Budget, stop: &Stop) -> Result<(), Unsettled> {
-    stop.check().map_err(|_| Unsettled::Stopped)?;
-    budget.charge(work as u64).map_err(Unsettled::Exhausted)
+/// Pays for so much work before it is done, and looks at the stop.
+type Pay<'a> = dyn FnMut(usize) -> Result<(), Unsettled> + 'a;
+
+/// Pays from `budget`, and ends once `stop` is set.
+fn pay_from(budget: &mut Budget, stop: &Stop) -> impl FnMut(usize) -> Result<(), Unsettled> {
+    move |work| {
+        stop.check().map_err(|_| Unsettled::Stopped)?;
+        budget.charge(work as u64).map_err(Unsettled::Exhausted)
+    }
 }
 
 impl Brep {
     /// `fins`, uses of one edge in radial order, each paired with the next across the material between
     /// them, or across the space. `None` where material and space do not take turns about the edge.
     ///
-    /// It takes the order as given, and the fins of one piece of material as well as all of the edge's.
+    /// It trusts the order it is given, and takes the fins of one piece of material as well as all of the
+    /// edge's. [`UsePairs`] is the choice where the order has to be checked and the pieces told apart.
     #[must_use]
     pub fn fins_across(&self, fins: &[Fin], material: bool) -> Option<Vec<[Fin; 2]>> {
         let mut out = Vec::new();
@@ -191,15 +200,20 @@ impl<'a> UsePairs<'a> {
     ///
     /// [`Unsettled`] when the budget runs out or `stop` is set.
     pub fn read(body: &'a Brep, budget: &mut Budget, stop: &Stop) -> Result<Self, Unsettled> {
+        Self::paid(body, &mut pay_from(budget, stop))
+    }
+
+    /// [`Self::read`] on the caller's `pay`.
+    fn paid(body: &'a Brep, pay: &mut Pay<'_>) -> Result<Self, Unsettled> {
         let sides = 2 * body.face_slots();
-        pay(1 + sides.div_ceil(BLOCK), budget, stop)?;
+        pay(1 + sides.div_ceil(BLOCK))?;
         let mut piece: Vec<usize> = (0..sides).collect();
         let mut around = BTreeMap::new();
         let mut unsure: Vec<(EdgeId, Vec<usize>)> = Vec::new();
         let mut owed = None;
         for i in 0..body.edge_slots() {
             if i % BLOCK == 0 {
-                pay(1, budget, stop)?;
+                pay(1)?;
             }
             let Some(edge) = u32::try_from(i).ok().map(EdgeId::from_raw) else {
                 continue;
@@ -207,10 +221,10 @@ impl<'a> UsePairs<'a> {
             let Some(e) = body.edge(edge) else {
                 continue;
             };
-            pay(1 + e.fins().len(), budget, stop)?;
+            pay(1 + e.fins().len())?;
             let fins: Vec<Fin> = e.fins().collect();
             if fins.len() > 2 {
-                let found = body.around(edge, &fins, &mut owed, budget, stop)?;
+                let found = body.around(edge, &fins, &mut owed, pay)?;
                 around.insert(edge, found);
                 if matches!(found, Around::Uncertain) {
                     let bound = (fins.iter())
@@ -229,14 +243,14 @@ impl<'a> UsePairs<'a> {
                 }
             }
         }
-        pay(sides.div_ceil(BLOCK), budget, stop)?;
+        pay(sides.div_ceil(BLOCK))?;
         for i in 0..sides {
             let least = root(&mut piece, i);
             if let Some(p) = piece.get_mut(i) {
                 *p = least;
             }
         }
-        let perhaps = perhaps_one(&piece, &unsure, budget, stop)?;
+        let perhaps = perhaps_one(&piece, &unsure, pay)?;
         Ok(Self {
             body,
             piece,
@@ -253,6 +267,9 @@ impl<'a> UsePairs<'a> {
     }
 
     /// The pairs of `edge`'s uses; `None` for an edge the body does not have.
+    ///
+    /// Each call makes the lists it gives anew: for `k` uses, up to `O(k log k)` work and `O(k)` space.
+    /// Ask once an edge, not once a use.
     #[must_use]
     pub fn of(&self, edge: EdgeId) -> Option<EdgePairs> {
         let fins: Vec<Fin> = self.body.edge(edge)?.fins().collect();
@@ -384,17 +401,16 @@ impl<'a> UsePairs<'a> {
 fn perhaps_one(
     piece: &[usize],
     unsure: &[(EdgeId, Vec<usize>)],
-    budget: &mut Budget,
-    stop: &Stop,
+    pay: &mut Pay<'_>,
 ) -> Result<BTreeMap<usize, (usize, EdgeId)>, Unsettled> {
     let mut perhaps = BTreeMap::new();
     if unsure.is_empty() {
         return Ok(perhaps);
     }
-    pay(piece.len().div_ceil(BLOCK), budget, stop)?;
+    pay(piece.len().div_ceil(BLOCK))?;
     let mut group = piece.to_vec();
     for (_, bound) in unsure {
-        pay(bound.len(), budget, stop)?;
+        pay(bound.len())?;
         for w in bound.windows(2) {
             if let [a, b] = *w {
                 join(&mut group, a, b);
@@ -402,7 +418,7 @@ fn perhaps_one(
         }
     }
     for (edge, bound) in unsure {
-        pay(bound.len(), budget, stop)?;
+        pay(bound.len())?;
         let pieces: BTreeSet<usize> = (bound.iter())
             .filter_map(|&s| piece.get(s).copied())
             .collect();
@@ -442,23 +458,13 @@ impl Brep {
         edge: EdgeId,
         fins: &[Fin],
         owed: &mut Option<Owed>,
-        budget: &mut Budget,
-        stop: &Stop,
+        pay: &mut Pay<'_>,
     ) -> Result<Around, Unsettled> {
-        // each reading looks for the use among its face's loops: three samples for the order, and a
-        // sheet's three places
-        for fin in fins {
-            let Some(face) = self.face(fin.face) else {
-                continue;
-            };
-            for loops in face.record().loops.chunks(BLOCK) {
-                pay(loops.len(), budget, stop)?;
-                let uses: usize = loops.iter().map(|l| l.uses.len()).sum();
-                pay(6 * uses.div_ceil(BLOCK), budget, stop)?;
-            }
-        }
+        let uses: Vec<Found<'_>> = (fins.iter())
+            .map(|&fin| self.found(edge, fin, pay))
+            .collect::<Result<_, _>>()?;
         let (t, res) = (self.tables(), self.resolution());
-        let Some(Right(found)) = found_right(t, res, edge, fins) else {
+        let Some(Right(found)) = found_right(t, res, edge, &uses, pay)? else {
             return Ok(Around::Uncertain);
         };
         *owed = owed.or(found);
@@ -468,23 +474,52 @@ impl Brep {
         if !sheet {
             return Ok(Around::Certain(None));
         }
-        pay((3 * fins.len() * fins.len()).div_ceil(BLOCK), budget, stop)?;
-        let two = |at: f64| straightest(&ways(t, res, edge, fins, at)?);
-        let [middle, low, high] = PLACES.map(two);
+        let mut two = [None; 3];
+        for (two, at) in two.iter_mut().zip(PLACES) {
+            if let Some(ways) = ways(t, res, edge, &uses, at, pay)? {
+                *two = straightest(&ways, pay)?;
+            }
+        }
+        let [middle, low, high] = two;
         Ok(Around::Certain(
             middle.filter(|_| middle == low && middle == high),
         ))
     }
+
+    /// The use behind `fin`, its face's loops paid for block by block as they are searched.
+    fn found(&self, edge: EdgeId, fin: Fin, pay: &mut Pay<'_>) -> Result<Found<'_>, Unsettled> {
+        let Some(face) = self.face(fin.face) else {
+            return Ok(None);
+        };
+        let face = face.record();
+        for l in &face.loops {
+            pay(1)?;
+            for uses in l.uses.chunks(BLOCK) {
+                pay(1)?;
+                let mut uses = uses.iter();
+                if let Some(u) = uses.find(|u| u.edge == edge && u.sense == fin.sense) {
+                    return Ok(Some((face, u)));
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// The places of the two of `ways`, each a unit direction and how far off it may be, that are most nearly
-/// opposite; `None` where another two may be as nearly.
-fn straightest(ways: &[(Vec3, f64)]) -> Option<[usize; 2]> {
+/// opposite; `None` where another two may be as nearly. Each block of pairs is paid for before it is read.
+fn straightest(ways: &[(Vec3, f64)], pay: &mut Pay<'_>) -> Result<Option<[usize; 2]>, Unsettled> {
+    let mut left = 0;
     let mut best: Option<([usize; 2], f64, f64)> = None;
     let mut next = f64::INFINITY;
     // how far each two are from opposite, and how far off that may be
     for (i, &(a, da)) in ways.iter().enumerate() {
         for (j, &(b, db)) in ways.iter().enumerate().skip(i + 1) {
+            if left == 0 {
+                pay(1)?;
+                left = BLOCK;
+            }
+            left -= 1;
             let (bent, off) = ((a + b).length(), TIED + da + db);
             if best.is_none_or(|(_, least, _)| bent < least) {
                 next = next.min(best.map_or(f64::INFINITY, |(_, bent, off)| bent - off));
@@ -494,8 +529,9 @@ fn straightest(ways: &[(Vec3, f64)]) -> Option<[usize; 2]> {
             }
         }
     }
-    best.filter(|&(_, bent, off)| bent + off < next)
-        .map(|(two, ..)| two)
+    Ok(best
+        .filter(|&(_, bent, off)| bent + off < next)
+        .map(|(two, ..)| two))
 }
 
 #[cfg(test)]
@@ -503,6 +539,18 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::document::Document;
+    use crate::draft::Draft;
+    use crate::id::RegionId;
+    use crate::record::{
+        EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, ShellRecord, UseGeom, VertexRecord,
+    };
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Frame;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_surface::{Plane, Surface};
 
     /// Pieces 0, 2, 5 and 7 of eight face sides. One edge of uncertain order bounds 0 and 2, another 2 and
     /// 5: the three may be one, and each names an edge that says so. A third bounds 7 alone, which changes
@@ -513,10 +561,85 @@ mod tests {
         let [a, b, c] = [11, 12, 13].map(EdgeId::from_raw);
         let unsure = [(a, vec![1, 3]), (b, vec![4, 6]), (c, vec![7, 7])];
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let found = perhaps_one(&piece, &unsure, &mut budget, &stop).unwrap();
+        let found = perhaps_one(&piece, &unsure, &mut pay_from(&mut budget, &stop)).unwrap();
         let want = BTreeMap::from([(0, (0, a)), (2, (0, a)), (5, (0, b))]);
         assert_eq!(found, want);
-        let short = perhaps_one(&piece, &unsure, &mut Budget::new(budget.used() - 1), &stop);
+        let mut short = Budget::new(budget.used() - 1);
+        let short = perhaps_one(&piece, &unsure, &mut pay_from(&mut short, &stop));
         assert!(matches!(short, Err(Unsettled::Exhausted(_))));
+    }
+
+    /// `n` square sheets on the `z` axis, a degree or less from one to the next and from 0 to 180 degrees
+    /// in all, and their shared edge: the first and the last are the straightest two.
+    fn fan(n: u32) -> (Brep, EdgeId) {
+        let doc = Document::default();
+        let mut d = Draft::new();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let vertex = |d: &mut Draft, p| d.add_vertex(VertexRecord::new(p)).unwrap();
+        let line = |d: &mut Draft, [a, b]: [Point3; 2], ends| {
+            let curve = Curve::Line(Line::new(a, b - a).unwrap());
+            let interval = Extent1d::new(0.0, 1.0).unwrap();
+            d.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, ends))
+                .unwrap()
+        };
+        let foot = [Point3::ORIGIN, Point3::ORIGIN + up];
+        let at = foot.map(|p| vertex(&mut d, p));
+        let axis = line(&mut d, foot, at);
+        for i in 0..n {
+            let turn = core::f64::consts::PI * f64::from(i) / f64::from(n - 1);
+            let (sin, cos) = scx_num::fmath::sin_cos(turn);
+            let out = Vec3::new(cos, sin, 0.0);
+            let far = foot.map(|p| p + out);
+            let to = far.map(|p| vertex(&mut d, p));
+            let uses = [
+                axis,
+                line(&mut d, [foot[1], far[1]], [at[1], to[1]]),
+                line(&mut d, [far[1], far[0]], [to[1], to[0]]),
+                line(&mut d, [far[0], foot[0]], [to[0], at[0]]),
+            ]
+            .map(|e| EdgeUse::new(e, Sense::Forward, UseGeom::Point(Point2::ORIGIN)));
+            let frame = Frame::new(foot[0], up.cross(out), up).unwrap();
+            let on = Surface::Plane(Plane::new(frame));
+            let loops = vec![LoopRecord::new(uses.to_vec())];
+            let f = d
+                .add_face(FaceRecord::new(on, [shell, shell], loops))
+                .unwrap();
+            d.write_pcurves(f, &doc).unwrap();
+        }
+        (d.finish(&doc).map_err(|u| u.cause).unwrap().0, axis)
+    }
+
+    /// A stop set during the search for a crowded sheet edge's straightest two ends it at the next look,
+    /// not more than a block of pairs later, and is no tie.
+    #[test]
+    fn a_stop_among_the_pairs_of_a_crowded_sheet_edge_ends_the_reading() {
+        let (body, axis) = fan(200);
+        let fins: Vec<Fin> = body.edge(axis).unwrap().fins().collect();
+        let mut looks = 0;
+        let read = |at: Option<usize>, looks: &mut usize| {
+            let stop = Stop::new();
+            *looks = 0;
+            body.around(axis, &fins, &mut None, &mut |_| {
+                *looks += 1;
+                stop.check().map_err(|_| Unsettled::Stopped)?;
+                if Some(*looks) == at {
+                    stop.set();
+                }
+                Ok(())
+            })
+        };
+        let found = read(None, &mut looks).unwrap();
+        assert!(
+            matches!(found, Around::Certain(Some([0, 199]))),
+            "{found:?}"
+        );
+        // 19,900 pairs in blocks of 256 are the last looks of all
+        let (all, blocks) = (looks, 19_900_usize.div_ceil(BLOCK));
+        for before in [blocks - 1, blocks / 2, 1] {
+            let got = read(Some(all - before), &mut looks);
+            assert!(matches!(got, Err(Unsettled::Stopped)), "{got:?}");
+            assert_eq!(looks, all - before + 1);
+        }
     }
 }

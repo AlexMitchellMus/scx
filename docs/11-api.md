@@ -156,7 +156,7 @@ the draft, stamps the document's resolution and returns a new `Brep` with the `C
 edge with all its faces, in order round it. `UsePairs::read(&body, budget, stop)` walks a body once, and
 `UsePairs::of(edge)` then says which uses belong together: the two sides of each wedge of material, and
 the piece of material each bounds. Where nothing tells, the answer says why and lists the uses:
-`Uncertain`, `Tied` or `Mixed`. An edge of one or two uses is answered too, so a program that wants two
+`Uncertain`, `Tied` or `Mixed`; more answers may come, so a match needs a wildcard arm. An edge of one or two uses is answered too, so a program that wants two
 faces an edge can ask for every edge the same way.
 
 **Ids.** `RegionId`, `ShellId`, `FaceId`, `EdgeId` and `VertexId` are typed `u32` newtypes. They are
