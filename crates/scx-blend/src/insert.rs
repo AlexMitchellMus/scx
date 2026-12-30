@@ -22172,7 +22172,7 @@ fn once(
     (budget, in_scratch): (&mut Budget, &mut u64),
     cx: &mut Cx<'_>,
 ) -> Result<Made, InsertError> {
-    let mut made = once_made(body, plan, asks, routes, opts, budget, cx)?;
+    let mut made = once_made(body, plan, asks, routes, opts, (budget, in_scratch), cx)?;
     places_owed(&mut made.0, plan, &made.2, budget, cx)?;
     Ok(made)
 }
@@ -22249,7 +22249,7 @@ fn once_made(
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
     opts: &BlendOptions,
-    budget: &mut Budget,
+    (budget, in_scratch): (&mut Budget, &mut u64),
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
     // a chain on nets read off its face, though its width is read short of that face's end (row PF9280)
@@ -31585,7 +31585,7 @@ impl Insert<'_> {
                 .kept_past(x, w, pieces, budget)?
                 .ok_or_else(|| trim(x))?;
             let (cut, tail) = self.draft.split_edge(x, t).map_err(|_| trim(x))?;
-            self.merge_vertex(cut, w)?;
+            self.merge_vertex(cut, w, budget)?;
             let gone = if kept_past { x } else { tail };
             let far = (self.draft.edge(gone).map(scx_brep::Edge::ends))
                 .and_then(|e| e.into_iter().find(|u| *u != w))
