@@ -113,6 +113,7 @@ mod chamfered_rounded_outline;
 mod chamfers_join_across_arcs;
 mod chamfers_meet;
 mod chamfers_meet_near_free_ends;
+mod chord_width_foot;
 mod circle_bite;
 mod cliff;
 mod cliff_and_same_end;
