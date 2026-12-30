@@ -698,6 +698,7 @@ impl MakeError {
                 | Refusal::Turn { .. }
                 | Refusal::Placement { .. }
                 | Refusal::ClosedTurned { .. }
+                | Refusal::Lines(_)
                 | Refusal::WedgeTop { .. } => {}
             },
             Self::Unsupported(u) => match u {

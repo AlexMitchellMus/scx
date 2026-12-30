@@ -461,6 +461,8 @@ fn no_offset_reports_more_work_than_its_limit() {
     // An offset reads the floor's outline for a wall lost beside it (row PF12109): 4 units, one an edge.
     // Each pays for what the move closes: the ask, the floor's outline and that of each face beside it, once for each
     // search (PF12118).
+    // The offset of the slot alone looks for the next level beside a shelf (PF11159), an edge by its two sides
+    // and its walls once each.
     let pinned = [
         ("slot past a bore", "offset", 1275, 0),
         ("slot past a bore", "move", 1581, 0),
@@ -468,7 +470,7 @@ fn no_offset_reports_more_work_than_its_limit() {
         ("pocket past a bore", "move", 1219, 0),
         ("slot over a bore", "offset", 1086, 0),
         ("slot over a bore", "move", 1028, 0),
-        ("slot", "offset", 975, 0),
+        ("slot", "offset", 936, 0),
         ("slot", "move", 722, 0),
     ];
     // Add the shelf searches to the pinned construction costs.
