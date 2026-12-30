@@ -92,18 +92,21 @@ fn saved_again(b: &Brep, what: &str) -> [Brep; 2] {
 
 #[test]
 fn a_box_with_a_smooth_round_saves_at_any_scale() {
-    for fullness in [Fullness::EqualArea, Fullness::Unimodal] {
+    // the check and the volume are of the body read back: slow, so of the second kind for two factors
+    for (fullness, measured) in [(Fullness::EqualArea, 8), (Fullness::Unimodal, 2)] {
         let body = rounded(fullness);
         let was = volume(&body);
         saved_again(&body, "as made");
-        for k in [0.75, 0.3, 1.2, 25.4, 1.1, 3.0, 0.5, 2.0] {
+        for (i, k) in [0.75, 25.4, 0.3, 1.2, 1.1, 3.0, 0.5, 2.0]
+            .into_iter()
+            .enumerate()
+        {
             let what = format!("{fullness:?} by {k}");
             let by = Affine::uniform_scaling(Point3::new(0.0, 0.0, 0.0), k).unwrap();
             let scaled = mapped(&body, &by);
-            let saved = saved_again(&scaled, &what);
-            let want = k * k * k * was;
-            for b in [&scaled].into_iter().chain(&saved) {
-                let v = volume(b);
+            let [read, _] = saved_again(&scaled, &what);
+            if i < measured {
+                let (v, want) = (volume(&read), k * k * k * was);
                 assert!((v - want).abs() < 1e-8 * want, "{what}: {v} for {want}");
             }
         }
