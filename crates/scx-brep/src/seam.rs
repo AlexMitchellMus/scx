@@ -3338,30 +3338,9 @@ pub fn cut_across_holes(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SeamCut, SeamError> {
-    let uncut = |owed| SeamCut { cut: false, owed };
-    let zone = doc.resolution().zone().mm();
-    let Some(f) = draft.face(face) else {
-        return Ok(uncut(Vec::new()));
-    };
-    let domain = f.surface().domain();
-    if domain.u.period().is_none() && domain.v.period().is_none() {
-        return Ok(uncut(Vec::new()));
-    }
-    let seams = seam_edges(draft, face, zone)?;
-    if seams.is_empty() {
-        return Ok(uncut(Vec::new()));
-    }
-    let (a, owed) = across::plan(
-        draft,
-        (face, None),
-        &seams,
-        &[],
-        doc.resolution(),
-        budget,
-        stop,
-    )?;
+    let (a, owed) = read_across(draft, face, *doc, budget, stop)?;
     let Some(a) = a else {
-        return Ok(uncut(owed));
+        return Ok(SeamCut { cut: false, owed });
     };
     let mut next = draft.clone();
     let left = across::write(&mut next, face, &a)?;
@@ -3371,6 +3350,54 @@ pub fn cut_across_holes(
     chain::join_inner(&mut next, &left, *doc);
     *draft = next;
     Ok(SeamCut { cut: true, owed })
+}
+
+/// Whether [`cut_across_holes`] would cut the seam of `face`, and what the reading owes. The draft is
+/// only read.
+///
+/// # Errors
+///
+/// [`SeamError::Undecided`] where a crossing is not decided or the cut would part the face, and those
+/// of the reading.
+pub fn crossed_by_holes(
+    draft: &Draft,
+    face: FaceId,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(bool, Vec<Owed>), SeamError> {
+    let (a, owed) = read_across(draft, face, *doc, budget, stop)?;
+    Ok((a.is_some(), owed))
+}
+
+/// The crossings [`cut_across_holes`] cuts at; `None` where there are none.
+fn read_across(
+    draft: &Draft,
+    face: FaceId,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Option<across::Across>, Vec<Owed>), SeamError> {
+    let Some(f) = draft.face(face) else {
+        return Ok((None, Vec::new()));
+    };
+    let domain = f.surface().domain();
+    if domain.u.period().is_none() && domain.v.period().is_none() {
+        return Ok((None, Vec::new()));
+    }
+    let seams = seam_edges(draft, face, doc.resolution().zone().mm())?;
+    if seams.is_empty() {
+        return Ok((None, Vec::new()));
+    }
+    across::plan(
+        draft,
+        (face, None),
+        &seams,
+        &[],
+        doc.resolution(),
+        budget,
+        stop,
+    )
 }
 
 impl crate::Located for SeamError {

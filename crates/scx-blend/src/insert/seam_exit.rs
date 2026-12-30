@@ -110,6 +110,8 @@ pub(super) struct SeamExits {
     /// back ([`Insert::back_on`]): each one's pieces, from the chain's vertex on, with their far
     /// vertices.
     whole: Vec<Vec<(EdgeId, VertexId)>>,
+    /// The pieces of [`Self::whole`].
+    gone: BTreeSet<EdgeId>,
 }
 
 /// What the strip's border does with a seam that ends on the chain.
@@ -131,7 +133,11 @@ impl SeamExits {
         self.read.push(at);
         match leaves {
             Leaves::Across(exit) => self.exits.push(exit),
-            Leaves::Nowhere => self.whole.push(run_on(run, at.1)),
+            Leaves::Nowhere => {
+                let run = run_on(run, at.1);
+                self.gone.extend(run.iter().map(|p| p.0));
+                self.whole.push(run);
+            }
         }
     }
 
@@ -142,7 +148,7 @@ impl SeamExits {
 
     /// Whether the seam `x` is in the strip whole.
     pub(super) fn goes_whole(&self, x: EdgeId) -> bool {
-        self.whole.iter().flatten().any(|p| p.0 == x)
+        self.gone.contains(&x)
     }
 
     /// The exits across one rail.
@@ -499,7 +505,7 @@ impl Insert<'_> {
     }
 
     /// The exits of the seams that end at a vertex of an edge the closed round `got` rolls over
-    /// and back ([`Insert::creased_closed`], [`Insert::backs`]), where the strip takes that vertex: a
+    /// and back ([`Insert::creased_closed`], [`super::backs::Backs`]), where the strip takes that vertex: a
     /// circle has one, and it may lie anywhere on it, so on the arc the round covers too.
     ///
     /// # Errors
@@ -518,16 +524,17 @@ impl Insert<'_> {
         {
             creases = over;
         }
-        let over = (self.backs().into_iter()).flat_map(|b| b.edges.map(|e| (e, b.boundary)));
-        for (e, boundary) in over.chain(self.rolls.notched().map(|n| (n.edge, n.far))) {
-            spend(budget, self.stop)?;
-            if self.closes(boundary)
-                && !creases.contains(&boundary)
-                && got.iter().any(|f| f.covers(e))
-            {
-                creases.push(boundary);
+        let mut over: BTreeSet<EdgeId> = BTreeSet::new();
+        for f in got {
+            for e in self.backs.crossed_by(f) {
+                spend(budget, self.stop)?;
+                over.insert(e);
             }
         }
+        for e in &creases {
+            over.remove(e);
+        }
+        creases.extend(over.into_iter().filter(|e| self.closes(*e)));
         for crease in creases {
             let Some(mut ends) = self.draft.edge(crease).map(|e| e.ends().to_vec()) else {
                 continue;
@@ -841,13 +848,10 @@ impl Insert<'_> {
 
     /// Whether `v` is the one vertex of a closed edge the round rolls over, off `face` and back.
     fn rolled_over_at(&self, face: FaceId, v: VertexId) -> bool {
-        let over = (self.backs().into_iter()).map(|b| (b.off, b.boundary));
-        over.chain(self.rolls.notched().map(|n| (n.off, n.far)))
-            .any(|(off, boundary)| {
-                off == face
-                    && self.closes(boundary)
-                    && (self.draft.edge(boundary)).is_some_and(|e| e.ends().contains(&v))
-            })
+        self.backs.over_from(face).any(|boundary| {
+            self.closes(boundary)
+                && (self.draft.edge(boundary)).is_some_and(|e| e.ends().contains(&v))
+        })
     }
 
     /// Whether edge `e` is closed: it has one vertex.

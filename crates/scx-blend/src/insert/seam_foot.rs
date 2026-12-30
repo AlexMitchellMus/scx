@@ -333,12 +333,14 @@ impl Insert<'_> {
     /// no one use of the edge the rail replaces says so. A rail on a face its run rolled onto
     /// ([`crate::plan::Seam`]) goes on the way it came: the face its own run's rail is on says so.
     pub(super) fn loop_runs_back(&self, f: &BlendFace, face: FaceId) -> Option<bool> {
-        if let Some(b) = self.back_of(f, face) {
+        if let Some(b) = self.backs.of(f, face) {
             return self.edge_runs_back(f, if face == b.onto { b.off } else { face });
         }
-        if self.rolls_over_whole(face)
-            && let Some(n) = self.rolls.notched().find(|n| n.onto == face)
-            && let Some(back) = self.edge_runs_back(f, n.off)
+        // of several, the one off a face of the rail's own edge
+        let whole = self.over_whole(face);
+        if let Some(back) = whole
+            .into_iter()
+            .find_map(|n| self.edge_runs_back(f, n.off))
         {
             return Some(back);
         }
@@ -355,14 +357,6 @@ impl Insert<'_> {
             return None;
         };
         Some((one.sense == Sense::Reversed) != against)
-    }
-
-    /// The roll-on off a face and back that `f` is part of ([`Insert::backs`]), where `face` is one of
-    /// its three.
-    pub(super) fn back_of(&self, f: &BlendFace, face: FaceId) -> Option<crate::plan::Back> {
-        (self.backs().into_iter()).find(|b| {
-            [b.off, b.onto, b.kept].contains(&face) && b.edges.iter().any(|&e| f.covers(e))
-        })
     }
 
     /// Whether the loop of `face`, one of `f`'s own edge's, runs along the rail of `f` against its

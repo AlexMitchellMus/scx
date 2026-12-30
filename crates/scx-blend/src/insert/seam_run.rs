@@ -176,6 +176,10 @@ mod tests {
             .unwrap()
         };
         assert_eq!(read(ends), Carried::Unread);
+        let (mut alone, _) = long(10_000);
+        let last = alone.len() - 2;
+        alone[last][1] = 5;
+        assert_eq!(read(alone), Carried::Alone);
         let (mut two, _) = long(10_000);
         let n = two.len();
         two[n - 1][1] = Q;

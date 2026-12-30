@@ -78,6 +78,8 @@ use crate::trace::{
 };
 use crate::{Chain, Leave, Run, Size, SurfaceExtension, Trace, TraceEnd, TraceError};
 
+#[cfg(test)]
+mod met_backs;
 mod sampled;
 
 use crate::earlier_cut::CutEdges;
@@ -628,13 +630,22 @@ impl Planned {
     /// back, the face rolled off and the face rolled onto. Its first piece is the one whose
     /// seam's run is the run it comes back to. The same where the stretch rolled over holds a join
     /// of two links on that face (a seam of it ends there), each link's own piece past its crossing
-    /// meeting the other's at the join ([`Seam::meets`]).
-    pub(crate) fn backs(&self, body: &Brep) -> Vec<Back> {
+    /// meeting the other's at the join ([`Seam::meets`]): the two that name each other's run there.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, asked before each roll-on is read.
+    pub(crate) fn backs<E>(
+        &self,
+        body: &Brep,
+        pay: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Vec<Back>, E> {
+        let mut out: Vec<Back> = Vec::new();
         let Some(runs) = self.trace().map(Trace::runs) else {
-            return Vec::new();
+            return Ok(out);
         };
-        if !self.chain.is_closed() || self.chain.links().len() < 2 {
-            return Vec::new();
+        if self.seams.is_empty() || !self.chain.is_closed() || self.chain.links().len() < 2 {
+            return Ok(out);
         }
         let back = |s: &Seam, o: &Seam| {
             let (run, other) = (runs.get(s.run)?, runs.get(o.run)?);
@@ -646,24 +657,33 @@ impl Planned {
                 kept: *run.faces().get(1 - s.at.rail)?,
             })
         };
-        let mut out: Vec<Back> = (self.seams.iter())
-            .filter(|s| s.next == Some(s.run))
-            .filter_map(|s| back(s, s))
-            .collect();
-        for (i, s) in self.seams.iter().enumerate().filter(|(_, s)| s.meets) {
-            let met = self.seams.iter().skip(i + 1).find(|o| {
-                o.meets
-                    && (o.at.vertex, o.boundary, o.at.onto) == (s.at.vertex, s.boundary, s.at.onto)
-            });
+        let mut waits: BTreeMap<_, &Seam> = BTreeMap::new();
+        let mut pairs: Vec<[&Seam; 2]> = Vec::new();
+        for s in &self.seams {
+            pay()?;
+            if s.next == Some(s.run) {
+                out.extend(back(s, s));
+            }
+            let Some(next) = s.next.filter(|_| s.meets) else {
+                continue;
+            };
+            let at = |of: usize, on: usize| (of, on, s.at.vertex, s.boundary, s.at.onto);
+            if let Some(first) = waits.remove(&at(next, s.run)) {
+                pairs.push([first, s]);
+            } else {
+                waits.insert(at(s.run, next), s);
+            }
+        }
+        for [s, o] in pairs {
             // each link on its own edge's face, and the crossed seam clear of the join
             let own = |b: &Back| {
                 (b.edges.iter().filter_map(|e| body.edge(*e)))
                     .all(|e| e.fins().any(|f| f.face == b.off))
                     && (body.edge(b.boundary)).is_some_and(|e| !e.ends().contains(&s.at.vertex))
             };
-            out.extend(met.and_then(|o| back(s, o)).filter(own));
+            out.extend(back(s, o).filter(own));
         }
-        out
+        Ok(out)
     }
 
     /// Drops the roll-ons to the End at `vertex` (row `PF1002`, [`Toward::End`]), for

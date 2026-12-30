@@ -22,7 +22,6 @@ use std::collections::BTreeMap;
 use scx_brep::{EdgeId, EdgeUse, FaceRecord, LoopRecord, PaidRegion, UvSide, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Sense;
 
 use super::clear::{Outline, pay};
 use super::{FacePiece, InsertError, spend, turned_uses};
@@ -199,54 +198,116 @@ pub(super) fn chained(
 
 /// `loops` without each of the `seams` whose two uses are in two of them, one each way: the two are
 /// one there, end to end, as what is on the two sides of such a seam is one region. A seam in several
-/// pieces goes piece by piece: once the first is out, the two uses of the next follow one another. A
-/// unit for each use read.
+/// pieces goes piece by piece: once the first is out, the two uses of the next follow one another, and
+/// go too. A loop starts where the first of those it is made of did, or at the use after. A unit for
+/// each use and each seam, and as much again where a seam goes.
 ///
 /// # Errors
 ///
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 pub(super) fn unseamed(
-    loops: Vec<LoopRecord>,
+    loops: Vec<Vec<EdgeUse>>,
     seams: &[EdgeId],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Vec<EdgeUse>>, InsertError> {
-    let mut loops: Vec<Vec<EdgeUse>> = loops.into_iter().map(|l| l.uses).collect();
+    if seams.is_empty() || loops.len() < 2 {
+        return Ok(loops);
+    }
+    let mut at: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
     for &seam in seams {
-        let mut at: Vec<(usize, usize, Sense)> = Vec::new();
-        for (i, lp) in loops.iter().enumerate() {
-            pay(budget, stop, u64::try_from(lp.len()).unwrap_or(u64::MAX))?;
-            let uses = lp.iter().enumerate().filter(|(_, u)| u.edge == seam);
-            at.extend(uses.map(|(k, u)| (i, k, u.sense)));
-        }
-        let [(i, k, a), (j, m, b)] = at[..] else {
-            continue;
-        };
-        if a == b {
-            continue;
-        }
-        // the later one first: the other's place stays
-        let mut open = |i: usize, k: usize| {
-            let lp = loops.get_mut(i)?;
-            lp.rotate_left(k);
-            Some(lp.drain(1..).collect::<Vec<EdgeUse>>())
-        };
-        if i != j {
-            let (Some(two), Some(one)) = (open(j, m), open(i, k)) else {
-                continue;
-            };
-            loops.remove(j);
-            if let Some(lp) = loops.get_mut(i) {
-                *lp = one.into_iter().chain(two).collect();
+        spend(budget, stop)?;
+        at.insert(seam, Vec::new());
+    }
+    // the uses in a row, each with its loop and its neighbours in it
+    let mut uses: Vec<Option<EdgeUse>> = Vec::new();
+    let mut of: Vec<usize> = Vec::new();
+    let mut around: Vec<[usize; 2]> = Vec::new();
+    for (i, lp) in loops.iter().enumerate() {
+        let (from, n) = (uses.len(), lp.len());
+        for (k, u) in lp.iter().enumerate() {
+            spend(budget, stop)?;
+            if let Some(places) = at.get_mut(&u.edge) {
+                places.push(from + k);
             }
-        } else if let Some(lp) = loops.get_mut(i)
-            && lp.len() > 2
-            && (m == k + 1 || (k == 0 && m + 1 == lp.len()))
-        {
-            lp.retain(|u| u.edge != seam);
+            uses.push(Some(u.clone()));
+            of.push(i);
+            around.push([from + (k + n - 1) % n, from + (k + 1) % n]);
         }
     }
-    Ok(loops)
+    // which loop each has gone into
+    let mut into: Vec<usize> = (0..loops.len()).collect();
+    let mut cut = false;
+    for seam in seams {
+        let Some(&[a, b]) = at.get(seam).map(Vec::as_slice) else {
+            continue;
+        };
+        let sense = |k: usize| uses.get(k).and_then(Option::as_ref).map(|u| u.sense);
+        if sense(a) == sense(b) {
+            continue;
+        }
+        let (Some(&[a0, a1]), Some(&[b0, b1])) = (around.get(a), around.get(b)) else {
+            continue;
+        };
+        let [i, j] = [a, b].map(|k| root(&mut into, of.get(k).copied().unwrap_or(k)));
+        // both in one loop and apart: the region is on both sides of it, and it stays. The last
+        // two uses of a loop stay as well
+        if i == j && ((a1 != b && b1 != a) || (a1 == b && b1 == a)) {
+            continue;
+        }
+        if let Some(x) = into.get_mut(i.max(j)) {
+            *x = i.min(j);
+        }
+        // a loop of the seam alone leaves the other's ends to each other
+        let joins = match (a1 == a, b1 == b) {
+            (true, _) => [(b0, b1); 2],
+            (_, true) => [(a0, a1); 2],
+            _ => [(a0, b1), (b0, a1)],
+        };
+        for (from, to) in joins {
+            if let Some(n) = around.get_mut(from) {
+                n[1] = to;
+            }
+            if let Some(n) = around.get_mut(to) {
+                n[0] = from;
+            }
+        }
+        for k in [a, b] {
+            if let Some(u) = uses.get_mut(k) {
+                *u = None;
+            }
+        }
+        cut = true;
+    }
+    if !cut {
+        return Ok(loops);
+    }
+    let mut out: Vec<Vec<EdgeUse>> = Vec::with_capacity(loops.len());
+    for start in 0..uses.len() {
+        let mut lp: Vec<EdgeUse> = Vec::new();
+        let mut k = start;
+        while let Some(u) = uses.get_mut(k).and_then(Option::take) {
+            spend(budget, stop)?;
+            lp.push(u);
+            k = around.get(k).map_or(k, |n| n[1]);
+        }
+        if !lp.is_empty() {
+            out.push(lp);
+        }
+    }
+    Ok(out)
+}
+
+/// The loop that loop `i` has gone into.
+fn root(into: &mut [usize], mut i: usize) -> usize {
+    while let Some(&up) = into.get(i).filter(|up| **up != i) {
+        let over = into.get(up).copied().unwrap_or(up);
+        if let Some(x) = into.get_mut(i) {
+            *x = over;
+        }
+        i = over;
+    }
+    i
 }
 
 /// The faces the `loops` bound on `rec`'s surface: each outer loop, in the order given, with the
@@ -506,7 +567,7 @@ mod tests {
         let (on, back) = (Sense::Forward, Sense::Reversed);
         let without = |loops: &[&[(u32, Sense)]], seams: &[u32]| {
             let seams: Vec<EdgeId> = seams.iter().map(|&e| EdgeId::from_raw(e)).collect();
-            let loops = loops.iter().map(|l| lp(l)).collect();
+            let loops = loops.iter().map(|l| lp(l).uses).collect();
             let got = unseamed(loops, &seams, &mut Budget::unlimited(), &Stop::new()).unwrap();
             let raw = |l: Vec<(EdgeId, Sense)>| l.into_iter().map(|(e, s)| (e.raw(), s)).collect();
             named(&got).into_iter().map(raw).collect::<Vec<Vec<_>>>()
@@ -526,10 +587,41 @@ mod tests {
             left.sort_unstable();
             assert_eq!((got.len(), left), (1, vec![1, 2]));
         }
+        let alone: [&[_]; 2] = [&[(9, on)], &[(1, on), (9, back), (2, on)]];
+        assert_eq!(without(&alone, &[9]), [[(1, on), (2, on)]]);
         let stay: [&[_]; 2] = [&[(9, on), (1, on)], &[(9, on), (2, on)]];
         assert_eq!(without(&stay, &[9]), stay);
         let one: [&[_]; 1] = [&[(9, on), (1, on), (9, back), (2, on)]];
         assert_eq!(without(&one, &[9]), one);
+    }
+
+    /// Seams between more loops, one in the next, cost what the loops are long.
+    #[test]
+    fn many_seams_cost_what_the_loops_are_long() {
+        let ask = |n: u32, units: u64| {
+            let at = UseGeom::Point(Point2::new(0.0, 0.0));
+            let of = |e: u32, sense| EdgeUse::new(EdgeId::from_raw(e), sense, at.clone());
+            // loop k: seam k - 1 back, a use of its own, seam k on
+            let loops = (0..=n)
+                .map(|k| {
+                    let back = (k > 0).then(|| of(k - 1, Sense::Reversed));
+                    let on = (k < n).then(|| of(k, Sense::Forward));
+                    let own = Some(of(10_000 + k, Sense::Forward));
+                    [back, own, on].into_iter().flatten().collect()
+                })
+                .collect();
+            let seams: Vec<EdgeId> = (0..n).map(EdgeId::from_raw).collect();
+            let mut budget = Budget::new(units);
+            let got = unseamed(loops, &seams, &mut budget, &Stop::new());
+            got.map(|l| (l.iter().map(Vec::len).collect::<Vec<_>>(), budget.used()))
+        };
+        let used = |n: u32| {
+            let (left, used) = ask(n, u64::MAX).unwrap();
+            assert_eq!(left, [n as usize + 1]);
+            assert!(matches!(ask(n, used - 1), Err(InsertError::Exhausted(_))));
+            used
+        };
+        assert!(used(4000) < 11 * used(400));
     }
 
     /// Every use, rail and join is paid for, and the work ends where it is stopped.

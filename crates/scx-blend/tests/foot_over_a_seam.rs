@@ -103,18 +103,25 @@ fn edge_at(b: &Brep, q: Point3) -> EdgeId {
 
 /// The disc with its seam at `seam` degrees, and the pipe with its own at `own`.
 fn piped_disc(seam: f64, own: f64) -> Brep {
+    let [disc, pipe] = disc_and_pipe(seam, own, Point3::new(35.0, 0.0, 20.0));
+    united(&disc, &pipe)
+}
+
+fn united(a: &Brep, b: &Brep) -> Brep {
+    with_settings(&Settings::new(), |cx| boolean(a, b, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// The two, the pipe's axis through `from`.
+fn disc_and_pipe(seam: f64, own: f64, from: Point3) -> [Brep; 2] {
     let ([x, y], [z, along]) = (plane_dir(seam), plane_dir(own));
     let disc = cylinder(Point3::ORIGIN, Vec3::Z, Vec3::new(x, y, 0.0), 50.0, 40.0);
     let rims = [0.0, 40.0].map(|z| edge_at(&disc, Point3::new(-50.0, 0.0, z)));
     let disc = rounded(&disc, rims.to_vec(), 6.0, &Settings::new());
     let out = Vec3::new(0.0, 1.0, 0.0);
-    let from = Point3::new(35.0, 0.0, 20.0);
     let pipe = cylinder(from, out, Vec3::new(along, 0.0, z), 12.0, 90.0);
-    with_settings(&Settings::new(), |cx| {
-        boolean(&disc, &pipe, BooleanOp::Union, cx)
-    })
-    .unwrap()
-    .body
+    [disc, pipe]
 }
 
 fn rounded(b: &Brep, edges: Vec<EdgeId>, r: f64, settings: &Settings) -> Brep {
@@ -271,4 +278,48 @@ fn the_pipes_seam_is_in_the_round_too() {
 fn both_seams_are_in_the_stretch_over_one_rim() {
     feet_are_right((TOUCH, 0.0), &[2.0, 2.1, 3.0], Proofs::Sample);
     feet_are_right((47.0, 357.0), &[2.1], Proofs::Prove);
+}
+
+/// Off the disc's middle plane, through (33, 0, 21.5): both feet reach the upper rim and stay clear of
+/// the lower. Which body the union is asked for first does not matter.
+#[test]
+fn a_pipe_off_the_middle_reaches_one_rim() {
+    let from = Point3::new(33.0, 0.0, 21.5);
+    for seam in [30.0, 45.0, 60.0] {
+        let [disc, pipe] = disc_and_pipe(seam, ASIDE, from);
+        for (body, order) in [
+            (united(&disc, &pipe), "the disc first"),
+            (united(&pipe, &disc), "the pipe first"),
+        ] {
+            for (foot, want) in [(1.0, 333_590.912_697), (2.5, 333_695.778_254)] {
+                let what = format!("seam {seam}, {order}, foot {foot}");
+                let settings = Settings::new().with_proofs(Proofs::Sample);
+                let made = rounded(&body, foot_of(&body), foot, &settings);
+                let found = with_settings(&settings, |cx| scx_check::check(&made, cx, Scope::Full))
+                    .unwrap();
+                assert!(found.is_clean(), "{what}: {found:?}");
+                assert_eq!(found.class, Class::Solid, "{what}");
+                let got = volume_of(&made);
+                assert!((got - want).abs() < 2e-4, "{what}: {got} against {want}");
+                assert_eq!(seam_edges(&made, seam)[1], 2, "{what}");
+            }
+        }
+    }
+}
+
+/// Every face stored as a spline, the seam on the far side: what is left of the side keeps it. As one
+/// face the spline would run on over its own ends there, right in volume and four times the work.
+#[test]
+fn a_spline_side_keeps_its_seam() {
+    let seam = 180.0;
+    let body = scx_bodyq::nurbs_twin(&piped_disc(seam, ASIDE), &[])
+        .unwrap()
+        .body;
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let made = rounded(&body, foot_of(&body), 2.1, &settings);
+    let got = volume_of(&made);
+    assert!((got - volume_with(2.1)).abs() < 1e-4, "{got}");
+    let [side, rims] = seam_edges(&made, seam);
+    assert!(side > 0 && rims == 2, "{side} {rims}");
+    assert_eq!(made.faces().count(), 13);
 }
