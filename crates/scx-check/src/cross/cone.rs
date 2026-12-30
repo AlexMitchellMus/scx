@@ -46,12 +46,13 @@
 //! What isn't proved is left to the rest of the pair's questions; nothing here is a finding.
 
 use scx_brep::{Brep, EdgeShape, Face, Use, UseGeom};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::frame::Sense;
 use scx_num::{
     budget::{Budget, Stop},
     extent2d::Extent2d,
     interval::Ivl,
+    vector2d::Point2,
     vector3d::Vec3,
 };
 use scx_nurbs::NurbsCurve;
@@ -425,9 +426,9 @@ struct Walk {
 }
 impl Walk {
     fn read(&mut self, count: usize, budget: &mut Budget, stop: &Stop) -> Option<()> {
+        stop.check().ok()?;
         if count > self.paid {
             let blocks = (count - self.paid).div_ceil(BLOCK);
-            stop.check().ok()?;
             budget.charge(blocks as u64).ok()?;
             self.paid += blocks * BLOCK;
         }
@@ -536,16 +537,73 @@ impl<'n> RowUses<'n> {
     }
 }
 
-/// How many knots and poles a trim's enclosures may read.
+/// How many knots, poles and spans one enclosure of a trim may read.
 fn trim_reads(u: Use<'_>) -> usize {
     match u.geom() {
-        UseGeom::Pcurve {
-            curve: scx_curve::Curve2::Nurbs(c),
-            ..
-        } => c.knots().len() + c.points().len(),
-        _ => 1,
+        UseGeom::Pcurve { curve, interval } => match curve {
+            Curve2::Nurbs(c) => c.knots().len() + c.points().len(),
+            Curve2::OnChart(c) => 1 + c.spans_over(interval.min(), interval.max()),
+            _ => 1,
+        },
+        UseGeom::Point(_) => 1,
     }
 }
+
+/// Where a trim starts and ends in its loop's direction, and the whole of it if `all`.
+struct TrimBoxes {
+    start: Point2<Ivl>,
+    end: Point2<Ivl>,
+    whole: Option<Point2<Ivl>>,
+}
+
+/// The only reader of a wall's trims here. Its knots are walked once for both ends; that, the
+/// ends and the whole are paid for before the first of them is read.
+fn trim_boxes(
+    u: Use<'_>,
+    all: bool,
+    walk: &mut Walk,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<TrimBoxes> {
+    walk.read(trim_reads(u).checked_mul(3)?, budget, stop)?;
+    let UseGeom::Pcurve { curve, interval } = u.geom() else {
+        return None;
+    };
+    let smooth = matches!(curve, Curve2::Nurbs(p) if p.knot_vector().check_continuous().is_ok());
+    let at = |t: f64| {
+        if smooth {
+            curve.point_over(Ivl::from(t))
+        } else {
+            curve.enclose_over(t, t)
+        }
+    };
+    let (lo, hi) = (at(interval.min()), at(interval.max()));
+    let (start, end) = if u.sense() == Sense::Forward {
+        (lo, hi)
+    } else {
+        (hi, lo)
+    };
+    Some(TrimBoxes {
+        start,
+        end,
+        whole: all.then(|| curve.enclose_over(interval.min(), interval.max())),
+    })
+}
+
+/// [`Face::uv_whole`], paid for first: it may ask each trim whether it stays on its side of a
+/// cut and of an end of the domain, on both sides of both axes, and for its whole image on each.
+fn whole_trim(
+    face: Face<'_>,
+    walk: &mut Walk,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Extent2d> {
+    for u in face.uses() {
+        walk.read(trim_reads(u).checked_mul(10)?, budget, stop)?;
+    }
+    face.uv_whole()
+}
+
 use scx_brep::{EdgeId, FaceId};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -622,13 +680,13 @@ fn rim<'a>(
     let Surface::Nurbs(real) = band.surface() else {
         return None;
     };
-    let band_uv = band.uv_whole()?;
+    let mut walk = Walk::default();
+    let band_uv = whole_trim(band, &mut walk, budget, stop)?;
     need!(real.domain().intersect(band_uv)? == band_uv);
     let dom = n.domain();
     let end = n.points().ncols() - 1;
     // Every use is recorded: intervals, parameterizations and coverage
     // are still checked individually, including periodic cuts.
-    let mut walk = Walk::default();
     let mut row = RowUses::new(n, idx);
     let mut e = Vec::new();
     for u in band.uses() {
@@ -673,7 +731,7 @@ fn rim<'a>(
         need!(at == interval.min());
         at = interval.max();
         let UseGeom::Pcurve {
-            curve: scx_curve::Curve2::Line(line),
+            curve: Curve2::Line(line),
             interval: uv,
         } = u.geom()
         else {
@@ -741,6 +799,7 @@ pub(super) fn decide(
     let swapped;
     let n = if band_swap {
         // a turned copy is paid by the controls it holds
+        stop.check().ok()?;
         budget.charge(rows.checked_mul(cols)? as u64).ok()?;
         swapped = n.swapped();
         &swapped
@@ -827,13 +886,18 @@ pub(super) fn decide(
         stop,
         |budget| {
             let e = rim(band, n, band_swap, idx, allowed, budget, stop)?;
-            let mut z = band.uses().flat_map(|u| u.edge().fins()).find_map(|f| {
-                if let Surface::Plane(p) = body.face(f.face)?.surface() {
-                    Some(p.frame().z().as_vec())
-                } else {
-                    None
+            let mut walk = Walk::default();
+            let mut z = None;
+            'plane: for u in band.uses() {
+                for f in u.edge().fins() {
+                    walk.read(1, budget, stop)?;
+                    if let Some(Surface::Plane(p)) = body.face(f.face).map(Face::surface) {
+                        z = Some(p.frame().z().as_vec());
+                        break 'plane;
+                    }
                 }
-            })?;
+            }
+            let mut z = z?;
             let p = n.points().row(0)?;
             if z.dot(Vec3::from_array(*p.get(end - idx)?) - Vec3::from_array(*p.get(idx)?)) < 0. {
                 z = -z;
@@ -900,9 +964,10 @@ pub(super) fn decide(
     else {
         return None;
     };
+    walk.read(trim_reads(*rails.first()?), budget, stop)?;
     let xy = trim.point(0.5 * (span.min() + span.max()));
     let y = if wall_swap { xy.x } else { xy.y };
-    let cover = chart(wall.uv_whole()?)?;
+    let cover = chart(whole_trim(wall, &mut walk, budget, stop)?)?;
     let dir = if y >= cover.mid().y { 1. } else { -1. };
     let mut tops = Vec::new();
     // Each of these curves is the rim's row value for value, so its knots answer for all.
@@ -937,7 +1002,10 @@ pub(super) fn decide(
     };
     need!(w.period(V).is_none());
     walk.read(w.knots(V).len(), budget, stop)?;
-    for cut in w.knots(V).windows(w.degree(V) + 1) {
+    for (i, cut) in w.knots(V).windows(w.degree(V) + 1).enumerate() {
+        if i.is_multiple_of(BLOCK) {
+            stop.check().ok()?;
+        }
         need!(
             (*cut.first()?) != (*cut.get(w.degree(V))?)
                 || (*cut.first()?) == w.domain().y_min()
@@ -947,38 +1015,21 @@ pub(super) fn decide(
     // With exactly one loop its boundedness is the boundedness
     // of the whole face. Ask the same certified boundary in place.
     need!(wall.loops().len() == 1 && wall.record().is_bounded_region() == Some(true));
+    let mut trims = Vec::with_capacity(uses.len());
+    for &u in &uses {
+        let all = !proof.edges.contains(&u.edge().id());
+        trims.push(trim_boxes(u, all, &mut walk, budget, stop)?);
+    }
     let mut check = Vec::new();
-    for (i, &u) in uses.iter().enumerate() {
-        // both ends, and the whole where it is no part of the rim
-        walk.read(trim_reads(u).checked_mul(3)?, budget, stop)?;
-        let prior = *uses.get((i + uses.len() - 1) % uses.len())?;
-        let end = |u: Use<'_>, last: bool| {
-            let UseGeom::Pcurve { curve, interval } = u.geom() else {
-                return None;
-            };
-            let val = if (u.sense() == Sense::Forward) == last {
-                interval.max()
-            } else {
-                interval.min()
-            };
-            Some(match curve {
-                scx_curve::Curve2::Nurbs(p) if p.knot_vector().check_continuous().is_ok() => {
-                    curve.point_over(Ivl::from(val))
-                }
-                _ => curve.enclose_over(val, val),
-            })
-        };
-        let p = end(prior, true)?;
-        let q = end(u, false)?;
-        let rect = |x: Ivl, y: Ivl| chart(Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)?);
+    let rect = |x: Ivl, y: Ivl| chart(Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)?);
+    let mut p = trims.last()?.end;
+    for t in &trims {
+        let q = t.start;
         check.push(rect(p.x.hull(q.x), p.y.hull(q.y))?);
-        if !proof.edges.contains(&u.edge().id()) {
-            let UseGeom::Pcurve { curve, interval } = u.geom() else {
-                return None;
-            };
-            let p = curve.enclose_over(interval.min(), interval.max());
-            check.push(rect(p.x, p.y)?);
+        if let Some(w) = t.whole {
+            check.push(rect(w.x, w.y)?);
         }
+        p = t.end;
     }
     let active = intersection(cover, &mut check, w.period(U).is_some())?;
     bound
@@ -1039,6 +1090,13 @@ impl Wall<'_> {
         let k = n.knots(V);
         let d = n.degree(V);
         let dom = n.domain();
+        // The whole net is paid for before any of it is read: by the comparison with the wall
+        // whose rows are kept, by the rows themselves, or by the first range asked of the wall
+        // where they don't apply. So a kept answer costs what a new one does.
+        for _ in 0..p.nrows() {
+            stop.check().ok()?;
+            budget.charge(p.ncols() as u64).ok()?;
+        }
         if d==0 || !std::ptr::eq(n.as_ref(),n.formula()) || n.period(V).is_some()
             || !n.knot_vector(V).is_clamped()
             // The test covers every row. At an exact periodic cut this
@@ -1060,15 +1118,9 @@ impl Wall<'_> {
         });
         let own;
         let (tops, rise) = if let Some(rows) = cached {
-            // Keep the same charge, cancellation and exhaustion boundary
-            // as reading the entire net, even on a cache hit.
-            for _ in 0..p.nrows() {
-                stop.check().ok()?;
-                budget.charge(p.ncols() as u64).ok()?;
-            }
             (&rows.tops, &rows.rise)
         } else {
-            own = self.control_rows(n, budget, stop)?;
+            own = self.control_rows(n, stop)?;
             if let Some((_, face, swapped, cell)) = memo
                 && cell.get().is_none()
             {
@@ -1083,6 +1135,9 @@ impl Wall<'_> {
             (&own.0, &own.1)
         };
         for i in d..p.ncols() {
+            if i.is_multiple_of(BLOCK) {
+                stop.check().ok()?;
+            }
             if (*k.get(i)?) >= (*k.get(i + 1)?)
                 || (*k.get(i)?) > active.y_max()
                 || (*k.get(i + 1)?) < active.y_min()
@@ -1107,12 +1162,7 @@ impl Wall<'_> {
         }
         Some(())
     }
-    fn control_rows(
-        &self,
-        n: &NurbsSurface<3>,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Option<(Vec<f64>, Vec<bool>)> {
+    fn control_rows(&self, n: &NurbsSurface<3>, stop: &Stop) -> Option<(Vec<f64>, Vec<bool>)> {
         let p = n.points();
         // The numerator of S_v, after multiplication by the
         // positive weight, is a positive combination of
@@ -1126,7 +1176,6 @@ impl Wall<'_> {
         let mut rise = vec![true; p.ncols()];
         for row in 0..p.nrows() {
             stop.check().ok()?;
-            budget.charge(p.ncols() as u64).ok()?;
             let weights = n.weights().and_then(|w| w.row(row));
             if n.weights().is_some() && (weights.is_none() || n.weighted_points().is_none()) {
                 return None;
@@ -1179,9 +1228,30 @@ impl Wall<'_> {
         }
         Some((tops, rise))
     }
-    fn rises(&self, r: Extent2d, depth: usize, budget: &mut Budget, stop: &Stop) -> Option<()> {
+    /// One unit, and one for each whole block of controls that an enclosure over `r` reads.
+    fn pay_range(&self, r: Extent2d, budget: &mut Budget, stop: &Stop) -> Option<()> {
+        let mut reads = 0;
+        if let Surface::Nurbs(n) = self.s {
+            let met = |k: &[f64], degree: usize, poles: usize, lo: f64, hi: f64| {
+                let inside =
+                    k.first().is_some_and(|&a| a <= lo) && k.last().is_some_and(|&b| hi <= b);
+                if inside {
+                    let knots = k.partition_point(|&x| x <= hi) - k.partition_point(|&x| x < lo);
+                    (knots + degree + 1).min(poles)
+                } else {
+                    poles
+                }
+            };
+            let p = n.points();
+            reads = met(n.knots(U), n.degree(U), p.nrows(), r.x_min(), r.x_max()).checked_mul(
+                met(n.knots(V), n.degree(V), p.ncols(), r.y_min(), r.y_max()),
+            )?;
+        }
         stop.check().ok()?;
-        budget.charge(1).ok()?;
+        budget.charge(1 + (reads / BLOCK) as u64).ok()
+    }
+    fn rises(&self, r: Extent2d, depth: usize, budget: &mut Budget, stop: &Stop) -> Option<()> {
+        self.pay_range(r, budget, stop)?;
         if let Some(h) = self.s.range_along(self.z, r)
             && h.hi < self.low
         {
@@ -1231,13 +1301,13 @@ impl Wall<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Option<()> {
-        budget.charge(1).ok()?;
         let v = if self.dir > 0. {
             bx.y_max()
         } else {
             bx.y_min()
         };
         let at = Extent2d::from_bounds(bx.x_min(), v, bx.x_max(), v)?;
+        self.pay_range(at, budget, stop)?;
         // The last section is an interval of a single parameter.
         // Try a direct tensor enclosure on the native net. Evaluation
         // splits a range across knots. A wide enclosure, a periodic copy

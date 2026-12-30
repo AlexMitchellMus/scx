@@ -23,7 +23,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
-use super::{BLOCK, Cache, Cone, Walk, decide};
+use super::{BLOCK, Cache, Cone, Walk, decide, trim_boxes, trim_reads};
 
 /// The poles of a plane section: how far out, as a share of the rim's radius, and how high.
 type Section = Vec<[f64; 2]>;
@@ -34,11 +34,11 @@ fn clamped(degree: usize, count: usize) -> KnotVector {
     KnotVector::new(degree, k.collect()).unwrap()
 }
 
-/// 60 poles of an oval of about 10 x 8 mm over three quarters of a turn.
-fn rail() -> Vec<[f64; 2]> {
-    (0..60)
+/// The poles of an oval of about 10 x 8 mm over three quarters of a turn.
+fn rail(poles: u32) -> Vec<[f64; 2]> {
+    (0..poles)
         .map(|i| {
-            let (s, c) = fmath::sin_cos(4.7 * f64::from(i) / 59.0);
+            let (s, c) = fmath::sin_cos(4.7 * f64::from(i) / f64::from(poles - 1));
             [(10.0 + 0.8 * c * c) * c, (8.0 + 0.6 * c * c) * s]
         })
         .collect()
@@ -57,20 +57,33 @@ struct Part {
     across: [bool; 2],
 }
 
+/// How the part is stored: the rim's poles and edges, those on one curve or each on a copy of it,
+/// and the poles of the wall's last trim, a line, where it is drawn as a spline of degree one.
+#[derive(Clone, Copy, Default)]
+struct Stored {
+    poles: Option<u32>,
+    pieces: usize,
+    copied: bool,
+    trim: Option<usize>,
+}
+
 impl Part {
     fn lift(&self, i: usize) -> f64 {
         self.wave * fmath::sin(0.4 * i as f64)
     }
 
     fn body(&self) -> (Brep, [FaceId; 2]) {
-        self.body_in(1, false)
+        self.body_in(Stored {
+            pieces: 1,
+            ..Stored::default()
+        })
     }
 
-    /// The body with its rim in this many edges, on one curve or each on a copy of it.
-    fn body_in(&self, pieces: usize, copied: bool) -> (Brep, [FaceId; 2]) {
+    fn body_in(&self, stored: Stored) -> (Brep, [FaceId; 2]) {
+        let Stored { pieces, copied, .. } = stored;
         let mut d = Draft::new();
         let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
-        let rail = rail();
+        let rail = rail(stored.poles.unwrap_or(60));
         let n = rail.len();
         let along = clamped(3, n);
         let unit = Extent1d::new(0.0, 1.0).unwrap();
@@ -229,7 +242,17 @@ impl Part {
             let mut uses = long(0.0, true);
             uses.push((sides[k][1], true, place(1.0, 0.0, 0.0, 1.0), unit));
             uses.extend(long(1.0, false));
-            uses.push((sides[k][0], false, place(0.0, 0.0, 0.0, 1.0), unit));
+            let last = match stored.trim {
+                Some(poles) if k == 0 && !turned => {
+                    let p = (0..poles)
+                        .map(|i| [0.0, i as f64 / (poles - 1) as f64])
+                        .collect();
+                    let c = NurbsCurve::new(clamped(1, poles), p, None).unwrap();
+                    Curve2::Nurbs(Arc::new(c))
+                }
+                _ => place(0.0, 0.0, 0.0, 1.0),
+            };
+            uses.push((sides[k][0], false, last, unit));
             if turned {
                 uses.reverse();
             }
@@ -363,7 +386,7 @@ fn rows_are_compared_no_further_than_they_are_paid_for() {
 #[test]
 fn a_rim_in_many_edges_pays_for_each_copy_of_its_curve() {
     let (band, weights) = round();
-    let values = 2 * rail().len() as u64 + 4;
+    let values = 2 * 60 + 4;
     for low in [true, false] {
         for across in [[false; 2], [true; 2]] {
             let part = Part {
@@ -379,7 +402,11 @@ fn a_rim_in_many_edges_pays_for_each_copy_of_its_curve() {
                 across,
             };
             let [one, shared, copied] = [(1, false), (96, false), (96, true)].map(|(n, copied)| {
-                let (body, faces) = part.body_in(n, copied);
+                let (body, faces) = part.body_in(Stored {
+                    pieces: n,
+                    copied,
+                    ..Stored::default()
+                });
                 let [wall, band] = faces.map(|f| body.face(f).unwrap());
                 let ask = |mut budget: Budget, stop: &Stop| {
                     let kept = Cache::default();
@@ -404,6 +431,59 @@ fn a_rim_in_many_edges_pays_for_each_copy_of_its_curve() {
             );
         }
     }
+}
+
+/// A wall's last trim meets its first at the first corner, however long it is: it is paid for
+/// before its knots are walked there. A grant that ends short of its price, or a stop set
+/// before, leaves it unread.
+#[test]
+fn a_long_last_trim_is_paid_for_before_the_first_corner() {
+    let (band, weights) = round();
+    let part = Part {
+        wall: vec![[1.01, -3.0], [0.99, -2.0], [1.0, -1.0], [1.0, 0.0]],
+        band,
+        weights,
+        wave: 0.01,
+        across: [false; 2],
+    };
+    let poles = 32_769;
+    let [plain, long] = [None, Some(poles)].map(|trim| {
+        let (body, faces) = part.body_in(Stored {
+            poles: Some(512),
+            pieces: 1,
+            copied: false,
+            trim,
+        });
+        let [wall, band] = faces.map(|f| body.face(f).unwrap());
+        let ask = |mut budget: Budget, stop: &Stop| {
+            let kept = Cache::default();
+            let clear = decide(&body, wall, band, 2e-5, &mut budget, stop, &kept);
+            (clear.is_some(), budget.used())
+        };
+        let (clear, all) = ask(Budget::unlimited(), &Stop::new());
+        assert!(clear);
+        for limit in (0..all).step_by(37).chain([603, 604, all - 1]) {
+            assert!(!ask(Budget::new(limit), &Stop::new()).0, "{limit} of {all}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(ask(Budget::unlimited(), &stop), (false, 0));
+
+        let last = wall.uses().last().unwrap();
+        let price = (3 * trim_reads(last)).div_ceil(BLOCK) as u64;
+        let read = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let got = trim_boxes(last, true, &mut Walk::default(), &mut budget, stop);
+            (got.is_some(), budget.used())
+        };
+        assert_eq!(read(price - 1, &Stop::new()), (false, price));
+        assert_eq!(read(price, &Stop::new()), (true, price));
+        assert_eq!(read(price, &stop), (false, 0));
+        all
+    });
+    // the whole of the wall's trims, then this trim's ends and whole
+    let reads = 13 * (2 * poles as u64 + 2);
+    assert!(long >= plain + reads / BLOCK as u64 - 1, "{plain} {long}");
 }
 
 fn round() -> (Section, Option<Vec<f64>>) {
