@@ -179737,3 +179737,24 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Now** (`cross/band/graze.rs`): a ball about the place is proved from the band read over the ball alone, with the gaps measured there. Every point of either face in the ball lies on the face's own side of the edge, so a common point is no deeper than the gaps allow; the argument is in the module's doc. The ball's part of each face is taken out of the asks, as a corner's is, and the search reads the ball as it reads a corner's. No tolerance is wider, and nothing near an edge is passed over: a second meeting inside the ball leaves it unproved, and one outside is found by the asks as before.
 - **The gap to the edge is read across it.** A trim that runs a few millionths ahead of its edge is on the edge all the same.
 - **Where it is looked for:** readings of the two normals along each shared edge whose bands aren't proved: where the crease changes sides, or closes to 0.01 and opens again. A place that is missed is left to the asks as before.
+
+The same part with other sizes: `d` the circles' distance from the axis (a circle per side where two are given), `r` their radius, `w` the wall, inward below 0. Shell and full check under Prove; volumes are the same before and after, to the digit.
+
+| d | r | w | volume | before | now |
+|---|---|---|---|---|---|
+| 40 | 20 | -0.5 | 7056.2102 | owed, pair open | proved |
+| 40 | 20 | -1.5 | 20388.1091 | owed, pair open | proved |
+| 40 | 20 | -3 | 38466.0670 | owed, pair open | proved |
+| 60 | 20 | -1.5 | 24119.4433 | owed, pair open | proved |
+| 30 | 12 | -1.5 | 13593.7357 | owed, pair open | proved |
+| 40 and 25 | 20 | -1.5 | 19047.9973 | owed, pair open | proved |
+| 40 | 26 | -1.5 | 24585.1420 | owed, pair open | proved; the part's own walls still open (`Ceiling`), as before |
+| 40 | 20 | 0.5, 1.5 | 7319.2841, 22755.9654 | proved | proved |
+| 60 | 20 | 1.5 | 26994.6597 | proved | proved |
+| 40 | 20 | 3 | - | refused (a crease's join) | the same |
+| 20 | 20 | -1.5, 1.5 | - | refused (faces change) | the same |
+
+Under Sample all ten build with nothing open. With the more accurate walls that #2630 needs, the seven inward shells were refused `AtAllowance` and are built, in both modes.
+
+- sampled: none; every bound is an enclosure. retries: none new: the ball's radius is halved up to four times, each time a proof of its own from the same readings. slow-downs: for a shared edge whose bands aren't proved, 64 readings of the normals; for a place found, about a thousand units (15 ms).
+- Tests: `faces_cross_graze.rs` (clear; a second meeting far from the edge, and one 2e-3 mm beside the tangent place; a budget that runs out), `sc_two_sweeps_shell.rs` in both modes.
