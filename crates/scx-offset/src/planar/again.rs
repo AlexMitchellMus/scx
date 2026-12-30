@@ -19,13 +19,11 @@
 //! run beside it left a tongue of stock under that one, turned over, without a word (row `PF12653`). So where an edge
 //! turned and the body made has the back of a face, the raw offset is taken along for a look. Which faces run on past
 //! their ends when an edge gives way tells a roof from a step ([`Gave::moved`]): on a roof those that moved, or that a
-//! moved one ended; beside a step that sank a floor would that stays, and there the riser comes back turned over. Where
-//! only moved ones do, and the back lies on a plane at that edge, the body is refused, and made again from the raw
-//! offset taken along. That one has to have no back of a face at all.
-//!
-//! **The first refusal stays** unless every edge it was made for gave way, or got another end as one beside it did.
-//! An edge that did not is asked again as it was asked first, and one that came on the way and turned
-//! itself is not followed further: the refusal stays. So it does where anything below cannot be told.
+//! moved one ended; beside a step that sank a floor would that stays, and there the riser comes back turned over. That
+//! is told of the edges that gave way at common corners, whatever else closes in the same move ([`Went::told`]). Where
+//! only moved ones run on, and a face at that edge has its back in the body, the body is refused, and made again from
+//! the raw offset taken along. There no face round such an edge, or round one the first reading was refused for, may
+//! have its back in it; the riser of a step elsewhere may.
 //!
 //! **The order.** The planes keep their directions, so every corner goes evenly along a line, and an
 //! edge closes where a linear function of the part of the move is zero. That part is known to a bound
@@ -43,10 +41,11 @@
 //! stock with the faces there.
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Vec3;
 
-use super::{APART, Builder, Key, Pl, Poly, ZERO, get, meet3};
+use super::{APART, Builder, Key, Pl, Poly, Src, ZERO, get, meet3};
 use crate::between::read;
 use crate::error::OffsetError;
 
@@ -97,14 +96,56 @@ pub(super) struct Went {
     pub at: Option<Followed>,
 }
 
+impl Went {
+    /// For each edge that gave way whether it is told what ran on there: every edge that gave way at a corner it has
+    /// in common with it, or with one that has, did so to a face that moved or that a moved one ended
+    /// ([`Gave::moved`]). A step elsewhere in the same move has no part in it, and says nothing of it.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+    pub(super) fn told(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<bool>, OffsetError> {
+        if self.at.is_none() {
+            return Ok(vec![false; self.gave.len()]);
+        }
+        let mut to: Vec<usize> = (0..self.gave.len()).collect();
+        let mut at: BTreeMap<usize, usize> = BTreeMap::new();
+        for (i, gave) in self.gave.iter().enumerate() {
+            read(budget, gave.corners.len(), stop)?;
+            for &corner in &gave.corners {
+                union_find::join(&mut to, *at.entry(corner).or_insert(i), i);
+            }
+        }
+        let mut stays = BTreeSet::new();
+        for (i, _) in self.gave.iter().enumerate().filter(|g| !g.1.moved) {
+            stays.insert(union_find::root(&mut to, i));
+        }
+        let told = (0..self.gave.len()).map(|i| !stays.contains(&union_find::root(&mut to, i)));
+        Ok(told.collect())
+    }
+}
+
 /// An edge that gave way, with the face it closed or to the edge that came in its place.
 #[derive(Debug)]
 pub(super) struct Gave {
     pub pair: Pair,
-    /// The plane of the face that closed whole; else those of the four faces round the edge, its own two first.
-    pub planes: Vec<Key>,
+    /// Whether a face closed whole with it.
+    pub whole: bool,
+    /// The faces round it: the one that closed whole, or its own two; then those beside.
+    pub faces: Vec<Src>,
+    /// Its corners, those at the far ends of the edges beside it, and those that came.
+    pub corners: BTreeSet<usize>,
     /// Whether a face that moved, or a face beside one that did, runs on there and no other does.
     pub moved: bool,
+}
+
+impl Gave {
+    /// The faces whose back does not stand where the raw offset is read as it was: the one that closed whole, else all
+    /// four.
+    pub(super) fn own(&self) -> &[Src] {
+        let own = if self.whole { 1 } else { self.faces.len() };
+        self.faces.get(..own).unwrap_or(&self.faces)
+    }
 }
 
 /// Where three planes meet, and how far off that may be by rounding.
@@ -380,31 +421,27 @@ impl Net<'_> {
                 return Ok(None);
             }
             now = when.at.max(now);
-            // Before the polygons are gone through and rebuilt.
-            read(budget, corners, stop)?;
+            // Before the polygons are gone through and rebuilt, and their corners read before and after.
+            read(budget, 3 * corners, stop)?;
             let touched: Vec<usize> = (self.polys.iter().enumerate())
                 .filter(|(_, p)| p.pts.iter().any(|at| round.contains(at)))
                 .map(|(i, _)| i)
                 .collect();
-            let one = match &gone {
-                Some(gone) => {
-                    let whole = if gone.over == it.sides[1] {
-                        it.sides[0]
-                    } else {
-                        it.sides[1]
-                    };
-                    Gave {
-                        pair,
-                        planes: vec![whole],
-                        moved: self.runs_on(&it, gone),
-                    }
-                }
-                None => Gave {
-                    pair,
-                    planes: it.sides.iter().chain(&it.ends).copied().collect(),
-                    moved: self.goes_on(&it),
+            let mut one = Gave {
+                pair,
+                whole: gone.is_some(),
+                faces: self.beside(&it, gone.as_ref(), &edges),
+                corners: BTreeSet::from([u, v, a, b, c, d]),
+                moved: match &gone {
+                    Some(gone) => self.runs_on(&it, gone),
+                    None => self.goes_on(&it),
                 },
             };
+            let pts = |net: &Self| -> BTreeSet<usize> {
+                let of = touched.iter().filter_map(|&i| net.polys.get(i));
+                of.flat_map(|p| p.pts.iter().copied()).collect()
+            };
+            let stood = pts(&self);
             let went = match gone {
                 Some(gone) => self.shut(&it, &gone),
                 None => match fits {
@@ -413,6 +450,7 @@ impl Net<'_> {
                 },
             };
             if went {
+                one.corners.extend(pts(&self).difference(&stood));
                 gave.push(one);
                 gone_through.insert(four);
                 let early = (when.at - when.off).max(0.0);
@@ -855,6 +893,38 @@ impl Net<'_> {
         true
     }
 
+    /// The faces round `it`: `gone` first, or its own two; then the others.
+    fn beside(&self, it: &Closing, gone: Option<&Gone>, edges: &Edges) -> Vec<Src> {
+        let own = edges
+            .uses
+            .get(&it.pair)
+            .into_iter()
+            .flatten()
+            .map(|u| u.poly);
+        let [c, d] = it.ends;
+        let ends = [(0, c), (2, d)].into_iter().filter_map(|(i, end)| {
+            let (over, _) = self.uses(edges, it.beside.get(i)?, end)?;
+            Some(over.poly)
+        });
+        // What lies across from a face that closed whole.
+        let across = gone.and_then(|g| {
+            let [_, _, p, q] = g.round;
+            Some((edges.uses.get(&key(p, q))?, g.across))
+        });
+        let across = across.into_iter().flat_map(|(uses, on)| {
+            let there = uses.iter().map(|u| u.poly);
+            there.filter(move |&i| self.on.get(i) == Some(&on))
+        });
+        let mut all: Vec<usize> = gone.iter().map(|g| g.poly).collect();
+        for i in own.chain(ends).chain(across) {
+            if !all.contains(&i) {
+                all.push(i);
+            }
+        }
+        let of = all.iter().filter_map(|&i| self.polys.get(i));
+        of.map(|p| p.src).collect()
+    }
+
     fn moves(&self, k: Key) -> bool {
         let to = get(&self.planes.planes, k, Pl { n: ZERO, c: 0.0 }).c;
         get(self.from, k, f64::NAN) != to
@@ -1024,7 +1094,7 @@ mod tests {
             pts: l
                 .map(|k| planes.corner(on[k[0]], on[k[1]], on[k[2]]).unwrap())
                 .to_vec(),
-            src: super::super::Src::Face(scx_brep::FaceId::from_raw(0)),
+            src: Src::Face(scx_brep::FaceId::from_raw(0)),
             of: scx_brep::RegionId::OUTSIDE,
         });
         let out = faces.map(|f| Some(f.0));

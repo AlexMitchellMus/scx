@@ -845,3 +845,62 @@ fn run_offset(body: &Brep, asks: &[(scx_brep::FaceId, Length)], proofs: Proofs) 
         .unwrap()
         .value
 }
+
+/// `given` with a slab 1 mm high on the back of the block's top: a step that has nothing to do with the pocket.
+fn with_a_step(given: &Brep) -> Brep {
+    let slab = [[-15., 20.], [20., 20.], [20., 40.], [-15., 40.]];
+    both(given, &prism(&slab, Vec3::Z, [30., 31.]), BooleanOp::Union)
+}
+
+/// The face of `given` that looks `out` at `far` along it.
+fn faces_out(given: &Brep, out: Vec3, far: f64) -> scx_brep::FaceId {
+    let mut on = given.faces().filter(|f| {
+        f.outward_flat().is_some_and(|(p, n)| {
+            (n - out).length() < 1e-9 && (p.to_vec().dot(out) - far).abs() < 1e-9
+        })
+    });
+    on.next().unwrap().id()
+}
+
+#[test]
+fn a_step_elsewhere_sinks_in_the_same_move() {
+    // The riser of a step that sinks below its neighbour comes back turned over, and is right so. What closes at the
+    // pocket's roof is asked as if the step were not there.
+    let shallow: Folds = &[(-0.1, -0.2), (2.0, 0.3)];
+    let hollow: Folds = &[(-1.5, -0.2), (1.0, 0.3), (4.0, -0.1)];
+    let steep = f64::sqrt(1.09);
+    // How far the wall goes out, the rising run up and the top of the step; less than nothing is in and down.
+    for (roof, out, up, top, want) in [
+        (shallow, -2.0, None, -1.4, 68185.206),
+        (shallow, -1.3, None, -1.4, 68006.1467),
+        (shallow, -2.0, None, -0.4, 68885.206),
+        (shallow, -0.2, None, -1.4, 67_771.212_614_815),
+        // The pocket alone gives 67897.6373 and 67850.3887.
+        (hollow, 1.5, Some(1.5), -1.4, 67_617.637_274_5),
+        (hollow, 1.5, Some(1.5), -0.4, 68_317.637_274_5),
+        (hollow, 3.0, Some(3.0), -1.4, 67_570.388_68),
+    ] {
+        for way in [Way::PlanFirst, Way::SideFirst] {
+            let given = with_a_step(&body((true, -15.0, 0.12, roof, 0.0), way));
+            let mut asks = vec![
+                (faces_out(&given, -Vec3::Y, -8.0), Length::from_mm(-out)),
+                (faces_out(&given, Vec3::Z, 31.0), Length::from_mm(top)),
+            ];
+            if let Some(up) = up {
+                let look = Vec3::new(0.3, 0.0, -1.0) / steep;
+                let far = look.dot(Vec3::new(1.0, 0.0, height(roof, 1.0)));
+                asks.push((faces_out(&given, look, far), Length::from_mm(-up)));
+            }
+            for _ in 0..2 {
+                asks.reverse();
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let made = run_offset(&given, &asks, proofs);
+                    assert!(
+                        (made - want).abs() < 2e-4,
+                        "{way:?} {roof:?} out {out} up {up:?} top {top}: {made} for {want}"
+                    );
+                }
+            }
+        }
+    }
+}
