@@ -1,0 +1,222 @@
+// Written for solidcorex. Apache-2.0.
+//! Which walls beside a plate's rim let the rim stand for a run of the other body's edge
+//! ([`walls_part`], PF11935): only those whose way is known all along their edge, and on the other
+//! side of the plate's own wall. Each answer by hand: the plate is under `z = 0` with its side `y = 0`,
+//! that side goes down, a foot's walls go up, a pocket's go down.
+
+use scx_brep::{
+    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
+    UseGeom, VertexRecord,
+};
+use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::{Plane, Surface};
+use scx_testkit::bodies::{made::cylinder, net_lid};
+
+use super::*;
+use crate::faceface::walls_part;
+
+const LONG: f64 = 4.0;
+const WIDE: f64 = 12.0;
+const DEEP: f64 = 2.0;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// The box from `lo`, `size` along the axes.
+fn boxed(lo: [f64; 3], size: [f64; 3]) -> Brep {
+    let f = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
+    block(&f, size.map(mm), &Document::default()).unwrap().body
+}
+
+/// The edge of `b` that runs through `p` with its middle.
+fn edge_at(b: &Brep, p: Point3) -> EdgeId {
+    let through = |e: &scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve { curve, interval } => curve.point(interval.mid()).distance(p) < 1e-9,
+        EdgeShape::Collapsed => false,
+    };
+    b.edges().find(through).unwrap().id()
+}
+
+/// A pocket's tool under `z = 0` along `x`, 4 long, 12 wide and 2 deep, and its long wall's upper
+/// edge, on the line `y = 0`: five planes and the wall, ruled between its two ends, where it goes back
+/// by `leans` for each millimetre down.
+fn leaning(leans: [f64; 2]) -> (Brep, EdgeId) {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let region = d.add_region(true).unwrap();
+    let inside = d.add_shell(ShellRecord::new(region)).unwrap();
+    // round each end from the wall's upper corner: its lower one, and the two at the back
+    let mut at = Vec::new();
+    for t in [0.0, 1.0] {
+        let (y, lean) = (0.0, leans[0] + t * (leans[1] - leans[0]));
+        for (y, z) in [
+            (y, 0.0),
+            (y - lean * DEEP, -DEEP),
+            (-WIDE, -DEEP),
+            (-WIDE, 0.0),
+        ] {
+            at.push(Point3::new(LONG * t, y, z));
+        }
+    }
+    let v: Vec<_> = at
+        .iter()
+        .map(|p| d.add_vertex(VertexRecord::new(*p)).unwrap())
+        .collect();
+    let mut edge = |a: usize, b: usize| -> EdgeId {
+        let run = at[b] - at[a];
+        let curve = Curve::Line(Line::new(at[a], run).unwrap());
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        d.add_edge(EdgeGeom::new(
+            EdgeShape::Curve { curve, interval },
+            [v[a], v[b]],
+        ))
+        .unwrap()
+    };
+    let ends = [0, 4].map(|k| [0, 1, 2, 3].map(|i| edge(k + i, k + (i + 1) % 4)));
+    let along = [0, 1, 2, 3].map(|i| edge(i, i + 4));
+    let (on, back) = (Sense::Forward, Sense::Reversed);
+    // the two ends, then the floor, the back and the top, each with its normal out of the tool
+    let side = |i: usize| {
+        let j = (i + 1) % 4;
+        vec![
+            (ends[0][i], back),
+            (along[i], on),
+            (ends[1][i], on),
+            (along[j], back),
+        ]
+    };
+    let faces = [
+        (at[0], -Vec3::X, Vec3::Y, ends[0].map(|e| (e, on)).to_vec()),
+        (
+            at[4],
+            Vec3::X,
+            Vec3::Y,
+            ends[1].iter().rev().map(|e| (*e, back)).collect(),
+        ),
+        (at[1], -Vec3::Z, Vec3::X, side(1)),
+        (at[2], -Vec3::Y, Vec3::X, side(2)),
+        (at[3], Vec3::Z, Vec3::X, side(3)),
+    ];
+    for (origin, z, x, ring) in faces {
+        let plane = Surface::Plane(Plane::new(Frame::new(origin, z, x).unwrap()));
+        let loops = d.exact_loops(&plane, &[ring], &doc).unwrap();
+        d.add_face(FaceRecord::new(plane, [outside, inside], loops))
+            .unwrap();
+    }
+    // the wall: u along, v down
+    let flat = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let rows = [0, 1, 4, 5].map(|i| [at[i].x, at[i].y, at[i].z]).to_vec();
+    let net = NurbsSurface::new(flat(), flat(), Net::new(2, 2, rows).unwrap(), None).unwrap();
+    let uses = [
+        (ends[0][0], back, [0.0, 0.0], [0.0, 1.0]),
+        (along[0], on, [0.0, 0.0], [1.0, 0.0]),
+        (ends[1][0], on, [1.0, 0.0], [0.0, 1.0]),
+        (along[1], back, [0.0, 1.0], [1.0, 0.0]),
+    ]
+    .map(|(e, sense, from, way)| {
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let line = Line2::new(Point2::new(from[0], from[1]), Vec2::new(way[0], way[1]));
+        let curve = Curve2::Line(line.unwrap());
+        EdgeUse::new(e, sense, UseGeom::Pcurve { curve, interval })
+    });
+    let wall = Surface::Nurbs(Arc::new(net));
+    let lp = LoopRecord::new(uses.to_vec());
+    d.add_face(FaceRecord::new(wall, [outside, inside], vec![lp]))
+        .unwrap();
+    let made = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let edge = edge_at(&made, Point3::new(0.5 * LONG, 0.0, 0.0));
+    (made, edge)
+}
+
+/// Whether the plate's rim `rim` may stand for a run of the edge `ed` of `other` on its top.
+fn stands(plate: &Brep, rim: EdgeId, other: &Brep, ed: EdgeId) -> bool {
+    let ops = Operands { a: plate, b: other };
+    let rim = plate.edge(rim).unwrap();
+    let up = |f: &scx_brep::FaceId| match plate.face(*f).unwrap().surface() {
+        Surface::Plane(p) => {
+            p.frame().origin().z.abs() < 1e-9 && p.frame().z().as_vec().z.abs() > 0.5
+        }
+        _ => false,
+    };
+    let top = rim.fins().map(|f| f.face).find(up).unwrap();
+    let edge = (Side::B, other.edge(ed).unwrap());
+    walls_part(ops, edge, rim, top, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+/// The plate, and its rim along `y = 0`.
+fn plate() -> (Brep, EdgeId) {
+    let plate = boxed([0.0, -20.0, -3.0], [LONG, 20.0, 3.0]);
+    let rim = edge_at(&plate, Point3::new(0.5 * LONG, 0.0, 0.0));
+    (plate, rim)
+}
+
+#[test]
+fn walls_up_from_the_rim_are_a_touch() {
+    let (plate, rim) = plate();
+    let foot = boxed([0.0, -5.0, 0.0], [LONG, 5.0, 2.0]);
+    let at = edge_at(&foot, Point3::new(0.5 * LONG, 0.0, 0.0));
+    assert!(stands(&plate, rim, &foot, at));
+    // a round one, its foot rim a circle: the wall goes up and the floor lies level all round
+    let f = Frame::new(Point3::new(2.0, -5.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let round = cylinder(&f, mm(5.0), mm(2.0), &Document::default())
+        .unwrap()
+        .body;
+    let level = |e: &scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve { curve, interval } => [interval.min(), interval.mid()]
+            .iter()
+            .all(|t| curve.point(*t).z.abs() < 1e-9),
+        EdgeShape::Collapsed => false,
+    };
+    let at = round.edges().find(level).unwrap().id();
+    assert!(stands(&plate, rim, &round, at));
+}
+
+#[test]
+fn a_pocket_with_a_wall_down_along_the_side_is_not() {
+    let (plate, rim) = plate();
+    let pocket = boxed([0.0, -WIDE, -DEEP], [LONG, WIDE, DEEP]);
+    let at = edge_at(&pocket, Point3::new(0.5 * LONG, 0.0, 0.0));
+    assert!(!stands(&plate, rim, &pocket, at));
+}
+
+/// In the middle of its edge the wall goes back faster than down, away from the plate's side. At one
+/// end it goes out past that side: what the middle says does not hold for the run.
+#[test]
+fn a_wall_that_leans_another_way_at_each_end_is_not() {
+    let (plate, rim) = plate();
+    for leans in [[-0.3, 3.0], [3.0, -0.3], [-1.2, 3.6], [3.6, -1.2]] {
+        let (tool, at) = leaning(leans);
+        assert!(!stands(&plate, rim, &tool, at), "{leans:?}");
+        // nor where that wall is the plate's own
+        let foot = boxed([0.0, -5.0, 0.0], [LONG, 5.0, 2.0]);
+        let under = edge_at(&foot, Point3::new(0.5 * LONG, 0.0, 0.0));
+        assert!(!stands(&tool, at, &foot, under), "{leans:?} below");
+    }
+}
+
+/// A sheet's rim has one face: there is no wall on the other side of it to be told.
+#[test]
+fn a_rim_of_one_face_is_not() {
+    let (plate, rim) = plate();
+    let flat = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let rows = vec![
+        [0.0, -5.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [LONG, -5.0, 0.0],
+        [LONG, 0.0, 0.0],
+    ];
+    let net = NurbsSurface::new(flat(), flat(), Net::new(2, 2, rows).unwrap(), None).unwrap();
+    let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let doc = Document::default();
+    let (draft, _) = net_lid(&net, &corners, None, &doc).unwrap();
+    let sheet = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let at = edge_at(&sheet, Point3::new(0.5 * LONG, 0.0, 0.0));
+    assert!(!stands(&plate, rim, &sheet, at));
+}
