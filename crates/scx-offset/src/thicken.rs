@@ -118,7 +118,9 @@ use crate::thick_tip::{self, Tip};
 /// shell of another empty region (a solid with its material taken out, or its faces stitched), the up
 /// side is the outside, whichever way the faces look: after a mirror or a turn of the normals `Out`
 /// still adds outside, and in a bore, which is outside too, so the bore gets narrower. A closed sheet
-/// with one shell round both sides of its faces records no inside, and its up side is its faces'.
+/// with one shell round both sides of its faces records no inside, and its up side is its faces': a tube
+/// swept or revolved until it closes looks outward as made, so `Out` adds outside; with its normals
+/// turned `Out` adds inside (ruled: the caller who turns a sheet's normals chooses that side).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Thicken {
     /// The solid on the natural normal's side of the sheet, this thick; outside a sheet that records
