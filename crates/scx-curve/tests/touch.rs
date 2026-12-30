@@ -69,6 +69,7 @@ fn circle(x: f64, y: f64, radius: f64) -> Partner {
 fn all(c: &Curve2, over: Extent1d, partner: Partner) -> Vec<Touch> {
     c.touches(over, partner, TOL, &mut Budget::new(1 << 20), &Stop::new())
         .unwrap()
+        .found
 }
 
 fn pick(c: &Curve2, partner: Partner, pick: TouchPick) -> Result<NearestTouch, NoTouch> {
@@ -307,7 +308,8 @@ fn a_corner_and_an_end_are_no_touches_but_a_smooth_joint_is() {
             &mut Budget::new(1 << 16),
             &Stop::new(),
         )
-        .unwrap();
+        .unwrap()
+        .found;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].point, pt(1.0, 1.0));
     // a joint a hair from smooth, the line's way between the two tangents
@@ -597,7 +599,7 @@ fn a_stop_loses_no_more_than_a_quarter_of_the_tolerance_wherever_the_parameter_i
         (-two(20), 1e-6),
         (two(32), 1e-4),
     ] {
-        let found = ask(k, length).unwrap();
+        let found = ask(k, length).unwrap().found;
         assert_eq!(found.len(), 1, "{k}: {found:?}");
         assert_eq!(found[0].over, [k, k + 1.0], "{k}");
     }
@@ -612,7 +614,7 @@ fn a_stop_loses_no_more_than_a_quarter_of_the_tolerance_wherever_the_parameter_i
             "{k}: {least}"
         );
         if least < 0.1 {
-            assert_eq!(ask(k, least).unwrap().len(), 1, "{k}");
+            assert_eq!(ask(k, least).unwrap().found.len(), 1, "{k}");
         }
     }
 }
@@ -635,8 +637,8 @@ fn a_long_spline_is_paid_for_before_it_is_copied() {
     // a short part of it costs the copy and the lists, and little more
     let part = ext(7000.0, 7004.0);
     let (found, used) = run(part, 1 << 24, &go);
-    let blocks = 2 * (n as u64 / 64);
-    assert!(!found.as_ref().unwrap().is_empty());
+    let blocks = 3 * (n as u64 / 64);
+    assert!(!found.as_ref().unwrap().found.is_empty());
     assert!((blocks..blocks + 200).contains(&used), "{used}");
     assert_eq!(run(part, used, &go), (found, used));
     for limit in [0, 1, blocks / 4, blocks / 2 + 2, used - 1] {
@@ -649,7 +651,7 @@ fn a_long_spline_is_paid_for_before_it_is_copied() {
     let whole = ext(0.0, (n - 2) as f64);
     let (found, used) = run(whole, 1 << 24, &go);
     // its first and last half pieces turn nowhere but where they meet the next
-    assert!(found.unwrap().len() >= n - 4, "{used}");
+    assert!(found.unwrap().found.len() >= n - 4, "{used}");
     let late = run(whole, used - 1, &go).0.unwrap_err();
     assert_eq!(late.kind(), ErrorKind::Exhausted);
     // a stop that is set ends it at the first block
@@ -835,7 +837,7 @@ fn a_run_over_many_spans_is_paid_span_by_span() {
         let mut last = 0;
         for spans in [16, 64, 256, 1024] {
             let (found, used) = ask(spans, partner, 1 << 24, &go);
-            let found = found.unwrap();
+            let found = found.unwrap().found;
             // each span is looked at by itself several times, and paid for
             assert!(used >= 3 * spans as u64, "{spans}: {used}");
             assert!(used < 60 * spans as u64 + 3_000, "{spans}: {used}");
@@ -1688,4 +1690,142 @@ fn a_nearly_level_cubic_is_one_stretch_wherever_it_lies() {
             assert_eq!(found[0].over, [0.0, 1.0]);
         }
     }
+}
+
+/// Two level sides and between them a slow turn, on a curve that starts `h` away: `y = d/4 - 4 d
+/// (s - 1/4)^2` and `x = 1000 s` over the second piece, for a parameter `1 + s`.
+fn slow(h: f64, d: f64) -> Curve2 {
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+    let sign = d.signum();
+    let points = [
+        [0.0, -h * sign],
+        [0.0, -0.5 * h * sign],
+        [0.0, 0.0],
+        [500.0, d],
+        [1000.0, -2.0 * d],
+    ];
+    spline(2, &knots, &points, None)
+}
+
+/// A slow turn is where the stored points put it, however far from them the curve starts: their
+/// rounding less that start is nothing as a length, but moves the turn along the curve.
+#[test]
+fn a_slow_turn_is_where_the_stored_points_put_it() {
+    let size = 2.0_f64.powi(-20) + 2.0_f64.powi(-44);
+    for h in [1.0, 256.0, 1024.0, 2.0_f64.powi(20)] {
+        for d in [size, -size] {
+            let c = slow(h, d);
+            // seen as it is, mirrored, and as the other axis
+            for over in [ext(1.0, 2.0), ext(0.0, 2.0)] {
+                let partner = line(0.0, 0.25 * d, 0.0);
+                let guess = c.point(1.25);
+                assert_eq!(guess, pt(250.0, 0.25 * d));
+                for reach in [1e-6, 0.0] {
+                    let near = pick_over(&c, over, partner, TouchPick::Near { guess, reach });
+                    let near = near.unwrap_or_else(|e| panic!("{h} {d} {over:?}: {e:?}"));
+                    assert!(near.touch.at == 1.25 && near.tied.is_empty(), "{near:?}");
+                    let [from, to] = near.touch.within;
+                    assert!(from <= 1.25 && 1.25 <= to && to - from < 1e-9, "{near:?}");
+                }
+                let turns = all(&c, over, partner);
+                let there: Vec<_> = turns.iter().filter(|t| t.at > 1.0).collect();
+                assert!(there.len() == 1 && there[0].turns, "{turns:?}");
+            }
+        }
+    }
+}
+
+/// The bent piece of a rational curve far out, which leans all along: no place in it.
+#[test]
+fn a_bent_rational_piece_has_no_place_in_it() {
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+    let over = ext(0.0, 4.0);
+    let axis = line(0.0, 0.0, 0.0);
+    for far in [-1000.0, -1024.0] {
+        for w in [0.5, 1.0, 2.0, 4.0] {
+            for r in [1e-14, -1e-14, 0.0] {
+                let points = [
+                    [far, far],
+                    [-1.0, 0.5 * far],
+                    [-1.0, 0.0],
+                    [-0.5, 0.0],
+                    [0.0, 0.0],
+                    [5e-14, 0.6 * r],
+                    [1e-13, r],
+                    [0.5, r],
+                    [1.0, r],
+                ];
+                let weights = [1.0, 1.0, 1.0, 1.0, 1.0, w, 1.0, 1.0, 1.0];
+                let c = spline(2, &knots, &points, Some(&weights));
+                let found = all(&c, over, axis);
+                let runs: Vec<_> = found.iter().map(|t| t.over).collect();
+                if r == 0.0 {
+                    assert_eq!(runs, [[1.0, 4.0]], "{far} {w}: {found:?}");
+                } else {
+                    assert_eq!(runs, [[1.0, 2.0], [3.0, 4.0]], "{far} {w} {r}: {found:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A slow turn about a circle's centre: the piece is a little more bent than the circle, and even
+/// about the centre's height, so the turn is in its middle. The curve starts far away, and the
+/// centre's own last bits are lost less that start.
+#[test]
+fn a_slow_turn_about_a_centre_is_where_the_stored_centre_puts_it() {
+    let (a, r) = (512.0, 1024.0);
+    let x = 2.0_f64.powi(-43);
+    for h in [1024.0, 2.0_f64.powi(20)] {
+        for more in [2.0_f64.powi(-10), -2.0_f64.powi(-10), 2.0_f64.powi(-20)] {
+            let sag = a * a / (2.0 * r) * (1.0 + more);
+            let points = [
+                [x - a, -h],
+                [x - a, -0.5 * h],
+                [x - a, r - sag],
+                [x, r + sag],
+                [x + a, r - sag],
+            ];
+            let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+            let c = spline(2, &knots, &points, None);
+            let guess = c.point(1.5);
+            let pick = TouchPick::Near { guess, reach: 1e-8 };
+            let near = pick_over(&c, ext(1.0, 2.0), circle(x, 0.0, 900.0), pick);
+            let near = near.unwrap_or_else(|e| panic!("{h} {more}: {e:?}"));
+            assert!((near.touch.at - 1.5).abs() < 1e-11, "{h} {more}: {near:?}");
+        }
+    }
+}
+
+/// Where nothing is found, but the curve's way about a stop in reach is not proved, that is the
+/// answer, and the list names the part.
+#[test]
+fn a_part_left_open_is_named_where_nothing_is_found() {
+    let cusp = bezier(&[
+        [1.0, -1.0],
+        [-1.0 / 3.0, 1.0],
+        [-1.0 / 3.0, -1.0],
+        [1.0, 1.0],
+    ]);
+    let (over, across) = (ext(0.0, 1.0), line(-1.0, 0.0, FRAC_PI_2));
+    let mut budget = Budget::new(1 << 20);
+    let all = cusp.touches(over, across, TOL, &mut budget, &Stop::new());
+    let all = all.unwrap();
+    assert!(all.found.is_empty(), "{all:?}");
+    assert!(
+        all.open.iter().any(|[a, b]| *a <= 0.5 && 0.5 <= *b),
+        "{all:?}"
+    );
+    let near = |guess: Point2, reach: f64| {
+        pick_over(&cusp, over, across, TouchPick::Near { guess, reach }).unwrap_err()
+    };
+    assert_eq!(
+        near(pt(0.0, 0.0), 1e-3),
+        NoTouch::Unsettled {
+            nearest: None,
+            distance: f64::INFINITY
+        }
+    );
+    // far from the stop there is none for certain
+    assert_eq!(near(pt(1.0, 1.0), 0.5), NoTouch::NeverTurns);
 }

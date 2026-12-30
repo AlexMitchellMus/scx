@@ -26,6 +26,14 @@
 //! partner's way, nor a place at the circle's centre. Where the curve stops, as at a cusp, it touches
 //! only what it comes along or leaves along.
 //!
+//! **How well a place is known.** The search runs on the curve less a point near it, and that is
+//! chosen so that no control point, nor the circle's centre, is rounded by it: every sign it proves
+//! is one of the curve as it is stored. Where the rate goes through zero slowly its sign shows only
+//! some way off, however exact the points are. So each turn comes with the piece it is proved to
+//! lie in ([`Touch::within`]), out to where the rate has its sign. A piece longer than the length
+//! tolerance is no plain place: what of it is proved to run the partner's way is a stretch, and the
+//! rest is left open ([`Touches::open`]).
+//!
 //! **Stretches.** All of a stretch is proved to run the partner's way, by enclosures of its direction
 //! or, where it stops, by control points exactly on one straight line. Wherever that is not proved the
 //! stretch ends, however short the part and wherever the two lie: a step across the partner parts two
@@ -37,7 +45,7 @@ use std::collections::{BinaryHeap, VecDeque};
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::eft::{fma, two_sum};
+use scx_num::eft::{less_product, two_sum};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{atan2, hypot};
@@ -117,6 +125,11 @@ pub struct Touch {
     /// ends, so one that looks like a single run may be given in parts, about a place where the curve
     /// stops.
     pub over: [f64; 2],
+    /// Where the place is proved to lie: `at` is one parameter in it. For a stretch it is `over`. For
+    /// a plain place the curve is no longer over it than the length tolerance; it holds all the
+    /// places taken as this one, each out to where the gap is proved to change the one way and the
+    /// other. Over the seam of a closed curve its start is after its end.
+    pub within: [f64; 2],
     /// The point of the curve there.
     pub point: Point2,
     /// Its place on the partner ([`Partner`]).
@@ -129,6 +142,17 @@ pub struct Touch {
     /// way there to within the tolerance, and the gap may only pause (an inflection), or stay as it
     /// is along a stretch.
     pub turns: bool,
+}
+
+/// All touches of a curve ([`Curve2::touches`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Touches {
+    /// Those found, along the curve.
+    pub found: Vec<Touch>,
+    /// The parts where the curve is neither proved to run the partner's way nor proved not to:
+    /// about a place where it may stop, or a piece so small or so nearly straight that rounding hides
+    /// its way. A touch in one of them is not in `found`, but for one at the stop itself.
+    pub open: Vec<[f64; 2]>,
 }
 
 /// The touch asked for ([`Curve2::nearest_touch`]).
@@ -145,8 +169,8 @@ pub struct NearestTouch {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum NoTouch {
-    /// The curve runs the partner's way nowhere over the range, but for what [`Curve2::touches`]
-    /// says of a stop.
+    /// The curve runs the partner's way nowhere over the range, but perhaps on a part left open
+    /// ([`Touches::open`]) that is out of the reach given.
     NeverTurns,
     /// Every place is farther from the guess than the reach given.
     OutOfReach {
@@ -155,16 +179,15 @@ pub enum NoTouch {
         /// How far it is from the guess.
         distance: f64,
     },
-    /// Whether a place is within the reach is not settled. Either the nearest found on a stretch is
-    /// not, by about the rounding of the curve's points, and places not read might be: a larger
-    /// reach, by some roundings of the largest coordinate, has an answer. Or none found is, and the
-    /// curve is or may be where its way is not proved: about a place where it may stop, no longer than
-    /// a quarter of the length tolerance, or on a piece so small that the rounding of its points hides
-    /// which way it runs. No more is said of it than that.
+    /// Whether a place is within the reach, or as good as the best found, is not settled: points
+    /// not read on a stretch may be in reach by the rounding of the curve's points, and a larger
+    /// reach, by some roundings of the largest coordinate, has an answer; or the place itself is
+    /// known only to within a piece that comes into reach ([`Touch::within`]); or a part where the
+    /// curve's way is not proved ([`Touches::open`]) comes as near, or its gap as low.
     Unsettled {
-        /// The nearest found.
-        nearest: Touch,
-        /// How far it is from the guess.
+        /// The best found, if there is one.
+        nearest: Option<Touch>,
+        /// How far it is from the guess, or the size of its gap; infinite where there is none.
         distance: f64,
     },
     /// The partner's numbers are not finite, or its radius is not above the tolerance.
@@ -224,7 +247,7 @@ impl fmt::Display for NoTouch {
             }
             Self::Unsettled { distance, .. } => write!(
                 f,
-                "a touch {distance} from the guess may be in reach, by the rounding of the points"
+                "whether a touch is in reach, or as good as the best at {distance}, is not settled"
             ),
             Self::Partner => f.write_str("the line or circle to touch has no size or place"),
             Self::Guess => f.write_str("the start guess or its reach is not a number"),
@@ -285,7 +308,8 @@ impl Partner {
         Some(match *self {
             Self::Line { along, .. } => {
                 let n = along.perp();
-                Property::Across(Vec3::new(n.x, n.y, 0.0).normalized()?)
+                // to the bit: divided by its length again it would turn by a rounding
+                Property::Across(UnitVec3::checked(Vec3::new(n.x, n.y, 0.0))?)
             }
             Self::Circle { centre, .. } => Property::Foot(flat(centre - base)),
         })
@@ -318,59 +342,110 @@ fn flat(v: Vec2) -> Point3 {
 const POINTS_A_UNIT: usize = 64;
 
 /// The points of a spline less `base` in the plane `z = 0`, as they are stored: each times its
-/// weight where there are weights. Each block is paid and the stop asked before it is copied.
+/// weight where there are weights; and whether that is exact in x and in y. Each block is paid and
+/// the stop asked before it is copied.
 fn raised(
     points: &[[f64; 2]],
     weights: Option<&[f64]>,
-    base: Point2,
+    base: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<[f64; 3]>> {
+) -> Result<(Vec<[f64; 3]>, [bool; 2])> {
     let mut up = Vec::new();
+    let mut exact = [true; 2];
     for (k, block) in points.chunks(POINTS_A_UNIT).enumerate() {
         charge_units(budget, stop, 1)?;
-        let weight = |i: usize| weights.and_then(|w| w.get(k * POINTS_A_UNIT + i));
-        up.extend(block.iter().enumerate().map(|(i, p)| match weight(i) {
-            // rounded once
-            Some(&w) => [fma(-w, base.x, p[0]), fma(-w, base.y, p[1]), 0.0],
-            None => [p[0] - base.x, p[1] - base.y, 0.0],
-        }));
+        for (i, p) in block.iter().enumerate() {
+            let w = weights.and_then(|w| w.get(k * POINTS_A_UNIT + i));
+            let [(x, ex), (y, ey)] = [(p[0], base[0]), (p[1], base[1])].map(|(p, o)| match w {
+                // as it is, however small it is
+                _ if o == 0.0 => (p, 0.0),
+                Some(&w) => less_product(p, o, w),
+                None => two_sum(p, -o),
+            });
+            exact = [exact[0] && ex == 0.0, exact[1] && ey == 0.0];
+            up.push([x, y, 0.0]);
+        }
     }
-    Ok(up)
+    Ok((up, exact))
+}
+
+/// A number near `first` that all numbers from `lo` to `hi`, with 53 bits each, are less exactly:
+/// a multiple of a power of two no less than twice how far they are apart. 0 where they are as far
+/// apart as from 0, or nearly: there the coordinates are no larger than the curve.
+fn near(first: f64, lo: f64, hi: f64) -> f64 {
+    let most = lo.abs().max(hi.abs());
+    // of a rational curve the points are read rounded
+    let apart = (hi - lo).max(4.0 * f64::EPSILON * most) * (1.0 + 4.0 * f64::EPSILON);
+    if 4.0 * apart >= most {
+        return 0.0;
+    }
+    let twice = 2.0 * apart;
+    let floor = f64::from_bits(twice.to_bits() & f64::INFINITY.to_bits());
+    let step = if floor < twice { 2.0 * floor } else { floor };
+    let base = (first / step).round() * step;
+    if base.is_finite() { base } else { 0.0 }
 }
 
 /// `curve` less a point near it, in the plane `z = 0`, by the same parameter; and that point. Far
 /// out the rounding of the coordinates themselves is more than the search is to tell apart.
-fn lifted(curve: &Curve2, budget: &mut Budget, stop: &Stop) -> Result<(Curve, Point2)> {
-    if let Curve2::Nurbs(n) = curve {
-        let base = n.points().first().ok_or(NoTouch::Kind)?;
-        let base = Point2::new(base[0], base[1]);
-        // the homogeneous points as they are stored: the same curve, not one rounded again
-        let homogeneous = n.weighted_points().zip(n.weights());
-        let (points, weights) =
-            homogeneous.map_or_else(|| (n.points(), None), |(q, w)| (q, Some(w)));
-        let up = raised(points, weights, base, budget, stop)?;
-        let knots = n.knot_vector().clone();
-        let n3: Option<NurbsCurve<3>> = match weights {
-            Some(w) => NurbsCurve::from_homogeneous(knots, up, w.to_vec()).ok(),
-            None => NurbsCurve::new(knots, up, None).ok(),
-        };
-        return Ok((Curve::Nurbs(Arc::new(n3.ok_or(NoTouch::Kind)?)), base));
+///
+/// Nothing is rounded by it: not the curve as it is stored, nor `centre` less that point. A rounding
+/// of a control point is small as a length, but moves the place of a slow turn along the curve by
+/// any length, or takes it away. Where no such point is found the coordinate is left as it is.
+fn lifted(
+    curve: &Curve2,
+    centre: Option<Point2>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Curve, Point2)> {
+    let centre = centre.map(|c| [c.x, c.y]);
+    let Curve2::Nurbs(n) = curve else {
+        return lifted_conic(curve, centre).ok_or(NoTouch::Kind);
+    };
+    let first = *n.points().first().ok_or(NoTouch::Kind)?;
+    let (mut lo, mut hi) = (first, first);
+    let mut take = |p: &[f64; 2]| {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    };
+    for block in n.points().chunks(POINTS_A_UNIT) {
+        charge_units(budget, stop, 1)?;
+        block.iter().for_each(&mut take);
     }
-    lifted_conic(curve).ok_or(NoTouch::Kind)
+    centre.iter().for_each(&mut take);
+    let clear = |base: f64, c: Option<f64>| c.is_none_or(|c| two_sum(c, -base).1 == 0.0);
+    let mut base = [near(first[0], lo[0], hi[0]), near(first[1], lo[1], hi[1])];
+    if !clear(base[0], centre.map(|c| c[0])) {
+        base[0] = 0.0;
+    }
+    if !clear(base[1], centre.map(|c| c[1])) {
+        base[1] = 0.0;
+    }
+    // the homogeneous points as they are stored: the same curve, not one rounded again
+    let homogeneous = n.weighted_points().zip(n.weights());
+    let (points, weights) = homogeneous.map_or_else(|| (n.points(), None), |(q, w)| (q, Some(w)));
+    let (mut up, exact) = raised(points, weights, base, budget, stop)?;
+    if exact != [true; 2] {
+        base = [
+            if exact[0] { base[0] } else { 0.0 },
+            if exact[1] { base[1] } else { 0.0 },
+        ];
+        up = raised(points, weights, base, budget, stop)?.0;
+    }
+    let knots = n.knot_vector().clone();
+    let n3: Option<NurbsCurve<3>> = match weights {
+        Some(w) => NurbsCurve::from_homogeneous(knots, up, w.to_vec()).ok(),
+        None => NurbsCurve::new(knots, up, None).ok(),
+    };
+    let base = Point2::new(base[0], base[1]);
+    Ok((Curve::Nurbs(Arc::new(n3.ok_or(NoTouch::Kind)?)), base))
 }
 
-/// [`lifted`] for a line or a conic, less its origin. `None` for a pcurve's own kinds.
-fn lifted_conic(curve: &Curve2) -> Option<(Curve, Point2)> {
-    let frame = |f: &Frame2| {
-        let x = f.x();
-        Frame::new(
-            Point3::ORIGIN,
-            UnitVec3::Z.as_vec(),
-            Vec3::new(x.x, x.y, 0.0),
-        )
-    };
-    let base = match curve {
+/// [`lifted`] for a line or a conic: less its origin, but for a coordinate in which `centre` less
+/// that is rounded. `None` for a pcurve's own kinds.
+fn lifted_conic(curve: &Curve2, centre: Option<[f64; 2]>) -> Option<(Curve, Point2)> {
+    let origin = match curve {
         Curve2::Line(l) => l.origin(),
         Curve2::Circle(c) => c.frame().origin(),
         Curve2::Ellipse(c) => c.frame().origin(),
@@ -378,10 +453,24 @@ fn lifted_conic(curve: &Curve2) -> Option<(Curve, Point2)> {
         Curve2::Hyperbola(c) => c.frame().origin(),
         _ => return None,
     };
+    let near = |o: f64, c: Option<f64>| {
+        let exact = c.is_none_or(|c| two_sum(c, -o).1 == 0.0);
+        if exact { o } else { 0.0 }
+    };
+    let base = Point2::new(
+        near(origin.x, centre.map(|c| c[0])),
+        near(origin.y, centre.map(|c| c[1])),
+    );
+    let at = flat(origin - base);
+    // the axes to the bit
+    let frame = |f: &Frame2| {
+        let x = f.x();
+        Frame::from_axes(at, Vec3::new(x.x, x.y, 0.0), UnitVec3::Z.as_vec()).ok()
+    };
     let up = match curve {
         Curve2::Line(l) => {
             let d = l.direction();
-            Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(d.x, d.y, 0.0)).ok()?)
+            Curve::Line(Line::new(at, Vec3::new(d.x, d.y, 0.0)).ok()?)
         }
         Curve2::Circle(c) => {
             Curve::Circle(Circle::new(frame(c.frame())?, c.radius(), c.sense()).ok()?)
@@ -403,7 +492,7 @@ fn lifted_conic(curve: &Curve2) -> Option<(Curve, Point2)> {
 /// One search's inputs.
 struct Search<'a> {
     curve: &'a Curve2,
-    /// The curve less `base` ([`lifted`]).
+    /// The curve less `base`, exactly ([`lifted`]).
     up: Curve,
     base: Point2,
     /// The range's ends and the curve's breaks between them.
@@ -413,13 +502,7 @@ struct Search<'a> {
     /// The size of [`Partner::rate`] up to which the curve runs the partner's way: over the whole
     /// curve the gap then drifts by no more than the length tolerance. At most [`MOST_LEVEL`].
     level: f64,
-    /// The share of it the search on the curve less a point near it leaves for what the rounding of
-    /// that curve's points may turn it by: a quarter at the least tolerance, and less above it.
-    reserve: f64,
 }
-
-/// The least of [`Search::reserve`]: what counts as level is then hardly less than the level.
-const LEAST_RESERVE: f64 = 1.0 / 64.0;
 
 /// The most a curve may lean on its partner's way, in radians, and still run that way, however short
 /// it is.
@@ -438,7 +521,7 @@ struct Shell {
 struct Run {
     /// The touch; its own range is `over` only for a stretch.
     touch: Touch,
-    /// From the first place taken in to the end of the last.
+    /// From where the first place taken in is proved to lie to the end of the last.
     over: [f64; 2],
 }
 
@@ -448,8 +531,8 @@ impl Run {
     }
 }
 
-/// How many parts of a piece are looked at for the way the curve itself runs there
-/// ([`Search::sure`]): next to a stop two for each halving.
+/// How many parts of a piece about a slow turn are looked at for the way the curve runs there
+/// ([`Search::sure`]).
 const SURE_PARTS: usize = 256;
 
 /// `over` as [`Search::parted`] cuts it.
@@ -573,6 +656,7 @@ impl Search<'_> {
         Touch {
             at,
             over,
+            within: over,
             point,
             on_partner: self.partner.place(point),
             gap,
@@ -904,12 +988,7 @@ impl Search<'_> {
     }
 
     /// Every touch over `over`, along the curve; and the parts whose way is not proved.
-    fn all(
-        &self,
-        over: Extent1d,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<(Vec<Touch>, Vec<[f64; 2]>)> {
+    fn all(&self, over: Extent1d, budget: &mut Budget, stop: &Stop) -> Result<Touches> {
         let units = enclosure_units(&self.up);
         let prop = self.partner.property(self.base).ok_or(NoTouch::Partner)?;
         let Parts {
@@ -923,23 +1002,36 @@ impl Search<'_> {
         }
         for (range, level) in arms {
             self.pay_breaks(range, budget, stop)?;
-            // its stretches are within twice the tolerance, and then asked of the curve itself
-            let zeros = self.up.property_level(
-                range,
-                prop,
-                0.5 * (1.0 - self.reserve) * level,
-                budget,
-                stop,
-            )?;
+            // its stretches are within twice the tolerance
+            let zeros = self
+                .up
+                .property_level(range, prop, 0.5 * level, budget, stop)?;
             for z in zeros {
-                let [a, b] = [z.start(), z.end()];
+                let stretch = |[a, b]: [f64; 2]| self.touch(0.5 * a + 0.5 * b, [a, b], false);
                 match z {
-                    Zero::At(t) => found.push(self.touch(t, [t, t], true)),
-                    Zero::Along(_) => {
-                        for [a, b] in self.sure([a, b], &mut doubts, budget, stop)? {
-                            found.push(self.touch(0.5 * a + 0.5 * b, [a, b], false));
+                    Zero::At(t) => {
+                        // the float nearest the zero as computed: the zero is where the signs say
+                        let (min, max) = (range.min(), range.max());
+                        let below = self.cuts.partition_point(|&u| u < t);
+                        let above = self.cuts.partition_point(|&u| u <= t);
+                        let first = below.checked_sub(1).and_then(|i| self.cuts.get(i));
+                        let ends = [
+                            first.map_or(min, |&u| u.max(min)),
+                            self.cuts.get(above).map_or(max, |&u| u.min(max)),
+                        ];
+                        let (within, once) =
+                            self.up.crossing_within(t, prop, ends, budget, stop)?;
+                        if self.close(within[0], within[1], budget, stop)? {
+                            found.push(Touch {
+                                within,
+                                ..self.touch(t, [t, t], once)
+                            });
+                        } else {
+                            let sure = self.sure(within, &mut doubts, budget, stop)?;
+                            found.extend(sure.into_iter().map(stretch));
                         }
                     }
+                    Zero::Along(e) => found.push(stretch([e.min(), e.max()])),
                     Zero::Near(t) => {
                         let sides = [Approach::Below, Approach::Above];
                         if sides
@@ -947,6 +1039,9 @@ impl Search<'_> {
                             .any(|side| self.is_level(self.way(t, side)))
                         {
                             found.push(self.touch(t, [t, t], false));
+                        } else {
+                            let ends = [t.next_down(), t.next_up()];
+                            doubts.push(ends.map(|u| u.clamp(range.min(), range.max())));
                         }
                     }
                 }
@@ -982,15 +1077,15 @@ impl Search<'_> {
         }
         // by where each begins, a stretch before the places in it
         found.sort_by(|a, b| {
-            let ends = a.over[0].total_cmp(&b.over[0]);
-            ends.then(b.over[1].total_cmp(&a.over[1]))
+            let ends = a.within[0].total_cmp(&b.within[0]);
+            ends.then(b.within[1].total_cmp(&a.within[1]))
         });
         let mut runs: Vec<Run> = Vec::new();
         for t in found {
             charge_units(budget, stop, units)?;
             let next = Run {
                 touch: t,
-                over: t.over,
+                over: t.within,
             };
             let taken = match runs.last_mut() {
                 Some(o) => self.takes_in(o, &next, budget, stop)?,
@@ -1009,10 +1104,11 @@ impl Search<'_> {
             match (a.is_stretch(), b.is_stretch()) {
                 (false, false) => {
                     if self.about_seam(a.over[1], b.over[0], budget, stop)? {
-                        let turns = b.touch.turns;
+                        let (turns, from) = (b.touch.turns, b.over[0]);
                         runs.pop();
                         if let Some(a) = runs.first_mut() {
                             a.touch.turns |= turns;
+                            a.over[0] = from;
                         }
                     }
                 }
@@ -1025,12 +1121,21 @@ impl Search<'_> {
                 _ => {}
             }
         }
-        Ok((runs.into_iter().map(|r| r.touch).collect(), doubts))
+        doubts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        Ok(Touches {
+            found: runs
+                .into_iter()
+                .map(|r| Touch {
+                    within: r.over,
+                    ..r.touch
+                })
+                .collect(),
+            open: doubts,
+        })
     }
 
-    /// The parts of a stretch found on the curve less a point near it over which the curve itself is
-    /// proved to run the partner's way: that curve's points are rounded, and a piece smaller than their
-    /// rounding may run another way there. What is not settled goes to `doubts`.
+    /// The parts of `ends`, about a turn whose place is not known more closely, over which the curve
+    /// is proved to run the partner's way. What is not settled goes to `doubts`.
     fn sure(
         &self,
         ends: [f64; 2],
@@ -1041,23 +1146,13 @@ impl Search<'_> {
         let units = enclosure_units(&self.up);
         let mut parts: Vec<[f64; 2]> = Vec::new();
         for piece in self.at_breaks(ends) {
-            charge_units(budget, stop, units)?;
-            match self.straight(piece[0]) {
-                Way::Level => {
-                    parts.push(piece);
-                    continue;
-                }
-                Way::Across => continue,
-                Way::Open => {}
-            }
-            let slip = self.slip(piece[0]);
             let mut open = VecDeque::from([piece]);
             for _ in 0..SURE_PARTS {
                 let Some([a, b]) = open.pop_front() else {
                     break;
                 };
-                charge_units(budget, stop, 2 * units)?;
-                match self.runs([a, b], slip, true) {
+                charge_units(budget, stop, units)?;
+                match self.runs([a, b]) {
                     Way::Level => parts.push([a, b]),
                     Way::Across => {}
                     Way::Open => {
@@ -1083,125 +1178,35 @@ impl Search<'_> {
         Ok(whole)
     }
 
-    /// How far a point of the piece from `t` to the next break, and its derivative, may be from those
-    /// of the curve less a point near it, by the rounding of that one's control points.
-    fn slip(&self, t: f64) -> [f64; 2] {
-        let Curve2::Nurbs(n) = self.curve else {
-            return [0.0; 2];
-        };
-        let none = [f64::INFINITY; 2];
-        let p = n.degree();
-        let Ok(span) = n.knot_vector().span(t, Approach::Above) else {
-            return none;
-        };
-        let Some(from) = span.checked_sub(p) else {
-            return none;
-        };
-        // each point's error, exact without weights; and its weight
-        let of = |i: usize| -> Option<(f64, f64)> {
-            let base = [self.base.x, self.base.y];
-            let mut off = [0.0; 2];
-            let w = if let (Some(points), Some(weights)) = (n.weighted_points(), n.weights()) {
-                let (q, &w) = (points.get(i)?, weights.get(i)?);
-                for ((off, q), o) in off.iter_mut().zip(q).zip(base) {
-                    *off = f64::EPSILON * fma(-w, o, *q).abs();
-                }
-                w
-            } else {
-                for ((off, q), o) in off.iter_mut().zip(n.points().get(i)?).zip(base) {
-                    *off = two_sum(*q, -o).1;
-                }
-                1.0
-            };
-            Some((hypot(off[0], off[1]), w))
-        };
-        let (mut most, mut least) = (0.0_f64, f64::INFINITY);
-        let (mut rate, mut turn) = (0.0_f64, 0.0_f64);
-        let mut last: Option<(f64, f64)> = None;
-        for i in from..=span {
-            let Some((off, w)) = of(i) else {
-                return none;
-            };
-            (most, least) = (most.max(off), least.min(w));
-            if let Some((before, v)) = last {
-                let knots = n.knots();
-                let (Some(a), Some(b)) = (knots.get(i), knots.get(i + p)) else {
-                    return none;
-                };
-                let pace = p as f64 / (b - a);
-                rate = rate.max(pace * (off + before));
-                turn = turn.max(pace * (w - v).abs());
-            }
-            last = Some((off, w));
-        }
-        if least <= 0.0 {
-            return none;
-        }
-        // and the few roundings of these sums
-        let up = 1.0 + 64.0 * f64::EPSILON;
-        [most / least * up, (rate + most / least * turn) / least * up]
-    }
-
-    /// Which way the curve itself runs all over `[a, b]`, with no break inside: by its own points, or
-    /// by those less a point near it and how far they may be off ([`Self::slip`]). That one is `level`
-    /// there where the search has found it so, but for [`Search::reserve`]; else it is asked here.
-    fn runs(&self, [a, b]: [f64; 2], [off, slip]: [f64; 2], level: bool) -> Way {
-        let over = Ivl::new(a, b);
-        let own = self.curve.enclose_derivs_over::<1>(over);
-        let [d] = own.d;
-        let (rate, size) = self.lean(own.point, Point2::new(0.0, 0.0), d);
-        if size.lo > 0.0 && rate.mag() <= self.level * size.lo {
-            return Way::Level;
-        }
-        if rate.mig() > self.level * size.hi {
-            return Way::Across;
-        }
-        let near = self.up.enclose_derivs_over::<1>(over);
+    /// Which way the curve runs all over `[a, b]`, with no break inside, as far as an enclosure of
+    /// its direction proves it.
+    fn runs(&self, [a, b]: [f64; 2]) -> Way {
+        let near = self.up.enclose_derivs_over::<1>(Ivl::new(a, b));
         let [d] = near.d;
-        let d = Vec2::new(d.x, d.y);
-        let p = Point2::new(near.point.x, near.point.y);
-        let (rate, size) = self.lean(p, self.base, d);
-        if !(level || size.lo > 0.0 && rate.mag() <= (1.0 - self.reserve) * self.level * size.lo) {
-            return Way::Open;
-        }
-        // Two ways are apart by no more than twice what one is off over its length: the tangent, and
-        // the way from the circle's centre, whose place less the same point is rounded too.
-        let mut turned = if slip > 0.0 {
-            let speed = (d.x.square() + d.y.square()).sqrt().lo;
-            2.0 * slip / speed.max(0.0)
-        } else {
-            0.0
-        };
-        if let Partner::Circle { centre, .. } = self.partner {
-            let centre = centre - self.base;
-            let off = off + f64::EPSILON * centre.max_dimension();
-            if off > 0.0 {
-                let (x, y) = (p.x - Ivl::from(centre.x), p.y - Ivl::from(centre.y));
-                turned += 2.0 * off / (x.square() + y.square()).sqrt().lo.max(0.0);
-            }
-        }
-        if turned <= self.reserve * self.level {
-            Way::Level
-        } else {
-            Way::Open
-        }
-    }
-
-    /// The gap's rate times a size, and that size, for a curve less `base` at `p` with derivative `d`:
-    /// the speed, and for a circle times the distance from its centre.
-    fn lean(&self, p: Point2<Ivl>, base: Point2, d: Vec2<Ivl>) -> (Ivl, Ivl) {
         let speed = (d.x.square() + d.y.square()).sqrt();
-        match self.partner {
+        // the rate times the speed, and for a circle times the distance from its centre
+        let (rate, size) = match self.partner {
             Partner::Line { along, .. } => {
                 let (x, y) = (Ivl::from(along.x), Ivl::from(along.y));
                 (x * d.y - y * d.x, speed)
             }
             Partner::Circle { centre, .. } => {
-                let centre = centre - base;
-                let (x, y) = (p.x - Ivl::from(centre.x), p.y - Ivl::from(centre.y));
+                let centre = centre - self.base;
+                let (x, y) = (
+                    near.point.x - Ivl::from(centre.x),
+                    near.point.y - Ivl::from(centre.y),
+                );
                 let away = (x.square() + y.square()).sqrt();
                 (x * d.x + y * d.y, speed * away)
             }
+        };
+        // no number is no proof
+        if size.lo > 0.0 && rate.mag() <= self.level * size.lo {
+            Way::Level
+        } else if rate.mig() > self.level * size.hi {
+            Way::Across
+        } else {
+            Way::Open
         }
     }
 
@@ -1215,9 +1220,12 @@ impl Search<'_> {
     fn takes_in(&self, o: &mut Run, t: &Run, budget: &mut Budget, stop: &Stop) -> Result<bool> {
         let over = [o.over[0].min(t.over[0]), o.over[1].max(t.over[1])];
         if o.is_stretch() || t.is_stretch() {
-            // several plain places may be taken in already: from the first of them on
+            // several plain places may be taken in already: from the first of them on; and a plain one
+            // is all of where it may lie
             let from = if o.is_stretch() { o.over[1] } else { o.over[0] };
-            if !self.runs_level([from, t.over[0]], budget, stop)? {
+            let [start, end] = t.over;
+            let to = if t.is_stretch() { start } else { end };
+            if !self.runs_level([from, to], budget, stop)? {
                 return Ok(false);
             }
             if over != o.touch.over {
@@ -1239,15 +1247,15 @@ impl Search<'_> {
         Ok(true)
     }
 
-    /// Whether the curve is proved to run the partner's way all along `[a, b]` ([`Self::sure`]); also
-    /// where there is nothing between the two. A turn may be found a few roundings past the break a
-    /// stretch ends at.
+    /// Whether the curve is proved to run the partner's way all along `[a, b]`, by an enclosure of its
+    /// direction over each piece between breaks; also where there is nothing between the two. A turn
+    /// may be found a few roundings past the break a stretch ends at.
     fn runs_level(&self, ends: [f64; 2], budget: &mut Budget, stop: &Stop) -> Result<bool> {
         let units = enclosure_units(&self.up);
         for [a, b] in self.at_breaks(ends) {
-            charge_units(budget, stop, 2 * units)?;
+            charge_units(budget, stop, units)?;
             let way = match self.straight(a) {
-                Way::Open => self.runs([a, b], self.slip(a), false),
+                Way::Open => self.runs([a, b]),
                 way => way,
             };
             if !matches!(way, Way::Level) {
@@ -1276,6 +1284,53 @@ impl Search<'_> {
             .chain([b])
             .map(move |to| [core::mem::replace(&mut from, to), to])
             .filter(|[a, b]| a < b)
+    }
+
+    /// [`Self::at_breaks`] of where a place is known to lie, over the seam too ([`Touch::within`]).
+    fn spans(&self, [a, b]: [f64; 2]) -> impl Iterator<Item = [f64; 2]> + '_ {
+        let end = |t: Option<&f64>, at: f64| t.map_or(at, |&u| if a > b { u } else { at });
+        let (first, last) = (end(self.cuts.first(), a), end(self.cuts.last(), b));
+        let [p, q] = if a > b {
+            [[a, last], [first, b]]
+        } else {
+            [[a, b], [b, b]]
+        };
+        self.at_breaks(p).chain(self.at_breaks(q))
+    }
+
+    /// Whether a touch in a part whose way is not proved would be as good as the best found, at
+    /// `least`, to within the length tolerance, and in reach.
+    fn may_beat(
+        &self,
+        part: [f64; 2],
+        least: f64,
+        pick: TouchPick,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool> {
+        let most = least + self.tol.length;
+        match pick {
+            TouchPick::Near { guess, reach } => {
+                let place =
+                    self.in_reach(self.at_breaks(part), guess, reach.min(most), budget, stop)?;
+                Ok(!matches!(place, Place::None))
+            }
+            TouchPick::LeastGap => {
+                charge_units(budget, stop, enclosure_units(&self.up))?;
+                let p = self.curve.enclose_over(part[0], part[1]);
+                let gap = match self.partner {
+                    Partner::Line { at, along } => {
+                        let (x, y) = (p.x - Ivl::from(at.x), p.y - Ivl::from(at.y));
+                        Ivl::from(along.x) * y - Ivl::from(along.y) * x
+                    }
+                    Partner::Circle { centre, radius } => {
+                        let (x, y) = (p.x - Ivl::from(centre.x), p.y - Ivl::from(centre.y));
+                        (x.square() + y.square()).sqrt() - Ivl::from(radius)
+                    }
+                };
+                Ok(gap.mig() <= most)
+            }
+        }
     }
 
     /// The point at `t` less `guess`, rounded by the size of that and not of the coordinates.
@@ -1603,6 +1658,11 @@ impl Search<'_> {
             open: false,
         };
         let Some(over) = Extent1d::new(t.over[0], t.over[1]).filter(|e| e.min() < e.max()) else {
+            // it may lie anywhere the piece it is known to within comes
+            if best.away > reach {
+                let place = self.in_reach(self.spans(t.within), guess, reach, budget, stop)?;
+                best.open = !matches!(place, Place::None);
+            }
             return Ok(best);
         };
         let better = |best: &mut Nearest, at: f64| {
@@ -1687,9 +1747,9 @@ fn run(curve: &Curve, a: f64, b: f64) -> f64 {
 impl Curve2 {
     /// Every place over `over` where this curve touches `partner`, or would if the two were moved
     /// together by the gap there, along the curve: the places where the signed gap turns or stops
-    /// changing (module docs). None is left out but within a quarter of the length tolerance of a
-    /// place where the curve may stop: an empty answer says that the curve runs the partner's way
-    /// nowhere else over the range. A stretch along the partner that runs over the seam of a closed
+    /// changing (module docs). None is left out but on the parts named with them
+    /// ([`Touches::open`]): where there are none of either, the curve runs the partner's way
+    /// nowhere over the range. A stretch along the partner that runs over the seam of a closed
     /// curve is given as its two parts.
     ///
     /// ```
@@ -1706,7 +1766,7 @@ impl Curve2 {
     /// let found = curve
     ///     .touches(over, axis, tol, &mut Budget::new(10_000), &Stop::new())
     ///     .unwrap();
-    /// let gaps: Vec<f64> = found.iter().map(|t| t.gap.round()).collect();
+    /// let gaps: Vec<f64> = found.found.iter().map(|t| t.gap.round()).collect();
     /// assert_eq!(gaps, [7.0, 3.0]);
     /// ```
     ///
@@ -1723,9 +1783,9 @@ impl Curve2 {
         tol: TouchTolerance,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Vec<Touch>> {
-        let search = self.touch_search(over, partner, tol, budget, stop)?;
-        Ok(search.all(over, budget, stop)?.0)
+    ) -> Result<Touches> {
+        self.touch_search(over, partner, tol, budget, stop)?
+            .all(over, budget, stop)
     }
 
     /// The place over `over` where this curve touches `partner`, or comes nearest to it, that
@@ -1777,7 +1837,7 @@ impl Curve2 {
         }
         let search = self.touch_search(over, partner, tol, budget, stop)?;
         let mut scored = Vec::new();
-        let (found, doubts) = search.all(over, budget, stop)?;
+        let Touches { found, open } = search.all(over, budget, stop)?;
         for t in found {
             scored.push(match pick {
                 TouchPick::Near { guess, reach } => {
@@ -1794,7 +1854,7 @@ impl Curve2 {
         let best = scored
             .iter()
             .reduce(|s, t| if t.away < s.away { t } else { s });
-        let (nearest, least) = best.map(|n| (n.touch, n.away)).ok_or(NoTouch::NeverTurns)?;
+        let (nearest, least) = best.map_or((None, f64::INFINITY), |n| (Some(n.touch), n.away));
         let reach = match pick {
             TouchPick::Near { reach, .. } => reach,
             TouchPick::LeastGap => f64::INFINITY,
@@ -1812,7 +1872,7 @@ impl Curve2 {
             }
             if !known {
                 return Err(NoTouch::Unsettled {
-                    nearest: n.touch,
+                    nearest: Some(n.touch),
                     distance: n.away,
                 });
             }
@@ -1823,18 +1883,19 @@ impl Curve2 {
         {
             good.pop();
         }
-        // none in reach but perhaps where the way is not proved: no answer, and no miss
-        if let (TouchPick::Near { guess, reach }, true) = (pick, good.is_empty()) {
-            for part in doubts {
-                let place = search.in_reach(search.at_breaks(part), guess, reach, budget, stop)?;
-                if !matches!(place, Place::None) {
-                    return Err(NoTouch::Unsettled {
-                        nearest,
-                        distance: least,
-                    });
-                }
+        // nor is one that may be where the way is not proved, but for the place about which that is
+        for part in open {
+            let known = good
+                .iter()
+                .any(|t| part[0] <= t.over[1] && t.over[0] <= part[1]);
+            if !known && search.may_beat(part, least, pick, budget, stop)? {
+                return Err(NoTouch::Unsettled {
+                    nearest,
+                    distance: least,
+                });
             }
         }
+        let nearest = nearest.ok_or(NoTouch::NeverTurns)?;
         let mut good = good.into_iter();
         let touch = good.next().ok_or(NoTouch::OutOfReach {
             nearest,
@@ -1856,7 +1917,13 @@ impl Curve2 {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Search<'_>> {
-        let (up, base) = lifted(self, budget, stop)?;
+        let centre = match partner {
+            Partner::Circle { centre, .. } => Some(centre),
+            Partner::Line { .. } => None,
+        };
+        // the partner's numbers are looked at before the curve is moved by them
+        let partner_size = partner.size(tol.length).ok_or(NoTouch::Partner)?;
+        let (up, base) = lifted(self, centre, budget, stop)?;
         let (mut length, mut size, mut step) = (0.0_f64, 0.0_f64, 0.0_f64);
         let units = enclosure_units(&up);
         let listed = match &up {
@@ -1879,7 +1946,7 @@ impl Curve2 {
             let hull = self.enclose_over(a, b);
             size = size.max(hull.x.mag()).max(hull.y.mag());
         }
-        let size = size.max(partner.size(tol.length).ok_or(NoTouch::Partner)?);
+        let size = size.max(partner_size);
         let least = (MIN_TOLERANCE_ROUNDINGS * f64::EPSILON * size).max(8.0 * step);
         let kink = (0.0..=std::f64::consts::FRAC_PI_2).contains(&tol.kink);
         if !(tol.length.is_finite() && tol.length >= least && tol.length > 0.0 && kink) {
@@ -1894,8 +1961,6 @@ impl Curve2 {
             partner,
             tol,
             level,
-            reserve: (0.25 * MIN_TOLERANCE_ROUNDINGS * f64::EPSILON * size / tol.length)
-                .clamp(LEAST_RESERVE, 0.25),
         })
     }
 }

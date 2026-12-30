@@ -1155,6 +1155,53 @@ impl Curve {
         self.zeros_in(over, prop, tol, Seek::Level, budget, stop)
     }
 
+    /// Where a zero found at `t` ([`Zero::At`]) lies, out to where the property is proved to have a
+    /// sign on either side, or to `ends` (inside `over`'s breaks but for `t` itself, which may be
+    /// one); and whether it is proved to change its sign there once. `t` is halved to by the
+    /// property as computed: where that goes through zero slowly its rounding covers a range.
+    pub(crate) fn crossing_within(
+        &self,
+        t: f64,
+        prop: Property,
+        [first, last]: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<([f64; 2], bool)> {
+        let s = Search {
+            curve: self,
+            prop,
+            about: prop.about(),
+            tol: 0.0,
+        };
+        let units = enclosure_units(self);
+        let mut found = [(t, None, None); 2];
+        for (side, end) in found.iter_mut().zip([first, last]) {
+            let (a, b) = (t.min(end), t.max(end));
+            let mut step = if end < t {
+                t - t.next_down()
+            } else {
+                t.next_up() - t
+            };
+            while side.0 != end && side.1.is_none() {
+                charge_units(budget, stop, units)?;
+                side.0 = if end < t {
+                    (t - step).max(end)
+                } else {
+                    (t + step).min(end)
+                };
+                side.1 = sign(s.at_ivl(side.0, a, b).f);
+                step *= 2.0;
+            }
+            if side.0 != t {
+                charge_units(budget, stop, units)?;
+                side.2 = sign(s.over(side.0.min(t), side.0.max(t)).slope);
+            }
+        }
+        let [(lo, f, down), (hi, g, up)] = found;
+        let turns = f.is_some() && g.is_some() && f != g && down.is_some() && down == up;
+        Ok(([lo, hi], turns))
+    }
+
     /// [`Curve::property_zeros`], or what `seek` says.
     fn zeros_in(
         &self,
