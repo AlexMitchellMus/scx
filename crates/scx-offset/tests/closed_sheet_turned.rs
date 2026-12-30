@@ -3,18 +3,21 @@
 //! after.
 //!
 //! One that records its inside (a solid's faces with the material taken out) turns like any
-//! other sheet: the inside recorded stays the inside, so `Out` is outside it before and after.
+//! other sheet: the inside recorded stays the inside, so `Out` is outside it before and after, and
+//! the turning says so (`WarningKind::InsideKept`, Brett's D207).
 //! One with a single shell round both sides of its faces records none, and `Out` goes the way its
 //! faces look, as solidcore's does. A solid is refused.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::PI;
 
-use scx_brep::{Brep, FaceId, FaceSide, ReverseError, ShellRecord};
+use scx_brep::op::{Warning, WarningKind};
+use scx_brep::{Brep, Entity, FaceId, FaceSide, ReverseError, ShellRecord};
 use scx_check::{Class, Scope, check};
 use scx_offset::{Join, Thicken, thicken};
 
 use crate::sc_b11::{block, cut, cylinder, mm, torus, vol, with_cx};
+use crate::thicken_closed_two_sided::{block_moved, six, stitched};
 
 const WALL: f64 = 1.5;
 
@@ -64,11 +67,12 @@ fn unrecorded(solid: &Brep) -> Brep {
     })
 }
 
-fn turned(b: &Brep, faces: &[FaceId]) -> Brep {
+/// `b` with `faces` turned over, and what the turning says.
+fn turned(b: &Brep, faces: &[FaceId]) -> (Brep, Option<Warning>) {
     with_cx(|cx| {
         let mut d = b.edit();
-        d.turn_over(cx.doc, faces).unwrap();
-        d.finish(cx.doc).unwrap().0
+        let said = d.turn_over(cx.doc, faces).unwrap();
+        (d.finish(cx.doc).unwrap().0, said)
     })
 }
 
@@ -125,13 +129,27 @@ fn parts() -> [Part; 3] {
 
 #[test]
 fn a_closed_sheet_that_records_its_inside_keeps_it_when_turned() {
-    for (name, solid, volume) in parts() {
+    let sewn: Part = (
+        "stitched box",
+        stitched(&six(0.0, false), 1e-5),
+        block_moved,
+    );
+    for (name, solid, volume) in parts().into_iter().chain([sewn]) {
         let (out, inside) = (volume(WALL) - volume(0.0), volume(0.0) - volume(-WALL));
         let sheet = recorded(&solid);
         let all = faces(&sheet);
-        let once = turned(&sheet, &all);
-        let twice = turned(&once, &all);
-        let one = turned(&sheet, all.get(..1).unwrap());
+        let within = sheet.regions().find(|r| !r.is_outside()).unwrap().id();
+        let kept = Some(Warning {
+            entity: Entity::Region(within),
+            kind: WarningKind::InsideKept,
+        });
+        let (once, said) = turned(&sheet, &all);
+        assert_eq!(said, kept, "{name}, once");
+        let (twice, said) = turned(&once, &all);
+        assert_eq!(said, kept, "{name}, twice");
+        let (one, said) = turned(&sheet, all.get(..1).unwrap());
+        assert_eq!(said, kept, "{name}, one face");
+        assert_eq!(turned(&sheet, &[]).1, None, "{name}, no face");
         let (n, first) = (all.len(), looking_out(&sheet));
         assert_eq!(looking_out(&once), n - first, "{name}");
         assert_eq!(looking_out(&twice), first, "{name}");
@@ -164,8 +182,10 @@ fn one_that_records_none_grows_the_way_its_faces_look() {
         let (out, inside) = (volume(WALL) - volume(0.0), volume(0.0) - volume(-WALL));
         let sheet = unrecorded(&solid);
         let all = faces(&sheet);
-        let once = turned(&sheet, &all);
-        let twice = turned(&once, &all);
+        let (once, said) = turned(&sheet, &all);
+        assert_eq!(said, None, "{name}, once");
+        let (twice, said) = turned(&once, &all);
+        assert_eq!(said, None, "{name}, twice");
         for (step, b, out, inside) in [
             ("as made", &sheet, out, inside),
             ("once", &once, inside, out),

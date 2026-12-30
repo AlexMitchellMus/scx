@@ -222,7 +222,7 @@ fn a_closed_tube_turned_over_grows_inside() {
     let turned = with_cx(|cx| {
         let faces: Vec<_> = tube.faces().map(scx_brep::Face::id).collect();
         let mut draft = tube.clone().edit();
-        draft.turn_over(cx.doc, &faces).unwrap();
+        assert_eq!(draft.turn_over(cx.doc, &faces).unwrap(), None);
         draft.finish(cx.doc).unwrap().0
     });
     let long = TAU * PATH;

@@ -1854,6 +1854,14 @@ pub enum WarningKind {
         /// The plate's face, an id of the body given.
         plate: FaceId,
     },
+    /// Faces were turned over of a closed sheet that records its inside, and the inside stays the
+    /// inside (row `PF12274`, Brett's D207): thickened `Out`, the sheet still gains its wall outside,
+    /// whichever way its faces look now. In words: "This sheet records an inside. Thicken Out still adds
+    /// outside. Choose In to add on the other side." Said by
+    /// [`Draft::turn_over`](crate::Draft::turn_over) and
+    /// [`Draft::reverse_sheet`](crate::Draft::reverse_sheet) alone, one for a call, however few of the
+    /// faces it turned; the body says nothing of it after. The entity is the region inside.
+    InsideKept,
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).
