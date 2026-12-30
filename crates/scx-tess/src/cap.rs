@@ -1079,6 +1079,83 @@ mod tests {
         assert!(s.fans.iter().any(|t| t.contains(&m)));
     }
 
+    /// A face with two runs at one pole (#2730), `u` from 0.55 to 1 and then from 0 to 0.45, or
+    /// both to 0.5; `middle` is the second run's middle copy's `v`. A crease goes from the pole's
+    /// line at `u` through one point inside the caps' reach to one outside it, at `down`.
+    fn two_runs(shared: bool, middle: f64, u: f64, down: f64) -> (Points, Surface) {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        let sphere =
+            scx_surface::Sphere::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap();
+        let surface = Surface::Sphere(sphere);
+        let mut s = Points::default();
+        let (l, r) = if shared { (0.5, 0.5) } else { (0.45, 0.55) };
+        let add = |s: &mut Points, q: [f64; 2], mesh: Option<u32>, pole: bool| {
+            let p = Point2::new(q[0], q[1]);
+            s.push(p, surface.point(p), mesh, pole);
+        };
+        let ring = [
+            ([0.0, 0.9], false),
+            ([1.0, 0.9], false),
+            ([1.0, 0.985], false),
+            ([1.0, 1.0], true),
+            ([0.75, 1.0], true),
+            ([r, 1.0], true),
+            ([0.55, 0.985], false),
+            ([0.5, 0.95], false),
+            ([0.45, 0.985], false),
+            ([l, 1.0], true),
+            ([0.2, middle], true),
+            ([0.0, 1.0], true),
+            ([0.0, 0.985], false),
+        ];
+        for (k, (q, pole)) in (10u32..).zip(ring) {
+            add(&mut s, q, Some(if pole { 9 } else { k }), pole);
+        }
+        let n = ring.len() as u32;
+        s.set_rings(&[(0, n as usize)]);
+        s.segments = (0..n).map(|k| [k, (k + 1) % n]).collect();
+        add(&mut s, [u, 1.0], Some(9), true);
+        add(&mut s, [down, 0.99], None, false);
+        add(&mut s, [down, 0.95], None, false);
+        for g in [[n, n + 1], [n + 1, n + 2]] {
+            s.segments.extend([g, g]);
+            s.creases.push(g);
+        }
+        (s, surface)
+    }
+
+    /// A crease's point on the pole's line is the run's whose polygon holds it: both caps are
+    /// made and the crease ends at its ring. At a point both polygons hold, the same if the crease
+    /// goes down in the first run's, whose cap is made first.
+    #[test]
+    fn a_crease_at_a_pole_with_two_runs_ends_at_its_runs_ring() {
+        for (shared, u, down) in [(false, 0.1, 0.1), (false, 0.9, 0.9), (true, 0.5, 0.7)] {
+            let (mut s, surface) = two_runs(shared, 1.0, u, down);
+            let made = fan_poles(&mut s, &surface, 25f64.to_radians(), 1.0, &|_| true).unwrap();
+            assert!(made && s.splits.is_empty(), "{u}: {:?}", s.splits);
+            assert_eq!(s.creases.len(), 1, "{u}: {:?}", s.creases);
+            let q = s.uv[s.creases[0][0] as usize];
+            assert!((q.y - 0.985).abs() < 1e-12, "{u}: {q:?}");
+            let mut ends = s.segments.iter().flatten();
+            assert!(ends.all(|&i| !s.pole[i as usize]), "{u}: {:?}", s.segments);
+        }
+    }
+
+    /// The limit of that rule: where the crease goes down in the other run's polygon than the
+    /// one that took its point, or its point lies a rounding outside both, the run asks for its
+    /// sides to be halved, and nothing of the crease is lost.
+    #[test]
+    fn a_crease_at_a_pole_in_no_run_asks_for_cuts() {
+        let off = 1.0 - 0.5 * f64::EPSILON;
+        for (shared, middle, u, down) in [(true, 1.0, 0.5, 0.3), (false, off, 0.1, 0.1)] {
+            let (mut s, surface) = two_runs(shared, middle, u, down);
+            let made = fan_poles(&mut s, &surface, 25f64.to_radians(), 1.0, &|_| true).unwrap();
+            assert!(!made && !s.splits.is_empty(), "{u}");
+            assert!(!s.creases.is_empty(), "{u}");
+        }
+    }
+
     /// A full turn at 25 degrees is 14 segments; a quarter turn at most a segment.
     #[test]
     fn a_ring_keeps_the_angle_and_a_quarter_turn() {

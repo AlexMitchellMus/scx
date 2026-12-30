@@ -4387,7 +4387,7 @@ pub(crate) fn refine(
             // sides before reading the chord, keeping the ring and fan intact.
             let fanned_sphere = !s.fans.is_empty() && matches!(surface, Surface::Sphere(_));
             if !strip && ((spline && in_place) || fanned_sphere) {
-                lay_ears(s, &mut tris, surface, stop, &lost)?;
+                lay_ears(s, &mut tris, surface, budget, stop, &lost)?;
             }
             // A restarted walk can shift points or edit constrained sides.
             // Keep the first walk only while each round appends points.
@@ -7373,6 +7373,34 @@ fn stands(surface: &Surface, c: &Corners) -> bool {
         .is_some_and(|m| m.as_vec().dot(n) <= 0.0 || leans(m.as_vec().dot(n), n))
 }
 
+/// The triangles [`lay_ears`] looks over for a unit, and between two looks at the stop.
+const EAR_BLOCK: usize = 64;
+
+/// The units of one ear tried: up to two triangles read across each of its three sides.
+const EAR_TRY: u64 = 6;
+
+/// Hands `items` to `each` a block of [`EAR_BLOCK`] at a time, with the index of the block's first:
+/// before each block `stop` is asked and a unit paid for every `a_unit` of its items.
+fn in_blocks<T>(
+    items: &[T],
+    a_unit: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+    lost: &dyn Fn() -> TessError,
+    mut each: impl FnMut(u32, &[T], &mut Budget) -> Result<(), TessError>,
+) -> Result<(), TessError> {
+    // Every index in a block fits one.
+    u32::try_from(items.len()).map_err(|_| lost())?;
+    let mut first = 0;
+    for block in items.chunks(EAR_BLOCK) {
+        stop.check()?;
+        budget.charge(block.len().div_ceil(a_unit) as u64)?;
+        each(first, block, budget)?;
+        first += block.len() as u32;
+    }
+    Ok(())
+}
+
 /// Lays down the triangles of `tris` that stand on `surface` on boundary points alone: each is
 /// joined the other way with the one across its inner side where neither then stands.
 ///
@@ -7384,39 +7412,61 @@ fn stands(surface: &Surface, c: &Corners) -> bool {
 ///
 /// Returns how many ears were tried. One that cannot be laid is tried again only once a flip has
 /// changed a triangle beside it: `n` ears are tried once each, and at most four again after each
-/// flip, so under `5 n` times. Each try asks `stop`, under a display cap too. `lost` is the
-/// error for an index out of range.
+/// flip, so under `5 n` times. Everything is paid from `budget` before it is done, and asks `stop`
+/// as often: a block of [`EAR_BLOCK`] triangles looked over, a unit, and one for each of its
+/// triangles on boundary points alone, whose normal is read; with an ear found, a unit for each
+/// triangle and segment put in order; and [`EAR_TRY`] for each try. `lost` is the error for an
+/// index out of range.
 fn lay_ears(
     s: &Points,
     tris: &mut [[u32; 3]],
     surface: &Surface,
+    budget: &mut Budget,
     stop: &Stop,
     lost: &dyn Fn() -> TessError,
 ) -> Result<usize, TessError> {
-    let ear = |t: [u32; 3]| {
-        t.iter()
-            .all(|&i| s.mesh.get(i as usize).is_some_and(Option::is_some))
-            && corners(s, t).is_some_and(|c| stands(surface, &c))
-    };
     // The ears to try: by index, then as the flips free them.
     let mut queue = VecDeque::new();
-    for (i, &t) in tris.iter().enumerate() {
-        if ear(t) {
-            queue.push_back(u32::try_from(i).map_err(|_| lost())?);
-        }
-    }
+    let mut on_edges = Vec::with_capacity(EAR_BLOCK);
+    in_blocks(
+        tris,
+        EAR_BLOCK,
+        budget,
+        stop,
+        lost,
+        |first, block, budget| {
+            on_edges.clear();
+            on_edges.extend((first..).zip(block.iter().copied()).filter(|(_, t)| {
+                t.iter()
+                    .all(|&i| s.mesh.get(i as usize).is_some_and(Option::is_some))
+            }));
+            budget.charge(on_edges.len() as u64)?;
+            let ears = on_edges
+                .iter()
+                .filter(|(_, t)| corners(s, *t).is_some_and(|c| stands(surface, &c)));
+            queue.extend(ears.map(|&(i, _)| i));
+            Ok(())
+        },
+    )?;
     if queue.is_empty() {
         return Ok(0);
     }
     let mut standing: BTreeSet<u32> = queue.iter().copied().collect();
     let mut sides = Sides::default();
-    for (i, t) in tris.iter().enumerate() {
-        let i = u32::try_from(i).map_err(|_| lost())?;
-        for [a, b] in turns(*t) {
-            sides.entry(side_of(a, b)).or_default().push(i);
+    in_blocks(tris, 1, budget, stop, lost, |first, block, _| {
+        for (i, t) in (first..).zip(block) {
+            for [a, b] in turns(*t) {
+                sides.entry(side_of(a, b)).or_default().push(i);
+            }
         }
-    }
-    let mut kept: Vec<_> = s.segments.iter().map(|&[a, b]| side_of(a, b)).collect();
+        Ok(())
+    })?;
+    let mut kept = Vec::with_capacity(s.segments.len());
+    in_blocks(&s.segments, 1, budget, stop, lost, |_, block, _| {
+        kept.extend(block.iter().map(|&[a, b]| side_of(a, b)));
+        Ok(())
+    })?;
+    stop.check()?;
     kept.sort_unstable();
     let free = |e| kept.binary_search(&e).is_err();
     let laid = |c: &Corners| !stands(surface, c);
@@ -7427,6 +7477,7 @@ fn lay_ears(
             continue;
         }
         stop.check()?;
+        budget.charge(EAR_TRY)?;
         tried += 1;
         let t = *tris.get(i as usize).ok_or_else(lost)?;
         let [a, b, c] = corners(s, t).ok_or_else(lost)?.at;
@@ -8847,24 +8898,91 @@ mod tests {
     #[test]
     fn stacked_ears_are_laid_in_linear_work() {
         let lost = || TessError::Exhausted { limit: 0 };
+        let lay = |s: &Points, tris: &mut [[u32; 3]], surface: &Surface, stop: &Stop| {
+            lay_ears(s, tris, surface, &mut Budget::unlimited(), stop, &lost)
+        };
         for n in [16, 32, 64, 128, 256] {
             let (s, surface, mut tris) = stack(n);
             let mut idle = tris.clone();
-            let tried = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
+            let tried = lay(&s, &mut tris, &surface, &Stop::new()).unwrap();
             // All but the last wait for the one after them.
             assert_eq!(tried, 2 * (n as usize - 1) - 1, "{n}");
             assert!(tris.iter().all(|t| t.contains(&(n + 1))), "{n}: {tris:?}");
-            let again = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
+            let again = lay(&s, &mut tris, &surface, &Stop::new()).unwrap();
             assert_eq!(again, 0, "{n}");
             let stop = Stop::new();
             stop.set();
-            let e = lay_ears(&s, &mut idle, &surface, &stop, &lost).unwrap_err();
+            let e = lay(&s, &mut idle, &surface, &stop).unwrap_err();
             assert_eq!(e, TessError::from(Stopped), "{n}");
         }
         // One ear beside one triangle: one try.
         let (s, surface, mut tris) = stack(2);
-        let tried = lay_ears(&s, &mut tris, &surface, &Stop::new(), &lost).unwrap();
+        let tried = lay(&s, &mut tris, &surface, &Stop::new()).unwrap();
         assert_eq!(tried, 1);
+    }
+
+    /// #2730: looking a face over for ears is paid for and stopped, whether there is none or one.
+    #[test]
+    fn a_large_face_is_looked_over_for_ears_within_the_budget() {
+        let lost = || TessError::Exhausted { limit: 0 };
+        let n = 200 * EAR_BLOCK;
+        // One ear and the triangle it is laid with, or neither, after many triangles on inner
+        // points alone.
+        for ears in [0_u64, 1] {
+            let (mut s, surface, two) = stack(2);
+            let far = s.uv.len() as u32;
+            for uv in [[0.2, 90.0], [0.4, 90.0], [0.3, 91.0]].map(|[u, v]| Point2::new(u, v)) {
+                s.push(uv, surface.point(uv), None, false);
+            }
+            let mut tris = vec![[far, far + 1, far + 2]; n];
+            if ears == 1 {
+                tris.extend(two);
+            }
+            let run = |limit: u64, stop: &Stop| {
+                let (mut tris, mut budget) = (tris.clone(), Budget::new(limit));
+                let r = lay_ears(&s, &mut tris, &surface, &mut budget, stop, &lost);
+                (r, budget.used())
+            };
+            let go = Stop::new();
+            let (r, all) = run(u64::MAX, &go);
+            assert_eq!(r, Ok(ears as usize));
+            // Without an ear a unit a block; with one, its two triangles' normals too, a unit for
+            // each triangle and segment, and the try.
+            let blocks = tris.len().div_ceil(EAR_BLOCK) as u64;
+            let ear = 2 + (tris.len() + s.segments.len()) as u64 + EAR_TRY;
+            assert_eq!(all, blocks + ears * ear);
+            assert_eq!(run(all, &go).0, Ok(ears as usize));
+            // Short in the look, and with an ear in the index and the segments too.
+            for short in [10, blocks + 5 * ears, all - EAR_TRY * ears - 1] {
+                let short = short.min(all - 1);
+                let (r, used) = run(short, &go);
+                assert_eq!(r, Err(TessError::Exhausted { limit: short }));
+                assert!(used <= short + EAR_BLOCK as u64, "{used} of {short}");
+            }
+            let halt = Stop::new();
+            halt.set();
+            assert_eq!(run(u64::MAX, &halt), (Err(TessError::from(Stopped)), 0));
+        }
+        // Set in the third block: the look, the index and the segments all go through here.
+        for (a_unit, paid) in [(EAR_BLOCK, 3), (1, 3 * EAR_BLOCK as u64)] {
+            let (halt, mut budget, mut seen) = (Stop::new(), Budget::unlimited(), 0);
+            let r = in_blocks(
+                &vec![(); n],
+                a_unit,
+                &mut budget,
+                &halt,
+                &lost,
+                |first, _, _| {
+                    seen += 1;
+                    if first as usize == 2 * EAR_BLOCK {
+                        halt.set();
+                    }
+                    Ok(())
+                },
+            );
+            assert_eq!(r, Err(TessError::from(Stopped)));
+            assert_eq!((seen, budget.used()), (3, paid));
+        }
     }
 
     /// Triangles over a line of a warped frame, turned over in `uv`: the frame has the long side
