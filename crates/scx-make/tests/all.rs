@@ -63,6 +63,7 @@ mod iso_fill;
 mod issue_kit;
 mod issue_turned;
 mod joined_spline_wall_mesh;
+mod leg_beside_box;
 mod loft;
 mod loft_back;
 mod loft_bulge_box;

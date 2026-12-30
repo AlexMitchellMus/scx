@@ -257,4 +257,5 @@ owed_kinds! {
     RingRodSide = 148, "ring_rod_side", "none", pending;
     RingRodNet = 229, "ring_rod_net", "none", pending;
     SetsTouch = 235, "sets_touch", "none", pending;
+    PassedCorner = 239, "passed_corner", "none", pending;
 }

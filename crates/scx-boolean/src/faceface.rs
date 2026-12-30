@@ -56,7 +56,7 @@ use scx_curve::{Curve, Curve2, CurveError, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
-use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::consts::{MAX_ACCURACY_RATIO, PARALLEL_ANGLE_RAD};
 use scx_num::domain::{ParamDomain, cut_rounding};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -362,6 +362,11 @@ pub(crate) struct FaceFace {
     pub(crate) node_runs: BTreeMap<[FaceId; 2], Vec<NodeRun>>,
     /// The pairs left untraced as one cut made the rims of both ([`crate::Fact::OneCut`]).
     pub(crate) by_cut: Vec<[FaceId; 2]>,
+    /// What a pair owes whose section was not cut at a corner it passes by, where that rests on a search not
+    /// proved to be complete ([`passed_by`]).
+    pub(crate) passed: Vec<(Owed, [FaceId; 2])>,
+    /// Whether a crossing was left out as inside a strip at a corner ([`crate::corner_strip`]).
+    pub(crate) folded: bool,
     /// The operand edges lying on faces of the other, by side, edge, face, start.
     pub(crate) lying: Vec<Lying>,
     /// The coincident pairs.
@@ -10486,6 +10491,7 @@ fn pairs<'o>(
             .zip(&found_here.stated)
             .zip(&found_here.defs)
         {
+            let mut owes = BTreeSet::new();
             let across = sections(
                 ops,
                 &ix,
@@ -10500,7 +10506,7 @@ fn pairs<'o>(
                 (worst, flats.as_ref()),
                 budget,
                 stop,
-                (&mut out.sections, &mut off),
+                (&mut out.sections, &mut off, &mut owes),
                 (&found.spans, &mut beside, spreads, moved),
                 joins,
                 (
@@ -10519,6 +10525,7 @@ fn pairs<'o>(
             if across {
                 out.dropped_across.insert([fa, fb]);
             }
+            out.passed.extend(owes.into_iter().map(|o| (o, [fa, fb])));
             // The open ends made points (`PF1124`): merged points from here on, for this
             // pair's later curves, and the next pass's seeds.
             for end in fresh.drain(..) {
@@ -11986,7 +11993,7 @@ fn sections(
     (acc, flats): (Option<Accuracy>, Option<&Flats>),
     budget: &mut Budget,
     stop: &Stop,
-    (out, off): (&mut Vec<Section>, &mut Vec<OffEdge>),
+    (out, off, owes): (&mut Vec<Section>, &mut Vec<OffEdge>, &mut BTreeSet<Owed>),
     (spans, beside, spreads, moved): (
         &[Span],
         &mut Vec<Span>,
@@ -12177,19 +12184,26 @@ fn sections(
     // A corner the curve passes by is not on it ([`passed_by`]).
     let hits: Vec<(f64, usize)> = cuts.iter().chain(&widened).copied().collect();
     let two = of.map(|o| o.face);
+    let known = match (sampled, stated) {
+        (Some(m), _) => m.mm(),
+        (None, Some(s)) => s.curve.to_surfaces().mm(),
+        (None, None) => 0.0,
+    };
+    let loose = known >= ops.a.resolution().zone().mm() * MAX_ACCURACY_RATIO;
     let mut kept = Vec::with_capacity(oblique.len());
     for cut in oblique {
-        if !passed_by(
+        match passed_by(
             two,
             points,
-            (&c.curve, c.span),
+            (&c.curve, c.span, loose),
             reach,
             cut,
             &hits,
             budget,
             stop,
         )? {
-            kept.push(cut);
+            Some(rests) => owes.extend(rests),
+            None => kept.push(cut),
         }
     }
     let mut oblique = kept;
@@ -15906,8 +15920,12 @@ pub(crate) fn on_edge_from(ops: Operands<'_>, p: &Point, q: &Point) -> bool {
 /// other body's end leaning 0.05, crossed `2e-4` either side (PF3718, `FacesCross`); and a disc's corner
 /// as far past it, whose arc is crossed `2e-4` on and whose chord never is (PF7023). Within the
 /// reach the vertex is where the curve is, and the cut stands; so it does where the meetings
-/// are not proved to be all of them. An edge is asked once and each meeting by its place, so neither
-/// the curve's direction nor other cuts beside a crossing's own change the answer.
+/// are not proved to be all of them, unless the curve is proved more than the reach off that edge at the cut
+/// and the next cut on either side holds it on the edge (PF12521). Then the answer rests on there being no other
+/// meeting, which it owes ([`Owed::PassedCorner`], and what the search owes itself): `None` where the cut stands, the
+/// debts, most often none, where the curve passes. A curve known only `loose`ly, as far as an edge may be recorded or
+/// farther, tells nothing by the reach it keeps from an edge, and its cut stands. An edge is asked once and each
+/// meeting by its place, so neither the curve's direction nor other cuts beside a crossing's own change the answer.
 ///
 /// perf: per oblique cut at a vertex past the reach, one search of the curve's meetings with
 /// each edge of the two faces that ends there.
@@ -15918,19 +15936,25 @@ pub(crate) fn on_edge_from(ops: Operands<'_>, p: &Point, q: &Point) -> bool {
 pub(crate) fn passed_by(
     faces: [Face<'_>; 2],
     points: [&[Point]; 2],
-    (curve, span): (&Curve, Extent1d),
+    (curve, span, loose): (&Curve, Extent1d, bool),
     reach: f64,
     (t, i): (f64, usize),
     hits: &[(f64, usize)],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, BooleanError> {
+) -> Result<Option<BTreeSet<Owed>>, BooleanError> {
     let Some(p) = merged(points, i) else {
-        return Ok(false);
+        return Ok(None);
     };
-    if p.at.distance(curve.point(t)) <= reach + p.gap {
-        return Ok(false);
+    let off = p.at.distance(curve.point(t));
+    if off <= reach {
+        return Ok(None);
     }
+    // Whether the curve comes down to an edge of the point where another cut holds it: within the point's gap only
+    // that says the curve passes by.
+    let mut run = false;
+    // What that rests on.
+    let mut owes: BTreeSet<Owed> = BTreeSet::new();
     // The point of a cut at `at` that lies on the edge `e` of the operand `k`.
     let own = |at: Point3, k: usize, e: EdgeId| {
         hits.iter().any(|&(u, j)| {
@@ -15943,6 +15967,29 @@ pub(crate) fn passed_by(
                             .any(|x| matches!(*x, On::Edge { edge, .. } if edge == e))
                     })
         })
+    };
+    // PF12521: whether the curve, more than the reach off the edge `e` at the cut, comes to `e` where another
+    // cut holds it, with none between the two: a wall's section that leaves the corner a hair over the wall's
+    // bottom edge and comes down to that edge where the other body ends. Cut at the corner too, the section between
+    // the two would be a second edge beside `e`.
+    let comes_down = |e: Edge<'_>, k: usize, budget: &mut Budget| {
+        let side = if k == 0 { Side::A } else { Side::B };
+        let foot = edge_foot(e, side, curve.point(t), reach, budget, stop)?;
+        if foot.is_some_and(|f| f.owed.is_some() || f.distance <= reach) {
+            return Ok::<bool, BooleanError>(false);
+        }
+        let next = [
+            hits.iter()
+                .filter(|h| h.0 < t)
+                .max_by(|g, h| g.0.total_cmp(&h.0)),
+            hits.iter()
+                .filter(|h| h.0 > t)
+                .min_by(|g, h| g.0.total_cmp(&h.0)),
+        ];
+        Ok(next
+            .into_iter()
+            .flatten()
+            .any(|&(u, _)| own(curve.point(u), k, e.id())))
     };
     let mut asked: Vec<(usize, EdgeId)> = Vec::new();
     for (k, (face, on)) in faces.into_iter().zip(&p.on).enumerate() {
@@ -15964,23 +16011,38 @@ pub(crate) fn passed_by(
                 interval,
             } = e.shape()
             else {
-                return Ok(false);
+                return Ok(None);
             };
             let met = match curve.meetings(span, ec, *interval, reach, budget, stop) {
                 Ok(m) if m.proved && m.owed.is_none() => m,
+                Ok(m) if !loose && comes_down(e, k, budget)? => {
+                    run = true;
+                    if !m.proved {
+                        owes.insert(Owed::PassedCorner);
+                    }
+                    owes.extend(m.owed);
+                    m
+                }
                 Err(CurveError::Exhausted(e)) => return Err(BooleanError::of_budget(e)),
                 Err(CurveError::Stopped) => return Err(BooleanError::Cancelled),
-                Ok(_) | Err(_) => return Ok(false),
+                Ok(_) | Err(_) => return Ok(None),
             };
             if !met.meets.iter().all(|m| match *m {
                 Meeting::Point { t: [s, _], .. } => own(curve.point(s), k, e.id()),
-                Meeting::Overlap { .. } => false,
+                // a run beside the edge, up to the cut that holds its end
+                Meeting::Overlap { over: [s, _], .. } => {
+                    !s.contains_value(t, 0.0)
+                        && [s.min(), s.max()]
+                            .into_iter()
+                            .any(|s| own(curve.point(s), k, e.id()))
+                }
             }) {
-                return Ok(false);
+                return Ok(None);
             }
         }
     }
-    Ok(!asked.is_empty())
+    let passes = !asked.is_empty() && (run || off > reach + p.gap);
+    Ok(passes.then_some(owes))
 }
 
 /// Whether `p` and `q` are both on one edge of one side (PF3458).
