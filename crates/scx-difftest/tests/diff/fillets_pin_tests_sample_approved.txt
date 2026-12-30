@@ -308,7 +308,7 @@ pt-30cfa249b56129e0#0 built - pin=built - differs=1e-2
 pt-30d5920bc039d939#0 built - pin=built -
 pt-3101f418dbf52297#0 built - pin=built -
 pt-3152b64c7f2546ee#0 built - pin=built -
-pt-31897917449c8f18#0 unsupported - pin=refused BL16: blend_unrolled NotPlane
+pt-31897917449c8f18#0 built sampled pin=refused owed=RollSections
 pt-31c4c20a57b3abbd#0 built sampled pin=built owed=PinRetry
 pt-31e40e101a61637f#0 built - pin=built -
 pt-32097d1731ad159d#0 built sampled pin=built owed=RibTrace
@@ -758,7 +758,7 @@ pt-716afb5e038a9504#0 built - pin=built -
 pt-717743420a23a6fe#0 built - pin=built -
 pt-7185e676043b4b4c#0 built truth pin=built - differs=1e-5
 pt-71b55bab57ee9eed#0 built - pin=built -
-pt-7250ec28dbb27d98#0 unsupported - pin=refused BL16: blend_unrolled NotPlane
+pt-7250ec28dbb27d98#0 built sampled pin=refused owed=RollSections
 pt-725989e4c834a599#0 built - pin=built -
 pt-72731fcb88060fbd#0 built sampled pin=built owed=TraceAtSeam
 pt-72964747af9b16e3#0 built - pin=built -

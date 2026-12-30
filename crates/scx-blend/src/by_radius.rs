@@ -531,7 +531,7 @@ fn may_read(proofs: Proofs) -> Option<Mark> {
 
 /// Pays for the region of `f`, a net, and reads it, for the reads of its box that look at no budget; of a
 /// closed one also for its uses once more for each side of the box, which [`crate::flat::cover`] may read.
-fn region(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+pub(crate) fn region(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
     stop.check().map_err(|_| InsertError::Stopped)?;
     f.read_region_within(budget, stop).map_err(|e| match e {
         CurveError::Exhausted(e) => InsertError::Exhausted(e),

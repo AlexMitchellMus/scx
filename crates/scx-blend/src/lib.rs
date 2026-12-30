@@ -113,6 +113,7 @@ mod chain;
 mod chamfer_section;
 mod cliff;
 mod closed;
+mod closed_rim;
 mod closed_turn;
 mod common_foot;
 mod cone_flat;
