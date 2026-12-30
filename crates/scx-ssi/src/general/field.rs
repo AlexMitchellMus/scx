@@ -7815,8 +7815,8 @@ pub(super) fn trace_spindles(
 /// ([`FieldRules::drops`]) only where a square is small beside the parts' distance, so what the
 /// larger squares read of it was left as a piece with an open end, and the pair refused there.
 /// A chain not proved so stays as it is.
-// perf: each chain of two spindles' crossing pays for its chords; one on the face's own part is
-// told by its first point.
+// perf: each chain of two spindles' crossing pays to find the vertex it is known best at, a unit for
+// 64 of them; one that place tells to be on the other part pays for its chords.
 fn off_other_part(
     chains: &mut Vec<Chain>,
     d: &super::difference::Difference,
@@ -7825,23 +7825,42 @@ fn off_other_part(
     tol: f64,
     work: &mut Meter<'_>,
 ) -> Result<(), SsiError> {
+    // The points are evaluated, and moved to the form's origin, to the rounding of their size.
+    let round = |pts: &[Point3]| gamma(64) * largest(pts).max(ox.abs()).max(oy.abs()).max(oz.abs());
+    let place = |p: &Point3| [p.x - ox, p.y - oy, p.z - oz];
     let mut kept = Vec::with_capacity(chains.len());
     for c in chains.drain(..) {
+        work.pay(1 + c.verts.len() / 64)?;
+        // The curve passes within each vertex's own bound of it, so the best known one tells its part.
+        let Some(&(uv, by)) = c.verts.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else {
+            kept.push(c);
+            continue;
+        };
+        let p = ns.point(uv);
+        let r = round(&[p]);
+        let known = (place(&p), up(by + r));
+        if !d.passes_other_part(known, tol, r) {
+            kept.push(c);
+            continue;
+        }
         work.pay(c.verts.len())?;
         let at: Vec<Point3> = c.verts.iter().map(|v| ns.point(v.0)).collect();
-        let size = largest(&at).max(ox.abs()).max(oy.abs()).max(oz.abs());
+        let r = round(&at);
         let err = c.verts.iter().fold(0.0_f64, |m, v| m.max(v.1));
-        // The curve is within the sag and the vertices' own distances of the chords, and the
-        // points are evaluated, and moved to the form's origin, to the rounding of their size.
-        let off = up(err + gamma(64) * size);
-        let reach = up(c.sag + off);
-        let y: Vec<[f64; 3]> = at.iter().map(|p| [p.x - ox, p.y - oy, p.z - oz]).collect();
+        // The curve is within the sag and the vertices' own bounds of the chords.
+        let reach = up(c.sag + up(err + r));
+        let y: Vec<[f64; 3]> = at.iter().map(place).collect();
+        // Pieces are linked by place, so two of the two parts could be in one chain: it stays.
+        let own = y.iter().zip(&c.verts).any(|(y, v)| {
+            let e = up(v.1 + r);
+            d.on_field_part(y.map(|x| Ivl::from(x) + Ivl::new(-e, e)))
+        });
         let closing = c.ends.is_none().then(|| y.last().zip(y.first())).flatten();
         let line: Vec<[[f64; 3]; 2]> = (y.iter().zip(y.iter().skip(1)))
             .chain(closing)
             .map(|(p, q)| [*p, *q])
             .collect();
-        if !d.runs_on_other_part(&line, reach, tol, off) {
+        if own || !d.runs_on_other_part(known, &line, reach, tol, r) {
             kept.push(c);
         }
     }

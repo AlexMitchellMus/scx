@@ -786,14 +786,24 @@ fn disc_side(sag: f64, at: f64) -> (Lemon, impl Fn(f64) -> f64) {
 }
 
 /// Two equal discs side by side meet on the plane halfway between them alone, but where the dents at
-/// their poles, as wide as the arcs' centres stand off the axes, come within each other. Their sides are parts of
-/// two spindle tori, and the first crosses the second's other part too, 0.6 from the second's side:
-/// that curve is no part of the answer, on the apple and on the lemon, and the pair was refused for
-/// what the larger squares read of it.
+/// their poles, as wide as the arcs' centres stand off the axes, come within each other. Their sides
+/// are parts of two spindle tori, and the first crosses the second's other part too, from 0.01 to a
+/// few mm from the second's side: that curve is no part of the answer, on the apple and on the
+/// lemon, and the pair was refused for what the larger squares read of it.
 #[test]
 fn two_disc_sides_meet_halfway_alone() {
-    for sag in [0.5, 1.0, 1.36, 1.5, 1.693569, 2.5] {
-        for d in [5.0, 16.9, 20.0, 25.0] {
+    let all = [5.0, 16.9, 20.0, 25.0];
+    // The two parts are 0.01 apart at 1.556632, and the pair is long to trace.
+    for (sag, apart) in [
+        (0.5, &all[..]),
+        (1.0, &all[..]),
+        (1.36, &all[..]),
+        (1.5, &all[..]),
+        (1.556_632, &all[..1]),
+        (1.693_569, &all[..]),
+        (2.5, &all[..]),
+    ] {
+        for &d in apart {
             let ((a, high), (b, _)) = (disc_side(sag, 0.0), disc_side(sag, d));
             if a.2.part == TorusPart::Apple && 2.0 * a.2.major >= d {
                 continue;
@@ -847,18 +857,40 @@ fn a_curve_on_the_other_part_is_told_as_far_as_it_is_off_the_axis() {
             };
             (0..4096).map(|k| [at(k), at(k + 1)]).collect()
         };
-        let told =
-            |line: &[[[f64; 3]; 2]], reach| form.runs_on_other_part(line, reach, 1e-5, 1e-12);
+        let known = |line: &[[[f64; 3]; 2]], reach, by| {
+            form.runs_on_other_part((line[0][0], by), line, reach, 1e-5, 1e-12)
+        };
+        let told = |line: &[[[f64; 3]; 2]], reach| known(line, reach, 1e-6);
         let other = line(-2.0 * ring, 10.0, 14.0);
         assert!(told(&other, 1e-6), "{ring}");
         assert!(!told(&line(0.0, 10.0, 14.0), 1e-6), "{ring}: its own part");
-        assert!(!told(&other, 2.0 * ring), "{ring}: known no better");
+        // The chords may be off the curve by more than would tell the parts apart, short of the axis
+        // (here 4 mm off at the least); the place that tells the part may not.
+        assert!(told(&other, ring), "{ring}: wide chords");
+        assert!(!known(&other, 1e-6, ring), "{ring}: known no better");
         // On to the second's axis, the apex both parts share, and past it.
         let last = [d, 0.0, other[0][0][2]];
         let mut through = other.clone();
         through.push([other[4095][1], last]);
         through.push([last, [d + 1.0, 0.0, last[2]]]);
         assert!(!told(&through, 1e-6), "{ring}: through the axis");
-        assert!(!told(&[], 1e-6));
+        assert!(!form.runs_on_other_part((other[0][0], 1e-6), &[], 1e-6, 1e-5, 1e-12));
+    }
+}
+
+/// A ring that lies inside a pitted ball and crosses the ball's inner part alone has no point on the
+/// ball's side, whether it touches that part at a crossing point, passes it there or stands off it.
+/// The pair was refused for the curves on the inner part.
+#[test]
+fn a_ring_across_the_inner_part_alone_meets_nothing() {
+    let ball = part_of([0.0; 3], Vec3::Z, 12.0, 20.0, TorusPart::Apple);
+    for by in [0.0, 1e-3, -1e-3, 0.5, -0.5] {
+        // Its widest circle, 15 round, comes to the inner part's, 8 round.
+        let ring = part_of([by - 7.0, 0.0, 0.0], Vec3::Y, 3.0, 12.0, TorusPart::Apple);
+        for (a, b) in [(&ring, &ball), (&ball, &ring)] {
+            let (t, _) = cross(a, b, Proofs::Sample).unwrap();
+            assert!(t.branches.is_empty() && t.touches.is_empty(), "{by}");
+            assert!(t.coincident.is_empty(), "{by}");
+        }
     }
 }

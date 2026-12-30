@@ -179729,3 +179729,14 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Its work.** Each use of an edge or a face, each edge at a corner and each pole of the pick or a side stored as a spline is paid for before it is read, and the stop asked; both go on to the caller.
 - sampled: none. retries: none. slow-downs: at an end on a square wall, the wall's edges read once more. splits: none.
 - Tests: `run_on_past_a_step.rs`, `end_rule_run_on.rs`, `insert/ends_widening.rs` (a side of 32,769 poles).
+
+## PF12601 as built (2026-12-30): two discs whose arcs are centred off the axis (issue #3282)
+
+- **Was:** a disc turned from an arc whose centre stands off the axis has a side on a spindle torus. Such a torus has two parts that meet on its axis alone, the one the face is on and an inner or outer one that is no face. Under Sample two such sides are traced as the zeros of the cubic that is the difference of their forms, and it is zero on both parts of the other torus. Squares were cleared of the wrong part's curve only where they were small beside the distance of the two parts. What was left of that curve ended in the open, and the pair was refused: 14 of the issue's 20 rows.
+- **Now** (`off_other_part` in scx-ssi `general/field.rs`, after the pieces are linked): a chain that is proved to run on the other part all the way is left out. Two things are proved. At the vertex whose place is known best, the sign of `S = |w|^2 + R^2 - r^2` is the other part's. Along every chord, widened by all that is not known of the curve's place, the curve keeps off the axis by enough that `S` can't pass through 0 (`Difference::runs_on_other_part`), and `|S|` then keeps it farther than the tolerance from the face's own part.
+- **What stays:** a chain not proved so, one with any vertex proved on the face's own part, and one that comes to the axis, where the two parts meet. A pair with such a loose piece is refused as before. No tolerance is wider.
+- **Near parts:** the uncertainty of a vertex is one along the net. It widens the place, and is not counted again as a distance off the net, for the curve lies on the net. So parts 0.01 apart are told, with vertices known to 4e-4.
+- **Also built now:** a ring inside a pitted ball that crosses the ball's inner part alone. The two have no point in common, and the pair was refused.
+- **Prove** does not come here.
+- sampled: none new; the pair is traced under `Owed::MarchCert` as before. retries: none. slow-downs: each chain of two spindles pays a unit, and one more for every 64 vertices; a chain on the other part pays a unit a vertex.
+- Tests: `general/tests/difference.rs`: `two_disc_sides_meet_halfway_alone`, `a_curve_on_the_other_part_is_told_as_far_as_it_is_off_the_axis`, `a_ring_across_the_inner_part_alone_meets_nothing`.

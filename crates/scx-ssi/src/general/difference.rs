@@ -1017,32 +1017,30 @@ impl Difference {
         self.field.past_part(Vec3::new(y0, y1, y2), d)
     }
 
-    /// Whether a curve of `D`'s zeros on the net side is proved farther than `tol` from the field
-    /// side's part all along, being on its torus's other part. The curve lies within `reach` of the
-    /// chords `line`, each its two ends in the form's frame, one after the other.
+    /// Whether a curve of `D`'s zeros on the net side, `known` to pass within a distance of one place,
+    /// is proved farther than `tol` from the field side's part all along, being on its torus's
+    /// other part. The curve lies within `reach` of the chords `line`, each its two ends in the
+    /// form's frame, one after the other, and on the net to `delta`, a rounding: how well its
+    /// place along the net is known is all in `reach` and in `known`.
     ///
     /// On the curve `|F_B|` is at most some `e`, what the net side stands off its own torus by, so
     /// `S^2 >= 4 R^2 rho^2 - e` there, `rho` the distance from the field side's axis: the two parts
     /// meet on the axis alone. Where `rho` stays above what makes that positive, `S` keeps along the
-    /// whole curve the sign it is proved to have at its first point, however near the two parts are
+    /// whole curve the sign it is proved to have at the known place, however near the two parts are
     /// beside it, and `|S|` bounds the distance from the field side's part as in
-    /// [`Self::by_other_part`]. No box is read for `S` but the first point's.
+    /// [`Self::by_other_part`]. No box is read for `S` but that place's.
     pub(super) fn runs_on_other_part(
         &self,
+        (at, by): ([f64; 3], f64),
         line: &[[[f64; 3]; 2]],
         reach: f64,
         tol: f64,
         delta: f64,
     ) -> bool {
-        let Some([first, _]) = line.first() else {
-            return false;
-        };
-        let about = Ivl::new(-reach, reach);
-        if !reach.is_finite()
-            || !self.by_other_part(first.map(|x| Ivl::from(x) + about), tol, delta)
-        {
+        if line.is_empty() || !reach.is_finite() || !self.passes_other_part((at, by), tol, delta) {
             return false;
         }
+        let about = Ivl::new(-reach, reach);
         let d = Ivl::from(up(tol + up(self.field.off + delta)));
         let two = Ivl::from(2.0);
         let own = Ivl::from(self.net.off) + Ivl::from(delta);
@@ -1059,6 +1057,18 @@ impl Difference {
             let step = ((two * Ivl::from(w.norm().hi) + d) * d).hi;
             least > 0.0 && step.is_finite() && Ivl::from(least).sqrt().lo > step
         })
+    }
+
+    /// Whether the net side within `by` of `at` is proved [by the other part](Self::by_other_part):
+    /// where it is not, no curve through there [runs on that part](Self::runs_on_other_part).
+    pub(super) fn passes_other_part(
+        &self,
+        (at, by): ([f64; 3], f64),
+        tol: f64,
+        delta: f64,
+    ) -> bool {
+        by.is_finite()
+            && self.by_other_part(at.map(|x| Ivl::from(x) + Ivl::new(-by, by)), tol, delta)
     }
 
     /// An upper bound of `|D|` along the cubic of Bezier points `b` (in the coordinates `D` is
