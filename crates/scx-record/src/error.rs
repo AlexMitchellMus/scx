@@ -470,7 +470,7 @@ pub enum WriteCause {
     /// A rational NURBS value whose homogeneous points are neither each point times its
     /// weight, rounded, nor whose points each homogeneous point over its weight, rounded:
     /// neither record form rebuilds it to the bit.
-    /// [`ErrorKind::Defect`]: no constructor or edit builds one.
+    /// [`ErrorKind::Defect`]: no constructor builds one, an edit can.
     MixedRational {
         /// The record ([`Tag::RECORD`](crate::Tag::RECORD) of its kind).
         record: &'static str,

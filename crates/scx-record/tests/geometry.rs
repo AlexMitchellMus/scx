@@ -1492,8 +1492,8 @@ fn the_halves_of_a_cut_beside_a_pole_are_saved_with_one_curve() {
 
 #[test]
 fn a_value_no_constructor_builds_is_not_written() {
-    // Every edit keeps one relation between `P` and `w P`; a mixed value cannot be built
-    // through the public API, so the write refusal is checked by its cause's kind only.
+    // No constructor builds a value whose `P` and `w P` keep neither relation. A scale by a factor
+    // that rounds can, so the refusal stays; only its cause's name is checked here.
     let cause = WriteCause::MixedRational { record: "nurbs" };
     assert_eq!(cause.name(), "mixed_rational");
 }

@@ -26,7 +26,8 @@
 //!   `P` is its `w P` over its weight, rounded. A homogeneous record whose points would
 //!   also pass the first test is refused ([`ReadCause::NonCanonical`]), so each value has
 //!   one spelling; a value that passes neither is not written
-//!   ([`WriteCause::MixedRational`]): no constructor or edit builds one.
+//!   ([`WriteCause::MixedRational`]). No constructor builds one, but an edit can: a scale by a
+//!   factor that rounds, 0.75 for one.
 
 use std::borrow::Cow;
 use std::sync::Arc;

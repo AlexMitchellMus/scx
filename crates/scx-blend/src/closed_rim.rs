@@ -96,7 +96,8 @@ fn reach(ask: &BlendAsk) -> Option<f64> {
                 return None;
             }
         }
-        Size::Law(_) => return None,
+        // a circle touched is read as its ball before a rim is looked at (`crate::touching`)
+        Size::Law(_) | Size::Touches(_) => return None,
     };
     (far.is_finite() && far > 0.0).then_some(far)
 }
