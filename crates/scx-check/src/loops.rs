@@ -1920,9 +1920,9 @@ impl<'a, 'b> Pair<'a, 'b> {
         // between them are: so each two neighbours are asked as well.
         if marks.len() > 2 {
             marks.sort_by(|x, y| x.0.total_cmp(&y.0));
-            spans.extend(marks.windows(2).map(|w| along_a(w[0], w[1])));
+            spans.extend(marks.array_windows().map(|&[p, q]| along_a(p, q)));
             marks.sort_by(|x, y| x.1.total_cmp(&y.1));
-            spans.extend(marks.windows(2).map(|w| along_b(w[0], w[1])));
+            spans.extend(marks.array_windows().map(|&[p, q]| along_b(p, q)));
         }
         for (on, other, (lo, hi), (from, to), shared) in spans {
             if let Some((length, gap, untold)) = self.run_along(on, other, lo, hi, budget, stop)? {
