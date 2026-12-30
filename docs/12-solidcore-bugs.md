@@ -10726,3 +10726,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6589c047a1, read, not run): the voids are left out and the outer shell is written as the solid.
 - scx: the solid is refused by the name of the void's first face that was not read, and a file's other solids are read. Every void listed is read.
 - Row: PF11869. Evidence: scx-iges `tests/iges.rs`, `a_solid_is_not_read_without_its_void`, `a_solid_left_out_for_its_void_leaves_the_others`, `the_last_of_many_voids_is_read_too`.
+
+### `rounded-slot-in-a-ball-not-moved`
+
+**A slot through a ball or a round post, all its edges rounded, can't be shelled past its rounds, and its faces can't be moved.**
+- Input: a ball of radius 18, or a post of radius 18 and height 36 along z, both about the origin; less a slot 9 wide with its floor at z = 6, right through along y; its edges with the body rounded by 0.75.
+- Truth: the slot made at its new size and rounded then. The slot's faces out into the opening by 0.5: 22220.434167 (ball), 33338.614387 (post); a wall of 1.5: 6180.148985 (ball), 9194.952583 (post).
+- solidcore (pin 42939542c5, run with every fix on): the moves are refused `BlendsNotFollowed` ("mitred blends on a moved face could not be taken off together"), the wall of 1.5 `Collapses`, a wall of 0.5 on the ball `NotManifoldSolid`. The same slot through a block of 36 builds in all of them.
+- scx (PF12378): builds the ball and the post as the block, Full clean.
+- Row: none. Evidence: scx-offset `tests/rounded_slot.rs`.

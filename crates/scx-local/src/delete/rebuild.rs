@@ -10,7 +10,12 @@
 //! deleted face `g` (consecutive uses on one face are one run). Each such `g` must carry runs of
 //! exactly two neighbours, `n` and `m` (an edge round between them); `n` and `m` then meet on
 //! one new edge, and consecutive runs with the same `n` and `m` are one. A deleted face that
-//! carries no run (a ball corner between three rounds) only goes. Each junction of two runs
+//! carries no run (a ball corner between three rounds) only goes, and so does one that carries a
+//! single run between two rounds' runs on the same neighbour (the turn two rounds make round an
+//! edge standing on the face they share, a slot's floor and wall rounded against the block's
+//! end): its run closes to their junction. A round that runs on past such an edge over the next
+//! neighbour, to the round it meets there, carries a third run on it, which goes with that round's
+//! ([`join_ends`]). Each junction of two runs
 //! becomes a vertex, named by its three faces:
 //! - two runs of one neighbour `n`, with `m_1` and `m_2` across them: a new vertex, the point
 //!   of the three planes, solved in closed form and refused where they are near parallel; where
@@ -22,6 +27,10 @@
 //! - runs of two neighbours `n_1` and `n_2` joined by a kept edge (the spoke), the same
 //!   neighbour `m` across both: the spoke's end, moved to where the spoke's curve crosses `m`,
 //!   the spoke run on to it.
+//!
+//! A chain of rounds that stops on a face at each end (a slot's edges rounded but for the one along
+//! its far wall) closes too: the face it stops on loses that run, and the two edges that came to the
+//! round's end there run on to one point, where the chain's new edge ends ([`take_stops`]).
 //!
 //! A new edge between two planes is the line between its ends. Any other pair meets on the
 //! piece of their section through both ends, the arc of it whose middle is nearest the old
@@ -36,11 +45,11 @@
 //! chord runs the way of the old run's, so a round wider than its face (planes whose meets
 //! cross over) is refused as [`DeleteRefusal::GapDoesNotClose`].
 //!
-//! **Not built.** A deleted face with runs of one or of more than two neighbours, a junction
+//! **Not built.** A deleted face with runs of more than two neighbours, or of one that is no turn, a junction
 //! between two neighbours with no single spoke or with different faces across, a neighbour on a
 //! surface neither analytic nor NURBS (a procedural one not exactly its net): `None`, and the
 //! caller keeps its refusal. A whole loop that is a hole (a face's hole loop lost to its rim's rounds) is
-//! `None` too, decided on shape: the band closure (`banded`, the rim's rounds between that
+//! `None` too but where two of the rounds turn a corner in a patch or one runs on past it, decided on shape: the band closure (`banded`, the rim's rounds between that
 //! loop and the hole's walls) closes it, for holes of lines, arcs and splines alike, to the
 //! pin's cavities (offset-drop-6). A NURBS neighbour meets the others by section and its
 //! crossings, as an analytic one does (PF1943: a spline prism rounded on every edge, shelled
@@ -56,13 +65,16 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::{
     Bound, DeleteRefusal, DeleteUnsupported, Ins, NewLoop, NoClosure, Plan, Reach, arc,
     edge_middle, gap_box, gap_face, nth, planned_reach, span_of,
 };
+use crate::blend::is_rail;
 use crate::error::{LocalDefect, LocalError};
+use crate::motion::TANGENT_ANGLE;
 use crate::replace::{NewCurve, Work, absent};
 
 /// One run of a cycle: the neighbour `n` and its loop, the neighbour `m` across, the run's
@@ -76,6 +88,11 @@ struct Run {
     to: VertexId,
     pos: Vec<usize>,
     edge: EdgeId,
+    /// The uses on this run of deleted faces other than its own, at a corner ([`shape`]): a turn's,
+    /// or the end of the round it meets there. They go with it.
+    beside: Vec<usize>,
+    /// The old vertices between those and its own, and whether each is at `from`.
+    inner: Vec<(VertexId, bool)>,
 }
 
 /// A junction's three faces, sorted.
@@ -90,8 +107,8 @@ type Key = (Triple, usize);
 /// A new edge by its two faces and its two junctions, each pair sorted.
 type EdgeKey = ((FaceId, FaceId), Key, Key);
 
-/// A new edge as first read: its index, and the junctions at its two ends.
-type Seen = (usize, Key, Key);
+/// A new edge as first read: its index, or its pieces' where seams cut it, the way it runs, and the junctions at its two ends.
+type Seen = (Vec<usize>, Key, Key);
 
 fn triple(a: FaceId, b: FaceId, c: FaceId) -> Triple {
     let mut t = [a, b, c];
@@ -104,14 +121,19 @@ fn triple(a: FaceId, b: FaceId, c: FaceId) -> Triple {
 /// floor round's ring inside a shelled box, whose one box holds the box's outer upright
 /// rounds), else one box over them all. Each neighbour grows to its new edges and over its
 /// spokes' added parts, held to `limits` ([`planned_reach`]).
+///
+/// Without `last` it takes the plain shapes alone: every deleted face between two neighbours, no three faces
+/// met twice, no neighbour's seam on a rail, no whole loop a hole. The others (a corner's patch, a round that
+/// runs on past its corner, a chain that stops) are `None` then, as the closures after this one build some
+/// of them; the caller asks again with `last` where none does.
 pub(super) fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     cycles: &[Vec<Bound>],
-    limits: &BTreeMap<FaceId, Length>,
+    (limits, last): (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
 ) -> Result<Option<Reach>, LocalError> {
-    let Some(shape) = shape(work, faces, cycles, plan)? else {
+    let Some(shape) = shape(work, faces, cycles, last, plan)? else {
         return Ok(None);
     };
     let cover = build(work, faces, cycles, &shape, limits, plan)?;
@@ -134,7 +156,7 @@ struct Cover {
     /// Each junction's old vertices, with the point the junction becomes and the new edges
     /// that end there.
     at: BTreeMap<VertexId, (Point3, BTreeSet<usize>)>,
-    /// Whether some old vertex became two points.
+    /// Whether some old vertex became two points, or the pieces are not shown for another reason.
     torn: bool,
 }
 
@@ -318,14 +340,46 @@ fn spoke_change(
 struct Shape {
     rings: Vec<(bool, Vec<Run>)>,
     planes: BTreeMap<FaceId, (Vec3, f64)>,
-    spokes: BTreeMap<Triple, SpokeEnd>,
+    spokes: BTreeMap<Triple, Vec<SpokeEnd>>,
+    /// The seams of a neighbour that end on a round's rail, by the round's two neighbours.
+    seams: Vec<Seam>,
+    folds: BTreeMap<VertexId, Fold>,
+    /// The whole loops that are holes of their face.
+    holes: BTreeSet<(FaceId, usize)>,
 }
 
-/// The shape test: topology and surface kinds only, no geometry built.
+/// A neighbour's own seam that ends on a round's rail: the round's two neighbours, the seam's end, and
+/// the use past it on that rail.
+struct Seam {
+    pair: (FaceId, FaceId),
+    end: SpokeEnd,
+    past: (FaceId, usize, usize),
+}
+
+/// Where a chain of rounds stops on a face: the uses of its loop along the last round, and their two
+/// ends, the way out.
+struct Stop {
+    face: FaceId,
+    lp: usize,
+    pos: Vec<usize>,
+    ends: [VertexId; 2],
+}
+
+/// The end of a chain: its two faces' edge ends on the stop's face, where the stop's two spokes meet.
+/// The first is a spoke as any other; `other` is the second, its vertex merged into the first's.
+struct Fold {
+    stop: Stop,
+    t: Triple,
+    other: SpokeEnd,
+}
+
+/// The shape test: topology and surface kinds, no geometry built. Where a deleted face has more than two
+/// neighbours, whether each of its runs goes along it is read too ([`along`]).
 fn shape(
-    work: &Work<'_, '_>,
+    work: &mut Work<'_, '_>,
     faces: &[FaceId],
     cycles: &[Vec<Bound>],
+    last: bool,
     plan: &Plan,
 ) -> Result<Option<Shape>, LocalError> {
     let body = work.body;
@@ -333,6 +387,9 @@ fn shape(
     let mut planes: BTreeMap<FaceId, (Vec3, f64)> = BTreeMap::new();
     // Each cycle's runs by deleted face, the way out.
     let mut by_gap: Vec<(bool, Vec<(Run, FaceId)>)> = Vec::new();
+    // Whether a whole loop is a hole: for the band ([`super::banded`]), unless the rounds meet at a corner
+    // no band closes.
+    let mut holes: BTreeSet<(FaceId, usize)> = BTreeSet::new();
     for c in cycles {
         let b0 = *nth(c, 0)?;
         let rec0 = body
@@ -351,7 +408,10 @@ fn shape(
             let lp = rec0.loops.get(b0.lp).ok_or(LocalDefect::Boundary)?;
             let alone = FaceRecord::new(rec0.surface.clone(), rec0.sides, vec![lp.clone()]);
             if alone.is_bounded_region() != Some(true) {
-                return Ok(None);
+                if !last {
+                    return Ok(None);
+                }
+                holes.insert((b0.face, b0.lp));
             }
         }
         let mut runs: Vec<(Run, FaceId)> = Vec::new();
@@ -400,6 +460,8 @@ fn shape(
                         to: b.to,
                         pos: vec![b.pos],
                         edge,
+                        beside: Vec::new(),
+                        inner: Vec::new(),
                     },
                     g,
                 )),
@@ -409,20 +471,59 @@ fn shape(
         by_gap.push((whole, runs));
     }
     // Each deleted face's neighbours: exactly two.
-    let mut on: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
-    for (_, runs) in &by_gap {
-        for (r, g) in runs {
+    let neighbours = |by_gap: &[(bool, Vec<(Run, FaceId)>)]| {
+        let mut on: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
+        for (r, g) in by_gap.iter().flat_map(|(_, runs)| runs) {
             on.entry(*g).or_default().insert(r.n);
         }
+        on
+    };
+    let mut on = neighbours(&by_gap);
+    if !last && on.values().any(|s| s.len() != 2) {
+        return Ok(None);
     }
-    if on.values().any(|s| s.len() != 2) {
+    let mut stops: Vec<Stop> = Vec::new();
+    let mut joined = false;
+    if on.values().any(|s| s.len() > 2) {
+        // The runs across a round's end, not along it: of one that carries more than two.
+        let mut across: BTreeSet<EdgeId> = BTreeSet::new();
+        for (r, g) in by_gap.iter().flat_map(|(_, runs)| runs) {
+            if on.get(g).is_some_and(|s| s.len() > 2) && !along(work, r, *g)? {
+                across.insert(r.edge);
+            }
+        }
+        for (_, runs) in &mut by_gap {
+            take_stops(runs, &across, &mut stops);
+            joined |= join_ends(runs, &across);
+        }
+        on = neighbours(&by_gap);
+    }
+    // A patch where two rounds turn a corner of the face they both roll on carries one run, on
+    // that face, between theirs: it closes to the corner.
+    let mut turns: BTreeSet<FaceId> = BTreeSet::new();
+    for (g, _) in on.iter().filter(|(_, s)| s.len() != 2) {
+        if !turned_at(&by_gap, *g, &on) {
+            return Ok(None);
+        }
+        turns.insert(*g);
+    }
+    if !holes.is_empty() && turns.is_empty() && !joined {
         return Ok(None);
     }
     // Then by neighbour across.
     let mut rings: Vec<(bool, Vec<Run>)> = Vec::new();
-    for (whole, runs) in by_gap {
+    for (whole, mut runs) in by_gap {
+        // A turn's uses go with the run before it, so a cycle starts on a round's run.
+        if let Some(start) = runs.iter().position(|(_, g)| !turns.contains(g)) {
+            runs.rotate_left(start);
+        }
         let mut out: Vec<Run> = Vec::new();
         for (mut r, g) in runs {
+            if turns.contains(&g) {
+                let before = out.last_mut().ok_or(LocalDefect::Boundary)?;
+                before.beside.extend(r.pos);
+                continue;
+            }
             r.m = on
                 .get(&g)
                 .and_then(|s| s.iter().copied().find(|&x| x != r.n))
@@ -431,6 +532,8 @@ fn shape(
                 Some(o) if o.n == r.n && o.m == r.m => {
                     o.to = r.to;
                     o.pos.extend(r.pos);
+                    o.beside.extend(r.beside);
+                    o.inner.extend(r.inner);
                 }
                 _ => out.push(r),
             }
@@ -447,8 +550,9 @@ fn shape(
         rings.push((whole, out));
     }
     // The junctions: three planes, or a spoke's end with one face across both runs.
-    let mut spokes: BTreeMap<Triple, SpokeEnd> = BTreeMap::new();
+    let mut spokes: BTreeMap<Triple, Vec<SpokeEnd>> = BTreeMap::new();
     let mut ends: BTreeSet<VertexId> = BTreeSet::new();
+    let mut folds: BTreeMap<VertexId, Fold> = BTreeMap::new();
     for (_, runs) in &rings {
         let k = runs.len();
         for i in 0..k {
@@ -459,32 +563,78 @@ fn shape(
                 }
                 continue;
             }
-            if a.m != b.m || a.to != b.from {
+            // A chain's end: both runs are of its last round, whose stop is out ([`take_stops`]).
+            if a.to != b.from {
+                let Some(stop) = stops.iter().position(|s| s.ends == [a.to, b.from]) else {
+                    return Ok(None);
+                };
+                let stop = stops.swap_remove(stop);
+                if a.m != b.n || b.m != a.n {
+                    return Ok(None);
+                }
+                let (Some(s1), Some(s2)) = (
+                    spoke(work, &gone, a.to, [a.n, stop.face])?,
+                    spoke(work, &gone, b.from, [b.n, stop.face])?,
+                ) else {
+                    return Ok(None);
+                };
+                let t = triple(a.n, b.n, stop.face);
+                if !ends.insert(a.to) || !ends.insert(b.from) {
+                    return Ok(None);
+                }
+                spokes.entry(t).or_default().push((a.to, s1, b.n));
+                let other = (b.from, s2, a.n);
+                folds.insert(a.to, Fold { stop, t, other });
+                continue;
+            }
+            if a.m != b.m {
                 return Ok(None);
             }
-            let v = body.vertex(a.to).ok_or_else(|| absent(a.to.into()))?;
-            let off: Vec<EdgeId> = v
-                .edges()
-                .filter(|e| !e.fins().any(|f| gone.contains(&f.face)))
-                .map(scx_brep::Edge::id)
-                .collect();
-            let [s] = off[..] else {
+            let Some(s) = spoke(work, &gone, a.to, [a.n, b.n])? else {
                 return Ok(None);
             };
-            let fins = work.fins(s)?;
-            if !(fins == [a.n, b.n] || fins == [b.n, a.n]) || !ends.insert(a.to) {
+            if !ends.insert(a.to) {
                 return Ok(None);
             }
-            let e = body.edge(s).ok_or_else(|| absent(s.into()))?;
-            if !matches!(e.geometry().shape, EdgeShape::Curve { .. }) {
+            // (a slot in a ball: its floor and a wall meet the ball at both ends)
+            let at = spokes.entry(triple(a.n, b.n, a.m)).or_default();
+            at.push((a.to, s, a.m));
+            if !last && at.len() > 1 {
                 return Ok(None);
             }
-            if spokes
-                .insert(triple(a.n, b.n, a.m), (a.to, s, a.m))
-                .is_some()
-            {
+        }
+    }
+    // One cycle closes here only as a chain that stops at both ends; a stop no junction took is of
+    // another shape.
+    if !stops.is_empty() || (cycles.len() == 1 && folds.is_empty()) {
+        return Ok(None);
+    }
+    // A neighbour's own seam that ends on a rail is cut in there again on the new edge.
+    let mut seams = Vec::new();
+    for c in cycles {
+        for (a, b) in c.iter().zip(c.iter().cycle().skip(1)) {
+            if a.face != b.face || a.to != b.from {
+                continue;
+            }
+            let Some(s) = spoke(work, &gone, a.to, [a.face; 2])? else {
+                continue;
+            };
+            if !last {
                 return Ok(None);
             }
+            let g = gap_face(body, &gone, *a)?;
+            let m = on
+                .get(&g)
+                .filter(|_| gap_face(body, &gone, *b).is_ok_and(|x| x == g))
+                .and_then(|n| n.iter().copied().find(|&x| x != a.face));
+            let Some(m) = m else {
+                return Ok(None);
+            };
+            seams.push(Seam {
+                pair: (a.face.min(m), a.face.max(m)),
+                end: (a.to, s, m),
+                past: (b.face, b.lp, b.pos),
+            });
         }
     }
     // Every other junction is two runs of one neighbour: the meet of the neighbour and the
@@ -495,7 +645,158 @@ fn shape(
         rings,
         planes,
         spokes,
+        seams,
+        folds,
+        holes,
     }))
+}
+
+/// The one edge at `v` clear of the gap, a curve between the faces `of`.
+fn spoke(
+    work: &Work<'_, '_>,
+    gone: &BTreeSet<FaceId>,
+    v: VertexId,
+    of: [FaceId; 2],
+) -> Result<Option<EdgeId>, LocalError> {
+    let body = work.body;
+    let off: Vec<EdgeId> = body
+        .vertex(v)
+        .ok_or_else(|| absent(v.into()))?
+        .edges()
+        .filter(|e| !e.fins().any(|f| gone.contains(&f.face)))
+        .map(scx_brep::Edge::id)
+        .collect();
+    let [s] = off[..] else {
+        return Ok(None);
+    };
+    let fins = work.fins(s)?;
+    let e = body.edge(s).ok_or_else(|| absent(s.into()))?;
+    let curve = matches!(e.geometry().shape, EdgeShape::Curve { .. });
+    Ok((curve && (fins == of || fins == [of[1], of[0]])).then_some(s))
+}
+
+/// Takes the runs a chain of rounds stops on out of a cycle: a run on the face the last round ends at,
+/// between that round's two own.
+fn take_stops(runs: &mut Vec<(Run, FaceId)>, across: &BTreeSet<EdgeId>, stops: &mut Vec<Stop>) {
+    let mut i = 0;
+    while i < runs.len() {
+        let k = runs.len();
+        let (Some((own, g)), Some((a, ga)), Some((b, gb))) = (
+            runs.get(i),
+            runs.get((i + k - 1) % k),
+            runs.get((i + 1) % k),
+        ) else {
+            return;
+        };
+        let last = ga == g && gb == g && a.n != b.n && a.n != own.n && b.n != own.n;
+        if k < 4 || !last || !across.contains(&own.edge) {
+            i += 1;
+            continue;
+        }
+        stops.push(Stop {
+            face: own.n,
+            lp: own.lp,
+            pos: own.pos.clone(),
+            ends: [own.from, own.to],
+        });
+        runs.remove(i);
+    }
+}
+
+/// Where two rounds do not come to the edge they turn at together, the one runs on past it over the
+/// next neighbour until it meets the other: a slot's wall and floor rounded against a ball. It
+/// then carries a third run, on that neighbour, between its own run and the other round's there.
+/// That run, one of those `across` a round, goes with the other round's, which so reaches the edge
+/// between the two neighbours. Whether any did.
+fn join_ends(runs: &mut Vec<(Run, FaceId)>, across: &BTreeSet<EdgeId>) -> bool {
+    let mut any = false;
+    let mut i = 0;
+    while i < runs.len() {
+        let k = runs.len();
+        let at = |j: usize| runs.get(j % k).map(|(r, g)| (r.n, *g, r.edge));
+        let (Some(own), Some(before), Some(after)) = (at(i), at(i + k - 1), at(i + 1)) else {
+            break;
+        };
+        let third = k > 3 && across.contains(&own.2);
+        // own run on one side, the other round's on this neighbour on the other
+        let past = |a: (FaceId, FaceId, EdgeId), b: (FaceId, FaceId, EdgeId)| {
+            third && a.1 == own.1 && a.0 != own.0 && b.0 == own.0 && b.1 != own.1
+        };
+        let (to_next, to_last) = (past(before, after), past(after, before));
+        if to_next == to_last {
+            i += 1;
+            continue;
+        }
+        any = true;
+        let (gone, _) = runs.remove(i);
+        let k = runs.len();
+        let j = if to_next { i % k } else { (i + k - 1) % k };
+        if let Some((r, _)) = runs.get_mut(j) {
+            r.inner.push(if to_next {
+                (std::mem::replace(&mut r.from, gone.from), true)
+            } else {
+                (std::mem::replace(&mut r.to, gone.to), false)
+            });
+            r.beside.extend(gone.pos);
+        }
+    }
+    any
+}
+
+/// Whether run `r` goes along the round `g`, as its rails do, and not across its end: told by its curve on
+/// a cylinder or a torus ([`is_rail`]); on any other surface by the two faces' normals at its middle, within
+/// the angle a rail is tangent to ([`TANGENT_ANGLE`]).
+fn along(work: &mut Work<'_, '_>, r: &Run, g: FaceId) -> Result<bool, LocalError> {
+    let edge = work
+        .body
+        .edge(r.edge)
+        .ok_or_else(|| absent(r.edge.into()))?;
+    let round = work.body.face(g).ok_or_else(|| absent(g.into()))?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(false);
+    };
+    if matches!(round.surface(), Surface::Cylinder(_) | Surface::Torus(_)) {
+        return Ok(is_rail(round.surface(), curve, work.tol));
+    }
+    let middle = curve.point(interval.mid());
+    let mut normals = Vec::with_capacity(2);
+    for f in [g, r.n] {
+        let surface = work.surface_of(f)?.clone();
+        let (uv, _) = work.foot(&surface, middle)?;
+        normals.push(surface.normal(uv, [Approach::Above; 2]));
+    }
+    let [Some(a), Some(b)] = normals[..] else {
+        return Ok(false);
+    };
+    Ok(a.as_vec().cross(b.as_vec()).length() <= TANGENT_ANGLE)
+}
+
+/// Whether the deleted face `g` is a turn: it carries one run in all, and the runs either side of
+/// that one are its neighbour's too, each along a round (a deleted face with runs of two
+/// neighbours, `on`) to another neighbour across.
+fn turned_at(
+    by_gap: &[(bool, Vec<(Run, FaceId)>)],
+    g: FaceId,
+    on: &BTreeMap<FaceId, BTreeSet<FaceId>>,
+) -> bool {
+    let mut at = by_gap.iter().flat_map(|(_, runs)| {
+        let on_g = runs.iter().enumerate().filter(move |(_, r)| r.1 == g);
+        on_g.map(move |(i, _)| (runs, i))
+    });
+    let (Some((runs, i)), None) = (at.next(), at.next()) else {
+        return false;
+    };
+    let k = runs.len();
+    let beside = |j: usize| runs.get(j % k);
+    let (Some(own), Some(a), Some(b)) = (beside(i), beside(i + k - 1), beside(i + 1)) else {
+        return false;
+    };
+    let round = |r: &(Run, FaceId)| {
+        let two = on.get(&r.1).filter(|s| s.len() == 2)?;
+        two.iter().copied().find(|&f| f != r.0.n)
+    };
+    let same = [a, b].iter().all(|r| r.0.n == own.0.n);
+    same && matches!((round(a), round(b)), (Some(x), Some(y)) if x != y)
 }
 
 /// Joins a cycle's last run onto its first where `same` says they are one.
@@ -525,6 +826,8 @@ impl Joined for Run {
         pos.append(&mut self.pos);
         self.pos = pos;
         self.edge = before.edge;
+        self.beside.extend(before.beside);
+        self.inner.extend(before.inner);
     }
 }
 
@@ -558,7 +861,8 @@ fn build(
     let corners = work.work_box(&BTreeSet::new())?;
     // The spokes' ends, moved to where each spoke crosses the face across.
     let mut moved: BTreeMap<VertexId, Point3> = BTreeMap::new();
-    for &(v, s, m) in shape.spokes.values() {
+    let seams = shape.seams.iter().map(|x| &x.end);
+    for &(v, s, m) in shape.spokes.values().flatten().chain(seams) {
         let EdgeShape::Curve { curve, .. } = &body
             .edge(s)
             .ok_or_else(|| absent(s.into()))?
@@ -573,6 +877,26 @@ fn build(
             .ok_or_else(|| refuse(NoClosure::NoMeet))?;
         moved.insert(v, p);
     }
+    // A chain's end: its second spoke comes to the same point, or the three faces have no corner.
+    let mut folded: BTreeMap<VertexId, Point3> = BTreeMap::new();
+    for (first, fold) in &shape.folds {
+        let (v, s, m) = fold.other;
+        let to = *moved.get(first).ok_or(LocalDefect::Boundary)?;
+        let EdgeShape::Curve { curve, .. } = &body
+            .edge(s)
+            .ok_or_else(|| absent(s.into()))?
+            .geometry()
+            .shape
+        else {
+            return Err(absent(s.into()));
+        };
+        let surf = work.surface_of(m)?.exact().into_owned();
+        let p = work.hit(curve, &surf, point(v)?, &corners)?;
+        if p.is_none_or(|p| p.distance(to) > tol) {
+            return Err(refuse(NoClosure::NoMeet));
+        }
+        folded.insert(v, to);
+    }
     let plane = |f: FaceId| shape.planes.get(&f).copied().ok_or(LocalDefect::Boundary);
     // Each junction's point and key. Three planes meet in one point, solved in closed form; a
     // spoke's end is where it was moved to; two planes and an analytic face meet where the
@@ -582,6 +906,8 @@ fn build(
     // both ends of its flat), so a junction is named by its three faces and by which of their
     // points it is: the points of one triple within the tolerance are one.
     let mut points: BTreeMap<Triple, Vec<Point3>> = BTreeMap::new();
+    // The spokes' ends among them.
+    let mut kept: BTreeMap<Key, VertexId> = BTreeMap::new();
     let mut keys: Vec<Vec<Key>> = Vec::with_capacity(shape.rings.len());
     for (_, runs) in &shape.rings {
         let k = runs.len();
@@ -590,11 +916,26 @@ fn build(
             let (a, b) = (nth(runs, i)?, nth(runs, (i + 1) % k)?);
             let t = if a.n == b.n {
                 triple(a.n, a.m, b.m)
+            } else if let Some(fold) = shape.folds.get(&a.to) {
+                fold.t
             } else {
                 triple(a.n, b.n, a.m)
             };
-            let p = if let Some((v, ..)) = shape.spokes.get(&t) {
-                moved.get(v).copied().ok_or(LocalDefect::Boundary)?
+            let mut spoked = None;
+            let p = if let Some(ends) = shape.spokes.get(&t) {
+                // Its own, or for a junction beside it the nearest.
+                let old = point(a.to)?;
+                let mut best: Option<(f64, VertexId, Point3)> = None;
+                for (v, ..) in ends {
+                    let q = moved.get(v).copied().ok_or(LocalDefect::Boundary)?;
+                    let off = if *v == a.to { -1.0 } else { q.distance(old) };
+                    if best.is_none_or(|b| off < b.0) {
+                        best = Some((off, *v, q));
+                    }
+                }
+                let (_, v, q) = best.ok_or(LocalDefect::Boundary)?;
+                spoked = Some(v);
+                q
             } else if t.iter().filter(|f| shape.planes.contains_key(f)).count() < 2 {
                 // Fewer than two planes: the run's own meet (`n` with the face across it),
                 // the piece through the old junction, where it crosses the next run's face.
@@ -637,6 +978,9 @@ fn build(
                 seen.push(p);
                 seen.len() - 1
             };
+            if let Some(v) = spoked {
+                kept.insert((t, which), v);
+            }
             ring.push((t, which));
         }
         keys.push(ring);
@@ -658,9 +1002,11 @@ fn build(
     // Each new edge's cover, by its index in `made`, and where each junction goes ([`Cover`]).
     let mut strips: Vec<Strip> = Vec::new();
     let mut goes: BTreeMap<VertexId, (Point3, BTreeSet<usize>)> = BTreeMap::new();
-    let mut torn = false;
+    // (or a chain stops on a face that is no plane, whose part there is in no piece's box)
+    let mut torn = !shape.seams.is_empty()
+        || (shape.folds.values()).any(|f| !shape.planes.contains_key(&f.stop.face));
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
-    let mut uses: Vec<Vec<(usize, Sense)>> = Vec::new();
+    let mut uses: Vec<Vec<Vec<(usize, Sense)>>> = Vec::new();
     for ((_, runs), ks) in shape.rings.iter().zip(&keys) {
         let k = runs.len();
         let mut ring = Vec::with_capacity(k);
@@ -677,7 +1023,6 @@ fn build(
                     if (p1 - p0).length() <= tol || (p1 - p0).dot(b - a) <= 0.0 {
                         return Err(refuse(NoClosure::NoMeet));
                     }
-                    let idx = made.len();
                     let (curve, ivl) = if shape.planes.contains_key(&r.n)
                         && shape.planes.contains_key(&r.m)
                     {
@@ -694,63 +1039,101 @@ fn build(
                             .ok_or_else(|| refuse(NoClosure::NoMeet))?;
                         (c, ivl)
                     };
-                    let mut ends = [first, first];
-                    for (slot, (t, p)) in [(t0, p0), (t1, p1)].into_iter().enumerate() {
-                        match shape.spokes.get(&t.0) {
-                            Some(&(v, ..)) => {
-                                if let Some(e) = ends.get_mut(slot) {
-                                    *e = v;
-                                }
-                            }
-                            None => fresh
-                                .entry(t)
-                                .or_insert_with(|| (p, Vec::new()))
-                                .1
-                                .push((base + idx, slot)),
+                    let mut stops: Vec<(f64, VertexId, Point3)> = Vec::new();
+                    for (v, ..) in shape
+                        .seams
+                        .iter()
+                        .filter(|x| x.pair == pair)
+                        .map(|x| &x.end)
+                    {
+                        let p = moved.get(v).copied().ok_or(LocalDefect::Boundary)?;
+                        if let Some(t) = within(work, (&curve, ivl), [p0, p1], p)? {
+                            stops.push((t, *v, p));
                         }
                     }
-                    strips.push(Strip {
-                        cover: work.held.curve(&curve, ivl.min(), ivl.max())?,
-                        over: BTreeSet::new(),
-                        between: [r.n, r.m],
-                    });
-                    made.push((curve, ivl, ends, p0, p1));
-                    edges.insert(key, (idx, t0, t1));
+                    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let mut idxs = Vec::with_capacity(stops.len() + 1);
+                    let (mut from, mut p) = (ivl.min(), p0);
+                    let mut start = first;
+                    for k in 0..=stops.len() {
+                        let idx = made.len();
+                        let (to, q, end) = stops
+                            .get(k)
+                            .map_or_else(|| (ivl.max(), p1, first), |&(t, v, q)| (t, q, v));
+                        let mut ends = [start, end];
+                        for (slot, t, here) in [(0, t0, k == 0), (1, t1, k == stops.len())] {
+                            if !here {
+                                continue;
+                            }
+                            if let Some(v) = kept.get(&t) {
+                                if let Some(e) = ends.get_mut(slot) {
+                                    *e = *v;
+                                }
+                            } else {
+                                let at = if slot == 0 { p0 } else { p1 };
+                                let fresh = fresh.entry(t).or_insert_with(|| (at, Vec::new()));
+                                fresh.1.push((base + idx, slot));
+                            }
+                        }
+                        let piece = Extent1d::new(from, to).ok_or(LocalDefect::Boundary)?;
+                        strips.push(Strip {
+                            cover: work.held.curve(&curve, from, to)?,
+                            over: BTreeSet::new(),
+                            between: [r.n, r.m],
+                        });
+                        made.push((curve.clone(), piece, ends, p, q));
+                        idxs.push(idx);
+                        (from, p, start) = (to, q, end);
+                    }
+                    edges.insert(key, (idxs, t0, t1));
                     Sense::Forward
                 }
-                Some(&(idx, s0, s1)) => {
+                Some((idxs, s0, s1)) => {
                     // The other side runs it backwards, through the same triples.
-                    if (s0, s1) != (t1, t0) {
+                    if (*s0, *s1) != (t1, t0) {
                         return Err(DeleteUnsupported::Interacting { face: r.n }.into());
                     }
-                    let (.., p0, p1) = nth(&made, idx)?;
-                    if (*p0 - *p1).dot(b - a) <= 0.0 {
+                    let last = idxs.last().ok_or(LocalDefect::Boundary)?;
+                    let (p0, p1) = (nth(&made, *nth(idxs, 0)?)?.3, nth(&made, *last)?.4);
+                    if (p0 - p1).dot(b - a) <= 0.0 {
                         return Err(refuse(NoClosure::NoMeet));
                     }
                     Sense::Reversed
                 }
             };
-            let idx = edges.get(&key).map(|e| e.0).ok_or(LocalDefect::Boundary)?;
+            let mut idxs = edges
+                .get(&key)
+                .map(|e| e.0.clone())
+                .ok_or(LocalDefect::Boundary)?;
+            if sense == Sense::Reversed {
+                idxs.reverse();
+            }
+            // (the pieces' covers are not used apart where there are several)
+            let idx = *nth(&idxs, 0)?;
             for &pos in &r.pos {
                 let g = across(body, &gone, r, pos)?;
                 if let Some(s) = strips.get_mut(idx) {
                     s.over.insert(g);
                 }
             }
-            for (v, t) in [(r.from, t0), (r.to, t1)] {
+            let inner = r
+                .inner
+                .iter()
+                .map(|&(v, first)| (v, if first { t0 } else { t1 }));
+            for (v, t) in [(r.from, t0), (r.to, t1)].into_iter().chain(inner) {
                 let p = meet(t)?;
                 let (q, on) = goes.entry(v).or_insert_with(|| (p, BTreeSet::new()));
                 torn |= q.distance(p) > tol;
                 on.insert(idx);
             }
-            ring.push((base + idx, sense));
+            ring.push(idxs.into_iter().map(|i| (base + i, sense)).collect());
         }
         uses.push(ring);
     }
     // Every edge used twice.
     let mut count: BTreeMap<usize, usize> = BTreeMap::new();
     for ring in &uses {
-        for (e, _) in ring {
+        for (e, _) in ring.iter().flatten() {
             *count.entry(*e).or_default() += 1;
         }
     }
@@ -767,7 +1150,9 @@ fn build(
     }
     // Each spoke run on to its moved ends.
     let mut spoked: BTreeSet<EdgeId> = BTreeSet::new();
-    for &(_, s, _) in shape.spokes.values() {
+    let mut others: Vec<SpokeEnd> = shape.folds.values().map(|f| f.other).collect();
+    others.extend(shape.seams.iter().map(|x| x.end));
+    for &(_, s, _) in shape.spokes.values().flatten().chain(&others) {
         if !spoked.insert(s) {
             continue;
         }
@@ -776,7 +1161,8 @@ fn build(
             return Err(absent(s.into()));
         };
         let [v0, v1] = edge.geometry().ends;
-        let at = |v: VertexId| moved.get(&v).copied().map_or_else(|| point(v), Ok);
+        let went = |v: VertexId| moved.get(&v).or_else(|| folded.get(&v)).copied();
+        let at = |v: VertexId| went(v).map_or_else(|| point(v), Ok);
         let ivl =
             span_of(work, curve, at(v0)?, at(v1)?)?.ok_or_else(|| refuse(NoClosure::NoMeet))?;
         // Only the extension can encounter a new face. The old span
@@ -784,7 +1170,7 @@ fn build(
         if let Some(extra) = super::spoke_growth(body, work.held, s, curve, ivl, None)? {
             whole = whole.union(extra);
         }
-        for &(v, ..) in shape.spokes.values().filter(|x| x.1 == s) {
+        for &(v, ..) in (shape.spokes.values().flatten().chain(&others)).filter(|x| x.1 == s) {
             let (Some((_, on)), Some(b)) = (goes.get(&v), spoke_change(work, (s, v), curve, ivl)?)
             else {
                 continue;
@@ -810,6 +1196,16 @@ fn build(
         plan.fresh.push((p, ends));
     }
     plan.points.extend(moved);
+    for (&first, fold) in &shape.folds {
+        plan.merges.insert(fold.other.0, first);
+        let stop = &fold.stop;
+        plan.touched.insert(stop.face);
+        if shape.planes.contains_key(&stop.face) {
+            plan.apart.insert(stop.face, None);
+        }
+        let ed = plan.edits.entry((stop.face, stop.lp)).or_default();
+        ed.out.extend(stop.pos.iter().copied());
+    }
     for ((whole, runs), ring) in shape.rings.iter().zip(uses) {
         if *whole {
             let r = nth(runs, 0)?;
@@ -826,8 +1222,12 @@ fn build(
             // the uses are.
             plan.loops.push(NewLoop {
                 face: r.n,
-                first: true,
-                uses: ring.into_iter().map(|(i, s)| (Ins::New(i), s)).collect(),
+                first: !shape.holes.contains(&(r.n, r.lp)),
+                uses: ring
+                    .into_iter()
+                    .flatten()
+                    .map(|(i, s)| (Ins::New(i), s))
+                    .collect(),
             });
             continue;
         }
@@ -838,9 +1238,20 @@ fn build(
                 plan.apart.insert(r.n, None);
             }
             let ed = plan.edits.entry((r.n, r.lp)).or_default();
-            ed.out.extend(r.pos.iter().copied());
-            let first = *nth(&r.pos, 0)?;
-            ed.new.entry(first).or_default().push((Ins::New(u.0), u.1));
+            ed.out.extend(r.pos.iter().chain(&r.beside).copied());
+            // Each piece of a new edge that the run's own seam cuts stands past that seam.
+            let past = |p: usize| shape.seams.iter().any(|x| x.past == (r.n, r.lp, p));
+            let seams = r.pos.iter().skip(1).copied().filter(|&p| past(p));
+            let mut places: Vec<usize> = std::iter::once(*nth(&r.pos, 0)?).chain(seams).collect();
+            if places.len() == 1 {
+                places.resize(u.len(), *nth(&r.pos, 0)?);
+            }
+            if places.len() != u.len() {
+                return Err(DeleteUnsupported::Interacting { face: r.n }.into());
+            }
+            for (at, (i, s)) in places.into_iter().zip(u) {
+                ed.new.entry(at).or_default().push((Ins::New(i), s));
+            }
         }
     }
     Ok(Cover {
@@ -849,6 +1260,22 @@ fn build(
         at: goes,
         torn,
     })
+}
+
+/// Where `p` lies on the piece `ivl` of `curve` between its `ends`; `None` off it or at an end.
+fn within(
+    work: &mut Work<'_, '_>,
+    (curve, ivl): (&Curve, Extent1d),
+    ends: [Point3; 2],
+    p: Point3,
+) -> Result<Option<f64>, LocalError> {
+    let tol = work.tol;
+    let foot = work.foot_on(curve, p)?.foot().at;
+    let period = curve.domain().period();
+    let t = period.map_or(foot, |per| ivl.min() + (foot - ivl.min()).rem_euclid(per));
+    let on = curve.point(t).distance(p) <= tol;
+    let inside = ivl.min() < t && t < ivl.max() && ends.iter().all(|e| e.distance(p) > tol);
+    Ok((on && inside).then_some(t))
 }
 
 /// The deleted face across the use at `pos` of `run`'s loop.

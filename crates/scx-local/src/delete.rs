@@ -5220,7 +5220,7 @@ fn close(
             }
             if !outer.contains(&false) {
                 // Every cycle an outer loop (each a plane's, [`rebuild`]): new loops for all.
-                if let Some(reach) = rebuild::close(work, faces, cycles, limits, plan)? {
+                if let Some(reach) = rebuild::close(work, faces, cycles, (limits, false), plan)? {
                     return Ok(reach);
                 }
                 // The whole outer loops of several faces that meet nowhere across the gap
@@ -5332,7 +5332,7 @@ fn close(
     }
     // Neighbours joined round a cycle by kept edges, every round between two of them ([`rebuild`]).
     if cycles.len() > 1
-        && let Some(reach) = rebuild::close(work, faces, cycles, limits, plan)?
+        && let Some(reach) = rebuild::close(work, faces, cycles, (limits, false), plan)?
     {
         return Ok(reach);
     }
@@ -5352,6 +5352,10 @@ fn close(
                     ..
                 })),
             ) => {
+                // Rounds that turn a corner in a patch, or run on past one ([`rebuild`], asked last).
+                if let Some(reach) = rebuild::close(work, faces, cycles, (limits, true), plan)? {
+                    return Ok(reach);
+                }
                 for c in cycles {
                     if prism::cycle_never_encloses(work.body, faces, c)?
                         || prism::lone_plane(work.body, c)?
@@ -5446,7 +5450,11 @@ fn close(
                     DeleteUnsupported::NeighbourCount { faces: f, count },
                 ))) => match extended::close(work, faces, c, limits, plan, cx)? {
                     Some(reach) => Ok(reach),
-                    None => Err(DeleteUnsupported::NeighbourCount { faces: f, count }.into()),
+                    // A chain of rounds round several neighbours, some of them met twice, and
+                    // stopped at both ends ([`rebuild`]).
+                    None => rebuild::close(work, faces, cycles, (limits, true), plan)?.ok_or_else(
+                        || DeleteUnsupported::NeighbourCount { faces: f, count }.into(),
+                    ),
                 },
                 r => r,
             }

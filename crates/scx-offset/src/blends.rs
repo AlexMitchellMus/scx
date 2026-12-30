@@ -254,6 +254,7 @@ fn found_each(
     } else {
         BTreeMap::new()
     };
+    let mut turns: BTreeMap<FaceId, corner_turns::Turn> = BTreeMap::new();
     let mut next = 0;
     loop {
         for &g in &linked {
@@ -263,7 +264,18 @@ fn found_each(
                 todo.push(g);
             }
         }
-        let Some(&f) = todo.get(next) else { break };
+        let Some(&f) = todo.get(next) else {
+            // the rounds across a corner's patch from these come off with them (row PF12378)
+            if moves != Moves::Offset {
+                break;
+            }
+            let more = corner_turns::reached(body, &asked, &out, &mut turns, &mut balance, cx)?;
+            if more.is_empty() {
+                break;
+            }
+            linked.extend(more);
+            continue;
+        };
         next += 1;
         if open.contains(&f) {
             continue;
@@ -521,6 +533,19 @@ fn found_each(
     }
     if let Some(&left) = linked.iter().find(|l| out.iter().all(|c| c.face != **l)) {
         return Err(unsupported(left, BlendWhy::Chain));
+    }
+    // Both rounds of a corner's patch go back in one ask where they are of one size, and it goes with them.
+    for turn in turns.into_values() {
+        let mut size = None;
+        for c in out.iter_mut().filter(|c| turn.rounds.contains(&c.face)) {
+            c.linked = true;
+            linked.insert(c.face);
+            size = Some(c.size.clone());
+        }
+        if let Some(size) = size {
+            linked.insert(turn.face);
+            out.push(turn.carried(size));
+        }
     }
     // Under an offset, blends that meet each other are carried as one only as a chain of
     // rounds. Under a turn each is made again at its own size on the turned body, the asks in
@@ -3683,6 +3708,7 @@ fn follow<K>(
 
 mod aside;
 mod behind;
+mod corner_turns;
 mod cuts;
 mod feet;
 mod flat_end;

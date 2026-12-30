@@ -20,7 +20,8 @@
 //! radius once offset, or all of them none. Radii a few steps apart are other rounds, and one
 //! size for them would change the shape of some. A group is left to the other routes where they
 //! differ, where a round of it runs smoothly into anything at an end (the next round, or a
-//! corner's patch, whatever its surface), or where a round has a reason of its own to move in
+//! corner's patch, whatever its surface, but the one two of its rounds turn a corner of the face they
+//! share with, [`corner_turns`]: closed in a point, it has no offset that is a patch again), or where a round has a reason of its own to move in
 //! place ([`super::crosses_crease`], [`super::On::Kin`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,6 +37,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{Section, Size};
 use scx_surface::{Definition, Surface};
 
+use super::corner_turns::{self, Turn};
 use super::{
     Carried, On, PIN_TANGENCY_DEG, Route, at_an_angle, crosses_crease, exact_radius, matched,
     rail_normal, rules, stored_on,
@@ -51,6 +53,10 @@ struct Seen {
     stored: bool,
     /// The rounds it meets across its ends, and any other face it runs smoothly into there.
     beside: BTreeSet<FaceId>,
+    /// The rounds it meets across a corner's patch ([`corner_turns`]).
+    across: BTreeSet<FaceId>,
+    /// The flat faces beside its ends that it is no round of.
+    ends: BTreeSet<FaceId>,
 }
 
 /// The asked rounds that come off together and go back mitred (module docs), by face.
@@ -61,8 +67,18 @@ pub(super) fn groups(
     cx: &mut Cx<'_>,
 ) -> Result<BTreeMap<FaceId, Carried>, OffsetError> {
     let mut out = BTreeMap::new();
-    // perf: a body with no stored round reads its faces' kinds and no more.
-    if !asked.keys().any(|&f| is_stored(body, f)) {
+    // The patches where two rounds turn a corner, asked as the rounds are (row PF12378).
+    let turns: BTreeMap<FaceId, Turn> = asked
+        .keys()
+        .filter_map(|&f| Some((f, corner_turns::read(body, f)?)))
+        .collect();
+    // perf: a body with no stored round, torus or such patch reads its faces' kinds and no more, but the
+    // edges of its nets.
+    let torus = |f: &FaceId| {
+        let surface = body.face(*f).map(scx_brep::Face::surface);
+        matches!(surface, Some(Surface::Torus(_)))
+    };
+    if turns.is_empty() && !asked.keys().any(|f| torus(f) || is_stored(body, *f)) {
         return Ok(out);
     }
     let mut seen: BTreeMap<FaceId, Seen> = BTreeMap::new();
@@ -73,16 +89,39 @@ pub(super) fn groups(
             seen.insert(f, s);
         }
     }
+    // Across a patch the two rounds meet as in a mitre.
+    for t in turns.values() {
+        let [a, b] = t.rounds;
+        if asked.get(&t.face) != asked.get(&a) || !seen.contains_key(&a) || !seen.contains_key(&b) {
+            continue;
+        }
+        for (f, g) in [(a, b), (b, a)] {
+            if let Some(s) = seen.get_mut(&f) {
+                s.beside.remove(&t.face);
+                s.across.insert(g);
+            }
+        }
+    }
     let mut left: BTreeSet<FaceId> = seen.keys().copied().collect();
     while let Some(first) = left.pop_first() {
         let mut group = vec![first];
         let mut i = 0;
         while let Some(s) = group.get(i).and_then(|f| seen.get(f)) {
-            group.extend(s.beside.iter().copied().filter(|g| left.remove(g)));
+            // (a slot's end wall is a half round between its sides, and the rim's round there rolls on it)
+            let own = group.get(i).copied();
+            let meets = |g: &FaceId| {
+                own.is_some_and(|f| seen.get(g).is_none_or(|o| !o.supports.contains(&f)))
+            };
+            let next = s.beside.iter().chain(&s.across).copied().filter(meets);
+            group.extend(next.filter(|g| left.remove(g)).collect::<Vec<_>>());
             i += 1;
         }
         if group.len() < 2
-            || !group.iter().any(|f| seen.get(f).is_some_and(|s| s.stored))
+            || !group.iter().any(|f| {
+                seen.get(f)
+                    .is_some_and(|s| s.stored || !s.across.is_empty())
+                    || runs_past(body, *f, &seen)
+            })
             || !mitred(body, &group, &seen, asked, cx)?
         {
             continue;
@@ -90,6 +129,14 @@ pub(super) fn groups(
         let Some(route) = one_route(body, &group, asked, cx)? else {
             continue;
         };
+        for t in turns.values() {
+            if let [Some(s), Some(_)] = t
+                .rounds
+                .map(|r| seen.get(&r).filter(|_| group.contains(&r)))
+            {
+                out.insert(t.face, t.carried(AskSize::Radius(s.radius)));
+            }
+        }
         for f in group {
             let Some(s) = seen.get(&f) else { continue };
             out.insert(
@@ -183,14 +230,15 @@ fn read(
         return Ok(None);
     }
     let mut beside = BTreeSet::new();
+    let mut ends = BTreeSet::new();
     for u in face.uses() {
         for g in u.edge().fins().map(|n| n.face) {
-            if g != f
-                && !supports.contains(&g)
-                && !beside.contains(&g)
-                && (roundish(body, g) || runs_into(body, u.edge(), [f, g], cx)?)
-            {
-                beside.insert(g);
+            if g != f && !supports.contains(&g) && !beside.contains(&g) {
+                if roundish(body, g) || runs_into(body, u.edge(), [f, g], cx)? {
+                    beside.insert(g);
+                } else {
+                    ends.insert(g);
+                }
             }
         }
     }
@@ -199,6 +247,8 @@ fn read(
         radius,
         stored: on_blend,
         beside,
+        across: BTreeSet::new(),
+        ends,
     }))
 }
 
@@ -289,6 +339,26 @@ fn one_route(
     Ok(one)
 }
 
+/// Whether `f` runs on past the edge it turns at, over a face the round it meets there rolls on, one of
+/// the two a torus: their offsets touch where both leave the face they share, a point their meet
+/// has no direction at (a slot's wall and floor rounded against a ball).
+fn runs_past(body: &Brep, f: FaceId, seen: &BTreeMap<FaceId, Seen>) -> bool {
+    let torus = |f: FaceId| {
+        let surface = body.face(f).map(scx_brep::Face::surface);
+        matches!(surface, Some(Surface::Torus(_)))
+    };
+    let Some(s) = seen.get(&f) else { return false };
+    s.beside.iter().any(|g| {
+        let over = |o: &Seen| o.supports.iter().any(|x| s.ends.contains(x));
+        (torus(f) || torus(*g)) && seen.get(g).is_some_and(over)
+    })
+}
+
+/// Whether two rounds roll on one face in common.
+fn one_shared(a: &Seen, b: &Seen) -> bool {
+    a.supports.iter().filter(|x| b.supports.contains(x)).count() == 1
+}
+
 /// Whether the rounds of `group` are of one recorded radius and one distance and meet each other
 /// in mitres alone: across an edge between two rounds with one support in common, at an angle.
 fn mitred(
@@ -301,6 +371,11 @@ fn mitred(
     let along = fmath::cos(PIN_TANGENCY_DEG.to_radians());
     let one = |f: &FaceId| Some((seen.get(f)?.radius.mm(), asked.get(f)?.mm()));
     let first = group.first().and_then(one);
+    // With a corner's patch among them the rounds have no place of their own to move to, so one that
+    // runs smoothly into the next (round a slot's end) comes off too.
+    let turned = group
+        .iter()
+        .any(|f| seen.get(f).is_some_and(|s| !s.across.is_empty()));
     for f in group {
         let Some(s) = seen.get(f) else {
             return Ok(false);
@@ -308,16 +383,21 @@ fn mitred(
         if first.is_none() || one(f) != first {
             return Ok(false);
         }
+        for g in &s.across {
+            if !seen.get(g).is_some_and(|o| one_shared(s, o)) {
+                return Ok(false);
+            }
+        }
         for g in &s.beside {
             let Some(o) = seen.get(g) else {
                 return Ok(false);
             };
-            let common = s.supports.iter().filter(|x| o.supports.contains(x)).count();
-            if common != 1
-                || rail_normal(body, *f, *g, cx)?
-                    .dot(rail_normal(body, *g, *f, cx)?)
-                    .abs()
-                    >= along
+            if !one_shared(s, o)
+                || (!turned
+                    && rail_normal(body, *f, *g, cx)?
+                        .dot(rail_normal(body, *g, *f, cx)?)
+                        .abs()
+                        >= along)
             {
                 return Ok(false);
             }
