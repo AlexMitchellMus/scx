@@ -1942,6 +1942,12 @@ fn auto_route(
 ) -> Result<CornerRoute, BodyqError> {
     let v = corner.vertex();
     let blended = corner.blended();
+    let constant_round = |e: EdgeId| {
+        ask_of(plan, asks, e).is_some_and(|a| {
+            a.size.radius().is_some()
+                && matches!(a.section, Section::Circle | Section::Smooth { .. })
+        })
+    };
     let via = |event, why| CornerRoute::ViaSetback {
         event,
         why,
@@ -2056,21 +2062,26 @@ fn auto_route(
                 opts.turn_at(blended, v),
                 TurnChoice::Mitre | TurnChoice::MitreFirst | TurnChoice::Auto
             )
+            && blended.iter().all(|&e| constant_round(e))
             && blended
                 .iter()
-                .all(|&e| ask(e).is_some_and(|a| matches!(a.section, Section::Smooth { .. })))
+                .any(|&e| ask(e).is_some_and(|a| matches!(a.section, Section::Smooth { .. })))
             && !blended
                 .iter()
                 .chain(corner.others())
                 .any(|&e| opts.asked(e, v).is_some())
             && corner.others().len() == sharp
-            && crate::turn::closes(body, plan, corner)
+            && (crate::turn::closes(body, plan, corner)
+                || crate::turn::nets_side_turn(body, plan, corner)
+                || crate::turn::mixed_round_turn(body, plan, corner))
         {
-            // a mitre asked of two smooth-section rounds whose side rails meet at one point
-            // (row `PF1971`, from PR #1 by `@AlexMitchellMus`): the two nets' rib
-            // ([`crate::turn::net_mitre`]), as asked, not a setback fill. The pin refuses it
-            // (`NotSolid`); the mitre is the body less both rounds' regions cut on the
-            // bisector, at the closed form for a box's turn (`g2_turn_mitre.rs`). Auto takes
+            // a mitre asked of smooth-section rounds, or a smooth-section round beside a
+            // circular one (equal or unequal radii), whose side rails meet at one point or
+            // apart on a plane support (row `PF1971`, from PR #1 by `@AlexMitchellMus`): the
+            // two nets' rib ([`crate::turn::net_mitre`]) or side-face turn
+            // ([`crate::turn::net_side_turn`]), as asked, not a setback fill. The pin refuses
+            // the G2 turn (`NotSolid`); the mitre is the body less both rounds' regions cut on
+            // the bisector, at the closed form for a box's turn (`g2_turn_mitre.rs`). Auto takes
             // it too (PF1969): the swept turn takes no smooth section, and the setback fill
             // at a turn is tangent only, so the mitre is the one route that keeps the
             // rounds' order of contact; decided here, before anything is built.
@@ -2354,14 +2365,14 @@ fn auto_route(
         {
             CornerRoute::RailsCross { edges }
         }
-        // two rounds of opposite convexity and one unblended edge (row PT11e): the pin's 3x2
-        // mixed corner, one plane face through the unblended edge
+        // two constant-radius rounds (circular or smooth, equal or unequal radii) of
+        // opposite convexity and one unblended edge (row PT11e): the pin's 3x2 mixed corner
         // ([`crate::mixed::three_two`])
         CornerKind::Mixed
             if corner.others().len() == 1
                 && let [a, b] = *blended
-                && ball_round(plan, asks, a)
-                && ball_round(plan, asks, b) =>
+                && constant_round(a)
+                && constant_round(b) =>
         {
             CornerRoute::ThreeTwo { edges: [a, b] }
         }
