@@ -172729,7 +172729,7 @@ Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It rea
   for rounding. Where a rim touches a straight edge of the outside in a point, how fast it bends away tells it from a wall (`beside_line`, in intervals rounded outward: a coarse parameter makes the way to the line smaller, never larger). A floor that looks the other way, 1e-5 or less over the old underside, is so a wall. A face not shown so counts as a wall, which can only make the bound smaller.
 - **One balance**: every look at a shell once it is made (`on_balance`: what is still there of the picks, the pieces of a face, the end of a wall, the walls and the distance to them, the thin lips beside an opening) is paid
   from what the shell's own work leaves of the grant, and told in the report. Where it runs out the answer is `Exhausted`, also with a bound in hand. A search that ends for its own limits is another matter: its
-  bound stands, and where it can't tell, the warning says so. No shell is given that tells more work than its grant. Walks over faces and edges are paid for as they go or before; a few single passes over the report's own warnings are not counted.
+  bound stands, and where it can't tell, the warning says so. What a way took that was refused, the routes decided up front among them, and what the gate and the walk of the rims take, is told with the shell made after it. No shell is given that tells more work than its grant. Walks over faces and edges are paid for as they go or before; a few single passes over the report's own warnings are not counted.
 - **A barrel** moved in by 12 with its floor picked is the closed shell now, whose cavity wall keeps a piece past the axis (`InternalPole`, row PF12326).
 - **The end of a wall** (`ends_a_wall`; Brett, D126, row PF7214): a curved pick that runs on smoothly from a closed face of another surface, whose own wall is there in the cavity, is that wall's end. The rest of
   a dome cut off flat, picked with the flat, stays as it was: the rod's wall runs up to the outside. A closed round smaller than the wall has no wall there, and a flat pick is never such an end: a ledge
@@ -172748,6 +172748,8 @@ Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It rea
 - **A face turned over with nothing closed** is lawful where a face stands: a slot's corner that comes past the side of a shallower slot has that slot's floor for the cavity's roof. The check that took such a
   face for the trace of a closed hole is asked only where every face moves.
 - **A tunnel that goes with a hair left**, the resolution or less, goes unsaid, as in a closed shell.
+- **A corner that runs along a slope** which cuts a rim is refused for an edge that turned round (PF11159) only where single faces move. In a move made in stages an edge that turned elsewhere takes nothing from
+  the wall, and what the wall itself meets twice the stages find.
 - **Round tunnels** that close are refused by name as before (`WallTooThin`, or the topology).
 - Tests: `scx-offset/tests/shell_closed_tunnel.rs`.
 

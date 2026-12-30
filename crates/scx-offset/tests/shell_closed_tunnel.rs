@@ -313,7 +313,7 @@ fn a_filling_whose_corner_runs_along_a_slope_is_grown_in_stages() {
         let made = made.unwrap();
         // the same as before the stages, and with them
         assert!(
-            (volume(&made) - 8128.653_945).abs() < 1e-5,
+            (volume(&made) - 8_128.653_945).abs() < 1e-5,
             "{}",
             volume(&made)
         );
