@@ -85,3 +85,4 @@ mod trim_into_another_side;
 mod trim_past_its_run;
 mod turned_wedges;
 mod untrim;
+mod use_pairs;

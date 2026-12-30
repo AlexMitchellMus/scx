@@ -152,6 +152,13 @@ the draft, stamps the document's resolution and returns a new `Brep` with the `C
 `finish` returns the draft and the cause (`Unfinished`). The views (`Face`, `Edge`, `Vertex`,
 `Loop`, `Shell`, `Region`) borrow one entity of a body. See [01 §2](01-architecture.md#2-body-model).
 
+**Edges of more than two faces.** Where a body touches itself or another along an edge, that is one
+edge with all its faces, in order round it. `UsePairs::read(&body, budget, stop)` walks a body once, and
+`UsePairs::of(edge)` then says which uses belong together: the two sides of each wedge of material, and
+the piece of material each bounds. Where nothing tells, the answer says why and lists the uses:
+`Uncertain`, `Tied` or `Mixed`; more answers may come, so a match needs a wildcard arm. An edge of one or two uses is answered too, so a program that wants two
+faces an edge can ask for every edge the same way.
+
 **Ids.** `RegionId`, `ShellId`, `FaceId`, `EdgeId` and `VertexId` are typed `u32` newtypes. They are
 dense within one body's line of descent and never reused. Saving keeps them, and only
 `Brep::compact` renumbers, returning an `IdMap`. An id is not a name across edits: follow
@@ -260,7 +267,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-nurbs-surface`](api/scx-nurbs-surface.md) | 2 | solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`. | 633 |
 | [`scx-planar`](api/scx-planar.md) | 3 | solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`). | 634 |
 | [`scx-surface`](api/scx-surface.md) | 3 | solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4). | 1788 |
-| [`scx-brep`](api/scx-brep.md) | 4 | The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both. | 822 |
+| [`scx-brep`](api/scx-brep.md) | 4 | The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both. | 831 |
 | [`scx-drawing`](api/scx-drawing.md) | 4 | Drawing features (research 89): the 2-D geometry under a drawing's hatches, breaks and centre marks, on `scx-planar`'s validated regions. | 138 |
 | [`scx-dxf`](api/scx-dxf.md) | 4 | solidcorex layer 4: reading DXF to planar geometry (research 79 §4, DX1 and DX2). | 116 |
 | [`scx-forms`](api/scx-forms.md) | 4 | solidcorex core: the Forms geometry of solidcore (pin 08ddd4cd09), ported for parity (research 92). It is plain geometry over numbers, NURBS and surfaces, with no Brep: | 215 |
