@@ -664,10 +664,31 @@ pub(crate) fn faces_at(body: &Brep, v: VertexId) -> Vec<FaceId> {
 
 /// The ends of the `picked` edges at which no other of them ends (there two blends meet at a
 /// corner) and that lie on one face besides the edge's two: the edge, the end, its faces, that face.
-fn free_ends(body: &Brep, picked: &[EdgeId]) -> Vec<(EdgeId, VertexId, [FaceId; 2], FaceId)> {
+fn free_ends(body: &Brep, picked: &[EdgeId]) -> Vec<FreeEnd> {
+    match free_ends_paid(body, picked, || Ok::<_, core::convert::Infallible>(())) {
+        Ok(ends) => ends,
+        Err(never) => match never {},
+    }
+}
+
+/// An end of a picked edge ([`free_ends`]): the edge, the end, its faces, the one face past it.
+type FreeEnd = (EdgeId, VertexId, [FaceId; 2], FaceId);
+
+/// [`free_ends`], with `each` asked before each picked edge and each edge at an end of one is read, for a
+/// caller that pays for the walk or may stop it.
+///
+/// # Errors
+///
+/// `each`'s, at once.
+fn free_ends_paid<E>(
+    body: &Brep,
+    picked: &[EdgeId],
+    mut each: impl FnMut() -> Result<(), E>,
+) -> Result<Vec<FreeEnd>, E> {
     // one picked edge at each vertex, and whether there are more
     let mut at: BTreeMap<VertexId, (EdgeId, bool)> = BTreeMap::new();
     for &e in picked {
+        each()?;
         for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
             let here = at.entry(v).or_insert((e, false));
             here.1 |= here.0 != e;
@@ -682,26 +703,37 @@ fn free_ends(body: &Brep, picked: &[EdgeId]) -> Vec<(EdgeId, VertexId, [FaceId; 
             if at.get(&v).is_some_and(|x| x.1) {
                 continue;
             }
-            let mut others = faces_at(body, v);
-            others.retain(|f| *f != s0 && *f != s1);
-            if let [wall] = others[..] {
+            // the one other face there, if no second one is
+            let (mut wall, mut more) = (None, false);
+            for x in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
+                each()?;
+                for f in faces_of(body, x.id()) {
+                    if f != s0 && f != s1 {
+                        more |= *wall.get_or_insert(f) != f;
+                    }
+                }
+                if more {
+                    break;
+                }
+            }
+            if let Some(wall) = wall.filter(|_| !more) {
                 out.push((e, v, [s0, s1], wall));
             }
         }
     }
-    out
+    Ok(out)
 }
 
-/// Where a point stands on a face: within it, on its boundary or off it.
+/// Where a point stands on a face: within it, on its boundary or off it, or not told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stands {
     In,
     Rim,
     Out,
+    Unread,
 }
 
-/// Where `p` stands on the face `f`, its boundary taken `clear` wide on either side; on the boundary
-/// where it is not told.
+/// Where `p` stands on the face `f`, its boundary taken `clear` wide on either side.
 ///
 /// # Errors
 ///
@@ -717,7 +749,7 @@ pub(crate) fn stands(
     let within = match face_contains(body, f, p, budget, stop) {
         Ok(within) => within,
         Err(x) if stops(x.kind()) => return Err(x.kind()),
-        Err(_) => return Ok(Stands::Rim),
+        Err(_) => return Ok(Stands::Unread),
     };
     let mut edges = Vec::new();
     for u in body
@@ -738,7 +770,7 @@ pub(crate) fn stands(
         Ok(_) if within => Ok(Stands::In),
         Ok(_) => Ok(Stands::Out),
         Err(x) if stops(x.kind()) => Err(x.kind()),
-        Err(_) => Ok(Stands::Rim),
+        Err(_) => Ok(Stands::Unread),
     }
 }
 

@@ -2806,7 +2806,9 @@ mod tests {
 
     /// The work of `walk` on an open balance; one unit short it is exhausted, and stopped at any of its
     /// payments, the last too, it is cancelled.
-    fn paid<T>(walk: impl Fn(&mut Budget, &mut Cx<'_>) -> Result<T, InsertError>) -> (T, u64) {
+    pub(super) fn paid<T>(
+        walk: impl Fn(&mut Budget, &mut Cx<'_>) -> Result<T, InsertError>,
+    ) -> (T, u64) {
         let on = |limit: u64, stop: &Stop| {
             let (doc, settings) = (Document::default(), Settings::new());
             let mut scratch = Scratch::new();
@@ -2821,7 +2823,7 @@ mod tests {
         assert!(on(work, &Stop::new()).0.is_ok());
         if work > 0 {
             let short = on(work - 1, &Stop::new()).0.map(|_| ());
-            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            assert_eq!(short.unwrap_err().kind(), ErrorKind::Exhausted);
         }
         let stop = Stop::new();
         let pays = steps(&stop, "pay", || drop(on(open, &stop)));
@@ -2990,7 +2992,7 @@ mod tests {
     }
 
     /// The prism of `outline` on `frame`, `long` up.
-    fn prism(outline: &[[f64; 2]], frame: Frame, long: f64, cx: &mut Cx<'_>) -> Brep {
+    pub(super) fn prism(outline: &[[f64; 2]], frame: Frame, long: f64, cx: &mut Cx<'_>) -> Brep {
         let mm = Length::from_mm;
         let segments = (0..outline.len()).map(|i| {
             let [a, b] = [i, (i + 1) % outline.len()].map(|i| outline[i]);

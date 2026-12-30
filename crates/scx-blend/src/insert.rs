@@ -7355,7 +7355,8 @@ fn blend_uncut(
         let made =
             crate::past_opening::lone_piece::beside_openings(body, asks, opts, at, spent, cx)?;
         if let Some(made) = made {
-            return Ok(made);
+            // it was made on the part altered there: its other ends are held against the part given
+            return crate::past_opening::lone_piece::ledge::held(body, made, &open, before, cx);
         }
     }
     // what the reading above charged, in the scratch already: the blend has the rest of the

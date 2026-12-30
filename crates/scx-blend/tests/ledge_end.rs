@@ -9,16 +9,19 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, CornerKind, EdgeLaw, EndKind, InsertError, Size, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_surface::blend::Section;
+use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::sc::b5::{chamfer_ask, round_ask};
-use crate::sc::{edge_at, extrude_xy, mm, polygon, sound, union, vol};
+use crate::sc::{cut, cylinder, edge_at, extrude_xy, mm, polygon, sound, union, vol};
 
 /// A block with the corner `from..to` (degrees) at `at`, between two heights.
 fn block(at: [f64; 2], [from, to]: [f64; 2], low: f64, top: f64) -> Brep {
@@ -141,5 +144,57 @@ fn two_blends_that_end_on_one_underside_take_their_own_corners() {
         let ask = round_ask(edges.to_vec(), 5.0);
         let (done, _) = blended(&case, &body, ask, edges[0], proofs);
         takes(&case, &body, &done, 2.0 * round_takes(90.0, 9.0, 5.0));
+    }
+}
+
+/// The end of a round on a law is not read: where it runs on under the underside it is refused, and so it is
+/// asked together with a piece of an edge that ends at a bore, which has a route of its own.
+#[test]
+fn an_end_not_read_is_held_beside_an_opening_too() {
+    let step = union(
+        &block([0.0; 2], [0.0, 90.0], 0.0, 10.0),
+        &block([0.0; 2], [22.38, 90.0], 10.0, 20.0),
+    );
+    let bore = cylinder([1.0, 20.0, -1.0], [0.0, 0.0, 1.0], 3.0, 22.0);
+    let body = cut(&step, &bore);
+    let [below, above] = [4.5, 14.5].map(|z| edge_at(&body, [0.0, 0.0, z]));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let first = round_ask(vec![below], 4.0);
+        let (body, above) = blended("the lower corner", &body, first, above, proofs);
+        let from = body.edge(above).unwrap().ends();
+        let low = from.into_iter().min_by(|v, w| {
+            let z = |v| body.vertex(v).unwrap().point().z;
+            z(*v).total_cmp(&z(*w))
+        });
+        let radii = [mm(4.0), mm(2.0)];
+        let law = EdgeLaw::new(
+            Measure::Radius,
+            LawRound::CrossSection,
+            &radii,
+            low.unwrap(),
+        );
+        let law = BlendAsk {
+            edges: vec![above],
+            size: Size::law(law.unwrap()),
+            section: Section::Circle,
+        };
+        let piece = edge_at(&body, [0.0, 0.5 * (60.0 + 8.0_f64.sqrt()), 20.0]);
+        let past = chamfer_ask(vec![piece], 5.0);
+        let answer = |asks: &[BlendAsk]| {
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            blend_with(&body, asks, &BlendOptions::default(), &mut cx)
+        };
+        assert!(answer(core::slice::from_ref(&past)).is_ok(), "{proofs:?}");
+        let alone = answer(core::slice::from_ref(&law)).unwrap_err();
+        let runs_out = InsertError::Corner {
+            vertex: low.unwrap(),
+            kind: CornerKind::End(EndKind::RunsOut),
+        };
+        assert_eq!(alone, runs_out, "{proofs:?}");
+        let both = answer(&[law, past]).unwrap_err();
+        assert_eq!(both.kind(), ErrorKind::Refused, "{proofs:?} {both:?}");
     }
 }
