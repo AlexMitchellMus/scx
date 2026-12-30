@@ -42,6 +42,8 @@ use crate::record::{EdgeShape, EdgeUse, LoopRecord, UseGeom};
 const HALVINGS: u32 = 24;
 /// Stretches searched for one edge before its crossings are given up.
 const STRETCHES: usize = 4096;
+/// Uses read against a piece between two looks at the stop.
+const BLOCK: usize = 128;
 /// Bisection steps for one proved crossing.
 const ROOT_STEPS: u32 = 120;
 
@@ -288,6 +290,13 @@ pub(super) struct Across {
 }
 
 impl Across {
+    /// What the first writing of it takes besides a draft's copy: its pieces and cuts, and at each
+    /// cut the edge and the seam split, each in one pass over the face's `uses`.
+    pub(super) fn writing(&self, uses: usize) -> usize {
+        let cuts: usize = self.pieces.iter().map(|p| p.cuts.len()).sum();
+        self.pieces.len() + cuts + uses.saturating_mul(1 + 2 * cuts)
+    }
+
     /// These cuts without the `j`th stretch of the `i`th piece, which goes as those in the holes do,
     /// and without the crossings at its ends: past each the piece is out of the face already, so the
     /// edge there is not split. At a touch the seam ends on the loop from its other side, as at a
@@ -397,15 +406,16 @@ pub(super) fn turned_edges(
 ///
 /// [`SeamError::Undecided`] where an edge's meeting with the seam is not decided or it runs along
 /// it, or the crossings leave no one side of each piece in the face; [`SeamError::Unread`]
-/// where the budget ran out or the caller asked to stop.
+/// where the budget ran out or the caller asked to stop. The stop is asked at every piece and every
+/// [`BLOCK`] uses read against it; where `pays`, each piece and each use read against one costs a unit
+/// besides what the reading takes, and so does each step of what follows from the crossings.
 pub(super) fn plan(
     draft: &Draft,
     (face, back): (FaceId, Option<&Surface>),
     seams: &[SeamEdge],
     skip: &[EdgeId],
     res: Resolution,
-    budget: &mut Budget,
-    stop: &Stop,
+    (budget, stop, pays): (&mut Budget, &Stop, bool),
 ) -> Result<(Option<Across>, Vec<Owed>), SeamError> {
     let f = draft.face(face).ok_or(SeamError::Absent {
         entity: crate::Entity::Face(face),
@@ -415,19 +425,22 @@ pub(super) fn plan(
         face,
         wall: back.unwrap_or_else(|| f.surface()),
         back: back.map(|_| res),
-        loops: &f.record().loops,
         seams,
-        skip,
+        others: BTreeMap::new(),
+        joints: BTreeMap::new(),
         zone: res.zone().mm(),
+        pays,
         owed: Vec::new(),
         unproved: Vec::new(),
     };
+    let loops = reading.open(&f.record().loops, skip, budget, stop)?;
     let mut meets: Vec<Meet> = Vec::new();
     for (i, s) in seams.iter().enumerate() {
-        reading.meets(i, s, budget, stop, &mut meets)?;
+        reading.walk(1, budget, stop)?;
+        reading.meets(i, s, &loops, (&mut *budget, stop), &mut meets)?;
     }
     let mut pieces: Vec<Pierced> = Vec::with_capacity(seams.len());
-    for (s, mut cuts) in seams.iter().zip(reading.cuts(&meets)?) {
+    for (s, mut cuts) in seams.iter().zip(reading.cuts(&meets, budget, stop)?) {
         let piece = &s.piece;
         cuts.sort_by(|a, b| a.s.total_cmp(&b.s));
         // The stretch between two cuts lies in the face or in a hole, the same read from
@@ -452,29 +465,47 @@ pub(super) fn plan(
     if pieces.iter().all(|p| p.cuts.is_empty()) {
         return Ok((None, reading.owed));
     }
-    let states_at = |all: &[Pierced], v: VertexId| -> Vec<Option<bool>> {
-        all.iter()
-            .flat_map(|p| p.states().into_iter().zip(p.ends))
-            .filter(|&(_, x)| x == v)
-            .map(|(s, _)| s)
+    // the pieces, their ends and their cuts, each once
+    reading.walk(3 * pieces.len() + meets.len(), budget, stop)?;
+    let mut states: Vec<[Option<bool>; 2]> = pieces.iter().map(Pierced::states).collect();
+    // the pieces' ends at each vertex
+    let mut at: BTreeMap<VertexId, Vec<(usize, usize)>> = BTreeMap::new();
+    for (i, p) in pieces.iter().enumerate() {
+        for (k, v) in p.ends.into_iter().enumerate() {
+            at.entry(v).or_default().push((i, k));
+        }
+    }
+    let states_at = |states: &[[Option<bool>; 2]], v: VertexId| -> Vec<Option<bool>> {
+        let on = at.get(&v).into_iter().flatten();
+        on.filter_map(|&(i, k)| states.get(i)?.get(k).copied())
             .collect()
     };
-    // A piece no loop crosses lies in a hole where a piece it meets does, there.
-    while let Some(i) = pieces.iter().position(|p| {
-        p.kept
-            && p.cuts.is_empty()
-            && p.ends
-                .iter()
-                .any(|&v| states_at(&pieces, v).iter().any(|s| *s != Some(true)))
-    }) {
-        if let Some(p) = pieces.get_mut(i) {
-            p.kept = false;
+    // A piece no loop crosses lies in a hole where a piece it meets does, there: from each vertex where
+    // one does it goes on over the uncut pieces, each vertex once.
+    let mut left: Vec<VertexId> = (at.keys().copied())
+        .filter(|&v| states_at(&states, v).iter().any(|s| *s != Some(true)))
+        .collect();
+    let mut seen: BTreeSet<VertexId> = left.iter().copied().collect();
+    while let Some(v) = left.pop() {
+        for &(i, _) in at.get(&v).into_iter().flatten() {
+            let (Some(p), Some(state)) = (pieces.get_mut(i), states.get_mut(i)) else {
+                continue;
+            };
+            if p.kept && p.cuts.is_empty() {
+                p.kept = false;
+                *state = [Some(false); 2];
+                left.extend(p.ends.into_iter().filter(|&w| seen.insert(w)));
+            }
         }
     }
     let mut gone: Vec<VertexId> = Vec::new();
+    let mut asked: BTreeSet<VertexId> = BTreeSet::new();
     for p in &pieces {
         for v in p.ends {
-            let at = states_at(&pieces, v);
+            if !asked.insert(v) {
+                continue;
+            }
+            let at = states_at(&states, v);
             if at.iter().all(|s| *s == Some(true)) {
                 continue;
             }
@@ -488,12 +519,10 @@ pub(super) fn plan(
             if at.contains(&Some(true)) || at.iter().filter(|s| s.is_none()).count() > 1 {
                 return Err(undecided(p.seam));
             }
-            if let Some(edge) = reading.other_at(v) {
+            if let Some(&edge) = reading.others.get(&v) {
                 return Err(undecided(edge));
             }
-            if !gone.contains(&v) {
-                gone.push(v);
-            }
+            gone.push(v);
         }
     }
     let across = Across {
@@ -503,23 +532,16 @@ pub(super) fn plan(
     };
     // Only the edges cut, and those that meet at a vertex cut, placed the cuts. At a vertex between two
     // pieces both were read for it.
-    for x in core::mem::take(&mut reading.unproved) {
+    let unproved = core::mem::take(&mut reading.unproved);
+    reading.walk(unproved.len() + meets.len(), budget, stop)?;
+    let placed = Placed::of(&across.pieces);
+    for x in unproved {
         let ends = draft.edge(x.edge).map(crate::view::Edge::ends);
-        let at_vertex =
-            |c: &Cut| matches!(c.by, By::Vertex(v) if ends.is_some_and(|e| e.contains(&v)));
-        let mut cuts = across.pieces.iter().flat_map(|p| {
-            let cuts = p
-                .cuts
-                .iter()
-                .map(move |c| (p.seam == x.seam || c.end.is_some(), c));
-            cuts.filter(|(read, _)| *read).map(|(_, c)| c)
-        });
-        let by_edge = |c: &Cut| matches!(c.by, By::Edge(e, _) if e == x.edge);
-        let Some(cut) = cuts.find(|c| by_edge(c) || at_vertex(c)) else {
+        let Some(at_vertex) = placed.first(x.seam, x.edge, ends) else {
             continue;
         };
         // The side the edge comes to a vertex on is no better known than its reading.
-        if at_vertex(cut) && (x.as_pcurve || x.owes.is_empty()) {
+        if at_vertex && (x.as_pcurve || x.owes.is_empty()) {
             return Err(SeamError::Undecided {
                 face,
                 seam: x.seam,
@@ -531,6 +553,57 @@ pub(super) fn plan(
         }
     }
     Ok((Some(across), reading.owed))
+}
+
+/// What a cut stands on: an edge of a loop, or a vertex between two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum On {
+    Edge(EdgeId),
+    Vertex(VertexId),
+}
+
+/// The first cut on each edge and vertex, by the place of its piece and its place along it.
+#[derive(Debug, Default)]
+struct Placed {
+    /// Of the cuts of one piece.
+    of_piece: BTreeMap<(EdgeId, On), (usize, usize)>,
+    /// Of the cuts at a vertex between two pieces, any piece's.
+    at_joints: BTreeMap<On, (usize, usize)>,
+}
+
+impl Placed {
+    fn of(pieces: &[Pierced]) -> Self {
+        let mut out = Self::default();
+        for (i, p) in pieces.iter().enumerate() {
+            for (k, c) in p.cuts.iter().enumerate() {
+                let on = match c.by {
+                    By::Edge(e, _) => On::Edge(e),
+                    By::Vertex(v) => On::Vertex(v),
+                };
+                out.of_piece.entry((p.seam, on)).or_insert((i, k));
+                if c.end.is_some() {
+                    out.at_joints.entry(on).or_insert((i, k));
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the first cut the reading of `edge` (it ends at `ends`) against the piece `seam` had a
+    /// part in stands on a vertex; `None` where it placed none.
+    fn first(&self, seam: EdgeId, edge: EdgeId, ends: Option<[VertexId; 2]>) -> Option<bool> {
+        let vertices = ends.into_iter().flatten().map(On::Vertex);
+        core::iter::once(On::Edge(edge))
+            .chain(vertices)
+            .flat_map(|on| {
+                let found = [self.of_piece.get(&(seam, on)), self.at_joints.get(&on)];
+                let at_vertex = matches!(on, On::Vertex(_));
+                found.map(|f| f.map(|&place| (place, at_vertex)))
+            })
+            .flatten()
+            .min()
+            .map(|(_, at_vertex)| at_vertex)
+    }
 }
 
 /// One place where a loop of the face meets a piece, before a joint of two pieces has one owner.
@@ -562,6 +635,15 @@ struct Evidence {
 /// A use's two ends in its own sense: on the piece where it reaches it, and in the chart.
 type UseEnds = [(Option<EndOn>, Point2); 2];
 
+/// A use [`plan`] reads against every piece: no piece itself, nor an edge the pieces meet only at their
+/// ends.
+struct Open<'a> {
+    edge_use: &'a EdgeUse,
+    /// The use after it in its loop, by its place among the loop's open ones; `None` where that is not
+    /// open.
+    next: Option<usize>,
+}
+
 /// A face's loops as [`plan`] reads them.
 struct Reading<'a> {
     draft: &'a Draft,
@@ -571,10 +653,14 @@ struct Reading<'a> {
     /// The resolution to write pcurves at on the surface a turned seam goes back to; `None`
     /// where the face's own pcurves are read.
     back: Option<Resolution>,
-    loops: &'a [LoopRecord],
     seams: &'a [SeamEdge],
-    skip: &'a [EdgeId],
+    /// The first edge of the face at each vertex that is no piece of the seam.
+    others: BTreeMap<VertexId, EdgeId>,
+    /// How many of the pieces' ends stand at each vertex.
+    joints: BTreeMap<VertexId, usize>,
     zone: f64,
+    /// Whether its walks are paid for.
+    pays: bool,
     /// What the readings so far owe, each once.
     owed: Vec<Owed>,
     /// The readings that are not proved. Only a cut placed by one owes for it.
@@ -605,29 +691,81 @@ impl Reading<'_> {
         }
     }
 
-    fn is_seam(&self, e: EdgeId) -> bool {
-        self.seams.iter().any(|s| s.edge == e)
+    /// Asks the stop, and pays `n` units where the walks are paid for.
+    fn walk(&self, n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), SeamError> {
+        #[cfg(test)]
+        tests::tick(stop);
+        stop.check().map_err(|_| self.unread(true))?;
+        if self.pays {
+            budget.charge(n as u64).map_err(|_| self.unread(false))?;
+        }
+        Ok(())
     }
 
-    /// An edge of the face at `v` that is no piece of the seam.
-    fn other_at(&self, v: VertexId) -> Option<EdgeId> {
-        self.loops
-            .iter()
-            .flat_map(|l| &l.uses)
-            .map(|u| u.edge)
-            .filter(|&e| !self.is_seam(e))
-            .find(|&e| self.draft.edge(e).is_some_and(|e| e.ends().contains(&v)))
+    /// The open uses of each of the face's `loops` that has any, each use looked at once, and what
+    /// stands at the vertices.
+    fn open<'l>(
+        &mut self,
+        loops: &'l [LoopRecord],
+        skip: &[EdgeId],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Vec<Open<'l>>>, SeamError> {
+        self.walk(self.seams.len() + skip.len() + loops.len(), budget, stop)?;
+        let seams: BTreeSet<EdgeId> = self.seams.iter().map(|s| s.edge).collect();
+        let skip: BTreeSet<EdgeId> = skip.iter().copied().collect();
+        for v in self.seams.iter().flat_map(|s| s.ends) {
+            *self.joints.entry(v).or_default() += 1;
+        }
+        let mut out = Vec::new();
+        for l in loops {
+            let mut open: Vec<(usize, Open<'l>)> = Vec::new();
+            for (b, block) in l.uses.chunks(BLOCK).enumerate() {
+                self.walk(block.len(), budget, stop)?;
+                for (k, u) in block.iter().enumerate() {
+                    if seams.contains(&u.edge) {
+                        continue;
+                    }
+                    for v in self
+                        .draft
+                        .edge(u.edge)
+                        .into_iter()
+                        .flat_map(crate::Edge::ends)
+                    {
+                        self.others.entry(v).or_insert(u.edge);
+                    }
+                    if !skip.contains(&u.edge) {
+                        let next = None;
+                        open.push((b * BLOCK + k, Open { edge_use: u, next }));
+                    }
+                }
+            }
+            let places: Vec<usize> = open.iter().map(|o| o.0).collect();
+            let after = |i: usize, k: usize| {
+                // the last use comes before the first
+                let (to, place) = if k + 1 == l.uses.len() {
+                    (0, 0)
+                } else {
+                    (i + 1, k + 1)
+                };
+                (places.get(to) == Some(&place)).then_some(to)
+            };
+            let open: Vec<Open<'l>> = (open.into_iter().enumerate())
+                .map(|(i, (k, o))| Open {
+                    next: after(i, k),
+                    ..o
+                })
+                .collect();
+            if !open.is_empty() {
+                out.push(open);
+            }
+        }
+        Ok(out)
     }
 
     /// Whether `v` joins two ends of the seam's pieces and nothing else of the face.
     fn joins_two(&self, v: VertexId) -> bool {
-        let ends = self
-            .seams
-            .iter()
-            .flat_map(|s| s.ends)
-            .filter(|&x| x == v)
-            .count();
-        ends == 2 && self.other_at(v).is_none()
+        self.joints.get(&v) == Some(&2) && !self.others.contains_key(&v)
     }
 
     /// Where the edge of `u` meets `seam`, its ends standing at `held`, and its pcurve's
@@ -816,27 +954,25 @@ impl Reading<'_> {
         })
     }
 
-    /// Every place the face's loops meet `seam`, the piece numbered `i`, into `out`.
+    /// Every place the open uses of the face's `loops` meet `seam`, the piece numbered `i`, into `out`.
     fn meets(
         &mut self,
         i: usize,
         seam: &SeamEdge,
-        budget: &mut Budget,
-        stop: &Stop,
+        loops: &[Vec<Open<'_>>],
+        (budget, stop): (&mut Budget, &Stop),
         out: &mut Vec<Meet>,
     ) -> Result<(), SeamError> {
         let (piece, seam_ends) = (&seam.piece, seam.ends);
-        let mut crossed: Vec<EdgeId> = Vec::new();
-        for l in self.loops {
-            // Each use's ends in its own sense: on the piece, and in the chart. `None`: not read, a
-            // piece of the seam or an edge that meets the seam only at its ends.
-            let mut ends: Vec<Option<UseEnds>> = Vec::with_capacity(l.uses.len());
-            for u in &l.uses {
-                let forward = u.sense == Sense::Forward;
-                if self.is_seam(u.edge) || self.skip.contains(&u.edge) {
-                    ends.push(None);
-                    continue;
+        let mut crossed: BTreeSet<EdgeId> = BTreeSet::new();
+        for l in loops {
+            // Each use's ends in its own sense: on the piece, and in the chart.
+            let mut ends: Vec<UseEnds> = Vec::with_capacity(l.len());
+            for (k, u) in l.iter().map(|o| o.edge_use).enumerate() {
+                if k % BLOCK == 0 {
+                    self.walk(BLOCK.min(l.len() - k), budget, stop)?;
                 }
+                let forward = u.sense == Sense::Forward;
                 let e = self.draft.edge(u.edge).ok_or(SeamError::Absent {
                     entity: crate::Entity::Edge(u.edge),
                 })?;
@@ -845,11 +981,11 @@ impl Reading<'_> {
                     .map(|v| seam_ends.iter().position(|&x| x == v).map(Stand::End));
                 let (met, [p, q]) = self.met(seam, u, held, budget, stop)?;
                 let [a, b] = met.ends;
-                ends.push(Some(if forward {
+                ends.push(if forward {
                     [(a, p), (b, q)]
                 } else {
                     [(b, q), (a, p)]
-                }));
+                });
                 // A crossed edge the face uses twice is no hole's.
                 if !met.events.is_empty() && crossed.contains(&u.edge) {
                     return Err(self.undecided(seam, u.edge));
@@ -857,7 +993,7 @@ impl Reading<'_> {
                 if let (false, Some(EdgeShape::Curve { curve, .. })) =
                     (met.events.is_empty(), e.shape())
                 {
-                    crossed.push(u.edge);
+                    crossed.insert(u.edge);
                     out.extend(met.events.iter().map(|c| Meet {
                         piece: i,
                         by: By::Edge(u.edge, c.t),
@@ -874,13 +1010,11 @@ impl Reading<'_> {
                 }
             }
             // The loop's vertices on the piece that are not its ends.
-            for (k, u) in l.uses.iter().enumerate() {
-                let next = if k + 1 == l.uses.len() { 0 } else { k + 1 };
-                let (Some(Some([_, (before, p)])), Some(Some([(after, q), _]))) =
-                    (ends.get(k), ends.get(next))
-                else {
+            for (o, [_, (before, p)]) in l.iter().zip(&ends) {
+                let Some([(after, q), _]) = o.next.and_then(|n| ends.get(n)) else {
                     continue;
                 };
+                let u = o.edge_use;
                 let Some([_, v]) = span(self.draft, u) else {
                     return Err(self.undecided(seam, u.edge));
                 };
@@ -944,8 +1078,14 @@ impl Reading<'_> {
     /// Whether the meeting numbered `i`, at the end `k` of its piece, is cut there and not on the
     /// piece it is joined to: a crossing on the piece it leaves in the face, a touch on the
     /// piece that ends there. Not decided where not both pieces read it, or both would cut it, or
-    /// neither.
-    fn owns(&self, meets: &[Meet], i: usize, m: &Meet, k: usize) -> Result<bool, SeamError> {
+    /// neither. `here` are the meetings at the vertex that end is.
+    fn owns(
+        &self,
+        meets: &[Meet],
+        here: &[usize],
+        (i, m): (usize, &Meet),
+        k: usize,
+    ) -> Result<bool, SeamError> {
         let seam = self.seams.get(m.piece).ok_or(SeamError::SeamShape {
             face: self.face,
             edge: m.edge,
@@ -961,7 +1101,8 @@ impl Reading<'_> {
             (By::Vertex(v), By::Vertex(w)) => v == w,
             _ => false,
         };
-        let mut others = meets.iter().enumerate().filter_map(|(j, n)| {
+        let mut others = here.iter().filter_map(|&j| {
+            let n = meets.get(j)?;
             let Stand::End(l) = n.stand else { return None };
             let there = self.seams.get(n.piece)?.ends.get(l) == Some(&v);
             (j != i && there && same(n)).then_some((j, l, n.turn))
@@ -1001,8 +1142,24 @@ impl Reading<'_> {
     }
 
     /// The cuts of each piece by `meets`, one at a joint of two pieces on one of them.
-    fn cuts(&self, meets: &[Meet]) -> Result<Vec<Vec<Cut>>, SeamError> {
+    fn cuts(
+        &self,
+        meets: &[Meet],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Vec<Cut>>, SeamError> {
+        self.walk(self.seams.len() + meets.len(), budget, stop)?;
         let mut out: Vec<Vec<Cut>> = vec![Vec::new(); self.seams.len()];
+        let vertex = |m: &Meet| match m.stand {
+            Stand::Inside(_) => None,
+            Stand::End(k) => self.seams.get(m.piece)?.ends.get(k).copied(),
+        };
+        let mut at_ends: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+        for (i, m) in meets.iter().enumerate() {
+            if let Some(v) = vertex(m) {
+                at_ends.entry(v).or_default().push(i);
+            }
+        }
         for (i, m) in meets.iter().enumerate() {
             let Some((seam, cuts)) = self.seams.get(m.piece).zip(out.get_mut(m.piece)) else {
                 continue;
@@ -1010,7 +1167,10 @@ impl Reading<'_> {
             let (s, end) = match m.stand {
                 Stand::Inside(s) => (s, None),
                 Stand::End(k) => {
-                    if !self.owns(meets, i, m, k)? {
+                    let here = vertex(m).and_then(|v| at_ends.get(&v));
+                    let here = here.map_or(&[][..], Vec::as_slice);
+                    self.walk(here.len(), budget, stop)?;
+                    if !self.owns(meets, here, (i, m), k)? {
                         continue;
                     }
                     let iv = seam.piece.interval();
@@ -1090,7 +1250,7 @@ pub(super) fn write(
         let loops = loops.unwrap_or_default();
         pay(loops.len())?;
         let uses: usize = loops.iter().map(|l| l.uses.len()).sum();
-        pay(draft.edge_slots() + uses + stretches)?;
+        pay(draft.edge_slots() + a.writing(uses))?;
         let at = AtVertices::of(draft, face, &a);
         let mut less = None;
         for (i, j) in between {
@@ -1132,19 +1292,27 @@ fn write_as(draft: &mut Draft, face: FaceId, a: &Across) -> Result<Vec<(usize, u
             By::Vertex(_) => None,
         })
         .collect();
-    on_edges.sort_by(|p, q| p.0.cmp(&q.0).then(q.1.total_cmp(&p.1)));
-    let mut at: Vec<(By, VertexId)> = Vec::with_capacity(on_edges.len());
+    let along = |p: (EdgeId, f64), q: (EdgeId, f64)| p.0.cmp(&q.0).then(q.1.total_cmp(&p.1));
+    on_edges.sort_by(|p, q| along(*p, *q));
+    let mut at: Vec<((EdgeId, f64), VertexId)> = Vec::with_capacity(on_edges.len());
     for (e, t) in on_edges {
         let (v, _) = draft.split_edge(e, t).map_err(split)?;
-        at.push((By::Edge(e, t), v));
+        at.push(((e, t), v));
     }
     let vertex_of = |by: By| match by {
         By::Vertex(v) => Some(v),
-        By::Edge(..) => at.iter().find(|(b, _)| *b == by).map(|(_, v)| *v),
+        By::Edge(e, t) => {
+            let k = at.binary_search_by(|(b, _)| along(*b, (e, t))).ok()?;
+            at.get(k).map(|(_, v)| *v)
+        }
     };
     let mut joints: Vec<Joint> = Vec::new();
     let mut dropped: Vec<EdgeId> = Vec::new();
     let mut gone: Vec<VertexId> = a.gone.clone();
+    let mut ending: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
+    for (p, v) in a.pieces.iter().flat_map(|p| p.ends.map(|v| (p, v))) {
+        ending.entry(v).or_default().push(p.seam);
+    }
     // A touch on the vertex between two pieces: both end on the loop's vertex instead.
     for p in &a.pieces {
         for c in &p.cuts {
@@ -1154,8 +1322,8 @@ fn write_as(draft: &mut Draft, face: FaceId, a: &Across) -> Result<Vec<(usize, u
             let shape = || SeamError::SeamShape { face, edge: p.seam };
             let w = vertex_of(c.by).ok_or_else(shape)?;
             let v = *p.ends.get(k).ok_or_else(shape)?;
-            for q in a.pieces.iter().filter(|q| q.ends.contains(&v)) {
-                if let Some(e) = draft.edge_mut(q.seam) {
+            for &q in ending.get(&v).into_iter().flatten() {
+                if let Some(e) = draft.edge_mut(q) {
                     for end in e.ends.iter_mut().filter(|e| **e == v) {
                         *end = w;
                     }
@@ -1203,8 +1371,8 @@ fn write_as(draft: &mut Draft, face: FaceId, a: &Across) -> Result<Vec<(usize, u
     let loops = match joined(draft, face, a, &joints, &dropped)? {
         Joined::One(loops) => loops,
         Joined::Parted(between) => {
-            let of = |e: &EdgeId| stretches.iter().find(|(s, _)| s == e).map(|(_, at)| *at);
-            let found: Vec<_> = between.iter().filter_map(of).collect();
+            let of: BTreeMap<EdgeId, (usize, usize)> = stretches.into_iter().collect();
+            let found: Vec<_> = (between.iter().filter_map(|e| of.get(e).copied())).collect();
             if found.is_empty() {
                 return Err(SeamError::Undecided {
                     face,
@@ -1296,6 +1464,11 @@ fn joined(
     for u in rec.loops.iter().flat_map(|l| &l.uses) {
         *times.entry(u.edge).or_default() += 1;
     }
+    let dropped: BTreeSet<EdgeId> = dropped.iter().copied().collect();
+    let mut joints_at: BTreeMap<VertexId, Vec<Joint>> = BTreeMap::new();
+    for &j in joints {
+        joints_at.entry(j.at).or_default().push(j);
+    }
     for l in &rec.loops {
         let ends: Vec<[VertexId; 2]> = l
             .uses
@@ -1304,10 +1477,7 @@ fn joined(
             .collect::<Option<_>>()
             .ok_or_else(shape)?;
         let touched = l.uses.iter().any(|u| dropped.contains(&u.edge))
-            || ends
-                .iter()
-                .flatten()
-                .any(|v| joints.iter().any(|j| j.at == *v));
+            || ends.iter().flatten().any(|v| joints_at.contains_key(v));
         if touched {
             let first = uses.len();
             for (i, (u, ends)) in l.uses.iter().zip(ends).enumerate() {
@@ -1327,18 +1497,25 @@ fn joined(
         out.push(l.clone());
     }
     let live = uses.iter().filter(|u| !u.dropped).count();
+    let mut starting: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+    let mut of_edge: BTreeMap<EdgeId, Vec<usize>> = BTreeMap::new();
+    for (i, u) in uses.iter().enumerate() {
+        starting.entry(u.ends[0]).or_default().push(i);
+        of_edge.entry(u.edge_use.edge).or_default().push(i);
+    }
     // The seam's use along it has the face on the side -1 of it, the one against it on 1.
     let beside = |x: &Walked<'_>, side: f64| (x.edge_use.sense == Sense::Forward) == (side < 0.0);
     let after = |u: &Walked<'_>| -> Option<usize> {
-        let turns = joints
-            .iter()
-            .find(|j| j.at == u.ends[1] && (!u.seam || j.side.is_none_or(|side| beside(u, side))));
+        let mut turns = joints_at.get(&u.ends[1]).into_iter().flatten();
+        let turns = turns.find(|j| !u.seam || j.side.is_none_or(|side| beside(u, side)));
         if let Some(j) = turns {
-            return uses.iter().position(|x| {
-                !x.dropped
-                    && x.ends[0] == u.ends[1]
-                    && x.seam != u.seam
-                    && (!x.seam || j.side.is_none_or(|side| beside(x, side)))
+            let mut from = starting.get(&u.ends[1]).into_iter().flatten().copied();
+            return from.find(|&i| {
+                uses.get(i).is_some_and(|x| {
+                    !x.dropped
+                        && x.seam != u.seam
+                        && (!x.seam || j.side.is_none_or(|side| beside(x, side)))
+                })
             });
         }
         let mut next = u.next;
@@ -1347,11 +1524,8 @@ fn joined(
             if !x.dropped {
                 return Some(next);
             }
-            let twin = uses
-                .iter()
-                .enumerate()
-                .find(|(i, y)| *i != next && y.edge_use.edge == x.edge_use.edge);
-            next = twin?.1.next;
+            let mut twins = of_edge.get(&x.edge_use.edge)?.iter();
+            next = uses.get(*twins.find(|i| **i != next)?)?.next;
         }
         None
     };
@@ -1359,9 +1533,10 @@ fn joined(
     let mut of: Vec<Option<usize>> = vec![None; uses.len()];
     let mut run: Vec<EdgeUse> = Vec::with_capacity(live);
     let mut runs = 0_usize;
-    while let Some(start) = (0..uses.len())
-        .find(|&i| of.get(i) == Some(&None) && uses.get(i).is_some_and(|u| !u.dropped))
-    {
+    for start in 0..uses.len() {
+        if of.get(start) != Some(&None) || uses.get(start).is_none_or(|u| u.dropped) {
+            continue;
+        }
         let mut i = start;
         loop {
             let u = uses.get(i).filter(|u| !u.dropped).ok_or_else(shape)?;
@@ -1381,16 +1556,14 @@ fn joined(
     }
     if runs > 1 {
         let sides = |e: EdgeId| {
-            let on = uses
-                .iter()
-                .zip(&of)
-                .filter(move |(u, _)| u.edge_use.edge == e);
-            on.map(|(_, r)| *r).collect::<Vec<_>>()
+            let on = of_edge.get(&e).into_iter().flatten();
+            on.filter_map(|&i| of.get(i).copied()).collect::<Vec<_>>()
         };
         let mut between: Vec<EdgeId> = Vec::new();
+        let mut asked: BTreeSet<EdgeId> = BTreeSet::new();
         for u in uses.iter().filter(|u| u.seam && !u.dropped) {
             let e = u.edge_use.edge;
-            if !between.contains(&e) && matches!(sides(e).as_slice(), [a, b] if a != b) {
+            if asked.insert(e) && matches!(sides(e).as_slice(), [a, b] if a != b) {
                 between.push(e);
             }
         }
@@ -1418,7 +1591,7 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::Cylinder;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     /// A circle of radius `r` about `centre` in the plane square to `z`, starting toward
     /// `x`, over its whole period.
@@ -1478,6 +1651,22 @@ mod tests {
         assert_eq!(found(&c, over), None);
     }
 
+    /// The runs stopped during a plan, each known by its own [`Stop`], and how many more looks
+    /// [`Reading::walk`] takes at it before it is set.
+    static LOOKS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
+
+    /// Sets `stop` once as many looks as [`LOOKS`] says were taken.
+    pub(super) fn tick(stop: &Stop) {
+        let key = std::ptr::from_ref(stop) as usize;
+        let mut runs = LOOKS.lock().unwrap();
+        if let Some(run) = runs.iter_mut().find(|r| r.0 == key) {
+            match run.1.checked_sub(1) {
+                Some(left) => run.1 = left,
+                None => stop.set(),
+            }
+        }
+    }
+
     /// The debt the tests' sampled bounds owe.
     const DEBT: Owed = Owed::SampledTrace;
 
@@ -1521,6 +1710,28 @@ mod tests {
         shared: Option<usize>,
         back: bool,
     ) -> Result<(Option<usize>, Vec<Owed>), SeamError> {
+        let (d, face) = walled(corners, sides, shared, back);
+        let res = Document::default().resolution();
+        let seams = seam_edges(&d, face, res.zone().mm()).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (a, owed) = plan(
+            &d,
+            (face, None),
+            &seams,
+            &[],
+            res,
+            (&mut budget, &stop, true),
+        )?;
+        Ok((a.map(|a| a.pieces.iter().map(|p| p.cuts.len()).sum()), owed))
+    }
+
+    /// The wall of [`window`].
+    fn walled(
+        corners: &[[f64; 2]],
+        sides: &[Side],
+        shared: Option<usize>,
+        back: bool,
+    ) -> (Draft, FaceId) {
         let mut d = Draft::new();
         let turn = core::f64::consts::TAU;
         let ends = [0.0, 9.0].map(|z| d.add_vertex(VertexRecord::new(on([0.0, z]))).unwrap());
@@ -1651,11 +1862,7 @@ mod tests {
                 loops,
             ))
             .unwrap();
-        let res = Document::default().resolution();
-        let seams = seam_edges(&d, face, res.zone().mm()).unwrap();
-        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let (a, owed) = plan(&d, (face, None), &seams, &[], res, &mut budget, &stop)?;
-        Ok((a.map(|a| a.pieces.iter().map(|p| p.cuts.len()).sum()), owed))
+        (d, face)
     }
 
     /// A window whose lower edge is two edges that meet on the seam, one from either side: neither
@@ -1759,5 +1966,73 @@ mod tests {
             matches!(false_record, Err(SeamError::Undecided { .. })),
             "{false_record:?}"
         );
+    }
+
+    /// A wall whose seam is in 64 pieces, whole and with a window across it: the plan asks the stop at
+    /// every piece, and ends wherever it is set; it ends as short on every grant below what it takes, and
+    /// takes a unit or more for each piece and each use of the window read against it. The window's cuts
+    /// are those of the seam in one piece, and the pieces inside it go.
+    #[test]
+    fn a_plan_over_many_pieces_is_paid_for_and_can_be_stopped() {
+        const PIECES: usize = 64;
+        let corners = [[-0.2, 1.0], [0.2, 1.0], [0.2, 7.0], [-0.2, 7.0]];
+        let sides = [const {
+            Side {
+                by: Vec::new(),
+                sampled: None,
+                curve: None,
+            }
+        }; 4];
+        let res = Document::default().resolution();
+        for open in [false, true] {
+            let (mut d, face) = walled(&corners, &sides, None, false);
+            if !open {
+                d.edit_face(face, |f| f.loops.truncate(1)).unwrap();
+            }
+            let one = seam_edges(&d, face, res.zone().mm()).unwrap();
+            let cuts: Vec<f64> = (1..PIECES)
+                .map(|i| 9.0 * i as f64 / PIECES as f64)
+                .collect();
+            d.split_edge_at(one[0].edge, &cuts).unwrap();
+            let seams = seam_edges(&d, face, res.zone().mm()).unwrap();
+            assert_eq!(seams.len(), PIECES);
+            let run = |grant: u64, looks: Option<usize>| {
+                let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                let key = std::ptr::from_ref(&stop) as usize;
+                LOOKS.lock().unwrap().extend(looks.map(|n| (key, n)));
+                let of = (&mut budget, &stop, true);
+                let got = plan(&d, (face, None), &seams, &[], res, of);
+                LOOKS.lock().unwrap().retain(|r| r.0 != key);
+                (got, budget.used())
+            };
+            let (whole, all) = run(u64::MAX, None);
+            let whole = whole.unwrap().0;
+            assert!(all >= (PIECES * if open { 5 } else { 1 }) as u64, "{all}");
+            match whole {
+                None => assert!(!open),
+                Some(a) => {
+                    assert!(open);
+                    let cuts: usize = a.pieces.iter().map(|p| p.cuts.len()).sum();
+                    let kept = a.pieces.iter().filter(|p| p.kept || !p.cuts.is_empty());
+                    // 1 and 7 of 9 stand in the pieces 7 and 49 of 64
+                    assert_eq!((cuts, kept.count()), (2, 8 + PIECES - 49));
+                    assert_eq!(a.gone.len(), 42);
+                }
+            }
+            for looks in 0..PIECES {
+                let stopped = run(u64::MAX, Some(looks)).0;
+                assert!(
+                    matches!(stopped, Err(SeamError::Unread { stopped: true, .. })),
+                    "{looks}"
+                );
+            }
+            for part in 0..16 {
+                let short = run(all * part / 16, None).0;
+                assert!(
+                    matches!(short, Err(SeamError::Unread { stopped: false, .. })),
+                    "{part}"
+                );
+            }
+        }
     }
 }

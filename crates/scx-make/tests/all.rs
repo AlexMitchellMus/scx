@@ -245,6 +245,7 @@ mod screw_boolean;
 mod screw_fold;
 mod screw_tooth_bore;
 mod seam_crease_drawn;
+mod seam_cut_pieces;
 mod seam_strip_19680;
 mod seam_turn;
 mod section_nurbs;

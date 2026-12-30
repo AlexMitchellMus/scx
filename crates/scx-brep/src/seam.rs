@@ -3049,7 +3049,7 @@ fn across_of(draft: &Draft, t: &Turned, res: Resolution) -> Result<Option<across
         return Err(Kept::Undecided { edge: first });
     };
     let of = (t.face, Some(&t.from));
-    match across::plan(draft, of, &seams, &skip, res, &mut budget, &stop) {
+    match across::plan(draft, of, &seams, &skip, res, (&mut budget, &stop, false)) {
         Ok((plan, owed)) if owed.is_empty() => Ok(plan),
         Err(SeamError::Undecided { edge, .. }) => Err(Kept::Undecided { edge: Some(edge) }),
         Ok(_) | Err(_) => Err(Kept::Undecided { edge: first }),
@@ -3338,16 +3338,16 @@ pub fn cut_across_holes(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SeamCut, SeamError> {
-    // perf: the reading of the seams, and the first copy of the draft, are not paid for
-    // ([`cut_across_holes_paid`])
+    // perf: the reading of the seams, the plan's walks and the first writing of the draft are not paid
+    // for ([`cut_across_holes_paid`])
     let read =
         |draft: &Draft, _: &mut Budget| seam_edges(draft, face, doc.resolution().zone().mm());
-    cut_holes(draft, face, *doc, (budget, stop), read)
+    cut_holes(draft, face, *doc, (budget, stop, false), read)
 }
 
 /// [`cut_across_holes`] for a caller that pays for the whole of it: also for the reading of the face's
-/// seams ([`seam_edges_paid`], which does not read every wall), the face's uses and the draft's edges,
-/// whose table is copied to be written.
+/// seams ([`seam_edges_paid`], which does not read every wall), each use read against each piece of
+/// them, the face's uses and the draft's edges, whose table is copied to be written.
 ///
 /// # Errors
 ///
@@ -3369,7 +3369,7 @@ pub fn cut_across_holes_paid(
         pay((uses + draft.edge_slots()) as u64)?;
         seam_edges_paid(draft, face, doc.resolution().zone().mm(), &mut pay)?
     };
-    cut_holes(draft, face, *doc, (budget, stop), read)
+    cut_holes(draft, face, *doc, (budget, stop, true), read)
 }
 
 /// `n` units for the cut of `face`'s seam, the stop asked first.
@@ -3379,12 +3379,13 @@ fn pay_cut(face: FaceId, n: u64, budget: &mut Budget, stop: &Stop) -> Result<(),
     budget.charge(n).map_err(|_| unread(false))
 }
 
-/// [`cut_across_holes`], the face's seams read by `read`.
+/// [`cut_across_holes`], the face's seams read by `read`; its walks and first writing are paid for where
+/// `pays`.
 fn cut_holes(
     draft: &mut Draft,
     face: FaceId,
     doc: Document,
-    (budget, stop): (&mut Budget, &Stop),
+    (budget, stop, pays): (&mut Budget, &Stop, bool),
     read: impl FnOnce(&Draft, &mut Budget) -> Result<Vec<SeamEdge>, SeamError>,
 ) -> Result<SeamCut, SeamError> {
     let uncut = |owed| SeamCut { cut: false, owed };
@@ -3405,12 +3406,15 @@ fn cut_holes(
         &seams,
         &[],
         doc.resolution(),
-        budget,
-        stop,
+        (&mut *budget, stop, pays),
     )?;
     let Some(a) = a else {
         return Ok(uncut(owed));
     };
+    if pays {
+        let uses = f.record().loops.iter().map(|l| l.uses.len()).sum();
+        pay_cut(face, a.writing(uses) as u64, budget, stop)?;
+    }
     let mut next = draft.clone();
     let left = across::write(&mut next, face, &a, &mut |n| {
         pay_cut(face, n as u64, budget, stop)
