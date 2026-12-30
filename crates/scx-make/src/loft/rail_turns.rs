@@ -491,6 +491,21 @@ struct Stand {
     last: usize,
     /// That step, as it was found: the rail may have another beside it that is one too.
     step: Option<Drawn>,
+    /// Whether it is on a corner, as it was found between the rail's parameters at the stands beside it.
+    asked: Option<([f64; 2], bool)>,
+    /// That nothing more is to be laid in up to the next stand, as it was found.
+    settled: Option<Settled>,
+}
+
+/// What was asked of the rail between two stands that nothing is to be laid in between, but where it is farthest
+/// aside.
+#[derive(Clone, Copy, Debug)]
+struct Settled {
+    /// The rail's parameter at the second of the two, and the ways on from the one and into the other.
+    to: f64,
+    ways: [Vec3; 2],
+    /// The stretch it strays the farthest in, counted from the first of the two, and the parts of it up to there.
+    split: Option<(usize, u32)>,
 }
 
 /// How the rail and a section stand to each other: the way it comes in and the way it goes on, a mitre's
@@ -698,6 +713,8 @@ impl Span<'_> {
             first: j,
             last: j,
             step: None,
+            asked: None,
+            settled: None,
         };
         if let Some(d) = self.corner(j, [a, b], budget, stop)? {
             let on = |j: &usize| (d.from..=d.to).contains(&self.param(*j));
@@ -718,18 +735,28 @@ impl Span<'_> {
     }
 
     /// How each of `stands` is stood on.
+    // perf: a corner is asked again only where a section has come to stand beside it.
     fn sides(
         &self,
-        stands: &[Stand],
+        stands: &mut [Stand],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Sides>, LoftError> {
         let bad = LoftError::Defect(LoftDefect::Matching);
         let mut out = vec![self.ends[0]];
-        for (i, w) in stands.windows(3).enumerate() {
-            let &[a, s, b] = w else { continue };
-            let corner = s.step.is_some() || self.corner(s.first, [a, b], budget, stop)?.is_some();
-            out.push(self.stood(stands, i + 1, corner).ok_or(bad)?);
+        for i in 1..stands.len().saturating_sub(1) {
+            let Some(&[a, s, b]) = stands.get(i - 1..i + 2) else {
+                return Err(bad);
+            };
+            let beside = [self.param(a.last), self.param(b.first)];
+            let corner = match s.asked {
+                Some((then, corner)) if then == beside => corner,
+                _ => s.step.is_some() || self.corner(s.first, [a, b], budget, stop)?.is_some(),
+            };
+            if let Some(s) = stands.get_mut(i) {
+                s.asked = Some((beside, corner));
+            }
+            out.push(self.stood(stands, i, corner).ok_or(bad)?);
         }
         out.push(self.ends[1]);
         Ok(out)
@@ -813,7 +840,8 @@ impl Span<'_> {
 
     /// Where the span's sections stand, those given at its ends, `stands`, and those to be laid in between.
     /// `beside` it the rail runs straight along to another section.
-    // perf: the stretches once for every section laid in, and `drawn_corner`'s reads for each joint.
+    // perf: the stretches between two sections once as they come to stand there, with `drawn_corner`'s reads for
+    // each joint of them, and a look at each section laid in for every other.
     fn stands(
         &mut self,
         mut stands: Vec<Stand>,
@@ -823,15 +851,22 @@ impl Span<'_> {
         stop: &Stop,
     ) -> Result<Vec<Stand>, LoftError> {
         loop {
-            let sides = self.sides(&stands, budget, stop)?;
-            let parts = self.stretches.iter().map(|s| s.ways.len());
-            pay(parts.sum(), budget, stop)?;
+            let sides = self.sides(&mut stands, budget, stop)?;
+            pay(stands.len(), budget, stop)?;
+            let mut settled: Vec<(usize, Settled)> = Vec::new();
             let mut found: Option<(usize, Vec<usize>)> = None;
             let mut split: Option<(usize, usize, u32)> = None;
             for (i, (w, s)) in stands.windows(2).zip(sides.windows(2)).enumerate() {
                 let (&[a, b], &[from, to]) = (w, s) else {
                     continue;
                 };
+                let (end, ways) = (self.param(b.first), [from.on, to.into]);
+                if let Some(known) = a.settled.filter(|s| s.to == end && s.ways == ways) {
+                    split = split.or_else(|| known.split.map(|(s, part)| (i, a.last + s, part)));
+                    continue;
+                }
+                let parts = self.between(a, b).iter().map(|s| s.ways.len());
+                pay(parts.sum(), budget, stop)?;
                 let bend = Bend::new(self.between(a, b), from.on, to.into);
                 if bend.stretches.len() < 2 {
                     continue;
@@ -851,8 +886,18 @@ impl Span<'_> {
                     break;
                 }
                 // Beside a straight stretch, or a section laid in, a bend is followed however it bends.
-                if strays && (beside || stands.len() > 2) && split.is_none() {
-                    split = bend.farthest().map(|(s, part)| (i, a.last + s, part));
+                let far = (strays && (beside || stands.len() > 2)).then(|| bend.farthest());
+                let far = far.flatten();
+                split = split.or_else(|| far.map(|(s, part)| (i, a.last + s, part)));
+                // (with none laid in yet not all was asked)
+                if stands.len() > 2 {
+                    let (to, split) = (end, far);
+                    settled.push((i, Settled { to, ways, split }));
+                }
+            }
+            for (i, known) in settled {
+                if let Some(stand) = stands.get_mut(i) {
+                    stand.settled = Some(known);
                 }
             }
             if found.is_none()
@@ -2230,11 +2275,15 @@ impl Along<'_> {
                 first: 0,
                 last: start,
                 step: None,
+                asked: None,
+                settled: None,
             },
             Stand {
                 first: end,
                 last: count,
                 step: None,
+                asked: None,
+                settled: None,
             },
         ];
         let [a, b] = out.map(Vec3::length);

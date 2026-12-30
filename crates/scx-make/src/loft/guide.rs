@@ -630,12 +630,13 @@ fn rounded(
         let mut knots = breakpoints(rail, t, up).skip_while(|&(x, _)| x == t);
         next_full(&mut knots, rail.degree(), || read(budget, stop)).map(|k| k.filter(inside))
     };
-    let hidden = |run: [f64; 2], budget: &mut Budget| -> Result<Option<(Step, f64)>, LoftError> {
+    // (`run`, of which the part `more` was not measured yet, and the rest is `known` long)
+    let hidden = |run: [f64; 2], more: [f64; 2], known: f64, budget: &mut Budget| {
         let turn = turn_between(rail, run[0], run[1], budget, stop)?;
         if turn <= CORNER || turn >= core::f64::consts::PI {
-            return Ok(None);
+            return Ok::<_, LoftError>(None);
         }
-        let long = way_by(rail, run[0], run[1], || pay(GAUSS_8.len(), budget, stop))?;
+        let long = known + way_by(rail, more[0], more[1], || pay(GAUSS_8.len(), budget, stop))?;
         if setback(long, turn) > tol {
             return Ok(None);
         }
@@ -651,7 +652,7 @@ fn rounded(
     };
     let mut found = None;
     for run in tried.into_iter().flatten() {
-        found = hidden(run, budget)?;
+        found = hidden(run, run, 0.0, budget)?;
         if found.is_some() {
             break;
         }
@@ -662,12 +663,13 @@ fn rounded(
     loop {
         let [a, b] = bend.0.run;
         let wider = [
-            next(a, false, budget)?.map(|a| [a, b]),
-            next(b, true, budget)?.map(|b| [a, b]),
+            next(a, false, budget)?.map(|to| ([to, b], [to, a])),
+            next(b, true, budget)?.map(|to| ([a, to], [b, to])),
         ];
         let mut more = None;
-        for run in wider.into_iter().flatten() {
-            more = hidden(run, budget)?.filter(|(_, turn)| *turn > bend.1 + CORNER);
+        for (run, part) in wider.into_iter().flatten() {
+            more =
+                hidden(run, part, bend.0.long, budget)?.filter(|(_, turn)| *turn > bend.1 + CORNER);
             if more.is_some() {
                 break;
             }
@@ -2864,6 +2866,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    // A joint of a circle of radius 100 in fine chords: the tolerance hides a stretch of about 1.3 of it, 126
+    // chords of 0.01 or 1,260 of 0.001. With ten times the chords there is ten times the work to see that it is
+    // no corner, and not a hundred times, as when each longer stretch was measured from its beginning.
+    #[test]
+    fn a_joint_of_a_fine_bend_costs_what_the_tolerance_hides() {
+        let cost = |chord: f64| {
+            let count = (3.0 / chord) as u32;
+            let angles: Vec<f64> = (0..=count).map(|i| f64::from(i) * chord / 100.0).collect();
+            let rail = polyline(&on_circle(100.0, &angles)).expect("a polyline");
+            let budget = &mut Budget::unlimited();
+            let (at, ends) = (f64::from(count / 2), [0.0, f64::from(count)]);
+            let found = drawn_corner(&rail, at, ends, 4e-3, budget, &Stop::new()).expect("read");
+            assert!(found.is_none(), "{chord}: {found:?}");
+            budget.used()
+        };
+        let [coarse, fine] = [0.01, 0.001].map(cost);
+        assert!(coarse > 1_000, "{coarse}");
+        assert!(fine < 15 * coarse, "{coarse}, {fine}");
     }
 
     // A circle of radius 60 in chords of 3, one of them 0.4 long: over that and half a chord on, the circle on
