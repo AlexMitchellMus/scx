@@ -197,6 +197,7 @@ use scx_surface::blend::{
 };
 use scx_surface::{Closest, Definition, ProceduralError, Surface, pcurve_of};
 
+pub(crate) mod ceiling;
 mod clear;
 mod end_piece;
 mod lone;
@@ -3379,6 +3380,16 @@ fn cut_rounds(
             {
                 net_ends.extend(NetEnd::of(body, (i, r), v, s, &cut));
             }
+            // the plane of the face a rail leaves its support through ends the region too: what
+            // stands past it, a plate over a countersunk mouth, stays whole (row PF11822)
+            if !fill
+                && let Some(past) =
+                    ceiling::over_end(body, r, v, &cut, &mut flats, tol, budget, cx)?
+                        .map_err(refuse)?
+                && let Some(walls) = walls_of.get_mut(i)
+            {
+                walls.push(past);
+            }
             if let Some(slot) = cuts.get_mut(k) {
                 *slot = Some(cut);
             }
@@ -3515,6 +3526,13 @@ fn prepare(
         } else {
             let [Some(c0), Some(c1)] = cuts else {
                 return Err(refuse(RollWhy::Short { edge: r.edge }));
+            };
+            // a law's or a net's fill is not kept behind its walls, as before (row PF11822 reads
+            // them for a region taken away)
+            let walls = if fill && r.taper.is_some() {
+                &[][..]
+            } else {
+                walls.as_slice()
             };
             region(r, &[c0, c1], walls, foot, body, budget, cx)
         };
@@ -7518,6 +7536,11 @@ fn end_hull(r: &Round, v: VertexId) -> Option<(Vec3, [Vec3; 4])> {
     if r.turned.is_some() || r.taper.as_ref().is_some_and(Taper::varies) {
         return None;
     }
+    section_hull(r, v)
+}
+
+/// [`end_hull`] of any straight round: a tapered one's section as large as it is at `v`.
+fn section_hull(r: &Round, v: VertexId) -> Option<(Vec3, [Vec3; 4])> {
     let (d, [fa, fb], _) = at_end(r, v);
     let bulge = bulge(r)?;
     // the section's hull: the triangle of the edge and the feet, or on a wall support the
@@ -11749,6 +11772,70 @@ fn in_one_piece(w: &Brep, budget: &mut Budget, stop: &Stop) -> Result<bool, Crea
     Ok(!reached.is_empty() && reached.len() == w.faces().len())
 }
 
+/// `w`, the region of the straight round `r`, kept behind each of `walls`, each Boolean on the
+/// crease's own budget.
+fn region_behind(
+    r: &Round,
+    mut w: Brep,
+    walls: &[FillWall],
+    body: &Brep,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Check<Brep>, CreaseError> {
+    for wall in walls {
+        w = match wall.wall {
+            Continued::Plane { at, normal } => {
+                ceiling::pay_box(&w, budget, cx.stop).map_err(|h| match h {
+                    Halt::Exhausted(e) => CreaseError::Exhausted(e),
+                    Halt::Stopped => CreaseError::Stopped,
+                })?;
+                let Some(b) = w.bounding_box() else {
+                    return Ok(Err(RollWhy::Concave));
+                };
+                let corners = b.corners();
+                let mid = corners
+                    .iter()
+                    .fold(Vec3::new(0.0, 0.0, 0.0), |acc, q| acc + (*q - r.start))
+                    * (1.0 / 8.0);
+                let big = 2.0
+                    * corners
+                        .iter()
+                        .map(|q| (*q - r.start).length())
+                        .fold(0.0, f64::max)
+                    + 1.0;
+                let n = -normal;
+                // a direction in the wall: across the edge, but where the wall stands square to it
+                // (row PF10771) that is nothing but rounding, and across the foot it is not
+                let (edge, foot) = (
+                    r.dir.cross(n),
+                    r.feet[0].cross(n) * (1.0 / r.feet[0].length()),
+                );
+                let far = if edge.dot(edge) < foot.dot(foot) {
+                    foot
+                } else {
+                    edge
+                };
+                let Some(e1) = unit(far) else {
+                    return Ok(Err(RollWhy::Concave));
+                };
+                let c = r.start + mid;
+                // (read off the wall's own plane, whose origin may lie far off along it)
+                let level = past_rims::Level::of(body, wall.face, (at, normal));
+                let foot = c - normal * level.height(c).mid();
+                paid(budget, cx, |cx| half_of(&w, foot, n, e1, big, cx))?
+            }
+            Continued::Cone {
+                origin,
+                axis,
+                radius,
+                tan,
+                inside,
+            } => keep_in_cone(&w, r.start, origin, axis, (radius, tan), inside, cx)?,
+        };
+    }
+    Ok(Ok(w))
+}
+
 /// `r`'s region between `cuts` and the face of it on the round, or the check that refuses.
 fn region(
     r: &Round,
@@ -11760,7 +11847,9 @@ fn region(
     cx: &mut Cx<'_>,
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
     match &r.taper {
-        Some(Taper::Cone { grow, cone, .. }) => return cone_region(r, *grow, cone, cuts, cx),
+        Some(Taper::Cone { grow, cone, .. }) => {
+            return cone_region(r, *grow, cone, (cuts, walls), body, budget, cx);
+        }
         Some(Taper::Net { law, square, .. }) => {
             let square = *square;
             // the region is cut by each end's plane, square to the edge or not (row PF1437)
@@ -11783,12 +11872,16 @@ fn region(
                 Ok(made) => made,
                 Err(why) => return Ok(Err(why)),
             };
-            if cuts.iter().all(|c| c.end_wall.is_none()) {
+            if walls.is_empty() && cuts.iter().all(|c| c.end_wall.is_none()) {
                 return Ok(Ok((w, round)));
             }
             // a net of one size on a curved end face (row PF5189): its round is the region's
             // one procedural face, as [`crate::crease_net::net_region`] finds it
             let w = match end_walls(r, cuts, w, body, budget, cx)? {
+                Ok(w) => w,
+                Err(why) => return Ok(Err(why)),
+            };
+            let w = match region_behind(r, w, walls, body, budget, cx)? {
                 Ok(w) => w,
                 Err(why) => return Ok(Err(why)),
             };
@@ -11965,51 +12058,11 @@ fn region(
         w = less_foot(w, p, cx)?;
     }
     // each wall a concave line round is kept behind ([`line_fill_walls`], row PF4458,
-    // [`past_rims`]), its Boolean on the crease's own budget
-    for wall in walls {
-        w = match wall.wall {
-            Continued::Plane { at, normal } => {
-                let Some(b) = w.bounding_box() else {
-                    return Ok(Err(RollWhy::Concave));
-                };
-                let corners = b.corners();
-                let mid = corners
-                    .iter()
-                    .fold(Vec3::new(0.0, 0.0, 0.0), |acc, q| acc + (*q - r.start))
-                    * (1.0 / 8.0);
-                let big = 2.0
-                    * corners
-                        .iter()
-                        .map(|q| (*q - r.start).length())
-                        .fold(0.0, f64::max)
-                    + 1.0;
-                let n = -normal;
-                // a direction in the wall: across the edge, but where the wall stands square to it
-                // (row PF10771) that is nothing but rounding, and across the foot it is not
-                let (edge, foot) = (r.dir.cross(n), ua.cross(n));
-                let far = if edge.dot(edge) < foot.dot(foot) {
-                    foot
-                } else {
-                    edge
-                };
-                let Some(e1) = unit(far) else {
-                    return Ok(Err(RollWhy::Concave));
-                };
-                let c = r.start + mid;
-                // (read off the wall's own plane, whose origin may lie far off along it)
-                let level = past_rims::Level::of(body, wall.face, (at, normal));
-                let foot = c - normal * level.height(c).mid();
-                paid(budget, cx, |cx| half_of(&w, foot, n, e1, big, cx))?
-            }
-            Continued::Cone {
-                origin,
-                axis,
-                radius,
-                tan,
-                inside,
-            } => keep_in_cone(&w, r.start, origin, axis, (radius, tan), inside, cx)?,
-        };
-    }
+    // [`past_rims`]), and the plane a rail leaves its support through (row PF11822)
+    w = match region_behind(r, w, walls, body, budget, cx)? {
+        Ok(w) => w,
+        Err(why) => return Ok(Err(why)),
+    };
     let round = w
         .faces()
         .find(|f| on_round(r, f.surface(), doc.resolution().approx().mm()));
@@ -12356,6 +12409,38 @@ pub(crate) fn apex_axis(c: &scx_surface::Cone) -> Option<(Point3, Vec3, f64)> {
     Some((apex, unit(mid - apex)?, k.abs()))
 }
 
+/// The corners of the triangle [`cone_region`] sweeps, from the edge's start, and how far it backs
+/// off both supports; `cone` is the round's cone's apex and axis ([`apex_axis`]). `None` where the
+/// round has no section there.
+fn cone_corners(r: &Round, (apex, w): (Point3, Vec3)) -> Option<(f64, [Vec3; 3])> {
+    let [fa, fb] = r.feet;
+    let (sa, sb) = (fa.length(), fb.length());
+    let (ua, ub) = (unit(fa)?, unit(fb)?);
+    // the corner point stays on the apex's far side along the cone's axis (a steep law leans
+    // the axis towards the corner): within half the way there
+    let base = (r.start - apex).dot(w);
+    let lean = (ua + ub).dot(w);
+    let mut e = 0.05 * sa.max(sb);
+    if lean > 0.0 {
+        e = e.min(0.5 * base / lean);
+    }
+    let tri = [
+        (ua + ub) * -e,
+        ua * (sa * (1.0 + e / sb)) - ub * e,
+        ub * (sb * (1.0 + e / sa)) - ua * e,
+    ];
+    (e > 0.0).then_some((e, tri))
+}
+
+/// How far along the edge the line [`cone_region`] sweeps its corner `w` along, growing by `grow`,
+/// meets the plane through `at` with the normal `normal`: `None` where the line runs along the plane
+/// or meets it only past the apex.
+fn cone_meets(r: &Round, (w, grow): (Vec3, f64), (at, normal): (Point3, Vec3)) -> Option<f64> {
+    let den = (r.dir + w * grow).dot(normal);
+    let x = (at - (r.start + w)).dot(normal) / den;
+    (den.abs() > 1e-9 && x.is_finite() && r.scale(x) > 0.0).then_some(x)
+}
+
 /// A linear law's round's region (row `PF1092`, [`Taper`]): in each section square to the
 /// edge, the triangle of a point just outside the corner (back off both supports by a
 /// twentieth of the section's size, as [`region`]'s slab) and the two points where the
@@ -12369,48 +12454,29 @@ fn cone_region(
     r: &Round,
     grow: f64,
     cone: &scx_surface::Cone,
-    cuts: &[Cut; 2],
+    (cuts, walls): (&[Cut; 2], &[FillWall]),
+    body: &Brep,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Check<(Brep, FaceId)>, CreaseError> {
     let doc = cx.doc;
-    let [fa, fb] = r.feet;
-    let (sa, sb) = (fa.length(), fb.length());
-    let (Some(ua), Some(ub)) = (unit(fa), unit(fb)) else {
+    let [Some(ua), Some(_)] = r.feet.map(unit) else {
         return Ok(Err(RollWhy::Section));
     };
-    if !(sa > 0.0 && sb > 0.0) {
-        return Ok(Err(RollWhy::Section));
-    }
     let Some((apex, w, k)) = apex_axis(cone) else {
         return Ok(Err(RollWhy::NotExact));
     };
-    // the corner point stays on the apex's far side along the cone's axis (a steep law leans
-    // the axis towards the corner): within half the way there
-    let base = (r.start - apex).dot(w);
-    let lean = (ua + ub).dot(w);
-    let mut e = 0.05 * sa.max(sb);
-    if lean > 0.0 {
-        e = e.min(0.5 * base / lean);
-    }
-    if e.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+    let Some((e, tri)) = cone_corners(r, (apex, w)) else {
         return Ok(Err(RollWhy::Section));
-    }
-    let tri = [
-        (ua + ub) * -e,
-        ua * (sa * (1.0 + e / sb)) - ub * e,
-        ub * (sb * (1.0 + e / sa)) - ua * e,
-    ];
+    };
     // each corner's line along the edge, from the start, and where each end plane cuts it
     let mut corners = Vec::with_capacity(6);
     for c in cuts {
         for w in tri {
-            let (o, d) = (r.start + w, r.dir + w * grow);
-            let den = d.dot(c.normal);
-            let x = (c.at - o).dot(c.normal) / den;
-            if !(den.abs() > 1e-9 && x.is_finite() && r.scale(x) > 0.0) {
+            let Some(x) = cone_meets(r, (w, grow), (c.at, c.normal)) else {
                 return Ok(Err(RollWhy::Short { edge: r.edge }));
-            }
-            corners.push(o + d * x);
+            };
+            corners.push(r.start + w + (r.dir + w * grow) * x);
         }
     }
     // the start cut keeps what is past it along the edge, the end cut what is before it
@@ -12469,6 +12535,10 @@ fn cone_region(
     let w_body = boolean(&slab, &solid, BooleanOp::Subtract, cx)
         .map_err(CreaseError::Boolean)?
         .body;
+    let w_body = match region_behind(r, w_body, walls, body, budget, cx)? {
+        Ok(w) => w,
+        Err(why) => return Ok(Err(why)),
+    };
     let round = w_body
         .faces()
         .find(|f| on_round(r, f.surface(), doc.resolution().approx().mm()));
