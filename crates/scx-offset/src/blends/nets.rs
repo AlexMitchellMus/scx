@@ -31,7 +31,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{
-    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, identified, rail_middle,
+    AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, identified, parted, rail_middle,
     rail_normal, unsupported,
 };
 use crate::margin::outward_sign;
@@ -44,6 +44,8 @@ struct Round {
     radius: f64,
     /// One of a chain of net rounds of its radius.
     chained: bool,
+    /// Beside a face in pieces ([`parted`]): each support is one of its pieces.
+    split: bool,
 }
 
 /// Over the 5 degrees within which `identify` proves a rail tangent all along, with room for the
@@ -75,6 +77,8 @@ type Read = BTreeMap<FaceId, Option<Round>>;
 ///
 /// - [`BlendWhy::Distance`]: a face the round rolls on is asked by another distance.
 /// - [`BlendWhy::Chain`]: a round that is no net ends on a pick, or is met by one.
+/// - [`BlendWhy::Supports`]: a round on more than two faces, not the pieces of two supports, where it
+///   and they do not all move alike; or one beside a face in pieces that would come off with others.
 /// - Those of [`scx_local::blend::identify`].
 pub(super) fn picked(
     body: &Brep,
@@ -98,7 +102,7 @@ pub(super) fn picked(
         if taken.contains(&f) {
             continue;
         }
-        let Some(first) = round(body, f, &mut read, cx)? else {
+        let Some(first) = round(body, f, asked, &mut read, cx)? else {
             continue;
         };
         let on_cap = kept.get_or_insert_with(|| {
@@ -133,8 +137,9 @@ pub(super) fn picked(
                 let Some(face) = body.face(n) else { continue };
                 if matches!(face.surface(), Surface::Nurbs(_)) {
                     // a round with this end no rail of its own
-                    if let Some(other) = round(body, n, &mut read, cx)?
+                    if let Some(other) = round(body, n, asked, &mut read, cx)?
                         && !other.supports.contains(&g)
+                        && !(other.split && goes_whole(other, n, asked))
                     {
                         taken.insert(n);
                         group.push((n, other));
@@ -152,11 +157,16 @@ pub(super) fn picked(
             }
         }
         let linked = group.len() > 1;
+        // a round that comes off with others would take the split with it
+        if let Some((g, _)) = group.iter().find(|(_, r)| linked && r.split) {
+            return Err(unsupported(*g, BlendWhy::Supports));
+        }
         // A round alone beside a moved face is followed by [`super::sampled`]. So is one that ends
         // on rounds of other sizes, where none of them rolls on a moved face: they stay, and it
         // goes back up to them.
         let rolls = |r: &Round| r.supports.iter().any(|s| asked.contains_key(s));
         if follows
+            && !first.split
             && group.iter().all(|(_, r)| !r.chained)
             && group.iter().filter(|(_, r)| rolls(r)).count() == 1
         {
@@ -214,6 +224,11 @@ fn carried(
         }
         _ => (Route::Reblend, false),
     };
+    let route = match route {
+        Route::Exact(to) if r.split => parted::route(f, r.supports, to, asked)?,
+        Route::Reblend if r.split => Route::Stays(Length::from_mm(r.radius)),
+        route => route,
+    };
     Ok(Carried {
         face: f,
         supports: r.supports,
@@ -226,10 +241,24 @@ fn carried(
     })
 }
 
+/// Whether the round `f` and what it rolls on move alike, or not at all. Beside a face in pieces it
+/// then moves as a face, and a round that ends on it goes back up to it.
+fn goes_whole(r: Round, f: FaceId, asked: &BTreeMap<FaceId, Length>) -> bool {
+    let d = parted::by(asked, f);
+    r.supports.iter().all(|&s| parted::by(asked, s) == d)
+}
+
+/// Whether the round `f` and the faces `on` its sides are not all asked alike.
+fn comes_apart(on: &BTreeSet<FaceId>, f: FaceId, asked: &BTreeMap<FaceId, Length>) -> bool {
+    let d = parted::by(asked, f);
+    on.iter().any(|&s| parted::by(asked, s) != d)
+}
+
 /// The net `f` read as a round, and with it every net of its chain.
 fn round(
     body: &Brep,
     f: FaceId,
+    asked: &BTreeMap<FaceId, Length>,
     read: &mut Read,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Round>, OffsetError> {
@@ -259,9 +288,15 @@ fn round(
         if !net(g) || read.contains_key(&g) {
             continue;
         }
-        let mut on = on.iter().copied();
-        let found = match (radius, on.next(), on.next(), on.next()) {
-            (Some(radius), Some(a), Some(b), None) => {
+        let split = on.len() > 2;
+        let sides = if split && radius.is_some() {
+            parted::supports(body, on, asked, cx)?
+        } else {
+            let mut on = on.iter().copied();
+            on.next().zip(on.next()).map(|(a, b)| [a, b])
+        };
+        let found = match (radius, sides) {
+            (Some(radius), Some([a, b])) => {
                 // two faces smooth with each other have no edge to blend: the net and one of them
                 // are pieces of one wall
                 let one_wall =
@@ -272,7 +307,12 @@ fn round(
                     supports: [a, b],
                     radius,
                     chained: chain.faces().len() > 1,
+                    split,
                 })
+            }
+            // a round it is, on more than two faces: never moved, or left behind, as a mere net
+            (Some(_), None) if split && comes_apart(on, g, asked) => {
+                return Err(unsupported(g, BlendWhy::Supports));
             }
             _ => None,
         };
@@ -372,7 +412,7 @@ fn normal_at_end(
 /// # Errors
 ///
 /// Those of [`rail_middle`]; [`BlendWhy::NoSection`] where the net has no bend across it there.
-fn away_from_centre(
+pub(super) fn away_from_centre(
     body: &Brep,
     f: FaceId,
     support: FaceId,

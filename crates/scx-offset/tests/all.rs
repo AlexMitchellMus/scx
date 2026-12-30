@@ -230,6 +230,7 @@ mod rim_through_holes;
 mod rims_stop_at_uprights;
 mod ring_side;
 mod round_at_recess;
+mod round_beside_split_lid;
 mod round_corner_pinch;
 mod round_hole_pinch;
 mod round_loses_its_wall;

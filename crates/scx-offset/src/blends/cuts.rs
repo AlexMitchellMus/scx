@@ -32,7 +32,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::{Carried, at_an_angle, rail_normal, rules, unsupported};
+use super::{Carried, Route, at_an_angle, parted, rail_normal, rules, unsupported};
 use crate::error::{BlendWhy, OffsetError};
 
 /// The two faces the cylinder or torus `f` of `radius` rolls on where cuts run along it too, one
@@ -63,13 +63,39 @@ pub(super) fn read(
     asked: &BTreeMap<FaceId, Length>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<[FaceId; 2]>, OffsetError> {
-    let Some(face) = body.face(f) else {
+    let (mut on, unsure) = tangent(body, f, radius, cx)?;
+    on.extend(unsure.iter().map(|&(g, _)| g));
+    if on.len() < 2 || !on.iter().any(|g| asked.contains_key(g)) {
         return Ok(None);
+    }
+    if let Some(&(_, edge)) = unsure.last() {
+        return Err(unsupported(f, BlendWhy::NotTangent { edge }));
+    }
+    let mut it = on.into_iter();
+    let (Some(a), Some(b), None) = (it.next(), it.next(), it.next()) else {
+        return Err(unsupported(f, BlendWhy::Supports));
+    };
+    Ok(at_an_angle([rail_normal(body, f, a, cx)?, rail_normal(body, f, b, cx)?]).then_some([a, b]))
+}
+
+/// The faces along a round's rulings proved tangent to it, and those not told ([`read`]), each with
+/// its edge.
+type Tangent = (BTreeSet<FaceId>, Vec<(FaceId, EdgeId)>);
+
+/// The faces tangent to `f`, a round of `radius`.
+fn tangent(
+    body: &Brep,
+    f: FaceId,
+    radius: Length,
+    cx: &mut Cx<'_>,
+) -> Result<Tangent, OffsetError> {
+    let mut on: BTreeSet<FaceId> = BTreeSet::new();
+    let mut unsure: Vec<(FaceId, EdgeId)> = Vec::new();
+    let Some(face) = body.face(f) else {
+        return Ok((on, unsure));
     };
     let surface = face.surface();
     let most = body.resolution().zone().mm() / radius.mm();
-    let mut on: BTreeSet<FaceId> = BTreeSet::new();
-    let mut unsure: Option<EdgeId> = None;
     for u in face.uses().filter(|u| rules(surface, u.edge().shape())) {
         let e = u.edge();
         let mut across = e.fins().map(|n| n.face).filter(|g| *g != f);
@@ -87,23 +113,62 @@ pub(super) fn read(
             Ok(scx_bodyq::Tangency::NotTangent { .. }) => {}
             Err(scx_bodyq::BodyqError::Cancelled) => return Err(OffsetError::Stopped),
             Err(scx_bodyq::BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
-            _ => {
-                on.insert(g);
-                unsure = Some(e.id());
-            }
+            _ => unsure.push((g, e.id())),
         }
     }
-    if on.len() < 2 || !on.iter().any(|g| asked.contains_key(g)) {
-        return Ok(None);
+    Ok((on, unsure))
+}
+
+/// Refuses the cylinder or torus `f` of `radius`, asked itself, where it rounds an edge that the
+/// round's own read did not follow, as where a cut's wall is `along` it ([`read`]): moved as a face,
+/// about its own axis, it would leave the faces it rolls on. Asked with all of them it moves so
+/// rightly.
+///
+/// # Errors
+///
+/// - [`BlendWhy::NotTangent`]: a rail a hair off tangent, as beside a piece of a support that leans.
+/// - [`BlendWhy::Cut`]: a round between two supports that a cut runs along.
+/// - [`BlendWhy::Supports`]: any other, as one with the faces beside a slot through its side.
+///
+/// **Cost.** That of [`read`], and a normal for each face it rolls on.
+pub(super) fn picked(
+    body: &Brep,
+    f: FaceId,
+    radius: Length,
+    (along, asked): (&BTreeSet<FaceId>, &BTreeMap<FaceId, Length>),
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    let (mut on, unsure) = tangent(body, f, radius, cx)?;
+    on.extend(unsure.iter().map(|&(g, _)| g));
+    let d = parted::by(asked, f);
+    if on.len() < 2 || on.iter().all(|&g| parted::by(asked, g) == d) {
+        return Ok(());
     }
-    if let Some(edge) = unsure {
+    let mut normals = Vec::new();
+    for &g in &on {
+        match rail_normal(body, f, g, cx) {
+            Ok(n) => normals.push(n),
+            Err(e) if e.spent() => return Err(e),
+            Err(_) => {}
+        }
+    }
+    let rounds = normals
+        .split_first()
+        .is_some_and(|(&m, rest)| rest.iter().any(|&n| at_an_angle([m, n])));
+    if !rounds {
+        return Ok(());
+    }
+    if let Some(&(_, edge)) = unsure.last() {
         return Err(unsupported(f, BlendWhy::NotTangent { edge }));
     }
-    let mut it = on.into_iter();
-    let (Some(a), Some(b), None) = (it.next(), it.next(), it.next()) else {
-        return Err(unsupported(f, BlendWhy::Supports));
+    let mut walls = along.difference(&on).copied();
+    let why = match parted::supports(body, &on, asked, cx)? {
+        Some(_) if on.len() < along.len() => BlendWhy::Cut {
+            by: walls.next().filter(|_| walls.next().is_none()),
+        },
+        _ => BlendWhy::Supports,
     };
-    Ok(at_an_angle([rail_normal(body, f, a, cx)?, rail_normal(body, f, b, cx)?]).then_some([a, b]))
+    Err(unsupported(f, why))
 }
 
 /// The faces along the rulings of the round `c` that it does not roll on: the walls of cuts that run
@@ -111,7 +176,8 @@ pub(super) fn read(
 pub(super) fn walls(body: &Brep, c: &Carried) -> BTreeSet<FaceId> {
     let Some(face) = body
         .face(c.face)
-        .filter(|f| !c.linked && matches!(f.surface(), Surface::Cylinder(_) | Surface::Torus(_)))
+        .filter(|_| !c.linked && !matches!(c.route, Route::Stays(_)))
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_) | Surface::Torus(_)))
     else {
         return BTreeSet::new();
     };

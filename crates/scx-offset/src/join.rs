@@ -2317,7 +2317,7 @@ fn kinds(body: &Brep, asks: &[(FaceId, Length)], rounds: &[FaceId]) -> Result<()
 
 /// The replacement's refusal as the offset's: a change of topology is first asked of the
 /// reach.
-fn replaced(
+pub(crate) fn replaced(
     body: &Brep,
     asks: &[(FaceId, Length)],
     e: LocalError,
