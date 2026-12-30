@@ -933,6 +933,50 @@ fn half_a_plate_that_thins_along_the_loft_keeps_its_three_flat_sides() {
     }
 }
 
+/// Whether a span keeps its flat sides is read from its stations, and that work is charged: a grant
+/// that ends in it ends the loft, and never makes one with its sides turned. The plate of
+/// [`plate`] at 1 degree, given each 64th of the work it takes.
+#[test]
+fn a_plate_short_of_work_is_not_turned_instead() {
+    let high = [10.0, 10.0 - 40.0 * fmath::tan(1.0_f64.to_radians())];
+    let p = Point2::new;
+    let sections = [0, 1].map(|i| {
+        let h = high[i];
+        let corners = [p(-10.0, 0.0), p(10.0, 0.0), p(10.0, h), p(-10.0, h)];
+        outline([0.0, 40.0][i], &corners, 0)
+    });
+    let at = Point3::new;
+    let rails = [
+        bowed(at(-10.0, 0.0, 0.0), at(-10.0, 0.0, 40.0), -Vec3::X),
+        bowed(at(10.0, high[0], 0.0), at(10.0, high[1], 40.0), Vec3::X),
+    ];
+    let (doc, within) = (fine(), tol(1e-4));
+    let made = |limit: u64| {
+        let mut cx = PlainCx::with_budget(limit);
+        let fit = RailFit::Scale;
+        let m = loft_rails(
+            &sections,
+            &Loft::new(),
+            &rails,
+            fit,
+            within,
+            &mut cx.cx(&doc),
+        );
+        (m, cx.charged())
+    };
+    let (whole, work) = made(1 << 40);
+    let truth = volume(&whole.unwrap().body);
+    for i in 0..64 {
+        match made(work * i / 64).0 {
+            Ok(m) => assert!((volume(&m.body) - truth).abs() <= 1e-9, "{i}"),
+            Err(e) => assert!(
+                matches!(e, MakeError::Loft(LoftError::Exhausted(_))),
+                "{i}: {e:?}"
+            ),
+        }
+    }
+}
+
 /// A plate 40 long, 20 wide and 10 thick at z = 0, its bottom on y = 0 and its top falling by 1 degree,
 /// whose far end sits `shift` further along x: the loft leans along the line its flat sides meet in.
 /// Each rail bows out by 1, one up the bottom's left edge and one up the top's right.
