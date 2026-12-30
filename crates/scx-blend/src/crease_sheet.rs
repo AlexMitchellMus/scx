@@ -2223,6 +2223,7 @@ pub fn crease_sheet(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<CreaseSheet>, InsertError> {
+    let asks = &*crate::touching::as_balls(asks, budget, cx.stop)?;
     let end_at = crate::ends::in_order(reads.end_at, budget, cx.stop)?;
     let reads = crate::Reads {
         end_at: &end_at,

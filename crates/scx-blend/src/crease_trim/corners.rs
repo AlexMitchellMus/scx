@@ -62,7 +62,7 @@ use scx_surface::{Plane, Surface};
 fn steady(size: &Size) -> bool {
     match size {
         Size::Law(law) => law.constant().is_some(),
-        Size::Radius(_) | Size::ChordWidth(_) | Size::Chamfer(_) => true,
+        Size::Radius(_) | Size::Touches(_) | Size::ChordWidth(_) | Size::Chamfer(_) => true,
     }
 }
 

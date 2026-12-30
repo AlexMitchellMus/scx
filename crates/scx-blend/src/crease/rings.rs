@@ -424,7 +424,7 @@ impl Foot1 {
             Size::Chamfer(Chamfer::DistanceAngle {
                 distance, along, ..
             }) if along == plane => Self::Back(distance.mm()),
-            Size::Chamfer(_) | Size::ChordWidth(_) | Size::Law(_) => Self::Read,
+            Size::Chamfer(_) | Size::ChordWidth(_) | Size::Touches(_) | Size::Law(_) => Self::Read,
         }
     }
 }

@@ -70,7 +70,8 @@ use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
 use crate::past_wall::Meets;
 use crate::plan::{Character, character};
 use crate::pole_fault::unfinished;
-use crate::{BlendAsk, BlendOptions, Chain, Chamfer, Size, trace};
+use crate::trace::trace_on_rims;
+use crate::{BlendAsk, BlendOptions, Chain, Chamfer, Size};
 
 /// The blend a run-out carries on (the pin's `RunOutKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2816,12 +2817,13 @@ fn build(
                     return Ok(None);
                 }
             };
-            let traced = match trace(
+            let traced = match trace_on_rims(
                 body,
                 &chain,
                 &ask.size,
                 ask.section,
                 tolerance,
+                &crate::closed::Rims::new(body),
                 &mut budget,
                 cx.stop,
             ) {
