@@ -127,6 +127,9 @@
 //! (a `seam_at_joint` side face's rail, its mitre net recorded at 8.6e-6 of the 1e-5
 //! allowance and its round's image on the edge: certified at 3.3e-6, the band proves at 16
 //! pieces). A side already within its cap keeps its record unmeasured.
+//! A circle or an ellipse against a polynomial pcurve on a spline is first compared with its
+//! image in one common parameter, on a share of the pair's work (`gaps::compose::conic`);
+//! where that proves no bound under the cap, the halved pieces answer.
 //! Each side is measured on its own (row `PF9421`, a shelled round's rail fitted 4.95e-6 off
 //! the wall and lying on the round to 2e-13): the samples miss the wall's farthest place, so
 //! its cap is under its true gap, and it keeps its record. The edge's record, 4.85e-6, is
