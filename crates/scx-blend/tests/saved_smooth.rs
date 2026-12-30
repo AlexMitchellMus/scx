@@ -166,6 +166,43 @@ fn a_round_saved_by_0_5_0_stays_what_it_was() {
     }
 }
 
+/// The bar rounded by both new sections, as the first version of format 40 wrote it: each record reads with
+/// its section and the volume a round made now has, and is written again as it was. The files stay as they
+/// are: every later version reads them (`scx_record`'s docs).
+#[test]
+fn a_round_saved_in_format_40_has_the_new_section() {
+    let files: [(Fullness, &[u8], &str); 2] = [
+        (
+            Fullness::EqualArea,
+            include_bytes!("data/smooth_v40_equal_area.bin"),
+            include_str!("data/smooth_v40_equal_area.txt"),
+        ),
+        (
+            Fullness::Unimodal,
+            include_bytes!("data/smooth_v40_unimodal.bin"),
+            include_str!("data/smooth_v40_unimodal.txt"),
+        ),
+    ];
+    let head = format!("SCXB {} ", scx_record::FORMAT_VERSION);
+    for (fullness, bytes, text) in files {
+        assert_eq!(bytes.get(4..6), Some(&40_u16.to_le_bytes()[..]));
+        let want = volume(&fresh(fullness));
+        let read = scx_record::decode(bytes, &Document::default(), Limits::default()).unwrap();
+        for b in [from_text(text), read] {
+            assert_eq!(section_of(&b), smooth(fullness));
+            let v = volume(&b);
+            assert!((v - want).abs() < 1e-9 * want, "{v} for {want}");
+            let mut now = bytes.to_vec();
+            now.splice(4..6, scx_record::FORMAT_VERSION.to_le_bytes());
+            assert!(scx_record::encode(&b).unwrap() == now);
+            assert_eq!(
+                scx_record::write_text(&b).unwrap(),
+                text.replacen("SCXB 40 ", &head, 1)
+            );
+        }
+    }
+}
+
 /// A saved round mirrored, or scaled to twice its size, keeps its section, also when it is saved after.
 #[test]
 fn a_saved_round_mirrored_or_scaled_stays_what_it_was() {
