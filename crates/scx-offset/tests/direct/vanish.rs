@@ -5471,7 +5471,7 @@ fn a_distant_floor_goes_on_from_beside_a_shelfs_tip() {
 /// triangle as high as the floor went past it. Above the resolution it stays, beside the origin and
 /// 1.5e5 mm away alike. The film's height is told from the input.
 ///
-/// Known fault: up to the resolution it should be left out and named, and the move is refused instead, as
+/// Known fault (#3374): up to the resolution it should be left out and named, and the move is refused instead, as
 /// since row PF12182: the floor's outline crosses the bar's tip there.
 #[test]
 fn a_strip_above_the_resolution_stays_wherever_the_body_lies() {
