@@ -70,6 +70,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{StandIn, Surface};
 
+use crate::rim_beside_edge::RimBesideEdge;
 use crate::chain::{curve_of, read, rolls_on, runs_on};
 use crate::foot_on_foot::Beside;
 use crate::retried::Retried;
@@ -3430,6 +3431,8 @@ struct Rest {
     cut: CutEdges,
     /// [`Earlier::rims`].
     rims: Option<RimPair>,
+    /// [`Earlier::beside`].
+    beside: Option<RimBesideEdge>,
     /// Row `PF10807`: the pairs of vertices whose new ones stay two ([`Reads::opened`]).
     opened: Vec<[VertexId; 2]>,
     /// Row `PF11166`: the ends with a style of their own ([`Reads::end_at`]).
@@ -3471,6 +3474,9 @@ pub(crate) struct Earlier<'a> {
     pub(crate) cut: &'a CutEdges,
     /// The two rims' chamfers let past the contact of their bands (#649): no pass of others has them.
     pub(crate) rims: Option<RimPair>,
+    /// The hole's rim and the straight edge beside it asked together (issue 3356): no pass of others
+    /// has them.
+    pub(crate) beside: Option<RimBesideEdge>,
 }
 
 /// Equal chamfers of two whole rims that overlap and may be cut all the same (#649), decided before
@@ -3518,6 +3524,7 @@ impl<'a> Earlier<'a> {
             stops: true,
             cut: CutEdges::none(),
             rims: None,
+            beside: None,
         }
     }
 
@@ -3709,6 +3716,7 @@ impl Plan {
         if !self.rest.stops {
             return Earlier {
                 rims: self.rest.rims,
+                beside: self.rest.beside,
                 ..Earlier::default().cutting(&self.rest.cut)
             };
         }
@@ -3718,12 +3726,18 @@ impl Plan {
             stops: true,
             cut: &self.rest.cut,
             rims: self.rest.rims,
+            beside: self.rest.beside,
         }
     }
 
     /// The two rims' chamfers let past the contact of their bands ([`Earlier::rims`]).
     pub(crate) fn rims(&self) -> Option<&RimPair> {
         self.rest.rims.as_ref()
+    }
+
+    /// The hole's rim and the straight edge beside it the plan is of ([`Earlier::beside`]).
+    pub(crate) fn beside(&self) -> Option<&RimBesideEdge> {
+        self.rest.beside.as_ref()
     }
 
     /// Row `PF102`: the arcs bridged.
@@ -6035,6 +6049,7 @@ fn plan_body(
         wall_foot,
         past_firsts,
         rims: earlier.rims,
+        beside: earlier.beside,
         ends_owed,
         touch_owed,
         rolls_owed,

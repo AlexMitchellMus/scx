@@ -3461,6 +3461,8 @@ fn cut_rounds(
         };
         let taken = match returning {
             _ if fill => false,
+            // one of a hole's rim and one of the edge beside it (issue 3356)
+            _ if plan.beside().is_some() => true,
             Some((asked, taken)) if asked == *face => taken,
             _ => {
                 let taken = returning_rims(body, &rounds, *face, zone)
@@ -3888,6 +3890,14 @@ fn prepare(
     let mut tools = tools_of(&rounds, (regions, sections), pieces, tol, budget, cx)?;
     if !fill && shallower_second(body, &rounds, gap, cx) {
         tools.reverse();
+    }
+    // the edge's region first, however the two were picked: its round leaves the rim one arc, and
+    // the hole's wall whole beside it (issue 3356)
+    if plan.beside().is_some() {
+        tools.sort_by_key(|t| {
+            let mut own = t.members.iter().filter_map(|m| rounds.get(*m));
+            own.any(|r| r.turned.is_some())
+        });
     }
     let walls = ends_cuts.iter().flatten().flatten();
     let tips = walls
