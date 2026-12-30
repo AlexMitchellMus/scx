@@ -835,7 +835,7 @@ fn support(body: &Brep, f: FaceId, p: Point3, corners: &[Point3], reach: f64) ->
 /// # Errors
 ///
 /// [`InsertError::Exhausted`] past the limit, and a stop.
-fn pay(work: u64, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
+pub(crate) fn pay(work: u64, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
     budget.charge(work).map_err(InsertError::Exhausted)?;
     #[cfg(test)]
     if tests::fails_here(cx.stop, "pay") {
@@ -3528,7 +3528,7 @@ fn built(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use scx_brep::op::{NoTrace, Scratch, Settings};
@@ -4355,7 +4355,7 @@ mod tests {
     /// A step asked to fail ([`fail_after`]). It holds the call's stop, so no other call has its address
     /// meanwhile, and dropping it asks no more.
     #[must_use]
-    pub(super) struct Failing<'a> {
+    pub(crate) struct Failing<'a> {
         stop: &'a Stop,
         what: &'static str,
     }
@@ -4382,7 +4382,7 @@ mod tests {
     }
 
     /// Has the step of kind `what` after `after` more of the call with `stop` fail.
-    pub(super) fn fail_after<'a>(
+    pub(crate) fn fail_after<'a>(
         stop: &'a Stop,
         (what, after): (&'static str, usize),
     ) -> Failing<'a> {
@@ -4392,7 +4392,7 @@ mod tests {
     }
 
     /// How many steps of kind `what` the call `f` with `stop` takes.
-    pub(super) fn steps(stop: &Stop, what: &'static str, f: impl FnOnce()) -> usize {
+    pub(crate) fn steps(stop: &Stop, what: &'static str, f: impl FnOnce()) -> usize {
         let count = fail_after(stop, (what, usize::MAX));
         f();
         // a count that is gone is this test's failure, not none left

@@ -110,6 +110,58 @@ fn right(
     assert_eq!(still, edge_at(&done.done.body, other), "{case}");
 }
 
+/// Each of the three pieces between two bores and beside them, picked alone, whichever bore was cut first.
+/// The first cut gives the pieces their names, and after the blend the middle one stood under the last one's:
+/// a saved pick of the last found it too (row `PF12132`). Each other piece is found as the one edge that lies
+/// where it lay, and the picked one only off both.
+#[test]
+fn each_piece_is_found_again_whichever_bore_was_cut_first() {
+    // the pieces' middles, each with how long its prism is to the bores' axes and how many it ends beside
+    let pieces = [
+        ([5.0, 0.0, 20.0], (16.0, 1.0)),
+        ([30.0, 0.0, 20.0], (27.0, 2.0)),
+        ([55.0, 0.0, 20.0], (17.0, 1.0)),
+    ];
+    let two = |first: f64, second: f64| {
+        move |along| Chamfer::Distances {
+            first: mm(first),
+            second: mm(second),
+            along,
+        }
+    };
+    let (far, near) = ((43.0, 0.35), (16.0, 0.65));
+    for order in [[far, near], [near, far]] {
+        let body = (order.iter()).fold(plain(), |b, &(x, seam)| bored(&b, x, -1.0, seam));
+        for (at, prism) in pieces {
+            for (x, z) in [(9.0, 11.0), (3.0, 5.5)] {
+                for proofs in MODES {
+                    let case = format!("{order:?}, {at:?}, {x} by {z}, {proofs:?}");
+                    let done = chamfered(&body, at, two(x, z), true, proofs).unwrap();
+                    takes(&case, &body, &done, [x, z], prism);
+                    let (out, changes) = (&done.done.body, &done.done.changes.edges);
+                    let others = pieces.iter().filter(|p| p.0 != at);
+                    let mut stay = Vec::new();
+                    for &(other, _) in others {
+                        let was = edge_at(&body, other);
+                        let there = edge_at(out, other);
+                        assert_eq!(changes.kept(was), [there], "{case}: {other:?}");
+                        let same = (span(&body, was).iter().zip(&span(out, there)))
+                            .all(|(a, b)| (a - b).abs() < 1e-9);
+                        assert!(same, "{case}: {other:?}");
+                        stay.push(there);
+                    }
+                    let picked = changes.kept(edge_at(&body, at));
+                    // the ends beside the bores say they come from it; an end on the bore's wall alone does not
+                    assert!(x < 8.0 || !picked.is_empty(), "{case}");
+                    for e in picked {
+                        assert!(out.edge(e).is_some() && !stay.contains(&e), "{case}: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Two distances either way round, a distance and an angle from either face, and two offsets, each past
 /// the bore (8 deep on the edge) or within it, from either piece, wherever the bore's seam lies. Before,
 /// each past the bore took both pieces and said nothing.
@@ -186,9 +238,9 @@ fn span(body: &Brep, e: EdgeId) -> Vec<f64> {
 
 /// The middle one of three pieces, and a body whose every face is a net.
 ///
-/// The changes of the middle one name the left piece too as a place of the right one, for an equal
-/// chamfer as well: filling the two bores makes the three pieces one edge. So each other piece is only
-/// asked to be among the places the changes give, between the ends it had.
+/// Filling the two bores makes the three pieces one edge. The changes name for each other piece the edge
+/// that stays between the ends it had, and no other (row `PF12132`: the right one had the left one too),
+/// and for the picked one none of the two.
 #[test]
 fn the_middle_piece_and_a_copy_in_nets_are_chamfered_alone_too() {
     let two = |along| Chamfer::Distances {
@@ -203,10 +255,15 @@ fn the_middle_piece_and_a_copy_in_nets_are_chamfered_alone_too() {
         for other in [[3.0, 0.0, 20.0], [57.0, 0.0, 20.0]] {
             let was = edge_at(&body, other);
             let there = edge_at(&done.done.body, other);
-            assert!(done.done.changes.edges.kept(was).contains(&there));
+            assert_eq!(done.done.changes.edges.kept(was), [there], "{other:?}");
             let (before, after) = (span(&body, was), span(&done.done.body, there));
             let same = before.iter().zip(&after).all(|(a, b)| (a - b).abs() < 1e-9);
             assert!(same, "{before:?}, now {after:?}");
+        }
+        let picked = (done.done.changes.edges).kept(edge_at(&body, [30.0, 0.0, 20.0]));
+        for e in picked {
+            let at = span(&done.done.body, e);
+            assert!(at[0] > 9.0 && at[1] < 51.0, "of the picked one: {at:?}");
         }
     }
     let body = bored(&plain(), 30.0, -1.0, 0.0);
@@ -450,6 +507,31 @@ fn a_rail_that_touches_the_bores_far_side_never_takes_the_other_piece() {
                 let truth = (f(a) + f(b) + inner) * h / 3.0;
                 let took = vol(&body) - vol(&done.done.body);
                 assert!((took - truth).abs() < 1e-6, "{case}: {took}, not {truth}");
+            }
+        }
+    }
+}
+
+/// A block 4 deep, its bore right through: a chamfer that takes the whole depth of the top, or runs past
+/// it, on one of the two pieces. The top is not that piece's alone, so taking all of it took the other
+/// piece too, with a warning of the far edge only (row `PF12131`). It is refused, whichever piece is
+/// picked.
+#[test]
+fn a_chamfer_wider_than_the_top_never_takes_the_other_piece() {
+    for proofs in MODES {
+        for along in [1.0, 14.0] {
+            for d in [4.1, 6.0] {
+                let (body, done) =
+                    beside_a_bore([4.0, -1.0, along], |_| Chamfer::Equal(mm(d)), proofs);
+                let took = done.map(|d| vol(&body) - vol(&d.done.body));
+                assert!(
+                    matches!(
+                        took,
+                        Err(InsertError::BesideOpening { .. }
+                            | InsertError::RunsIntoUnpicked { .. })
+                    ),
+                    "{d} from {along}, {proofs:?}: {took:?}"
+                );
             }
         }
     }
