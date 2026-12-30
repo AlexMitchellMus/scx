@@ -179729,3 +179729,15 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Its work.** Each use of an edge or a face, each edge at a corner and each pole of the pick or a side stored as a spline is paid for before it is read, and the stop asked; both go on to the caller.
 - sampled: none. retries: none. slow-downs: at an end on a square wall, the wall's edges read once more. splits: none.
 - Tests: `run_on_past_a_step.rs`, `end_rule_run_on.rs`, `insert/ends_widening.rs` (a side of 32,769 poles).
+
+## PF12738 as built (2026-12-30): two walls undecided at a weld bead's rounded tip (#3458)
+
+**Seen.** A bead of legs 1.5 along a drawn curve, its section shrinking to 3 % at both ends as a quarter ellipse. The full check with exact proofs left the sloping wall undecided against each of the two others (`SsiRefused`, `Unresolved`), 2.8e-6 mm from the first vertex of the edge they share.
+
+**Cause.** The two walls have a crease, and no band was proved along it (`cross/band.rs`). At the tip the edge climbs 33 to 1 against the path, and it turns along the path within a millimetre or two. The band proof cuts the whole edge into at most 512 equal pieces; on a bead 33 mm long the first of them holds most of that turn, and its tangent's enclosure leaves the determinant undecided. The pair was then asked whole, less its narrow strips. A strip is as wide as the walls' greatest speed over the face allows, and at the tip the walls are a thirtieth as wide as elsewhere, so there the ask began about 1e-7 mm from the shared edge. The far end was never asked: the first refusal ends the pair. With the far end alone shrinking, the check of 0.5.0 refuses there.
+
+**Cure.** Module doc, "Narrow tips". Where two side bands meet at an open crease and no even count proves them, the edge is cut where it needs it: the pieces of a pair that fails are halved, with the pieces beside them, until every pair is proved (`halved`). The determinant is also read along three directions of the nearer end (`Frame`), part by part, since boxes along the world's axes lose the steep part of the tangent. The walls and the edge are not turned or copied: an image's poles are rounded, and a curve that stops at its end has them put back on a line, so an image has another derivative. Tips of 3 % and 10 % on legs of 0.5 and 1.5 are all decided so. At 1 % (100 to 1) some still are not, all of them rounded over no more than the leg's length, most of them with a leaning section. The bound is the one of every band, over the whole edge. No allowance or budget changed. A piece no longer than the allowance that still fails, or more than 512 pieces, ends it, and the pair is asked whole as before.
+
+**Pin.** Its check asks no pair of faces, so it has no answer to compare.
+
+**Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
