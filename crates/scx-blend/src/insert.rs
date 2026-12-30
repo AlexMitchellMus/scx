@@ -8502,7 +8502,7 @@ fn blend_beside_openings(
     // perf: PF7443: on two or more picks, the faces at their free ends; at two that face each
     // other on flat walls, the forms of the faces about the slot; where the route is taken, the
     // fill's Booleans, the blend on the filled part and the cut
-    let slots = crate::past_opening::slot::slots(body, asks, &mut forms, spent, cx)?;
+    let (slots, high) = crate::past_opening::slot::slots(body, asks, &mut forms, spent, cx)?;
     // an end whose blend passes the end face on a side that goes on under it (row PF12084)
     // perf: PF12084: `ledge_ends`'s own; where the route is taken, two Booleans for the notch, the
     // blend and the union; after an ordinary blend whose end could not be read, its faces' edges
@@ -8528,6 +8528,7 @@ fn blend_beside_openings(
         let at = (ends, slots, forms);
         let made =
             crate::past_opening::lone_piece::beside_openings(body, asks, opts, at, spent, cx)?;
+        // an opening left on the filled part is read there, by the whole blend that it is given
         if let Some(made) = made {
             // it was made on the part altered there: its other ends are held against the part given
             return held(made, cx);
@@ -8538,11 +8539,11 @@ fn blend_beside_openings(
     let read = cx.scratch.charged().saturating_sub(before);
     let charged = charged + read;
     let made = if read == 0 {
-        blend_ends_read(body, asks, opts, earlier, charged, cx)?
+        blend_ends_read(body, asks, opts, earlier, &high, charged, cx)?
     } else {
         let mut left = Budget::new(cx.settings.budget.saturating_sub(read));
         let mut made = cx.metered(&mut left, |cx| {
-            blend_ends_read(body, asks, opts, earlier, charged, cx)
+            blend_ends_read(body, asks, opts, earlier, &high, charged, cx)
         })?;
         made.done.report.work += read;
         made
@@ -8551,12 +8552,14 @@ fn blend_beside_openings(
 }
 
 /// [`blend_uncut`] past the routes chosen before the blend that a pick's own ends decide.
-/// `charged` is the count in the scratch from which a route chosen after a refusal is charged.
+/// `charged` is the count in the scratch from which a route chosen after a refusal is charged, and
+/// `high` the openings round a circle that the blend is higher than.
 fn blend_ends_read(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     earlier: Earlier<'_>,
+    high: &[crate::past_opening::slot::High],
     charged: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
@@ -8585,6 +8588,19 @@ fn blend_ends_read(
     let mark = cx.scratch.owed_mark();
     match blend_seams(body, asks, opts, earlier, cx) {
         Err(e) if e.halts() => Err(e),
+        // beside an opening the blend is higher than, only the route that fills one with flat walls
+        // answers: a body of any other ends on those walls too, and leaves out what goes on over it
+        Err(refused) if !high.is_empty() => {
+            // what the refused blend noted is not said of a body another route makes
+            drop(cx.scratch.take_owed(mark));
+            if crate::past_opening::answers(&refused)
+                && let Some(made) =
+                    crate::past_opening::round_past_opening(body, asks, opts, high, cx)?
+            {
+                return Ok(made);
+            }
+            Err(refused)
+        }
         Err(refused) => {
             // what the refused blend noted is not said of a body another route makes
             drop(cx.scratch.take_owed(mark));
@@ -8739,11 +8755,18 @@ fn blend_ends_read(
             // perf: PF4577: on such a refusal only, a read of the chain's ends' faces; where an
             // end is planned, the fill's Booleans, the round on the filled part and the cut
             if crate::past_opening::answers(&refused)
-                && let Some(made) = crate::past_opening::round_past_opening(body, asks, opts, cx)?
+                && let Some(made) =
+                    crate::past_opening::round_past_opening(body, asks, opts, high, cx)?
             {
                 return Ok(made);
             }
             Ok(full_round_in_turns(body, asks, opts, earlier, cx)?.ok_or(refused)?)
+        }
+        // likewise the ordinary blend's own body: it built, and no report carries it now
+        Ok(made) if let Some(high) = high.first() => {
+            drop(cx.scratch.take_owed(mark));
+            cx.scratch.note_unreported(made.done.report.work);
+            Err(high.refused())
         }
         done => done,
     }

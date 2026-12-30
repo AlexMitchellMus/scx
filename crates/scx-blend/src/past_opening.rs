@@ -349,8 +349,8 @@ struct PastOpening {
     /// The column's extent along the direction from the frame's origin.
     levels: [f64; 2],
     /// The parts of the column taken, where that is not all of it: past a NURBS face it
-    /// stands through (row `PF7262`), a cone's turned solid, or an opening's own flat faces
-    /// across from its floors or leaning to its run.
+    /// stands through (row `PF7262`), a cone's turned solid, an opening's own flat faces
+    /// across from its floors or leaning to its run, or its ceiling.
     stands: Vec<Support>,
     /// The material of the round's two faces at its end, carried on.
     supports: [Support; 2],
@@ -1101,7 +1101,7 @@ fn plan_at(
             .filter_map(|f| Quadric::of(body, f))
             .collect();
         let mut lid_faces: Vec<FaceId> = Vec::new();
-        let mut lids = Vec::new();
+        let (mut lids, mut stands) = (Vec::new(), Vec::new());
         for &g in &walls {
             let Some(gf) = body.face(g) else {
                 continue;
@@ -1138,10 +1138,22 @@ fn plan_at(
                         return Ok(None);
                     };
                     // a ceiling (a blind cut's end, where the opening is let into one of the
-                    // round's faces) bounds the fill from above: its own material lies over it
+                    // round's faces) bounds the fill from above: its own material lies over it.
+                    // Where a wall under it is flat, as a window's are, the opening ends there too,
+                    // and the round goes on over it (row PF11232); a hole's column is cut on through
+                    // the round, however little the hole nicks the face (#38102)
                     let ceiling = crate::cliff::outward_at(body, h, mid)
                         .is_some_and(|out| out.dot(d) < -SQUARE);
-                    lids.push(if ceiling { sp.turned_over() } else { sp });
+                    let flat = ceiling
+                        && neighbours_of(body, &[h]).iter().any(|g| {
+                            walls.contains(g)
+                                && matches!(Quadric::of(body, *g), Some(Quadric::Plane { .. }))
+                        });
+                    match (ceiling, flat) {
+                        (true, true) => stands.push(sp.turned_over()),
+                        (true, false) => lids.push(sp.turned_over()),
+                        (false, _) => lids.push(sp),
+                    }
                     lid_faces.push(h);
                 }
             }
@@ -1159,7 +1171,7 @@ fn plan_at(
             frame,
             profile,
             levels,
-            stands: Vec::new(),
+            stands,
             supports: [a, c],
             lids,
             beyond,
@@ -1254,7 +1266,13 @@ fn profile_box(profile: &Region) -> Option<[[f64; 2]; 2]> {
 /// Where a concave round of `radius` along the chain `edges` ends on an opening's wall and
 /// is carried on across the opening, one plan per such end (the pin's `plan`); `None` where
 /// no end does, or the chain is not a run of concave edges.
-fn plan(body: &Brep, edges: &[EdgeId], radius: f64, cx: &mut Cx<'_>) -> Step<Vec<PastOpening>> {
+#[allow(clippy::type_complexity)]
+fn plan(
+    body: &Brep,
+    edges: &[EdgeId],
+    radius: f64,
+    cx: &mut Cx<'_>,
+) -> Step<(Vec<VertexId>, Vec<PastOpening>)> {
     let mut budget = cx.budget();
     let mut seen_at: Vec<(VertexId, usize, EdgeId)> = Vec::new();
     for &e in edges {
@@ -1280,7 +1298,7 @@ fn plan(body: &Brep, edges: &[EdgeId], radius: f64, cx: &mut Cx<'_>) -> Step<Vec
         }
     }
     cx.scratch.note_charged(budget.used());
-    let mut plans = Vec::new();
+    let (mut at, mut plans) = (Vec::new(), Vec::new());
     for (v, n, e) in seen_at {
         if n != 1 {
             continue;
@@ -1289,17 +1307,18 @@ fn plan(body: &Brep, edges: &[EdgeId], radius: f64, cx: &mut Cx<'_>) -> Step<Vec
         let sides = faces_of(body, e);
         let wall = faces_at(body, v).into_iter().find(|f| !sides.contains(f));
         let ext = wall.and_then(|w| body.face(w)?.bounding_box());
-        let (Some(at), Some(ext)) = (body.vertex(v).map(scx_brep::Vertex::point), ext) else {
+        let (Some(end), Some(ext)) = (body.vertex(v).map(scx_brep::Vertex::point), ext) else {
             continue;
         };
         let size = ext.min().distance(ext.max()) + radius;
-        let near = lone_piece::allowance(body, at, size, cx);
+        let near = lone_piece::allowance(body, end, size, cx);
         let tol = (size * SQUARE).max(1e-9);
         if let Some(p) = plan_at(body, e, v, radius, tol, near, size, cx)? {
+            at.push(v);
             plans.push(p);
         }
     }
-    Ok((!plans.is_empty()).then_some(plans))
+    Ok((!plans.is_empty()).then_some((at, plans)))
 }
 
 /// The traced edge and end face of a blend's refusal `e` where it is a rail passing over
@@ -2739,7 +2758,8 @@ pub(crate) fn cusps_healed(body: &Brep, whole: bool, cx: &mut Cx<'_>) -> Result<
 /// The concave rounds `asks` of one radius, refused as overflowing their end on an opening's
 /// wall, built as the module says (the pin's `round_past_opening`). `None`, the refusal
 /// standing, where no end is planned, a step gives nothing, the edges are not found again on
-/// the filled part, or the round there is refused.
+/// the filled part, or the round there is refused. So it is where an opening of `high`, which the
+/// blend is higher than, is not among those planned: the round would end on its walls.
 ///
 /// # Errors
 ///
@@ -2748,6 +2768,7 @@ pub(crate) fn round_past_opening(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    high: &[slot::High],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let mark = cx.scratch.owed_mark();
@@ -2758,9 +2779,13 @@ pub(crate) fn round_past_opening(
     if picked.is_empty() {
         return Ok(None);
     }
-    let Some(plans) = plan(body, &picked, radius, cx)? else {
+    let Some((at, plans)) = plan(body, &picked, radius, cx)? else {
         return Ok(None);
     };
+    // by the ends, as two openings may have their walls on the same faces
+    if !high.iter().all(|h| at.iter().any(|v| h.ends.contains(v))) {
+        return Ok(None);
+    }
     let mut meter = Meter::new(cx, 0, false, None)?;
     let Columns::Made(columns) = columns(body, &plans, false, &mut meter, cx)? else {
         return Ok(None);
@@ -2769,7 +2794,7 @@ pub(crate) fn round_past_opening(
     // (row PF9243)
     let boxes: Vec<_> = columns.iter().map(|c| c.col.bounding_box()).collect();
     let set_aside = crate::set_aside::around(body, &picked, &boxes, true, cx, |part, cx| {
-        round_past_opening(part, asks, opts, cx)
+        round_past_opening(part, asks, opts, high, cx)
     })?;
     if let Some(made) = set_aside {
         return Ok(made);
@@ -4225,7 +4250,7 @@ pub(crate) mod tests {
                     .is_none()
             );
             for (picked, other) in [(left, right), (right, left)] {
-                let plans = plan(&body, &[picked], 2.0, cx).unwrap().unwrap();
+                let (_, plans) = plan(&body, &[picked], 2.0, cx).unwrap().unwrap();
                 assert_eq!(plans.len(), 1);
                 let ends = |e: EdgeId| body.edge(e).unwrap().ends();
                 assert!(
