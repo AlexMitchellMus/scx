@@ -29,7 +29,8 @@
 //! curve past it to be on the other side.
 //!
 //! On a net there is no such form. There the angle at the place tells, past [`SQUARE`]: a reading at
-//! one point, which does not say how near the next place is.
+//! one point, which does not say how near the next place is. At a smooth joint its bend there is read
+//! too, and says it by the circle that goes on with that bend ([`at_net`]): no proof either.
 //!
 //! **A smooth joint** (a half ball on a rod of its own radius, #1561, #2747). There the old corner is a
 //! touch and tells no sense by itself. Where a kept wall's edge runs straight into a
@@ -41,7 +42,7 @@
 //! nearer each other than the resolution they are one, the dome is a half ball, and the rim goes to the
 //! upper circle, whatever the wall is made of. Exactly the resolution apart they are two, and the corner
 //! stays on its own. That is read from the stored line and surface, not from what the vertex records, and
-//! only where the two meet at two places about the corner at most ([`at_joint`]).
+//! on closed forms only where the two meet at two places about the corner at most ([`at_joint`]).
 //!
 //! An edge
 //! that bends itself, or whose faces move too, tells nothing: a round that a wall is moved into ends
@@ -301,32 +302,59 @@ fn at_joint(s: &Surface, (line, t): (&Line, f64), end: End) -> Option<Joint> {
     one_sign(bend)?;
     let speed = Ivl::from(speed);
     let x = here / bend * speed;
+    let value = on.about(c.point_over(Ivl::from(t)).to_vec());
+    let square =
+        one_sign(value).map(|_| x.square() - Ivl::from(2.0) * value / bend * speed.square());
+    told_apart(
+        (x, square),
+        one_sign(here).map(|rises| rises == on.out),
+        end,
+    )
+}
+
+/// The same on a net, by the circle it bends by along the line at the end's foot `uv`: `u` and `x` as in
+/// [`at_joint`], with the distance from the net for the form. A reading at one place and no proof, as every
+/// angle on a net is here: it is off by the part `x` is of the radius, and by how the net's own bend
+/// changes over the resolution.
+fn at_net(s: &Surface, uv: Point2, (line, t): (&Line, f64), end: End) -> Option<Joint> {
+    let (p, d) = (line.point(t), line.direction());
+    let (d, n) = (d / d.length(), end.normal / end.normal.length());
+    let bend = -s.normal_curvature(uv, SIDES, d)?.along;
+    let rate = Ivl::from(d.dot(n)) + Ivl::new(-16.0, 16.0) * Ivl::from(f64::EPSILON);
+    one_sign(Ivl::from(bend))?;
+    let x = rate / Ivl::from(bend);
+    let gap = (p - s.point(uv)).dot(n);
+    let size = p.max_dimension().max(1.0);
+    let square = (gap.abs() > 8.0 * f64::EPSILON * size)
+        .then(|| x.square() - Ivl::from(2.0 * gap) / Ivl::from(bend));
+    told_apart((x, square), one_sign(rate), end)
+}
+
+/// The [`Joint`] of an end that lies `x` from the place nearest the surface, whose two meeting places lie
+/// the root of `square` from there; none is given where the end is one of them. `way` is the side the
+/// line goes to at the end.
+fn told_apart((x, square): (Ivl, Option<Ivl>), way: Option<bool>, end: End) -> Option<Joint> {
     let (near, far) = (x.mig() - end.loose, x.mag() + end.loose);
     let half = end.tol / 4.0;
-    let past = || {
-        let rises = one_sign(here)?;
-        (x.mag() - end.loose >= half).then_some(Joint::Past(rises == on.out))
-    };
-    let value = on.about(c.point_over(Ivl::from(t)).to_vec());
-    if one_sign(value).is_none() {
+    let touch = Some(Joint::Touch(end.side));
+    let Some(u) = square else {
         return if far < half {
-            Some(Joint::Touch(end.side))
+            touch
         } else {
-            past()
+            way.filter(|_| x.mag() - end.loose >= half).map(Joint::Past)
         };
-    }
-    let u = x.square() - Ivl::from(2.0) * value / bend * speed.square();
+    };
     if u.hi < half * half {
-        return Some(Joint::Touch(end.side));
+        return touch;
     }
     if u.lo < half * half {
         return None;
     }
     if near >= half {
-        return past();
+        return way.map(Joint::Past);
     }
     let clear = Ivl::from(u.lo).sqrt().lo - far;
-    (far < half && clear > end.off).then_some(Joint::Touch(end.side))
+    touch.filter(|_| far < half && clear > end.off)
 }
 
 /// The sign of `(a x b) . t` for the normals of two surfaces where they meet about the place `p` of
@@ -728,21 +756,22 @@ impl<'a> Work<'a, '_> {
         // perf: the line and the form are read at two places
         self.spend(4)?;
         let size = vertex.point().max_dimension().max(1.0);
-        Ok(at_joint(
-            s,
-            (&line, t),
-            End {
-                normal: at.normal,
-                side,
-                tol: self.tol,
-                loose: if place > 8.0 * f64::EPSILON * size {
-                    place
-                } else {
-                    0.0
-                },
-                off: at.off,
+        let end = End {
+            normal: at.normal,
+            side,
+            tol: self.tol,
+            loose: if place > 8.0 * f64::EPSILON * size {
+                place
+            } else {
+                0.0
             },
-        ))
+            off: at.off,
+        };
+        Ok(if matches!(s, Surface::Nurbs(_)) {
+            at_net(s, at.uv, (&line, t), end)
+        } else {
+            at_joint(s, (&line, t), end)
+        })
     }
 
     /// Whether a kept edge at `v` touched a face there that is replaced ([`Joint::Touch`]). It alone says

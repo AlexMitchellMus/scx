@@ -585,3 +585,49 @@ fn a_recorded_rim_at_the_end_of_its_wall_keeps_its_circle() {
 fn a_recorded_rim_at_the_start_of_its_wall_keeps_its_circle() {
     recorded_rim(true);
 }
+
+/// The ball of a dome as a net, whose bend at the rim says which circle it is on. Up to a half ball the rim
+/// goes to the upper one, a good deal over it to the lower one. A little over, where 0.6.0 took the
+/// upper one without a word, the lower one is not reached yet: refused by name, and never the upper one.
+#[test]
+fn a_dome_on_a_net_never_takes_the_other_circle() {
+    let mut px = PlainCx::new();
+    let doc = Document::default();
+    let cx = &mut px.cx(&doc);
+    for (under, upper, built) in [
+        (-1e-3, true, true),
+        (0.0, true, true),
+        (6e-6, false, false),
+        (20e-6, false, false),
+        (1e-3, false, false),
+        (0.5, false, true),
+    ] {
+        let (made, centre, r) = domed((5.0, under), false, false, cx);
+        let top = ball(&made);
+        let done = scx_local::convert_faces(&made, &[top], cx).unwrap().done;
+        for g in [0.1, 1.0] {
+            let half = ((r + g) * (r + g) - 25.0).sqrt();
+            let want = centre + if upper { half } else { -half };
+            let join = scx_offset::Join::Extend;
+            let grown = scx_offset::offset_faces(&done.body, &[(top, mm(g))], join, cx);
+            let b = match grown {
+                Ok(b) => b.body,
+                Err(e) => {
+                    let named = format!("{e:?}").contains("OtherCrossing");
+                    assert!(!built && named, "{under}, {g}: {e:?}");
+                    continue;
+                }
+            };
+            let on_ball = |e: &scx_brep::Edge<'_>| e.fins().any(|x| x.face == top);
+            let ends: Vec<f64> = b
+                .edges()
+                .filter(|e| on_ball(e) && e.fins().any(|x| x.face != top))
+                .flat_map(|e| [e.start().point().z, e.end().point().z])
+                .collect();
+            assert!(!ends.is_empty(), "{under}, {g}");
+            for z in ends {
+                assert!((z - want).abs() < 2e-6, "{under}, {g}: {z}, not {want}");
+            }
+        }
+    }
+}

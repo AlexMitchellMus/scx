@@ -868,8 +868,7 @@ fn a_net_round_carried_past_its_own_radius_stays_a_quarter_round() {
 
 /// The top of a ring rounded over whole, between two walls that do not meet: no edge's round. It moves as
 /// a face, and as a half ball on a rod does (#1561): both walls run on up to it and nothing hangs over, with
-/// a wall in pieces as with it whole. A flat bar with a full round does the same. Of a round stored as a
-/// net it is only asked that the pieces make no difference: on a net a touch is not told.
+/// a wall in pieces as with it whole, and with the round as a net. A flat bar with a full round does the same.
 #[test]
 fn a_full_round_between_walls_in_pieces_moves_as_a_face() {
     let up = [0.0, 0.0, 1.0];
@@ -900,22 +899,29 @@ fn a_full_round_between_walls_in_pieces_moves_as_a_face() {
         [0.6, 0.8, 0.0],
     );
     let mut bad = Vec::new();
-    let on_net = |b: &Brep| nurbs_twin_of(b, &[face_at(b, top)]).unwrap().body;
-    let whole = on_net(&ring);
     for (what, b) in [("whole", &ring), ("outer", &outer), ("inner", &inner)] {
         let round = face_at(b, top);
+        let on_net = nurbs_twin_of(b, &[round]).unwrap().body;
         for d in [0.5, 1.0, 2.0] {
-            let name = format!("{what} by {d}");
-            bad.extend(built(&name, b, &[(round, d)], want(4.0 + d), true));
-            let like = offset(&whole, &[(face_at(&whole, top), d)], Proofs::Sample).unwrap();
-            let name = format!("{what} on a net by {d}");
-            bad.extend(built(
-                &name,
-                &on_net(b),
-                &[(round, d)],
-                vol(&like.body),
-                true,
-            ));
+            for (kind, b) in [("", b), (" on a net", &on_net)] {
+                let name = format!("{what}{kind} by {d}");
+                bad.extend(built(&name, b, &[(round, d)], want(4.0 + d), true));
+                let how = scx_local::Motion::Offset(mm(d));
+                let moved = with_cx(|cx| scx_local::move_faces(b, &[round], how, cx));
+                match moved {
+                    // the plain move fits the net anew, within 1e-6
+                    Ok(m) => {
+                        let c = with_cx(|cx| scx_check::check(&m.body, cx, Scope::Full).unwrap());
+                        let got = vol(&m.body);
+                        if !c.is_clean() || rel(got, want(4.0 + d)) > 1e-7 {
+                            bad.push(format!("{name}, moved: {got}, {c:?}"));
+                        }
+                    }
+                    // the made round is refused by name
+                    Err(e) if kind.is_empty() && format!("{e:?}").contains("TouchesBlend") => {}
+                    Err(e) => bad.push(format!("{name}: {e:?}")),
+                }
+            }
         }
     }
     let bar = union(
