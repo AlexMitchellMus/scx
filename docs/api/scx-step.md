@@ -871,7 +871,7 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_step::MAX_BOUNDS` | `const MAX_BOUNDS: usize` | [build.rs](../../crates/scx-step/src/build.rs) | The most bounds a face may list: the pin's `MAX_BOUNDS` (`solidcore_step::topology`). |
+| `scx_step::MAX_BOUNDS` | `const MAX_BOUNDS: usize` | [build.rs](../../crates/scx-step/src/build.rs) | The most bounds a face may list: the pin's `MAX_BOUNDS` (`solidcore_step::topology`), as many as a loop may have edges there since SolidCraft #41387 (10,000 before), so that a plate or a sieve of some ten thousand holes comes in. |
 | `scx_step::MAX_CONSTRUCTION` | `const MAX_CONSTRUCTION: usize` | [construction.rs](../../crates/scx-step/src/construction.rs) | The most items of construction geometry listed, of all parts together: parts may share a representation, so without a bound a file could ask for the product of two of its counts. |
 | `scx_step::MAX_PLACED` | `const MAX_PLACED: usize` | [products.rs](../../crates/scx-step/src/products.rs) | The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which its kernel walk stops at, "more than 10000 bodies: the rest are left out"). |
 | `scx_step::MAX_TREE_DEPTH` | `const MAX_TREE_DEPTH: usize` | [tree.rs](../../crates/scx-step/src/solids/tree.rs) | Most operations and copies of a tree that are each done on what the one before gives, operations of one kind that are done as one counted once. |

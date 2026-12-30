@@ -179047,3 +179047,13 @@ A pin of radius 5 chamfered to a point goes 1 mm into a post of radius 10. The r
 - cost: one allocation for all columns in place of one each makes small systems cheaper, which pays for the tests. Instructions a call, before and after: `least_squares` 3x3 3,656 to 2,727, 6x4 5,083 to 4,024, 40x8 24,922 to 23,880, 60x20 134,290 to 133,269, 60x40 411,635 to 415,030 (0.8% more); `triangular_factor` 3 to 16% less; `axis_lengths` 103 to 106. A system in `Wide` costs 3 to 29 times one in doubles; most of those were wrong or refused.
 - solidcore bugs: `least-squares-leave-the-range` in docs/12. sampled: none. retries: none. splits: none.
 - Tests: scx-num `dense` (`least_squares_holds_at_any_size`, `the_triangle_holds_at_any_size`, `entries_far_apart_are_all_kept`, `a_small_projection_is_not_lost`, `a_power_of_two_changes_no_bit`) and `wide`.
+
+## PF11818 as built (12-29): a STEP face of up to 100,000 bounds
+
+solidcore reads a face of up to 100,000 bounds since #41387 (10,000 before), as many as a loop may have edges. `scx_step::MAX_BOUNDS` is now 100,000 too. A face past it is refused by name, as before.
+
+- **Who uses the number.** The build of a face and the writer's test for a ball without edges take the new one. How often one loop may be listed by a body (`build/uses.rs`, `ANY_BODY`) and how much a swept area may list (`solids/area.rs`) have numbers of their own now and stay at 10,000: they bound repeats and small lists, not holes.
+- **What took the square of the number of bounds:**
+  - `nest_loops`: #2468 (0.4.0) asks a loop only of the holes whose uv box holds its sample, but on a surface with a period it still asked every pair. There the sample is now looked for at each of its lifts by whole periods that the boxes can hold; past 64 lifts along a direction every pair is asked, as before.
+  - The seam's points where loops have shrunk to a point were put on their face one edit at a time (`assemble/seam/tips.rs`): one edit now.
+  - An edge found its use on a face by a walk over the face's loops (`At::fin_use`). A finished body now keeps a sorted table of the uses of a face of more than 64, among its own cells and not with the face's record: a record can be copied, written and put back whole, and would bring an old table along. A draft walks.
