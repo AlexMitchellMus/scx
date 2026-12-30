@@ -116,31 +116,63 @@ fn edge_order(
     id: EdgeId,
     fins: &[Fin],
 ) -> Result<Option<Owed>, GeometryCause> {
-    let Some(edge) = t.edges.get(id) else {
-        return Ok(None);
-    };
-    // A collapsed edge has no direction to turn about.
+    match decided(t, res, id, fins) {
+        Some((Order::Right(owed), _)) => Ok(owed),
+        Some((Order::Wrong(None), at)) => Err(GeometryCause::RadialOrder { edge: id, at }),
+        Some((Order::Wrong(Some(owed)), at)) => {
+            Err(GeometryCause::RadialOrderEstimated { edge: id, at, owed })
+        }
+        Some((Order::Undecided, _)) | None => Ok(None),
+    }
+}
+
+/// The order at the first sample that decides it, and its parameter; `None` where none does, or the
+/// edge is collapsed: it has no direction to turn about.
+fn decided(t: &Tables, res: Resolution, id: EdgeId, fins: &[Fin]) -> Option<(Order, f64)> {
+    let edge = t.edges.get(id)?;
     let EdgeShape::Curve { curve, interval } = &edge.shape else {
-        return Ok(None);
+        return None;
     };
     let re = reach(edge.accuracy.as_ref(), res);
     let (lo, hi) = (interval.min(), interval.max());
-    for f in SAMPLES {
+    SAMPLES.into_iter().find_map(|f| {
         let s = lo + (hi - lo) * f;
-        match sample(t, res, id, curve, s, re, fins) {
-            Order::Right(owed) => return Ok(owed),
-            Order::Wrong(None) => return Err(GeometryCause::RadialOrder { edge: id, at: s }),
-            Order::Wrong(Some(owed)) => {
-                return Err(GeometryCause::RadialOrderEstimated {
-                    edge: id,
-                    at: s,
-                    owed,
-                });
-            }
-            Order::Undecided => {}
-        }
+        let order = sample(t, res, id, curve, s, re, fins);
+        (order != Order::Undecided).then_some((order, s))
+    })
+}
+
+/// An order found right, and the proof it owes where an estimate found it so.
+pub(crate) struct Right(pub(crate) Option<Owed>);
+
+/// Whether the order of an edge's `fins` is found right at a sample; `None` where no sample decides it.
+/// It is what the finish let stand, read again.
+pub(crate) fn found_right(t: &Tables, res: Resolution, id: EdgeId, fins: &[Fin]) -> Option<Right> {
+    match decided(t, res, id, fins)?.0 {
+        Order::Right(owed) => Some(Right(owed)),
+        Order::Wrong(_) | Order::Undecided => None,
     }
-    Ok(None)
+}
+
+/// The unit direction in which the face of each of an edge's `fins` leaves it at the fraction `f` of its
+/// interval, and how far that may be from the true one, in radians; `None` where one is not read.
+pub(crate) fn ways(
+    t: &Tables,
+    res: Resolution,
+    id: EdgeId,
+    fins: &[Fin],
+    f: f64,
+) -> Option<Vec<(Vec3, f64)>> {
+    let edge = t.edges.get(id)?;
+    let EdgeShape::Curve { curve, interval } = &edge.shape else {
+        return None;
+    };
+    let s = interval.min() + (interval.max() - interval.min()) * f;
+    let tan = curve.tangent_dir(s, Approach::Above)?.as_vec();
+    let re = reach(edge.accuracy.as_ref(), res);
+    (leaving(t, res, id, (s, tan), re, fins).into_iter())
+        .map(|l| l.map(|l| (l.d, l.spread)))
+        .collect()
 }
 
 /// The fins' order at parameter `s` of the edge.
@@ -157,8 +189,19 @@ fn sample(
         return Order::Undecided;
     };
     let tan = tan.as_vec();
-    let leaving: Vec<Option<Leaving>> = fins
-        .iter()
+    order(tan, &leaving(t, res, id, (s, tan), re, fins))
+}
+
+/// How the face of each fin leaves the edge at its parameter `s`, where its unit tangent is `tan`.
+fn leaving(
+    t: &Tables,
+    res: Resolution,
+    id: EdgeId,
+    (s, tan): (f64, Vec3),
+    re: f64,
+    fins: &[Fin],
+) -> Vec<Option<Leaving>> {
+    fins.iter()
         .map(|fin| {
             let face = t.faces.get(fin.face)?;
             let u = face
@@ -172,8 +215,7 @@ fn sample(
             let rho = reach(u.bound.as_ref(), res) + re;
             leaves(&face.surface, pc.point(s), fin.sense, tan, rho)
         })
-        .collect();
-    order(tan, &leaving)
+        .collect()
 }
 
 /// How a face on `surface` leaves the edge at `uv`, its use in `sense`, the edge's unit

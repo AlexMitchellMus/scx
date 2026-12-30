@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 822 (822 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 831 (831 with a doc comment)
 
 ### Entry-point functions
 
@@ -86,6 +86,7 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
+| `scx_brep::Across` | `enum Across` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | What lies between the two uses of a pair. |
 | `scx_brep::Between` | `enum Between` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | How a spline edge stands to a pcurve that meets it to rounding at the samples of `Standing::Exact`, between them (`between_samples`). |
 | `scx_brep::Brep` | `struct Brep` | [brep.rs](../../crates/scx-brep/src/brep.rs) | A finished body. |
 | `Brep::sides_hold` | `const fn sides_hold(&self) -> bool` | [brep.rs](../../crates/scx-brep/src/brep.rs) | Whether the closed shells' sides were checked by `Draft::finish` or carried from such bodies by `Draft::finish_sides_carried`. |
@@ -144,6 +145,7 @@
 | `Brep::changed_since` | `fn changed_since(&self, base: &Self) -> Option<Since>` | [since.rs](../../crates/scx-brep/src/since.rs) | The records of this body that are new or differ from `base`'s (module doc), or `None` when the two bodies have different resolutions (every box and allowance differs). |
 | `Brep::changed_since_by` | `fn changed_since_by<E>(&self, base: &Self, mut pay: impl FnMut(usize) -> Result<(), E>) -> Result<Option<Since>, E>` | [since.rs](../../crates/scx-brep/src/since.rs) | `changed_since` for a caller that pays and may stop. |
 | `Brep::edges_since` | `fn edges_since(&self, base: &Self, since: &Since) -> Vec<EdgeId>` | [since.rs](../../crates/scx-brep/src/since.rs) | The edges of this body whose own geometry, read from the edge, differs from `base`'s, given `since` (this body's `Brep::changed_since` of `base`), in id order: an edge that differs (`Since::edges`: its shape, accuracy, ends or fins), an edge at a vertex that differs (its point or accuracy), and an edge with a use in a face that differs where the face's surface differs from `base`'s face of the same id, or the edge's uses in it (sense, pcurve or point, interval, recorded bound, in loop order) do. |
+| `Brep::fins_across` | `fn fins_across(&self, fins: &[Fin], material: bool) -> Option<Vec<[Fin; 2]>>` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | `fins`, uses of one edge in radial order, each paired with the next across the material between them, or across the space. `None` where material and space do not take turns about the edge. |
 | `scx_brep::CellSides` | `struct CellSides<'a>` | [query.rs](../../crates/scx-brep/src/query.rs) | A face's `Face::side_of_cell` asked of many cells (`Face::cell_sides`): each answer the same, bit for bit, as `Face::side_of_cell`'s, the pcurves' enclosures its halvings work out kept for the next query (a quadtree's cells near one point halve the same pieces down the same ranges). |
 | `CellSides::side_of` | `fn side_of(&mut self, cell: Extent2d) -> Option<UvSide>` | [query.rs](../../crates/scx-brep/src/query.rs) | `Face::side_of_cell` of `cell`. |
 | `CellSides::side_of_point` | `fn side_of_point(&mut self, p: Point2) -> Option<UvSide>` | [query.rs](../../crates/scx-brep/src/query.rs) | `Face::contains_uv` of `p`, the enclosures kept as for cells: points and cells asked near one stretch of the boundary halve the same pieces down the same ranges. |
@@ -326,6 +328,7 @@
 | `scx_brep::EdgeId` | `` struct EdgeId (made by `id!`) `` | [id.rs](../../crates/scx-brep/src/id.rs) | An edge: its geometry part and its adjacency part share the id. |
 | `scx_brep::EdgeJoin` | `struct EdgeJoin` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | An edge join that was made. |
 | `scx_brep::EdgeMeeting` | `struct EdgeMeeting` | [meeting.rs](../../crates/scx-brep/src/meeting.rs) | What was asked of an edge's meeting, and the answer. |
+| `scx_brep::EdgePairs` | `enum EdgePairs` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | An edge's pairs of uses, or why it has none and then all its uses, each once, by their faces' ids and of one face the forward one first: a caller can still go through them. |
 | `scx_brep::EdgeShape` | `enum EdgeShape` | [record.rs](../../crates/scx-brep/src/record.rs) | An edge's shape (63 D8): a curve over an interval, or collapsed to its vertex. |
 | `scx_brep::EdgeUse` | `struct EdgeUse` | [record.rs](../../crates/scx-brep/src/record.rs) | One pass of a face's loop along an edge: the edge, which way, and its image in the face's uv. A seam edge has two uses in one face, of opposite sense. |
 | `EdgeUse::new` | `const fn new(edge: EdgeId, sense: Sense, geom: UseGeom) -> Self` | [record.rs](../../crates/scx-brep/src/record.rs) | A use of `edge` in `sense` with image `geom`. |
@@ -492,6 +495,7 @@
 | `PaidRegion::drawn_box` | `fn drawn_box(&self) -> Option<Extent2d>` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | The uv box of every loop as it is drawn, no whole turn taken off: past it, and past its copies whole turns away, the loops wind round nothing. |
 | `PaidRegion::use_ends` | `fn use_ends(&self) -> &[(Point2<Ivl>, Point2<Ivl>)]` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | Enclosures of where each use starts and ends, the uses in the loops' order and each in its loop's direction: what the boundary itself joins. |
 | `PaidRegion::side_cell` | `fn side_cell<E>(&self, cell: Extent2d, pay: &mut impl FnMut(u64) -> Result<(), E>) -> Result<Option<UvSide>, E>` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | Where the whole of `cell` lies: `UvSide::Inside` or `UvSide::Outside` where the boundary is proved off it, `UvSide::Near` where it may meet it, `None` where that is not told. |
+| `scx_brep::Piece` | `struct Piece` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | A piece of material, named by the lowest of the face sides that bound it. |
 | `scx_brep::Pinch` | `struct Pinch` | [pinch.rs](../../crates/scx-brep/src/pinch.rs) | A vertex whose link is in more than one piece. |
 | `scx_brep::Projected` | `struct Projected` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | A use `Draft::write_pcurves_projecting` gave its curve's projection, with the certified gap its pcurve's image leaves from the curve (mm); its upper end is the use's recorded bound. |
 | `scx_brep::RadialOrder` | `struct RadialOrder` | [radial.rs](../../crates/scx-brep/src/draft/radial.rs) | A radial order read from a draft (`Draft::radial_order`). |
@@ -542,6 +546,11 @@
 | `UseGeom::stored_points` | `fn stored_points(&self) -> u64` | [query.rs](../../crates/scx-brep/src/query.rs) | How many control points the enclosure of the use reads, its own or those of the curve on the chart: what a caller pays for before the first read of the face's box (`Face::uv_box`). |
 | `UseGeom::stays` | `fn stays(&self, axis: ParamAxis, knot: f64, above: bool) -> bool` | [query.rs](../../crates/scx-brep/src/query.rs) | Whether the whole of the use's image in uv is proved at `knot` or on one side of it along `axis`: `above` it or below. |
 | `UseGeom::overrun` | `fn overrun(&self, axis: ParamAxis, knot: f64, above: bool, most: f64) -> Option<f64>` | [query.rs](../../crates/scx-brep/src/query.rs) | How far at most the use's image in uv runs past `knot` along `axis` (it is asked to be `above` it, or below), where that is no more than `most`: zero where `UseGeom::stays` proves it, else the greatest excess of its enclosure over parts of its interval, halved where a part's is over `most`. |
+| `scx_brep::UsePair` | `struct UsePair` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | Uses of an edge that belong together. |
+| `scx_brep::UsePairs` | `struct UsePairs<'a>` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | A body read for the pairs of its edges' uses (module): one walk over the body, then any edge. |
+| `UsePairs::read` | `fn read(body: &'a Brep, budget: &mut Budget, stop: &Stop) -> Result<Self, Unsettled>` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | Reads `body`: its edges, and round each of more than two uses the faces. |
+| `UsePairs::owed` | `const fn owed(&self) -> Option<Owed>` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | The proof owed where the order round some edge of the body was found right by an estimate only. |
+| `UsePairs::of` | `fn of(&self, edge: EdgeId) -> Option<EdgePairs>` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | The pairs of `edge`'s uses; `None` for an edge the body does not have. |
 | `scx_brep::UseProof` | `struct UseProof` | [use_proof.rs](../../crates/scx-brep/src/use_proof.rs) | A written use's proved gap `\|S(p(t)) - C(t)\|` (`Claim::PcurveOnSurface`), bound to the values it was proved for. |
 | `UseProof::edge` | `const fn edge(&self) -> EdgeId` | [use_proof.rs](../../crates/scx-brep/src/use_proof.rs) | The edge whose use it proves. |
 | `UseProof::cert_for` | `fn cert_for(&self, surface: &Surface, curve: &Curve, over: &Extent1d, pcurve: &Curve2) -> Option<Cert>` | [use_proof.rs](../../crates/scx-brep/src/use_proof.rs) | The certificate, where this proof is of `pcurve` on `surface` against `curve` over `over`, all compared exactly; `None` for any other values. |
@@ -878,6 +887,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
 | `scx_brep::Absent` | `Absent` | [error.rs](../../crates/scx-brep/src/error.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Across` | `Across` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::Between` | `Between` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::Brep` | `Brep` | [brep.rs](../../crates/scx-brep/src/brep.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::Carry` | `Carry` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
@@ -901,6 +911,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_brep::EdgeId` | `EdgeId` | [id.rs](../../crates/scx-brep/src/id.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::EdgeJoin` | `EdgeJoin` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::EdgeMeeting` | `EdgeMeeting` | [meeting.rs](../../crates/scx-brep/src/meeting.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::EdgePairs` | `EdgePairs` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::EdgeShape` | `EdgeShape` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::EdgeUse` | `EdgeUse` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::Entity` | `Entity` | [id.rs](../../crates/scx-brep/src/id.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
@@ -950,6 +961,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_brep::PaidRegion` | `PaidRegion` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::PartError` | `PartError` | [part.rs](../../crates/scx-brep/src/part.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::PcurveWriteError` | `PcurveWriteError` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Piece` | `Piece` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::Pinch` | `Pinch` | [pinch.rs](../../crates/scx-brep/src/pinch.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::Projected` | `Projected` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::RadialOrder` | `RadialOrder` | [radial.rs](../../crates/scx-brep/src/draft/radial.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
@@ -975,6 +987,8 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_brep::Unfinished` | `Unfinished` | [finish.rs](../../crates/scx-brep/src/finish.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::Use` | `Use` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::UseGeom` | `UseGeom` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::UsePair` | `UsePair` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::UsePairs` | `UsePairs` | [use_pairs.rs](../../crates/scx-brep/src/use_pairs.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::UseProof` | `UseProof` | [use_proof.rs](../../crates/scx-brep/src/use_proof.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::UvSide` | `UvSide` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 | `scx_brep::Vertex` | `Vertex` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
