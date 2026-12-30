@@ -18,6 +18,46 @@ use crate::insert::InsertError;
 /// Told of work before it is done: the stop looked at and the balance charged. Answers what is left.
 pub(super) type Pay<'a> = &'a mut dyn FnMut(u64) -> Result<u64, InsertError>;
 
+/// How many slots of a table are walked on one payment.
+const RUN: u32 = 64;
+
+/// The edges of `body` at each of `corners`, and the faces about those edges put to `about`. One walk over
+/// the slots of the edge table, empty ones too, paid a run ahead: a body that has just been made has no
+/// table of the edges at its vertices yet, and the first to ask `Vertex::edges` would build it whole.
+fn stars_at(
+    body: &Brep,
+    corners: &BTreeSet<VertexId>,
+    about: &mut BTreeSet<FaceId>,
+    pay: Pay<'_>,
+) -> Result<BTreeMap<VertexId, BTreeSet<EdgeId>>, InsertError> {
+    let mut stars: BTreeMap<VertexId, BTreeSet<EdgeId>> =
+        corners.iter().map(|&v| (v, BTreeSet::new())).collect();
+    if stars.is_empty() {
+        return Ok(stars);
+    }
+    let slots = u32::try_from(body.edge_slots()).unwrap_or(u32::MAX);
+    for k in 0..slots {
+        if k.is_multiple_of(RUN) {
+            pay(u64::from(RUN.min(slots - k)))?;
+        }
+        let Some(e) = body.edge(EdgeId::from_raw(k)) else {
+            continue;
+        };
+        let mut at = false;
+        for v in [e.start(), e.end()] {
+            if let Some(star) = stars.get_mut(&v.id()) {
+                star.insert(e.id());
+                at = true;
+            }
+        }
+        if at {
+            pay(e.fins().len() as u64)?;
+            about.extend(e.fins().map(|x| x.face));
+        }
+    }
+    Ok(stars)
+}
+
 /// Whether the fill at a low end covers no face of `body` on the plane of the `face` below it, through `at`
 /// square to `normal`, but that face, by the changes `joined` of the fill joined to it. A line drawn
 /// across that plane under the fill would be covered in part, and not come back.
@@ -117,16 +157,8 @@ pub(super) fn pieces_joined(
         return Ok(None);
     }
     // the edges at each corner, and the faces about them and about what goes
-    let mut stars: BTreeMap<VertexId, BTreeSet<EdgeId>> = BTreeMap::new();
     let mut about: BTreeSet<FaceId> = pieces.iter().copied().collect();
-    for &v in &corners {
-        let star = stars.entry(v).or_default();
-        for e in out.vertex(v).iter().flat_map(|x| x.edges()) {
-            pay(1 + e.fins().len() as u64)?;
-            star.insert(e.id());
-            about.extend(e.fins().map(|x| x.face));
-        }
-    }
+    let stars = stars_at(out, &corners, &mut about, pay)?;
     for e in edges.iter().filter_map(|&e| out.edge(e)) {
         pay(1 + e.fins().len() as u64)?;
         about.extend(e.fins().map(|x| x.face));
@@ -145,6 +177,7 @@ pub(super) fn pieces_joined(
     let none = BTreeSet::new();
     let mut gone = BTreeSet::new();
     for e in edges {
+        pay(1)?;
         if gone.contains(&e) {
             continue;
         }
@@ -158,7 +191,8 @@ pub(super) fn pieces_joined(
     }
     for (v, star) in stars {
         // a vertex the merge took away, or one that joins anything else, stays as it is
-        if star.difference(&gone).count() != 2 {
+        pay(1 + star.len() as u64)?;
+        if star.iter().filter(|e| !gone.contains(e)).take(3).count() != 2 {
             continue;
         }
         pay(pass)?;

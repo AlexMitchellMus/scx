@@ -99,9 +99,9 @@ fn joined(
     (made.map(|m| m.map(|m| m.0)), paid)
 }
 
-/// The passes of a run, each over the whole edge table of `out`, and where in the payments they stand.
+/// The passes of a run, each over all the tables of `out`, and where in the payments they stand.
 fn passes(out: &Brep, paid: &[u64]) -> Vec<usize> {
-    let whole = out.edge_slots() as u64;
+    let whole = (out.face_slots() + out.edge_slots() + out.vertex_slots()) as u64;
     (0..paid.len()).filter(|&k| paid[k] >= whole).collect()
 }
 
@@ -136,6 +136,41 @@ fn every_pass_over_a_sparse_table_is_paid_and_can_be_stopped() {
     }
 }
 
+/// Whether `body` has made its table of the edges at each vertex.
+fn warm(body: &Brep) -> bool {
+    let told = format!("{body:?}");
+    let [yes, no] = ["adjacency: true", "adjacency: false"].map(|t| told.contains(t));
+    assert_ne!(yes, no);
+    yes
+}
+
+/// A body that has just been made is not asked for its table of the edges at each vertex, which it would
+/// build whole at once: what is wanted of it is read in runs, each paid first. A short balance and a stop
+/// end within a run, and a body with the table is paid for alike.
+#[test]
+fn a_fresh_body_is_read_in_paid_runs() {
+    for spare in [0, 8192, 65_536] {
+        let cut = split(&plate(false, 0, spare));
+        assert!(!warm(&cut.0), "{spare}");
+        let (short, few) = joined(&cut, 10, usize::MAX);
+        assert!(matches!(short, Err(InsertError::Exhausted(_))), "{spare}");
+        assert!(few.iter().all(|n| *n <= u64::from(RUN)), "{few:?}");
+        assert!(!warm(&cut.0), "{spare}");
+        let (made, cold) = joined(&cut, u64::MAX, usize::MAX);
+        assert!(made.unwrap().is_some());
+        assert!(!warm(&cut.0), "{spare}");
+        // the runs before the first pass hold every slot
+        let first = passes(&cut.0, &cold)[0];
+        let walked: u64 = cold[..first].iter().sum();
+        assert!(walked > cut.0.edge_slots() as u64, "{walked}");
+        let (stopped, until) = joined(&cut, u64::MAX, first / 2);
+        assert!(matches!(stopped, Err(InsertError::Stopped)));
+        assert_eq!(until, cold[..first / 2]);
+        assert!(cut.0.vertices().any(|v| v.edges().next().is_some()) && warm(&cut.0));
+        assert_eq!(joined(&cut, u64::MAX, usize::MAX).1, cold);
+    }
+}
+
 /// Two pieces of one straight edge, each stored as a spline of its own, are joined on what is left of the
 /// balance, not on an allowance of their own.
 #[test]
@@ -166,7 +201,9 @@ fn two_splines_are_joined_on_what_is_left() {
     // the join on one curve is refused, then the two curves' own
     let at = passes(&cut.0, &paid);
     assert_eq!(at.len(), 5, "{paid:?}");
-    let own = (at[0]..paid.len()).find(|k| !at.contains(k)).unwrap();
+    let own = (at[0] + 2..paid.len())
+        .find(|k| at.contains(&(k - 2)) && at.contains(&(k - 1)) && !at.contains(k))
+        .unwrap();
     assert!(paid[own] > 0, "{paid:?}");
     let before: u64 = paid[..own].iter().sum();
     for left in [0, paid[own] - 1] {
@@ -209,7 +246,7 @@ fn a_plane_of_many_loops_is_paid_loop_by_loop() {
     let (_, paid) = joined(&cut, u64::MAX, usize::MAX);
     let first = passes(&cut.0, &paid)[0];
     assert!(
-        first > loops && paid[..first].iter().all(|n| *n <= 10),
+        first > loops && paid[..first].iter().all(|n| *n <= u64::from(RUN)),
         "{first}"
     );
     let (short, until) = joined(&cut, 100, usize::MAX);
