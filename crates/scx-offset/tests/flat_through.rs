@@ -470,6 +470,8 @@ fn no_offset_reports_more_work_than_its_limit() {
     // in a pocket, and a move twice, for one past others and for one whose walls close.
     // Each but the plain slot's offset makes the space it sweeps as a body, and looks in it for an edge the
     // Boolean reads as one place (PF10945): 236 units more as measured, 212 for the offset over a bore.
+    // The move of a slot's floor looks for folds that it passes (row PF11636): the 10 faces, the floor's 4 edges, and the
+    // 3 at its first corner, where the walls grow with it and the look ends. That is 17.
     let pinned = [
         ("slot past a bore", "offset", 1606, 0),
         ("slot past a bore", "move", 1997, 0),
@@ -478,7 +480,7 @@ fn no_offset_reports_more_work_than_its_limit() {
         ("slot over a bore", "offset", 1392, 0),
         ("slot over a bore", "move", 1443, 0),
         ("slot", "offset", 1030, 0),
-        ("slot", "move", 1137, 0),
+        ("slot", "move", 1154, 0),
     ];
     // Add the shelf searches to the pinned construction costs.
     // The slot has 24 wall uses and the pocket 16, plus four rim

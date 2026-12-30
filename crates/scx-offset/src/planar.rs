@@ -75,6 +75,7 @@
 mod again;
 mod cells;
 mod ends;
+pub(crate) mod folds;
 mod idle;
 mod shown;
 mod stages;
