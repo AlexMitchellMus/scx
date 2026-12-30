@@ -187,11 +187,13 @@ fn small_unlike_rounds_build_at_every_turn_between_walls_leaning_unlike() {
 
 #[test]
 fn an_ordinary_unlike_pair_builds_on_long_edges() {
-    let lean = [(-20.0_f64).to_radians(), 0.0];
-    let part = Part {
-        turn: 90.0_f64.to_radians(),
-        lean,
-        long: 600.0,
-    };
-    part.rounded(by_width(2.0, lean));
+    for (turn, lean) in [(90.0_f64, [-20.0_f64, 0.0]), (64.0, [24.0, -12.0])] {
+        let lean = lean.map(f64::to_radians);
+        let part = Part {
+            turn: turn.to_radians(),
+            lean,
+            long: 600.0,
+        };
+        part.rounded(by_width(2.0, lean));
+    }
 }
