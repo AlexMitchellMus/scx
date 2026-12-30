@@ -20787,6 +20787,23 @@ fn once(
         None => crate::crease::leaves(body, plan, budget, cx.stop)?
             .filter(|o| two.is_none_or(|v| off_ends_at(body, plan, o, v))),
     };
+    // a boss's foot of any smooth outline whose round runs past the rims of the flat floor (row
+    // PF10786), there too where it touches one more, which no leave tells; a foot that only touches
+    // rims is on its floor
+    let past = |o: &Overflow| matches!(o, Overflow::Leaves { .. } | Overflow::Off { .. });
+    let foot = if built && plan.overflows().iter().any(past) {
+        let tol = cx.doc.resolution().approx().mm();
+        crate::crease::past_plate::read(body, plan, asks, tol, budget, cx.stop)?
+    } else {
+        None
+    };
+    if leaving.is_none()
+        && let Some(foot) = &foot
+    {
+        let made = crate::crease::past_plate::fill(body, plan, asks, foot, opts, budget, cx)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     if let Some(overflow) = leaving {
         // a round wider than a face all across beside one curved (NURBS) edge, rolled off
         // it (row PF1986): the analytic roll and the crease trim take straight edges only, so
@@ -20818,9 +20835,12 @@ fn once(
             // (the pin's `choose_cliff_overflow`, row PF4488); not a ball's in a groove, which
             // its own route sizes: kept on the rim it needs no ball between the two faces (row
             // PF7062)
-            let groove = crate::groove_rim::takes(body, plan, cx.doc.resolution().approx().mm());
+            let tol = cx.doc.resolution().approx().mm();
+            let groove = crate::groove_rim::takes(body, plan, tol);
+            // nor of a boss's foot on a flat floor, which the floor's rims end (row PF10786)
             let judged = cx.scratch.owed_mark();
             if !groove
+                && foot.is_none()
                 && let Some(refused) = off_no_room(body, plan, asks, (&overflow, true), budget, cx)?
             {
                 // nor of concave bands on a plate, meeting on mitres, running on into each other or
@@ -20828,7 +20848,6 @@ fn once(
                 // build where they pass them (row PF10771)
                 // perf: PF10771: only where the pin's class refuses: the plate's rims, each corner
                 // of it against each of its walls
-                let tol = cx.doc.resolution().approx().mm();
                 let plate = match overflow {
                     Overflow::Off { face, .. } => {
                         crate::crease::plate(body, plan, routes, face, tol, budget, cx.stop)?
@@ -20845,6 +20864,13 @@ fn once(
             // written into the faces it crosses ([`crate::crease_ring`]); decided from the
             // plan, before the crease trim of lines between planes
             if let Some(made) = crate::crease_ring::ring(body, plan, asks, budget, cx)? {
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+                return Ok(made);
+            }
+            // the foot read above, rounded on the floor made wide and cut off at its outline
+            if let Some(foot) = &foot {
+                let made =
+                    crate::crease::past_plate::fill(body, plan, asks, foot, opts, budget, cx)?;
                 crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
                 return Ok(made);
             }

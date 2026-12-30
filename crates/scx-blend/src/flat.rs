@@ -2201,6 +2201,42 @@ pub(crate) fn flatten(
     held_still(body, with, done.body, changes, tol)
 }
 
+/// [`flatten`] where a face of `with` may be beside a procedural one (an oval boss's leaning wall):
+/// no replacement meets such a wall again, so the faces beside one are put on their surfaces with
+/// every edge as it is ([`put_on`]), and the others flattened after them.
+///
+/// # Errors
+///
+/// Those of [`flatten`].
+pub(crate) fn flatten_beside_procedural(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    tol: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
+    let procedural = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Procedural(_)))
+    };
+    let (beside, others): (Vec<_>, Vec<_>) = with.iter().cloned().partition(|(f, _)| {
+        body.face(*f).is_some_and(|f| {
+            f.uses()
+                .any(|u| u.edge().fins().any(|x| procedural(x.face)))
+        })
+    });
+    if beside.is_empty() {
+        return flatten(body, with, tol, cx);
+    }
+    let (on, first) = put_on(body, &beside, cx)?;
+    let (on, first) = held_still(body, &beside, on, first, tol)?;
+    if others.is_empty() {
+        return Ok((on, first));
+    }
+    let (done, then) = flatten(&on, &others, tol, cx)?;
+    let changes = first.then(then, &done, |o| o);
+    Ok((done, changes))
+}
+
 /// [`flatten`] of faces put on planes alone, their edges kept as `given` ([`kept_lines`]).
 ///
 /// # Errors

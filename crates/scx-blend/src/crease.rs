@@ -219,6 +219,7 @@ use crate::{
 mod nets;
 mod own_seam;
 mod passed;
+pub(crate) mod past_plate;
 mod past_rims;
 pub(crate) use lone::{Lone, Under};
 pub(crate) use nets::Nets;
