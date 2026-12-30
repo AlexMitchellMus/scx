@@ -59,7 +59,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::carry_on::concave_edge;
-use crate::flat::Halt;
+use crate::flat::{Halt, trims_paid};
 use crate::flat_corner::two_faces;
 use crate::insert::{pieces_of, reported};
 use crate::keep_features::carry_made;
@@ -199,7 +199,8 @@ pub(crate) struct Steps {
     work: u64,
 }
 
-/// The unit normal out of the material of the plane `face`, a net proved one included.
+/// The unit normal out of the material of the plane `face`, a net proved one included, the stored trims
+/// the proof reads paid for before.
 fn plane_of(
     body: &Brep,
     face: FaceId,
@@ -207,6 +208,7 @@ fn plane_of(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Vec3>, InsertError> {
+    trims_paid(body, face, budget, cx.stop)?;
     crate::touching_faces::outward(body, face, acc, budget, cx.stop)
         .map(|p| p.map(|(_, out)| out))
         .map_err(InsertError::Plan)
@@ -1210,6 +1212,111 @@ mod tests {
                 let halted = run(&on, &stop, &mut Budget::unlimited()).unwrap_err();
                 assert_eq!(halted.kind(), ErrorKind::Cancelled, "{what}");
             }
+        }
+    }
+
+    /// A ledge that is a net read as its plane, each of its four sides a straight spline of many poles in uv and a line in
+    /// space: the poles are paid for before the plane is read, on a body nothing has read yet. Short of them the budget is
+    /// spent, never no ledge, and a stop is a stop.
+    #[test]
+    fn a_ledge_of_a_net_with_long_trims_is_paid_for_before_its_plane_is_read() {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let settings = Settings::new();
+        let plain = {
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut block = |y, z, wide, high| {
+                let at = Frame::new(Point3::new(0.0, y, z), Vec3::Z, Vec3::X).unwrap();
+                let size = [mm(10.0), mm(wide), mm(high)];
+                scx_make::block(&at, size, cx).unwrap().body
+            };
+            let (low, high) = (block(0.0, 0.0, 9.0, 3.0), block(1.0, 3.0, 8.0, 5.0));
+            boolean(&low, &high, BooleanOp::Union, cx).unwrap().body
+        };
+        let twin = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
+        let along = |y: f64, z: f64| {
+            let on = |p: Point3| (p.y - y).abs() + (p.z - z).abs() < 1e-9;
+            let mut e = twin
+                .edges()
+                .filter(|e| on(e.start().point()) && on(e.end().point()));
+            e.next().unwrap().id()
+        };
+        let (lip, foot, top) = (along(0.0, 3.0), along(1.0, 3.0), along(1.0, 8.0));
+        let faces = |e: EdgeId| crate::on_edge::faces_of(&twin, e);
+        let mut floor = faces(foot).into_iter().filter(|f| faces(lip).contains(f));
+        let floor = floor.next().unwrap();
+        let net = twin.face(floor).unwrap();
+        assert!(matches!(net.surface(), Surface::Nurbs(_)));
+        let lines = |u: scx_brep::Use<'_>| {
+            let EdgeShape::Curve { curve, .. } = u.edge().shape() else {
+                return false;
+            };
+            matches!(curve, Curve::Line(_))
+        };
+        assert!(net.uses().all(lines));
+        let asks = [BlendAsk {
+            edges: vec![top, foot],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        }];
+        for n in [8_u32, 128, 8192] {
+            let mut draft = twin.edit();
+            draft.edit_face(floor, |rec| {
+                for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+                    let scx_brep::UseGeom::Pcurve { curve, interval } = &mut u.geom else {
+                        panic!()
+                    };
+                    let (lo, long, hi) = (interval.min(), interval.length(), interval.max());
+                    let at = |i: u32| {
+                        if i + 1 == n {
+                            hi
+                        } else {
+                            lo + long * (f64::from(i) / f64::from(n - 1))
+                        }
+                    };
+                    let mut knots = vec![lo];
+                    knots.extend((0..n).map(at));
+                    knots.push(hi);
+                    let poles = (0..n).map(|i| curve.point(at(i))).map(|p| [p.x, p.y]);
+                    let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+                    let spline = scx_nurbs::NurbsCurve::new(knots, poles.collect(), None).unwrap();
+                    *curve = scx_curve::Curve2::Nurbs(std::sync::Arc::new(spline));
+                }
+            });
+            let run = |stop: &Stop, budget: &mut Budget| {
+                // a body no reader has filled anything of
+                let mut body = draft.clone().finish(&doc).map_err(|u| u.cause).unwrap().0;
+                body.shed_cells();
+                let mut scratch = Scratch::new();
+                let cx = &mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                ledges(&body, &asks, budget, cx)
+            };
+            let stop = Stop::new();
+            let mut all = Budget::unlimited();
+            assert!(run(&stop, &mut all).unwrap().contains(&foot), "{n}");
+            assert!(all.used() >= 4 * u64::from(n), "{n}: {}", all.used());
+            for limit in [0, 1, u64::from(n), all.used() / 2, all.used() - 1] {
+                let cut = run(&stop, &mut Budget::new(limit)).unwrap_err();
+                assert_eq!(cut.kind(), ErrorKind::Exhausted, "{n}: {limit}");
+            }
+            // the trims themselves: a grant one short of them, and a stop
+            let body = draft.clone().finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let mut trims = Budget::unlimited();
+            trims_paid(&body, floor, &mut trims, &stop).unwrap();
+            let acc = Accuracy::new(doc.resolution().approx()).unwrap();
+            let plane = |stop: &Stop, grant: u64| {
+                let mut body = body.clone();
+                body.shed_cells();
+                let mut scratch = Scratch::new();
+                let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                plane_of(&body, floor, acc, &mut Budget::new(grant), &cx)
+            };
+            let cut = plane(&stop, trims.used() - 1).unwrap_err();
+            assert_eq!(cut.kind(), ErrorKind::Exhausted, "{n}");
+            stop.set();
+            let halted = plane(&stop, u64::MAX).unwrap_err();
+            assert_eq!(halted.kind(), ErrorKind::Cancelled, "{n}");
         }
     }
 }
