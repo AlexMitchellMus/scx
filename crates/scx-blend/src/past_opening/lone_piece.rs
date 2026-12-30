@@ -53,9 +53,9 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{
-    Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike, built,
-    columns, constant, end_onward, faces_at, faces_of, free_ends, opened_at, pay, plan_over_at,
-    slot::Slot, support,
+    Column, Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike,
+    built, columns, constant, end_onward, faces_at, faces_of, free_ends, opened_at, pay,
+    plan_over_at, slot::Slot, support,
 };
 use crate::carry_on::{failed, stopped, stops};
 use crate::insert::{Blended, InsertError, NoItems};
@@ -63,6 +63,8 @@ use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, CornerKind, EndKind, Size};
 
 pub(crate) mod ledge;
+
+pub(crate) mod level;
 
 /// Why the end beside an opening is not built ([`InsertError::BesideOpening`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,7 +136,8 @@ impl std::fmt::Display for BesideWhy {
 /// beside the opening.
 #[derive(Debug, Clone)]
 pub(crate) struct LoneEnd {
-    /// The piece of the edge past the opening; `None` at an end past a ledge ([`ledge`]).
+    /// The piece of the edge past the opening; `None` at an end past a ledge ([`ledge`]) and at one on a
+    /// step ([`level`]).
     next: Option<EdgeId>,
     /// The picked edge.
     pub(crate) edge: EdgeId,
@@ -163,6 +166,8 @@ pub(crate) struct LoneEnd {
     size: (Feet, f64),
     /// Whether the opening is filled first: a flat wall carried on needs none.
     fill: bool,
+    /// Whether the end is on a step's face that is made whole first ([`level`]).
+    level: bool,
     /// How near two places about this opening are one ([`allowance`]).
     near: f64,
     /// What of a distance is seen there ([`resolved`]).
@@ -1114,6 +1119,7 @@ fn read_ends(
                     bend,
                     size,
                     fill: false,
+                    level: false,
                     near,
                     fine,
                 });
@@ -1194,6 +1200,7 @@ fn read_ends(
             bend,
             size,
             fill: true,
+            level: false,
             near,
             fine,
         });
@@ -2375,8 +2382,13 @@ pub(crate) fn beside_openings(
     // an end past a ledge is at no opening: it is refused as the corner it is
     let ledges: Vec<(EdgeId, FaceId, VertexId)> =
         at.0.iter()
-            .filter(|l| l.next.is_none())
+            .filter(|l| l.next.is_none() && !l.level)
             .map(|l| (l.edge, l.wall, l.v))
+            .collect();
+    let level: BTreeSet<(EdgeId, FaceId)> =
+        at.0.iter()
+            .filter(|l| l.level)
+            .map(|l| (l.edge, l.wall))
             .collect();
     cx.once(|cx| made_beside(body, asks, opts, at, spent, cx))
         .unwrap_or(Err(InsertError::BesideOpening { edge, wall, why }))
@@ -2388,6 +2400,10 @@ pub(crate) fn beside_openings(
                     vertex: l.2,
                     kind: CornerKind::End(EndKind::RunsOut),
                 }
+            }
+            // an end on a step is at no opening
+            InsertError::BesideOpening { edge, wall, .. } if level.contains(&(edge, wall)) => {
+                InsertError::EndFaceCrossed { edge, wall }
             }
             e => e,
         })
@@ -2529,7 +2545,7 @@ impl Places {
             of: BTreeMap::new(),
         };
         for l in ends {
-            // an end past a ledge has no piece past an opening
+            // an end past a ledge or on a step has no piece past an opening
             let Some(next) = l.next else { continue };
             pay(1, budget, cx)?;
             let Some(e) = body.edge(next) else { continue };
@@ -2943,7 +2959,7 @@ fn on_quadrics(
     // the slots both of whose pieces are picked, but one in which something stands: there each
     // piece ends on its wall
     // perf: PF7443: per such slot, a prism, its cuts and two Booleans before the blend
-    let mut run_on: Vec<(PastOpening, super::Column)> = Vec::with_capacity(slots.len());
+    let mut run_on: Vec<(PastOpening, Column)> = Vec::with_capacity(slots.len());
     for s in slots {
         let Some(plan) = s.plan(body) else {
             return Ok(Err((s.edge, s.wall, BesideWhy::NotBuilt)));
@@ -2976,6 +2992,8 @@ fn on_quadrics(
     // the walls whose openings they fill
     let mut filled: BTreeSet<FaceId> = BTreeSet::new();
     let mut notches = Vec::with_capacity(ends.len());
+    // the blocks joined to the part for a while, over an end on a step
+    let mut blocks = Vec::new();
     // one filling serves every end on its opening: they bend one way
     let mut bends: BTreeMap<FaceId, Bend> = BTreeMap::new();
     let mut boxed = false;
@@ -2988,6 +3006,10 @@ fn on_quadrics(
         let Some(notch) = l.notch(length) else {
             return Ok(Err((l.edge, l.wall, BesideWhy::PastThePart)));
         };
+        if l.level {
+            blocks.push(notch);
+            continue;
+        }
         notches.push(notch);
         if l.fill && !bends_one_way(&mut bends, l.wall, l.bend) {
             return Ok(Err((l.edge, l.wall, BesideWhy::MixedBends)));
@@ -3069,6 +3091,21 @@ fn on_quadrics(
         }
         Columns::Failed => return Ok(Err((edge, wall, BesideWhy::NotBuilt))),
     };
+    // perf: PF12383: per end on a step, a prism, a cut and the two Booleans of a filling
+    for block in &blocks {
+        let not_built = Ok(Err((block.edge, block.wall, BesideWhy::NotBuilt)));
+        let Some(col) = block.solid(meter, cx)? else {
+            return not_built;
+        };
+        let Some(tool) = meter.op(&col, body, scx_boolean::BooleanOp::Subtract, cx)? else {
+            return not_built;
+        };
+        columns.push(Column {
+            fills: vec![col.clone()],
+            col,
+            tool: tool.body,
+        });
+    }
     for (plan, column) in run_on {
         near = near.max(plan.tolerance);
         plans.push(plan);

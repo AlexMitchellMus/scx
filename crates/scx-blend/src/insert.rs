@@ -1813,6 +1813,14 @@ pub enum InsertError {
         /// Why not.
         why: crate::BesideWhy,
     },
+    /// The blend of a picked edge ends on a step's face that another blend's edge crosses within its
+    /// section, and the end there is not built (row `PF12383`).
+    EndFaceCrossed {
+        /// The picked edge.
+        edge: EdgeId,
+        /// The face it ends on.
+        wall: FaceId,
+    },
     /// The intersection of the passes of chamfers whose bands cover a whole picked edge
     /// ([`intersect_turns`], row `PF7628`) did not finish: the ask's answer, no other
     /// construction is tried.
@@ -2259,6 +2267,7 @@ impl InsertError {
             | Self::RunsIntoUnpicked { .. }
             | Self::PastPartedEdge { .. }
             | Self::BesideOpening { .. }
+            | Self::EndFaceCrossed { .. }
             | Self::RimTopology { .. }
             | Self::BreaksThrough(_)
             | Self::InTheWay { .. }
@@ -2499,6 +2508,7 @@ impl InsertError {
             Self::RunsIntoUnpicked { .. } => "blend_runs_into_unpicked",
             Self::PastPartedEdge { .. } => "blend_past_parted_edge",
             Self::BesideOpening { .. } => "blend_beside_opening",
+            Self::EndFaceCrossed { .. } => "blend_end_face_crossed",
             Self::RunOutDefect { .. } => "blend_run_out_defect",
             Self::CrossingPasses { .. } => "blend_crossing_passes",
             Self::Fill { .. } => "blend_setback_fill",
@@ -2837,6 +2847,12 @@ impl fmt::Display for InsertError {
                 f,
                 "the picked edges are pieces of one edge parted by an opening the blend passes \
                  beside; the blend of the whole edge with the opening cut through it is not built"
+            ),
+            Self::EndFaceCrossed { .. } => write!(
+                f,
+                "the blend of a picked edge ends on a face that another edge crosses within the \
+                 blend's section, as a blend made before on the other side of a step leaves it, and \
+                 the end there is not built"
             ),
             Self::BesideOpening { why, .. } => write!(
                 f,
@@ -3960,9 +3976,12 @@ pub(crate) struct AtOpening {
     /// The first face beside a wall there on which what it does is not established: it may widen.
     pub(crate) unread: Option<FaceId>,
     /// Whether a wall whose foot leaves the end on a face the blend lies on stands square to that face or leans in
-    /// over it. Straight on lies its stock; past a wall that leans away a run-on ends on its outer side instead (row
-    /// `PF7967`).
+    /// over it. Past a wall that leans away a run-on ends on its outer side (row `PF7967`), and what the opening does
+    /// is not asked.
     pub(crate) wall: bool,
+    /// Whether such a wall shuts a straight run-on in, so that one is always refused: a wall that leans in, or one
+    /// with stock behind it that lets the run-on out through no outer side ([`shut_in`], row `PF12622`).
+    pub(crate) shut: bool,
     /// Whether the edge is hollow, or not read: the blend fills it, and a run-on of it is never one over an opening.
     pub(crate) fill: bool,
 }
@@ -4001,6 +4020,7 @@ pub(crate) fn at_opening(
     let tol = cx.doc.resolution().approx().mm();
     let size = ask.size.scale().mm();
     let mut out = AtOpening::default();
+    let mut square = Vec::new();
     match concave_foot(body, edge, size, budget, cx) {
         Ok(hollow) => out.fill = hollow,
         Err(InsertError::Plan(PlanError::Exhausted(x))) => return Err(x.into()),
@@ -4053,14 +4073,19 @@ pub(crate) fn at_opening(
         })();
         if !matches!(read, Ok(None)) {
             match wall_turn(body, foot, vertex, budget, cx) {
-                Ok(turn) => {
-                    out.wall |= turn.is_some_and(|c| c >= -SQUARE_WALL);
+                Ok(Some(turn)) if turn >= -SQUARE_WALL => {
+                    out.wall = true;
+                    if turn > SQUARE_WALL {
+                        out.shut = true;
+                    } else {
+                        square.push((face, foot));
+                    }
                 }
                 Err(InsertError::Plan(PlanError::Exhausted(x))) => return Err(x.into()),
                 Err(e) if matches!(e.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled) => {
                     return Err(e);
                 }
-                Err(_) => {}
+                Ok(_) | Err(_) => {}
             }
         }
         match read {
@@ -4087,6 +4112,13 @@ pub(crate) fn at_opening(
                 return Err(e);
             }
             Err(_) => out.unread = out.unread.or(Some(face)),
+        }
+    }
+    // the straight run-on is the one asked about only where no opening widens
+    if !out.fill && out.widens.is_empty() && out.unread.is_none() {
+        for on in square {
+            out.shut =
+                out.shut || shut_in::shut_in(body, ask, (edge, vertex), on, flats, budget, cx)?;
         }
     }
     Ok(out)
@@ -6915,11 +6947,8 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
         .map(|(f, _)| *f)
         .chain(faces.replaced.iter().map(|(f, _)| *f))
     {
-        let done = seam_cut_across(&mut draft, f, *cx.doc, &mut budget, cx.stop)?;
-        cut |= done.cut;
-        for owed in done.owed {
-            cx.scratch.owe(owed, Some(Entity::Face(f)));
-        }
+        let done = scx_brep::seam::cut_across_holes(&mut draft, f, cx.doc, &mut budget, cx.stop);
+        cut |= cut_noted(done, f, &mut budget, cx)?;
     }
     if !cut {
         blended.done.settle(cx.scratch, mark);
@@ -6943,23 +6972,41 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
     Ok(Blended::new(done, made, corners))
 }
 
-/// Cuts the own seam of `face` where its other edges cross it, as [`seams_across`] has it.
-fn seam_cut_across(
-    draft: &mut Draft,
-    face: FaceId,
-    doc: scx_brep::Document,
+/// Notes on face `f` what the cut of its seam across its holes owes
+/// ([`scx_brep::seam::cut_across_holes`]). Whether it was cut.
+///
+/// # Errors
+///
+/// As [`seams_across`], but for the finish.
+fn cut_noted(
+    done: Result<scx_brep::seam::SeamCut, scx_brep::seam::SeamError>,
+    f: FaceId,
     budget: &mut Budget,
-    stop: &Stop,
-) -> Result<scx_brep::seam::SeamCut, InsertError> {
-    scx_brep::seam::cut_across_holes(draft, face, &doc, budget, stop)
-        .map_err(|cause| seam_refused(face, cause))
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let done = done.map_err(|cause| seam_refused(f, cause, budget))?;
+    for owed in done.owed {
+        cx.scratch.owe(owed, Some(Entity::Face(f)));
+    }
+    Ok(done.cut)
 }
 
 /// The refusal of a seam of `face` that its other edges cross.
-fn seam_refused(face: FaceId, cause: scx_brep::seam::SeamError) -> InsertError {
+fn seam_refused(
+    face: FaceId,
+    cause: scx_brep::seam::SeamError,
+    budget: &mut Budget,
+) -> InsertError {
     use scx_brep::seam::SeamError;
     match cause {
         SeamError::Unread { stopped: true, .. } => InsertError::Stopped,
+        // the budget's own refusal
+        cause @ SeamError::Unread { .. } => {
+            match budget.charge(budget.remaining().saturating_add(1)) {
+                Err(out) => out.into(),
+                Ok(()) => InsertError::SeamAcross { face, cause },
+            }
+        }
         SeamError::Undecided { face, seam, edge } => {
             InsertError::SeamUndecided { face, seam, edge }
         }
@@ -8473,6 +8520,18 @@ fn blend_beside_openings(
         body, asks, known, before, &mut forms, cx,
     )?;
     ends.extend(ledges);
+    // an end on a step's face that an earlier blend's edge crosses within the section (row PF12383)
+    // perf: PF12383: `level_ends`'s own; where the route is taken, a prism and four Booleans an end; after
+    // an ordinary blend whose end was near another edge and not read, the history and that end face's loops
+    let (level, unread) = crate::past_opening::lone_piece::level::level_ends(
+        body, asks, &ends, before, &mut forms, cx,
+    )?;
+    ends.extend(level);
+    // where such an end was not read, the finished blend is held against it
+    let held = |made: Blended, cx: &mut Cx<'_>| {
+        let made = crate::past_opening::lone_piece::ledge::held(body, made, &open, before, cx)?;
+        crate::past_opening::lone_piece::level::held(made, body, &unread, before, cx)
+    };
     if !(ends.is_empty() && slots.is_empty()) {
         let spent = cx.scratch.charged().saturating_sub(charged);
         let at = (ends, slots, forms);
@@ -8480,7 +8539,7 @@ fn blend_beside_openings(
             crate::past_opening::lone_piece::beside_openings(body, asks, opts, at, spent, cx)?;
         if let Some(made) = made {
             // it was made on the part altered there: its other ends are held against the part given
-            return crate::past_opening::lone_piece::ledge::held(body, made, &open, before, cx);
+            return held(made, cx);
         }
     }
     // what the reading above charged, in the scratch already: the blend has the rest of the
@@ -8497,8 +8556,7 @@ fn blend_beside_openings(
         made.done.report.work += read;
         made
     };
-    // where such an end was not read, a blend that ran on under its end face is no answer
-    crate::past_opening::lone_piece::ledge::held(body, made, &open, before, cx)
+    held(made, cx)
 }
 
 /// [`blend_uncut`] past the routes chosen before the blend that a pick's own ends decide.
@@ -11601,6 +11659,7 @@ mod run_on_image;
 mod seam_exit;
 mod seam_foot;
 mod seam_run;
+mod shut_in;
 
 /// The box `grown` an end face's surface `own` is continued over for a cut that uses the box
 /// `used` of it: `own`'s domain on each side the cut does not pass, and past a side it does, as
@@ -23804,6 +23863,7 @@ fn once_routed(
     let mut joined = ins.joined.clone();
     joined.retain(|e| !turning.contains(e));
     let seams_ended = core::mem::take(&mut ins.seams_ended);
+    let parted_seams = ins.exits.faces_inside();
     let planar = core::mem::take(&mut ins.planar);
     let gaps_gone = core::mem::take(&mut ins.gaps_gone);
     let feet_shared = core::mem::take(&mut ins.feet_shared);
@@ -23877,6 +23937,12 @@ fn once_routed(
     net_floor::state(&mut draft, made.iter().map(|m| m.face));
     cx.stop.check()?;
     let parted = supports_parted(body, &mut draft, plan, &mut lobes, budget, cx)?;
+    // a face a seam went from as a whole (row PF12387) has loops once round it, which no face may
+    // end with: its other seams are cut across the band here, not in the body ([`seams_across`])
+    for f in parted_seams {
+        let done = scx_brep::seam::cut_across_holes_paid(&mut draft, f, cx.doc, budget, cx.stop);
+        cut_noted(done, f, budget, cx)?;
+    }
     let torn = whole_turns(body, &mut draft);
     let (out, changes) = draft.finish(cx.doc).map_err(|u| match &u.cause {
         // a ball's loop also misses closing at a pole of the ball, which has its own name (row
@@ -24098,7 +24164,7 @@ fn creased(
 /// faces it is in by then ([`parted::Parted::parts`], `parted` every split so far in turn), and each split counts
 /// for the vertices after it.
 ///
-/// A support's own seam that its rails cross is cut there first ([`seam_cut_across`]): parted before,
+/// A support's own seam that its rails cross is cut there first ([`scx_brep::seam::cut_across_holes`]): parted before,
 /// the seam would be an edge between the two faces and run on through the round.
 ///
 /// **Cost.** One walk of the supports' loops, not charged; one of the draft where a loop passes a new vertex
@@ -24151,10 +24217,8 @@ fn supports_parted(
         .map(|&(_, f)| f)
         .collect();
     for f in closing {
-        let done = seam_cut_across(draft, f, *cx.doc, budget, cx.stop)?;
-        for owed in done.owed {
-            cx.scratch.owe(owed, Some(Entity::Face(f)));
-        }
+        let done = scx_brep::seam::cut_across_holes(draft, f, cx.doc, budget, cx.stop);
+        cut_noted(done, f, budget, cx)?;
     }
     for (v, f) in found {
         let Some(at) = draft.vertex(v).map(scx_brep::Vertex::point) else {
@@ -27009,6 +27073,10 @@ impl Insert<'_> {
                 if swept.contains(&x) {
                     continue;
                 }
+                if let Some(face) = self.exits.inside_on(x) {
+                    self.hold_inside(x, v, face, budget)?;
+                    continue;
+                }
                 if let Some((_, support)) = smooth.filter(|s| s.0 == x) {
                     let mut ends = (self.verts.iter())
                         .filter(|n| n.at == v && n.faces.contains(&support))
@@ -27020,7 +27088,7 @@ impl Insert<'_> {
                     continue;
                 }
                 if self.rolls.removes(x)
-                    || self.exits.goes_whole(x)
+                    || self.exits.goes_over(x)
                     || spokes.iter().any(|s| s.2.0.edge == x)
                     // a met crest end's support edge goes whole ([`Insert::meet_crests`])
                     || crests
@@ -27214,6 +27282,8 @@ impl Insert<'_> {
         for (face, pieces) in core::mem::take(&mut self.splits) {
             self.connect(face, &pieces)?;
         }
+        // row PF12387: once every rail's pieces are in place in the loops they joined
+        self.drop_inside(budget)?;
         // a bevel gap gone (row `PF4342` option A): the sharp edge ends where the cut does
         for (face, cut) in gaps_gone {
             self.gap_gone(face, cut, budget)?;
@@ -30865,7 +30935,7 @@ impl Insert<'_> {
         let doc = scx_brep::Document::with_resolution(self.res);
         let (crossed, owed) =
             scx_brep::seam::crossed_by_holes(self.draft, face, &doc, budget, self.stop)
-                .map_err(|cause| seam_refused(face, cause))?;
+                .map_err(|cause| seam_refused(face, cause, budget))?;
         for o in owed {
             self.owe(v, 0.0, o);
         }
@@ -31442,12 +31512,12 @@ impl Insert<'_> {
         on.filter(|n| self.closes(n.far))
     }
 
-    /// Drops the pieces of each seam that is in the round whole ([`seam_exit::SeamExits::whole`]) and
+    /// Drops the pieces of each seam that is in the round whole ([`seam_exit::SeamExits::over`]) and
     /// ends at `foot`, the vertex of an edge the round rolls over.
     fn drop_whole(&mut self, foot: VertexId, budget: &mut Budget) -> Result<(), InsertError> {
-        ring::pay(self.exits.whole().len(), budget, self.stop)?;
+        ring::pay(self.exits.over().len(), budget, self.stop)?;
         let ends_at = |p: &&Vec<(EdgeId, VertexId)>| p.last().is_some_and(|l| l.1 == foot);
-        for run in (self.exits.whole().iter().filter(ends_at).cloned()).collect::<Vec<_>>() {
+        for run in (self.exits.over().iter().filter(ends_at).cloned()).collect::<Vec<_>>() {
             for (x, far) in run {
                 spend(budget, self.stop)?;
                 self.drop_edge(x)?;
@@ -38758,7 +38828,10 @@ impl Insert<'_> {
         for (l, l_ends) in loops.iter_mut().zip(&ends) {
             let on = |k: usize| l.uses.get(k).is_some_and(|u| pieces.contains(&u.edge));
             let span = |k: usize| l_ends.get(k).copied().flatten();
-            let Some(order) = loop_order(l.uses.len(), on, span).map_err(|()| bad.clone())? else {
+            let edge = |k: usize| l.uses.get(k).map(|u| u.edge);
+            let same = |j: usize, k: usize| edge(j) == edge(k);
+            let order = loop_order(l.uses.len(), on, span, same).map_err(|()| bad.clone())?;
+            let Some(order) = order else {
                 continue;
             };
             let old = l.uses.clone();
@@ -45140,6 +45213,11 @@ fn record_end(draft: &mut Draft, v: VertexId, (upper, end): (f64, Which)) -> Opt
 /// walked until a vertex where the next block starts. The first block keeps its place in the
 /// loop, so a loop with one block only turns its run of pieces.
 ///
+/// Where a seam runs from one place on the cycle to another (row PF12387: a ring's two seams, each
+/// cut at both its ends), its two ways are two blocks, and the way back starts at the vertex the
+/// way out ends at. `same(j, k)` says whether uses `j` and `k` are of one edge: the walk turns back
+/// on the edge it came by only where nothing else goes on from there.
+///
 /// A piece that runs out at a vertex no other use starts at, or in from one no other use ends
 /// at, is a tail (a rail's piece past its crossing with another, split there by the touch
 /// knots, row PF2742): it is not walked, but put back right after the use before it in the
@@ -45163,6 +45241,7 @@ fn loop_order(
     n: usize,
     on: impl Fn(usize) -> bool,
     span: impl Fn(usize) -> Option<[VertexId; 2]>,
+    same: impl Fn(usize, usize) -> bool,
 ) -> Result<Option<Vec<usize>>, ()> {
     let Some(first) = (0..n).find(|&k| !on(k) && on((k + n - 1) % n)) else {
         return Ok(None);
@@ -45226,15 +45305,24 @@ fn loop_order(
         order.extend((0..*len).map(|j| (*i + j) % n));
         let mut at = *end;
         let next = loop {
-            if let Some(nb) = blocks.iter().position(|x| !x.4 && x.2 == at) {
+            let by = order.last().copied();
+            let back = |k: usize| by.is_some_and(|by| same(by, k));
+            let mut starts = (blocks.iter().enumerate()).filter(|(_, x)| !x.4 && x.2 == at);
+            let on = starts.clone().find(|(_, x)| !back(x.0));
+            if let Some((nb, _)) = on {
                 break Some(nb);
             }
             let free = |c: &&usize| used.get(**c) == Some(&false);
-            if let Some(&c) = cycle
+            let piece = cycle
                 .iter()
                 .filter(free)
-                .find(|&&c| span(c).is_some_and(|[s, _]| s == at))
+                .find(|&&c| span(c).is_some_and(|[s, _]| s == at));
+            if piece.is_none()
+                && let Some((nb, _)) = starts.next()
             {
+                break Some(nb);
+            }
+            if let Some(&c) = piece {
                 *used.get_mut(c).ok_or(())? = true;
                 order.push(c);
                 at = span(c).ok_or(())?[1];
@@ -45423,9 +45511,9 @@ impl scx_brep::Located for InsertError {
                 unpicked,
                 wall,
             } => [edge.loci(), unpicked.loci(), wall.loci()].concat(),
-            Self::PastPartedEdge { edge, wall } | Self::BesideOpening { edge, wall, .. } => {
-                [edge.loci(), wall.loci()].concat()
-            }
+            Self::PastPartedEdge { edge, wall }
+            | Self::BesideOpening { edge, wall, .. }
+            | Self::EndFaceCrossed { edge, wall } => [edge.loci(), wall.loci()].concat(),
             Self::Fill { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::CornerSolve { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
@@ -45546,9 +45634,9 @@ impl InsertError {
                 unpicked,
                 wall,
             } => [edge.loci(), unpicked.loci(), wall.loci()].concat(),
-            Self::PastPartedEdge { edge, wall } | Self::BesideOpening { edge, wall, .. } => {
-                [edge.loci(), wall.loci()].concat()
-            }
+            Self::PastPartedEdge { edge, wall }
+            | Self::BesideOpening { edge, wall, .. }
+            | Self::EndFaceCrossed { edge, wall } => [edge.loci(), wall.loci()].concat(),
             Self::Crease { .. }
             | Self::KeptEdge { .. }
             | Self::Geom { .. }
@@ -48449,6 +48537,38 @@ mod tests {
         assert!(Reach::Local(near(1e-11)).holds(0.5 * near(1.0), Some(near(1.0)), whole));
     }
 
+    /// Row PF12387: two seams of a face cut at both ends by one rail all round: every use goes on
+    /// at the rail where it can, and no seam is run back at once.
+    #[test]
+    fn a_seam_between_two_places_of_a_rail_is_not_walked_straight_back() {
+        use scx_brep::VertexId;
+        let [a, b, c, d] = [0, 1, 2, 3].map(VertexId::from_raw);
+        // a rail a -> b -> c -> d -> a, a seam from a to c and one from b to d, each both ways
+        let uses = [
+            [a, b],
+            [b, d],
+            [d, a],
+            [a, c],
+            [c, d],
+            [d, b],
+            [b, c],
+            [c, a],
+        ];
+        let edge = [0, 1, 2, 3, 4, 1, 5, 3];
+        let on = |k: usize| k.is_multiple_of(2);
+        let order = super::loop_order(8, on, |k| uses.get(k).copied(), |j, k| edge[j] == edge[k])
+            .unwrap()
+            .unwrap();
+        let mut all = order.clone();
+        all.sort_unstable();
+        assert_eq!(all, (0..8).collect::<Vec<_>>());
+        for (i, &k) in order.iter().enumerate() {
+            let next = order[(i + 1) % 8];
+            assert_eq!(uses[k][1], uses[next][0], "{order:?}");
+            assert_ne!(edge[k], edge[next], "{order:?}");
+        }
+    }
+
     /// Row PF2742: a split closed rail's piece past its crossing with another (a tail: no
     /// other use starts at its end) is left out of [`super::loop_order`]'s walk and put back
     /// right after the use before it in the loop. The walk alone would take it from the
@@ -48465,7 +48585,7 @@ mod tests {
         let uses = [[d, a], [b, c], [a, x], [a, b], [c, d]];
         let piece = [false, true, true, true, false];
         let n = uses.len();
-        let order = super::loop_order(n, |k| piece[k], |k| uses.get(k).copied())
+        let order = super::loop_order(n, |k| piece[k], |k| uses.get(k).copied(), |_, _| false)
             .unwrap()
             .unwrap();
         let mut sorted = order.clone();
@@ -48490,14 +48610,14 @@ mod tests {
         // a loop with no tail orders as one closed walk, and one that cannot close refuses
         let whole = [[d, a], [b, c], [a, b], [c, d]];
         let on = [false, true, true, false];
-        let order = super::loop_order(4, |k| on[k], |k| whole.get(k).copied())
+        let order = super::loop_order(4, |k| on[k], |k| whole.get(k).copied(), |_, _| false)
             .unwrap()
             .unwrap();
         for i in 0..4 {
             assert_eq!(whole[order[i]][1], whole[order[(i + 1) % 4]][0]);
         }
         let broken = [[d, a], [b, c], [a, b], [x, d]];
-        assert!(super::loop_order(4, |k| on[k], |k| broken.get(k).copied()).is_err());
+        assert!(super::loop_order(4, |k| on[k], |k| broken.get(k).copied(), |_, _| false).is_err());
     }
 
     /// Row PF5802: one rim of a coil groove cut in a sphere, chamfered alone, ends at the
@@ -48531,9 +48651,14 @@ mod tests {
         ];
         let piece = [3, 4, 8, 9];
         let n = uses.len();
-        let order = super::loop_order(n, |k| piece.contains(&k), |k| uses.get(k).copied())
-            .unwrap()
-            .unwrap();
+        let order = super::loop_order(
+            n,
+            |k| piece.contains(&k),
+            |k| uses.get(k).copied(),
+            |_, _| false,
+        )
+        .unwrap()
+        .unwrap();
         let mut sorted = order.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..n).collect::<Vec<_>>());
@@ -48562,7 +48687,15 @@ mod tests {
         assert!(open.contains(&2) && open.contains(&9), "{open:?}");
         // a loop whose pieces the walk cannot all take still refuses
         let closed = [[v(9), v(5)], [v(10), v(9)], [v(5), v(9)], [v(13), v(10)]];
-        assert!(super::loop_order(4, |k| k == 1 || k == 3, |k| closed.get(k).copied()).is_err());
+        assert!(
+            super::loop_order(
+                4,
+                |k| k == 1 || k == 3,
+                |k| closed.get(k).copied(),
+                |_, _| false
+            )
+            .is_err()
+        );
     }
 
     use super::{Budget, Curve, Extent1d, PieceRun, Point3, Stop, Vec3, carried, continued};

@@ -315,7 +315,7 @@ fn a_cancelled_search_names_nothing() {
 
 /// Too small a budget is told as that, whether it runs out on the setbacks asked (2.5 builds)
 /// or while they are raised (2.2 and 2.3 are refused within it), and never as sizes or as none.
-/// At 1,500 to 3,000 units the work ends while the patch's distance from an edge is measured
+/// At 1,600 to 3,000 units the work ends while the patch's distance from an edge is measured
 /// (row `PF9063`): that is no patch off its edges.
 #[test]
 fn a_search_out_of_budget_names_nothing() {

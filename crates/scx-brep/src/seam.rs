@@ -3049,7 +3049,7 @@ fn across_of(draft: &Draft, t: &Turned, res: Resolution) -> Result<Option<across
         return Err(Kept::Undecided { edge: first });
     };
     let of = (t.face, Some(&t.from));
-    match across::plan(draft, of, &seams, &skip, res, &mut budget, &stop) {
+    match across::plan(draft, of, &seams, &skip, res, (&mut budget, &stop, false)) {
         Ok((plan, owed)) if owed.is_empty() => Ok(plan),
         Err(SeamError::Undecided { edge, .. }) => Err(Kept::Undecided { edge: Some(edge) }),
         Ok(_) | Err(_) => Err(Kept::Undecided { edge: first }),
@@ -3273,7 +3273,7 @@ pub fn turn_back(
                         v.point = p;
                     }
                 }
-                let left = across::write(&mut next, t.face, &across)?;
+                let left = across::write(&mut next, t.face, &across, &mut |_, _| Ok(()))?;
                 for &f in core::iter::once(&t.face).chain(&t.neighbours) {
                     next.write_pcurves(f, doc)
                         .map_err(|cause| SeamError::Pcurves { face: f, cause })?;
@@ -3338,16 +3338,72 @@ pub fn cut_across_holes(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SeamCut, SeamError> {
-    let (a, owed) = read_across(draft, face, *doc, budget, stop)?;
+    // perf: the reading of the seams, the plan's walks and the first writing of the draft are not paid
+    // for ([`cut_across_holes_paid`])
+    let read =
+        |draft: &Draft, _: &mut Budget| seam_edges(draft, face, doc.resolution().zone().mm());
+    cut_holes(draft, face, *doc, (budget, stop, false), read)
+}
+
+/// [`cut_across_holes`] for a caller that pays for the whole of it: also for the reading of the face's
+/// seams ([`seam_edges_paid`], which does not read every wall), each use read against each piece of
+/// them, the face's uses and the draft's edges, whose table is copied to be written.
+///
+/// # Errors
+///
+/// As [`cut_across_holes`], and [`SeamError::Unread`] where the budget does not reach or the caller
+/// asked to stop.
+pub fn cut_across_holes_paid(
+    draft: &mut Draft,
+    face: FaceId,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SeamCut, SeamError> {
+    let read = |draft: &Draft, budget: &mut Budget| {
+        let mut pay = |n: u64| pay_cut(face, n, budget, stop);
+        let loops = draft.face(face).map(|f| f.record().loops.as_slice());
+        let loops = loops.unwrap_or_default();
+        pay(loops.len() as u64)?;
+        let uses: usize = loops.iter().map(|l| l.uses.len()).sum();
+        pay((uses + draft.edge_slots()) as u64)?;
+        seam_edges_paid(draft, face, doc.resolution().zone().mm(), &mut pay)?
+    };
+    cut_holes(draft, face, *doc, (budget, stop, true), read)
+}
+
+/// `n` units for the cut of `face`'s seam, the stop asked first.
+fn pay_cut(face: FaceId, n: u64, budget: &mut Budget, stop: &Stop) -> Result<(), SeamError> {
+    #[cfg(test)]
+    across::tick(stop);
+    let unread = |stopped| SeamError::Unread { face, stopped };
+    stop.check().map_err(|_| unread(true))?;
+    budget.charge(n).map_err(|_| unread(false))
+}
+
+/// [`cut_across_holes`], the face's seams read by `read`; its walks and first writing are paid for where
+/// `pays`.
+fn cut_holes(
+    draft: &mut Draft,
+    face: FaceId,
+    doc: Document,
+    (budget, stop, pays): (&mut Budget, &Stop, bool),
+    read: impl FnOnce(&Draft, &mut Budget) -> Result<Vec<SeamEdge>, SeamError>,
+) -> Result<SeamCut, SeamError> {
+    let (a, owed) = read_across(draft, face, doc, (&mut *budget, stop, pays), read)?;
     let Some(a) = a else {
         return Ok(SeamCut { cut: false, owed });
     };
     let mut next = draft.clone();
-    let left = across::write(&mut next, face, &a)?;
+    let left = across::write(&mut next, face, &a, &mut |n, again| {
+        // the stop is asked either way
+        let n = if pays || again { n as u64 } else { 0 };
+        pay_cut(face, n, budget, stop)
+    })?;
     // perf: a fit of each edge the cut face's surface has no exact pcurve of (a rail on a net)
-    write_one_fitting(&mut next, face, *doc, Proofs::Prove, Some((budget, stop)))
+    write_one_fitting(&mut next, face, doc, Proofs::Prove, Some((budget, stop)))
         .map_err(|cause| SeamError::Pcurves { face, cause })?;
-    chain::join_inner(&mut next, &left, *doc);
+    chain::join_inner(&mut next, &left, doc);
     *draft = next;
     Ok(SeamCut { cut: true, owed })
 }
@@ -3366,17 +3422,21 @@ pub fn crossed_by_holes(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(bool, Vec<Owed>), SeamError> {
-    let (a, owed) = read_across(draft, face, *doc, budget, stop)?;
+    // perf: read as [`cut_across_holes`] reads, not paid for
+    let read =
+        |draft: &Draft, _: &mut Budget| seam_edges(draft, face, doc.resolution().zone().mm());
+    let (a, owed) = read_across(draft, face, *doc, (budget, stop, false), read)?;
     Ok((a.is_some(), owed))
 }
 
-/// The crossings [`cut_across_holes`] cuts at; `None` where there are none.
+/// The crossings [`cut_across_holes`] cuts at, the face's seams read by `read` and the walks paid for
+/// where `pays`; `None` where there are none.
 fn read_across(
     draft: &Draft,
     face: FaceId,
     doc: Document,
-    budget: &mut Budget,
-    stop: &Stop,
+    (budget, stop, pays): (&mut Budget, &Stop, bool),
+    read: impl FnOnce(&Draft, &mut Budget) -> Result<Vec<SeamEdge>, SeamError>,
 ) -> Result<(Option<across::Across>, Vec<Owed>), SeamError> {
     let Some(f) = draft.face(face) else {
         return Ok((None, Vec::new()));
@@ -3385,7 +3445,7 @@ fn read_across(
     if domain.u.period().is_none() && domain.v.period().is_none() {
         return Ok((None, Vec::new()));
     }
-    let seams = seam_edges(draft, face, doc.resolution().zone().mm())?;
+    let seams = read(draft, budget)?;
     if seams.is_empty() {
         return Ok((None, Vec::new()));
     }
@@ -3395,8 +3455,7 @@ fn read_across(
         &seams,
         &[],
         doc.resolution(),
-        budget,
-        stop,
+        (budget, stop, pays),
     )
 }
 
