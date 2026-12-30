@@ -11,7 +11,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, Size, blend};
-use scx_brep::Brep;
+use scx_brep::{Brep, FaceId};
 use scx_num::fmath::{acos, asin, cos, sin};
 use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, shell};
 
@@ -156,6 +156,26 @@ fn hollowed(k: Kit, b: &Brep, open: &[[f64; 3]], wall: f64) -> Result<Brep, Offs
     k.cx(|cx| shell(b, &open, mm(wall), Join::Extend, cx).map(|d| d.body))
 }
 
+/// Says so in `wrong` if `made` is not refused for the edges of `crossed` that cross.
+fn refused(
+    wrong: &mut Wrong,
+    (what, k): (&str, Kit),
+    made: Result<Brep, OffsetError>,
+    crossed: FaceId,
+) {
+    match made {
+        Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+            faces,
+            cause: Some(TopologyCause::LoopCrossesItself { face }),
+        })) if face == crossed && faces == [crossed] => {}
+        made => wrong.say(
+            what,
+            k,
+            made.map_or_else(|e| short(&e), |_| "a shell".into()),
+        ),
+    }
+}
+
 /// The middle of the pipe's end.
 fn end(pipe: Pipe) -> [f64; 3] {
     [pipe.x, LONG, pipe.z]
@@ -194,33 +214,108 @@ fn a_wall_within_the_flat_of_the_side_is_right() {
     wrong.done();
 }
 
-/// Past it the foot's edge has left the face it was on. A shell that is given back is the right one, and
-/// one that is not is refused with the cause, on the disc's side: its edges cross, or its seam between the
-/// foot and a rim is used up. Never is there a shell whose edges cross, wherever the disc's seam is.
+/// Past it the outer wall runs on over the rounds: the pipe's outside meets them as it meets the side,
+/// wherever the disc's seam is. By 10 the pipe has grown out past the cylinder of the disc's side on one
+/// hand.
 #[test]
-fn a_wall_past_the_flat_of_the_side_is_right_or_refused_by_name() {
+fn a_wall_past_the_flat_of_the_side_runs_on_over_the_rounds() {
     let mut wrong = Wrong::default();
-    for k in BOTH.map(Kit) {
-        for (pipe, walls) in [(ISSUE, [2.01, 2.1, 4.0]), (LOW, [1.01, 2.0, 4.0])] {
+    // perf: one seam is enough to see the second way of proving
+    for (k, seams) in BOTH.map(Kit).into_iter().zip([3, 1]) {
+        for (pipe, walls) in [
+            (ISSUE, [2.01, 2.1, 3.0, 4.0]),
+            (LOW, [1.01, 2.0, 4.0, 10.0]),
+        ] {
             // beside the pipe, away from it, and through the middle of its foot
-            for seam in [0.0, 2.5, acos(pipe.x / DISC)] {
+            for seam in [0.0, 2.5, acos(pipe.x / DISC)].into_iter().take(seams) {
                 let b = k.union(&disc(k, Rims::Both, seam), &rod(k, pipe));
-                let side = face_at(&b, [-DISC, 0.0, pipe.z]);
                 for w in walls {
+                    let made = hollowed(k, &b, &[end(pipe)], w).map_err(|e| short(&e));
+                    let want = Rims::Both.wall(&[pipe], w);
                     let what = format!("{pipe:?} by {w}, the seam at {seam}");
-                    match hollowed(k, &b, &[end(pipe)], w) {
-                        Ok(made) => {
-                            let want = Rims::Both.wall(&[pipe], w);
-                            wrong.solid((&what, k), Ok(made), (want, 1e-5), None);
-                        }
-                        Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-                            faces,
-                            cause: Some(_),
-                        })) if faces.contains(&side) => {}
-                        Err(e) => wrong.say(&what, k, short(&e)),
-                    }
+                    wrong.solid((&what, k), made, (want, 1e-5), None);
                 }
             }
+        }
+    }
+    wrong.done();
+}
+
+/// Two pipes on one side, each over the rounds.
+#[test]
+fn two_pipes_on_one_side_both_run_on() {
+    let mut wrong = Wrong::default();
+    // on the other side of the disc: the same volume as along +y
+    let back = Pipe {
+        x: -20.0,
+        z: 18.0,
+        r: 11.0,
+    };
+    for k in BOTH.map(Kit) {
+        let away = k.rod(
+            &frame([back.x, 0.0, back.z], [0.0, -1.0, 0.0], X),
+            back.r,
+            LONG,
+        );
+        let b = k.union(&disc(k, Rims::Both, 0.0), &rod(k, ISSUE));
+        let b = k.union(&b, &away);
+        let open = [end(ISSUE), [back.x, -LONG, back.z]];
+        for w in [1.0, 2.5, 4.0] {
+            let made = hollowed(k, &b, &open, w).map_err(|e| short(&e));
+            let want = Rims::Both.wall(&[ISSUE, back], w);
+            wrong.solid((&format!("by {w}"), k), made, (want, 1e-5), None);
+        }
+    }
+    wrong.done();
+}
+
+/// A square post in place of the pipe: its walls are flat, two of them level.
+#[test]
+fn a_post_runs_on_as_a_pipe_does() {
+    let (x, z, half) = (30.0, 20.0, 12.0);
+    let outside = |w: f64| {
+        let q = half + w;
+        let [low, high] = Rims::Both.flat();
+        let strip = |z: f64| Rims::Both.strip(w, z, x, q);
+        let cuts = [z - q, low.max(z - q), high.min(z + q), z + q];
+        cuts.windows(2)
+            .map(|c| simpson([c[0], c[1]], strip))
+            .sum::<f64>()
+    };
+    let whole = |w: f64| Rims::Both.disc(w) + outside(w);
+    let mut wrong = Wrong::default();
+    for k in BOTH.map(Kit) {
+        let post = k.block([x - half, 0.0, z - half], [2.0 * half, LONG, 2.0 * half]);
+        let b = k.union(&disc(k, Rims::Both, 0.0), &post);
+        for w in [1.0, 2.1, 4.0] {
+            let made = hollowed(k, &b, &[[x, LONG, z]], w).map_err(|e| short(&e));
+            let want = whole(w) - whole(0.0);
+            wrong.solid((&format!("by {w}"), k), made, (want, 1e-5), None);
+        }
+    }
+    wrong.done();
+}
+
+/// A bore along the disc's axis leaves a ring 8 thick under a pipe that points at the axis. By 8 the pipe
+/// could not end square to itself that far behind its foot, as it would stand out into the bore.
+#[test]
+fn a_pipe_on_a_ring_runs_on() {
+    let bore = 42.0;
+    let pipe = Pipe {
+        x: 0.0,
+        z: 20.0,
+        r: 12.0,
+    };
+    // The bore gets narrower by the wall, and longer.
+    let hole = |w: f64| PI * (bore - w) * (bore - w) * (HIGH + 2.0 * w);
+    let mut wrong = Wrong::default();
+    for k in BOTH.map(Kit) {
+        let b = k.union(&disc(k, Rims::Both, 0.0), &rod(k, pipe));
+        let b = k.cut(&b, &k.rod(&frame([0.0, 0.0, -10.0], Z, X), bore, 60.0));
+        for w in [1.0, 2.1, 8.0] {
+            let made = hollowed(k, &b, &[end(pipe)], w).map_err(|e| short(&e));
+            let want = Rims::Both.wall(&[pipe], w) - hole(w) + hole(0.0);
+            wrong.solid((&format!("by {w}"), k), made, (want, 1e-5), None);
         }
     }
     wrong.done();
@@ -245,18 +340,56 @@ fn a_pipe_grown_past_an_open_rim_is_refused_by_name() {
         let want = Rims::Lower.wall(&[pipe], 3.9);
         wrong.solid(("by 3.9", k), made, (want, 1e-5), None);
         for w in [4.1, 6.0] {
-            match hollowed(k, &b, &open, w) {
-                Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-                    faces,
-                    cause: Some(TopologyCause::LoopCrossesItself { face }),
-                })) if face == side && faces == [side] => {}
-                made => wrong.say(
-                    &format!("by {w}"),
-                    k,
-                    made.map_or_else(|e| short(&e), |_| "a shell".into()),
-                ),
-            }
+            refused(
+                &mut wrong,
+                (&format!("by {w}"), k),
+                hollowed(k, &b, &open, w),
+                side,
+            );
         }
+    }
+    wrong.done();
+}
+
+/// A pocket with an open floor over the place where the pipe would run on into the disc. By 6 the pipe's
+/// wall there is higher than the floor, which stays where it is: a ridge on it would be no wall of this
+/// shape, and the shell is refused. By 3 it is right.
+#[test]
+fn no_ridge_comes_up_through_the_open_floor_of_a_pocket() {
+    let pipe = Pipe {
+        z: 17.0,
+        r: 10.0,
+        ..ISSUE
+    };
+    let floor = 29.0;
+    // The pocket gets smaller by the wall on every side and longer at its mouth.
+    let pocket = |w: f64| (22.0 - 2.0 * w) * (14.0 - 2.0 * w) * (HIGH + w - floor);
+    let mut wrong = Wrong::default();
+    for k in BOTH.map(Kit) {
+        let b = k.union(&disc(k, Rims::Both, 0.0), &rod(k, pipe));
+        let b = k.cut(&b, &k.block([10.0, 16.0, floor], [22.0, 14.0, 20.0]));
+        let side = face_at(&b, [-DISC, 0.0, pipe.z]);
+        let open = [end(pipe), [21.0, 23.0, floor]];
+        let made = hollowed(k, &b, &open, 3.0).map_err(|e| short(&e));
+        let want = Rims::Both.wall(&[pipe], 3.0) - pocket(3.0) + pocket(0.0);
+        wrong.solid(("by 3", k), made, (want, 1e-5), None);
+        refused(&mut wrong, ("by 6", k), hollowed(k, &b, &open, 6.0), side);
+    }
+    wrong.done();
+}
+
+/// A stub of a pipe that ends 1 off the disc, open there. A disc's wall of 2.5 would close the opening in
+/// part: the stub's foot has gone out over its end, so it is the stub's wall whose edges cross.
+#[test]
+fn a_wall_that_would_close_an_open_stub_is_refused_by_name() {
+    let top = DISC + 1.0;
+    let mut wrong = Wrong::default();
+    for k in BOTH.map(Kit) {
+        let stub = k.rod(&frame([0.0, 0.0, 20.0], Y, X), 12.0, top);
+        let b = k.union(&disc(k, Rims::Both, 0.0), &stub);
+        let wall = face_at(&b, [0.0, top - 0.5, 32.0]);
+        let made = hollowed(k, &b, &[[0.0, top, 20.0]], 2.5);
+        refused(&mut wrong, ("by 2.5", k), made, wall);
     }
     wrong.done();
 }
