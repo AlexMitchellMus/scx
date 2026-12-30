@@ -143,7 +143,8 @@ fn station(
 /// `partials`, `values` and `steps` are the parameters' own, in one order. A point is a sum of
 /// terms as large as its coordinates and as each parameter times its partial, so it is known no
 /// better than to the last digit of the largest of those; a step that moves it by less leaves
-/// the solve where it stands. A step that is not a number is no rounding.
+/// the solve where it stands. A step that is not a number is no rounding. This is a rule for when to
+/// stop, no statement of how near the point is.
 ///
 /// Such steps can go on shrinking: a parameter that can take no step so small (a plane's `u`
 /// at 10) holds the gap at its last digit, while one near zero (a loft's `v` at `1e-5`) still
