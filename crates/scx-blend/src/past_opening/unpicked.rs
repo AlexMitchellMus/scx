@@ -21,26 +21,29 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::face_contains;
+use scx_bodyq::face_contains_paid;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, EntityChanges, Face, FaceId, Loop, Origin, Origins, Tracked,
-    VertexId,
+    Brep, Changes, Edge, EdgeId, EdgeShape, EntityChanges, Face, FaceId, Loop, Origin, Origins,
+    Tracked, VertexId,
 };
-use scx_curve::Curve;
+use scx_curve::circle_gap::conic_range;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::Budget;
+use scx_num::cert::Recorded;
 use scx_num::extent1d::Extent1d;
-use scx_num::vector3d::Point3;
-use scx_surface::same_surface;
+use scx_num::extent3d::Extent3d;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Surface, same_surface};
 
 use super::lone_piece::{pay_to_compose, rename, resolved};
-use super::{Meter, pay};
+use super::{Meter, ROUNDING, pay};
 use crate::carry_on::{stopped, stops};
 use crate::insert::{InsertError, MadeFace, NoItems};
 
 /// What each entity of the result lies on, by its id there: entities of the same kind of the part, in
 /// order.
-type From<I> = BTreeMap<I, Vec<I>>;
+type From<I> = BTreeMap<I, BTreeSet<I>>;
 
 /// Where an edge or a vertex lies.
 struct Place<'a> {
@@ -113,8 +116,9 @@ impl<'a> Place<'a> {
 /// **Cost.** Every entry of the changes and the rims of the `made` faces, once. Each edge and vertex
 /// of the part an entry tells of against those of the result within its reach along `x`. The changes
 /// composed again for the splits, and all of it twice where an edge's name stayed on another's piece.
-/// Each face told of more than one of the part's, or of none, against each the changes tell of: the two
-/// surfaces, and on one surface points inside either held against the other's edges.
+/// Where a face is told of more than one of the part's, or of none: its box and those of the part's faces the
+/// changes tell of, and against each whose box meets its own the two surfaces, and on one surface
+/// points inside either held against the other's edges.
 ///
 /// The stop is asked for before each entry, edge, vertex and face is read.
 ///
@@ -167,7 +171,7 @@ fn given_back(
     let mut ends: BTreeSet<(VertexId, EdgeId)> = BTreeSet::new();
     for (now, was) in &edges {
         pay(1, budget, cx)?;
-        let at = out.edge(*now).into_iter().flat_map(scx_brep::Edge::ends);
+        let at = out.edge(*now).into_iter().flat_map(Edge::ends);
         ends.extend(at.flat_map(|v| was.iter().map(move |e| (v, *e))));
     }
     for (v, from) in &mut changes.vertices.created {
@@ -204,7 +208,10 @@ fn edges_from(
 ) -> Result<From<EdgeId>, InsertError> {
     let out = &done.body;
     let (mut was, mut now) = told_of(&done.changes.edges, budget, cx)?;
-    was.retain(|e| !picked.contains(e));
+    for e in picked {
+        pay(1, budget, cx)?;
+        was.remove(e);
+    }
     let loops = made
         .iter()
         .filter_map(|f| out.face(f.face))
@@ -296,15 +303,16 @@ fn lies_on<I: Tracked>(
         let within = now.get(start..end).unwrap_or_default();
         pay(1 + count(within.len()), budget, cx)?;
         for (n, _) in within.iter().filter(|n| place.holds(&n.1, near)) {
-            from.entry(*n).or_default().push(id);
+            from.entry(*n).or_default().insert(id);
         }
     }
     from.retain(|_, was| was.len() == 1);
     Ok(from)
 }
 
-/// Has each entity of the result in `from` come from what it lies on alone; whether that is another
-/// history than it had. The splits are left as they were.
+/// Has each entity of the result in `from` come from what is told there alone; whether that is another
+/// history than it had. The splits are left as they were. Every entry is paid for as it is read, those of
+/// one merge too.
 fn come_from<I: Tracked>(
     changes: &mut EntityChanges<I>,
     from: &From<I>,
@@ -315,6 +323,7 @@ fn come_from<I: Tracked>(
     for (id, origins) in &mut changes.created {
         pay(count(origins.as_slice().len()), budget, cx)?;
         let Some(was) = from.get(id) else { continue };
+        pay(count(was.len()), budget, cx)?;
         let own = Origins::new(was.iter().map(|w| w.origin()).collect());
         if *origins != own {
             *origins = own;
@@ -323,21 +332,34 @@ fn come_from<I: Tracked>(
     }
     // what was merged into one it does not lie on was not: its name is gone, and what lies on it, if
     // anything does, names it as an origin
+    pay(count(changes.removed.len()), budget, cx)?;
     let mut gone: BTreeSet<I> = changes.removed.iter().copied().collect();
     let mut merged = Vec::with_capacity(changes.merged.len());
     for mut g in core::mem::take(&mut changes.merged) {
-        pay(1 + count(g.absorbed.len()), budget, cx)?;
+        pay(1, budget, cx)?;
         let Some(was) = from.get(&g.survivor) else {
             merged.push(g);
             continue;
         };
-        let (kept, apart): (Vec<I>, Vec<I>) = g.absorbed.iter().partition(|a| was.contains(a));
-        let others = was.iter().filter(|w| **w != g.survivor);
-        let others = others.filter(|w| !kept.contains(w));
-        let taken: Vec<Origin> = others.map(|w| w.origin()).collect();
-        any |= !apart.is_empty() || taken != g.taken;
-        gone.extend(apart);
-        (g.absorbed, g.taken) = (kept, taken);
+        let mut kept = BTreeSet::new();
+        for a in &g.absorbed {
+            pay(1, budget, cx)?;
+            if was.contains(a) {
+                kept.insert(*a);
+            } else {
+                gone.insert(*a);
+                any = true;
+            }
+        }
+        let mut taken = Vec::new();
+        for w in was {
+            pay(1, budget, cx)?;
+            if *w != g.survivor && !kept.contains(w) {
+                taken.push(w.origin());
+            }
+        }
+        any |= taken != g.taken;
+        (g.absorbed, g.taken) = (kept.into_iter().collect(), taken);
         if !(g.absorbed.is_empty() && g.taken.is_empty()) {
             merged.push(g);
         }
@@ -371,7 +393,9 @@ fn faces_named(
     for f in made {
         now.remove(&f.face);
     }
-    let mut from = faces_under((&done.body, &now), (body, &was), budget, cx)?;
+    let told = faces_told(changes, budget, cx)?;
+    was.extend(told.values().flatten());
+    let mut from = faces_under((&done.body, &now), (body, &was), &told, budget, cx)?;
     let misnamed: Vec<FaceId> = from
         .iter()
         .filter(|(now, was)| !was.contains(now) && body.face(**now).is_some())
@@ -391,43 +415,112 @@ fn faces_named(
     }
     Ok(Some(from))
 }
-
-/// Which of `was`, faces of `body`, each of `now` lies on, where it is one. One is left out that may lie on a
-/// face which is not read.
-fn faces_under(
-    (out, now): (&Brep, &BTreeSet<FaceId>),
-    (body, was): (&Brep, &BTreeSet<FaceId>),
+/// The faces of the part that the steps say each face of the result is of: itself where it kept its name,
+/// what it was made from or cut from, and what a merge took into it.
+fn faces_told(
+    changes: &EntityChanges<FaceId>,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<From<FaceId>, InsertError> {
-    let Some(over) = body.bounding_box() else {
-        return Ok(From::new());
+    let mut told = From::new();
+    let mut tell = |now: FaceId, was: &mut dyn Iterator<Item = Option<FaceId>>| {
+        let of: &mut BTreeSet<FaceId> = told.entry(now).or_default();
+        for f in was {
+            pay(1, budget, cx)?;
+            of.extend(f);
+        }
+        pay(1, budget, cx)
     };
+    let face = |o: &Origin| match o {
+        Origin::Face(f) => Some(*f),
+        _ => None,
+    };
+    for (id, origins) in &changes.created {
+        tell(*id, &mut origins.iter().map(face))?;
+    }
+    for g in &changes.merged {
+        let joined = g.absorbed.iter().copied().chain([g.survivor]).map(Some);
+        tell(g.survivor, &mut joined.chain(g.taken.iter().map(face)))?;
+    }
+    for s in &changes.split {
+        for piece in &s.pieces {
+            tell(*piece, &mut [Some(s.from)].into_iter())?;
+        }
+    }
+    Ok(told)
+}
+
+/// The faces of `was`, faces of the part, that each face of `now` comes from: every one it shares a point
+/// inside with, and of those `told` of it by the steps every one that is not proved to lie apart from it.
+/// Points alone do not say that two faces share nothing. A face not found to lie on any is left out, and
+/// so is one that nothing can be read of.
+fn faces_under(
+    (out, now): (&Brep, &BTreeSet<FaceId>),
+    (body, was): (&Brep, &BTreeSet<FaceId>),
+    told: &From<FaceId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<From<FaceId>, InsertError> {
+    if now.is_empty() || was.is_empty() {
+        return Ok(From::new());
+    }
     let res = body.resolution();
-    let was: Vec<Face<'_>> = was.iter().filter_map(|f| body.face(*f)).collect();
+    let mut old = Vec::with_capacity(was.len());
+    for f in was.iter().filter_map(|f| body.face(*f)) {
+        old.push((f, boxed(f, budget, cx)?));
+    }
     let mut inside: BTreeMap<FaceId, Vec<Point3>> = BTreeMap::new();
     let mut from = From::new();
     'now: for face in now.iter().filter_map(|f| out.face(*f)) {
-        pay(count(was.len()), budget, cx)?;
-        let same = |f: &&Face<'_>| same_surface(face.surface(), f.surface(), &over, res);
-        let mut old = was.iter().filter(same).peekable();
-        if old.peek().is_none() {
+        let Some(over) = boxed(face, budget, cx)? else {
             continue;
-        }
-        let points = points_in(face, budget, cx)?;
-        let mut on = Vec::new();
-        for f in old {
-            let mut held = any_held((body, f.id()), &points, budget, cx)?;
-            if held == Some(false) {
+        };
+        pay(count(old.len()), budget, cx)?;
+        let told = told.get(&face.id());
+        let mut points = None;
+        let mut on = BTreeSet::new();
+        for (f, its) in &old {
+            let Some(its) = its else { continue 'now };
+            if its.are_disjoint(&over, 0.0) {
+                continue;
+            }
+            let (f, whole) = (*f, its.union(over));
+            let told = told.is_some_and(|told| told.contains(&f.id()));
+            pay(compared(face, f), budget, cx)?;
+            if !same_surface(face.surface(), f.surface(), &whole, res) {
+                if told {
+                    on.insert(f.id());
+                }
+                continue;
+            }
+            let points = match &points {
+                Some(points) => points,
+                None => points.insert(points_in(face, budget, cx)?),
+            };
+            let mut held = any_held((body, f.id()), points, budget, cx)?;
+            if held != Some(true) {
                 // it may be a small part of the face, which none of the points is on
                 let theirs = match inside.entry(f.id()) {
                     Entry::Occupied(e) => e.into_mut(),
-                    Entry::Vacant(e) => e.insert(points_in(*f, budget, cx)?),
+                    Entry::Vacant(e) => e.insert(points_in(f, budget, cx)?),
                 };
-                held = any_held((out, face.id()), theirs, budget, cx)?;
+                let back = any_held((out, face.id()), theirs, budget, cx)?;
+                held = if back == Some(false) { held } else { back };
+                if held != Some(true) && told {
+                    // none of the points of either is on the other, and they may share a part all the same
+                    let span = whole.min().distance(whole.max());
+                    let zone = cx.doc.resolution().zone().mm().min(res.zone().mm());
+                    let far = [whole.min(), whole.max()].map(|p| p.to_vec().length());
+                    let rounding = ROUNDING * (far[0].max(far[1]) + span);
+                    let of = [(face, points.as_slice()), (f, theirs.as_slice())];
+                    let apart = lie_apart(of, [zone, rounding], budget, cx)?;
+                    held = Some(!apart);
+                }
             }
             match held {
-                Some(true) => on.push(f.id()),
+                Some(true) => {
+                    on.insert(f.id());
+                }
                 Some(false) => {}
                 None => continue 'now,
             }
@@ -439,10 +532,255 @@ fn faces_under(
     Ok(from)
 }
 
-/// Points inside `face`, over all of it.
+/// About the shortest way from the points of the first face to those of the second, those inside them and the
+/// ends and middles of their edges, each set taken with all that lies between its points: Gilbert's walk
+/// towards the nearest, cut off after [`STEPS`]. Something to try, which proves nothing itself.
+fn between(
+    of: [(Face<'_>, &[Point3]); 2],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec3, InsertError> {
+    const STEPS: usize = 48;
+    let mut sets = [Vec::new(), Vec::new()];
+    for (set, (f, inside)) in sets.iter_mut().zip(of) {
+        pay(count(inside.len() + 3 * f.uses().count()), budget, cx)?;
+        set.extend_from_slice(inside);
+        for u in f.uses() {
+            if let EdgeShape::Curve { curve, interval } = u.edge().shape() {
+                let at = [interval.min(), interval.mid(), interval.max()];
+                set.extend(at.map(|t| curve.point(t)));
+            }
+        }
+    }
+    let [from, to] = &sets;
+    let ([a, ..], [b, ..]) = (from.as_slice(), to.as_slice()) else {
+        return Ok(Vec3::ZERO);
+    };
+    let mut way = *b - *a;
+    for _ in 0..STEPS {
+        pay(count(from.len() + to.len()), budget, cx)?;
+        let along = |p: &Point3| (*p - *a).dot(way);
+        let last = from.iter().max_by(|p, q| along(p).total_cmp(&along(q)));
+        let first = to.iter().min_by(|p, q| along(p).total_cmp(&along(q)));
+        let (Some(last), Some(first)) = (last, first) else {
+            break;
+        };
+        let next = *first - *last;
+        let (all, left) = (way.dot(way), way.dot(way - next));
+        // no point lies nearer by more than a part in a thousand
+        if left <= 1e-3 * all {
+            break;
+        }
+        let step = next - way;
+        way += step * (left / step.dot(step)).min(1.0);
+    }
+    Ok(way)
+}
+
+/// How far the rim of `f` can lie off the curves of its edges by what is recorded of its images on the
+/// surface, its edges and their ends. An image with no record is exact. `None` where a record says no
+/// length.
+fn rim_off(f: Face<'_>) -> Option<f64> {
+    let off = |r: Option<&Recorded>| r.map_or(Some(0.0), |r| Some(r.stated()?.length().mm()));
+    let mut most = 0.0_f64;
+    for u in f.uses() {
+        let e = u.edge();
+        let ends = [off(e.start().accuracy())?, off(e.end().accuracy())?];
+        most = most.max(off(u.bound())? + off(e.accuracy())? + ends[0].max(ends[1]));
+    }
+    Some(most)
+}
+
+/// How large the numbers are that the curve of `e` is worked from, where they can be larger than anything
+/// on the edge: a shallow arc's centre and radius.
+fn from_zero(e: Edge<'_>) -> f64 {
+    let EdgeShape::Curve { curve, .. } = e.shape() else {
+        return 0.0;
+    };
+    let of = |p: Point3| p.to_vec().length();
+    match curve {
+        Curve::Line(c) => of(c.origin()),
+        Curve::Circle(c) => of(c.frame().origin()) + c.radius().mm(),
+        Curve::Ellipse(c) => of(c.frame().origin()) + c.semi_x().mm().max(c.semi_y().mm()),
+        Curve::Parabola(c) => of(c.frame().origin()),
+        Curve::Hyperbola(c) => of(c.frame().origin()),
+        Curve::Nurbs(_) => 0.0,
+        // another kind is not told
+        _ => f64::INFINITY,
+    }
+}
+
+/// The least and the most of `e` along `n` from `o`, enclosed: no point of its curve lies outside, however
+/// far away a centre is that a radius cancels. Its box is taken where that is `enough`, and where the curve
+/// gives no answer; without a box nothing is known of it.
+fn held(
+    e: Edge<'_>,
+    (o, n): (Point3, Vec3),
+    enough: impl Fn([f64; 2]) -> bool,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<[f64; 2], InsertError> {
+    let all = [f64::NEG_INFINITY, f64::INFINITY];
+    let boxed = e.bounding_box().map_or(all, |b| {
+        let at = b.corners().map(|p| (p - o).dot(n)).into_iter();
+        at.fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], d| {
+            [lo.min(d), hi.max(d)]
+        })
+    });
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Ok(boxed);
+    };
+    if enough(boxed) {
+        return Ok(boxed);
+    }
+    if matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
+        // its exact sums, for up to five pieces
+        pay(8, budget, cx)?;
+        let range = conic_range(curve, *interval, o, n);
+        return Ok(range.map_or(boxed, |r| [r.holds.lo, r.holds.hi]));
+    }
+    let over = (interval.min(), interval.max());
+    match curve.reach_along_within(over, n, o, budget, cx.stop) {
+        Ok(Some([lo, hi])) => Ok([lo.lo, hi.hi]),
+        Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(stopped(scx_num::error::ErrorKind::Cancelled, cx)),
+        Ok(None) | Err(_) => Ok(boxed),
+    }
+}
+
+/// Whether two faces of one plane, cylinder or cone, each with the points inside it, are proved to share no
+/// more than a rim: some direction has all of the one before all of the other. Along any direction a face
+/// of these is widest on its rim, since each of its points lies on a straight piece of it from rim to rim.
+/// The directions tried are the shortest way from the one to the other ([`between`]), a wall's axis, and
+/// across each edge of the two.
+///
+/// How far they can run into each other is what their edges say, and what each rim can lie off its edges
+/// and `rounding` besides. In a plane, and along a cylinder's axis, that has to stay below `zone`. Along
+/// any other direction the surface can lie flat to it where they meet, and a strip far wider than `zone` be
+/// no deeper than that: there a gap of `zone` has to be left. `false` says that no direction was found, not
+/// that they share anything.
+fn lie_apart(
+    of: [(Face<'_>, &[Point3]); 2],
+    [zone, rounding]: [f64; 2],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let [(face, points), (_, theirs)] = of;
+    let mut unsure = rounding;
+    // the axis, and what stands on the surface at a point, as far as it turns round the axis
+    let (axis, origin) = match face.surface() {
+        Surface::Plane(p) => (*p.frame().z(), None),
+        Surface::Cylinder(c) => (*c.frame().z(), Some(c.frame().origin())),
+        Surface::Cone(c) => (*c.frame().z(), Some(c.frame().origin())),
+        _ => return Ok(false),
+    };
+    let out = |p: Point3| {
+        origin.map_or(axis, |o| {
+            let d = p - o;
+            d - axis * d.dot(axis)
+        })
+    };
+    for (f, _) in &of {
+        pay(count(f.uses().count()), budget, cx)?;
+        let Some(off) = rim_off(*f) else {
+            return Ok(false);
+        };
+        let far = f.uses().map(|u| from_zero(u.edge())).fold(0.0, f64::max);
+        unsure += off + ROUNDING * far;
+        // a cone's tip can be inside its face, and on no edge
+        if let Surface::Cone(c) = f.surface()
+            && f.bounding_box()
+                .is_none_or(|b| b.contains_point(c.pole().point, 0.0))
+        {
+            return Ok(false);
+        }
+    }
+    let flat = origin.is_none();
+    let across_gap = between(of, budget, cx)?;
+    let first = if flat {
+        // across a plane everything on it is level, and of two about one middle nothing is left but rounding
+        let within = across_gap - axis * across_gap.dot(axis);
+        [Some(within).filter(|d| d.length() > zone), None]
+    } else {
+        [Some(across_gap), Some(axis)]
+    };
+    let upright = matches!(face.surface(), Surface::Cylinder(_));
+    let across = of.iter().flat_map(|(f, _)| f.uses()).filter_map(|u| {
+        let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+            return None;
+        };
+        let [a, b] = [interval.min(), interval.max()].map(|t| curve.point(t));
+        Some((b - a).cross(out(curve.point(interval.mid()))))
+    });
+    for d in first.into_iter().flatten().chain(across) {
+        pay(1 + count(points.len() + theirs.len()), budget, cx)?;
+        let Some(d) = d.normalized().map(|d| *d) else {
+            continue;
+        };
+        let about = points.first().copied().unwrap_or(Point3::ORIGIN);
+        let reach = |points: &[Point3]| {
+            let at = points.iter().map(|p| (*p - about).dot(d));
+            at.fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], x| {
+                [lo.min(x), hi.max(x)]
+            })
+        };
+        let [[lo, hi], [low, high]] = [reach(points), reach(theirs)];
+        // so that the first is before the other, which the points inside them tell
+        let d = match (hi <= low, high <= lo) {
+            (true, _) => d,
+            (_, true) => -d,
+            _ => continue,
+        };
+        let [(before, _), (after, _)] = of;
+        let level = flat || upright && d.cross(axis).length() < ROUNDING;
+        let mut end = f64::NEG_INFINITY;
+        for u in before.uses() {
+            pay(1, budget, cx)?;
+            let within = |r: [f64; 2]| r[1] <= end;
+            let r = held(u.edge(), (about, d), within, budget, cx)?;
+            end = end.max(r[1]);
+        }
+        let mut clear = end.is_finite();
+        for u in after.uses() {
+            pay(1, budget, cx)?;
+            let past = |r: [f64; 2]| end - r[0] + unsure < if level { zone } else { -zone };
+            clear = clear && past(held(u.edge(), (about, d), past, budget, cx)?);
+            if !clear {
+                break;
+            }
+        }
+        if clear {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// What comparing the surfaces of two faces reads at most: the numbers either is held by.
+fn compared(a: Face<'_>, b: Face<'_>) -> u64 {
+    let held = |f: Face<'_>| f.uv_box().map_or(0, |uv| f.surface().box_work(uv));
+    count(held(a).min(held(b)))
+}
+
+/// The box of `face`, paid for as its first reading: its region, its rim's records and its surface.
+fn boxed(
+    face: Face<'_>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Extent3d>, InsertError> {
+    match face.read_region_within(budget, cx.stop) {
+        Ok(()) => {}
+        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+        Err(_) => return Ok(None),
+    }
+    let surface = face.uv_box().map_or(0, |uv| face.surface().box_work(uv));
+    pay(count(face.uses().count() + surface), budget, cx)?;
+    Ok(face.bounding_box())
+}
+
+/// Points inside `face`, over all of it, whose region [`boxed`] has read.
 fn points_in(face: Face<'_>, budget: &mut Budget, cx: &Cx<'_>) -> Result<Vec<Point3>, InsertError> {
-    pay(count(face.uses().count()), budget, cx)?;
-    let uvs = face.record().inner_uvs();
+    let uvs = face.record().inner_uvs_by(|n| pay(n, budget, cx))?;
     Ok(uvs.into_iter().map(|uv| face.surface().point(uv)).collect())
 }
 
@@ -455,7 +793,7 @@ fn any_held(
 ) -> Result<Option<bool>, InsertError> {
     let mut held = Some(false);
     for p in points {
-        match face_contains(body, f, *p, budget, cx.stop) {
+        match face_contains_paid(body, f, *p, budget, cx.stop) {
             Ok(true) => return Ok(Some(true)),
             Ok(false) => {}
             Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
@@ -539,25 +877,15 @@ fn made_on(
 ) -> Result<(), InsertError> {
     // what each face of the result comes from, and by what one was told to come from and does not lie
     // on those that were
-    let mut comes = from.clone();
+    let mut comes = faces_told(&changes.faces, budget, cx)?;
     let mut lost: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
-    let k = &changes.faces;
-    let merged = k.merged.iter().map(|g| (g.survivor, g.absorbed.clone()));
-    let told = k.created.iter().map(|(id, os)| {
-        let faces = os.iter().filter_map(|o| match o {
-            Origin::Face(f) => Some(*f),
-            _ => None,
-        });
-        (*id, faces.collect())
-    });
-    for (now, told) in merged.chain(told) {
-        pay(1 + count(told.len()), budget, cx)?;
-        let Some(was) = from.get(&now) else {
-            comes.insert(now, told);
-            continue;
-        };
-        for f in told.into_iter().filter(|f| !was.contains(f)) {
-            lost.entry(f).or_default().insert(now);
+    for (now, was) in from {
+        pay(count(was.len()), budget, cx)?;
+        for f in comes.insert(*now, was.clone()).into_iter().flatten() {
+            pay(1, budget, cx)?;
+            if !was.contains(&f) {
+                lost.entry(f).or_default().insert(*now);
+            }
         }
     }
     if lost.is_empty() {
@@ -575,33 +903,39 @@ fn made_on(
             }
         }
     }
-    let own = |beside: Option<&BTreeSet<FaceId>>, origins: &mut Origins| {
-        let Some(beside) = beside else { return };
+    let mut own = |beside: Option<&BTreeSet<FaceId>>, origins: &mut Origins| {
+        pay(count(origins.as_slice().len()), budget, cx)?;
+        let Some(beside) = beside else { return Ok(()) };
         let mut now = Vec::new();
         for o in origins.iter().copied() {
-            let Origin::Face(f) = o else {
-                now.push(o);
-                continue;
-            };
-            let from_it = |b: &FaceId| *b == f || comes.get(b).is_some_and(|was| was.contains(&f));
-            let not = lost.get(&f).filter(|_| !beside.iter().any(from_it));
-            let instead = not.into_iter().flat_map(|not| beside.intersection(not));
-            let instead = instead.filter_map(|b| from.get(b)).flatten();
             let before = now.len();
-            now.extend(instead.map(|f| Origin::Face(*f)));
+            if let Origin::Face(f) = o
+                && let Some(not) = lost.get(&f)
+            {
+                pay(count(beside.len()), budget, cx)?;
+                let from_it =
+                    |b: &FaceId| *b == f || comes.get(b).is_some_and(|was| was.contains(&f));
+                if !beside.iter().any(from_it) {
+                    for was in beside.iter().filter(|b| not.contains(b)) {
+                        for f in from.get(was).into_iter().flatten() {
+                            pay(1, budget, cx)?;
+                            now.push(Origin::Face(*f));
+                        }
+                    }
+                }
+            }
             if now.len() == before {
                 now.push(o);
             }
         }
         *origins = Origins::new(now);
+        Ok::<(), InsertError>(())
     };
     for (e, origins) in &mut changes.edges.created {
-        pay(count(origins.as_slice().len()), budget, cx)?;
-        own(on.get(e), origins);
+        own(on.get(e), origins)?;
     }
     for (v, origins) in &mut changes.vertices.created {
-        pay(count(origins.as_slice().len()), budget, cx)?;
-        own(at.get(v), origins);
+        own(at.get(v), origins)?;
     }
     Ok(())
 }
@@ -625,6 +959,7 @@ mod tests {
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
     use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_testkit::bodies::made;
@@ -757,10 +1092,231 @@ mod tests {
         let mut budget = Budget::new(1 << 20);
         let now = BTreeSet::from([one]);
         let was: BTreeSet<FaceId> = body.faces().map(Face::id).collect();
-        let from = faces_under((&out, &now), (&body, &was), &mut budget, &cx).unwrap();
-        assert_eq!(from, From::from([(one, both)]));
+        let told = faces_told(&changes.faces, &mut budget, &cx).unwrap();
+        let from = faces_under((&out, &now), (&body, &was), &told, &mut budget, &cx).unwrap();
+        assert_eq!(from, From::from([(one, both.into_iter().collect())]));
         assert!(!come_from(&mut changes.faces, &from, &mut budget, &cx).unwrap());
         assert_eq!(changes.faces, before);
+    }
+
+    /// A face told to come from two that lie end to end, 68 and 2 long, and cut off somewhere past where they
+    /// meet or there: it comes from both wherever it reaches onto the second, also by a strip that no point
+    /// inside either tells of, and from the first alone where it ends with it. A flat one and a round one,
+    /// however they are turned and as far out as 100 km, where the strip is one part in 10^13 of where it
+    /// lies. Where the records of the rims let as much as the resolution lie between, it comes from both.
+    #[test]
+    fn a_face_leaves_out_only_what_it_is_proved_to_lie_apart_from() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mm = Length::from_mm;
+        let turned = [0.0, 0.5, 2.0].into_iter();
+        let turned = turned.flat_map(|t| [(t, false), (t, true)]);
+        for ((turn, round), out) in turned.flat_map(|t| [0.0, 1e6, 1e8].map(|out| (t, out))) {
+            let origin = Point3::new(out, 0.0, 0.0);
+            let up = Vec3::new(0.0, 0.0, 1.0);
+            let along = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+            let bar = |long: f64| {
+                if round {
+                    let on = Frame::new(origin, along, up).unwrap();
+                    made::cylinder(&on, mm(10.0), mm(long), &doc).unwrap().body
+                } else {
+                    let on = Frame::new(origin, up, along).unwrap();
+                    made::block(&on, [long, 25.0, 15.0].map(mm), &doc)
+                        .unwrap()
+                        .body
+                }
+            };
+            // its top or its wall, from one end to the other
+            let sides = |b: &Brep| {
+                let mut at: Vec<(f64, FaceId)> = Vec::new();
+                for f in b.faces() {
+                    let inside = f.record().inner_uvs();
+                    let p = f.surface().point(inside[0]);
+                    if matches!(f.surface(), Surface::Cylinder(_))
+                        || !round && inside.iter().all(|uv| f.surface().point(*uv).z > 14.9)
+                    {
+                        at.push(((p - origin).dot(along), f.id()));
+                    }
+                }
+                at.sort_by(|a, b| a.0.total_cmp(&b.0));
+                at.into_iter().map(|(_, f)| f).collect::<Vec<_>>()
+            };
+            let corner = along * 68.0 - up.cross(along) * 30.0 - up * 30.0;
+            let on = Frame::new(origin + corner, up, along).unwrap();
+            let beyond = made::block(&on, [10.0, 60.0, 60.0].map(mm), &doc);
+            let beyond = beyond.unwrap().body;
+            let edges = scx_boolean::Imprint::Edges;
+            let body = scx_boolean::imprint(&bar(70.0), &beyond, edges, &mut cx);
+            let body = body.unwrap().body;
+            let [first, second] = sides(&body)[..] else {
+                panic!("{:?}", sides(&body));
+            };
+            let was = BTreeSet::from([first, second]);
+            let came = |out: &Brep, both: bool, case: &str| {
+                let one = sides(out)[0];
+                let told = From::from([(one, was.clone())]);
+                let mut budget = Budget::new(1 << 24);
+                let now = BTreeSet::from([one]);
+                let from = faces_under((out, &now), (&body, &was), &told, &mut budget, &cx);
+                let want = if both {
+                    was.clone()
+                } else {
+                    BTreeSet::from([first])
+                };
+                assert_eq!(
+                    from.unwrap()[&one],
+                    want,
+                    "{turn} {round} {origin:?} {case}"
+                );
+            };
+            for (long, both) in [
+                (67.0, false),
+                (68.0, false),
+                (68.000_01, true),
+                (68.000_010_01, true),
+                (68.000_011, true),
+                (68.01, true),
+                (69.1, true),
+            ] {
+                came(&bar(long), both, &long.to_string());
+            }
+            // ending with the first, and every edge of it recorded to lie so far off
+            for (off, both) in [(1e-6, false), (1e-5, true), (1.1e-5, true)] {
+                let out = bar(68.0);
+                let rim: BTreeSet<EdgeId> = out.edges().map(Edge::id).collect();
+                let mut draft = out.edit();
+                for e in rim {
+                    draft.edge_mut(e).unwrap().accuracy = Recorded::measured(mm(off)).map(Arc::new);
+                }
+                let out = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+                came(&out, both, &format!("rim off by {off}"));
+            }
+        }
+    }
+
+    /// A flat face whose one side is an arc of a radius of 10 km, 20 long, so 5e-6 deep: its centre and radius
+    /// cancel to what the face is. A rectangle that runs into it by a hair more than the resolution comes
+    /// from it too, and it from the rectangle, wherever the rectangle starts.
+    #[test]
+    fn a_face_with_a_shallow_arc_keeps_what_runs_into_it() {
+        use scx_planar::{Region, Segment};
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let on = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let on = on.unwrap();
+        let p = Point2::new;
+        let around = |at: [Point2; 4]| [0, 1, 2].map(|k| Segment::line(at[k], at[k + 1])).to_vec();
+        let rect = |from: f64, to: f64| {
+            let at = [p(from, -10.0), p(to, -10.0), p(to, 10.0), p(from, 10.0)];
+            let mut side = around(at);
+            side.push(Segment::line(at[3], at[0]));
+            Region::new(side, Vec::new(), doc.resolution()).unwrap()
+        };
+        let far = 1e7_f64;
+        let deep = 100.0 / (far + (far * far - 100.0).sqrt());
+        let at = [
+            p(68.0 + deep, -10.0),
+            p(70.0, -10.0),
+            p(70.0, 10.0),
+            p(68.0 + deep, 10.0),
+        ];
+        let mut side = around(at);
+        side.push(Segment::arc(
+            p(far + 68.0, 0.0),
+            at[3],
+            at[0],
+            Sense::Forward,
+        ));
+        let bowed = Region::new(side, Vec::new(), doc.resolution()).unwrap();
+        let mut sheet = |of: &[Region]| scx_make::sheet(of, &on, &mut cx).unwrap().body;
+        let two = sheet(&[rect(0.0, 30.0), bowed.clone()]);
+        let alone = sheet(&[bowed]);
+        let runs: Vec<Brep> = (0..40)
+            .map(|i| sheet(&[rect(f64::from(i) * 1e-10, 68.000_010_000_8)]))
+            .collect();
+        let short = sheet(&[rect(0.0, 67.999_99)]);
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let all = |b: &Brep| b.faces().map(Face::id).collect::<BTreeSet<_>>();
+        let from = |out: &Brep, body: &Brep| {
+            let (now, was) = (all(out), all(body));
+            let told: From<FaceId> = now.iter().map(|f| (*f, was.clone())).collect();
+            let mut budget = Budget::new(1 << 24);
+            let from = faces_under((out, &now), (body, &was), &told, &mut budget, &cx).unwrap();
+            from.values().map(BTreeSet::len).sum::<usize>()
+        };
+        for (i, long) in runs.iter().enumerate() {
+            assert_eq!(from(long, &two), 2, "{i}");
+            assert_eq!(from(&alone, long), 1, "{i}");
+        }
+        // one that ends before it comes from the first alone
+        assert_eq!(from(&short, &two), 1);
+        assert_eq!(from(&alone, &short), 0);
+    }
+
+    /// One face made of many, half of them told rightly, and an edge told to come from one that was not: what
+    /// it costs grows with how many there are and no faster, the grant is spent to the last unit, and the stop
+    /// is heard within the one merge.
+    #[test]
+    fn a_merge_of_many_is_paid_for_by_the_entry() {
+        let doc = Document::default();
+        let size = [10.0; 3].map(Length::from_mm);
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let on = Frame::new(Point3::ORIGIN, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let out = made::block(&on, size, &doc).unwrap().body;
+        let one = out.faces().next().unwrap();
+        let edge = one.uses().next().unwrap().edge().id();
+        let one = one.id();
+        let run = |many: u32, limit: u64, at: usize| {
+            let f = |k: u32| FaceId::from_raw(1000 + k);
+            let mut changes = Changes::default();
+            changes.faces.merged = vec![Merge {
+                survivor: one,
+                absorbed: (0..many).map(f).collect(),
+                taken: vec![],
+            }];
+            let last = Origin::Face(f(many - 1));
+            changes.edges.created = vec![(edge, Origins::new(vec![last]))];
+            let on = (0..many / 2).map(f).chain([one]).collect();
+            let from = From::from([(one, on)]);
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut budget = Budget::new(limit);
+            let fails = fail_after(&stop, ("pay", at));
+            let done = made_on(&out, &mut changes, &from, &mut budget, &cx)
+                .and_then(|()| come_from(&mut changes.faces, &from, &mut budget, &cx));
+            if matches!(done, Ok(true)) {
+                assert_eq!(changes.faces.merged[0].absorbed.len() as u32, many / 2);
+                assert_eq!(changes.faces.removed.len() as u32, many - many / 2);
+                let from = changes.edges.created[0].1.as_slice();
+                assert_eq!(from.len() as u32, many / 2 + 1);
+            }
+            (done, budget.used(), usize::MAX - fails.left().unwrap_or(0))
+        };
+        let open = u64::MAX / 2;
+        let (few, short, _) = run(100, open, usize::MAX);
+        let (lots, long, _) = run(1600, open, usize::MAX);
+        assert!(few.unwrap() && lots.unwrap());
+        assert!(short >= 100 && long <= 16 * short, "{short} {long}");
+        let (exact, spent, asked) = run(100, short, usize::MAX);
+        assert!(exact.unwrap() && spent == short && asked > 300, "{asked}");
+        assert!(matches!(
+            run(100, short - 1, usize::MAX).0,
+            Err(InsertError::Exhausted(_))
+        ));
+        for at in [0, 1, 50, 150, 250, asked - 1] {
+            assert_eq!(
+                run(100, open, at).0.unwrap_err().kind(),
+                ErrorKind::Cancelled,
+                "{at}"
+            );
+        }
+        assert!(run(100, open, asked).0.unwrap());
     }
 
     /// Of what a merge took in stays what the one it made lies on, and what it did not name is added.
