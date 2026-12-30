@@ -31,6 +31,9 @@ const FOUND: usize = 256;
 /// The two cells of a pair that cross, and how squarely.
 pub(super) struct Pair {
     pub(super) cells: [Cell; 2],
+    /// A place of each, about midway along what the two have in common: off the borders of the
+    /// surface also where its two ends run into each other by far less than a cell.
+    pub(super) from: [[f64; 2]; 2],
     /// The sine between the two, times the lesser size.
     pub(super) weight: f64,
 }
@@ -412,24 +415,40 @@ impl<'a> Mesh<'a> {
 
     /// The pair of two cells, where a triangle of the one is met by a side of the other's.
     fn meets(&self, a: Block, b: Block) -> Option<Pair> {
-        let (p, q) = (self.corners(a.range), self.corners(b.range));
-        let halves = |[a, b, c, d]: [Vec3; 4]| [[a, b, c], [a, c, d]];
-        let cuts = |s: [Vec3; 3], t: [Vec3; 3]| {
-            let [a, b, c] = s;
-            [(a, b), (b, c), (c, a)]
-                .into_iter()
-                .any(|(p, q)| pierces(p, q, t))
+        let cells = [self.cell(a.range)?, self.cell(b.range)?];
+        // The four corners of a cell, round it, each with its place on the surface.
+        let round = |block: Block, [[u0, u1], [v0, v1]]: Cell| {
+            let [a, b, c, d] = self.corners(block.range);
+            [(a, [u0, v0]), (b, [u1, v0]), (c, [u1, v1]), (d, [u0, v1])]
         };
-        let met = halves(p)
-            .into_iter()
-            .any(|s| halves(q).into_iter().any(|t| cuts(s, t) || cuts(t, s)));
-        if !met {
+        let halves = |[a, b, c, d]: [Corner; 4]| [[a, b, c], [a, c, d]];
+        let [p, q] = [halves(round(a, cells[0])), halves(round(b, cells[1]))];
+        let mut met = 0.0;
+        let mut from = [[0.0; 2]; 2];
+        let mut add = |at: [[f64; 2]; 2]| {
+            met += 1.0;
+            for (sum, x) in from.as_flattened_mut().iter_mut().zip(at.as_flattened()) {
+                *sum += x;
+            }
+        };
+        for s in p {
+            for t in q {
+                for [on, within] in cuts(s, t) {
+                    add([on, within]);
+                }
+                for [on, within] in cuts(t, s) {
+                    add([within, on]);
+                }
+            }
+        }
+        if met == 0.0 {
             return None;
         }
         let size = |b: Block| (b.bounds.1 - b.bounds.0).length();
         let sine = a.faces.way.cross(b.faces.way).length();
         Some(Pair {
-            cells: [self.cell(a.range)?, self.cell(b.range)?],
+            cells,
+            from: from.map(|at| at.map(|x| x / met)),
             weight: sine * size(a).min(size(b)),
         })
     }
@@ -480,16 +499,41 @@ fn turns(a: &[Vec3], b: &[Vec3], c: &[Vec3]) -> bool {
     })
 }
 
-/// Whether the way from `p` to `q` goes through the triangle `t`, or by as little as [`SLACK`] of
+/// A point of the mesh and its place on the surface.
+type Corner = (Vec3, [f64; 2]);
+
+/// Where the sides of the triangle `s` go through the triangle `t`: the places on `s` and on `t`.
+fn cuts([a, b, c]: [Corner; 3], t: [Corner; 3]) -> impl Iterator<Item = [[f64; 2]; 2]> {
+    [(a, b), (b, c), (c, a)]
+        .into_iter()
+        .filter_map(move |(p, q)| pierces(p, q, t))
+}
+
+/// Where the way from `p` to `q` goes through the triangle `t`, or by as little as [`SLACK`] of
 /// it past a side: the sheets of a surface of revolution meet along the mesh's own lines, so there
-/// each side goes through a border.
-fn pierces(p: Vec3, q: Vec3, [a, b, c]: [Vec3; 3]) -> bool {
-    let n = (b - a).cross(c - a);
-    let (from, to) = (n.dot(p - a), n.dot(q - a));
+/// each side goes through a border. The places on the way and on the triangle.
+fn pierces(p: Corner, q: Corner, [a, b, c]: [Corner; 3]) -> Option<[[f64; 2]; 2]> {
+    let n = (b.0 - a.0).cross(c.0 - a.0);
+    let (from, to) = (n.dot(p.0 - a.0), n.dot(q.0 - a.0));
     if from * to >= 0.0 {
-        return false;
+        return None;
     }
-    let x = p + (q - p) * (from / (from - to));
-    let on = |a: Vec3, b: Vec3| n.dot((b - a).cross(x - a)) >= -SLACK * n.length_squared();
-    on(a, b) && on(b, c) && on(c, a)
+    let along = from / (from - to);
+    let x = p.0 + (q.0 - p.0) * along;
+    // The part of the triangle on the inner side of each side, which is how much of the corner
+    // across from it `x` has.
+    let part = |a: Vec3, b: Vec3| n.dot((b - a).cross(x - a)) / n.length_squared();
+    let parts = [part(b.0, c.0), part(c.0, a.0), part(a.0, b.0)];
+    if !parts.iter().all(|&part| part >= -SLACK) {
+        return None;
+    }
+    let mix = |of: [(f64, [f64; 2]); 3]| {
+        let sum = |k: fn([f64; 2]) -> f64| of.iter().map(|&(part, at)| part * k(at)).sum::<f64>();
+        [sum(|[u, _]| u), sum(|[_, v]| v)]
+    };
+    let [i, j, k] = parts;
+    Some([
+        mix([(1.0 - along, p.1), (along, q.1), (0.0, q.1)]),
+        mix([(i, a.1), (j, b.1), (k, c.1)]),
+    ])
 }

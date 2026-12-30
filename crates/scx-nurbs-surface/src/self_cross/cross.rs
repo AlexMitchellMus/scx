@@ -33,17 +33,14 @@ const STEPS: usize = 24;
 /// How often the patch is halved.
 const HALVED: usize = 12;
 
-/// The two places of a proved crossing near the cells `a` and `b`.
+/// The two places of a proved crossing near the cells `a` and `b`, sought from a place of each.
 pub(super) fn proved(
     s: &Sheet<'_>,
-    a: Cell,
-    b: Cell,
+    [a, b]: [Cell; 2],
+    from: [[f64; 2]; 2],
     work: &mut Work<'_>,
 ) -> Result<Crossing, Halt> {
-    let [p, q] = match settled(meet(s, [a, b], [a, b].map(middle), work))? {
-        Some(met) => met,
-        None => meet(s, [a, b], nearest(s, a, b, work)?, work)?,
-    };
+    let [p, q] = meet(s, [a, b], from, work)?;
     let reach = [(a, p), (b, q)]
         .into_iter()
         .filter_map(|([u, v], at)| {
@@ -87,31 +84,6 @@ impl Jet {
             along: [jet.get(1, 0)?.into(), jet.get(0, 1)?.into()],
         })
     }
-}
-
-fn middle(c: Cell) -> [f64; 2] {
-    c.map(|[lo, hi]| f64::midpoint(lo, hi))
-}
-
-/// The corners of `a` and `b` that are nearest in space. Where two sheets run into each other at
-/// their borders by far less than a cell, they meet beside these, and from the middles the steps
-/// end at the borders.
-fn nearest(s: &Sheet<'_>, a: Cell, b: Cell, work: &mut Work<'_>) -> Result<[[f64; 2]; 2], Halt> {
-    work.step(8 * s.units)?;
-    let corners = |[[u0, u1], [v0, v1]]: Cell| {
-        [[u0, v0], [u1, v0], [u1, v1], [u0, v1]].map(|at| Some((at, Jet::at(s, at)?.point)))
-    };
-    let others = corners(b);
-    corners(a)
-        .into_iter()
-        .flatten()
-        .flat_map(|(p, x)| {
-            let to = move |(q, y): ([f64; 2], Vec3)| ((x - y).length(), [p, q]);
-            others.into_iter().flatten().map(to)
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, at)| at)
-        .ok_or(Halt::Unproved)
 }
 
 /// Two places of the cells `a` and `b` or near them with one image, about, sought from `p` and `q`.
@@ -431,7 +403,8 @@ mod tests {
             let sheet = Sheet::new(&net, 1.0e-5, &mut work).unwrap().unwrap();
             let across = [0.1275, 0.8725];
             let (a, b) = ([[lo, hi], across], [[size + 2.9, size + 3.1], across]);
-            let found = settled(proved(&sheet, a, b, &mut work)).unwrap();
+            let from = [a, b].map(|c| c.map(|[lo, hi]| f64::midpoint(lo, hi)));
+            let found = settled(proved(&sheet, [a, b], from, &mut work)).unwrap();
             assert_eq!(found, None, "size {size}");
         }
     }
