@@ -49,6 +49,7 @@ mod delete_round;
 mod direct;
 mod draft_comb_tips;
 mod draft_edge_flip;
+mod draft_from_the_face;
 mod draft_gusset;
 mod draft_net_round;
 mod draft_notch;

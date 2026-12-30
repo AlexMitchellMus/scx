@@ -3,7 +3,7 @@
 
 use super::*;
 use scx_brep::op::{Event, Trace};
-use scx_local::{AtPlate, draft_faces_with, move_faces_with};
+use scx_local::{AtPlate, DraftAngle, draft_faces_with, move_faces_with};
 use scx_num::error::ErrorKind;
 
 const PLATE: f64 = 30. * 24. * 4.;
@@ -81,7 +81,15 @@ fn the_turned_or_drafted_lid_stops_on_the_plate() {
             let far = if clipped { 0. } else { 10. - slope * foot };
             let added = 10. * foot * (10. + far) / 2.;
             let turned = move_faces_with(&b, &[lid], turn(0., angle), AtPlate::Stop, cx).unwrap();
-            let drafted = draft_faces(&b, &[lid], &neutral, UnitVec3::X, angle, cx).unwrap();
+            let drafted = draft_faces(
+                &b,
+                &[lid],
+                &neutral,
+                UnitVec3::X,
+                DraftAngle::FromPull(angle),
+                cx,
+            )
+            .unwrap();
             for done in [turned, drafted.kind()] {
                 let out = &done.body;
                 solid(out, if clipped { 10 } else { 11 }, PLATE + added, cx);
@@ -161,8 +169,15 @@ fn the_limit_follows_the_boss_and_not_the_plate() {
                 angle,
             };
             let turned = move_faces_with(&b, &[lid], by, AtPlate::Stop, cx).unwrap();
-            let draft =
-                draft_faces(&b, &[lid], &plane, y.normalized().unwrap(), angle, cx).unwrap();
+            let draft = draft_faces(
+                &b,
+                &[lid],
+                &plane,
+                y.normalized().unwrap(),
+                DraftAngle::FromPull(angle),
+                cx,
+            )
+            .unwrap();
             let length = (8. / slope).min(6.);
             for done in [turned, draft.kind()] {
                 let volume = PLATE + 12. * length * (8. - 0.5 * slope * length);
@@ -192,7 +207,14 @@ fn tilt(
         angle,
     };
     let neutral = Plane::new(Frame::new(at, Vec3::X, Vec3::Y).unwrap());
-    let drafted = draft_faces_with(b, &[lid], &neutral, (UnitVec3::X, angle), mode, cx);
+    let drafted = draft_faces_with(
+        b,
+        &[lid],
+        &neutral,
+        (UnitVec3::X, DraftAngle::FromPull(angle)),
+        mode,
+        cx,
+    );
     [
         move_faces_with(b, &[lid], by, mode, cx),
         drafted.map(Done::kind),
@@ -267,7 +289,15 @@ fn each_choice_means_one_thing_wherever_the_hinge_is() {
             let moved = move_faces(&b, &[lid], by, cx).unwrap();
             assert!((volume(moved, cx) - cut).abs() < 1e-3);
             let neutral = Plane::new(Frame::new(at.0, Vec3::X, Vec3::Y).unwrap());
-            let drafted = draft_faces(&b, &[lid], &neutral, UnitVec3::X, at.1, cx).unwrap();
+            let drafted = draft_faces(
+                &b,
+                &[lid],
+                &neutral,
+                UnitVec3::X,
+                DraftAngle::FromPull(at.1),
+                cx,
+            )
+            .unwrap();
             assert!((valid(&drafted.body, cx) - stop).abs() < 1e-3);
         }
         // Straight down is no tilt: it cuts in.

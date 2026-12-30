@@ -179169,3 +179169,19 @@ An IGES B-spline curve (126) is the part of its spline from V0 to V1. `scx-iges`
   `a_crowned_oval_thickens`.
 - sampled: none new. retries: none. slow-downs: one certified fit an edge, only where such a sheet
   was refused.
+
+## PF12203 as built (12-29): what a draft's angle is measured from
+
+A flat side that leaned already took its new angle from the pull (#96: 7 degrees, then 5, gave 5), a cone added it to its half-angle: two behaviours in one operation. The caller now says which, with `DraftAngle` in the place of the plain number in `draft_faces`, `draft_picks`, `draft_surfaces` and `scx_offset::draft_faces`. There is no default.
+
+- **`FromPull(a)`** is the lean the face is to have, `sin a = n . p`; **`FromFace(a)`** is what its lean grows by, so two drafts one after the other are one of their sum. Both mean the same for flat and round sides. A side that holds the pull, a cylinder and a wall swept along the pull among them, gives the same body to the bit either way.
+- **The pin** (`plane_draft`, `cone_draft`) adds the angle to the face's lean for both kinds: `FromFace`. The rig, the lab and the benches ask for that.
+- **An oblique neutral plane.** The lean, not the turn about the hinge, is what is added: the turn `phi` comes from `sin phi = sin lean / sin alpha`, as before. A sum of a quarter turn or more is refused as `AngleTooSteep`; its sine alone would pass for a smaller lean.
+- **Bounds in the caller's measure.** The `clear` of `AngleTooSteep` is what the hinge leaves on the side asked. The one of `BreaksThrough` starts from the lean the face has; a leaning face set from the pull gives none, as before.
+- **Zero.** From the face it gives the body back to the bit and names nothing. From the pull it sets leaning flat sides upright, as before, and now cones too, each named by `DraftStraightened`.
+- **Smooth sides that lean.** A flat side beside a round one has no crossing with it, and their common line was given only where both held the pull (#97). It is now given for a plane beside a cone and for two cones too, where their outward normals agree and the old edge is their ruling. Without it a block with rounded corners could not be drafted twice.
+- **A lean under 1e-6** (`PLANE_ACROSS_PULL`) counts too: from the pull it was added to the angle, now the side leans by the angle asked. A zero sets it upright and names it with its lean, however small past rounding; the threshold is left for which refusal a side with no proved hinge gets, and for where no break-through bound is given. `scx-offset` moves on a zero the faces the picks name as straightened, with no threshold of its own.
+- **Measured:** seven outlines (post, block, L, hexagon, rounded block, slot) at two places, about three heights, 14 pairs of angles, both modes, two drafts against one of their sum. Before, a post in two halves and every rounded outline were refused the second time.
+- **Refused the second time, as before:** a post or slot that closes to a point at its top by the sum (row to come), and an L leaned 30 degrees in and then 15 out. Their first draft past the same sum builds.
+- **Left:** a wall swept from a spline and drafted once is no sweep along the pull any more: a second draft of it is refused as `NotSweptAlongPull`, both ways, as the pin does by its code (`wall_of`).
+- Tests: `draft_measured_from.rs` in `scx-local`, `draft_from_the_face.rs` in `scx-offset`. sampled: none new. retries: none. slow-downs: none.

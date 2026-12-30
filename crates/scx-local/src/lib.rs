@@ -117,7 +117,7 @@ pub use delete::{
 };
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use draft::{
-    AXIS_ALONG_PULL, CutThrough, DraftPicks, DraftRefusal, DraftUnsupported, Drafted,
+    AXIS_ALONG_PULL, CutThrough, DraftAngle, DraftPicks, DraftRefusal, DraftUnsupported, Drafted,
     HINGE_CONDITION, MissedWall, PLANE_ACROSS_PULL, PULL_ACROSS_PLANE, THROUGH_POINTS, draft_faces,
     draft_faces_with, draft_picks, draft_surfaces, missed_wall,
 };
