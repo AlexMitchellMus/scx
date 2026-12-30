@@ -723,6 +723,46 @@ fn a_wide_and_a_round_profile_are_wrapped_on_every_turn() {
     }
 }
 
+/// A profile more than half a turn long has one turn to lie on, that of the wall's middle, on a rod whose
+/// seam stands 0.6131 rad from the line of contact and on three quarters of one. One exactly half a turn from
+/// that middle has two nearest turns and is on neither; one of a whole turn or longer fits on none.
+#[test]
+fn a_long_profile_is_wrapped_on_the_one_turn_it_fits() {
+    let seam = 0.6131_f64;
+    let whole_wall = seamed(seam.to_degrees());
+    // from half a turn one way round to a quarter the other
+    let part = cut_box(&seamed(180.0), [-20.0, -20.0, -1.0], [0.0, 0.0, H + 1.0]);
+    let long = |middle: f64, long: f64| {
+        let half = 0.5 * long * TAU * R;
+        turned([-half, 5.0], [half, 7.0], middle)
+    };
+    for (body, middle, fit, not) in [
+        (whole_wall, seam / TAU - 0.5, [0.6, 0.99], [1.0, 1.5]),
+        (part, -0.125, [0.6, 0.74], [0.76, 1.5]),
+    ] {
+        let v0 = volume(&body);
+        for turn in [0.0, 1.0, -1.0, 3.0] {
+            for turns in fit {
+                let what = format!("{turns} long at {middle} + {turn}");
+                let out = wrap(&body, &[long(middle + turn, turns)], sketch(true), 1.0)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let want = wrapped(2.0 * turns * TAU * R, R, R + 1.0);
+                close(volume(&out) - v0, want, 1e-6, &what);
+            }
+            let opposite = long(middle + 0.5 + turn, 0.1);
+            for off in [
+                long(middle + turn, not[0]),
+                long(middle + turn, not[1]),
+                opposite,
+            ] {
+                let got = wrap(&body, &[off], sketch(true), 1.0).err();
+                let crosses = Some(EmbossCause::CrossesEdge { profile: 1 });
+                assert_eq!(got, crosses, "{not:?} at {middle} + {turn}");
+            }
+        }
+    }
+}
+
 /// A profile over the seam of a whole wall or past the side of a half one is refused on every turn. Two that
 /// lie on the wall on different turns are more than one wrap takes, whichever comes first.
 #[test]
