@@ -257,6 +257,7 @@ impl Rows {
                 | LoftRefusal::TurnUndecided { span }
                 | LoftRefusal::KeptPlanesLost { span }
                 | LoftRefusal::Turning { span }
+                | LoftRefusal::WidthLost { span, .. }
                 | LoftRefusal::BendPastStationCap { span, .. } => *span = given(*span),
                 _ => {}
             }
@@ -2946,6 +2947,8 @@ mod tests {
         }
         let folds = rows.named(LoftError::Refused(LoftRefusal::Turning { span: 1 }));
         assert_eq!(folds, LoftError::Refused(LoftRefusal::Turning { span: 0 }));
+        let thin = |span| LoftError::Refused(LoftRefusal::WidthLost { span, wires: 9 });
+        assert_eq!(rows.named(thin(1)), thin(0));
         // (the row laid in is named by the section before it)
         for (section, given) in [(0, 0), (1, 0), (2, 1)] {
             let off = |section| LoftError::Refused(LoftRefusal::OffSection { rail: 0, section });

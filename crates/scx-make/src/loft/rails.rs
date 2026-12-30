@@ -251,6 +251,9 @@ fn lay_in(
             return Err(LoftError::Refused(refusal));
         }
     }
+    if plan.rules.weighted_spacing {
+        return Ok(()); // it is to be the loft it was, and that had no section laid in
+    }
     let planes: Vec<Option<Vec3>> = normals.into_iter().map(Some).collect();
     let found = Along {
         rail,

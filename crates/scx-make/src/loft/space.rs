@@ -602,16 +602,18 @@ fn held(
                 return Err(LoftError::Refused(refusal).into());
             }
         }
-        rows = Along {
-            rail,
-            met: &met,
-            planes: &planes,
-            curves: &compatible,
-            tol,
-            res,
-            up: None,
+        if !rules.weighted_spacing {
+            rows = Along {
+                rail,
+                met: &met,
+                planes: &planes,
+                curves: &compatible,
+                tol,
+                res,
+                up: None,
+            }
+            .rows(budget, stop)?;
         }
-        .rows(budget, stop)?;
         if let Some(found) = &rows {
             compatible = found.curves(&compatible)?;
             for (k, laid) in found.laid() {
@@ -658,7 +660,7 @@ fn held(
     // A tube turns a corner where a rail does, and so do its plain rows ([`guide`](super::guide)). Those of a
     // sheet that goes round with its one rail do too, though its one face runs smooth through the stations
     // beside the corner: smooth themselves, they bow the straight runs up to it.
-    let turns = closed || (rails.len() == 1 && any_lean(&normals));
+    let turns = closed || (rails.len() == 1 && any_lean(&normals) && !rules.weighted_spacing);
     let mut shares = Vec::new();
     let mut warnings = Vec::new();
     if turns {
@@ -718,7 +720,7 @@ fn held(
         Parts {
             drawn: planes.iter().map(Option::is_some).collect(),
             corners,
-            turned: (rows.is_some() || !closed).then(|| shares.clone()),
+            turned: (rows.is_some() || turns && !closed).then(|| shares.clone()),
             legs,
             rails,
             crossed,

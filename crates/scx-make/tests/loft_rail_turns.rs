@@ -10,8 +10,8 @@ use core::f64::consts::PI;
 use scx_brep::op::{PlainCx, Scratch, WarningKind};
 use scx_brep::{Document, FaceId};
 use scx_make::loft::{
-    CurveSection, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, SpaceEnds, SpaceSkin,
-    loft_rails, loft_rails_space, loft_rails_to_point,
+    CurveSection, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, LoftRules, Section, SpaceEnds,
+    SpaceSkin, loft_rails, loft_rails_space, loft_rails_to_point,
 };
 use scx_make::{Made, MakeError, RailFit};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -1691,4 +1691,32 @@ fn a_turn_of_any_size_is_built_or_refused() {
             }
         }
     }
+}
+
+/// A loft asked for with the spacing of an earlier kernel is made again as it was, though its rail turns: the
+/// bar round 60 degrees has 2.4 times its volume then, as in 0.6.0, before sections were laid in, and no more
+/// walls than its two sections give it. Without that rule it is the bar.
+#[test]
+fn a_loft_made_again_by_the_earlier_spacing_has_nothing_laid_in() {
+    let bend = Bend::new(60.0, 5.0, 0.0);
+    let sections = bend.ends(&block(-5.0, 5.0, 0));
+    let rail = chords(&bend.points(By::Corner));
+    let by = |rules: LoftRules| {
+        let made = loft_rails(
+            &sections,
+            &Loft::new().with_rules(rules),
+            core::slice::from_ref(&rail),
+            RailFit::Scale,
+            accuracy(TOL),
+            &mut PlainCx::new().cx(&fine()),
+        );
+        let made = made.expect("a loft");
+        (volume(&made.body), made.faces.walls.len())
+    };
+    let (new, walls) = by(LoftRules::new());
+    near(new, 6000.0, 1e-9, "new");
+    assert_eq!(walls, 8);
+    let (again, walls) = by(LoftRules::new().with_weighted_spacing(true));
+    near(again, 14_680.0, 1e-3, "again");
+    assert_eq!(walls, 4);
 }
