@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`.
 
-**Layer:** 2 · **Path:** `scx_nurbs_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 634 (634 with a doc comment)
+**Layer:** 2 · **Path:** `scx_nurbs_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md) · **Public items:** 635 (635 with a doc comment)
 
 ### Entry-point functions
 
@@ -196,6 +196,7 @@
 | `NurbsSurface::collapsed` | `fn collapsed(&self, axis: ParamAxis, uv: [f64; 2], reach: f64, range: Option<[f64; 2]>) -> Result<bool>` | [collapse.rs](../../crates/scx-nurbs-surface/src/collapse.rs) | Whether the iso-line along `axis` through `uv` (the other parameter held at its value in `uv`) is one point to rounding, or, for `reach > 0`, lies within `reach` of one point (its diameter, rounding included, is at most `reach`). |
 | `NurbsSurface::collapse` | `fn collapse(&self, uv: [f64; 2], reach: f64) -> Result<Collapse>` | [collapse.rs](../../crates/scx-nurbs-surface/src/collapse.rs) | Which directions are collapsed at `uv` (`Self::collapsed` along u and along v, each over its whole range), exactly to rounding at `reach` 0, or within `reach`. |
 | `NurbsSurface::boundary_collapsed` | `fn boundary_collapsed(&self, side: Boundary, reach: f64) -> Result<bool>` | [collapse.rs](../../crates/scx-nurbs-surface/src/collapse.rs) | Whether the natural boundary `side` is one point (a pole side), to rounding at `reach` 0 or within `reach`: `Self::collapsed` along the side at its parameter. |
+| `NurbsSurface::boundary_collapsed_within` | `fn boundary_collapsed_within(&self, side: Boundary, reach: f64, budget: &mut Budget, stop: &Stop) -> Result<bool>` | [collapse.rs](../../crates/scx-nurbs-surface/src/collapse.rs) | `Self::boundary_collapsed` for a search with a budget: a unit for every control point read, paid for a block of the side at a time with `stop` asked, and nothing kept. |
 | `NurbsSurface::one_point_exactly` | `fn one_point_exactly(&self, axis: ParamAxis, at: f64) -> bool` | [collapse.rs](../../crates/scx-nurbs-surface/src/collapse.rs) | Whether the iso-line along `axis` at the parameter `at` across it is proved to be one point, as numbers: no rounding is allowed for, unlike `Self::collapsed` at reach 0. |
 | `NurbsSurface::rows_rounding` | `fn rows_rounding(&self, axis: ParamAxis, ats: &[f64]) -> Option<RowsRounding<D>>` | [collapse.rs](../../crates/scx-nurbs-surface/src/collapse.rs) | What rounding the products left on the rows the iso-lines along `axis` at `ats` are (`Self::one_point_exactly` says which), where the stored homogeneous points `H` of each are one point's products rounded (row `PF7505`): there is a `Q` with `H = fl(w Q)`, bit for bit, at every control of the row. |
 | `NurbsSurface::pole_normal` | `fn pole_normal(&self, uv: [f64; 2], dir: [f64; 2], reach: f64) -> Result<PoleNormal>` | [collapse.rs](../../crates/scx-nurbs-surface/src/collapse.rs) | The unit normal approached at `uv` along the parameter direction `dir` (from `uv` into the domain), and the order of the first non-vanishing term of `S_u × S_v`'s expansion along it (module doc). |
