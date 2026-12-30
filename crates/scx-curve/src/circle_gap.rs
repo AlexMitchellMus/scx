@@ -7,6 +7,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::eft::{two_prod, two_sum};
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
@@ -16,7 +17,8 @@ use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::{Circle, Curve, Ellipse, Hyperbola};
+use crate::proximity::farthest;
+use crate::{Circle, Curve, CurveError, Ellipse, Hyperbola};
 
 /// The signed distance of a circle or an ellipse from the plane through `o` with unit
 /// normal `n`, as `d(s) = c + p cos s + q sin s`: `(c, p, q)`; `None` for other kinds.
@@ -601,34 +603,66 @@ pub fn ellipse_on_arc(
     left.lo >= 0.0 && on.holds(first, turned, (left / Ivl::from(rb)).lo)
 }
 
-/// Whether every point of `a` over `t`, a short piece of any curve with a tube ([`Curve::piece_tube`]:
-/// a spline's control hull), is within `reach` of the circle `b` over `interval`. As
-/// [`ellipse_on_arc`], with the tube's radius for the sagitta: a point of the piece is within that of
-/// the tube's segment, the segment within its further end's distance from `b` of the chord between its
-/// ends' feet, and that chord within `b`'s own sagitta of `b`. What the sum leaves of `reach` may be
-/// spent past the arc's ends. `false` for a piece with no tube, or whose ends stand more than a
-/// quarter turn apart on `b`.
-#[must_use]
-pub fn piece_on_arc(a: &Curve, t: Extent1d, b: &Circle, interval: Extent1d, reach: f64) -> bool {
+/// Whether every point of `a` over `t`, a short piece of any curve with a hull, is within `reach` of the
+/// circle `b` over `interval`. As [`ellipse_on_arc`], with the hull's distance from the piece's chord for
+/// the sagitta: a point of the piece is within that of the chord, the chord within its further end's
+/// distance from `b` of the segment between its ends' feet, and that segment within `b`'s own sagitta of
+/// `b`. What the sum leaves of `reach` may be spent past the arc's ends. `false` for a piece with no hull,
+/// or whose ends stand more than a quarter turn apart on `b`.
+///
+/// The ends are read first, and a piece they already rule out is not walked. The hull is walked break by
+/// break ([`Curve::walk_hull`]), charged before each and the stop asked, up to the first piece of it that
+/// reaches too far.
+///
+/// # Errors
+///
+/// [`CurveError::Exhausted`] and [`CurveError::Stopped`], and no other.
+pub fn piece_on_arc(
+    a: &Curve,
+    t: Extent1d,
+    b: &Circle,
+    interval: Extent1d,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CurveError> {
     let rb = b.radius().mm();
     if rb <= reach {
-        return false;
+        return Ok(false);
     }
-    let Some((ends, rho)) = a.piece_tube(t.min(), t.max()) else {
-        return false;
-    };
+    let [p, q] = [t.min(), t.max()].map(|t| a.point(t));
     let on = Arc { b, interval };
-    let [first, last] = ends.map(|p| on.place(p));
+    let [first, last] = [p, q].map(|p| on.place(p));
     let turned = turn(first, last);
     // (written so that a bound that is not a number refuses)
     let short = turned.mag() <= FRAC_PI_2;
     if !short {
-        return false;
+        return Ok(false);
     }
     let far = on.off(first).hi.max(on.off(last).hi);
-    let gap = Ivl::from(far) + Ivl::from(rho) + sagitta(Ivl::from(rb), Ivl::from(turned.mag()));
-    let left = Ivl::from(reach) - Ivl::from(gap.hi);
-    left.lo >= 0.0 && on.holds(first, turned, (left / Ivl::from(rb)).lo)
+    let chord = Ivl::from(far) + sagitta(Ivl::from(rb), Ivl::from(turned.mag()));
+    // whether the piece is on the arc if its hull goes no farther than `rho` from the chord
+    let holds = |rho: f64| {
+        let left = Ivl::from(reach) - Ivl::from((chord + Ivl::from(rho)).hi);
+        left.lo >= 0.0 && on.holds(first, turned, (left / Ivl::from(rb)).lo)
+    };
+    if !holds(0.0) {
+        return Ok(false);
+    }
+    let mut rho = 0.0_f64;
+    let walked = a.walk_hull(t.min(), t.max(), budget, stop, |points, rounding| {
+        let wide = if points.iter().all(|x| x.is_finite()) {
+            farthest(points, rounding, p, q)
+        } else {
+            f64::INFINITY
+        };
+        if wide <= rho {
+            return true;
+        }
+        rho = wide;
+        holds(rho)
+    })?;
+    Ok(walked == Some(true))
 }
 
 /// How far an arc of radius `r` over `sweep`, at most half a turn, strays from its chord.
