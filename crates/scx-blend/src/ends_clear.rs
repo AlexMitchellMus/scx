@@ -7,6 +7,9 @@
 //! short of the outer rail. Each rail then has its length and each end its cut, but the blend is in
 //! two pieces, and one face bounded by both cuts crosses itself.
 //!
+//! The same happens at a joint inside the chain where the next face lies on another surface. The
+//! face stops at the section there, and a cut that crosses the section leaves it in two pieces.
+//!
 //! Two flat end faces cannot do that. Their planes meet along a line. A cut lies in the triangle of
 //! the edge's end and the ends of the two rails, and where these three are on one side of the line,
 //! so is the cut.
@@ -15,13 +18,19 @@ use scx_brep::{Brep, Face};
 use scx_curve::{CurveError, Meeting, Meetings};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO;
+use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
-use crate::geom::{BlendFace, GeomError, Rib};
+use crate::geom::{BlendFace, FaceEnd, GeomError, Rib};
 
-/// Refuses the faces of an open chain, in its order and with a blend of size `size` mm, whose first
-/// end crosses its last between the rails.
+/// Refuses the faces of an open chain with a blend of size `size` mm where a curved cut at one end
+/// crosses another end between the rails.
+///
+/// The ends are told by their kind. `faces` holds the pieces of the roll-ons after all others, and
+/// a face's ends stand along its own edge, so neither says which are the chain's.
 ///
 /// The size that fits is not named here: `geom::passes_over` reads it from the end face that is
 /// carried on, as it does for a rail that never meets that face.
@@ -29,8 +38,8 @@ use crate::geom::{BlendFace, GeomError, Rib};
 /// # Errors
 ///
 /// [`GeomError::EndsCross`], [`GeomError::Exhausted`] and [`GeomError::Stopped`].
-// perf: a box test on an open chain with a curved end face, and a search for where two curves meet
-// only where the boxes of its two ends do
+// perf: a box test for each curved cut against the ends of the chain's faces, and a search for where
+// two curves meet only where the boxes do
 pub(crate) fn check(
     body: &Brep,
     (faces, size): (&[BlendFace], f64),
@@ -38,36 +47,25 @@ pub(crate) fn check(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), GeomError> {
-    let (Some(first), Some(last)) = (faces.first(), faces.last()) else {
-        return Ok(());
+    let ends = || {
+        faces
+            .iter()
+            .flat_map(|face| face.ends.iter().map(move |end| (face, end)))
     };
-    let [[start, _], [_, end]] = [&first.ends, &last.ends];
-    for (own, other) in [(start, end), (end, start)] {
-        for (face, cut) in own.cuts() {
+    for (own, end) in ends() {
+        for (over, cut) in end.cuts() {
             if matches!(
-                body.face(face).map(Face::surface),
+                body.face(over).map(Face::surface),
                 Some(Surface::Plane(_)) | None
             ) {
                 continue;
             }
-            for rib in other.last_ribs() {
-                if !near(cut, rib, tol) {
-                    continue;
-                }
-                let met = match cut
-                    .curve
-                    .meetings(cut.over, &rib.curve, rib.over, tol, budget, stop)
-                {
-                    Ok(met) => met,
-                    Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
-                    Err(CurveError::Stopped) => return Err(GeomError::Stopped),
-                    // a curve the search does not take says nothing of the ends: the blend is built
-                    // and checked as it is without this reading
-                    Err(_) => continue,
-                };
-                if crosses(&met, [cut.over, rib.over]) {
+            let others = ends().filter(|(_, other)| !core::ptr::eq(end, *other));
+            let ribs = others.flat_map(|(_, other)| other.last_ribs());
+            for rib in ribs.chain(joints(faces, cut, tol)) {
+                if cross(cut, rib, tol, budget, stop)? {
                     return Err(GeomError::EndsCross {
-                        edge: first.lead(),
+                        edge: own.lead(),
                         left: 0.0,
                         size,
                         fits: 0.0,
@@ -77,6 +75,84 @@ pub(crate) fn check(
         }
     }
     Ok(())
+}
+
+/// The sections two of `faces` share whose surfaces part there. Where the two lie on one surface
+/// they become one face, and `cut` may run over the section between them.
+fn joints<'a>(faces: &'a [BlendFace], cut: &Rib, tol: f64) -> Vec<&'a Rib> {
+    let sections: Vec<(&BlendFace, &Rib)> = faces
+        .iter()
+        .flat_map(|face| {
+            let ends = face.ends.iter().zip(&face.surface_group);
+            ends.filter_map(move |(end, group)| match end {
+                FaceEnd::Join { rib, .. } | FaceEnd::Seam { rib, .. } if group.is_none() => {
+                    Some((face, rib))
+                }
+                _ => None,
+            })
+        })
+        .collect();
+    let mut out = vec![];
+    for (i, &(face, rib)) in sections.iter().enumerate() {
+        let mut next = sections.iter().skip(i + 1);
+        if next.any(|&(other, shared)| {
+            !core::ptr::eq(face, other) && one_section(rib, shared, tol) && part(face, other, cut)
+        }) {
+            out.push(rib);
+        }
+    }
+    out
+}
+
+/// Whether two ribs are one section: they end at the same two points, in either order.
+fn one_section(a: &Rib, b: &Rib, tol: f64) -> bool {
+    let [[p, q], [r, s]] = [a, b].map(|r| [r.over.min(), r.over.max()].map(|t| r.curve.point(t)));
+    let near = |x: Point3, y: Point3| (x - y).length() <= tol;
+    (near(p, r) && near(q, s)) || (near(p, s) && near(q, r))
+}
+
+/// Whether the surfaces of two faces that meet part from each other about `cut`. Not told of a net
+/// beside a plane or another net, which may hold one another ([`crate::made_merge`]).
+fn part(a: &BlendFace, b: &BlendFace, cut: &Rib) -> bool {
+    match (&a.surface, &b.surface) {
+        (a, b) if a == b => false,
+        (Surface::Plane(_), Surface::Plane(_)) => {
+            let at = cut.curve.enclose_over(cut.over.min(), cut.over.max());
+            let [lo, hi] = [|x: Ivl| x.lo, |x: Ivl| x.hi]
+                .map(|side| Point3::new(side(at.x), side(at.y), side(at.z)));
+            !Extent3d::from_corners(lo, hi).is_some_and(|over| {
+                crate::own_splits::rounding(&over).is_some_and(|near| {
+                    scx_surface::same_surface(&a.surface, &b.surface, &over, near)
+                })
+            })
+        }
+        (Surface::Plane(_) | Surface::Nurbs(_), Surface::Plane(_) | Surface::Nurbs(_)) => false,
+        _ => true,
+    }
+}
+
+/// Whether `cut` crosses `rib` between the ends of both.
+fn cross(
+    cut: &Rib,
+    rib: &Rib,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GeomError> {
+    if !near(cut, rib, tol) {
+        return Ok(false);
+    }
+    match cut
+        .curve
+        .meetings(cut.over, &rib.curve, rib.over, tol, budget, stop)
+    {
+        Ok(met) => Ok(crosses(&met, [cut.over, rib.over])),
+        Err(CurveError::Exhausted(x)) => Err(GeomError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(GeomError::Stopped),
+        // a curve the search does not take says nothing of the ends: the blend is built and checked
+        // as it is without this reading
+        Err(_) => Ok(false),
+    }
 }
 
 /// Whether the boxes of two ribs come within `tol` of each other.

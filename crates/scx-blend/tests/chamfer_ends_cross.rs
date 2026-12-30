@@ -34,11 +34,11 @@ fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
-struct Plate {
+pub(crate) struct Plate {
     long: f64,
-    body: Brep,
-    /// The lower edge at `y = 0`.
-    edge: EdgeId,
+    pub(crate) body: Brep,
+    /// The lower edge at `y = 0`, its parts in order from the cylinder.
+    pub(crate) edges: Vec<EdgeId>,
     /// The arc's cylinder.
     round: FaceId,
 }
@@ -50,45 +50,66 @@ impl Plate {
 
     /// The plate turned about `z` by `degrees`, which moves the cylinder's seam along the arc.
     fn turned(long: f64, degrees: f64) -> Self {
+        Self::parted(long, &[], degrees)
+    }
+
+    /// The plate with its side at `y = 0` parted at each of `at`, turned about `z` by `degrees`.
+    pub(crate) fn parted(long: f64, at: &[f64], degrees: f64) -> Self {
         let (s, c) = (
             fmath::sin(degrees.to_radians()),
             fmath::cos(degrees.to_radians()),
         );
         let q = |x: f64, y: f64| Point2::new(x * c - y * s, x * s + y * c);
-        let corners = [q(0.0, 0.0), q(long, 0.0), q(long, 12.0), q(0.0, 12.0)];
-        let segments = vec![
-            Segment::line(corners[0], corners[1]),
-            Segment::line(corners[1], corners[2]),
-            Segment::line(corners[2], corners[3]),
-            Segment::arc(q(-2.5, 6.0), corners[3], corners[0], Sense::Forward),
-        ];
+        let mut from = q(0.0, 0.0);
+        let mut segments = vec![];
+        for &x in at.iter().chain([&long]) {
+            let to = q(x, 0.0);
+            segments.push(Segment::line(from, to));
+            from = to;
+        }
+        let (right, left) = (q(long, 12.0), q(0.0, 12.0));
+        segments.extend([
+            Segment::line(from, right),
+            Segment::line(right, left),
+            Segment::arc(q(-2.5, 6.0), left, q(0.0, 0.0), Sense::Forward),
+        ]);
         let doc = Document::default();
         let region = Region::new(segments, vec![], doc.resolution()).unwrap();
         let span = Span::new(mm(0.0), mm(30.0));
         let body = extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
             .unwrap()
             .body;
-        let middle = q(0.5 * long, 0.0);
-        let edge = body
+        Self::of(body, long, degrees)
+    }
+
+    /// The plate `body`, turned about `z` by `degrees`.
+    pub(crate) fn of(body: Brep, long: f64, degrees: f64) -> Self {
+        let (s, c) = (
+            fmath::sin(degrees.to_radians()),
+            fmath::cos(degrees.to_radians()),
+        );
+        // the lower edges on the line y = 0, by the place of their middle along it
+        let mut found: Vec<(f64, EdgeId)> = body
             .edges()
-            .find(|e| match e.shape() {
-                EdgeShape::Curve { curve, interval } => {
-                    let p = curve.point(interval.mid());
-                    fmath::hypot(p.x - middle.x, p.y - middle.y) < 1e-9 && p.z.abs() < 1e-9
-                }
-                EdgeShape::Collapsed => false,
+            .filter_map(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return None;
+                };
+                let p = curve.point(interval.mid());
+                let (x, y) = (p.x * c + p.y * s, p.y * c - p.x * s);
+                (y.abs() < 1e-9 && p.z < 1.0 && x < long - 1e-6).then_some((x, e.id()))
             })
-            .unwrap()
-            .id();
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
         let round = body
             .faces()
-            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == R))
             .unwrap()
             .id();
         Self {
             long,
             body,
-            edge,
+            edges: found.into_iter().map(|(_, e)| e).collect(),
             round,
         }
     }
@@ -104,7 +125,7 @@ impl Plate {
     }
 
     /// Where the carried on cylinder first reaches the far side.
-    fn neck(&self) -> f64 {
+    pub(crate) fn neck(&self) -> f64 {
         let x = self.long + 2.5;
         6.0 - (R * R - x * x).sqrt()
     }
@@ -121,7 +142,7 @@ impl Plate {
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let ask = BlendAsk {
-            edges: vec![self.edge],
+            edges: self.edges.clone(),
             size,
             section,
         };
@@ -138,7 +159,7 @@ impl Plate {
     }
 
     /// What the chamfer of `d` takes off, its body a clean solid.
-    fn chamfered(&self, d: f64, proofs: Proofs) -> Result<f64, InsertError> {
+    pub(crate) fn chamfered(&self, d: f64, proofs: Proofs) -> Result<f64, InsertError> {
         let size = Size::Chamfer(Chamfer::Equal(mm(d)));
         self.blended(size, Section::Chord, SurfaceExtension::default(), proofs)
     }
@@ -150,7 +171,7 @@ impl Plate {
     }
 
     #[track_caller]
-    fn holds(&self, d: f64, proofs: Proofs) {
+    pub(crate) fn holds(&self, d: f64, proofs: Proofs) {
         let (long, truth) = (self.long, self.taken(d));
         let got = self
             .chamfered(d, proofs)
@@ -163,13 +184,14 @@ impl Plate {
 
     /// The size a refusal of `got` names: on the edge, for the cylinder it runs over.
     #[track_caller]
-    fn named(&self, d: f64, got: Result<f64, InsertError>) -> f64 {
+    pub(crate) fn named(&self, d: f64, got: Result<f64, InsertError>) -> f64 {
         match got {
             Err(InsertError::Geom {
                 cause: GeomError::PassesOverEndFace { edge, face, fits },
                 ..
             }) => {
-                assert_eq!((edge, face), (self.edge, self.round), "{d}");
+                assert!(self.edges.contains(&edge), "{d}: {edge:?}");
+                assert_eq!(face, self.round, "{d}");
                 fits
             }
             other => panic!("{} long, {d}: {other:?}", self.long),

@@ -91,6 +91,7 @@ mod chamfer_corner;
 mod chamfer_corner_net;
 mod chamfer_end_disc;
 mod chamfer_ends_cross;
+mod chamfer_ends_cross_links;
 mod chamfer_foot_on_lugs;
 mod chamfer_g1_seam;
 mod chamfer_joins_past_a_short_edge;
