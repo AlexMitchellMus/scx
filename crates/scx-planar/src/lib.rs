@@ -159,7 +159,7 @@ pub use general::{
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };
-pub use loop_crossing::{LoopCrossing, loop_crossing};
+pub use loop_crossing::{LoopCrossing, loop_crossing, loop_crossing_wider};
 pub use loop_offset::{LoopOffsetError, offset_loop};
 pub use loose::LooseFault;
 pub use nurbs_segments::{NurbsSegmentsError, nurbs_segments};
