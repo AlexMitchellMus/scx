@@ -3620,18 +3620,25 @@ mod tests {
         // gets its turn, it falls inside the pairs nearly always.
         let before = 4 * k as u64;
         let inside = (0..20_000_u32).any(|i| {
-            let stop = Stop::new();
+            let (stop, begun) = (Stop::new(), std::sync::atomic::AtomicBool::new(false));
             let (got, spent) = std::thread::scope(|s| {
                 s.spawn(|| {
+                    // not before one whole search: a stop set at once would only be heard at the start
+                    while !begun.load(Ordering::Relaxed) {
+                        std::thread::yield_now();
+                    }
                     (0..i).for_each(|_| core::hint::spin_loop());
                     stop.set();
                 });
                 loop {
+                    let late = stop.is_set();
                     let (mut budget, mut at) = (Budget::unlimited(), verts.clone());
                     let got = settled(&mut at, &mut budget, &stop);
                     if got.is_err() {
                         break (got, budget.used());
                     }
+                    assert!(!late, "a stop set before the search was not heard");
+                    begun.store(true, Ordering::Relaxed);
                 }
             });
             matches!(got, Err(OffsetError::Stopped)) && spent > before && spent < before + pairs

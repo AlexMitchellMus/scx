@@ -6813,18 +6813,25 @@ mod tests {
         // set by another thread while the walk is made again and again: whenever that thread gets its
         // turn, it falls inside one nearly always
         let inside = (0..20_000_u32).any(|k| {
-            let stop = Stop::new();
+            let (stop, begun) = (Stop::new(), std::sync::atomic::AtomicBool::new(false));
             let (said, used) = std::thread::scope(|s| {
                 s.spawn(|| {
+                    // not before one whole walk: a stop set at once would only be heard at the start
+                    while !begun.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::thread::yield_now();
+                    }
                     (0..k % 2_000).for_each(|_| core::hint::spin_loop());
                     stop.set();
                 });
                 loop {
+                    let late = stop.is_set();
                     let mut budget = Budget::unlimited();
                     let said = walk(&mut budget, &stop);
                     if said.is_err() {
                         break (said, budget.used());
                     }
+                    assert!(!late, "a stop set before the walk was not heard");
+                    begun.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             });
             matches!(said, Err(InsertError::Stopped)) && used > 0 && used < cost

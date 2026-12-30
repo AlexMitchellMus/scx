@@ -1951,18 +1951,25 @@ mod tests {
         // set by another thread while it is asked again and again: whenever that thread gets its turn,
         // it falls inside one nearly always
         let heard = (0..20_000_u32).any(|i| {
-            let stop = Stop::new();
+            let (stop, begun) = (Stop::new(), std::sync::atomic::AtomicBool::new(false));
             let (got, spent) = std::thread::scope(|s| {
                 s.spawn(|| {
+                    // not before one whole answer: a stop set at once would only be heard at the start
+                    while !begun.load(Ordering::Relaxed) {
+                        std::thread::yield_now();
+                    }
                     (0..i).for_each(|_| core::hint::spin_loop());
                     stop.set();
                 });
                 loop {
+                    let late = stop.is_set();
                     let mut budget = Budget::unlimited();
                     let got = f(&mut budget, &stop);
                     if got.is_err() {
                         break (got, budget.used());
                     }
+                    assert!(!late, "a stop set before the answer was not heard");
+                    begun.store(true, Ordering::Relaxed);
                 }
             });
             matches!(got, Err(OffsetError::Stopped)) && spent > work / 8 && spent < work
