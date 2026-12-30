@@ -311,7 +311,7 @@ struct Rods {
     /// Whether `b`'s wall may stand past `a`'s along `a`'s normal somewhere on what they share, then
     /// behind it. `false` is proved, but for what the stored numbers round ([`Apart::within`]).
     sides: [bool; 2],
-    /// Whether they are cylinders whose axes lean, by more than a rounding.
+    /// Whether they are cylinders whose axes, as stored, are not one direction.
     lean: bool,
     /// Whether their normals run one way.
     toward: bool,
@@ -344,7 +344,7 @@ struct Apart {
     least: f64,
     /// What counts as nothing.
     within: f64,
-    /// Whether they are cylinders whose axes lean, by more than a rounding.
+    /// Whether they are cylinders whose axes, as stored, are not one direction.
     lean: bool,
 }
 
@@ -393,6 +393,11 @@ fn angles(arcs: Arcs, e: Extent1d, slack: f64) -> [f64; 2] {
     [from - slack, to + slack]
 }
 
+/// The ends of `v`, wider by `reach` and rounded outward.
+fn run_on(v: Extent1d, reach: f64) -> [f64; 2] {
+    [(v.min() - reach).next_down(), (v.max() + reach).next_up()]
+}
+
 /// The most the direction from an axis turns between two places no farther apart than `reach`, both at
 /// least `r` from it: `2 asin(x / 2) <= (pi / 2) x`.
 fn swing(reach: f64, r: f64) -> f64 {
@@ -419,29 +424,34 @@ fn parts(d: Vec3<Ivl>, [x, y]: [Vec3; 2]) -> [Ivl; 2] {
 /// thousandth of the height alone.
 ///
 /// What the numbers round is read square to the axes only. An origin far out along its axis moves no
-/// wall.
+/// wall. The axes are taken as stored: a lean of a last place is a real distance far from the frames.
 fn rods_apart([c, w]: [&Cylinder; 2], over: Extent2d, reach: f64) -> Option<Apart> {
     // `v` runs along the axis in the wall's own sense.
     let on = (
         c.frame().origin(),
         c.frame().z().as_vec() * c.sense().sign(),
     );
-    let of = (w.frame().origin(), w.frame().z().as_vec());
+    let own = w.frame().z().as_vec();
+    let own = own * own.dot(on.1).signum();
+    let of = (w.frame().origin(), own);
     let (r, s) = (c.radius().mm(), w.radius().mm());
     let (u, v) = (over.x_interval(), over.y_interval());
     let sector = angles(c.arcs(), u, swing(reach, r));
-    let along = of.1.dot(on.1);
-    let sin = on.1.cross(of.1).length();
-    if sin > 0.5 {
+    let lean = tilt(on.1, own);
+    if lean > 0.5 {
         return None;
     }
     let z = on.1.map(Ivl::from);
+    let along = if lean > 0.0 {
+        own.map(Ivl::from).dot(z)
+    } else {
+        Ivl::from(1.0)
+    };
     let up = (of.0 - on.0).map(Ivl::from).dot(z);
     let (mut out, mut inward) = (f64::NEG_INFINITY, f64::INFINITY);
-    let mut lever = 0.0_f64;
-    for h in [v.min() - reach, v.max() + reach] {
+    for h in run_on(v, reach) {
         // `b`'s axis at that height of `a`'s.
-        let t = (Ivl::from(h) - up) / Ivl::from(along);
+        let t = (Ivl::from(h) - up) / along;
         let across = scx_ssi::analytic::axis_across(on, of, t);
         let far = across.norm().hi;
         if far.is_nan() || far > 2.0 * reach || far > 0.25 * s {
@@ -450,26 +460,21 @@ fn rods_apart([c, w]: [&Cylinder; 2], over: Extent2d, reach: f64) -> Option<Apar
         let e = off_line(across, c.frame(), c.sense());
         out = out.max(most_toward(e, far, sector));
         inward = inward.min(-most_toward(e.map(|x| -x), far, sector) - far * far / s);
-        lever = lever.max(h.abs() + t.mag());
     }
-    let wide = sin + gamma(8);
-    let cos = (1.0 - wide * wide).sqrt();
-    let steep = s * (wide * wide / (cos * (1.0 + cos))) * (1.0 + gamma(16));
+    let cos = (1.0 - lean * lean).sqrt();
+    let steep = s * (lean * lean / (cos * (1.0 + cos))) * (1.0 + gamma(16));
     // Each origin's coordinates as far as they move its wall, a few of their last places, and the
-    // radii's own; a lean that is a rounding itself moves a wall by that over the lever.
+    // radii's own.
     let stored = |(o, z): (Point3, Vec3)| {
         let square = z.map(|x| (1.0 - x * x).max(0.0).sqrt());
         Vec3::new(o.x.abs(), o.y.abs(), o.z.abs()).dot(square)
     };
-    let noise = if sin <= gamma(16) { sin * lever } else { 0.0 };
     let wider = Ivl::difference(s, r);
     Some(Apart {
         out: out + wider.hi + steep,
         least: inward + wider.lo,
-        within: STORED_ROUNDINGS * f64::EPSILON * (stored(on) + stored(of))
-            + gamma(16) * (r + s)
-            + noise,
-        lean: sin > gamma(8),
+        within: STORED_ROUNDINGS * f64::EPSILON * (stored(on) + stored(of)) + gamma(16) * (r + s),
+        lean: lean > 0.0,
     })
 }
 
@@ -532,10 +537,8 @@ fn cones_apart(
         let b = b.y_interval();
         [b.min().min(v.min()), b.max().max(v.max())]
     });
-    let heights = [
-        (v.min() - reach).max(ends[0]),
-        (v.max() + reach).min(ends[1]),
-    ];
+    let [low, high] = run_on(v, reach);
+    let heights = [low.max(ends[0]), high.min(ends[1])];
     let radii = heights.map(|h| Ivl::from(c.radius().mm()) + Ivl::from(k) * Ivl::from(h));
     let narrow = radii[0].lo.min(radii[1].lo);
     if radii.iter().any(|r| r.hi < 0.0) {
@@ -3344,6 +3347,24 @@ mod tests {
                     read.out.max(-read.least) <= 1.01 * off + read.within,
                     "{what}"
                 );
+            }
+        }
+        // Two rods, one also against its frame; 5e-16 is below what a cross product rounds.
+        for d in [0.0, 5e-16, 1e-15, 1.7e-15, 2e-15] {
+            let far = 1e9;
+            let at = [0.0, 0.0, -far];
+            let a = rod(at, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 12.0);
+            let b = rod(at, [d, 0.0, 1.0], [1.0, 0.0, 0.0], 12.0);
+            let back = rod(at, [-d, 0.0, -1.0], [1.0, 0.0, 0.0], 12.0);
+            for (a, b) in [(&a, &b), (&b, &a), (&a, &back)] {
+                let over = window([0.0, 12.0 * TAU], [far, far + 2.0]);
+                let read = rods_apart([a, b], over, 1e-5).unwrap();
+                let what = format!("rods, {d}: {} {}", read.least, read.out);
+                let sides = Rods::of(&read, [Sense::Forward; 2]).sides;
+                assert_eq!((sides, read.lean), ([d > 0.0; 2], d > 0.0), "{what}");
+                let off = far * d;
+                assert!(off <= read.out && off <= -read.least, "{what}");
+                assert!(read.out <= 1.01 * off + read.within, "{what}");
             }
         }
         // A ring has no lever but its own size.

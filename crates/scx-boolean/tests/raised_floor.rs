@@ -594,3 +594,43 @@ fn a_cone_whose_frame_is_far_off_is_said_by_the_side_it_stands_on() {
         left_out(&plate, &tool(lean, 2.0 + dr), said, &what);
     }
 }
+
+/// PF12137 (review 1403S): a rod of 12 through a plate, its frame 1e9 below, put back leaning by a last
+/// place or a few. At the plate that is up to 2e-6 aside, and cut or joined it leaves something out. The
+/// same rod leaves nothing.
+#[test]
+fn a_rod_whose_frame_is_far_off_is_said_by_the_side_it_stands_on() {
+    let doc = Document::default();
+    let far = 1e9;
+    let tool = |lean: f64| {
+        let on = Point3::new(0.0, 0.0, -far);
+        let on = Frame::new(on, Vec3::new(lean, 0.0, 1.0), Vec3::X).unwrap();
+        cylinder(&on, mm(12.0), mm(far + 4.0), &doc).unwrap().body
+    };
+    let corner = Frame::new(Point3::new(-20.0, -20.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let plate = block(&corner, [40.0, 40.0, 2.0].map(mm), &doc)
+        .unwrap()
+        .body;
+    let straight = tool(0.0);
+    let plate = run(
+        &plate,
+        &straight,
+        BooleanOp::Subtract,
+        Proofs::Prove,
+        "plate",
+    );
+    for (lean, said) in [
+        (0.0, [0, 0]),
+        (5e-16, [1, 1]),
+        (1e-15, [1, 1]),
+        (1.7e-15, [1, 1]),
+        (2e-15, [1, 1]),
+    ] {
+        left_out(
+            &plate,
+            &tool(lean),
+            said,
+            &format!("a rod leaning {lean:e}"),
+        );
+    }
+}
