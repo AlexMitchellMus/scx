@@ -478,6 +478,83 @@ fn two_folds_of_a_wall_share_one_resolution() {
     }
 }
 
+/// The body lofted between two sections in the planes of `frames`, whose side goes to y = -10 below and to
+/// 10 above, x running back for `b` in both.
+fn between(frames: [Frame; 2], b: f64) -> Result<Brep, MakeError> {
+    let e = with_back(b);
+    let mut sections = [-10.0, 10.0].map(|y| {
+        let mut sides = section(0.0, y, 0.0, 0, false).segments;
+        let points: Vec<Point2> = ([0.0, 10.0 + e, -e, 10.0].iter().zip(0_u32..))
+            .map(|(&x, i)| Point2::new(x, y * f64::from(i) / 3.0))
+            .collect();
+        sides[0] = Segment::Bezier(Bezier::new(&points).unwrap());
+        Section::new(Frame::WORLD, sides)
+    });
+    for (s, frame) in sections.iter_mut().zip(frames) {
+        s.frame = frame;
+    }
+    let corner = |segment| {
+        let fraction = 0.0;
+        vec![SectionPoint { segment, fraction }; 2]
+    };
+    let how = Loft::new().with_connectors((0..5).map(corner).collect());
+    let doc = Document::default();
+    loft(&sections, &how, &mut PlainCx::new().cx(&doc)).map(|m| m.body)
+}
+
+/// Between sections that are tilted by a hair, places at different shares of the way from the one to the
+/// other lie at one height, and the wall meets itself across its slices: 100 mm to the side a tilt of 1e-7
+/// makes a fold of 9.99e-6 a loop 1.003e-5 wide, one of 5e-7 a loop 1.019e-5 wide and a body the full check
+/// finds faults in. Parallel sections turned alike stay parallel but for rounding.
+#[test]
+fn a_shallow_fold_between_tilted_sections_is_refused() {
+    let built = |got: Result<Brep, MakeError>, what: &str| {
+        let body = got.unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(body.faces().count(), 7, "{what}");
+        let doc = Document::default();
+        let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{what}: {found:?}");
+    };
+    for (aside, b) in [(100.0, 9.99e-6), (5000.0, 9.9e-6)] {
+        for w in [0.0, 1e-7, 5e-7, -5e-7] {
+            let upper = Frame::new(
+                Point3::new(aside, 0.0, 10.0),
+                Vec3::new(0.0, -w, 1.0),
+                Vec3::X,
+            );
+            let got = between([Frame::WORLD, upper.unwrap()], b);
+            let what = format!("{aside} aside, tilted by {w}");
+            if w == 0.0 {
+                built(got, &what);
+            } else {
+                let got = got.map(|b| b.faces().count());
+                assert!(
+                    matches!(
+                        got,
+                        Err(MakeError::Loft(LoftError::Refused(
+                            LoftRefusal::WallsFold { .. }
+                        )))
+                    ),
+                    "{what}: {got:?}"
+                );
+            }
+        }
+    }
+    for (z, x) in [
+        (Vec3::new(1.0, 2.0, 3.0), Vec3::X),
+        (Vec3::new(0.0, -0.5, 0.75_f64.sqrt()), Vec3::X),
+        (Vec3::new(-0.3, 0.1, 0.2), Vec3::Y),
+    ] {
+        for origin in [Point3::ORIGIN, Point3::new(5000.0, -3000.0, 2000.0)] {
+            let lower = Frame::new(origin, z, x).unwrap();
+            let up = *lower.z() * 10.0 + *lower.x() * 30.0;
+            let upper = Frame::new(origin + up, z, x).unwrap();
+            let what = format!("both along {z:?} from {origin:?}");
+            built(between([lower, upper], 9.0e-6), &what);
+        }
+    }
+}
+
 #[test]
 fn a_fold_no_deeper_than_the_resolution_is_built() {
     // At 0 the wall stops at one point and does not run back.

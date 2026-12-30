@@ -30,12 +30,12 @@
 //!
 //! That length is a reading, for the message, and decides nothing.
 //!
-//! **Which folds are let go.** The folds seen in a wall are not refused where every loop of the whole wall
-//! is shown to be no wider than the resolution in space (issue 1477, [`Ruled::shallow`]). The slices lie
-//! at different heights, so the wall can only meet itself inside one: at two places `u1 < u2` of a slice
-//! at `v`, and between them the slice is a loop. Such a loop may begin in one fold and end in another, or
-//! where no sample saw anything, so the wall is read from its one end to its other, with one allowance
-//! for all of it:
+//! **Which folds are let go.** The folds seen in a wall are not refused where every loop of the whole
+//! wall is shown to be no wider than the resolution in space (issue 1477, [`Ruled::shallow`]). This
+//! says nothing of a wall that crosses the one next to it. The slices lie at different heights, so
+//! the wall can only meet itself inside one: at two places `u1 < u2` of a slice at `v`, and between
+//! them the slice is a loop. Such a loop may begin in one fold and end in another, or where no sample
+//! saw anything, so the wall is read from its one end to its other, with one allowance for all of it:
 //!
 //! - A slice has a cusp only where the angle is just half a turn, at the two ends of a fold. `V` is the
 //!   stretch of `v` round those of all the folds seen, a little wider; `g` is the way the slice in its
@@ -54,16 +54,26 @@
 //!   resolution. All of the folds take back no more than one, so a loop through the wall's end is wider
 //!   than the resolution only where the wall next to it comes back by more than that itself.
 //!
+//! The heights are read off the control points, not taken from the sections' frames. A section whose
+//! points lie at heights up to `t` apart, `H` from the other's, lets two slices up to `t / H` apart
+//! meet. Where the lines of the wall are no longer than `L`, the ends of such a loop are up to
+//! `e = L t / H` apart in the one slice ([`apart_in_a_slice`]). In `V` that much more is allowed for each
+//! way. Beside `V` a slice runs one way along both of two directions, the one leant toward `g` by `l`, the
+//! other by `2 l`. So on every step back along `g` it gains `l` times that step along the first, and
+//! gains on every other: it runs back by no more than about `e / l` between two places `e` apart. For
+//! sections in planes just parallel `e` is what rounding leaves. A tilt that can be measured is too much.
+//!
 //! How far a slice runs back is bounded above by its control polygon's own way back, piece by piece (a
 //! curve crosses no plane more often than its polygon), and that a slice runs one way along a direction is
 //! read off the polygon's steps, all in enclosed arithmetic.
 //!
 //! Where any of this is not shown the folds are refused, as before: one that goes on to a corner or
-//! lies close to it, one in a wall closed on itself (which runs no one way), one with a place without
-//! speed, some that are deeper all together, however far apart, some in a wall that bends so much
-//! that no direction serves all along it, some in a wall whose control points turn back on themselves
-//! where a section's do ([`step_turns_back`]: the full check reads any fold of such a net as a flaw,
-//! however shallow), and some in a wall with a rational side (an arc), which this does not read.
+//! lies close to it, one between sections that are not parallel, one in a wall closed on itself
+//! (which runs no one way), one with a place without speed, some that are deeper all together,
+//! however far apart, some in a wall that bends so much that no direction serves all along it, some
+//! in a wall whose control points turn back on themselves where a section's do ([`step_turns_back`]:
+//! the full check reads any fold of such a net as a flaw, however shallow), and some in a wall with a
+//! rational side (an arc), which this does not read.
 //!
 //! **Work.** Every sample and every place a depth is read at charges the budget one unit for each
 //! of the two curves, and polls the stop, before it is read.
@@ -497,7 +507,7 @@ impl Ruled<'_> {
         spend(
             budget,
             stop,
-            (first.points().len() + second.points().len() + first.knot_vector().knots().len())
+            (2 * (first.points().len() + second.points().len()) + first.knot_vector().knots().len())
                 as u64,
         )?;
         if self.curves.iter().any(|c| self.net_turns_back(c)) {
@@ -515,6 +525,9 @@ impl Ruled<'_> {
             return Ok(false);
         };
         let nets = self.curves.map(from_first);
+        let Some(open) = apart_in_a_slice(self.curves, &nets, level) else {
+            return Ok(false);
+        };
         // The narrower `V`, the less of the resolution its width takes; the wider, the more the slices
         // beside it may bend.
         for share in SHARES {
@@ -523,13 +536,19 @@ impl Ruled<'_> {
             if !slices.iter().all(|v| (0.0..1.0).contains(v)) {
                 return Ok(false);
             }
-            let lean = g * (LEAN * share);
+            let lean = LEAN * share;
+            // Twice the way back, for the rounding of the directions, and what it runs aside.
+            let beside = open * Ivl::from(2.0) / Ivl::from(lean) + open * Ivl::from(6.0);
+            if beside.hi > gap {
+                continue;
+            }
             let read = Slices {
                 curves: self.curves,
                 nets: &nets,
                 at: slices,
                 ways: [g.to_array(), h.to_array()],
-                beside: [(lean - h).to_array(), (lean + h).to_array()],
+                beside: [-h, h].map(|h| [lean, 2.0 * lean].map(|l| (g * l + h).to_array())),
+                open,
             };
             if read.loops_within([lo, hi], gap, budget, stop)? {
                 return Ok(true);
@@ -553,7 +572,7 @@ impl Ruled<'_> {
         let parts = ((to - from).max(1.0) * PARTS).min(MOST_PARTS).ceil();
         let part = (to - from) / parts;
         let places = (0..parts as usize).map(|i| from + (i as f64 + 0.5) * part);
-        spend(budget, stop, 4)?;
+        spend(budget, stop, 8)?;
         let back = || {
             let v = f64::midpoint(self.cusp(from)?, self.cusp(to)?);
             let ((p, _, q, _), (x, _, y, _)) = (self.at(from)?, self.at(to)?);
@@ -601,6 +620,47 @@ fn from_first(c: &NurbsCurve<3>) -> Vec<[Ivl; 4]> {
     (c.points().iter())
         .map(|&[x, y, z]| [less(x, a), less(y, b), less(z, c0), Ivl::from(1.0)])
         .collect()
+}
+
+/// How far apart in one slice the two places can be at most where the wall between `curves` meets itself,
+/// `nets` being [`from_first`] of each and `level` about their normal: 0 between sections in planes just
+/// parallel, but for rounding (the [module](self)'s `e`). `None` where they do not lie one above the
+/// other.
+fn apart_in_a_slice(
+    curves: [&NurbsCurve<3>; 2],
+    nets: &[Vec<[Ivl; 4]>; 2],
+    level: Vec3,
+) -> Option<Ivl> {
+    let [[a, b, c], [x, y, z]] = [curves[0].points().first()?, curves[1].points().first()?];
+    let less = |p: f64, o: f64| Ivl::from(p) - Ivl::from(o);
+    let between = [less(*x, *a), less(*y, *b), less(*z, *c)];
+    let long = |v: [Ivl; 3]| {
+        let [x, y, z] = v.map(|x| Ivl::from(x.lo.abs().max(x.hi.abs())));
+        (x * x + y * y + z * z).sqrt().hi
+    };
+    let level = level.to_array();
+    // The lowest and highest point of each section above its first, and the furthest from it.
+    let [(low, high, wide), (low_b, high_b, wide_b)] = [&nets[0], &nets[1]].map(|net| {
+        net.iter().fold(
+            (0.0_f64, 0.0_f64, 0.0_f64),
+            |(lo, hi, wide), &[x, y, z, _]| {
+                let up = dot([x, y, z], level);
+                (lo.min(up.lo), hi.max(up.hi), wide.max(long([x, y, z])))
+            },
+        )
+    });
+    let up = dot(between, level);
+    let above = (up + Ivl::from(low_b) - Ivl::from(high)).lo;
+    let below = (Ivl::from(low) - up - Ivl::from(high_b)).lo;
+    let clear = above.max(below);
+    if clear.is_nan() || clear <= 0.0 {
+        return None;
+    }
+    let uneven = (Ivl::from(high) - Ivl::from(low))
+        .hi
+        .max((Ivl::from(high_b) - Ivl::from(low_b)).hi);
+    let line = Ivl::from(long(between)) + Ivl::from(wide) + Ivl::from(wide_b);
+    Some(line * Ivl::from(uneven) / Ivl::from(clear))
 }
 
 /// Whether every control point the knot span of `c` from `lo` on is made of has the weight 1. (A section
@@ -655,8 +715,10 @@ struct Slices<'a> {
     at: [f64; 2],
     /// The [module](self)'s `g` and `h`.
     ways: [[f64; 3]; 2],
-    /// The directions the slices before `V` and behind it run one way along.
-    beside: [[f64; 3]; 2],
+    /// The two directions the slices before `V` run one way along, and the two for those behind it.
+    beside: [[[f64; 3]; 2]; 2],
+    /// [`apart_in_a_slice`].
+    open: Ivl,
 }
 
 impl Slices<'_> {
@@ -711,7 +773,9 @@ impl Slices<'_> {
             let Some([a, s, t, b]) = self.nets_on(lo, hi) else {
                 return Ok(false);
             };
-            let one_way = |net: &[[Ivl; 3]], way| steps(net, way).all(Ivl::is_positive);
+            let one_way = |net: &[[Ivl; 3]], ways: [[f64; 3]; 2]| {
+                (ways.iter()).all(|&way| steps(net, way).all(Ivl::is_positive))
+            };
             let parted = one_way(&a, before)
                 && one_way(&s, before)
                 && one_way(&t, behind)
@@ -764,9 +828,11 @@ impl Slices<'_> {
         // A slice in `V` goes back along `g`, against `h` and along it each no farther than the one end's
         // slice or the other's does.
         let ([s, t], [[i, j], [k, l]]) = (back, aside);
-        let along = Ivl::from(s.hi.max(t.hi));
-        let across = Ivl::from(i.hi.max(k.hi).min(j.hi.max(l.hi)));
-        Ok((along * along + across * across).sqrt().hi <= gap)
+        let along = Ivl::from(s.hi.max(t.hi)) + self.open;
+        let across = Ivl::from(i.hi.max(k.hi).min(j.hi.max(l.hi))) + self.open;
+        // Its places lie at other heights too, and its one end in another slice.
+        let wide = (along * along + across * across).sqrt() + self.open * Ivl::from(2.0);
+        Ok(wide.hi <= gap)
     }
 
     /// The Bezier control points over `[lo, hi]`, a piece of one knot span of both, of the first
