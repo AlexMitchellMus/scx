@@ -506,18 +506,18 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
     })
 }
 
-/// Whether the turn at `corner` is a mitre of an analytic round and a circle-section net
-/// round on one support (blend-corners5 slice 2; a curved one, row `PF1631`: the end round of
-/// a cone rib beside its root torus on a frustum): a D boss's base where the line's
-/// round is a cylinder and the far wall's (an ellipse's or a spline's extrusion) a net. The
-/// pin's `calc_nx2_vert_fillet_x_fillet` meets the two faces whatever they are; where their
-/// side rails leave at one point [`net_mitre`] meets them, the net first and the analytic
-/// round on its own surface, as it meets a net and an analytic chamfer (#19691); where they
-/// leave apart, [`net_side_turn`] (the pin's `FilletXSideFace`: the box in a torus, an
-/// upright round beside a torus round, row `PF1144`). So too where that support runs on
-/// smoothly from the one round's face into the other's at the turn (row `PF7802`, pin #37495:
-/// a flat top running on into a round just where the wall below turns), as two nets there
-/// ([`closes`]), where the rib is the line on both rounds ([`slight`]).
+/// Whether the turn at `corner` is a mitre of an analytic round and a constant-radius net
+/// round (circle or smooth section) on one support (blend-corners5 slice 2; a curved one, row
+/// `PF1631`: the end round of a cone rib beside its root torus on a frustum): a D boss's base
+/// where the line's round is a cylinder and the far wall's (an ellipse's or a spline's
+/// extrusion) a net. The pin's `calc_nx2_vert_fillet_x_fillet` meets the two faces whatever
+/// they are; where their side rails leave at one point [`net_mitre`] meets them, the net
+/// first and the analytic round on its own surface, as it meets a net and an analytic chamfer
+/// (#19691); where they leave apart, [`net_side_turn`] (the pin's `FilletXSideFace`: the box
+/// in a torus, an upright round beside a torus round, row `PF1144`). So too where that support
+/// runs on smoothly from the one round's face into the other's at the turn (row `PF7802`, pin
+/// #37495: a flat top running on into a round just where the wall below turns), as two nets
+/// there ([`closes`]), where the rib is the line on both rounds ([`slight`]).
 pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let Some(s) = sides(body, plan, corner) else {
         return false;
@@ -529,9 +529,12 @@ pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> boo
         _ => return false,
     };
     (s.shared[0] == s.shared[1] || (s.close && corner.slight()))
-        && net
-            .and_then(|e| run_of(plan, *e))
-            .is_some_and(|r| r.blend().section() == Section::Circle)
+        && net.and_then(|e| run_of(plan, *e)).is_some_and(|r| {
+            matches!(
+                r.blend().section(),
+                Section::Circle | Section::Smooth { .. }
+            )
+        })
 }
 
 /// The surface the general intersector reads for a net face (its net, which the face
@@ -1932,7 +1935,7 @@ fn side_edge_at(body: &Brep, v: VertexId, [f, g]: [FaceId; 2]) -> Option<(Curve,
 }
 
 /// Whether one of the faces at `a` and `b` is a cylinder or torus round and the other a
-/// circle-section net round ([`mixed_round_turn`]'s pair).
+/// net round (circle or smooth section; [`mixed_round_turn`]'s pair).
 pub(crate) fn round_and_net(all: &[Vec<BlendFace>], [a, b]: [At; 2]) -> Result<bool, CornerError> {
     let round = |f: &BlendFace| {
         matches!(
@@ -1944,7 +1947,10 @@ pub(crate) fn round_and_net(all: &[Vec<BlendFace>], [a, b]: [At; 2]) -> Result<b
         f.exact.is_none()
             && matches!(&f.surface, Surface::Procedural(p) if matches!(
                 p.definition(),
-                Definition::Blend(b) if b.base().blend().section() == Section::Circle
+                Definition::Blend(b) if matches!(
+                    b.base().blend().section(),
+                    Section::Circle | Section::Smooth { .. }
+                )
             ))
     };
     let (fa, fb) = (face(all, a)?, face(all, b)?);
