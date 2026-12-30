@@ -64,7 +64,15 @@ impl Motion {
             return Some(false);
         }
         let zone = res.zone().mm();
-        let digit = |x: f64| x.abs().next_up() - x.abs();
+        // The largest number has none above it: its last digit is the one to the number below.
+        let digit = |x: f64| {
+            let (x, up) = (x.abs(), x.abs().next_up());
+            if up.is_finite() {
+                up - x
+            } else {
+                x - x.next_down()
+            }
+        };
         let stored = [t.x, t.y, t.z].into_iter().zip(share);
         let let_off = stored.fold(gamma(4) * zone, |sum, (x, by)| sum + digit(x) * by);
         let least = Expansion::of((zone - let_off).max(0.0));

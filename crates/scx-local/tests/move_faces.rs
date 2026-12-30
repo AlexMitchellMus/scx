@@ -2250,3 +2250,30 @@ fn a_slide_of_any_length_is_no_step() {
     let made = mv(&cube.body, &[cube.faces.top], by).unwrap();
     assert!(!made.changes.is_empty());
 }
+
+/// The same beside the largest slide there is, straight in the surface or a hair off it: a step under the
+/// resolution does not count, one over it does.
+#[test]
+fn a_step_beside_the_largest_slide_counts_from_the_resolution() {
+    use scx_surface::{Cylinder, Plane};
+    let res = doc().resolution();
+    for lean in [0.0, 1e-320] {
+        let f = Frame::new(Point3::ORIGIN, Vec3::new(lean, 0.0, 1.0), Vec3::Y).unwrap();
+        assert_eq!(f.z().as_vec().x > 0.0, lean > 0.0);
+        let plane = Surface::Plane(Plane::new(f));
+        let hole = Surface::Cylinder(Cylinder::new(f, mm(2.0), Sense::Forward).unwrap());
+        for most in [f64::MAX, f64::MAX.next_down()] {
+            for slide in [most, -most] {
+                for (step, counts) in [(1e-6, false), (9.9e-6, false), (1.1e-5, true)] {
+                    for step in [step, -step] {
+                        let over = Motion::Translate(Vec3::new(slide, 0.0, step));
+                        let along = Motion::Translate(Vec3::new(step, 0.0, slide));
+                        let what = format!("{lean} {slide} {step}");
+                        assert_eq!(over.steps_off(&plane, res), Some(counts), "{what}");
+                        assert_eq!(along.steps_off(&hole, res), Some(counts), "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
