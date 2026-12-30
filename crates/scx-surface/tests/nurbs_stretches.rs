@@ -576,3 +576,59 @@ fn a_touch_on_the_joint_of_two_smooth_quarters_is_one_point() {
         }
     }
 }
+
+/// A wall flat for a way under the line, along the joint of its two smooth halves, and falling off at both
+/// ends: the line lies on it all along the flat, however short, and is told so, not as one touch (the
+/// review of row PF12600). Beside it the same wall round under the line, which it touches at a point.
+#[test]
+fn a_line_on_a_flat_way_along_a_joint_overlaps_it_there() {
+    let long = 10.0;
+    for f in frames() {
+        for a in [0.01, 0.2, 1.0, 2.0, 4.0] {
+            let inner = 0.5 * (long + a);
+            // z = -max(0, |y| - a)^2 / 20
+            let drop = -(long - a) * (long - a) / 20.0;
+            let side = [
+                (-long, drop),
+                (-inner, 0.0),
+                (0.0, 0.0),
+                (inner, 0.0),
+                (long, drop),
+            ];
+            let points: Vec<[f64; 3]> = [-2.0, -1.0, 0.0, 1.0, 2.0]
+                .iter()
+                .flat_map(|&x| side.map(|(y, z)| [x, y, z]))
+                .collect();
+            let u = KnotVector::new(2, vec![-2.0, -2.0, -2.0, 0.0, 0.0, 2.0, 2.0, 2.0]).unwrap();
+            let v = KnotVector::new(2, vec![-long, -long, -long, -a, a, long, long, long]).unwrap();
+            let wall = NurbsSurface::new(u, v, net(&f, 5, 5, &points), None).unwrap();
+            let over = Extent2d::from_bounds(-2.0, -long, 2.0, long).unwrap();
+            for way in [1.0, -1.0] {
+                let line = Line::new(at(&f, [0.0; 3]), f.y().as_vec() * way).unwrap();
+                let (hits, _) = intersect_curve_ranged(
+                    &Curve::Line(line),
+                    &Extent1d::new(-8.0, 8.0).unwrap(),
+                    &Surface::Nurbs(Arc::new(wall.clone())),
+                    &over,
+                    Resolution::new(Length::from_mm(TOL)).unwrap(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                let [CurveSurfaceHit::Overlap { t }] = hits[..] else {
+                    panic!("flat to {a}, {way}: {hits:?}");
+                };
+                // off the wall by the tolerance at sqrt(20 TOL) past the flat
+                let past = (20.0 * TOL).sqrt() + 1e-4;
+                assert!(
+                    t.min() <= -a + 1e-9 && t.min() >= -a - past,
+                    "{a} {way}: {t:?}"
+                );
+                assert!(
+                    t.max() >= a - 1e-9 && t.max() <= a + past,
+                    "{a} {way}: {t:?}"
+                );
+            }
+        }
+    }
+}
