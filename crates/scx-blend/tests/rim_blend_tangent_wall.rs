@@ -29,6 +29,7 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Scope, Undecided, Why};
 use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
@@ -587,10 +588,11 @@ fn a_rim_blend_on_nets_is_cut_off_by_a_round_boss() {
     }
 }
 
-/// What a chamfer `s` on the rim of radius `a` takes off in front of a wall `from` off the hole's
+/// What a blend of `s` on the rim of radius `a` takes off in front of a wall `from` off the hole's
 /// axis at the floor, `lean` nearer for each unit down: level by level, the ring between the hole
-/// and the chamfer less its parts past the wall. The midpoint rule on 200000 levels.
-fn taken_under_leaning(a: f64, s: f64, from: f64, lean: f64) -> f64 {
+/// and the blend less its parts past the wall. The midpoint rule on 200000 levels, each `s t^2`
+/// down (the root of the round's section at the floor).
+fn taken_under(a: f64, (rounded, s): (bool, f64), from: f64, lean: f64) -> f64 {
     // a disc of radius `r` this side of a line `w` off its centre
     let disc = |r: f64, w: f64| {
         let whole = PI * r * r;
@@ -600,14 +602,50 @@ fn taken_under_leaning(a: f64, s: f64, from: f64, lean: f64) -> f64 {
         whole - (r * r * fmath::acos(w / r) - w * (r * r - w * w).sqrt())
     };
     let n = 200_000_u32;
-    let step = s / f64::from(n);
     (0..n)
         .map(|i| {
-            let down = (f64::from(i) + 0.5) * step;
+            let t = (f64::from(i) + 0.5) / f64::from(n);
+            let down = s * t * t;
             let w = from - lean * down;
-            (disc(a + s - down, w) - disc(a, w)) * step
+            let out = if rounded {
+                a + s - (s * s - (s - down) * (s - down)).max(0.0).sqrt()
+            } else {
+                a + s - down
+            };
+            (disc(out, w) - disc(a, w)) * 2.0 * s * t / f64::from(n)
         })
         .sum()
+}
+
+/// A plate and a wall on it whose foot is the line y = 20 and whose front goes back by `lean` for each
+/// unit up, 8 high.
+fn leaning_step(lean: f64) -> Brep {
+    let side = [
+        [0.0, -10.0],
+        [40.0, -10.0],
+        [40.0, 8.0],
+        [20.0 + 8.0 * lean, 8.0],
+        [20.0, 0.0],
+        [0.0, 0.0],
+    ];
+    let across = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    extrude_in(&across, polygon(&side), vec![], 0.0, 40.0)
+}
+
+/// Whether the round on the rim of `b` is refused on nets, with exact and with sampled proofs, for
+/// its room at the wall.
+fn round_is_refused(at: &str, b: &Brep, rim: impl Fn(Point3) -> bool, size: f64) {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let made = blended_on_nets(b, &rim, (true, size), proofs);
+        let e = made.map(|_| ()).unwrap_err();
+        let named = matches!(
+            e,
+            InsertError::FaceClosesToPoint { .. }
+                | InsertError::Unrolled { .. }
+                | InsertError::TooLarge { .. }
+        );
+        assert!(named, "{at}, {proofs:?}: {e:?}");
+    }
 }
 
 /// A wall that leans over the hole, and one that leans away from it: this one, carried on through
@@ -631,7 +669,7 @@ fn a_rim_chamfer_on_nets_is_cut_off_by_a_leaning_wall() {
         let across = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         let with_wall = extrude_in(&across, polygon(&side), vec![], 0.0, 40.0);
         let b = cut(&with_wall, &hole([20.0, 14.0], [0.6, 0.31]));
-        let want = taken_under_leaning(5.0, 3.0, 6.0, lean);
+        let want = taken_under(5.0, (false, 3.0), 6.0, lean);
         let rim = on_circle([20.0, 14.0], 5.0);
         let (at, more) = (format!("top {top}"), usize::from(lean > 0.0));
         nets_leave_with(more, &at, &b, rim, (false, 3.0), (want, 1e-4));
@@ -646,31 +684,115 @@ fn a_rim_chamfer_on_nets_is_cut_off_by_a_leaning_wall() {
 #[test]
 fn a_rim_round_on_nets_over_a_wall_that_comes_back_under_it_is_refused() {
     for (lean, size) in [(0.003, 3.0), (0.01, 1.0), (0.03, 0.5)] {
-        let side = [
-            [0.0, -10.0],
-            [40.0, -10.0],
-            [40.0, 8.0],
-            [20.0 + 8.0 * lean, 8.0],
-            [20.0, 0.0],
-            [0.0, 0.0],
-        ];
-        let across = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
-        let with_wall = extrude_in(&across, polygon(&side), vec![], 0.0, 40.0);
+        let with_wall = leaning_step(lean);
         let rim = || on_circle([20.0, 15.0], 5.0);
         for a in [SEAM_ANGLE, 0.5 * PI, 1.9] {
             let b = cut(
                 &with_wall,
                 &hole([20.0, 15.0], [fmath::cos(a), fmath::sin(a)]),
             );
+            round_is_refused(&format!("lean {lean}, seam {a}"), &b, rim(), size);
             for proofs in [Proofs::Prove, Proofs::Sample] {
-                let made = blended_on_nets(&b, rim(), (true, size), proofs);
-                let e = made.map(|_| ()).unwrap_err();
-                let named = matches!(
-                    e,
-                    InsertError::FaceClosesToPoint { .. } | InsertError::Unrolled { .. }
-                );
-                assert!(named, "lean {lean}, seam {a}: {e:?}");
                 blended_on_nets(&b, rim(), (false, size), proofs).unwrap();
+            }
+        }
+    }
+}
+
+/// A rim of radius 4 blended by 1.5, `gap` off the foot of a wall that leans away by `lean`: carried on
+/// down it is `gap - lean d` off the hole at the depth `d`, so it comes back under the rim inside the
+/// blend where `gap` is less than `1.5 lean`. The round is refused there and built elsewhere, the
+/// chamfer always built, with the volume of the levels ([`taken_under`]).
+#[test]
+fn a_rim_blend_on_nets_beside_a_leaning_wall_goes_by_whether_the_wall_comes_back() {
+    for (lean, gap) in [
+        (0.0, 0.0),
+        (0.02, 0.0),
+        (0.02, 0.02),
+        (0.02, 0.032),
+        (0.025, 0.04),
+    ] {
+        let at = [18.0, 16.0 - gap];
+        let tool = frame([at[0], at[1], -5.0], [0.0, 0.0, 1.0], [0.8, 0.6, 0.0]);
+        let tool = with_cx(|cx| {
+            scx_make::cylinder(&tool, mm(4.0), mm(5.0), cx)
+                .unwrap()
+                .body
+        });
+        let b = cut(&leaning_step(lean), &tool);
+        for rounded in [true, false] {
+            let name = format!("lean {lean}, gap {gap}, round {rounded}");
+            let blend = (rounded, 1.5);
+            if rounded && gap < 1.5 * lean {
+                round_is_refused(&name, &b, on_circle(at, 4.0), 1.5);
+                continue;
+            }
+            let want = taken_under(4.0, blend, 4.0 + gap, lean);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let made = blended_on_nets(&b, on_circle(at, 4.0), blend, proofs);
+                let (nets, made) = made.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                let found =
+                    unpromoted(proofs, |cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+                assert!(found.list.is_empty(), "{name}: {found:?}");
+                let took = vol(&nets) - vol(&made);
+                assert!(
+                    (took - want).abs() < 1e-4,
+                    "{name}: took {took}, not {want}"
+                );
+            }
+        }
+    }
+}
+
+/// The hole's side with a line drawn on it where a wall that leans away comes back under the rim: the
+/// line on which the wall itself would end, and one across the hole above that and above the round's
+/// contact. The wall would then end on an old line, or on a face the rim is no edge of. The round is
+/// refused as without the line: with the second it was built, and left undecided by the full check.
+/// Where the wall stays clear of the hole down to the round's contact the line changes nothing.
+#[test]
+fn a_line_drawn_on_the_holes_side_does_not_hide_a_wall_that_comes_back() {
+    let size = 2.0;
+    let level = || {
+        Surface::Plane(scx_surface::Plane::new(frame(
+            [0.0, 0.0, -0.5],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        )))
+    };
+    let front = |b: &Brep| {
+        let leans = |s: &Surface| match s {
+            Surface::Plane(p) => p.frame().z().y.abs() > 0.9 && p.frame().z().z.abs() > 1e-3,
+            _ => false,
+        };
+        let front = b.faces().find(|f| leans(f.surface())).unwrap();
+        front.surface().clone()
+    };
+    for (lean, gap, own) in [(0.03, 0.03, true), (0.03, 0.03, false), (0.02, 0.05, false)] {
+        let name = format!("lean {lean}, gap {gap}, the wall's own line {own}");
+        let at = [20.0, 15.0 - gap];
+        let b = cut(&leaning_step(lean), &hole(at, [0.6, 0.31]));
+        let by = if own { front(&b) } else { level() };
+        let faces: Vec<FaceId> = (b.faces())
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        let tools = [scx_boolean::Tool::Surface(&by)];
+        let drawn = with_cx(|cx| scx_boolean::split_faces(&b, &faces, &tools, cx).unwrap());
+        assert!(drawn.body.faces().len() > b.faces().len(), "{name}");
+        let want = taken_under(5.0, (true, size), 5.0 + gap, lean);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let made = blended_on_nets(&drawn.body, on_circle(at, 5.0), (true, size), proofs);
+            if gap < size * lean {
+                let kind = made.map(|_| ()).unwrap_err().kind();
+                let refused = matches!(kind, ErrorKind::Refused | ErrorKind::Unsupported);
+                assert!(refused, "{name}, {proofs:?}: {kind:?}");
+            } else {
+                let (nets, made) = made.unwrap_or_else(|e| panic!("{name}, {proofs:?}: {e:?}"));
+                let took = vol(&nets) - vol(&made);
+                assert!(
+                    (took - want).abs() < 1e-4,
+                    "{name}: took {took}, not {want}"
+                );
             }
         }
     }

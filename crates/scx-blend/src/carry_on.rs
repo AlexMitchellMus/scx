@@ -2981,9 +2981,11 @@ fn build(
 /// has no other operand).
 pub(crate) fn own(mut c: Changes, made: &[MadeFace]) -> Changes {
     c.map_operand_origins(|_, _| Vec::new());
+    let of: std::collections::BTreeMap<_, _> =
+        made.iter().rev().map(|m| (m.face, m.edge)).collect();
     for (f, os) in &mut c.faces.created {
-        if let Some(m) = made.iter().find(|m| m.face == *f) {
-            *os = Origins::new(vec![Origin::Edge(m.edge)]);
+        if let Some(e) = of.get(f) {
+            *os = Origins::new(vec![Origin::Edge(*e)]);
         }
     }
     c

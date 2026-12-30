@@ -387,7 +387,11 @@ fn caps_left(changes: Option<&Changes>, tools: &[Tool]) -> bool {
         })
         .collect();
     let left = |os: &scx_brep::Origins| caps.iter().any(|c| os.contains(*c));
-    changes.is_some_and(|c| c.faces.created.iter().any(|(_, os)| left(os)))
+    changes.is_some_and(|c| {
+        c.faces.created.iter().any(|(_, os)| left(os))
+            // (a piece of a cap taken into a face beside it is left too)
+            || (c.faces.merged.iter()).any(|m| m.taken.iter().any(|o| caps.contains(o)))
+    })
 }
 
 /// The region `W` of `planned`'s one edge (the module docs), its centres folding back at the

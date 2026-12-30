@@ -69,6 +69,7 @@
 //! cut into the segments of its spans.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 
 use scx_bodyq::{BodyqError, closest_to_point};
 use scx_boolean::BooleanOp;
@@ -2881,20 +2882,36 @@ pub(crate) struct Pick {
 /// own size, t2's 1218zz91). `None` for an edge asked twice or a size that is not finite and
 /// above zero.
 pub(crate) fn picks(asks: &[BlendAsk]) -> Option<Vec<Pick>> {
+    let Ok(each) = picks_by(asks, |_| Ok::<(), Infallible>(()));
+    each
+}
+
+/// [`picks`], `pay` told of each ask and each edge before it is read.
+///
+/// # Errors
+///
+/// The first `pay` gives.
+pub(crate) fn picks_by<E>(
+    asks: &[BlendAsk],
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<Vec<Pick>>, E> {
     let mut each: Vec<Pick> = Vec::new();
+    let mut seen = BTreeSet::new();
     for (ask, a) in asks.iter().enumerate() {
+        pay(1)?;
         let reach = a.size.scale().mm();
         if !(reach.is_finite() && reach > 0.0) {
-            return None;
+            return Ok(None);
         }
         for &edge in &a.edges {
-            if each.iter().any(|p| p.edge == edge) {
-                return None;
+            pay(1)?;
+            if !seen.insert(edge) {
+                return Ok(None);
             }
             each.push(Pick { edge, ask, reach });
         }
     }
-    Some(each)
+    Ok(Some(each))
 }
 
 /// The vertex of `body` at `p`, within `tol`: the nearest.
@@ -2925,9 +2942,15 @@ pub(crate) fn carried(
     tolerance: f64,
 ) -> Option<(Vec<BlendAsk>, BlendOptions)> {
     // an edge's images: a pick's edges found again, else what the edit kept of it
+    let mut picked: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    let mut of_ask: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (j, p) in each.iter().enumerate() {
+        picked.entry(p.edge).or_insert(j);
+        of_ask.entry(p.ask).or_default().push(j);
+    }
     let images = |old: EdgeId| -> Vec<EdgeId> {
-        match each.iter().position(|p| p.edge == old) {
-            Some(j) => found.get(j).cloned().unwrap_or_default(),
+        match picked.get(&old) {
+            Some(&j) => found.get(j).cloned().unwrap_or_default(),
             None => before
                 .edges
                 .kept(old)
@@ -2940,19 +2963,11 @@ pub(crate) fn carried(
         vertex_near(without, body.vertex(old)?.point(), tolerance)
     };
     let mut out = Vec::with_capacity(asks.len());
-    let mut taken: Vec<EdgeId> = Vec::new();
+    let mut taken: BTreeSet<EdgeId> = BTreeSet::new();
     for (i, a) in asks.iter().enumerate() {
         let mut edges = Vec::new();
-        for (j, p) in each.iter().enumerate() {
-            if p.ask != i {
-                continue;
-            }
-            for &e in found.get(j)? {
-                if !taken.contains(&e) {
-                    taken.push(e);
-                    edges.push(e);
-                }
-            }
+        for &j in of_ask.get(&i).into_iter().flatten() {
+            edges.extend(found.get(j)?.iter().copied().filter(|e| taken.insert(*e)));
         }
         let size = match &a.size {
             Size::Chamfer(c) => Size::Chamfer(c.with_along(|along| {
@@ -3103,15 +3118,33 @@ fn given_back(
 
 /// The faces `made`, as they are in `body` after `changes`.
 pub(crate) fn followed(made: &[MadeFace], changes: &Changes, body: &Brep) -> Vec<MadeFace> {
+    let Ok(out) = followed_by(made, changes, body, |_| Ok::<(), Infallible>(()));
+    out
+}
+
+/// [`followed`], `pay` told of each record and each face before it is read.
+///
+/// # Errors
+///
+/// The first `pay` gives.
+pub(crate) fn followed_by<E>(
+    made: &[MadeFace],
+    changes: &Changes,
+    body: &Brep,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<MadeFace>, E> {
+    let kept = changes.faces.kept_index(&mut pay)?;
     let mut out = Vec::new();
     for m in made {
-        for face in changes.faces.kept(m.face) {
+        pay(1)?;
+        for face in kept.of(m.face) {
+            pay(1)?;
             if body.face(face).is_some() {
                 out.push(MadeFace { face, ..m.clone() });
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Whether the face `f` of `body` lies on the face `on` of `other`: the middle of every edge of
@@ -3152,24 +3185,55 @@ fn lies_on(
 
 /// The faces `made` of a Boolean's tool, as they are in its result `body` after `changes`.
 pub(crate) fn joined_on(made: &[MadeFace], changes: &Changes, body: &Brep) -> Vec<MadeFace> {
+    let Ok(out) = joined_by(made, changes, body, |_| Ok::<(), Infallible>(()));
+    out
+}
+
+/// [`joined_on`], `pay` told of each origin and each face before it is read.
+///
+/// # Errors
+///
+/// The first `pay` gives.
+pub(crate) fn joined_by<E>(
+    made: &[MadeFace],
+    changes: &Changes,
+    body: &Brep,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<MadeFace>, E> {
     let tool = Operand::from_raw(1);
+    let mut to: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    let mut goes = |from: &Origin, f: FaceId| {
+        if let Origin::Operand(k, Entity::Face(of)) = from
+            && *k == tool
+        {
+            to.entry(*of).or_default().push(f);
+        }
+    };
+    let c = &changes.faces;
+    for (f, origins) in &c.created {
+        for from in origins {
+            pay(1)?;
+            goes(from, *f);
+        }
+    }
+    for m in &c.merged {
+        pay(1)?;
+        for from in &m.taken {
+            pay(1)?;
+            goes(from, m.survivor);
+        }
+    }
     let mut out = Vec::new();
     for m in made {
-        let from = Origin::Operand(tool, Entity::Face(m.face));
-        let c = &changes.faces;
-        let created = c.created.iter().filter(|(_, os)| os.contains(from));
-        let merged = c.merged.iter().filter(|x| x.taken.contains(&from));
-        let faces: Vec<FaceId> = created
-            .map(|(f, _)| *f)
-            .chain(merged.map(|x| x.survivor))
-            .collect();
-        for face in faces {
+        pay(1)?;
+        for &face in to.get(&m.face).into_iter().flatten() {
+            pay(1)?;
             if body.face(face).is_some() {
                 out.push(MadeFace { face, ..m.clone() });
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// A pick's cut across its edge, where its edge is straight between planes ([`wedge`]) and
