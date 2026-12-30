@@ -6966,6 +6966,15 @@ fn crosses_rows(rules: &Rules, s: &Points, scale: (f64, f64), y0: f64, y1: f64) 
     })
 }
 
+/// The longest a cone may be, in radii of its rim, for its rows to shrink toward its apex
+/// ([`cylinder_rows`]). On a longer one the circles are narrower than the seam's segments far up
+/// the cone, and rows as fine as the circles only have the seam cut again and again: it keeps
+/// evenly spaced ones.
+const NEEDLE: f64 = 45.0;
+
+/// The nearest a shrinking row lies to a cone's apex, as a share of the row spacing at its rim.
+const NEAREST: f64 = 0.125;
+
 /// A cylinder face's rows: about isometric, each row's step the angle the chord allows (a
 /// triangle between staggered rows spans at most that), one row spacing the same length.
 ///
@@ -6994,6 +7003,7 @@ fn cylinder_rows(
         && slope != 0.0
         && s.shape.is_some()
         && s.pole.contains(&true)
+        && slope.abs() * NEEDLE >= 1.0
         && let Some(e) = rules.edge
     {
         let rho = widest(rules, (lo.y, hi.y));
@@ -7029,13 +7039,16 @@ fn cylinder_rows(
         // angular step reaches its limit, shrink the row spacing in the same
         // ratio, so triangles stay well proportioned right up to the fan.
         // Leave the same clearance to the fan's ring as to a boundary in
-        // place().
+        // place(). Shaping cuts the seam near the apex, and the face is laid
+        // again: rows that followed the cuts all the way would be crossed by
+        // more of them, round after round.
         let bottom = (r0 + slope * lo.y).abs() < (r0 + slope * hi.y).abs();
         let apex = if bottom { lo.y } else { hi.y };
         let ring = ruling_nodes(s, lo, hi)
             .into_iter()
             .map(|v| (v - apex).abs())
-            .fold(step, f64::min);
+            .fold(step, f64::min)
+            .max(NEAREST * step);
         let width = wide * rho;
         let mut distance = hi.y - lo.y - step;
         let rows = core::iter::from_fn(move || {

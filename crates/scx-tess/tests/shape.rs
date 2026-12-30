@@ -436,6 +436,39 @@ fn check_slender_cone(frame: Frame, reversed: bool, budget: impl Fn() -> Budget)
     }
 }
 
+/// Shaping cuts a thin cone's seam near its apex round after round. Its rows do not follow the
+/// cuts there: 17,000 triangles came of it on the shorter cone, in place of under 2,000.
+#[test]
+fn a_thin_cones_rows_do_not_follow_its_seam_to_the_apex() {
+    use scx_num::cert::Proofs;
+    use scx_testkit::bodies::made::cone;
+
+    let d = Document::default();
+    for height in [30.0, 100.0] {
+        let body = cone(&at(), [mm(1.0), mm(0.0)], mm(height), &d)
+            .unwrap()
+            .body;
+        let spec = shaped(0.2, MESH_MIN_ANGLE)
+            .with_edge_length(mm(1.0))
+            .unwrap();
+        let mut budget = Budget::new(1_000_000);
+        let (plan, stats) =
+            scx_tess::display_plan(&body, &spec, Proofs::Sample, &mut budget, &Stop::new())
+                .unwrap_or_else(|e| panic!("{height}: {e:?}"));
+        assert!(
+            plan.is_whole() && stats.over_chord.is_empty(),
+            "{height}: {stats:?}"
+        );
+        let mesh = plan.mesh();
+        closed_within(&body, mesh, 0.2, -1.0);
+        assert!(
+            mesh.triangles.len() < 6_000,
+            "{height}: {}",
+            mesh.triangles.len()
+        );
+    }
+}
+
 /// The longest side of a flat face's triangle, and how many triangles the flat faces have.
 fn flat_sides(body: &Brep, mesh: &Mesh) -> (f64, usize) {
     let (mut longest, mut count) = (0.0_f64, 0);
