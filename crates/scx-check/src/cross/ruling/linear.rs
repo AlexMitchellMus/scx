@@ -1,6 +1,26 @@
 // Written for solidcorex. Apache-2.0.
 //! Certify an exact polynomial ruled surface against a cylinder. Test the
 //! radial defect on its trim with Bernstein coefficients.
+//!
+//! **The proof.** Write `O` and `Z` for the cylinder's origin and axis and `R` for its radial
+//! width (`radial_width`): a point `P` is on the whole cylinder only if `|(P-O) x Z| = R`. The
+//! cylinder's own trim is never read, so what holds here holds for any part of it.
+//!
+//! *A shared edge along the net* (`Ruler`). The strip is `A(t) + s D(t)`, and `A` is the net's
+//! column whose controls and knots are the edge's own, so `A(t)` is a point of the edge. The
+//! squared width `F(s)` of a ruling has `F(0) - R^2 = m`, the edge's own defect, bounded by the
+//! Bernstein coefficients of `|(A-O) x Z|^2`. At a common point `F(s) = R^2`, and by the mean value
+//! theorem `|s| <= |m| / |F'|`, with `F'` enclosed over the part of every ruling the face has,
+//! `s = 0` included. The point is then at most `|s| |D|` from the edge's curve. Where the face
+//! runs on past the edge's end, the way back to the end is added, by the curve's greatest speed.
+//! No span clears where `F'` may be zero, as it is on a ruling that reaches the middle of its chord.
+//!
+//! *No shared edge* (`disjoint`). Each point of a span is in the hull of its poles. All of them
+//! inside the disk of radius `R`, or all beyond one line that supports it, keep the span off the
+//! cylinder: strictly, so two faces that touch are never cleared.
+//!
+//! A net whose rulings run along U is `trace_strip`'s. All of it is in interval arithmetic, and a
+//! span that shows nothing leaves the pair to the search.
 use super::controls::{X, choose, hull, iv, stencil, vec};
 use scx_brep::{EdgeShape, Face};
 use scx_curve::Curve;
@@ -329,3 +349,6 @@ fn disjoint(c: Face<'_>, f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Optio
     }
     Some(())
 }
+
+#[cfg(test)]
+mod tests;

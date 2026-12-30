@@ -3357,6 +3357,8 @@ fn pair<'n, 'b: 'n>(
     // for less (a block's twin took twice its work with both). Reading a net's heights costs a
     // product a control point, once a face.
     let plane = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
+    // A cylinder and a ruled spline strip, as a chamfer read from a file is, decided whole
+    // (`ruling::linear`, #3349): before the bands and the search, which take a second on a pair.
     if !check_contact
         && tied.is_none()
         && (shared.is_empty() || (apart && shared.len() == 1))

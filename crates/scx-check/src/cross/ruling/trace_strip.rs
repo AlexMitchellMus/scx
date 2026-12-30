@@ -2,6 +2,25 @@
 //! A cylinder against a ruled B-spline with a separately parameterized
 //! boundary. The pcurve only proposes a correspondence. All controls
 //! are extracted and bounded from the 3D geometry itself.
+//!
+//! **The proof.** The rails `A(v)`, `B(v)` of the strip and the edge `E(t)` are cut into cells
+//! that pair a piece of `v` with a piece of `t`. The cells cover all of the face's `v`, and each
+//! piece of `t` is part of the edge, so it is enough that in every cell each common point is
+//! within the limit of *some* point of the cell's piece of `E`. How `v` and `t` are paired is a
+//! guess, from the pcurve: a bad one can only fail.
+//!
+//! *With `v` and `t` in step* (`Trace::trace`). With `D = B - A`, the ruling's reference point
+//! `Q = A + u0 D` has the squared width `|(Q-O) x Z|^2`, and as in `linear` the mean value
+//! theorem encloses `u - u0` at every common point, once over the whole ruling and once more over
+//! what that leaves. The distance is then the hull of the controls of `Q - E + (u-u0) D`.
+//!
+//! *With `v` a function of `t`* (`Trace::reparam`, for small cells). For a common point `P` let
+//! `H = P - E(t)` and `G = Z x ((P+E-2O) x Z)`. Then `G.H = R^2 - |(E-O) x Z|^2`, the edge's own
+//! defect, and `H x D = (A-E) x D` because `P - A` is along `D`. The identity
+//! `(G.D) H = G x (H x D) + D (G.H)` gives `H` from those two. `(A(v)-E(t)) x D(v)` is taken
+//! along a map `v(t)` onto the whole cell, chosen to make it small.
+//!
+//! *No shared edge* (`clear`): the hull argument of `linear`, along the other direction.
 use super::controls::{X, centered_piece, hull, iv, reduce, stencil, vec};
 use scx_brep::{EdgeShape, Face, UseGeom};
 use scx_curve::{Curve, Curve2};
