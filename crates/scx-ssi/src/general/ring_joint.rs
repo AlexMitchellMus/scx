@@ -53,14 +53,33 @@
 //! `(cos v, sin v) = (e m R / r +- e' sqrt(G)) / |e|^2`,
 //!
 //! smooth in `u` over a whole turn while `G > 0`. `G` is 1 at `m = 0` and concave, so its sign at
-//! the far side, `m = R |g|`, says which of the two forms holds. Where that is nought to its
-//! rounding the loops meet there in a third node, and the pair is the general method's.
+//! the far side, `m = R |g|`, says which of the two forms holds. There it is
+//! `(R_a / R_b)^2 (1 - d^2 / r^2)`, `d` the distance of the rings' centres: two loops where the
+//! centres stand nearer than the tube's radius. It is enclosed in intervals, and where they hold
+//! nought the loops meet there in a third node to the numbers' rounding, and the pair is the general
+//! method's.
+//!
+//! *One answer for both orders.* That sign is the same whichever ring is first, its enclosure is
+//! not. So the pair is read and walked from one of the two, whichever it was given as: the one of
+//! the larger bend, of the thicker tube, and between two of one size the one whose stored axis, then
+//! centre, is greater in its numbers. ([`Joint::of`]; the walk's order is turned back by
+//! [`Walk::swapped`].) The last two part no more than the numbers' rounding does.
 //!
 //! # Bounds
 //!
 //! A chord over `dt` of a curve's parameter leaves it by at most `|p''| dt^2 / 8`; `p''` is
 //! enclosed over each span in intervals, from the formulas above ([`Jet`]). This holds through the
-//! nodes.
+//! nodes. The chord's own ends stand off the curve by their rounding ([`Pt::fe`]), which is added:
+//!
+//! - the place in the form's axes, enclosed at the angle in intervals by the same formulas, with
+//!   `phi` and `R |g|` as wide as their rounding ([`Joint::place_of`]); at a node also `r` times
+//!   `phi`'s, as it is on the circle where `phi` puts it;
+//! - the four sums that put it in the world, `eps / 2` of the sum of their terms' sizes a sum and a
+//!   coordinate, and the axes' own rounding, a few units of each coordinate along them
+//!   ([`Joint::point`]);
+//! - of a pair that is the form's exactly, how far the axes as computed stand turned about the first
+//!   ring's from those of the two centres, times the reach from it (`turned`). A pair read as the
+//!   form's needs none: its form is that of the computed axes, and `charge` is measured from it.
 //!
 //! # Numbers that are rounded
 //!
@@ -72,6 +91,11 @@
 //! altogether (`charge`) is charged to every point; a crossing is claimed only over the spans that
 //! prove one, and beside a node, where the normals' sine falls to nothing, the claim is of both
 //! surfaces alone.
+//!
+//! The circle runs at one `u` of each of the form's two rings. On the first as stored too, but on the
+//! second as stored only to `charge`: its axis may lean. So a point of the circle states `charge` in
+//! its error, and that is the allowance the extents' sides are read with there
+//! ([`Course::still`]).
 //!
 //! Where the axes are one direction as stored, the centres level with it, the radii equal and the
 //! centres' distance the sum or the difference of `R_a` and `R_b`, all in exact arithmetic, the pair
@@ -168,6 +192,8 @@ fn about(x: f64, e: f64) -> Ivl {
 
 /// The pair, in the axes at the shared circle's centre (module docs).
 struct Joint<'s> {
+    /// Whether the first ring here is the second given (module docs, "One answer for both orders").
+    swap: bool,
     a: Axes<'s>,
     b: Axes<'s>,
     /// The circle's centre; out from the first ring's axis, square to the circle's plane, and
@@ -189,6 +215,9 @@ struct Joint<'s> {
     /// How far the second ring as stored may stand from the form's: 0 only where the pair is
     /// the form's exactly.
     charge: f64,
+    /// How far the computed axes' turn about the first ring's moves a point of the curve of a pair
+    /// that is the form's exactly (module docs, "Bounds").
+    turned: f64,
     /// The most the two unit normals turn a unit of length, together.
     kappa: f64,
     /// The bounds of `|S_uu|`, `|S_uv|`, `|S_vv|` of each ring's uv.
@@ -227,11 +256,18 @@ fn exactly(a: &Torus, b: &Torus) -> bool {
 
 impl<'s> Joint<'s> {
     /// The pair of `a` and `b`, whose places are rounded by `stored` ([`super::tube::stored`]),
-    /// where it is this module's; its branches are held to `bar`.
+    /// where it is this module's; its branches are held to `bar`. The same for both orders, but for
+    /// `swap`.
     fn of(a: &'s Surface, b: &'s Surface, stored: f64, bar: f64) -> Option<Self> {
         let (Surface::Torus(ta), Surface::Torus(tb)) = (a, b) else {
             return None;
         };
+        let numbers = |t: &Torus| {
+            let (z, o) = (Axes::of(t).z, t.frame().origin());
+            [t.major().mm(), t.minor().mm(), z.x, z.y, z.z, o.x, o.y, o.z]
+        };
+        let swap = numbers(ta) < numbers(tb);
+        let (ta, tb) = if swap { (tb, ta) } else { (ta, tb) };
         let eps = f64::EPSILON;
         let (big, small) = (ta.major().mm(), ta.minor().mm());
         let (wide, thick) = (tb.major().mm(), tb.minor().mm());
@@ -263,7 +299,8 @@ impl<'s> Joint<'s> {
         // What the numbers may stand from the pair they were made to be: the places' rounding,
         // four units of each centre's reach from the circle (a unit vector's, its product's and
         // its sum's), and eight for the few operations here.
-        let rounding = up(stored + 12.0 * eps * (big + wide + small + o.length()));
+        let few = 12.0 * eps * (big + wide + small.max(thick) + o.length());
+        let rounding = up(stored + few);
         let exact = exactly(ta, tb);
         let thicker = (thick - small).abs();
         if !exact && up(pass + thicker + lean * small) > rounding {
@@ -293,20 +330,25 @@ impl<'s> Joint<'s> {
         }
         let e_phi = up(2.0 * e_turn / turn + 4.0 * eps);
         let phi = fmath::atan2(g[1], g[0]);
-        // the sign of `G` at the far side
-        let ratio = big / small;
-        let far = [
-            1.0,
-            -2.0 * turn * fmath::cos(phi),
-            turn * turn * (1.0 - ratio * ratio),
-        ];
-        let at_far = far[0] + far[1] + far[2];
-        let e_far = 64.0 * e_turn * (1.0 + turn) * (1.0 + ratio * ratio) * (1.0 + turn);
-        if at_far.abs() <= e_far || !at_far.is_finite() {
+        // the sign of `G` at the far side, enclosed
+        let one = Ivl::from(1.0);
+        let (m, ratio) = (about(turn, e_turn), Ivl::from(big) / Ivl::from(small));
+        let (_, cos) = about(phi, e_phi).sin_cos();
+        let far = one - Ivl::from(2.0) * m * cos + m * m * (one - ratio * ratio);
+        let two = far.is_positive();
+        if !two && !(-far).is_positive() {
             return None;
         }
+        // Both centres of an exact pair lie on one line along `ex`; the second of the computed
+        // axes stands `pass` and its rounding from it.
+        let turned = if exact {
+            up(2.0 * (pass + few) / o.length() * (big + small))
+        } else {
+            0.0
+        };
         let bends = |big: f64, small: f64| (1.0 / small).max(1.0 / (big - small));
         Some(Self {
+            swap,
             c: aa.o + ex * big,
             a: aa,
             b: ab,
@@ -319,8 +361,9 @@ impl<'s> Joint<'s> {
             turn,
             e_phi,
             e_turn,
-            two: at_far > 0.0,
+            two,
             charge,
+            turned,
             kappa: bends(big, small) + bends(wide, thick),
             d2: [ta.second_partials_most(), tb.second_partials_most()],
             bar,
@@ -337,61 +380,39 @@ impl<'s> Joint<'s> {
         )
     }
 
-    /// The point at `t` on `way`: its place in `ex, ey, ez` and how far it may be from the form's.
+    /// The curve's point at `t` on `way` in `ex, ey, ez`: the middle of its enclosure, and how far it
+    /// may be from the form's (module docs, "Bounds"); infinitely far where a root's argument may
+    /// reach zero.
     fn place_of(&self, t: f64, way: Way) -> ([f64; 3], f64) {
-        let eps = f64::EPSILON;
-        let (big, r) = (self.big, self.small);
-        if way.s == 0.0 {
-            let (sv, cv) = fmath::sin_cos(t);
-            return ([r * cv, 0.0, r * sv], 4.0 * eps * r);
-        }
-        let (sp, cp) = fmath::sin_cos(self.phi);
-        if way.s > 0.0 {
-            let (lam, e_lam) = self.lam();
-            let (s, c) = fmath::sin_cos(t - self.phi - FRAC_PI_2);
-            let (cos_psi, sin_psi) = (s * s, c * (1.0 + s * s).sqrt());
-            let cv = cos_psi * cp - sin_psi * sp;
-            let sv = sin_psi * cp + cos_psi * sp;
-            let f = big + r * cv - lam * s * s;
-            let y = 2.0 * s * (lam * f.max(0.0)).sqrt();
-            // `th` to its rounding over the loop's speed there, `phi`'s own turn of `v`, `lam`'s
-            // rounding, and a few units of each term
-            let e_t = up(self.e_phi + 4.0 * eps * (t.abs() + PI));
-            let half = (lam / f).sqrt();
-            let speed = (1.5 * r + 2.0 * lam) * (1.0 + half) + 2.0 * (lam * f).sqrt();
-            let e = e_t * speed
-                + e_lam * (2.0 + 1.0 / half + half)
-                + 8.0 * eps * (r + lam + y.abs() + half * big);
-            return ([r * cv - 2.0 * lam * s * s, y, r * sv], up(e));
-        }
-        let (su, cu) = fmath::sin_cos(t);
-        let half = 0.5 * (1.0 - cu);
-        let m = self.turn * half;
-        let e = [cp - m, sp];
-        let ratio = big / r;
-        let g = 1.0 - 2.0 * m * cp + m * m * (1.0 - ratio * ratio);
-        let root = g.max(0.0).sqrt() * way.sigma;
-        let hh = e[0] * e[0] + e[1] * e[1];
-        let along = m * ratio;
-        let cv = (e[0] * along - e[1] * root) / hh;
-        let sv = (e[1] * along + e[0] * root) / hh;
-        let rho = big + r * cv;
-        // `m`'s and `phi`'s rounding through `G`'s root and the quotient, whose size is one
-        let e_in = up(self.e_phi + self.e_turn + 8.0 * eps * (1.0 + m));
-        let e_g = 4.0 * e_in * (1.0 + m) * (1.0 + ratio * ratio);
-        let e_n = (e_g / root.abs() + 4.0 * e_in * (1.0 + ratio) * (1.0 + m)) / hh.sqrt();
-        let off = 4.0 * r * e_n + 8.0 * eps * (big + r) * (1.0 + t.abs());
-        ([r * cv - 2.0 * rho * half, rho * su, r * sv], up(off))
+        let at = if way.s == 0.0 {
+            let (s, c) = Ivl::from(t).sin_cos();
+            let r = Ivl::from(self.small);
+            Some([c * r, Ivl::from(0.0), s * r])
+        } else if way.s > 0.0 {
+            self.loop_jets(t, t).map(|j| j.map(|j| j.0[0]))
+        } else {
+            self.round_jets(way.sigma, t, t).map(|j| j.map(|j| j.0[0]))
+        };
+        let Some(at) = at else {
+            return ([0.0; 3], f64::INFINITY);
+        };
+        let mid = at.map(Ivl::mid);
+        let off = at
+            .into_iter()
+            .zip(mid)
+            .map(|(i, m)| (i.hi - m).max(m - i.lo));
+        (mid, up(off.sum()))
     }
 
     fn point(&self, t: f64, way: Way) -> Pt {
         let ([x, y, z], off) = self.place_of(t, way);
         let p = self.c + self.ex * x + self.ey * y + self.ez * z;
-        let reach = [p.x, p.y, p.z, self.a.o.x, self.a.o.y, self.a.o.z]
-            .iter()
-            .fold(self.big + self.small, |m, q| m.max(q.abs()));
-        let round = 16.0 * f64::EPSILON * reach;
+        // the sizes of all that is summed: the first ring's centre, `R` out to the circle's, and the
+        // place, each coordinate's sums and axes to 16 units of them (module docs, "Bounds")
+        let o = self.a.o.to_vec().length();
+        let round = up(16.0 * f64::EPSILON * (o + 2.0 * self.big + x.abs() + y.abs() + z.abs()));
         let res = up(self.a.distance(&p).max(self.b.distance(&p)) + 4.0 * round);
+        let read = if way.s == 0.0 { self.charge } else { 0.0 };
         Pt {
             t,
             way,
@@ -401,8 +422,26 @@ impl<'s> Joint<'s> {
             sk: self.b.steps(&p),
             res,
             off: x,
-            fe: up(off + round),
+            fe: up(off + round + self.turned + read),
         }
+    }
+
+    /// The node at the end of the tube's diameter `quarter` on from `phi`: on the circle where the
+    /// computed `phi` puts it, so off the form's by `phi`'s rounding too.
+    fn node(&self, quarter: f64) -> Pt {
+        let n = self.point(self.phi + quarter, CIRCLE);
+        Pt {
+            fe: up(n.fe + self.small * self.e_phi),
+            ..n
+        }
+    }
+
+    /// The angles from `a` to `b` on their curve: where they start, and how far on, as far as their
+    /// own rounding may make it.
+    fn over(&self, a: &Pt, b: &Pt) -> (f64, f64) {
+        let from = self.place(a, b);
+        let dt = wrap(self.place(b, a) - from, TAU);
+        (from, dt + dt.signum() * 16.0 * f64::EPSILON * TAU)
     }
 
     /// A bound on `|p''|` in the walk's parameter along `way` from `t0` to `t1` (module docs,
@@ -461,7 +500,8 @@ impl<'s> Joint<'s> {
         let (sin, cos) = (Jet([s, c, -s]), Jet([c, -s, -c]));
         let turn = about(self.turn, self.e_turn);
         let one = Jet::constant(f(1.0));
-        let m = one.plus(cos.scaled(f(-1.0))).scaled(turn * f(0.5));
+        let back = one.plus(cos.scaled(f(-1.0)));
+        let m = back.scaled(turn * f(0.5));
         let mm = m.times(m);
         let g = one
             .plus(m.scaled(-(f(2.0) * cp)))
@@ -473,8 +513,11 @@ impl<'s> Joint<'s> {
         let less = e[1].times(root).scaled(f(-1.0));
         let cv = e[0].times(along).plus(less).times(hh);
         let sv = e[1].times(along).plus(e[0].times(root)).times(hh);
-        let rho = Jet::constant(big).plus(cv.scaled(r));
-        Some([rho.times(cos), rho.times(sin), sv.scaled(r)])
+        let out = cv.scaled(r);
+        let rho = Jet::constant(big).plus(out);
+        // from the circle's centre: `rho cos u - R`
+        let x = out.plus(rho.times(back).scaled(f(-1.0)));
+        Some([x, rho.times(sin), sv.scaled(r)])
     }
 
     /// The sine of the angle between the rings' normals at `p`.
@@ -537,8 +580,7 @@ impl Walk for Joint<'_> {
             let r = (a.p - n.p).length().max((b.p - n.p).length());
             to = to.min(up(near + r + n.fe));
         }
-        let from = self.place(a, b);
-        let dt = wrap(self.place(b, a) - from, TAU);
+        let (from, dt) = self.over(a, b);
         let bend = self.curvature(self.way(a, b), from, from + dt);
         if bend.is_finite() {
             to = to.min(up(near + 0.125 * bend * dt * dt + a.fe.max(b.fe)));
@@ -562,12 +604,13 @@ impl Walk for Joint<'_> {
     }
 
     // By the curve's own second derivative (module docs, "Bounds"). The shared circle is one tube
-    // circle of each ring, gone round one way: a rod that starts there has it along a side of its
-    // window, which hides none of it.
+    // circle of each of the form's rings, gone round one way: a rod that starts there has it along a
+    // side of its window, which hides none of it. On the second ring as stored its `u` may stray by
+    // `charge`, which the circle's points state in their own error, the allowance of a `still`
+    // coordinate (module docs, "Numbers that are rounded").
     fn course(&self, a: &Pt, b: &Pt, _: bool) -> Course {
         let way = self.way(a, b);
-        let from = self.place(a, b);
-        let dt = wrap(self.place(b, a) - from, TAU);
+        let (from, dt) = self.over(a, b);
         let bend = self.curvature(way, from, from + dt);
         let touch = way.s == 0.0;
         Course {
@@ -600,7 +643,7 @@ impl Walk for Joint<'_> {
     }
 
     fn swapped(&self) -> bool {
-        false
+        self.swap
     }
 
     // the rings touch along the circle and cross along the rest
@@ -610,7 +653,7 @@ impl Walk for Joint<'_> {
 }
 
 /// Whether the pair is this module's: two ring tori that share a tube circle to their numbers'
-/// rounding (module docs). Decided from the surfaces alone.
+/// rounding (module docs). Decided from the surfaces alone, and alike in both orders.
 pub(super) fn tangent(a: &Surface, b: &Surface, stored: f64, bar: f64) -> bool {
     Joint::of(a, b, stored, bar).is_some()
 }
@@ -631,10 +674,7 @@ pub(super) fn closed(
         return Ok(None);
     };
     let phi = pair.phi;
-    let nodes = vec![
-        pair.point(phi + FRAC_PI_2, CIRCLE),
-        pair.point(phi - FRAC_PI_2, CIRCLE),
-    ];
+    let nodes = vec![pair.node(FRAC_PI_2), pair.node(-FRAC_PI_2)];
     pair.nodes.clone_from(&nodes);
     let piece = |way: Way, d0: f64, d1: f64, ends: [usize; 2]| {
         let seg = Seg {
@@ -657,5 +697,6 @@ pub(super) fn closed(
         cuts.push(piece(LOOP, up_at, down_at, [0, 1]));
         cuts.push(piece(LOOP, down_at, up_at + TAU, [1, 0]));
     }
-    traced(&pair, cuts, &nodes, &[], [ae, be], [a, b], budget, stop)
+    let ext = if pair.swap { [be, ae] } else { [ae, be] };
+    traced(&pair, cuts, &nodes, &[], ext, [a, b], budget, stop)
 }

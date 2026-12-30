@@ -487,11 +487,15 @@ pub fn in_closed_form(
 }
 
 /// Whether `a` and `b` are two ring tori that share a tube circle (the `ring_joint` module,
-/// PF12532), read from the surfaces alone. Where they cross they part from the circle at an angle
-/// that grows from nothing, 1e-7 of a radian at a fiftieth of the tube's radius, so a curve within
-/// the tolerance of both may stand past it from their crossing: the branches [`intersect`] answers
-/// are bound to the crossing itself, and a re-trace judged by the distance to both walls
-/// ([`refit_keeping`]) would lose that.
+/// PF12532): alike in both orders, and read from the surfaces alone. It says nothing of which method
+/// answered the pair: [`intersect`] may have traced it by another closed form (two rings that also
+/// mirror each other) or by its general method, and the bounds of the branches are their
+/// certificates' to tell.
+///
+/// Where such rings cross they part from the circle at an angle that grows from nothing, 1e-7 of a
+/// radian at a fiftieth of the tube's radius. A curve within the tolerance of both may stand past it
+/// from their crossing there, so a re-trace judged by the distance to both walls
+/// ([`refit_keeping`]) can lose what a branch had, whoever traced it.
 #[must_use]
 pub fn share_a_circle([a, b]: [&Surface; 2], res: Resolution) -> bool {
     ring_joint::tangent(a, b, tube::stored(a, b), res.approx().mm())

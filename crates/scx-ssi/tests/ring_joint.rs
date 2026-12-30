@@ -18,19 +18,23 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use common::{Side, frame, p, torus, v};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{atan2, cos, hypot, sin};
+use scx_num::fmath::{self, atan2, cos, hypot, sin};
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::analytic::Contact;
-use scx_ssi::general::{CurveBound, End, Ends, NodeKind};
+use scx_ssi::general::{CurveBound, End, Ends, NodeKind, share_a_circle};
 use scx_ssi::{Answer, SsiError, intersect};
 use scx_surface::Surface;
 
 const TOL: f64 = 1e-5;
 
 fn ask(a: &Side, b: &Side) -> Result<Answer, SsiError> {
+    ask_within(a, b, 2_000_000)
+}
+
+fn ask_within(a: &Side, b: &Side, budget: u64) -> Result<Answer, SsiError> {
     let acc = Accuracy::new(Length::from_mm(TOL)).unwrap();
     let res = Resolution::new(Length::from_mm(TOL)).unwrap();
     intersect(
@@ -41,7 +45,7 @@ fn ask(a: &Side, b: &Side) -> Result<Answer, SsiError> {
         [acc, acc],
         res,
         res.approx(),
-        &mut Budget::new(2_000_000),
+        &mut Budget::new(budget),
         &Stop::new(),
     )
 }
@@ -352,5 +356,89 @@ fn a_hair_off_the_circle_is_not_the_form() {
                 "{off}: read as one circle"
             );
         }
+    }
+}
+
+/// What the two bends give in one order: whether they are read as sharing the circle, and how many
+/// of the branches cross and touch, or that they are refused.
+fn answer(one: &Side, two: &Side) -> (bool, Option<[usize; 2]>) {
+    let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+    let shared = share_a_circle([&one.surface, &two.surface], res);
+    // a pair not read as the form's is refused by the general method, which is not waited for
+    let budget = if shared { 200_000 } else { 20_000 };
+    let found = match ask_within(one, two, budget) {
+        Ok(Answer::Traced(t)) => {
+            let of = |c| t.branches.iter().filter(|b| b.contact() == c).count();
+            Some([of(Contact::Transversal), of(Contact::Tangent)])
+        }
+        Ok(_) => panic!("not traced"),
+        Err(_) => None,
+    };
+    (shared, found)
+}
+
+/// Where the bends' centres stand as far apart as the tube's radius, the one loop becomes two.
+/// The two bends give one answer in both orders, however near that is: the form's on both sides of
+/// it, and at it neither order is read as the form's.
+#[test]
+fn one_loop_becomes_two_alike_in_both_orders() {
+    let u = [0.0, 0.01];
+    // the bends' radii, and the tube's at the change: how far the centres stand apart
+    let pairs = [
+        (Stand::plain(), [3.0, 4.0]),
+        (Stand::plain(), [75.0, 76.0]),
+        (Stand::turned(), [7.0, 5.0]),
+    ];
+    for (stand, [big, wide]) in pairs {
+        let at = f64::abs(big - wide);
+        for off in [0.0, 1e-14, 4.6e-12, 1.3224e-9, 1e-5, 1e-2] {
+            for small in [at - off, at + off] {
+                let one = bend(&stand, big, small, 0.0, 0.0, Sense::Forward, u);
+                let two = bend(&stand, wide, small, 0.0, 0.0, Sense::Forward, u);
+                let name = format!("{big}/{wide} r {small:?}");
+                let (there, back) = (answer(&one, &two), answer(&two, &one));
+                assert_eq!(there, back, "{name}");
+                if off == 0.0 {
+                    assert!(!there.0, "{name}: read at the change itself");
+                }
+                // read as the form's from close by, and answered from where a walk that must
+                // be the finer the nearer the change is ends within its budget
+                assert!(there.0 || off < 1e-9, "{name}: not read");
+                assert!(there.1.is_some() || off < 1e-5, "{name}: refused");
+            }
+        }
+    }
+}
+
+/// The same between two bends of one radius, the second turned until the centres stand as far apart
+/// as the tube's radius: nothing but their places tells the two apart.
+#[test]
+fn bends_of_one_radius_are_alike_in_both_orders() {
+    let (big, small) = (20.0, 3.0);
+    let change = 2.0 * fmath::asin(small / (2.0 * big)) * 180.0 / PI;
+    for stand in [Stand::plain(), Stand::turned()] {
+        for off in [0.0, 1e-13, 1e-11, 1e-8, 1e-5, 1.0] {
+            for deg in [change - off, change + off] {
+                let one = bend(&stand, big, small, 0.0, 0.0, Sense::Forward, [0.0, 0.01]);
+                let two = bend(&stand, big, small, deg, 0.0, Sense::Forward, [0.0, 0.01]);
+                let (there, back) = (answer(&one, &two), answer(&two, &one));
+                assert_eq!(there, back, "{deg:?}");
+                assert!(there.0 || off < 1e-5, "{deg:?}: not read");
+            }
+        }
+    }
+}
+
+/// Just past the change on either side the whole curves are right, in both orders.
+#[test]
+fn the_curves_beside_the_change() {
+    for small in [2.0 - 1e-3, 2.0 + 1e-3] {
+        both(
+            "beside",
+            &Stand::turned(),
+            [7.0, 5.0, small],
+            0.0,
+            [-1.5, 1.5],
+        );
     }
 }

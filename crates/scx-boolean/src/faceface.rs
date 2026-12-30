@@ -6113,9 +6113,9 @@ impl Found {
                 // ([`general::runs_along_seam`], row PF5119), so it still reads along the
                 // seam's edge as under Prove.
                 // So does a crossing of two bends that share a circle
-                // ([`general::share_a_circle`], PF12532), whose spans are bound to the crossing: a
-                // re-trace within the tolerance of both walls stood 1.06e-5 aside of it beside the
-                // circle, and the two walls crossed there.
+                // ([`general::share_a_circle`], PF12532), whichever method traced it: a re-trace
+                // within the tolerance of both walls stood 1.06e-5 aside of it beside the circle,
+                // and the two walls crossed there.
                 // perf: one Hermite re-trace per branch under `Proofs::Sample` (row PF4809)
                 let walls = c.walls.clone();
                 match refit_keeping(
