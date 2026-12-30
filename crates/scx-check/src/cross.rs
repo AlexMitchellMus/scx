@@ -3472,6 +3472,24 @@ fn pair<'n, 'b: 'n>(
     // for less (a block's twin took twice its work with both). Reading a net's heights costs a
     // product a control point, once a face.
     let plane = |f: Face<'_>| matches!(f.surface(), Surface::Plane(_));
+    // A cylinder and a ruled spline strip, as a chamfer read from a file is, decided whole
+    // (`ruling::linear`, #3349): before the bands and the search, which take a second on a pair.
+    if !check_contact
+        && tied.is_none()
+        && (shared.is_empty() || (apart && shared.len() == 1))
+        && matches!(
+            (a.surface(), b.surface()),
+            (Surface::Cylinder(_), Surface::Nurbs(_)) | (Surface::Nurbs(_), Surface::Cylinder(_))
+        )
+    {
+        match ruling::scan(budget, stop, |share| {
+            ruling::linear::prove(a, b, &shared, allowed, share, stop)
+        }) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(reason) => return halt(reason, open, out),
+        }
+    }
     // Two curved faces on shared edges, decided whole from both faces' enclosures (`band::both`,
     // row PF6873): before the bands, whose many pieces and the search they leave are what it
     // spares. The two proofs share one part of the grant, and no pair is tried by both.
