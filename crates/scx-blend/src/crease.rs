@@ -8469,7 +8469,8 @@ fn back_to_back(a: &Cut, b: &Cut, gap: f64) -> bool {
 /// "the rail reaches its face's end there"); a rail that left its face (a Leaves of the plan
 /// on this chain, before `v`) is past its face. With `into` (the plan's rail runs out at `v`,
 /// [`EndKind::RunsOut`]) a rail that runs on into its face past `v` ends there too
-/// ([`runs_into`]); otherwise such a rail runs on as below.
+/// ([`runs_into`]); otherwise such a rail runs on as below. So does a rail that comes down past the
+/// end face on a face level with it ([`lands_flush`]).
 ///
 /// A rail still on its face past the end face's plane makes the cap depend on more than the
 /// vertex. For a chamfer (a chamfer over a neighbouring chamfer wider than it) the region
@@ -8530,6 +8531,9 @@ fn line_cap(
             // (row PF12262): the round ends on the end face, as beside the whole edge
             || r.beside.iter().any(|b| b.holds(k, q, tol))
             || (into && runs_into(body, r, k, es, at, (g, n), tol))
+            || r.faces
+                .get(k)
+                .is_some_and(|f| lands_flush(body, (*f, g), d, q, tol))
         {
             continue;
         }
@@ -8575,6 +8579,30 @@ fn line_cap(
             .ok_or_else(|| RollWhy::Cap { vertex: v }.into());
     }
     Ok(run_on(r, body, v, at, g)?)
+}
+
+/// Whether the rail on the face `f` meets the plane of the end face `g`, at `q`, on an edge of `f`
+/// with a face in that plane that looks back along the round (`d`): the part goes on beyond it, as
+/// under a step that stands out over the corner of the block below. The round that takes the
+/// overhang away ends flush on that face; run on past the plane it would cut the block.
+fn lands_flush(body: &Brep, (f, g): (FaceId, FaceId), d: Vec3, q: Point3, tol: f64) -> bool {
+    body.face(f).is_some_and(|x| {
+        x.uses().any(|u| {
+            let Some(e) = body.edge(u.record().edge) else {
+                return false;
+            };
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            e.fins().map(|x| x.face).any(|h| {
+                h != f
+                    && h != g
+                    && crate::free_cap::one_wall(body, [g, h], &[])
+                    && crate::cliff::outward_at(body, h, q).is_some_and(|m| m.dot(d) > 0.0)
+            }) && crate::corner::met_on_end(curve, interval, q)
+                .is_some_and(|p| (q - p).dot(q - p) <= tol * tol)
+        })
+    })
 }
 
 /// Whether the rail `k` of the straight round `r` meets the end face `g`'s plane (normal `n`)
