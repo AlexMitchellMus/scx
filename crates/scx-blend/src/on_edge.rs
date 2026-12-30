@@ -41,8 +41,8 @@
 //!
 //! **At rest.** The ball rests on the far edge only where nothing beyond that edge is in its way
 //! ([`at_rest`]): a slot so narrow that the ball meets its other side, or so shallow that it meets
-//! its floor, holds the ball higher, and such a round is refused. It is told for
-//! strips on a plane and for circle edges, open and closed (rows `PF12133`, `PF12186`: built until then
+//! its floor, holds the ball higher, and such a round is refused. It is told for every
+//! roll, strips on a plane or a convex cylinder and circle edges, open and closed (rows `PF12133`, `PF12186`: built until then
 //! with the ball standing in the slot's far side or floor), over the whole sweep out to each end. Beside the foot every end is a
 //! plane, and a plane cuts the sweep; a strip may end on any other surface, which cuts nothing. What
 //! the sweep meets there is out of the ball's way only where it is proved past that end's own surface
@@ -2164,8 +2164,13 @@ pub(crate) fn roll(
 
 /// Whether the ball of `t` rests on its far edge along the whole length: nothing of the body stands
 /// in the part of the ball beyond the face it rolled off (module docs: **At rest**), `w` its region.
-/// About a circle edge the part is turned, not swept ([`rim_at_rest`]). A strip's on a convex cylinder along the edge
-/// answers yes, unread.
+/// About a circle edge the part is turned, not swept ([`rim_at_rest`]).
+///
+/// The part is all of the ball on the far side of a line through the far edge. Beside a plane that is the plane's.
+/// A convex cylinder falls away under its chord to the far edge, so the ball beside it reaches over the chord carried on
+/// and still under the level of the lip: the line is then the one turned most toward the ball's
+/// centre of that chord, the cylinder's tangent at the foot and the square to the kept face. Where the
+/// centre is not over that line nothing is told, and the round is refused.
 ///
 /// The part is the ball's segment past the chord from the far edge, swept past each end as far as the
 /// end's surface may cross it and cut by the ends that are planes ([`rest_ends`]). Beside
@@ -2190,20 +2195,28 @@ fn at_rest(
     cx: &mut Cx<'_>,
 ) -> Result<bool, InsertError> {
     let tol = res.approx().mm();
-    let strip = !t.sect.circle;
-    if strip
-        && !matches!(
-            read_paid(body, t.off, tol, budget, cx.stop)?,
-            Some(Surface::Plane(_))
-        )
-    {
-        return Ok(true);
-    }
     // from the far edge on along the face rolled off, and away from the ball's centre
-    let k = sub(t.q, t.p);
-    let l = fmath::hypot(k.x, k.y);
-    let k = Point2::new(k.x / l, k.y / l);
+    let Some(chord) = unit(sub(t.q, t.p)) else {
+        return Ok(false);
+    };
     let d = sub(t.c, t.q);
+    let off = if t.sect.circle {
+        None
+    } else {
+        read_paid(body, t.off, tol, budget, cx.stop)?
+    };
+    // and whether a curved face rolled off keeps to its own side of the far edge
+    let (k, off_clear) = match off {
+        None if t.sect.circle => (chord, false),
+        Some(Surface::Plane(_)) => (chord, true),
+        Some(Surface::Cylinder(c)) => {
+            let Some((k, clear)) = lip_line(t, t.sect.flat(c.frame().origin()), chord) else {
+                return Ok(false);
+            };
+            (k, clear)
+        }
+        _ => return Ok(false),
+    };
     let along = d.x * k.x + d.y * k.y;
     let foot = Point2::new(t.q.x + along * k.x, t.q.y + along * k.y);
     let high = fmath::hypot(t.c.x - foot.x, t.c.y - foot.y);
@@ -2237,8 +2250,8 @@ fn at_rest(
     };
     let to = [-ends[0].past, t.length + ends[1].past];
     let around = Extent3d::hull(corners.into_iter().flat_map(|x| to.map(|z| x + du * z)));
-    let plane = |_: FaceId, s: &Surface| matches!(s, Surface::Plane(_));
-    if !any_near(body, around, &own, plane, tol, budget, cx.stop)? {
+    let clear = |f: FaceId, s: &Surface| matches!(s, Surface::Plane(_)) || f == t.off && off_clear;
+    if !any_near(body, around, &own, clear, tol, budget, cx.stop)? {
         return Ok(true);
     }
     let turn = if cross2(sub(t.q, t.c), sub(q2, t.c)) > 0.0 {
@@ -2295,6 +2308,45 @@ fn at_rest(
         Met::Some(met) => past_the_ends(&met, t, w, &ends, tol, budget, cx.stop),
         Met::Untold => Ok(false),
     }
+}
+
+/// `v` at length one; `None` where it has none.
+fn unit(v: Point2) -> Option<Point2> {
+    let l = fmath::hypot(v.x, v.y);
+    (l > 0.0 && l.is_finite()).then(|| Point2::new(v.x / l, v.y / l))
+}
+
+/// The direction of the line through the far edge that [`at_rest`] looks under beside a convex cylinder about `axis`,
+/// `chord` the unit way from the edge to the far edge; and whether the cylinder's piece between them stays on this side of the
+/// square to it at the far edge, and so out of the part. `None` where the ball's centre is not over the line, or
+/// the cylinder or the kept face turns back from the chord.
+fn lip_line(t: &Touch, axis: Point2, chord: Point2) -> Option<(Point2, bool)> {
+    let dot = |a: Point2, b: Point2| a.x * b.x + a.y * b.y;
+    // the cylinder's tangent at `x`, toward the far edge
+    let tangent = |x: Point2| {
+        let out = unit(sub(x, axis))?;
+        let along = Point2::new(-out.y, out.x);
+        let first = unit(sub(t.p, axis))?;
+        let sense = dot(Point2::new(-first.y, first.x), chord);
+        Some(if sense < 0.0 {
+            Point2::new(out.y, -out.x)
+        } else {
+            along
+        })
+    };
+    let d = sub(t.c, t.q);
+    let side = cross2(chord, d);
+    let mut k = chord;
+    for x in [tangent(t.p)?, unit(sub(t.c, t.f))?] {
+        if dot(x, chord) <= 0.0 {
+            return None;
+        }
+        if cross2(k, x) * side > 0.0 {
+            k = x;
+        }
+    }
+    let over = cross2(k, d) * side > 0.0;
+    over.then_some((k, dot(tangent(t.q)?, k) > 0.0))
 }
 
 /// What of the body stands in a part of the ball ([`met_by`]).

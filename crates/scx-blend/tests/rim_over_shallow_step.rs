@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Row `PF12186`: a round that rests on the rim of a round ledge, over a step so shallow that the ball would
-//! stand in the floor beyond it.
+//! Row `PF12186`: a round that rests on the rim of a round ledge, or on the edge of a ledge that is a convex
+//! cylinder, over a step so shallow that the ball would stand in the floor beyond it.
 //!
 //! **Truth**, by hand. In the section, `u` out from the wall, the ball of 3.25 touches the wall and passes through
 //! the ledge's edge 1.5 out, so its middle is `h = sqrt(3.25² - 1.75²)` over that edge and its lowest place
@@ -17,9 +17,11 @@ use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
+use scx_num::frame::Sense;
+use scx_planar::Segment;
 use scx_surface::blend::Section;
 
-use crate::sc::{block, cut, cylinder, edge_at, mm, sound, union, vol};
+use crate::sc::{block, cut, cylinder, edge_at, extrude_xy, mm, p2, sound, union, vol};
 
 const R: f64 = 3.25;
 const G: f64 = 1.5;
@@ -141,5 +143,40 @@ fn a_counterbore_s_corner_on_a_narrow_shoulder_is_clear_of_a_shelf_in_the_hole()
         told(&what, at, &part(0.8, 1.0), Some(fill), &[part(0.3, 1.0)]);
         // no shelf
         told(&what, at, &part(0.8, bore - G), Some(fill), &[]);
+    }
+}
+
+/// A ledge that is a convex cylinder along the wall's foot, 0.1 lower at its edge, over a flat floor `deep` under
+/// that edge.
+#[test]
+fn a_foot_on_a_rounded_ledge_is_clear_of_the_floor_under_it() {
+    // the ledge's arc from the foot level to its edge, of radius 11.3
+    let big = (G * G + 0.01) / 0.2;
+    let part = |deep: f64| {
+        let low = -0.1 - deep;
+        extrude_xy(
+            vec![
+                Segment::line(p2(-6.0, -8.0), p2(20.0, -8.0)),
+                Segment::line(p2(20.0, -8.0), p2(20.0, low)),
+                Segment::line(p2(20.0, low), p2(G, low)),
+                Segment::line(p2(G, low), p2(G, -0.1)),
+                Segment::arc(p2(0.0, -big), p2(G, -0.1), p2(0.0, 0.0), Sense::Forward),
+                Segment::line(p2(0.0, 0.0), p2(0.0, 9.0)),
+                Segment::line(p2(0.0, 9.0), p2(-6.0, 9.0)),
+                Segment::line(p2(-6.0, 9.0), p2(-6.0, -8.0)),
+            ],
+            vec![],
+            0.0,
+            20.0,
+        )
+    };
+    let fill = 20.0 * over_ledge(|u| ball(u) - 0.1 + big - (big * big - u * u).sqrt());
+    // a pad on the floor whose top is just under the lip. There, 0.04 under the edge, the ball reaches 4.936 out
+    let pad = |x: f64| union(&part(0.8), &block([x, -1.5, 4.0], [0.2, 1.36, 11.0]));
+    let foot = [0.0, 0.0, 10.0];
+    let held = [part(0.3), pad(3.1), pad(4.6), pad(4.8)];
+    told("a rounded ledge", foot, &part(0.8), Some(fill), &held);
+    for x in [4.95, 5.1] {
+        told("a pad past the ball", foot, &pad(x), Some(fill), &[]);
     }
 }
