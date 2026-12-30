@@ -112,6 +112,7 @@ use scx_surface::{
     curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
 };
 
+use crate::crossing::Crossed;
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::seams::ball::{Lifted, Unlaid};
 
@@ -1608,7 +1609,7 @@ fn replace_once(
         budget,
         stop: cx.stop,
         calls: 0,
-        off_trims: BTreeSet::new(),
+        off_trims: BTreeMap::new(),
         balls: BTreeMap::new(),
         carry: known.carry.take(),
         given: std::mem::take(&mut known.given),
@@ -1991,23 +1992,23 @@ fn replace_once(
             }
         }
     }
-    // So too, with its loops against one another, a plane face at a corner a fitted trim was not
+    // So too, with its loops against one another, each face at a corner a fitted trim was not
     // followed to: moved on to where another wall opens it (a bore coming out of a side), its
-    // edges cross there. The judgement after the finish reads no loop with a spline in it.
+    // edges cross there, and the judgement after the finish reads no plane loop with a spline in
+    // it. Only crossings shown are refused: a face not refused here is not proved clear. Where the
+    // edges cannot be read, a corner the trim alone would not have placed is refused too.
     // perf: the meetings of each pair of edges of each such face, once, only at those corners.
-    let mut asked = BTreeSet::new();
-    for &v in &plan.off_trims {
-        let at = body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        for f in at.edges().flat_map(|e| e.fins().map(|u| u.face)) {
-            let plane = |face: &Face<'_, _>| matches!(face.surface(), Surface::Plane(_));
-            if !asked.insert(f) {
-                continue;
+    for (&f, &fresh) in &plan.off_trims {
+        cx.stop.check().map_err(|_| LocalError::Stopped)?;
+        let Some(face) = draft.face(f) else {
+            continue;
+        };
+        match crate::crossing::draft_loops_cross(face, res, budget, cx.stop)? {
+            Crossed::Shown(why) => return Err(why.into()),
+            Crossed::Unread if fresh => {
+                return Err(ReplaceRefusal::LoopsUnchecked { face: f }.into());
             }
-            if let Some(face) = draft.face(f).filter(plane)
-                && let Some(why) = crate::crossing::draft_loops_cross(face, res, budget, cx.stop)?
-            {
-                return Err(why.into());
-            }
+            Crossed::Unread | Crossed::NotSeen => {}
         }
     }
     // A face on a NURBS surface, or with a traced edge, has pcurves with no closed form:
@@ -2878,8 +2879,10 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) stop: &'b Stop,
     /// The intersections made.
     pub(crate) calls: u64,
-    /// The corners where a fitted trim met the moved face past its run, off the walls.
-    pub(crate) off_trims: BTreeSet<VertexId>,
+    /// The faces at each corner where a fitted trim met the moved face past its run, off the walls
+    /// by more than [`PAST_RUN`] of the tolerance; `true` where by more than all of it, so the trim
+    /// could not have placed the corner.
+    pub(crate) off_trims: BTreeMap<FaceId, bool>,
     /// The kept balls whose seam is laid again on their moved rims ([`crate::seams::ball`]).
     pub(crate) balls: BTreeMap<FaceId, Lifted>,
     /// The faces moved by one rigid map, if any.
@@ -3097,9 +3100,10 @@ fn nearer_ellipse(
     })
 }
 
-/// How much of the section tolerance a fitted curve may be off by past its own run and still go
-/// on as its edge: with all of it the edge stood up to that far off each of its walls, and where
-/// they cross at a small angle the faces ran through each other.
+/// How much of the section tolerance a fitted curve may be off by past its own run and still be
+/// preferred: with all of it the edge stood up to that far off each of its walls, and where they
+/// cross at a small angle the faces ran through each other. Not a limit: a corner no other
+/// candidate places stands on the curve within the whole tolerance ([`Work::vertex`]).
 const PAST_RUN: f64 = 0.1;
 
 /// Whether parameter `t` of curve `c` lies on `run` itself, no slack granted (row PF6282: a
@@ -3342,7 +3346,7 @@ struct Plan {
     /// The open rounds that go all the way across ([`across`]).
     opened_across: BTreeSet<FaceId>,
     /// [`Work::off_trims`].
-    off_trims: BTreeSet<VertexId>,
+    off_trims: BTreeMap<FaceId, bool>,
 }
 
 /// How a moved vertex is placed.
@@ -6311,7 +6315,8 @@ impl Work<'_, '_> {
         // the square root of the zone along the curve.
         let mut found: Option<Point3> = None;
         let mut touch: Option<Point3> = None;
-        // A crossing on a fitted trim past its run, within the tolerance of the walls only.
+        // A crossing on a fitted trim past its run, off the walls by between [`PAST_RUN`] of the
+        // tolerance and all of it.
         let mut past: Option<Point3> = None;
         let mut undecided = false;
         // A crossing on an unchanged edge's recorded run: the faces it is read against at that
@@ -6388,24 +6393,28 @@ impl Work<'_, '_> {
                 });
                 match hit {
                     Ok(Some((HitContact::Crossing, (p, at)))) => {
-                        // A fitted trim's accuracy ends with its recorded interval.
-                        // Beyond it the continuation is only a candidate, even
-                        // when it crosses the moved wall exactly. Let a fresh
-                        // section of the walls place the corner if this point
-                        // misses one of its three supports. A trim that records
-                        // nothing says no more of where it runs on. One that is
-                        // off by most of the tolerance there already leaves its
-                        // walls: it stands only where no section places the corner.
+                        // A fitted trim's accuracy ends with its recorded interval, and one
+                        // that records nothing says no more of where it runs on. Beyond it
+                        // the continuation is only a candidate, even when it crosses the
+                        // moved wall exactly. One on all three faces within [`PAST_RUN`] of
+                        // the tolerance places the corner. One farther off is passed over:
+                        // the next candidate, a fresh section of the walls, is preferred.
+                        // Within the ordinary tolerance it still places the corner where no
+                        // other candidate crosses, also beside one left undecided, as it did
+                        // before there was a preference; past that it never does.
                         if faces.len() == 3
                             && *rank == 0
                             && matches!(c, Curve::Nurbs(_))
                             && at.is_some_and(|(hand, t)| hand.rides(t).is_none())
                             && !self.on_all_within(&faces, p, PAST_RUN * self.tol)?
                         {
-                            if past.is_none() && self.on_all(&faces, p)? {
-                                past = Some(p);
+                            let within = self.on_all(&faces, p)?;
+                            if within {
+                                past.get_or_insert(p);
                             }
-                            self.off_trims.insert(v);
+                            for &f in &faces {
+                                *self.off_trims.entry(f).or_default() |= !within;
+                            }
                             continue;
                         }
                         found = Some(p);
@@ -9450,7 +9459,7 @@ pub(crate) mod reach_extent_tests {
             budget,
             stop,
             calls: 0,
-            off_trims: BTreeSet::new(),
+            off_trims: BTreeMap::new(),
             balls: BTreeMap::new(),
             carry: None,
             given: BTreeMap::new(),
@@ -10202,7 +10211,7 @@ pub(crate) mod reach_extent_tests {
             budget: &mut budget,
             stop: &stop,
             calls: 0,
-            off_trims: BTreeSet::new(),
+            off_trims: BTreeMap::new(),
             balls: BTreeMap::new(),
             carry: None,
             given: BTreeMap::new(),

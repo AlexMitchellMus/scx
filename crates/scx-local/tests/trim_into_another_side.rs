@@ -16,6 +16,7 @@ use scx_local::{Motion, move_faces};
 use scx_make::{Span, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -170,12 +171,13 @@ impl Part {
     }
 
     /// The end moved out: by `little`, built and as the bar cut there, and by `through`, that or
-    /// refused.
-    fn moves(&self, little: f64, through: f64) {
+    /// refused; and so with its plane stored as a net (`net`).
+    fn moves(&self, little: f64, through: f64, net: bool) {
         let whole = self.whole();
         let part = self.cut(&whole, 0.0);
         let end = self.end(&part);
         let part = self.turned(&part, end);
+        let part = if net { netted(&part, end) } else { part };
         let n = self.normal * (1.0 / self.normal.length());
         for proofs in [Proofs::Sample, Proofs::Prove] {
             for d in [little, through] {
@@ -206,6 +208,19 @@ impl Part {
     }
 }
 
+/// `b` with its plane face `f` stored as a net that reaches far past it.
+fn netted(b: &Brep, f: FaceId) -> Brep {
+    let doc = Document::default();
+    let mut d = b.edit();
+    let wide = Extent2d::from_bounds(-90.0, -90.0, 90.0, 90.0).unwrap();
+    let net = b.face(f).unwrap().surface().to_nurbs(&wide).unwrap();
+    d.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    d.write_pcurves_fitting(f, &doc, Proofs::Prove, &mut budget, &stop)
+        .unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
 /// The bore goes on through the flat side beside the end: its ellipse on the end crosses a line.
 #[test]
 fn an_end_moved_until_its_bore_opens_a_flat_side() {
@@ -218,7 +233,8 @@ fn an_end_moved_until_its_bore_opens_a_flat_side() {
         by: Vec3::new(-0.54246, 0.80669, -0.14275),
         held: 2.76e-6,
     };
-    part.moves(0.01, 0.6684);
+    part.moves(0.01, 0.6684, false);
+    part.moves(0.01, 0.6684, true);
 }
 
 /// It goes on through the side under the cubic: its ellipse crosses a traced spline.
@@ -233,5 +249,6 @@ fn an_end_moved_until_its_bore_opens_a_curved_side() {
         by: Vec3::new(-0.0085137, -0.0072335, 0.0102335),
         held: 7.53e-9,
     };
-    part.moves(0.01, 0.5825);
+    part.moves(0.01, 0.5825, false);
+    part.moves(0.01, 0.5825, true);
 }

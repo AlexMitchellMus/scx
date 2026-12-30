@@ -1014,7 +1014,7 @@ fn planning<'a, 'b>(
         budget,
         stop,
         calls: 0,
-        off_trims: BTreeSet::new(),
+        off_trims: BTreeMap::new(),
         balls: BTreeMap::new(),
         carry: None,
         given: BTreeMap::new(),
