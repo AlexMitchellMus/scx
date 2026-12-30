@@ -1156,3 +1156,31 @@ fn a_sideways_shift_lost_far_out_does_not_make_walls_apart() {
         }
     }
 }
+
+/// PF12533: two circles a hair apart cross on both of them, whatever their size: at 5000 mm the
+/// half-chord lost what of the centres' distance stood under the radius's last place, and the
+/// crossings stood up to 1.8e-4 off both.
+#[test]
+fn large_circles_a_hair_apart_cross_on_both() {
+    let depth = super::Depth::Zone {
+        zone: 1e-5,
+        moved: 0.0,
+        copies: 0.0,
+    };
+    for r in [0.5, 12.0, 5000.0] {
+        for (d, dr) in [(1.2e-5, 0.0), (1.5e-5, 0.0), (3e-5, 0.0), (3e-5, 1e-5)] {
+            let (a, b) = (Point2::ORIGIN, Point2::new(d, 0.0));
+            let met = super::circles(a, r, b, r + dr, 1e-5, 1e-5, depth);
+            let Some(super::Meet::Points(at)) = met else {
+                panic!("r {r} d {d} dr {dr}: no crossings")
+            };
+            assert_eq!(at.len(), 2, "r {r} d {d} dr {dr}");
+            for (p, _) in at {
+                let off = ((p - a).length() - r)
+                    .abs()
+                    .max(((p - b).length() - r - dr).abs());
+                assert!(off <= 1e-15 * r + 1e-15, "r {r} d {d} dr {dr}: {off:e} off");
+            }
+        }
+    }
+}
