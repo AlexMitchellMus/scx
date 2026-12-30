@@ -36,6 +36,9 @@ const READS: usize = STEPS + 4;
 
 /// The end walls that stand in the regions of rounds past their own, by round.
 ///
+/// What a wall takes less deep than `tol`, the resolution, is nothing: the region stays whole, as it
+/// does for a blend just too small to reach the wall.
+///
 /// Refused as [`RollWhy::Crowded`] where such a wall does not end that region alone: it stands on
 /// the round's edge too, or the round turns.
 // perf: one search by arithmetic over a section for each joint a wall comes to and the next one, and a
@@ -261,7 +264,7 @@ fn out_of(wall: &EndWall, p: Point3) -> f64 {
     wall.solid.off_along(p, d).unwrap_or(f64::INFINITY)
 }
 
-/// Whether `wall` takes something of the section with these corners, by more than `tol`: as
+/// Whether `wall` takes something of the section with these corners, `tol` deep or more: as
 /// [`ended_on`] ends a region, the solid on this side of a crease, the plane beyond it.
 fn stands_in(
     wall: &EndWall,
@@ -270,7 +273,7 @@ fn stands_in(
     pay: &mut impl FnMut(usize) -> Result<(), InsertError>,
 ) -> Result<bool, InsertError> {
     let below = |poly: &[Point3], at: Point3, up: Vec3| {
-        poly.len() > 2 && poly.iter().any(|p| (*p - at).dot(up) < -tol)
+        poly.len() > 2 && poly.iter().any(|p| (*p - at).dot(up) <= -tol)
     };
     let Some(c) = wall.crease() else {
         return solid_in(wall, section, tol, pay);
@@ -307,15 +310,15 @@ fn solid_in(
     }
     let mut corners = poly.iter().map(|&p| out_of(wall, p));
     if wall.inside {
-        return Ok(corners.any(|o| o > tol));
+        return Ok(corners.any(|o| o >= tol));
     }
     // a band's depth is not known everywhere: the Boolean finds what it takes
-    if corners.any(|o| o < -tol || o.is_infinite()) {
+    if corners.any(|o| o <= -tol || o.is_infinite()) {
         return Ok(true);
     }
     for (a, b) in rest.iter().zip(rest.iter().skip(1)) {
         pay(READS * READS)?;
-        if deepest(|s, t| out_of(wall, on_triangle([*first, *a, *b], s, t))) < -tol {
+        if deepest(|s, t| out_of(wall, on_triangle([*first, *a, *b], s, t))) <= -tol {
             return Ok(true);
         }
     }

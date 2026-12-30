@@ -3741,8 +3741,9 @@ fn prepare(
         }
     }
     // the end faces carried on past a joint, by the rounds beyond it
+    let least = cx.doc.resolution().zone().mm();
     let past_joints =
-        walls_past::passed(body, &rounds, &ends_of, tol, (budget, cx.stop))?.map_err(refuse)?;
+        walls_past::passed(body, &rounds, &ends_of, least, (budget, cx.stop))?.map_err(refuse)?;
     let ends_cuts = ends_of.clone();
     for (i, ((r, cuts), walls)) in rounds.iter().zip(ends_of).zip(&walls_of).enumerate() {
         budget.charge(1)?;
