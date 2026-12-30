@@ -75,7 +75,9 @@
 //!   overlap about it; where they differ it is a shallow crossing on the edge line and stays
 //!   an overlap; where either is not proved the call is undecided (row PF2048). A run that
 //!   does reach one of those at one end lies along the edge line to there, and its feet on
-//!   the side end it at the edge at the other too. A curve lying along the patch's edge
+//!   the side end it at the edge at the other too. A run whose every stretch holds one crease
+//!   line it runs along, and past whose two ends `delta`'s proved signs agree, touches along that
+//!   line and does not end at it (row PF12600). A curve lying along the patch's edge
 //!   within `tol` stops being cut where `|delta|` plus its feet's reach past the patch is
 //!   within `tol`, else at the floor; past [`ALONG_PIECES`] such pieces in one call it is
 //!   undecided, not walked to the budget's end. A box whose `(U, V, T)` lies in one already
@@ -2507,8 +2509,8 @@ fn place_in((lo, hi): (f64, f64), wraps: bool, t: f64) -> Option<f64> {
 /// and long, all but the part next to the curve clear at once.
 const STRIP_BOXES: usize = 64;
 
-/// The least sine at which a curve crosses a side of the surface rather than runs along it
-/// ([`Search::crossed_sides`]): the pin's `COINCIDENT_TANGENT_SINE`, below which an edge runs in
+/// The least sine at which a curve crosses a side of the surface, or a crease, rather than runs along
+/// it ([`Search::crossed_sides`], [`Search::runs_along`]): the pin's `COINCIDENT_TANGENT_SINE`, below which an edge runs in
 /// the face, not across, as the join has it.
 const LEAST_LEAVING: f64 = 0.017;
 
@@ -2530,8 +2532,8 @@ struct Stretch {
     /// Where its feet reach against the surface's extent.
     feet: Feet,
     /// Its feet reach a crease of the surface inside the extent: a knot line where the
-    /// surface is only C0 by its knots ([`Search::at_crease`]).
-    crease: bool,
+    /// surface is only C0 by its knots ([`Search::crease_of`]).
+    crease: Option<Crease>,
     /// For a stretch whose feet are not proved inside the extent: its job's place in
     /// [`Search::jobs`] and a box holding the one foot of every `t` in it, for
     /// [`Search::leaves_from_end`].
@@ -2550,6 +2552,15 @@ struct Stretch {
     left: [Option<bool>; 2],
 }
 
+/// The knot lines inside the extent, only C0 by their knots, that a box of feet holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Crease {
+    /// One, across this axis at this parameter.
+    Line(ParamAxis, f64),
+    /// More than one.
+    Several,
+}
+
 /// Where a stretch's feet reach against the surface's extent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Feet {
@@ -2562,6 +2573,25 @@ enum Feet {
     OnSide,
     /// Past the extent.
     Past,
+}
+
+/// The turn of a stretch is at its one end where `delta'` there is under this share of what it is at
+/// the other, and runs evenly between: it is then 0 within that share of the stretch from the end. A
+/// curve that starts on its touch has `delta'` 0 there to the rounding of the foot alone.
+const TURN_AT_END: f64 = 1.0 / 1_048_576.0;
+
+/// The least and the greatest `t` of `best` and the turning stretches of `run` that share an end with
+/// it, to the rounding of `t`, their feet against the extent as its own are.
+fn with_next(run: &[Stretch], best: &Stretch) -> (f64, f64) {
+    let at = |a: f64, b: f64| (a - b).abs() <= TOUCH_REL * (b.abs() + 1.0);
+    run.iter()
+        .filter(|s| s.turning && s.feet == best.feet)
+        .fold((best.lo, best.hi), |(lo, hi), s| {
+            (
+                if at(s.hi, best.lo) { lo.min(s.lo) } else { lo },
+                if at(s.lo, best.hi) { hi.max(s.hi) } else { hi },
+            )
+        })
 }
 
 /// Whether the curve goes through the surface over `run`: no piece of it turns, and at its two ends
@@ -4267,7 +4297,7 @@ impl<'a> Search<'a> {
             at: s,
             uv,
             feet: Feet::Inside,
-            crease: false,
+            crease: None,
             foot: None,
             ends: None,
             held: [false; 2],
@@ -4458,7 +4488,7 @@ impl<'a> Search<'a> {
             at: r.clamp(range.lo, range.hi),
             uv,
             feet: Feet::Inside,
-            crease: false,
+            crease: None,
             foot: None,
             ends: None,
             held: [false; 2],
@@ -4547,7 +4577,7 @@ impl<'a> Search<'a> {
             at,
             uv,
             feet: Feet::Inside,
-            crease: false,
+            crease: None,
             foot: None,
             ends: None,
             held: [false; 2],
@@ -4607,7 +4637,7 @@ impl<'a> Search<'a> {
             return true;
         }
         let t = t.clamp(r.lo, r.hi);
-        let crease = self.at_crease([ru, rv]);
+        let crease = self.crease_of([ru, rv]);
         self.roots.push(Root { t, uv });
         self.stretches.push(Stretch {
             lo: lo.max(r.lo),
@@ -4809,7 +4839,7 @@ impl<'a> Search<'a> {
                 self.exits.push(t);
                 continue;
             };
-            let crease = self.at_crease(k);
+            let crease = self.crease_of(k);
             let uv = Point2::new(km[0].mid(), km[1].mid());
             if excludes_zero(slope) {
                 self.monotone(job, y, t, k, slope, (feet, crease, tols), budget)?;
@@ -4996,22 +5026,82 @@ impl<'a> Search<'a> {
     /// its middle). A crossing at a crease alone stays a crossing ([`Self::only_a_crossing`]),
     /// as one at the extent's edge does.
     fn at_crease(&self, k: [Ivl; 2]) -> bool {
-        [ParamAxis::U, ParamAxis::V]
+        self.crease_of(k).is_some()
+    }
+
+    /// The crease the feet `k` reach ([`Self::at_crease`]), if any.
+    fn crease_of(&self, k: [Ivl; 2]) -> Option<Crease> {
+        let mut lines = [ParamAxis::U, ParamAxis::V]
             .into_iter()
-            .zip(k.iter().zip(self.clip.iter()))
-            .any(|(axis, (k, whole))| {
+            .zip(k.into_iter().zip(self.clip))
+            .flat_map(|(axis, (k, whole))| {
                 let knots = self.n.knots(axis);
                 let p = self.n.degree(axis).max(1);
-                knots.iter().enumerate().any(|(i, &x)| {
+                knots.iter().enumerate().filter_map(move |(i, &x)| {
                     // the first of a run of equal knots, inside the extent and in the feet
-                    knots.get(i.wrapping_sub(1)) != Some(&x)
+                    (knots.get(i.wrapping_sub(1)) != Some(&x)
                         && x > whole.lo
                         && x < whole.hi
                         && k.lo <= x
                         && x <= k.hi
-                        && knots.iter().skip(i).take_while(|&&q| q == x).count() >= p
+                        && knots.iter().skip(i).take_while(|&&q| q == x).count() >= p)
+                        .then_some(Crease::Line(axis, x))
                 })
-            })
+            });
+        let first = lines.next()?;
+        Some(if lines.next().is_some() {
+            Crease::Several
+        } else {
+            first
+        })
+    }
+
+    /// Whether the run `run` about `(lo, hi)` is a touch along a crease: every stretch's feet hold the
+    /// one line, one of them may turn, the curve runs along the line and not across it (its chord makes
+    /// less than [`LEAST_LEAVING`] with it), and it is proved to leave the surface by the same side past
+    /// both ends. The surface does not turn away at the ends of such a run, the curve does. Across the
+    /// line it may be the surface that turns away there (row PF1075), and the run stays what it was.
+    ///
+    /// Row PF12600: a barrel's four quarters meet at knots only C0 by their count, though smooth. A bar's
+    /// edge touching the barrel on such a line was an overlap as long as the tolerance lets it be, 0.02
+    /// each way, with a vertex at both its ends, where the same touch beside the line was one point.
+    // perf: a pass over the run; for a run all on one line one over the signs for each end, and where
+    // those agree the first partials at one place and two points of the curve.
+    fn touches_along_crease(&self, run: &[Stretch], (lo, hi): (f64, f64)) -> bool {
+        let Some(line @ Some(Crease::Line(axis, _))) = run.first().map(|s| s.crease) else {
+            return false;
+        };
+        run.iter().all(|s| s.crease == line)
+            && self
+                .sign_past(lo, true)
+                .is_some_and(|a| self.sign_past(hi, false) == Some(a))
+            && run
+                .iter()
+                .find(|s| s.turning)
+                .is_some_and(|s| self.runs_along(axis, s.uv, [lo, hi]))
+    }
+
+    /// The surface's first partials at `uv`, from above where it has two.
+    fn partials_at(&self, uv: Point2) -> Option<(Vec3, Vec3)> {
+        let j = self.n.jet::<1>([uv.x, uv.y], [Approach::Above; 2]).ok()?;
+        let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
+        Some((p(1, 0)?, p(0, 1)?))
+    }
+
+    /// Whether the curve's chord between two `t` makes less than [`LEAST_LEAVING`] with the knot line
+    /// of `axis` through `uv`, read in the surface's tangent plane there.
+    fn runs_along(&self, axis: ParamAxis, uv: Point2, [a, b]: [f64; 2]) -> bool {
+        let Some((su, sv)) = self.partials_at(uv) else {
+            return false;
+        };
+        // the line of a knot of `u` runs the way `v` goes
+        let along = match axis {
+            ParamAxis::U => sv,
+            ParamAxis::V => su,
+        };
+        let across = su.cross(sv).cross(along);
+        let d = self.c.point(b) - self.c.point(a);
+        d.dot(across).abs() < LEAST_LEAVING * d.length() * across.length()
     }
 
     /// `c` with each side that lies on a side of the clip moved out by the coincidence in the
@@ -5552,7 +5642,7 @@ impl<'a> Search<'a> {
         t: Ivl,
         k: [Ivl; 2],
         slope: Ivl,
-        (feet, crease, (tol, far)): (Feet, bool, (f64, f64)),
+        (feet, crease, (tol, far)): (Feet, Option<Crease>, (f64, f64)),
         budget: &mut Budget,
     ) -> Result<(), Halt> {
         let hint = k.map(Ivl::mid);
@@ -5814,9 +5904,11 @@ impl<'a> Search<'a> {
                 .enumerate()
                 .filter_map(|(j, r)| Some((j, place_in((lo, hi), wraps, r.t)?, r.uv)))
                 .collect();
+            let along_crease = self.touches_along_crease(run, (lo, hi));
             // How the run ends on one side: at the curve's end or the extent's edge, at a
             // crease (the surface turning away: the overlap ends at the crossing found there,
-            // else at the crease's stretch), or neither.
+            // else at the crease's stretch), or neither. A run that touches along the crease does
+            // not end there ([`Self::touches_along_crease`]).
             // `on_side`: whether a stretch whose feet lie on a side line within its
             // coincidence ends the run at the edge, as every edge stretch does; else only
             // feet past the side's coincidence or an exit do (PF2048, below).
@@ -5835,7 +5927,7 @@ impl<'a> Search<'a> {
                 if end || edge {
                     return Some(None);
                 }
-                if !last().any(|s| s.crease) {
+                if along_crease || !last().any(|s| s.crease.is_some()) {
                     return None;
                 }
                 let at_crease = of_run
@@ -5844,7 +5936,7 @@ impl<'a> Search<'a> {
                     .map(|&(_, t, _)| t);
                 let from_stretch = run
                     .iter()
-                    .filter(|s| s.crease && s.turning)
+                    .filter(|s| s.crease.is_some() && s.turning)
                     .map(|s| if at_lo { s.lo } else { s.hi });
                 let pick = |a: f64, b: f64| if at_lo { a.min(b) } else { a.max(b) };
                 Some(at_crease.reduce(pick).or_else(|| from_stretch.reduce(pick)))
@@ -5983,7 +6075,7 @@ impl<'a> Search<'a> {
                 for (r, a) in roots.iter().zip(absorbed.iter_mut()) {
                     *a |= inside(r.t);
                 }
-                hits.extend(self.tangent(best, budget)?);
+                hits.extend(self.tangent(run, best, budget)?);
                 continue;
             }
             let any = roots.iter().any(|r| inside(r.t));
@@ -6298,14 +6390,7 @@ impl<'a> Search<'a> {
         } else {
             s.lo
         };
-        let (Some((_, [yu, yv])), Ok(j)) = (
-            s.foot,
-            self.n.jet::<1>([s.uv.x, s.uv.y], [Approach::Above; 2]),
-        ) else {
-            return [false; 2];
-        };
-        let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
-        let (Some(su), Some(sv)) = (p(1, 0), p(0, 1)) else {
+        let (Some((_, [yu, yv])), Some((su, sv))) = (s.foot, self.partials_at(s.uv)) else {
             return [false; 2];
         };
         let (n, d) = (su.cross(sv), self.c.point(t) - self.c.point(end));
@@ -6856,9 +6941,22 @@ impl<'a> Search<'a> {
     }
 
     /// The tangent of a run at its nearest possible turning point: `delta'` bisected by sign
-    /// over the stretch where its ends' signs differ; else, where an end's foot is clamped to a
+    /// over the stretch where its ends' signs differ, or over it and the turning stretches next
+    /// to it ([`with_next`]) where theirs do; else, where an end's foot is clamped to a
     /// side of the extent, the stretch's point nearest its foot ([`Self::nearest_in`]); else
-    /// the stretch's middle.
+    /// the stretch's end where `delta'` runs evenly to nothing ([`TURN_AT_END`]);
+    /// else the stretch's middle.
+    ///
+    /// The turn may stand where two stretches meet, `delta'` 0 there or of one sign with either's
+    /// other end by its rounding, and neither stretch alone shows it (row PF12600: a bar's edge
+    /// beside a barrel's widest circle, midway along both, was cut into halves there; the middle of
+    /// one, 0.0098 from the touch, was taken for it, where the bar's walls leave the edge at 5e-4
+    /// rad, and the walk round the wall lost its way).
+    ///
+    /// Only the stretches next to it are asked. Where the surface leaves the curve at a higher order (a
+    /// boss's wall going over into its smooth foot), `delta'` is nothing but rounding far along the
+    /// run, and a change of sign out there is no turn: taken for one, it stood 1.2e-5 from the foot's rim,
+    /// too far to be one point with it. There `delta'` does not run evenly to nothing either.
     ///
     /// `delta'` keeps one sign over a turning stretch where the curve's nearest approach is at
     /// a side of the extent: past the side the foot is clamped there and `delta'` reads the
@@ -6866,8 +6964,11 @@ impl<'a> Search<'a> {
     /// wall at the end of its quarter, the stretch from 9.6e-6 past the side to 1.1e-4 inside
     /// it; its middle, 5e-5 inside, 5 zones from the touch, put a second vertex beside the
     /// touch on the rim and the section's loops did not close).
+    // perf: PF12600: where the stretch shows no turn, a pass over the run and two feet at the ends of the
+    // stretches next to it, then their bisection; one foot more where an end shows next to no slope.
     fn tangent(
         &self,
+        run: &[Stretch],
         best: &Stretch,
         budget: &mut Budget,
     ) -> Result<Option<CurveSurfaceHit>, Halt> {
@@ -6883,12 +6984,21 @@ impl<'a> Search<'a> {
         let start = [best.uv.x, best.uv.y];
         let mut t = wrap(best.at);
         let mut uv = start;
-        if let (Some((sa, ua)), Some((sb, _))) = (slope(lo, start), slope(hi, start))
-            && sa != 0.0
-            && sb != 0.0
-            && (sa > 0.0) != (sb > 0.0)
-        {
-            let (mut a, mut b) = (lo, hi);
+        let turn = |lo: f64, hi: f64| {
+            let ((sa, ua), (sb, _)) = slope(lo, start).zip(slope(hi, start))?;
+            (sa != 0.0 && sb != 0.0 && (sa > 0.0) != (sb > 0.0)).then_some((lo, hi, sa, ua))
+        };
+        let mut found = turn(lo, hi);
+        if found.is_none() {
+            budget.charge(run.len() as u64).map_err(Halt::Exhausted)?;
+            let (from, to) = with_next(run, best);
+            let (from, to) = (wrap(from), wrap(to));
+            if from <= lo && hi <= to && (from < lo || hi < to) {
+                self.tick(budget)?;
+                found = turn(from, to);
+            }
+        }
+        if let Some((mut a, mut b, sa, ua)) = found {
             uv = ua;
             for _ in 0..BISECTIONS {
                 let m = 0.5 * (a + b);
@@ -6910,6 +7020,17 @@ impl<'a> Search<'a> {
         {
             t = tn;
             uv = un;
+        } else if let Some(((sa, _), (sb, _))) = slope(lo, start).zip(slope(hi, start)) {
+            // `delta'` halfway is half of what it is at the far end, to a quarter of that
+            let evenly = |far: f64| {
+                slope(0.5 * (lo + hi), start)
+                    .is_some_and(|(m, _)| (2.0 * m - far).abs() < 0.25 * far.abs())
+            };
+            if sa.abs() < TURN_AT_END * sb.abs() && evenly(sb) {
+                t = lo;
+            } else if sb.abs() < TURN_AT_END * sa.abs() && evenly(sa) {
+                t = hi;
+            }
         }
         let foot = self.float_foot(t, uv).unwrap_or(uv);
         Ok(self.point_hit(t, Point2::new(foot[0], foot[1]), Contact::Tangent))
@@ -7964,7 +8085,7 @@ mod tests {
                     at: 0.5 * (lo + hi),
                     uv: Point2::new(0.75, 0.5),
                     feet: Feet::Inside,
-                    crease: false,
+                    crease: None,
                     foot: None,
                     // The other end's box is right: it must not stand in for this one's.
                     ends: foot.map(|u| {
@@ -8027,7 +8148,7 @@ mod tests {
                 at: 0.5,
                 uv: Point2::new(0.4, 0.5),
                 feet: Feet::OnSide,
-                crease: false,
+                crease: None,
                 foot: None,
                 ends: None,
                 held: [false; 2],
@@ -8095,7 +8216,7 @@ mod tests {
                 at: 0.5 * (lo + hi),
                 uv: Point2::new(0.5, 0.5),
                 feet: Feet::Past,
-                crease: false,
+                crease: None,
                 foot: None,
                 ends: None,
                 held: [false; 2],
@@ -8282,7 +8403,7 @@ mod tests {
                         at: 0.5 * (lo + hi),
                         uv: Point2::new(0.5, 0.5),
                         feet: Feet::Inside,
-                        crease: false,
+                        crease: None,
                         foot: None,
                         ends: Some([about; 2]),
                         held: [false; 2],
