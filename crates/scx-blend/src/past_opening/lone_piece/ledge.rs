@@ -526,6 +526,7 @@ fn end(
     Ok(Read::Passes(Box::new(LoneEnd {
         edge: e,
         next: None,
+        level: false,
         v,
         wall,
         // the notch is a quarter of this thick, half the section

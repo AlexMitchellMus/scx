@@ -1813,6 +1813,14 @@ pub enum InsertError {
         /// Why not.
         why: crate::BesideWhy,
     },
+    /// The blend of a picked edge ends on a step's face that another blend's edge crosses within its
+    /// section, and the end there is not built (row `PF12383`).
+    EndFaceCrossed {
+        /// The picked edge.
+        edge: EdgeId,
+        /// The face it ends on.
+        wall: FaceId,
+    },
     /// The intersection of the passes of chamfers whose bands cover a whole picked edge
     /// ([`intersect_turns`], row `PF7628`) did not finish: the ask's answer, no other
     /// construction is tried.
@@ -2259,6 +2267,7 @@ impl InsertError {
             | Self::RunsIntoUnpicked { .. }
             | Self::PastPartedEdge { .. }
             | Self::BesideOpening { .. }
+            | Self::EndFaceCrossed { .. }
             | Self::RimTopology { .. }
             | Self::BreaksThrough(_)
             | Self::InTheWay { .. }
@@ -2499,6 +2508,7 @@ impl InsertError {
             Self::RunsIntoUnpicked { .. } => "blend_runs_into_unpicked",
             Self::PastPartedEdge { .. } => "blend_past_parted_edge",
             Self::BesideOpening { .. } => "blend_beside_opening",
+            Self::EndFaceCrossed { .. } => "blend_end_face_crossed",
             Self::RunOutDefect { .. } => "blend_run_out_defect",
             Self::CrossingPasses { .. } => "blend_crossing_passes",
             Self::Fill { .. } => "blend_setback_fill",
@@ -2837,6 +2847,12 @@ impl fmt::Display for InsertError {
                 f,
                 "the picked edges are pieces of one edge parted by an opening the blend passes \
                  beside; the blend of the whole edge with the opening cut through it is not built"
+            ),
+            Self::EndFaceCrossed { .. } => write!(
+                f,
+                "the blend of a picked edge ends on a face that another edge crosses within the \
+                 blend's section, as a blend made before on the other side of a step leaves it, and \
+                 the end there is not built"
             ),
             Self::BesideOpening { why, .. } => write!(
                 f,
@@ -8479,6 +8495,18 @@ fn blend_beside_openings(
         body, asks, known, before, &mut forms, cx,
     )?;
     ends.extend(ledges);
+    // an end on a step's face that an earlier blend's edge crosses within the section (row PF12383)
+    // perf: PF12383: `level_ends`'s own; where the route is taken, a prism and four Booleans an end; after
+    // an ordinary blend whose end was near another edge and not read, the history and that end face's loops
+    let (level, unread) = crate::past_opening::lone_piece::level::level_ends(
+        body, asks, &ends, before, &mut forms, cx,
+    )?;
+    ends.extend(level);
+    // where such an end was not read, the finished blend is held against it
+    let held = |made: Blended, cx: &mut Cx<'_>| {
+        let made = crate::past_opening::lone_piece::ledge::held(body, made, &open, before, cx)?;
+        crate::past_opening::lone_piece::level::held(made, body, &unread, before, cx)
+    };
     if !(ends.is_empty() && slots.is_empty()) {
         let spent = cx.scratch.charged().saturating_sub(charged);
         let at = (ends, slots, forms);
@@ -8486,7 +8514,7 @@ fn blend_beside_openings(
             crate::past_opening::lone_piece::beside_openings(body, asks, opts, at, spent, cx)?;
         if let Some(made) = made {
             // it was made on the part altered there: its other ends are held against the part given
-            return crate::past_opening::lone_piece::ledge::held(body, made, &open, before, cx);
+            return held(made, cx);
         }
     }
     // what the reading above charged, in the scratch already: the blend has the rest of the
@@ -8503,8 +8531,7 @@ fn blend_beside_openings(
         made.done.report.work += read;
         made
     };
-    // where such an end was not read, a blend that ran on under its end face is no answer
-    crate::past_opening::lone_piece::ledge::held(body, made, &open, before, cx)
+    held(made, cx)
 }
 
 /// [`blend_uncut`] past the routes chosen before the blend that a pick's own ends decide.
@@ -45220,9 +45247,9 @@ impl scx_brep::Located for InsertError {
                 unpicked,
                 wall,
             } => [edge.loci(), unpicked.loci(), wall.loci()].concat(),
-            Self::PastPartedEdge { edge, wall } | Self::BesideOpening { edge, wall, .. } => {
-                [edge.loci(), wall.loci()].concat()
-            }
+            Self::PastPartedEdge { edge, wall }
+            | Self::BesideOpening { edge, wall, .. }
+            | Self::EndFaceCrossed { edge, wall } => [edge.loci(), wall.loci()].concat(),
             Self::Fill { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::CornerSolve { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
@@ -45343,9 +45370,9 @@ impl InsertError {
                 unpicked,
                 wall,
             } => [edge.loci(), unpicked.loci(), wall.loci()].concat(),
-            Self::PastPartedEdge { edge, wall } | Self::BesideOpening { edge, wall, .. } => {
-                [edge.loci(), wall.loci()].concat()
-            }
+            Self::PastPartedEdge { edge, wall }
+            | Self::BesideOpening { edge, wall, .. }
+            | Self::EndFaceCrossed { edge, wall } => [edge.loci(), wall.loci()].concat(),
             Self::Crease { .. }
             | Self::KeptEdge { .. }
             | Self::Geom { .. }
