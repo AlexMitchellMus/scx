@@ -114,6 +114,7 @@ mod near_records;
 mod net_cap_on_its_ends;
 mod notch_mouth;
 mod notch_wall_on_cap;
+mod notched_bevel;
 mod nurbs_revolution_route;
 mod off_tangent_round;
 mod offset_apex;

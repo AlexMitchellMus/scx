@@ -438,6 +438,97 @@ fn no_room(
     )
 }
 
+/// The offset of an end that passes the roof of a notch in a bevel beside it, made with the bevel's
+/// corner filled, and the bevel cut again (row `PF11454`, [`scx_local::without_notched_bevels`]); `None`
+/// for any other. The steps share `budget`, which has paid for the look whatever comes of it.
+///
+/// Before all the join does: past the bevel's far edge the notch would be an opening inside the end,
+/// whose floor goes with it, and what is read off a move is read off that of the filled body.
+fn off_notched_bevels(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    if body.resolution() != cx.doc.resolution() {
+        return Ok(None);
+    }
+    let by: Vec<(FaceId, f64)> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+    let filled = cx
+        .metered(budget, |cx| {
+            scx_local::without_notched_bevels(body, &by, false, |_, _| Ok(true), cx)
+        })
+        .map_err(OffsetError::of_step)?;
+    let filled = match filled {
+        scx_local::Notched::No => return Ok(None),
+        // The offset's own routes leave a strip over the notch there and say nothing. The direct move
+        // builds the corner or refuses it.
+        scx_local::Notched::Corner => {
+            let done = cx.metered(budget, |cx| crate::direct::flats_out(body, asks, cx))?;
+            let Some(mut done) = done else {
+                return Ok(None);
+            };
+            let said = &mut done.report;
+            said.work = budget.used().max(said.work);
+            return Ok(Some(done.kind()));
+        }
+        scx_local::Notched::Filled(filled) => filled,
+    };
+    let moved = after(filled.body(), asks, filled.first(), budget, cx)?;
+    let mut done = cx
+        .metered(budget, |cx| filled.bevelled(body, moved, cx))
+        .map_err(OffsetError::of_step)?;
+    cx.metered(budget, |cx| gate_moved(&mut done.body, cx))?;
+    let said = &mut done.report;
+    said.work = budget.used().max(said.work);
+    Ok(Some(done))
+}
+
+/// The faces `first` of `asks` offset, and then the others on what that makes
+/// ([`scx_local::Unbevelled::first`]).
+fn after(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    first: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let step = |body: &Brep, asks: &[(FaceId, Length)], budget: &mut Budget, cx: &mut Cx<'_>| {
+        let op = |cx: &mut Cx<'_>| offset_faces_by(body, asks, Join::Extend, cx);
+        counted(budget, cx, op, |d| Some(&d.report))?
+    };
+    if first.is_empty() {
+        return step(body, asks, budget, cx);
+    }
+    // Each pick with how far it goes, looked up once for each face it went to.
+    let mut by = BTreeMap::new();
+    let (mut one, mut rest) = (Vec::new(), Vec::new());
+    for &(f, d) in asks {
+        crate::direct::tick(cx, budget)?;
+        if first.contains(&f) {
+            one.push((f, d));
+        } else {
+            rest.push(f);
+            by.insert(f, d);
+        }
+    }
+    let done = step(body, &one, budget, cx)?;
+    let rest = scx_local::went(&done.changes, rest, budget, cx).map_err(OffsetError::of_step)?;
+    let rest: Vec<_> = rest
+        .into_iter()
+        .filter_map(|(now, was)| Some((now, *by.get(&was)?)))
+        .collect();
+    let mut done = if rest.is_empty() {
+        done
+    } else {
+        let next = step(&done.body, &rest, budget, cx)?;
+        done.then(next)
+    };
+    let said = &mut done.report;
+    said.work = budget.used().max(said.work);
+    Ok(done)
+}
+
 /// [`offset_faces`] with the join's own refusals as they stand, for a caller that offsets
 /// some faces of a body and keeps the rest (the pin's local operation, [`Offsetting::Faces`]).
 pub(crate) fn offset_faces_by(
@@ -447,20 +538,56 @@ pub(crate) fn offset_faces_by(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let read = flanks_apart(body, asks, cx)?;
-    faces_moved(body, asks, join, read, cx).inspect_err(|_| cx.scratch.note_unreported(read))
+    past_notches(body, asks, (join, true), read, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(read))
 }
 
-/// [`offset_faces_by`] past the reading of the threads, which took `read`.
+/// [`offset_faces_by`] with [`Join::Extend`] as a route of the direct move, which has looked for a
+/// notched bevel itself. The offset gives it the corners it finds, so it must not look again.
+pub(crate) fn offset_faces_looked(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let read = flanks_apart(body, asks, cx)?;
+    past_notches(body, asks, (Join::Extend, false), read, cx)
+        .inspect_err(|_| cx.scratch.note_unreported(read))
+}
+
+/// [`offset_faces_by`] past the reading of the threads, which took `read`. It looks for a notched bevel
+/// where `look` says so.
+fn past_notches(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    (join, look): (Join, bool),
+    read: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    let mut budget = cx.budget();
+    budget.record(read);
+    within(&mut budget)?;
+    if look
+        && join == Join::Extend
+        && let Some(done) = off_notched_bevels(body, asks, &mut budget, cx)?
+    {
+        return Ok(done);
+    }
+    let looked = budget.used();
+    let mut done = cx.metered(&mut budget, |cx| faces_moved(body, asks, join, cx))?;
+    // What the threads' reading and the look for a notched bevel cost is the offset's too.
+    let said = &mut done.report;
+    said.work = said.work.saturating_add(looked);
+    Ok(done)
+}
+
+/// [`offset_faces_by`] with no threads that meet and no notched bevel in the way.
 pub(crate) fn faces_moved(
     body: &Brep,
     asks: &[(FaceId, Length)],
     join: Join,
-    read: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let mut done =
-        offset_faces_as(body, &OwnSurfaces::new(), asks, Offsetting::Faces, join, cx)?.done;
-    done.report.extend(Report::empty(read));
+    let done = offset_faces_as(body, &OwnSurfaces::new(), asks, Offsetting::Faces, join, cx)?.done;
     // A boss on a face, its foot past the face's edge at the new place, stays whole (PF8548).
     // The pin leaves it cut open.
     let picked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();

@@ -264,9 +264,7 @@ fn staged(
     let mut go = |b: &Brep, f: FaceId, d: f64| {
         let asks = [(f, Length::from_mm(d))];
         if crate::planar::takes(b, &asks) {
-            let done = cx.metered(budget, |cx| {
-                crate::join::offset_faces_by(b, &asks, crate::Join::Extend, cx)
-            })?;
+            let done = cx.metered(budget, |cx| crate::join::offset_faces_looked(b, &asks, cx))?;
             return Ok(super::followed(done.kind()));
         }
         if let Some(made) = cx.metered(budget, |cx| along(b, &asks, cx))? {

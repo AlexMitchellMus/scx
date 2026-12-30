@@ -479,7 +479,36 @@ fn moved(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, LocalError> {
     let since = cx.scratch.unreported();
-    let mut done = moved_by_route(body, faces, by, sweep, cx)?;
+    // The other sweeps are steps of a caller that has read this itself. The whole body moved as one goes past
+    // nothing, and no move does either.
+    let still = match by {
+        Motion::Offset(d) => d.mm() == 0.0,
+        Motion::Translate(t) => t == Vec3::ZERO,
+        _ => false,
+    };
+    let look = sweep.0 == Sweep::Asked && !still && faces.len() < body.faces().len();
+    let mut budget = cx.budget();
+    if look {
+        match off_bevels(body, faces, by, sweep, &mut budget, cx) {
+            Ok(None) => {}
+            Ok(done) => return Ok(done),
+            Err(e) => {
+                cx.scratch.take_unreported(since);
+                cx.scratch.note_unreported(budget.used());
+                return Err(e);
+            }
+        }
+    }
+    let looked = budget.used();
+    let made = cx.metered(&mut budget, |cx| moved_by_route(body, faces, by, sweep, cx));
+    if made.is_err() {
+        cx.scratch.note_unreported(looked);
+    }
+    let mut done = made?;
+    if let Some(done) = &mut done {
+        // What the look for a notched bevel cost is the move's too.
+        done.report.work = done.report.work.saturating_add(looked);
+    }
     if let Some(done) = &mut done {
         // What was read on the way, and is in no step's report yet, is this move's.
         done.report.work += cx.scratch.take_unreported(since);
@@ -490,6 +519,117 @@ fn moved(
         }
     }
     Ok(done)
+}
+
+/// The faces `first` of `faces` moved, and then the others on what that makes
+/// ([`crate::notched_bevel::Unbevelled::first`]).
+fn after(
+    body: &Brep,
+    faces: &[FaceId],
+    first: &BTreeSet<FaceId>,
+    (by, sweep): (Motion, (Sweep, AtPlate)),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, LocalError> {
+    let step = |body: &Brep, faces: &[FaceId], budget: &mut Budget, cx: &mut Cx<'_>| {
+        let before = budget.used();
+        // The move's work is in its report, the scratch's sum has a part of it alone.
+        let done = cx.metered(budget, |cx| moved(body, faces, by, sweep, cx))?;
+        let work = done.as_ref().map_or(0, |d| d.report.work);
+        budget
+            .charge(work.saturating_sub(budget.used() - before))
+            .map_err(scx_curve::CurveError::Exhausted)?;
+        done.ok_or_else(|| -> LocalError {
+            MoveRefusal::PassesEnd {
+                faces: faces.to_vec(),
+            }
+            .into()
+        })
+    };
+    if first.is_empty() {
+        return step(body, faces, budget, cx);
+    }
+    crate::notched_bevel::pay(faces.len(), budget, cx)?;
+    let (one, rest): (Vec<_>, Vec<_>) = faces.iter().copied().partition(|f| first.contains(f));
+    let done = step(body, &one, budget, cx)?;
+    let rest = crate::notched_bevel::went(&done.changes, rest, budget, cx)?;
+    let rest: Vec<FaceId> = rest.into_iter().map(|(now, _)| now).collect();
+    let mut done = if rest.is_empty() {
+        done
+    } else {
+        let next = step(&done.body, &rest, budget, cx)?;
+        done.then(next)
+    };
+    done.report.work = budget.used().max(done.report.work);
+    Ok(done)
+}
+
+/// The move of an end that passes the roof of a notch in a bevel beside it, made with the bevel's corner
+/// filled, and the bevel cut again (row PF11454, [`crate::notched_bevel`]); `None` for any other move.
+/// The steps share `budget`, which has paid for the look whatever comes of it.
+fn off_bevels(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    sweep: (Sweep, AtPlate),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
+    let Some(asks) = levels(body, faces, by) else {
+        return Ok(None);
+    };
+    let without = cx.metered(budget, |cx| {
+        crate::notched_bevel::without_notched_bevels(body, &asks, true, |_, _| Ok(true), cx)
+    })?;
+    let without = match without {
+        crate::notched_bevel::Notched::No => return Ok(None),
+        // The steps of this move have no way past it: level with the notch's floor they ran the bevel on
+        // through the block.
+        crate::notched_bevel::Notched::Corner => {
+            return Err(MoveRefusal::PassesEnd {
+                faces: faces.to_vec(),
+            }
+            .into());
+        }
+        crate::notched_bevel::Notched::Filled(without) => without,
+    };
+    let done = after(
+        without.body(),
+        faces,
+        without.first(),
+        (by, sweep),
+        budget,
+        cx,
+    );
+    // A refusal names faces of a body the caller never saw. What stops this move is the notch's floor.
+    let done = match done {
+        Err(LocalError::Refused(_)) => {
+            return Err(MoveRefusal::PassesEnd {
+                faces: faces.to_vec(),
+            }
+            .into());
+        }
+        done => done?,
+    };
+    let mut done = cx.metered(budget, |cx| without.bevelled(body, done, cx))?;
+    done.report.work = budget.used().max(done.report.work);
+    Ok(Some(done))
+}
+
+/// How far each of the flat `faces` goes out of the material by a motion that turns none, mm; `None` for
+/// any other motion or face.
+fn levels(body: &Brep, faces: &[FaceId], by: Motion) -> Option<Vec<(FaceId, f64)>> {
+    faces
+        .iter()
+        .map(|&f| {
+            let (_, out) = crate::notched_bevel::outward(body.face(f)?)?;
+            match by {
+                Motion::Offset(d) => Some((f, d.mm())),
+                Motion::Translate(v) => Some((f, out.dot(v))),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// [`moved`] by the route its motion and faces choose.
