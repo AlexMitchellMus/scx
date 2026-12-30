@@ -3837,19 +3837,7 @@ fn prepare(
         }
     }
     let mut tools = tools_of(&rounds, (regions, sections), pieces, tol, budget, cx)?;
-    // Two crossing whole rims on one flat (#649). Take the shallower cut first:
-    // it leaves the other cylinder intact at the deeper round's wall contact.
-    // The deeper cut first can split the opposite wall below the shallow round
-    // and leave a short span beside its seam for the second Boolean to follow.
-    // Only the tools change order. Each still names its own round in the plan.
-    if !fill
-        && let [a, b] = rounds.as_slice()
-        && let (Some((_, r)), Some((_, s))) = (a.circle, b.circle)
-        && r > s
-        && a.faces
-            .iter()
-            .any(|&face| b.faces.contains(&face) && returning_pair(body, [a, b], None, face, gap))
-    {
+    if !fill && shallower_second(body, &rounds, gap, cx) {
         tools.reverse();
     }
     let walls = ends_cuts.iter().flatten().flatten();
@@ -3930,6 +3918,29 @@ impl Tool {
         }
         owned
     }
+}
+
+/// Whether `rounds` are two crossing whole rims on one flat (#649) of which the deeper would be cut
+/// first. The shallower cut goes first: it leaves the other cylinder intact at the deeper round's wall
+/// contact. The deeper cut first can split the opposite wall below the shallow round and leave a short
+/// span beside its seam for the second Boolean to follow. Only the tools change order. Each still
+/// names its own round in the plan.
+///
+/// Under Sample only. Where proofs run the two cuts stay in plan order: what stops them there is two
+/// tori that nearly touch, not proved apart or crossing, and either order builds some sizes the other
+/// refuses.
+fn shallower_second(body: &Brep, rounds: &[Round], gap: f64, cx: &Cx<'_>) -> bool {
+    let [a, b] = rounds else {
+        return false;
+    };
+    let (Some((_, r)), Some((_, s))) = (a.circle, b.circle) else {
+        return false;
+    };
+    cx.samples()
+        && r > s
+        && a.faces
+            .iter()
+            .any(|&face| b.faces.contains(&face) && returning_pair(body, [a, b], None, face, gap))
 }
 
 /// The [`Tool`]s of the regions and corner pieces, in plan order of each one's first round:
