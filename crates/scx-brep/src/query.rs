@@ -575,6 +575,20 @@ impl Face<'_> {
         cover
     }
 
+    /// [`Face::net_cover_past`] for a caller that pays for it or may stop it: `charge` is told before each read
+    /// how much it is, as [`Face::outward_flat_by`] tells it but for the control points, which are not read. A
+    /// face on no net costs nothing. The sum is the same whether an earlier read has filled the loops' box or not.
+    ///
+    /// # Errors
+    ///
+    /// The one `charge` gives, which ends the read.
+    pub fn net_cover_past_within<E>(
+        self,
+        charge: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<(Extent2d, f64)>, E> {
+        self.net_cover_past_by(&mut Some(charge))
+    }
+
     /// [`Face::net_cover_past`], with `meter` told how much it reads next, as [`Face::uv_reach_by`] does; its
     /// error ends the read. The loops' box is paid for before it is asked for, whether an earlier read
     /// has filled it or not: 1 for each use, and the control points of its pcurve, then what [`Face::uv_box_by`]
@@ -1353,6 +1367,24 @@ mod tests {
         for halt in told.len() - 5..=told.len() {
             assert_eq!(paid(face, halt), (told[..halt].to_vec(), Err("halted")));
         }
+        // The cover alone: the same charges up to the points, and a halt at any of them ends it.
+        let cover = |halt: usize| {
+            let mut seen = Vec::new();
+            let cover = face.net_cover_past_within(|n| {
+                seen.push(n);
+                if seen.len() == halt {
+                    Err("halted")
+                } else {
+                    Ok(())
+                }
+            });
+            (seen, cover)
+        };
+        let all = told[..told.len() - 3].to_vec();
+        for halt in 1..=all.len() {
+            assert_eq!(cover(halt), (all[..halt].to_vec(), Err("halted")));
+        }
+        assert_eq!(cover(0), (all, Ok(face.net_cover_past())));
     }
 
     /// A flat net 16 by 1 whose first direction has the knots `[lo, lo, hi, hi]`.
