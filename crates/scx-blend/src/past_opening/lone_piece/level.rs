@@ -24,7 +24,9 @@
 //! or cannot be told (a convex edge, a law, two lengths, a conic, sides that are no planes or cylinders
 //! along the edge, an edge of the end face that runs along the section) is [`Unread`]: once the blend is
 //! made, its end face is asked whether its loops cross themselves, and only where the end lies on several
-//! faces of that plane also whether the faces about it cross ([`held`]). A proved crossing refuses the call.
+//! faces of that plane also whether the faces about it cross ([`held`]). A proved crossing refuses the call. Else
+//! a pair the budget ran out on ends it as a spent budget, and one no budget settles leaves the body, whose
+//! two faces owe the proof ([`Owed::CrossPairs`]).
 //!
 //! **What is not.** An end where several picks meet, one at an opening another rule ends, and one read as no
 //! end on a step at all: a pick whose curve is no straight line, an end face that is no plane (as beside an
@@ -36,10 +38,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, KeptIndex, Vertex, VertexId};
+use scx_brep::op::{Cx, record_owed};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, KeptIndex, Vertex, VertexId};
+use scx_check::Undecided;
 use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -589,7 +594,7 @@ impl Cut {
 
 /// `made`, the blend of `body`, refused where the end face of an end of `unread` crosses itself, or, where
 /// that end lies on several faces of one plane, two faces about it cross. A wall whose loops crossed in `body`
-/// already is excused, whatever crosses on it now. `before` is the scratch's count from which this call is charged.
+/// already is excused, whatever crosses on it now. A pair of faces no budget tells apart is owed on both. `before` is the scratch's count from which this call is charged.
 ///
 /// # Errors
 ///
@@ -609,13 +614,52 @@ pub(crate) fn held(
     let spent = spent.max(made.done.report.work);
     let mut budget = cx.budget();
     budget.charge(spent)?;
-    let crossed = first_crossed(&made, body, unread, &mut budget, cx);
+    let mut pairs = Pairs::default();
+    let crossed = first_crossed(&made, body, unread, &mut pairs, &mut budget, cx);
     let looked = budget.used().saturating_sub(spent);
     cx.scratch.note_charged(looked);
     made.done.report.work += looked;
     match crossed? {
-        None => Ok(made),
+        None => {
+            owe_open(&mut made.done.body, &pairs.open, cx);
+            Ok(made)
+        }
         Some(Unread { edge, wall, .. }) => Err(InsertError::EndFaceCrossed { edge, wall }),
+    }
+}
+
+/// Notes on `body` that whether the faces `open` cross others is not proved.
+fn owe_open(body: &mut Brep, open: &BTreeSet<FaceId>, cx: &mut Cx<'_>) {
+    if open.is_empty() {
+        return;
+    }
+    let mark = cx.scratch.owed_mark();
+    for &f in open {
+        cx.defer_at(Owed::CrossPairs, Some(Entity::Face(f)));
+    }
+    // deferrals warn of nothing: the report stands
+    let _ = record_owed(body, cx.scratch, mark);
+}
+
+/// The pairs of faces asked whether they cross, and what was left open of them.
+#[derive(Debug, Default)]
+struct Pairs {
+    asked: BTreeSet<(FaceId, FaceId)>,
+    /// Whether the caller's budget ran out on one: a larger one asks it again.
+    short: bool,
+    /// The faces of each no budget settles: the test's own limit, or a contact it cannot tell.
+    open: BTreeSet<FaceId>,
+}
+
+impl Pairs {
+    fn left(&mut self, undecided: &[Undecided]) {
+        for ((a, b), lost) in undecided.iter().filter_map(crate::room::left_open) {
+            if lost {
+                self.short = true;
+            } else {
+                self.open.extend([a, b]);
+            }
+        }
     }
 }
 
@@ -623,10 +667,15 @@ pub(crate) fn held(
 /// blend made before ends there too, about whose blend two faces are proved to cross.
 ///
 /// The history and the faces made are read once, each end face once, and each pair of faces asked once.
+///
+/// # Errors
+///
+/// A stop, and a spent budget: also where none is proved to cross and the budget ran out on a pair.
 fn first_crossed(
     made: &Blended,
     body: &Brep,
     unread: &[Unread],
+    pairs: &mut Pairs,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Unread>, InsertError> {
@@ -635,16 +684,10 @@ fn first_crossed(
         .changes
         .faces
         .kept_index(|n| pay(n as u64, budget, cx))?;
-    // the faces made for each edge
-    let mut made_for: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
-    if unread.iter().any(|u| u.parted) {
-        for m in &made.made {
-            pay(1, budget, cx)?;
-            made_for.entry(m.edge).or_default().push(m.face);
-        }
-    }
-    // the end faces found whole, and the pairs asked
-    let (mut whole, mut asked) = (BTreeSet::new(), BTreeSet::new());
+    // the faces made for each edge, read at the first end that asks for them
+    let mut made_for: Option<BTreeMap<EdgeId, Vec<FaceId>>> = None;
+    // the end faces found whole
+    let mut whole = BTreeSet::new();
     for end in unread {
         pay(1, budget, cx)?;
         if !whole.contains(&end.wall) {
@@ -656,6 +699,15 @@ fn first_crossed(
         if !end.parted {
             continue;
         }
+        if made_for.is_none() {
+            let mut by_edge: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
+            for m in &made.made {
+                pay(1, budget, cx)?;
+                by_edge.entry(m.edge).or_default().push(m.face);
+            }
+            made_for = Some(by_edge);
+        }
+        let of_edge = made_for.as_ref().and_then(|m| m.get(&end.edge));
         // the faces made for the edge and those beside them, the new ends on the plane among them, and
         // what is left of the end face, which may lie over a new end without an edge of the blend
         let mut near: BTreeSet<FaceId> = BTreeSet::new();
@@ -663,7 +715,7 @@ fn first_crossed(
             pay(1, budget, cx)?;
             near.insert(f);
         }
-        for &f in made_for.get(&end.edge).into_iter().flatten() {
+        for &f in of_edge.into_iter().flatten() {
             pay(1, budget, cx)?;
             near.insert(f);
             for u in made.done.body.face(f).into_iter().flat_map(Face::uses) {
@@ -672,9 +724,12 @@ fn first_crossed(
                 near.extend(fins.map(|x| x.face));
             }
         }
-        if faces_crossed(&made.done.body, &near, &mut asked, budget, cx)? {
+        if faces_crossed(&made.done.body, &near, pairs, budget, cx)? {
             return Ok(Some(*end));
         }
+    }
+    if pairs.short {
+        return Err(stopped(ErrorKind::Exhausted, cx));
     }
     Ok(None)
 }
@@ -704,16 +759,16 @@ fn wall_crossed(
     Ok(false)
 }
 
-/// Whether two of the faces `near` of `body` are proved to cross, but for the pairs `asked` before. The pairs
-/// are paid for before they are listed, [`PAIRS`] at a time.
+/// Whether two of the faces `near` of `body` are proved to cross, but for those of `pairs` asked before; what is
+/// left open is noted there. The pairs are paid for before they are listed, [`PAIRS`] at a time.
 fn faces_crossed(
     body: &Brep,
     near: &BTreeSet<FaceId>,
-    asked: &mut BTreeSet<(FaceId, FaceId)>,
+    pairs: &mut Pairs,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let mut pairs = near
+    let mut listed = near
         .iter()
         .flat_map(|a| near.range(a..).skip(1).map(move |b| (*a, *b)));
     let mut left = near.len() * near.len().saturating_sub(1) / 2;
@@ -721,16 +776,16 @@ fn faces_crossed(
         let n = left.min(PAIRS);
         left -= n;
         pay(n as u64, budget, cx)?;
-        let block: Vec<_> = pairs
+        let block: Vec<_> = listed
             .by_ref()
             .take(n)
-            .filter(|p| asked.insert(*p))
+            .filter(|p| pairs.asked.insert(*p))
             .collect();
         if block.is_empty() {
             continue;
         }
         match scx_check::faces_cross_pairs(body, &block, budget, cx.stop) {
-            Ok((found, _)) if found.is_empty() => {}
+            Ok((found, undecided)) if found.is_empty() => pairs.left(&undecided),
             Ok(_) => return Ok(true),
             Err(e) => return Err(stopped(e.kind(), cx)),
         }

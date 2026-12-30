@@ -157,7 +157,14 @@ fn a_crowded_parted_end_is_paid_for() {
         let mut scratch = Scratch::new();
         let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
         let mut budget = Budget::new(limit);
-        let found = first_crossed(&made, &body, &vec![end; ends], &mut budget, &cx);
+        let found = first_crossed(
+            &made,
+            &body,
+            &vec![end; ends],
+            &mut Pairs::default(),
+            &mut budget,
+            &cx,
+        );
         (found.map(|u| u.is_some()), budget.used())
     };
     let open = u64::MAX / 2;
@@ -176,8 +183,8 @@ fn a_crowded_parted_end_is_paid_for() {
     assert!(one >= history + 2 * pairs, "{one}");
     // the second end lists the pairs again and asks none
     assert!(two - one < history + pairs, "{one} {two}");
-    // short in the history, in the first pairs listed, and in what is asked of them. The check shares what it
-    // is given over its pairs, so a unit less than all of it may still do
+    // short in the history, in the first pairs listed, and in what is asked of them. A unit less than all of
+    // it may still do: a pair is granted its share, and few use theirs up
     for limit in [0, history - 1, history + PAIRS as u64 - 1, one / 4 * 3] {
         let short = on(1, limit, &Stop::new()).0.unwrap_err();
         assert_eq!(short.kind(), ErrorKind::Exhausted, "{limit} of {one}");
@@ -190,4 +197,97 @@ fn a_crowded_parted_end_is_paid_for() {
         let stopped = on(1, open, &stop).0.unwrap_err();
         assert_eq!(stopped.kind(), ErrorKind::Cancelled, "{after} of {pays}");
     }
+}
+
+/// Two cubes of 10 in one body, the second's low corner at `x` and a little up and across.
+fn cubes(x: f64) -> Brep {
+    let mm = Length::from_mm;
+    let (z, along) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+    in_cx(|cx| {
+        let [one, two] = [[0.0; 3], [x, 2.0, 3.0]].map(|[x, y, z0]| {
+            let on = Frame::new(Point3::new(x, y, z0), z, along).unwrap();
+            scx_make::block(&on, [mm(10.0); 3], cx).unwrap().body
+        });
+        let mut draft = one.edit();
+        draft.append(&two).unwrap();
+        draft.finish(cx.doc).unwrap().0
+    })
+}
+
+/// Two cubes that cross, or stand 1 apart. A pair the budget ran out on is told as that and not as one that
+/// does not cross, though the call has budget left; and whatever is granted, the end's read finds the
+/// crossing or is spent: only cubes apart are found clear.
+#[test]
+fn a_crossing_the_budget_ran_out_on_is_not_told_as_none() {
+    let read = |body: &Brep, limit: u64| {
+        let near: BTreeSet<FaceId> = body.faces().map(Face::id).collect();
+        let (mut pairs, mut budget) = (Pairs::default(), Budget::new(limit));
+        let found = in_cx(|cx| faces_crossed(body, &near, &mut pairs, &mut budget, cx)).unwrap();
+        assert!(pairs.open.is_empty(), "{limit}");
+        (found, pairs.short, budget.used() < limit)
+    };
+    let (crossed, apart) = (cubes(9.0), cubes(11.0));
+    for limit in [500, 100_000] {
+        assert_eq!(read(&apart, limit), (false, false, true), "{limit}");
+    }
+    assert_eq!(read(&crossed, 100_000), (true, false, true));
+    assert_eq!(read(&crossed, 500), (false, true, true));
+
+    let plain = drum(6);
+    let pick = edges(&plain, |p| p.x > 19.999);
+    let mut made = in_cx(|cx| blend(&plain, &chamfered(pick.clone()), cx)).unwrap();
+    made.done.changes = scx_brep::Changes::default();
+    // a face of each cube taken for the faces made: all but the two opposite ones are beside them
+    let tops = |body: &Brep| -> Vec<FaceId> {
+        let level = |f: &Face<'_>| f.uses().all(|u| u.start().point().z > 9.0);
+        body.faces().filter(level).map(Face::id).collect()
+    };
+    let mut on = |body: &Brep, limit: u64| {
+        let tops = tops(body);
+        assert_eq!(tops.len(), 2);
+        let first = made.made[0].clone();
+        made.made = tops
+            .iter()
+            .map(|&face| crate::MadeFace {
+                face,
+                ..first.clone()
+            })
+            .collect();
+        made.done.body = body.clone();
+        let end = Unread {
+            edge: first.edge,
+            wall: tops[0],
+            parted: true,
+        };
+        let mut budget = Budget::new(limit);
+        let found =
+            in_cx(|cx| first_crossed(&made, body, &[end], &mut Pairs::default(), &mut budget, cx));
+        found.map(|u| u.is_some()).map_err(|e| e.kind())
+    };
+    assert_eq!(on(&crossed, 100_000), Ok(true));
+    assert_eq!(on(&apart, 100_000), Ok(false));
+    for limit in 0..700 {
+        let found = on(&crossed, limit);
+        let told = matches!(found, Ok(true) | Err(ErrorKind::Exhausted));
+        assert!(told, "{limit}: {found:?}");
+    }
+}
+
+/// A pair no budget settles is no refusal: both its faces owe the proof on the body.
+#[test]
+fn a_pair_that_cannot_be_told_is_owed() {
+    let mut body = drum(6);
+    let edge = edges(&body, |p| p.z > 5.0)[0];
+    let [a, b]: [FaceId; 2] = {
+        let fins: Vec<FaceId> = body.edge(edge).unwrap().fins().map(|x| x.face).collect();
+        fins.try_into().unwrap()
+    };
+    let mut pairs = Pairs::default();
+    pairs.left(&[Undecided::FacesTangent { a, b, edge }]);
+    assert!(!pairs.short);
+    assert_eq!(pairs.open, BTreeSet::from([a, b]));
+    in_cx(|cx| owe_open(&mut body, &pairs.open, cx));
+    let owed = scx_brep::op::deferred(&body);
+    assert_eq!(owed.len(), 2, "{owed:?}");
+    assert!(owed.iter().all(|x| x.1 == Owed::CrossPairs));
 }

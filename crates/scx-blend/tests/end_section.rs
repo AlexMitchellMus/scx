@@ -226,7 +226,7 @@ fn assert_solid(b: &Brep, want: f64, what: &str) {
     assert_solid_in(b, want, what, Scope::Import);
 }
 
-/// [`assert_solid`] by the full check: no two faces cross either, and nothing is left undecided.
+/// [`assert_solid`] by the full check: nothing is found, two faces that cross neither, and nothing left undecided.
 fn assert_whole(b: &Brep, want: f64, what: &str) {
     assert_solid_in(b, want, what, Scope::Full);
 }
@@ -235,7 +235,10 @@ fn assert_solid_in(b: &Brep, want: f64, what: &str, scope: Scope) {
     let full = matches!(scope, Scope::Full);
     let found = with_cx(|cx| scx_check::check(b, cx, scope).unwrap());
     assert_eq!(found.class, Class::Solid, "{what}");
-    assert!(!full || found.undecided.is_empty(), "{what}");
+    assert!(
+        !full || (found.list.is_empty() && found.undecided.is_empty()),
+        "{what}"
+    );
     let v = vol(b);
     assert!(
         (v - want).abs() <= 1e-8 * want,
