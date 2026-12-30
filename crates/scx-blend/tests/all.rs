@@ -763,6 +763,7 @@ mod touching_flat;
 mod touching_loops;
 mod touching_pipes;
 mod touching_rails;
+mod touching_rims_nurbs;
 mod trace;
 mod trace_past;
 mod traced_wall;
