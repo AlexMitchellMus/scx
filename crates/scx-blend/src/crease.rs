@@ -212,6 +212,7 @@ use crate::foot::near_edge;
 use crate::foot_on_foot::{Beside, Paced};
 use crate::outline::{DIR_TOL, arc_about, arc_covers};
 use crate::overflow::past_cap;
+use crate::past_wall::Meets;
 use crate::region_writer::RegionError;
 use crate::room::touched;
 use crate::set_aside::Way;
@@ -4244,6 +4245,12 @@ fn take(
         return taken(body, plan, asks, ready, budget, cx);
     };
     let blocked = InsertError::InTheWay { edge };
+    // cut under what stands on a wall, the whole section goes: that is asked for
+    let ready = if plan.wall_foot().is_stop() {
+        short_of_walls(body, ready, budget, cx)?
+    } else {
+        ready
+    };
     let tools: Vec<&Brep> = ready.tools.iter().map(|t| &t.body).collect();
     let picked = |e: EdgeId| asks.iter().any(|a| a.edges.contains(&e));
     let failed = |e| InsertError::Crease {
@@ -4266,6 +4273,124 @@ fn take(
         out = parts.put_back(&out, &mut changes, cx)?;
     }
     Ok((out, changes, made, fills))
+}
+
+/// The Boolean `how` of `a` and `b` for the round of `chain`, on what `budget` has left ([`paid`]): a stop
+/// and a spent budget are the blend's own.
+fn step_of(
+    (a, b): (&Brep, &Brep),
+    how: BooleanOp,
+    chain: usize,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, InsertError> {
+    let made = paid_whole(budget, cx, |cx| {
+        boolean(a, b, how, cx).map_err(CreaseError::Boolean)
+    });
+    made.map_err(|cause| match cause {
+        CreaseError::Exhausted(x) => InsertError::Exhausted(x),
+        cause if crate::carry_on::stops(cause.kind()) => crate::carry_on::stopped(cause.kind(), cx),
+        cause => InsertError::Crease { chain, cause },
+    })
+}
+
+/// `ready` with each region that goes on past a wall something stands on ended at that wall
+/// ([`crate::past_wall`], row `PF8065`). The straight rounds and chamfers of one size, taken away.
+fn short_of_walls(
+    body: &Brep,
+    mut ready: Ready,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Ready, InsertError> {
+    if ready.fill {
+        return Ok(ready);
+    }
+    for tool in &mut ready.tools {
+        let Some(reach) = tool.body.bounding_box() else {
+            continue;
+        };
+        let members: Vec<(usize, &Round)> = (tool.members.iter())
+            .filter_map(|&k| Some((k, ready.rounds.get(k)?)))
+            .collect();
+        if members
+            .iter()
+            .any(|(_, r)| r.turned.is_some() || r.taper.is_some())
+        {
+            continue;
+        }
+        let sides: BTreeSet<FaceId> = members.iter().flat_map(|(_, r)| r.faces).collect();
+        for (k, r) in members {
+            let Some(end) = body.edge(r.edge).map(|e| {
+                [e.start(), e.end()]
+                    .map(|v| (v.point() - r.start).dot(r.dir))
+                    .into_iter()
+                    .fold(0.0, f64::max)
+            }) else {
+                continue;
+            };
+            let size = r.feet[0].length().max(r.feet[1].length());
+            let run = crate::past_wall::Run {
+                sides: &sides,
+                origin: r.start,
+                along: r.dir,
+                picks: [0.0, end],
+                size,
+            };
+            let walls = crate::past_wall::walls(body, &run, &reach, budget, cx.stop)?;
+            if walls.is_empty() {
+                continue;
+            }
+            // what this cut takes of the part
+            let both = (body, &tool.body);
+            let met = step_of(both, BooleanOp::Intersect, r.chain, budget, cx)?;
+            for wall in walls {
+                let (face, at, n) = (wall.face, wall.at, wall.out);
+                let past = Some((at, n));
+                let blocked = InsertError::Unrolled {
+                    overflow: Box::new(ready.overflow),
+                    why: RollWhy::Blocked { face },
+                };
+                let taken = (&met.body, &[&met.changes][..]);
+                match crate::past_wall::meets(body, taken, &wall.risers, past, budget, cx.stop)? {
+                    Meets::No => continue,
+                    Meets::Yes => {}
+                    Meets::NotTold => return Err(blocked),
+                }
+                let long = reach.max_length() + size;
+                let line = (r.start, r.dir);
+                // the block past the wall: its six faces, twelve edges and eight vertices
+                budget.charge(26)?;
+                let past = cx.metered(budget, |cx| {
+                    crate::carry_on::beyond((at, n), line, long, r.edge, cx)
+                })?;
+                let Some(past) = past else {
+                    return Err(blocked);
+                };
+                let both = (&tool.body, &past);
+                let done = step_of(both, BooleanOp::Subtract, r.chain, budget, cx)?;
+                let mut faces: BTreeMap<FaceId, (usize, bool)> = BTreeMap::new();
+                for (g, owner) in &tool.faces {
+                    faces.extend(done.changes.faces.kept(*g).into_iter().map(|f| (f, *owner)));
+                }
+                // the face on the wall's plane is no round's own
+                for f in done.body.faces() {
+                    budget.charge(1)?;
+                    faces.entry(f.id()).or_insert((k, false));
+                }
+                faces.retain(|f, _| done.body.face(*f).is_some());
+                tool.sides.follow(
+                    &done.changes,
+                    &done.body,
+                    &sides::Sides::default(),
+                    budget,
+                    cx.stop,
+                )?;
+                tool.faces = faces;
+                tool.body = done.body;
+            }
+        }
+    }
+    Ok(ready)
 }
 
 /// The Booleans of [`crease`]: each region of `ready` taken away from `body`, and the checks
@@ -13073,6 +13198,15 @@ fn paid(
     cx: &mut Cx<'_>,
     f: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, CreaseError>,
 ) -> Result<Brep, CreaseError> {
+    paid_whole(budget, cx, f).map(|d| d.body)
+}
+
+/// [`paid`], with the changes and the report.
+fn paid_whole(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, CreaseError>,
+) -> Result<Done<NoItems>, CreaseError> {
     let since = cx.scratch.unreported();
     let made = cx.metered(budget, f);
     let work = match &made {
@@ -13080,7 +13214,7 @@ fn paid(
         Err(_) => cx.scratch.take_unreported(since),
     };
     budget.charge(work).map_err(CreaseError::Exhausted)?;
-    made.map(|d| d.body)
+    made
 }
 
 /// [`keep_side`], with the Boolean's report.
@@ -15030,6 +15164,7 @@ mod tests {
 
     mod over_supports;
     mod past_piece;
+    mod short_of_walls;
     mod touching_end;
 
     /// The edges that count as not read on a stop (by its address).

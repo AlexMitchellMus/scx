@@ -59,6 +59,7 @@ mod boss_past_rim;
 mod boss_round_fit;
 mod boss_seam;
 mod boss_sides;
+mod boss_support_taken;
 mod both_faces_used_up;
 mod bowed_cap_edges;
 mod bowed_wall_mouth;
