@@ -16,7 +16,11 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{Chamfer, InsertError, Size, SurfaceExtension};
+use scx_blend::{BlendAsk, Chamfer, InsertError, Size, SurfaceExtension, blend};
+use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_surface::blend::Section;
 
 use super::chamfer_split_edge_end::{
@@ -71,6 +75,50 @@ fn the_size_where_the_rail_is_used_up_is_nothing_special() {
             plate.holds_at(lo + off);
         }
     }
+}
+
+/// 0.00001 past the size at which the arc comes to the joint it stands less than the resolution in the
+/// next piece's part, and ends nothing there. A cut that thin was refused by the Boolean.
+#[test]
+fn a_hair_past_the_joint_is_built() {
+    // the turn at (3.9, 0): on its mitre the arc is there at `d`
+    let plate = Plate::new(outline(&[3.9], 0.5), 0.0, false);
+    let d = 2.902_903_744 + 1e-5;
+    let chamfer = Chamfer::Distances {
+        along: plate.bottom(),
+        first: mm(d),
+        second: mm(2.5 * d),
+    };
+    for proofs in BOTH {
+        plate.holds(chamfer, taken(&plate.line, d, 2.5 * d), proofs);
+    }
+}
+
+/// A short grant ends as exhausted at every share of what the chamfer costs, and is never told as the
+/// refusal at the corner that leads to the creases, nor as one of an end face past the joint.
+#[test]
+fn a_short_grant_is_told_as_one() {
+    let plate = Plate::new(outline(&[1.0, 2.0], 1.0), 0.0, false);
+    let ask = [BlendAsk {
+        edges: plate.edges.clone(),
+        size: Size::Chamfer(Chamfer::Equal(mm(1.2))),
+        section: Section::Chord,
+    }];
+    let within = |settings: Settings| {
+        let doc = Document::default();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend(&plate.body, &ask, &mut cx).map(|b| b.done.report.work)
+    };
+    let whole = within(Settings::new()).unwrap();
+    let mut short = 0;
+    for part in 0..32 {
+        if let Err(e) = within(Settings::new().with_budget(whole * part / 32)) {
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{part}: {e}");
+            short += 1;
+        }
+    }
+    assert!(short > 1, "{short}");
 }
 
 /// The seam of the arc's cylinder on the boss, and in the part carried on over the chamfer.
