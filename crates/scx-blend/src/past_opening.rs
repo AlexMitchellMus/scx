@@ -5088,12 +5088,10 @@ pub(crate) mod tests {
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let mut m = Meter::new(cx, 0, false, None).unwrap();
-            if let Some(k) = stop_at {
-                fail_after(&stop, ("pay", k));
-            }
+            let step = stop_at.map(|k| fail_after(&stop, ("pay", k)));
             let got = composed(changes, None, body, &mut m, cx)
                 .and_then(|so_far| caps_merged(body, &caps, &so_far, 1e-6, &mut m, cx));
-            let not_reached = none_failed();
+            let not_reached = step.is_some_and(|s| s.waits());
             (got, m.used(), not_reached)
         };
         let run = |changes: &Changes, limit, stop_at| run_on(&body, changes, limit, stop_at);
@@ -5161,11 +5159,9 @@ pub(crate) mod tests {
             let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             let mut m = Meter::new(cx, 0, false, None).unwrap();
-            if let Some(k) = stop_at {
-                fail_after(&stop, ("pay", k));
-            }
+            let step = stop_at.map(|k| fail_after(&stop, ("pay", k)));
             let got = composed(&first, Some(&next), &body, &mut m, cx);
-            (got, m.used(), none_failed())
+            (got, m.used(), step.is_some_and(|s| s.waits()))
         };
         let (got, used, _) = run(u64::MAX, None);
         let got = got.unwrap();
