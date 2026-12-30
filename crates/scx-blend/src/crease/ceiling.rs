@@ -26,6 +26,9 @@
 //!
 //! **Not taken**: a turned round, a side that is no plane, and a wall that goes on beside the
 //! opening past the plate (flush with it), where no face ends the rail.
+//! Nor a blend asked with [`crate::WallFoot::CutUnder`]: it goes on under a wall's foot, so also under a
+//! notch's floor that rises over it. This does not tell such a floor from a plate, so a plate over a widened
+//! mouth is cut into there (open, row `PF12509`).
 //!
 //! [`past_support`] asks the same of an edge between supports of any kind, for a blend written
 //! as a solid of its own ([`crate::cone_wall`]).

@@ -3556,8 +3556,10 @@ fn cut_rounds(
                 net_ends.extend(NetEnd::of(body, (i, r), v, s, &cut));
             }
             // the plane of the face a rail leaves its support through ends the region too: what
-            // stands past it, a plate over a countersunk mouth, stays whole (row PF11822)
+            // stands past it, a plate over a countersunk mouth, stays whole (row PF11822). A blend cut under
+            // the walls' feet goes on under that face too, a notch's floor that rises over it
             if !fill
+                && plan.wall_foot().is_stop()
                 && let Some(past) =
                     ceiling::over_end(body, r, v, &cut, &mut flats, tol, budget, cx)?
                         .map_err(refuse)?

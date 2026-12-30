@@ -3403,6 +3403,11 @@ impl Plan {
         self.turned.contains(&(v, face, x))
     }
 
+    /// What the blend does at the foot of a wall ([`Reads::wall_foot`]).
+    pub(crate) const fn wall_foot(&self) -> crate::WallFoot {
+        self.wall_foot
+    }
+
     /// What a further plan of the same blend is read under: `proofs`, and this plan's choice.
     pub(crate) const fn reads(&self, proofs: Proofs) -> Reads<'_> {
         Reads {
