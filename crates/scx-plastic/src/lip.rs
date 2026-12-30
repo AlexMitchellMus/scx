@@ -581,8 +581,7 @@ fn profile(frame: &Frame, pieces: &[Piece]) -> Vec<Segment> {
 /// that is not one shell, no planar face at `at`, a face that is no rim, a rim edge that is
 /// not a line or a circular arc, an offset the loop cannot take, and a footprint that is
 /// not a region. A footprint with a side of just the resolution is none yet
-/// ([`Profile`](LipCause::Profile), row PF11884), though [`raise_band`] raises that band where
-/// its corners round to no less.
+/// ([`Profile`](LipCause::Profile), row PF11884), though [`raise_band`] raises that band.
 pub fn rim_band(
     body: &Brep,
     at: Point3,
@@ -842,8 +841,8 @@ fn band_on(
     let plane = Frame::new(lip.at, n, r.x).ok_or_else(|| sel(LipCause::NoFace))?;
     let (far, other_loop) = (profile(&plane, &moved), profile(&plane, &other_pieces));
     // A far edge that crosses or touches itself bounds no band (across a neck, say). A region has
-    // no side and no gap of just the resolution and a band may: they are asked for less by what
-    // the corners' coordinates round to, and no more.
+    // no side of just the resolution and a band may (PF11884): it is asked for less by what the
+    // corners' coordinates round to, and no more.
     let reach = moved.iter().map(|p| p.a.length()).fold(size, f64::max);
     let grain = (64.0 * f64::EPSILON * reach).min(1e-6 * least);
     let hair =

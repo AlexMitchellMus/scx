@@ -614,6 +614,12 @@ fn swept(
     }
     let res = doc.resolution();
     let zone = res.zone().mm();
+    if let Carried::Region(region) = profile {
+        // as `scx_make::sweep` asks (PF10945)
+        region
+            .stands_unrounded()
+            .map_err(|e| PathSweepCause::Make(e.into()))?;
+    }
     let (region_start, chain_start);
     let (profile, plane) = match (segs.first().map(PathSeg::start), profile) {
         // the pin's `profile_at_path_start` (scx_make::re_origin)

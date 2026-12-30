@@ -25,7 +25,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_planar::{InnerLine, MAX_BEZIER_DEGREE, PlanarError, STRAIGHT_ULPS, Segment};
+use scx_planar::{InnerLine, MAX_BEZIER_DEGREE, PlanarError, Region, STRAIGHT_ULPS, Segment};
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
 
@@ -192,6 +192,24 @@ pub(crate) fn plane_use_pieces(
     let frame = plane_frame(face)?;
     let read = Reading { arcs, every: false };
     free(|toll| held_pieces(face, frame, read, arcs.is_some(), toll))
+}
+
+/// The region that `outer` and `holes` bound in the plane of `frame`, whose coordinates they are in, for loops read off
+/// a body: a gap of the resolution stays by the rounding of their places in space ([`Region::stands_in`]), wherever the
+/// plane's origin lies.
+///
+/// # Errors
+///
+/// [`Region::new`]'s.
+pub(crate) fn face_region(
+    frame: &Frame,
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    res: Resolution,
+) -> Result<Region, PlanarError> {
+    let region = Region::new(outer, holes, res)?;
+    region.stands_in(core::slice::from_ref(frame), 0.0)?;
+    Ok(region)
 }
 
 /// The frame of `face`'s plane, `None` when the face is not on one.
@@ -703,6 +721,8 @@ pub(crate) struct Lobes {
     legs: BTreeMap<VertexId, Vec<Leg>>,
     /// The recorded accuracy of each such vertex that has one, in mm.
     accuracy: BTreeMap<VertexId, f64>,
+    /// The face's plane.
+    pub(crate) frame: Frame,
 }
 
 /// An edge as it leaves a vertex where a loop passes more than once, from the edge's own
@@ -961,6 +981,7 @@ impl Lobes {
             from,
             legs,
             accuracy,
+            frame: *fr,
         })
     }
 
@@ -1127,36 +1148,6 @@ fn run_on(a: &Segment, b: &Segment) -> Option<Segment> {
     }
 }
 
-/// Whether `loops`, the outer first, bound a region of the plane of `fr`, whose coordinates they
-/// are in: a verdict only. What is exactly the resolution stays: a wall that thick is one. Every
-/// comparison is at `res`, and two segments exactly that far apart hold by the error of their own
-/// separation ([`scx_planar::loops_hold`], [`place_error`]).
-///
-/// # Errors
-///
-/// As [`Region::new`](scx_planar::Region::new).
-pub fn loops_bound(
-    loops: Vec<Vec<Segment>>,
-    fr: &Frame,
-    res: Resolution,
-) -> Result<(), PlanarError> {
-    let free = |_| Ok::<(), Infallible>(());
-    match loops_bound_until(loops, fr, res, free) {
-        Ok(verdict) => verdict,
-        Err(never) => match never {},
-    }
-}
-
-/// [`loops_bound`], given up where `go_on` fails: it is asked before each step, with its work.
-pub(crate) fn loops_bound_until<E>(
-    loops: Vec<Vec<Segment>>,
-    fr: &Frame,
-    res: Resolution,
-    go_on: impl FnMut(u64) -> Result<(), E>,
-) -> Result<Result<(), PlanarError>, E> {
-    scx_planar::loops_hold(loops, res, place_error(fr), go_on)
-}
-
 /// How far a place in the coordinates of `fr` may stand off along a direction there by rounding.
 ///
 /// A place is stored in space to half an ulp of each coordinate, and its plane coordinates are
@@ -1288,7 +1279,16 @@ pub(crate) fn uv_loops(face: Face<'_>, tol: f64) -> Option<UvLoops> {
                 .collect(),
         );
     }
-    fold_lines(walks, tol)
+    let far = face
+        .uses()
+        .map(|u| u.start().point().to_array())
+        .fold(TAU, |far, [x, y, z]| {
+            far.max(fmath::hypot(fmath::hypot(x, y), z))
+        });
+    Some(UvLoops {
+        far,
+        ..fold_lines(walks, tol)?
+    })
 }
 
 /// A curved face's loops in its uv, and the lines they ran down and back ([`uv_loops`]).
@@ -1299,6 +1299,26 @@ pub(crate) struct UvLoops {
     /// Whether a loop keeps a line it runs down and back, as it does not close without it: no
     /// region.
     pub(crate) kept: bool,
+    /// How far out the face stands, and no less than a turn: the uv is no more rounded than that, wherever its own
+    /// origin lies.
+    pub(crate) far: f64,
+}
+
+impl UvLoops {
+    /// The region the loops bound in the uv, the first of them the outer; the lines are not looked at. `None` where
+    /// there is no loop.
+    pub(crate) fn region(
+        loops: Vec<Vec<Segment>>,
+        far: f64,
+        res: Resolution,
+    ) -> Option<Result<Region, PlanarError>> {
+        let mut loops = loops.into_iter();
+        let region = Region::new(loops.next()?, loops.collect(), res);
+        Some(region.and_then(|region| {
+            region.stands_within(far)?;
+            Ok(region)
+        }))
+    }
 }
 
 /// One use of a loop as [`fold_lines`] walks it: its edge, whether another face uses that
@@ -1373,7 +1393,12 @@ fn fold_lines(walks: Vec<Vec<Walked>>, tol: f64) -> Option<UvLoops> {
             spread,
         })
         .collect();
-    Some(UvLoops { loops, lines, kept })
+    Some(UvLoops {
+        loops,
+        lines,
+        kept,
+        far: f64::INFINITY,
+    })
 }
 
 /// The ends of a line run `down` and back `up`, as `down` has them, the one it leaves its loop
@@ -3864,7 +3889,7 @@ pub(crate) mod tests {
                         .collect()
                 })
                 .collect();
-            scx_planar::Region::new(loops.remove(0), holes, res)
+            Region::new(loops.remove(0), holes, res)
                 .unwrap()
                 .holds_lines(&lines)
         };
@@ -3926,7 +3951,7 @@ pub(crate) mod tests {
                 mut loops, lines, ..
             } = fold_lines(vec![uses], tol).unwrap();
             assert_eq!((loops[0].len(), lines.len()), (6, 2));
-            scx_planar::Region::new(loops.remove(0), Vec::new(), res)
+            Region::new(loops.remove(0), Vec::new(), res)
                 .unwrap()
                 .holds_lines(&lines)
         };
@@ -4432,6 +4457,7 @@ pub(crate) mod tests {
             from: vec![0, 1, 1],
             legs: BTreeMap::new(),
             accuracy: BTreeMap::new(),
+            frame: Frame::WORLD,
         }
     }
 

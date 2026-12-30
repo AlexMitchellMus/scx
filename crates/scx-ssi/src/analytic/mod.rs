@@ -1043,12 +1043,39 @@ pub fn intersect_lens(
         ae,
         b,
         be,
-        acc,
+        coincident(res, acc[0], acc[1]),
         res,
         rims,
         lens,
         places,
         beyond,
+        &mut overlap::certified,
+    )
+}
+
+/// [`intersect_lens`] of two exact surfaces over the places their faces state ([`Places::Stated`]), one place
+/// where they come as near as `one`: a check reads that under the resolution, since what stands exactly the
+/// resolution apart is two places (row PF10945), and [`coincident`] never is.
+#[must_use]
+pub fn intersect_within(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    one: Length,
+    res: Resolution,
+) -> Closed<Intersection> {
+    lens_by(
+        a,
+        ae,
+        b,
+        be,
+        one,
+        res,
+        Rims::default(),
+        ThinLens::Touch,
+        Places::Stated,
+        Beyond::untold(),
         &mut overlap::certified,
     )
 }
@@ -1082,7 +1109,7 @@ pub fn intersect_lens_under(
         ae,
         b,
         be,
-        acc,
+        coincident(res, acc[0], acc[1]),
         res,
         rims,
         lens,
@@ -1442,7 +1469,7 @@ fn lens_by(
     ae: &Extent2d,
     b: &Surface,
     be: &Extent2d,
-    acc: [Accuracy; 2],
+    tol: Length,
     res: Resolution,
     rims: Rims,
     lens: ThinLens,
@@ -1450,8 +1477,6 @@ fn lens_by(
     beyond: Beyond<'_>,
     certify: &mut Certify<'_>,
 ) -> Closed<Intersection> {
-    let [acc_a, acc_b] = acc;
-    let tol = coincident(res, acc_a, acc_b);
     // The apple and the lemon of one spindle torus, each a procedural revolution. perf: two
     // definition matches per pair, a spindle view each only for a circle revolution.
     if let Some(x) = spindle::parts(a, ae, b, be, tol.mm()) {

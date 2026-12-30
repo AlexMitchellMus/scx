@@ -147766,7 +147766,7 @@ crevice (slice 2).
 - **Pin** 4ea5c83307, every upstream fix on, chamfered rods, two seam placings, three spans: 0 of 36 right at 1e-5, 21 at 1.2e-5, 33 at
   2e-5, all at 1e-4. No pin function was ported.
 - **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs`: `a_chamfered_rod_shares_the_same_lens`,
-  `a_lip_that_comes_back_to_its_rim_s_level_is_met_at_both_its_rims`, `a_lens_exactly_the_resolution_deep_is_kept_with_its_ends_undecided`,
+  `a_lip_that_comes_back_to_its_rim_s_level_is_met_at_both_its_rims`, `a_lens_exactly_the_resolution_deep_is_kept_with_its_ends_undecided` (since PF10945 `a_lens_exactly_the_resolution_deep_is_kept_and_clean`),
   `what_is_open_in_a_notch_exactly_the_resolution_deep_is_its_own_two_arcs`; `own_crossing::tests::a_round_leaves_its_rim_s_level_only_where_it_does_not_come_back`.
 - sampled: none. retries: none. slow-downs: none past the spread of two runs of main (up to 3.3%) on a plate of 64 holes against 64 pins.
   A chamfered pin's own cost was not measured.
@@ -179912,6 +179912,15 @@ A side wall of a block, smooth, with two inner knots each as often as the degree
 - A sheet in one shell keeps its sides as before, its `Out` follows its faces (D204), and nothing is said.
 - **Who turns faces inside the workspace.** The stitch, the record reader and the hole patch turn faces with both sides in one shell only, so nothing is said there. `face_by_profile` and `closed_walls_face_out` leave a sheet that records its inside as it is, as they do a solid: its up side is the outside already.
 - Tests: scx-offset `closed_sheet_turned.rs` (a box, a tube and a bored plate, recorded and not, turned once and twice, one face; a lone point beside the sheet and inside it; solids refused). Sampled: none. Retries: none. Slow-downs: none; a face listed twice is found by a set, not by a walk of the list for each face.
+
+## PF10945 as built (12-30, on 0.5.0), the first part: what is exactly the resolution is two places in the check, the finish, outlines and flat faces
+
+- **One rule, asked in one place.** What is proved thinner than the resolution goes, exactly the resolution stays (D190), and the rounding of the coordinates counts along the separation alone. `scx_planar`'s `Zone` holds it. An outline asks with its own two sides (`Region::new`), and again with the places a body has (`Region::stands_in`). A body's flat faces ask with the body's places (`loops_hold`, through `scx_local::LeastGap`), the body check with `Limit`.
+- **What it replaces.** 0.5.0 read a flat face with `bounds_region`, which let one corner stand exactly the resolution off one side of another loop, and refused a second one, two parallel sides and a strip within one loop. `bounds_region`, `loops_bound`, `Region::walls_past` and the replacement's own `too_near` are gone.
+- **What builds now.** A top turned down until its far wall is exactly 1e-5 high, on a boss of any of the shapes of the table and in every pose; two corners each exactly 1e-5 off another loop; a hole's wall exactly 1e-5 off the outline.
+- **A step on the way.** Where the body a step leaves keeps two loops exactly the resolution apart on a face the step changed, no Boolean is given it.
+- **Pin.** No pin function was ported.
+- **Left** for the later slices: the Boolean, the intersections, rounds and direct edits keep their own limit, and a Boolean on a body with such a wall is refused.
 
 ## PF12665 as built (2026-12-30): the round of a lofted foot between two radii (issue #3376)
 
