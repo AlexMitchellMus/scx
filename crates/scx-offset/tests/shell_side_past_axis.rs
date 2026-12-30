@@ -142,13 +142,15 @@ fn a_side_past_the_axis_at_its_rims_leaves_no_crossing_in_the_cavity() {
     }
 }
 
-/// The same side and flats moved in as faces: the core that is left is the shell's cavity.
+/// The same side and flats moved in as faces: the core that is left is the shell's cavity. Far out
+/// the pole the side ends in is one point only to a rounding, and the side it faces is not read there.
 #[test]
 fn the_faces_moved_in_past_the_axis_leave_the_core() {
-    for at in [Point3::ORIGIN, Point3::new(1e5, -7e4, 3e4)] {
-        let b = barrel(at, 0.0);
+    let far = Point3::new(1e5, 7e4, -3e4);
+    for (at, seam) in [(Point3::ORIGIN, 0.0), (far, 0.0), (far, 90.0)] {
+        let b = barrel(at, seam);
         let (ends, side) = faces(&b);
-        for wall in [8.4, 9.0, 9.5] {
+        for wall in [8.4, 8.5, 9.5] {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let asks = [ends[0], ends[1], side].map(|f| (f, Length::from_mm(-wall)));
                 let core = run(proofs, |cx| offset_faces(&b, &asks, Join::Extend, cx))

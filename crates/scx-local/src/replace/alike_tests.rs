@@ -6,6 +6,7 @@
 use super::*;
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{cos, sin};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -332,4 +333,49 @@ fn a_point_where_the_new_surface_stands_square_does_not_decide() {
     assert_eq!(alike(&rod, &plane, [top, side]), Some(true));
     let (turned, _) = plane.reversed(ParamAxis::U);
     assert_eq!(alike(&rod, &turned, [side, top]), Some(false));
+}
+
+/// A cone's net whose apex row is a ring of 1e-9, as a rounding leaves a pole far from the origin:
+/// the points over it have their feet there, where the normal is noise. They say nothing, whichever
+/// way it points; a point beside the wall does.
+#[test]
+fn a_foot_at_a_pole_does_not_decide() {
+    let k = |n: usize| {
+        let ends = [
+            vec![0.0; 2],
+            (1..n - 1).map(|i| i as f64).collect(),
+            vec![(n - 1) as f64; 2],
+        ];
+        KnotVector::new(1, ends.concat()).unwrap()
+    };
+    // eight flat sides, the apex ring turned by half a turn against the rim as the noise may be
+    let ring = |r: f64, z: f64| {
+        (0..=8).map(move |i| {
+            let t = f64::from(i) * core::f64::consts::FRAC_PI_4;
+            [r * cos(t), r * sin(t), z]
+        })
+    };
+    let cone = |tip: f64| {
+        let points = ring(tip, 1.0).chain(ring(1.0, 0.0)).collect();
+        let net = Net::new(2, 9, points).unwrap();
+        Surface::from(NurbsSurface::new(k(2), k(9), net, None).unwrap())
+    };
+    let old = cone(0.5);
+    let zone = Resolution::DEFAULT.zone();
+    for tip in [1e-9, -1e-9] {
+        let new = cone(tip);
+        let reads_pole = |p: Point3, units: u64| {
+            let inv = new.invert(p, None, None, &mut Budget::unlimited(), &Stop::new());
+            let (inv, mut budget) = (inv.unwrap(), Budget::new(units));
+            at_pole(&new, inv.foot().at, inv.foot().point, zone, &mut budget)
+        };
+        // the apex row's nine control points are paid for, and only where the foot is near it
+        let above = Point3::new(0.0, 0.0, 1.5);
+        assert!(reads_pole(above, 9).unwrap(), "{tip}");
+        let short = reads_pole(above, 8).unwrap_err();
+        assert_eq!(short.kind(), ErrorKind::Exhausted, "{tip}");
+        assert!(!reads_pole(Point3::new(0.9, 0.4, 0.5), 0).unwrap(), "{tip}");
+        let on = Point3::from_array([0.75 * cos(0.3), 0.75 * sin(0.3), 0.5]);
+        assert_eq!(alike(&old, &new, [on]), Some(true), "{tip}");
+    }
 }
