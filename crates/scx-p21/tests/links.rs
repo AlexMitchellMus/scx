@@ -424,8 +424,8 @@ fn what_a_target_names_is_looked_up_beside_it() {
     );
     let files = || BTreeMap::from([("root.stp", &caller), ("part.stp", &part)]);
     let root = Resolver::new(files()).into_root("root.stp").unwrap();
-    let place = root.resolve(91).unwrap();
-    let named = |id| root.resolve_from(&place, id);
+    let place = root.find(91).unwrap();
+    let named = |id| place.resolve(id).map(|found| found.target());
     for (id, name, document, there) in [(1, "POINT", "part.stp", 1), (3, "OWN", "root.stp", 3)] {
         let hit = named(id).unwrap();
         assert_eq!(hit.instance.name(), name);
@@ -440,13 +440,35 @@ fn what_a_target_names_is_looked_up_beside_it() {
         assert_eq!((bad.source, bad.document, bad.id), (id, "part.stp", id));
         assert_eq!(bad.problem, problem);
     }
-    // A target of a root over other files is none of this one's.
-    let copies = [String::from("part.stp"), String::from("root.stp")];
-    let others = BTreeMap::from([(copies[0].as_str(), &part), (copies[1].as_str(), &caller)]);
-    let other = Resolver::new(others).into_root("root.stp").unwrap();
-    let foreign = other.resolve(91).unwrap();
-    let bad = root.resolve_from(&foreign, 1).unwrap_err();
-    assert_eq!(bad.problem, Problem::MissingDocument("part.stp"));
+}
+
+/// Two deliveries whose files have the same names, one string or two, and the same root: what an entity
+/// of one names is in that one, whatever the other has under the number.
+#[test]
+fn what_an_entity_names_is_in_the_delivery_it_was_found_in() {
+    let caller = exchange("REFERENCE;#91=<part.stp#p>;ENDSEC;DATA;#1=ROOT();ENDSEC;");
+    let part = |own: &str| {
+        exchange(&format!(
+            "ANCHOR;<p>=#42;<q>=#1;ENDSEC;REFERENCE;#2=<part.stp#q>;ENDSEC;\
+             DATA;#1={own}();#42=PLACE(#1,#2);ENDSEC;"
+        ))
+    };
+    let (left, right) = (part("LEFT"), part("RIGHT"));
+    let (name, copy) = (String::from("part.stp"), String::from("part.stp"));
+    let root = |name, part| {
+        let files = BTreeMap::from([("root.stp", &caller), (name, part)]);
+        Resolver::new(files).into_root("root.stp").unwrap()
+    };
+    for other in [&name, &copy] {
+        let roots = [root(name.as_str(), &left), root(other.as_str(), &right)];
+        let [a, b] = roots.each_ref().map(|r| r.find(91).unwrap());
+        for id in [1, 2] {
+            for (found, want) in [(a, "LEFT"), (b, "RIGHT"), (a, "LEFT")] {
+                let hit = found.resolve(id).unwrap().target();
+                assert_eq!((hit.instance.name(), hit.id), (want, 1));
+            }
+        }
+    }
 }
 
 /// Each lookup has its own [`MAX_HOPS`], also one that goes on from the end of a long chain.
@@ -467,7 +489,7 @@ fn a_lookup_from_a_target_starts_counting_again() {
     ));
     let root = Resolver::new(BTreeMap::from([("f", &ex)])).into_root("f");
     let root = root.unwrap();
-    let place = root.resolve(1000).unwrap();
-    assert_eq!(place.id, 1);
-    assert_eq!(root.resolve_from(&place, 2000).unwrap().id, 2);
+    let place = root.find(1000).unwrap();
+    assert_eq!(place.target().id, 1);
+    assert_eq!(place.resolve(2000).unwrap().target().id, 2);
 }

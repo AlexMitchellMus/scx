@@ -516,7 +516,8 @@ impl<'a> Delivery<'a> {
             problem,
         };
         meter.source()?;
-        let target = self.root.resolve(source).map_err(link)?;
+        let found = self.root.find(source).map_err(link)?;
+        let target = found.target();
         let name = targets.name(target.instance).map_err(|p| at(&target, p))?;
         let (mut left, mut last) = (copies.left, copies.last);
         let mut takes = |target: &links::Target<'s>, name: &str| {
@@ -535,7 +536,7 @@ impl<'a> Delivery<'a> {
                 continue;
             };
             meter.source()?;
-            let part = self.root.resolve_from(&target, *id).map_err(link)?;
+            let part = found.resolve(*id).map_err(link)?.target();
             // The location is first, after the name.
             let wanted = if place == 1 {
                 Targets::Points
