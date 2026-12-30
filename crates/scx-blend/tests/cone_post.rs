@@ -7,6 +7,7 @@
 
 use std::f64::consts::TAU;
 
+use scx_base::error::ErrorKind;
 use scx_blend::{MadeBlend, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape};
@@ -14,7 +15,6 @@ use scx_check::{Class, Scope};
 use scx_curve::Curve;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
-use scx_num::error::ErrorKind;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 
@@ -297,4 +297,166 @@ fn cavities_in_the_post_stay_and_are_paid_for_once() {
     let [none, once, twice] = [0, 8, 16].map(work);
     let (one, two) = (once - none, twice - once);
     assert!(two <= one + one / 2, "{none} {once} {twice}");
+}
+
+fn plate() -> Brep {
+    block([-10.0, -20.0, 0.0], [10.0, 20.0, 50.0])
+}
+
+/// Changing the pin's seam must not change its starting point or its inclination.
+fn leaning(seam: Vec3) -> (Brep, scx_num::vector3d::Point3) {
+    let (sin, cos) = scx_num::fmath::sincosd(1.0);
+    let at = frame(p3(9.0, 0.0, 25.0), Vec3::new(cos, sin, 0.0), seam);
+    let rod = with_cx(|cx| scx_make::cylinder(&at, mm(5.0), mm(20.0), cx))
+        .unwrap()
+        .body;
+    let end = edge_at(&rod, p3(9.0, 0.0, 30.0));
+    let tip = with_cx(|cx| blend(&rod, &[chamfer_ask(vec![end], 5.0)], cx))
+        .unwrap()
+        .done
+        .body;
+    (union(&plate(), &tip), p3(10.0, sin / cos, 25.0 + 1.0 / cos))
+}
+
+/// For the tilted pin the volume references are the flux of distance to the
+/// plane times its outward normal, over the end, exposed shaft, cone and round,
+/// plus the box. In each meridian bisect the angle of the pin normal on the rim
+/// until the centre is r from the plane. On the round use the arc from the
+/// plane normal to that normal: distance to the plane is r (1 - cos u).
+/// Integrate in u, then by midpoint over 99000 equal angles in a half turn.
+/// The two meridians where the normal changes kind also give the rim share.
+#[test]
+fn leaning_pin_changes_from_cone_to_rim_and_from_rim_to_shaft() {
+    for seam in [Vec3::Y, Vec3::Z] {
+        let (body, pick) = leaning(seam);
+        let edges = chain(&body, &[pick]);
+        for (r, volume, share, cone, shaft) in [
+            (2.34, 41457.190071, 0.48667, true, false),
+            (2.35, 41458.839161, 0.53349, true, false),
+            (2.4, 41466.952134, 0.81436, true, false),
+            (2.5, 41481.937671, 1.0, false, false),
+            (3.0, 41539.335142, 1.0, false, false),
+            (3.5, 41582.672200, 1.0, false, false),
+            (3.99, 41618.628969, 0.51875, false, true),
+            (4.0, 41619.331311, 0.49846, false, true),
+            (4.5, 41656.282079, 0.0, false, true),
+            (5.0, 41698.526121, 0.0, false, true),
+        ] {
+            let proofs = if seam == Vec3::Y {
+                Proofs::Prove
+            } else {
+                Proofs::Sample
+            };
+            let settings = Settings::new().with_proofs(proofs);
+            let what = format!("leaning pin {r} {proofs:?}");
+            let ask = round_ask(edges.clone(), r);
+            let got = with_settings(&settings, |cx| blend(&body, &[ask], cx))
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let out = &got.done.body;
+            let found =
+                with_settings(&settings, |cx| scx_check::check(out, cx, Scope::Full)).unwrap();
+            assert!(found.is_clean(), "{what}: {found:?}");
+            assert_eq!(found.class, Class::Solid, "{what}");
+            close_abs(vol(out), volume, 0.001, &what);
+            let (mut on_cone, mut on_shaft, mut angle) = (false, false, 0.0);
+            for made in &got.made {
+                assert!(edges.contains(&made.edge()), "{what}");
+                let origins = got.done.changes.faces.origins(made.face()).unwrap();
+                assert!(
+                    origins
+                        .as_slice()
+                        .contains(&scx_brep::Origin::Edge(made.edge())),
+                    "{what}: {origins:?}"
+                );
+                match made.blend() {
+                    MadeBlend::Rolled(roll) => {
+                        for s in roll.supports() {
+                            on_cone |= matches!(s.surface(), Surface::Cone(_));
+                            on_shaft |= matches!(s.surface(), Surface::Cylinder(_));
+                        }
+                    }
+                    MadeBlend::OnEdge(roll) => {
+                        assert!(body.edge(roll.rim()).is_some());
+                        for u in out.face(made.face()).unwrap().uses() {
+                            if let EdgeShape::Curve {
+                                curve: Curve::Circle(c),
+                                interval,
+                            } = u.edge().shape()
+                                && (c.radius().mm() - 5.0).abs() < 1e-8
+                            {
+                                angle += interval.length();
+                            }
+                        }
+                    }
+                    other => panic!("{what}: {other:?}"),
+                }
+            }
+            assert_eq!((on_cone, on_shaft), (cone, shaft), "{what}");
+            close_abs(angle / TAU, share, 0.0001, &what);
+        }
+    }
+}
+
+#[test]
+fn at_and_beyond_the_shaft_the_square_pin_matches_an_unchamfered_one() {
+    let wall = plate();
+    let at = frame(p3(9.0, 0.0, 25.0), Vec3::X, Vec3::Y);
+    let rod = with_cx(|cx| scx_make::cylinder(&at, mm(5.0), mm(20.0), cx))
+        .unwrap()
+        .body;
+    let plain = union(&wall, &rod);
+    let tip = union(&wall, &pin(Vec3::Y));
+    check(&tip, Proofs::Prove, 2.34, 41457.224685, 0.0);
+    for (r, volume) in [
+        (4.0, 41619.403035),
+        (4.5, 41656.225834),
+        (5.0, 41698.452593),
+    ] {
+        let straight = round_ask(chain(&plain, &[p3(10.0, 0.0, 30.0)]), r);
+        let reference = with_cx(|cx| blend(&plain, &[straight], cx)).unwrap();
+        let want = vol(&reference.done.body);
+        close_abs(want, volume, 0.001, "plain pin");
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new().with_proofs(proofs);
+            let ask = round_ask(chain(&tip, &[p3(10.0, 0.0, 26.0)]), r);
+            let made = with_settings(&settings, |cx| blend(&tip, &[ask], cx)).unwrap();
+            let out = &made.done.body;
+            let found =
+                with_settings(&settings, |cx| scx_check::check(out, cx, Scope::Full)).unwrap();
+            assert!(found.is_clean(), "{r} {proofs:?}: {found:?}");
+            assert_eq!(found.class, Class::Solid);
+            assert!(!out.faces().any(|f| matches!(f.surface(), Surface::Cone(_))));
+            close_abs(vol(out), want, 0.001, "covered tip");
+        }
+    }
+}
+
+#[test]
+fn the_plane_round_respects_a_stop_a_short_grant_and_a_body_in_the_way() {
+    let body = union(&plate(), &pin(Vec3::Y));
+    let ask = [round_ask(chain(&body, &[p3(10.0, 0.0, 26.0)]), 4.5)];
+    let work = with_cx(|cx| blend(&body, &ask, cx))
+        .unwrap()
+        .done
+        .report
+        .work;
+    let short = Settings::new().with_budget(work / 2);
+    let e = with_settings(&short, |cx| blend(&body, &ask, cx)).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Exhausted);
+    let stop = Stop::new();
+    stop.set();
+    let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    assert_eq!(
+        blend(&body, &ask, &mut cx).unwrap_err().kind(),
+        ErrorKind::Cancelled
+    );
+
+    let obstacle = block([10.5, -0.15, 27.35], [10.8, 0.15, 27.65]);
+    let blocked = union(&body, &obstacle);
+    let request = round_ask(chain(&blocked, &[p3(10.0, 0.0, 26.0)]), 4.5);
+    assert!(matches!(
+        with_cx(|cx| blend(&blocked, &[request], cx)),
+        Err(scx_blend::InsertError::InTheWay { .. })
+    ));
 }
