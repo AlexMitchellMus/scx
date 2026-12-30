@@ -75,10 +75,11 @@ use scx_planar::{CrossError, LoopCrossing, Segment};
 use super::connect::{
     Label, Pin, SectionPoint, Spot, one_or_two, one_order, pinned, spots, turned_breaks,
 };
+use super::crossing::spend;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::folds;
 use super::free::Free;
-use super::grid::one_point;
+use super::grid::thin_point;
 use super::nurbs;
 use super::pair::{Event, Mark, Marked, about_start, align_marked};
 use super::rails::{Crossing, crossings};
@@ -146,14 +147,27 @@ impl Section {
     /// segment goes on the curve before only where both it and the dropped one did (a corner where
     /// either is, the pin's `hard`). The segments either side must then meet within the resolution
     /// themselves. A section of points only is kept as it is, for the match to refuse.
-    pub(super) fn without_points(&self, res: f64) -> Kept<'_> {
-        let points: Vec<bool> = self.segments.iter().map(|s| is_point(s, res)).collect();
+    ///
+    /// Each segment costs one unit, and a curve whose ends are one place ten more, for its control points.
+    ///
+    /// # Errors
+    ///
+    /// [`LoftError::Exhausted`] and [`LoftError::Stopped`].
+    pub(super) fn without_points(
+        &self,
+        res: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Kept<'_>, LoftError> {
+        let points = (self.segments.iter())
+            .map(|s| is_point(s, res, budget, stop))
+            .collect::<Result<Vec<bool>, _>>()?;
         if !points.contains(&true) || !points.contains(&false) {
-            return Kept {
+            return Ok(Kept {
                 section: Cow::Borrowed(self),
                 from: (0..self.segments.len()).collect(),
                 points: points.first() == Some(&true),
-            };
+            });
         }
         let n = self.segments.len();
         let mut segments = Vec::with_capacity(n);
@@ -173,7 +187,7 @@ impl Section {
             from.push(i);
             carried = true;
         }
-        Kept {
+        Ok(Kept {
             section: Cow::Owned(Self {
                 frame: self.frame,
                 segments,
@@ -181,7 +195,7 @@ impl Section {
             }),
             from,
             points: false,
-        }
+        })
     }
 
     /// Whether segment `i` goes on the curve of the one before it.
@@ -277,21 +291,24 @@ pub(super) fn connectors_on(
     connectors.iter().map(one).collect()
 }
 
-/// Whether the segment is one point within `res`: the control points of its curve lie within it of
-/// its start, as a curve in space is read ([`Chain`](super::sheet::Chain)). An arc of no turn or no
+/// Whether the segment is one point, thinner than `res`: the control points of its curve are shown to
+/// lie nearer its start than that, as a curve in space is read ([`Chain`](super::sheet::Chain)). An arc of no turn or no
 /// radius and an ellipse's arc of no turn are none, for the match to refuse: from a point to
 /// itself, each may be meant to go right round.
-fn is_point(s: &Segment, res: f64) -> bool {
-    let (a, b) = (s.start(), s.end());
-    if matches!(s, Segment::Circle { .. }) || a.distance(b).is_nan() || a.distance(b) > res {
-        return false;
+fn is_point(s: &Segment, res: f64, budget: &mut Budget, stop: &Stop) -> Result<bool, LoftError> {
+    spend(budget, stop, 1)?;
+    let ends = [s.start(), s.end()].map(|p| Point3::new(p.x, p.y, 0.0));
+    if matches!(s, Segment::Circle { .. }) || !thin_point(&ends, res) {
+        return Ok(false);
     }
     if matches!(s, Segment::Line { .. }) {
-        return true;
+        return Ok(true);
     }
+    // No segment has more control points than a Bezier of the highest degree, 10.
+    spend(budget, stop, 10)?;
     let (frame, x, y) = (Frame::WORLD, *Frame::WORLD.x(), *Frame::WORLD.y());
     let Ok(pieces) = pieces_in(0, &frame, core::slice::from_ref(s), x, y) else {
-        return false;
+        return Ok(false);
     };
     let placed = Placed {
         origin: frame.origin(),
@@ -300,7 +317,7 @@ fn is_point(s: &Segment, res: f64) -> bool {
         n: *frame.z(),
         pieces,
     };
-    nurbs::open(&placed).is_ok_and(|c| one_point(&points_of(&c), res))
+    Ok(nurbs::open(&placed).is_ok_and(|c| thin_point(&points_of(&c), res)))
 }
 
 /// A piece of a matched section in its carried coordinates: a line, a circular arc or a
@@ -972,7 +989,7 @@ pub(super) fn matched(
     // pin's `Traced::without_points`; [`sources`] names it under the wall before it.
     let mut kept = Vec::with_capacity(sections.len());
     for (k, s) in sections.iter().enumerate() {
-        let one = s.without_points(res);
+        let one = s.without_points(res, budget, stop)?;
         if one.points || one.from.len() < s.segments.len() {
             closed(k, &s.segments, res)?;
             one.some_length(k)?;

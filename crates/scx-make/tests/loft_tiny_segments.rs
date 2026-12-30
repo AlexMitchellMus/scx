@@ -552,3 +552,34 @@ fn closed_sections_must_still_close_without_a_column_of_points() {
         }
     }
 }
+
+/// Two rows with a side `h` long at a corner, matched curve by curve. Shorter than the resolution it
+/// makes no wall. As long as that it is a side of its own, which the match refuses by name as before;
+/// longer, it has its wall.
+#[test]
+fn a_side_as_long_as_the_resolution_is_not_left_out() {
+    let sheet = |h: f64| {
+        let row = |z: f64| {
+            let at = [[0.0, 0.0], [10.0, 0.0], [10.0, h], [13.0, 10.0]];
+            let at = at.map(|[x, y]| Point3::new(x, y, z));
+            at.windows(2)
+                .map(|w| {
+                    let line = Curve::Line(Line::new(w[0], w[1] - w[0]).unwrap());
+                    PatchSide::new(line, Extent1d::new(0.0, 1.0).unwrap())
+                })
+                .collect::<Vec<_>>()
+        };
+        with_cx(|cx| loft_sheet(&[row(0.0), row(10.0)], 1, [Leave::default(); 2], cx))
+            .map(|m| m.body.faces().count())
+    };
+    assert_eq!(sheet(0.99999e-5).unwrap(), 2);
+    let refused = LoftRefusal::Degenerate {
+        section: 0,
+        segment: 1,
+    };
+    assert_eq!(
+        sheet(1e-5).unwrap_err(),
+        MakeError::Loft(LoftError::Refused(refused))
+    );
+    assert_eq!(sheet(1.00001e-5).unwrap(), 3);
+}

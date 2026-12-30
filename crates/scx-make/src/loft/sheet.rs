@@ -59,7 +59,9 @@ use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, sp
 use super::crossing::{Walls, crossing, crossing_alone, named, spend};
 use super::draft::DraftEnd;
 use super::error::{DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Cap, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_at, one_point};
+use super::grid::{
+    Cap, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_at, one_point, thin_point,
+};
 use super::leave::{Drift, Leave, Leaves, Left, Swell, leaves_of, left, plane_of};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
@@ -453,7 +455,7 @@ fn chains<S: AsRef<[PatchSide]>>(
 }
 
 /// Which of the `count` columns of `sections`, matched curve by curve, has no width: its curve is
-/// one point within `zone` in every section. None where all are so.
+/// one point, thinner than `zone`, in every section. Empty where none is so, or all.
 ///
 /// A curve's two ends cost one unit, and its form one for each control point of the curve it is
 /// written from.
@@ -464,8 +466,8 @@ fn narrow<S: AsRef<[PatchSide]>>(
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<usize>, LoftError> {
-    let mut narrow = Vec::new();
+) -> Result<Vec<bool>, LoftError> {
+    let mut narrow = vec![false; count];
     'columns: for j in 0..count {
         for s in sections {
             let Some(s) = s.as_ref().get(j) else {
@@ -473,7 +475,7 @@ fn narrow<S: AsRef<[PatchSide]>>(
             };
             spend(budget, stop, 1)?;
             let [a, b] = [s.interval.min(), s.interval.max()].map(|t| s.curve.point(t));
-            if a.distance(b) > zone {
+            if !thin_point(&[a, b], zone) {
                 continue 'columns;
             }
             let held = match &s.curve {
@@ -482,13 +484,15 @@ fn narrow<S: AsRef<[PatchSide]>>(
             };
             spend(budget, stop, held)?;
             let form = skin_form(&s.curve, s.interval);
-            if !form.is_ok_and(|f| one_point(&points_of(&f), zone)) {
+            if !form.is_ok_and(|f| thin_point(&points_of(&f), zone)) {
                 continue 'columns;
             }
         }
-        narrow.push(j);
+        if let Some(n) = narrow.get_mut(j) {
+            *n = true;
+        }
     }
-    if narrow.len() == count {
+    if !narrow.contains(&true) || !narrow.contains(&false) {
         narrow.clear();
     }
     Ok(narrow)
@@ -554,7 +558,9 @@ pub fn loft_open(
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
     let mut budget = cx.budget();
-    let (rows, _) = open_rows(sections, connectors, cx)?;
+    let read = open_rows(sections, connectors, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    let (rows, _) = read?;
     sheet(&rows, false, MAX_DEGREE, None, &mut budget, cx)
 }
 
@@ -569,7 +575,10 @@ pub fn open_connectors(
     connectors: &[Vec<SectionPoint>],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Connector>, MakeError> {
-    let (rows, given) = open_rows(sections, connectors, cx)?;
+    let mut budget = cx.budget();
+    let read = open_rows(sections, connectors, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    let (rows, given) = read?;
     let mut shown: Vec<Connector> = given
         .into_iter()
         .map(|given| Connector {
@@ -683,9 +692,12 @@ impl Open {
 pub(super) fn open_curves(
     sections: &[Section],
     connectors: &[Vec<SectionPoint>],
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Vec<NurbsCurve<3>>, MakeError> {
-    let (rows, _) = open_rows(sections, connectors, cx)?;
+    let mut budget = cx.budget();
+    let read = open_rows(sections, connectors, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    let (rows, _) = read?;
     Ok(rows.into_iter().map(|r| r.curve).collect())
 }
 
@@ -694,6 +706,7 @@ pub(super) fn open_curves(
 fn open_rows(
     sections: &[Section],
     connectors: &[Vec<SectionPoint>],
+    budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(Vec<Row>, Vec<Option<usize>>), MakeError> {
     let refused = |r| LoftError::Refused(r);
@@ -709,7 +722,7 @@ fn open_rows(
     let mut kept = Vec::with_capacity(count);
     for (section, s) in sections.iter().enumerate() {
         cx.stop.check()?;
-        let read = s.without_points(zone);
+        let read = s.without_points(zone, budget, cx.stop)?;
         let mut o = Open::new(section, &read, zone)?;
         kept.push(read);
         let before = open.last().and_then(Open::ends);
@@ -911,14 +924,14 @@ pub(super) struct Chain {
 
 impl Chain {
     /// Section `section` of `sides`, given curve by curve as the caller matched them. The curves
-    /// `narrow`, one point within `zone` in every section, are left out ([`narrow`]); any other
+    /// marked `narrow`, thinner than `zone` in every section, are left out ([`narrow`]); any other
     /// that is one, in a section that is not, is [`LoftRefusal::Degenerate`]: what the caller
     /// matched with it in another section has a length.
     fn new(
         section: usize,
         sides: &[PatchSide],
         zone: f64,
-        narrow: &[usize],
+        narrow: &[bool],
     ) -> Result<Self, LoftError> {
         Self::read(section, sides, zone, Some(narrow))
     }
@@ -943,7 +956,7 @@ impl Chain {
         section: usize,
         sides: &[PatchSide],
         zone: f64,
-        narrow: Option<&[usize]>,
+        narrow: Option<&[bool]>,
     ) -> Result<Self, LoftError> {
         let refused = |r| LoftError::Refused(r);
         let circle = match sides {
@@ -1011,7 +1024,7 @@ impl Chain {
             && (pieces.first().zip(pieces.last())).is_some_and(|(a, b)| !apart(&b.0, &a.0));
         let short = |c: &NurbsCurve<3>| one_point(&points_of(c), zone);
         if let Some(narrow) = narrow.filter(|n| !n.is_empty()) {
-            pieces.retain(|(_, of)| !narrow.contains(&of.curve));
+            pieces.retain(|(_, of)| narrow.get(of.curve) != Some(&true));
             if let Some(e) = gap(&pieces, round) {
                 return Err(e);
             }

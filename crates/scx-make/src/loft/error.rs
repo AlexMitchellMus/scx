@@ -666,15 +666,17 @@ pub enum LoftRefusal {
         segments: [usize; 2],
     },
     /// The ruled walls between two sections in parallel planes, paired as matched, would fold
-    /// through themselves (their normal turns over), from every start of a smooth section, by what
-    /// was read as more than the resolution, or up to a corner by less (the pin's `LoftWallsFold`, #27055). Sampled: a loft
-    /// that is built instead owes `Owed::WallsFold`, for a fold may be missed or read as less.
+    /// through themselves (their normal turns over), from every start of a smooth section (the
+    /// pin's `LoftWallsFold`, #27055). A fold inside a wall that is shown to be no deeper than the
+    /// resolution is not refused. The search is sampled: a loft that is built owes `Owed::WallsFold`,
+    /// for a fold may be missed.
     WallsFold {
         /// The first of the two sections.
         section: usize,
         /// About where, in space: where they fold deepest.
         place: Point3,
-        /// About how far they lie over themselves there, in mm.
+        /// About how far they lie over themselves there, in mm: read at places. It may be less than the
+        /// resolution, where the fold is not shown to be.
         by: f64,
     },
     /// A G1 sheet's crown ([`loft_sheet_planar_g1`](super::loft_sheet_planar_g1)) is not a

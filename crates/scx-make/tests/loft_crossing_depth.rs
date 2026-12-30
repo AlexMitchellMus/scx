@@ -20,6 +20,7 @@ use scx_make::MakeError;
 use scx_make::loft::{Loft, LoftError, LoftRefusal, Section, SectionPoint, loft};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -187,9 +188,105 @@ fn a_fold_whose_middle_stands_still_is_found() {
     }
 }
 
+/// The Bezier points, of degree 6, of the polynomial `c0 + c1 t + c2 t^2 + c3 t^3` where `t` is
+/// `k r^power`.
+fn sextic(c: [f64; 4], k: f64, power: usize) -> [f64; 7] {
+    let choose = |n: usize, k: usize| (0..k).fold(1.0, |x, j| x * (n - j) as f64 / (j + 1) as f64);
+    core::array::from_fn(|i| {
+        (0..4)
+            .filter(|m| m * power <= i)
+            .map(|m| {
+                let r = m * power;
+                c[m] * fmath::powi(k, m as i32) * choose(i, r) / choose(6, r)
+            })
+            .sum()
+    })
+}
+
+/// The body lofted between the two sections of a fold `b` deep, their curved sides in two halves of
+/// degree 6, each with `t` going from its middle as `r^power / 2`.
+fn in_halves(b: f64, powers: [usize; 2], swapped: bool) -> Result<Brep, MakeError> {
+    let e = with_back(b);
+    let c = 10.0 + e;
+    let mut sections = [(0.0, LOW), (10.0, HIGH)].map(|(z, y)| {
+        let x = [5.0, 3.0 * (5.0 - 0.5 * c), 0.0, 6.0 * c - 20.0];
+        let up = [0.5 * y, 1.5 * y, 0.0, -2.0 * y];
+        let whole = section(z, y, e, 0, false);
+        let mut sides: Vec<Segment> = [-0.5, 0.5]
+            .iter()
+            .zip(powers)
+            .map(|(&k, power)| {
+                let (x, y) = (sextic(x, k, power), sextic(up, k, power));
+                let mut points: Vec<Point2> = (0..7).map(|i| Point2::new(x[i], y[i])).collect();
+                if k < 0.0 {
+                    points.reverse();
+                }
+                Segment::Bezier(Bezier::new(&points).unwrap())
+            })
+            .collect();
+        sides.extend_from_slice(&whole.segments[1..]);
+        let joins = (0..sides.len()).map(|i| i == 1).collect();
+        Section::new(whole.frame, sides).with_joins(joins)
+    });
+    if swapped {
+        sections.reverse();
+    }
+    let corner = |segment| {
+        let fraction = 0.0;
+        vec![SectionPoint { segment, fraction }; 2]
+    };
+    let how = Loft::new().with_connectors([0, 2, 3, 4, 5].map(corner).to_vec());
+    let doc = Document::default();
+    loft(&sections, &how, &mut PlainCx::new().cx(&doc)).map(|m| m.body)
+}
+
+/// A half that stands still where it meets the other, of another speed there: the depth read at
+/// places is too small, and the two walls' edges have no direction at the joint. (A fold 1.01e-5
+/// deep was built so, with four findings.) No such fold is let go, however shallow.
+#[test]
+fn a_fold_at_a_joint_without_speed_is_refused() {
+    for b in [1e-7, 8.0e-6, 1.01e-5, 1.2e-5, 5.0e-4] {
+        for powers in [[2, 1], [1, 2], [2, 2]] {
+            for swapped in [false, true] {
+                let got = in_halves(b, powers, swapped).map(|b| b.faces().count());
+                assert!(
+                    matches!(
+                        got,
+                        Err(MakeError::Loft(LoftError::Refused(
+                            LoftRefusal::WallsFold { .. }
+                        )))
+                    ),
+                    "{b} {powers:?} {swapped}: {got:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The halves at an even speed: a joint in the fold is no reason to refuse it, its depth is.
+#[test]
+fn a_fold_at_a_joint_with_speed_goes_by_its_depth() {
+    for swapped in [false, true] {
+        for b in [1.0e-6, 8.0e-6, 9.9e-6] {
+            let body = in_halves(b, [1, 1], swapped).unwrap_or_else(|e| panic!("{b}: {e}"));
+            let doc = Document::default();
+            let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            assert!(found.list.is_empty(), "{b}: {found:?}");
+        }
+        for b in [1.001e-5, 1.01e-5, 1.2e-5] {
+            let got = in_halves(b, [1, 1], swapped).map(|b| b.faces().count());
+            let Err(MakeError::Loft(LoftError::Refused(LoftRefusal::WallsFold { by, .. }))) = got
+            else {
+                panic!("{b}: {got:?}");
+            };
+            assert!((by - b).abs() < 1e-2 * b, "{b}: {by}");
+        }
+    }
+}
+
 #[test]
 fn a_fold_no_deeper_than_the_resolution_is_built() {
-    for b in [1e-9, 1e-7, 1e-6, 5.0e-6, 9.0e-6] {
+    for b in [1e-9, 1e-7, 1e-6, 5.0e-6, 9.0e-6, 9.99e-6] {
         let e = with_back(b);
         for first in 0..5 {
             let sections = [

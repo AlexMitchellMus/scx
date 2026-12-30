@@ -27,6 +27,7 @@
 //! [`section_runs`]: super::section_runs
 
 use scx_brep::op::Cx;
+use scx_num::budget::Budget;
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
 
@@ -97,8 +98,10 @@ pub fn loft_open_space(
     sections: &[OpenSection],
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    let rows = matched(sections, cx)?;
     let mut budget = cx.budget();
+    let rows = matched(sections, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    let rows = rows?;
     sheet(&rows, false, MAX_DEGREE, None, &mut budget, cx)
 }
 
@@ -114,7 +117,7 @@ pub fn open_space_curves(
     sections: &[OpenSection],
     cx: &Cx<'_>,
 ) -> Result<Vec<CurveSection>, MakeError> {
-    let rows = matched(sections, cx)?;
+    let rows = matched(sections, &mut cx.budget(), cx)?;
     let planes = sections.iter().map(|s| match s {
         OpenSection::Flat(f) => Some((f.frame.origin(), f.frame.z())),
         OpenSection::Space(_) => None,
@@ -234,7 +237,11 @@ impl Drawn {
 }
 
 /// The open `sections` as the rows of a skin, with as many columns as each other.
-pub(super) fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>, MakeError> {
+pub(super) fn matched(
+    sections: &[OpenSection],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<Row>, MakeError> {
     let count = sections.len();
     if count < 2 {
         return Err(LoftError::Refused(LoftRefusal::TooFewSections { count }).into());
@@ -254,7 +261,10 @@ pub(super) fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>,
     for (section, s) in sections.iter().enumerate() {
         cx.stop.check()?;
         read.push(match s {
-            OpenSection::Flat(f) => Drawn::Flat(Open::new(section, &f.without_points(zone), zone)?),
+            OpenSection::Flat(f) => {
+                let kept = f.without_points(zone, budget, cx.stop)?;
+                Drawn::Flat(Open::new(section, &kept, zone)?)
+            }
             OpenSection::Space(s) => Drawn::Space(Spaced::new(section, s, zone)?),
         });
     }

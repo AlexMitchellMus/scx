@@ -45,6 +45,7 @@ use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -843,9 +844,8 @@ impl Wall {
         };
         let way: Vec3 = (*a1 - *a0).normalized()?.into();
         let at = |p: Point3| (p - *a0).dot(way);
-        // A wall as wide as the resolution has a face; only a thinner one is left out. Its width comes
-        // with rounding, so what is within a millionth of the resolution is as wide.
-        let near = |p: &Point3| (*p - *a0 - way * at(*p)).length() < zone * (1.0 - 1e-6);
+        // Only a wall shown to be thinner than the resolution is left out; one as wide has a face.
+        let near = |p: &Point3| off_line(*p, *a0, *a1) < zone;
         if !sides
             .iter()
             .all(|s| straight(s, zone) && s.iter().all(near))
@@ -1020,6 +1020,36 @@ pub(super) fn mean(points: &[Point3]) -> Point3 {
     Point3::ORIGIN + sum / points.len().max(1) as f64
 }
 
+/// At most how far `b` is from `a`, rounding included.
+fn at_most_apart(a: Point3, b: Point3) -> f64 {
+    let d = [[b.x, a.x], [b.y, a.y], [b.z, a.z]].map(|[b, a]| Ivl::from(b).sub_ulp(Ivl::from(a)));
+    norm3_upper(d.map(Ivl::mag))
+}
+
+/// At most how far `p` is from the line through `a` and `b`, rounding included: the length of
+/// `(p - a) x (b - a)` over that of `b - a`, enclosed. Infinite where the two are one point.
+fn off_line(p: Point3, a: Point3, b: Point3) -> f64 {
+    let less = |p: Point3| {
+        [[p.x, a.x], [p.y, a.y], [p.z, a.z]].map(|[p, a]| Ivl::from(p).sub_ulp(Ivl::from(a)))
+    };
+    let ([x, y, z], [i, j, k]) = (less(p), less(b));
+    let minor = |a: Ivl, b: Ivl, c: Ivl, d: Ivl| a.mul_ulp(b).sub_ulp(c.mul_ulp(d));
+    let across = [minor(y, k, z, j), minor(z, i, x, k), minor(x, j, y, i)];
+    let [i, j, k] = [i, j, k].map(Ivl::square);
+    let long = i.add_ulp(j).add_ulp(k).sqrt_ulp();
+    let off = Ivl::from(norm3_upper(across.map(Ivl::mag))).div_ulp(long);
+    // `div_ulp` gives the whole line where the length may be 0.
+    off.hi
+}
+
+/// Whether the points are shown to lie nearer the first than `zone`. What measures exactly the
+/// resolution is no point: only this lets a curve be left out.
+pub(super) fn thin_point(points: &[Point3], zone: f64) -> bool {
+    points
+        .first()
+        .is_some_and(|&a| points.iter().all(|&p| at_most_apart(a, p) < zone))
+}
+
 /// Whether the points are one within `zone` of the first.
 pub(super) fn one_point(points: &[Point3], zone: f64) -> bool {
     points
@@ -1068,4 +1098,47 @@ fn point(c: &NurbsCurve<3>, u: f64, side: Approach) -> Result<Point3, MakeError>
     c.point(u, side)
         .map(Point3::from_array)
         .map_err(|e| MakeError::from(LoftError::from(e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{off_line, thin_point};
+    use scx_num::vector3d::Point3;
+
+    const ZONE: f64 = 1e-5;
+
+    /// Two lines along x = y, 1.0001e-5 apart, the first from 1.4e8 away to the origin: read from its
+    /// far end the distance rounds to 9.9995e-6.
+    #[test]
+    fn a_distance_from_a_line_is_never_said_too_small() {
+        let far = Point3::new(-1e8, -1e8, 0.0);
+        let d = 1.0001e-5 * core::f64::consts::SQRT_2;
+        for p in [Point3::new(-10.0, d - 10.0, 0.0), Point3::new(0.0, d, 0.0)] {
+            for [a, b] in [[far, Point3::ORIGIN], [Point3::ORIGIN, far]] {
+                let off = off_line(p, a, b);
+                assert!(off >= ZONE, "{p:?} from {a:?}: {off}");
+            }
+        }
+        // Near enough for the digits, it is as good as the distance.
+        for (d, thin) in [(0.99999e-5, true), (1e-5, false), (1.00001e-5, false)] {
+            let off = off_line(
+                Point3::new(7.0, 0.0, d),
+                Point3::ORIGIN,
+                Point3::new(100.0, 0.0, 0.0),
+            );
+            assert_eq!(off < ZONE, thin, "{d}: {off}");
+            assert!((off - d).abs() < 1e-15, "{d}: {off}");
+        }
+        let p = Point3::new(1.0, 2.0, 3.0);
+        assert!(off_line(p, p, p) >= ZONE);
+    }
+
+    #[test]
+    fn what_measures_the_resolution_is_no_point() {
+        let at = |h: f64| [Point3::new(10.0, 0.0, 5.0), Point3::new(10.0, h, 5.0)];
+        assert!(thin_point(&at(0.99999e-5), ZONE));
+        assert!(!thin_point(&at(1e-5), ZONE));
+        assert!(!thin_point(&at(1.00001e-5), ZONE));
+        assert!(!thin_point(&at(f64::NAN), ZONE));
+    }
 }

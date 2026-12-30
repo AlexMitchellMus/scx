@@ -97,7 +97,11 @@ pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFa
         }
         closed(k, &s.segments, res)?;
     }
-    let kept = [first, second].map(|s| s.without_points(res));
+    let mut budget = cx.budget();
+    let kept = [first, second].map(|s| s.without_points(res, &mut budget, cx.stop));
+    cx.scratch.note_charged(budget.used());
+    let [below, above] = kept;
+    let kept = [below?, above?];
     for (k, own) in kept.iter().enumerate() {
         still_closed(k, own, res)?;
     }
@@ -182,7 +186,10 @@ pub fn loft_hull_to_point(
     }
     let n = if rise > 0.0 { n0 } else { -n0 };
     let s = n.cross(a);
-    let kept = section.without_points(res);
+    let mut budget = cx.budget();
+    let kept = section.without_points(res, &mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    let kept = kept?;
     still_closed(0, &kept, res)?;
     let lower = hull_pieces(0, &kept, a, s)?;
     let tip = Point2::new(step.dot(a), step.dot(s));

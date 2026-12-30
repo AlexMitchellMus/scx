@@ -289,7 +289,10 @@ pub fn loft_open_space_paired_points(
     let own_at = |fraction: f64| drawn_at(own, point.segment, fraction);
     let at = own_at(point.fraction).ok_or_else(off)?;
     let along = heading_at([0.0, 1.0], point.fraction, own_at);
-    let rows = matched(sections, cx)?;
+    let mut budget = cx.budget();
+    let rows = matched(sections, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    let rows = rows?;
     let row = rows
         .get(section)
         .ok_or(LoftError::Defect(LoftDefect::Matching))?;

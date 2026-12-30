@@ -30,8 +30,19 @@
 //! in the section where it is less wide. So is it taken where a place of the stretch cannot be read:
 //! a fold is never called shallow for what was not seen of it.
 //!
-//! A fold that ends inside the wall and is read as no deeper than the resolution is not refused
-//! (issue 1477). One that goes on to a corner is, however narrow: the wall lies over the one beside it
+//! That length is read at places, for the message, and decides nothing.
+//!
+//! **Which folds are let go.** A fold that ends inside the wall is not refused where it is shown to be
+//! no deeper than the resolution (issue 1477, [`Ruled::shallow`]). Take one direction `e` in the
+//! sections' plane, and the stretch between the last sample before the fold and the first after it.
+//! Going along a slice, `S(u, v) . e` moves by `(1 - v) A' . e + v B' . e`, so no slice there runs back
+//! along `e` by more than the section that runs back more along it. How far a section does is bounded
+//! above by its control polygon's own way back, piece by piece (a curve with weights above 0 crosses
+//! no plane more often than its polygon), in enclosed arithmetic. `e` is square to the way the two
+//! sections part, along which they run against each other. Every sample of the stretch must have been
+//! read, and neither section may stand still in it: at a joint without speed the walls' edges have no
+//! direction. Where any of this is not shown the fold is refused.
+//! One that goes on to a corner is, however narrow: the wall lies over the one beside it
 //! there, and a side of about the resolution turned round so gave a body whose edges cross. For the
 //! first: the sections' own points
 //! are no better known. That is a reading and not a proof. The depth is summed over places, so a fold
@@ -54,8 +65,10 @@ use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::piece_bounds::enclosed_piece;
 use scx_nurbs::{Approach, NurbsCurve};
 
 use super::crossing::spend;
@@ -81,6 +94,10 @@ const MOST_STARTS: usize = 2048;
 const NORMAL_SHARE: f64 = 1e-12;
 /// How often the step between two samples is halved toward the end of a fold.
 const HALVED: u32 = 40;
+/// How often [`Ruled::shallow`] halves a piece of a section, and the share of the resolution each piece
+/// may count too much.
+const HALVINGS: u32 = 24;
+const SLACK: f64 = 1.0 / 65_536.0;
 /// How many parts of each step between samples a fold's depth is summed over, and of all of it at
 /// most.
 const PARTS: f64 = 64.0;
@@ -164,16 +181,15 @@ pub(super) struct Fold {
     /// How far the wall runs back over itself there, in mm (the [module](self)'s **Depth**): read at
     /// places, no bound.
     pub(super) by: f64,
-    /// Whether it goes on to a corner of the wall, or all round a closed one.
-    pub(super) corner: bool,
+    /// Whether it ends inside the wall and is shown to be no deeper than the resolution.
+    pub(super) shallow: bool,
 }
 
 /// Where the ruled walls between the two matched sections `placed` (in parallel planes; any
-/// other count is not looked at), with
-/// `joins[j]` saying piece `j` goes on the run of the one before, fold through themselves by more
-/// than `gap`, or up to a corner (the [module](self)'s rule): the deepest such place, sampled on the curves the skin is
-/// made of. Pieces meet within `gap`, the resolution. `None` says that no deeper fold was read, not
-/// that there is none.
+/// other count is not looked at), with `joins[j]` saying piece `j` goes on the run of the one before,
+/// fold through themselves, but for a fold shown to be no deeper than `gap` (the [module](self)'s
+/// rule): the deepest such place, sampled on the curves the skin is made of. Pieces meet within `gap`,
+/// the resolution. `None` says that no other fold was seen, not that there is none.
 ///
 /// # Errors
 ///
@@ -191,9 +207,10 @@ pub(super) fn walls_fold(
         return Ok(None);
     }
     let (curves, walls) = nurbs::written(placed, joins, None, gap)?;
-    let ([a, b], Some(pieces)) = (&curves[..], placed.first().map(|p| p.pieces.len())) else {
+    let ([a, b], Some(on)) = (&curves[..], placed.first()) else {
         return Ok(None);
     };
+    let (pieces, level) = (on.pieces.len(), on.n);
     if walls == 0 {
         return Ok(None);
     }
@@ -218,17 +235,14 @@ pub(super) fn walls_fold(
         let mut turns = Vec::with_capacity(count);
         for i in 0..count {
             spend(budget, stop, 2)?;
-            let Some(pair) = wall.at(i as f64) else {
-                return Ok(None);
-            };
-            turns.push(turn(pair));
+            // A place not read says nothing of the others: a fold seen beside it stays one.
+            turns.push(wall.at(i as f64).and_then(turn));
         }
         if furthest_within(turns.iter().copied(), one_run, f64::INFINITY).is_some() {
             continue;
         }
-        for fold in wall.folds(&turns, budget, stop)? {
-            let told = fold.corner || fold.by > gap;
-            if told && deepest.is_none_or(|d| fold.by > d.by) {
+        for fold in wall.folds(&turns, (level, gap), budget, stop)? {
+            if !fold.shallow && deepest.is_none_or(|d| fold.by > d.by) {
                 deepest = Some(fold);
             }
         }
@@ -267,10 +281,12 @@ impl Ruled<'_> {
     }
 
     /// The stretches of the wall that turn over, where its samples `turns` are at half a turn or
-    /// past it, going round continuously from the sample that turns least.
+    /// past it, going round continuously from the sample that turns least. `level` is the sections'
+    /// normal and `gap` the resolution.
     fn folds(
         &self,
         turns: &[Option<f64>],
+        (level, gap): (Vec3, f64),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Fold>, LoftError> {
@@ -341,8 +357,22 @@ impl Ruled<'_> {
                 before.map_or(Ok(from), |b| edge(b, from))?,
                 after.map_or(Ok(to), |a| edge(a, to))?,
             ];
-            let inside = before.is_some() && after.is_some();
-            out.push(self.fold(ends, from, t, inside, budget, stop)?);
+            let mut fold = self.fold(
+                ends,
+                from,
+                t,
+                before.is_some() && after.is_some(),
+                budget,
+                stop,
+            )?;
+            if let Some(reach) = before.zip(after) {
+                let seen = read.iter().filter(|(i, _)| (reach.0..=reach.1).contains(i));
+                let all = seen.count() as f64 == reach.1 - reach.0 + 1.0;
+                fold.shallow = !whole
+                    && all
+                    && self.shallow([reach.0, reach.1], ends, level, gap, budget, stop)?;
+            }
+            out.push(fold);
         }
         Ok(out)
     }
@@ -371,6 +401,50 @@ impl Ruled<'_> {
         least.is_finite().then_some((past * least).max(0.0))
     }
 
+    /// Whether the fold seen between the samples `reach`, over about `ends`, is shown to be no deeper
+    /// than `gap` (the [module](self)'s rule), the sections square to `level`.
+    fn shallow(
+        &self,
+        reach: [f64; 2],
+        ends: [f64; 2],
+        level: Vec3,
+        gap: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, LoftError> {
+        spend(budget, stop, 8)?;
+        let steps = |[from, to]: [f64; 2]| {
+            let ((p, _, q, _), (x, _, y, _)) = (self.at(from)?, self.at(to)?);
+            Some((x - p, y - q))
+        };
+        let (Some((a, b)), Some((on_a, on_b))) = (steps(ends), steps(reach)) else {
+            return Ok(false);
+        };
+        let Some(e) = level.cross(a - b).normalized().map(Vec3::from) else {
+            return Ok(false);
+        };
+        let e = if (on_a + on_b).dot(e) < 0.0 { -e } else { e };
+        for c in self.curves {
+            let d = c.domain();
+            let u = reach.map(|s| self.from + s * self.step);
+            // A closed wall's stretch may go on past its end, at its start.
+            let parts = if self.closed && u[0] >= 1.0 {
+                vec![[u[0] - 1.0, u[1] - 1.0]]
+            } else if self.closed && u[1] > 1.0 {
+                vec![[u[0], 1.0], [0.0, u[1] - 1.0]]
+            } else {
+                vec![[u[0], u[1].min(1.0)]]
+            };
+            let parts = parts
+                .into_iter()
+                .map(|p| p.map(|u| d.min() + d.length() * u));
+            if !runs_back_within(c, parts, e, gap, budget, stop)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The fold over the stretch `ends`, turned the way of `t`, with the sample `seen` in it;
     /// `inside` where the wall goes on unfolded at both of them.
     fn fold(
@@ -397,11 +471,14 @@ impl Ruled<'_> {
         let by = if let Some(back) = back {
             back
         } else {
-            let (p, _, q, _) = self.at(from).ok_or_else(lost)?;
+            let mut start = None;
             let mut wide = [0.0_f64; 2];
-            for s in places.chain([to]) {
+            for s in core::iter::once(from).chain(places).chain([to]) {
                 spend(budget, stop, 2)?;
-                let (x, _, y, _) = self.at(s).ok_or_else(lost)?;
+                let Some((x, _, y, _)) = self.at(s) else {
+                    continue;
+                };
+                let (p, q) = *start.get_or_insert((x, y));
                 wide = [wide[0].max(x.distance(p)), wide[1].max(y.distance(q))];
             }
             wide[0].min(wide[1])
@@ -419,12 +496,113 @@ impl Ruled<'_> {
                 return Ok(Fold {
                     place,
                     by,
-                    corner: !inside,
+                    shallow: false,
                 });
             }
         }
         Err(lost())
     }
+}
+
+/// Whether `c` is shown to run back along `e` by no more than `gap` in all over the stretches
+/// `parts` of its parameter, one after the other, and to stand still nowhere on them. A piece costs
+/// one unit for each of its control points, before it is read.
+fn runs_back_within(
+    c: &NurbsCurve<3>,
+    parts: impl Iterator<Item = [f64; 2]>,
+    e: Vec3,
+    gap: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LoftError> {
+    let Some(&o) = c.points().first() else {
+        return Ok(false);
+    };
+    // The control points from the first, times their weights, and the weights.
+    let from_first = |[x, y, z]: [f64; 3]| {
+        let [a, b, c] = o;
+        [(x, a), (y, b), (z, c)].map(|(p, o)| Ivl::from(p) - Ivl::from(o))
+    };
+    let held: Vec<[Ivl; 4]> = match c.weights().zip(c.weighted_points()) {
+        Some((w, q)) => (c.points().iter().zip(w).zip(q))
+            .map(|((&p, &w), &[qx, qy, qz])| {
+                let w = Ivl::from(w);
+                let ([x, y, z], [a, b, c]) = (from_first(p), o);
+                let on = |p: Ivl, q: f64, o: f64| (w * p).hull(Ivl::from(q) - w * Ivl::from(o));
+                [on(x, qx, a), on(y, qy, b), on(z, qz, c), w]
+            })
+            .collect(),
+        None => (c.points().iter())
+            .map(|&p| {
+                let [x, y, z] = from_first(p);
+                [x, y, z, Ivl::from(1.0)]
+            })
+            .collect(),
+    };
+    let dot = |[x, y, z]: [Ivl; 3], [a, b, c]: [f64; 3]| {
+        x * Ivl::from(a) + y * Ivl::from(b) + z * Ivl::from(c)
+    };
+    let less = |[x, y, z]: [Ivl; 3], [a, b, c]: [Ivl; 3]| [x - a, y - b, z - c];
+    let e = e.to_array();
+    let price = c.degree() as u64 + 1;
+    let mut back = Ivl::from(0.0);
+    let mut before: Option<[Ivl; 3]> = None;
+    for [lo, hi] in parts {
+        spend(budget, stop, c.points().len() as u64)?;
+        let knots = c.knot_vector().knots();
+        let mut at = vec![lo];
+        at.extend(knots.iter().copied().filter(|&k| lo < k && k < hi));
+        at.push(hi);
+        at.dedup();
+        // The pieces still to be read, the next one last.
+        let mut left: Vec<(f64, f64, u32)> = (at.windows(2).rev())
+            .filter_map(|w| Some((*w.first()?, *w.last()?, 0)))
+            .collect();
+        while let Some((lo, hi, halved)) = left.pop() {
+            spend(budget, stop, price)?;
+            let Some(net) = enclosed_piece(c.knot_vector(), &held, lo, hi) else {
+                return Ok(false);
+            };
+            if !net.iter().all(|[_, _, _, w]| w.is_positive()) {
+                return Ok(false);
+            }
+            let net: Vec<[Ivl; 3]> = (net.iter())
+                .map(|&[x, y, z, w]| [x / w, y / w, z / w])
+                .collect();
+            let (Some(&first), Some(&last)) = (net.first(), net.last()) else {
+                return Ok(false);
+            };
+            let way = less(last, first);
+            let over = way.map(Ivl::mid);
+            let steps = || {
+                net.iter()
+                    .zip(net.iter().skip(1))
+                    .map(|(&a, &b)| less(b, a))
+            };
+            // Every step of the polygon goes the way of its chord, so the curve moves everywhere.
+            let moves = steps().all(|s| dot(s, over).is_positive());
+            let against = |s: [Ivl; 3]| (-dot(s, e).lo).max(0.0);
+            let most = steps().fold(Ivl::from(0.0), |sum, s| sum + Ivl::from(against(s)));
+            // The curve runs back by no less than its ends do.
+            let least = (-dot(way, e).hi).max(0.0);
+            let mid = f64::midpoint(lo, hi);
+            if moves && (most.hi - least <= gap * SLACK || halved == HALVINGS) {
+                // From the end of the piece before, in case the curve jumps there.
+                let from = before.map_or(0.0, |b| against(less(first, b)));
+                back = back + most + Ivl::from(from);
+                before = Some(last);
+                if back.hi > gap {
+                    return Ok(false);
+                }
+            } else if halved < HALVINGS && lo < mid && mid < hi {
+                left.push((mid, hi, halved + 1));
+                left.push((lo, mid, halved + 1));
+            } else {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(back.hi <= gap)
 }
 
 /// The closed section `p` as one run: its pieces joined at the speed they meet with
