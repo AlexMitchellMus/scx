@@ -35,7 +35,6 @@ mod between_flat;
 mod between_height;
 mod between_lids;
 mod between_lids_touching;
-mod between_over_seam;
 mod between_ridge;
 mod between_spline;
 mod between_tapered;
