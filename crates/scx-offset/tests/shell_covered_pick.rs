@@ -352,3 +352,45 @@ fn the_rim_of_an_opening_that_meets_a_covered_pick_is_no_wall_behind_it() {
         assert!((got - 305.7968762).abs() < 1e-5, "{got}");
     }
 }
+
+/// A slab 4 thick between a ledge and its top, walled 5: the cavity ends in the ledge's plane under the slab and leaves 4 of it.
+/// A second bar over the front of the slab ends the cavity 3 behind the ledge, before the 5 at which the ledge's wall
+/// would end. The thin wall is said all the same, as without that bar.
+#[test]
+fn a_thin_wall_beside_an_opening_is_said_where_another_wall_ends_the_cavity_first() {
+    let slab: [Bx; 4] = [
+        [[0., 12.], [12., 16.], [4., 12.]],
+        [[8., 16.], [8., 16.], [0., 12.]],
+        [[4., 8.], [4., 16.], [8., 12.]],
+        [[4., 16.], [0., 12.], [0., 16.]],
+    ];
+    let bar: Bx = [[4., 20.], [4., 8.], [8., 20.]];
+    // by hand: 2944 and 3328 of the bars less 108 and 104 of the cavity, 2 wide, counted by unit cubes
+    for (blocks, want) in [
+        (slab.to_vec(), 2836.0),
+        ([slab.as_slice(), &[bar]].concat(), 3224.0),
+    ] {
+        let b = joined(&[], &blocks);
+        let ledge = on(&b, 2, 12.0);
+        let open = [on(&b, 1, 0.0), ledge.clone()].concat();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let done = run(proofs, |cx| {
+                shell(&b, &open, Length::from_mm(-5.0), Join::Extend, cx).unwrap()
+            });
+            assert!((volume(&done.body) - want).abs() < 1e-6, "{want}");
+            let said: Vec<_> = (done.report.warnings.iter())
+                .filter_map(|w| match (w.entity, &w.kind) {
+                    (Entity::Face(f), WarningKind::ThinBesideOpening { thinnest, .. }) => {
+                        Some((f, thinnest.unwrap().mm()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let [(lip, thinnest)] = said.as_slice() else {
+                panic!("{want}: {:?}", done.report.warnings);
+            };
+            assert!(on(&b, 1, 12.0).contains(lip), "{want}");
+            assert!((thinnest - 4.0).abs() < 1e-9, "{want}: {thinnest}");
+        }
+    }
+}

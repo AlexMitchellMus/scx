@@ -161,7 +161,8 @@ fn clear_of(body: &Brep, strip: FaceId, closes: &Closes, struck: FaceId) -> bool
 /// a lip that is itself thinner, and square to a chamfer between P and the side, whose own inset
 /// is gone. Which shape was built is read from `made`, not from the rule that made it: the
 /// line of P' and N2 is on its boundary where the lip was kept, and in its material where the wall was carried
-/// up to the opening. Within a zone of the lean at which the inset of N1 meets the opening just at the
+/// up to the opening. Where another wall ends the cavity short of that line, it still ends on the open plane before
+/// it, and the wall is read there ([`Read::short_of_low`]). Within a zone of the lean at which the inset of N1 meets the opening just at the
 /// cavity's far end, either may stand; each is said or not as it was built.
 ///
 /// A net is read where the shell read it as its plane (the `body` given here); one it did not read
@@ -192,7 +193,8 @@ pub(crate) fn thin_lips(
         budget: cx.budget(),
     };
     // perf: one more pass over the faces of an open shell; the closest points only at a thin lip, one
-    // of the shell made (three where its cavity does not come to the first) and one or two of the wall
+    // of the shell made (three where its cavity does not come to the first) and one or two of the wall; up to eight more
+    // for each flat of the shell in the open plane there
     for &p in &read.moved {
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
         for section in read.sections(p) {
@@ -389,6 +391,16 @@ struct Flats {
     budget: StepBudget,
 }
 
+/// The open plane carried down from the lip.
+struct Down {
+    /// The unit way down.
+    way: Vec3,
+    /// How far down it the lip's top goes, moved in by the wall.
+    reach: f64,
+    /// That way along the wall's face.
+    along: Vec3,
+}
+
 /// A wall thinner than asked beside a lip, at one station.
 struct Thin {
     thinnest: f64,
@@ -533,7 +545,14 @@ impl<'a> Read<'a> {
         }
         match kept {
             Some(true) => {}
-            Some(false) => return Ok(None),
+            Some(false) => {
+                let down = Down {
+                    way: down,
+                    reach,
+                    along,
+                };
+                return self.short_of_low(section, &down, range, largest, made, on, stop);
+            }
             // not told: left out where the plan left it out, else it stands
             None => return Ok(self.strip(p).is_none().then_some((None, largest))),
         }
@@ -547,6 +566,119 @@ impl<'a> Read<'a> {
             }
         }
         Ok(Some((over.then_some(least.thinnest), largest)))
+    }
+
+    /// [`Self::thin`] where the cavity of `made` ends on the open plane carried down under the wall, but another wall ends it before it
+    /// comes to where the lip's top moved in meets that plane: how thin the wall is over what there is of it.
+    ///
+    /// What is looked for is a flat of `made` in the open plane, turned to the opening, over the strip: no flat of the body's own that
+    /// lies so, as the underside of an overhang.
+    #[allow(clippy::too_many_arguments)]
+    fn short_of_low(
+        &self,
+        section: &Section,
+        down: &Down,
+        range: Ivl,
+        largest: f64,
+        made: &Brep,
+        on: &mut Flats,
+        stop: &Stop,
+    ) -> Result<Option<(Option<f64>, f64)>, OffsetError> {
+        let lines = &section.lines;
+        let [_, n1, n2] = lines.planes;
+        let [first, last] = lines.ends;
+        let slope = down.along.dot(down.along);
+        let Some(rail) = lines.rail(f64::midpoint(first, last), 0.0) else {
+            return Ok(None);
+        };
+        let in_open = |h: &Halfspace| {
+            h.outward.dot(n2.outward) < 0.0
+                && lines.runs(h.outward, self.tol)
+                && h.outward.dot(rail - h.origin).abs() <= self.tol
+                && h.outward.dot(rail + down.way * down.reach - h.origin).abs() <= self.tol
+        };
+        let ends_there: Vec<FaceId> = (on.faces.iter().flatten())
+            .filter(|(_, h)| in_open(h))
+            .map(|&(f, _)| f)
+            .collect();
+        if ends_there.is_empty() {
+            return Ok(None);
+        }
+        let own: Vec<FaceId> = (self.body.faces())
+            .map(scx_brep::Face::id)
+            .filter(|&f| plane_of(self.body, f).is_some_and(|h| in_open(&h)))
+            .collect();
+        // down from the rail and along the strip
+        let origin = |way: Vec3| (rail - Point3::ORIGIN).dot(way);
+        let mid = f64::midpoint(first, last);
+        for f in ends_there {
+            let over = |way: Vec3| {
+                let r = scx_bodyq::face_range_along(made.face(f)?, way).ok()?;
+                Some([r.lo - origin(way), r.hi - origin(way)])
+            };
+            let (Some(deep), Some(long)) = (over(down.way), over(lines.along)) else {
+                continue;
+            };
+            let deep = [deep[0].max(0.0), deep[1].min(down.reach)];
+            let long = [long[0].max(first - mid), long[1].min(last - mid)];
+            if deep[1] - deep[0] <= self.tol || long[1] - long[0] <= self.tol {
+                continue;
+            }
+            let at = |t: f64, s: f64| rail + lines.along * t + down.way * s;
+            let (t, s) = (
+                f64::midpoint(long[0], long[1]),
+                f64::midpoint(deep[0], deep[1]),
+            );
+            let near = match scx_bodyq::closest_to_point(
+                made,
+                &[f],
+                &[],
+                at(t, s),
+                &mut on.budget,
+                stop,
+            ) {
+                Ok(Some(near)) => near.point,
+                Err(e) if e.kind() == ErrorKind::Cancelled => return Err(OffsetError::Stopped),
+                _ => continue,
+            };
+            let [t, s] = [lines.along, down.way].map(|way| way.dot(near - rail));
+            if s <= self.tol
+                || s > down.reach
+                || t < first - mid
+                || t > last - mid
+                || !own.is_empty()
+                    && self.reaches(self.body, &own, near, &mut on.budget, stop)? != Some(false)
+            {
+                continue;
+            }
+            // the wall square to its face, over that face alone
+            let Some(depth) = lines.deep(mid + t) else {
+                continue;
+            };
+            let thick = |s: f64| depth - s * down.way.dot(n1.outward);
+            let from = (at(t, 0.0) - Point3::ORIGIN).dot(down.along);
+            let span = [
+                ((range.lo - from) / slope).max(deep[0]),
+                ((range.hi - from) / slope).min(deep[1]),
+            ];
+            let mut least: Option<f64> = None;
+            for s in [span[0], span[1], s] {
+                if s < span[0] || s > span[1] || least.is_some_and(|l| l <= thick(s)) {
+                    continue;
+                }
+                let foot = at(t, s) + n1.outward * thick(s);
+                if self.reaches(made, &[f], at(t, s), &mut on.budget, stop)? == Some(true)
+                    && self.reaches(self.body, &[section.wall], foot, &mut on.budget, stop)?
+                        == Some(true)
+                {
+                    least = Some(thick(s));
+                }
+            }
+            if let Some(least) = least.filter(|&l| l > self.tol && l < self.d - self.tol) {
+                return Ok(Some((Some(least), largest)));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether `p` lies on one of `faces`, to the zone; `None` where that is not told.
