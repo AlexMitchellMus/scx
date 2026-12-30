@@ -388,7 +388,9 @@ fn a_hair_left_in_a_later_outline_is_sought_on_the_grant() {
             let up = |by: f64, cx: &mut Cx<'_>| {
                 let old = under.surface();
                 let to = old.transformed(&scx_num::math::Affine::translation(Vec3::Y * by));
-                replace_step(&body, &[(under.id(), to.unwrap().0)], cx).unwrap()
+                replace_step(&body, &[(under.id(), to.unwrap().0)], cx)
+                    .unwrap()
+                    .0
             };
             let missed = up(0.5, cx);
             let found = up(1.0 - 1.5e-5, cx);
