@@ -60,7 +60,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_bodyq::Convexity;
 use scx_brep::op::{Closure, Cx, Done, Mm, Removal, Removed, UsedUp, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Merge, VertexId};
-use scx_curve::{Curve, PointQuery, Zero};
+use scx_curve::{Curve, CurveError, PointQuery, PropertyError, Zero};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent3d::{Extent3d, Hull3d};
@@ -74,6 +74,7 @@ use scx_surface::Surface;
 use crate::LocalError;
 use crate::motion::TANGENT_ANGLE;
 use crate::runs_on::Meter;
+use crate::swept::{in_one_plane, looks, outward};
 
 /// A moved plane: its point and outward unit normal.
 #[derive(Clone, Copy)]
@@ -147,9 +148,19 @@ pub(crate) fn squeezed_on<K>(
     walls: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Squeezed<K>>, PassError> {
-    // Nothing closes where nothing moves, or where all of the body does: no net is looked for.
-    let still = asks.len() >= body.faces().len() || asks.iter().all(|a| a.1.mm() == 0.0);
-    if still || !nets_near(body, asks, &mut Meter::new(walls, cx.stop)).map_err(halted)? {
+    // Nothing closes where nothing moves, or where all of the body does: nothing is read. Beside a moved face of
+    // another kind than these a face may be read as one that stays.
+    let all = asks.len() >= body.faces().len();
+    let level =
+        |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_));
+    let whole = || {
+        let asked: BTreeSet<FaceId> = asks.iter().map(|a| a.0).collect();
+        body.faces().all(|f| level(f) && asked.contains(&f.id()))
+    };
+    if asks.iter().all(|a| a.1.mm() == 0.0) || all && whole() {
+        return Ok(None);
+    }
+    if all || !nets_near(body, asks, &mut Meter::new(walls, cx.stop)).map_err(halted)? {
         return squeezed_as_read(body, asks, walls, cx);
     }
     let Some(read) = crate::motion::nets_read(body, walls, cx).map_err(halted)? else {
@@ -194,7 +205,7 @@ fn nets_near(
             return Ok(true);
         }
         for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
-            meter.spend(crate::swept::looks(u.edge()))?;
+            meter.spend(looks(u.edge()))?;
             if u.edge().fins().any(|x| net(x.face)) {
                 return Ok(true);
             }
@@ -221,7 +232,7 @@ fn squeezed_as_read<K>(
         distance,
         levels,
         others,
-    }) = split(body, asks)
+    }) = split(body, asks, &mut Meter::new(walls, cx.stop)).map_err(halted)?
     else {
         return Ok(None);
     };
@@ -237,7 +248,9 @@ fn squeezed_as_read<K>(
             faces: closing,
             steps,
             after,
-        } = first_closing(cur, &moved, distance, tol, cx.stop);
+            ..
+        } = first_closing(cur, &moved, distance, tol, &mut Meter::new(walls, cx.stop))
+            .map_err(halted)?;
         if closing.is_empty() {
             break;
         }
@@ -390,24 +403,35 @@ struct Split {
 
 /// `asks` split into levels and others ([`Split`]), `None` where no asked face is a level or
 /// the levels are asked different distances.
-fn split(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Split> {
+///
+/// # Errors
+///
+/// As [`Meter::spend`]: a unit for each ask, and one for its place among the moved ([`Moving`]).
+fn split(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    meter: &mut Meter<'_>,
+) -> Result<Option<Split>, LocalError> {
     let mut levels = Vec::with_capacity(asks.len());
     let mut others = Vec::new();
     for &(f, x) in asks {
+        meter.spend(2)?;
         match outward_level(body, f) {
             Some(l) => levels.push((f, l, x.mm())),
             None => others.push((f, x)),
         }
     }
-    let distance = levels.first()?.2;
+    let Some(distance) = levels.first().map(|l| l.2) else {
+        return Ok(None);
+    };
     if levels.iter().any(|&(_, _, x)| x != distance) {
-        return None;
+        return Ok(None);
     }
-    Some(Split {
+    Ok(Some(Split {
         distance,
         levels: levels.into_iter().map(|(f, l, _)| (f, l)).collect(),
         others,
-    })
+    }))
 }
 
 /// Whether a face of `faces`, which the levels' events delete, shares an edge with an asked
@@ -501,20 +525,45 @@ fn largest_coordinate(e: &Extent3d) -> f64 {
         .fold(0.0, |m: f64, x| m.max(x.abs()))
 }
 
+/// The first wall that the move of `asks` closes to a corner on a slope on its way, and that [`squeezed`] leaves
+/// standing ([`ends_on_a_slope`]): the moved face still ends on its plane, for a route that keeps no wall it
+/// has passed. Every wall beside the asked faces is read as [`squeezed`] reads it on a body as it stands: an asked
+/// face stored as a net is no level, and nothing is said of it.
+///
+/// # Errors
+///
+/// As [`Meter::spend`]: the asks, and every edge read from there on, before it is read.
+pub fn kept_on_a_slope(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    meter: &mut Meter<'_>,
+) -> Result<Option<FaceId>, LocalError> {
+    let Some(split) = split(body, asks, meter)? else {
+        return Ok(None);
+    };
+    let moved = Moving::new(split.levels.iter().map(|&(f, _)| f).collect());
+    let tol = body.resolution().zone().mm();
+    Ok(first_closing(body, &moved, split.distance, tol, meter)?.kept)
+}
+
 /// Whether `c` is a face that the move of `asks` closes on the way, as [`squeezed`] reads
 /// the events: the asked faces that are levels moved by one distance ([`split`]), `c` not
 /// asked, beside no asked face that is no level ([`beside_others`], where `squeezed` does
 /// not read the events), and closing ([`closes_at`]) beside one of the levels on the move's
-/// side (row PF3848).
+/// side (row PF3848). A wall left standing on a slope ([`kept_on_a_slope`]) counts too: it is no face to take out
+/// alone.
 pub fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId, stop: &Stop) -> bool {
     if asks.iter().any(|&(f, _)| f == c) {
         return false;
     }
-    let Some(Split {
+    // It has no budget to pay from: its caller's edge is one of a walk it pays for.
+    let mut unpaid = Budget::unlimited();
+    let meter = &mut Meter::new(&mut unpaid, stop);
+    let Ok(Some(Split {
         distance,
         levels,
         others,
-    }) = split(body, asks)
+    })) = split(body, asks, meter)
     else {
         return false;
     };
@@ -529,7 +578,7 @@ pub fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId, stop: &Stop) ->
     };
     levels.iter().any(|&(f, l)| {
         face.uses().any(|u| u.edge().fins().any(|x| x.face == f))
-            && closes_at_any(body, c, l, &moved, tol, stop).is_some_and(|k| {
+            && matches!(closes_at_any(body, c, l, &moved, tol, meter), Ok(Some(k)) if {
                 !k.meets_staying()
                     && k.height * distance > 0.0
                     // An arc between two moved planes closes only where the move reaches
@@ -694,8 +743,9 @@ fn landing(
                     continue;
                 }
                 let Some(closing) = misses.read(body, c, Level::Plane(p), || {
-                    closes_at(body, c, p, moved, tol)
-                }) else {
+                    closes_at(body, c, p, moved, tol, meter)
+                })?
+                else {
                     continue;
                 };
                 let gap = (closing.height.abs() - distance.abs()).abs();
@@ -808,7 +858,7 @@ fn closes_in_part(
             };
             for w in g.uses() {
                 let w = w.edge();
-                meter.spend(crate::swept::looks(w))?;
+                meter.spend(looks(w))?;
                 if w.fins().any(|x| into.contains(&x.face)) && convex(w.id()) == Some(!under) {
                     return Ok(true);
                 }
@@ -987,16 +1037,29 @@ fn plane_face_area(g: scx_brep::Face<'_>) -> Option<(f64, f64)> {
 /// plane gains its place in the deletion, [`step_records`]). A cylinder's closing tells
 /// nothing finer than its tolerance (`closes_at_level`): within it, it closes at the
 /// distance.
-fn first_closing(body: &Brep, moved: &Moving, distance: f64, tol: f64, stop: &Stop) -> Closings {
+///
+/// # Errors
+///
+/// As [`Meter::spend`]: the edges of the moved faces, those of each face beside them, read once for each moved
+/// face it is beside, and what [`ends_on_a_slope`] spends.
+fn first_closing(
+    body: &Brep,
+    moved: &Moving,
+    distance: f64,
+    tol: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Closings, LocalError> {
     let none = || Closings {
         faces: Vec::new(),
         steps: Vec::new(),
         after: 0.0,
+        kept: None,
     };
     let mut planes = Vec::with_capacity(moved.asked.len());
     for &f in &moved.asked {
+        meter.spend(1)?;
         let Some(l) = outward_level(body, f) else {
-            return none();
+            return Ok(none());
         };
         planes.push((f, l));
     }
@@ -1005,18 +1068,24 @@ fn first_closing(body: &Brep, moved: &Moving, distance: f64, tol: f64, stop: &St
     // it is left.
     let mut misses = Misses::default();
     let mut closing: Vec<Closer> = Vec::new();
+    // The faces that close already, by any moved face.
+    let mut taken = BTreeSet::new();
+    let mut kept = None;
     let mut stays: Option<f64> = None;
     for &(f, p) in &planes {
         let Some(face) = body.face(f) else {
-            return none();
+            return Ok(none());
         };
+        // The faces read beside this one: a face along many of its edges says the same at each.
+        let mut seen = BTreeSet::new();
         for u in face.uses() {
+            meter.spend(looks(u.edge()))?;
             for c in u.edge().fins().map(|x| x.face) {
-                if moved.contains(c) {
+                if moved.contains(c) || !seen.insert(c) {
                     continue;
                 }
                 let Some(k) =
-                    misses.read(body, c, p, || closes_at_any(body, c, p, moved, tol, stop))
+                    misses.read(body, c, p, || closes_at_any(body, c, p, moved, tol, meter))?
                 else {
                     continue;
                 };
@@ -1031,11 +1100,18 @@ fn first_closing(body: &Brep, moved: &Moving, distance: f64, tol: f64, stop: &St
                     }
                     continue;
                 }
-                if closing.iter().any(|x| x.face == c) {
+                if taken.contains(&c) {
                     continue;
                 }
                 // the height left past the distance, good to `told`
                 let gap = height.abs() - distance.abs();
+                // Within the resolution of its closing the move ends there: it goes along no slope.
+                if let (true, Level::Plane(p)) = (k.at_corner && gap < -tol, p)
+                    && ends_on_a_slope(body, c, (p.normal, distance), moved, meter)?
+                {
+                    kept.get_or_insert(c);
+                    continue;
+                }
                 let warn = if gap <= k.told {
                     None
                 } else if k.under(gap) {
@@ -1046,6 +1122,7 @@ fn first_closing(body: &Brep, moved: &Moving, distance: f64, tol: f64, stop: &St
                 } else {
                     continue;
                 };
+                taken.insert(c);
                 closing.push(Closer {
                     height: height.abs(),
                     tolerance,
@@ -1060,15 +1137,15 @@ fn first_closing(body: &Brep, moved: &Moving, distance: f64, tol: f64, stop: &St
         .min_by(|a, b| a.height.total_cmp(&b.height))
         .map(|x| (x.height, x.tolerance))
     else {
-        return none();
+        return Ok(Closings { kept, ..none() });
     };
     if stays.is_some_and(|s| first >= s) {
-        return none();
+        return Ok(Closings { kept, ..none() });
     }
-    let mut out = none();
+    let mut out = Closings { kept, ..none() };
     out.after = first.min(distance.abs());
     // the steps, by the moved face beside them
-    let mut by: Vec<FaceId> = Vec::new();
+    let mut by: BTreeMap<FaceId, usize> = BTreeMap::new();
     for x in &closing {
         if x.height - first > slack + x.tolerance {
             continue;
@@ -1078,13 +1155,13 @@ fn first_closing(body: &Brep, moved: &Moving, distance: f64, tol: f64, stop: &St
         let Some((f, plane, left)) = x.warn else {
             continue;
         };
-        if let Some(i) = by.iter().position(|&g| g == f)
+        if let Some(&i) = by.get(&f)
             && let Some(s) = out.steps.get_mut(i)
         {
             s.left = s.left.max(left);
             s.warned.push(c);
         } else {
-            by.push(f);
+            by.insert(f, out.steps.len());
             out.steps.push(Step {
                 plane,
                 height: 0.0,
@@ -1093,7 +1170,7 @@ fn first_closing(body: &Brep, moved: &Moving, distance: f64, tol: f64, stop: &St
             });
         }
     }
-    out
+    Ok(out)
 }
 
 /// A face closing beside a moved plane, as [`first_closing`] reads it: its height and slack,
@@ -1114,6 +1191,8 @@ struct Closings {
     steps: Vec<Step>,
     /// How far along the move they close, no more than the distance.
     after: f64,
+    /// The first wall that closes to a corner on a slope ([`ends_on_a_slope`]) and is none of `faces`.
+    kept: Option<FaceId>,
 }
 
 /// Face `f`'s plane with its normal turned out of the solid, `None` for a face that is not a
@@ -1144,6 +1223,8 @@ struct Closing {
     staying: Vec<FaceId>,
     merges: bool,
     across: Across,
+    /// It closes to a corner: the moved plane comes to its far edges at one end first, and to the other last.
+    at_corner: bool,
 }
 
 /// How a closing face's height left past the distance turns into its width across
@@ -1220,21 +1301,22 @@ impl Misses {
         body: &Brep,
         c: FaceId,
         level: Level,
-        close: impl FnOnce() -> Option<Closing>,
-    ) -> Option<Closing> {
+        close: impl FnOnce() -> Result<Option<Closing>, LocalError>,
+    ) -> Result<Option<Closing>, LocalError> {
         let Level::Plane(p) = level else {
             return close();
         };
         if self.0.get(&c).is_some_and(|&q| same_heights(p, q)) {
-            return None;
+            return Ok(None);
         }
-        let result = close();
+        let result = close()?;
         // A closing's rounding bound (`told`) uses the full origin, even along
         // the plane. Only the decision that a plane does not close can be reused.
-        if result.is_none() && matches!(body.face(c)?.surface(), Surface::Plane(_)) {
+        let flat = |g: scx_brep::Face<'_>| matches!(g.surface(), Surface::Plane(_));
+        if result.is_none() && body.face(c).is_some_and(flat) {
             self.0.insert(c, p);
         }
-        result
+        Ok(result)
     }
 }
 
@@ -1263,17 +1345,38 @@ fn same_heights(p: Plane, q: Plane) -> bool {
 /// a plane lying in the moved plane at that height (a pocket's top beside its wall, the floor
 /// raised to the top), the move meets a face that stays there and the faces would merge:
 /// the closing is marked `meets_staying`, no event, and a bound for the events beyond it.
-fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Option<Closing> {
-    let face = body.face(c)?;
+///
+/// A straight side is read as one line through all its divisions ([`sides`]), so where an edge of `c` is divided
+/// tells nothing.
+///
+/// # Errors
+///
+/// As [`Meter::spend`]: each edge of `c` once for its walks here, and each edge of a face across a far edge.
+fn closes_at(
+    body: &Brep,
+    c: FaceId,
+    p: Plane,
+    moved: &Moving,
+    tol: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Closing>, LocalError> {
+    let Some(face) = body.face(c) else {
+        return Ok(None);
+    };
+    if !matches!(face.surface(), Surface::Plane(_) | Surface::Cylinder(_)) {
+        return Ok(None);
+    }
+    for u in face.uses() {
+        meter.spend(looks(u.edge()))?;
+    }
     let arc = match face.surface() {
-        Surface::Plane(_) => false,
         Surface::Cylinder(cy) => {
             if let Some(k) = arc_between(body, face, cy, p, moved, tol) {
-                return Some(k);
+                return Ok(Some(k));
             }
             true
         }
-        _ => return None,
+        _ => false,
     };
     let recorded = |v: scx_brep::Vertex<'_>| v.accuracy().map_or(0.0, |r| r.acc.length().mm());
     let acc = |v: scx_brep::Vertex<'_>| tol.max(recorded(v));
@@ -1284,26 +1387,29 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
     let mut far_corners = BTreeSet::new();
     let mut tolerance = 0.0_f64;
     let mut on_p = false;
-    for u in face.uses() {
-        let e = u.edge();
-        match e.shape() {
-            EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
-            } => {}
-            EdgeShape::Curve {
-                curve: Curve::Circle(_),
-                ..
-            } if arc => {}
-            EdgeShape::Curve { curve, interval } if !arc => {
-                let (o, n) = (p.origin, p.normal);
-                let held = scx_curve::circle_gap::conic_range(curve, *interval, o, n)?.holds;
-                rounded.push((held.lo, held.hi));
+    for side in sides(body, face, moved, tol, meter)? {
+        for e in &side.edges {
+            match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                } => {}
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                } if arc => {}
+                EdgeShape::Curve { curve, interval } if !arc => {
+                    let (o, n) = (p.origin, p.normal);
+                    let Some(r) = scx_curve::circle_gap::conic_range(curve, *interval, o, n) else {
+                        return Ok(None);
+                    };
+                    rounded.push((r.holds.lo, r.holds.hi));
+                }
+                _ => return Ok(None),
             }
-            _ => return None,
         }
         let mut ends_far = 0;
-        for v in [e.start(), e.end()] {
+        for v in side.ends {
             let (h, slack) = height(p, v.point(), acc(v));
             tolerance = tolerance.max(acc(v));
             if h.abs() > slack {
@@ -1322,44 +1428,51 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
                 on_p = true;
             }
         }
-        let beside_moved = e.fins().any(|x| moved.contains(x.face));
-        if beside_moved != (ends_far == 0) {
-            return None;
+        if side.beside_moved != (ends_far == 0) {
+            return Ok(None);
         }
         if ends_far == 2 {
-            far_edges.push(e.id());
+            far_edges.extend(side.edges);
         }
     }
-    let &(top, top_slack) = far.iter().max_by(|x, y| x.0.abs().total_cmp(&y.0.abs()))?;
+    let Some(&(top, top_slack)) = far.iter().max_by(|x, y| x.0.abs().total_cmp(&y.0.abs())) else {
+        return Ok(None);
+    };
     let at_top = |(h, slack): (f64, f64)| (h - top).abs() <= slack + top_slack;
     if !on_p || !far.iter().all(|&x| at_top(x)) {
-        return None;
+        return Ok(None);
     }
     // A bent side runs from the moved plane to the far corner and no farther. No face between the
     // planes should have two far corners there, each alone; the count guards the claim of one.
     let (low, high) = (top.min(0.0) - top_slack, top.max(0.0) + top_slack);
-    let one_corner = far_edges.is_empty() && far_corners.len() == 1;
-    if !rounded.is_empty() && !one_corner || !rounded.iter().all(|r| low <= r.0 && r.1 <= high) {
-        return None;
+    let at_corner = far_edges.is_empty() && far_corners.len() == 1;
+    if !rounded.is_empty() && !at_corner || !rounded.iter().all(|r| low <= r.0 && r.1 <= high) {
+        return Ok(None);
     }
     let mut staying = Vec::new();
     let mut merges = true;
+    let mut read = BTreeSet::from([c]);
     for e in far_edges {
-        for g in body.edge(e)?.fins().map(|x| x.face) {
-            let Some(gf) = body.face(g) else { continue };
-            if g == c || !matches!(gf.surface(), Surface::Plane(_)) {
+        for g in e.fins().map(|x| x.face) {
+            let Some(gf) = body.face(g).filter(|_| read.insert(g)) else {
+                continue;
+            };
+            if !matches!(gf.surface(), Surface::Plane(_)) {
                 continue;
             }
-            let in_moved_plane = gf.uses().all(|x| {
-                let e = x.edge();
-                [e.start(), e.end()]
+            let mut in_moved_plane = true;
+            for e in gf.uses().map(scx_brep::Use::edge) {
+                meter.spend(looks(e))?;
+                let ends = [e.start(), e.end()];
+                in_moved_plane = ends
                     .into_iter()
-                    .all(|v| at_top(height(p, v.point(), acc(v))))
-            });
-            if in_moved_plane {
-                if !staying.contains(&g) {
-                    staying.push(g);
+                    .all(|v| at_top(height(p, v.point(), acc(v))));
+                if !in_moved_plane {
+                    break;
                 }
+            }
+            if in_moved_plane {
+                staying.push(g);
                 merges &= outward_plane(body, g).is_some_and(|q| q.normal.dot(p.normal) > 0.0);
             }
         }
@@ -1368,17 +1481,281 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &Moving, tol: f64) -> Opti
         Surface::Plane(cp) => {
             Across::Slope(cp.frame().z().as_vec().cross(p.normal).length().min(1.0))
         }
-        Surface::Cylinder(cy) => arc_across(face, cy, p, top, tol)?,
-        _ => return None,
+        Surface::Cylinder(cy) => match arc_across(face, cy, p, top, tol) {
+            Some(across) => across,
+            None => return Ok(None),
+        },
+        _ => return Ok(None),
     };
-    Some(Closing {
+    Ok(Some(Closing {
         height: top,
         tolerance,
         told,
         staying,
         merges,
         across,
-    })
+        at_corner,
+    }))
+}
+
+/// A side of a face's outline: an edge, or straight edges that divide one line, with the corners at its two ends.
+struct Side<'a> {
+    ends: [scx_brep::Vertex<'a>; 2],
+    edges: Vec<scx_brep::Edge<'a>>,
+    beside_moved: bool,
+}
+
+/// The sides of the face `c`, outline by outline, as [`closes_at`] reads them. Straight edges in a row, all beside a
+/// moved face or none, are one side where every corner between them only divides the line from the one end of the row
+/// to the other ([`divides`]): a round drawn in short edges is none. The same whichever way round, and from wherever,
+/// an outline starts.
+///
+/// # Errors
+///
+/// As [`divides`]. The edges themselves are the caller's to pay for.
+fn sides<'a>(
+    body: &Brep,
+    c: scx_brep::Face<'a>,
+    moved: &Moving,
+    tol: f64,
+    meter: &mut Meter<'_>,
+) -> Result<Vec<Side<'a>>, LocalError> {
+    let mut all = Vec::new();
+    for lp in c.loops() {
+        let mut goes_on = |a: &Side<'a>, b: &Side<'a>| {
+            let ends = [a.ends[0], b.ends[1]];
+            Ok::<_, LocalError>(
+                a.beside_moved == b.beside_moved
+                    && divides(body, c.id(), [a, b], ends, tol, meter)?,
+            )
+        };
+        let mut rows: Vec<Vec<Side<'a>>> = Vec::new();
+        for u in lp.uses() {
+            let side = Side {
+                ends: [u.start(), u.end()],
+                edges: vec![u.edge()],
+                beside_moved: u.edge().fins().any(|x| moved.contains(x.face)),
+            };
+            match rows.last_mut() {
+                Some(row)
+                    if match row.last() {
+                        Some(last) => goes_on(last, &side)?,
+                        None => false,
+                    } =>
+                {
+                    row.push(side);
+                }
+                _ => rows.push(vec![side]),
+            }
+        }
+        // The outline may start within a row.
+        let around = match (
+            rows.last().and_then(|r| r.last()),
+            rows.first().and_then(|r| r.first()),
+        ) {
+            (Some(last), Some(first)) if rows.len() > 1 => goes_on(last, first)?,
+            _ => false,
+        };
+        if around && let Some(mut row) = rows.pop() {
+            row.append(&mut rows.remove(0));
+            rows.push(row);
+        }
+        for row in rows {
+            let (Some(first), Some(last)) = (row.first(), row.last()) else {
+                continue;
+            };
+            let (ends, beside_moved) = ([first.ends[0], last.ends[1]], first.beside_moved);
+            let mut whole = row.len() > 1;
+            for two in row.windows(2) {
+                let [a, b] = two else { continue };
+                whole = whole && divides(body, c.id(), [a, b], ends, tol, meter)?;
+            }
+            if whole {
+                all.push(Side {
+                    ends,
+                    edges: row.into_iter().flat_map(|s| s.edges).collect(),
+                    beside_moved,
+                });
+            } else {
+                all.extend(row);
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// Whether the corner between the two sides `at` of the face `c`, the second after the first, only divides the
+/// straight line between `ends`: both are straight, and it stands between the two on their line. It is off it by no
+/// more than what the three corners' stored bounds and their rounding leave open; or by `tol` at most, where the same
+/// faces lie across both, or two flat ones that are parts of one plane ([`in_one_plane`]): they meet `c` in one line.
+///
+/// # Errors
+///
+/// What [`in_one_plane`] and the faces' normals spend, asked of a corner within `tol` alone.
+fn divides(
+    body: &Brep,
+    c: FaceId,
+    at: [&Side<'_>; 2],
+    ends: [scx_brep::Vertex<'_>; 2],
+    tol: f64,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let straight = |e: &scx_brep::Edge<'_>| {
+        matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        )
+    };
+    let [Some(&x), Some(&y)] = [at[0].edges.last(), at[1].edges.first()] else {
+        return Ok(false);
+    };
+    if !straight(&x) || !straight(&y) {
+        return Ok(false);
+    }
+    let corners = [ends[0], at[1].ends[0], ends[1]];
+    let [a, m, b] = corners.map(scx_brep::Vertex::point);
+    let (way, to) = (b - a, m - a);
+    let (along, off) = (way.dot(to), way.cross(to).length());
+    if !(along > 0.0 && along < way.dot(way) && off <= tol * way.length()) {
+        return Ok(false);
+    }
+    let bound = |v: &scx_brep::Vertex<'_>| {
+        let p = v.point();
+        let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+        v.accuracy().map_or(0.0, |r| r.acc.length().mm()) + rounding_of_copies(size).mm()
+    };
+    if off <= corners.iter().map(bound).sum::<f64>() * way.length() {
+        return Ok(true);
+    }
+    let across = |e: scx_brep::Edge<'_>| -> BTreeSet<FaceId> {
+        e.fins().map(|x| x.face).filter(|&f| f != c).collect()
+    };
+    let (over, next) = (across(x), across(y));
+    if over == next {
+        return Ok(true);
+    }
+    let one = |s: &BTreeSet<FaceId>| s.first().copied().filter(|_| s.len() == 1);
+    let (Some(f), Some(g)) = (one(&over), one(&next)) else {
+        return Ok(false);
+    };
+    let (Some(n), Some(o)) = (outward(body, f)?, outward(body, g)?) else {
+        return Ok(false);
+    };
+    in_one_plane(body, [(f, n), (g, o)], [x, y], tol, meter)
+}
+
+/// Whether the flat wall `c` beside a face moved `by` along its normal `out` is upright and ends on a face that slopes along it, as
+/// what is left of a side between a floor and a leaning bar: square to the moved plane, and its edge with the
+/// moved face and the one with what it ends on bent opposite ways, sharp and hollow where the move goes into the
+/// material (a step on sloping ground), hollow and sharp where it goes out (a riser up to a sloping top). The
+/// moved plane is past the near end of such a wall long before it comes to the other, and there the face still ends
+/// on the wall's plane. So a wall like this that closes to a corner ([`Closing::at_corner`]) before the move ends, by
+/// more than the resolution, is no event: taken out, the face would run on along the slope (row PF12118). A move that
+/// ends nearer than that takes the wall out and does run on along it, reported as `FaceUsedUp`; what it leaves past
+/// the wall's plane goes with the square of the wall's height at its far end, and need not be small.
+///
+/// What it ends on is the face across an edge that leaves the moved plane where that face and the moved one share
+/// no edge: the walls at its two ends share one there. A straight edge they share that stays nearer to the wall's plane
+/// than the resolution is not counted where the slope would draw it back from that plane: the moved face still ends
+/// on the plane there, and the wall, tapered to nothing before its end, was lost beside it. Where the slope carries
+/// the edge on past the plane, the face stands on the slope already and is trimmed by it.
+///
+/// # Errors
+///
+/// As [`Meter::spend`]: a unit for each edge of the wall, and for each it is read with.
+fn ends_on_a_slope(
+    body: &Brep,
+    c: FaceId,
+    (out, by): (Vec3, f64),
+    moved: &Moving,
+    meter: &mut Meter<'_>,
+) -> Result<bool, LocalError> {
+    let Some(wall) = body.face(c) else {
+        return Ok(false);
+    };
+    let Surface::Plane(p) = wall.surface() else {
+        return Ok(false);
+    };
+    if p.frame().z().as_vec().dot(out).abs() > EFF_ZERO_RAD {
+        return Ok(false);
+    }
+    let (near, far) = if by < 0.0 {
+        (Convexity::Convex, Convexity::Concave)
+    } else {
+        (Convexity::Concave, Convexity::Convex)
+    };
+    let bends = |e: scx_brep::Edge<'_>| scx_bodyq::convex_mid(body, e.id(), EFF_ZERO_RAD).ok();
+    let is_moved = |e: scx_brep::Edge<'_>| e.fins().any(|x| moved.contains(x.face));
+    let tol = body.resolution().zone().mm();
+    // Whether the moved face's straight side that `x` is on, whole, is nowhere further off the wall's plane than that.
+    let in_line = |x: scx_brep::Edge<'_>, meter: &mut Meter<'_>| {
+        let near = |v: scx_brep::Vertex<'_>| {
+            let off = v
+                .point()
+                .distance_along(p.frame().origin(), p.frame().z().as_vec());
+            off.abs() < tol
+        };
+        let line = matches!(
+            x.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        );
+        if !line {
+            return Ok(false);
+        }
+        let on = x.fins().map(|y| y.face).find(|&g| moved.contains(g));
+        let Some(face) = on.and_then(|g| body.face(g)) else {
+            return Ok(false);
+        };
+        for u in face.uses() {
+            meter.spend(looks(u.edge()))?;
+        }
+        let side = sides(body, face, moved, tol, meter)?
+            .into_iter()
+            .find(|s| s.edges.iter().any(|e| e.id() == x.id()));
+        Ok::<_, LocalError>(side.is_some_and(|s| s.ends.into_iter().all(near)))
+    };
+    let mut ends = false;
+    for u in wall.uses() {
+        let e = u.edge();
+        meter.spend(looks(e))?;
+        if is_moved(e) {
+            if bends(e) != Some(near) {
+                return Ok(false);
+            }
+            continue;
+        }
+        let Some(slope) = e.fins().map(|x| x.face).find(|&g| g != c) else {
+            continue;
+        };
+        if ends || bends(e) != Some(far) {
+            continue;
+        }
+        let draws_back = match (outward(body, c)?, outward(body, slope)?) {
+            (Some(off), Some(n)) => n.dot(out) * n.dot(off) < 0.0,
+            _ => false,
+        };
+        let mut leaves = false;
+        let mut beside = false;
+        for v in e.ends().into_iter().filter_map(|v| body.vertex(v)) {
+            for x in v.edges() {
+                meter.spend(looks(x))?;
+                if is_moved(x) {
+                    leaves = true;
+                    if x.fins().any(|y| y.face == slope) {
+                        beside |= !(draws_back && in_line(x, meter)?);
+                    }
+                }
+            }
+        }
+        ends = leaves && !beside;
+    }
+    Ok(ends)
 }
 
 /// A cylinder face `face` closing at `top` above the moved plane `p` ([`closes_at`]), read
@@ -1559,6 +1936,7 @@ fn arc_between(
         staying: Vec::new(),
         merges: true,
         across: Across::Between,
+        at_corner: false,
     })
 }
 
@@ -1682,11 +2060,11 @@ fn closes_at_any(
     l: Level,
     moved: &Moving,
     tol: f64,
-    stop: &Stop,
-) -> Option<Closing> {
+    meter: &mut Meter<'_>,
+) -> Result<Option<Closing>, LocalError> {
     match l {
-        Level::Plane(p) => closes_at(body, c, p, moved, tol),
-        Level::Cylinder { .. } => closes_at_level(body, c, l, moved, tol, stop),
+        Level::Plane(p) => closes_at(body, c, p, moved, tol, meter),
+        Level::Cylinder { .. } => closes_at_level(body, c, l, moved, tol, meter),
     }
 }
 
@@ -1697,12 +2075,12 @@ fn edge_level_range(
     e: scx_brep::Edge<'_>,
     l: Level,
     acc: f64,
-    stop: &Stop,
-) -> Option<[(f64, f64); 2]> {
+    meter: &mut Meter<'_>,
+) -> Result<Option<[(f64, f64); 2]>, LocalError> {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
-        return None;
+        return Ok(None);
     };
-    curve_level_range(curve, *interval, l, acc, stop)
+    curve_level_range(curve, *interval, l, acc, meter)
 }
 
 /// The lowest and the highest level ([`level_height`]) along `curve` over `interval`, each
@@ -1721,10 +2099,10 @@ fn curve_level_range(
     interval: scx_num::extent1d::Extent1d,
     l: Level,
     acc: f64,
-    stop: &Stop,
-) -> Option<[(f64, f64); 2]> {
+    meter: &mut Meter<'_>,
+) -> Result<Option<[(f64, f64); 2]>, LocalError> {
     let Level::Cylinder { origin, axis, .. } = l else {
-        return None;
+        return Ok(None);
     };
     let interval = &interval;
     let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
@@ -1747,8 +2125,8 @@ fn curve_level_range(
             // its plane square to the axis, within rounding: two unit vectors (each within a
             // rounding or two of length one) and their dot product's own three roundings
             if (z.dot(axis).abs() - 1.0).abs() > gamma(6) {
-                solved(curve, *interval, origin, axis, acc, stop, &mut at)?;
-                return Some(extremes(at, l, origin, acc));
+                let found = solved(curve, *interval, origin, axis, acc, meter, &mut at)?;
+                return Ok(found.map(|()| extremes(at, l, origin, acc)));
             }
             let o = k.frame().origin();
             let cp = (o - origin) - axis * axis.dot(o - origin);
@@ -1770,9 +2148,13 @@ fn curve_level_range(
                 }
             }
         }
-        _ => solved(curve, *interval, origin, axis, acc, stop, &mut at)?,
+        _ => {
+            if solved(curve, *interval, origin, axis, acc, meter, &mut at)?.is_none() {
+                return Ok(None);
+            }
+        }
     }
-    Some(extremes(at, l, origin, acc))
+    Ok(Some(extremes(at, l, origin, acc)))
 }
 
 /// The least and greatest level ([`level_height`]) over the points `at`, each with its slack.
@@ -1795,17 +2177,19 @@ fn extremes(at: Vec<Point3>, l: Level, origin: Point3, acc: f64) -> [(f64, f64);
 
 /// The points of `curve` over `interval` nearest to and farthest from the axis through
 /// `origin` along `axis`, seen along it, pushed to `at` ([`curve_level_range`]); `None` where
-/// the search fails or is stopped.
+/// the search fails. Its work and its stop are the meter's.
 fn solved(
     curve: &Curve,
     interval: scx_num::extent1d::Extent1d,
     origin: Point3,
     axis: Vec3,
     acc: f64,
-    stop: &Stop,
+    meter: &mut Meter<'_>,
     at: &mut Vec<Point3>,
-) -> Option<()> {
-    let view = axis.normalized()?;
+) -> Result<Option<()>, LocalError> {
+    let Some(view) = axis.normalized() else {
+        return Ok(None);
+    };
     for farthest in [false, true] {
         let query = PointQuery::Projected {
             at: origin,
@@ -1813,9 +2197,17 @@ fn solved(
             farthest,
         };
         // O(the curve's pieces): one certified zero search, as the pin's solve.
-        let found = curve
-            .point_solve(interval, query, acc, &mut Budget::unlimited(), stop)
-            .ok()?;
+        let found = meter.walk(|budget, stop| {
+            match curve.point_solve(interval, query, acc, budget, stop) {
+                Ok(found) => Ok(Some(found)),
+                Err(PropertyError::Exhausted(e)) => Err(CurveError::Exhausted(e)),
+                Err(PropertyError::Stopped) => Err(CurveError::Stopped),
+                Err(_) => Ok(None),
+            }
+        })?;
+        let Some(found) = found else {
+            return Ok(None);
+        };
         for a in found {
             match a.at {
                 Zero::At(t) | Zero::Near(t) => at.push(curve.point(t)),
@@ -1823,7 +2215,7 @@ fn solved(
             }
         }
     }
-    Some(())
+    Ok(Some(()))
 }
 
 /// [`closes_at`] for a moved face on a cylinder ([`Level`], the pin's `closes_at_level`,
@@ -1848,9 +2240,11 @@ fn closes_at_level(
     l: Level,
     moved: &Moving,
     tol: f64,
-    stop: &Stop,
-) -> Option<Closing> {
-    let face = body.face(c)?;
+    meter: &mut Meter<'_>,
+) -> Result<Option<Closing>, LocalError> {
+    let Some(face) = body.face(c) else {
+        return Ok(None);
+    };
     let acc = |v: scx_brep::Vertex<'_>| tol.max(v.accuracy().map_or(0.0, |r| r.acc.length().mm()));
     let mut far: Vec<(f64, f64)> = Vec::new();
     let mut tolerance = 0.0_f64;
@@ -1858,6 +2252,7 @@ fn closes_at_level(
     let mut edges = Vec::new();
     for u in face.uses() {
         let e = u.edge();
+        meter.spend(looks(e))?;
         let mut ends_far = 0;
         let mut e_acc = 0.0_f64;
         for v in [e.start(), e.end()] {
@@ -1873,14 +2268,16 @@ fn closes_at_level(
         }
         let beside_moved = e.fins().any(|x| moved.contains(x.face));
         if beside_moved && ends_far != 0 {
-            return None;
+            return Ok(None);
         }
         edges.push((e, ends_far, e_acc));
     }
-    let &(top, top_slack) = far.iter().max_by(|x, y| x.0.abs().total_cmp(&y.0.abs()))?;
+    let Some(&(top, top_slack)) = far.iter().max_by(|x, y| x.0.abs().total_cmp(&y.0.abs())) else {
+        return Ok(None);
+    };
     let at_top = |(h, slack): (f64, f64)| (h - top).abs() <= slack + top_slack;
     if !on || !far.iter().all(|&x| at_top(x)) {
-        return None;
+        return Ok(None);
     }
     let (band_lo, band_hi) = if top > 0.0 { (0.0, top) } else { (top, 0.0) };
     let mut top_edges = Vec::new();
@@ -1888,40 +2285,45 @@ fn closes_at_level(
         if e.fins().any(|x| moved.contains(x.face)) {
             continue;
         }
-        let [lo, hi] = edge_level_range(e, l, e_acc, stop)?;
+        let Some([lo, hi]) = edge_level_range(e, l, e_acc, meter)? else {
+            return Ok(None);
+        };
         if lo.0 < band_lo - lo.1 - top_slack || hi.0 > band_hi + hi.1 + top_slack {
-            return None;
+            return Ok(None);
         }
         if ends_far == 2 {
             if !(at_top(lo) && at_top(hi)) {
-                return None;
+                return Ok(None);
             }
-            top_edges.push(e.id());
+            top_edges.push(e);
         }
     }
     let mut staying = Vec::new();
     let mut merges = true;
+    let mut read = BTreeSet::from([c]);
     for e in top_edges {
-        for g in body.edge(e)?.fins().map(|x| x.face) {
-            if g == c {
+        for g in e.fins().map(|x| x.face) {
+            let Some(gf) = body.face(g).filter(|_| read.insert(g)) else {
                 continue;
-            }
-            let Some(gf) = body.face(g) else { continue };
-            let on_top = gf.uses().all(|x| {
-                let e = x.edge();
-                [e.start(), e.end()]
+            };
+            let mut on_top = true;
+            for e in gf.uses().map(scx_brep::Use::edge) {
+                meter.spend(looks(e))?;
+                let ends = [e.start(), e.end()];
+                on_top = ends
                     .into_iter()
-                    .all(|v| at_top(level_height(l, v.point(), acc(v))))
-            });
-            if on_top {
-                if !staying.contains(&g) {
-                    staying.push(g);
+                    .all(|v| at_top(level_height(l, v.point(), acc(v))));
+                if !on_top {
+                    break;
                 }
+            }
+            if on_top {
+                staying.push(g);
                 merges = false;
             }
         }
     }
-    Some(Closing {
+    Ok(Some(Closing {
         height: top,
         tolerance,
         // Read by `landing` alone, which takes planes: a level's closing tells nothing finer.
@@ -1929,7 +2331,8 @@ fn closes_at_level(
         staying,
         merges,
         across: Across::Slope(1.0),
-    })
+        at_corner: false,
+    }))
 }
 
 #[cfg(test)]
@@ -1977,7 +2380,11 @@ mod tests {
         };
         for (a, b) in [(0.0, core::f64::consts::TAU), (0.4, 2.9), (3.5, 5.0)] {
             let ivl = Extent1d::new(a, b).unwrap();
-            let [lo, hi] = curve_level_range(&curve, ivl, l, 1e-9, &Stop::new()).unwrap();
+            let (mut free, stop) = (Budget::unlimited(), Stop::new());
+            let meter = &mut Meter::new(&mut free, &stop);
+            let [lo, hi] = curve_level_range(&curve, ivl, l, 1e-9, meter)
+                .unwrap()
+                .unwrap();
             let (mut slo, mut shi) = (f64::INFINITY, f64::NEG_INFINITY);
             for i in 0..=20_000 {
                 let t = a + (b - a) * f64::from(i) / 20_000.0;
@@ -2038,5 +2445,61 @@ mod tests {
         }
         stop.set();
         assert!(matches!(read(300, u64::MAX), (0, Err(LocalError::Stopped))));
+    }
+
+    /// The flat top of a post of `n` sides is lowered: each wall beside it is read, and paid for, before any is said
+    /// to close. Its foot is level, or aslant so that no wall closes and each is a miss. A grant of nothing reads
+    /// nothing, one short of the whole ends the read, and so does a stop at any place on the way.
+    #[test]
+    fn what_a_move_closes_is_paid_for_from_the_picks_on() {
+        let doc = scx_brep::Document::default();
+        let post = |n: u32, lean: f64| {
+            let k = n as usize;
+            let at = |up: bool| {
+                (0..n).map(move |i| {
+                    let a = core::f64::consts::TAU * f64::from(i) / f64::from(n);
+                    let (x, y) = (20.0 * fmath::cos(a), 20.0 * fmath::sin(a));
+                    Point3::new(x, y, if up { 10.0 } else { lean * x })
+                })
+            };
+            let corners: Vec<Point3> = at(false).chain(at(true)).collect();
+            let mut rings: Vec<Vec<usize>> = vec![(0..k).rev().collect(), (k..2 * k).collect()];
+            rings.extend((0..k).map(|i| vec![i, (i + 1) % k, k + (i + 1) % k, k + i]));
+            let mut own = scx_brep::op::PlainCx::new();
+            let made = scx_make::polyhedron(&corners, &rings, &mut own.cx(&doc));
+            made.unwrap().body
+        };
+        let read = |body: &Brep, grant: u64, stop_after: Option<u64>| {
+            let top = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 9.0);
+            let top = body.faces().find(top).unwrap().id();
+            let stop = Stop::new();
+            let mut budget = Budget::new(grant);
+            let asks = [(top, Length::from_mm(-1.0))];
+            let mut meter = Meter::new(&mut budget, &stop);
+            meter.stop_after = stop_after;
+            let made = kept_on_a_slope(body, &asks, &mut meter);
+            (budget.used(), made)
+        };
+        for lean in [0.0, 0.1] {
+            for n in [6_u32, 12] {
+                let body = post(n, lean);
+                let (all, made) = read(&body, u64::MAX, None);
+                assert_eq!(made.unwrap(), None);
+                // The ask twice and its level, the outline, and four edges a wall; a level foot is read from each.
+                let foot = if lean == 0.0 { n * n } else { 0 };
+                assert_eq!(all, u64::from(3 + 5 * n + foot), "{n} {lean}");
+                for grant in 0..all {
+                    let (used, made) = read(&body, grant, None);
+                    let spent = |e: &LocalError| e.kind() == scx_num::error::ErrorKind::Exhausted;
+                    assert!(made.as_ref().is_err_and(spent), "{grant}: {made:?}");
+                    // Nothing past the grant but the look that did not fit.
+                    assert!(used <= grant + 2, "{grant}: {used}");
+                    let (used, made) = read(&body, u64::MAX, Some(grant));
+                    assert!(used <= grant + 2, "{grant}: {used}");
+                    assert!(matches!(made, Err(LocalError::Stopped)) || grant + 2 > all);
+                }
+                assert_eq!(read(&body, all, None).1.unwrap(), None);
+            }
+        }
     }
 }

@@ -637,7 +637,7 @@ fn ways(from: &Plane, to: &Plane) -> Vec<bool> {
 }
 
 /// The normal of the flat face `f` out of its material.
-fn outward(body: &Brep, f: FaceId) -> Result<Option<Vec3>, LocalError> {
+pub(crate) fn outward(body: &Brep, f: FaceId) -> Result<Option<Vec3>, LocalError> {
     let Some(p) = flat(body, f) else {
         return Ok(None);
     };
@@ -781,6 +781,8 @@ fn folds_on(
 /// both its edges ([`turns_off`]) that is not in its own plane ([`in_one_plane`]). That last one holds whichever way
 /// the face moves (row PF12118).
 ///
+/// With `walls` false only that mark is looked for, and no wall is asked.
+///
 /// The outline is read and paid for in [`walls_passed`], which goes before; an edge in line with a wall's costs a
 /// unit here for each of them it is asked with, the edge after it another, and where the mark is found what
 /// [`in_one_plane`] asks for. Where a face falls away past a wall, the reading of that wall is paid once
@@ -789,6 +791,7 @@ fn runs_out(
     body: &Brep,
     f: FaceId,
     [from, to]: [&Plane; 2],
+    walls: bool,
     meter: &mut Meter<'_>,
 ) -> Result<(), LocalError> {
     let z = from.frame().z().as_vec();
@@ -824,7 +827,7 @@ fn runs_out(
             // An edge aslant to the face, within the resolution: the face stopped that short of what goes out
             // beside it, and over the whole of a side there may be no wall left to stay on.
             let along = e.end().point() - e.start().point();
-            if along.dot(z).abs() > SMOOTH * along.length() {
+            if walls && along.dot(z).abs() > SMOOTH * along.length() {
                 for &x in [i + 1, i + n - 1].iter().filter_map(|&j| edges.get(j % n)) {
                     meter.spend(looks(x))?;
                     let Some(g) = behind(x, f) else { continue };
@@ -870,6 +873,9 @@ fn runs_out(
                             return Err(MoveRefusal::PassesEnd { faces: vec![f] }.into());
                         }
                     }
+                    if !walls {
+                        continue;
+                    }
                     // Down the face across, from the edge on the way of the move.
                     let down = leans.cross(x.end().point() - x.start().point());
                     let down = down * down.dot(way);
@@ -891,6 +897,32 @@ fn runs_out(
                 return Err(MoveRefusal::PassesEnd { faces: vec![f] }.into());
             }
         }
+    }
+    Ok(())
+}
+
+/// Refuses the move of `body`'s flat faces onto the planes `with` where one of them lost a wall no higher than the
+/// resolution beside it, so that a corner of it has one flat face across both its edges (module docs, "An edge in
+/// line with a wall's"): a route that reads no more of the outline would move it on along that face (row PF12109).
+/// Each outline is paid for here.
+///
+/// # Errors
+///
+/// [`MoveRefusal::PassesEnd`] naming the face; [`LocalError::Stopped`] and the budget's exhaustion.
+pub fn none_lost_beside(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    meter: &mut Meter<'_>,
+) -> Result<(), LocalError> {
+    for (f, to) in with {
+        let (Some(from), Surface::Plane(to), Some(face)) = (flat(body, *f), to, body.face(*f))
+        else {
+            continue;
+        };
+        for u in face.uses() {
+            meter.spend(looks(u.edge()))?;
+        }
+        runs_out(body, *f, [from, to], false, meter)?;
     }
     Ok(())
 }
@@ -922,7 +954,7 @@ fn turns_off(x: Edge<'_>, next: Edge<'_>, z: Vec3, zone: f64) -> bool {
 /// # Errors
 ///
 /// As [`Meter::spend`]: a unit for each of the two, and one for each edge of theirs where the bounds decide.
-fn in_one_plane(
+pub(crate) fn in_one_plane(
     body: &Brep,
     sides: [(FaceId, Vec3); 2],
     shared: [Edge<'_>; 2],
@@ -2210,7 +2242,7 @@ fn through<K>(
         let turned = search.turned((body, *f, q), &moved, cx.stop)?;
         met.extend(turned);
         let mut meter = Meter::new(&mut search.budget, cx.stop);
-        runs_out(body, *f, [p, q], &mut meter)?;
+        runs_out(body, *f, [p, q], true, &mut meter)?;
         near.push(met);
         land.push(onto);
     }

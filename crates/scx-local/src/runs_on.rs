@@ -85,12 +85,20 @@ const GRANT: u64 = 20_000;
 pub struct Meter<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
+    /// The work after which it finds the stop set.
+    #[cfg(test)]
+    pub(crate) stop_after: Option<u64>,
 }
 
 impl<'a> Meter<'a> {
     /// A search on `budget`.
     pub const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
-        Self { budget, stop }
+        Self {
+            budget,
+            stop,
+            #[cfg(test)]
+            stop_after: None,
+        }
     }
 
     /// Pays for `items` more, before they are read.
@@ -99,6 +107,10 @@ impl<'a> Meter<'a> {
     ///
     /// [`LocalError::Stopped`]; the budget's exhaustion, of that kind.
     pub fn spend(&mut self, items: usize) -> Result<(), LocalError> {
+        #[cfg(test)]
+        if self.stop_after.is_some_and(|k| self.budget.used() >= k) {
+            self.stop.set();
+        }
         self.stop.check().map_err(|_| LocalError::Stopped)?;
         self.budget
             .charge(items as u64)
