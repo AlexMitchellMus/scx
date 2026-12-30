@@ -1149,6 +1149,7 @@ impl Extent3d {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_base::hash::Rng;
 
     fn p(x: f64, y: f64, z: f64) -> Point3 {
         Point3::new(x, y, z)
@@ -1190,6 +1191,149 @@ mod tests {
             assert!((e.max_distance_to_point(at) - want).abs() < 1e-12, "{at:?}");
         }
         assert!((e.max_distance_to_point(p(-1.0, 0.0, 2.0)) - e.max_distance(&e)).abs() < 1e-12);
+    }
+
+    /// Boxes with sides on every sign, a flat one, one of a single point, and random ones from
+    /// small to past the range where a side's length overflows.
+    fn sample_boxes() -> Vec<Extent3d> {
+        let most = f64::MAX;
+        let mut boxes = vec![
+            bx(-1.0, 0.0, 2.0, 3.0, 5.0, 4.0),
+            bx(0.1, -0.2, -0.3, 0.7, 1.9, 2.3),
+            bx(-2.0, 1.0, 3.0, 2.0, 1.0, 4.0),
+            bx(0.3, 0.4, 0.5, 0.3, 0.4, 0.5),
+            bx(-most, -most, -most, most, most, most),
+        ];
+        let mut rng = Rng::new(20);
+        for i in 0..200 {
+            let size = [1e-300, 1e-6, 1.0, 1e6, 1e300][i % 5];
+            let mut at = || {
+                p(
+                    size * rng.next_signed_unit(),
+                    size * rng.next_signed_unit(),
+                    size * rng.next_signed_unit(),
+                )
+            };
+            boxes.push(Extent3d::spanning(at(), at()).unwrap());
+        }
+        boxes
+    }
+
+    /// Each corner takes the box's own bound on every axis, to the bit, in the documented order:
+    /// from the least corner to the greatest.
+    #[test]
+    fn the_corners_are_the_bounds_in_the_documented_order() {
+        for e in sample_boxes() {
+            let corners = e.corners();
+            let digits = [
+                [0, 0, 0],
+                [0, 1, 0],
+                [1, 0, 0],
+                [1, 1, 0],
+                [0, 0, 1],
+                [0, 1, 1],
+                [1, 0, 1],
+                [1, 1, 1],
+            ];
+            for (corner, [x, y, z]) in corners.iter().zip(digits) {
+                let want = [
+                    [e.x_min(), e.x_max()][x],
+                    [e.y_min(), e.y_max()][y],
+                    [e.z_min(), e.z_max()][z],
+                ];
+                assert_eq!(
+                    corner.to_array().map(f64::to_bits),
+                    want.map(f64::to_bits),
+                    "{e:?}"
+                );
+            }
+            assert_eq!((corners[0], corners[7]), (e.min(), e.max()));
+        }
+    }
+
+    /// The box of a box's corners is the box, and it holds each of them, flat or not.
+    #[test]
+    fn the_corners_span_their_box() {
+        for e in sample_boxes() {
+            assert_eq!(Extent3d::hull(e.corners()), Some(e));
+            for corner in e.corners() {
+                assert!(e.contains_point(corner, 0.0), "{corner:?} {e:?}");
+                assert_eq!(e.min_distance_to_point(corner), 0.0);
+            }
+        }
+    }
+
+    /// The nearest point of a box lies on a side, an edge or a corner as the point is past one,
+    /// two or three axes, on either side of each.
+    #[test]
+    fn the_least_distance_to_a_point_is_to_the_nearest_side_edge_or_corner() {
+        let e = bx(-1.0, 0.0, 2.0, 3.0, 5.0, 4.0);
+        // past an axis by 0, 2, 3 or 6 mm: 2, 3, 6 has the length 7
+        let past = |lo: f64, hi: f64, d: f64| [(lo - d, d), (0.5 * (lo + hi), 0.0), (hi + d, d)];
+        for (x, dx) in past(-1.0, 3.0, 2.0) {
+            for (y, dy) in past(0.0, 5.0, 3.0) {
+                for (z, dz) in past(2.0, 4.0, 6.0) {
+                    let want = v(dx, dy, dz).length();
+                    assert_eq!(e.min_distance_to_point(p(x, y, z)), want, "{x} {y} {z}");
+                }
+            }
+        }
+        assert_eq!(e.min_distance_to_point(p(5.0, 8.0, 10.0)), 7.0);
+        // on a side, and one bit past it
+        assert_eq!(e.min_distance_to_point(p(3.0, 1.0, 3.0)), 0.0);
+        let next = 3.0_f64.next_up();
+        assert_eq!(e.min_distance_to_point(p(next, 1.0, 3.0)), next - 3.0);
+    }
+
+    /// Against the definition at random points: no point of the box is nearer, one is that near,
+    /// it is 0 just where the box holds the point, and no farther than the farthest corner.
+    #[test]
+    fn no_point_of_the_box_is_nearer_than_the_least_distance() {
+        let mut rng = Rng::new(21);
+        let e = bx(-1.0, 0.0, 2.0, 3.0, 5.0, 4.0);
+        for _ in 0..2000 {
+            let at = p(
+                8.0 * rng.next_signed_unit(),
+                8.0 * rng.next_signed_unit(),
+                8.0 * rng.next_signed_unit(),
+            );
+            let least = e.min_distance_to_point(at);
+            assert_eq!(least == 0.0, e.contains_point(at, 0.0), "{at:?}");
+            assert!(least <= e.max_distance_to_point(at));
+            let nearest = p(
+                at.x.clamp(-1.0, 3.0),
+                at.y.clamp(0.0, 5.0),
+                at.z.clamp(2.0, 4.0),
+            );
+            assert!((least - (at - nearest).length()).abs() < 1e-14, "{at:?}");
+            for _ in 0..20 {
+                let q = e.evaluate(rng.next_f64(), rng.next_f64(), rng.next_f64());
+                assert!(least <= (at - q).length() + 1e-14, "{at:?} {q:?}");
+            }
+        }
+    }
+
+    /// A coordinate that is not a number gives no distance, wherever the others lie. An endless
+    /// one, or a distance past `f64::MAX`, is infinite.
+    #[test]
+    fn the_least_distance_to_a_point_that_is_not_finite() {
+        let e = bx(-1.0, 0.0, 2.0, 3.0, 5.0, 4.0);
+        for turn in 0..3 {
+            let at = |c: f64, others: f64| {
+                let mut a = [c, others, others];
+                a.rotate_right(turn);
+                Point3::from_array(a)
+            };
+            for others in [2.5, 100.0] {
+                assert!(e.min_distance_to_point(at(f64::NAN, others)).is_nan());
+                for c in [f64::INFINITY, f64::NEG_INFINITY] {
+                    assert_eq!(e.min_distance_to_point(at(c, others)), f64::INFINITY);
+                }
+            }
+        }
+        let far = Extent3d::from_point(p(f64::MAX, 0.0, 0.0)).unwrap();
+        let other_way = p(-f64::MAX, 0.0, 0.0);
+        assert_eq!(far.min_distance_to_point(other_way), f64::INFINITY);
     }
 
     /// A box's reach along a direction runs from its lowest corner to its highest, each axis

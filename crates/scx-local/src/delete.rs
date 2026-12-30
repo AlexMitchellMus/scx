@@ -2662,7 +2662,7 @@ fn patch_meets(
                 && zones
                     .iter()
                     .chain(gaps)
-                    .any(|z| box_corners(&b).iter().all(|p| z.contains_point(*p, 0.0)));
+                    .any(|z| b.corners().iter().all(|p| z.contains_point(*p, 0.0)));
             if inner && c.inside < 0.0 {
                 return Ok(Some((at, DeleteRefusal::PatchEnclosesFace { face: f })));
             }
@@ -2673,7 +2673,7 @@ fn patch_meets(
         // defeature refuses a cavity in a removed bevel, `issue_3218_defeature_limits.rs`).
         let removal = every && !carriers.is_empty() && carriers.iter().all(|c| c.inside > 0.0);
         let corners = held.corners(&b);
-        let own = box_corners(&b);
+        let own = b.corners();
         let within = |g: &Extent3d| own.iter().all(|p| g.contains_point(*p, 0.0));
         if removal && gaps.iter().any(within) {
             let outside = carriers.iter().all(|c| {
@@ -4415,7 +4415,7 @@ fn heal_reach(
                 let Some(stored) = f.bounding_box() else {
                     return Ok(None);
                 };
-                let Some(turned) = held.hull(box_corners(&stored)) else {
+                let Some(turned) = held.hull(stored.corners()) else {
                     return Ok(None);
                 };
                 over = over.union(turned);
@@ -4613,19 +4613,6 @@ fn face_vertex_ids(body: &Brep, f: FaceId) -> Result<Vec<VertexId>, LocalError> 
         out.extend(edge.ends());
     }
     Ok(out)
-}
-
-/// The eight corners of a box.
-fn box_corners(b: &Extent3d) -> Vec<Point3> {
-    let mut v = Vec::with_capacity(8);
-    for i in [b.x_min(), b.x_max()] {
-        for j in [b.y_min(), b.y_max()] {
-            for k in [b.z_min(), b.z_max()] {
-                v.push(Point3::new(i, j, k));
-            }
-        }
-    }
-    v
 }
 
 /// The neighbours' uses of gap edges, by neighbour, loop and position.
@@ -4976,7 +4963,7 @@ fn ring_band(
         let Some(b) = face.bounding_box() else {
             return Ok(None);
         };
-        for p in box_corners(&b) {
+        for p in b.corners() {
             (z0, z1) = (z0.min(along(p)), z1.max(along(p)));
         }
     }

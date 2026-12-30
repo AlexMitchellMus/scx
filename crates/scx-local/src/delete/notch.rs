@@ -216,9 +216,7 @@ fn rim(
     let Some(bx) = work.held.face(recess, work.res.zone().mm()) else {
         return Ok(None);
     };
-    let Ok(corners) = <[Point3; 8]>::try_from(work.held.corners(&bx)) else {
-        return Ok(None);
-    };
+    let corners = work.held.corners(&bx);
     let NewCurve::Pieces(pc, _) = work.section(*nth(old, 0)?, top, cut, &corners)? else {
         return Ok(None);
     };
