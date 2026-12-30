@@ -257,7 +257,7 @@ fn squared(s: &Surface, line: &Line, p: Point3) -> Option<Surface> {
     let out = v - axis * v.dot(axis);
     let (far, way) = (out.length(), line.direction());
     let round = 64.0 * f64::EPSILON * p.max_dimension().max(o.max_dimension()).max(1.0);
-    if big <= small || far <= big - small || way.dot(axis.cross(out)).abs() > round * way.length() {
+    if big <= small || far <= round || way.dot(axis.cross(out)).abs() > round * way.length() {
         return None;
     }
     let middle = Frame::new(o + out * (big / far), axis, out)?;
@@ -1179,17 +1179,17 @@ mod tests {
         ] {
             let lie = frame(Point3::new(0.0, 0.0, under));
             let ring = Surface::Torus(Torus::new(lie, big, small, Sense::Forward).unwrap());
-            let at = Point3::new(3.0 + (4.0 - under * under).sqrt(), 0.0, 0.0);
-            let line = Line::new(at, Vec3::Z).unwrap();
-            assert_eq!(
-                at_joint(&ring, (&line, 0.0), end(Vec3::X, true)),
-                Some(told),
-                "{under}"
-            );
-            for way in [Vec3::Y, Vec3::new(0.0, 0.6, 0.8)] {
-                let across = Line::new(at, way).unwrap();
-                let told = at_joint(&ring, (&across, 0.0), end(Vec3::X, true));
-                assert_eq!(told, None, "{under}");
+            // on the outside of the ring and in its hole
+            for out in [1.0, -1.0] {
+                let at = Point3::new(3.0 + out * (4.0 - under * under).sqrt(), 0.0, 0.0);
+                let met = |way: Vec3| {
+                    let line = Line::new(at, way).unwrap();
+                    at_joint(&ring, (&line, 0.0), end(Vec3::X * out, true))
+                };
+                assert_eq!(met(Vec3::Z), Some(told), "{under}, {out}");
+                for across in [Vec3::Y, Vec3::new(0.0, 0.6, 0.8)] {
+                    assert_eq!(met(across), None, "{under}, {out}");
+                }
             }
         }
     }

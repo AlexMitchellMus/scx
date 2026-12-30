@@ -867,7 +867,9 @@ fn a_net_round_carried_past_its_own_radius_stays_a_quarter_round() {
 }
 
 /// The top of a ring rounded over whole, between two walls that do not meet: no edge's round. It moves as
-/// a face, out past both walls, with a wall in pieces as with it whole.
+/// a face, and as a half ball on a rod does (#1561): both walls run on up to it and nothing hangs over, with
+/// a wall in pieces as with it whole. A flat bar with a full round does the same. Of a round stored as a
+/// net it is only asked that the pieces make no difference: on a net a touch is not told.
 #[test]
 fn a_full_round_between_walls_in_pieces_moves_as_a_face() {
     let up = [0.0, 0.0, 1.0];
@@ -877,14 +879,14 @@ fn a_full_round_between_walls_in_pieces_moves_as_a_face() {
     );
     let ring = union(&ring, &torus([0.0, 0.0, 15.0], 16.0, 4.0));
     let top = [16.0 * 0.6, 16.0 * 0.8, 19.0];
-    // across: the walls 8 apart up to where they meet the circle of `r` about their middle at z 15, and
-    // the circle over that; its middle goes round at 16
-    let want = |r: f64| {
-        let below = (r * r - 16.0).sqrt();
-        let half = fmath::acos(below / r);
-        let section = 8.0 * (15.0 - below) + r * r * (PI - half) + below * 4.0;
-        2.0 * PI * 16.0 * section
+    // across: the walls 8 apart up to where they meet the circle of `r` about their middle at z 15 again,
+    // over it, and the circle's cap on that
+    let section = |r: f64| {
+        let over = (r * r - 16.0).sqrt();
+        8.0 * (15.0 + over) + r * r * fmath::acos(over / r) - over * 4.0
     };
+    // the middle goes round at 16
+    let want = |r: f64| 2.0 * PI * 16.0 * section(r);
     let outer = split(
         &ring,
         [20.0 * 0.6, 20.0 * 0.8, 8.0],
@@ -898,15 +900,38 @@ fn a_full_round_between_walls_in_pieces_moves_as_a_face() {
         [0.6, 0.8, 0.0],
     );
     let mut bad = Vec::new();
+    let on_net = |b: &Brep| nurbs_twin_of(b, &[face_at(b, top)]).unwrap().body;
+    let whole = on_net(&ring);
     for (what, b) in [("whole", &ring), ("outer", &outer), ("inner", &inner)] {
         let round = face_at(b, top);
-        let on_net = nurbs_twin_of(b, &[round]).unwrap().body;
         for d in [0.5, 1.0, 2.0] {
-            for (kind, b) in [("", b), (" on a net", &on_net)] {
-                let name = format!("{what}{kind} by {d}");
-                bad.extend(built(&name, b, &[(round, d)], want(4.0 + d), true));
-            }
+            let name = format!("{what} by {d}");
+            bad.extend(built(&name, b, &[(round, d)], want(4.0 + d), true));
+            let like = offset(&whole, &[(face_at(&whole, top), d)], Proofs::Sample).unwrap();
+            let name = format!("{what} on a net by {d}");
+            bad.extend(built(
+                &name,
+                &on_net(b),
+                &[(round, d)],
+                vol(&like.body),
+                true,
+            ));
         }
+    }
+    let bar = union(
+        &block([0.0; 3], [40.0, 8.0, 15.0]),
+        &cylinder([0.0, 4.0, 15.0], [1.0, 0.0, 0.0], 4.0, 40.0),
+    );
+    for d in [0.5, 1.0, 2.0] {
+        let round = face_at(&bar, [17.0, 4.0, 19.0]);
+        let want = 40.0 * section(4.0 + d);
+        bad.extend(built(
+            &format!("bar by {d}"),
+            &bar,
+            &[(round, d)],
+            want,
+            true,
+        ));
     }
     none(&bad);
 }
