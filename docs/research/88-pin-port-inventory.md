@@ -172640,6 +172640,51 @@ or two asked in different sizes, stop at the slot (D161, D166, the coordinator's
 - Not built: a law over two parted pieces (the lab refuses it before the kernel, and the kernel names
   `LawChain`).
 
+
+## PF12215, PF12216, PF12217 as built (12-30): openings beside round edges and across from other blends
+
+donmahallem's #2587, #2588 and #2589 (`past_opening/slot.rs`, `past_opening.rs`).
+
+- **What an edge runs along** is told by its curve, or where that is held as neither line nor circle by the
+  two surfaces it lies between (`Carrier::between`): the circle about the axis both are round, or the line
+  along both. So a foot held as a spline or an ellipse is read as the arc it is.
+- **Round a circle an opening lower than the blend is found too** (`Reader::over_at`), each end by itself.
+  The ordinary blend is still asked, for the size it names; a body it makes there is no answer, since it ends
+  on the opening's walls and leaves out what goes on over it. After its refusal only `round_past_opening` is
+  asked, and only where it fills every such opening.
+- **A window's ceiling ends its column** in `round_past_opening` where a wall under it is flat. A hole's column
+  goes on through the round (#38102).
+- **The cut stays short of other blends** (`short_of_others`). What a column would take that hangs together
+  with none of its fillings is another blend's and is left. Where it is not told whose a piece is, the call
+  is refused. All cuts are judged before the first is made. It is asked only where a blend that may add
+  material is near the cut (`alone`).
+- **Round a circle the section lies across the gap**, from one end to the other, and floors are asked for
+  their nearest place between the ends. An opening read along more than one edge of its wall has each reading
+  tried in turn, those along floors the blend passes below first; the first that gives a filling is taken.
+- **A middle that only touches tells nothing.** Where a pocket's straight side touches a round foot in the
+  middle of the gap, places to both sides of the middle tell that the side is no piece of the foot
+  (`stays_on`), and that the foot's own short piece there lies in the column (`in_columns`).
+  These are places, not a proof along the whole edge: a fitted curve, or one whose parameter runs very
+  unevenly, may leave between them.
+- **How far a border leads round a circle** (`leads_on`) is summed over eighths of its parameter, each taken
+  as less than half a turn. A spline that runs through more in one eighth is misread. More borders are asked
+  now that feet held as splines are read as circles.
+- **The work.** The plan, the columns and the blend are on one balance, begun with what the refused blend
+  spent. Taking one piece out of a cut goes over all of it, and is paid so, once a piece.
+- Two blends that hang together at a corner are not told apart: a window nearer to a room's corner than the
+  blend is wide still loses the next wall's blend over its height.
+
+## PF12349 as built (12-30): what a blend's new edges come from, piece by piece
+
+maxwxyz's #3203 (`past_opening/own_ends.rs`, tangency-labs/scx#2998). With its openings filled a parted edge is
+one, so every new edge named every picked piece. Now a piece ends at the plane that halves the gap to the next
+picked one (through a bore's axis, however it leans), or at the plane of its flat end where the next is not
+picked. A new edge wholly past that plane is not the piece's. **An edge that runs across an opening comes from
+the pieces on both sides of it.** New edges on the openings' walls that meet end to end are read as one, so a
+bore's seam changes nothing. New vertices still name every picked piece. Each entry of the changes, each corner
+and each pick that is told against another is paid for, and the changes are gone over once for all picks.
+An edge is told by its ends and middle: that it stays on its side in between is not proved.
+
 ## PF9222 and PF9223 as built (12-25): a blend's end over both feet of a bore's own seam
 
 - **The case.** A bore through a wall's foot parts its own seam: the line leaves the shelf at one foot, crosses the air in the corner and enters
