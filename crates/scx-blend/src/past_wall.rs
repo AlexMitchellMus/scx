@@ -593,15 +593,18 @@ mod tests {
         let risers = BTreeSet::from([below.unwrap().id()]);
         let slot = boxed([-3.0, 4.0, 6.5], [3.0, 2.0, 1.0]);
         let parted = run(&body, &slot, BooleanOp::Subtract);
-        assert!(
-            !parted.changes.faces.split.is_empty(),
-            "the slot parts a face"
-        );
+        let split = &parted.changes.faces.split;
+        let cut = split.iter().find(|s| risers.contains(&s.from));
+        let pieces = &cut.expect("the slot parts the riser").pieces;
         let fill = boxed([-2.0, 4.6, 6.5], [2.0, 0.8, 1.0]);
         let joined = run(&parted.body, &fill, BooleanOp::Union);
+        let mut merged = joined.changes.faces.merged.iter();
         assert!(
-            !joined.changes.faces.merged.is_empty(),
-            "the fill joins them"
+            merged.any(|m| {
+                let into = |p: &&FaceId| m.survivor == **p || m.absorbed.contains(p);
+                pieces.iter().filter(into).count() == pieces.len()
+            }),
+            "the fill joins the riser's pieces"
         );
         let twice = parted
             .changes

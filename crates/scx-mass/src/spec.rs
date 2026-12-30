@@ -63,8 +63,9 @@ pub struct Estimate {
     pub error: f64,
     /// Whether `error` is at most the accuracy asked times the value: that comparison and no
     /// more, but for a value that owes [`Owed::MissedRun`]. There a part of the error has nothing
-    /// measured behind it, and this is false however small it is. The error is an estimate, so true is no certificate that the value is that near. False
-    /// is no ordinary success: the value may hold no digit asked for.
+    /// measured behind it, and this is false however small it is. The error is an estimate, so
+    /// true is no certificate that the value is that near. False is no ordinary success: the
+    /// value may hold no digit asked for.
     pub reached: bool,
     /// Of an area, [`Mass::area_edges`]: an estimate, not a bound, and no part of `error`, of
     /// what the stored edges' standing off the surfaces moves it by. Zero for a volume or a
@@ -232,10 +233,10 @@ pub struct Mass {
     /// [`Owed::RimStripWidth`], [`Owed::LegacyRemoved`]. The body keeps all of them through edits
     /// and when saved and reloaded.
     pub removed_owed: Option<Owed>,
-    /// As [`Estimate::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
-    /// retry (PF1222), [`Owed::MissedRun`] before it; else [`Owed::LegacyPole`] where a face is an
-    /// offset of a pole read by estimate (PF7215): the figures and their errors are of the surface so
-    /// defined.
+    /// As [`Estimate::owed`]: [`Owed::MissedRun`] before any other, otherwise the first one read, face
+    /// by face, of [`Owed::ScxRetry`], where a face was integrated by scx's own retry (PF1222), and
+    /// [`Owed::LegacyPole`], where a face is an offset of a pole read by estimate (PF7215): the figures
+    /// and their errors are of the surface so defined.
     pub owed: Option<Owed>,
 }
 
