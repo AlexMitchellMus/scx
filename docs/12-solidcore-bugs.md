@@ -10941,3 +10941,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Why: `decide` sizes a station across the line the first two planes meet in. A thinning plate's sides meet in a line that lies in the sections, along which nothing is sized, so the station is sheared to land on the rails. Three directions of planes keep none.
 - scx: sizes the station along that line: right at every angle from 0.001 to 10 degrees, thinning and thickening, the loft upright or leaning sideways.
 - Row: PF4923. Evidence: `a_plate_that_thins_along_the_loft_widens_between_its_flat_sides`, `half_a_plate_that_thins_along_the_loft_keeps_its_three_flat_sides`, `a_plate_that_thins_widens_between_its_flat_sides_where_the_loft_leans_along_them` in crates/scx-make/tests/loft_rails.rs.
+
+### `rounded-slot-in-a-ball-not-moved`
+
+**A slot through a ball or a round post, all its edges rounded, can't be shelled past its rounds, and its faces can't be moved.**
+- Input: a ball of radius 18, or a post of radius 18 and height 36 along z, both about the origin; less a slot 9 wide with its floor at z = 6, right through along y; its edges with the body rounded by 0.75.
+- Truth: the slot made at its new size and rounded then. The slot's faces out into the opening by 0.5: 22220.434167 (ball), 33338.614387 (post); a wall of 1.5: 6180.148985 (ball), 9194.952583 (post).
+- solidcore (pin 42939542c5, run with every fix on): the moves are refused `BlendsNotFollowed` ("mitred blends on a moved face could not be taken off together"), the wall of 1.5 `Collapses`, a wall of 0.5 on the ball `NotManifoldSolid`. The same slot through a block of 36 builds in all of them.
+- scx (PF12378): builds the ball and the post as the block, Full clean.
+- Row: none. Evidence: scx-offset `tests/rounded_slot.rs`.

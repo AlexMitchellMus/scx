@@ -17,7 +17,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use super::{AskSize, Carried, Moves, Route, analytic};
+use super::{AskSize, Carried, Links, Moves, Route, analytic};
 use crate::error::OffsetError;
 use crate::margin::outward_sign;
 use crate::thin::outward_plane;
@@ -70,7 +70,7 @@ pub(super) fn passed(
             let Some(Surface::Cylinder(round)) = body.face(f).map(scx_brep::Face::surface) else {
                 continue;
             };
-            let (mut linked, mut split) = (BTreeSet::new(), BTreeSet::new());
+            let (mut linked, mut split) = (Links::default(), BTreeSet::new());
             let read = analytic(
                 body,
                 f,

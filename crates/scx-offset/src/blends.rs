@@ -205,6 +205,42 @@ fn found(
     Ok(out)
 }
 
+/// The faces that come off together with others, and those of them added since the last look.
+#[derive(Debug, Default, Clone)]
+struct Links {
+    all: BTreeSet<FaceId>,
+    fresh: Vec<FaceId>,
+}
+
+impl core::ops::Deref for Links {
+    type Target = BTreeSet<FaceId>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
+
+impl Links {
+    fn insert(&mut self, f: FaceId) {
+        if self.all.insert(f) {
+            self.fresh.push(f);
+        }
+    }
+
+    fn extend(&mut self, faces: impl IntoIterator<Item = FaceId>) {
+        for f in faces {
+            self.insert(f);
+        }
+    }
+
+    /// Takes off what was added since `fresh` was `mark` long.
+    fn back_to(&mut self, mark: usize) {
+        for f in self.fresh.split_off(mark.min(self.fresh.len())) {
+            self.all.remove(&f);
+        }
+    }
+}
+
 /// [`found`], each face read by itself.
 fn found_each(
     body: &Brep,
@@ -231,7 +267,7 @@ fn found_each(
     // The one balance of the reading of picked rounds and chains, and of the walks over them.
     let mut balance = cx.budget();
     // The rounds of chains, carried together.
-    let mut linked: BTreeSet<FaceId> = BTreeSet::new();
+    let mut linked = Links::default();
     // The rounds alone beside a face in pieces.
     let mut split: BTreeSet<FaceId> = BTreeSet::new();
     // Rounds stored as nets and asked themselves, with the rounds they end on (row PF9872).
@@ -255,23 +291,50 @@ fn found_each(
     // follow them (the pin's mitred groups, row `PF1381`): read again once linked.
     let mut todo: Vec<FaceId> = near.into_iter().collect();
     let mut again: BTreeSet<FaceId> = BTreeSet::new();
+    let mut reach = corner_turns::Reach::default();
     // A body offset whole: rounds that meet in mitres on a curved wall come off together.
     let mut mitred = if moves == Moves::Offset && picks == Picks::Not {
-        mitred::groups(body, own, &asked, cx)?
+        mitred::groups(body, own, &asked, &mut reach.stars, &mut balance, cx)?
     } else {
         BTreeMap::new()
     };
+    // The faces of `out`, the last place of each face in `todo`, and those whose place in `todo` may
+    // have to be told anew: linked, or taken from it, since the last look.
+    let mut has: BTreeSet<FaceId> = BTreeSet::new();
+    let mut place: BTreeMap<FaceId, usize> = todo.iter().copied().zip(0..).collect();
+    let mut look: BTreeSet<FaceId> = BTreeSet::new();
+    let mut counted = 0;
     let mut next = 0;
     loop {
-        for &g in &linked {
-            let waiting = todo.get(next..).is_some_and(|t| t.contains(&g));
-            let read = out.iter().any(|c| c.face == g);
-            if !waiting && !read && (!todo.contains(&g) || again.insert(g)) {
+        has.extend(out.iter().skip(counted).map(|c| c.face));
+        counted = out.len();
+        look.extend(linked.fresh.drain(..));
+        for g in core::mem::take(&mut look) {
+            let at = place.get(&g).copied();
+            if linked.contains(&g)
+                && at.is_none_or(|i| i < next)
+                && !has.contains(&g)
+                && (at.is_none() || again.insert(g))
+            {
+                place.insert(g, todo.len());
                 todo.push(g);
             }
         }
-        let Some(&f) = todo.get(next) else { break };
+        let Some(&f) = todo.get(next) else {
+            // the rounds across a corner's patch from these come off with them (row PF12378)
+            if moves != Moves::Offset {
+                break;
+            }
+            let read = (&out[..], &has);
+            let more = corner_turns::reached(body, &asked, read, &mut reach, &mut balance, cx)?;
+            if more.is_empty() {
+                break;
+            }
+            linked.extend(more);
+            continue;
+        };
         next += 1;
+        look.insert(f);
         if open.contains(&f) {
             continue;
         }
@@ -533,8 +596,30 @@ fn found_each(
             stretches: None,
         });
     }
-    if let Some(&left) = linked.iter().find(|l| out.iter().all(|c| c.face != **l)) {
+    if let Some(&left) = linked.iter().find(|l| !has.contains(l)) {
         return Err(unsupported(left, BlendWhy::Chain));
+    }
+    // Both rounds of a corner's patch go back in one ask where they are of one size, and it goes with them.
+    let mut round_of: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
+    if !reach.turns.is_empty() {
+        for (i, c) in out.iter().enumerate() {
+            corner_turns::pay(&mut balance, cx)?;
+            round_of.entry(c.face).or_default().push(i);
+        }
+    }
+    for turn in reach.turns.into_values() {
+        let mut size = None;
+        for &i in turn.rounds.iter().filter_map(|r| round_of.get(r)).flatten() {
+            corner_turns::pay(&mut balance, cx)?;
+            let Some(c) = out.get_mut(i) else { continue };
+            c.linked = true;
+            linked.insert(c.face);
+            size = Some(c.size.clone());
+        }
+        if let Some(size) = size {
+            linked.insert(turn.face);
+            out.push(turn.carried(size));
+        }
     }
     // Under an offset, blends that meet each other are carried as one only as a chain of
     // rounds. Under a turn each is made again at its own size on the turned body, the asks in
@@ -884,12 +969,32 @@ fn sides(c: &Carried) -> [FaceId; 2] {
 /// asks before any read. (A stored blend so asked is read here and again by the routes: its
 /// supports are known only from the read, which compares surfaces and proves nothing.) All of it
 /// is charged to `balance`, the walk along the sides and the read of the chain alike.
+///
+/// `linked` takes the faces of the round's chain where it is a pick, and is left as it was otherwise.
 fn picked(
     body: &Brep,
     own: &OwnSurfaces,
     f: FaceId,
     asked: &BTreeMap<FaceId, Length>,
-    linked: &mut BTreeSet<FaceId>,
+    linked: &mut Links,
+    balance: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Carried>, OffsetError> {
+    let mark = linked.fresh.len();
+    let made = picked_with(body, own, f, asked, linked, balance, cx);
+    if !matches!(made, Ok(Some(_))) {
+        linked.back_to(mark);
+    }
+    made
+}
+
+/// [`picked`], the chain's faces added to `linked` whatever the answer.
+fn picked_with(
+    body: &Brep,
+    own: &OwnSurfaces,
+    f: FaceId,
+    asked: &BTreeMap<FaceId, Length>,
+    linked: &mut Links,
     balance: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Carried>, OffsetError> {
@@ -912,8 +1017,6 @@ fn picked(
     {
         return Ok(None);
     }
-    // the chain read with this round, kept only where it is a pick
-    let mut chain = linked.clone();
     let mut split = BTreeSet::new();
     // `s`: the sign of the new radius's change against the distance along the surface's
     // normal (`r' = r + s along` for a cylinder's or torus's offset, `r - t along` for a
@@ -921,14 +1024,14 @@ fn picked(
     let (read, s) = match face.surface() {
         Surface::Cylinder(c) => (
             cx.metered(balance, |cx| {
-                let with = (asked, Moves::Offset, (&mut chain, &mut split), (true, true));
+                let with = (asked, Moves::Offset, (&mut *linked, &mut split), (true, true));
                 analytic(body, f, c.radius(), with, cx)
             }),
             Some(-c.sense().sign()),
         ),
         Surface::Torus(t) => (
             cx.metered(balance, |cx| {
-                let with = (asked, Moves::Offset, (&mut chain, &mut split), (true, true));
+                let with = (asked, Moves::Offset, (&mut *linked, &mut split), (true, true));
                 analytic(body, f, t.minor(), with, cx)
             }),
             Some(-t.sense().sign()),
@@ -1020,7 +1123,6 @@ fn picked(
     let radius = left
         .radius(body.resolution().zone().mm())
         .ok_or_else(|| unsupported(f, BlendWhy::NotExact))?;
-    *linked = chain;
     let to = (radius > 0.0).then(|| Length::from_mm(radius));
     let route = if split.contains(&f) {
         parted::route(f, supports, to, asked)?
@@ -1181,6 +1283,15 @@ fn crosses_crease(body: &Brep, f: FaceId, g: FaceId) -> bool {
     let Some(wall) = body.face(g) else {
         return false;
     };
+    let beside = |u: &scx_brep::Use<'_>| u.edge().fins().any(|n| n.face == f);
+    matches!(wall.surface(), Surface::Nurbs(_)) && creased_along(wall, wall.uses().filter(beside))
+}
+
+/// [`crosses_crease`] of the round whose rails on `wall` are `rails`.
+fn creased_along<'b>(
+    wall: scx_brep::Face<'b>,
+    rails: impl Iterator<Item = scx_brep::Use<'b>>,
+) -> bool {
     let Surface::Nurbs(n) = wall.surface() else {
         return false;
     };
@@ -1188,9 +1299,7 @@ fn crosses_crease(body: &Brep, f: FaceId, g: FaceId) -> bool {
     // instructions under Sample and 206G under Prove (solidcore 134G), much of it enclosures of
     // the nets. At wall 2.5, which built with the round made again too, it is 181G for 84G then
     // under Sample (solidcore 122G).
-    let creased = wall
-        .uses()
-        .filter(|u| u.edge().fins().any(|n| n.face == f))
+    let creased = rails
         .filter_map(|u| match u.geom() {
             UseGeom::Pcurve { curve, interval } => {
                 let p = curve.enclose_boxed_over(interval.min(), interval.max());
@@ -2208,7 +2317,7 @@ fn apart(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> Option<f64> {
 }
 
 /// Where [`analytic`] marks the rounds of a chain, and a round beside a face in pieces.
-type Marks<'a> = (&'a mut BTreeSet<FaceId>, &'a mut BTreeSet<FaceId>);
+type Marks<'a> = (&'a mut Links, &'a mut BTreeSet<FaceId>);
 
 /// An analytic round (`LO6`, a chain of this one cylinder or torus) when a face across one of
 /// its rulings (a cylinder's lines, a torus's circles) is asked; its supports are those
@@ -3715,6 +3824,7 @@ fn follow<K>(
 
 mod aside;
 mod behind;
+mod corner_turns;
 mod cuts;
 mod feet;
 mod flat_end;
@@ -5055,6 +5165,38 @@ fn own_piece(
 }
 
 #[cfg(test)]
+mod links {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+
+    use super::*;
+
+    /// Faces added and taken off again: those there before stay, one of them added once more too.
+    #[test]
+    fn links_go_back_to_a_mark() {
+        let doc = Document::default();
+        let at = Frame::WORLD;
+        let size = [1.0, 2.0, 3.0].map(Length::from_mm);
+        let b = scx_make::block(&at, size, &mut PlainCx::new().cx(&doc));
+        let f: Vec<FaceId> = b.unwrap().body.faces().map(scx_brep::Face::id).collect();
+        let [a, b, c, d] = [0, 1, 2, 3].map(|i| f.get(i).copied().unwrap());
+        let mut links = Links::default();
+        links.extend([a, b]);
+        links.fresh.clear();
+        links.insert(c);
+        let mark = links.fresh.len();
+        links.extend([a, c, d]);
+        assert_eq!((links.len(), links.fresh.len()), (4, 2));
+        links.back_to(mark);
+        assert_eq!(links.all, [a, b, c].into());
+        assert_eq!(links.fresh, [c]);
+    }
+}
+
+#[cfg(test)]
 mod pf3482 {
     #![allow(clippy::unwrap_used)]
 
@@ -5735,7 +5877,7 @@ mod pf9762 {
                     &own,
                     round(4.0),
                     &alone,
-                    &mut BTreeSet::new(),
+                    &mut Links::default(),
                     &mut balance,
                     cx,
                 )
@@ -6137,7 +6279,7 @@ mod pf9762 {
                 &own,
                 round,
                 &asked,
-                &mut BTreeSet::new(),
+                &mut Links::default(),
                 &mut balance,
                 cx,
             )
