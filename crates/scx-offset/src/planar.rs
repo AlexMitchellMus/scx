@@ -1611,8 +1611,9 @@ impl Soup {
         // The corner runs along the slope only while everything beside it stays. Where an edge has
         // turned round, the end has gone past a part that stood beyond a wall, there or at another
         // wall, and with it what the wall is to be drawn from: wound on, that part turns inside out
-        // and leaves a hollow under the slope. Where the body grows or shrinks as a whole that is a second
-        // contact of the wall, which `stages` finds, and an edge that turned elsewhere takes nothing from the wall.
+        // and leaves a hollow under the slope. A move that is eligible for
+        // stages is excepted: a second contact of the wall is `stages`' to find, in one step or in several, and an
+        // edge that turned elsewhere takes nothing from the wall.
         if cut_rim && !every && !turns.is_empty() {
             return Err(topology(asks));
         }

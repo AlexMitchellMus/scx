@@ -172748,8 +172748,9 @@ Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It rea
 - **A face turned over with nothing closed** is lawful where a face stands: a slot's corner that comes past the side of a shallower slot has that slot's floor for the cavity's roof. The check that took such a
   face for the trace of a closed hole is asked only where every face moves.
 - **A tunnel that goes with a hair left**, the resolution or less, goes unsaid, as in a closed shell.
-- **A corner that runs along a slope** which cuts a rim is refused for an edge that turned round (PF11159) only where single faces move. In a move made in stages an edge that turned elsewhere takes nothing from
-  the wall, and what the wall itself meets twice the stages find.
+- **A corner that runs along a slope** which cuts a rim is refused for an edge that turned round (PF11159) where single faces move. A move that is eligible for stages (`planar::in_stages`) is excepted: there an
+  edge that turned elsewhere takes nothing from the wall, and the search for what closes on the way looks at what the wall itself meets twice. Eligible is no promise of several steps: the search may take one.
+  Test: a block with a ledge and two oblique pockets, 8128.653945.
 - **Round tunnels** that close are refused by name as before (`WallTooThin`, or the topology).
 - Tests: `scx-offset/tests/shell_closed_tunnel.rs`.
 
