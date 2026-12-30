@@ -11946,6 +11946,7 @@ mod old_ends;
 mod over_feet;
 mod parted;
 mod passed;
+mod pole_passed;
 mod rim;
 mod ring;
 mod run_on_image;
@@ -24389,8 +24390,11 @@ fn once_routed(
     let parted = supports_parted(body, &mut draft, plan, &mut lobes, budget, cx)?;
     // a face a seam went from as a whole (row PF12387) has loops once round it, which no face may
     // end with: its other seams are cut across the band here, not in the body ([`seams_across`]).
-    // A part split off such a face just above is not asked: only the face by its first name is
-    for f in parted_seams {
+    // A part split off such a face just above is not asked: only the face by its first name is.
+    // So is a face with a pole in the band, that no seam from the edge runs to (row PF12538)
+    let mut across: BTreeSet<FaceId> = parted_seams.into_iter().collect();
+    across.extend(pole_passed::faces(&draft, budget, cx.stop)?);
+    for f in across {
         let done = scx_brep::seam::cut_across_holes_paid(&mut draft, f, cx.doc, budget, cx.stop);
         cut_noted(done, f, budget, cx)?;
     }

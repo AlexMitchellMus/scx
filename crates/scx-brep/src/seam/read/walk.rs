@@ -18,7 +18,8 @@ use scx_nurbs::Approach;
 
 use super::{
     CLOSE, COPIES, CUTS, Contacts, EndOn, Event, FLAT, Halt, Line, MORE, OnWall, ROUGH_CUTS, RUN,
-    STEPS, SeamPiece, Stand, Turn, part, part_over, root, rounding, sign, spread, turned_back,
+    STEPS, SWEEP, SeamPiece, Stand, Turn, part, part_over, root, rounding, sign, spread,
+    turned_back,
 };
 
 /// Parts a stretch is measured in.
@@ -319,7 +320,13 @@ impl Walk<'_> {
         if flat && (depth == 0 || long) {
             return Some((arc(a, b, Kind::Flat, band), None));
         }
-        if rough && long && depth < ROUGH_CUTS {
+        // perf: past those cuts only where its box still goes round by more than [`SWEEP`] of a turn. That
+        // refines, it bounds nothing: how often it comes to that hangs on how much the curve goes to and
+        // fro and how wide its boxes are, not on its turns alone. Each stretch is paid for, and none is
+        // cut more than [`CUTS`] times.
+        let period = self.piece.domain(k).period();
+        let sweeps = period.is_some_and(|p| c.hi - c.lo > SWEEP * p);
+        if rough && long && (depth < ROUGH_CUTS || sweeps) {
             return None;
         }
         let slope = part_over_vec(j.d[0], k);

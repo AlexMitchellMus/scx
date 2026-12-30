@@ -472,6 +472,7 @@ mod pocket_floor_corner_nets;
 mod pocket_rim_on_outer_rounds;
 mod pocket_rims;
 mod pole_chamfer;
+mod pole_in_rim_band;
 mod pole_rim;
 mod polyline_rim_round;
 mod post_in_corner;
