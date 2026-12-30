@@ -8,8 +8,9 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document};
+use scx_local::{LocalError, LocalRefusal, MoveRefusal};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -186,6 +187,12 @@ fn moved(it: Move, at: f64) -> Option<f64> {
 /// The same of one body. Where `end` is not 0 the end wall goes along x by it in the same move.
 #[track_caller]
 fn moved_from(body: &Brep, it: Move, at: f64, end: f64) -> Option<f64> {
+    told_from(body, it, at, end).map(|told| told.0)
+}
+
+/// The same, and whether a face is said to run on past an end.
+#[track_caller]
+fn told_from(body: &Brep, it: Move, at: f64, end: f64) -> Option<(f64, bool)> {
     let doc = Document::default();
     let mut draft = body.clone().edit();
     let there = Affine::translation(Vec3::new(at, at, at));
@@ -211,16 +218,22 @@ fn moved_from(body: &Brep, it: Move, at: f64, end: f64) -> Option<f64> {
     let made = [Proofs::Prove, Proofs::Sample].map(|proofs| {
         let made = run(proofs, |cx| offset_faces(&given, &asks, Join::Extend, cx));
         let made = match made {
-            Ok(made) => made.body,
-            Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {
+            Ok(made) => made,
+            Err(
+                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+                | OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                    MoveRefusal::PassesEnd { .. },
+                ))),
+            ) => {
                 return None;
             }
             Err(e) => panic!("{it:?}: {e:?}"),
         };
         let to = RelAccuracy::new(1e-12).unwrap();
         let (scratch, budget) = (&mut Scratch::new(), &mut Budget::unlimited());
-        let size = volume(&made, to, scratch, budget, &Stop::new());
-        Some(size.unwrap().value)
+        let size = volume(&made.body, to, scratch, budget, &Stop::new());
+        let on = |w: &Warning| matches!(w.kind, WarningKind::EndRunsOn { .. });
+        Some((size.unwrap().value, made.report.warnings.iter().any(on)))
     });
     assert_eq!(made[0].is_some(), made[1].is_some(), "{it:?}");
     made[1]
@@ -476,6 +489,99 @@ fn a_wall_that_goes_in_under_a_roof_that_rises_again_leaves_no_lip() {
                 let it = (pocket, -15.0, 0.12, roof, by);
                 let (got, want) = (moved(it, 0.0).unwrap(), by_hand(it));
                 assert!((got - want).abs() < 1e-6, "{it:?}: {got} for {want}");
+            }
+        }
+    }
+}
+
+/// The wall goes in past all of the next wall, whose corner with it leaves the block at the side from 2.4 on, or
+/// past a roof so steep that its plane run on leaves the block at the top. Behind both faces the wall's plane
+/// came out of the block again and bounded a piece of stock out there, of 540 mm3 at 6 and 700 at 6.5.
+#[test]
+fn a_wall_that_goes_in_past_the_next_one_builds_nothing_outside_the_block() {
+    const STEEP: Folds = &[(2e-5, -3.0), (2.0, 0.5)];
+    const LATER: Folds = &[(0.1, -3.0), (2.0, 0.5)];
+    const LEVEL: Folds = &[(2e-5, -3.0), (2.0, 0.0)];
+    const HIGH: Folds = &[(-0.5, 6.0), (2.0, 1.0)];
+    for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+        for roof in [STEEP, LATER, LEVEL] {
+            for by in [-1.0, -2.0, -2.3] {
+                let it = (true, -15.0, 0.12, roof, by);
+                let (got, want) = (
+                    moved_from(&body(it, way), it, 0.0, 0.0).unwrap(),
+                    by_hand(it),
+                );
+                assert!(
+                    (got - want).abs() < 1e-6,
+                    "{way:?} {it:?}: {got} for {want}"
+                );
+            }
+            for by in [-2.6, -6.0, -6.5] {
+                let it = (true, -15.0, 0.12, roof, by);
+                assert_eq!(
+                    moved_from(&body(it, way), it, 0.0, 0.0),
+                    None,
+                    "{way:?} {it:?}"
+                );
+            }
+        }
+        for by in [-1.0, -2.6, -6.5] {
+            let it = (true, -15.0, 0.12, HIGH, by);
+            assert_eq!(
+                moved_from(&body(it, way), it, 0.0, 0.0),
+                None,
+                "{way:?} {it:?}"
+            );
+        }
+    }
+}
+
+/// The wall goes out over a step down in the roof, 7.6 deep, along a wall that leans out: the level roof runs on
+/// over it (D188), and that is said, whichever way the body is made.
+#[test]
+fn a_wall_that_goes_out_over_a_step_runs_on_and_says_so() {
+    const STEP: Folds = &[(0.1, -4.0), (2.0, 0.5)];
+    // The lip over x from 0.1 on is 0.5 - 0.12 x wide and as high as the roof has come down.
+    let lip = |x: f64| (0.5 - 0.12 * x) * (10.0 - height(STEP, x));
+    let part = |a: f64, b: f64| (b - a) / 6.0 * (lip(a) + 4.0 * lip(0.5 * (a + b)) + lip(b));
+    let lip = part(0.1, 2.0) + part(2.0, 0.5 / 0.12);
+    for pocket in [false, true] {
+        for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+            let it = (pocket, -15.0, -0.12, STEP, 0.5);
+            let (got, said) = told_from(&body(it, way), it, 0.0, 0.0).unwrap();
+            let want = by_hand(it) + if pocket { -lip } else { lip };
+            assert!(
+                (got - want).abs() < 1e-6 && said,
+                "{way:?} {it:?}: {got} for {want}, {said}"
+            );
+        }
+    }
+}
+
+/// The wall goes out past all of the next wall, 25 mm on for a wall that ends at 10, under a roof that rises
+/// past its fold. The wall ran on there to the back of the next one, a fin of 480 mm3, without a warning. Short
+/// of that wall's end the move is right.
+#[test]
+fn a_wall_that_goes_out_past_all_of_the_next_one_leaves_no_fin() {
+    const RISES: Folds = &[(-0.5, 1.5), (2.0, 1.0)];
+    for pocket in [false, true] {
+        for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+            let it = (pocket, -15.0, -0.12, RISES, 1.0);
+            let (got, want) = (
+                moved_from(&body(it, way), it, 0.0, 0.0).unwrap(),
+                by_hand(it),
+            );
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{way:?} {it:?}: {got} for {want}"
+            );
+            for by in [1.5, 3.0] {
+                let it = (pocket, -15.0, -0.12, RISES, by);
+                assert_eq!(
+                    moved_from(&body(it, way), it, 0.0, 0.0),
+                    None,
+                    "{way:?} {it:?}"
+                );
             }
         }
     }

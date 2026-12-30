@@ -28,6 +28,16 @@
 //! faces have a piece past the edge, new or old, nothing turns over there, both go on past where they end,
 //! and the move is refused without that.
 //!
+//! That looks at the pieces beside the edge. The moved wall's plane may also come out of the body again farther
+//! off, where the edge's end has left the body by a further face, or run on past the whole of the next wall.
+//! The outlines at the edge do not tell that; the result does, by the backs of the edge's two faces
+//! ([`Turned::trimmed`], `planar::behind`).
+//!
+//! None of this proves a body that is made. A wall that passes one end only runs on there and is made; the
+//! rules here do not see to it that this is said. The warning is read from the body afterwards
+//! (`runs_on`), by its own rule, and depends on how the body was made: where walls and block are one
+//! extrusion it may be missing.
+//!
 //! An edge of a moved face with another moved face at its end is not looked at.
 //!
 //! The tetrahedron is read at five places. Where it shows at one of them the body is wrong there. They vouch for
@@ -241,6 +251,15 @@ pub(super) struct Piece {
 }
 
 impl Turned {
+    /// Its two faces, where a wall at its end trims one of them.
+    pub(super) fn trimmed(&self) -> Option<[FaceId; 2]> {
+        let [Some(f), Some(g)] = &self.asked else {
+            return None;
+        };
+        let trims = |wall: &Wall| wall.trims(f.roof) || wall.trims(g.roof);
+        (self.walls.iter().flatten().any(trims)).then_some([f.id, g.id])
+    }
+
     /// `None` where three of the planes meet in no point, and where the piece is no thicker than `tol`.
     pub(super) fn piece(&self, tol: f64) -> Option<Piece> {
         let ([on, over], [Some(c), Some(d)], [p, q]) = (self.sides, self.ends, self.to) else {
