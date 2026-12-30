@@ -248,7 +248,7 @@ fn turned_arc(
     let left = within.length().mm() - read.gap;
     let over = read.meridian.domain();
     let meridian = Curve::Nurbs(Arc::new(read.meridian.clone()));
-    let (circle, ..) = meridian.as_arc_paid(over, left, &mut |n| spend(n as u64))?;
+    let (circle, ..) = (meridian.as_arc_by(over, left, &mut |n| spend(n).ok_or(()))).ok()??;
     Some((read, circle))
 }
 
@@ -297,7 +297,8 @@ fn on_the_turned_arc(
     let over = line.domain();
     let line = Curve::Nurbs(Arc::new(line));
     Some(
-        line.stays_on_circle_paid(over, circle, left.lo, &mut |n| spend(n as u64))
+        line.stays_on_circle_by(over, circle, left.lo, &mut |n| spend(n).ok_or(()))
+            .ok()?
             .is_some(),
     )
 }
