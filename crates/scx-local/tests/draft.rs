@@ -2948,3 +2948,300 @@ mod closing_arcs {
         }
     }
 }
+
+/// Drafting a bar's flat past its far rim beside another lump (`draft::rim`).
+mod rim_beside_lumps {
+    use super::*;
+    use scx_brep::op::{Removal, Removed};
+    use scx_brep::{EdgeId, LinePiece};
+
+    fn at(p: [f64; 3]) -> Frame {
+        Frame::new(Point3::new(p[0], p[1], p[2]), Vec3::Z, Vec3::X).unwrap()
+    }
+
+    fn join(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+        with_cx(|cx| boolean(a, b, op, cx)).unwrap().body
+    }
+
+    /// A cylinder of radius 5 and height 20 on `z = 0`, cut flat at `x = 3`.
+    fn flat_bar() -> Brep {
+        let rod = with_cx(|cx| scx_make::cylinder(&at([0.0; 3]), mm(5.0), mm(20.0), cx))
+            .unwrap()
+            .body;
+        let away = block_at([3.0, -9.0, -1.0], [9.0, 18.0, 40.0]).body;
+        join(&rod, &away, BooleanOp::Subtract)
+    }
+
+    /// The flat face on `x = 3`.
+    fn flat_face(b: &Brep) -> FaceId {
+        b.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p) if p.frame().z().z.abs() < 1e-9)
+                    && f.uses().all(|u| (u.start().point().x - 3.0).abs() < 1e-6)
+            })
+            .unwrap()
+            .id()
+    }
+
+    /// A straight edge on the block at `x = 50..55` (`y = 0..5, z = 0..5`).
+    fn block_edge(b: &Brep) -> (EdgeId, LinePiece) {
+        let e = b
+            .edges()
+            .find(|e| {
+                let (p, q) = (e.start().point(), e.end().point());
+                p.x > 49.0 && q.x > 49.0 && (p.y - q.y).abs() < 1e-9 && (p.z - q.z).abs() < 1e-9
+            })
+            .unwrap();
+        let piece = LinePiece::new([e.start().point(), e.end().point()]).unwrap();
+        (e.id(), piece)
+    }
+
+    /// The bottom chord of the flat on `x = 3, z = 0`.
+    fn bar_chord(b: &Brep) -> (EdgeId, LinePiece) {
+        let e = b
+            .edges()
+            .find(|e| {
+                let EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                } = e.shape()
+                else {
+                    return false;
+                };
+                let (p, q) = (e.start().point(), e.end().point());
+                (p.x - 3.0).abs() < 1e-6
+                    && (q.x - 3.0).abs() < 1e-6
+                    && p.z.abs() < 1e-6
+                    && q.z.abs() < 1e-6
+            })
+            .unwrap();
+        let piece = LinePiece::new([e.start().point(), e.end().point()]).unwrap();
+        (e.id(), piece)
+    }
+
+    /// A collapsed-feature contact (`removed_on` / `removed_along`) recorded on an untouched lump
+    /// beside a bar drafted past its far rim must survive the part-and-union round trip and follow
+    /// the lump's edge lineage: alone alongside a plain removal, when both lumps carry contacts,
+    /// and with a plain removal alone (each listed once).
+    #[test]
+    fn a_bars_rim_draft_keeps_a_removed_contact_on_another_lump() {
+        let small = block_at([50.0, 0.0, 0.0], [5.0; 3]).body;
+        let both = join(&flat_bar(), &small, BooleanOp::Union);
+        let (edge, piece) = block_edge(&both);
+        let (chord, chord_piece) = bar_chord(&both);
+        let plain_removed = Removed {
+            how: Removal::Collapsed,
+            area: 1.5,
+            bound: 2e-6,
+            owed: None,
+        };
+        let contact_removed = Removed {
+            how: Removal::Collapsed,
+            area: 2.0,
+            bound: 3e-6,
+            owed: None,
+        };
+
+        // Case 1: plain removal + contact on the untouched lump -> exact order and contact kept.
+        let mut d = both.edit();
+        d.note_removed(plain_removed);
+        d.note_removed_along(contact_removed, piece, [edge]);
+        let body = d.finish(&doc()).unwrap().0;
+        assert_eq!(body.removed(), [plain_removed, contact_removed]);
+        assert_eq!(body.removed_on(1), Some(piece));
+        assert_eq!(body.removed_along(1).collect::<Vec<_>>(), [edge]);
+
+        let flat = flat_face(&body);
+        let done = draft(&body, &[flat], &floor(), up(), -0.3).unwrap();
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.removed(), [plain_removed, contact_removed]);
+        assert_eq!(done.body.removed_on(0), None);
+        assert_eq!(done.body.removed_on(1), Some(piece));
+        let kept = done.changes.edges.kept(edge);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(done.body.removed_along(1).collect::<Vec<_>>(), kept);
+
+        // Case 2: contacts on both the bar and the untouched lump -> each listed once and the
+        // untouched lump's contact kept.
+        let mut d = both.edit();
+        d.note_removed_along(plain_removed, chord_piece, [chord]);
+        d.note_removed_along(contact_removed, piece, [edge]);
+        let body = d.finish(&doc()).unwrap().0;
+        assert_eq!(body.removed_on(0), Some(chord_piece));
+        assert_eq!(body.removed_on(1), Some(piece));
+
+        let done = draft(&body, &[flat_face(&body)], &floor(), up(), -0.3).unwrap();
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.removed(), [plain_removed, contact_removed]);
+        assert_eq!(done.body.removed_on(1), Some(piece));
+        let kept = done.changes.edges.kept(edge);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(done.body.removed_along(1).collect::<Vec<_>>(), kept);
+
+        // Case 3: plain removal only (no contacts on the other lump) -> still listed once.
+        let mut d = both.edit();
+        d.note_removed(plain_removed);
+        let body = d.finish(&doc()).unwrap().0;
+        let done = draft(&body, &[flat_face(&body)], &floor(), up(), -0.3).unwrap();
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.removed(), [plain_removed]);
+        assert_eq!(done.body.removed_on(0), None);
+    }
+
+    /// Closed-form volume of `flat_bar()` drafted `-0.3` rad about `z = 0`.
+    fn drafted_bar_volume() -> f64 {
+        let (r, tan) = (5.0_f64, fmath::tan(0.3));
+        let h = (r * r - 9.0).sqrt();
+        let area = r * r * fmath::acos(3.0 / r) - 3.0 * h;
+        PI * r * r * 20.0 - (2.0 / 3.0 * h * h * h - 3.0 * area) / tan
+    }
+
+    /// A cylinder of radius 5 and height 20 on `z = 0` with seam started at `seam` radians, cut
+    /// flat at `x = 3`.
+    fn framed_flat_bar(seam: f64) -> Brep {
+        let x = Vec3::new(fmath::cos(seam), fmath::sin(seam), 0.0);
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+        let rod = with_cx(|cx| scx_make::cylinder(&frame, mm(5.0), mm(20.0), cx))
+            .unwrap()
+            .body;
+        let away = block_at([3.0, -9.0, -1.0], [9.0, 18.0, 40.0]).body;
+        join(&rod, &away, BooleanOp::Subtract)
+    }
+
+    /// Direct `scx_local::draft_faces` coverage of `rim::build`'s multi-lump path: closed-form
+    /// volume, `Class::Solid`, preserved lump count, determinism, and full face/edge/vertex
+    /// lineage for untouched lumps (aside, in front of the leaning plane, multiple lumps including
+    /// a hollow block with a cavity, and a bored bar beside a block) plus the bar's flat and chord.
+    #[test]
+    fn a_bars_rim_draft_beside_other_lumps_keeps_lineage_and_volume() {
+        let bar = flat_bar();
+        let bore_cyl =
+            with_cx(|cx| scx_make::cylinder(&at([-2.0, 0.0, -1.0]), mm(1.0), mm(22.0), cx))
+                .unwrap()
+                .body;
+        let bored_bar = join(&bar, &bore_cyl, BooleanOp::Subtract);
+        let aside = block_at([50.0, 0.0, 0.0], [5.0; 3]).body;
+        let front = block_at([20.0, 0.0, 0.0], [5.0; 3]).body;
+        let hollow = join(
+            &block_at([50.0, 0.0, 0.0], [10.0; 3]).body,
+            &block_at([53.0, 3.0, 3.0], [4.0; 3]).body,
+            BooleanOp::Subtract,
+        );
+        let two_others = join(&front, &hollow, BooleanOp::Union);
+        let bar_vol = drafted_bar_volume();
+
+        for (label, body, want_vol, want_lumps) in [
+            (
+                "aside",
+                join(&bar, &aside, BooleanOp::Union),
+                bar_vol + 125.0,
+                2,
+            ),
+            (
+                "front",
+                join(&bar, &front, BooleanOp::Union),
+                bar_vol + 125.0,
+                2,
+            ),
+            (
+                "two lumps with cavity",
+                join(&bar, &two_others, BooleanOp::Union),
+                bar_vol + 125.0 + 936.0,
+                3,
+            ),
+            (
+                "bored bar beside block",
+                join(&bored_bar, &aside, BooleanOp::Union),
+                bar_vol - 20.0 * PI + 125.0,
+                2,
+            ),
+        ] {
+            let flat = flat_face(&body);
+            let (chord, _) = bar_chord(&body);
+            let done = draft(&body, &[flat], &floor(), up(), -0.3)
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            let got = vol(&done.body);
+            assert!(
+                (got - want_vol).abs() < 1e-7 * want_vol,
+                "{label}: {got} vs {want_vol}"
+            );
+            assert_eq!(class(&done.body), Class::Solid, "{label}");
+            assert_eq!(done.body.lumps().count(), want_lumps, "{label}");
+            // Determinism: a second run encodes to the same bytes.
+            let again = draft(&body, &[flat], &floor(), up(), -0.3).unwrap();
+            assert_eq!(
+                scx_record::encode(&done.body).unwrap(),
+                scx_record::encode(&again.body).unwrap(),
+                "{label}"
+            );
+            // The drafted flat and neutral-cap chord each map to a single live entity.
+            assert_eq!(done.changes.faces.kept(flat).len(), 1, "{label}: flat");
+            assert_eq!(done.changes.edges.kept(chord).len(), 1, "{label}: chord");
+            // Every face, edge, and vertex of the untouched lumps (`x > 10`) maps 1-to-1.
+            for f in body
+                .faces()
+                .filter(|f| f.uses().all(|u| u.start().point().x > 10.0))
+            {
+                let kept = done.changes.faces.kept(f.id());
+                assert_eq!(kept.len(), 1, "{label}: face {:?}", f.id());
+                assert!(done.body.face(kept[0]).is_some(), "{label}");
+            }
+            for e in body
+                .edges()
+                .filter(|e| e.start().point().x > 10.0 && e.end().point().x > 10.0)
+            {
+                let kept = done.changes.edges.kept(e.id());
+                assert_eq!(kept.len(), 1, "{label}: edge {:?}", e.id());
+                assert!(done.body.edge(kept[0]).is_some(), "{label}");
+            }
+            for v in body.vertices().filter(|v| v.point().x > 10.0) {
+                let kept = done.changes.vertices.kept(v.id());
+                assert_eq!(kept.len(), 1, "{label}: vertex {:?}", v.id());
+                let q = done.body.vertex(kept[0]).unwrap().point();
+                assert!((q - v.point()).length() < 1e-12, "{label}: {q:?}");
+            }
+        }
+    }
+
+    /// Multi-lump rim drafts work regardless of where the bar's cylinder seam starts, and
+    /// respect cancellation via `Stop`.
+    #[test]
+    fn a_bars_rim_draft_beside_a_lump_handles_rotated_seam_and_stop() {
+        let aside = block_at([50.0, 0.0, 0.0], [5.0; 3]).body;
+        let want = drafted_bar_volume() + 125.0;
+        for seam in [0.0, 90.0 * DEG, 180.0 * DEG, 270.0 * DEG] {
+            let body = join(&framed_flat_bar(seam), &aside, BooleanOp::Union);
+            let flat = flat_face(&body);
+            let done = draft(&body, &[flat], &floor(), up(), -0.3)
+                .unwrap_or_else(|e| panic!("seam {seam}: {e:?}"));
+            let got = vol(&done.body);
+            assert!(
+                (got - want).abs() < 1e-7 * want,
+                "seam {seam}: {got} vs {want}"
+            );
+            assert_eq!(class(&done.body), Class::Solid, "seam {seam}");
+            assert_eq!(done.body.lumps().count(), 2, "seam {seam}");
+        }
+        // Cancellation via `Stop` returns `LocalError::Stopped`.
+        let body = join(&flat_bar(), &aside, BooleanOp::Union);
+        let flat = flat_face(&body);
+        let d = doc();
+        let (settings, mut scratch, stop) = (
+            scx_brep::op::Settings::new(),
+            scx_brep::op::Scratch::new(),
+            Stop::new(),
+        );
+        stop.set();
+        let mut cx =
+            scx_brep::op::Cx::new(&d, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let stopped = draft_faces(
+            &body,
+            &[flat],
+            &floor(),
+            up(),
+            DraftAngle::FromPull(-0.3),
+            &mut cx,
+        );
+        assert!(matches!(stopped, Err(LocalError::Stopped)), "{stopped:?}");
+    }
+}
