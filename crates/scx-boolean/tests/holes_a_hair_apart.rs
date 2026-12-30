@@ -159,3 +159,61 @@ fn a_shelf_of_no_width_over_part_of_its_turn_is_meshed_at_every_offset() {
         meshed(LESS + past * ZONE, 0.7, 0.7);
     }
 }
+
+/// A post on a block and a smaller one on it, a hair to the side: the shelf is the lower post's top,
+/// with the solid behind it. The upper post stands out past it by up to five times the zone.
+#[test]
+fn a_post_a_hair_past_the_one_under_it_is_meshed() {
+    let doc = Document::default();
+    let join = |a: &Brep, b: &Brep| {
+        boolean(a, b, BooleanOp::Union, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let corner = Point3::new(-SIDE / 2.0, -SIDE / 2.0, 0.0);
+    let f = Frame::new(corner, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let size = [SIDE, SIDE, HEIGHT].map(Length::from_mm);
+    let b = block(&f, size, &doc).unwrap().body;
+    let post = |r: f64, x: f64, z: f64| hole(r, Point3::new(x, 0.0, z), 5.0, 2.5);
+    let less = 2e-5;
+    let foot = HEIGHT + 3.0;
+    for past in [0.5, 0.9, 2.0, 5.0] {
+        let upper = post(UPPER - less, less + past * ZONE, HEIGHT + 8.0);
+        let b = join(&join(&b, &post(UPPER, 0.0, HEIGHT + 4.0)), &upper);
+        for chord in [0.004, 0.02] {
+            let what = format!("{past} of the zone past, chord {chord}");
+            let spec = TessSpec::new(Length::from_mm(chord), b.resolution()).unwrap();
+            let m = tessellate(&b, &spec, &mut Budget::unlimited(), &Stop::new());
+            let m = m.unwrap_or_else(|e| panic!("{what}: {e}"));
+            let mut sides: BTreeMap<(u32, u32), i64> = BTreeMap::new();
+            let mut volume = 0.0;
+            for t in &m.triangles {
+                for (p, q) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    *sides.entry((p.min(q), p.max(q))).or_default() += if p < q { 1 } else { -1 };
+                }
+                let [p, q, r] = t.map(|i| m.positions[i as usize]);
+                let twice = (q - p).cross(r - p);
+                volume += (p - Point3::ORIGIN).dot(twice) / 6.0;
+                // The posts' flats face up, but the upper one's foot where it stands out past the
+                // lower one's top.
+                let flat = [p, q, r].iter().all(|x| (x.z - p.z).abs() < 1e-9);
+                let down = p.z < 1.0 || (p.z - foot).abs() < 1e-9;
+                assert!(
+                    !flat || (twice.z < 0.0) == down,
+                    "{what}: {p:?} {q:?} {r:?}"
+                );
+            }
+            assert!(sides.values().all(|n| *n == 0), "{what}: open");
+            let low = UPPER - less;
+            let posts = 4.0 * PI * (UPPER * UPPER + low * low);
+            let solid = SIDE * SIDE * HEIGHT + posts;
+            // Each circle's polygon is inside it by at most the chord.
+            let within = 8.0 * 2.0 * PI * UPPER * chord + 1e-3;
+            assert!(
+                (solid - within..solid + 1e-3).contains(&volume),
+                "{what}: volume {volume}, by hand {solid}"
+            );
+        }
+    }
+}
