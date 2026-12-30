@@ -2373,7 +2373,16 @@ fn selected(
     drop_lenses(&mut m, &mut kept, doc, &mut warnings, budget, stop)?;
     let slit_ends = edges(&mut m, cellular, ops.a.resolution().zone().mm())?;
     // Before edges are joined, which reads their lines and their ends.
-    kept_planes::settle(ops, &mut m, &kept, &absorbed, &ff.coincident, doc)?;
+    kept_planes::settle(
+        ops,
+        &mut m,
+        &kept,
+        &absorbed,
+        &ff.coincident,
+        doc,
+        budget,
+        stop,
+    )?;
     let mut joinable: BTreeSet<VertexId> = m.points.iter().copied().collect();
     joinable.extend(slit_ends);
     for (e, ends) in between {
