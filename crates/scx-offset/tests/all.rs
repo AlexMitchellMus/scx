@@ -279,6 +279,7 @@ mod shell_bores_meet;
 mod shell_by_shell;
 mod shell_cavity_certs;
 mod shell_chamfer_corner;
+mod shell_closed_tunnel;
 mod shell_corner_lobes;
 mod shell_crossing_bosses;
 mod shell_cut_ball;

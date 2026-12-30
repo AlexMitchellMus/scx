@@ -207,7 +207,7 @@ pub(crate) fn planar_offset(
         return Ok(None);
     };
     let told = told(body, &ins);
-    let Some(soup) = Soup::raw(
+    let Some(mut soup) = Soup::raw(
         body,
         &ins,
         tol,
@@ -225,6 +225,11 @@ pub(crate) fn planar_offset(
             stages::Split::Whole => {}
             stages::Split::At(at) => return Ok(Some(Planar::Closes { at })),
             stages::Split::Unordered => return Err(topology(asks)),
+        }
+        // Beside a face that stands, one that moves may be turned over with nothing closed: a slot's floor,
+        // where the corner of a deeper slot comes out past the shallower one's side, is the roof there.
+        if !all_grow(&ins, tol) {
+            soup.swept.clear();
         }
     }
     let mut outs = Vec::new();
@@ -691,6 +696,10 @@ pub(crate) fn all_flat(
 /// Each face's outward plane and distance, or `None` when a face is not a plane with solid
 /// on one side, or an edge is not a line between two faces.
 fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
+    let mut far = BTreeMap::new();
+    for (f, d) in asks {
+        far.entry(*f).or_insert_with(|| d.mm());
+    }
     let mut ins = Vec::with_capacity(body.faces().len());
     for face in body.faces() {
         let Surface::Plane(pl) = face.surface() else {
@@ -703,10 +712,7 @@ fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
             (true, false) => (-z, FaceSide::Front),
             _ => return None,
         };
-        let d = asks
-            .iter()
-            .find(|(f, _)| *f == face.id())
-            .map_or(0.0, |(_, d)| d.mm());
+        let d = far.get(&face.id()).copied().unwrap_or(0.0);
         ins.push(In {
             id: face.id(),
             of: face.shell(side).region().id(),
@@ -716,8 +722,10 @@ fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
         });
     }
     for edge in body.edges() {
-        let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-        if !is_line(edge) || fins.len() != 2 || fins.first() == fins.get(1) {
+        let mut fins = edge.fins().map(|f| f.face);
+        let two =
+            matches!((fins.next(), fins.next(), fins.next()), (Some(a), Some(b), None) if a != b);
+        if !two || !is_line(edge) {
             return None;
         }
     }
@@ -735,8 +743,8 @@ fn is_line(edge: Edge<'_>) -> bool {
 }
 
 /// Whether `asks` grow the whole body of planes, or shrink it, at one speed for each direction: every
-/// face moves, all out or all in, and faces that look the same way go equally far. Only then is a
-/// move made in stages ([`stages`], row PF8509).
+/// face moves, all out or all in, and faces that look the same way go equally far. Only then, and where
+/// [`in_stages`] says so, is a move made in stages ([`stages`], row PF8509).
 ///
 /// A face that is gone on the way is then gone for good, since nothing that looks its way goes further
 /// and could bring its place back, so a body cleaned on the way goes on as the whole does. The
@@ -750,21 +758,44 @@ fn is_line(edge: Edge<'_>) -> bool {
 /// between the two is silent: a hole closes where every distance is alike within the zone, and is
 /// left open, turned inside out, where one is a little more than the zone off (row PF9262).
 pub(crate) fn grows(body: &Brep, asks: &[(FaceId, Length)]) -> bool {
-    let Some(ins) = inputs(body, asks) else {
-        return false;
-    };
-    let tol = body.resolution().zone().mm();
+    inputs(body, asks).is_some_and(|ins| all_grow(&ins, body.resolution().zone().mm()))
+}
+
+/// [`grows`] of the faces as read.
+fn all_grow(ins: &[In], tol: f64) -> bool {
     let one_way = ins.iter().all(|i| i.d > tol) || ins.iter().all(|i| i.d < -tol);
-    let mut ways: Vec<(Vec3, f64)> = Vec::new();
-    one_way
-        && ins.iter().all(|i| {
-            let as_far = |w: &&(Vec3, f64)| (w.0 - i.n).max_dimension() <= SAME_DIR;
-            if let Some(w) = ways.iter().find(as_far) {
-                return (w.1 - i.d).abs() <= tol;
-            }
-            ways.push((i.n, i.d));
-            true
-        })
+    let far = |f: fn(f64, f64) -> f64, from: f64| ins.iter().map(|i| i.d).fold(from, f);
+    if !one_way || far(f64::max, f64::NEG_INFINITY) - far(f64::min, f64::INFINITY) <= tol {
+        return one_way;
+    }
+    let mut ways = Ways::default();
+    ins.iter()
+        .all(|i| (ways.first(i.n, i.d) - i.d).abs() <= tol)
+}
+
+/// Directions, each kept once with the value it first came with, by the cell of a grid [`SAME_DIR`] wide.
+/// Two in one cell are the same, so a cell holds one, and one direction is looked for in 27 cells.
+#[derive(Default)]
+struct Ways(BTreeMap<[i64; 3], (usize, Vec3, f64)>);
+
+impl Ways {
+    /// The value of the first direction that is the same as `n`; `d`, kept with `n`, where it is new.
+    fn first(&mut self, n: Vec3, d: f64) -> f64 {
+        #[expect(clippy::cast_possible_truncation, reason = "a unit vector's parts")]
+        let at = [n.x, n.y, n.z].map(|x| (x / SAME_DIR).floor() as i64);
+        let [x, y, z] = at.map(|c| [c - 1, c, c + 1]);
+        let cells = (x.into_iter()).flat_map(|x| y.map(|y| z.map(|z| [x, y, z])));
+        let same = (cells.flatten())
+            .filter_map(|c| self.0.get(&c))
+            .filter(|w| (w.1 - n).max_dimension() <= SAME_DIR)
+            .min_by_key(|w| w.0);
+        if let Some(w) = same {
+            return w.2;
+        }
+        let next = self.0.len();
+        self.0.insert(at, (next, n, d));
+        d
+    }
 }
 
 /// A loop's corners before the move, each with where the raw offset takes it.
@@ -865,6 +896,40 @@ impl Given {
     const fn keeps(&self, now: bool, was: bool) -> bool {
         if self.out { now || was } else { now && was }
     }
+}
+
+/// Whether what closes on the way is looked for in the move `asks` of `body` ([`stages`]): where [`grows`] says
+/// so, and with `out` also where the faces that move all go out equally far and the others stand.
+///
+/// Such a body only grows (row `PF11527`: a shell walled outward with a face open, a pocket's filling with
+/// its cap standing). What has closed is stock for good, and a face that stands and is covered on the
+/// way, by a wall that ran over it, stays covered. So the move is made in stages as [`grows`] has it.
+/// Not for the faces of an Offset Face: there each ends at its own place (`crate::gone`).
+///
+/// The faces, edges and asks are read once, and paid for before.
+///
+/// # Errors
+///
+/// A stop or an exhausted budget.
+pub(crate) fn in_stages(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    out: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    let all = body.faces().len() + body.edges().len() + asks.len();
+    let work = &mut crate::caps::Work { budget, stop };
+    crate::features::pay(work, u64::try_from(all).unwrap_or(u64::MAX))?;
+    let tol = body.resolution().zone().mm();
+    let Some(ins) = inputs(body, asks) else {
+        return Ok(false);
+    };
+    let Some(first) = asks.first().map(|a| a.1.mm()) else {
+        return Ok(false);
+    };
+    let beside = out && first > tol && asks.iter().all(|a| (a.1.mm() - first).abs() <= tol);
+    Ok(beside || all_grow(&ins, tol))
 }
 
 /// A plane's key: a moved face's plane or an edge's step plane, deduplicated by geometry.
@@ -1760,7 +1825,7 @@ impl Soup {
                 });
             }
         }
-        // A body that grows or shrinks has no face that looks the other way from the one that moved
+        // A body that grows or shrinks all round ([`grows`]) has no face that looks the other way from the one that moved
         // there. Such a one bounds a hole or a piece that had closed, and `stages` did not see it.
         if !self.swept.is_empty() || self.given.is_some() {
             for face in &mut faces {
@@ -3531,6 +3596,81 @@ mod tests {
         let stopped = wind_paid(&ring, at, q, &mut Budget::unlimited(), &stop);
         assert_eq!(stopped, Err(OffsetError::Stopped));
         assert!(read.into_inner() <= 5000 + CORNERS);
+    }
+
+    /// Whether a move goes in stages is told from one reading of the body, paid for before: a row of forty
+    /// blocks grown with one face standing, which only a walled body may, or with one face going further.
+    #[test]
+    fn a_move_with_a_face_standing_is_read_once() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mm = Length::from_mm;
+        let mut body: Option<Brep> = None;
+        for i in 0..40 {
+            let at = scx_num::vector3d::Point3::new(3.0 * f64::from(i), 0.0, 0.0);
+            let at = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let one = scx_make::block(&at, [mm(1.0); 3], cx).unwrap().body;
+            body = Some(match body {
+                None => one,
+                Some(b) => {
+                    let two = scx_boolean::boolean(&b, &one, scx_boolean::BooleanOp::Union, cx);
+                    two.unwrap().body
+                }
+            });
+        }
+        let body = body.unwrap();
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        assert_eq!(faces.len(), 240);
+        let every: Vec<_> = faces.iter().map(|&f| (f, mm(0.5))).collect();
+        let standing = &every[..239];
+        let mut further = standing.to_vec();
+        further[0].1 = mm(0.6);
+        let ask = |asks: &[(FaceId, Length)], out: bool, limit: u64, stop: &Stop| {
+            let budget = &mut Budget::new(limit);
+            (in_stages(&body, asks, out, budget, stop), budget.used())
+        };
+        let go = Stop::new();
+        for (asks, out, want) in [
+            (every.as_slice(), false, true),
+            (standing, true, true),
+            (standing, false, false),
+            (&further, true, false),
+        ] {
+            let all = (faces.len() + body.edges().len() + asks.len()) as u64;
+            assert_eq!(ask(asks, out, all, &go), (Ok(want), all));
+            assert_eq!(ask(asks, out, all - 1, &go).0, Err(OffsetError::Exhausted));
+        }
+        go.set();
+        let stopped = ask(standing, true, u64::MAX, &go).0;
+        assert_eq!(stopped, Err(OffsetError::Stopped));
+    }
+
+    /// A direction is found again in the grid as in a search of the whole list, on either side of a cell's
+    /// border too, and only the one that came first counts.
+    #[test]
+    fn a_direction_is_found_as_in_the_whole_list() {
+        let mut all = Vec::new();
+        for i in 0..300 {
+            let (sin, cos) = scx_num::fmath::sincosd(f64::from(i) * 1.2);
+            let n = Vec3::new(cos, sin, 0.0);
+            for off in [0.0, 0.6, -0.7, 1.4, 5.0] {
+                all.push(n + Vec3::new(off * SAME_DIR, 0.0, -off * SAME_DIR));
+            }
+        }
+        let (mut ways, mut list) = (Ways::default(), Vec::<(Vec3, f64)>::new());
+        for (i, &n) in all.iter().chain(&all).enumerate() {
+            let d = f64::from(u32::try_from(i).unwrap());
+            let same = |w: &&(Vec3, f64)| (w.0 - n).max_dimension() <= SAME_DIR;
+            let want = if let Some(w) = list.iter().find(same) {
+                w.1
+            } else {
+                list.push((n, d));
+                d
+            };
+            assert_eq!(ways.first(n, d), want, "{i}");
+        }
+        assert!(list.len() > 300 && list.len() < all.len());
     }
 
     /// The area recorded for what was joined is an upper bound also where a long fan's small

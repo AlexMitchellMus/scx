@@ -172707,6 +172707,19 @@ Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It rea
 - **Moves that `grows` takes** keep their stages (PF8509). The stages split at 0.31, 0.5 and 0.618, and this in place of the stages, give the same volumes in 6153 rows.
 - **Tests**: `scx-offset/tests/gone_by_its_own_walls.rs`, and three in `reach.rs`.
 
+### PF11527 as built (2026-12-30): a tunnel the wall fills is gone in a shell with an open face too
+
+- **What was wrong.** A 12 mm cube with a tunnel 4 x 4 through it, one side open, walled out by 3: 3252 mm3 for 3324, clean and without a word. The tunnel's walls had passed each other both ways across,
+  and came back as a tunnel 2 x 2 turned inside out. The same in the growth of a pocket's filling (`features.rs`), whose cap stands: three joined blocks with a stub on the far side, shelled inwards by 3,
+  had a cavity in the stub, 1532 for 1548. PF9262's rule was asked of Offset Face alone, and the stages (PF8509) are for a body whose faces all move.
+- **Now** a body walled outward with a face that stands goes in the same stages (`planar::in_stages`): all its moving faces go equally far, so it only grows, and what has closed is stock for good. That also
+  builds stepped tunnels, which came out dirty, and tunnels that cross, of which half were refused or came out too light. Inward it is not asked: the shell has its own rules there (`thin`, `drop`).
+- **A face turned over with nothing closed** is lawful where a face stands: a slot's corner that comes past the side of a shallower slot has that slot's floor for the cavity's roof. The check that took such a
+  face for the trace of a closed hole is asked only where every face moves.
+- **A tunnel that goes with a hair left**, the resolution or less, goes unsaid, as in a closed shell.
+- **Round tunnels** that close are refused by name as before (`WallTooThin`, or the topology).
+- Tests: `scx-offset/tests/shell_closed_tunnel.rs`.
+
 ### PF11498 as built (2026-12-29): the mitre over a moved cap takes no cavity
 
 - **What was wrong.** A pocket's cap that a wall leans past moves out by the wall with the walls (`features.rs`, **Caps**). At the pocket's corners the grown filling is a mitre,
