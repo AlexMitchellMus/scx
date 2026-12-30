@@ -7,7 +7,10 @@
 //!
 //! - **The band leaves the rim upwards** ([`Cone::leaves`]): the step `D` from `R(u)` to any
 //!   point of the band at the same `u` has `z.D >= (K + gain) |D|`, as every arrow from the
-//!   rim's controls to the others lies in that cone and a cone is convex.
+//!   rim's controls to the others lies in that cone and a cone is convex. A quadratic band
+//!   whose first arrow is steeper than 0.8 is given the larger `room` of 0.4 `a` at once: close
+//!   to the rim that arrow outweighs the others, and further out `z.D - K |D|` is over 0.54 `a`,
+//!   more than the sum below allows.
 //! - **The rim is nowhere steep** ([`Cone::chain`]): `|z.(Q - R)| <= K |Q - R| + a/64` between
 //!   any two of its points.
 //! - **The wall climbs to the rim** ([`Wall`]): along its lines of fixed `u`, towards the
@@ -25,6 +28,7 @@
 //! in a point on it bounds how far that point is from the rim.
 //!
 //! What isn't proved is left to the rest of the pair's questions; nothing here is a finding.
+
 use scx_brep::{Brep, EdgeShape, Face, Use, UseGeom};
 use scx_curve::Curve;
 use scx_num::frame::Sense;
@@ -597,9 +601,9 @@ pub(super) fn decide(
     let end = n.points().ncols() - 1;
     let v = n.knot_vector(V);
     need!(v.is_clamped() && v.check_continuous().is_ok());
-    let idx = [0, end]
+    let (idx, on_wall) = [0, end]
         .into_iter()
-        .find(|&idx| wall.uses().any(|u| same_row(n, idx, u)))?;
+        .find_map(|idx| Some((idx, wall.uses().find(|&u| same_row(n, idx, u))?)))?;
     if matches!(wall.surface(), Surface::Plane(_)) {
         need!(n.degree(V) == 2);
         let e = rim(band, n, band_swap, idx, allowed, budget, stop)?;
@@ -621,7 +625,12 @@ pub(super) fn decide(
     let Surface::Nurbs(w) = wall.surface() else {
         return None;
     };
-    let wall_swap = w.period(V).is_some() || (band_swap && w.period(U).is_none());
+    // The wall is read with `U` along the rim: its own trim says which way the rim runs there.
+    let UseGeom::Pcurve { curve, interval } = on_wall.geom() else {
+        return None;
+    };
+    let run = curve.enclose_over(interval.min(), interval.max());
+    let wall_swap = run.y.hi - run.y.lo > run.x.hi - run.x.lo;
     let chart = |x: Extent2d| {
         if wall_swap {
             Extent2d::from_bounds(x.y_min(), x.x_min(), x.y_max(), x.x_max())
