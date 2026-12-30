@@ -1,0 +1,251 @@
+// Written for solidcorex. Apache-2.0.
+//! Rounds given by their width or by two distances, where two of their edges meet at a corner
+//! (row `PF12367`, issue #2835). A width between faces at one angle all along the edge is a
+//! radius, `w / (2 cos(a/2))`; two distances are the conic between them.
+//!
+//! Truth: at each height the body's outline is the block's, each rounded side moved in by what
+//! the round takes there, so the volume removed is the integral of that area over the height. A
+//! round of distances `a` along the top and `b` down an upright wall takes
+//! `d(h) = a (1 - sqrt(1 - (1 - h/b)^2))` at depth `h`, with `int d = a b (1 - pi/4)` and
+//! `int d^2 = a^2 b (5/3 - pi/2)`. A block `l x m` loses `(l + m) int d - int d^2` to two edges
+//! that meet, and `2 (l + m) int d - 4 int d^2` to all four of its top.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use core::f64::consts::{PI, SQRT_2};
+
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, CornerChoice, InsertError, Size, TurnChoice, blend_with,
+    two_distance_conic,
+};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
+
+const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn with_cx<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (mut settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    settings.proofs = proofs;
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn vol(b: &Brep) -> f64 {
+    let at = RelAccuracy::new(1e-11).unwrap();
+    let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+    volume(b, at, &mut scratch, &mut budget, &Stop::new())
+        .unwrap()
+        .value
+}
+
+/// The box from `at` of these sizes.
+fn cuboid(at: Point3, size: [f64; 3], cx: &mut Cx<'_>) -> Brep {
+    let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+    scx_make::block(&frame, size.map(mm), cx).unwrap().body
+}
+
+/// A block 32 x 24 x 15.
+fn block() -> Brep {
+    with_cx(Proofs::Prove, |cx| {
+        cuboid(p(0., 0., 0.), [32., 24., 15.], cx)
+    })
+}
+
+/// The edge whose middle is `q`.
+fn edge(b: &Brep, q: Point3) -> EdgeId {
+    b.edges()
+        .find(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            (curve.point(interval.mid()) - q).length() < 1e-6
+        })
+        .unwrap()
+        .id()
+}
+
+/// The top edges of [`block`], the first two meeting at the origin's corner.
+fn tops(b: &Brep) -> [EdgeId; 4] {
+    [[16., 0.], [0., 12.], [32., 12.], [16., 24.]].map(|[x, y]| edge(b, p(x, y, 15.)))
+}
+
+fn ask(edges: &[EdgeId], size: Size) -> BlendAsk {
+    BlendAsk {
+        edges: edges.to_vec(),
+        size,
+        section: Section::Circle,
+    }
+}
+
+fn built(b: &Brep, asks: &[BlendAsk], proofs: Proofs) -> Result<Blended, InsertError> {
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    with_cx(proofs, |cx| blend_with(b, asks, &opts, cx))
+}
+
+/// `b` is a solid with no finding, of volume `truth`.
+fn right(b: &Brep, truth: f64, what: &str) {
+    let report = with_cx(Proofs::Prove, |cx| {
+        scx_check::check(b, cx, Scope::Full).unwrap()
+    });
+    assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+    assert!(report.is_clean(), "{what}: {report:?}");
+    let v = vol(b);
+    assert!((v - truth).abs() < 1e-6, "{what}: {v} for {truth}");
+}
+
+/// What `n` rounded top edges, two or four, take off [`block`] (module docs).
+fn taken([a, b]: [f64; 2], n: usize) -> f64 {
+    let (first, second) = (a * b * (1. - PI / 4.), a * a * b * (5. / 3. - PI / 2.));
+    if n == 2 {
+        56. * first - second
+    } else {
+        112. * first - 4. * second
+    }
+}
+
+#[test]
+fn a_width_at_a_square_corner_is_its_radius() {
+    let b = block();
+    let top = tops(&b);
+    for proofs in MODES {
+        for (n, w) in [(2, 1.7), (4, 1.7), (2, 9.)] {
+            let what = format!("{n} edges, width {w}, {proofs:?}");
+            let got = built(&b, &[ask(&top[..n], Size::ChordWidth(mm(w)))], proofs).unwrap();
+            right(&got.done.body, 11520. - taken([w / SQRT_2; 2], n), &what);
+        }
+    }
+}
+
+/// Three edges at one vertex: a ball of radius `r` in the corner, so each round takes its
+/// section `r^2 (1 - pi/4)` along its edge less `r`, and the corner `r^3 (1 - pi/6)`.
+#[test]
+fn a_width_at_a_corner_of_three_edges_is_a_ball() {
+    let b = block();
+    let [x, y, ..] = tops(&b);
+    let z = edge(&b, p(0., 0., 7.5));
+    let w = 1.7;
+    let r = w / SQRT_2;
+    let taken = r * r * (1. - PI / 4.) * (71. - 3. * r) + r * r * r * (1. - PI / 6.);
+    for proofs in MODES {
+        let got = built(&b, &[ask(&[x, y, z], Size::ChordWidth(mm(w)))], proofs).unwrap();
+        right(&got.done.body, 11520. - taken, &format!("{proofs:?}"));
+    }
+}
+
+/// A corner asked to be set back keeps its patch, by a width as by its radius.
+#[test]
+fn a_width_at_a_corner_asked_set_back_keeps_the_patch() {
+    let b = block();
+    let [x, y, ..] = tops(&b);
+    let edges = [x, y, edge(&b, p(0., 0., 7.5))];
+    let opts = BlendOptions {
+        corner: CornerChoice::Setback,
+        ..BlendOptions::default()
+    };
+    for proofs in MODES {
+        let [width, radius] =
+            [Size::ChordWidth(mm(1.7)), Size::Radius(mm(1.7 / SQRT_2))].map(|size| {
+                let got = with_cx(proofs, |cx| blend_with(&b, &[ask(&edges, size)], &opts, cx));
+                let got = got.unwrap();
+                assert_eq!(got.fills().len(), 1, "{proofs:?}");
+                vol(&got.done.body)
+            });
+        assert!((width - radius).abs() < 1e-6, "{width} for {radius}");
+    }
+}
+
+/// The body of [`a_width_at_unlike_angles_is_each_edge_s_own_radius`]: the area of its level
+/// section integrated over the height apart from the kernel (Gauss, 40 points on each stretch
+/// between the feet of the rounds).
+const LEANING: f64 = 9_819.833_337_724;
+
+/// One wall leans in by 25 degrees, so one width is two radii, each edge's by its own angle.
+#[test]
+fn a_width_at_unlike_angles_is_each_edge_s_own_radius() {
+    let lean = 25.0_f64.to_radians();
+    let (s, c) = (fmath::sin(lean), fmath::cos(lean));
+    let b = with_cx(Proofs::Prove, |cx| {
+        let b = cuboid(p(0., 0., 0.), [32., 24., 15.], cx);
+        // what lies outside the wall that leans in from the bottom edge y = 0: 150 along it
+        // and up it, 50 out
+        let out = Vec3::new(0., -c, s);
+        let up = out.cross(Vec3::X);
+        let at = p(-50., 0., 0.) - up * 75.;
+        let frame = Frame::new(at, out, Vec3::X).unwrap();
+        let tool = scx_make::block(&frame, [mm(150.), mm(150.), mm(50.)], cx)
+            .unwrap()
+            .body;
+        boolean(&b, &tool, BooleanOp::Subtract, cx).unwrap().body
+    });
+    let y = 15. * s / c;
+    let edges = [
+        edge(&b, p(16., y, 15.)),
+        edge(&b, p(0., 0.5 * (24. + y), 15.)),
+    ];
+    for proofs in MODES {
+        let got = built(&b, &[ask(&edges, Size::ChordWidth(mm(2.4)))], proofs).unwrap();
+        right(&got.done.body, LEANING, &format!("{proofs:?}"));
+    }
+}
+
+#[test]
+fn two_distances_meet_at_a_corner() {
+    let b = block();
+    let top = tops(&b);
+    for proofs in MODES {
+        for (n, d) in [(2, [1.8, 0.7]), (2, [0.7, 1.8]), (4, [1.8, 0.7])] {
+            let mut budget = Budget::unlimited();
+            let asks =
+                two_distance_conic(&b, &top[..n], d.map(mm), false, &mut budget, &Stop::new());
+            let got = built(&b, &asks.unwrap(), proofs).unwrap();
+            right(
+                &got.done.body,
+                11520. - taken(d, n),
+                &format!("{n} edges, {d:?}, {proofs:?}"),
+            );
+        }
+    }
+}
+
+/// Two edges whose distances differ, along the top and down the walls: each round keeps its own
+/// section to where the two cross. The corner gives back `int d1 d2` over the height, integrated
+/// apart from the kernel (Simpson, 200,000 steps in `t`, `h = 0.7 sin^2 t`).
+#[test]
+fn unlike_distances_meet_at_a_corner() {
+    const BOTH: f64 = 0.206_222_130_037;
+    let b = block();
+    let [x, y, ..] = tops(&b);
+    let truth = 11520. - (32. * 1.8 * 0.7 + 24. * 1.2 * 1.8) * (1. - PI / 4.) + BOTH;
+    for proofs in MODES {
+        let mut asks = Vec::new();
+        for (e, d) in [(x, [1.8, 0.7]), (y, [1.2, 1.8])] {
+            let mut budget = Budget::unlimited();
+            asks.extend(
+                two_distance_conic(&b, &[e], d.map(mm), false, &mut budget, &Stop::new()).unwrap(),
+            );
+        }
+        let got = built(&b, &asks, proofs).unwrap();
+        right(&got.done.body, truth, &format!("{proofs:?}"));
+    }
+}

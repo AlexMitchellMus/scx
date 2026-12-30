@@ -31,7 +31,9 @@
 //! round sized by a law or a chord width ([`SetbackWhy::SizeNotRadius`]) or a Smooth or Conic
 //! round ([`SetbackWhy::Section`]) meets is the vertex blend's: a law's rail tilts by its
 //! slope and its surface is the net's, so no sphere or bisector plane meets it tangentially
-//! (research 80 `BL17c`). Blends of both convexities whose rails cross across a cusp before
+//! (research 80 `BL17c`). But two rounds by a width, or by two distances, that turn there run on to
+//! their mitre (row `PF12367`), and a width between faces at one angle is read as its radius before
+//! any corner is classified ([`crate::by_radius`]). Blends of both convexities whose rails cross across a cusp before
 //! the corner are [`CornerRoute::RailsCross`], refused by that cause.
 //!
 //! **Setbacks.** For a corner of plane rounds on line edges, each round's rail lies
@@ -2073,6 +2075,30 @@ fn auto_route(
             // three law rounds ending on one ball (row `PF1244`): its sphere; or one round
             // ending on both its crossings and the other two apart on their shared face: the
             // pin's four-sided Coons corner
+            CornerRoute::Built(event)
+        } else if matches!(event, CornerEvent::Turn(TurnKind::Mitre))
+            && blended
+                .iter()
+                .all(|&e| ask(e).is_some_and(mitred_by_section))
+            && !blended.iter().all(|&e| ball_round(plan, asks, e))
+            && !blended
+                .iter()
+                .chain(corner.others())
+                .any(|&e| opts.asked(e, v).is_some())
+            && corner.others().len() == sharp
+            && if blended
+                .iter()
+                .all(|&e| ask(e).is_some_and(|a| a.section == Section::Circle))
+            {
+                planar(event, sharp, budget)?
+            } else {
+                crate::turn::closes(body, plan, corner)
+                    || crate::turn::nets_side_turn(body, plan, corner)
+            }
+        {
+            // rounds by a width whose angle changes along the edge, or by two distances, at a
+            // turn (row `PF12367`): their sections run on to the mitre as they are, so the two
+            // faces meet there as two traced balls' do, whatever sizes their sections
             CornerRoute::Built(event)
         } else if blended
             .iter()
@@ -4713,6 +4739,16 @@ pub(crate) fn ball_round(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> bool {
     planned_of(plan, e)
         .and_then(|c| asks.get(c.ask()))
         .is_some_and(|a| a.section == Section::Circle && a.size.radius().is_some())
+}
+
+/// Whether the round `ask` keeps one law of its section along its edge, so that a mitre meets it as
+/// it does a ball's: a ball, a width between the feet, or a conic between two distances.
+const fn mitred_by_section(ask: &BlendAsk) -> bool {
+    matches!(
+        (&ask.size, ask.section),
+        (Size::Radius(_) | Size::ChordWidth(_), Section::Circle)
+            | (Size::Chamfer(_), Section::Conic(_))
+    )
 }
 
 /// Whether `e` is asked a chamfer.
