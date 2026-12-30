@@ -34,6 +34,7 @@ mod matching;
 mod mixed;
 mod nurbs;
 mod pair;
+mod parted;
 mod passes;
 mod pierce;
 mod points;

@@ -102,6 +102,7 @@ use super::build::{
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::free::GAUSS_8;
 use super::grid::Flat;
+use super::parted::parted;
 use super::passes::passes;
 use super::rolled::Corner;
 use super::section::Section;
@@ -178,6 +179,13 @@ pub trait Guides {
     /// then puts a station there. Never by default: a station is where a rail asks for one.
     fn wide(&self, _span: usize, _f: f64) -> bool {
         false
+    }
+
+    /// The resolution, where the stations between sections `span` and `span + 1` can come out of any
+    /// width, so that the skin's corners are to be proved apart by it between the wires too
+    /// (`loft::parted`); the loop puts a station where they are not. None by default.
+    fn thinned(&self, _span: usize) -> Option<f64> {
+        None
     }
 
     /// Refuses a loft that the guide does not make between the wires at `places`, in order, each the
@@ -1962,7 +1970,21 @@ pub(super) fn rounds(
         }
         failing.sort_unstable();
         failing.dedup();
+        let mut lost = None;
+        if failing.is_empty() {
+            let corners = n as usize + usize::from(around == Around::Open);
+            let asked = |span: usize| guides.thinned(span);
+            let wires = (v.as_slice(), places.as_slice());
+            failing = parted(&skinned.surface, corners, wires, &asked, budget, stop)?;
+            lost = failing.first().and_then(|&i| Some(places.get(i)?.0));
+        }
         beside_corners(&mut failing, rails, &wires, &corners, tol, budget, stop)?;
+        if let Some(span) = lost
+            && wires.len() >= MAX_WIRES
+        {
+            let wires = wires.len();
+            return Err(LoftError::Refused(LoftRefusal::WidthLost { span, wires }));
+        }
         if !failing.is_empty() && wires.len() >= MAX_WIRES {
             return Err(past_cap(&spans, wide, tol, wires.len()));
         }

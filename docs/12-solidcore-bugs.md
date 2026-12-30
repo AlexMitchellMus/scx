@@ -234,6 +234,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-sphere-box-mixed-corner-not-rolled`](#pin-sphere-box-mixed-corner-not-rolled): a box standing out of a sphere, every edge rounded in one blend, gets corners where its upright rounds meet the junction round that are not rounds of the asked radius (too full everywhere, a sharp V notch where the sphere's seam runs through the corner).
 - [`rail-passing-rail-balloons-the-loft`](#rail-passing-rail-balloons-the-loft): a closed loft on two rails, one rail's shorter way round the sections passing the other's place, balloons to 27 times the sections' size.
 - [`narrowing-flat-chamfers-refused-by-pick-order`](#narrowing-flat-chamfers-refused-by-pick-order): chamfers of two sizes on both edges of a flat that narrows are built with the narrower pick first and refused with it last.
+- [`thinning-plate-on-two-rails-leans`](#thinning-plate-on-two-rails-leans): a plate that thins along a loft on two rails leans over instead of widening, 6 % of its volume missing; half of it loses all three flat sides.
 - [`loft-on-one-rail-refused-from-its-level-end`](#loft-on-one-rail-refused-from-its-level-end): a shallow dish lofted on one rail is refused given bottom first and built given top first.
 - [`raster-ball-end-cut-refused-no-material`](#raster-ball-end-cut-refused-no-material): a plate machined by a ball-end mill in raster passes over a curved surface (each straight move swept, then cut) has the cut of its 199th move refused (`ResultBoundsNoMaterial`), though material is left.
 - [`cone-rod-ruling-union-drops-the-rod`](#cone-rod-ruling-union-drops-the-rod): a rod lying outside a cone along its ruling, past both of its ends and turned a hair about the ruling, united with the cone, gives the cone alone.
@@ -10910,3 +10911,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6589c047a1, `solidcore_ops::sweep::extrude`, every fix on, run): 22171.168207, 22850.177089 and 23076.371760, all right, and `CheckLevel::All` not valid on any of them; valid where the circle's own start is at the touch. The square and the triangle: 23820, the triangle added instead of cut, and valid.
 - scx: the right volume in each, one edge with four walls at the touch, the full check clean. An overlap of more than the resolution is refused as a crossing.
 - Row: PF10442. Evidence: scx-make `tests/touching_outlines.rs`, scx-planar `tests/touching_loops.rs`.
+
+### `thinning-plate-on-two-rails-leans`
+
+**A plate lofted along two rails whose top falls along the loft leans over between its sections instead of widening; half of such a plate loses its three flat sides.**
+
+- Input: sections 20 by 10 and 20 by `10 - 40 tan a`, 40 apart, the bottom flat; one rail up the bottom's left edge, one up the top's right, each bowing out by 1. The half: from the middle to the right edge, its first rail straight up the bottom's edge on the mirror plane.
+- Truth: flat sides stay flat and the rails give the width, so the volume is the integral of width times thickness: 8503.546351 at 0.1 degrees, 8235.433559 at 1, 5524.019530 at 10; the half 4251.773176, 4117.716780, 2762.009765.
+- solidcore (pin 42939542c5, every fix on, run): the plate 7972.074704, 7720.718961, 5178.768309; the half 4263.369097, 4137.497111, 2835.338287 (scx's port gave the same volumes, the half's sides up to 1 mm off their planes). At 0.01 degrees the plate is right and the half is not.
+- Why: `decide` sizes a station across the line the first two planes meet in. A thinning plate's sides meet in a line that lies in the sections, along which nothing is sized, so the station is sheared to land on the rails. Three directions of planes keep none.
+- scx: sizes the station along that line: right at every angle from 0.001 to 10 degrees, thinning and thickening, the loft upright or leaning sideways.
+- Row: PF4923. Evidence: `a_plate_that_thins_along_the_loft_widens_between_its_flat_sides`, `half_a_plate_that_thins_along_the_loft_keeps_its_three_flat_sides`, `a_plate_that_thins_widens_between_its_flat_sides_where_the_loft_leans_along_them` in crates/scx-make/tests/loft_rails.rs.
