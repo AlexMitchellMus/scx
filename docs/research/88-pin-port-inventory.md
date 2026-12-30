@@ -179035,6 +179035,7 @@ A round or a chamfer that uses up a flat ring leaves one rim for two walls, and 
 - **Cure.** One sign, read once. No tolerance was added or widened.
 - **What the sign cannot say.** One sign ends the contradiction, it does not prove a touch, and the older ways to a tangent line had the same weakness: each read it from a small difference of large terms. So every tangent line of a cone passes one gate at the end (`touches_plane`): the line as given is measured from the plane as stored, by exact differences and products, at both ends of the cone, and it must stay within the tolerance with the line's own rounding added. Else there is no closed form and the general reader answers. That happens only for a cone of about 10^9 mm and more, or a plane whose origin lies as far off.
 - **Checked.** Shells of drafted boxes, triangles and polygons against an integral over the height, before and after: no right body lost, and none wrong. Tests: `plane_sections.rs` at every tenth of a degree to 30, both senses; `drafted_box_shell.rs`. sampled: none new. retries: none new.
+- **The whole shell (12-30, #3069).** `drafted_box_shell.rs` also shells the issue's ten bodies where it places them, to its volumes, and one rounded box at every tenth of a degree from 0.1 to 30, both ways, at two places of the outline and in both modes. With the sign read twice again both tests fail.
 
 ## PF12072 as built (12-29): a wall as thick as a triangle's corner radius
 
