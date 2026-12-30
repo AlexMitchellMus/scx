@@ -29,11 +29,13 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::{
-    Carried, Route, at_an_angle, normal_at_middle, parted, rail_normal, rules, unsupported,
+    Carried, Route, at_an_angle, middle_of, normal_at, parted, rail_normal, rules, unsupported,
 };
 use crate::error::{BlendWhy, OffsetError};
 
@@ -163,8 +165,13 @@ pub(super) fn picked(
 }
 
 /// Whether two of the faces `on` the sides of `f` meet at an angle ([`at_an_angle`]), so that `f` rounds
-/// an edge. The end of a slot, between parallel walls, does not, in however many pieces they are. A
-/// normal that is not read says nothing.
+/// an edge. The end of a slot, between parallel walls, does not, nor the top of a ring rounded over
+/// whole, in however many pieces their walls are. A normal that is not read says nothing.
+///
+/// The normals are compared in one section of `f`, that at the middle of the first edge: where the round
+/// turns, two pieces of a wall have their middles at two places round it, and the wall's normals there
+/// differ though the wall is one. A round's parameters run along it and across it, so another edge's
+/// place in that section has the first's parameter along and its own across.
 ///
 /// **Cost.** One walk of the edges of `f`, the stop polled at each; no search.
 pub(super) fn rounds_edges(
@@ -176,17 +183,33 @@ pub(super) fn rounds_edges(
     let Some(face) = body.face(f) else {
         return Ok(false);
     };
-    let mut first = None;
+    let surface = face.surface();
+    // the first edge's place, its normal, and whether the round runs along its first parameter there
+    let mut first: Option<(Point2, Vec3, bool)> = None;
     for u in face.uses() {
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
         if !u.edge().fins().any(|n| on.contains(&n.face)) {
             continue;
         }
-        let Some(n) = normal_at_middle(face, u) else {
+        let Some((at, along)) = middle_of(u) else {
             continue;
         };
-        // (normals all parallel to the first are parallel to one another)
-        if at_an_angle([*first.get_or_insert(n), n]) {
+        let Some((place, normal, runs_u)) = first else {
+            let jet = surface.jet::<1>(at, [Approach::Above; 2]);
+            if let (Some(n), Some(du), Some(dv)) =
+                (normal_at(face, at), jet.get(1, 0), jet.get(0, 1))
+            {
+                let turn = |d: Vec3| along.dot(d).abs() / d.length();
+                first = Some((at, n, turn(du) > turn(dv)));
+            }
+            continue;
+        };
+        let there = if runs_u {
+            Point2::new(place.x, at.y)
+        } else {
+            Point2::new(at.x, place.y)
+        };
+        if normal_at(face, there).is_some_and(|n| at_an_angle([normal, n])) {
             return Ok(true);
         }
     }

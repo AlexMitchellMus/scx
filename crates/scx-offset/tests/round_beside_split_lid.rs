@@ -731,7 +731,7 @@ fn a_round_beside_a_split_lid_on_a_short_grant_says_so() {
 }
 
 /// The answer does not depend on the order the lid was split in, on the order of the picks, nor on how
-/// the edge between two pieces is divided.
+/// the edge between two pieces is divided (whose idle corners go, as in any move).
 #[test]
 fn how_the_lid_was_split_makes_no_difference() {
     let at = [9.0, 23.0, 31.0];
@@ -776,14 +776,15 @@ fn how_the_lid_was_split_makes_no_difference() {
             (&[(LID, 1.0), (ROUND, 1.0)], left(1.0, 0.0, 2.0)),
         ] {
             let mut asks = asks(b, of);
-            bad.extend(built(&format!("{what}: {of:?}"), b, &asks, want, true));
+            let stays = what != "a divided edge";
+            bad.extend(built(&format!("{what}: {of:?}"), b, &asks, want, stays));
             asks.reverse();
             bad.extend(built(
                 &format!("{what}, reversed: {of:?}"),
                 b,
                 &asks,
                 want,
-                true,
+                stays,
             ));
         }
     }

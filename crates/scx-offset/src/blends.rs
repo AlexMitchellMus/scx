@@ -966,7 +966,10 @@ fn picked(
     if (a1.is_some() && a2.is_some()) || [a1, a2].iter().flatten().any(|&e| e != d.mm()) {
         return Ok(None);
     }
-    // The pin's `at_an_angle`, as `sampled` reads it.
+    // The pin's `at_an_angle`, as `sampled` reads it; between pieces in one section of the round.
+    if split.contains(&f) && !cuts::rounds_edges(body, f, &flanks, cx)? {
+        return Ok(None);
+    }
     let mut normals = [Vec3::ZERO; 2];
     for (n, &g) in normals.iter_mut().zip(&supports) {
         *n = match rail_normal(body, f, g, cx) {

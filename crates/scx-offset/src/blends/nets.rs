@@ -302,7 +302,11 @@ fn round(
                 let one_wall =
                     scx_local::blend::smooth_between(body, a, b, cx).map_err(OffsetError::Local)?;
                 let angle = !one_wall
-                    && at_an_angle([rail_normal(body, g, a, cx)?, rail_normal(body, g, b, cx)?]);
+                    && if split {
+                        cuts::rounds_edges(body, g, on, cx)?
+                    } else {
+                        at_an_angle([rail_normal(body, g, a, cx)?, rail_normal(body, g, b, cx)?])
+                    };
                 angle.then_some(Round {
                     supports: [a, b],
                     radius,
