@@ -17,6 +17,7 @@
 //! no one record, and faces at one height that no edge joins: the faces beside a slot are two
 //! supports, not one.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done};
@@ -24,6 +25,7 @@ use scx_brep::{Brep, Entity, Face, FaceId};
 use scx_local::Offsetting;
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
@@ -56,10 +58,10 @@ pub(super) fn by(asked: &BTreeMap<FaceId, Length>, f: FaceId) -> f64 {
     asked.get(&f).map_or(0.0, |d| d.mm())
 }
 
-/// The resolution within which a piece's surface is that of the first ([`same_surface`]): an eighth of
-/// the body's, 1.25e-6 mm by default. The records may differ in their last digits.
+/// The resolution within which the pieces of a face lie on one surface ([`same_surface`]): an eighth
+/// of the body's, 1.25e-6 mm by default. The records may differ in their last digits.
 ///
-/// An edge that comes to rest on the first piece is written on the others too, which an exact pcurve
+/// An edge that comes to rest on one piece is written on the others too, which an exact pcurve
 /// takes within half the zone ([`Resolution::approx`]). A quarter of that for each of the most sizes a
 /// kind compares, a torus's four, keeps every piece within it. Farther apart the pieces are no one
 /// support.
@@ -67,48 +69,119 @@ fn alike(body: &Brep) -> Option<Resolution> {
     Resolution::new(Length::from_mm(body.resolution().approx().mm() / 4.0))
 }
 
-/// The pieces of the face `f`, itself among them: the faces on its surface ([`alike`]) joined to it by
-/// edges of two faces, one after the other, that `asked` moves as it moves `f`.
+/// A face and its box, which is read once: at a step for each of its edges, as it holds them all.
+type Boxed<'b> = (Face<'b>, Option<Extent3d>);
+
+/// [`Boxed`], paid for before it is read.
+fn boxed<'b>(
+    face: Face<'b>,
+    balance: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Boxed<'b>, OffsetError> {
+    for _ in face.uses() {
+        feet::pay((&mut *balance, cx.stop))?;
+        cx.scratch.note_charged(1);
+    }
+    Ok((face, face.bounding_box()))
+}
+
+/// Whether two faces lie on one surface over either of them, whichever is named first.
+fn one_surface((a, over): &Boxed<'_>, (b, under): &Boxed<'_>, res: Option<Resolution>) -> bool {
+    let (s, t) = (a.surface(), b.surface());
+    s == t
+        || over
+            .as_ref()
+            .zip(under.as_ref())
+            .zip(res)
+            .is_some_and(|((over, under), res)| {
+                same_surface(s, t, over, res) && same_surface(t, s, under, res)
+            })
+}
+
+/// The numbers of a surface a round may roll on, an order of the pieces that is not their ids'.
+fn numbers(s: &Surface) -> [f64; 11] {
+    let (frame, sizes) = match s {
+        Surface::Plane(p) => (p.frame(), [0.0; 2]),
+        Surface::Cylinder(c) => (c.frame(), [c.radius().mm(), 0.0]),
+        Surface::Cone(c) => (c.frame(), [c.radius().mm(), c.half_angle()]),
+        _ => return [0.0; 11],
+    };
+    let (o, z, x) = (frame.origin(), frame.z().as_vec(), frame.x().as_vec());
+    let [r, h] = sizes;
+    [o.x, o.y, o.z, z.x, z.y, z.z, x.x, x.y, x.z, r, h]
+}
+
+/// The pieces of the face `f`, itself among them: the faces joined
+/// to it by edges of two faces, one after the other, each on the surface of the last
+/// ([`one_surface`]) and moved by `asked` as `f` is. `None` where one of them is not on the surface of
+/// the [`least`] of them, as where each piece lies a little higher than the last.
 ///
-/// **Cost.** A step for each use of the pieces' edges.
+/// The answer depends neither on the piece asked from nor on the ids: two pieces with the same
+/// [`numbers`] lie on one record.
+///
+/// **Cost.** A step for each use of the pieces' edges and of their neighbours'. A neighbour on another
+/// surface is read once, however many edges it shares with the pieces.
 fn pieces(
     body: &Brep,
     f: FaceId,
     asked: &BTreeMap<FaceId, Length>,
     balance: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<BTreeSet<FaceId>, OffsetError> {
-    let mut all = BTreeSet::from([f]);
+) -> Result<Option<BTreeSet<FaceId>>, OffsetError> {
     let Some(first) = body.face(f) else {
-        return Ok(all);
+        return Ok(None);
     };
     let res = alike(body);
-    let one = |g: Face<'_>| {
-        g.surface() == first.surface()
-            || g.bounding_box()
-                .zip(res)
-                .is_some_and(|(over, res)| same_surface(g.surface(), first.surface(), &over, res))
-    };
+    let first = boxed(first, balance, cx)?;
+    let mut read: BTreeMap<FaceId, Boxed<'_>> = BTreeMap::from([(f, first)]);
+    let mut all = BTreeSet::from([f]);
     let mut todo = vec![first];
-    while let Some(face) = todo.pop() {
-        for u in face.uses() {
+    while let Some(piece) = todo.pop() {
+        for u in piece.0.uses() {
             feet::pay((&mut *balance, cx.stop))?;
             cx.scratch.note_charged(1);
             let mut fins = u.edge().fins().map(|n| n.face);
             let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
                 continue;
             };
-            let other = if a == face.id() { b } else { a };
+            let other = if a == piece.0.id() { b } else { a };
             if all.contains(&other) || by(asked, other) != by(asked, f) {
                 continue;
             }
-            if let Some(next) = body.face(other).filter(|g| one(*g)) {
+            let next = match read.get(&other) {
+                Some(&known) => known,
+                None => {
+                    let Some(face) = body.face(other) else {
+                        continue;
+                    };
+                    let new = boxed(face, balance, cx)?;
+                    read.insert(other, new);
+                    new
+                }
+            };
+            if one_surface(&next, &piece, res) {
                 all.insert(other);
                 todo.push(next);
             }
         }
     }
-    Ok(all)
+    let stands = least(body, all.iter().copied())
+        .and_then(|g| read.get(&g))
+        .copied();
+    let one = |s: Boxed<'_>| {
+        all.iter()
+            .filter_map(|g| read.get(g))
+            .all(|g| one_surface(g, &s, res))
+    };
+    Ok(stands.is_some_and(one).then_some(all))
+}
+
+/// The one of `faces` whose surface has the least [`numbers`].
+fn least(body: &Brep, faces: impl Iterator<Item = FaceId>) -> Option<FaceId> {
+    faces
+        .filter_map(|f| body.face(f).map(|x| (f, numbers(x.surface()))))
+        .min_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(Ordering::Equal))
+        .map(|(f, _)| f)
 }
 
 /// The two supports of a round from the faces `along` its sides, one piece of each; `None` where they
@@ -126,9 +199,11 @@ pub(super) fn supports(
         if on.len() == 2 {
             return Ok(None);
         }
-        let all = pieces(body, f, asked, &mut balance, cx)?;
+        let Some(all) = pieces(body, f, asked, &mut balance, cx)? else {
+            return Ok(None);
+        };
         left.retain(|g| !all.contains(g));
-        on.push(f);
+        on.push(least(body, along.intersection(&all).copied()).unwrap_or(f));
     }
     Ok(on.try_into().ok())
 }
@@ -260,8 +335,18 @@ pub(super) fn put(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Put, OffsetError> {
+    cx.own_budget(|budget, cx| put_on(body, stays, asks, budget, cx))
+}
+
+/// [`put`], all its work on `budget`.
+fn put_on(
+    body: &Brep,
+    stays: &[Stays],
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Put, OffsetError> {
     let asked: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
-    let mut budget = cx.budget();
     let mut with: Vec<(FaceId, Surface)> = Vec::new();
     let mut moved: BTreeMap<FaceId, Length> = BTreeMap::new();
     for s in stays {
@@ -275,14 +360,15 @@ pub(super) fn put(
         }
         for &on in s.on.iter().filter(|&&f| by(&asked, f) != 0.0) {
             let d = Length::from_mm(by(&asked, on));
-            let all = pieces(body, on, &asked, &mut budget, cx)?;
+            let all = pieces(body, on, &asked, budget, cx)?
+                .ok_or_else(|| unsupported(s.face, BlendWhy::Supports))?;
             moved.extend(all.into_iter().map(|f| (f, d)));
         }
     }
     let supports: Vec<(FaceId, Length)> = moved.into_iter().collect();
     let aim = body.resolution().xsect().mm();
     let made =
-        offset_surfaces(body, &supports, aim, &mut budget, cx.stop).map_err(OffsetError::Faces)?;
+        offset_surfaces(body, &supports, aim, budget, cx.stop).map_err(OffsetError::Faces)?;
     let alongs: BTreeMap<FaceId, f64> = made.iter().map(|m| (m.face, m.along.mm())).collect();
     with.extend(made.into_iter().map(|m| (m.face, m.offset.surface)));
     let new: BTreeMap<FaceId, &Surface> = with.iter().map(|(f, s)| (*f, s)).collect();
@@ -292,13 +378,13 @@ pub(super) fn put(
         &alongs,
         (&new, &BTreeMap::new()),
         cx.settings.proofs,
-        &mut budget,
+        budget,
         cx.stop,
     );
     let images = crate::smooth::vertex_images(body, &alongs);
     let known = (BTreeMap::new(), Vec::new(), BTreeMap::new(), alongs);
     let done = counted(
-        &mut budget,
+        budget,
         cx,
         |cx| {
             let faces = Offsetting::Faces;
@@ -306,11 +392,11 @@ pub(super) fn put(
         },
         |d| Some(&d.report),
     )?
-    .map_err(|e| crate::join::replaced(body, &supports, e, &mut budget))?;
+    .map_err(|e| crate::join::replaced(body, &supports, e, budget))?;
     let left = asks
         .iter()
         .copied()
         .filter(|(f, _)| with.iter().all(|(g, _)| g != f))
         .collect();
-    Ok((settled(done.kind(), &mut budget)?, left))
+    Ok((settled(done.kind(), budget)?, left))
 }

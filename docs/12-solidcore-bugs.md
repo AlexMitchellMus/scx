@@ -29,6 +29,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`chamfer-a-hair-past-a-wall-leaves-the-wall-standing`](#chamfer-a-hair-past-a-wall-leaves-the-wall-standing): a steep chamfer of a hole's rim that reaches a few 1e-6 past the side of the block goes through that side, which is left whole; at 5e-5 past it some bodies come out 0.004 to 0.02 mm3 wrong.
 - [`two-top-rounds-at-a-rounded-obtuse-corner-take-too-much`](#two-top-rounds-at-a-rounded-obtuse-corner-take-too-much): an upright edge of a corner of 120 or 135 degrees rounded, then the two top edges beside it in one call without the arc between them: the body is too small and has a face too many.
 - [`round-beside-a-wider-upright-stops-at-a-stub-of-the-arc`](#round-beside-a-wider-upright-stops-at-a-stub-of-the-arc): two top edges rounded in one call beside an upright edge rounded a hair wider, the arc between them not picked: the second round stops flat and leaves a step beside the corner.
+- [`round-beside-a-split-face-keeps-its-axis`](#round-beside-a-split-face-keeps-its-axis): a round moved by itself beside a face split in two turns about its old axis and leaves the faces it rolls on, with no word.
 - [`wall-at-a-fold-s-corner-moved-loses-a-wedge`](#wall-at-a-fold-s-corner-moved-loses-a-wedge): a wall moved beside an inside corner where the top or the floor folds comes out short of a small wedge at the corner.
 - [`post-a-hair-through-a-small-ball-negative-cut`](#post-a-hair-through-a-small-ball-negative-cut): a post that comes 1e-6 through the wall of a ball of radius 0.1, cut out of it, leaves a negative volume, and the two joined weigh too little.
 - [`twisted-flute-on-the-bar-s-wall-refused-one-way-round`](#twisted-flute-on-the-bar-s-wall-refused-one-way-round): a twisted flute cut from a bar whose wall it touches is refused for one direction of the twist and built for the other.
@@ -10290,6 +10291,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 1551075095, as SolidCraft runs it, recorded twice): refused, the result is not a closed solid. Turned by +343.8, +30 and -30 degrees it builds, 1087.394484 each. At pin 58b1877ee3 it built all four. Which change lost it was not traced.
 - scx: builds all four.
 - Evidence: the recorded booleans of scx-difftest (`booleans_pin_tests_pin.txt`, `pt-6c290c44f1f2ed28`; its mirror `pt-2140cdd3a4a96456`). Row: none (scx right).
+
+### `round-beside-a-split-face-keeps-its-axis`
+
+**A round beside a face that is split in two, moved by itself with Offset Face, keeps its axis and leaves the faces it rolls on. Beside the same face whole it changes its radius.**
+
+- Input: a block 40 x 30 x 20, one top edge 40 long rounded 3, the top (or the front) split across the round. The round alone moved by 1 and by -1.
+- Truth: a split changes no point of the body, so the answer is that of the whole face: the round of 2 and of 4, 24000 - 40 (1 - pi / 4) r^2 = 23965.663706 and 23862.654825.
+- solidcore (pin e5dbdcde30, run): right beside the whole face; 23997.595063 and 23765.663706 beside the split one, called valid. With the split top moved too, 25150.125 for 25165.664. At pin 42939542c5 its own test `a_picked_blend_that_cannot_be_put_back_moves_as_a_face` still expects this of a hollow round of 10 beside a split step (read, not run).
+- scx: the pieces are one support; the round changes its radius and the split stays. Where the faces along the round are not the pieces of two supports it is refused by name.
+- Row: PF10106. Evidence: crates/scx-offset/tests/round_beside_split_lid.rs, tests/offset_picked_round.rs `a_picked_fillet_beside_a_split_step_changes_its_radius`.
 
 ### `wall-at-a-fold-s-corner-moved-loses-a-wedge`
 

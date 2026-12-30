@@ -729,3 +729,108 @@ fn a_round_beside_a_split_lid_on_a_short_grant_says_so() {
     }
     assert_eq!(on(all, true), Err(OffsetError::Stopped));
 }
+
+/// The answer does not depend on the order the lid was split in, on the order of the picks, nor on how
+/// the edge between two pieces is divided.
+#[test]
+fn how_the_lid_was_split_makes_no_difference() {
+    let at = [9.0, 23.0, 31.0];
+    let made = |order: [usize; 3]| {
+        order.iter().fold(whole(), |b, &k| {
+            let lid = pieces(&b, LID);
+            let s = Surface::Plane(Plane::new(frame(
+                [at[k], 3.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0],
+            )));
+            with_cx(|cx| split_faces(&b, &lid, &[Tool::Surface(&s)], cx))
+                .unwrap()
+                .body
+        })
+    };
+    let one = made([0, 1, 2]);
+    // the edge between two pieces in three
+    let mut draft = one.edit();
+    let lid = pieces(&one, LID);
+    let between = one
+        .edges()
+        .find(|e| e.fins().all(|n| lid.contains(&n.face)))
+        .unwrap()
+        .id();
+    draft.split_edge(between, 7.0).unwrap();
+    draft.split_edge(between, 4.0).unwrap();
+    let doc = Document::default();
+    let parted = draft.finish(&doc).map_err(|e| e.cause).unwrap().0;
+    assert_eq!(counts(&parted)[1], counts(&one)[1] + 2);
+    let mut bad = Vec::new();
+    for (what, b) in [
+        ("left to right", &one),
+        ("right to left", &made([2, 1, 0])),
+        ("middle first", &made([1, 2, 0])),
+        ("a divided edge", &parted),
+    ] {
+        for (of, want) in [
+            (&[(ROUND, 1.0)][..], left(0.0, 0.0, 2.0)),
+            (&[(ROUND, -1.0)], left(0.0, 0.0, 4.0)),
+            (&[(LID, 1.0)], left(1.0, 0.0, 3.0)),
+            (&[(LID, 1.0), (ROUND, 1.0)], left(1.0, 0.0, 2.0)),
+        ] {
+            let mut asks = asks(b, of);
+            bad.extend(built(&format!("{what}: {of:?}"), b, &asks, want, true));
+            asks.reverse();
+            bad.extend(built(
+                &format!("{what}, reversed: {of:?}"),
+                b,
+                &asks,
+                want,
+                true,
+            ));
+        }
+    }
+    none(&bad);
+}
+
+/// Three pieces at three heights a hair apart, each way round: which of them has which height, and so
+/// the lowest id, makes no difference. One hair of 1e-6 mm between the outermost and they are one
+/// support; two are over the limit of 1.25e-6, though each piece is within it of the next.
+#[test]
+fn pieces_at_three_heights_are_read_alike_whichever_is_first() {
+    let x = [1.0, 0.0, 0.0];
+    let b = split(&whole(), LID, [13.0, 0.0, 0.0], x);
+    let b = split(&b, LID, [26.0, 0.0, 0.0], x);
+    let (round, lid) = (face_at(&b, ROUND), pieces(&b, LID));
+    assert_eq!(lid.len(), 3);
+    let mut bad = Vec::new();
+    for (heights, one) in [
+        ([0.0, 1.0, 1.0], true),
+        ([1.0, 0.0, 1.0], true),
+        ([1.0, 1.0, 0.0], true),
+        ([0.0, 1.0, 2.0], false),
+        ([0.0, 2.0, 1.0], false),
+        ([1.0, 0.0, 2.0], false),
+        ([1.0, 2.0, 0.0], false),
+        ([2.0, 0.0, 1.0], false),
+        ([2.0, 1.0, 0.0], false),
+    ] {
+        let mut draft = b.edit();
+        for (&f, up) in lid.iter().zip(heights) {
+            let up = Affine::translation(Vec3::Z * (1e-6 * up));
+            let at = b.face(f).unwrap().surface().transformed(&up).unwrap().0;
+            draft.edit_face(f, |r| r.surface = at).unwrap();
+        }
+        let doc = Document::default();
+        let b = draft.finish(&doc).map_err(|e| e.cause).unwrap().0;
+        for d in [1.0, -1.0] {
+            let of = [(round, d)];
+            if !one {
+                bad.extend(refused(&format!("{heights:?} by {d}"), &b, &of, supports));
+                continue;
+            }
+            match offset(&b, &of, Proofs::Prove).map(|m| (counts(&m.body), vol(&m.body))) {
+                Ok((n, v)) if n == counts(&b) && rel(v, left(0.0, 0.0, 3.0 - d)) < 1e-7 => {}
+                got => bad.push(format!("{heights:?} by {d}: {got:?}")),
+            }
+        }
+    }
+    none(&bad);
+}
