@@ -291,6 +291,8 @@ A raise is an increase of an entity's accuracy after it was set. It is legitimat
    recorded, with a warning. A real healed import needs it: CTC-05 needs 2.05e-2 at a 1e-5
    resolution, a ratio of 2050. The ratio stays a validity limit for results of our own
    operations.
+   What an operation carries over from its input is not its own result: see "Old faults in an
+   edit's check" below.
 4. **It is recorded** as a `Raise { entity, before, after, cert }` in the body's import report, and
    in the `Record` when the body is written back.
 
@@ -305,6 +307,29 @@ input cannot be built within its budget). In particular:
   input accuracies it lies within, no accuracy was lost: there is no `AccuracyPastResolution`
   warning, and its basis is `Measured`, the containment test being the measurement. It is not
   `Stated`, which would claim an importer stated it.
+
+**Old faults in an edit's check** (PF12554, issue #3221, 12-30). The check of a step that is given
+the body before it (`check_edit`, `check_since`, `check_feature`) lists apart, as a warning
+(`Findings::carried`), what that body had already: a record past the ratio limit on an edge
+(`WideEdge`) or vertex (`WideVertex`), an edge whose record bridges its curve's end (`LooseEdge`), and
+a curve's shape (`CurveShape`). It is carried only where the step left the edge or vertex alone, or
+only trimmed the edge, and left it no wider:
+
+- an edge has the same curve over the same stretch or a part of it, between faces on the same
+  surfaces, and a record no wider. At an end the step made, the curve may stand off its vertex only
+  square to itself: the corner lies on the faces, and the curve is off them. A gap along the curve
+  past the zone and the vertex's own record is the step's, and never excused by the old record;
+- a vertex has the same point and a record no wider, and only such edges end at it;
+- a curve's shape fails the same test on the same stretch in the body before.
+
+All else stays a definite finding: a new fault, a wider one, a vertex the step made past its limit
+(also where it lies on a loose edge), an edge past the limit that the step fitted, or one it ran along,
+so that one of its faces is another. The gaps of a trimmed edge are searched again as every changed
+edge's are. `check` alone, without the body before, lists all of it as findings, as before.
+
+A Boolean measures each piece of an edge past the limit again. Where the piece is proved to need less
+than the limit, that is its record, and the old figure is gone: an edge that leaves its face over one
+stretch leaves no wide piece once the stretch is cut away. No record goes up by this.
 
 ## 7. Migration (JUDGED)
 

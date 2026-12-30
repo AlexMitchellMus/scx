@@ -3,6 +3,7 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod boss_pin_tangent;
+mod carried;
 mod check_budget;
 mod check_feature;
 mod check_record;

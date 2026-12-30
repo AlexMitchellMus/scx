@@ -770,19 +770,33 @@ fn constructed(e: Edge<'_>) -> bool {
 /// the record is a raise covering that gap, which a constructed edge may not make (09 §6).
 /// Two curve points per edge past the zone.
 fn bridged(e: Edge<'_>, zone: f64) -> bool {
+    [EdgeEnd::Start, EdgeEnd::End]
+        .into_iter()
+        .any(|end| end_bridged(e, end, zone))
+}
+
+/// One end of an edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EdgeEnd {
+    Start,
+    End,
+}
+
+/// [`bridged`] of the one end `end`.
+pub(crate) fn end_bridged(e: Edge<'_>, end: EdgeEnd, zone: f64) -> bool {
     let EdgeShape::Curve { curve, interval } = e.shape() else {
         return false;
     };
-    [(e.start(), interval.min()), (e.end(), interval.max())]
-        .into_iter()
-        .any(|(v, t)| {
-            let p = v.point();
-            let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
-            let reach = zone
-                + v.accuracy().map_or(0.0, |r| r.acc.length().mm())
-                + scx_num::certified::gamma(64) * size;
-            p.distance(curve.point(t)) > reach
-        })
+    let (v, t) = match end {
+        EdgeEnd::Start => (e.start(), interval.min()),
+        EdgeEnd::End => (e.end(), interval.max()),
+    };
+    let p = v.point();
+    let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let reach = zone
+        + v.accuracy().map_or(0.0, |r| r.acc.length().mm())
+        + scx_num::certified::gamma(64) * size;
+    p.distance(curve.point(t)) > reach
 }
 
 /// How a bracket stands against its allowance.
