@@ -566,6 +566,38 @@ fn many_targets_beside_many_datums_are_read() {
     assert!(!m.skipped.iter().any(|s| s.why == Unread::Limit));
 }
 
+/// A target and its zone say which feature it lies on: either alone is enough, and two that are not the
+/// same are named.
+#[test]
+fn a_target_and_its_zone_lie_on_one_feature() {
+    let text = plate();
+    let ids = target_ids(&text);
+    let all = read(&text);
+    let start = text.find("<DatumLabel>B<").unwrap();
+    let from = start + text[start..].find("<FeatureNominalIds").unwrap();
+    let from = from + text[from..].find("<Id>").unwrap() + "<Id>".len();
+    let of_b = &text[from..from + text[from..].find("</Id>").unwrap()];
+    let zone = "<FeatureZoneCurveLine ";
+    for (after, name) in [
+        ("<DatumTarget ", "FeatureNominalId"),
+        (zone, "SurfaceFeatureNominalId"),
+    ] {
+        let one = without(&text, after, name);
+        let m = read(&one);
+        assert_eq!(m.requirements, all.requirements, "{name}");
+        assert_eq!(m.skipped, []);
+        let own = format!("<{name}>{of_b}</{name}>");
+        let start = text.find(after).unwrap();
+        let at = start + text[start..].find(&format!("<{name}>")).unwrap();
+        let other = format!("{}{own}{}", &text[..at], &one[at..]);
+        let m = read(&other);
+        assert_eq!(targets(&m), ["2", "3", "4"], "{name}");
+        let named: Vec<_> = m.skipped.iter().map(|s| (s.id, &s.why)).collect();
+        let why = Unread::Undecided("FeatureNominalId");
+        assert_eq!(named, [(Some(ids[0]), &why)], "{name}");
+    }
+}
+
 /// A target's line across the plane it lies on is named, not turned into it.
 #[test]
 fn a_line_out_of_its_plane_is_named() {
