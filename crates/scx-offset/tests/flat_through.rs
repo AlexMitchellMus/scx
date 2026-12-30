@@ -450,15 +450,20 @@ fn no_offset_reports_more_work_than_its_limit() {
     // that is not: 17 to 67 units.
     // A wall whose box the way meets is asked by its own edges (row PF12182): 8 to 18 units, but for the
     // offset of the slot alone, which asks none.
+    // Both read what lies past the floor's walls (row PF9399): the faces beside each face once, a
+    // unit for a face, for a side of an edge and for each neighbour looked at. That is 90 for the
+    // floor's own level, 29 for picks that go along and 34 for rounds past the walls, 153, and
+    // 66, 21 and 22 for a pocket, 109.
+    // An offset looks its picks over first, a unit for each: 1.
     let pinned = [
-        ("slot past a bore", "offset", 870, 0),
-        ("slot past a bore", "move", 1209, 0),
-        ("pocket past a bore", "offset", 627, 2),
-        ("pocket past a bore", "move", 923, 0),
-        ("slot over a bore", "offset", 572, 0),
-        ("slot over a bore", "move", 740, 0),
-        ("slot", "offset", 643, 0),
-        ("slot", "move", 434, 0),
+        ("slot past a bore", "offset", 1024, 0),
+        ("slot past a bore", "move", 1362, 0),
+        ("pocket past a bore", "offset", 737, 2),
+        ("pocket past a bore", "move", 1032, 0),
+        ("slot over a bore", "offset", 726, 0),
+        ("slot over a bore", "move", 893, 0),
+        ("slot", "offset", 797, 0),
+        ("slot", "move", 587, 0),
     ];
     assert_eq!(costs, pinned);
 }

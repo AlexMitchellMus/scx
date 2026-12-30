@@ -2424,6 +2424,9 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // And the one for edges of a bar that may leave its wall: this body has none.
     let shared = end::corner::shared::of(&cut, &[id], &mut scan.cx(&doc), &mut unmetered).unwrap();
     assert!(shared.is_empty());
+    // And the one for a wider part of a post under it: a side of this face is not square to it.
+    let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
+    assert!(end.is_none());
     // And the one for a face beside it whose end it runs on past: it goes out of the stock.
     let asks = levels(&cut, &[id], request).unwrap();
     assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
@@ -2530,6 +2533,12 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     assert!(strip.is_none() && end.is_none() && recess.is_none());
     // And for a face beside it whose end it runs on past.
     let asks = levels(&cut, &[id], request).unwrap();
+    // And for a parallel face it comes flush with: its first wall leans, which ends that one.
+    assert!(
+        pull::past_flush(&cut, &asks, &mut scan.cx(&doc))
+            .unwrap()
+            .is_none()
+    );
     assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
     // And for its closing on the way, which its neighbours do not make it do.
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
