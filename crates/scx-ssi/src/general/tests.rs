@@ -408,6 +408,89 @@ fn the_answer_is_the_same_bits_every_run_and_under_any_budget_that_suffices() {
     }
 }
 
+#[test]
+fn kept_coincidence_bounds_separate_forms_placements_windows_and_tolerances() {
+    use super::pieces::{CellStore, SideId};
+    let [_, (plane, pe)] = nurbs_sphere_and_plane();
+    let net = Surface::Nurbs(Arc::new(plane.to_nurbs(&pe).unwrap()));
+    let high = Surface::Plane(Plane::new(frame(
+        [0.0, 0.0, 2.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    )));
+    let sub = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+    let mut store = CellStore::default();
+    let tol = 1.0e-5_f64;
+    for (field, id, shift, extent, band, count, flat) in [
+        (&plane, 1, 0, &pe, tol, 1, true),
+        (&plane, 1, 0, &pe, tol, 1, true),
+        (&high, 2, 0, &pe, tol, 2, false),
+        (&plane, 1, 0, &sub, tol, 3, true),
+        (&plane, 1, 0, &pe, tol.next_up(), 4, true),
+        (&plane, 1, 1, &pe, tol, 5, true),
+    ] {
+        let ids = [0, id].map(|at| SideId {
+            at,
+            frame: [shift; 3],
+        });
+        let mut budget = Budget::unlimited();
+        let form = super::Implicit::of(field).unwrap();
+        let routed = super::coincide::routed(
+            [&net, field],
+            extent,
+            &form,
+            band,
+            Some((&mut store, ids)),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        // Affine parameterizations need no shared-region trace, but
+        // their feet must be evaluated and charged even on a hull hit.
+        assert!(!routed);
+        assert_eq!(budget.used() > 0, flat);
+        assert_eq!(store.hulls.len(), count);
+    }
+}
+
+#[test]
+fn kept_coincidence_bounds_follow_the_net_and_preserve_the_cut() {
+    let [(n, ne), (p, pe)] = nurbs_sphere_and_plane();
+    let mut kept = super::KeptCells::new();
+    for [(x, xe), (y, ye)] in [[(&n, &ne), (&p, &pe)], [(&p, &pe), (&n, &ne)]] {
+        let mut plain = Budget::unlimited();
+        let want = intersect(x, xe, y, ye, acc(), res(), zone(), &mut plain, &Stop::new()).unwrap();
+        for (short, mut used) in [
+            (false, Budget::unlimited()),
+            (true, Budget::new(plain.used() - 1)),
+        ] {
+            let got = super::intersect_kept(
+                x,
+                xe,
+                y,
+                ye,
+                acc(),
+                res(),
+                zone(),
+                &mut kept,
+                &mut used,
+                &Stop::new(),
+            );
+            if short {
+                let mut cut = Budget::new(plain.used() - 1);
+                let refused = intersect(x, xe, y, ye, acc(), res(), zone(), &mut cut, &Stop::new())
+                    .unwrap_err();
+                assert_eq!(format!("{:?}", got.unwrap_err()), format!("{refused:?}"));
+                assert_eq!(used.used(), cut.used());
+            } else {
+                assert_eq!(used.used(), plain.used());
+                assert_eq!(format!("{:?}", got.unwrap()), format!("{want:?}"));
+            }
+            assert_eq!(kept.store.hulls.len(), 1);
+        }
+    }
+}
+
 /// The kept cells give the bits, the work and the cut of the cells worked out again (row
 /// PF3428), and so do the kept planes: each marched pair, also moved far off (into a local
 /// frame), asked with one store in both orders, against [`intersect`] each time.
