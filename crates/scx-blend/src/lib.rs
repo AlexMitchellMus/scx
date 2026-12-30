@@ -193,6 +193,7 @@ mod narrow_end;
 mod narrow_split;
 mod narrowing;
 mod nested;
+mod net_wall;
 mod off_judge;
 mod on_edge;
 mod one_face;

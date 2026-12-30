@@ -2660,8 +2660,9 @@ pub(crate) fn chain_faces(
     }
     #[cfg(test)]
     other_way::turn_every(&mut items);
-    let mut built = groups::shared(body, chain, &mut items, tol, fit, res, budget, stop)?;
-    let one_round = groups::rounds(body, chain, &mut items, &built, tol, res);
+    let at = (chain, plan.pinched());
+    let mut built = groups::shared(body, at, &mut items, tol, fit, res, budget, stop)?;
+    let one_round = groups::rounds(body, at, &mut items, &built, tol, res);
     for ((item, slot), group) in items.into_iter().zip(&mut built).zip(one_round) {
         let groups::Item {
             run,

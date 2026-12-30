@@ -3436,6 +3436,8 @@ struct Rest {
     end_at: Vec<crate::EndAt>,
     /// [`Reads::wall_foot`].
     wall_foot: crate::WallFoot,
+    /// The vertices a chain's faces end at ([`Reads::pinched`]).
+    pinched: Vec<VertexId>,
     /// Row `PF9585`: the ends where a rail runs on over a hollow edge past the end of the blend
     /// beside it ([`crate::past_first`]).
     past_firsts: BTreeMap<(EdgeId, VertexId), crate::past_first::PastFirst>,
@@ -3572,6 +3574,7 @@ impl Plan {
                 crate::EndStyle::AsBefore
             },
             opened: self.rest.opened.as_slice(),
+            pinched: self.rest.pinched.as_slice(),
             wall_foot: self.rest.wall_foot,
             end_at: self.rest.end_at.as_slice(),
         }
@@ -3593,6 +3596,11 @@ impl Plan {
     /// The pairs of the body's vertices whose new ones stay two ([`Reads::opened`]).
     pub(crate) fn opened(&self) -> &[[VertexId; 2]] {
         &self.rest.opened
+    }
+
+    /// The vertices a chain's faces end at ([`Reads::pinched`]).
+    pub(crate) fn pinched(&self) -> &[VertexId] {
+        &self.rest.pinched
     }
 
     /// Whether the blend of `e` is a chamfer. [`crate::BlendOptions::surface_extension`] is a round's
@@ -3971,6 +3979,9 @@ pub struct Reads<'a> {
     /// The pairs of vertices made of one by opening a line two rounds touch along
     /// ([`crate::BlendOptions`], row `PF10807`).
     pub opened: &'a [[VertexId; 2]],
+    /// The vertices at which a blend's faces end though its chain runs on
+    /// ([`crate::BlendOptions`]).
+    pub pinched: &'a [VertexId],
     /// What a blend does at the foot of a wall ([`crate::BlendOptions::wall_foot`]).
     pub wall_foot: crate::WallFoot,
     /// The ends where the opening widens that don't stop square under [`Reads::ends`]
@@ -3987,6 +3998,7 @@ impl From<Proofs> for Reads<'_> {
             listed: &[],
             ends: crate::EndStyle::AsBefore,
             opened: &[],
+            pinched: &[],
             wall_foot: crate::WallFoot::Stop,
             end_at: &[],
         }
@@ -4507,6 +4519,7 @@ fn plan_body(
         listed,
         ends: style,
         opened,
+        pinched,
         wall_foot,
         end_at: own_styles,
     } = reads;
@@ -6033,6 +6046,7 @@ fn plan_body(
         stops: earlier.stops,
         cut: earlier.cut.clone(),
         wall_foot,
+        pinched: pinched.to_vec(),
         past_firsts,
         rims: earlier.rims,
         ends_owed,
