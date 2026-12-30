@@ -6622,7 +6622,9 @@ pub(crate) fn past_box(
 
 /// `hits` of the edge `ed` of `side` with the face `fc`, each touch of a fitted edge where the surfaces
 /// place it ([`crate::fitted_touch`]), and the edge's parameters of those, in order. Two touches the
-/// surfaces place at one place are one: each came there over the one patch about it.
+/// surfaces place at one place are one: each came there over the one patch about it. Limit: that is the
+/// place in space. An edge that returns to a point visits it at two parameters, and nothing here proves
+/// those two visits are one event; two touches with no other placed between them are joined all the same.
 ///
 /// # Errors
 ///

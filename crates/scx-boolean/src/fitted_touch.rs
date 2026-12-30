@@ -16,6 +16,8 @@
 //! Walls with no such line in closed form are left as they are read: of two holes, a cylinder beside one
 //! stored as a net is such a pair.
 
+use std::cmp::Ordering;
+
 use scx_brep::{Edge, EdgeShape, Face};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -63,7 +65,8 @@ pub(crate) struct Placed {
 /// surfaces (see the module). `None` for an exact edge, where no wall of the edge touches `other` along a
 /// curve in closed form, and where that place is none of this touch's: off the edge, or with a place
 /// between the two farther than `reach` from `other`. Nor where both walls touch `other` and give two
-/// places: nothing here says which is meant. The touch then stays where it was found.
+/// places, or one touches it along lines as near that do: nothing here says which is meant. The touch then
+/// stays where it was found.
 ///
 /// Placed here or left, under either proof mode, the touch is a contact on a curved NURBS edge and the pieces
 /// of that edge owe [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot): a touch left where it was
@@ -98,18 +101,15 @@ pub(crate) fn placed(
     let from = curve.point(t);
     let mut found: Option<Placed> = None;
     for (own, third) in [(p, q), (q, p)] {
-        let Some(line) = touch_of(
+        let lines = touch_of(
             (ops, side, touched),
             own,
             other,
             (from, reach * NEAR),
             budget,
             stop,
-        )?
-        else {
-            continue;
-        };
-        let Some(at) = crossing((&line, from), (third, side), reach, budget, stop)? else {
+        )?;
+        let Some(at) = one_crossing((&lines, from), (third, side), reach, budget, stop)? else {
             continue;
         };
         let Some(foot) = edge_foot_by_span(ed, side, at, reach, budget, stop)? else {
@@ -193,7 +193,8 @@ pub(crate) fn one_patch(
 }
 
 /// The curve the faces `own` of `side` and `other` touch along, the nearest to `from` of several, as
-/// stage 4 reads the pair. `None` where two are as near at two places.
+/// stage 4 reads the pair, with those as near at the same place ([`nearest_ones`]). Empty where two are
+/// as near at two places.
 fn touch_of(
     (ops, side, touched): (Operands<'_>, Side, &Touched),
     own: Face<'_>,
@@ -201,13 +202,13 @@ fn touch_of(
     (from, apart): (Point3, f64),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Curve>, BooleanError> {
+) -> Result<Vec<Curve>, BooleanError> {
     // A face stage 2 does not hold is in no pair of stage 4's.
     let (Some(mine), Some(theirs)) = (
         touched.parts(side, own.id()),
         touched.parts(side.other(), other.id()),
     ) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let faces = match side {
         Side::A => [(own, mine), (other, theirs)],
@@ -215,10 +216,10 @@ fn touch_of(
     };
     let [(a, _), (b, _)] = faces;
     let (Some(ae), Some(be)) = (a.uv_box(), b.uv_box()) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     if !level([(own, side), (other, side.other())], from, budget, stop)? {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     pay(price([a.surface(), b.surface()]), budget, stop)?;
     pay(records([mine, theirs]), budget, stop)?;
@@ -231,7 +232,7 @@ fn touch_of(
         Rims::default(),
     )?;
     let Closed::Solved(Intersection::Pieces { curves, .. }) = met else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let mut feet: Vec<(f64, Point3, Curve)> = Vec::new();
     for IntersectionCurve { curve, contact, .. } in curves {
@@ -244,20 +245,40 @@ fn touch_of(
         let foot = curve.point(s);
         feet.push((foot.distance(from), foot, curve));
     }
-    Ok(only_nearest(feet, apart))
+    Ok(nearest_ones(feet, apart))
 }
 
-/// The curve with the least distance of `feet`, each a distance, its place and the curve. `None` where another
-/// is no more than `apart` farther at a place farther than that from it: the order they are read in
-/// says nothing of which is meant.
-fn only_nearest(feet: Vec<(f64, Point3, Curve)>, apart: f64) -> Option<Curve> {
-    let (d, foot) = feet
-        .iter()
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|x| (x.0, x.1))?;
-    let mut near = feet.into_iter().filter(|x| x.0 - d <= apart);
-    let (_, _, curve) = near.next()?;
-    near.all(|x| x.1.distance(foot) <= apart).then_some(curve)
+/// The curves of `feet`, each a distance, its place and the curve, that are no more than `apart` farther than
+/// the nearest: that one first. Empty where the places of these span more than `apart`: nothing says which is
+/// meant. Every one is held against the rest, so the order they are read in decides nothing.
+fn nearest_ones(mut feet: Vec<(f64, Point3, Curve)>, apart: f64) -> Vec<Curve> {
+    let key = |x: &(f64, Point3, Curve)| [x.0, x.1.x, x.1.y, x.1.z];
+    feet.sort_by(|a, b| {
+        let by = key(a).into_iter().zip(key(b)).map(|(a, b)| a.total_cmp(&b));
+        by.fold(Ordering::Equal, Ordering::then)
+    });
+    let Some(least) = feet.first().map(|x| x.0) else {
+        return Vec::new();
+    };
+    feet.retain(|x| x.0 - least <= apart);
+    if !within(feet.iter().map(|x| x.1), apart) {
+        return Vec::new();
+    }
+    feet.into_iter().map(|x| x.2).collect()
+}
+
+/// Whether `places` lie in a box whose diagonal is no more than `apart`: no two are farther from each other,
+/// whatever their order.
+fn within(places: impl Iterator<Item = Point3>, apart: f64) -> bool {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in places {
+        for ((lo, hi), x) in lo.iter_mut().zip(&mut hi).zip([p.x, p.y, p.z]) {
+            *lo = lo.min(x);
+            *hi = hi.max(x);
+        }
+    }
+    let [lo, hi] = [lo, hi].map(|[x, y, z]| Point3::new(x, y, z));
+    lo.distance(hi) <= apart
 }
 
 /// Whether two walls stand level at `p`, nearly enough to touch beside it ([`LEVEL`]). Where one has no
@@ -314,6 +335,27 @@ fn nearest(
         Err(CurveError::Stopped) => Err(BooleanError::Cancelled),
         Err(_) => Ok(None),
     }
+}
+
+/// Where `lines`, all as near to `from` at one place, cross the wall of `third` beside it. That place is off the
+/// wall by as much as the edge is, so lines that lean from each other there can cross it apart: `None` then,
+/// and where one of them does not cross it.
+fn one_crossing(
+    (lines, from): (&[Curve], Point3),
+    (third, side): (Face<'_>, Side),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, BooleanError> {
+    let mut places = Vec::with_capacity(lines.len());
+    for line in lines {
+        let Some(at) = crossing((line, from), (third, side), reach, budget, stop)? else {
+            return Ok(None);
+        };
+        places.push(at);
+    }
+    let one = within(places.iter().copied(), reach * NEAR);
+    Ok(places.first().copied().filter(|_| one))
 }
 
 /// Where `line` crosses the wall of `third`, beside `from`.

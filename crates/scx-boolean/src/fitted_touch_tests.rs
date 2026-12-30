@@ -333,25 +333,88 @@ fn a_touch_is_not_placed_on_the_end_of_a_sheet() {
     assert_eq!(placed_from(&post, &sheet(30.0), &start).1, 1);
 }
 
-/// Of two lines the nearer one is taken. Two as near at two places are none, in either order; two that
-/// meet at the place are one.
-#[test]
-fn two_lines_as_near_are_no_answer() {
-    let line = |x: f64, y: f64| {
-        let from = Point3::new(x, 0.0, 0.0);
-        let to = Point3::new(x, y, 1.0);
-        let line = Curve::Line(scx_curve::Line::through(from, to).unwrap());
-        (x.abs(), from, line)
-    };
-    let of = |feet: [(f64, Point3, Curve); 2]| {
-        let c = only_nearest(feet.to_vec(), 1e-9);
-        c.map(|c| c.point(0.0).x)
-    };
-    for y in [0.0, 1.0] {
-        assert_eq!(of([line(1e-6, y), line(-1e-6, 0.0)]), None);
-        assert_eq!(of([line(-1e-6, 0.0), line(1e-6, y)]), None);
-        assert_eq!(of([line(2e-6, y), line(-1e-6, 0.0)]), Some(-1e-6));
-        assert_eq!(of([line(-1e-6, 0.0), line(2e-6, y)]), Some(-1e-6));
-        assert_eq!(of([line(1e-6, y), line(1e-6, 0.0)]), Some(1e-6));
+/// `of` in each order.
+fn orders<const N: usize>(of: [[f64; 6]; N]) -> Vec<Vec<[f64; 6]>> {
+    let mut all = vec![Vec::new()];
+    for x in of {
+        let put = |o: &Vec<_>| {
+            let at = |i| {
+                let mut o = o.clone();
+                o.insert(i, x);
+                o
+            };
+            (0..=o.len()).map(at).collect::<Vec<_>>()
+        };
+        all = all.iter().flat_map(put).collect();
     }
+    all
+}
+
+/// The line through the first three numbers in the direction of the others.
+fn line([x, y, z, a, b, c]: [f64; 6]) -> Curve {
+    let from = Point3::new(x, y, z);
+    Curve::Line(scx_curve::Line::through(from, from + Vec3::new(a, b, c)).unwrap())
+}
+
+/// What [`nearest_ones`] keeps of `lines` from the origin, in each order: how many, and the first one's x.
+fn kept<const N: usize>(lines: [[f64; 6]; N]) -> Vec<Option<(usize, f64)>> {
+    let of = |lines: Vec<[f64; 6]>| {
+        let feet = lines.into_iter().map(|l| {
+            let foot = Point3::new(l[0], l[1], l[2]);
+            (foot.distance(Point3::ORIGIN), foot, line(l))
+        });
+        let kept = nearest_ones(feet.collect(), 1e-9);
+        kept.first().map(|c| (kept.len(), c.point(0.0).x))
+    };
+    orders(lines).into_iter().map(of).collect()
+}
+
+/// Of several lines the nearest is taken, with those as near at its place. Two as near at two places are
+/// none. No order changes the answer: not where the odd one is farther by less than counts either.
+#[test]
+fn lines_as_near_are_no_answer_in_any_order() {
+    let up = |x: f64| [x, 0.0, 0.0, 0.0, 0.0, 1.0];
+    let leaning = |x: f64| [x, 0.0, 0.0, 0.0, 1.0, 1.0];
+    let three = |x: f64| [up(x), up(-1e-6), leaning(-1e-6)];
+    assert_eq!(kept(three(1e-6)), [None; 6]);
+    assert_eq!(kept(three(1.0005e-6)), [None; 6]);
+    assert_eq!(kept(three(1.002e-6)), [Some((2, -1e-6)); 6]);
+    assert_eq!(kept([up(1.0005e-6), up(-1e-6)]), [None; 2]);
+    assert_eq!(kept([up(2e-6), up(-1e-6)]), [Some((1, -1e-6)); 2]);
+    // Each no farther than counts from the middle one, and the outer two farther from each other.
+    let row = [-8e-10, 0.0, 8e-10].map(|y| [1e-6, y, 0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(kept(row), [None; 6]);
+    assert_eq!(kept([row[0], row[1]]), [Some((2, 1e-6)); 2]);
+}
+
+/// Lines through one place that is off the edge's other wall cross that wall apart if they lean from each
+/// other: no answer, in any order. On the wall, or with no lean that counts, they cross it at one place.
+#[test]
+fn lines_through_one_place_are_asked_where_they_cross() {
+    let post = holed();
+    let round =
+        |f: &Face<'_>| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 10.0);
+    let third = post.faces().find(round).unwrap();
+    let ask = |y: f64, leans: [f64; 3]| -> Vec<Option<Point3>> {
+        let from = Point3::new(0.0, y, 30.0);
+        let of = |lines: Vec<[f64; 6]>| {
+            let lines: Vec<_> = lines.into_iter().map(line).collect();
+            let free = &mut Budget::unlimited();
+            let at = one_crossing((&lines, from), (third, Side::A), 1e-5, free, &Stop::new());
+            at.unwrap()
+        };
+        let lines = leans.map(|z| [0.0, y, 30.0, 0.0, 1.0, z]);
+        orders(lines).into_iter().map(of).collect()
+    };
+    let near = |all: Vec<Option<Point3>>| {
+        let on = Point3::new(0.0, 20.0, 30.0);
+        assert_eq!(all.len(), 6);
+        assert!(
+            all.iter().all(|x| x.unwrap().distance(on) <= 1e-9),
+            "{all:?}"
+        );
+    };
+    assert_eq!(ask(20.0 - 5e-6, [0.0, 0.0, 1.0]), [None; 6]);
+    near(ask(20.0 - 5e-6, [0.0, 0.0, 1e-5]));
+    near(ask(20.0, [0.0, 0.0, 1.0]));
 }
