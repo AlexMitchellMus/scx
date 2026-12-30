@@ -48,7 +48,7 @@ use scx_planar::CurveRegion;
 
 use crate::assemble::Assembled;
 use crate::curves::near;
-use crate::geom::bounded::Drawn;
+use crate::geom::bounded::{Drawn, Refined};
 use crate::geom::{default_ref, frame, point, vec};
 use crate::import::{BuildError, Note, SourceSolid};
 use crate::units::Resolved;
@@ -478,11 +478,13 @@ fn made(
             cx.metered(work, |cx| primitive(of, cx))
         }
         Plan::Extruded(area, by) => {
-            let (region, _) = area.region(ex, context, cx, work)?;
+            let (region, pieces) = area.region(ex, context, cx, work)?;
+            notes.extend(Refined::notes(node, pieces.iter().map(|d| &d.written)));
             cx.metered(work, |cx| extruded(&region, &area.frame, by, cx))
         }
         Plan::Revolved(area, angle, written) => {
             let (region, pieces) = area.region(ex, context, cx, work)?;
+            notes.extend(Refined::notes(node, pieces.iter().map(|d| &d.written)));
             let reach = Area::reach(&region, cx.stop, work)?;
             let off = area.off_plane(reach);
             if off.is_nan() || off > near(context) {
