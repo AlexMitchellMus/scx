@@ -38,7 +38,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, NoItems, Report};
+use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, Origin, Vertex, VertexId};
 use scx_curve::Curve;
 use scx_local::{LocalError, TouchSide};
@@ -49,7 +49,7 @@ use scx_num::vector3d::Point3;
 
 use crate::error::PlanError;
 use crate::plan::{Bend, BlendAsk, Character};
-use crate::{Blended, InsertError};
+use crate::{Blended, InsertError, NoItems};
 
 /// The body with its asked edges' ends split by their fans, what that changed, and the
 /// points split.
@@ -571,76 +571,20 @@ pub(crate) fn join(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use scx_brep::op::{Done, PlainCx, Report, WarningKind};
-    use scx_brep::{Document, Entity, compound};
-    use scx_num::frame::Frame;
-    use scx_num::units::Length;
-    use scx_num::vector3d::Vec3;
-    use scx_testkit::bodies::made;
-
-    use super::*;
-
-    /// Two unit blocks 0.016 apart, a corner of the second moved half way to the first's and
-    /// said to reach its edges: joined there after a blend, the corner kept reaches further than
-    /// it did. That, and the work it took, is in the blend's report.
-    #[test]
-    fn what_a_join_raises_is_in_the_blends_report() {
-        let doc = Document::default();
-        let cube = |x: f64, y: f64| {
-            let (z, x_axis) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
-            let at = Frame::new(Point3::new(x, y, y), z, x_axis).unwrap();
-            made::block(&at, [Length::from_mm(1.0); 3], &doc)
-                .unwrap()
-                .body
-        };
-        let body = compound(&[&cube(0.0, 0.0), &cube(1.016, 1.0)], &doc)
-            .unwrap()
-            .0;
-        let corner = |x: f64| {
-            let p = Point3::new(x, 1.0, 1.0);
-            let mut near = body.vertices().filter(|v| v.point().distance(p) < 1e-9);
-            near.next().unwrap().id()
-        };
-        let (kept, moved) = (corner(1.0), corner(1.016));
-        let mut draft = body.edit();
-        let v = draft.vertex_mut(moved).unwrap();
-        v.point = Point3::new(1.008, 1.0, 1.0);
-        v.accuracy = Recorded::measured(Length::from_mm(0.01)).map(Arc::new);
-        let body = draft.finish(&doc).unwrap().0;
-
-        let done = Done::new(body, Changes::default(), Report::empty(7));
-        let blended = Blended::new(done, Vec::new(), Vec::new());
-        let mut own = PlainCx::new();
-        let at = [Point3::new(1.0, 1.0, 1.0)];
-        let out = join(Changes::default(), &at, blended, &mut own.cx(&doc)).unwrap();
-        assert_eq!(out.done.body.vertices().count(), 15);
-        let report = &out.done.report;
-        let raised: Vec<Entity> = report.raised.iter().map(|r| r.entity).collect();
-        assert_eq!(raised, [Entity::Vertex(kept)]);
-        let said = |w: &&scx_brep::op::Warning| w.kind == WarningKind::AccuracyRaised;
-        assert_eq!(report.warnings.iter().filter(said).count(), 1);
-        assert!(own.charged() > 0);
-        assert_eq!(report.work, 7 + own.charged());
-    }
-}
-
-#[cfg(test)]
-mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use std::sync::Arc;
 
     use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::Document;
-    use scx_brep::op::PlainCx;
+    use scx_brep::op::{PlainCx, WarningKind};
+    use scx_brep::{Document, Entity, compound};
     use scx_curve::Line;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_surface::blend::Section;
+    use scx_testkit::bodies::made;
 
     use super::*;
 
@@ -779,5 +723,49 @@ mod tests {
             let got = touching(&body, asks, &mut Budget::unlimited(), &stop);
             assert!(matches!(got, Err(InsertError::Stopped)));
         }
+    }
+
+    /// Two unit blocks 0.016 apart, a corner of the second moved half way to the first's and
+    /// said to reach its edges: joined there after a blend, the corner kept reaches further than
+    /// it did. That, and the work it took, is in the blend's report.
+    #[test]
+    fn what_a_join_raises_is_in_the_blends_report() {
+        let doc = Document::default();
+        let cube = |x: f64, y: f64| {
+            let (z, x_axis) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            let at = Frame::new(Point3::new(x, y, y), z, x_axis).unwrap();
+            made::block(&at, [Length::from_mm(1.0); 3], &doc)
+                .unwrap()
+                .body
+        };
+        let body = compound(&[&cube(0.0, 0.0), &cube(1.016, 1.0)], &doc)
+            .unwrap()
+            .0;
+        let corner = |x: f64| {
+            let p = Point3::new(x, 1.0, 1.0);
+            let mut near = body.vertices().filter(|v| v.point().distance(p) < 1e-9);
+            near.next().unwrap().id()
+        };
+        let (kept, moved) = (corner(1.0), corner(1.016));
+        let mut draft = body.edit();
+        let v = draft.vertex_mut(moved).unwrap();
+        v.point = Point3::new(1.008, 1.0, 1.0);
+        v.accuracy = Recorded::measured(Length::from_mm(0.01)).map(Arc::new);
+        let body = draft.finish(&doc).unwrap().0;
+
+        let done = Done::new(body, Changes::default(), Report::empty(7));
+        let blended = Blended::new(done, Vec::new(), Vec::new());
+        let mut own = PlainCx::new();
+        let at = [Point3::new(1.0, 1.0, 1.0)];
+        let about = (Changes::default(), at.to_vec(), Vec::new());
+        let out = join(about, blended, &mut own.cx(&doc)).unwrap();
+        assert_eq!(out.done.body.vertices().count(), 15);
+        let report = &out.done.report;
+        let raised: Vec<Entity> = report.raised.iter().map(|r| r.entity).collect();
+        assert_eq!(raised, [Entity::Vertex(kept)]);
+        let said = |w: &&scx_brep::op::Warning| w.kind == WarningKind::AccuracyRaised;
+        assert_eq!(report.warnings.iter().filter(said).count(), 1);
+        assert!(own.charged() > 0);
+        assert_eq!(report.work, 7 + own.charged());
     }
 }

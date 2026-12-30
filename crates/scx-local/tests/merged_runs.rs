@@ -11,7 +11,7 @@ use core::f64::consts::TAU;
 
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Changes, CrossingRun, FaceId, VertexId};
-use scx_local::{LocalError, delete_faces, draft_faces};
+use scx_local::{DraftAngle, LocalError, delete_faces, draft_faces};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -135,7 +135,7 @@ fn a_draft_to_a_point_reads_the_tips_runs_once() {
         .collect();
     let base = Plane::new(Frame::WORLD);
     let cone = |b: &Brep, p: &mut PlainCx| {
-        let slope = fmath::atan(0.5);
+        let slope = DraftAngle::FromPull(fmath::atan(0.5));
         let done = draft_faces(b, &walls, &base, UnitVec3::Z, slope, &mut p.cx(&doc()))?;
         Ok((done.body, done.changes))
     };
