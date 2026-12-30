@@ -180121,3 +180121,12 @@ A plate with two round bosses that touch along an upright line, shelled with its
 - **The pin** builds all of them: it works by tolerance and gives one point there.
 - sampled: none. retries: none. slow-downs: three feet for a run it answers, for each patch that read it.
 - Tests: scx-surface `edge_from_side.rs`, scx-make `loft_mirror_joins.rs`.
+
+## #932 as built (2026-12-30): a scan of several devices and clouds is written as one
+
+- `write::Scan` has `more_scanners` and `more_clouds` beside its own cloud and its `scanner`. A `write::Cloud` has a name, points and the three optional channels. All go, in the order given, into the two sets of one `SCAN_3D_MODEL`. With both lists empty the file is as before.
+- A scan of several clouds needs a device, since the schema wants one in `scanner_info`. Without, it is refused (`ScanCause::NoScanner`) and not written as several scans.
+- Both limits, the reader's on points and the caller's on entries, count every cloud. A fault in one of the other clouds is `WriteError::ScanCloud`, with the scan's index and the cloud's. The uncertainty of any device is the scan's fault, as before.
+- A write to several files copies all of it. The stop is heard before each dataset and in each block of samples of every cloud.
+- **Left:** a `POINT_CLOUD_SUPERDATASET` is read as its parts, so a caller writes these as clouds of the scan.
+- Tests: scx-step `tests/write/scans.rs`, `write/scan.rs`. sampled: none. retries: none. slow-downs: none.
