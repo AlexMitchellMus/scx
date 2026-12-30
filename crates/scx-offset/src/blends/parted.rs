@@ -354,9 +354,9 @@ pub(super) fn put(
 ///
 /// The replacement turns a new surface to face as the old one did. For two of one kind their senses
 /// tell it. For a net and a cylinder it is read at the foot of an old corner, which lies on the far
-/// side of the new round where the round is carried about its radius or more: a lid raised by 3 over a
-/// round of 3 took the other three quarters of the circle away, 26391.770 for 27522.743, clean. In its
-/// own place the foot is the corner itself.
+/// side of the new round where the round is carried about its radius or more: a lid and a front moved out
+/// by 3 with a round of 3 took the other three quarters of the circle away, 29151.770 for 30282.743,
+/// clean. In its own place the foot is the corner itself.
 ///
 /// perf: a replacement of its own for each move with such a round.
 fn as_cylinders(

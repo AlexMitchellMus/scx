@@ -840,8 +840,8 @@ fn pieces_at_three_heights_are_read_alike_whichever_is_first() {
 }
 
 /// A round stored as a net, carried by its radius and more as the lid rises: beside the lid whole or in
-/// pieces it stays the quarter round it was. Raised by 3 it was the other three quarters of its circle,
-/// 26391.770 for 27522.743, clean.
+/// pieces it stays the quarter round it was. With the lid and the wall out by 3 it was the other three
+/// quarters of its circle, 29151.770 for 30282.743, clean.
 #[test]
 fn a_net_round_carried_past_its_own_radius_stays_a_quarter_round() {
     let mut bad = Vec::new();
