@@ -963,12 +963,97 @@ fn an_extension_stops_at_a_sheets_free_edge_or_join() {
         LawError::Refused(LawRefusal::Missed)
     );
 
-    // Neither the outline of a sheet lying on the reach nor a rim covering
-    // just part of its width parts the reach.
-    let on = flat(Point3::ORIGIN, z, x, &rect(45.0, 55.0, -5.0, 25.0));
+    // A rim covering just part of its width doesn't part the reach.
     let part = flat(p(50.0, 0.0, 0.0), x, y, &rect(5.0, 15.0, 0.0, 15.0));
-    assert!(matches!(cut(&on), Stopped::Clear { .. }));
     assert!(matches!(cut(&part), Stopped::Clear { .. }));
+}
+
+/// The same sheet run on, natural and as a law strip, up to sheets that meet its plane along
+/// their edges in other ways. It ends at the first edge across its whole width; an edge that
+/// doesn't part it leaves the answer to the wall behind it, which is met by a section.
+#[test]
+fn an_extension_ends_at_the_first_sheet_edge_across_it() {
+    use scx_boolean::stop::{Reach, Start, Stop as Stopped, stop_at_bodies};
+    use scx_check::{Class, Scope, check};
+    use scx_local::extend_sheet_to_cut;
+    use scx_stitch::{Want, stitch};
+
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let rect = |a, b, c, d| [(a, c), (b, c), (b, d), (a, d)];
+    let s = flat(Point3::ORIGIN, z, x, &rect(0.0, 40.0, 0.0, 20.0));
+    let end = [edge_at(&s, p(40.0, 10.0, 0.0))];
+    let long = with_cx(|cx| {
+        let (by, how) = (mm(20.0), Continuation::Natural);
+        extend_sheet_to_cut(&s, &end, by, how, Measure::AtMiddle, cx)
+    })
+    .unwrap()
+    .body;
+    let start = Start {
+        edges: &[edge_at(&long, p(0.0, 10.0, 0.0))],
+        along: x,
+    };
+    let ends = |name: &str, tool: &Brep, area: f64| {
+        let reach = Reach::Extension { original: &s };
+        let cut = with_cx(|cx| stop_at_bodies(&long, start, reach, &[tool], cx));
+        let Ok(Stopped::Stopped(done)) = cut else {
+            panic!("{name}: {cut:?}")
+        };
+        for out in [done.body, up_to_body(&s, &end, 0.0, tool).expect(name)] {
+            let found = with_cx(|cx| check(&out, cx, Scope::Full)).unwrap();
+            assert!(found.is_clean() && found.class == Class::Sheet, "{name}");
+            assert!(rel(area_of(&out), area) < 1e-9, "{name}: {}", area_of(&out));
+        }
+    };
+    let wall = |at: f64, lo, hi| flat(p(at, 0.0, 0.0), x, y, &rect(-5.0, 25.0, lo, hi));
+    let floor = |a, b| flat(Point3::ORIGIN, z, x, &rect(a, b, -5.0, 25.0));
+    let sewn = |a: &Brep, b: &Brep| {
+        let done = with_cx(|cx| stitch(&[a, b], Want::Sheets, cx))
+            .unwrap()
+            .done;
+        assert_eq!(done.body.edges().filter(|e| e.fins().len() == 2).count(), 1);
+        done.body
+    };
+
+    // An angle: its upright stands at 50, its floor runs on behind that, or before it.
+    ends(
+        "floor behind",
+        &sewn(&wall(50.0, 0.0, 15.0), &floor(50.0, 70.0)),
+        1000.0,
+    );
+    ends(
+        "floor before",
+        &sewn(&wall(50.0, 0.0, 15.0), &floor(45.0, 50.0)),
+        900.0,
+    );
+    ends("floor alone", &floor(45.0, 55.0), 900.0);
+
+    // Edges that don't part the extension, and a wall it runs into at 55.
+    let far = wall(55.0, -15.0, 15.0);
+    let with_far = |near: &Brep| {
+        let mut both = far.edit();
+        both.append(near).unwrap();
+        both.finish(&Document::default()).unwrap().0
+    };
+    let narrow = |at: f64, lo, hi| flat(p(at, 0.0, 0.0), x, y, &rect(lo, hi, 0.0, 9.0));
+    ends(
+        "part of the width",
+        &with_far(&narrow(45.0, 5.0, 15.0)),
+        1100.0,
+    );
+    ends(
+        "on the sheet itself",
+        &with_far(&narrow(20.0, -5.0, 25.0)),
+        1100.0,
+    );
+    let side = flat(
+        p(0.0, 20.0, 0.0),
+        y,
+        Vec3::new(0.0, 0.0, 1.0),
+        &rect(0.0, 9.0, 42.0, 52.0),
+    );
+    ends("along the side", &with_far(&side), 1100.0);
 }
 
 /// The solid `a` and the sheet `b` in one body, not united.

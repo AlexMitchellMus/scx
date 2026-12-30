@@ -290,10 +290,57 @@ fn stopped_at(
     }
     let units = u64::try_from(bodies.len() + start.edges.len()).unwrap_or(u64::MAX);
     budget.charge(units).map_err(spent(Phase::Params))?;
+    let mut by = |lines| {
+        stopped_by(
+            walls,
+            (start.edges, along),
+            reach,
+            bodies,
+            lines,
+            budget,
+            cx,
+        )
+    };
+    match reach {
+        Reach::Walls => by(Lines::Sections),
+        Reach::Extension { .. } => sections_if_refused(by),
+    }
+}
 
+/// What `by` finds with the edges of sheets counted. An edge that lies on the extension without
+/// parting it (the rim of a tube standing on it, or an edge on the original itself) stops
+/// nothing, but it refuses the cut: then the sections alone decide, also that nothing stops the
+/// extension. Where they refuse it too, and for any other refusal, the first one stands: an
+/// imprint that fails doesn't say whether an edge would have parted the extension.
+fn sections_if_refused(mut by: impl FnMut(Lines) -> Result<Stop, Error>) -> Result<Stop, Error> {
+    let ends = |e: &Error| matches!(e.cause, StopCause::Exhausted | StopCause::Cancelled);
+    match by(Lines::Extension) {
+        Err(first)
+            if matches!(
+                first.cause,
+                StopCause::PartialShadow(_) | StopCause::CutsOriginal { .. }
+            ) =>
+        {
+            by(Lines::Sections).map_err(|second| if ends(&second) { second } else { first })
+        }
+        found => found,
+    }
+}
+
+/// [`stopped_at`] by the `lines` the bodies write, from the edges `starts` along the unit-sized
+/// `along`.
+fn stopped_by(
+    walls: &Brep,
+    (starts, along): (&[EdgeId], Vec3<f64>),
+    reach: Reach<'_>,
+    bodies: &[&Brep],
+    lines: Lines,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Stop, Error> {
     if let Reach::Extension { original } = reach {
         for (k, body) in bodies.iter().enumerate() {
-            let (done, _) = imprint_telling(original, body, Lines::Extension, budget, cx)
+            let (done, _) = imprint_telling(original, body, lines, budget, cx)
                 .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: k, cause }))?;
             if done
                 .changes
@@ -307,10 +354,6 @@ fn stopped_at(
         }
     }
 
-    let lines = match reach {
-        Reach::Walls => Lines::Sections,
-        Reach::Extension { .. } => Lines::Extension,
-    };
     // One imprint per body, chained; `changes` stays against `walls`.
     let mut cur = walls.clone();
     let mut changes: Option<Changes> = None;
@@ -362,7 +405,7 @@ fn stopped_at(
             .origins(e)
             .is_none_or(|o| o.as_slice().iter().any(|x| matches!(x, Origin::Edge(_))))
     };
-    let starts: BTreeSet<EdgeId> = start.edges.iter().copied().collect();
+    let starts: BTreeSet<EdgeId> = starts.iter().copied().collect();
     let is_start = |e: EdgeId| {
         starts.contains(&e)
             || changes.edges.origins(e).is_some_and(|o| {
@@ -593,11 +636,13 @@ pub fn stop_extension(
     cx: &mut Cx<'_>,
 ) -> Result<Stop, Error> {
     cx.own_budget(|budget, cx| {
-        stop_extension_on(long, original, seeds, far, along, body, budget, cx)
+        sections_if_refused(|lines| {
+            stop_extension_on(long, original, seeds, far, along, body, lines, budget, cx)
+        })
     })
 }
 
-/// [`stop_extension`] on `budget`.
+/// [`stop_extension`] by the `lines` the body writes, on `budget`.
 #[allow(clippy::too_many_arguments)] // the public call's, and its budget
 fn stop_extension_on(
     long: &Brep,
@@ -606,6 +651,7 @@ fn stop_extension_on(
     far: &[EdgeId],
     along: Option<Vec3<f64>>,
     body: &Brep,
+    lines: Lines,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Stop, Error> {
@@ -622,7 +668,7 @@ fn stop_extension_on(
     let mark = cx.scratch.owed_mark();
     let units = u64::try_from(1 + seeds.len()).unwrap_or(u64::MAX);
     budget.charge(units).map_err(spent(Phase::Params))?;
-    let (first, _) = imprint_telling(original, body, Lines::Extension, budget, cx)
+    let (first, _) = imprint_telling(original, body, lines, budget, cx)
         .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
     if first
         .changes
@@ -639,7 +685,7 @@ fn stop_extension_on(
         changes,
         kept,
         dropped,
-    }) = imprinted_kept(long, body, seeds, budget, cx)?
+    }) = imprinted_kept(long, body, seeds, lines, budget, cx)?
     else {
         return Ok(Stop::Clear {
             work: budget.used(),
@@ -1430,10 +1476,11 @@ fn imprinted_kept(
     long: &Brep,
     body: &Brep,
     seeds: &[FaceId],
+    lines: Lines,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Imprinted>, Error> {
-    let (done, dropped) = imprint_telling(long, body, Lines::Extension, budget, cx)
+    let (done, dropped) = imprint_telling(long, body, lines, budget, cx)
         .map_err(|cause| fail(Phase::Imprint, StopCause::Imprint { body: 0, cause }))?;
     if done.changes.is_empty() {
         return Ok(None);

@@ -10,11 +10,11 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceSide, RegionId, ShellId, VertexId};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 
 use crate::boolean::{NoItems, interfere};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
-use crate::faceface::face_face;
+use crate::faceface::{FaceFace, Lying, face_face};
 use crate::geom::{Operands, Side};
 use crate::imprint::{Dangling, Imprint as Stage5, imprint as stage5};
 
@@ -132,25 +132,16 @@ fn imprinted_on(
     let mut found = interfere(ops, budget, cx.stop)?;
     let mut ff = face_face(ops, &mut found, budget, cx.stop)?;
     if lines != Lines::Outlines {
-        // Stage 4 records a sheet standing on the extension by its rim or a join
-        // as a lying edge, without a section. Keep those stretches, excluding the
-        // outlines of faces that lie on the extension and the edges of solids.
+        // Stage 4 records a sheet that meets the extension along its rim or a join as a
+        // lying edge, without a section. An extension keeps those stretches, whether the
+        // sheet stands on it there or lies in it; the edges of solids are left out.
         // A run along a target edge cuts no face and always stays.
-        let stops = |l: &crate::faceface::Lying| {
-            let Some(edge) = ops.b.edge(l.edge) else {
-                return false;
-            };
-            edge.fins().len() > 0
-                && edge.uses().all(|u| {
-                    let f = u.face();
-                    let solid = |side| f.shell(side).region().is_solid();
-                    !FaceSide::BOTH.into_iter().any(solid)
-                        && !ff.coincident.iter().any(|c| c.faces == [l.face, f.id()])
-                })
+        let kept = match lines {
+            Lines::Extension => of_sheets(ops, &ff, budget, cx.stop)?,
+            _ => BTreeSet::new(),
         };
-        ff.lying.retain(|l| {
-            l.side != Side::B || l.along.is_some() || (lines == Lines::Extension && stops(l))
-        });
+        ff.lying
+            .retain(|l| l.side != Side::B || l.along.is_some() || kept.contains(&l.edge));
     }
     let m = stage5(
         ops,
@@ -166,6 +157,35 @@ fn imprinted_on(
     let mut done = finish_target(m, cx, budget)?;
     done.changes = drawn.since(done.changes, &done.body);
     Ok((done, dropped))
+}
+
+/// The edges of the tool's sheets that lie inside a face of the target, none of a solid's.
+/// A unit is paid for each such edge and each of its uses.
+fn of_sheets(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<EdgeId>, BooleanError> {
+    let mut out = BTreeSet::new();
+    let inside = |l: &&Lying| l.side == Side::B && l.along.is_none();
+    for l in ff.lying.iter().filter(inside) {
+        stop.check()?;
+        budget.charge(1)?;
+        let Some(edge) = ops.b.edge(l.edge) else {
+            continue;
+        };
+        let mut sheet = edge.fins().len() > 0;
+        for u in edge.uses() {
+            budget.charge(1)?;
+            let solid = |side| u.face().shell(side).region().is_solid();
+            sheet &= !FaceSide::BOTH.into_iter().any(solid);
+        }
+        if sheet {
+            out.insert(l.edge);
+        }
+    }
+    Ok(out)
 }
 
 /// Leaves the target's part of the stage-5 draft: the tool's faces go, then what only they
