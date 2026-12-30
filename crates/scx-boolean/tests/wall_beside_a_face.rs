@@ -8,7 +8,7 @@
 //! the block's height, and `9e-6 - 4e-6` of the wall's strip before it, which is under the resolution.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
@@ -141,50 +141,47 @@ fn a_wall_that_bends_through_a_face_past_a_strip_beside_it_is_cut_there() {
     }
 }
 
-/// The same wall 1.1e-5 in at `y = 6`, its net cut there (`cut` 3): the seam lies along the block's face
-/// inside the slit of up to 7e-6 between the two, and the union would touch itself along it. That is
-/// refused by name; a cut and a common part keep one of the two faces there, and are built.
+/// The same wall 1.1e-5 in at `y = 6`, its net cut there (`cut` 3) or elsewhere: the seam then lies along the
+/// block's face inside the gap of up to 7e-6 between the two, where nothing touches. The body is the same
+/// wherever the net is cut: the union is not parted along the seam, and holds together with no face
+/// crossing another.
 #[test]
-fn a_union_pinched_along_the_walls_seam_inside_a_slit_is_refused_by_name() {
+fn a_seam_inside_the_gap_beside_a_face_is_no_contact() {
     let e = -1.1e-5;
     let doc = Document::default();
-    let (wall, block) = (column(&wall(e), 3, doc), block(doc));
+    let (block, held) = (block(doc), held(e));
     let near = 3.0 * SIZE[2] * 1e-5;
-    let whole = volume(&wall);
-    for proofs in [Proofs::Prove, Proofs::Sample] {
-        let settings = Settings::new().with_proofs(proofs);
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let union = boolean(&wall, &block, BooleanOp::Union, &mut cx);
-        assert!(
-            matches!(
-                union,
-                Err(BooleanError::Refused(
-                    BooleanRefusal::ThinnerThanResolution { .. }
-                ))
-            ),
-            "{proofs:?}: {union:?}"
-        );
-        for (op, want) in [
-            (BooleanOp::Subtract, whole - held(e)),
-            (BooleanOp::Intersect, held(e)),
-        ] {
-            let got = boolean(&wall, &block, op, &mut cx).unwrap().body;
-            let found = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
-            assert!(found.is_clean(), "{proofs:?} {op:?}: {found:?}");
-            let got = volume(&got);
-            assert!(
-                (got - want).abs() < near,
-                "{proofs:?} {op:?}: {got}, not {want}"
-            );
+    for cut in [3, 5] {
+        let column = column(&wall(e), cut, doc);
+        let [whole, tool] = [&column, &block].map(volume);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for (op, want) in [
+                (BooleanOp::Union, whole + tool - held),
+                (BooleanOp::Subtract, whole - held),
+                (BooleanOp::Intersect, held),
+            ] {
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let got = boolean(&column, &block, op, &mut cx)
+                    .unwrap_or_else(|e| panic!("{cut} {proofs:?} {op:?}: {e:?}"))
+                    .body;
+                let found = scx_check::check(&got, &mut cx, Scope::Full).unwrap();
+                assert!(found.is_clean(), "{cut} {proofs:?} {op:?}: {found:?}");
+                let got = volume(&got);
+                assert!(
+                    (got - want).abs() < near,
+                    "{cut} {proofs:?} {op:?}: {got}, not {want}"
+                );
+            }
         }
     }
 }
 
-/// The same wall with its net cut a span earlier, the block's face at `x = 5` or 4e-6 out: the two touch
-/// along a line that ends inside a face, which is cut into it. That is a touch, not a pinch, and is built.
+/// The same wall with its net cut a span earlier, the block's face at `x = 5` or 4e-6 out: a line cut into a
+/// face beside the seam stays a contact, and the union is built.
 #[test]
-fn a_contact_line_cut_into_a_face_beside_the_wall_is_no_pinch() {
+fn a_wall_that_touches_a_face_along_a_line_beside_its_seam_is_joined() {
     let doc = Document::default();
     let wall = column(&wall(-1.1e-5), 2, doc);
     for off in [0.0, 4e-6] {

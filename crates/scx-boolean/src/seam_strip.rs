@@ -49,6 +49,9 @@
 //! other's wall (two parallel cylinders, no section), the other's seam beside it is read the
 //! same way ([`seam_lines`], `PF3885`).
 //!
+//! A net's seam beside a line at which the net meets a plane at a small angle is read by the strip's
+//! distance too ([`net_strip`], `PF12231`), where nothing else ends at the seam's two points.
+//!
 //! Deviations from the pin: the pin declares the two ends as contacts before its proto
 //! vertices are made; scx's points are merged in stage 3, before the sections exist, so the
 //! join is made on the stage-4 answer. The pin reads its normal cones in closed form per kind
@@ -66,10 +69,11 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, EdgeShape, Entity, Face, FaceId};
+use scx_brep::{EdgeId, EdgeShape, Entity, Face, FaceId, UseGeom};
 use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -80,6 +84,7 @@ use scx_ssi::analytic::Contact;
 use scx_ssi::general;
 use scx_surface::{Surface, SurfaceError};
 
+use crate::classify::{BENT_CELLS, bent_gap};
 use crate::contact::On;
 use crate::error::{BooleanError, NurbsSite};
 use crate::faceface::{FaceFace, Lying, Section, Touch, curve_failed, whole_turns_under};
@@ -226,6 +231,11 @@ pub(crate) fn seam_strips(
                     dropped.push(si);
                     stood.insert((l.side, l.edge, l.face));
                     break 'side;
+                }
+                if s.contact == Contact::Tangent
+                    && net_strip(ops, points, ff, [r0, r1], li, face, other, budget, stop)?
+                {
+                    inside.insert(li);
                 }
             }
         }
@@ -1319,6 +1329,105 @@ fn touch_strip(
             .flat_map(|(run, _)| run),
     );
     Some(out)
+}
+
+/// Whether the seam piece `seam` of a net's `face`, lying on the plane face `other` of the other side, lies in
+/// one place of contact with a section of the two faces (its ends `r`), so that the section is the
+/// contact and the seam none of its own (PF12231).
+///
+/// A spline wall can run along a plane within the coincidence for millimetres and then go through it.
+/// Its seam lies on the plane all along that strip, wherever the net is cut, and nothing meets there: read
+/// as a contact it parts the plane's face along a line in the middle of a gap, and the union touches itself
+/// along it. With the seam anywhere else no such line is made.
+///
+/// Proved over one box of the wall's own parameters, which holds the seam piece and the section's two ends:
+/// all of it lies within the coincidence of the plane, facing it one way ([`bent_gap`]). Read only where
+/// nothing else ends at the seam's two points: no stretch of a rim ties the seam to the line, and nothing is
+/// left ending where it goes.
+///
+/// perf: for a net's seam lying on a plane that a section of the pair meets at a small angle: a pass over what
+/// stage 4 holds, and the most cells the bound reads, charged before it is asked.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn net_strip(
+    ops: Operands<'_>,
+    points: &[Point],
+    ff: &FaceFace,
+    r: [usize; 2],
+    seam: usize,
+    face: Face<'_>,
+    other: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(l), Surface::Nurbs(_)) = (ff.lying.get(seam), face.surface()) else {
+        return Ok(false);
+    };
+    let Some(flat) = ops.of(l.side.other()).face(other) else {
+        return Ok(false);
+    };
+    let Surface::Plane(plane) = flat.surface() else {
+        return Ok(false);
+    };
+    stop.check()?;
+    budget.charge((ff.sections.len() + ff.lying.len() + ff.touches.len()) as u64)?;
+    let [q0, q1] = l.ends;
+    let met = |i: &usize| l.ends.contains(i);
+    let shared = (ff.sections.iter().filter_map(|s| s.ends).flatten())
+        .chain(
+            (ff.lying.iter().enumerate())
+                .filter_map(|(i, x)| (i != seam).then_some(x.ends))
+                .flatten(),
+        )
+        .chain(ff.touches.iter().filter_map(|t| t.point))
+        .chain(ff.dips.iter().map(|d| d.point))
+        .chain(ff.shared_corners.iter().map(|&(_, p)| p))
+        .any(|i| met(&i));
+    if q0 == q1 || l.along.is_some() || shared {
+        return Ok(false);
+    }
+    let boxed = || {
+        let of = |i: usize| points.get(i);
+        let (ends, seams) = ([of(r[0])?, of(r[1])?], [of(q0)?, of(q1)?]);
+        // each end of the section goes with one of the seam's (module docs, 5)
+        let [a, b] = ends;
+        let [c, d] = seams;
+        if !(covered(ops, a, c) && covered(ops, b, d) || covered(ops, a, d) && covered(ops, b, c)) {
+            return None;
+        }
+        // the seam piece on the wall's chart, from one of its two uses
+        let u = (face.loops().flat_map(|x| x.uses())).find(|u| u.record().edge == l.edge)?;
+        let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+            return None;
+        };
+        // a line, whose box is its ends'
+        pc.as_line()?;
+        let line = Extent2d::hull([l.t.min(), l.t.max()].map(|t| pc.point(t)))?;
+        let at = line.mid();
+        let domain = face.surface().domain();
+        // the copy of a closed direction nearest the seam
+        let near = |d: ParamDomain, x: f64, to: f64| match d {
+            ParamDomain::Periodic { period, .. } => x - period * ((x - to) / period).round(),
+            _ => x,
+        };
+        let mut hull = vec![line.min(), line.max()];
+        for p in ends {
+            let uv = (p.on.get(idx(l.side))?.iter()).find_map(|o| match *o {
+                On::Face { face: f, uv } if f == face.id() => Some(uv),
+                _ => None,
+            })?;
+            hull.push(Point2::new(
+                near(domain.u, uv.x, at.x),
+                near(domain.v, uv.y, at.y),
+            ));
+        }
+        Extent2d::hull(hull)
+    };
+    let Some(over) = boxed() else {
+        return Ok(false);
+    };
+    budget.charge(BENT_CELLS as u64)?;
+    let within = ops.coincidence(face.accuracy(), flat.accuracy());
+    Ok(bent_gap(face.surface(), over, plane, within).is_some())
 }
 
 /// Whether the rim of the stretch `run` lies on the same face past the stretch's end `end` too: the stretch is then a

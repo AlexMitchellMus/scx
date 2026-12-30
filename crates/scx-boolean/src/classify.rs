@@ -2472,7 +2472,7 @@ fn from_point(l: &Line, t: f64, p: Point3) -> [Ivl; 3] {
 }
 
 /// The cells a bent piece is read over at most ([`bent_gap`]).
-const BENT_CELLS: usize = 256;
+pub(crate) const BENT_CELLS: usize = 256;
 
 /// `(su x sv) . n` of `s` over `uv`, enclosed: of one sign where `s` faces one way along `n` there.
 fn facing_over(s: &Surface, uv: Extent2d, n: Vec3) -> Option<Ivl> {
