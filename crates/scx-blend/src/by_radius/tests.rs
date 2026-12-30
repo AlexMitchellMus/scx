@@ -386,3 +386,46 @@ fn a_refusal_of_a_lead_in_names_the_circle_touched() {
         near(fits, circle);
     }
 }
+
+/// Among unlike asks a round that rolls past its edge's end names the circle by its own ask's ratio,
+/// an edge asked by its radius keeps its size, and an edge of no ask, whose ratio can't be told,
+/// names no size: not 0.
+#[test]
+fn a_roll_past_an_end_names_no_size_where_the_ratio_is_not_told() {
+    use scx_surface::blend::{Fullness, LeadIn, SmoothOrder};
+
+    let edge = EdgeId::from_raw;
+    let lead_in = |length: f64| Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::LeadIn(LeadIn::new(length).unwrap()),
+    };
+    let ask = |e: EdgeId, size: Size, section: Section| BlendAsk {
+        edges: vec![e],
+        size,
+        section,
+    };
+    // balls of 1.91 and 1.728 times their circles
+    let asks = [
+        ask(edge(1), Size::Touches(Length::from_mm(2.0)), lead_in(1.0)),
+        ask(edge(2), Size::Touches(Length::from_mm(3.0)), lead_in(0.8)),
+        ask(edge(3), Size::Radius(Length::from_mm(4.0)), Section::Circle),
+    ];
+    let read = crate::touching::read(&asks, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .unwrap();
+    let named = |edge: EdgeId, fits: Option<f64>| {
+        let at = Point3::new(0.0, 0.0, 0.0);
+        match read.trace_refused(TraceError::RollsPastEnd { edge, at, fits }) {
+            TraceError::RollsPastEnd { fits, .. } => fits,
+            e => panic!("{e:?}"),
+        }
+    };
+    for (e, want) in [(1, 1.0), (2, 1.91 / 1.728), (3, 1.91)] {
+        let got = named(edge(e), Some(1.91)).unwrap();
+        assert!((got - want).abs() < 1e-12, "{e}: {got} {want}");
+    }
+    assert_eq!(named(edge(4), Some(1.91)), None);
+    for e in 1..=4 {
+        assert_eq!(named(edge(e), None), None);
+    }
+}
