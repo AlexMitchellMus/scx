@@ -27,7 +27,7 @@ use scx_num::budget::Budget;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 
-use super::crossed::{How, Insides, Met, insides};
+use super::crossed::{How, Met, insides};
 use super::fill::{is_sheet, is_solid, region_of};
 use super::{Plan, Unit, lost, unit_alone};
 use crate::error::StitchError;
@@ -94,10 +94,11 @@ impl<'a> Lumps<'a> {
             }
         }
         let told = match [i, j].map(|k| self.solids.get(&k).and_then(Option::as_ref)) {
-            [Some(a), Some(b)] => matches!(
-                insides(a, b, cx.doc.resolution().zone(), budget, cx.stop)?,
-                Insides::Clear | Insides::Told(Interiors::Disjoint)
-            ),
+            // Faces clear of each other are not enough: one solid may lie in the other.
+            [Some(a), Some(b)] => {
+                insides(a, b, cx.doc.resolution().zone(), budget, cx.stop)?.told
+                    == Interiors::Disjoint
+            }
             _ => false,
         };
         self.apart.insert(pair, told);

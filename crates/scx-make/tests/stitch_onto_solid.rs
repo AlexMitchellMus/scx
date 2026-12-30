@@ -2441,3 +2441,38 @@ fn a_body_into_the_wall_of_the_space_leaves_it_unfilled() {
         }
     }
 }
+
+/// A block in the space the cap closes, its top from half a resolution to a thousand under the roof:
+/// filled, the space would hold the block's 48 twice. It stays unfilled wherever the block comes in
+/// the list, also where the faces are clear of each other but nearer than the room their records
+/// ask for (one to eight resolutions).
+#[test]
+fn a_block_just_under_the_roof_leaves_the_space_unfilled() {
+    let zone = doc().resolution().zone().mm();
+    for at in At::all() {
+        let (cube, cap) = (at.cube(), at.cap(10.0));
+        for gap in [0.5, 1.0, 1.5, 3.0, 5.0, 7.0, 9.0, 1000.0] {
+            let high = 3.0 - gap * zone;
+            let block = at.block([3.0, 3.0, 12.0], [4.0, 4.0, high]);
+            let mut sheets = refs(&cube, &cap);
+            sheets.push(&block);
+            for _ in 0..2 {
+                sheets.reverse();
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let got = sewn_under(&sheets, Want::Solid, proofs);
+                    assert!(
+                        matches!(
+                            got,
+                            Err(StitchError::Unsupported(StitchUnsupported::Nesting { .. }))
+                        ),
+                        "{gap}: {got:?}"
+                    );
+                    let s = sewn_under(&sheets, Want::Closed, proofs).unwrap();
+                    assert!(s.report.inside.is_empty(), "{gap}");
+                    let v = vol(&s.done.body);
+                    assert!((v - 1000.0 - 16.0 * high).abs() < 1e-6, "{gap}: {v}");
+                }
+            }
+        }
+    }
+}

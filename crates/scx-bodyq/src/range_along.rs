@@ -55,9 +55,9 @@ pub fn box_along(bx: Extent3d, d: Vec3) -> Ivl {
 /// for a part of a turn.
 #[must_use]
 pub fn round_range_along(face: Face<'_>, d: Vec3) -> Option<Ivl> {
-    let (frame, radius, slope) = match face.surface() {
-        Surface::Cylinder(c) => (c.frame(), c.radius(), 0.0),
-        Surface::Cone(c) => (c.frame(), c.radius(), c.slope()),
+    let (frame, sense, radius, slope) = match face.surface() {
+        Surface::Cylinder(c) => (c.frame(), c.sense(), c.radius(), 0.0),
+        Surface::Cone(c) => (c.frame(), c.sense(), c.radius(), c.slope()),
         _ => return None,
     };
     let dot = |w: Vec3| {
@@ -66,8 +66,10 @@ pub fn round_range_along(face: Face<'_>, d: Vec3) -> Option<Ivl> {
     };
     let uv = face.uv_box()?;
     let v = Ivl::new(uv.min().y, uv.max().y);
+    // The heights of a face turned inside out run down its frame's axis.
+    let up = v * Ivl::from(sense.sign());
     let widest = (Ivl::from(radius.mm()) + Ivl::from(slope) * v).mag();
     let across = dot(frame.x().into()).square() + dot(frame.y().into()).square();
     let about = round_up(widest * across.sqrt().hi);
-    Some(dot(frame.origin().to_vec()) + dot(frame.z().into()) * v + Ivl::new(-about, about))
+    Some(dot(frame.origin().to_vec()) + dot(frame.z().into()) * up + Ivl::new(-about, about))
 }

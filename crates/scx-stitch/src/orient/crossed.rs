@@ -196,14 +196,15 @@ impl Build<'_> {
             let (Some(one), Some(other)) = (alone.get(&i), alone.get(&j)) else {
                 return Err(lost());
             };
-            let insides = match insides(&one.0, &other.0, zone, budget, cx.stop)? {
-                Insides::Clear => continue,
-                Insides::Told(Interiors::Disjoint) => {
-                    apart.insert((i, j));
-                    continue;
-                }
-                Insides::Told(x) => x,
-            };
+            let Insides { clear, told } = insides(&one.0, &other.0, zone, budget, cx.stop)?;
+            if clear {
+                // which lies in which is still to be told
+                continue;
+            }
+            if told == Interiors::Disjoint {
+                apart.insert((i, j));
+                continue;
+            }
             // One in the other, or through it. A face that lies on the other's, from inside, is
             // one surface with it; any other that goes into both goes through.
             let mut through = None;
@@ -220,7 +221,7 @@ impl Build<'_> {
             }
             // Through each other along edges alone, no two faces cross: the insides overlap, and
             // neither set is all in the other.
-            if through.is_none() && insides == Interiors::Overlap {
+            if through.is_none() && told == Interiors::Overlap {
                 let (Some(u), Some(v)) = (units.get(i), units.get(j)) else {
                     return Err(lost());
                 };
@@ -242,11 +243,12 @@ impl Build<'_> {
 }
 
 /// How two solids lie against each other.
-pub(super) enum Insides {
-    /// Their faces are proved clear of each other.
-    Clear,
-    /// Their faces meet, or may: whether the insides overlap.
-    Told(Interiors),
+pub(super) struct Insides {
+    /// Whether their faces are proved clear of each other. That says nothing of the insides: one
+    /// solid may lie in the other.
+    pub(super) clear: bool,
+    /// Whether the insides overlap.
+    pub(super) told: Interiors,
 }
 
 /// How `a` and `b` lie against each other; [`Interiors::Undecided`] too where the search ends
@@ -264,15 +266,27 @@ pub(super) fn insides(
             ..
         }
         | ContactError::Query(BodyqError::Cancelled) => Some(StitchError::Cancelled),
+        ContactError::Short {
+            why: Short::Exhausted(x),
+            ..
+        } => Some(StitchError::Exhausted { limit: x.limit }),
         ContactError::Query(BodyqError::Exhausted { limit }) => {
             Some(StitchError::Exhausted { limit })
         }
         _ => None,
     };
     match contact(a, b, Aim::near(zone.mm()), budget, stop) {
-        Ok(c) if c.closest.gap.exceeds(zone.mm()) == Some(true) => Ok(Insides::Clear),
-        Ok(c) => Ok(Insides::Told(c.interiors)),
-        Err(e) => short(&e).map_or(Ok(Insides::Told(Interiors::Undecided)), Err),
+        Ok(c) => Ok(Insides {
+            clear: c.closest.gap.exceeds(zone.mm()) == Some(true),
+            told: c.interiors,
+        }),
+        Err(e) => short(&e).map_or(
+            Ok(Insides {
+                clear: false,
+                told: Interiors::Undecided,
+            }),
+            Err,
+        ),
     }
 }
 
@@ -377,4 +391,52 @@ fn answers(
             Ok(Met { a, b, how, allowed })
         })
         .collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made::block;
+
+    use super::*;
+
+    /// Two blocks that touch along a wall are apart, one in the other is not though their faces are
+    /// clear, and a search that ends for lack of work says that and nothing of the two.
+    #[test]
+    fn a_search_cut_short_is_no_answer() {
+        let doc = Document::default();
+        let zone = doc.resolution().zone();
+        let made = |o: [f64; 3], size: f64| {
+            let f = Frame::new(Point3::from_array(o), Vec3::Z, Vec3::X).unwrap();
+            block(&f, [Length::from_mm(size); 3], &doc).unwrap().body
+        };
+        let big = made([0.0; 3], 10.0);
+        for (o, clear, told) in [
+            ([10.0, 3.0, 4.0], false, Interiors::Disjoint),
+            ([3.0; 3], true, Interiors::Overlap),
+            ([20.0, 3.0, 4.0], true, Interiors::Disjoint),
+        ] {
+            let small = made(o, 3.0);
+            for [a, b] in [[&big, &small], [&small, &big]] {
+                let ask = |limit: u64| {
+                    let mut budget = Budget::new(limit);
+                    let got = insides(a, b, zone, &mut budget, &Stop::new());
+                    (got, budget.used())
+                };
+                let (got, work) = ask(u64::MAX);
+                let got = got.unwrap();
+                assert_eq!((got.clear, got.told), (clear, told), "{o:?}");
+                for limit in 0..work {
+                    let got = ask(limit).0;
+                    assert!(
+                        matches!(got, Err(StitchError::Exhausted { limit: l }) if l == limit),
+                        "{o:?}, {limit} of {work}"
+                    );
+                }
+            }
+        }
+    }
 }
