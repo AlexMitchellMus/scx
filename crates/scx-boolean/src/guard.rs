@@ -499,8 +499,8 @@ pub(crate) fn thin_at_contacts(
     // four fins; one whose middle reads the wall and not so proved is refused. A wall read
     // only at an end and not so proved is left as before the ends were asked: the middle
     // reads nothing lost there (the corpus's filleted boxes 1e-4 apart build so).
-    // PF3546: a curved lying piece (no lean bounds its wall along it) whose middle reads the
-    // wall is bounded all along by its certified distance from the face where it lies at the
+    // PF3546: a lying piece whose middle reads the wall, and whose lean does not prove it thin (a
+    // curved piece has none), is bounded all along by its certified distance from the face where it lies at the
     // face's rim, which the pinch builds ([`lying_cap`]); read only there, where it would
     // otherwise be refused.
     for (&key, a) in along.iter().filter(|(_, a)| a.wall) {
@@ -525,7 +525,7 @@ pub(crate) fn thin_at_contacts(
             thin.at_reach(a.faces, bound);
         } else if a.mid_wall {
             let piece = match key {
-                (1, i, own) if !a.section && more.is_infinite() => ff.lying.get(i).zip(Some(own)),
+                (1, i, own) if !a.section => ff.lying.get(i).zip(Some(own)),
                 _ => None,
             };
             let cap = piece.map_or(f64::INFINITY, |(l, own)| {
@@ -1073,6 +1073,8 @@ pub(crate) fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<
 /// with `e` the radial direction: `d . e` is the cosine of the radial position's angle to the
 /// radial part of `d`, which moving along `d` only closes, so the rate is monotone along the
 /// piece and largest in size at an end (read there), where the line keeps off the axis.
+/// An extruded net's (PF12662) is the same all along its rulings, so as a cylinder's, and by
+/// twice what its surface stands off the exact extrusion ([`extruded_along`]).
 /// Infinite for a curve that is not a line (a straight NURBS curve is one,
 /// [`scx_curve::Curve::as_line`]), a cone point on its axis or any other surface: the wall
 /// along it is not bounded.
@@ -1092,7 +1094,7 @@ fn line_spread(
         return reach * (of.iter().map(|_| 1.0).sum::<f64>() + NORMAL_ROUNDING);
     }
     let d = (q - p) / length;
-    let mut lean = NORMAL_ROUNDING;
+    let (mut lean, mut stray) = (NORMAL_ROUNDING, 0.0);
     for s in of {
         lean += match s {
             Surface::Plane(k) => d.dot(k.frame().z().as_vec()).abs(),
@@ -1119,10 +1121,42 @@ fn line_spread(
                 let rate = |r: Vec3| cos * (d.dot(r / r.length()) - slope * d.dot(z)).abs();
                 rate(rp).max(rate(rq))
             }
+            Surface::Nurbs(n) => {
+                let Some((axis, off)) = extruded_along(n) else {
+                    return f64::INFINITY;
+                };
+                stray += 2.0 * off;
+                d.cross(axis).length()
+            }
             _ => return f64::INFINITY,
         };
     }
-    reach * lean
+    reach * lean + stray
+}
+
+/// The unit direction the net `n` is extruded along, and how far its surface may stand off the
+/// exact extrusion of its first row: each ruling's two control points of one weight, and every
+/// ruling's vector the first's to the rounding of the coordinates (a turned net's). `None` for any
+/// other net, a ruled one whose rulings differ by more among them: nothing is bounded there.
+// perf: one pass over the control points of a net of two rows, for a straight piece beside it.
+fn extruded_along(n: &scx_nurbs_surface::NurbsSurface<3>) -> Option<(Vec3, f64)> {
+    let at = |(i, j): (usize, usize)| {
+        let w = n.weights().map_or(Some(1.0), |w| w.get(i, j).copied())?;
+        Some((Vec3::from(*n.points().get(i, j)?), w))
+    };
+    let mut rulings = n.ruling_pairs()?.into_iter().map(|[p, q]| {
+        let ((a, wa), (b, wb)) = (at(p)?, at(q)?);
+        (wa == wb && wa > 0.0).then(|| (b - a, a.length().max(b.length())))
+    });
+    let (first, mut size) = rulings.next()??;
+    let mut off = 0.0_f64;
+    for ruling in rulings {
+        let (ruling, far) = ruling?;
+        off = off.max((ruling - first).length());
+        size = size.max(far);
+    }
+    let (length, rounding) = (first.length(), COORD_ROUNDINGS * f64::EPSILON * size);
+    (length > 0.0 && off <= 4.0 * rounding).then(|| (first / length, off + rounding))
 }
 
 /// How much more than at its middle the wall between a screw wall `w`, of the operand `on`, and a
@@ -4075,6 +4109,59 @@ mod tests {
         a.bend = 0.0;
         assert!((a.nominal(a.more) - ZONE).abs() < 1e-18);
         assert!(a.bound(a.more) > ZONE);
+    }
+
+    /// PF12662: along a ruling of an extruded net a wall is as high all along, on a turned net too;
+    /// across it, it may rise by the way moved; a ruled net that is no extrusion, by however little
+    /// past rounding, and one of three rows bound nothing.
+    #[test]
+    fn a_wall_along_an_extruded_net_is_as_high_all_along() {
+        use scx_curve::{Curve, Line};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Frame;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use scx_surface::Surface;
+        let turned = Frame::new(
+            Point3::new(3.7, -1.3, 5.1),
+            Vec3::new(1.0, 2.0, 2.0) * (1.0 / 3.0),
+            Vec3::new(2.0, 1.0, -2.0) * (1.0 / 3.0),
+        )
+        .unwrap();
+        let flat = |ends: usize| {
+            let mut knots = vec![0.0; ends + 1];
+            knots.extend(vec![1.0; ends + 1]);
+            KnotVector::new(ends, knots).unwrap()
+        };
+        let t = Extent1d::new(0.0, 10.0).unwrap();
+        for f in [Frame::WORLD, turned] {
+            let wall = |heights: &[f64], twist: f64| {
+                let points = [[0.0, 0.0], [1.0, 0.0], [2.0, 1.0]]
+                    .iter()
+                    .flat_map(|&[x, y]| {
+                        heights
+                            .iter()
+                            .map(move |&z| f.to_world(Point3::new(x, y + twist * x * z, z)))
+                            .map(|p| p.to_vec().to_array())
+                    })
+                    .collect();
+                let net = Net::new(3, heights.len(), points).unwrap();
+                Surface::from(
+                    NurbsSurface::new(flat(2), flat(heights.len() - 1), net, None).unwrap(),
+                )
+            };
+            let spread = |way: Vec3, s: &Surface| {
+                let line = Curve::Line(Line::new(f.origin(), way).unwrap());
+                super::line_spread(&line, t, line.point(t.mid()), &[s])
+            };
+            let straight = wall(&[0.0, 10.0], 0.0);
+            assert!(spread(f.z().as_vec(), &straight) <= 1e-8);
+            let across = spread(f.x().as_vec(), &straight);
+            assert!((across - 5.0).abs() <= 1e-7, "{across}");
+            assert!(spread(f.z().as_vec(), &wall(&[0.0, 10.0], 1e-7)).is_infinite());
+            assert!(spread(f.z().as_vec(), &wall(&[0.0, 5.0, 10.0], 0.0)).is_infinite());
+        }
     }
 
     /// PF3439: a line tangent to a fillet's cylinder (radius 2) square to its axis, as the

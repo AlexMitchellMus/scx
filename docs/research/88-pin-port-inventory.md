@@ -180259,3 +180259,17 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## PF12662 as built (2026-12-30): a plane a part of the resolution off a wall's flat side
+
+- **Was:** the coincident range of an extruded wall and a plane ended at its knot only where the wall was in the plane as stored (`leaves`, PF7486). A plane 4e-6 off the flat side was refused `SsiPair`: past the knot the wall runs on within 1e-5 of the plane for hundredths of a mm.
+- **Now:** `Heights::ends` asks the wall's heights over that stretch for one side. A range ends at its knot where the wall is proved on one side of the plane past it, whatever the plane is off within the tolerance; what is at the plane to rounding beside the knot is passed over. `leaves` is gone.
+- **As before:** where the wall goes through the plane past the knot, the pair answers the crossing's line alone and not the flat side beside it. The bodies come out right in the tables; answering the flat side as shared there lost 64 of them in the Boolean.
+- **A near stretch beside a range** no longer sends the pair to the general method: the places nearest the plane are looked for there as without a range.
+- **A range at the wall's own seam.** The end of a closed wall may be the place a range starts at through the seam, and its line bounds the range as one at a knot does. A range that ends at the seam off the plane, the wall sloping on through it, is the general method's as before: it ends there by the cut alone, and the Boolean refused the union (`wall_beside_a_face.rs`).
+- **The pin's** range certificate (`certify_in_plane`, 1e-12 of the size) declines such a plane too; its general method answers, with the contact up to the true crossing past the knot. Both bodies are within the resolution.
+- **A film beside the flat side.** Where the wall bulges past the plane by less than the resolution, a cut flush with the flat side reads a thin wall at the knot's ruling. `line_spread` (scx-boolean `guard.rs`) had no bound for it along a spline wall and the cut was refused `ThinnerThanResolution`. Along a ruling of an extruded net the wall is as high all along, as beside a cylinder, but for what the net's rulings differ by.
+- **Counts:** in a table of 1,728 Booleans with volumes by hand 411 more build and are clean under `Prove`, 457 under `Sample`. One, built right before, is still built right but now left undecided by the check under `Prove`.
+- **Still refused:** some pockets whose side leaves a skin of 4e-6 on the flat side, and some turned walls and walls with their seam elsewhere.
+- sampled: none new. retries: none. slow-downs: a wall with a range reads its heights over the stretches at the range's ends and over the near stretches beside it.
+- Tests: `strip_run_on.rs` (volumes by hand), `parallel/tests.rs`.
