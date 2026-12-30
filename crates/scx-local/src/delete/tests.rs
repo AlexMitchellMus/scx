@@ -32,12 +32,13 @@ use scx_ssi::analytic::{Contact, IntersectionCurve};
 use scx_surface::{Cone, Cylinder, Plane, RecognizeKinds, Sphere, Surface, Torus};
 
 use super::Held;
+use super::eaten::{Bounds, eats_flat, judged};
 use super::flat::Flat;
 use super::{
-    Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
-    changed_uses, held_toward, in_cone, in_tube, keeps_out, misses_boxes, nearest_run, net_apart,
-    net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim, planning,
-    read_as, surface_pieces, within,
+    Band, Bound, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
+    bounds_region, changed_uses, held_toward, in_cone, in_tube, keeps_out, misses_boxes,
+    nearest_run, net_apart, net_held, net_keeps_off, off_rim, off_tube, on_seam, only_joints,
+    outside_trim, planning, read_as, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::replace::{ReplaceRefusal, Work};
@@ -1192,6 +1193,174 @@ fn a_trim_scan_cut_short_is_exhausted_not_a_contact() {
     let (out, used) = run(uses);
     assert!(matches!(out, Ok(true)), "{out:?}");
     assert_eq!(used, uses);
+}
+
+/// The region a flat face of the made body bounds is read on the deletion's grant: its loop, its
+/// uses and the pieces, any shorter grant spent and a stop set by then told.
+#[test]
+fn the_region_a_flat_bounds_is_read_on_the_grant() {
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    let body = scx_make::block(&Frame::WORLD, [Length::from_mm(4.0); 3], &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let f = body.faces().next().unwrap().id();
+    let run = |limit, set: bool| {
+        let (mut budget, stop) = (Budget::new(limit), Stop::new());
+        if set {
+            stop.set();
+        }
+        let res = doc.resolution();
+        let at = (res, res.xsect().mm());
+        let mut work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
+        let out = bounds_region(&mut work, &body, f);
+        (out, budget.used())
+    };
+    let (out, full) = run(u64::MAX, false);
+    assert!(matches!(out, Ok(Bounds::Region)), "{out:?}");
+    assert_eq!(full, 1 + 4 + 4);
+    for limit in 0..full {
+        let (out, _) = run(limit, false);
+        assert!(ran_out(&out, limit), "{limit}: {out:?}");
+    }
+    let (out, used) = run(full, true);
+    assert!(matches!(out, Err(LocalError::Stopped)), "{out:?}");
+    assert_eq!(used, 0);
+}
+
+/// A rail on splines marks its flat at the first arc, the arcs' records not held to each other,
+/// whether they are equal or part at the last pole. One circle in two arcs is still held to the new
+/// rail, and a flat it leaves more of is not marked.
+#[test]
+fn a_rail_on_splines_marks_its_flat_unread() {
+    let doc = Document::default();
+    let round = scx_make::cylinder(&upright(), mm(10.0), mm(5.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let foot = |e: &scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } if c.frame().origin().z.abs() < 1e-9 => Some((e.id(), *interval)),
+        _ => None,
+    };
+    let (rim, whole) = round.edges().find_map(|e| foot(&e)).unwrap();
+    let mut d = round.edit();
+    d.split_edge_at(rim, &[whole.mid()]).unwrap();
+    let arcs = d.finish(&doc).unwrap().0;
+    // Each arc on a record of its own, the second's last pole `off` out.
+    let splined = |off: f64| {
+        let mut d = arcs.edit();
+        let mut faces = BTreeSet::new();
+        for (k, e) in arcs.edges().filter(|e| foot(e).is_some()).enumerate() {
+            let Curve::Nurbs(n) = clamped_circle(0.0) else {
+                unreachable!()
+            };
+            let mut poles = n.points().to_vec();
+            if k == 1 {
+                poles.last_mut().unwrap()[0] += off;
+            }
+            let weights = n.weights().map(<[f64]>::to_vec);
+            let n = NurbsCurve::new(
+                KnotVector::new(2, n.knots().to_vec()).unwrap(),
+                poles,
+                weights,
+            )
+            .unwrap();
+            // The spline runs the circle's way round, from the same point.
+            let low = e.ends().map(|v| arcs.vertex(v).unwrap().point().x)[0] > 0.0;
+            let interval = if low { [0.0, 0.5] } else { [0.5, 1.0] };
+            d.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(n.into()),
+                interval: Extent1d::new(interval[0], interval[1]).unwrap(),
+            };
+            faces.extend(e.fins().map(|f| f.face));
+        }
+        for f in faces {
+            d.write_pcurves(f, &doc).unwrap();
+        }
+        d.finish(&doc).unwrap().0
+    };
+    let wider = Curve::Circle(Circle::new(upright(), mm(12.0), Sense::Forward).unwrap());
+    for (name, body, used, marks) in [
+        ("one circle", arcs.clone(), 2, false),
+        ("equal records", splined(0.0), 1, true),
+        ("last pole", splined(0.5_f64 / 536_870_912.0), 1, true),
+    ] {
+        let f = body
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(_))
+                    && f.uses().all(|u| u.start().point().z.abs() < 1e-9)
+            })
+            .unwrap();
+        let bounds: Vec<Bound> = f.record().loops[0]
+            .uses
+            .iter()
+            .enumerate()
+            .map(|(pos, u)| {
+                let [from, to] = body.edge(u.edge).unwrap().ends();
+                Bound {
+                    face: f.id(),
+                    lp: 0,
+                    pos,
+                    sense: u.sense,
+                    from,
+                    to,
+                }
+            })
+            .collect();
+        assert_eq!(bounds.len(), 2, "{name}");
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let res = doc.resolution();
+        let at = (res, res.xsect().mm());
+        let mut work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
+        let mut plan = Plan::default();
+        eats_flat(&mut work, (&bounds[0], &bounds[1..]), &wider, &mut plan).unwrap();
+        assert_eq!(plan.rings.contains(&f.id()), marks, "{name}");
+        assert_eq!(budget.used(), used, "{name}");
+    }
+}
+
+/// A stop set while the region is made ends the deletion, whether its loops hold or not.
+#[test]
+fn a_stop_set_while_a_region_is_made_is_told_before_its_answer() {
+    let doc = Document::default();
+    let mut cx = PlainCx::new();
+    let body = scx_make::block(&Frame::WORLD, [Length::from_mm(4.0); 3], &mut cx.cx(&doc))
+        .unwrap()
+        .body;
+    let res = doc.resolution();
+    let square = |far: f64| {
+        let at = [[0.0, 0.0], [far, 0.0], [far, 4.0], [0.0, 4.0]].map(|[x, y]| Point2::new(x, y));
+        let side = |i: usize| scx_planar::Segment::line(at[i], at[(i + 1) % 4]);
+        (0..4).map(side).collect::<Vec<_>>()
+    };
+    for (hole, says) in [(2.0, Bounds::Crossed), (0.0, Bounds::Region)] {
+        for set in [false, true] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let at = (res, res.xsect().mm());
+            let work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
+            let holes = if hole > 0.0 {
+                vec![square(hole)]
+            } else {
+                vec![]
+            };
+            let out = judged(&work, || {
+                let made = scx_planar::Region::drawn(square(4.0), holes, res);
+                assert_eq!(made.is_ok(), says == Bounds::Region);
+                if set {
+                    stop.set();
+                }
+                made
+            });
+            if set {
+                assert!(matches!(out, Err(LocalError::Stopped)), "{out:?}");
+            } else {
+                assert!(matches!(out, Ok(b) if b == says), "{out:?}");
+            }
+        }
+    }
 }
 
 /// Whether `out` says that `limit` units of work ran out.

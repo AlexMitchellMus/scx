@@ -32,6 +32,9 @@
 //!   analytic neighbours (a ring round's rails): they close to one closed edge, the closed
 //!   piece of the neighbours' closed-form section nearest the gap, and the two cycles'
 //!   vertices merge on it, each carrying at most one spoke (a seam) along.
+//! - **Each cycle by itself** (`PF11984`). A hole's wall under its chamfer or countersink, whose
+//!   cone comes to its point before the face the wall ended on: the two never meet. The cone runs
+//!   on to its point and the flat face covers its loop ([`apexes`]).
 //! - **Split ring** (`CO34b`). A ring round split by seams into `n >= 2` faces: two cycles of
 //!   `n` edges each, on two distinct analytic neighbours, whose vertices the round's cross
 //!   edges pair one to one. The neighbours close to the same closed piece of their section
@@ -136,9 +139,12 @@ pub(crate) use held::Held;
 use slide::{Slid, Slide};
 
 mod across_seam;
+mod apexes;
 mod ball_gap;
 mod chord;
 mod cut_edges;
+mod eaten;
+use eaten::{Bounds, bounds_region, eats_flat};
 mod end_panels;
 use end_panels::EndPanels;
 pub use end_panels::{ChordEnds, chord_ends, name_ends_left};
@@ -195,6 +201,7 @@ impl scx_brep::Located for DeleteUnsupported {
             Self::RepeatedNeighbour { face }
             | Self::Surface { face }
             | Self::LoopSense { face }
+            | Self::UnreadOutline { face }
             | Self::Interacting { face }
             | Self::BlendSideUnextended { face, .. } => face.loci(),
             Self::BevelEndStays { face, by } => [face.loci(), by.loci()].concat(),
@@ -412,6 +419,13 @@ pub enum DeleteUnsupported {
     /// one that winds round its surface once the gap is closed and needs a seam edge.
     LoopSense {
         /// The face.
+        face: FaceId,
+    },
+    /// The closure's new edge eats into a flat face, a hole of it that widens or an outline that
+    /// shrinks, and the healed face's loops cannot be read, so they are not shown to keep apart
+    /// ([`NoClosure::NotEnclosed`] where they are shown to cross).
+    UnreadOutline {
+        /// The flat face.
         face: FaceId,
     },
     /// Faces outside the gap meet the closing patch's box: the Boolean branch (§2.6, Q3).
@@ -905,10 +919,38 @@ fn closed_facing(
         .and_then(
             |plan| match apply(body, &gone, &plan, facing, work.budget, cx) {
                 Ok(made) => {
-                    let crossed = plan
-                        .apart
-                        .iter()
-                        .find(|&(&n, _)| !bounds_region(&made.0, n));
+                    let mut crossed = None;
+                    for (&n, by) in &plan.apart {
+                        if bounds_region(&mut work, &made.0, n)? != Bounds::Region {
+                            crossed = Some((n, *by, plan.bands.contains(&n)));
+                            break;
+                        }
+                    }
+                    for &n in plan.rings.iter().filter(|n| !plan.apart.contains_key(n)) {
+                        if crossed.is_some() {
+                            break;
+                        }
+                        // (the face itself, or the one it was merged into)
+                        let mut stands = vec![n];
+                        if made.0.face(n).is_none() {
+                            let kept = made.1.faces.kept_index(|k| pay(&mut work, k))?;
+                            stands = kept.of(n).collect();
+                        }
+                        let mut read = Bounds::Unread;
+                        for f in stands {
+                            read = bounds_region(&mut work, &made.0, f)?;
+                            if read != Bounds::Region {
+                                break;
+                            }
+                        }
+                        match read {
+                            Bounds::Region => {}
+                            Bounds::Crossed => crossed = Some((n, None, true)),
+                            Bounds::Unread => {
+                                return Err(DeleteUnsupported::UnreadOutline { face: n }.into());
+                            }
+                        }
+                    }
                     match crossed {
                         None => {
                             let grown = work.grown.take().unwrap_or_default();
@@ -916,19 +958,17 @@ fn closed_facing(
                             spread::held_to(&mut work, &grown, &plan.filled, &gone, built)?;
                             Ok(Ok(made))
                         }
-                        Some((_, &Some(face))) => {
+                        Some((_, Some(face), _)) => {
                             Err(DeleteRefusal::PatchIntersectsFace { face }.into())
                         }
                         // The band's new edges cross on the cap: no band closes the gap, the
                         // cause it has where none is found ([`close`]).
-                        Some((n, None)) if plan.bands.contains(n) => {
-                            Err(DeleteRefusal::GapDoesNotClose {
-                                faces: gone.iter().copied().collect(),
-                                why: NoClosure::NotEnclosed,
-                            }
-                            .into())
+                        Some((_, None, true)) => Err(DeleteRefusal::GapDoesNotClose {
+                            faces: gone.iter().copied().collect(),
+                            why: NoClosure::NotEnclosed,
                         }
-                        Some((_, None)) => Err(DeleteUnsupported::MixedLoops {
+                        .into()),
+                        Some((_, None, false)) => Err(DeleteUnsupported::MixedLoops {
                             faces: gone.iter().copied().collect(),
                         }
                         .into()),
@@ -1511,6 +1551,9 @@ struct Plan {
     apart: BTreeMap<FaceId, Option<FaceId>>,
     /// The caps of `apart` a band with a repeated side closed ([`band`]).
     bands: BTreeSet<FaceId>,
+    /// The flats a ring's or a band's new rail may eat into ([`eats_flat`]), judged as `apart`'s caps
+    /// are; one whose loops cannot be read is refused by that name.
+    rings: BTreeSet<FaceId>,
     /// Neighbours whose loops change shape.
     touched: BTreeSet<FaceId>,
     /// Gap edges kept: each becomes the seam between two neighbours on one surface.
@@ -2359,25 +2402,6 @@ fn clears(
         rests.push(n);
     }
     Ok(Some(rests))
-}
-
-/// Whether face `f` of `made`, a plane's or a flat net's, is shown to bound a region: its edges are lines, circles,
-/// ellipse arcs and polynomial NURBS edges of degree at most 3 (read by their Bezier spans,
-/// [`crate::loops::plane_region_loops`]: a recorded body's straight edges are often such
-/// curves), and no loop crosses or touches itself or another.
-fn bounds_region(made: &Brep, f: FaceId) -> bool {
-    let tol = made.resolution().xsect().mm();
-    let Some(mut loops) = made
-        .face(f)
-        .and_then(|face| crate::loops::plane_region_loops(face, tol))
-    else {
-        return false;
-    };
-    if loops.is_empty() {
-        return false;
-    }
-    let outer = loops.remove(0);
-    scx_planar::Region::new(outer, loops, made.resolution()).is_ok()
 }
 
 /// Whether face `f` keeps out of every box of `reached` grown by `by` (a negative `by`, as
@@ -5291,6 +5315,11 @@ fn close(
     {
         return Ok(Reach::whole(patch));
     }
+    // Neighbours that never meet as a cone between them ends at its point first: each cycle
+    // closes by itself ([`apexes`]).
+    if let Some(reach) = apexes::close(work, faces, cycles, limits, plan, cx)? {
+        return Ok(reach);
+    }
     if let [c0, c1] = cycles
         && let ([b0], [b1]) = (&c0[..], &c1[..])
         && b0.face != b1.face
@@ -5993,6 +6022,9 @@ fn ring(
         .map(|x| x.face)
         .collect();
     let added = ring_added(work, (faces, &sides), (&curve, ivl), grown)?;
+    for (x, r) in b.iter().zip(rest) {
+        eats_flat(work, (x, r), &curve, plan)?;
+    }
     if let Some(q) = second {
         let tq = curve.invert(q, None)?.foot().at;
         let cut = [(b[0], rest[0], s0, p), (b[1], rest[1], s1, q)];
@@ -6774,6 +6806,11 @@ fn ring_chain(
     }
     let sides: Vec<FaceId> = chain.rails.iter().flatten().map(|x| x.face).collect();
     let added = ring_added(work, (faces, &sides), (&curve, whole), grown)?;
+    for rail in &chain.rails {
+        if let Some((x, r)) = rail.split_first() {
+            eats_flat(work, (x, r), &curve, plan)?;
+        }
+    }
     for (k, j) in chain.joins.iter().enumerate() {
         let kv = *nth(&keep, k)?;
         for &v in j {
@@ -9057,6 +9094,14 @@ fn band(
         // (an outer loop's cause alone: a hole's is the mixed loops the gate names)
         if prism::lone_plane(body, &found.cap.1)? {
             plan.bands.insert(found.cap.0);
+        }
+    }
+    // A chamfer in halves runs down to the flat a boss stands on in a side each.
+    if cycles.len() == 2
+        && let Some((b, rest)) = found.cap.1.split_first()
+    {
+        for (_, curve, ..) in &found.sides {
+            eats_flat(work, (b, rest), curve, plan)?;
         }
     }
     let mut parts = Vec::new();
