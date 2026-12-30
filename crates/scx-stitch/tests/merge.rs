@@ -107,6 +107,13 @@ fn turned(x: f64, turn: f64) -> Surface {
     Surface::Plane(Plane::new(at))
 }
 
+/// The plane z = 1 + `z` + `slope` x with its frame's origin at `x`.
+fn leaning(z: f64, slope: f64, x: f64) -> Surface {
+    let origin = Point3::new(x, 0.0, 1.0 + z + slope * x);
+    let at = Frame::new(origin, Vec3::new(-slope, 0.0, 1.0), Vec3::X).unwrap();
+    Surface::Plane(Plane::new(at))
+}
+
 fn level(x: f64) -> Surface {
     turned(x, 0.0)
 }
@@ -401,6 +408,38 @@ fn the_pieces_a_group_leaves_are_merged_among_themselves() {
             &[4],
         ),
     ];
+    // a piece that is on the group's surface stays with its neighbours if they are not
+    let a = approx();
+    let cases = cases.into_iter().chain([
+        (
+            "two on one plane, only the far one near the group's",
+            bar(
+                [
+                    Some(leaning(-2.17 * a, 0.62 * a, 0.0)),
+                    Some(leaning(-1.33 * a, 0.62 * a, 5.0)),
+                    at(9.0),
+                    at(9.0),
+                ],
+                &[-2.17 * a, -1.13 * a],
+            ),
+            &[2][..],
+        ),
+        (
+            "one between two that stay",
+            bar(
+                [
+                    Some(leaning(-0.9 * a, 0.0, 0.0)),
+                    at(9.0),
+                    at(9.0),
+                    Some(leaning(0.5 * a, 0.0, 10.0)),
+                    at(9.0),
+                    Some(leaning(0.5 * a, 0.0, 10.0)),
+                ],
+                &[],
+            ),
+            &[3],
+        ),
+    ]);
     for (what, b, seams) in cases {
         let m = merged(&b, &b.faces);
         let tops = 1 + seams.len();
@@ -423,7 +462,7 @@ fn the_pieces_a_group_leaves_are_merged_among_themselves() {
 }
 
 /// Each piece leans on from the one before by less than the resolution, but the last lies far off the first's plane.
-/// The top is as many faces as it takes, not one.
+/// Each face of the top takes a piece and its neighbour.
 #[test]
 fn a_chain_of_small_steps_is_not_one_face() {
     let lean = 0.4 * approx();
@@ -431,9 +470,8 @@ fn a_chain_of_small_steps_is_not_one_face() {
     let b = bar([const { None }; 12], &rise);
     let m = merged(&b, &b.faces);
     let body = &m.done.body;
-    let pieces = body.faces().len() - 5;
-    assert!((2..12).contains(&pieces), "{pieces}");
-    assert_eq!(apart(&m).len(), pieces - 1);
+    assert_eq!(body.faces().len() - 5, 6);
+    assert_eq!(apart(&m).len(), 5);
     assert!(apart(&m).iter().all(|&e| body.edge(e).is_some()));
 }
 

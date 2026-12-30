@@ -31,8 +31,9 @@
 //!    reported, as for planes. A face whose drops land past the other's reach is left
 //!    ([`NotOneSurface::Outside`]).
 //! 3. **Groups.** Pairs that pass, and those that need no proof, are joined in a union-find.
-//!    Each member is then proved against the group's surface alone, so a chain of small
-//!    differences never adds up. A member that passes gets that surface and
+//!    From the face whose surface the group takes on, each member beside one that has it is
+//!    proved against that surface alone, so a chain of small differences never adds up. A
+//!    member that passes gets that surface and
 //!    its pcurves written afresh (all or nothing; a face the writer refuses keeps its
 //!    surface and is left). A group of planes takes its least plane by geometry; a group
 //!    with no plane takes its first analytic surface, else its first face's, by face id,
@@ -42,7 +43,7 @@
 //!    proved ([`Surface::grown_over`], the pin's `adjust_step_uv_domain` to the union), and
 //!    the faces on it as it was take the grown one with their pcurves as they are; where the
 //!    growth over them all folds, the members that needed it are left
-//!    ([`NotOneSurface::Folds`]). The members left are grouped again among themselves, over
+//!    ([`NotOneSurface::Folds`]). The members left, and those behind them, are grouped again among themselves, over
 //!    the same pairs, until none is left; a pair of which one was left and the other not is
 //!    reported.
 //! 4. **Merge.** The draft merges every pair of `==` faces whose edges are not protected;
@@ -123,7 +124,7 @@ pub struct MergeReport {
     pub faces: Vec<FaceMerge>,
     /// The edge joins, in the order made.
     pub edges: Vec<EdgeJoin>,
-    /// The candidates left as they are, with why, in edge order.
+    /// The candidates left as they are, with why.
     pub left: Vec<MergeLeft>,
     /// The faces moved onto a group's surface that is not a plane, in the order made.
     pub covered: Vec<Covered>,
@@ -150,7 +151,7 @@ pub enum MergeLeft {
     /// The two faces across `edge` are not proved on one surface, or they are, but one of
     /// them not on that of the group the other went with.
     Surfaces {
-        /// An edge between them.
+        /// An edge between them in the body that was given.
         edge: EdgeId,
         /// Why not.
         why: NotOneSurface,
@@ -316,21 +317,24 @@ fn merged_on(
     // members it left.
     while !joined.is_empty() {
         cx.stop.check()?;
+        budget.charge(UNIT * joined.len() as u64)?;
         let mut sets: Sets<FaceId> = Sets::default();
+        let mut round = Round::default();
         for &([a, b], _) in &joined {
             sets.join(a, b);
+            round.near.entry(a).or_default().push(b);
+            round.near.entry(b).or_default().push(a);
         }
         let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
         for f in sets.keys() {
             groups.entry(sets.root(f)).or_default().push(f);
         }
-        let mut left: BTreeMap<FaceId, NotOneSurface> = BTreeMap::new();
         for members in groups.values() {
             settle(
                 &mut draft,
                 body,
                 members,
-                &mut left,
+                &mut round,
                 approx,
                 doc,
                 &mut boxes,
@@ -339,16 +343,19 @@ fn merged_on(
                 &mut report,
             )?;
         }
-        if !left.is_empty() {
-            budget.charge(UNIT * joined.len() as u64)?;
-        }
-        joined.retain(|&([a, b], edge)| match (left.get(&a), left.get(&b)) {
-            (None, None) => false,
-            (Some(_), Some(_)) => true,
-            (Some(&why), None) | (None, Some(&why)) => {
-                report.left.push(MergeLeft::Surfaces { edge, why });
-                false
-            }
+        joined.retain(|&([a, b], edge)| {
+            let out = match [a, b].map(|f| round.settled.contains(&f)) {
+                [true, true] => return false,
+                [false, false] => return true,
+                [false, true] => a,
+                [true, false] => b,
+            };
+            let why = round.left.get(&out).copied();
+            report.left.push(MergeLeft::Surfaces {
+                edge,
+                why: why.unwrap_or(NotOneSurface::Undecided),
+            });
+            false
         });
     }
     // 4. The draft's face merge, on every pair now `==` that no protected edge holds.
@@ -538,15 +545,49 @@ fn cover_against(
     }
 }
 
-/// Step 3 for one group: each member moved onto the group's surface where it is proved on it,
-/// else named in `left`. A group with a plane takes its least plane by geometry (not by id,
-/// so the result does not depend on the order the body was built in).
+/// One round of step 3.
+#[derive(Default)]
+struct Round {
+    /// Each face with those it is joined to.
+    near: BTreeMap<FaceId, Vec<FaceId>>,
+    /// The faces on their group's surface.
+    settled: BTreeSet<FaceId>,
+    /// The faces beside a settled one that cannot be on its surface, with why.
+    left: BTreeMap<FaceId, NotOneSurface>,
+}
+
+impl Round {
+    /// The faces `take` takes, from `start` on: each is asked for once, beside one that is
+    /// taken. So no face is taken away from between two that are not.
+    fn spread(
+        near: &BTreeMap<FaceId, Vec<FaceId>>,
+        start: FaceId,
+        mut take: impl FnMut(FaceId) -> Result<bool, StitchError>,
+    ) -> Result<BTreeSet<FaceId>, StitchError> {
+        let mut taken = BTreeSet::from([start]);
+        let mut asked = taken.clone();
+        let mut next = vec![start];
+        while let Some(f) = next.pop() {
+            for &m in near.get(&f).into_iter().flatten() {
+                if asked.insert(m) && take(m)? {
+                    taken.insert(m);
+                    next.push(m);
+                }
+            }
+        }
+        Ok(taken)
+    }
+}
+
+/// Step 3 for one group: each member moved onto the group's surface where it is proved on it
+/// and beside one that is there, else left. A group with a plane takes its least plane by
+/// geometry (not by id, so the result does not depend on the order the body was built in).
 #[allow(clippy::too_many_arguments)]
 fn settle(
     draft: &mut Draft,
     body: &Brep,
     members: &[FaceId],
-    left: &mut BTreeMap<FaceId, NotOneSurface>,
+    round: &mut Round,
     approx: f64,
     doc: Document,
     boxes: &mut BTreeMap<FaceId, Option<Extent3d>>,
@@ -570,40 +611,42 @@ fn settle(
     });
     let Some((rep_id, rep)) = least else {
         return cover_group(
-            draft, body, members, left, approx, doc, budget, stop, report,
+            draft, body, members, round, approx, doc, budget, stop, report,
         );
     };
     let rep_surface = Surface::Plane(rep);
-    for &m in members {
+    let settled = Round::spread(&round.near, rep_id, |m| {
         budget.charge(UNIT)?;
         if body.face(m).is_some_and(|f| *f.surface() == rep_surface) {
-            continue;
+            return Ok(true);
         }
-        if m != rep_id
-            && let Err(why) = plane_against(body, m, &rep_surface, approx, boxes)
-        {
-            left.insert(m, why);
-            continue;
+        if let Err(why) = plane_against(body, m, &rep_surface, approx, boxes) {
+            round.left.insert(m, why);
+            return Ok(false);
         }
         let old = draft.face(m).ok_or_else(defect)?.surface().clone();
         draft.edit_face(m, |rec| rec.surface = rep_surface.clone());
         if let Err(e) = draft.write_pcurves(m, &doc) {
             draft.edit_face(m, |rec| rec.surface = old);
-            left.insert(m, NotOneSurface::Pcurves(e));
+            round.left.insert(m, NotOneSurface::Pcurves(e));
+            return Ok(false);
         }
-    }
+        Ok(true)
+    })?;
+    round.settled.extend(settled);
     Ok(())
 }
 
 /// Step 3 for a group with no plane: each member proved against the group's surface (its
 /// first analytic surface, else its first face's, by face id) and moved onto it, its
-/// pcurves projected. All or nothing a member; one that fails is left.
+/// pcurves projected. All or nothing a member; one that fails is left, and so is one that only
+/// such members lead to.
 #[allow(clippy::too_many_arguments)]
 fn cover_group(
     draft: &mut Draft,
     body: &Brep,
     members: &[FaceId],
-    left: &mut BTreeMap<FaceId, NotOneSurface>,
+    round: &mut Round,
     approx: f64,
     doc: Document,
     budget: &mut Budget,
@@ -627,23 +670,26 @@ fn cover_group(
     };
     // Each member proved against the group's surface, grown where it must be; the feet of
     // every member that passes, the domain the surface takes.
-    let mut proved: Vec<(FaceId, f64, Extent2d)> = Vec::new();
+    let same = |m: FaceId| surface(m).as_ref() == Some(&rep_surface);
+    let mut proved: BTreeMap<FaceId, (f64, Extent2d)> = BTreeMap::new();
     let mut feet: Option<Extent2d> = None;
-    for &m in members {
+    Round::spread(&round.near, rep_id, |m| {
         budget.charge(UNIT)?;
-        if m == rep_id || surface(m).as_ref() == Some(&rep_surface) {
-            continue;
+        if same(m) {
+            return Ok(true);
         }
         match cover_against(body, m, &rep_surface, approx, budget, stop)? {
             Ok((max, reached)) => {
                 feet = Some(feet.map_or(reached, |f| f.union(reached)));
-                proved.push((m, max, reached));
+                proved.insert(m, (max, reached));
+                Ok(true)
             }
             Err(why) => {
-                left.insert(m, why);
+                round.left.insert(m, why);
+                Ok(false)
             }
         }
-    }
+    })?;
     // The surface over every member's feet (the pin's domain growth, `Surface::grown_over`):
     // where that folds, only the members the surface holds as it is are moved.
     let onto =
@@ -656,17 +702,23 @@ fn cover_group(
                     Ok(Growth::Over { ref surface, .. }) if *surface == rep_surface
                 )
             };
-            proved.retain(|&(m, _, reached)| {
-                let keep = unchanged(&reached);
+            proved.retain(|&m, (_, reached)| {
+                let keep = unchanged(reached);
                 if !keep {
-                    left.insert(m, NotOneSurface::Folds);
+                    round.left.insert(m, NotOneSurface::Folds);
                 }
                 keep
             });
             rep_surface.clone()
         };
     let mut moved = false;
-    for (m, max, _) in proved {
+    let settled = Round::spread(&round.near, rep_id, |m| {
+        if same(m) {
+            return Ok(true);
+        }
+        let Some(&(max, _)) = proved.get(&m) else {
+            return Ok(false);
+        };
         budget.charge(UNIT)?;
         let old = draft.face(m).ok_or_else(defect)?.surface().clone();
         draft.edit_face(m, |rec| rec.surface = onto.clone());
@@ -674,8 +726,8 @@ fn cover_group(
             draft.write_pcurves_projecting(m, &doc, Length::from_mm(approx), budget, stop)
         {
             draft.edit_face(m, |rec| rec.surface = old);
-            left.insert(m, NotOneSurface::Pcurves(e));
-            continue;
+            round.left.insert(m, NotOneSurface::Pcurves(e));
+            return Ok(false);
         }
         moved = true;
         report.covered.push(Covered {
@@ -686,17 +738,17 @@ fn cover_group(
                 owed: scx_num::cert::Owed::SurfaceCover,
             },
         });
-    }
+        Ok(true)
+    })?;
     // The group's surface grown, once a face is moved onto it: the faces on it as it was
     // take the grown one, their pcurves as they are (the same parameters; the surface over
     // its old domain is unchanged).
     if moved && onto != rep_surface {
-        for &m in members {
-            if surface(m).as_ref() == Some(&rep_surface) {
-                draft.edit_face(m, |rec| rec.surface = onto.clone());
-            }
+        for &m in settled.iter().filter(|&&m| same(m)) {
+            draft.edit_face(m, |rec| rec.surface = onto.clone());
         }
     }
+    round.settled.extend(settled);
     Ok(())
 }
 
