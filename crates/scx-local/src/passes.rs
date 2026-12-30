@@ -65,6 +65,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::tol::{coincidence_reach_3d, rounding_of_copies};
 use scx_num::units::{Accuracy, Length};
@@ -1588,40 +1589,49 @@ fn sides<'a>(
 /// How far a corner stands off the line between two others ([`off_the_line`]).
 #[derive(Debug, PartialEq)]
 enum Off {
-    /// By no more than the corners' stored bounds and their rounding.
+    /// Surely by less than the resolution, and by no more than the corners' stored bounds as far as is known.
     No,
-    /// By more than that, and surely less than the resolution.
+    /// Surely by less than the resolution.
     Less,
-    /// By the resolution or more, as far as rounding tells; or it does not stand between the two.
+    /// Not surely by less than the resolution; or it does not surely stand between the two.
     Yes,
 }
 
 /// How far `m` stands off the line from `a` to `b`, `stored` being what the three may be off their places.
+///
+/// It is enclosed from the exact differences of the coordinates, so that how far off the origin the three stand counts
+/// for nothing but the last half digit each coordinate is kept to, in its own direction. What is `stored` never brings
+/// a corner under `tol`: it tells why one stands off a line, not that the line is there.
 fn off_the_line([a, m, b]: [Point3; 3], stored: f64, tol: f64) -> Off {
-    let (way, to) = (b - a, m - a);
-    let (along, long) = (way.dot(to), way.length());
-    if !(along > 0.0 && along < way.dot(way)) {
+    // On each axis: from `a` to `b`, from `a` to `m`, and half the last digit of the three.
+    let axes = [(a.x, m.x, b.x), (a.y, m.y, b.y), (a.z, m.z, b.z)].map(|(a, m, b)| {
+        let digit = 0.5 * f64::EPSILON * (a.abs() + m.abs() + b.abs());
+        (Ivl::difference(b, a), Ivl::difference(m, a), digit)
+    });
+    let sum = |[x, y, z]: [Ivl; 3]| x + y + z;
+    let along = sum(axes.map(|(way, to, _)| way * to)) / sum(axes.map(|(way, ..)| way.square()));
+    if !(along.lo > 0.0 && along.hi < 1.0) {
         return Off::Yes;
     }
-    let rounding = [a, m, b]
-        .iter()
-        .map(|p| rounding_of_copies(p.x.abs().max(p.y.abs()).max(p.z.abs())).mm())
-        .sum::<f64>();
-    let off = way.cross(to).length();
-    if off <= (stored.min(tol) + rounding) * long {
-        Off::No
-    } else if off + rounding * long < tol * long {
-        Off::Less
-    } else {
+    let off = axes.map(|(way, to, digit)| (to - way * along, digit));
+    let long = |v: [Ivl; 3]| sum(v.map(Ivl::square)).sqrt();
+    let most = long(off.map(|(d, digit)| Ivl::from(d.mag()) + Ivl::from(digit))).hi;
+    let least = long(off.map(|(d, digit)| Ivl::from((d.mig() - digit).max(0.0)))).lo;
+    let surely_less = most < tol;
+    if !surely_less {
         Off::Yes
+    } else if least <= stored {
+        Off::No
+    } else {
+        Off::Less
     }
 }
 
 /// Whether the corner between the two sides `at` of the face `c`, the second after the first, only divides the
-/// straight line between `ends`: both are straight, and it stands between the two on their line. It is off it by no
-/// more than what the three corners' stored bounds and their rounding leave open; or by surely less than `tol`, where
-/// the same faces lie across both, or two flat ones that are parts of one plane ([`in_one_plane`]). A corner that
-/// stands `tol` off the line is one of the body's own (D190: what is as high as the resolution stays).
+/// straight line between `ends`: both are straight, and it stands between the two, surely less than `tol` off their
+/// line. And it is off it by no more than the three corners' stored bounds; or the same faces lie across both, or two
+/// flat ones that are parts of one plane ([`in_one_plane`]). Any other corner is one of the body's own, whatever is
+/// stored (D190: what is as high as the resolution stays), and so is one that cannot be told.
 ///
 /// # Errors
 ///
@@ -2566,8 +2576,8 @@ mod tests {
         }
     }
 
-    /// A corner of the body's own, as high as the resolution or higher, divides no line; one surely lower may, and one
-    /// within the stored bounds and rounding does. Beside the origin and far from it.
+    /// A corner of the body's own, as high as the resolution or higher, divides no line, whatever is stored; one surely
+    /// lower may, and one within the stored bounds does. Beside the origin and far from it.
     #[test]
     fn a_corner_as_high_as_the_resolution_divides_no_line() {
         let zone = 1e-5;
@@ -2582,8 +2592,9 @@ mod tests {
             assert_eq!(off(zone - 1e-9, 0.0), Off::Less);
             assert_eq!(off(zone, 0.0), Off::Yes);
             assert_eq!(off(zone + 1e-9, 0.0), Off::Yes);
-            // As the stored bounds alone say.
-            assert_eq!(off(zone, zone), Off::No);
+            // The stored bounds do not make a line of it.
+            assert_eq!(off(zone, zone), Off::Yes);
+            assert_eq!(off(zone - 1e-9, zone), Off::No);
             assert_eq!(off(-zone, 0.0), Off::Yes);
         }
         let [a, b] = [Point3::ORIGIN, Point3::new(8.0, 0.0, 0.0)];
@@ -2591,6 +2602,42 @@ mod tests {
             let m = Point3::new(x, 0.0, 0.0);
             assert_eq!(off_the_line([a, m, b], 0.0, zone), Off::Yes, "{x}");
         }
+    }
+
+    /// The same corner, moved far along each axis: one as high as the resolution stays wherever it is, and with bounds
+    /// stored too, and one on the line divides it.
+    #[test]
+    fn where_a_corner_stands_does_not_say_whether_it_divides_a_line() {
+        let zone = 1e-5;
+        for far in [
+            0.0,
+            1e8,
+            f64::from(1 << 30),
+            -f64::from(1 << 30),
+            2.0 * f64::from(1 << 30),
+        ] {
+            for to in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let at = |x: f64, y: f64| Point3::new(x, y, 0.0) + to * far;
+                for stored in [0.0, zone, 1.0] {
+                    let off = |h: f64| {
+                        off_the_line([at(0.0, 0.0), at(4.0, h), at(8.0, 0.0)], stored, zone)
+                    };
+                    assert_eq!(off(0.0), Off::No, "{far} {to:?} {stored}");
+                    for h in [zone, 1.1e-5, 2e-5] {
+                        assert_eq!(off(h), Off::Yes, "{far} {to:?} {stored} {h}");
+                        assert_eq!(off(-h), Off::Yes, "{far} {to:?} {stored} -{h}");
+                    }
+                }
+            }
+            // Square to the height the place counts for nothing below the resolution either.
+            let at = |x: f64, y: f64| Point3::new(x, y, far);
+            let low = [at(0.0, 0.0), at(4.0, 8e-6), at(8.0, 0.0)];
+            assert_eq!(off_the_line(low, 0.0, zone), Off::Less, "{far}");
+        }
+        // So far off that the last digit is as large as the resolution, nothing can be told.
+        let far = 1e12;
+        let on = [0.0, 4.0, 8.0].map(|x| Point3::new(x, far, 0.0));
+        assert_eq!(off_the_line(on, zone, zone), Off::Yes);
     }
 
     /// A step 12 x 12 on ground that climbs from its foot and rises along y, up to the top's far corner: the top is
