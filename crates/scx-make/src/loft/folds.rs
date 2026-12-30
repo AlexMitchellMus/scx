@@ -32,14 +32,15 @@
 //!
 //! **Which folds are let go.** The folds seen in a wall are not refused where every loop of the whole
 //! wall is shown to be no wider than the resolution in space (issue 1477, [`Ruled::shallow`]). This
-//! says nothing of a wall that crosses the one next to it. The slices lie at different heights, so
-//! the wall can only meet itself inside one: at two places `u1 < u2` of a slice at `v`, and between
-//! them the slice is a loop. Such a loop may begin in one fold and end in another, or where no sample
-//! saw anything, so the wall is read from its one end to its other, with one allowance for all of it:
+//! says nothing of a wall that crosses the one next to it. Between sections in planes exactly
+//! parallel (the others below) the slices lie at different heights, so the wall can only meet itself
+//! inside one: at two places `u1 < u2` of a slice at `v`, and between them the slice is a loop. Such
+//! a loop may begin in one fold and end in another, or where no sample saw anything, so the wall is
+//! read from its one end to its other, with one allowance for all of it:
 //!
 //! - A slice has a cusp only where the angle is just half a turn, at the two ends of a fold. `V` is the
 //!   stretch of `v` round those of all the folds seen, a little wider; `g` is the way the slice in its
-//!   middle runs past them, and `h` is square to it in the plane.
+//!   middle runs past them, and `h` is square to it, both in the sections' plane ([`Across`]).
 //! - Before `V` the slices run one way along a direction all along the wall, for the first section does
 //!   and so does the slice where `V` begins, and every slice between them is a mean of the two. Behind
 //!   `V` they run one way along another. What never turns back along some direction has no loop. The two
@@ -497,8 +498,7 @@ impl Ruled<'_> {
         let Some(g) = (a * (1.0 - middle) + b * middle).normalized() else {
             return Ok(false);
         };
-        let g = Vec3::from(g);
-        let Some(h) = level.cross(g).normalized().map(Vec3::from) else {
+        let Some(Across { g, h, stretch }) = Across::toward(g.into(), level) else {
             return Ok(false);
         };
         // The second section goes on along `h`, the first back.
@@ -507,8 +507,9 @@ impl Ruled<'_> {
         spend(
             budget,
             stop,
-            (2 * (first.points().len() + second.points().len()) + first.knot_vector().knots().len())
-                as u64,
+            (2 * (first.points().len() + second.points().len())
+                + 2 * first.knot_vector().knots().len()
+                + second.knot_vector().knots().len()) as u64,
         )?;
         if self.curves.iter().any(|c| self.net_turns_back(c)) {
             return Ok(false);
@@ -525,7 +526,7 @@ impl Ruled<'_> {
             return Ok(false);
         };
         let nets = self.curves.map(from_first);
-        let Some(open) = apart_in_a_slice(self.curves, &nets, level) else {
+        let Some(open) = apart_in_a_slice(self.curves, &nets, [lo, hi], level) else {
             return Ok(false);
         };
         // The narrower `V`, the less of the resolution its width takes; the wider, the more the slices
@@ -538,7 +539,8 @@ impl Ruled<'_> {
             }
             let lean = LEAN * share;
             // Twice the way back, for the rounding of the directions, and what it runs aside.
-            let beside = open * Ivl::from(2.0) / Ivl::from(lean) + open * Ivl::from(6.0);
+            let beside =
+                (open * Ivl::from(2.0) / Ivl::from(lean) + open * Ivl::from(6.0)) * stretch;
             if beside.hi > gap {
                 continue;
             }
@@ -549,6 +551,7 @@ impl Ruled<'_> {
                 ways: [g.to_array(), h.to_array()],
                 beside: [-h, h].map(|h| [lean, 2.0 * lean].map(|l| (g * l + h).to_array())),
                 open,
+                stretch,
             };
             if read.loops_within([lo, hi], gap, budget, stop)? {
                 return Ok(true);
@@ -622,13 +625,51 @@ fn from_first(c: &NurbsCurve<3>) -> Vec<[Ivl; 4]> {
         .collect()
 }
 
-/// How far apart in one slice the two places can be at most where the wall between `curves` meets itself,
-/// `nets` being [`from_first`] of each and `level` about their normal: 0 between sections in planes just
-/// parallel, but for rounding (the [module](self)'s `e`). `None` where they do not lie one above the
-/// other.
+/// Two directions in the sections' plane, square to each other but for rounding.
+struct Across {
+    g: Vec3,
+    h: Vec3,
+    /// How much longer a way in space can be at most than the root of the sum of the squares of how far it
+    /// goes along `g`, along `h` and along the normal: 1 but for rounding.
+    stretch: Ivl,
+}
+
+impl Across {
+    /// `g` the way of `toward` in the plane square to `level`. `toward` is read off points of the wall, and
+    /// far from the origin their rounding alone tips it out of the plane. `None` where it has no way in it.
+    fn toward(toward: Vec3, level: Vec3) -> Option<Self> {
+        let n = Vec3::from(level.normalized()?);
+        let h = Vec3::from(n.cross(toward).normalized()?);
+        let g = Vec3::from(h.cross(n).normalized()?);
+        // With the three as its rows, a matrix shortens no way by more than the root of 1 less `off`, the
+        // largest sum of a row of what its product with its own transpose is beside 1.
+        let axes = [g, h, n].map(Vec3::to_array);
+        let off = (axes.iter().enumerate())
+            .map(|(i, a)| {
+                (axes.iter().enumerate()).fold(Ivl::from(0.0), |sum, (j, &b)| {
+                    let one = Ivl::from(if i == j { 1.0 } else { 0.0 });
+                    let d = dot(a.map(Ivl::from), b) - one;
+                    sum + Ivl::from(d.lo.abs().max(d.hi.abs()))
+                })
+            })
+            .fold(0.0, |most: f64, sum| most.max(sum.hi));
+        let kept = Ivl::from(1.0) - Ivl::from(off);
+        (kept.lo > 0.5).then(|| Self {
+            g,
+            h,
+            stretch: Ivl::from(1.0) / kept.sqrt(),
+        })
+    }
+}
+
+/// How far apart in one slice the two places can be at most where the wall between `curves` from `lo` to
+/// `hi` of their parameter meets itself, `nets` being [`from_first`] of each and `level` about their
+/// normal: 0 between sections in planes just parallel, but for rounding (the [module](self)'s `e`).
+/// `None` where they do not lie one above the other.
 fn apart_in_a_slice(
     curves: [&NurbsCurve<3>; 2],
     nets: &[Vec<[Ivl; 4]>; 2],
+    [lo, hi]: [f64; 2],
     level: Vec3,
 ) -> Option<Ivl> {
     let [[a, b, c], [x, y, z]] = [curves[0].points().first()?, curves[1].points().first()?];
@@ -639,21 +680,29 @@ fn apart_in_a_slice(
         (x * x + y * y + z * z).sqrt().hi
     };
     let level = level.to_array();
-    // The lowest and highest point of each section above its first, and the furthest from it.
-    let [(low, high, wide), (low_b, high_b, wide_b)] = [&nets[0], &nets[1]].map(|net| {
-        net.iter().fold(
-            (0.0_f64, 0.0_f64, 0.0_f64),
-            |(lo, hi, wide), &[x, y, z, _]| {
-                let up = dot([x, y, z], level);
-                (lo.min(up.lo), hi.max(up.hi), wide.max(long([x, y, z])))
-            },
-        )
-    });
+    // The lowest and highest point of each section's wall above the section's first, and the furthest from
+    // that. The control point `i` is of the spans from its knot `i` to its knot `i + p + 1`.
+    let read = |c: &NurbsCurve<3>, net: &[[Ivl; 4]]| {
+        let knots = c.knot_vector().knots();
+        let spans = knots.iter().zip(knots.iter().skip(c.degree() + 1));
+        (net.iter().zip(spans))
+            .filter(|&(_, (&from, &to))| from < hi && to > lo)
+            .fold(
+                (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64),
+                |(low, high, wide), (&[x, y, z, _], _)| {
+                    let up = dot([x, y, z], level);
+                    (low.min(up.lo), high.max(up.hi), wide.max(long([x, y, z])))
+                },
+            )
+    };
+    let [first, second] = nets;
+    let (low, high, wide) = read(curves[0], first);
+    let (low_b, high_b, wide_b) = read(curves[1], second);
     let up = dot(between, level);
     let above = (up + Ivl::from(low_b) - Ivl::from(high)).lo;
     let below = (Ivl::from(low) - up - Ivl::from(high_b)).lo;
     let clear = above.max(below);
-    if clear.is_nan() || clear <= 0.0 {
+    if !clear.is_finite() || clear <= 0.0 {
         return None;
     }
     let uneven = (Ivl::from(high) - Ivl::from(low))
@@ -719,6 +768,8 @@ struct Slices<'a> {
     beside: [[[f64; 3]; 2]; 2],
     /// [`apart_in_a_slice`].
     open: Ivl,
+    /// [`Across::stretch`].
+    stretch: Ivl,
 }
 
 impl Slices<'_> {
@@ -832,7 +883,7 @@ impl Slices<'_> {
         let across = Ivl::from(i.hi.max(k.hi).min(j.hi.max(l.hi))) + self.open;
         // Its places lie at other heights too, and its one end in another slice.
         let wide = (along * along + across * across).sqrt() + self.open * Ivl::from(2.0);
-        Ok(wide.hi <= gap)
+        Ok((wide * self.stretch).hi <= gap)
     }
 
     /// The Bezier control points over `[lo, hi]`, a piece of one knot span of both, of the first

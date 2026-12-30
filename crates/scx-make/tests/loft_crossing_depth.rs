@@ -479,15 +479,16 @@ fn two_folds_of_a_wall_share_one_resolution() {
 }
 
 /// The body lofted between two sections in the planes of `frames`, whose side goes to y = -10 below and to
-/// 10 above, x running back for `b` in both.
-fn between(frames: [Frame; 2], b: f64) -> Result<Brep, MakeError> {
-    let e = with_back(b);
+/// 10 above, x running to `10 k` in both and back for `b` on its way.
+fn between(frames: [Frame; 2], b: f64, k: f64) -> Result<Brep, MakeError> {
+    let e = with_back(b / k);
     let mut sections = [-10.0, 10.0].map(|y| {
         let mut sides = section(0.0, y, 0.0, 0, false).segments;
         let points: Vec<Point2> = ([0.0, 10.0 + e, -e, 10.0].iter().zip(0_u32..))
-            .map(|(&x, i)| Point2::new(x, y * f64::from(i) / 3.0))
+            .map(|(&x, i)| Point2::new(k * x, y * f64::from(i) / 3.0))
             .collect();
         sides[0] = Segment::Bezier(Bezier::new(&points).unwrap());
+        sides[1] = Segment::line(points[3], Point2::new(30.0, y));
         Section::new(Frame::WORLD, sides)
     });
     for (s, frame) in sections.iter_mut().zip(frames) {
@@ -500,6 +501,51 @@ fn between(frames: [Frame; 2], b: f64) -> Result<Brep, MakeError> {
     let how = Loft::new().with_connectors((0..5).map(corner).collect());
     let doc = Document::default();
     loft(&sections, &how, &mut PlainCx::new().cx(&doc)).map(|m| m.body)
+}
+
+/// Far from the origin the wall's points are rounded, and a way read off them tips out of the sections'
+/// plane. 1e10 mm up, a loop 1.0001e-5 wide counted as narrower than the resolution and was built. The
+/// sections' own points are still exact there, but for one common height each. To the side they are rounded
+/// too, and the fold is as deep as they then make it.
+#[test]
+fn a_fold_deeper_than_the_resolution_is_refused_far_from_the_origin() {
+    let at = |o: [f64; 3], b: f64| {
+        let frames = [0.0, 10.0].map(|up| {
+            let origin = Point3::new(o[0], o[1], o[2] + up);
+            Frame::new(origin, Vec3::Z, Vec3::X).unwrap()
+        });
+        between(frames, b, 0.05).map(|b| b.faces().count())
+    };
+    let refused = |o: [f64; 3], b: f64| {
+        let got = at(o, b);
+        assert!(
+            matches!(
+                got,
+                Err(MakeError::Loft(LoftError::Refused(
+                    LoftRefusal::WallsFold { .. }
+                )))
+            ),
+            "{o:?}, {b}: {got:?}"
+        );
+    };
+    for z in [0.0, 1e6, 1e8, 1e9, 10_000_000_006.172_84] {
+        for z in [z, -z] {
+            for b in [1.0001e-5, 1.001e-5, 1.1e-5] {
+                refused([0.0, 0.0, z], b);
+            }
+        }
+    }
+    for (far, b) in [(1e6, 1.001e-5), (1e8, 1.1e-5), (1e9, 2.0e-5)] {
+        for far in [far, -far] {
+            for o in [[far, 0.0, 0.0], [0.0, far, 0.0], [far, -far, far]] {
+                refused(o, b);
+            }
+        }
+    }
+    // The control, and that height alone takes nothing from a shallow one.
+    for z in [0.0, 1e6, -1e6] {
+        assert_eq!(at([0.0, 0.0, z], 9.9e-6).unwrap(), 7, "{z}");
+    }
 }
 
 /// Between sections that are tilted by a hair, places at different shares of the way from the one to the
@@ -522,7 +568,7 @@ fn a_shallow_fold_between_tilted_sections_is_refused() {
                 Vec3::new(0.0, -w, 1.0),
                 Vec3::X,
             );
-            let got = between([Frame::WORLD, upper.unwrap()], b);
+            let got = between([Frame::WORLD, upper.unwrap()], b, 1.0);
             let what = format!("{aside} aside, tilted by {w}");
             if w == 0.0 {
                 built(got, &what);
@@ -550,7 +596,7 @@ fn a_shallow_fold_between_tilted_sections_is_refused() {
             let up = *lower.z() * 10.0 + *lower.x() * 30.0;
             let upper = Frame::new(origin + up, z, x).unwrap();
             let what = format!("both along {z:?} from {origin:?}");
-            built(between([lower, upper], 9.0e-6), &what);
+            built(between([lower, upper], 9.0e-6, 1.0), &what);
         }
     }
 }
