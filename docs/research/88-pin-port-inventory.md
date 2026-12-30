@@ -180267,9 +180267,19 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 - Cause: `round_into_wall`, asked where the round's contact line runs into the post's foot, cuts off what stands above the plate,
   blends the rest and gives the top back. On the cut part the post is level with the plate, and there the caller's choice (D120) says
   what closes the round: under `Tangent` the flat end.
-- Rule (`ends_on_walls`): the choice is for a face that stops at the wall. Where the pick ends in the part as drawn at a foot of a
-  column's wall, and that wall meets the pick's other face there too, the wall stands there and the round follows it under every
-  choice. Every other end keeps what was asked. A post level with the plate as drawn has no foot there, so nothing changes at it.
+- Rule (`round_into_wall::standing`): the choice is for a face that stops at the wall. Where the pick ends in the part as drawn at a foot
+  of a column's wall, the wall is looked for on the pick's other face there, from face to face across the edges they share at that vertex.
+  One wall, whole or divided there (one stored surface, or nets read as one plane, cylinder or cone): the wall stands there and the
+  round follows it under every choice. A crease between them: another wall, and what was asked stands. A post level with the plate as drawn has no foot
+  there, so nothing changes at it.
+- Two surfaces that join smoothly: read as planes and cylinders by how each bends beside the common line. The asked end stands where it lies
+  within the wall over the face; else the round follows the lower wall where that one does. Where neither does (a flat or a flatter front that runs on
+  into a rounder wall), or a surface is no plane or cylinder, or an edge is not told smooth or sharp, the route is not taken, and
+  the blend is refused by name. An asked `Follow` stands where the surfaces are not told. The same holds where the front wall is cut away too and its
+  own plane would be carried on past the common line.
+- `FollowUnlessLevel` follows such a wall too, so a saved round that had the flat end here is built again with another volume, the right one.
+- The walk at the ends has a grant of its own, paid step by step and stoppable. It is not one balance over the whole blend, and at a vertex
+  of many edges its cost grows faster than their number.
 - Truth: the part less, at each distance from the edge, the round's depth times the plate's length left beside the post.
 - Tests: scx-blend `round_beside_tall_post`. sampled: none new. retries: none new. slow-downs: on this route only, the edges at
-  each pick's ends are read once.
+  each pick's ends are read, and two faces' surfaces where a wall is divided there.

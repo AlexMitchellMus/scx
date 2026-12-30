@@ -4363,7 +4363,7 @@ fn outline_along(
 ///
 /// perf: PF8843: a certificate a net wall, only for cuts under a concave blend's fill on a face
 /// with another loop in the edge's other face.
-fn read_walls(
+pub(crate) fn read_walls(
     body: &Brep,
     faces: &BTreeSet<FaceId>,
     budget: &mut Budget,
@@ -4397,7 +4397,7 @@ fn read_walls(
 
 /// Whether walls `a` and `b` are one stored surface: the same record, or two analytic records alike to
 /// their own rounding; for one read from a net, alike within the zone.
-fn one_wall(body: &Brep, a: &(FaceId, Surface), b: &(FaceId, Surface)) -> bool {
+pub(crate) fn one_wall(body: &Brep, a: &(FaceId, Surface), b: &(FaceId, Surface)) -> bool {
     let (Some(f), Some(g)) = (body.face(a.0), body.face(b.0)) else {
         return false;
     };

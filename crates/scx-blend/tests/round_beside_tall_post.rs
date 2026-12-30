@@ -28,11 +28,14 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
+use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
 const MODES: [Proofs; 2] = [Proofs::Sample, Proofs::Prove];
@@ -63,6 +66,37 @@ fn part(x1: f64, h: f64) -> Brep {
             .body;
         boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body
     })
+}
+
+/// The plate to `x1` joined with a post of the outline `post`, in the plate's own `x` and `y`, to `h`.
+fn part_with(x1: f64, post: Vec<Segment>, h: f64) -> Brep {
+    let mm = Length::from_mm;
+    let at = Frame::new(Point3::new(-2.5, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    with_cx(Proofs::Prove, |cx| {
+        let size = [mm(x1 + 2.5), mm(12.0), mm(TOP)];
+        let plate = scx_make::block(&at, size, cx).unwrap().body;
+        let region = Region::new(post, vec![], cx.doc.resolution()).unwrap();
+        let span = Span::new(mm(0.0), mm(h));
+        let post = scx_make::extrude(&region, &Frame::WORLD, span, cx);
+        let post = post.unwrap().body;
+        boolean(&plate, &post, BooleanOp::Union, cx).unwrap().body
+    })
+}
+
+const AXIS: Point2 = Point2::new(-2.5, 6.0);
+
+/// The post's outline as arcs that begin at the points `at` round it, counter-clockwise.
+fn arcs(at: &[Point2]) -> Vec<Segment> {
+    let next = at.iter().cycle().skip(1);
+    (at.iter().zip(next))
+        .map(|(&a, &b)| Segment::arc(AXIS, a, b, Sense::Forward))
+        .collect()
+}
+
+/// The point where the post's wall crosses the edge at `y` = 0, and the one opposite.
+fn at_the_pick() -> [Point2; 2] {
+    let x = chord(6.0);
+    [Point2::new(AXIS.x + x, 0.0), Point2::new(AXIS.x - x, 12.0)]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -146,13 +180,17 @@ fn rounded(b: &Brep, edge: EdgeId, r: f64, end: SurfaceExtension, proofs: Proofs
 }
 
 fn holds(x1: f64, h: f64, pick: Pick, r: f64) {
-    let b = part(x1, h);
-    let edge = picked(&b, pick, x1);
+    holds_on(&part(x1, h), (x1, h, pick, r));
+}
+
+/// [`holds`] on `b`, the same part with its faces divided otherwise.
+fn holds_on(b: &Brep, (x1, h, pick, r): (f64, f64, Pick, f64)) {
+    let edge = picked(b, pick, x1);
     let want = truth(x1, h, pick, r);
     for end in CHOICES {
         for proofs in MODES {
             let what = format!("x1 {x1} h {h} {pick:?} r {r} {end:?} {proofs:?}");
-            let made = rounded(&b, edge, r, end, proofs);
+            let made = rounded(b, edge, r, end, proofs);
             let got = volume_of(&made);
             assert!((got - want).abs() < 2e-4, "{what}: {got} for {want}");
             let found = with_cx(Proofs::Prove, |cx| scx_check::check(&made, cx, Scope::Full));
@@ -208,5 +246,194 @@ fn at_a_level_post_the_choice_still_decides() {
             (tangent - on_post - 0.251918).abs() < 2e-4,
             "{proofs:?}: {tangent}"
         );
+    }
+}
+
+/// The post's wall in two faces that part where it meets the pick: one stands on the plate, the other
+/// runs down beside it. It is one wall all the same.
+#[test]
+fn a_post_divided_at_the_pick_is_one_wall() {
+    for (r, h) in [
+        (3.0, 40.0),
+        (3.84, 40.0),
+        (4.0, 40.0),
+        (4.15, 30.01),
+        (5.0, 40.0),
+    ] {
+        let b = part_with(5.2, arcs(&at_the_pick()), h);
+        holds_on(&b, (5.2, h, Pick::Side, r));
+    }
+    // where the wall leaves the plate's end
+    let v = Point2::new(5.2, 6.0 - chord(7.7));
+    let opposite = Point2::new(2.0 * AXIS.x - v.x, 2.0 * AXIS.y - v.y);
+    let b = part_with(5.2, arcs(&[v, opposite]), 40.0);
+    for r in [2.5, 4.0, 5.0] {
+        holds_on(&b, (5.2, 40.0, Pick::End, r));
+    }
+}
+
+#[test]
+fn a_post_divided_elsewhere_is_too() {
+    for turn in [20.0_f64, 77.0, 196.31] {
+        let (s, c) = turn.to_radians().sin_cos();
+        let at = [1.0, -1.0].map(|k| Point2::new(AXIS.x + k * POST * c, AXIS.y + k * POST * s));
+        let b = part_with(5.2, arcs(&at), 40.0);
+        holds_on(&b, (5.2, 40.0, Pick::Side, 4.0));
+        holds_on(&b, (5.2, 40.0, Pick::End, 4.0));
+    }
+}
+
+/// The same circle as rational quadratics, four from the pick round: walls stored as nets, which are
+/// the cylinder they lie on.
+#[test]
+fn a_post_of_nets_divided_at_the_pick_is_one_wall() {
+    let [v, _] = at_the_pick();
+    let d = v - AXIS;
+    // the quarter turns of the pick's point about the axis, and the corners between them
+    let turned = |k: usize| [d, Vec2::new(-d.y, d.x), -d, Vec2::new(d.y, -d.x)][k % 4];
+    let post = (0..4).map(|k| {
+        let (a, b) = (turned(k), turned(k + 1));
+        Segment::conic(AXIS + a, AXIS + a + b, AXIS + b, 0.5_f64.sqrt()).unwrap()
+    });
+    let b = part_with(5.2, post.collect(), 40.0);
+    holds_on(&b, (5.2, 40.0, Pick::Side, 4.0));
+}
+
+/// The volume of `b` with the round of `r` up to a wall at `x` = `wall(y)`.
+fn round_to(b: &Brep, r: f64, wall: impl Fn(f64) -> f64) -> f64 {
+    let depth = |t: f64| r - (2.0 * r * t - t * t).max(0.0).sqrt();
+    volume_of(b) - integral(|y| (5.2 - wall(y)).max(0.0) * depth(y), 0.0, r)
+}
+
+/// `x` of the circle on the pick's side at `y`, and of its tangent where it meets the pick.
+fn circle(y: f64) -> f64 {
+    AXIS.x + chord(y - 6.0)
+}
+
+fn tangent(y: f64) -> f64 {
+    let x = chord(6.0);
+    AXIS.x + x + y * 6.0 / x
+}
+
+/// The outline that is the circle up to the pick, then an arc about `centre` to `end`, and back over the
+/// plate at `y` = 9.
+fn circle_then_arc(centre: Point2, end: Point2, sense: Sense) -> Vec<Segment> {
+    let [v, _] = at_the_pick();
+    let left = Point2::new(2.0 * AXIS.x - v.x, 0.0);
+    let (over, back) = (Point2::new(end.x, 9.0), Point2::new(left.x, 9.0));
+    let mut out = vec![
+        Segment::arc(AXIS, left, v, Sense::Forward),
+        Segment::arc(centre, v, end, sense),
+    ];
+    if end.y < 9.0 {
+        out.push(Segment::line(end, over));
+    }
+    out.extend([Segment::line(over, back), Segment::line(back, left)]);
+    out
+}
+
+fn all_give(b: &Brep, r: f64, wants: [f64; 3]) {
+    let edge = picked(b, Pick::Side, 5.2);
+    for proofs in MODES {
+        for (end, want) in CHOICES.into_iter().zip(wants) {
+            let got = volume_of(&rounded(b, edge, r, end, proofs));
+            assert!(
+                (got - want).abs() < 2e-4,
+                "{end:?} {proofs:?}: {got} for {want}"
+            );
+        }
+    }
+}
+
+/// At a crease the wall beside the plate stops, and another stands on it: what closes the round is
+/// the caller's to choose, and what stands there is kept.
+#[test]
+fn at_a_crease_the_choice_decides() {
+    let [v, _] = at_the_pick();
+    let centre = Point2::new(v.x - 9.0, 63.0_f64.sqrt());
+    let post = circle_then_arc(
+        centre,
+        Point2::new(centre.x + 12.0, centre.y),
+        Sense::Forward,
+    );
+    let b = part_with(5.2, post, 40.0);
+    let wall = |y: f64| centre.x + (144.0 - (y - centre.y).powi(2)).sqrt();
+    let r = 4.5;
+    let flat = round_to(&b, r, |y| tangent(y).max(wall(y)));
+    let follow = round_to(&b, r, |y| circle(y).max(wall(y)));
+    assert!(flat - follow > 0.1);
+    all_give(&b, r, [flat, follow, follow]);
+}
+
+/// The circle runs on smoothly into a flatter one, and into one that bends the other way. Neither the
+/// circle nor, at the second, its tangent plane stands out of the wall.
+#[test]
+fn a_round_wall_that_runs_on_flatter_is_kept_whole() {
+    let [v, _] = at_the_pick();
+    let n = (v - AXIS) * (1.0 / POST);
+    let r = 4.0;
+    let flatter = v - n * 12.0;
+    let post = circle_then_arc(
+        flatter,
+        Point2::new(flatter.x + 12.0, flatter.y),
+        Sense::Forward,
+    );
+    let b = part_with(5.2, post, 40.0);
+    let wall = |y: f64| flatter.x + (144.0 - (y - flatter.y).powi(2)).sqrt();
+    all_give(&b, r, [round_to(&b, r, wall); 3]);
+    let other = v + n * 12.0;
+    let wall = |y: f64| other.x - (144.0 - (y - other.y).powi(2)).max(0.0).sqrt();
+    let post = circle_then_arc(other, Point2::new(wall(2.5), 2.5), Sense::Reversed);
+    let b = part_with(5.2, post, 40.0);
+    all_give(&b, r, [round_to(&b, r, wall); 3]);
+}
+
+/// A wall in front of the plate runs on smoothly into the circle on it, flat or as an arc of 12: neither that
+/// wall carried on nor its tangent plane is the post's, and the blend is refused, not ended there.
+#[test]
+fn a_front_that_runs_on_rounder_is_refused() {
+    let [v, _] = at_the_pick();
+    let n = (v - AXIS) * (1.0 / POST);
+    let flat = Point2::new(v.x - 5.0 * 6.0 / chord(6.0), -5.0);
+    let big = v - n * 12.0;
+    let low = Point2::new(big.x + (144.0 - 11.5_f64.powi(2)).sqrt(), big.y - 11.5);
+    let top = Point2::new(AXIS.x, 14.0);
+    for (from, first) in [
+        (flat, Segment::line(flat, v)),
+        (low, Segment::arc(big, low, v, Sense::Forward)),
+    ] {
+        let post = vec![
+            first,
+            Segment::arc(AXIS, v, top, Sense::Forward),
+            Segment::line(top, Point2::new(-12.0, 14.0)),
+            Segment::line(Point2::new(-12.0, 14.0), Point2::new(-12.0, from.y)),
+            Segment::line(Point2::new(-12.0, from.y), from),
+        ];
+        let b = part_with(5.2, post, 40.0);
+        let edge = picked(&b, Pick::Side, 5.2);
+        for proofs in MODES {
+            for end in CHOICES {
+                let ask = BlendAsk {
+                    edges: vec![edge],
+                    size: Size::Radius(Length::from_mm(4.0)),
+                    section: Section::Circle,
+                };
+                let opts = BlendOptions {
+                    surface_extension: end,
+                    ..BlendOptions::default()
+                };
+                let made = with_cx(proofs, |cx| {
+                    blend_with(&b, std::slice::from_ref(&ask), &opts, cx)
+                });
+                let got = made
+                    .map(|m| volume_of(&m.done.body))
+                    .map_err(|e| e.to_string());
+                println!(
+                    "{end:?} {proofs:?}: {got:?} for {}",
+                    round_to(&b, 4.0, circle)
+                );
+                assert!(got.is_err(), "{end:?} {proofs:?}: {got:?}");
+            }
+        }
     }
 }
