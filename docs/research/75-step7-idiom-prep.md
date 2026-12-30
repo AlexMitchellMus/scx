@@ -4024,7 +4024,7 @@ Decisions.
 - **`section_blend_surface` is folded into `SectionBlendDefinition::new`.** It returns the surface and its record together, so no surface is made without the record that rebuilds it. Against: a caller who wants only the surface uses `section_blend` (MK12) directly, which is still there.
 - **Frames come from the pcurve's uv on the support face.** There is no station cap. `open_section_turns` judges a closed section by the document's resolution (R3) and refuses it as `ClosedSection` instead of guessing a seam.
 - **`blend_edges` is a one-face sheet on the whole blend surface.** Its four edges are the surface's exact iso curves, with line pcurves written by hand, because `Draft::exact_loops` has no NURBS pcurve.
-  - Each seam's gap is *proved*: `span_bound` of the surface's `u = 0` or `u = 1` side against the edge's exact NURBS form (a line's degree-1 form, a circle's rational quadratic arcs, or the restricted NURBS).
+  - Each seam's gap is *proved*: `line_bound` of the surface's `u = 0` or `u = 1` side, that line alone, against the edge's exact NURBS form (a line's degree-1 form, a circle's rational quadratic arcs, or the restricted NURBS).
   - Ellipses and the other conics have no exact form here and are `SeamGap::Unproved`. That is a typed answer, not a sampled distance.
   - The tangent-plane angle across a seam is only *measured at the stations* (`angle_at_stations`), not proved. A bound needs the Bernstein form of the cross derivative, which MK12 also did not certify (13.38).
   - For: an honest certificate for the position and an honest label on the tangent. Against: a G1 caller gets no proved angle.

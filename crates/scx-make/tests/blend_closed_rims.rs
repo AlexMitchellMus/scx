@@ -743,16 +743,17 @@ fn told_by_the_gaps(e: &EdgeBlend, radii: [f64; 2], what: &str) -> [f64; 2] {
     })
 }
 
-/// The flat sector of `z = 0` between the circles of radii `r0` and `r1`, over three quarters of
-/// a turn.
-fn sector(r0: f64, r1: f64) -> Brep {
+/// The flat sector of `z = 0` between the circles of radii `r0` and `r1`, over the angle
+/// `turn`.
+fn sector(r0: f64, r1: f64, turn: f64) -> Brep {
     let doc = Document::default();
     let (o, on) = (Point2::new(0.0, 0.0), Point2::new);
+    let (sin, cos) = fmath::sin_cos(turn);
     let sides = vec![
         Segment::line(on(r0, 0.0), on(r1, 0.0)),
-        Segment::arc(o, on(r1, 0.0), on(0.0, -r1), Sense::Forward),
-        Segment::line(on(0.0, -r1), on(0.0, -r0)),
-        Segment::arc(o, on(0.0, -r0), on(r0, 0.0), Sense::Reversed),
+        Segment::arc(o, on(r1, 0.0), on(r1 * cos, r1 * sin), Sense::Forward),
+        Segment::line(on(r1 * cos, r1 * sin), on(r0 * cos, r0 * sin)),
+        Segment::arc(o, on(r0 * cos, r0 * sin), on(r0, 0.0), Sense::Reversed),
     ];
     let region = Region::new(sides, vec![], doc.resolution()).unwrap();
     let plane = Surface::Plane(Plane::new(
@@ -769,7 +770,7 @@ fn sector(r0: f64, r1: f64) -> Brep {
 #[test]
 fn a_flat_bands_gaps_are_its_boundaries() {
     let rings = [flat_ring(4.0, 10.0), flat_ring(20.0, 30.0)];
-    let arcs = [sector(4.0, 10.0), sector(20.0, 30.0)];
+    let arcs = [sector(4.0, 10.0, 1.5 * PI), sector(20.0, 30.0, 1.5 * PI)];
     let circle = |b: &Brep, r: f64| {
         let on = |e: &scx_brep::Edge<'_>| match e.shape() {
             EdgeShape::Curve {
@@ -799,6 +800,38 @@ fn a_flat_bands_gaps_are_its_boundaries() {
                 assert!(n > 5 || gaps.iter().all(|&g| g > 1e-3), "{what}: {gaps:?}");
             }
         }
+    }
+}
+
+/// An open arc read at its two ends alone: the boundary is its chord, which leaves the arc of the
+/// inner sheet by the whole rise, 10 (1 - cos 0.4) mm, on the band's far side, where the arc lies on
+/// the band. The gap is that rise and not nothing.
+#[test]
+fn an_open_arcs_chord_is_told_by_the_gap() {
+    let (inner, outer) = (sector(4.0, 10.0, 0.8), sector(20.0, 30.0, 0.8));
+    let doc = Document::default();
+    let side = |body, r: f64| {
+        let on = |e: &scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => (c.radius().mm() - r).abs() < 1e-9,
+            _ => false,
+        };
+        let edge = Brep::edges(body).find(on).unwrap().id();
+        BlendSide {
+            body,
+            edge,
+            order: EndOrder::G1,
+        }
+    };
+    let cx = &mut PlainCx::new();
+    let (a, b) = (side(&inner, 10.0), side(&outer, 20.0));
+    let e = blend_edges(a, b, 2, [0.0; 2], &mut cx.cx(&doc)).unwrap();
+    let gaps = told_by_the_gaps(&e, [10.0, 20.0], "two ends");
+    for (gap, r) in gaps.iter().zip([10.0, 20.0]) {
+        let rise = r * (1.0 - fmath::cos(0.4));
+        assert!(*gap >= rise - 1e-9 && *gap < 2.0 * rise, "{gap} for {rise}");
     }
 }
 
