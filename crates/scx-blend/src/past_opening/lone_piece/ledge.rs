@@ -11,7 +11,9 @@
 //!
 //! **Where it applies** is read before any blend, off the sides alone: the foot of the section on the
 //! end face's plane lies inside the side's face, clear of its boundary, while the other foot stands on the
-//! line in which that plane ends its side ([`on_end`]). An end face that leans on
+//! line in which that plane ends its side ([`on_end`]). An edge there that is recorded off its faces, as an
+//! import's may be, is taken for that line as far as its record says, and no farther (row `PF12829`): what
+//! goes on past it by more is a ledge. An end face that leans on
 //! past the vertex has its own rule ([`crate::narrow_end`]), one that goes on smoothly into another
 //! face is one wall with it ([`carries_on`]), and where another pick ends on the end face as near as
 //! the two blends reach, or runs along a side as near, they settle the corner between them. Where an
@@ -38,7 +40,9 @@ use super::super::{
 };
 use super::{Feet, Forms, LoneEnd, Side, about, allowance, resolved, stands_off};
 use crate::carry_on::{stopped, stops};
+use crate::foot::off_faces;
 use crate::insert::{Blended, InsertError};
+use crate::past_wall::{pay_edge, range};
 use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, CornerKind, EndKind, Size};
 
@@ -301,11 +305,17 @@ fn quadrics(
     ])
 }
 
-/// Whether `on` stands, within `fine`, on the line in which the plane through `at` with the normal `out`
-/// ends the side `f` of the edge `e` at its vertex `v`: on one of the edges of the side in that plane, one
-/// after another round its loop from `v` on. Beside the end face `wall` that is the end face's own edge,
-/// and past it the one of a face level with it, the top of the block below. An edge elsewhere, a hole's
-/// say, ends no side.
+/// How far the end `w` of an edge recorded `off` its faces may stand off them: as far as either record says.
+fn end_off(body: &Brep, w: VertexId, off: f64) -> f64 {
+    let own = body.vertex(w).and_then(scx_brep::Vertex::accuracy);
+    own.map_or(0.0, |r| r.acc.length().mm()).max(off)
+}
+
+/// Whether `on` stands, within `fine` and what the edge there is recorded off its faces, on the line in
+/// which the plane through `at` with the normal `out` ends the side `f` of the edge `e` at its vertex `v`:
+/// on one of the edges of the side in that plane, one after another round its loop from `v` on. Beside the
+/// end face `wall` that is the end face's own edge, and past it the one of a face level with it, the top of
+/// the block below. An edge elsewhere, a hole's say, ends no side.
 fn on_end(
     body: &Brep,
     (e, v, f, wall): (EdgeId, VertexId, FaceId, FaceId),
@@ -332,10 +342,10 @@ fn on_end(
             }
         }
         let Some(x) = next else { return Ok(false) };
-        let ends = x.ends();
+        let (ends, off) = (x.ends(), off_faces(&x));
         let level = |w: VertexId| {
             let p = body.vertex(w).map(scx_brep::Vertex::point);
-            p.is_some_and(|p| (p - at).dot(out).abs() <= fine)
+            p.is_some_and(|p| (p - at).dot(out).abs() <= fine + end_off(body, w, off))
         };
         let EdgeShape::Curve { curve, interval } = x.shape() else {
             return Ok(false);
@@ -344,15 +354,22 @@ fn on_end(
             return Ok(false);
         }
         let on_wall = x.fins().any(|u| u.face == wall);
-        if !on_wall
-            && curve
-                .line_within_paid(*interval, fine, || few(1, items, budget, cx))?
-                .is_none()
-        {
+        let straight = if on_wall {
+            true
+        } else if off > fine {
+            // a loose edge need not be a line: all of it is level with the plane
+            let level = |[lo, hi]: [f64; 2]| lo >= -(fine + off) && hi <= fine + off;
+            pay_edge(x, budget, cx.stop)?;
+            level(range(x, (at, out), level, budget, cx.stop)?)
+        } else {
+            let line = curve.line_within_paid(*interval, fine, || few(1, items, budget, cx))?;
+            line.is_some()
+        };
+        if !straight {
             return Ok(false);
         }
         match closest_to_point(body, &[], &[x.id()], on, budget, cx.stop) {
-            Ok(Some(c)) if c.distance.mm() <= fine => return Ok(true),
+            Ok(Some(c)) if c.distance.mm() <= fine + off => return Ok(true),
             Err(c) if stops(c.kind()) => return Err(stopped(c.kind(), cx)),
             Ok(_) => {}
             Err(_) => return Ok(false),
@@ -460,6 +477,8 @@ fn end(
     };
     let feet = [about.get(first), about.last()];
     let (mut passes, mut off, mut untold) = (0, false, false);
+    // whether an edge of the end face beside a side is loose
+    let mut bowed = false;
     for (f, foot) in faces.into_iter().zip(feet) {
         let Some(foot) = foot else { return Ok(open) };
         let on = at + *foot + onward * ((origin - at - *foot).dot(normal) / across);
@@ -475,6 +494,7 @@ fn end(
             if x.id() == e || !along(f) || !along(wall) {
                 continue;
             }
+            bowed |= off_faces(&x) > fine;
             let way = curve.line_within_paid(*interval, tol, || few(1, items, budget, cx))?;
             let Some((_, way)) = way else {
                 continue;
@@ -492,15 +512,32 @@ fn end(
         if ends_there {
             continue;
         }
-        match stands(body, f, on, fine, budget, cx.stop).map_err(|kind| stopped(kind, cx))? {
-            Stands::In => passes += 1,
-            Stands::Rim => {
+        let told = stands(body, f, on, fine, budget, cx.stop);
+        let told = told.map_err(|kind| stopped(kind, cx))?;
+        // where an edge of the side is loose, a foot on the end of the side may stand a little off it
+        let mut loose = false;
+        if matches!(told, Stands::In | Stands::Out) {
+            for u in body.face(f).into_iter().flat_map(Face::loops) {
+                for u in u.uses() {
+                    few(1, items, budget, cx)?;
+                    loose |= off_faces(&u.edge()) > fine;
+                }
+            }
+        }
+        let on_its_end = match told {
+            Stands::Unread => false,
+            Stands::In | Stands::Out if !loose => false,
+            _ => {
                 let plane = (at, normal * across.signum());
                 let side = (e, v, f, wall);
-                untold |= !on_end(body, side, plane, (on, fine), (items, budget), cx)?;
+                on_end(body, side, plane, (on, fine), (items, budget), cx)?
             }
+        };
+        match told {
+            _ if on_its_end => {}
+            Stands::In => passes += 1,
             Stands::Out => off = true,
-            Stands::Unread => untold = true,
+            Stands::Rim | Stands::Unread => untold = true,
         }
     }
     if passes == 0 && !untold {
@@ -522,6 +559,10 @@ fn end(
     }
     if carries_on(body, (e, v, faces), wall, budget, cx)? {
         return Ok(Read::Ends);
+    }
+    // no notch is cut along a loose edge of the end face: the ordinary blend is made there and held
+    if bowed {
+        return Ok(open);
     }
     Ok(Read::Passes(Box::new(LoneEnd {
         edge: e,

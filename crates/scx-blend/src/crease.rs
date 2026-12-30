@@ -209,7 +209,7 @@ use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
 use crate::flat::{Flats, Halt, line_of};
 use crate::floor_section::CarriedOn;
-use crate::foot::near_edge;
+use crate::foot::{near_edge, off_faces};
 use crate::foot_on_foot::{Beside, Paced};
 use crate::outline::{DIR_TOL, arc_about, arc_covers};
 use crate::overflow::past_cap;
@@ -9484,8 +9484,9 @@ fn ended_past_side(
     Ok(false)
 }
 
-/// Whether `q` lies on one of the edges `es` at the vertex other than `r`'s own, within `tol` of the
-/// edge itself ([`near_edge`]): `None` where it was found on none and one could not be read.
+/// Whether `q` lies on one of the edges `es` at the vertex other than `r`'s own, within `tol` and what the
+/// edge is recorded off its faces of the edge itself ([`near_edge`]): `None` where it was found on none and
+/// one could not be read.
 ///
 /// # Errors
 ///
@@ -9504,8 +9505,10 @@ fn on_end(
         #[cfg(test)]
         crate::trace::sets_the_stop(stop, budget.used());
         crate::flat::pay(1, budget, stop)?;
-        let Some(EdgeShape::Curve { curve, interval }) = body.edge(*e).map(scx_brep::Edge::shape)
-        else {
+        let Some(edge) = body.edge(*e) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
             continue;
         };
         #[cfg(test)]
@@ -9513,7 +9516,8 @@ fn on_end(
             found = None;
             continue;
         }
-        match near_edge(curve, *interval, q, tol, budget, stop)? {
+        let near = tol + off_faces(&edge);
+        match near_edge(curve, *interval, q, near, budget, stop)? {
             Some(true) => return Ok(Some(true)),
             Some(false) => {}
             None => found = None,
