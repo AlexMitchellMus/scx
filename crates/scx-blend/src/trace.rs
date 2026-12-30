@@ -1438,6 +1438,14 @@ impl Run {
     }
 }
 
+/// Why an open edge was started away from the middle. Only a start beside
+/// an opening may also leave its face across an inner rim (#1983).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MiddleOff {
+    pub(crate) face: FaceId,
+    pub(crate) opening: bool,
+}
+
 /// A chain's traced rounds, one run per edge, in chain order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trace {
@@ -1446,9 +1454,8 @@ pub struct Trace {
     /// middle did not trace, so a trace across seams ([`trace_across_seams`]) may start them
     /// otherwise.
     restarted: Vec<(EdgePieces, f64)>,
-    /// Row `PF2602`: a chain of one open edge started off its middle ([`lone_starts`]): the
-    /// edge and the face its middle's foot is off.
-    lone_off: Option<(EdgeId, FaceId)>,
+    /// A chain of one open edge started off its middle ([`lone_starts`] or [`opening_starts`]).
+    lone_off: Option<(EdgeId, MiddleOff)>,
     /// Whether the runs are traced on their centre conics ([`centre`]).
     centred: bool,
     /// The proof owed where a read on the way took a refusal as the pin takes it
@@ -1520,14 +1527,14 @@ impl Trace {
             .find_map(|(e, t)| e.same(link).then_some(*t))
     }
 
-    /// Row `PF2602`: the edge and the face its middle's foot is off, for a chain of one open
-    /// edge started off its middle ([`lone_starts`]).
-    pub(crate) const fn lone_off(&self) -> Option<(EdgeId, FaceId)> {
+    /// The edge and the face its middle's foot is off, for a chain of one open
+    /// edge started off its middle.
+    pub(crate) const fn lone_off(&self) -> Option<(EdgeId, MiddleOff)> {
         self.lone_off
     }
 
-    /// Row `PF2602`: the first station of a chain of one open edge started off its middle
-    /// ([`lone_starts`]); `None` where the chain is longer or its middle traced.
+    /// The first station of a chain of one open edge started off its middle;
+    /// `None` where the chain is longer or its middle traced.
     pub(crate) fn lone_start(&self) -> Option<f64> {
         match (self.runs.as_slice(), self.restarted.as_slice()) {
             ([run], [(e, t)]) if run.pieces().same(e) => Some(*t),
@@ -3981,7 +3988,7 @@ struct Started<O> {
     out: O,
     before: bool,
     /// The face the middle's foot is off, where the link started off its middle.
-    off: Option<FaceId>,
+    off: Option<MiddleOff>,
 }
 
 /// What [`started`] finds: the link started, or (row `PF101`) no station off its joins
@@ -4041,6 +4048,27 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
                 None => Err(outside),
             }
         }
+        // #1983: the middle lies in a hole in the common wall. Trace from material,
+        // just as when the middle itself lies beside the hole. Keep the actual station
+        // for the definition and tell the plan to check leaves onto the hole.
+        Err(outside @ TraceError::StartsOutside { face, .. })
+            if lone(n, ask.joins) && !ask.cornered && ask.past.is_empty() =>
+        {
+            let at = opening_starts(ask, face, tv, budget)?;
+            if !at.is_empty()
+                && let Some(s) =
+                    started_on_its_own::<R, _>(ask, &outside, tv, was, &at, &same, budget)?
+            {
+                return Ok(Begun::Started(Started {
+                    off: Some(MiddleOff {
+                        face,
+                        opening: true,
+                    }),
+                    ..s
+                }));
+            }
+            Err(outside)
+        }
         // row PF8638: a closed edge alone, its middle's foot off over a smooth edge, starts at
         // the first of its quarters on its faces, traced once, or stays off as from its middle
         Err(outside @ TraceError::StartsOutside { face, .. }) if n == 1 && ring(ask.joins) => {
@@ -4099,7 +4127,10 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
                         first: Some(t),
                         out: R::ran(r.clone()),
                         before: true,
-                        off: Some(face),
+                        off: Some(MiddleOff {
+                            face,
+                            opening: false,
+                        }),
                     }));
                 }
                 match ask.run_from::<R>(Some(t), at_join, [None; 2], budget) {
@@ -4108,7 +4139,10 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
                             first: Some(t),
                             out,
                             before: false,
-                            off: Some(face),
+                            off: Some(MiddleOff {
+                                face,
+                                opening: false,
+                            }),
                         }));
                     }
                     Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
@@ -4133,6 +4167,137 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
             })
         }),
     }
+}
+
+/// The rounding of a direction on a body that leans any way (#1983).
+pub(crate) const PLACED: f64 = 64.0 * f64::EPSILON;
+
+/// Whether the distance from `a` to `b` along `across` holds two radii to `within`, as far as
+/// it is read: for a start that the feet and the march then prove or refuse, never for two rounds
+/// apart (the crease has a proof of its own).
+fn holds_diameter(a: Point3, b: Point3, across: Vec3, radius: f64, within: f64) -> bool {
+    let long = across.length();
+    let share = |a: f64, b: f64, n: f64| a.abs().max(b.abs()) * n.abs();
+    let read = share(a.x, b.x, across.x) + share(a.y, b.y, across.y) + share(a.z, b.z, across.z);
+    let rounding = 16.0 * f64::EPSILON * (read + radius * long);
+    long > 0.0 && (b - a).dot(across) >= (2.0 * radius - within) * long - rounding
+}
+
+/// #1983: two equal circular rounds at opposite square edges of a plane wall,
+/// up to and including the full round. Return the rail direction and the
+/// direction across the wall. Rounds that overlap by no more than the tolerance the feet
+/// are read to are a full round, as where the middle is on the wall. Past that keep the
+/// crossing-band route.
+fn across_wall(ask: &LinkAsk<'_, '_>, face: FaceId) -> Option<(Vec3, Vec3)> {
+    let (LinkEdge::One(edge), Size::Radius(r), Section::Circle, [a, b]) =
+        (&ask.e, &ask.size, ask.section, ask.rims.asked_edges())
+    else {
+        return None;
+    };
+    let other = if edge == a {
+        *b
+    } else if edge == b {
+        *a
+    } else {
+        return None;
+    };
+    let (next, _) = ask.rims.asked_chain(other)?;
+    if next.size != ask.size || next.section != ask.section || next.chain.links().len() != 1 {
+        return None;
+    }
+    let wall = crate::runout::outward(ask.body, face)?;
+    let side = |e| {
+        let edge = ask.body.edge(e)?;
+        let mut fins = edge.fins().map(|f| f.face);
+        let faces = [fins.next()?, fins.next()?];
+        if !faces.contains(&face) || fins.next().is_some() {
+            return None;
+        }
+        let normal = crate::runout::outward(ask.body, faces.into_iter().find(|f| *f != face)?)?;
+        let (Curve::Line(line), _) = curve_of(ask.body, e).ok()? else {
+            return None;
+        };
+        Some((line, normal))
+    };
+    let (one, n) = side(*edge)?;
+    let (two, m) = side(other)?;
+    let dir = one.direction();
+    ((n + m).length() <= PLACED
+        && n.dot(wall).abs() <= PLACED
+        && dir.cross(two.direction()).length() <= PLACED * dir.length() * two.direction().length()
+        && holds_diameter(one.origin(), two.origin(), m, r.mm(), ask.tol))
+    .then_some((dir, m))
+}
+
+/// Split the foot's line at the actual rim crossings, including every inner
+/// loop. Try the widest intervals first. These are only proposed stations:
+/// [`started_on_its_own`] requires both feet on their faces and marches once.
+fn opening_starts(
+    ask: &LinkAsk<'_, '_>,
+    face: FaceId,
+    [a, b]: [f64; 2],
+    budget: &mut Budget,
+) -> Result<Vec<f64>, TraceError> {
+    use scx_bodyq::{BodyqError, outline_cuts, point_within_face_outline};
+
+    let (body, stop) = (ask.body, ask.stop);
+    if body.face(face).is_none_or(|f| f.loops().len() <= 1) {
+        return Ok(Vec::new());
+    }
+    let Some((dir, across)) = across_wall(ask, face) else {
+        return Ok(Vec::new());
+    };
+    let Some(foot) = middle_foot(ask, face, budget)? else {
+        return Ok(Vec::new());
+    };
+    if foot_on_boundary(body, face, foot, ask.tol, budget, stop)? {
+        return Ok(Vec::new());
+    }
+    let Some(span) = Extent1d::new(a, b) else {
+        return Ok(Vec::new());
+    };
+    let Ok(line) = scx_curve::Line::new(foot - dir * (0.5 * (a + b)), dir) else {
+        return Ok(Vec::new());
+    };
+    // Outside the trimmed face but inside its outline distinguishes a hole
+    // from a foot that has gone past an end or over a notch.
+    let cuts = point_within_face_outline(body, face, foot, Length::from_mm(ask.tol), budget, stop)
+        .and_then(|inside| match inside {
+            Some(_) => outline_cuts(
+                body,
+                &[face],
+                &Curve::Line(line),
+                &span,
+                foot,
+                across,
+                budget,
+                stop,
+            ),
+            None => Ok(Vec::new()),
+        });
+    let mut cuts = match cuts {
+        Ok(c) if !c.is_empty() => c,
+        Err(BodyqError::Cancelled) => return Err(TraceError::Stopped),
+        Err(BodyqError::Exhausted { limit }) => {
+            return Err(TraceError::Exhausted(Exhausted { limit }));
+        }
+        _ => return Ok(Vec::new()),
+    };
+    cuts.insert(0, a);
+    cuts.push(b);
+    let mut spans = Vec::new();
+    for pair in cuts.windows(2) {
+        budget.charge(1)?;
+        stop.check()?;
+        if let &[lo, hi] = pair {
+            let t = 0.5 * (lo + hi);
+            if lo < t && t < hi && (hi - lo) * dir.length() > 2.0 * ask.tol {
+                spans.push((hi - lo, t));
+            }
+        }
+    }
+    spans.sort_by(|x, y| y.0.total_cmp(&x.0));
+    Ok(spans.into_iter().map(|(_, t)| t).collect())
 }
 
 /// Row `PF7374`: whether the march of the link of `ask` starts at its middle on the edge's own
@@ -4166,10 +4331,13 @@ fn started_on_its_own<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     budget: &mut Budget,
 ) -> Result<Option<Started<R::Out>>, TraceError> {
     let off = match *outside {
-        TraceError::StartsOutside { face, .. } => Some(face),
+        TraceError::StartsOutside { face, .. } => Some(MiddleOff {
+            face,
+            opening: false,
+        }),
         _ => None,
     };
-    if off.is_some_and(|f| split_at_join(ask.body, f, ask.joins)) {
+    if off.is_some_and(|f| split_at_join(ask.body, f.face, ask.joins)) {
         return Ok(None);
     }
     let stations: Vec<f64> = was

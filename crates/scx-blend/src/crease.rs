@@ -11164,7 +11164,80 @@ fn all_apart(
     Ok(true)
 }
 
+/// #1983: the two square corners on opposite edges of one wall, rounded
+/// equally. In the direction of the foot on the wall each cut extends one
+/// radius from its edge. Equality leaves just the common generator. Use the
+/// radius itself, as the setback computed through tan(pi/4) can round up.
+/// The test is for the whole straight sweeps between the end cuts, whatever way those stand:
+/// the directions to the rounding of a body that leans ([`crate::trace::PLACED`]), the width
+/// as [`two_radii_between`] proves it.
+fn opposite_rounds((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), zone: f64) -> bool {
+    use crate::trace::PLACED;
+
+    let (Some((_, a)), Some((_, b))) = (r.circle, o.circle) else {
+        return false;
+    };
+    if a != b || r.edge == o.edge || r.taper.is_some() || o.taper.is_some() {
+        return false;
+    }
+    let foot = |x: &Round, face| match x.faces {
+        [f, g] if f == face && g != face => Some(x.feet),
+        [f, g] if g == face && f != face => Some([x.feet[1], x.feet[0]]),
+        _ => None,
+    };
+    let Some(wall) = r.faces.into_iter().find(|f| o.faces.contains(f)) else {
+        return false;
+    };
+    let (Some([across, side]), Some([back, other])) = (foot(r, wall), foot(o, wall)) else {
+        return false;
+    };
+    // Both axes and both outer feet must be parallel to the separating plane.
+    let square = |v: Vec3| v.dot(across).abs() <= PLACED * v.length() * across.length();
+    (across + back).length() <= PLACED * a
+        && (side - other).length() <= PLACED * a
+        && [r.dir, o.dir, side].into_iter().all(square)
+        && {
+            let far = |p: Point3| (p - r.start).length().max((p - o.start).length());
+            let run = rc.iter().chain(oc).map(|c| far(c.at)).fold(0.0, f64::max);
+            two_radii_between([r, o].map(|x| (x.start, x.dir)), across, a, run, zone)
+        }
+}
+
+/// Whether two straight edges, each a point and a unit direction, stand two radii apart along
+/// `across`, over `run` from either point: proved of the numbers as they are stored, less what
+/// they lost when the body was placed. That is a few roundings of each coordinate as much as goes
+/// into the width, of the radii and of the run, and never more than a sixteenth of the resolution:
+/// how far out the body stands licenses no overlap.
+fn two_radii_between(
+    [(a, da), (b, db)]: [(Point3, Vec3); 2],
+    across: Vec3,
+    radius: f64,
+    run: f64,
+    zone: f64,
+) -> bool {
+    use crate::trace::PLACED;
+
+    let n = across.map(Ivl::from);
+    let long = (n.x.square() + n.y.square() + n.z.square()).sqrt();
+    let wide = Vec3::new(
+        Ivl::difference(b.x, a.x),
+        Ivl::difference(b.y, a.y),
+        Ivl::difference(b.z, a.z),
+    );
+    let wide = wide.dot(n);
+    // what the edges close in over the run, neither being square to `across` to the last bit
+    let [one, two] = [da, db].map(|d| Ivl::from(d.map(Ivl::from).dot(n).mag()));
+    let closing = (one + two) * Ivl::from(run);
+    let share = |a: f64, b: f64, n: f64| a.abs().max(b.abs()) * n.abs();
+    let shares = share(a.x, b.x, across.x) + share(a.y, b.y, across.y) + share(a.z, b.z, across.z);
+    let lost = 16.0 * f64::EPSILON * (shares / across.length() + radius) + PLACED * run;
+    let lost = lost.min(zone / 16.0);
+    let least = (Ivl::from(2.0) * Ivl::from(radius) - Ivl::from(lost)) * long;
+    long.lo > 0.0 && (wide - closing).lo >= least.hi
+}
+
 /// Whether the regions of two straight rounds, each between its end cuts, are proved apart:
+/// - the equal halves of a full round or short of it ([`opposite_rounds`]); or
 /// - the two are cut by one plane, each kept on its own side (the mitre where they meet, or
 ///   one planar end face both end on from either side, [`back_to_back`], row `PF989`), so
 ///   they share a face there and nothing else; or
@@ -11204,6 +11277,10 @@ fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -
     // away in either order
     let on_wall = |c: &[Cut; 2], e: EdgeId| c.iter().any(|c| c.wall == Some(e));
     if on_wall(rc, o.edge) && on_wall(oc, r.edge) {
+        return true;
+    }
+    // An added corner can reach beyond the straight section.
+    if rc.iter().chain(oc).all(|c| c.gap.is_none()) && opposite_rounds((r, rc), (o, oc), gap) {
         return true;
     }
     let sides = |x: &Round, c: &[Cut; 2]| {
@@ -16128,6 +16205,127 @@ mod tests {
         assert!(hole.behind(Point3::new(19.0, 0.0, 15.0), 8.0, z, tol));
         assert!(!hole.behind(Point3::new(19.0, 0.0, 15.0), 9.5, z, tol));
         assert!(!hole.behind(Point3::new(19.0, 0.0, 20.0), 8.0, z, tol));
+    }
+
+    #[test]
+    fn opposite_rounds_may_touch_but_not_overlap() {
+        let body = scx_make::block(
+            &Frame::WORLD,
+            [Length::from_mm(1.0); 3],
+            &mut scx_brep::op::PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        let gap = body.resolution().zone().mm();
+        let mut faces = body.faces().map(scx_brep::Face::id);
+        let [wall, low, high] = core::array::from_fn(|_| faces.next().unwrap());
+        let (mut r, rc) = chamfer(&body, 0.0, 0.0, 1.0);
+        r.faces = [wall, low];
+        r.circle = Some((r.feet[0] + r.feet[1], 1.0));
+        for (width, expected) in [
+            (2.0 - 1e-12, false),
+            (2.0_f64.next_down(), true),
+            (2.0, true),
+            (2.0_f64.next_up(), true),
+        ] {
+            let (mut o, oc) = chamfer(&body, 0.0, width, -1.0);
+            o.edge = body.edges().nth(1).unwrap().id();
+            o.faces = [high, wall];
+            o.feet.swap(0, 1);
+            o.circle = Some((o.feet[0] + o.feet[1], 1.0));
+            assert_eq!(apart((&r, &rc), (&o, &oc), gap), expected);
+            assert_eq!(apart((&o, &oc), (&r, &rc), gap), expected);
+            o.faces = [high, low];
+            assert!(!apart((&r, &rc), (&o, &oc), gap));
+        }
+        // The same pair 2^30 along its edges: the full round still is one, and an overlap over
+        // the resolution is none, though it is less than the rounding of a length that large.
+        let far = f64::from(1 << 30);
+        for (width, expected) in [(2.0 - f64::from(1 << 16).recip(), false), (2.0, true)] {
+            let (mut r, rc) = chamfer(&body, far, 0.0, 1.0);
+            r.faces = [wall, low];
+            r.circle = Some((r.feet[0] + r.feet[1], 1.0));
+            let (mut o, oc) = chamfer(&body, far, width, -1.0);
+            o.edge = body.edges().nth(1).unwrap().id();
+            o.faces = [high, wall];
+            o.feet.swap(0, 1);
+            o.circle = Some((o.feet[0] + o.feet[1], 1.0));
+            assert_eq!(apart((&r, &rc), (&o, &oc), gap), expected, "{width}");
+            assert_eq!(apart((&o, &oc), (&r, &rc), gap), expected, "{width}");
+        }
+        // Across a direction that leans, where the coordinates' own rounding does count, what is
+        // let through stays under the resolution: moved along the edges, square to them on the
+        // wall's plane, and both.
+        let far = |i: u32| {
+            if i == 0 {
+                0.0
+            } else {
+                f64::from(1 << 16) * f64::from(1 << i)
+            }
+        };
+        for (dir, n, up) in [
+            ([0.8, -0.6, 0.0], [0.6, 0.8, 0.0], [0.0, 0.0, -1.0]),
+            ([0.0, 0.8, -0.6], [0.6, 0.48, 0.64], [-0.8, 0.36, 0.48]),
+            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]),
+        ] {
+            let [dir, n, up] = [dir, n, up].map(Vec3::from_array);
+            for way in [dir, n, up, dir + n + up] {
+                for i in [0, 4, 14, 16, 17] {
+                    let base = Point3::ORIGIN + way * far(i);
+                    let pair = [(base, n), (base, -n)].map(|(at, foot)| (at, foot, dir));
+                    let is = |width: f64| {
+                        let stood = |(at, foot, dir): (Point3, Vec3, Vec3), by: f64| {
+                            let (mut r, mut cuts) = chamfer(&body, 0.0, 0.0, 1.0);
+                            r.start = at + n * by;
+                            r.dir = dir;
+                            r.feet = [foot, up];
+                            r.circle = Some((foot + up, 1.0));
+                            r.faces = [wall, low];
+                            for (c, x) in cuts.iter_mut().zip([0.0, 10.0]) {
+                                c.at = r.start + dir * x;
+                                c.normal = dir * (1.0 - 0.2 * x);
+                            }
+                            (r, cuts)
+                        };
+                        let (r, rc) = stood(pair[0], 0.0);
+                        let (mut o, oc) = stood(pair[1], width);
+                        o.edge = body.edges().nth(1).unwrap().id();
+                        o.faces = [wall, high];
+                        let got = apart((&r, &rc), (&o, &oc), gap);
+                        assert_eq!(got, apart((&o, &oc), (&r, &rc), gap));
+                        got
+                    };
+                    let case = format!("2^{} along {way:?}, across {n:?}", 16 + i);
+                    assert!(!is(2.0 - f64::from(1 << 16).recip()), "{case}");
+                    // past 2^30 a wall of two radii is itself read to more than is let through
+                    if i <= 14 {
+                        assert!(is(2.0), "{case}");
+                    }
+                }
+            }
+        }
+        // the pair of the review, 2^33 along the edges: its wall of two radii is one still
+        let (u, n) = (Vec3::new(0.8, -0.6, 0.0), Vec3::new(0.6, 0.8, 0.0));
+        let a = Point3::ORIGIN + u * far(17);
+        let between = |width: f64, turned: bool| {
+            let pair = [(a, u), (a + n * width, u)];
+            if turned {
+                two_radii_between([pair[1], pair[0]], -n, 1.0, 10.0, gap)
+            } else {
+                two_radii_between(pair, n, 1.0, 10.0, gap)
+            }
+        };
+        for turned in [false, true] {
+            assert!(between(2.0, turned) && !between(2.0 - f64::from(1 << 16).recip(), turned));
+        }
+        // edges that close in on each other by their directions alone
+        let lean = Vec3::new(1.0, -1e-9, 0.0);
+        let pair = [
+            (Point3::ORIGIN, Vec3::X),
+            (Point3::new(0.0, 2.0, 0.0), lean),
+        ];
+        assert!(!two_radii_between(pair, Vec3::Y, 1.0, 1e3, gap));
+        assert!(two_radii_between(pair, Vec3::Y, 1.0, 1e-7, gap));
     }
 
     #[test]
