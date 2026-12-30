@@ -47,7 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::{Cx, Done, Warning, WarningKind};
+use scx_brep::op::{Became, Cx, Done, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceId, FaceSide, KeptIndex, Origin, RegionId,
     VertexId,
@@ -933,8 +933,8 @@ fn solids(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<usize, Insert
     Ok(n)
 }
 
-/// `first` and then `next`, an edit of its result that made `body`, as one edit, paid for before it is
-/// composed.
+/// `first` and then `next`, an edit of its result that made `body`, as one edit, all it reads paid for
+/// ([`Changes::then_by`]).
 fn then(
     first: Changes,
     next: Changes,
@@ -942,8 +942,7 @@ fn then(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Changes, InsertError> {
-    crate::crease_trim::corners::pay_composed(&first, &next, body, budget, stop)?;
-    Ok(first.then(next, body, |o| o))
+    first.then_by(next, body, |o| o, |n| pay(n, budget, stop))
 }
 
 /// The warnings of the round built on another body than `body`, of the whole blend: what it said in its
@@ -951,20 +950,43 @@ fn then(
 /// `body`'s own ([`crate::insert::as_asked`]: `before` made that body, `picks` gives the pick each of its
 /// asked edges is), and a raised accuracy by what `after` made of its entity in the result `out`. The
 /// result's own records give the Sampled and Decided ones.
+///
+/// `after` is read once for all the raises, and `before` is paid for whole for each of the two names a
+/// warning may hold, as each may be searched for in it.
 fn warnings(
     (said, noted): (&[Warning], Vec<Warning>),
     body: &Brep,
     (before, picks): (&Changes, &BTreeMap<EdgeId, EdgeId>),
     (after, out): (&Changes, &Brep),
-) -> Vec<Warning> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Warning>, InsertError> {
+    pay(said.len() + noted.len(), budget, stop)?;
     let mut all = Vec::new();
+    let (mut went, mut whole) = (None, None);
     for mut w in said.iter().copied().chain(noted) {
         match w.kind {
             WarningKind::Sampled { .. } | WarningKind::Decided { .. } => {}
             WarningKind::AccuracyRaised => {
-                all.extend(scx_brep::op::carried(&[w], None, after, out));
+                let read = match went.take() {
+                    Some(read) => read,
+                    None => Became::read(None, after, out, |n| pay(n, budget, stop))?,
+                };
+                let to = read.of(w.entity, |n| pay(n, budget, stop))?;
+                all.extend(to.into_iter().map(|entity| Warning { entity, ..w }));
+                went = Some(read);
             }
             _ => {
+                let search = if let Some(search) = whole {
+                    search
+                } else {
+                    let since = budget.used();
+                    crate::crease_trim::corners::pay_changes(before, budget, stop)?;
+                    budget.used().saturating_sub(since)
+                };
+                whole = Some(search);
+                budget.charge(search.saturating_mul(2))?;
+                stop.check()?;
                 crate::insert::as_asked(&mut w, body, before, picks);
                 all.push(w);
             }
@@ -972,7 +994,7 @@ fn warnings(
     }
     all.sort();
     all.dedup();
-    all
+    Ok(all)
 }
 
 /// The rectangle `b`.
@@ -1045,9 +1067,9 @@ fn filled(
         let corners = crate::made_corner::traced(made.corners, &first);
         let done = made.done;
         let said = (&done.report.warnings[..], cx.scratch.take_warnings(mark));
-        pay(said.0.len() + said.1.len(), budget, cx.stop)?;
-        let after = (&Changes::default(), &done.body);
-        for w in warnings(said, body, (&first, &BTreeMap::new()), after) {
+        let none = (Changes::default(), BTreeMap::new());
+        let (before, after) = ((&first, &none.1), (&none.0, &done.body));
+        for w in warnings(said, body, before, after, budget, cx.stop)? {
             cx.scratch.note_warning(w);
         }
         let changes = then(first, done.changes, &done.body, budget, cx.stop)?;
@@ -1220,9 +1242,8 @@ fn filled(
         return Err(blocked());
     }
     let said = (&blended.report.warnings[..], cx.scratch.take_warnings(mark));
-    pay(said.0.len() + said.1.len(), budget, cx.stop)?;
-    let after = (&cut.changes, &cut.body);
-    for w in warnings(said, body, (&wide.changes, &edges), after) {
+    let (before, after) = ((&wide.changes, &edges), (&cut.changes, &cut.body));
+    for w in warnings(said, body, before, after, budget, cx.stop)? {
         cx.scratch.note_warning(w);
     }
     let changes = then(

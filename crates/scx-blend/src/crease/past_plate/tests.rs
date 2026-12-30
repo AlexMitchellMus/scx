@@ -404,8 +404,108 @@ fn what_the_round_says_is_kept() {
     let noted = vec![on(wide, fell), on(wide, fell)];
     let picks = BTreeMap::from([(wide, asked)]);
     let before = Changes::default();
-    let got = warnings((&said, noted), &body, (&before, &picks), (&cut, &body));
+    let (mut budget, stop) = free();
+    let (before, after) = ((&before, &picks), (&cut, &body));
+    let got = warnings((&said, noted), &body, before, after, &mut budget, &stop).unwrap();
     let mut want = vec![on(was, raised), on(asked, told)];
     want.sort();
     assert_eq!(got, want);
+}
+
+/// `walk` on what it costs, one unit less, and stopped: the cost.
+fn cost_of<T>(what: &str, walk: impl Fn(&mut Budget, &Stop) -> Result<T, InsertError>) -> u64 {
+    let (mut budget, stop) = free();
+    assert!(walk(&mut budget, &stop).is_ok(), "{what}");
+    let cost = budget.used();
+    assert!(walk(&mut Budget::new(cost), &stop).is_ok(), "{what}");
+    for grant in [cost / 2, cost - 1] {
+        let short = walk(&mut Budget::new(grant), &stop);
+        assert!(matches!(short, Err(InsertError::Exhausted(_))), "{what}");
+    }
+    stop.set();
+    let halted = walk(&mut Budget::unlimited(), &stop);
+    assert!(matches!(halted, Err(InsertError::Stopped)), "{what}");
+    cost
+}
+
+/// A face that stands beside the piece cut from it is put in order by its own outline, which no edit
+/// names: the more sides it has, the more the composition costs, and a grant one short ends it.
+#[test]
+fn composing_pays_for_the_outline_of_a_face_that_stays() {
+    let cost = |n: usize| {
+        let (body, top) = plate(n);
+        let mut faces = body.faces().map(scx_brep::Face::id);
+        let four = |f: &FaceId| body.face(*f).unwrap().uses().count() == 4;
+        let side = faces.find(four).unwrap();
+        let mut next = Changes::default();
+        let from = scx_brep::Origins::new(vec![Origin::Face(top)]);
+        next.faces.created.push((side, from));
+        let run = |budget: &mut Budget, stop: &Stop| {
+            then(Changes::default(), next.clone(), &body, budget, stop)
+        };
+        let (mut budget, stop) = free();
+        let both = run(&mut budget, &stop).unwrap();
+        assert_eq!(both, Changes::default().then(next.clone(), &body, |o| o));
+        let split = &both.faces.split[0];
+        assert!(split.pieces.contains(&top) && split.pieces.contains(&side));
+        cost_of("a face that stays", run)
+    };
+    let [few, some, many] = [8, 64, 256].map(cost);
+    assert!(
+        some - few >= 2 * 56 && many - some >= 2 * 192,
+        "{few} {some} {many}"
+    );
+}
+
+/// The cut's history is read once however many accuracies were raised, and the history before the round
+/// is paid for as often as a name may be searched for in it.
+#[test]
+fn a_warning_pays_for_the_histories_it_is_read_in() {
+    let (body, _) = plate(64);
+    let edges: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+    let cost = |entries: usize, raised: usize, fell: usize| {
+        let far = |k: usize| EdgeId::from_raw(10_000 + k as u32);
+        let mut cut = Changes::default();
+        cut.edges.removed = (0..entries).map(far).collect();
+        let mut wide = Changes::default();
+        wide.edges.split.push(scx_brep::Split {
+            from: edges[0],
+            pieces: (0..entries).map(far).collect(),
+        });
+        let of = |e: EdgeId, kind: WarningKind| Warning {
+            entity: e.into(),
+            kind,
+        };
+        // the last piece of the split, the longest search
+        let last = WarningKind::PickNotHonoured {
+            why: scx_brep::op::NotHonoured::DistanceStopsAtEdge {
+                edge: far(entries - 1),
+            },
+        };
+        let said: Vec<Warning> = (edges.iter().take(raised))
+            .map(|e| of(*e, WarningKind::AccuracyRaised))
+            .chain((0..fell).map(|_| of(far(entries - 1), last)))
+            .collect();
+        let none = BTreeMap::new();
+        cost_of("warnings", |budget, stop| {
+            let (before, after) = ((&wide, &none), (&cut, &body));
+            let got = warnings((&said, Vec::new()), &body, before, after, budget, stop)?;
+            assert_eq!(got.len(), raised + usize::from(fell > 0));
+            assert!(
+                got.iter()
+                    .all(|w| body.edges().any(|e| w.entity == e.id().into()))
+            );
+            Ok(())
+        })
+    };
+    // a raise: the warning, its lookup and what it became
+    let raises = [1, 2, 50].map(|k| cost(1000, k, 0));
+    assert!(raises[0] >= 1000);
+    assert_eq!(raises[1] - raises[0], 3);
+    assert_eq!(raises[2] - raises[0], 3 * 49);
+    let falls = [1, 2, 50].map(|k| cost(1000, 0, k));
+    assert!(falls[0] >= 3 * 1000, "{falls:?}");
+    let each = falls[1] - falls[0];
+    assert!(each > 2 * 1000, "{each}");
+    assert_eq!(falls[2] - falls[0], 49 * each);
 }
