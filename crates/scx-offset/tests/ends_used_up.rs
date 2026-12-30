@@ -410,6 +410,7 @@ fn an_end_between_nets_far_out_is_used_up() {
 /// All three pay 22 for reading whether the end went past a second stop (`PF11267`).
 /// Each of the three pays 72 for the strips its Boolean reads (`PF9846`).
 /// All three read what the move closes on the way, the two direct edits once more than the offset.
+/// The two direct edits pay 67 for the look for a net near the end (issue #1252).
 #[test]
 fn an_end_used_up_costs_what_it_reports() {
     let end = End {
@@ -436,7 +437,7 @@ fn an_end_used_up_costs_what_it_reports() {
     // and four edges (PF10696)
     assert_eq!(
         costs,
-        [("move", 1129, 0), ("replace", 1129, 0), ("offset", 1001, 0)]
+        [("move", 1196, 0), ("replace", 1196, 0), ("offset", 1001, 0)]
     );
 }
 

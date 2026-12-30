@@ -13,7 +13,7 @@ use scx_local::Motion;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::sin_cos;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, OffsetUnsupported, direct, offset_faces};
 use scx_surface::Surface;
@@ -44,6 +44,12 @@ fn cut(b: &Brep, n: Vec3, h: f64) -> Brep {
     less(b, &tool.body)
 }
 
+/// `b` in a document whose resolution is `zone`.
+fn in_zone(b: &Brep, zone: f64) -> (Brep, Document) {
+    let doc = Document::with_resolution(Resolution::new(mm(zone)).unwrap());
+    (b.edit().finish(&doc).unwrap().0, doc)
+}
+
 /// The bar of radius 11 from z = -8.5 up by 17, its seam toward `seam`.
 fn bar(seam: Vec3) -> Brep {
     let f = Frame::new(Point3::new(0., 0., -8.5), Vec3::Z, seam).unwrap();
@@ -60,13 +66,18 @@ fn flat(b: &Brep) -> FaceId {
 
 /// `f` of `b` moved by `by` as an offset, sampled and proved, with promotion and without.
 fn offsets(b: &Brep, f: FaceId, by: f64) -> Vec<Result<Brep, OffsetError>> {
+    offsets_in(Document::default(), b, f, by)
+}
+
+/// [`offsets`] in `doc`.
+fn offsets_in(doc: Document, b: &Brep, f: FaceId, by: f64) -> Vec<Result<Brep, OffsetError>> {
     let mut all = Vec::new();
     for promoted in [true, false] {
         for proofs in [Proofs::Sample, Proofs::Prove] {
             let settings = Settings::new()
                 .with_proofs(proofs)
                 .with_geometry_promotion_disabled(!promoted);
-            let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
             let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             all.push(offset_faces(b, &[(f, mm(by))], Join::Extend, cx).map(|d| d.body));
         }
@@ -158,6 +169,35 @@ fn a_flat_thinner_than_the_resolution_is_taken_off() {
                 PI * 121. * 17.,
                 &format!("{left} left"),
             );
+        }
+    }
+}
+
+/// The flat ends at the bar's side to less than the resolution either way. The resolution here is a power of two, so
+/// that each amount, the plane it goes to and what it leaves are exact: at the resolution short the flat stands, at
+/// the resolution past the move is past the side, and 1e-12 inside either the flat is gone.
+#[test]
+fn a_flat_ends_at_its_side_to_less_than_the_resolution_either_way() {
+    let zone = 1.0 / 65536.0;
+    // Well over the rounding of a place 11 from the axis, 2e-15, which the reading of the flat allows for.
+    let next = 1.0 / 1_099_511_627_776.0;
+    let (b, doc) = in_zone(&cut(&bar(Vec3::X), Vec3::X, 10.5), zone);
+    let f = flat(&b);
+    let whole = PI * 121. * 17.;
+    for (by, faces) in [
+        (0.5 - zone - next, 4),
+        (0.5 - zone, 4),
+        (0.5 - zone + next, 3),
+        (0.5 + zone - next, 3),
+    ] {
+        for made in offsets_in(doc, &b, f, by) {
+            is(&made.unwrap(), faces, whole, &format!("by {by:e}"));
+        }
+    }
+    for by in [0.5 + zone, 0.5 + zone + next] {
+        for made in offsets_in(doc, &b, f, by) {
+            let past = matches!(made, Err(OffsetError::PastSide { face, .. }) if face == f);
+            assert!(past, "by {by:e}: {made:?}");
         }
     }
 }

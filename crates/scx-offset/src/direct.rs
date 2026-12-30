@@ -2458,6 +2458,9 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // And for its closing on the way, which its neighbours do not make it do.
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
     assert!(closed.unwrap().is_none());
+    // And for a net near it that it closes at.
+    let closed = pull::closed(&cut, &[id], request, &mut scan.cx(&doc));
+    assert!(closed.unwrap().is_none());
     // And the search for what closes on the way.
     let mut walk = scx_num::budget::Budget::unlimited();
     let go = scx_num::budget::Stop::new();
@@ -2572,6 +2575,9 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
     // And for its closing on the way, which its neighbours do not make it do.
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
+    assert!(closed.unwrap().is_none());
+    // And for a net near it that it closes at.
+    let closed = pull::closed(&cut, &[id], request, &mut scan.cx(&doc));
     assert!(closed.unwrap().is_none());
     let mut walk = scx_num::budget::Budget::unlimited();
     let go = scx_num::budget::Stop::new();

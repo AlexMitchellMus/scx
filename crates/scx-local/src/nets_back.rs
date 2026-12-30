@@ -18,6 +18,7 @@
 //! continued as far as the face now goes, or is not proved to hold its edges. No body is given then:
 //! the edit is refused by its caller.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -29,7 +30,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath::atan2;
 use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Plane, Surface, same_surface};
 
@@ -119,33 +120,37 @@ impl NetsRead {
     ) -> Result<Option<Done<K>>, LocalError> {
         let mut meter = Meter::new(budget, cx.stop);
         let goes = done.changes.faces.kept_index(|n| meter.spend(n))?;
-        // The face that each face of the result has its net from.
-        let mut from: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+        let mut boxes = Boxes::default();
+        // The faces that each face of the result may have its net from.
+        let mut from: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
         for &f in self.own.keys() {
             for g in goes.of(f) {
                 meter.spend(1)?;
                 if done.body.face(g).is_none_or(on_net) {
                     continue;
                 }
-                // Where faces became one, its own net counts first, then the one in the first place.
-                from.entry(g)
-                    .and_modify(|e| {
-                        if *e != g && (f == g || self.place(f) < self.place(*e)) {
-                            *e = f;
-                        }
-                    })
-                    .or_insert(f);
+                from.entry(g).or_default().push(f);
             }
         }
         let mut nets: BTreeMap<FaceId, Surface> = BTreeMap::new();
-        for (g, f) in from {
+        for (g, near) in from {
+            // Where faces became one, its own net counts first, then the one in the first place.
+            let f = if near.contains(&g) {
+                g
+            } else if let Some(f) = self.first(&near, &mut boxes, &mut meter)? {
+                f
+            } else {
+                return Ok(None);
+            };
             let (Some(net), Some(was), Some(now)) =
                 (self.own.get(&f), self.body.face(f), done.body.face(g))
             else {
                 continue;
             };
             meter.spend(points(net))?;
-            let Some(net) = carried(net, was.surface(), now) else {
+            let over = boxed(now, &mut meter)?;
+            let net = over.and_then(|over| carried(net, was.surface(), now.surface(), &over));
+            let Some(net) = net else {
                 return Ok(None);
             };
             nets.insert(g, net);
@@ -161,11 +166,25 @@ impl NetsRead {
         }
         for now in done.body.faces() {
             meter.spend(1)?;
-            if flat(now)
-                && !kept.contains(&now.id())
-                && !nets.contains_key(&now.id())
-                && let Some(net) = self.under(now, &mut meter)?
-            {
+            if !flat(now) || kept.contains(&now.id()) || nets.contains_key(&now.id()) {
+                continue;
+            }
+            let Some(at) = boxed(now, &mut meter)? else {
+                continue;
+            };
+            let near = self.under(now, &at, &mut boxes, &mut meter)?;
+            if near.is_empty() {
+                continue;
+            }
+            // Unlike nets that nothing tells apart: none is taken by its number.
+            let Some(f) = self.first(&near, &mut boxes, &mut meter)? else {
+                return Ok(None);
+            };
+            let (Some(net), Some(was)) = (self.own.get(&f), self.body.face(f)) else {
+                continue;
+            };
+            meter.spend(points(net))?;
+            if let Some(net) = carried(net, was.surface(), now.surface(), &at) {
                 nets.insert(now.id(), net);
             }
         }
@@ -181,46 +200,127 @@ impl NetsRead {
         }))
     }
 
-    /// Where the face `f` lies, to choose between faces by: no id tells them apart.
-    fn place(&self, f: FaceId) -> Place {
-        let over = self.body.face(f).and_then(Face::bounding_box);
-        Place(over.map(|b| [b.min(), b.max()].map(Point3::to_array)))
-    }
-
-    /// The net of the face nearest the face `now`, of those read as the surface it is on, its side `now`'s;
-    /// of two as near, the one in the first place.
-    fn under(&self, now: Face<'_>, meter: &mut Meter<'_>) -> Result<Option<Surface>, LocalError> {
-        let Some(at) = now.bounding_box() else {
+    /// The face of `near` in the first place: by the corners of its box, then by the middle of its outline's corners,
+    /// which two halves of a square have unlike. Places closer than the resolution are one, so that no rounding
+    /// chooses. `None` where unlike nets are alike in both: no id tells them apart.
+    fn first(
+        &self,
+        near: &[FaceId],
+        boxes: &mut Boxes,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<FaceId>, LocalError> {
+        let &[mut first, ref rest @ ..] = near else {
             return Ok(None);
         };
-        let mut near: Option<(f64, Place, FaceId)> = None;
+        let mut alike = false;
+        for &f in rest {
+            let zone = self.body.resolution().zone().mm();
+            let [a, b] = [f, first].map(|f| boxes.of(&self.body, f, meter));
+            let mut way = by_place(a?, b?, zone);
+            if way.is_eq() {
+                let [a, b] = [f, first].map(|f| middle(&self.body, f, meter));
+                way = by_point(a?, b?, zone);
+            }
+            if way.is_lt() {
+                (first, alike) = (f, false);
+            } else if way.is_eq() {
+                let nets = [f, first].map(|f| self.own.get(&f));
+                meter.spend(nets.into_iter().flatten().map(points).sum())?;
+                alike |= nets[0] != nets[1];
+            }
+        }
+        Ok((!alike).then_some(first))
+    }
+
+    /// The faces nearest the face `now`, whose box is `at`, of those read as the surface it is on.
+    // perf: a comparison of boxes for each net, each box read once for all the new faces.
+    fn under(
+        &self,
+        now: Face<'_>,
+        at: &Extent3d,
+        boxes: &mut Boxes,
+        meter: &mut Meter<'_>,
+    ) -> Result<Vec<FaceId>, LocalError> {
+        let zone = self.body.resolution().zone().mm();
+        let (mut least, mut near) = (f64::INFINITY, Vec::new());
         for &f in self.own.keys() {
             meter.spend(1)?;
-            let Some((was, over)) = self.body.face(f).and_then(|w| Some((w, w.bounding_box()?)))
+            let (Some(was), Some(over)) = (self.body.face(f), boxes.of(&self.body, f, meter)?)
             else {
                 continue;
             };
-            let far = over.min_distance(&at);
-            let first = near.as_ref().is_none_or(|(d, place, _)| {
-                far < *d || (far.total_cmp(d).is_eq() && self.place(f) < *place)
-            });
-            if first && one_surface(was.surface(), now.surface(), &at.union(over)) {
-                near = Some((far, self.place(f), f));
+            let far = over.min_distance(at);
+            if far <= least + zone && one_surface(was.surface(), now.surface(), &at.union(over)) {
+                least = least.min(far);
+                near.push((far, f));
             }
         }
-        let Some((net, was)) =
-            near.and_then(|(_, _, f)| Some((self.own.get(&f)?, self.body.face(f)?)))
-        else {
-            return Ok(None);
-        };
-        meter.spend(points(net))?;
-        Ok(carried(net, was.surface(), now))
+        near.retain(|n| n.0 <= least + zone);
+        Ok(near.into_iter().map(|n| n.1).collect())
     }
 }
 
-/// The corners of a face's box, in the order of their coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-struct Place(Option<[[f64; 3]; 2]>);
+/// The boxes of the faces of a body that were asked for, each read once.
+#[derive(Debug, Default)]
+struct Boxes(BTreeMap<FaceId, Option<Extent3d>>);
+
+impl Boxes {
+    fn of(
+        &mut self,
+        body: &Brep,
+        f: FaceId,
+        meter: &mut Meter<'_>,
+    ) -> Result<Option<Extent3d>, LocalError> {
+        if let Some(read) = self.0.get(&f) {
+            return Ok(*read);
+        }
+        let read = match body.face(f) {
+            Some(face) => boxed(face, meter)?,
+            None => None,
+        };
+        self.0.insert(f, read);
+        Ok(read)
+    }
+}
+
+/// The box of `f`, paid for before it is read: 1 for each use and the stored points of its pcurve, and what
+/// [`Face::uv_box_by`] tells. The same whether an earlier read has filled it.
+fn boxed(f: Face<'_>, meter: &mut Meter<'_>) -> Result<Option<Extent3d>, LocalError> {
+    let units = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+    for u in f.uses() {
+        meter.spend(units(u.geom().stored_points().saturating_add(1)))?;
+    }
+    f.uv_box_by(|n| meter.spend(units(n)))?;
+    Ok(f.bounding_box())
+}
+
+/// The middle of the corners of the outline of `f`.
+fn middle(body: &Brep, f: FaceId, meter: &mut Meter<'_>) -> Result<Point3, LocalError> {
+    let (mut sum, mut count) = (Vec3::ZERO, 0.0_f64);
+    for u in body.face(f).into_iter().flat_map(Face::uses) {
+        meter.spend(1)?;
+        sum += u.start().point() - Point3::ORIGIN;
+        count += 1.0;
+    }
+    Ok(Point3::ORIGIN + sum / count.max(1.0))
+}
+
+/// The order of two points by the first coordinate in which they are more than `zone` apart.
+fn by_point(a: Point3, b: Point3, zone: f64) -> Ordering {
+    let mut axes = a.to_array().into_iter().zip(b.to_array());
+    let apart = axes.find(|(a, b)| (a - b).abs() > zone);
+    apart.map_or(Ordering::Equal, |(a, b)| a.total_cmp(&b))
+}
+
+/// The order of two faces by the corners of their boxes, as [`by_point`].
+fn by_place(a: Option<Extent3d>, b: Option<Extent3d>, zone: f64) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            by_point(a.min(), b.min(), zone).then_with(|| by_point(a.max(), b.max(), zone))
+        }
+        (a, b) => a.is_some().cmp(&b.is_some()),
+    }
+}
 
 /// Whether `a` and `b` are one surface over the box `over`: two copies of it apart by their records' rounding
 /// alone, as a Boolean merges a face onto a net (`scx-boolean`'s `net_over`).
@@ -230,17 +330,16 @@ fn one_surface(a: &Surface, b: &Surface, over: &Extent3d) -> bool {
     Resolution::new(rounding).is_some_and(|res| same_surface(a, b, over, res))
 }
 
-/// `net`, read as `was`, where `now` is: itself on the same surface, and moved and turned with its
-/// plane, its side `now`'s. `None` for a curved surface that changed.
-fn carried(net: &Surface, was: &Surface, now: Face<'_>) -> Option<Surface> {
-    let (net, opposed) = if let (Surface::Plane(p), Surface::Plane(q)) = (was, now.surface()) {
-        let to = onto(p, q, now)?;
+/// `net`, read as `was`, where the surface `now` is over the box `over`: itself on the same surface, and moved and
+/// turned with its plane, its side `now`'s. `None` for a curved surface that changed.
+fn carried(net: &Surface, was: &Surface, now: &Surface, over: &Extent3d) -> Option<Surface> {
+    let (net, opposed) = if let (Surface::Plane(p), Surface::Plane(q)) = (was, now) {
+        let to = onto(p, q, over)?;
         let out = to.apply_vec(p.frame().z().as_vec());
         let moved = net.transformed(&to).ok()?.0;
         (moved, out.dot(q.frame().z().as_vec()) < 0.0)
     } else {
-        let over = now.bounding_box()?;
-        let opposed = match (was, now.surface()) {
+        let opposed = match (was, now) {
             (Surface::Cylinder(a), Surface::Cylinder(b)) => a.sense() != b.sense(),
             (Surface::Cone(a), Surface::Cone(b)) => a.sense() != b.sense(),
             (Surface::Sphere(a), Surface::Sphere(b)) => a.sense() != b.sense(),
@@ -248,7 +347,7 @@ fn carried(net: &Surface, was: &Surface, now: Face<'_>) -> Option<Surface> {
             (a, b) if a == b => false,
             _ => return None,
         };
-        if !one_surface(was, now.surface(), &over) {
+        if !one_surface(was, now, over) {
             return None;
         }
         (net.clone(), opposed)
@@ -259,13 +358,13 @@ fn carried(net: &Surface, was: &Surface, now: Face<'_>) -> Option<Surface> {
     }
 }
 
-/// The motion that takes the plane `p` onto `q`, the plane of `now`: along the normal where the two are
-/// parallel over the face, else the turn about the line they meet in.
-fn onto(p: &Plane, q: &Plane, now: Face<'_>) -> Option<Affine> {
+/// The motion that takes the plane `p` onto `q` over the box `over`: along the normal where the two are
+/// parallel there, else the turn about the line they meet in.
+fn onto(p: &Plane, q: &Plane, over: &Extent3d) -> Option<Affine> {
     let (o, m) = (p.frame().origin(), p.frame().z().as_vec());
     let (c, n) = (q.frame().origin(), q.frame().z().as_vec());
     let across = m.cross(n);
-    let size = now.bounding_box()?.max_length();
+    let size = over.max_length();
     // Two planes a rounding off parallel are parallel.
     if across.length() * size <= 1e3 * f64::EPSILON * size.max(1.0) {
         return Some(Affine::translation(m * (c - o).dot(m)));
