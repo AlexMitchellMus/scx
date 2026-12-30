@@ -47,6 +47,7 @@ mod corner_on_net;
 mod corner_on_side;
 mod corner_sliver;
 mod corner_spur;
+mod corner_strip;
 mod counterbore_off_axis;
 mod countersink_tangent_side;
 mod covered_rim_touch;
