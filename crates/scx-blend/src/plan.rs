@@ -3376,6 +3376,11 @@ impl<'a> Earlier<'a> {
 }
 
 impl Plan {
+    /// What the blend does at the foot of a wall, as it was planned with.
+    pub(crate) const fn wall_foot(&self) -> crate::WallFoot {
+        self.wall_foot
+    }
+
     /// Whether `e`'s end at `v` meets a chamfer of another pass ([`Earlier::ends`]).
     pub(crate) fn meets(&self, e: EdgeId, v: VertexId) -> bool {
         self.meets.contains(&(e, v))

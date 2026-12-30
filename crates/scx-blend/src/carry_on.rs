@@ -50,10 +50,11 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Line, Meeting};
 use scx_make::Span;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -1764,6 +1765,366 @@ impl RunOut {
     }
 }
 
+/// What stands on the flat ends of a run-out's picks where the prism runs on past them.
+enum Standing {
+    /// Nothing the prism reaches.
+    Nothing,
+    /// Something does: a point of each such end's plane and the plane's normal out of the part.
+    On(Vec<(Point3, Vec3)>),
+    /// Something may, on an end that is not flat.
+    NotTold,
+}
+
+impl RunOut {
+    /// What of `body` the prism of a cut would take that is none of its picks': what stands on the ends
+    /// of the picks within `piece`, what the prism takes ([`Self::on_ends`]), or in a round's band
+    /// ([`Self::stands_in_band`]).
+    ///
+    /// # Errors
+    ///
+    /// The refusal for what stands on a strip that is taken whole ([`Self::nothing_on_strip`]), a spent
+    /// budget and a stop.
+    fn standing(
+        &self,
+        body: &Brep,
+        piece: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Standing, InsertError> {
+        if self.concave {
+            return Ok(Standing::Nothing);
+        }
+        self.nothing_on_strip(body, budget, stop)?;
+        if self.stands_in_band(body, budget, stop)? {
+            return Ok(Standing::NotTold);
+        }
+        self.on_ends(body, piece, budget, stop)
+    }
+
+    /// What stands on the ends of the picks, or on a wall beside them ([`crate::past_wall`]), within
+    /// `piece`, what the prism takes of `body` (row `PF8065`). The blend of an edge takes its corner off as far as the edge goes. The prism runs on
+    /// past the edge, for ends that lean or curve, and so took a boss on the end face with the corner,
+    /// or cut into one that stands half over it.
+    ///
+    /// Something stands on an end where a face rises from it: across a sharp concave edge of the end's
+    /// that the piece's box meets. The end is that of a pick at the run's own end, past which no other
+    /// edge of the body goes on along the pick's line: there the prism runs on through the part, or
+    /// ends at its picks ([`bound_run`]). The faces an end is split into in one plane are read as one.
+    ///
+    /// perf: PF8065: a cut reads the edges at its picks' ends, their faces' edges, and the box of what it
+    /// takes; one with something on an end is met with the part once more, its prism cut at that end.
+    fn on_ends(
+        &self,
+        body: &Brep,
+        piece: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Standing, InsertError> {
+        let zone = body.resolution().zone().mm();
+        let along = self.x.cross(self.y);
+        // the picks' lines: a strip's two
+        let mut lines = vec![(self.origin, along)];
+        lines.extend(
+            (self.strip.iter().flat_map(|s| s.stops)).map(|line| (line.origin, line.along)),
+        );
+        let at = |p: Point3| (p - self.origin).dot(along);
+        stop.check()?;
+        budget
+            .charge(body.edges().count() as u64)
+            .map_err(InsertError::Exhausted)?;
+        let on_line: Vec<(EdgeId, [f64; 2])> = body
+            .edges()
+            .filter(|e| {
+                lines
+                    .iter()
+                    .any(|&(o, u)| span_on(body, e.id(), o, u, zone).is_some())
+            })
+            .map(|e| {
+                let (a, z) = (at(e.start().point()), at(e.end().point()));
+                (e.id(), [a.min(z), a.max(z)])
+            })
+            .collect();
+        let mut ends = BTreeSet::new();
+        for (side, &end) in self.picks.iter().enumerate() {
+            let past = |[a, z]: [f64; 2]| {
+                if side == 0 {
+                    a < end - zone
+                } else {
+                    z > end + zone
+                }
+            };
+            if on_line.iter().any(|&(_, span)| past(span)) {
+                continue;
+            }
+            for v in on_line
+                .iter()
+                .filter_map(|&(e, _)| body.edge(e))
+                .flat_map(|e| [e.start(), e.end()])
+                .filter(|v| (at(v.point()) - end).abs() <= zone)
+            {
+                for e in v.edges() {
+                    budget.charge(1).map_err(InsertError::Exhausted)?;
+                    ends.extend(e.fins().map(|f| f.face));
+                }
+            }
+        }
+        // the faces along the picks are none of the ends
+        let sides: BTreeSet<FaceId> = (on_line.iter())
+            .filter_map(|&(e, _)| body.edge(e))
+            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+            .collect();
+        let mut todo: Vec<FaceId> = ends.difference(&sides).copied().collect();
+        let mut seen: BTreeSet<FaceId> = todo.iter().copied().collect();
+        for u in piece.faces().flat_map(scx_brep::Face::uses) {
+            crate::past_wall::pay_edge(u.edge(), budget, stop)?;
+        }
+        let Some(reach) = boxed(piece) else {
+            return Ok(Standing::NotTold);
+        };
+        // a wall beside the picks' faces that the prism comes out through
+        let run = crate::past_wall::Run {
+            sides: &sides,
+            origin: self.origin,
+            along,
+            picks: self.picks,
+            size: self.reach,
+        };
+        let mut cuts: Vec<(Point3, Vec3)> =
+            (crate::past_wall::walls(body, &run, &reach, budget, stop)?.into_iter())
+                .map(|(_, at, n)| (at, n))
+                .collect();
+        while let Some(id) = todo.pop() {
+            let Some(face) = body.face(id) else { continue };
+            let plane = match face.surface() {
+                Surface::Plane(p) => {
+                    crate::gap_under::out_of(&face, p).map(|n| (p.frame().origin(), n))
+                }
+                _ => None,
+            };
+            for e in face.uses().map(scx_brep::Use::edge) {
+                crate::past_wall::pay_edge(e, budget, stop)?;
+                if e.bounding_box()
+                    .is_some_and(|b| b.are_disjoint(&reach, zone))
+                {
+                    continue;
+                }
+                match character(body, e.id(), self.reach, budget, stop)
+                    .map_err(InsertError::Plan)?
+                {
+                    Character::Sharp(crate::plan::Bend::Concave) => match plane {
+                        Some(cut) => {
+                            if !cuts.contains(&cut) {
+                                cuts.push(cut);
+                            }
+                        }
+                        None => return Ok(Standing::NotTold),
+                    },
+                    Character::Sharp(crate::plan::Bend::Convex) => {}
+                    Character::Smooth => {
+                        let Some((o, n)) = plane else { continue };
+                        for f in e.fins().filter_map(|x| body.face(x.face)) {
+                            let same = matches!(f.surface(), Surface::Plane(q)
+                                if (q.frame().origin() - o).dot(n).abs() <= zone
+                                    && crate::gap_under::out_of(&f, q)
+                                        .is_some_and(|m| (m - n).length() <= SQUARE));
+                            if same && !sides.contains(&f.id()) && seen.insert(f.id()) {
+                                todo.push(f.id());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(if cuts.is_empty() {
+            Standing::Nothing
+        } else {
+            Standing::On(cuts)
+        })
+    }
+
+    /// The sharp concave edges of `face` that lie over the picks and, in a `band`, less than its width
+    /// along its direction from the run-out's line, by their boxes.
+    fn rising(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        band: Option<(Vec3, f64)>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<EdgeId>, InsertError> {
+        let zone = body.resolution().zone().mm();
+        let along = self.x.cross(self.y);
+        let mut out = Vec::new();
+        for e in body
+            .face(face)
+            .iter()
+            .flat_map(|f| f.uses())
+            .map(scx_brep::Use::edge)
+        {
+            crate::past_wall::pay_edge(e, budget, stop)?;
+            let over = |d: Vec3| {
+                e.bounding_box().map(|b| {
+                    let at = b.corners().map(|p| (p - self.origin).dot(d));
+                    at.iter()
+                        .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], &t| {
+                            [lo.min(t), hi.max(t)]
+                        })
+                })
+            };
+            let clear = |span: Option<[f64; 2]>, [from, to]: [f64; 2]| {
+                span.is_some_and(|[lo, hi]| lo >= to - zone || hi <= from + zone)
+            };
+            if clear(over(along), self.picks)
+                || band.is_some_and(|(into, wide)| clear(over(into), [0.0, wide]))
+            {
+                continue;
+            }
+            let bend =
+                character(body, e.id(), self.reach, budget, stop).map_err(InsertError::Plan)?;
+            if bend == Character::Sharp(crate::plan::Bend::Concave) {
+                out.push(e.id());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether something stands on one of the two faces in the band of a round. The round's section
+    /// goes a little behind both ([`Cut::Round`]) and would cut its foot away.
+    fn stands_in_band(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        if self.ball().is_none() {
+            return Ok(false);
+        }
+        for (f, foot) in self.faces.into_iter().zip(self.feet()) {
+            let Some((wide, into)) = (foot - self.origin).length_and_unit() else {
+                continue;
+            };
+            if !self
+                .rising(body, f, Some((Vec3::from(into), wide)), budget, stop)?
+                .is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Refuses the one round or chamfer of a strip's two picks where something stands on the strip: it
+    /// takes the strip whole, and with it the corner over the strip that is air in the part. A low boss
+    /// there went with it, a high one was left as a loose piece.
+    fn nothing_on_strip(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), InsertError> {
+        let Some(strip) = self.strip else {
+            return Ok(());
+        };
+        let rim = self.rising(body, strip.face, None, budget, stop)?;
+        if rim.is_empty() {
+            return Ok(());
+        }
+        // its faces: those reached from its foot without crossing the strip
+        let mut feature: BTreeSet<FaceId> = BTreeSet::new();
+        let mut todo: Vec<FaceId> = rim
+            .iter()
+            .filter_map(|&e| body.edge(e))
+            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+            .collect();
+        while let Some(f) = todo.pop() {
+            if f == strip.face || self.faces.contains(&f) || !feature.insert(f) {
+                continue;
+            }
+            stop.check()?;
+            budget.charge(1).map_err(InsertError::Exhausted)?;
+            let beside = body.face(f).into_iter().flat_map(scx_brep::Face::uses);
+            todo.extend(beside.flat_map(|u| u.edge().fins().map(|x| x.face).collect::<Vec<_>>()));
+        }
+        Err(InsertError::Kept {
+            face: strip.face,
+            cause: crate::KeepError::SupportTaken {
+                support: Some(strip.face),
+                feature: feature.into_iter().collect(),
+            },
+        })
+    }
+
+    /// `prism` less what of it is past each of the planes `ends`, given by a point and the normal out
+    /// of the part.
+    fn short_of(&self, prism: Brep, ends: &[(Point3, Vec3)], cx: &mut Cx<'_>) -> Step {
+        let mut prism = prism;
+        let along = self.x.cross(self.y);
+        let long = self.span[1] - self.span[0] + self.reach;
+        for &end in ends {
+            let Some(past) = beyond(end, (self.origin, along), long, self.edge, cx)? else {
+                return Ok(None);
+            };
+            let Some(cut) = op(&prism, &past, BooleanOp::Subtract, self.edge, cx)? else {
+                return Ok(None);
+            };
+            prism = cut.body;
+        }
+        Ok(Some(prism))
+    }
+}
+
+/// A block on the plane through `o` with the normal `n`, on the side `n` points to: wider and higher
+/// than all that lies within `long` of the line `(origin, along)` over as much of it, about the line's
+/// point on the plane or, for a plane along the line, the plane's point nearest the origin.
+pub(crate) fn beyond(
+    (o, n): (Point3, Vec3),
+    (origin, along): (Point3, Vec3),
+    long: f64,
+    edge: EdgeId,
+    cx: &mut Cx<'_>,
+) -> Step {
+    let (lean, off) = (along.dot(n), (o - origin).dot(n));
+    let (foot, wide) = if lean.abs() <= SQUARE {
+        (origin + n * off, 4.0 * (long + off.abs()))
+    } else {
+        (origin + along * (off / lean), 4.0 * long / lean.abs())
+    };
+    let Some(x) = square_axis(n) else {
+        return Ok(None);
+    };
+    let corners = [[-wide, -wide], [wide, -wide], [wide, wide], [-wide, wide]];
+    prism(
+        foot,
+        x,
+        n.cross(x),
+        polygon(&corners),
+        [0.0, wide],
+        edge,
+        cx,
+    )
+}
+
+/// A unit square to `n`: along the world axis farthest from it.
+fn square_axis(n: Vec3) -> Option<Vec3> {
+    let [x, y, z] = [n.x.abs(), n.y.abs(), n.z.abs()];
+    let far = if x <= y && x <= z {
+        Vec3::X
+    } else if y <= z {
+        Vec3::Y
+    } else {
+        Vec3::Z
+    };
+    let (_, u) = (far - n * far.dot(n)).length_and_unit()?;
+    Some(Vec3::from(u))
+}
+
+/// The box round all of `b`'s faces; `None` where one has none.
+fn boxed(b: &Brep) -> Option<Extent3d> {
+    let mut boxes = b.faces().map(scx_brep::Face::bounding_box);
+    let first = boxes.next()??;
+    boxes.try_fold(first, |w, b| b.map(|b| w.union(b)))
+}
+
 /// The piece of `within` that holds `p`, as a body of its own (the pin's `blend_pieces`):
 /// `None` where `p` is in no solid region of it or a piece is not parted from the others. The
 /// draft less the other pieces is this step's own: not finished, a defect.
@@ -1904,6 +2265,33 @@ fn carried(
     let Some(mut piece) = piece_holding(&within, p.inside, p.edge, cx)? else {
         return Ok(None);
     };
+    // what stands on the strip, in the band or on the part's end is none of the picks' to take
+    // (row `PF8065`)
+    let mut budget = cx.budget();
+    let standing = p.standing(body, &piece, &mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    let ends = match standing? {
+        Standing::Nothing => Vec::new(),
+        Standing::On(ends) => ends,
+        Standing::NotTold => return Ok(None),
+    };
+    if !ends.is_empty() {
+        let Some(whole) = prism.take() else {
+            return Ok(None);
+        };
+        let Some(short) = p.short_of(whole, &ends, cx)? else {
+            return Ok(None);
+        };
+        let Some(met) = op(source, &short, BooleanOp::Intersect, p.edge, cx)? else {
+            return Ok(None);
+        };
+        within = met.body;
+        prism = Some(short);
+        let Some(held) = piece_holding(&within, p.inside, p.edge, cx)? else {
+            return Ok(None);
+        };
+        piece = held;
+    }
     let how = if p.concave {
         BooleanOp::Union
     } else {
@@ -1922,6 +2310,9 @@ fn carried(
             return Ok(None);
         }
         let Some(short) = RunOut { span, ..*p }.prism(cx)? else {
+            return Ok(None);
+        };
+        let Some(short) = p.short_of(short, &ends, cx)? else {
             return Ok(None);
         };
         let Some(limited) = op(&within, &short, BooleanOp::Intersect, p.edge, cx)? else {

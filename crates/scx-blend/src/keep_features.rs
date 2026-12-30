@@ -505,6 +505,18 @@ pub enum KeepError {
         /// The boss's wall over the gap, where one that stands on `support` is told.
         over: Option<FaceId>,
     },
+    /// The blend takes all the material a boss, a post or a peg stands on, which would leave it as a
+    /// loose piece beside the part (row PF8065).
+    ///
+    /// Told where picks take the strip between them whole, as both edges of a cut corner can, and where
+    /// a finished blend has come apart. One edge's overflow that does the same is refused before that
+    /// as [`crate::RollWhy::Loose`], which names the edge and not the feature.
+    SupportTaken {
+        /// The face the feature stands on, where one is told.
+        support: Option<FaceId>,
+        /// The feature's faces.
+        feature: Vec<FaceId>,
+    },
     /// The body's other solids were not set aside from the one the picks are on (row PF8677).
     Others(ErrorKind),
     /// Something of the body stands in the way of the cuts at a flat end, and a sheet, a wire or a
@@ -528,6 +540,7 @@ impl KeepError {
             | Self::Planes { .. }
             | Self::Beside { .. }
             | Self::GapUnder { .. }
+            | Self::SupportTaken { .. }
             | Self::Loose => ErrorKind::Unsupported,
             Self::Others(kind) => *kind,
             Self::SealedCut { .. } | Self::SidesDoNotClose { why: None, .. } => ErrorKind::Refused,
@@ -576,6 +589,11 @@ impl core::fmt::Display for KeepError {
             Self::GapUnder { .. } => write!(
                 f,
                 "a boss hangs over the blend of the rim, which would leave a gap under it"
+            ),
+            Self::SupportTaken { .. } => write!(
+                f,
+                "the blend takes away all the material that a boss or a post stands on, which would \
+                 leave it loose; use a smaller size, or add it after the blend"
             ),
             Self::Loose => write!(
                 f,
@@ -7786,6 +7804,9 @@ impl scx_brep::Located for KeepError {
                 over.map_or_else(Vec::new, |f| f.loci()),
             ]
             .concat(),
+            Self::SupportTaken { support, feature } => {
+                [support.map_or_else(Vec::new, |f| f.loci()), feature.loci()].concat()
+            }
             Self::BoreNotCarried {
                 support,
                 other,
