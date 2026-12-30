@@ -367,15 +367,49 @@ fn a_foot_at_a_pole_does_not_decide() {
         let reads_pole = |p: Point3, units: u64| {
             let inv = new.invert(p, None, None, &mut Budget::unlimited(), &Stop::new());
             let (inv, mut budget) = (inv.unwrap(), Budget::new(units));
-            at_pole(&new, inv.foot().at, inv.foot().point, zone, &mut budget)
+            let foot = inv.foot();
+            at_pole(&new, foot.at, foot.point, zone, &mut budget, &Stop::new())
         };
-        // the apex row's nine control points are paid for, and only where the foot is near it
+        // the apex's nine lines are paid for, two points each, and only where the foot is near it
         let above = Point3::new(0.0, 0.0, 1.5);
-        assert!(reads_pole(above, 9).unwrap(), "{tip}");
-        let short = reads_pole(above, 8).unwrap_err();
+        assert!(reads_pole(above, 18).unwrap(), "{tip}");
+        let short = reads_pole(above, 17).unwrap_err();
         assert_eq!(short.kind(), ErrorKind::Exhausted, "{tip}");
         assert!(!reads_pole(Point3::new(0.9, 0.4, 0.5), 0).unwrap(), "{tip}");
         let on = Point3::from_array([0.75 * cos(0.3), 0.75 * sin(0.3), 0.5]);
         assert_eq!(alike(&old, &new, [on]), Some(true), "{tip}");
+    }
+}
+
+/// A side whose control points lie too far apart for their distance to be a number is not told to be
+/// one point or none: a foot on it does not decide, though the normal there is a number.
+#[test]
+fn a_foot_on_a_side_that_cannot_be_read_does_not_decide() {
+    let k = |n: usize| {
+        let inner = (1..n - 1).map(|i| i as f64);
+        let mut knots = vec![0.0; 2];
+        knots.extend(inner);
+        knots.extend(vec![(n - 1) as f64; 2]);
+        KnotVector::new(1, knots).unwrap()
+    };
+    let strip = |far: f64| {
+        let points = [0.0, 1.0, far].map(|x| [[x, 0.0, 0.0], [x, 1.0, 0.0]]);
+        let net = Net::new(3, 2, points.concat()).unwrap();
+        NurbsSurface::new(k(3), k(2), net, None).unwrap()
+    };
+    let zone = Resolution::DEFAULT.zone();
+    let (uv, foot) = (Point2::new(0.5, 0.0), Point3::new(0.5, 0.0, 0.0));
+    for (far, unread) in [(2.0, false), (1e200, true)] {
+        let net = strip(far);
+        let told = net.boundary_collapsed(Boundary::VMin, zone.mm());
+        assert_eq!(told.is_err(), unread, "{far}");
+        let s = Surface::from(net);
+        assert!(s.normal(uv, SIDES).is_some(), "{far}");
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let pole = at_pole(&s, uv, foot, zone, &mut budget, &stop).unwrap();
+        assert_eq!(pole, unread, "{far}");
+        stop.set();
+        let stopped = at_pole(&s, uv, foot, zone, &mut budget, &stop);
+        assert!(matches!(stopped, Err(LocalError::Stopped)), "{far}");
     }
 }

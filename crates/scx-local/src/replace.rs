@@ -102,7 +102,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::{Boundary, ParamAxis};
+use scx_nurbs_surface::{Boundary, NurbsSurfaceError, ParamAxis};
 use scx_planar::{LoopId, PlanarError, Region};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
@@ -8439,7 +8439,8 @@ fn side_at(
     {
         return Ok(Reading::Nothing);
     }
-    if at_pole(new, un, fn_.point, zone, budget)? || (fn_.is_on(zone) && ends_at(new, un, p, zone))
+    if at_pole(new, un, fn_.point, zone, budget, stop)?
+        || (fn_.is_on(zone) && ends_at(new, un, p, zone))
     {
         return Ok(Reading::Ended);
     }
@@ -8502,13 +8503,17 @@ fn ends_at(s: &Surface, uv: Point2, p: Point3, zone: Length) -> bool {
 /// (Row PF12326: a barrel's side moved in past its axis and cut there ends in a pole, the nearest
 /// place to the old rim's vertex. 1e5 from the origin the normal read there pointed the other way.)
 ///
-/// perf: four points of the net; an end row that near is charged by its control points, then read
+/// A side that cannot be read, its rounding not bounded, says nothing either: the foot counts as at a
+/// pole, and another point decides.
+///
+/// perf: four points of the net; an end row that near is read, a unit for each control point
 fn at_pole(
     s: &Surface,
     uv: Point2,
     at: Point3,
     zone: Length,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, LocalError> {
     let Surface::Nurbs(n) = s else {
         return Ok(false);
@@ -8523,10 +8528,11 @@ fn at_pole(
         if s.point(end).distance(at) > zone.mm() {
             continue;
         }
-        let row = n.knot_vector(side.along()).point_count();
-        budget.charge(row as u64).map_err(CurveError::Exhausted)?;
-        if n.boundary_collapsed(side, zone.mm()).unwrap_or(false) {
-            return Ok(true);
+        match n.boundary_collapsed_within(side, zone.mm(), budget, stop) {
+            Ok(false) => {}
+            Err(NurbsSurfaceError::Stopped(_)) => return Err(LocalError::Stopped),
+            Err(NurbsSurfaceError::Exhausted(x)) => return Err(CurveError::Exhausted(x).into()),
+            Ok(true) | Err(_) => return Ok(true),
         }
     }
     Ok(false)
