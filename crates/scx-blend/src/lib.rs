@@ -140,6 +140,7 @@ mod end_read;
 mod end_sheet;
 mod end_solid;
 mod end_tight;
+mod end_trim;
 mod ends;
 mod ends_shown;
 mod enters_past_end;
