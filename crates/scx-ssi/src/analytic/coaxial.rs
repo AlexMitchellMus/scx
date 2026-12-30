@@ -620,7 +620,10 @@ pub(super) fn circles(
         return None;
     }
     let x = 0.5 * (d + (r1 - r2) * (r1 + r2) / d);
-    let half = (out * (d + r1 + r2) * (d - r1 + r2) * (d + r1 - r2)).sqrt() / (2.0 * d);
+    // The radii's difference first: `d` added to a radius before the other is taken off keeps only
+    // what of it stands above the radius's last place (two walls of 5000 mm, 1.2e-5 apart, had
+    // their crossings 1.8e-4 off both).
+    let half = (out * (d + r1 + r2) * (d - (r1 - r2)) * (d + (r1 - r2))).sqrt() / (2.0 * d);
     let w = Vec2::new(-u.y, u.x) * half;
     Some(Meet::Points(vec![
         (at(x) - w, Transversal),

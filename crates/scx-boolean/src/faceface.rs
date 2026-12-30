@@ -1697,7 +1697,7 @@ fn judge(
                 return Ok(Verdict::Keep);
             }
             // The samples stop at eighths of the piece. Where the piece and the edge are a circle
-            // and a line, a point where the piece may bulge off the edge is one sample more,
+            // and a line, or two circles, a point where the piece may bulge off the edge is one sample more,
             // placed as they are: a boss's foot circle over a block's edge by a hair more than
             // the coincidence, split by its seam vertex beside the overhang's top, was within
             // the reach at every eighth and past it between two of them. The run proof below
@@ -1705,9 +1705,12 @@ fn judge(
             // seam anywhere else, was dropped onto the edge (PF4810). The point only adds a
             // sample: the run proof is still what holds a piece along the edge.
             // perf: one closed-form point and its place per face, only for a circle's piece along
-            // a line or a line's along a circle.
+            // a line, a line's along a circle, or a circle's along another in a parallel plane.
             if let Some(p) = bulge_candidate(ops, side, nearest, curve, t, budget, stop)? {
-                let mut inside = true;
+                // Whether it is inside every face of `side`, and the faces of the other side whose
+                // boundary it is on.
+                let (mut inside, mut own_inside) = (true, true);
+                let mut on_other: Vec<Of<'_>> = Vec::new();
                 for of in faces {
                     let at = on_face(*of, p, read, budget, stop)?;
                     let acc = acc_at(at);
@@ -1721,11 +1724,46 @@ fn judge(
                     match placed {
                         Place::Outside => return Ok(Verdict::Drop),
                         Place::Inside => {}
-                        Place::Boundary(_) | Place::Near => inside = false,
+                        Place::Boundary(_) if of.side != side => {
+                            inside = false;
+                            on_other.push(*of);
+                        }
+                        Place::Boundary(_) | Place::Near => {
+                            inside = false;
+                            own_inside = own_inside && of.side != side;
+                        }
                     }
                 }
                 if inside {
                     return Ok(Verdict::Keep);
+                }
+                // Inside `side`'s face there, on the other face's boundary: the piece has left `nearest`,
+                // and that boundary is the edge it may run along (PF12533: the lower cap's section with
+                // the upper bar's wall is the upper rim, however near the lower one its eighths are; kept
+                // beside the lower rim it cut the cap a second time where the upper rim does).
+                // Of two circles only: there the point is on the line of their centres, not just one more place.
+                let circles = matches!(curve, Curve::Circle(_))
+                    && matches!(
+                        ops.of(side).edge(nearest).map(Edge::shape),
+                        Some(EdgeShape::Curve {
+                            curve: Curve::Circle(_),
+                            ..
+                        })
+                    );
+                if circles && own_inside && !on_other.is_empty() && on_other.len() < faces.len() {
+                    return judge(
+                        ops,
+                        ix,
+                        &on_other,
+                        curve,
+                        t,
+                        ends,
+                        read,
+                        (from, flats),
+                        (acc, by_place),
+                        budget,
+                        stop,
+                    );
                 }
             }
             // The samples read the piece along the edge; the certificate proves it (the pin's
@@ -1808,13 +1846,18 @@ fn judge(
 }
 
 /// One more point within the piece of `curve` over `t` to place, where it and `side`'s edge `e`
-/// are a circle and a line: on a circle, the farther from the line of the two points whose
+/// are a circle and a line, or two circles: on a circle, the farther from the line of the two points whose
 /// radius is square to it; on a line, the foot of the circle's centre. Where the two are
 /// coplanar that is where the piece bulges furthest off the untrimmed other. For a skew line,
 /// or an edge the point lies past the end of, the farthest point may be elsewhere: this is a
 /// candidate to sample, not an extremum, and bounds nothing. `None` for other kinds, a
 /// circle whose plane the line is square to, and a point at or past the piece's ends, which
 /// the caller has read.
+///
+/// Of two circles in parallel planes ([`circle_bulge`]) it is where their centres' line meets the
+/// piece's: the rims of two bars end to end, 1.006e-5 off one axis, are past the coincidence over 13
+/// degrees alone, and a piece whose eighths stood either side of them was read along the other rim
+/// (PF12533).
 fn bulge_candidate(
     ops: Operands<'_>,
     side: Side,
@@ -1827,6 +1870,13 @@ fn bulge_candidate(
     let Some(EdgeShape::Curve { curve: edge, .. }) = ops.of(side).edge(e).map(Edge::shape) else {
         return Ok(None);
     };
+    if let (Curve::Circle(piece), Curve::Circle(other)) = (curve, edge) {
+        let Some((candidates, off)) = circle_bulge(piece, other) else {
+            return Ok(None);
+        };
+        return farthest_inside(curve, t, candidates.map(Some), off, budget, stop)
+            .map_err(|err| curve_failed(err, e, side));
+    }
     let ((Curve::Circle(circle), Curve::Line(line)) | (Curve::Line(line), Curve::Circle(circle))) =
         (curve, edge)
     else {
@@ -1852,13 +1902,78 @@ fn bulge_candidate(
         [Some(centre + reach), Some(centre - reach)]
     };
     let off = |p: Point3| (p - line.origin()).cross(along.as_vec()).length();
+    farthest_inside(curve, t, candidates, off, budget, stop)
+        .map_err(|err| curve_failed(err, e, side))
+}
+
+/// Where the circle `piece` stands farthest inside and farthest outside the circle `other`, and how far
+/// a point stands off the whole of `other`, measured in its own frame. In parallel planes the gap runs
+/// steadily from the one place to the other, so an arc is farthest off at one of them or at an end. With
+/// a lean `other` is an ellipse seen along `piece`'s axis, and the two are places to ask only: how far off
+/// they stand is true, that no place is farther is not said. `None` for circles whose planes lean by more than
+/// [`PARALLEL_ANGLE_RAD`], for two on one axis, and where the planes part by more, with their lean, than the
+/// centres do in them: the centres' line then says nothing of the gap (a cap a hair over a face, its rim
+/// against the face's section with its wall: `near_touch_tilt`).
+fn circle_bulge(
+    piece: &scx_curve::Circle,
+    other: &scx_curve::Circle,
+) -> Option<([Point3; 2], impl Fn(Point3) -> f64)> {
+    let (c, z) = (piece.frame().origin(), piece.frame().z().as_vec());
+    let lean = z.cross(other.frame().z().as_vec()).length();
+    if lean > PARALLEL_ANGLE_RAD {
+        return None;
+    }
+    let between = c - other.frame().origin();
+    let across = between - z * between.dot(z);
+    if between.dot(z).abs() + lean * other.radius().mm() >= across.length() {
+        return None;
+    }
+    let out = across.normalized()?.as_vec() * piece.radius().mm();
+    let (o, axis, r) = (
+        other.frame().origin(),
+        other.frame().z().as_vec(),
+        other.radius().mm(),
+    );
+    let off = move |p: Point3| {
+        let arm = p - o;
+        fmath::hypot(arm.cross(axis).length() - r, arm.dot(axis))
+    };
+    Some(([c + out, c - out], off))
+}
+
+/// How far off the whole circle `other` the arc `piece` over `t` stands at the farther of [`circle_bulge`]'s
+/// places between its ends; `None` where neither is between them, or the circles have no such place. Past
+/// the reach there, the arc does not run along `other`; within it, nothing is said of the rest.
+///
+/// # Errors
+///
+/// The drops' ([`Curve::invert_within`]).
+pub(crate) fn widest_bulge(
+    piece: &scx_curve::Circle,
+    other: &scx_curve::Circle,
+    (curve, t): (&Curve, Extent1d),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, CurveError> {
+    let Some((candidates, off)) = circle_bulge(piece, other) else {
+        return Ok(None);
+    };
+    let far = farthest_inside(curve, t, candidates.map(Some), &off, budget, stop)?;
+    Ok(far.map(off))
+}
+
+/// The one of `candidates` farthest `off` whose foot on `curve` is inside `t`, as that foot.
+fn farthest_inside(
+    curve: &Curve,
+    t: Extent1d,
+    candidates: [Option<Point3>; 2],
+    off: impl Fn(Point3) -> f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, CurveError> {
     let mut far: Option<Point3> = None;
     for p in candidates.into_iter().flatten() {
-        let at = curve
-            .invert_within(p, Some(&t), budget, stop)
-            .map_err(|err| curve_failed(err, e, side))?
-            .foot()
-            .at;
+        let at = curve.invert_within(p, Some(&t), budget, stop)?.foot().at;
         if at <= t.min() || t.max() <= at {
             continue;
         }
@@ -18738,6 +18853,46 @@ fn lying(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod circle_bulge_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_num::frame::{Frame, Sense};
+
+    use super::*;
+
+    /// PF12533's review: a circle of radius 10 leaning by `lean` and an arc of 1e-3 that is within 7.1e-6 of
+    /// it, point for point. Seen along the arc's axis the circle is an ellipse, 8e-5 short of the arc.
+    #[test]
+    fn an_arc_beside_a_leaning_circle_is_not_said_to_leave_it() {
+        for lean in [0.0, 0.004_f64] {
+            let (sin, cos) = fmath::sin_cos(lean);
+            let circle = |o: Point3, z: Vec3, x: Vec3, r: f64| {
+                let f = Frame::new(o, z, x).unwrap();
+                scx_curve::Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap()
+            };
+            let b = circle(
+                Point3::new(0.0, 0.0, 0.0),
+                Vec3::new(-sin, 0.0, cos),
+                Vec3::new(cos, 0.0, sin),
+                10.0,
+            );
+            let a = circle(
+                Point3::new(-0.1, 0.0, 10.0 * sin),
+                Vec3::Z,
+                Vec3::X,
+                0.1 + 10.0 * cos - 5e-6,
+            );
+            let t = Extent1d::new(-5e-5, 5e-5).unwrap();
+            let curve = Curve::Circle(a);
+            let gap = widest_bulge(&a, &b, (&curve, t), &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .unwrap();
+            assert!((gap - 5e-6).abs() < 1e-9, "lean {lean}: {gap:e}");
+        }
+    }
 }
 
 #[cfg(test)]
