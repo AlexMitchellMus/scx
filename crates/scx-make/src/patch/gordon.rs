@@ -688,7 +688,38 @@ fn as_numbered(e: PatchError, order: &[Vec<usize>; 2]) -> PatchError {
                 strength,
                 largest,
             },
-            other => other,
+            // Listed one by one, so that a new refusal with a number is looked at here. These
+            // name no curve, or are found before the curves are placed and name them as given,
+            // or are never raised on a network held against faces.
+            r @ (PatchRefusal::Gap { .. }
+            | PatchRefusal::Interval(_)
+            | PatchRefusal::Closed(_)
+            | PatchRefusal::Open(_)
+            | PatchRefusal::Count { .. }
+            | PatchRefusal::Curves { .. }
+            | PatchRefusal::Crossings { .. }
+            | PatchRefusal::Touching { .. }
+            | PatchRefusal::Order(_)
+            | PatchRefusal::CrossEndAndPartway
+            | PatchRefusal::CrossOppositeEnds { .. }
+            | PatchRefusal::MustStartOn { .. }
+            | PatchRefusal::PointMisplaced
+            | PatchRefusal::PointInside(_)
+            | PatchRefusal::Neighbours { .. }
+            | PatchRefusal::Neighbour(_)
+            | PatchRefusal::StrengthOutOfRange { .. }
+            | PatchRefusal::PastTolerance { .. }
+            | PatchRefusal::Domain(_)
+            | PatchRefusal::CornerDerivative { .. }
+            | PatchRefusal::Twist { .. }
+            | PatchRefusal::NoTangent { .. }
+            | PatchRefusal::ZeroAcross { .. }
+            | PatchRefusal::EndKnot { .. }
+            | PatchRefusal::AcrossAngle
+            | PatchRefusal::MatchSpec
+            | PatchRefusal::MatchPoints { .. }
+            | PatchRefusal::PointOutside(_)
+            | PatchRefusal::CrownMissesPoints { .. }) => r,
         }),
         PatchError::Unsupported(r) => PatchError::Unsupported(match r {
             PatchUnsupported::AcrossFit { curve } => PatchUnsupported::AcrossFit {
@@ -707,9 +738,41 @@ fn as_numbered(e: PatchError, order: &[Vec<usize>; 2]) -> PatchError {
                 strength,
                 largest,
             },
-            other => other,
+            // as above
+            r @ (PatchUnsupported::Weights
+            | PatchUnsupported::Centre
+            | PatchUnsupported::CentrePlane
+            | PatchUnsupported::Lead(_)
+            | PatchUnsupported::CurvedNeighbour(_)
+            | PatchUnsupported::CurvedSide(_)
+            | PatchUnsupported::BallSide(_)
+            | PatchUnsupported::ConeApex(_)
+            | PatchUnsupported::AcrossOrder
+            | PatchUnsupported::CurvatureBothWays
+            | PatchUnsupported::Rational(_)
+            | PatchUnsupported::RationalAcross
+            | PatchUnsupported::Kinked
+            | PatchUnsupported::NotHeightField
+            | PatchUnsupported::StandsAlong
+            | PatchUnsupported::MatchShort { .. }
+            | PatchUnsupported::PointsOff { .. }
+            | PatchUnsupported::IsoShort { .. }
+            | PatchUnsupported::IsoRimCorner { .. }
+            | PatchUnsupported::IsoStrays { .. }
+            | PatchUnsupported::IsoSingular
+            | PatchUnsupported::IsoLayout { .. }
+            | PatchUnsupported::CrownRoom
+            | PatchUnsupported::CrownLoop { .. }
+            | PatchUnsupported::Creased { .. }) => r,
         }),
-        other => other,
+        e @ (PatchError::Compatible(_)
+        | PatchError::Surface(_)
+        | PatchError::Fit(_)
+        | PatchError::Certificate(_)
+        | PatchError::Exhausted(_)
+        | PatchError::Stopped
+        | PatchError::Make(_)
+        | PatchError::Defect { .. }) => e,
     }
 }
 

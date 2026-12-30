@@ -17,13 +17,14 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, RegionId};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::{EndOrder, PatchSide};
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_offset::{Join, Thicken, thicken};
 use scx_surfacing::bridge::{BoundaryCurve, BridgeError, CurveSource, boundary_surface};
 use scx_testkit::bodies::made;
@@ -360,6 +361,135 @@ fn a_three_sided_sheet_faces_the_way_its_line_and_first_leg_are_drawn() {
         }
         let up = base == if right_first { right } else { left };
         flat_side(&sheet(&us, &vs), 200.0, up, &format!("case {case:05b}"));
+    }
+}
+
+/// Asserts the area of the flat `sheet` and that its normal at the middle of the face is `+z`
+/// (`up`) or `-z`: for a sheet that closes to a point where its curves meet, which no thickening
+/// here takes.
+#[track_caller]
+fn normal_side(sheet: &Brep, size: f64, up: bool, what: &str) {
+    let got = area(
+        sheet,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((got - size).abs() <= 1e-6 * size, "{what}: area {got}");
+    let face = sheet.faces().next().unwrap();
+    let uv = face.uv_box().unwrap();
+    let (lo, hi) = (uv.min(), uv.max());
+    let middle = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+    let normal = face
+        .surface()
+        .normal(middle, [Approach::Above; 2])
+        .unwrap()
+        .as_vec();
+    let want = if up { Vec3::Z } else { -Vec3::Z };
+    assert!((normal - want).length() < 1e-9, "{what}: {normal:?}");
+}
+
+/// An arc or parabola from (5, 15) to (25, 15), below the line between them or above it, drawn
+/// back where `back`: arcs meet tangent at the ends, parabolas at an angle.
+fn bow(round: bool, above: bool, back: bool) -> BoundaryCurve {
+    let up = if above { 1.0 } else { -1.0 };
+    if !round {
+        let mut net = vec![
+            [5.0, 15.0, 0.0],
+            [15.0, 15.0 + 16.0 * up, 0.0],
+            [25.0, 15.0, 0.0],
+        ];
+        if back {
+            net.reverse();
+        }
+        return parabola(net);
+    }
+    // about +z it runs from +x over +y: over the top drawn from the right, under it from the left
+    let z = if above == back { Vec3::Z } else { -Vec3::Z };
+    let x = if back { Vec3::X } else { -Vec3::X };
+    let frame = Frame::new(p(15.0, 15.0, 0.0), z, x).unwrap();
+    given(CurveSource::Side(PatchSide::new(
+        Curve::Circle(Circle::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap()),
+        Extent1d::new(0.0, core::f64::consts::PI).unwrap(),
+    )))
+}
+
+/// The area between the two bows of [`bow`]: a disc of radius 10, or twice two thirds of 20 x 8.
+fn between(round: bool) -> f64 {
+    if round {
+        100.0 * core::f64::consts::PI
+    } else {
+        640.0 / 3.0
+    }
+}
+
+/// Two curves between two points, the points given as the other direction, in every order and
+/// with U and V exchanged. Drawn one each way they run round the sheet: it faces up where that is
+/// counter-clockwise. Drawn the same way nothing in the drawing chooses a side, and the refusal
+/// names the two curves; without the points they are a loft.
+#[test]
+fn two_points_and_two_curves_face_by_the_loop_or_are_refused() {
+    let point = |x: f64| given(CurveSource::Point(p(x, 15.0, 0.0)));
+    for case in 0..64_u32 {
+        let [round, low, high, points_first, curves_turned, points_turned] =
+            [0, 1, 2, 3, 4, 5].map(|k| case >> k & 1 == 1);
+        let mut points = [point(5.0), point(25.0)];
+        let mut curves = [bow(round, false, low), bow(round, true, high)];
+        if points_turned {
+            points.reverse();
+        }
+        if curves_turned {
+            curves.reverse();
+        }
+        let (us, vs) = if points_first {
+            (&points, &curves)
+        } else {
+            (&curves, &points)
+        };
+        let what = format!("case {case:06b}");
+        if low == high {
+            let e = boundary_surface(us, vs, &mut PlainCx::new().cx(&doc())).unwrap_err();
+            let (a, b) = if points_first { (2, 3) } else { (0, 1) };
+            assert_eq!(e, BridgeError::NoSide { a, b }, "{what}");
+            // the loft of the two: the first one's way times the way to the second
+            let up = curves_turned == low;
+            normal_side(&sheet(&curves, &[]), between(round), up, &what);
+        } else {
+            normal_side(&sheet(us, vs), between(round), high, &what);
+        }
+    }
+}
+
+/// One point each way: the same two curves, one given as U and one as V, each beside the point at
+/// its one end. The curves meet at an angle or tangent at the other end, and `u x v` is read
+/// there: with the lower curve as U it is up where the two are drawn one each way.
+#[test]
+fn a_point_each_way_and_two_curves_face_the_way_the_curves_are_drawn() {
+    for case in 0..128_u32 {
+        let [round, low, high, right, exchanged, u_turned, v_turned] =
+            [0, 1, 2, 3, 4, 5, 6].map(|k| case >> k & 1 == 1);
+        let at = if right { 25.0 } else { 5.0 };
+        let point = || given(CurveSource::Point(p(at, 15.0, 0.0)));
+        let mut us = [point(), bow(round, exchanged, low)];
+        let mut vs = [point(), bow(round, !exchanged, high)];
+        if u_turned {
+            us.reverse();
+        }
+        if v_turned {
+            vs.reverse();
+        }
+        // at the true corner the lower curve heads out (1, 1) or back, the upper (1, -1) or back,
+        // mirrored where that corner is on the left
+        let up = (low != high) ^ exchanged ^ right;
+        normal_side(
+            &sheet(&us, &vs),
+            between(round),
+            up,
+            &format!("case {case:07b}"),
+        );
     }
 }
 
