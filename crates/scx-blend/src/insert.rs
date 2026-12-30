@@ -7238,7 +7238,10 @@ fn past_steps(
     // (row `PF9073`), decided from closed forms before anything is built
     let steps = crate::low_step::find(body, asks, opts, cx)?;
     let made = if steps.is_empty() {
-        blend_read(body, asks, opts, earlier, cx)
+        // the look for them is of the blend's budget and work, as where it finds one
+        after_spending(steps.work(), cx, |cx| {
+            blend_read(body, asks, opts, earlier, cx)
+        })
     } else {
         low_steps(body, asks, opts, &steps, earlier, cx)
     };

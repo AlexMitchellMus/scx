@@ -383,13 +383,16 @@ pub(crate) fn find(
     });
     let work = budget.used();
     match found {
-        Ok(steps) if !steps.is_empty() => {
-            cx.scratch.note_charged(work);
+        Ok(steps) => {
+            // where there is none, the blend that follows has it in its report
+            if !steps.is_empty() {
+                cx.scratch.note_charged(work);
+            }
             Ok(Steps { work, ..steps })
         }
-        other => {
+        Err(e) => {
             cx.scratch.note_unreported(work);
-            other
+            Err(e)
         }
     }
 }
@@ -748,6 +751,11 @@ impl Steps {
     /// Whether the request is built in one turn: no step by the law, no foot on a ledge beside other picks.
     pub(crate) fn is_empty(&self) -> bool {
         self.pairs.is_empty() && self.ledges.is_empty()
+    }
+
+    /// What the look for them read.
+    pub(crate) const fn work(&self) -> u64 {
+        self.work
     }
 
     /// `made`, what the request built, with the notice of each foot that kept its place, on the
