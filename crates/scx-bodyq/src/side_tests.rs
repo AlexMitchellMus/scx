@@ -382,8 +382,13 @@ fn osculating_surfaces_read_no_side() {
 /// A wall along `y` over the clamped spline of `x = t` and the heights `z` over `[0, 2]`, with
 /// one knot at 1.
 fn wall(degree: usize, z: &[f64]) -> Surface {
+    wall_with(&[1.0], degree, z)
+}
+
+/// [`wall`] with these knots inside `[0, 2]`.
+fn wall_with(inner: &[f64], degree: usize, z: &[f64]) -> Surface {
     let knots: Vec<f64> = core::iter::repeat_n(0.0, degree + 1)
-        .chain([1.0])
+        .chain(inner.iter().copied())
         .chain(core::iter::repeat_n(2.0, degree + 1))
         .collect();
     let points = z
@@ -405,39 +410,56 @@ fn wall(degree: usize, z: &[f64]) -> Surface {
     )
 }
 
-/// PF12231: a wall `C / 2` under the floor `z = 0` over `x` in `[0, 1]` that bends up from the knot at
-/// 1 on and crosses the floor once, at `1 + s` with `s^2 = C / 2` (`z = -C / 2 + (x - 1)^2`). The bend
-/// read at the crossing puts a second one at `1 - s`, where the wall is flat and stays under the
-/// floor: no clear side that way, and in front the other way. A wall that bends alike on both sides
-/// of the knot does come out again, and has two clear sides.
+/// PF12231: a wall `C / 2` under the floor over `x` in `[0, 1]` that bends up from the knot at 1 on
+/// and crosses the floor once, at `1 + s` with `s^2 = C / 2`. The bend read at the crossing puts a second
+/// one at `1 - s`, where the wall is flat and stays under the floor: no clear side that way, and one in
+/// front the other way. The same at any height off the origin, seen from either face, and turned over.
+/// A net of one piece with that bend does come out again, and has two clear sides; with a knot on the
+/// way nothing is said of it, also where the pieces beside the knot are of one form.
 #[test]
 fn a_bend_that_starts_at_a_knot_says_nothing_of_the_wall_before_it() {
     let half = 0.5 * C;
-    let up = line([1.0 + half.sqrt(), 0.0, 0.0], Y);
-    let on = along(&up, [-0.5, 0.5], Contact::Tangent);
-    let floor = plane([0.0; 3], Z, X, Forward);
-    let one = wall(2, &[-half, -half, -half, 1.0 - half]);
-    // z = -C / 2 + (x - 1)^2 over the whole of [0, 2]
-    let two = wall(2, &[1.0 - half, -half, -half, 1.0 - half]);
-    let read = |f: &Surface, g: &Surface| {
-        let (f, g) = (Sheet::whole(f), Sheet::whole(g));
-        sides_on(&f, &g, &on, &mut Budget::unlimited(), &Stop::new()).unwrap()
-    };
-    for (s, before) in [(&one, false), (&two, true)] {
-        // both faces look up and the curve runs along y: the left of each is towards x = 0
-        let clear = [before, true];
-        let (wall, flat) = (read(s, &floor), read(&floor, s));
-        let sides = |side| {
-            Some(Read {
-                sides: [side; 2],
-                clear,
-            })
-        };
-        assert_eq!(
-            (wall, flat),
-            (sides(Front), sides(Back)),
-            "bent before the knot: {before}"
-        );
+    let flat_before = [-half, -half, -half, 1.0 - half];
+    let alike = [1.0 - half, -half, -half, 1.0 - half];
+    let one_piece = [1.0 - half, -1.0 - half, 1.0 - half];
+    let knot = &[1.0][..];
+    for (knots, z, before) in [
+        (knot, &flat_before[..], false),
+        (knot, &alike[..], false),
+        (&[], &one_piece[..], true),
+    ] {
+        for up in [1.0, -1.0] {
+            for off in [0.0, 0.1, -0.1, 700.3, -700.3] {
+                let z: Vec<f64> = z.iter().map(|&z| up * z + off).collect();
+                let line = line([1.0 + half.sqrt(), 0.0, off], Y);
+                let on = along(&line, [-0.5, 0.5], Contact::Tangent);
+                let (wall, floor) = (
+                    wall_with(knots, 2, &z),
+                    plane([0.0, 0.0, off], Z, X, Forward),
+                );
+                let read = |f: &Surface, g: &Surface| {
+                    let (f, g) = (Sheet::whole(f), Sheet::whole(g));
+                    sides_on(&f, &g, &on, &mut Budget::unlimited(), &Stop::new()).unwrap()
+                };
+                let (above, below) = if up > 0.0 {
+                    (Front, Back)
+                } else {
+                    (Back, Front)
+                };
+                // both faces look up and the curve runs along y: the left of each is towards x = 0
+                let sides = |side| {
+                    Some(Read {
+                        sides: [side; 2],
+                        clear: [before, true],
+                    })
+                };
+                assert_eq!(
+                    (read(&wall, &floor), read(&floor, &wall)),
+                    (sides(above), sides(below)),
+                    "{z:?}"
+                );
+            }
+        }
     }
 }
 

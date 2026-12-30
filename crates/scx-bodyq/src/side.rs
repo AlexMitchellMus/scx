@@ -30,8 +30,8 @@
 //!   is not, the surfaces agree to second order across the curve and no side is read. Where
 //!   the point is one of two crossings the tangency stands for and a face ends before the
 //!   surfaces part by coincidence past the other, that side is not clear, and the other one is.
-//!   The same where the faces, asked there, have not parted that way: the model holds only as far
-//!   as the bend it read at the point.
+//!   The same where a net's knot lies on the way there: the model holds only on the piece whose
+//!   bend it read at the point.
 //!
 //! Samples are taken at the span's middle, then its quarters, then its eighths (at most 7,
 //! as BO2's); the first that decides answers. None deciding is
@@ -87,9 +87,9 @@ pub struct Sides {
     pub left: RegionId,
     /// The other body's region the face lies in on its right.
     pub right: RegionId,
-    /// Whether each side, left then right, is clear. One is not where a face ends, or its bend
-    /// does, before the two surfaces part there (the module's note on a tangency): the region is then the one past
-    /// where they part, which the face may not reach.
+    /// Whether each side, left then right, is clear. One is not where a face ends, or the piece of a
+    /// net read, before the two surfaces part there (the module's note on a tangency): the region is
+    /// then the one past where they part, which the face may not reach.
     pub clear: [bool; 2],
 }
 
@@ -104,8 +104,8 @@ const ROUNDING: f64 = 1e-9;
 /// the other body) meets it (see the module's note for the method). `face` may be a
 /// draft's face (only its surface and uv box are read); `other` is a finished operand's.
 ///
-/// Two units of work per sample (one inversion onto each surface), and two more beside one of two
-/// crossings that a tangency stands for; `stop` is checked before each sample. The same inputs give the same answer and work.
+/// Two units of work per sample (one inversion onto each surface); `stop` is checked before
+/// each. The same inputs give the same answer and work.
 ///
 /// # Errors
 ///
@@ -224,6 +224,31 @@ impl<'a> Sheet<'a> {
         self.window.as_ref().is_none_or(|w| {
             within(d.u, w.x_interval(), at.at.x + du) && within(d.v, w.y_interval(), at.at.y + dv)
         })
+    }
+
+    /// Whether the piece of a net that `at` was read on (the one above a knot at `at`) holds all of the
+    /// way along the tangent vector `t`, to first order: no knot on the way, whatever joins there. A
+    /// closed form is one piece, and so is a procedural surface here, whose kinks are not asked.
+    // perf: a walk over the knots on the way, only for a net beside one of two crossings that a tangency
+    // stands for.
+    fn one_piece(&self, at: &Local, t: Vec3) -> bool {
+        if !matches!(self.surface, Surface::Nurbs(_)) {
+            return true;
+        }
+        let step = at.in_partials(t);
+        [(ParamAxis::U, at.at.x), (ParamAxis::V, at.at.y)]
+            .into_iter()
+            .zip(step)
+            .all(|((axis, x), d)| {
+                // going down from a knot leaves the piece above it at once
+                let lo = if d < 0.0 { x + d } else { x };
+                let hi = if d < 0.0 { x.next_up() } else { x + d };
+                d == 0.0
+                    || self
+                        .surface
+                        .piece_breaks(axis, lo, hi)
+                        .is_some_and(|k| k.is_empty())
+            })
     }
 }
 
@@ -452,12 +477,11 @@ pub(crate) fn sides_on(
                 let mut sure = [true; 2];
                 if a.abs() > curvature * c && b != 0.0 {
                     let past = -0.5 * a / b * (1.0 + (1.0 + 4.0 * b.abs() * c / (a * a)).sqrt());
-                    // PF12231: nor where the faces themselves have not parted `b`'s way there, their bend
-                    // read at `p` ending on the way (a spline wall that comes back out of a plane just
-                    // past the knot at which it starts to bend).
-                    if !f.runs_on(&lf, w * past)
-                        || !g.runs_on(&lg, wg * past)
-                        || !parted(f, g, p + w * past, b > 0.0, budget, stop)?
+                    // PF12231: nor where another piece of a net begins on the way, of which the bend read
+                    // at `p` says nothing (a spline wall that comes back out of a plane just past the
+                    // knot at which it starts to bend).
+                    if !(f.runs_on(&lf, w * past) && f.one_piece(&lf, w * past))
+                        || !(g.runs_on(&lg, wg * past) && g.one_piece(&lg, wg * past))
                     {
                         // `w` points to the left
                         sure = [past < 0.0, past > 0.0];
@@ -474,24 +498,6 @@ pub(crate) fn sides_on(
         }
     }
     Ok(None)
-}
-
-/// Whether `f` stands off `g` on its `front`, or behind it, at the two feet of `q`: the faces
-/// themselves asked, where the bends read at one point say that they have parted.
-// perf: an inversion onto each surface, only beside one of two crossings that a tangency stands for.
-fn parted(
-    f: &Sheet<'_>,
-    g: &Sheet<'_>,
-    q: Point3,
-    front: bool,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, BodyqError> {
-    let (Some(lf), Some(lg)) = (f.local(q, budget, stop)?, g.local(q, budget, stop)?) else {
-        return Ok(false);
-    };
-    let height = (f.surface.point(lf.at) - g.surface.point(lg.at)).dot(lg.n);
-    Ok(if front { height > 0.0 } else { height < 0.0 })
 }
 
 /// The side of `g` that `f` lies on round the touch point `at`; `None` when it does not lie
