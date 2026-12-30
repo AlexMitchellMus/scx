@@ -84,6 +84,11 @@ const CUTS: u32 = 60;
 
 /// Cuts of one stretch to have the wall's speed keep [`CLOSE`] of its most over it.
 const ROUGH_CUTS: u32 = 8;
+/// The share of a turn a curve may go round over one stretch in the band where the wall's speed is not
+/// known that well: it is cut on past [`ROUGH_CUTS`]. A curve that passes close by a pole goes round by
+/// up to half a turn there within a few times its distance from it, and over such a stretch the wall's
+/// speed has no bound but 0, however far the curve is from the seam (row `PF12538`).
+const SWEEP: f64 = 1.0 / 64.0;
 /// The share of its most that the wall's speed keeps over a stretch in the band before the stretch is
 /// cut, [`ROUGH_CUTS`] times at most. A band is as wide as that speed is low, so two stretches side by
 /// side have bands within `1 / CLOSE` of each other: less than [`MORE`] leaves for.

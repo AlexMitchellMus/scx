@@ -14,7 +14,9 @@
 //! `PF7166`) is joined to it there, on the side it lies on, and every stretch stays, but for one
 //! that then has a loop on each side: it goes, and the seam ends at the touch (row `PF7082`). The seam
 //! may be in any number of pieces, split by features, and a hole may take the vertex between
-//! two of them, or a torus's corner, with it.
+//! two of them, or a torus's corner, with it. Where it takes a pole the seam ends at (row
+//! `PF12538`: a bore through a ball beside its pole, its rim rounded over the pole), the pole's
+//! line goes too, and the seam ends at the hole there: that loop is then once round the axis.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -284,6 +286,8 @@ impl Pierced {
 pub(super) struct Across {
     pieces: Vec<Pierced>,
     gone: Vec<VertexId>,
+    /// The lines of the poles among `gone`, which only this face uses.
+    lines: Vec<EdgeId>,
     /// The seam's own ends on other edges of the face that it no longer reaches
     /// ([`Across::without`]).
     left: Vec<VertexId>,
@@ -492,6 +496,7 @@ pub(super) fn plan(
         }
     }
     let mut gone: Vec<VertexId> = Vec::new();
+    let mut poles: BTreeSet<VertexId> = BTreeSet::new();
     let mut asked: BTreeSet<VertexId> = BTreeSet::new();
     for p in &pieces {
         for v in p.ends {
@@ -513,14 +518,36 @@ pub(super) fn plan(
                 return Err(undecided(p.seam));
             }
             if let Some(&edge) = reading.others.get(&v) {
-                return Err(undecided(edge));
+                // a pole inside the hole: every stretch that comes to it is
+                if !is_line(draft, edge) || at.contains(&None) {
+                    return Err(undecided(edge));
+                }
+                poles.insert(v);
             }
             gone.push(v);
+        }
+    }
+    let mut lines: Vec<EdgeId> = Vec::new();
+    if !poles.is_empty() {
+        let uses = || f.record().loops.iter().flat_map(|l| &l.uses);
+        reading.walk(uses().count(), budget, stop)?;
+        lines.extend(uses().map(|u| u.edge).filter(|&e| {
+            is_line(draft, e)
+                && (draft.edge(e)).is_some_and(|e| e.ends().iter().all(|v| poles.contains(v)))
+        }));
+        // one another face stands on too is not this hole's to take
+        if let Some((s, &edge)) = seams.first().zip(
+            lines
+                .iter()
+                .find(|&&e| (draft.edge(e)).is_none_or(|e| e.fins().any(|on| on.face != face))),
+        ) {
+            return Err(reading.undecided(s, edge));
         }
     }
     let across = Across {
         pieces,
         gone,
+        lines,
         left: Vec::new(),
     };
     // Only the edges cut, and those that meet at a vertex cut, placed the cuts. At a vertex between two
@@ -725,7 +752,11 @@ impl Reading<'_> {
                         .into_iter()
                         .flat_map(crate::Edge::ends)
                     {
-                        self.others.entry(v).or_insert(u.edge);
+                        let first = self.others.entry(v).or_insert(u.edge);
+                        // a pole's line only where nothing else stands there
+                        if is_line(self.draft, *first) {
+                            *first = u.edge;
+                        }
                     }
                     if !skip.contains(&u.edge) {
                         let next = None;
@@ -822,6 +853,23 @@ impl Reading<'_> {
             }
         }
         let mut met = self.read(seam, &rail, budget, stop)?;
+        // perf: where the proved gap alone is in doubt it is measured, and the curve read once more: a use
+        // with none recorded is given the whole zone, which beside a pole is far more than what an exact
+        // pcurve stands off
+        let doubted = |met: &Met| {
+            matches!(met, Met::Undecided(u)
+                if u.unproved.as_ref().is_none_or(|u| u.as_pcurve || u.owed.is_none()))
+        };
+        if doubted(&met)
+            && let Bound::Proved(given) = rail.gap
+        {
+            let unread = |e| self.unread(matches!(e, Unread::Stopped));
+            let gap = (seam.piece.gap_of(&rail, budget, stop)).map_err(unread)?;
+            if let Some(gap) = gap.filter(|&gap| gap < given) {
+                rail.gap = Bound::Proved(gap);
+                met = self.read(seam, &rail, budget, stop)?;
+            }
+        }
         let sampled = matches!(gap, Bound::Sampled(_));
         if matches!(met, Met::Undecided(_)) && sampled && debt.is_none() {
             // perf: a bound that was only measured or stated has no debt to name: it is proved here,
@@ -1191,6 +1239,11 @@ impl Reading<'_> {
     }
 }
 
+/// Whether `e` is a pole's line: an edge that is one point.
+fn is_line(draft: &Draft, e: EdgeId) -> bool {
+    (draft.edge(e)).is_some_and(|e| matches!(e.shape(), Some(EdgeShape::Collapsed)))
+}
+
 /// The start and end vertices of `u` in its sense.
 fn span(draft: &Draft, u: &EdgeUse) -> Option<[VertexId; 2]> {
     let [a, b] = draft.edge(u.edge)?.ends();
@@ -1312,7 +1365,7 @@ fn write_as(
         }
     };
     let mut joints: Vec<Joint> = Vec::new();
-    let mut dropped: Vec<EdgeId> = Vec::new();
+    let mut dropped: Vec<EdgeId> = a.lines.clone();
     let mut gone: Vec<VertexId> = a.gone.clone();
     let mut ending: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
     for (p, v) in a.pieces.iter().flat_map(|p| p.ends.map(|v| (p, v))) {
