@@ -279,8 +279,9 @@ struct Node {
 
 /// What an edit kept of a face's boundary, for the edited face's first read: for each loop
 /// equal to one of the face before the edit, that loop's pieces, its part of the signed
-/// area, and its part of the surface box where the surface is the same. Making one copies and evaluates nothing it would not have kept; a read fills the
-/// face's cells from it and finds only the new loops.
+/// area, and its part of the surface box where the surface is the same. Making one copies
+/// and evaluates nothing it would not have kept; a read fills the face's cells from it and
+/// finds only the new loops.
 #[derive(Debug, Clone)]
 pub(crate) struct Seed {
     /// By loop of the edited face. Trailing forgotten loops can be omitted.
@@ -1054,8 +1055,9 @@ impl Tree {
     }
 
     /// An enclosure of `sum ∮ (u - c) dv` over every chain, `c` its own middle, each curved
-    /// part cut `k` more times, a smooth one's second-order form met where `taylor` (refinement `at`, the
-    /// next not tried): the sum of the runs' parts in loop order, each kept in `areas`.
+    /// part cut `k` more times, a smooth one's second-order form met where `taylor`
+    /// (refinement `at`, the next not tried): the sum of the runs' parts in loop order, each
+    /// kept in `areas`.
     fn area(
         &mut self,
         rec: &FaceRecord,

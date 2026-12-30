@@ -1516,10 +1516,7 @@ fn overlaps(rings: &[Vec<Point2>], k: usize, period: f64) -> Overlaps {
             .collect();
         let mut reads = vec![0.0, 1.0];
         let read = across.iter().flat_map(|s| s.at).all(f64::is_finite)
-            && may_cross(&across, period)
-                .into_iter()
-                .filter_map(|(i, j)| across.get(i).zip(across.get(j)))
-                .all(|(a, b)| crossings(a, b, period, &mut reads, &mut left));
+            && all_crossings(&across, period, &mut reads, &mut left);
         if !read {
             return Overlaps {
                 widest: Twice {
@@ -1611,12 +1608,33 @@ impl Sweep {
     }
 }
 
-/// The pairs of `sides` that may stand at one place in the gap, whole periods apart, in order: all
-/// for which [`crossings`] does anything.
+/// [`crossings`] of every two of `sides`, in order; `false` at the first that is.
+/// perf: only the pairs of [`may_cross`] are asked, or every two where those are too many to hold.
+fn all_crossings(sides: &[Side], period: f64, out: &mut Vec<f64>, left: &mut usize) -> bool {
+    let mut near = Vec::new();
+    if !may_cross(sides, period, PAIRS, &mut near) {
+        return sides.iter().enumerate().all(|(i, a)| {
+            let mut rest = sides.iter().skip(i + 1);
+            rest.all(|b| crossings(a, b, period, out, left))
+        });
+    }
+    near.into_iter()
+        .filter_map(|(i, j)| sides.get(i).zip(sides.get(j)))
+        .all(|(a, b)| crossings(a, b, period, out, left))
+}
+
+/// The most pairs [`may_cross`] holds: 16 MiB of them, and as they grow into that the 8 MiB they
+/// grow out of. Sides that each run most of the way round the period all meet, and a row through
+/// thousands has too many to list.
+const PAIRS: usize = 1 << 20;
+
+/// The pairs of `sides` that may stand at one place in the gap, whole periods apart, in order, into
+/// `out`, which is empty: all for which [`crossings`] does anything. `false` where they pass `most`,
+/// one found from both of its sides counted twice: `out` never holds more.
 /// perf: a side stays between its places at the gap's two rows, so two whose spans round the period
 /// are apart cross nowhere. A row through many holes asked each of its sides about every other
 /// (#2478).
-fn may_cross(sides: &[Side], period: f64) -> Vec<(usize, usize)> {
+fn may_cross(sides: &[Side], period: f64, most: usize, out: &mut Vec<(usize, usize)>) -> bool {
     // Each span as its start in the period and its length, grown by far more than the rounding of
     // the places and of the turns between them.
     let mut spans: Vec<(f64, f64, usize)> = sides
@@ -1630,22 +1648,23 @@ fn may_cross(sides: &[Side], period: f64) -> Vec<(usize, usize)> {
         })
         .collect();
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut out = Vec::new();
     for (k, &(start, length, i)) in spans.iter().enumerate() {
         let (before, after) = spans.split_at(k);
         let ahead = after.iter().skip(1).map(|x| (x.0, x.2));
         let round = before.iter().map(|x| (x.0 + period, x.2));
         // A span that is no number is asked about every other.
-        out.extend(
-            ahead
-                .chain(round)
-                .take_while(|(at, _)| at.partial_cmp(&(start + length)) != Some(Ordering::Greater))
-                .map(|(_, j)| (i.min(j), i.max(j))),
-        );
+        let near = (ahead.chain(round))
+            .take_while(|(at, _)| at.partial_cmp(&(start + length)) != Some(Ordering::Greater));
+        for (_, j) in near {
+            if out.len() == most {
+                return false;
+            }
+            out.push((i.min(j), i.max(j)));
+        }
     }
     out.sort_unstable();
     out.dedup();
-    out
+    true
 }
 
 /// How much a span of [`may_cross`] is grown by, as a share of its place and the period: 2^-40,
@@ -3007,6 +3026,57 @@ mod tests {
             }
         }
         assert!(covered > 600 && crossed > 10_000, "{covered} {crossed}");
+    }
+
+    /// Sides that each run most of the way round the period all meet. Their pairs are not listed past
+    /// the most that may be held, and asked one by one they cross where the listed ones do.
+    #[test]
+    fn sides_with_too_many_pairs_to_list_are_asked_one_by_one() {
+        let sides: Vec<Side> = (0..60)
+            .map(|i| {
+                let x = f64::from(i) / 60.0;
+                let lean = if i % 7 == 0 { -0.8 } else { 0.8 };
+                Side {
+                    at: [x, x + lean],
+                    start: i % 2 == 0,
+                }
+            })
+            .collect();
+        let mut listed = vec![];
+        assert!(may_cross(&sides, 1.0, PAIRS, &mut listed));
+        assert!(listed.len() > 1000, "{}", listed.len());
+        listed.clear();
+        assert!(!may_cross(&sides, 1.0, 1000, &mut listed));
+        assert_eq!(listed.len(), 1000);
+        let (mut near, mut every) = (vec![], vec![]);
+        let (mut a, mut b) = (CROSSINGS, CROSSINGS);
+        assert!(all_crossings(&sides, 1.0, &mut near, &mut a));
+        for (i, x) in sides.iter().enumerate() {
+            for y in &sides[i + 1..] {
+                assert!(crossings(x, y, 1.0, &mut every, &mut b));
+            }
+        }
+        assert_eq!((near, a), (every, b));
+        // 1,500 sides have over a million pairs: none are listed, and the caps hold as before
+        let many: Vec<Side> = (0..1500)
+            .map(|i| {
+                let x = f64::from(i) / 1500.0;
+                let (at, start) = ([x, x + 0.9], i % 2 == 0);
+                Side { at, start }
+            })
+            .collect();
+        // (the list is full when it is given up, and no larger: 16 MiB)
+        let mut full = vec![];
+        assert!(!may_cross(&many, 1.0, PAIRS, &mut full));
+        assert_eq!((full.len(), full.capacity()), (PAIRS, PAIRS));
+        assert_eq!(size_of_val(full.as_slice()), 16 << 20);
+        let (mut out, mut left) = (vec![], CROSSINGS);
+        assert!(all_crossings(&many, 1.0, &mut out, &mut left));
+        assert_eq!(
+            (out.len(), left),
+            (0, CROSSINGS),
+            "side by side they cross nowhere"
+        );
     }
 
     /// A wall a period wide with a grid of holes, some drawn a turn away: twice the rows of holes, and
