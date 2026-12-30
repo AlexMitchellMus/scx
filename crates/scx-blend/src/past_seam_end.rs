@@ -40,10 +40,11 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Scratch, owe_on_face};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
-use scx_curve::circle_gap::distance_range;
+use scx_curve::circle_gap::{conic_range, distance_range};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -84,6 +85,9 @@ const SAME: f64 = 1e-9;
 
 /// The work a section's length read over a wall is paid for as: its station and its quadrature.
 const LENGTH_WORK: u64 = 64;
+
+/// The work a conic's range is paid for as: its terms are added exactly.
+const CONIC_WORK: u64 = 64;
 
 /// The residual a foot has settled at, far under any zone.
 const SETTLED: f64 = 1e-9;
@@ -241,8 +245,8 @@ struct Spot {
 /// What a stretch of a flat face's boundary may reach and what it does, with no sampling.
 #[derive(Debug, Clone, Copy)]
 struct Reach {
-    /// The least and the most of the stations and of the shares `v`: none on the stretch is outside them,
-    /// and a net's points may be.
+    /// The least and the most of the stations and of the shares `v`, rounded outward: none on the stretch
+    /// is outside them, and a net's points may be.
     station: [f64; 2],
     v: [f64; 2],
     /// The stations of its two ends, in order: the stretch, being one piece, comes to every one between
@@ -269,8 +273,9 @@ type OnWall = (Vec<bool>, Vec<[f64; 2]>, bool);
 impl Reach {
     /// Whether the whole stretch is shown to run along the foot on support `k`, by its distance.
     fn along(&self, k: usize) -> bool {
-        let far = (1.0 - self.least(k)).abs().max((1.0 - self.most(k)).abs());
-        far * self.chord + self.off <= ON
+        [self.least(k), self.most(k)]
+            .iter()
+            .all(|share| (1.0 - share).abs() * self.chord + self.off <= ON)
     }
 
     /// The least share of the chord toward support `k`'s foot.
@@ -486,6 +491,87 @@ impl Flat {
         8.0 * f64::EPSILON * (self.t.abs() + s.abs())
     }
 
+    /// What the piece `t` of `curve`, between the vertices `at`, reaches of the stations and of the chord:
+    /// every rounding on the way goes outward, so that what is read of it may clear a stretch. `None` for a
+    /// curve with no range known here.
+    fn reach(
+        &self,
+        (curve, t): (&Curve, Extent1d),
+        at: [Option<VertexId>; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Reach>, InsertError> {
+        let across = self.feet[1] - self.feet[0];
+        let (rate, wide) = (self.run.dot(self.run), across.dot(across));
+        let of = [(self.on, self.run), (self.on + self.feet[0], across)];
+        let ends = [t.min(), t.max()].map(|t| curve.point(t));
+        let size = |p: Point3| added(p - Point3::ORIGIN);
+        let last = t.min().abs().max(t.max().abs());
+        // what the terms its points are made of add up to: they may cancel
+        let mut far = size(ends[0]).max(size(ends[1]));
+        let ranges = match curve {
+            Curve::Nurbs(c) => {
+                // a net's curve keeps within its points, whose weights are above zero; they may reach
+                // farther than it does
+                let mut ranges = [(f64::INFINITY, f64::NEG_INFINITY); 2];
+                for some in c.points().chunks(POLL) {
+                    pay(some.len() as u64, budget, stop)?;
+                    for p in some {
+                        far = far.max(size(Point3::from(*p)));
+                        for (r, (o, n)) in ranges.iter_mut().zip(of) {
+                            let d = (Point3::from(*p) - o).dot(n);
+                            *r = (r.0.min(d), r.1.max(d));
+                        }
+                    }
+                }
+                // its ends are read through as many steps as its degree
+                far *= 1.0 + c.degree() as f64;
+                ranges.map(Some)
+            }
+            Curve::Circle(_) | Curve::Ellipse(_) => {
+                pay(CONIC_WORK, budget, stop)?;
+                // enclosed: a centre and a radius that cancel leave no rounding, and only the feet's is left
+                far = 0.0;
+                of.map(|(o, n)| conic_range(curve, t, o, n).map(|r| (r.holds.lo, r.holds.hi)))
+            }
+            Curve::Line(l) => {
+                far += size(l.origin()) + last;
+                of.map(|(o, n)| distance_range(curve, t, o, n))
+            }
+            Curve::Parabola(c) => {
+                // a turn missed by its rate's rounding is off by as much of these again
+                far += size(c.frame().origin()) + 8.0 * c.focal().mm() * last * (last + 2.0);
+                of.map(|(o, n)| distance_range(curve, t, o, n))
+            }
+            _ => [None; 2],
+        };
+        let [Some((a, b)), Some((v, w))] = ranges else {
+            return Ok(None);
+        };
+        let off = self.blur(far);
+        let outward = |s: f64, way: f64| {
+            let s = self.t + s / rate;
+            s + way * (off / self.run.length() + self.added_to(s))
+        };
+        // the chord is square to the run but for the feet's rounding, which a long way along adds up
+        let drift = (self.run.dot(across) / rate).abs() * a.abs().max(b.abs());
+        let wider = |v: f64, way: f64| {
+            (v + way * (off * wide.sqrt() + drift + 8.0 * f64::EPSILON * v.abs())) / wide
+        };
+        let [s, e] = ends.map(|p| self.t + (p - self.on).dot(self.run) / rate);
+        // a conic is no line
+        let straight = matches!(curve, Curve::Line(_) | Curve::Nurbs(_));
+        Ok(Some(Reach {
+            station: [outward(a, -1.0), outward(b, 1.0)],
+            v: [wider(v, -1.0), wider(w, 1.0)],
+            ends: [s.min(e), s.max(e)],
+            at: if s <= e { at } else { [at[1], at[0]] },
+            slack: self.slack(far, s.abs().max(e.abs())),
+            chord: wide.sqrt(),
+            off: if straight { off } else { f64::INFINITY },
+        }))
+    }
+
     /// The edge's point at `station`.
     fn from(&self, station: f64) -> Point3 {
         self.on + self.run * (station - self.t)
@@ -614,8 +700,6 @@ impl<'a> Sheet<'a> {
         let Chart::Flat(f) = &self.chart else {
             return Ok(None);
         };
-        let across = f.feet[1] - f.feet[0];
-        let (rate, wide) = (f.run.dot(f.run), across.dot(across));
         let mut out = Vec::new();
         for u in self.face.loops().flat_map(scx_brep::Loop::uses) {
             pay(1, budget, stop)?;
@@ -623,45 +707,8 @@ impl<'a> Sheet<'a> {
                 out.push(None);
                 continue;
             };
-            let of = [(f.on, f.run), (f.on + f.feet[0], across)];
-            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
-            let size = |p: Point3| added(p - Point3::ORIGIN);
-            let mut far = size(ends[0]).max(size(ends[1]));
-            let ranges = if let Curve::Nurbs(c) = curve {
-                // a net's curve keeps within its points, whose weights are above zero; they may reach
-                // farther than it does
-                let mut ranges = [(f64::INFINITY, f64::NEG_INFINITY); 2];
-                for some in c.points().chunks(POLL) {
-                    pay(some.len() as u64, budget, stop)?;
-                    for p in some {
-                        far = far.max(size(Point3::from(*p)));
-                        for (r, (o, n)) in ranges.iter_mut().zip(of) {
-                            let d = (Point3::from(*p) - o).dot(n);
-                            *r = (r.0.min(d), r.1.max(d));
-                        }
-                    }
-                }
-                Some(ranges)
-            } else {
-                let [s, v] = of.map(|(o, n)| distance_range(curve, *interval, o, n));
-                s.zip(v).map(|(s, v)| [s, v])
-            };
-            // a conic is no line, and its centre may be far off
-            let straight = matches!(curve, Curve::Line(_) | Curve::Nurbs(_));
             let at = [u.edge().start().id(), u.edge().end().id()].map(Some);
-            let reach = ranges.map(|[(a, b), (v, w)]| {
-                let [s, e] = ends.map(|p| f.t + (p - f.on).dot(f.run) / rate);
-                Reach {
-                    station: [f.t + a / rate, f.t + b / rate],
-                    v: [v / wide, w / wide],
-                    ends: [s.min(e), s.max(e)],
-                    at: if s <= e { at } else { [at[1], at[0]] },
-                    slack: f.slack(far, s.abs().max(e.abs())),
-                    chord: wide.sqrt(),
-                    off: if straight { f.blur(far) } else { f64::INFINITY },
-                }
-            });
-            out.push(reach);
+            out.push(f.reach((curve, *interval), at, budget, stop)?);
         }
         Ok(Some(out))
     }
@@ -814,20 +861,26 @@ impl<'a> Sheet<'a> {
         if self.is_covered(r, k, covered) {
             return true;
         }
-        // stations so far from zero that they do not tell the places apart: to be measured
-        let [a, b] = r.station.map(|t| f.added_to(t) * f.run.length());
-        if a.max(b) > ON {
+        // stations so far from zero that they do not tell the places apart, or a line whose way against the
+        // run its rounding does not tell: to be measured
+        let told = |t: f64| f.added_to(t) * f.run.length() <= ON;
+        if !(r.station.into_iter().all(told) && lean > blur / seam.length) {
             return false;
         }
+        // how far a place at a station may be off, and its foot
+        let off = |t: f64| {
+            let size = added(f.from(t) - Point3::ORIGIN);
+            blur + f.blur(size) + f.added_to(t) * f.run.length() + SETTLED
+        };
         // where the edge is short of the line and the foot past it
         let ends = open_in(r.station, covered);
-        let short = above(ends, |t| seam.behind(f.from(t)));
-        let past = short.and_then(|ends| above(ends, |t| -seam.behind(f.from(t) + *held)));
+        let short = above(ends, |t| seam.behind(f.from(t)) + off(t));
+        let past = short.and_then(|ends| above(ends, |t| off(t) - seam.behind(f.from(t) + *held)));
         let Some(ends) = past else {
             return true;
         };
         // a section nearly along the line comes to it at no sure place
-        let sure = |t: f64| (blur + f.blur(added(f.from(t) - Point3::ORIGIN))) * (1.0 + 1.0 / lean);
+        let sure = |t: f64| 2.0 * off(t) * (1.0 + 1.0 / lean);
         if (ends.iter()).all(|&t| at(t) >= sure(t) && at(t) <= seam.length - sure(t)) {
             return true;
         }
@@ -840,7 +893,8 @@ impl<'a> Sheet<'a> {
             && ends.iter().all(|&t| r.most(k) * 2.0 * left(t) <= zone)
     }
 
-    /// The face of the part along the foot on support `k`: the one across the boundary there.
+    /// The face of the part along the foot on support `k`: the one across the boundary there. A stretch
+    /// past the foot, on the chord carried on (a corner's), is not along it.
     fn wall(
         &self,
         k: usize,
@@ -854,7 +908,7 @@ impl<'a> Sheet<'a> {
             };
             let on = [interval.min(), interval.mid(), interval.max()]
                 .iter()
-                .all(|&t| self.read((u, t), k).1 > ON_FOOT);
+                .all(|&t| self.stands((u, t), k));
             if !on {
                 continue;
             }
@@ -1102,6 +1156,14 @@ impl<'a> Sheet<'a> {
                     let mut says = None;
                     for t in ends {
                         if self.stands((u, t), k) {
+                            // a corner whose station does not tell its place says nothing sure
+                            guessed |= match &self.chart {
+                                Chart::Net { .. } => false,
+                                Chart::Flat(f) => {
+                                    let s = self.read((u, t), k).0;
+                                    f.added_to(s) * f.run.length() > ON
+                                }
+                            };
                             let p = self.past((u, t), (seam, k, zone), budget, stop)?;
                             says = both(says, Some(p.is_some_and(|p| p.by > zone)));
                         }

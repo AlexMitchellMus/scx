@@ -7,6 +7,7 @@
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::Document;
 use scx_brep::op::PlainCx;
+use scx_curve::{Circle, Ellipse, Parabola};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Vec2;
@@ -700,6 +701,173 @@ fn a_crossing_is_told_at_stations_far_from_zero() {
         let at = [t - 3.0, t - 2.0];
         let clear = sheet.cleared(Some(&stretch(at, [0.4, 0.6], at)), (&seam, 1, ZONE), &[]);
         assert_eq!(clear, t == 0.0, "{t}");
+    }
+}
+
+/// Three chamfers that meet at the end of a step: the flats run on past each other's feet, and one's
+/// boundary has a stretch past a foot before the one along it. The wall is the face the foot is on, not
+/// the flat across that stretch, whose edges are no seams of the wall.
+#[test]
+fn a_foots_wall_is_not_the_face_across_a_stretch_past_it() {
+    let p = Point2::new;
+    let corners = [
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (30.0, 25.0),
+        (15.0, 25.0),
+        (15.0, 10.0),
+        (0.0, 10.0),
+    ];
+    let next = corners.iter().cycle().skip(1);
+    let sides = corners.iter().zip(next);
+    let sides = sides
+        .map(|(&(a, b), &(c, d))| Segment::line(p(a, b), p(c, d)))
+        .collect();
+    let at = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let body = pulled(sides, &at, 40.0);
+    let mids = [(20.0, 15.0, 10.0), (40.0, 7.5, 10.0), (40.0, 15.0, 17.5)];
+    let edges = mids.map(|(x, y, z)| edge(&body, |q| q.distance(Point3::new(x, y, z)) < 1e-6));
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size: crate::Size::Chamfer(Chamfer::Equal(Length::from_mm(2.0))),
+        section: Section::Chord,
+    };
+    let doc = Document::default();
+    let made = crate::blend_with(
+        &body,
+        &[ask],
+        &BlendOptions::default(),
+        &mut PlainCx::new().cx(&doc),
+    );
+    let made = made.unwrap();
+    assert_eq!(made.made.len(), 3);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    for m in &made.made {
+        let MadeBlend::Rolled(of) = &m.blend else {
+            panic!("no blend");
+        };
+        let face = made.done.body.face(m.face).unwrap();
+        let sheet = Sheet::of(face, of, &mut budget, &stop).unwrap().unwrap();
+        let Chart::Flat(f) = &sheet.chart else {
+            panic!("not flat");
+        };
+        for k in 0..2 {
+            let wall = sheet.wall(k, &mut budget, &stop).unwrap().unwrap();
+            assert!(body.face(wall).is_some(), "{k}");
+            let wall = made.done.body.face(wall).unwrap();
+            let on = wall.uses().next().unwrap().start().point();
+            let n = wall.surface().normal(Point2::ORIGIN, [Approach::Above; 2]);
+            let off = (f.on + f.feet[k] - on).dot(n.unwrap().as_vec());
+            assert!(off.abs() < 1e-9, "{k}: {off}");
+        }
+    }
+}
+
+/// t2's 1399F: an arc of a circle so large that its centre's distance rounds, reaching out of a foot by a
+/// step the rounding hides. Its stations are not all covered, whatever station is counted from; an arc
+/// that keeps within the foot is covered. The same for an ellipse.
+#[test]
+fn an_arc_that_reaches_out_of_a_foot_is_not_covered_by_rounding() {
+    let made = on_flat(Some(0.2), false).unwrap();
+    let mut sheet = flat_sheet(&made);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let diagonal = 0.5_f64.sqrt();
+    let seam = Seam {
+        line: Line::new(Point3::ORIGIN, Vec3::new(diagonal, diagonal, 0.0)).unwrap(),
+        into: Vec3::new(diagonal, -diagonal, 0.0),
+        ..seam(Vec3::X)
+    };
+    for r in [30, 40].map(|n| (1_u64 << n) as f64) {
+        let h = r / (1_u64 << 56) as f64;
+        let on = Point3::new(3.0 * h, 0.0, 0.0);
+        let feet = [Vec3::Z * 100.0, Vec3::Y * 100.0];
+        let at = Frame::new(
+            Point3::new(r, 50.0, 50.0),
+            Vec3::new(0.0, 1.0, 1.0),
+            -Vec3::X,
+        )
+        .unwrap();
+        let mm = Length::from_mm;
+        let arcs = [
+            Curve::Circle(Circle::new(at, mm(r), Sense::Forward).unwrap()),
+            Curve::Ellipse(Ellipse::new(at, mm(r), mm(0.5 * r), Sense::Forward).unwrap()),
+        ];
+        let within = Extent1d::new(-16.0 / r, 16.0 / r).unwrap();
+        for t in [0.0, 4_194_304.0, -4_194_304.0] {
+            let run = Vec3::X;
+            sheet.chart = Chart::Flat(Flat { t, on, run, feet });
+            let Chart::Flat(f) = &sheet.chart else {
+                panic!("not flat");
+            };
+            for (from, inside) in [(2.0, false), (11.0, true)] {
+                let ends = [on - run * (from * h), on + run];
+                let [a, b] = ends.map(|p| p + feet[1]);
+                let foot = Curve::Line(Line::new(a, run).unwrap());
+                let long = Extent1d::new(0.0, a.distance(b)).unwrap();
+                let mut reach = |curve: &Curve, t| {
+                    let got = f.reach((curve, t), [None; 2], &mut budget, &stop);
+                    got.unwrap().unwrap()
+                };
+                let foot = reach(&foot, long);
+                assert!(foot.along(1));
+                let covered = covered_by(&[Some(foot)], 1, &stop).unwrap();
+                for arc in &arcs {
+                    let what = format!("{r} {t} {from} {arc:?}");
+                    let arc = reach(arc, within);
+                    assert!(arc.station[0] <= t - 3.0 * h, "{what}");
+                    assert_eq!(sheet.is_covered(&arc, 1, &covered), inside, "{what}");
+                    let clear = sheet.cleared(Some(&arc), (&seam, 1, ZONE), &covered);
+                    assert_eq!(clear, inside, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// What a line, a net and a parabola reach is rounded outward too, though what their points are made of
+/// cancels: each touches the station -3h, 3h back from the edge's own point.
+#[test]
+fn a_lines_a_nets_and_a_parabolas_reach_holds_what_cancels() {
+    let r = (1_u64 << 40) as f64;
+    let h = r / (1_u64 << 56) as f64;
+    let feet = [Vec3::Z * 100.0, Vec3::Y * 100.0];
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let line = Curve::Line(Line::new(Point3::new(-r, 50.0, 50.0), Vec3::X).unwrap());
+    let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![[0.0, 50.0, 50.0], [1.0, 50.0, 50.0]];
+    let net = Curve::Nurbs(
+        scx_nurbs::NurbsCurve::new(knots, points, None)
+            .unwrap()
+            .into(),
+    );
+    let at = Frame::new(
+        Point3::new(0.0, 50.0, 50.0),
+        Vec3::new(0.0, 1.0, 1.0),
+        Vec3::X,
+    )
+    .unwrap();
+    let bowl = Curve::Parabola(Parabola::new(at, Length::from_mm(r), Sense::Forward).unwrap());
+    let f = Flat {
+        t: 0.0,
+        on: Point3::new(3.0 * h, 0.0, 0.0),
+        run: Vec3::X,
+        feet,
+    };
+    let span = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    for (curve, t) in [
+        (&line, span(r, r + 1.0)),
+        (&net, span(0.0, 1.0)),
+        (&bowl, span(-1.0 / r, 1.0 / r)),
+    ] {
+        let got = f.reach((curve, t), [None; 2], &mut budget, &stop);
+        let got = got.unwrap().unwrap();
+        assert!(got.station[0] < -3.0 * h, "{curve:?}: {:?}", got.station);
+        // by no more than the rounding of what is added up
+        assert!(
+            got.station[0] > -3.0 * h - 0.1,
+            "{curve:?}: {:?}",
+            got.station
+        );
     }
 }
 
