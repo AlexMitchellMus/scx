@@ -5,6 +5,12 @@
 //! the primary one. What is required and measured is in the primary PMI unit where there is one
 //! (`PrimaryUnitsType`).
 //!
+//! The lengths of `Product` and `Features` are stored times the product's `ScaleCoefficient`
+//! (`ProductHeaderType`): the part's own are the stored ones divided by it. The schema names those
+//! two and no other, and published files keep to it: their `Characteristics` have the part's own
+//! sizes beside geometry twice as large. [`Units::length`] divides and [`Units::pmi`] does not. A
+//! coefficient outside the normal range, or a factor that leaves it when divided, is refused.
+//!
 //! A unit is a name and a conversion to the SI unit, which the schema lets a document leave out.
 //! Published samples do so, of QIF 3 for `degree` and of QIF 2 also for `mm` and `inch`: such a
 //! unit is what its name says, not the SI unit.
@@ -125,6 +131,12 @@ impl Factor {
         let same = by.to_bits() == 1.0f64.to_bits() && equal(si, own);
         (by > 0.0 && by.is_normal()).then_some(Self { by, same })
     }
+
+    /// The factor for lengths stored `scale` times as large as they are, if a double has it.
+    fn over(self, scale: f64) -> Option<Self> {
+        let by = self.by / scale;
+        by.is_normal().then_some(Self { by, same: false })
+    }
 }
 
 /// The factors that take a document's values to mm and radians.
@@ -133,6 +145,8 @@ pub(crate) struct Units {
     lengths: Table,
     angles: Table,
     assumed: Option<scx_p21::units::Units>,
+    /// The product's `ScaleCoefficient`, where that is not 1.
+    scale: Option<f64>,
 }
 
 /// How large a unit is that the document states.
@@ -209,15 +223,44 @@ impl Units {
         Ok(out)
     }
 
-    /// The factor for a length of the geometry that names the unit `name`, or none; `None`
-    /// where the document does not state it.
+    /// These with the scale that the product of `document` states for its lengths.
+    pub fn of_product(mut self, document: At<'_, '_>) -> Result<Self, Wrong> {
+        let header = match document.only("Product")? {
+            Some(product) => product.only("Header")?,
+            None => None,
+        };
+        let stated = match header {
+            Some(header) => header.only("ScaleCoefficient")?,
+            None => None,
+        };
+        // An empty element has the schema's default, 1.
+        if let Some(e) = stated.filter(|e| !e.text().is_empty()) {
+            let scale = number(e.text())
+                .filter(|s| *s > 0.0 && s.is_normal())
+                .ok_or_else(|| e.wrong(Malformed::Scale))?;
+            self.scale = (scale.to_bits() != 1.0f64.to_bits()).then_some(scale);
+        }
+        Ok(self)
+    }
+
+    /// Whether the product's lengths are stored larger or smaller than they are.
+    pub fn is_scaled(&self) -> bool {
+        self.scale.is_some()
+    }
+
+    /// The factor for a length of the geometry that names the unit `name`, or none, with the
+    /// product's scale taken out; `None` where the document does not state it.
     pub fn length(&self, name: Option<&str>) -> Option<Factor> {
-        match name {
+        let stored = match name {
             Some(name) => self.lengths.named.get(name).and_then(Size::by),
             None => match self.lengths.primary {
                 Some(size) => size.by(),
                 None => self.assumed.map(|a| Factor::given(a.len)),
             },
+        };
+        match self.scale {
+            Some(scale) => stored?.over(scale),
+            None => stored,
         }
     }
 
@@ -458,7 +501,7 @@ fn thousandfold(text: &str) -> Option<f64> {
 ///
 /// In mm and radians themselves it is the double nearest to the number written. Elsewhere it is
 /// within 4 / 2^53 of the exact product, as a part of it: the number, the factor and the product
-/// are each rounded once.
+/// are each rounded once. A product's scale is rounded once more, and the factor by it: 6 / 2^53.
 pub(crate) fn scaled(text: &str, factor: Factor) -> Option<f64> {
     let read = number(text)?;
     let out = read * factor.by;

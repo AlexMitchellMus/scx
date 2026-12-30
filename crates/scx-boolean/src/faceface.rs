@@ -86,14 +86,17 @@ use scx_surface::{
 use crate::ball_ring::{Ring, SeamAtPlane, passes_by, seam_at_plane, seam_dip, seam_surface};
 use crate::boolean::Interference;
 use crate::build::line_gap;
-use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
+use crate::contact::{
+    ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face, pole_of, vertex_on_edge,
+};
 use crate::coplanar_circles;
 use crate::enclosed;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
     EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
 };
-use crate::imprint::unbounded;
+use crate::imprint::{planes_shift, unbounded};
+use crate::node_runs::{self, NodeRun};
 use crate::one_sphere::{one_sphere, sphere_region};
 use crate::own_crossing::{OwnCrossings, SeamPast};
 use crate::points::{Point, SharedWall, VertexTouch};
@@ -352,6 +355,9 @@ pub(crate) struct Touch {
 pub(crate) struct FaceFace {
     /// The kept curve pieces.
     pub(crate) sections: Vec<Section>,
+    /// The proved runs beside a crossing of cylinder walls, before a refit replaces the
+    /// branch. Only a section end of that pair can take the run (PF2491).
+    pub(crate) node_runs: BTreeMap<[FaceId; 2], Vec<NodeRun>>,
     /// The pairs left untraced as one cut made the rims of both ([`crate::Fact::OneCut`]).
     pub(crate) by_cut: Vec<[FaceId; 2]>,
     /// The operand edges lying on faces of the other, by side, edge, face, start.
@@ -481,6 +487,12 @@ pub(crate) struct FaceFace {
     /// ([`crate::weld::clipped_torus_lens`], PF3553): the build names and records each lens
     /// the selection leaves out, as a touch's (`removed::lenses`).
     pub(crate) clipped: Vec<([FaceId; 2], Point3)>,
+    /// The pairs, `a`'s face then `b`'s, of a ring torus and a cylinder with a thin lens read as one touch
+    /// by five places of it (PF5039): the result owes [`Owed::RingRodSide`], whatever the operation keeps.
+    pub(crate) ring_rod: BTreeSet<[FaceId; 2]>,
+    /// Whether a union shares a touch of two nets read as a ring torus and a rod that the nets' slopes at two
+    /// places put there (`net_contact`, PF5039): the result owes [`Owed::RingRodNet`].
+    pub(crate) ring_rod_net: bool,
     /// A union's face pairs whose crossing line, read whole across a lying hole's crossings
     /// ([`lying_crossings`]), had a piece across them dropped (PF3631): the build refuses
     /// the union unless the pair's film is recorded closed there, the dropped piece then the
@@ -495,6 +507,25 @@ pub(crate) struct FaceFace {
 }
 
 impl FaceFace {
+    /// The runs at the crossing nodes of the trace `t` of `faces` ([`node_runs::at_nodes`]), a unit
+    /// for each branch and each end of an open one.
+    fn keep_node_runs(
+        &mut self,
+        faces: [FaceId; 2],
+        t: &Traced,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        let runs = node_runs::at_nodes(t, &mut || {
+            stop.check()?;
+            Ok(budget.charge(1)?)
+        })?;
+        if !runs.is_empty() {
+            self.node_runs.entry(faces).or_default().extend(runs);
+        }
+        Ok(())
+    }
+
     /// `e` from a later stage, refused as [`BooleanUnsupported::Nurbs`] at the first of
     /// [`FaceFace::feet`] where it is a defect: imprint and the build do not yet read every
     /// point placed on a curved NURBS edge, so a failure after one is that edge's, as
@@ -531,6 +562,9 @@ struct Index {
     edges: [BTreeMap<EdgeId, Vec<(f64, usize)>>; 2],
     /// The point at each vertex.
     vertices: [BTreeMap<VertexId, usize>; 2],
+    /// The edges of the other side that cross each face off its side's edges
+    /// ([`Point::inside`]), in the points' order.
+    inside: [BTreeMap<FaceId, Vec<EdgeId>>; 2],
     /// The touched faces each vertex and each edge bounds.
     bounds: [Bounds; 2],
     /// Each touched face's boundary edges with their boxes, in a tree.
@@ -731,6 +765,7 @@ impl Index {
             faces: [BTreeMap::new(), BTreeMap::new()],
             edges: [BTreeMap::new(), BTreeMap::new()],
             vertices: [BTreeMap::new(), BTreeMap::new()],
+            inside: [BTreeMap::new(), BTreeMap::new()],
             bounds: [
                 (BTreeMap::new(), BTreeMap::new()),
                 (BTreeMap::new(), BTreeMap::new()),
@@ -771,6 +806,11 @@ impl Index {
 
     /// Indexes the merged point `p`, numbered `i`: in order, after every point before it.
     fn add(&mut self, i: usize, p: &Point) {
+        for x in &p.inside {
+            let [a, b] = &mut self.inside;
+            let of = if x.side == Side::A { a } else { b };
+            of.entry(x.face).or_default().push(x.edge);
+        }
         for (k, on) in p.on.iter().enumerate() {
             let (Some(faces), Some(edges), Some(vertices), Some((of_vertex, of_edge))) = (
                 self.faces.get_mut(k),
@@ -841,6 +881,38 @@ impl Index {
             }
         }
         cuts
+    }
+
+    /// Whether an edge of the other side's `wall` crosses `face`, of `side`, off all of that side's
+    /// edges. A unit for each edge that crosses the face, and for each wall it bounds, before it is
+    /// read; the first found ends it.
+    ///
+    /// # Errors
+    ///
+    /// The budget spent or a stop asked.
+    fn crossed_by(
+        &self,
+        (side, face): (Side, FaceId),
+        wall: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, BooleanError> {
+        let k = usize::from(side == Side::B);
+        let edges = self.inside.get(k).and_then(|m| m.get(&face));
+        let Some((_, of_edge)) = self.bounds.get(1 - k) else {
+            return Ok(false);
+        };
+        for e in edges.into_iter().flatten() {
+            stop.check()?;
+            budget.charge(1).map_err(BooleanError::of_budget)?;
+            for f in of_edge.get(e).into_iter().flatten() {
+                budget.charge(1).map_err(BooleanError::of_budget)?;
+                if *f == wall {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// The points through both `fa` and `fb`, ascending.
@@ -1241,7 +1313,8 @@ fn fractions() -> impl Iterator<Item = f64> {
 /// The verdict on the piece of `curve` over `t` against `faces`; `ends` are the points cut at
 /// its two ends, `None` at an open one. `read` is the distance a stage-2 span was read at
 /// ([`Span::read`]), by which its open ends are judged ([`left_at_rim`]); `None` for a section.
-/// `from` is what `curve` is a stretch of where it is a screw wall's row ([`Source`]).
+/// `from` is what `curve` is a stretch of where it is a screw wall's row ([`Source`]), and `flats`
+/// the planes the two faces were read as where `curve` is their crossing ([`Flats`]).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn judge(
     ops: Operands<'_>,
@@ -1251,7 +1324,7 @@ fn judge(
     t: Extent1d,
     ends: [Option<&Point>; 2],
     read: Option<f64>,
-    from: Option<Source<'_>>,
+    (from, flats): (Option<Source<'_>>, Option<&Flats>),
     (acc, by_place): (Option<Accuracy>, Option<&ByPlace>),
     budget: &mut Budget,
     stop: &Stop,
@@ -1282,7 +1355,7 @@ fn judge(
                 t,
                 ends,
                 read,
-                from,
+                (from, flats),
                 (acc, by_place),
                 budget,
                 stop,
@@ -1412,7 +1485,11 @@ fn judge(
                     Some(of) if one_point => on_face(*of, p, read, budget, stop)?,
                     _ => p,
                 };
-                if !on_rim(ops, ix, side, nearest, on, acc_at(on), budget, stop)? {
+                let pole = match at {
+                    Some(q) => pole_off_edge(ops, q, (side, nearest), budget, stop)?,
+                    None => false,
+                };
+                if pole || !on_rim(ops, ix, side, nearest, on, acc_at(on), budget, stop)? {
                     if at.is_none()
                         && let Some(read) = read
                         && let Some(of) = faces.iter().find(|o| o.side == side)
@@ -1442,7 +1519,17 @@ fn judge(
             // run along it (the pin's `curve_piece_runs_along_edge`, `PF1109`), whatever another
             // edge holds; `across` decides it.
             let (side, nearest) = if off {
-                match across(ops, ix, faces, curve, t, ends, (acc, from), budget, stop)? {
+                match across(
+                    ops,
+                    ix,
+                    faces,
+                    curve,
+                    t,
+                    ends,
+                    (acc, from, flats),
+                    budget,
+                    stop,
+                )? {
                     Verdict::Along(s, e) => (s, e),
                     v => return Ok(v),
                 }
@@ -3727,6 +3814,37 @@ fn only_ends_at(
         })
 }
 
+/// Whether the merged point `q` is a pole of the other side's ball that the pair's one verdict
+/// ([`vertex_on_edge`]) keeps apart from `side`'s edge `e`, though it may stand within the reach of it.
+///
+/// PF11783: a box's corner edge exactly the resolution beside a ball's pole crosses the ball `1e-14` farther
+/// from it than that. The two are two points, and the box's wall cuts the ball along the arc between
+/// them. Read again by its distance to the edge, the pole was on the edge and the arc ran along it.
+// perf: the vertex's faces for an end the merge does not hold on the edge; for a pole one foot more
+// and its closed forms.
+fn pole_off_edge(
+    ops: Operands<'_>,
+    q: &Point,
+    (side, e): (Side, EdgeId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let other = side.other();
+    let [a, b] = &q.on;
+    let on = match other {
+        Side::A => a,
+        Side::B => b,
+    };
+    let pole = on.iter().find_map(|o| match *o {
+        On::Vertex(v) => pole_of(ops.of(other), v).map(|_| v),
+        On::Edge { .. } | On::Face { .. } => None,
+    });
+    let Some(v) = pole else {
+        return Ok(false);
+    };
+    Ok(!held_on(ops, q, side, e) && vertex_on_edge(ops, other, v, e, budget, stop)?.is_none())
+}
+
 /// Whether `p` is within coincidence of `side`'s edge `e` (as [`place`] reads a boundary).
 fn on_rim(
     ops: Operands<'_>,
@@ -4058,7 +4176,7 @@ fn across(
     curve: &Curve,
     t: Extent1d,
     ends: [Option<&Point>; 2],
-    (acc, from): (Option<Accuracy>, Option<Source<'_>>),
+    (acc, from, flats): (Option<Accuracy>, Option<Source<'_>>, Option<&Flats>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Verdict, BooleanError> {
@@ -4066,7 +4184,7 @@ fn across(
     // (each end at its merged point where it has one, as `judge` reads it)
     let [p, q] = [(t.min(), ends[0]), (t.max(), ends[1])]
         .map(|(end, at)| at.map_or_else(|| curve.point(end), |m| m.at));
-    for (start, to, at) in [(p, q, ends[1]), (q, p, ends[0])] {
+    for (start, to, from_at, at) in [(p, q, ends[0], ends[1]), (q, p, ends[1], ends[0])] {
         for of in faces {
             let place = place(ops, ix, *of, start, acc, Want::All, budget, stop)?;
             let Place::Boundary(edges) = place else {
@@ -4074,6 +4192,13 @@ fn across(
             };
             for (e, _) in edges {
                 if walls_cross(ops, ix, faces, from, (of.side, e), false) {
+                    continue;
+                }
+                let mut pole = false;
+                for q in [from_at, at].into_iter().flatten() {
+                    pole |= pole_off_edge(ops, q, (of.side, e), budget, stop)?;
+                }
+                if pole {
                     continue;
                 }
                 if at.is_some_and(|m| held_on(ops, m, of.side, e))
@@ -4169,12 +4294,92 @@ fn across(
         match face_foot(of.face, of.side, middle, budget, stop)?.side {
             Some(UvSide::Inside) => {}
             Some(UvSide::Outside) => return Ok(Verdict::Drop),
-            Some(UvSide::Near) | None => {
+            side => {
+                if past_net_end(side, *of, middle, flats, rounding, budget, stop)? {
+                    return Ok(Verdict::Drop);
+                }
                 on.get_or_insert(*of);
             }
         }
     }
     on.map_or(Ok(Verdict::Keep), |of| Err(undecided(of)))
+}
+
+/// Whether the net of `of` is proved to end short of the section of two nets read as planes
+/// (`flats`) at `middle`, whose foot on the face reads `side`: it has no place as near `middle` as
+/// that section passes ([`Flats::off`]), by more than `rounding`.
+///
+/// A plane runs on past its face's edge, and a point past it reads `Outside`. A net ends there, and
+/// the nearest place it has is on its own side, `Near` however far off the point is; so its distance
+/// decides (PF7581: two turned cubes on nets, a piece past the face's edge by 5e-6).
+///
+/// `false`, and the piece undecided, wherever that is not proved: at the bound or within it, for any
+/// curve whose distance from the faces' section is not known here (a traced or fitted one, a closed
+/// form of other walls, a stage-2 span, which may stand its whole reach off the face), and for a foot
+/// whose side the face's boundary did not tell (`None`).
+// perf: one more search of the net, only for a middle read `Near` on two faces read as planes.
+fn past_net_end(
+    side: Option<UvSide>,
+    of: Of<'_>,
+    middle: Point3,
+    flats: Option<&Flats>,
+    rounding: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(UvSide::Near), Some(off)) = (side, flats.and_then(|f| f.off(middle))) else {
+        return Ok(false);
+    };
+    let near = net_within(middle, off, of.face.surface(), rounding, budget, stop).map_err(|e| {
+        BooleanError::of_surface(
+            e,
+            of.side.operand(),
+            of.face.id(),
+            crate::error::NurbsSite::SurfaceFoot,
+        )
+    })?;
+    Ok(near == Some(false))
+}
+
+/// The planes a pair's two faces were read as, at least one of them a net, and how far in mm each
+/// face may stand from its plane: the reading's bound and the face's own accuracy.
+#[derive(Debug, Clone, Copy)]
+struct Flats {
+    planes: [scx_surface::Plane; 2],
+    gaps: [f64; 2],
+}
+
+impl Flats {
+    /// The walls of a pair's reading, where both are planes.
+    fn of(walls: &[Surface; 2], acc: [Option<Accuracy>; 2]) -> Option<Self> {
+        let [Surface::Plane(a), Surface::Plane(b)] = walls else {
+            return None;
+        };
+        Some(Self {
+            planes: [*a, *b],
+            gaps: acc.map(|a| a.map_or(0.0, |a| a.length().mm())),
+        })
+    }
+
+    /// How far from `p` the faces' section may pass, at most, in the plane through `p` square to the
+    /// planes' line: a place of both faces there is within its gap of each plane, so within the gap
+    /// and `p`'s own distance from it of the plane through `p` ([`planes_shift`]). It is of the point
+    /// asked and not of the curve it was read from, so what the curve was rounded or moved by is in it.
+    /// `None` where the planes are parallel or the bound is past the doubles.
+    fn off(&self, p: Point3) -> Option<f64> {
+        let far = |q: &scx_surface::Plane, gap: f64| {
+            let (o, n) = (q.frame().origin(), Vec3::from(q.frame().z()));
+            let d = (Ivl::from(p.x) - Ivl::from(o.x)) * Ivl::from(n.x)
+                + (Ivl::from(p.y) - Ivl::from(o.y)) * Ivl::from(n.y)
+                + (Ivl::from(p.z) - Ivl::from(o.z)) * Ivl::from(n.z);
+            (Ivl::from(gap) + Ivl::from(d.mag())).hi
+        };
+        let ([a, b], [ga, gb]) = (&self.planes, self.gaps);
+        planes_shift(
+            [a, b].map(|q| q.frame().z().into()),
+            [far(a, ga), far(b, gb)],
+        )
+    }
 }
 
 /// Whether the edge `e` of `side` and the other body's edges end together at both `ends` of the piece
@@ -9213,6 +9418,11 @@ fn pairs<'o>(
                 over.beyond(),
             )?
             .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));
+        if matches!(closed, Closed::Solved(_))
+            && ops.ring_rod_sampled([sa, sb], [&ua, &ub], [pa_acc, pb_acc], (lens, places))?
+        {
+            out.ring_rod.insert([fa, fb]);
+        }
         // PF6944: the pieces of the section beside a generator the faces leave out are the touch
         // of an edge in contact beside them, where one is shown to run all along each.
         if let Some(SharedCrescent::Beside(line)) = &crescent {
@@ -9383,18 +9593,35 @@ fn pairs<'o>(
             // A procedural face, a round's, is read through its net (PF7660). A round against the
             // cylinder or cone it leaves, on the other body, meets it only along its rim too
             // (PF8516, `tangent_wall::stands_clear`): a rounded boss drawn longer.
-            let clear = |(own, uv): (&Surface, &Extent2d),
+            // The proof against a wall reads the two as one place from the rim to wherever they meet
+            // within the pair's coincidence. Where stage 2 has an edge of the wall crossing the net off
+            // all of the net's edges, the walls part again there: a section ends at it, and
+            // left out, the loop had no way on (PF11658, a bead's shaped end 4e-4 over its crown,
+            // its edges recorded to 0.01).
+            // perf: the edges that cross the net, only where nothing else cleared it; the pair traced,
+            // where one is the wall's.
+            let clear = |net: (Side, FaceId),
+                         wall: FaceId,
+                         (own, uv): (&Surface, &Extent2d),
                          read: &(Cow<'_, Surface>, f64),
-                         (other, other_uv): (&Surface, Extent2d)| {
+                         (other, other_uv): (&Surface, Extent2d),
+                         budget: &mut Budget|
+             -> Result<bool, BooleanError> {
                 let stated = rests_on_estimate(own, proofs);
-                crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1), stated).is_some_and(
-                    |net| {
-                        crate::tangent_along::stands_clear(&net, other, other_uv, reach).is_some()
-                            || crate::tangent_wall::stands_clear(&net, (other, 0.0), reach)
-                    },
+                let Some(read) =
+                    crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1), stated)
+                else {
+                    return Ok(false);
+                };
+                Ok(
+                    crate::tangent_along::stands_clear(&read, other, other_uv, reach).is_some()
+                        || !ix.crossed_by(net, wall, budget, stop)?
+                            && crate::tangent_wall::stands_clear(&read, (other, 0.0), reach),
                 )
             };
-            if clear((sa, &ua), &ta, (sb, ub)) || clear((sb, &ub), &tb, (sa, ua)) {
+            if clear((Side::A, fa), fb, (sa, &ua), &ta, (sb, ub), budget)?
+                || clear((Side::B, fb), fa, (sb, &ub), &tb, (sa, ua), budget)?
+            {
                 continue;
             }
             // Two walls either side of a plane that the rims of both lie on, as two runs of a sweep
@@ -9449,7 +9676,7 @@ fn pairs<'o>(
                 let over = touched.over_seams(ops, [face_a, face_b], reach);
                 readings.intersect(
                     ops,
-                    ([face_a, face_b], over.beyond()),
+                    ([face_a, face_b], over.beyond(), (lens, places)),
                     [&ua, &ub],
                     [pa_acc, pb_acc],
                     budget,
@@ -9457,6 +9684,10 @@ fn pairs<'o>(
                 )?
             };
             touching.extend(answer.as_ref().and_then(|r| r.touch));
+            out.ring_rod_net |= answer.as_ref().is_some_and(|r| r.net_placed);
+            if answer.as_ref().is_some_and(|r| r.sampled) {
+                out.ring_rod.insert([fa, fb]);
+            }
             let read = answer.and_then(|r| Some((Found::read(&r)?, r.surfaces, r.gaps)));
             // The same contact where the wall is a net itself (PF8611): asked where the pair would be
             // traced next.
@@ -9525,6 +9756,11 @@ fn pairs<'o>(
                     _ => Route::Proved,
                 };
                 let mut crossings = rim_crossings(ops, &ix, &found.points, [fa, fb], budget, stop)?;
+                // A lens under the resolution that a rim cuts open: a subtraction and a common
+                // part leave it out, and a union keeps it (PF11532, as `ThinLens` for the closed forms).
+                if found.pinch.is_some_and(|p| !p.unites()) {
+                    crossings.push(general::RimCrossing::Gone);
+                }
                 crossings.extend(stated_nodes(
                     ops,
                     &ix,
@@ -9607,6 +9843,39 @@ fn pairs<'o>(
                     out.nets.insert([fa, fb], gaps);
                     out.net_reads.insert([fa, fb], [na.clone(), nb.clone()]);
                 }
+                // A tangent cross bore (#652). The sampled march places the section as
+                // before. Its samples cannot say how far the crossing runs beside the
+                // node, so ask the proved march for that measurement alone. A missing
+                // certificate leaves the vertex at its measured gap as before.
+                // perf: one additional trace only for sampled cylinders with a crossing node.
+                let read = if matches!((sa, sb), (Surface::Cylinder(_), Surface::Cylinder(_))) {
+                    node_runs::read_at_crossing(&traced, &mut || {
+                        stop.check()?;
+                        Ok(budget.charge(1)?)
+                    })?
+                } else {
+                    None
+                };
+                if let Some(read) = read {
+                    if read {
+                        // At most half of what is left, so that this alone never spends the
+                        // grant. What it does spend is the Boolean's: a grant that would just
+                        // have held the rest may not hold it after this.
+                        let mut own = Budget::new(budget.remaining() / 2);
+                        let proved =
+                            general::intersect(na, &wa, nb, &wb, acc, res, within, &mut own, stop);
+                        budget.record(own.used().min(own.limit()));
+                        match proved {
+                            Ok(proved) => out.keep_node_runs([fa, fb], &proved, budget, stop)?,
+                            Err(e @ SsiError::Stopped) => {
+                                return Err(BooleanError::of_ssi(e, fa, fb, kinds));
+                            }
+                            Err(_) => {}
+                        }
+                    } else {
+                        out.keep_node_runs([fa, fb], &traced, budget, stop)?;
+                    }
+                }
                 Found::traced(
                     traced,
                     res,
@@ -9620,6 +9889,10 @@ fn pairs<'o>(
             }
         };
         let worst = if acc_a >= acc_b { acc_a } else { acc_b };
+        let flats = out
+            .readings
+            .get(&[fa, fb])
+            .and_then(|(walls, _)| Flats::of(walls, [acc_a, acc_b]));
         // Two cylinders answered partly coincident: the closed form's bands (PF670), whose
         // rulings' ends [`edge_end`] takes from the band.
         // Two planes likewise (PF3261, PF3262): the band about their shallow crossing.
@@ -9883,6 +10156,23 @@ fn pairs<'o>(
                 made.push(end);
             }
         }
+        // Whether the walls are two rods with a lens under the resolution between them, each wall as
+        // stage 2 read it: a net that is a cylinder is one here too, or an edge is cut for the lens and
+        // the section's ends are not (PF11532). perf: both nets are read already where one is a net.
+        let thin = {
+            let mut walls = [Cow::Borrowed(sa), Cow::Borrowed(sb)];
+            let rods = walls
+                .iter()
+                .all(|w| matches!(**w, Surface::Cylinder(_) | Surface::Nurbs(_)));
+            let sides = [(Side::A, face_a), (Side::B, face_b)];
+            for (wall, (side, face)) in walls.iter_mut().zip(sides).filter(|_| rods) {
+                if let Some(r) = readings.of(ops, side, face, budget, stop)? {
+                    *wall = Cow::Owned(r.surface().clone());
+                }
+            }
+            let [a, b] = &walls;
+            crate::rim_crossings::thin_lens(a, b, reach)
+        };
         for (((((c, closed), given), sampled), stated), defs) in found_here
             .curves
             .iter()
@@ -9902,7 +10192,7 @@ fn pairs<'o>(
                 (*stated, defs.as_ref()),
                 *closed,
                 reach,
-                worst,
+                (worst, flats.as_ref()),
                 budget,
                 stop,
                 (&mut out.sections, &mut off),
@@ -9916,7 +10206,10 @@ fn pairs<'o>(
                     welded,
                 ),
                 &found.touches,
-                found.pinch.is_some_and(crate::mouth::Pinch::unites),
+                (
+                    found.pinch.is_some_and(crate::mouth::Pinch::unites),
+                    lens == analytic::ThinLens::Cross && thin,
+                ),
             )?;
             if across {
                 out.dropped_across.insert([fa, fb]);
@@ -9969,19 +10262,22 @@ fn pairs<'o>(
             // their edges meet, a stage-3 point already. Where both are seams the faces run on
             // across them, and the touch is inside both (row PF2875: a ball dipping into a
             // torus's inner equator, its seam over the torus's seam meridian, was dropped and
-            // the lens there lost unread).
-            let (mut outside, mut boundary, mut edge) = (false, 0, false);
+            // the lens there lost unread). Where only the one is a seam, that face runs on and
+            // holds the touch inside it: read so for two leaning cylinders (PF11532: a rod's rim
+            // on the other's seam, whose lens a common part then names).
+            let (mut outside, mut boundary, mut edges) = (false, 0, 0);
             for o in &of {
                 match place(ops, &ix, *o, p, worst, Want::First, budget, stop)? {
                     Place::Outside => outside = true,
                     Place::Boundary(first) => {
                         boundary += 1;
                         // Every edge there is asked only past a seam first found.
-                        edge |= !seams_only(ops, *o, &first)
+                        let edge = !seams_only(ops, *o, &first)
                             || match place(ops, &ix, *o, p, worst, Want::All, budget, stop)? {
                                 Place::Boundary(all) => !seams_only(ops, *o, &all),
                                 _ => true,
                             };
+                        edges += usize::from(edge);
                     }
                     Place::Inside | Place::Near => {}
                 }
@@ -9989,7 +10285,8 @@ fn pairs<'o>(
             if let Some(feet) = feet {
                 *ix.feet.lock().unwrap_or_else(PoisonError::into_inner) = feet;
             }
-            if !outside && (boundary < of.len() || !edge) {
+            let inside = boundary < of.len() || edges == 0 || edges < of.len() && thin;
+            if !outside && inside {
                 out.touches.push(Touch {
                     faces: [fa, fb],
                     at: p,
@@ -10713,6 +11010,7 @@ fn pole_points(
                 tangent: false,
                 banded: false,
                 crossed: 0.0,
+                inside: Vec::new(),
             };
             if rimmed {
                 ix.feet
@@ -11071,6 +11369,7 @@ fn weld_seams(
                     // coincidence records how far, as a band's corner does.
                     banded: anchor.is_some(),
                     crossed: 0.0,
+                    inside: Vec::new(),
                 },
                 short_by,
             ));
@@ -11304,6 +11603,7 @@ fn branches(
             tangent: false,
             banded: false,
             crossed: 0.0,
+            inside: Vec::new(),
         };
         if rimmed {
             ix.feet
@@ -11378,7 +11678,7 @@ fn sections(
     (stated, defs): (Option<Stated>, Option<&Definitions>),
     closed: bool,
     reach: f64,
-    acc: Option<Accuracy>,
+    (acc, flats): (Option<Accuracy>, Option<&Flats>),
     budget: &mut Budget,
     stop: &Stop,
     (out, off): (&mut Vec<Section>, &mut Vec<OffEdge>),
@@ -11391,7 +11691,7 @@ fn sections(
     joins: &mut Vec<pole_join::Join>,
     (fresh, dips, rulings, opened, welded): (&mut Vec<EdgeEnd>, &mut Dips, &[Point3], bool, bool),
     read_touches: &[VertexTouch],
-    unites: bool,
+    (unites, keeps_lens): (bool, bool),
 ) -> Result<bool, BooleanError> {
     let [oa, ob] = *of;
     // A band's ruling (PF670): a line the closed form placed off both walls, beside the
@@ -12028,7 +12328,7 @@ fn sections(
                 t,
                 at,
                 None,
-                rows,
+                (rows, flats),
                 (acc, None),
                 budget,
                 stop,
@@ -12255,7 +12555,11 @@ fn sections(
                     // rim's tangent point the mouth replaces, however near it (PF2957: a gap
                     // a hair under the resolution, the lines within the capture distance of
                     // that point, ran both lines into it).
-                    _ => match if opened {
+                    // Nor is a section of two leaning cylinders a union keeps as their crossing
+                    // ([`FaceFace::crossed`]): the rim's dip past the wall is the lens itself, and the
+                    // section ends where the rim crosses the wall, either side of the dip's touch
+                    // (PF11532: read as the touch, both ends ran into one vertex 5.8e-3 wide).
+                    _ => match if opened || keeps_lens {
                         None
                     } else {
                         spread_end(
@@ -14603,7 +14907,13 @@ fn line_sphere_roots(o: Point3, d: Vec3, c: Point3, r: f64) -> Option<[Ivl; 2]> 
 /// are taken square to the axis, `v - z (z . v) / (z . z)` in intervals, so the axis need
 /// not be unit to the bit; the roots are then the sphere's of the flattened line in the
 /// plane square to the axis.
-fn line_cylinder_roots(o: Point3, d: Vec3, c: Point3, z: Vec3, r: f64) -> Option<[Ivl; 2]> {
+pub(crate) fn line_cylinder_roots(
+    o: Point3,
+    d: Vec3,
+    c: Point3,
+    z: Vec3,
+    r: f64,
+) -> Option<[Ivl; 2]> {
     let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
     let zi = z.map(Ivl::from);
     let zz = dot(zi, zi);
@@ -15467,6 +15777,7 @@ fn vertex_end(
             tangent: false,
             banded: false,
             crossed: 0.0,
+            inside: Vec::new(),
         },
         spans: Vec::new(),
         faces: [oa.face.id(), ob.face.id()],
@@ -15960,6 +16271,7 @@ fn mouth_ends(
                         tangent: false,
                         banded: false,
                         crossed: 0.0,
+                        inside: Vec::new(),
                     },
                     spans: Vec::new(),
                 },
@@ -16097,6 +16409,7 @@ fn mouth_line_ends(
                             tangent: false,
                             banded: false,
                             crossed: 0.0,
+                            inside: Vec::new(),
                         },
                         spans: Vec::new(),
                     },
@@ -17116,6 +17429,7 @@ fn edge_end(
                         tangent: false,
                         banded: false,
                         crossed: 0.0,
+                        inside: Vec::new(),
                     },
                     spans: pieces
                         .into_iter()
@@ -17824,7 +18138,8 @@ fn lying(
             t,
             at,
             Some(span.read),
-            Some(Source::Edge(span.side, span.edge)),
+            // not a crossing of the two faces: it may stand `read` off this one
+            (Some(Source::Edge(span.side, span.edge)), None),
             (worst, leaves_ball.then_some(&by_place)),
             budget,
             stop,
@@ -19052,6 +19367,7 @@ mod window_tests {
             tangent: true,
             banded: false,
             crossed: 0.0,
+            inside: Vec::new(),
         };
         let cuts = [(0.0, 0), (1.0, 1)];
         for (gaps, leaves) in [([1e-3, 0.0], false), ([0.0, 1e-3], true)] {
@@ -19217,7 +19533,18 @@ mod place_tests {
     use scx_surface::Surface;
     use scx_testkit::bodies::made::block;
 
-    use super::{EdgeArcs, Index, Of, Place, Want, left_at_rim, on_face, place};
+    use scx_algo::box_tree::BoxTree;
+    use scx_brep::UvSide;
+    use scx_curve::{Curve, Line};
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::Plane;
+
+    use super::{
+        EdgeArcs, Flats, Index, Of, Place, Rim, Verdict, Want, judge, left_at_rim, on_face,
+        past_net_end, place,
+    };
+    use crate::error::{BooleanDefect, BooleanError};
     use crate::geom::{Operands, Side};
     use crate::own_crossing::OwnCrossings;
 
@@ -19264,6 +19591,7 @@ mod place_tests {
             faces: [BTreeMap::new(), BTreeMap::new()],
             edges: [BTreeMap::new(), BTreeMap::new()],
             vertices: [BTreeMap::new(), BTreeMap::new()],
+            inside: [BTreeMap::new(), BTreeMap::new()],
             mouths: BTreeMap::new(),
             bounds: [
                 (BTreeMap::new(), BTreeMap::new()),
@@ -19284,6 +19612,57 @@ mod place_tests {
         }
     }
 
+    /// PF11658: the walk over the edges that cross a face ends at the wall's first, reads all of them
+    /// where the wall has none, pays for each before it is read, and answers a stop.
+    #[test]
+    fn the_edges_that_cross_a_face_are_read_one_by_one_and_paid() {
+        use scx_brep::{EdgeId, FaceId};
+        use scx_num::budget::{Budget, Stop};
+
+        use crate::error::BooleanError;
+        use crate::geom::Side;
+
+        let id = FaceId::from_raw;
+        let (net, walls) = (id(5), [id(1), id(2)]);
+        for side in Side::BOTH {
+            let k = usize::from(side == Side::B);
+            let mut ix = bare_index();
+            // a thousand edges of other walls, the first of the first wall and the last of the second
+            let edges: Vec<EdgeId> = (0..1000).map(EdgeId::from_raw).collect();
+            for &e in &edges {
+                ix.bounds[1 - k].1.insert(e, vec![id(10), id(11)]);
+            }
+            ix.bounds[1 - k].1.insert(edges[0], vec![walls[0], id(10)]);
+            ix.bounds[1 - k]
+                .1
+                .insert(edges[999], vec![id(10), walls[1]]);
+            ix.inside[k].insert(net, edges);
+            let ask = |wall: FaceId, limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let got = ix.crossed_by((side, net), wall, &mut budget, stop);
+                (got, budget.used())
+            };
+            let go = Stop::new();
+            assert_eq!(ask(walls[0], 3000, &go), (Ok(true), 2));
+            assert_eq!(ask(walls[1], 3000, &go), (Ok(true), 3000));
+            assert_eq!(ask(id(3), 3000, &go), (Ok(false), 3000));
+            assert_eq!(
+                ask(id(3), 1500, &go).0,
+                Err(BooleanError::Exhausted { limit: 1500 })
+            );
+            // a wall beside it that shares no crossing edge has none, on the other side too
+            assert_eq!(ask(id(4), 3000, &go).0, Ok(false));
+            let other = ix.crossed_by((side.other(), net), walls[0], &mut Budget::new(9), &go);
+            assert_eq!(other, Ok(false));
+            let stopped = Stop::new();
+            stopped.set();
+            assert_eq!(
+                ask(walls[1], 3000, &stopped),
+                (Err(BooleanError::Cancelled), 0)
+            );
+        }
+    }
+
     /// Row `PF8543`: the open end of a piece along an edge, asked of a block's own top (`z = 0`,
     /// `y >= 0`) and its edge on `y = 0`, in both directions, the piece's other end held by the merge
     /// and not. A piece that leaves the edge onto the face is no end there, however little past the
@@ -19293,9 +19672,6 @@ mod place_tests {
     /// stands a rounding to either side of the reach is row `PF9087`.
     #[test]
     fn a_piece_that_leaves_the_edge_onto_the_face_has_no_open_end_there() {
-        use scx_curve::{Curve, Line};
-        use scx_num::extent1d::Extent1d;
-
         for (from, wide) in [(0.0, 1.45e-5), (0.0, 0.0), (1_073_741_614.0, 0.0)] {
             let doc = Document::default();
             let at = Frame::new(Point3::new(from, 0.0, -10.0), Vec3::Z, Vec3::X).unwrap();
@@ -19423,6 +19799,163 @@ mod place_tests {
             assert_eq!(*p, Place::Outside, "sample {}", k + 1);
         }
     }
+
+    /// `curve` over `[0, 1]`, no end held, judged against the net top of the unit block with the top's
+    /// four edges about it: as a stage-2 span where `lying`, else as a section with `flats`.
+    fn judged(curve: &Curve, lying: bool, flats: Option<&Flats>) -> Result<Verdict, BooleanError> {
+        let (body, top) = netted_top(None, Document::default());
+        let ops = Operands { a: &body, b: &body };
+        let face = body.face(top).unwrap();
+        let of = Of {
+            side: Side::A,
+            face,
+        };
+        let rims: Vec<_> = face.uses().map(scx_brep::Use::edge).collect();
+        let boxes: Vec<_> = rims.iter().map(|e| e.bounding_box().unwrap()).collect();
+        let mut ix = bare_index();
+        ix.rims[0].insert(
+            top,
+            Rim {
+                edges: rims.iter().map(|e| (e.id(), None)).collect(),
+                tree: BoxTree::new(&boxes),
+                worst: None,
+            },
+        );
+        judge(
+            ops,
+            &ix,
+            &[of],
+            curve,
+            Extent1d::new(0.0, 1.0).unwrap(),
+            [None, None],
+            lying.then(|| ops.coincidence(None, None)),
+            (None, flats),
+            (None, None),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    }
+
+    fn is_undecided(v: &Result<Verdict, BooleanError>) -> bool {
+        matches!(
+            v,
+            Err(BooleanError::Defect(BooleanDefect::UndecidedSpan { .. }))
+        )
+    }
+
+    /// The quadratic Bezier curve on `p`.
+    fn bezier(p: [[f64; 3]; 3]) -> Curve {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, p.to_vec(), None).unwrap()))
+    }
+
+    /// The vertical plane across the top's corner at `(0, 0)`, past it by `past`.
+    fn corner_wall(past: f64) -> Plane {
+        let half = 0.5_f64.sqrt() * past;
+        let at = Point3::new(-half, -half, 1.0);
+        Plane::new(Frame::new(at, Vec3::new(1.0, 1.0, 0.0), Vec3::Z).unwrap())
+    }
+
+    /// PF7581, review 1386Y: a stage-2 span stands up to the distance it was read at off its face, so
+    /// how far the net is from its middle says nothing. The span runs from one side of the net's top to
+    /// the other along the side between, `h` over or under it: undecided at each `h`, and along that
+    /// side in the face. As a section whose distance from the faces' own is not known it is
+    /// undecided too, at an `h` a fit may be off by.
+    #[test]
+    fn a_lying_span_beside_the_end_of_a_net_is_not_dropped() {
+        let y = 13e-6;
+        let span = |h: f64| bezier([[0.0, y, 1.0 + h], [0.5, -y, 1.0 + h], [1.0, y, 1.0 + h]]);
+        for h in [5e-6, -5e-6, 2e-8] {
+            let got = judged(&span(h), true, None);
+            assert!(is_undecided(&got), "{h:e}: {got:?}");
+            let got = judged(&span(h), false, None);
+            assert!(is_undecided(&got), "section, {h:e}: {got:?}");
+        }
+        let got = judged(&span(0.0), true, None);
+        assert!(matches!(got, Ok(Verdict::Along(Side::A, _))), "{got:?}");
+    }
+
+    /// PF7581: a piece of a section round a corner of the net's top, from beside one side to beside
+    /// the next, its middle `PAST` off the second: the net's foot of it is on that side, and reads
+    /// `Near`. As the crossing of two faces read as planes it is dropped where the readings' bounds
+    /// leave the faces' own crossing short of the side, and undecided at the bound and past it,
+    /// whichever face the bound is of. A curve with no such bound (a fitted section) is undecided,
+    /// whether its band would reach the side or not; so is one between planes that do not cross.
+    #[test]
+    fn a_section_past_the_end_of_a_net_is_dropped_only_by_its_own_bound() {
+        const PAST: f64 = 8e-7;
+        let (p, q) = (
+            Point3::new(-7e-6, 8.8e-6 - PAST, 1.0),
+            Point3::new(1.2e-5, -8.8e-6 - PAST, 1.0),
+        );
+        let line = Curve::Line(Line::new(p, q - p).unwrap());
+        let lid = Plane::new(Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap());
+        let middle = Point3::new(2.5e-6, -PAST, 1.0);
+        let wall = Plane::new(Frame::new(middle, (q - p).cross(Vec3::Z), Vec3::Z).unwrap());
+        let read = |gaps: [f64; 2]| Flats {
+            planes: [lid, wall],
+            gaps,
+        };
+        let both = 0.5_f64.sqrt();
+        for (gap, dropped) in [
+            (0.0, true),
+            (0.5 * PAST, true),
+            (PAST - 1e-10, true),
+            (PAST, false),
+            (PAST + 1e-10, false),
+            (3.0 * PAST, false),
+        ] {
+            for gaps in [[gap, 0.0], [0.0, gap], [both * gap, both * gap]] {
+                let got = judged(&line, false, Some(&read(gaps)));
+                if dropped {
+                    assert!(matches!(got, Ok(Verdict::Drop)), "{gaps:?}: {got:?}");
+                } else {
+                    assert!(is_undecided(&got), "{gaps:?}: {got:?}");
+                }
+            }
+        }
+        let [a, b] = [p, q].map(|p| [p.x, p.y, p.z]);
+        for (what, x) in [("beyond", PAST), ("reaching", 0.01 * PAST)] {
+            let fit = bezier([a, [2.5e-6, PAST - 2.0 * x, 1.0], b]);
+            let got = judged(&fit, false, None);
+            assert!(is_undecided(&got), "{what}: {got:?}");
+        }
+        let level = Flats {
+            planes: [lid, lid],
+            gaps: [0.0; 2],
+        };
+        assert!(is_undecided(&judged(&line, false, Some(&level))));
+    }
+
+    /// The bound is of the point asked: a curve moved off the planes' line by `d` may pass the
+    /// faces' crossing by `d` more. And a foot whose side the boundary did not tell decides nothing,
+    /// however far the net is.
+    #[test]
+    fn a_moved_section_and_an_unread_uv_are_not_past_the_end_of_a_net() {
+        let (body, top) = netted_top(None, Document::default());
+        let of = Of {
+            side: Side::A,
+            face: body.face(top).unwrap(),
+        };
+        let lid = Plane::new(Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap());
+        let past = |side: Option<UvSide>, middle: Point3, wall: f64| {
+            let flats = Flats {
+                planes: [lid, corner_wall(wall)],
+                gaps: [0.0; 2],
+            };
+            let (mut b, stop) = (Budget::unlimited(), Stop::new());
+            past_net_end(side, of, middle, Some(&flats), 1e-13, &mut b, &stop).unwrap()
+        };
+        let half = 0.5_f64.sqrt() * 2e-6;
+        let middle = Point3::new(-half, -half, 1.0);
+        let near = Some(UvSide::Near);
+        assert!(past(near, middle, 2e-6));
+        // the planes' line 0.9e-6, then 2.1e-6, nearer the corner than the point asked of
+        assert!(past(near, middle, 1.1e-6));
+        assert!(!past(near, middle, -0.1e-6));
+        assert!(!past(None, middle, 2e-6));
+    }
+
     /// PF2239 (ruled 12-09 (a)): a stage-2 span's sample (`read` given: proved to lie on the
     /// face) is placed at its foot on an analytic face, so the face's rim edges are measured on
     /// the face; a section's sample (no `read`) stays where it is. On the unit block's top, a

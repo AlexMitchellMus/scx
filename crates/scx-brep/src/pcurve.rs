@@ -67,6 +67,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, round_up};
 use scx_num::math::EFF_ZERO;
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -1937,6 +1938,11 @@ fn place_items(
 /// a pole turns by one, and the loop is moved back onto the domain. The pin's closed surfaces
 /// are periodic (PR #19561's `is_closed`), so this is the placement it makes.
 ///
+/// A revolution of a section turned as one wall whose two ends are one point, with a joint there
+/// (an ellipse drawn as one curve from tip to tip), closes across its `v` with no period too: the
+/// rim at the joint is one circle, the start of one part of the wall and the end of the other
+/// (row PF12005).
+///
 /// A blend's face is its exact net ([`scx_surface::Procedural::exact_net`], in the
 /// surface's own `uv`; no other procedural definition is), so where that net closes with no
 /// period it has the same seams: a whole-turn round between a cylinder and a slanted
@@ -1957,11 +1963,13 @@ impl Seams {
         let net = match surface {
             Surface::Nurbs(net) => &**net,
             // Only a surface whose points are its net's ([`scx_surface::Procedural::exact_net`],
-            // a blend's): any other definition's net is a fit within its bound, so the net's
-            // closure says nothing of where the surface's two ends meet.
-            Surface::Procedural(p) => match p.exact_net() {
-                Some(net) => net,
-                None => return none,
+            // a blend's), or a revolution, whose net turns the generator's own ends: any other
+            // definition's net is a fit within its bound, so the net's closure says nothing of
+            // where the surface's two ends meet.
+            Surface::Procedural(p) => match (p.exact_net(), p.definition()) {
+                (Some(net), _) => net,
+                (None, Definition::Revolution(_)) => p.net(),
+                (None, _) => return none,
             },
             _ => return none,
         };
@@ -2257,7 +2265,13 @@ fn common_ends(
         // on purpose (a tolerant vertex of a tangential cut, millimetres wide), not the two
         // roundings of one point, and stays as it is; within the zone a moved exact pcurve
         // stays within what the check allows it ([`reach`] of no bound).
-        let past = |m: &Option<(UseGeom, [Point2; 2], f64)>| m.as_ref().is_some_and(|m| m.2 > zone);
+        // A pcurve stands on its edge to the rounding of the numbers there alone, and the check
+        // measures both together, so that much of the zone is not the move's (PF11783: a pole and a
+        // corner merged `1e-5` apart, the moved end proved `4e-17` past the zone).
+        let o = surface.point(to);
+        let size = o.x.abs().max(o.y.abs()).max(o.z.abs());
+        let room = zone - rounding_of_copies(size).mm();
+        let past = |m: &Option<(UseGeom, [Point2; 2], f64)>| m.as_ref().is_some_and(|m| m.2 > room);
         if past(&a2) || past(&b2) {
             continue;
         }

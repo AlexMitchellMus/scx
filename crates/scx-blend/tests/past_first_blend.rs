@@ -18,9 +18,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EndStyle, Size, WallFoot, blend_with};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -37,10 +37,10 @@ use scx_testkit::bodies::made::{self, Region, Segment, Span};
 const W: f64 = 5.0;
 
 /// A blend: its size, and whether it is a chamfer.
-type Cut = (f64, bool);
+pub(crate) type Cut = (f64, bool);
 
 /// The cut's own axes: turned about x, then y, then z, by degrees.
-fn axes([tx, ty, tz]: [f64; 3]) -> [Vec3; 3] {
+pub(crate) fn axes([tx, ty, tz]: [f64; 3]) -> [Vec3; 3] {
     let turn = |v: Vec3, u: Vec3, a: f64| {
         let t = a.to_radians();
         let (c, s) = (fmath::cos(t), fmath::sin(t));
@@ -50,7 +50,7 @@ fn axes([tx, ty, tz]: [f64; 3]) -> [Vec3; 3] {
 }
 
 /// The block less the cut whose corner on the top is `(0, 0, W)` and whose axes are `e`.
-fn block(e: [Vec3; 3]) -> Brep {
+pub(crate) fn block(e: [Vec3; 3]) -> Brep {
     let doc = Document::default();
     let make = |frame: Frame, size: [f64; 3]| {
         let size = size.map(Length::from_mm);
@@ -69,7 +69,7 @@ fn block(e: [Vec3; 3]) -> Brep {
 }
 
 /// The top edge of the wall square to `n`: from anywhere on the top, on that wall's line.
-fn top_edge(b: &Brep, n: Vec3) -> EdgeId {
+pub(crate) fn top_edge(b: &Brep, n: Vec3) -> EdgeId {
     let at = |v| b.vertex(v).unwrap().point();
     let on =
         |p: Point3| (p.z - W).abs() < 1e-6 && (p - Point3::new(0.0, 0.0, W)).dot(n).abs() < 1e-6;
@@ -83,7 +83,17 @@ fn top_edge(b: &Brep, n: Vec3) -> EdgeId {
 }
 
 /// `b` with one edge blended, checked in full with nothing found; or the refusal's text.
-fn blended(b: &Brep, e: EdgeId, (size, flat): Cut, proofs: Proofs) -> Result<Brep, String> {
+fn blended(b: &Brep, e: EdgeId, cut: Cut, proofs: Proofs) -> Result<Brep, String> {
+    blended_as(b, e, cut, (proofs, EndStyle::AsBefore, WallFoot::Stop)).map(|(body, _)| body)
+}
+
+/// The same under an end style, with the ends it says it stopped at though the opening widens there.
+pub(crate) fn blended_as(
+    b: &Brep,
+    e: EdgeId,
+    (size, flat): Cut,
+    (proofs, ends, wall_foot): (Proofs, EndStyle, WallFoot),
+) -> Result<(Brep, usize), String> {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -102,17 +112,22 @@ fn blended(b: &Brep, e: EdgeId, (size, flat): Cut, proofs: Proofs) -> Result<Bre
             Section::Circle
         },
     };
-    let done = blend_with(b, &[ask], &BlendOptions::default(), &mut cx)
-        .map_err(|e| e.to_string())?
-        .done
-        .body;
+    let opts = BlendOptions {
+        ends,
+        wall_foot,
+        ..BlendOptions::default()
+    };
+    let made = blend_with(b, &[ask], &opts, &mut cx).map_err(|e| e.to_string())?;
+    let stopped = |w: &&Warning| matches!(w.kind, WarningKind::BlendStoppedAtEnd { .. });
+    let said = made.done.report.warnings.iter().filter(stopped).count();
+    let done = made.done.body;
     let checked = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
     assert_eq!(checked.class, Class::Solid, "{checked:?}");
     assert!(checked.is_clean(), "{checked:?}");
-    Ok(done)
+    Ok((done, said))
 }
 
-fn volume_of(b: &Brep) -> f64 {
+pub(crate) fn volume_of(b: &Brep) -> f64 {
     let accuracy = RelAccuracy::new(1e-11).unwrap();
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     volume(b, accuracy, &mut scratch, &mut Budget::unlimited(), &stop)
@@ -121,7 +136,7 @@ fn volume_of(b: &Brep) -> f64 {
 }
 
 /// How deep the blend reaches down its wall, whose normal is `n`.
-fn depth(n: Vec3, (size, flat): Cut) -> f64 {
+pub(crate) fn depth(n: Vec3, (size, flat): Cut) -> f64 {
     if flat {
         size * fmath::hypot(n.x, n.y)
     } else {
@@ -161,16 +176,21 @@ fn clipped(poly: &[Point2], h: Vec2, at: f64) -> Vec<Point2> {
 
 /// What the two blends take off the block: the integral of the slices they open.
 fn taken(e: [Vec3; 3], cuts: [Cut; 2]) -> f64 {
+    taken_by(e, cuts, None)
+}
+
+/// The same; with `first`, one of the two, a chamfer, made before the other, which stops on its plane.
+pub(crate) fn taken_by(e: [Vec3; 3], cuts: [Cut; 2], first: Option<usize>) -> f64 {
     let level = |n: Vec3| Vec2::new(n.x, n.y) * (1.0 / fmath::hypot(n.x, n.y));
-    let open = |d: f64, cuts: [Cut; 2]| {
+    let within = |at: [f64; 2]| {
         let mut poly = vec![
             Point2::new(-W, -W),
             Point2::new(W, -W),
             Point2::new(W, W),
             Point2::new(-W, W),
         ];
-        for (n, cut) in [e[0], e[1]].into_iter().zip(cuts) {
-            poly = clipped(&poly, level(n), front(n, cut, d));
+        for (n, at) in [e[0], e[1]].into_iter().zip(at) {
+            poly = clipped(&poly, level(n), at);
         }
         let twice: f64 = (0..poly.len())
             .map(|i| {
@@ -179,6 +199,20 @@ fn taken(e: [Vec3; 3], cuts: [Cut; 2]) -> f64 {
             })
             .sum();
         0.5 * twice
+    };
+    let open = |d: f64, cuts: [Cut; 2]| {
+        let at = [0, 1].map(|i| front(e[i], cuts[i], d));
+        let Some(i) = first.filter(|&i| cuts[i].0 > 0.0 && d > depth(e[i], cuts[i])) else {
+            return within(at);
+        };
+        // below the first one's foot the second takes only what lies in front of its plane
+        let (n, (size, _)) = (e[i], cuts[i]);
+        let (tilt, deep) = (n.z / fmath::hypot(n.x, n.y), depth(n, cuts[i]));
+        let plane = -size + (deep * tilt + size) * d / deep;
+        let other = 1 - i;
+        let wall = d * e[other].z / fmath::hypot(e[other].x, e[other].y);
+        let of = |a: f64, b: f64| within(if i == 0 { [a, b] } else { [b, a] });
+        of(at[i], wall) + of(plane.max(at[i]), at[other]) - of(plane.max(at[i]), wall)
     };
     let gained = |d: f64| open(d, cuts) - open(d, [(0.0, true); 2]);
     let mut at = [0.0, depth(e[0], cuts[0]), depth(e[1], cuts[1])];
@@ -253,7 +287,7 @@ fn table(leans: &[[f64; 3]], pairs: &[[Cut; 2]], proofs: Proofs) {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-const LEANS: [[f64; 3]; 7] = [
+pub(crate) const LEANS: [[f64; 3]; 7] = [
     [0.0, 0.0, 9.0],
     [8.0, 0.0, 0.0],
     [-8.0, 0.0, 0.0],

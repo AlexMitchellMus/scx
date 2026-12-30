@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The path of a ball that rolls between two walls about parallel axes, where at least one
-//! wall is a cone.
+//! wall is a cone or the radius varies with height.
 //!
 //! Everything is in the seat's coordinates: the origin on side A's axis, `x` towards side B's,
 //! `z` along both. A wall's radius at the height `h` is `R - t h`, with `t` the wall's fall. A
@@ -17,6 +17,7 @@
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
+use scx_surface::blend::Law;
 
 /// How often a bracket is narrowed: past an `f64`'s 53 bits a halving changes nothing.
 const HALVINGS: usize = 64;
@@ -61,7 +62,9 @@ pub(super) enum Run {
 
 /// The path of the ball of radius `size` between two walls `apart` from axis to axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Track {
+pub(super) struct Track<'a> {
+    /// On two cylinders the size may vary. Then `size` bounds it on the overlap.
+    pub(super) law: Option<&'a Law>,
     pub(super) flanks: [Flank; 2],
     pub(super) apart: f64,
     pub(super) size: f64,
@@ -76,6 +79,8 @@ pub(super) struct Station {
     pub(super) along: Vec3,
     /// The contacts with side A and side B.
     pub(super) feet: [Vec3; 2],
+    /// The circle through the contacts, displaced from the ball centre for a varying ball.
+    circle: Vec3,
     size: f64,
     /// The unit direction from the centre to the arc's middle, and the one square to it in the
     /// arc's plane, towards the contact with A.
@@ -92,7 +97,7 @@ impl Station {
     /// The point of the arc at `s`: `1` is the contact with A, `-1` the one with B.
     pub(super) fn on_arc(&self, s: f64) -> Vec3 {
         let turn = self.half * s;
-        self.centre
+        self.circle
             + self.mid * (self.size * fmath::cos(turn))
             + self.side * (self.size * fmath::sin(turn))
     }
@@ -148,7 +153,7 @@ pub(super) struct Crossing {
     pub(super) z: f64,
 }
 
-impl Track {
+impl Track<'_> {
     /// The distances of the centre from the two axes at the height `h`.
     fn reaches(&self, h: f64) -> [f64; 2] {
         self.flanks.map(|f| f.at(h) + self.size / f.lean()[0])
@@ -204,6 +209,41 @@ impl Track {
 
     /// The ball at `p` of `run`, `None` where no ball touches both walls.
     pub(super) fn station(&self, run: Run, p: f64) -> Option<Station> {
+        if let Some(law) = self.law {
+            let Run::Half { behind } = run else {
+                return None;
+            };
+            let size = positive(law.at(p))?;
+            let fixed = Track {
+                size,
+                law: None,
+                ..*self
+            };
+            let mut station = fixed.fixed_station(Run::Half { behind }, p)?;
+            let [a, b] = self.flanks;
+            let rate = law.rate(p);
+            let dx = (a.radius - b.radius) * rate / self.apart;
+            let c = station.centre;
+            let dy = ((a.radius + size) * rate - c.x * dx) / c.y;
+            let d = Vec3::new(dx, dy, 1.0);
+            // (P - C) dot C' = -r r'. Both feet already lie in this plane. The arc
+            // between them is about the projection of C onto it, not about C.
+            let q = c - d * (size * rate / d.dot(d));
+            let [a, b] = station.feet.map(|f| f - q);
+            let (mid, side) = (a + b, a - b);
+            station.along = d;
+            station.circle = q;
+            station.size = a.length();
+            station.mid = mid * (1.0 / positive(mid.length())?);
+            station.side = side * (1.0 / positive(side.length())?);
+            station.half = fmath::atan2(side.length(), mid.length());
+            return Some(station);
+        }
+        self.fixed_station(run, p)
+    }
+
+    /// The two offset circles for one fixed ball radius.
+    fn fixed_station(&self, run: Run, p: f64) -> Option<Station> {
         let h = match run {
             Run::Half { .. } => p,
             Run::Over => self.saddle() - p * p,
@@ -249,6 +289,7 @@ impl Track {
         positive(m)?;
         Some(Station {
             centre,
+            circle: centre,
             along,
             feet: [centre + to_a * self.size, centre + to_b * self.size],
             size: self.size,
@@ -271,6 +312,9 @@ impl Track {
         if s.abs() == 1.0 {
             let i = usize::from(s < 0.0);
             return Some(param(z + self.size * self.sine(i)));
+        }
+        if let Some(law) = self.law {
+            return super::height::at_level(above, z, law.at(z));
         }
         let least = self.sine(0).min(self.sine(1));
         let [from, to] = self.balls();
@@ -595,12 +639,13 @@ mod tests {
     use super::{Flank, Run, Track};
 
     /// Walls of radius 25 at the plate that taper to 10 over a height of 30, 60 apart.
-    fn tapered(size: f64) -> Track {
+    fn tapered(size: f64) -> Track<'static> {
         let flank = Flank {
             radius: 25.0,
             fall: 0.5,
         };
         Track {
+            law: None,
             flanks: [flank; 2],
             apart: 60.0,
             size,
@@ -621,6 +666,7 @@ mod tests {
     #[test]
     fn a_station_touches_both_walls() {
         let t = Track {
+            law: None,
             flanks: [
                 Flank {
                     radius: 22.0,
@@ -670,6 +716,7 @@ mod tests {
             fall: 0.2,
         };
         let t = Track {
+            law: None,
             flanks: [flank; 2],
             apart: 40.0,
             size: 8.0,

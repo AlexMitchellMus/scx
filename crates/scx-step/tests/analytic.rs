@@ -4090,6 +4090,274 @@ fn a_cut_spline_ellipsoid_with_its_seam_as_a_bound_of_its_own_is_the_large_side(
     }
 }
 
+/// The volume of [`bored_egg`], worked out without a kernel (30 digits, two ways): `800 pi` less the
+/// hole, over the hole's disc `10 sqrt(1 - y^2 / 100 - z^2 / 36) - 5`.
+const BORED_EGG: f64 = 2_452.850_302_994_322;
+
+/// An egg of half axes 10, 10 and 6 on one closed spline, its poles on z and its seam `turn` degrees
+/// round from x; with `other`, a slit along another of its meridians ([`egg_slit`]) as one more
+/// bound of its face.
+fn egg(turn: f64, round_v: bool, other: Option<(f64, [f64; 2])>) -> Exchange {
+    let (s, c) = fmath::sin_cos(turn.to_radians());
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+    let ball = Surface::Sphere(Sphere::new(f, Length::from_mm(10.0), Sense::Forward).unwrap());
+    let n = ball
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
+        .unwrap();
+    let n = if round_v { n.swapped() } else { n };
+    let mut w = W::default();
+    let surface = moved_rational(&mut w, &n, |_, _, [x, y, z]| [x, y, 0.6 * z]);
+    let poles = [-90.0, 90.0].map(|t| egg_corner(&mut w, turn, t));
+    let mut bounds = vec![egg_slit(&mut w, turn, poles, true)];
+    if let Some((at, ends)) = other {
+        let ends = ends.map(|t| egg_corner(&mut w, at, t));
+        bounds.push(egg_slit(&mut w, at, ends, false));
+    }
+    // The exchanged net's normal is turned.
+    let face = w.face(&bounds, surface, !round_v);
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file(&[solid])
+}
+
+/// A vertex on [`egg`]'s meridian `at` degrees round from x, `up` degrees up from the equator; a
+/// pole is at 90 or -90.
+fn egg_corner(w: &mut W, at: f64, up: f64) -> u64 {
+    let (s, c) = fmath::sin_cos(at.to_radians());
+    let (z, r) = fmath::sin_cos(up.to_radians());
+    w.vertex([10.0 * r * c, 10.0 * r * s, 6.0 * z])
+}
+
+/// A bound out along [`egg`]'s meridian `at` degrees round from x and back, from its corner `a` up
+/// to its corner `b`.
+fn egg_slit(w: &mut W, at: f64, [a, b]: [u64; 2], outer: bool) -> u64 {
+    let (s, c) = fmath::sin_cos(at.to_radians());
+    let ax = w.axis([0.0; 3], [s, -c, 0.0], [c, s, 0.0]);
+    let k = w.add(format!("ELLIPSE('',#{ax},10.,6.)"));
+    let e = w.add(format!("EDGE_CURVE('',#{a},#{b},#{k},.T.)"));
+    let (out, back) = (w.oe(e, true), w.oe(e, false));
+    w.bound(&[out, back], outer, true)
+}
+
+/// [`egg`] with a blind hole of radius 2 along x, 5 deep, as this crate writes it. The hole's rim
+/// lies in no plane and goes round no pole.
+fn bored_egg(turn: f64, round_v: bool) -> String {
+    let egg = built(&egg(turn, round_v, None));
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let at = Frame::new(Point3::new(5.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let [r, h] = [2.0, 10.0].map(Length::from_mm);
+    let bore = scx_make::cylinder(&at, r, h, &mut cx).unwrap().body;
+    let cut = scx_boolean::boolean(&egg.body, &bore, scx_boolean::BooleanOp::Subtract, &mut cx);
+    let body = &cut.unwrap().body;
+    let file = scx_step::write::write_bodies(
+        "part",
+        &[scx_step::write::Body::new("egg", body)],
+        &scx_step::write::WriteOptions::default(),
+        &mut cx,
+    );
+    file.unwrap().into_parts().0.text
+}
+
+/// `text` ([`bored_egg`]'s) with the egg's rim marked as the face's outer bound and its seam not,
+/// and with more slits, up a meridian so many degrees round from x and with a vertex at each of
+/// some heights, in degrees up from the equator: a bound from each to the next. They are beside the
+/// seam, or in its place.
+fn rim_marked_outer(text: &str, more: Option<(f64, &[f64], bool)>) -> Exchange {
+    let Some((at, heights, beside)) = more else {
+        return rim_marked_outer_beside(text, None);
+    };
+    let bounds = |w: &mut W| {
+        let corners: Vec<u64> = heights.iter().map(|&t| egg_corner(w, at, t)).collect();
+        let ends = corners.windows(2);
+        ends.map(|ends| egg_slit(w, at, [ends[0], ends[1]], false))
+            .collect()
+    };
+    rim_marked_outer_beside(text, Some((&bounds, beside)))
+}
+
+/// The bounds a test adds to a file.
+type Bounds<'a> = &'a dyn Fn(&mut W) -> Vec<u64>;
+
+/// [`rim_marked_outer`] with the bounds the first of `more` writes, beside the seam or in its place.
+fn rim_marked_outer_beside(text: &str, more: Option<(Bounds<'_>, bool)>) -> Exchange {
+    let record = |id: &str| -> &str {
+        let from = text.find(&format!("\n{id}=")).unwrap() + 1;
+        text[from..].split_once(';').unwrap().0
+    };
+    let ids = |s: &str| -> Vec<String> {
+        s.split('#')
+            .skip(1)
+            .map(|r| {
+                format!(
+                    "#{}",
+                    r.split(|c: char| !c.is_ascii_digit()).next().unwrap()
+                )
+            })
+            .collect()
+    };
+    // The one bound no face has as its outer one is the rim on the egg.
+    let marked: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("=FACE_BOUND("))
+        .collect();
+    let [rim] = marked[..] else {
+        panic!("{marked:?}");
+    };
+    let rim = rim.split_once('=').unwrap().0;
+    let is_egg = |l: &&str| l.contains("=ADVANCED_FACE(") && ids(l).contains(&rim.to_string());
+    let face = text.lines().find(is_egg).unwrap();
+    let seam = ids(face)
+        .into_iter()
+        .find(|b| record(b).contains("=FACE_OUTER_BOUND("))
+        .unwrap();
+    let mut data = text.to_string();
+    for (id, from, to) in [
+        (rim, "=FACE_BOUND(", "=FACE_OUTER_BOUND("),
+        (&seam, "=FACE_OUTER_BOUND(", "=FACE_BOUND("),
+    ] {
+        let was = record(id);
+        data = data.replace(was, &was.replace(from, to));
+    }
+    if let Some((more, beside)) = more {
+        let mut w = W {
+            n: 900_000,
+            ..W::default()
+        };
+        let mut bounds = String::new();
+        for bound in more(&mut w) {
+            let _ = write!(bounds, "#{bound},");
+        }
+        if beside {
+            let _ = write!(bounds, "{seam},");
+        }
+        data = data.replace(face, &face.replace(&format!("{seam},"), &bounds));
+        let end = data.rfind("ENDSEC;").unwrap();
+        data.insert_str(end, &w.s);
+    }
+    parse(&data).unwrap().exchange
+}
+
+/// The one body of `ex` is [`bored_egg`]'s: the egg, the hole's wall and its floor, clean under the
+/// full check, its volume [`BORED_EGG`]. Returns the slits left out, by their number of edges.
+#[track_caller]
+fn is_the_bored_egg(what: &str, ex: &Exchange) -> Vec<usize> {
+    let s = try_built(ex).unwrap_or_else(|e| panic!("{what}: {e} ({})", e.name()));
+    assert!(s.findings.list.is_empty(), "{what}: {:?}", s.findings.list);
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let full = scx_check::check(&s.body, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(full.is_clean(), "{what}: {full:?}");
+    assert_eq!(s.body.faces().len(), 3, "{what}");
+    let v = vol(&s);
+    assert!((v - BORED_EGG).abs() <= 1e-6 * BORED_EGG, "{what}: {v}");
+    let left_out = |n: &Note| match n {
+        Note::SlitDropped { edges, .. } => Some(*edges),
+        _ => None,
+    };
+    s.notes.iter().filter_map(left_out).collect()
+}
+
+/// An egg's hole is a hole in it where the file marks the hole's rim as the outer bound and the
+/// egg's own seam as another: near the seam, a quarter turn from it and opposite, and whichever
+/// parameter goes round.
+#[test]
+fn a_hole_in_a_closed_spline_marked_as_its_outer_bound_is_a_hole() {
+    for (turn, round_v) in [(30.0, false), (90.0, true), (180.0, false), (180.0, true)] {
+        let what = format!("seam at {turn}, round v {round_v}");
+        let ex = rim_marked_outer(&bored_egg(turn, round_v), None);
+        assert!(is_the_bored_egg(&what, &ex).is_empty(), "{what}");
+    }
+}
+
+/// A slit that is not the seam says nothing of the egg and is left out, beside the seam and where
+/// the file gives none: part of the way along another meridian, and up to a pole. Before, it stayed
+/// in the face, or the body was refused, or without the seam the egg was read as the hole's plug.
+#[test]
+fn a_slit_that_is_not_a_closed_splines_seam_is_left_out() {
+    for (turn, round_v) in [(90.0, false), (180.0, true)] {
+        let text = bored_egg(turn, round_v);
+        for ends in [[-20.0, 30.0], [10.0, 90.0]] {
+            for seam in [true, false] {
+                let what = format!("seam at {turn}, round v {round_v}, {ends:?}, given {seam}");
+                let ex = rim_marked_outer(&text, Some((turn + 40.0, &ends, seam)));
+                assert_eq!(is_the_bored_egg(&what, &ex), [1], "{what}");
+            }
+            // The whole egg, bounded by its seam alone.
+            let s = built(&egg(turn, round_v, Some((turn + 40.0, ends))));
+            assert_eq!(s.body.faces().len(), 1);
+            near(vol(&s), 800.0 * PI);
+        }
+    }
+}
+
+/// So are slits that go the other way, along a circle round the poles: beside the seam and, where
+/// the file gives none, across the line the spline starts at; and two that share a vertex, one each
+/// way.
+#[test]
+fn slits_both_ways_round_a_closed_spline_are_left_out() {
+    for (turn, round_v) in [(90.0, false), (180.0, true)] {
+        let text = bored_egg(turn, round_v);
+        let round = |w: &mut W, up: f64, ends: [(f64, u64); 2]| {
+            let (z, r) = fmath::sin_cos(f64::to_radians(up));
+            let (s, c) = fmath::sin_cos(f64::to_radians(ends[0].0));
+            let k = w.circle([0.0, 0.0, 6.0 * z], [0.0, 0.0, 1.0], [c, s, 0.0], 10.0 * r);
+            let [a, b] = ends.map(|(_, v)| v);
+            let e = w.add(format!("EDGE_CURVE('',#{a},#{b},#{k},.T.)"));
+            let (out, back) = (w.oe(e, true), w.oe(e, false));
+            w.bound(&[out, back], false, true)
+        };
+        let beside = |w: &mut W| {
+            let ends = [turn + 20.0, turn + 50.0].map(|at| (at, egg_corner(w, at, 40.0)));
+            vec![round(w, 40.0, ends)]
+        };
+        let across = |w: &mut W| {
+            let ends = [turn - 20.0, turn + 20.0].map(|at| (at, egg_corner(w, at, 40.0)));
+            vec![round(w, 40.0, ends)]
+        };
+        let both_ways = |w: &mut W| {
+            let [a, b] = [turn + 20.0, turn + 50.0].map(|at| (at, egg_corner(w, at, 40.0)));
+            let up = egg_corner(w, turn + 50.0, 60.0);
+            vec![
+                round(w, 40.0, [a, b]),
+                egg_slit(w, turn + 50.0, [b.1, up], false),
+            ]
+        };
+        for (what, bounds, seam, gone) in [
+            ("beside", &beside as Bounds<'_>, true, 1),
+            ("beside, no seam", &beside, false, 1),
+            ("across", &across, false, 1),
+            ("both ways", &both_ways, true, 2),
+            ("both ways, no seam", &both_ways, false, 2),
+        ] {
+            let what = format!("{what}, seam at {turn}, round v {round_v}");
+            let ex = rim_marked_outer_beside(&text, Some((bounds, seam)));
+            let out = is_the_bored_egg(&what, &ex);
+            assert_eq!(out.iter().sum::<usize>(), gone, "{what}: {out:?}");
+        }
+    }
+}
+
+/// The egg's seam written as two bounds that meet at a vertex, each up to one pole, is not taken
+/// for two slits and left out. Such a file is refused today for the vertex its two loops share;
+/// read, it has to be the egg with nothing left out.
+#[test]
+fn a_closed_splines_seam_in_two_bounds_is_not_left_out() {
+    for (turn, round_v) in [(90.0, false), (180.0, true)] {
+        let what = format!("seam at {turn}, round v {round_v}");
+        let pieces = [-90.0, 10.0, 90.0];
+        let ex = rim_marked_outer(&bored_egg(turn, round_v), Some((turn, &pieces, false)));
+        match try_built(&ex) {
+            Err(e) => assert_eq!(e.name(), "vertex_on_two_loops", "{what}: {e}"),
+            Ok(_) => assert!(is_the_bored_egg(&what, &ex).is_empty(), "{what}"),
+        }
+    }
+}
+
 /// A patch of the elliptic tube of [`stretched_rational`] (semi-axes 7.5 along x and 5 along
 /// y about (1, 2)), written as its exact rational B-spline over the angles `0..turn` (a turn
 /// for the closed tube, half a turn for an open half), between the angles `t0` and `t1` and

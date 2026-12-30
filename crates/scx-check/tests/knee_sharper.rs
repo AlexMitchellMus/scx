@@ -157,7 +157,8 @@ fn drafted_between(
             .unwrap()
     });
     let pts = edge.points().iter().map(|p| [p[0], p[1], 0.0]).collect();
-    let curve = NurbsCurve::new(edge.knot_vector().clone(), pts, None);
+    let weights = edge.weights().map(<[f64]>::to_vec);
+    let curve = NurbsCurve::new(edge.knot_vector().clone(), pts, weights);
     let mut g = EdgeGeom::new(
         EdgeShape::Curve {
             curve: Curve::Nurbs(Arc::new(curve.unwrap())),
@@ -330,5 +331,50 @@ fn a_draft_s_knees_pass_where_the_check_passes_them() {
             matches!(x, Finding::CurveShape { edge, .. } | Finding::TrimShape { edge, .. } if *edge == id)
         });
         assert_eq!(sharp, !want, "{half} {acc}: {:?}", f.list);
+    }
+}
+
+/// The crossing drawn as an exact conic, a rational quadratic, turning at the origin at half the
+/// resolution (#743). That turn is the crossing's own and stays a true knee, for the edge and for
+/// its trim on the plane, whatever the resolution says of a drawn profile. Known to no better than
+/// an eighth of its radius it is a fault.
+#[test]
+fn a_conic_below_the_resolution_at_a_true_knee_is_passed_over() {
+    let (s, half) = (5e-6, 0.002);
+    let top = half * half / (2.0 * s);
+    let two = || KnotVector::new(2, vec![-half, -half, -half, half, half, half]).unwrap();
+    let sag = bernstein(&[0.0, 0.0, 0.5 / s], 2, -half, half);
+    let xs = [-half, 0.0, half];
+    let conic = || {
+        let points = xs.iter().zip(&sag).map(|(&x, &y)| [x, y]).collect();
+        NurbsCurve::new(two(), points, Some(vec![1.0; 3])).unwrap()
+    };
+    let bent = || {
+        let (lo, hi) = (-top, 2.0 * top);
+        let net = xs
+            .iter()
+            .zip(&sag)
+            .flat_map(|(&x, &h)| [[x, lo, lo - h], [x, hi, hi - h]])
+            .collect();
+        let across = KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
+        let net = NurbsSurface::new(two(), across, Net::new(3, 2, net).unwrap(), None).unwrap();
+        let arch = xs.iter().zip(&sag).map(|(&x, &h)| [x, top, top - h]);
+        let arch = NurbsCurve::new(two(), arch.collect(), None).unwrap();
+        (net, arch, [1.0, 0.0])
+    };
+    for (acc, passes) in [(1e-7, true), (1e-6, false)] {
+        let (body, id) = between(bent(), [half, top], &conic(), [conic(), conic()], acc);
+        let doc = Document::with_resolution(body.resolution());
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::default(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let f = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
+        let sharp = f.list.iter().any(|x| {
+            matches!(x, Finding::CurveShape { edge, .. } | Finding::TrimShape { edge, .. } if *edge == id)
+        });
+        assert_eq!(sharp, !passes, "{acc}: {:?}", f.list);
+        assert_eq!(
+            f.knees.iter().any(|k| k.edge == id && k.face.is_none()),
+            passes
+        );
     }
 }

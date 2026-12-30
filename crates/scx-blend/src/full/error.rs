@@ -85,7 +85,9 @@ pub enum FullError {
     },
     /// The ball leaves a wall before it touches the middle face: the wall ends too near it.
     TooShort {
-        /// The wall.
+        /// The wall. Of a wall split into panels, one whose edge ends it too soon: where several do
+        /// within a hundredth of the resolution of each other, the wider first, and `reaches` is
+        /// the joined wall's limit, not promised to be this panel's own.
         face: FaceId,
         /// How much wall there is from the middle face on, or how much the other rounds asked
         /// leave of it, at its shortest.
@@ -112,12 +114,12 @@ pub enum FullError {
         /// The face.
         face: FaceId,
     },
-    /// Several faces outside the supported case of a split wall.
+    /// Several faces outside the supported cases of a split wall or middle.
     SeveralFaces {
         /// The first face past the one read.
         face: FaceId,
     },
-    /// The contacts of a split wall could not be followed.
+    /// The contacts of a full round could not be followed.
     Trace(crate::full_trace::Failure),
     /// A curve's extent was not read.
     Curve(CurveError),
@@ -266,9 +268,12 @@ impl fmt::Display for FullError {
                 write!(f, "this curved face does not admit a full round")
             }
             Self::SeveralFaces { .. } => {
-                write!(f, "these faces do not form a supported split wall")
+                write!(
+                    f,
+                    "these faces do not form a supported split wall or middle"
+                )
             }
-            Self::Trace(e) => write!(f, "the split wall could not be traced: {e}"),
+            Self::Trace(e) => write!(f, "the full round could not be traced: {e}"),
             Self::Curve(e) => write!(f, "an edge's extent is not read: {e}"),
             Self::Blend(e) => write!(f, "the middle face's edges are not rounded: {e}"),
             Self::NotPlaced => write!(f, "a face made is of none of the edges asked"),

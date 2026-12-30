@@ -501,6 +501,127 @@ fn a_face_goes_where_its_merged_pieces_went() {
     assert!(c.faces.kept(f).is_empty());
 }
 
+/// An operand's face goes to every new face made of it, alone or with another operand's, then to
+/// each face of the body that took in a piece of it. Not to the face it was only found lying on,
+/// and not by its number alone: another operand's face, the body's own and an edge of that number
+/// are not it.
+#[test]
+fn an_operands_face_goes_where_its_pieces_went() {
+    let (s, _) = edit_of(3);
+    let own = [s.faces[0], s.faces[1], s.faces[2]];
+    let [body, tool, other] = [0, 1, 2].map(Operand::from_raw);
+    let face = |n: u32| FaceId::from_raw(n);
+    let of = |operand, n| Origin::Operand(operand, Entity::Face(face(n)));
+    let mut d = s.draft;
+    let mut made = |from: &[Origin]| {
+        let record = FaceRecord::new(plane(0.0), [s.shell, s.shell], Vec::new());
+        let f = d.add_face(record).unwrap();
+        for &o in from {
+            d.derive(f, o).unwrap();
+        }
+        f
+    };
+    let whole = made(&[of(tool, 10)]);
+    let shared = made(&[of(tool, 11), of(other, 11)]);
+    // 12 in three pieces and 13 in two: the last of 12 and both of 13 go into the body's faces
+    let pieces = [(); 2].map(|()| made(&[of(tool, 12)]));
+    let gone = [12, 13, 13].map(|n| made(&[of(tool, n)]));
+    let named = made(&[of(body, 10)]);
+    let cut = made(&[Origin::Face(own[0])]);
+    // made of the tool's edge 15, so not of its face 15
+    made(&[Origin::Operand(tool, Entity::Edge(EdgeId::from_raw(15)))]);
+    for (piece, into) in gone.into_iter().zip([own[0], own[2], own[1]]) {
+        d.merge_face(piece, into).unwrap();
+    }
+    d.coincident(tool, face(14), own[0]).unwrap();
+    let (_, c) = done(d);
+    let went = |operand, f: FaceId| c.faces.from_operand(operand, f).collect::<Vec<_>>();
+    assert_eq!(went(tool, face(10)), [whole]);
+    assert_eq!(went(tool, face(11)), [shared]);
+    assert_eq!(went(other, face(11)), [shared]);
+    assert_eq!(went(tool, face(12)), [pieces[0], pieces[1], own[0]]);
+    assert_eq!(went(tool, face(13)), [own[1], own[2]]);
+    assert_eq!(c.faces.coincident.len(), 1);
+    for (operand, f) in [(tool, 14), (tool, 15), (other, 10), (other, 12)] {
+        assert_eq!(went(operand, face(f)), [], "face {f} of {operand:?}");
+    }
+    // the operand numbered 0 is one like the others; the body's own ids are for `kept`
+    assert_eq!(went(body, face(10)), [named]);
+    assert_eq!(went(body, own[0]), []);
+    assert_eq!(c.faces.kept(own[0]), [own[0], cut]);
+    // each kind goes by its own list
+    let mut edges = c.edges.from_operand(tool, EdgeId::from_raw(10));
+    assert_eq!(edges.next(), None);
+}
+
+/// A new face that took in a piece of the operand's face it is a piece of itself is one answer, not
+/// a new entity and a survivor: what a new face takes in joins its own origins, in one edit and in
+/// two joined. So with pieces that reach one face by several ways, and with a face of the body that
+/// took one in and then went into a new face.
+#[test]
+fn a_face_that_took_in_its_own_operand_s_piece_is_one_answer() {
+    fn made(d: &mut Draft, shell: ShellId, n: u32) -> FaceId {
+        let record = FaceRecord::new(plane(0.0), [shell, shell], Vec::new());
+        let f = d.add_face(record).unwrap();
+        let of = Entity::Face(FaceId::from_raw(n));
+        d.derive(f, Origin::Operand(Operand::from_raw(1), of))
+            .unwrap();
+        f
+    }
+    fn went(c: &Changes, n: u32) -> Vec<FaceId> {
+        let answers = c
+            .faces
+            .from_operand(Operand::from_raw(1), FaceId::from_raw(n));
+        answers.collect()
+    }
+    let (s, _) = edit_of(3);
+    let (own, shell, mut d) = (s.faces, s.shell, s.draft);
+    // 10 in two pieces, one into the other, which takes in 11 too
+    let new = made(&mut d, shell, 10);
+    for n in [10, 11] {
+        let piece = made(&mut d, shell, n);
+        d.merge_face(piece, new).unwrap();
+    }
+    // 12 in two pieces into one face of the body, one of them by way of a new face of 13
+    let way = made(&mut d, shell, 13);
+    for into in [way, own[0]] {
+        let piece = made(&mut d, shell, 12);
+        d.merge_face(piece, into).unwrap();
+    }
+    d.merge_face(way, own[0]).unwrap();
+    // 14 into the new face, and into a face of the body that then goes there as well
+    for into in [new, own[1]] {
+        let piece = made(&mut d, shell, 14);
+        d.merge_face(piece, into).unwrap();
+    }
+    d.merge_face(own[1], new).unwrap();
+    let (body, first) = done(d);
+    for n in [10, 11, 14] {
+        assert_eq!(went(&first, n), [new], "face {n}");
+    }
+    for n in [12, 13] {
+        assert_eq!(went(&first, n), [own[0]], "face {n}");
+    }
+
+    // The next edit started with `new`, so there it is a survivor. Joined, it is a new face again.
+    let mut d = body.edit();
+    let second = made(&mut d, shell, 10);
+    for (n, into) in [(10, new), (12, own[0]), (15, new)] {
+        let piece = made(&mut d, shell, n);
+        d.merge_face(piece, into).unwrap();
+    }
+    let (after, next) = done(d);
+    assert_eq!(went(&next, 10), [second, new]);
+    let both = first.then(next, &after, |k| k);
+    assert_eq!(went(&both, 10), [new, second]);
+    for n in [11, 14, 15] {
+        assert_eq!(went(&both, n), [new], "face {n}");
+    }
+    for n in [12, 13] {
+        assert_eq!(went(&both, n), [own[0]], "face {n}");
+    }
+}
+
 #[test]
 fn derive_refuses_what_it_cannot_name() {
     let (mut s, _) = edit_of(1);

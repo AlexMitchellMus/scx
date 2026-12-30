@@ -24,6 +24,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{cos, sin};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::parse;
+use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{Built, Note, ReadOptions, build_body, read};
 
 const HEIGHT: f64 = 3.0;
@@ -33,8 +34,8 @@ const HEIGHT: f64 = 3.0;
 enum Basis {
     /// Radius 2 about the origin.
     Circle,
-    /// Half axes 3 and 1.5.
-    Ellipse,
+    /// Half axes in millimetres.
+    Ellipse(f64, f64),
     /// Four quadratic arcs, each from the middle of a side of the square of side 4 to the
     /// next's round the corner between them, from (2, 0) on, one unit of parameter each.
     Spline,
@@ -45,7 +46,7 @@ impl Basis {
     fn at(self, t: f64) -> [f64; 2] {
         match self {
             Self::Circle => [2.0 * cos(t), 2.0 * sin(t)],
-            Self::Ellipse => [3.0 * cos(t), 1.5 * sin(t)],
+            Self::Ellipse(a, b) => [a * cos(t), b * sin(t)],
             Self::Spline => {
                 let t = t.rem_euclid(4.0);
                 let k = t.floor();
@@ -65,7 +66,7 @@ impl Basis {
     fn cut_off(self, from: f64, to: f64) -> f64 {
         match self {
             Self::Circle => 2.0 * (to - from - sin(to - from)),
-            Self::Ellipse => 2.25 * (to - from - sin(to - from)),
+            Self::Ellipse(a, b) => 0.5 * a * b * (to - from - sin(to - from)),
             // A quadratic arc cuts two thirds of its control triangle (area 2) off; the rest is
             // the polygon of the whole arcs' ends.
             Self::Spline => {
@@ -238,13 +239,9 @@ impl File {
                 let a = self.level(z);
                 self.put(&format!("CIRCLE('',#{a},{:?})", 2.0 * size))
             }
-            Basis::Ellipse => {
+            Basis::Ellipse(x, y) => {
                 let a = self.level(z);
-                self.put(&format!(
-                    "ELLIPSE('',#{a},{:?},{:?})",
-                    3.0 * size,
-                    1.5 * size
-                ))
+                self.put(&format!("ELLIPSE('',#{a},{:?},{:?})", x * size, y * size))
             }
             Basis::Spline => {
                 let round = [
@@ -495,7 +492,7 @@ fn prism(w: &Written) -> (String, [u64; 2]) {
 }
 
 /// The one body of the file, built.
-fn built(text: &str) -> Result<Built, String> {
+fn checked(text: &str) -> Result<(Built, scx_check::Findings), String> {
     let ex = parse(text).unwrap().exchange;
     let opts = ReadOptions::default();
     let r = read(&ex, &opts).unwrap();
@@ -507,10 +504,92 @@ fn built(text: &str) -> Result<Built, String> {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let b = build_body(&ex, &r.bodies[0], &opts, &mut cx).map_err(|e| e.to_string())?;
     let full = scx_check::check(&b.body, &mut cx, Scope::Full).unwrap();
+    Ok((b, full))
+}
+
+fn built(text: &str) -> Result<Built, String> {
+    let (b, full) = checked(text)?;
     if full.is_clean() && full.class == Class::Solid {
         Ok(b)
     } else {
         Err(format!("{full:?}"))
+    }
+}
+
+// #743: exercise the analytic representation through the reader. A clean
+// file alone would also pass if the full check ignored ellipses entirely.
+#[test]
+fn ellipse_radius_is_checked_on_the_imported_arc() {
+    for (minor, arc, below) in [
+        (0.95, [0., PI], false),
+        (0.02, [0., PI], true),
+        (0.02, [0.2, 2.9], false),
+    ] {
+        let w = Written {
+            basis: Basis::Ellipse(100., minor),
+            arc,
+            sense: true,
+            same: true,
+            ends: Ends::Parameters,
+            around: Around::Nothing,
+            degrees: false,
+        };
+        let (file, ids) = prism(&w);
+        let (b, full) = checked(&file).unwrap();
+        assert_eq!(full.class, Class::Solid);
+        assert!(off(&w, ids, &b).is_none());
+        for id in ids {
+            let &(_, edge) = b.edges.iter().find(|(i, _)| *i == id).unwrap();
+            assert!(matches!(
+                b.body.edge(edge).unwrap().shape(),
+                EdgeShape::Curve {
+                    curve: scx_curve::Curve::Ellipse(_),
+                    ..
+                }
+            ));
+            assert_eq!(
+                full.list
+                    .iter()
+                    .any(|f| matches!(f, scx_check::Finding::CurveShape {
+                        edge: e, test: scx_curve::ShapeTest::Radius, ..
+                    } if *e == edge)),
+                below,
+                "{full:?}"
+            );
+        }
+        if !below {
+            assert!(full.is_clean(), "{full:?}");
+        }
+
+        // The procedural extrusion is written as its net. Whether the
+        // profile fails must survive the change of its supporting face.
+        let doc = Document::default();
+        let written = write_bodies(
+            "profile",
+            &[Body::new("prism", &b.body)],
+            &WriteOptions::default(),
+            &mut scx_brep::op::PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        let (again, check) = checked(&written.into_parts().0.text).unwrap();
+        assert_eq!(again.body.resolution(), b.body.resolution());
+        let faults = check
+            .list
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f,
+                    scx_check::Finding::CurveShape {
+                        test: scx_curve::ShapeTest::Radius,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(faults, if below { 2 } else { 0 }, "{check:?}");
+        if !below {
+            assert!(check.is_clean(), "{check:?}");
+        }
     }
 }
 
@@ -576,8 +655,8 @@ const ARCS: [(Basis, [f64; 2]); 9] = [
     (Basis::Circle, [0.0, PI]),
     (Basis::Circle, [1.0, 1.0 + 1.5 * PI]),
     (Basis::Circle, [5.5, 7.0]),
-    (Basis::Ellipse, [0.4, 2.0]),
-    (Basis::Ellipse, [5.5, 7.0]),
+    (Basis::Ellipse(3., 1.5), [0.4, 2.0]),
+    (Basis::Ellipse(3., 1.5), [5.5, 7.0]),
     // Between its joints, from its closing point, and through it.
     (Basis::Spline, [1.0, 2.0]),
     (Basis::Spline, [0.0, 1.0]),

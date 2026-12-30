@@ -366,9 +366,10 @@ fn a_chamfer_past_the_flat_s_least_radius_of_curvature_folds() {
             assert_eq!(counts(&out), [5, 9, 6], "seam {seam} {proofs:?}");
             for d in [1.01 * fold, 1.0, 2.0] {
                 let err = run(d).map(|_| ()).unwrap_err();
-                // too large, and no size named: the fold's own bound is not read
+                // too large, and the size named is the fold's less the fit margin of 0.01 (row PF11519)
                 assert!(
-                    matches!(err, InsertError::TooLarge { edge, fits, .. } if edge == e && fits == 0.0),
+                    matches!(err, InsertError::TooLarge { edge, fits, site: Some(_) }
+                        if edge == e && (fold - fits - 0.01).abs() < 1e-6),
                     "{d} seam {seam} {proofs:?}: {err:?}"
                 );
             }
@@ -460,6 +461,67 @@ fn a_whole_slanted_rim_is_one_ring_at_every_seam() {
             assert!(
                 (v - truth).abs() <= 1e-6,
                 "seam {seam} round {r}: {v}, not {truth}"
+            );
+        }
+    }
+}
+
+/// Row `PF11519`: half a bore of radius 9 up through a block whose top rises 2 in 1 away from it,
+/// its rim chamfered. At the rim's highest point the foot on the bore, `d` straight down, moves on
+/// at the rate `1 - d tan / R`, so it stands still at `9 / 2`: the chamfer builds just below that
+/// and is refused past it, naming that size less the fit margin, 0.01.
+#[test]
+fn a_chamfer_past_a_slanted_bore_rims_bend_names_where_its_foot_stands_still() {
+    let doc = Document::default();
+    let side = [q(0.0, 0.0), q(20.0, 0.0), q(20.0, 50.0), q(0.0, 10.0)];
+    let around = (0..4)
+        .map(|i| Segment::line(side[i], side[(i + 1) % 4]))
+        .collect();
+    let region = Region::new(around, vec![], doc.resolution()).unwrap();
+    // local (x, z), extruded from y = 20 down to y = -20
+    let frame = Frame::new(
+        Point3::new(0.0, 20.0, 0.0),
+        -Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let block = made::extrude(&region, &frame, Span::new(mm(0.0), mm(40.0)), &doc).unwrap();
+    let ring = vec![Segment::circle(q(0.0, 0.0), 9.0, Sense::Forward)];
+    let region = Region::new(ring, vec![], doc.resolution()).unwrap();
+    let up = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let bore = made::extrude(&region, &up, Span::new(mm(-1.0), mm(60.0)), &doc).unwrap();
+    let body = with_cx(|cx| boolean(&block.body, &bore.body, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    // the rim: the bore's edge through (9, 0, 28)
+    let top = Point3::new(9.0, 0.0, 28.0);
+    let rim = body.edges().find(|e| {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return false;
+        };
+        let at = |k: u32| interval.min() + (interval.max() - interval.min()) * f64::from(k) / 64.0;
+        (0..=64).any(|k| curve.point(at(k)).distance(top) < 1e-6)
+    });
+    let e = rim.unwrap().id();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let run = |d: f64| {
+            within(Settings::new().with_proofs(proofs), |cx| {
+                blend(&body, &[ask(e, Size::Chamfer(Chamfer::Equal(mm(d))))], cx)
+            })
+        };
+        let out = run(4.489).unwrap_or_else(|err| panic!("{proofs:?}: {err:?}"));
+        sound(&out.done.body);
+        for d in [4.51, 5.0, 6.0] {
+            let err = run(d).map(|_| ()).unwrap_err();
+            assert!(
+                matches!(err, InsertError::TooLarge { edge, fits, site: Some(_) }
+                    if edge == e && (4.5 - fits - 0.01).abs() < 1e-6),
+                "{d} {proofs:?}: {err:?}"
             );
         }
     }

@@ -394,10 +394,11 @@ fn knot_inside(knots: &[f64], lo: f64, hi: f64) -> bool {
     knots.get(i).is_some_and(|&k| k < hi)
 }
 
-/// The middle `m` of `[lo, hi]`, or `lo` where `m` rounds onto `hi` (a range one float wide). A
-/// curve is read from above, so at a knot on `hi` it would give the span after the range.
+/// The place `m` of `[lo, hi]`, or the last float before `hi` where `m` rounds onto it (a range a
+/// few floats wide). A curve is read from above, so at a knot on `hi` it would give the span after
+/// the range.
 pub(crate) fn short_of(m: f64, lo: f64, hi: f64) -> f64 {
-    if m < hi { m } else { lo }
+    if m < hi { m } else { hi.next_down().max(lo) }
 }
 
 /// A NURBS curve's Taylor coefficients up to degree `n` over a box `t` lying on one knot
@@ -506,6 +507,13 @@ pub(crate) const JET: usize = 4;
 /// below `D` takes the first `n + 1` (the same arithmetic, so the same bits).
 fn take2<const D: usize>(c: &Curve2, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
     let j = match c {
+        // A circle or an ellipse over a box is read in the chart's own axes, clear of a break it
+        // runs along a hair off (PF11426).
+        Curve2::OnChart(o)
+            if t.lo < t.hi && matches!(o.curve(), Curve::Circle(_) | Curve::Ellipse(_)) =>
+        {
+            o.jet_over::<Ivl, D>(t, Approach::Above)
+        }
         // A pcurve through a chart of a NURBS curve: over a box on one knot span, the 3-D
         // curve's jet from its power form ([`curve_centred`]), whose derivatives grow with
         // the curve's own; the basis form's grow with the control points' size over the

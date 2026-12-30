@@ -47,6 +47,8 @@
 //! seam may be split in two by the touch point where the ball's own seam circle meets the
 //! cone at the band's middle.
 
+use std::collections::BTreeMap;
+
 use scx_brep::{EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -293,28 +295,33 @@ fn laid(about: &About, found: &Bands, out: Vec3, ball: bool) -> Option<Point3> {
 
 /// Where the draft face `f` of `side` and a piece of the other operand are the two bands (the
 /// module's proof): the class `f` takes, by the region the other operand has beside its band;
-/// `None` where they are not proved to be.
+/// `None` where they are not proved to be. `owner` names each draft face's operand face, by side.
 ///
 /// # Errors
 ///
 /// [`BooleanRefusal::ThinnerThanResolution`] on the two faces where another face of the other
 /// operand is not proved to stay clear of the space between the bands; those of the feet.
-// perf: a surface-kind check per face of the other operand; the rings read only where a cone
-// meets a ball centred on its axis; for a band, one walk of the other's face boxes about a point.
+// perf: one surface-kind check for a face on no cone or ball; for one on either, such a check per
+// face of the other operand; the rings read only where a cone meets a ball centred on its axis;
+// for a band, one walk of the other's face boxes about a point.
 pub(crate) fn band_class(
     between: &mut Between<'_>,
     m: &Imprint,
+    owner: &BTreeMap<FaceId, (Side, FaceId)>,
     side: Side,
     f: FaceId,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Class>, BooleanError> {
     let ops = between.ops;
+    let Some(&(_, mine)) = owner.get(&f).filter(|o| o.0 == side) else {
+        return Ok(None);
+    };
     let Some(Beside {
         faces: [mine, g],
         middle,
         away,
-    }) = beside(ops, m, side, f)
+    }) = beside(ops, m, (side, mine), f)
     else {
         return Ok(None);
     };
@@ -354,22 +361,30 @@ struct Beside {
     away: Vec3,
 }
 
-/// The pair the module's proof gives the draft face `f` of `side`; `None` where the proof does not
-/// hold.
-fn beside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Option<Beside> {
+/// The pair the module's proof gives the draft face `f`, a piece of `side`'s face `mine`; `None`
+/// where the proof does not hold.
+fn beside(
+    ops: Operands<'_>,
+    m: &Imprint,
+    (side, mine): (Side, FaceId),
+    f: FaceId,
+) -> Option<Beside> {
+    // A band is on a cone or a ball: no other face is held against the other operand's.
+    if !matches!(
+        m.draft.face(f)?.surface(),
+        Surface::Cone(_) | Surface::Sphere(_)
+    ) {
+        return None;
+    }
     let zone = ops.a.resolution().zone().mm();
     // the pin's `xsect_tol_3d` at normal size: twice the zone tolerance
     let reach = 2.0 * zone;
-    let &(_, mine) = m
-        .pieces
-        .iter()
-        .find_map(|(k, ps)| (k.0 == side && ps.contains(&f)).then_some(k))?;
     let own = ops.of(side).face(mine)?;
-    for (&(s, g), pieces) in &m.pieces {
-        if s == side {
-            continue;
-        }
-        let Some(wall) = ops.of(s).face(g) else {
+    // The pieces are in order of side: the other operand's alone, not past all of this one's.
+    let other = side.other();
+    let theirs = m.pieces.range((other, FaceId::from_raw(0))..);
+    for (&(_, g), pieces) in theirs.take_while(|(k, _)| k.0 == other) {
+        let Some(wall) = ops.of(other).face(g) else {
             continue;
         };
         let (cone, ball, towards) = match (own.surface(), wall.surface()) {

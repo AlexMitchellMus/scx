@@ -1,0 +1,144 @@
+// Written for solidcorex. Apache-2.0.
+//! PF11682: a pocket's floor raised and joined where the pocket's round wall leans by less than
+//! the resolution over its depth. The post raised from the floor stands upright, so the two walls
+//! are one within the resolution over the pocket's depth and part beyond it only higher up, where
+//! the pocket's wall has ended. The join is one closed solid with no film beside the post.
+//!
+//! The truth is the outline's area times the heights: a leaning cylinder's level cuts all have
+//! the same area to the square of the lean. The film closed between the walls is no wider than
+//! the resolution, so it is worth no more than the outline's length times the depth times that.
+//! PF11914 is the same shape: a blind hole that leans and an upright boss joined from its floor.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_check::Scope;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_testkit::bodies::made::{block, cylinder};
+
+/// A square plate and the round pocket in the middle of it, in mm.
+#[derive(Clone, Copy, Debug)]
+struct Sizes {
+    side: f64,
+    high: f64,
+    deep: f64,
+    r: f64,
+}
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn run(a: &Brep, b: &Brep, op: BooleanOp, proofs: Proofs, what: &str) -> Brep {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let found = scx_check::check(&made.body, &mut cx, Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+    made.body
+}
+
+impl Sizes {
+    fn slab(self, from: f64, high: f64) -> Brep {
+        let on = Frame::new(Point3::new(0.0, 0.0, from), Vec3::Z, Vec3::X).unwrap();
+        block(
+            &on,
+            [self.side, self.side, high].map(mm),
+            &Document::default(),
+        )
+        .unwrap()
+        .body
+    }
+
+    /// A cylinder of the pocket's radius whose axis passes the middle of its floor, leaning by
+    /// `lean` along `way`, from `below` under the floor.
+    fn rod(self, lean: f64, way: Vec3, below: f64, high: f64) -> Brep {
+        let mid = 0.5 * self.side;
+        let floor = Point3::new(mid, mid, self.high - self.deep);
+        let z = Vec3::Z + way * lean;
+        let on = Frame::new(floor - z * below, z, way - Vec3::Z * lean).unwrap();
+        cylinder(&on, mm(self.r), mm(high), &Document::default())
+            .unwrap()
+            .body
+    }
+}
+
+/// A plate of 20, one 200 across with a shallow pocket and one of 0.6, whose walls are one within
+/// 1e-6 only ([`scx_num::tol::zone_for_size`]); leaning along, square to and aslant of the plate.
+/// What the join leaves out is said by its record: the crescent the leaning wall takes from the
+/// plate beside the post, `r * lean * deep^2`.
+#[test]
+fn a_floor_raised_between_walls_that_lean_by_a_hair_joins_as_one_solid() {
+    let sizes = |side, high, deep, r| Sizes {
+        side,
+        high,
+        deep,
+        r,
+    };
+    for (s, leans) in [
+        (sizes(20.0, 6.0, 1.0, 3.0), [0.0, 1e-6, 5e-6, 9e-6]),
+        (sizes(200.0, 10.0, 0.5, 30.0), [0.0, 1e-6, 1e-5, 1.9e-5]),
+        (sizes(0.6, 0.2, 0.05, 0.1), [0.0, 1e-6, 1e-5, 1.9e-5]),
+    ] {
+        for lean in leans {
+            for way in [Vec3::X, Vec3::Y, Vec3::X * -0.8 + Vec3::Y * -0.6] {
+                raised(s, lean, way);
+            }
+        }
+    }
+}
+
+fn raised(s: Sizes, lean: f64, way: Vec3) {
+    let area = PI * s.r * s.r;
+    let film = 2.0 * PI * s.r * s.deep * Document::default().resolution().zone().mm();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let what = format!("{s:?}, {proofs:?}, lean {lean:e} along {way:?}");
+        let tool = run(
+            &s.rod(lean, way, s.deep, 4.0 * s.deep),
+            &s.slab(s.high - s.deep, 2.0 * s.deep),
+            BooleanOp::Intersect,
+            proofs,
+            &what,
+        );
+        let plate = run(
+            &s.slab(0.0, s.high),
+            &tool,
+            BooleanOp::Subtract,
+            proofs,
+            &what,
+        );
+        for up in [2.0 * s.deep, 5.0 * s.deep] {
+            let post = s.rod(0.0, way, 0.0, up);
+            for (a, b) in [(&plate, &post), (&post, &plate)] {
+                let what = format!("{what}, raised {up}");
+                let made = run(a, b, BooleanOp::Union, proofs, &what);
+                assert_eq!(made.lumps().count(), 1, "{what}: lumps");
+                assert_eq!(made.faces().count(), 8, "{what}: faces");
+                let volume = scx_mass::volume(
+                    &made,
+                    scx_mass::RelAccuracy::new(1e-12).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .value;
+                let want = s.side * s.side * s.high + area * (up - s.deep);
+                assert!((volume - want).abs() <= film, "{what}: {volume} for {want}");
+                let said: f64 = made.removed().iter().map(|x| x.bound).sum();
+                assert!(
+                    said >= s.r * lean * s.deep * s.deep,
+                    "{what}: {said:e} said to be left out"
+                );
+            }
+        }
+    }
+}

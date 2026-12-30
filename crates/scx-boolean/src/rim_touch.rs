@@ -77,13 +77,29 @@ pub(crate) fn walls(
         Side::A => [(w, we), (g, ge)],
         Side::B => [(g, ge), (w, we)],
     };
+    // A ring torus and a rod as their pair is read (PF5039): a union takes a dip that storing its
+    // numbers can have made as the touch it was placed as.
+    let ring = [a, b]
+        .iter()
+        .any(|f| matches!(f.surface(), Surface::Torus(_)));
+    let places = if ring && lens == ThinLens::Cross {
+        analytic::Places::Rounded {
+            capture: ops.a.resolution().capture(),
+        }
+    } else {
+        analytic::Places::AsStored
+    };
     let met = ops.closed_form_lens(
         [a.surface(), b.surface()],
         [ae, be],
         a.accuracy(),
         b.accuracy(),
-        analytic::Rims::default(),
-        lens,
+        // which way the walls face and no more: a plane's rims are not asked for here
+        analytic::Rims {
+            facing: crate::geom::facing([a, b]),
+            ..analytic::Rims::default()
+        },
+        (lens, places),
         analytic::Beyond::default(),
     )?;
     Ok(match met {

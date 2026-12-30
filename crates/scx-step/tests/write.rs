@@ -53,12 +53,16 @@ mod ball_rims;
 mod construction;
 #[path = "write/curves.rs"]
 mod curves;
+#[path = "write/damaged_faces.rs"]
+mod damaged_faces;
 #[path = "write/everything.rs"]
 mod everything;
 #[path = "write/general.rs"]
 mod general;
 #[path = "write/mesh.rs"]
 mod mesh;
+#[path = "write/mesh_links.rs"]
+mod mesh_links;
 #[path = "write/notes.rs"]
 mod notes;
 #[path = "write/occurrence_styles.rs"]

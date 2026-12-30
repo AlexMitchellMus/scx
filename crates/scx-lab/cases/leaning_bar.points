@@ -1,0 +1,50 @@
+points 1
+pin 97225bb2a3ee1538bb9953dd4f2555a569bedb94
+
+point by_radius_60_and_120
+  note Both edges chamfered by the radius 5: 8.660 back on the edge of 60 degrees, 2.887 on the one of 120. Volume by hand 22556.624327. solidcore has no chamfer by a radius.
+  row PF11637
+  mode sample
+  param blend chamfer_by_radius
+  param edges both
+  param lean 60.0
+  param nurbs off
+  param r 5.0
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_chamfer_by_radius","node":5,"outcome":"lab_no_call_chamfer_by_radius","rank":0,"volume":null}
+  expect truth 22556.624327 tol 0.00005 bug no-chamfer-by-a-radius
+
+point by_radius_60_and_120_nurbs
+  note NURBS twin of by_radius_60_and_120: Both edges chamfered by the radius 5: 8.660 back on the edge of 60 degrees, 2.887 on the one of 120. Volume by hand 22556.624327. solidcore has no chamfer by a radius.
+  row PF11637
+  mode sample
+  param blend chamfer_by_radius
+  param edges both
+  param lean 60.0
+  param nurbs on
+  param r 5.0
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_chamfer_by_radius","node":5,"outcome":"lab_no_call_chamfer_by_radius","rank":0,"volume":null}
+  expect truth 22556.624327 tol 0.00005 bug no-chamfer-by-a-radius
+
+point by_radius_40_and_140
+  note Both edges chamfered by the radius 7: 19.232 back on the edge of 40 degrees, 2.548 on the one of 140. Volume by hand 19161.426314. solidcore has no chamfer by a radius.
+  row PF11637
+  mode sample
+  param blend chamfer_by_radius
+  param edges both
+  param lean 40.0
+  param nurbs off
+  param r 7.0
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_chamfer_by_radius","node":5,"outcome":"lab_no_call_chamfer_by_radius","rank":0,"volume":null}
+  expect truth 19161.426314 tol 0.00005 bug no-chamfer-by-a-radius
+
+point by_radius_40_and_140_nurbs
+  note NURBS twin of by_radius_40_and_140: Both edges chamfered by the radius 7: 19.232 back on the edge of 40 degrees, 2.548 on the one of 140. Volume by hand 19161.426314. solidcore has no chamfer by a radius.
+  row PF11637
+  mode sample
+  param blend chamfer_by_radius
+  param edges both
+  param lean 40.0
+  param nurbs on
+  param r 7.0
+  pin {"area":null,"kind":"unsupported","name":"lab_no_call_chamfer_by_radius","node":5,"outcome":"lab_no_call_chamfer_by_radius","rank":0,"volume":null}
+  expect truth 19161.426314 tol 0.00005 bug no-chamfer-by-a-radius

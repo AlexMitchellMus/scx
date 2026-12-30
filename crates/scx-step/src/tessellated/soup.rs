@@ -10,6 +10,7 @@ use scx_mesh::{MeshError, MeshRefusal, TriMesh, Weld, weld};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::presentation::Style;
+use crate::turned::Digits;
 
 /// The triangles of a tessellated item in millimetres, each with its face, and its polylines
 /// and points. An item can have only some of these: a curve set has no triangles.
@@ -42,8 +43,10 @@ pub struct TessellatedMesh {
     /// other by any distance leave the mesh open. With no triangles it is
     /// [`MeshRefusal::Empty`].
     pub closed: Result<(), MeshError>,
-    /// The polylines of curve sets and wires.
+    /// The polylines of curve sets, wires and the edges selected on import.
     pub curves: Vec<TessellatedCurve>,
+    /// Links of ordinary edges passed over on a shell or solid, in traversal order.
+    pub(crate) skipped_edges: Vec<(u64, u64)>,
     /// The points of point sets, of a wire's vertices and of point clouds.
     pub points: Vec<TessellatedPoints>,
     /// How far a position may be from what the file states, mm ([`read_error`]), and how much of
@@ -52,6 +55,8 @@ pub struct TessellatedMesh {
     /// How far the placements of its items may turn a side, as a part of its length, and whether
     /// they may by more. That is no part of its size here, and is where a map stretches it.
     pub(crate) turned: (f64, bool),
+    /// How far the digits these placements are written with leave open where the item is.
+    pub(crate) digits: Digits,
 }
 
 /// How far a number may be from the file's where it is `size` mm: by its digits, by the size of its
@@ -151,9 +156,11 @@ impl TessellatedMesh {
             faces: Vec::new(),
             closed: Err(MeshError::Refused(MeshRefusal::Empty)),
             curves: Vec::new(),
+            skipped_edges: Vec::new(),
             points: Vec::new(),
             off: [0.0; 2],
             turned: (0.0, false),
+            digits: Digits::NONE,
         }
     }
 

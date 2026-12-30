@@ -17,7 +17,9 @@ use scx_brep::op::{NotHonoured, Undrafted, Warning, WarningKind};
 use scx_brep::{Brep, EdgeShape, Entity, FaceId};
 use scx_check::Class;
 use scx_curve::Curve;
-use scx_local::{DraftRefusal, Drafted, LocalError, LocalRefusal, ReplaceRefusal, draft_faces};
+use scx_local::{
+    DraftAngle, DraftRefusal, Drafted, LocalError, LocalRefusal, ReplaceRefusal, draft_faces,
+};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -72,7 +74,18 @@ fn draft(
     pull: UnitVec3,
     angle: f64,
 ) -> Result<Done<Drafted>, LocalError> {
-    with_cx(|cx| draft_faces(b, faces, n, pull, angle, cx))
+    with_cx(|cx| draft_faces(b, faces, n, pull, DraftAngle::FromPull(angle), cx))
+}
+
+/// [`draft`] by `angle` from where each face stands.
+fn turned(
+    b: &Brep,
+    faces: &[FaceId],
+    n: &Plane,
+    pull: UnitVec3,
+    angle: f64,
+) -> Result<Done<Drafted>, LocalError> {
+    with_cx(|cx| draft_faces(b, faces, n, pull, DraftAngle::FromFace(angle), cx))
 }
 
 /// The drafted face `f` in `done`: `f` itself, or the face made in its place (a whole round
@@ -91,7 +104,8 @@ fn drafted_face(done: &Done<Drafted>, f: FaceId) -> scx_brep::Face<'_> {
     })
 }
 
-/// Drafts, then holds the result to the check, its volume and a second run's bytes.
+/// Drafts from the pull, then holds the result to the check, its volume and a second run's
+/// bytes.
 fn drafted(
     b: &Brep,
     faces: &[FaceId],
@@ -100,10 +114,23 @@ fn drafted(
     angle: f64,
     want: f64,
 ) -> Done<Drafted> {
-    let done = draft(b, faces, n, pull, angle).unwrap();
+    drafted_by(b, faces, n, pull, DraftAngle::FromPull(angle), want)
+}
+
+/// [`drafted`] by `angle`, wherever it is measured from.
+fn drafted_by(
+    b: &Brep,
+    faces: &[FaceId],
+    n: &Plane,
+    pull: UnitVec3,
+    angle: DraftAngle,
+    want: f64,
+) -> Done<Drafted> {
+    let made = || with_cx(|cx| draft_faces(b, faces, n, pull, angle, cx)).unwrap();
+    let done = made();
     close(vol(&done.body), want);
     assert_eq!(class(&done.body), Class::Solid);
-    let again = draft(b, faces, n, pull, angle).unwrap();
+    let again = made();
     assert_eq!(
         scx_record::encode(&done.body).unwrap(),
         scx_record::encode(&again.body).unwrap()
@@ -204,10 +231,29 @@ fn a_side_turns_about_its_line_on_the_neutral_plane() {
     // No face apart from the four neighbours stands near the new side: the break-through
     // check computes nothing beyond the replacement's own sections. A cube is a prism, so whether
     // the side reaches its other end is read first: a unit for the loop, each of its 4 sides, the
-    // 6 faces and the 4 corners of the other end.
+    // 6 faces and the 4 corners of the other end. Whether it is a block's top on a plate is read
+    // next, each edge of a face for its two: the 4 of the side and the 4 of each wall beside it, those
+    // walls first only as far as their edge on the far face, which looks another way. That face is
+    // read once for its plane, and its edge on each wall held against the side's.
     let replaced =
         with_cx(|cx| scx_local::replace_faces(&b.body, &[(side, Surface::Plane(p))], cx)).unwrap();
-    assert_eq!(done.report.work, replaced.report.work + 1 + 4 + 6 + 4);
+    let beside = |e: scx_brep::Edge<'_>| e.fins().any(|f| f.face == side);
+    let walls: Vec<_> = b.body.faces().filter(|f| f.id() != side).collect();
+    let far = walls.iter().find(|f| !f.uses().any(|u| beside(u.edge())));
+    let far = far.unwrap().id();
+    let to_far: usize = walls
+        .iter()
+        .filter(|f| f.id() != far)
+        .map(|f| {
+            let on_far = |u: scx_brep::Use<'_>| u.edge().fins().any(|x| x.face == far);
+            1 + f.uses().position(on_far).unwrap()
+        })
+        .sum();
+    let read = 2 * (4 + 4 * 4 + to_far as u64) + 1 + 4;
+    assert_eq!(
+        done.report.work,
+        replaced.report.work + (1 + 4 + 6 + 4) + read
+    );
 }
 
 /// #96: a second draft sets the angle from the pull, keeping the hinge.
@@ -245,7 +291,9 @@ fn an_already_tilted_side_takes_the_new_angle() {
         refusal(draft(&body, &[side], &wall, up(), 5.0 * DEG)),
         DraftRefusal::PullInNeutralPlane { face: side }
     );
-    let reset = scx_local::draft_surfaces(&body, &[side], &floor(), up(), 0.0).unwrap();
+    let reset =
+        scx_local::draft_surfaces(&body, &[side], &floor(), up(), DraftAngle::FromPull(0.0))
+            .unwrap();
     let done = drafted(&body, &[side], &floor(), up(), 0.0, 1000.0);
     let p = plane_of(&done.body, side);
     plane_is(&p, Point3::new(10.0, 0.0, 0.0), Vec3::X);
@@ -693,7 +741,7 @@ fn a_drafted_cylinder_keeps_its_source_axis() {
     }
 }
 
-/// A frustum r 10 to 8 over 20 drafted 5 degrees turns its generators from atan(-0.1) to
+/// A frustum r 10 to 8 over 20 drafted 5 degrees from where it stands turns its generators from atan(-0.1) to
 /// atan(-0.1) - 5 degrees; drafted by its own half-angle it becomes the cylinder r 10.
 #[test]
 fn a_cone_about_the_pull_turns_its_generators() {
@@ -707,12 +755,12 @@ fn a_cone_about_the_pull_turns_its_generators() {
     let wall = made.faces.wall;
     let t = 5.0 * DEG;
     let k = fmath::tan(fmath::atan(-0.1) - t);
-    drafted(
+    drafted_by(
         &made.body,
         &[wall],
         &floor(),
         up(),
-        t,
+        DraftAngle::FromFace(t),
         frustum(20.0, 10.0, 10.0 + 20.0 * k),
     );
     let Surface::Cone(c) = made.body.face(wall).unwrap().surface() else {
@@ -721,12 +769,12 @@ fn a_cone_about_the_pull_turns_its_generators() {
     let half = c.half_angle();
     // the angle that cancels the taper: half' = half - theta = 0 for a pin pulled along +z
     let s = c.sense().sign() * c.frame().z().z;
-    let done = drafted(
+    let done = drafted_by(
         &made.body,
         &[wall],
         &floor(),
         up(),
-        half * s,
+        DraftAngle::FromFace(half * s),
         PI * 100.0 * 20.0,
     );
     let Surface::Cylinder(cyl) = drafted_face(&done, wall).surface() else {
@@ -763,7 +811,7 @@ fn a_cone_about_a_plane_at_or_past_its_apex_is_refused_as_such() {
     let k = fmath::tan(fmath::atan(-0.5) - t);
     let want = frustum(10.0, 2.5 - 15.0 * k, 2.5 - 5.0 * k);
     let n = neutral([0.0, 0.0, 15.0], [0.0, 0.0, 1.0]);
-    drafted(&made.body, &[wall], &n, up(), t, want);
+    drafted_by(&made.body, &[wall], &n, up(), DraftAngle::FromFace(t), want);
 }
 
 #[test]
@@ -1533,7 +1581,7 @@ fn a_side_drafted_past_a_notch_in_its_rim_closes_it_or_is_refused_naming_the_wal
             .body;
         let sides = floor_sides(&body);
         // leaning out: the pocket (PF1764)
-        let pocket = draft(&body, &sides, &floor(), up(), -3.0 * DEG)
+        let pocket = turned(&body, &sides, &floor(), up(), -3.0 * DEG)
             .unwrap_or_else(|e| panic!("part {i} out: {e:?}"));
         let want = [20_138.347_563_289, 25_653.301_548_989, 58_045.321_477_400][i];
         let got = vol(&pocket.body);
@@ -1563,7 +1611,7 @@ fn a_side_drafted_past_a_notch_in_its_rim_closes_it_or_is_refused_naming_the_wal
                 wall,
                 vertex,
                 clear,
-            } = refusal(draft(&body, &sides, &floor(), up(), angle))
+            } = refusal(turned(&body, &sides, &floor(), up(), angle))
             else {
                 panic!("part {i} at {angle}: not a wall missed");
             };
@@ -1695,7 +1743,7 @@ fn notched_rounds_drafted_in(turn: f64) {
         if k0 > 0.0 {
             assert!((want - 44_645.672_905_1).abs() < 1e-6, "{want}");
         }
-        let done = draft(&body, &sides, &floor(), up(), 3.0 * DEG)
+        let done = turned(&body, &sides, &floor(), up(), 3.0 * DEG)
             .unwrap_or_else(|e| panic!("h0 {h0} turn {turn}: {e:?}"));
         let got = vol(&done.body);
         assert!(
@@ -1801,6 +1849,31 @@ fn a_cavity_inside_the_annulus_a_contracting_draft_takes_goes_with_it() {
             .faces()
             .all(|f| !matches!(f.surface(), Surface::Sphere(_)))
     );
+}
+
+/// What the radial sweep's Boolean says reaches the caller (row `PF3482`): a square hollow whose
+/// one corner lies on the drafted wall, 9 from the axis at height 10, touches it there alone.
+#[test]
+fn a_contracting_draft_that_comes_to_touch_a_hollow_says_so() {
+    let pin =
+        scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let turned = Vec3::new(-1.0, 1.0, 0.0);
+    let f = Frame::new(Point3::new(9.0, 0.0, 8.0), Vec3::Z, turned).unwrap();
+    let hollow = scx_make::block(&f, [mm(2.0); 3], &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| boolean(&pin.body, &hollow, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let wall = |b: &Brep| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id()
+    };
+    let lean = |b: &Brep| draft(b, &[wall(b)], &floor(), up(), fmath::atan(0.1)).unwrap();
+    common::pinched_at(&lean(&b), [9.0, 0.0, 10.0]);
+    assert!(common::pinches(&lean(&pin.body)).is_empty());
 }
 
 /// The cylinder r 10 on z = 0, cut at the plane through (0, 0, 50) tilted `tilt` about x (so
@@ -2090,7 +2163,14 @@ mod closing_arcs {
         let doc = doc();
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        draft_faces(body, &picked, &plane, up(), fmath::atan(slope), &mut cx)
+        draft_faces(
+            body,
+            &picked,
+            &plane,
+            up(),
+            DraftAngle::FromPull(fmath::atan(slope)),
+            &mut cx,
+        )
     }
 
     /// A solid in which the Full check finds nothing, and leaves nothing open but, under Prove,
@@ -2363,9 +2443,17 @@ mod closing_arcs {
             .filter(|f| !matches!(f.surface(), Surface::Plane(p) if across(p)))
             .map(scx_brep::Face::id)
             .collect();
-        let done =
-            with_cx(|cx| draft_faces(&slot, &walls, &Plane::new(far), up, fmath::atan(0.5), cx))
-                .unwrap();
+        let done = with_cx(|cx| {
+            draft_faces(
+                &slot,
+                &walls,
+                &Plane::new(far),
+                up,
+                DraftAngle::FromPull(fmath::atan(0.5)),
+                cx,
+            )
+        })
+        .unwrap();
         assert_eq!(done.body.faces().len(), 5);
         assert!((vol(&done.body) - 1000.0 - cone).abs() < 1e-6);
         assert_eq!(collapsed(&done), 0);
@@ -2383,7 +2471,14 @@ mod closing_arcs {
         let (doc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let angle = fmath::atan((5.0 - left) / 100.0);
-        draft_faces(&post.body, &[wall], &plane, up(), angle, &mut cx)
+        draft_faces(
+            &post.body,
+            &[wall],
+            &plane,
+            up(),
+            DraftAngle::FromPull(angle),
+            &mut cx,
+        )
     }
 
     /// Where on the neutral plane its origin lies says nothing of the draft, nor does where the
@@ -2569,7 +2664,14 @@ mod closing_arcs {
         let settings = Settings::new().with_proofs(proofs);
         let (doc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        draft_faces(body, picked, &Plane::new(*frame), frame.z(), angle, &mut cx)
+        draft_faces(
+            body,
+            picked,
+            &Plane::new(*frame),
+            frame.z(),
+            DraftAngle::FromPull(angle),
+            &mut cx,
+        )
     }
 
     /// [`slot`] drafted by `slope` with the wider end named first or last.
@@ -2819,7 +2921,14 @@ mod closing_arcs {
                 let settings = Settings::new().with_proofs(proofs);
                 let (doc, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
                 let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                let got = draft_faces(body, &wall, &plane, up(), fmath::atan(0.5), &mut cx);
+                let got = draft_faces(
+                    body,
+                    &wall,
+                    &plane,
+                    up(),
+                    DraftAngle::FromPull(fmath::atan(0.5)),
+                    &mut cx,
+                );
                 if let Some(want) = want {
                     let made = got.unwrap().body;
                     close(vol(&made), want);

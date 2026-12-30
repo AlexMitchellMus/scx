@@ -371,3 +371,33 @@ fn looking_for_the_turn_is_charged_and_stopped() {
     assert_eq!(run(100, false).kind(), ErrorKind::Exhausted);
     assert_eq!(run(u64::MAX, true).kind(), ErrorKind::Cancelled);
 }
+
+/// Row PF11637: the chamfer by the same radius has the round's edges, so its feet turn there too, and
+/// a flat across them would crease: two faces that meet in the chord over the knot line, in both
+/// modes. Under `Sample` it was one creased face, which the check finds.
+#[test]
+fn a_chamfer_by_a_radius_is_parted_where_its_feet_turn() {
+    for (top, angle, r) in [(ONE, 20.0, 0.5), (ONE, 20.0, 1.0), (CUBIC, -35.0, 1.0)] {
+        let body = bar(top, angle);
+        let took = [Proofs::Sample, Proofs::Prove].map(|proofs| {
+            let ask = BlendAsk {
+                edges: end_edges(&body, angle),
+                size: Size::Radius(mm(r)),
+                section: Section::Chord,
+            };
+            with_cx(proofs, |cx| {
+                let made = blend_with(&body, &[ask], &BlendOptions::default(), cx).unwrap();
+                let out = made.done.body;
+                let found = scx_check::check(&out, cx, Scope::Full).unwrap();
+                assert!(found.list.is_empty(), "{proofs:?} r {r}: {:?}", found.list);
+                let more = out.faces().count() - body.faces().count();
+                assert_eq!(more, 2, "{proofs:?} r {r}");
+                vol(&body) - vol(&out)
+            })
+        });
+        // more goes than with the round, and the same in both modes
+        let (round, _) = round(&body, end_edges(&body, angle), r, Proofs::Sample);
+        assert!(took[0] > 1.5 * round, "{took:?} {round}");
+        assert!((took[0] - took[1]).abs() < 2e-5, "{took:?}");
+    }
+}

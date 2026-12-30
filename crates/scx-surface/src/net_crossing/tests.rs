@@ -406,3 +406,40 @@ fn an_arc_beside_a_plane_does_not_meet_it_by_another_coordinates_rounding() {
         assert_eq!(got, None, "{reach}");
     }
 }
+
+/// Row `PF11426`: a line that leaves a turned plane 1e4 mm out at 1e-6 rad, from a start on it. The two
+/// run beside each other within a rounding for some 1e-5 mm, so the root's box is wider than the reach
+/// asked, and the crossing at the line's start was refused for it. The start's own distance to the net
+/// is a rounding. A start farther off than the reach is still told by its bound.
+#[test]
+fn a_crossing_at_an_end_has_the_end_s_distance_where_the_two_run_beside_each_other() {
+    let o = Point3::new(7000.3, 100.7, -9000.1);
+    let z = Vec3::new(0.48, 0.6, 0.64);
+    let x = Vec3::new(0.8, 0.0, -0.6);
+    let y = z.cross(x);
+    let over = Extent2d::from_bounds(-5.0, -5.0, 5.0, 5.0).unwrap();
+    let flat = crate::Plane::new(Frame::new(o, z, x).unwrap())
+        .to_nurbs(&over)
+        .unwrap();
+    let interval = Extent1d::new(0.0, 1.0).unwrap();
+    let reach = 1e-6;
+    let start = o + x * 0.3 + y * 0.2;
+    let line = Curve::Line(Line::new(start, x + z * 1e-6).unwrap());
+    let uv = Point2::new(0.3, 0.2);
+    let root = net_root(&line, &flat, 1e-3, uv).unwrap().crossing;
+    assert!(root.bound > reach, "{}", root.bound);
+    let got = net_crossing(&line, interval, &flat, 1e-3, uv, reach).unwrap();
+    assert_eq!((got.t, got.point), (0.0, line.point(0.0)));
+    assert!(got.bound <= reach, "{}", got.bound);
+    // no reach, or one under the end's own distance: the root's bound stands, not the end's
+    let own = net_root(&line, &flat, 1e-3, uv).unwrap();
+    let own = own.over(&line, interval).unwrap();
+    assert!(own.bound > reach, "{}", own.bound);
+    for small in [0.0, 0.5 * got.bound] {
+        let kept = net_crossing(&line, interval, &flat, 1e-3, uv, small).unwrap();
+        assert_eq!((kept.t, kept.bound), (own.t, own.bound), "{small}");
+    }
+    // just enough of one admits it
+    let at = net_crossing(&line, interval, &flat, 1e-3, uv, got.bound).unwrap();
+    assert_eq!(at.bound, got.bound);
+}

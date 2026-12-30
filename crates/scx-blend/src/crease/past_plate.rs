@@ -662,10 +662,18 @@ fn kept(
     let Some(rim) = first else {
         return Ok(None);
     };
-    let outline = crate::fill_past_rim::outline_at(body, &[foot.floor], rim, &frame, |n| {
-        pay(n, budget, stop)
-    })?;
-    let Some((region, along)) = outline else {
+    // a rim read, one walked and the region's side made of it
+    let mut halted = None;
+    let none = BTreeSet::new();
+    let outline = {
+        let mut step = || pay(2, budget, stop).map_err(|e| halted = Some(e)).ok();
+        let floors = [foot.floor];
+        crate::fill_past_rim::outline_at(body, &floors, rim, &frame, (&none, 0.0), &mut step)
+    };
+    if let Some(e) = halted {
+        return Err(e);
+    }
+    let Some((region, along, _)) = outline else {
         return Ok(None);
     };
     // round the foot, not a hole beside it

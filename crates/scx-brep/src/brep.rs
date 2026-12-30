@@ -5,7 +5,7 @@
 //! resolves, so its views answer records where a draft's answer options. Cloning one bumps
 //! reference counts; editing one starts a [`Draft`] that shares every table until it writes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_num::cert::{Basis, Recorded};
@@ -36,6 +36,29 @@ pub struct Brep {
     /// [`Draft::finish_sides_carried`] from bodies whose sides hold
     /// ([`Draft::finish_unoriented`] neither checks nor carries them).
     oriented: bool,
+}
+
+/// Which pieces of the shells of `faces`, each face its shell and the piece it is in, get a shell
+/// of their own: for each face the number of its piece among those, `None` in the piece its shell
+/// keeps (that of the shell's first face), and for each such piece the shell of its first face.
+///
+/// Two lookups a face, so that many shells of one piece each cost no more than one (#1103).
+fn moved_pieces<S: Ord + Copy>(faces: &[(S, usize)]) -> (Vec<Option<usize>>, Vec<S>) {
+    let mut first: BTreeMap<S, usize> = BTreeMap::new();
+    let mut moved: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut from: Vec<S> = Vec::new();
+    let of = faces
+        .iter()
+        .map(|&(shell, piece)| {
+            (*first.entry(shell).or_insert(piece) != piece).then(|| {
+                *moved.entry(piece).or_insert_with(|| {
+                    from.push(shell);
+                    from.len() - 1
+                })
+            })
+        })
+        .collect();
+    (of, from)
 }
 
 impl Brep {
@@ -405,32 +428,21 @@ impl Brep {
         }
         let mut draft = self.edit();
         // each piece after a shell's first gets a shell of its own in the same region
-        let mut first: Vec<(ShellId, usize)> = Vec::new();
-        let mut moved: Vec<(usize, ShellId)> = Vec::new();
-        for i in 0..sides.len() {
-            let r = root(&mut parent, i);
-            let Some(&(_, s)) = sides.get(i) else {
-                continue;
-            };
-            match first.iter().find(|&&(fs, _)| fs == s) {
-                None => first.push((s, r)),
-                Some(&(_, fr)) if fr == r => {}
-                Some(_) => {
-                    let to = if let Some(&(_, to)) = moved.iter().find(|&&(mr, _)| mr == r) {
-                        to
-                    } else {
-                        let region = self.shell(s).map_or(RegionId::OUTSIDE, |x| x.region().id());
-                        // a full table leaves the piece in its shell: the finish refuses it
-                        let Ok(to) = draft.add_shell(ShellRecord::new(region)) else {
-                            continue;
-                        };
-                        moved.push((r, to));
-                        to
-                    };
-                    if let Some(slot) = sides.get_mut(i) {
-                        slot.1 = to;
-                    }
-                }
+        let shell_and_piece: Vec<(ShellId, usize)> = (sides.iter().enumerate())
+            .map(|(i, &(_, s))| (s, root(&mut parent, i)))
+            .collect();
+        let (moves, from) = moved_pieces(&shell_and_piece);
+        let to: Vec<Option<ShellId>> = from
+            .into_iter()
+            .map(|s| {
+                let region = self.shell(s).map_or(RegionId::OUTSIDE, |x| x.region().id());
+                // a full table leaves the piece in its shell: the finish refuses it
+                draft.add_shell(ShellRecord::new(region)).ok()
+            })
+            .collect();
+        for ((_, shell), moved) in sides.iter_mut().zip(moves) {
+            if let Some(&Some(new)) = moved.and_then(|m| to.get(m)) {
+                *shell = new;
             }
         }
         for &f in gone {
@@ -597,6 +609,64 @@ impl Brep {
             .faces_meeting(b)
             .into_iter()
             .map(move |f| Finished::look(at.face(f)))
+    }
+
+    /// [`faces_meeting`](Self::faces_meeting) for a caller that pays: each face is given to `found` as it is
+    /// come to, in no order to rely on, and no list is made. `pay` is told how many boxes or faces are
+    /// looked at next, before they are, those that turn out not to meet `b` too. The tree, where this is
+    /// its first read, is built before the first of them and not told: [`read_boxes_by`](Self::read_boxes_by)
+    /// pays for that.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the walk.
+    pub fn walk_faces_meeting<E>(
+        &self,
+        b: Extent3d,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+        mut found: impl FnMut(Face<'_>),
+    ) -> Result<(), E> {
+        let at = self.at();
+        let boxes = self.cells.boxes(&self.t, self.resolution);
+        boxes.walk_meeting(b, &mut pay, &mut |f| found(Finished::look(at.face(f))))
+    }
+
+    /// Pays for the body's boxes and builds them, so that the searches after it only walk them: `pay` is
+    /// told, before each is read, of every slot of a face, edge or vertex (a freed one too), every loop and
+    /// use, the region and the surface of each face, the points of each edge's curve, and the tree. A net's
+    /// box is one read, told whole before it; the rest comes in steps. The sum is the same whether or not an
+    /// earlier read has built them.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the reading.
+    pub fn read_boxes_by<E>(&self, mut pay: impl FnMut(usize) -> Result<(), E>) -> Result<(), E> {
+        crate::query::read_boxes_by(&self.t, &mut pay)?;
+        self.cells.boxes(&self.t, self.resolution);
+        Ok(())
+    }
+
+    /// Pays for the edges at each vertex ([`Vertex::edges`]) and finds them, so that the reads after it are
+    /// short: a unit for each slot of the tables they are found from, told before they are read and the same
+    /// whether or not an earlier read has found them.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives, which ends the reading.
+    pub fn read_stars_by<E>(&self, mut pay: impl FnMut(usize) -> Result<(), E>) -> Result<(), E> {
+        let t = &self.t;
+        let slots = [
+            t.vertices.slots(),
+            t.edges.slots(),
+            t.faces.slots(),
+            t.shells.slots(),
+            t.regions.slots(),
+        ];
+        for n in slots {
+            crate::content::in_blocks(n, &mut pay)?;
+        }
+        self.cells.adjacency(t);
+        Ok(())
     }
 
     /// The face box tree [`faces_meeting`](Self::faces_meeting) walks, read-only: for a
@@ -998,4 +1068,75 @@ fn rebuilt<I: Id, T: Clone>(
         out.push(f(record)).ok();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_pieces;
+    use core::cmp::Ordering;
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    /// A shell that counts how often it is compared.
+    #[derive(Clone, Copy)]
+    struct Told<'a>(usize, &'a AtomicUsize);
+
+    impl PartialEq for Told<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.cmp(other).is_eq()
+        }
+    }
+
+    impl Eq for Told<'_> {}
+
+    impl PartialOrd for Told<'_> {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl Ord for Told<'_> {
+        fn cmp(&self, other: &Self) -> Ordering {
+            self.1.fetch_add(1, Relaxed);
+            self.0.cmp(&other.0)
+        }
+    }
+
+    /// A shell keeps the piece of its first face, the others are numbered as they come.
+    #[test]
+    fn a_shell_keeps_its_first_piece() {
+        let faces = [
+            (7, 0),
+            (3, 1),
+            (7, 2),
+            (7, 0),
+            (3, 4),
+            (7, 2),
+            (7, 6),
+            (3, 1),
+        ];
+        let (of, from) = moved_pieces(&faces);
+        let want = [None, None, Some(0), None, Some(1), Some(0), Some(2), None];
+        assert_eq!(
+            (of.as_slice(), from.as_slice()),
+            (&want[..], &[7, 3, 7][..])
+        );
+    }
+
+    /// The six faces of each of `n` cavities, every one a shell of its own: twice the shells take
+    /// about twice the looks, not four times.
+    #[test]
+    fn many_shells_are_not_searched_one_by_one() {
+        let looks = |n: usize| {
+            let count = AtomicUsize::new(0);
+            let faces: Vec<_> = (0..6 * n)
+                .map(|i| (Told(i / 6, &count), i / 6 * 6))
+                .collect();
+            let (of, from) = moved_pieces(&faces);
+            assert!(of.iter().all(Option::is_none) && from.is_empty());
+            count.load(Relaxed)
+        };
+        let (one, two) = (looks(1000), looks(2000));
+        assert!(two <= 5 * one / 2, "{one}, {two}");
+        assert!(one <= 6 * 1000 * 40, "{one}");
+    }
 }

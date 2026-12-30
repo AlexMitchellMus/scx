@@ -25,7 +25,7 @@ pub enum P21Error {
     Exhausted(Limit),
     /// Valid input this crate does not read: an entity kind the reader has no mapping for.
     Unsupported(Unsupported),
-    /// The caller's [`Progress`](crate::Progress) asked to stop.
+    /// The reader or writer was asked to stop.
     Cancelled,
     /// Reading instance `#id` needed another instance, and reading that one failed: the
     /// error `source` names the inner instance, and a chain of these names the whole path
@@ -135,7 +135,7 @@ impl fmt::Display for OneLine<'_> {
             P21Error::Refused(_) | P21Error::Within { .. } => "STEP input refused",
             P21Error::Unsupported(_) => "STEP input not supported",
             P21Error::Exhausted(_) => "STEP input beyond a limit",
-            P21Error::Cancelled => return f.write_str("STEP reading cancelled"),
+            P21Error::Cancelled => return f.write_str("STEP operation cancelled"),
         };
         write!(f, "{class}: {}", chain(self.0))
     }
@@ -150,7 +150,7 @@ impl fmt::Display for P21Error {
             Self::Refused(r) => r.fmt(f),
             Self::Unsupported(u) => u.fmt(f),
             Self::Exhausted(l) => l.fmt(f),
-            Self::Cancelled => f.write_str("STEP reading cancelled"),
+            Self::Cancelled => f.write_str("STEP operation cancelled"),
             Self::Within { id, .. } => write!(f, "in #{id}"),
         }
     }
@@ -746,8 +746,6 @@ pub enum InvalidValue {
     HyperbolaSemiAxis,
     /// A parabola focal distance of zero.
     ParabolaFocalDistance,
-    /// A surface curve with more than two associated items.
-    SurfaceCurveItems,
     /// A pcurve representation without exactly one item.
     PcurveItems,
     /// A cylinder radius that is not positive.
@@ -817,7 +815,6 @@ impl InvalidValue {
             Self::EllipseSemiAxis => "ellipse_semi_axis",
             Self::HyperbolaSemiAxis => "hyperbola_semi_axis",
             Self::ParabolaFocalDistance => "parabola_focal_distance",
-            Self::SurfaceCurveItems => "surface_curve_items",
             Self::PcurveItems => "pcurve_items",
             Self::CylinderRadius => "cylinder_radius",
             Self::ConeShape => "cone_shape",
@@ -865,7 +862,6 @@ impl fmt::Display for InvalidValue {
             Self::EllipseSemiAxis => "an ellipse semi axis that is not positive",
             Self::HyperbolaSemiAxis => "a hyperbola semi axis that is not positive",
             Self::ParabolaFocalDistance => "a parabola focal distance of zero",
-            Self::SurfaceCurveItems => "a surface curve with more than two associated items",
             Self::PcurveItems => "a pcurve representation without exactly one item",
             Self::CylinderRadius => "a cylinder radius that is not positive",
             Self::ConeShape => "a cone with a negative radius or a semi angle outside (-π/2, π/2)",
@@ -1098,7 +1094,6 @@ mod tests {
             EntityCause::Invalid(InvalidValue::EllipseSemiAxis),
             EntityCause::Invalid(InvalidValue::HyperbolaSemiAxis),
             EntityCause::Invalid(InvalidValue::ParabolaFocalDistance),
-            EntityCause::Invalid(InvalidValue::SurfaceCurveItems),
             EntityCause::Invalid(InvalidValue::PcurveItems),
             EntityCause::Invalid(InvalidValue::CylinderRadius),
             EntityCause::Invalid(InvalidValue::ConeShape),

@@ -14,7 +14,8 @@
 //!   `tan(t / 2)`: `offset + scale tan((t - middle) / 2)`, an [`AngleLine2`] on one arc.
 //!
 //! The constants are read from the side at the edge's ends and middle. The form is taken where
-//! it runs the side at the edge's quarter points too, decided before anything is proved; a
+//! it runs the side at the edge's quarter points too (as near as the maker proved the side to
+//! run along the edge: [`SheetSide::off`]), decided before anything is proved; a
 //! side of several spans (an arc past a quarter turn that is one side) has no such form and its
 //! pcurve is fitted ([`spline_pcurve`]), to half the zone, as every fitted use is. Either way
 //! the largest distance of the face from the edge, `|S(p(t)) - C(t)|`, is certified: a straight
@@ -54,6 +55,9 @@ pub(super) struct SheetSide<'a> {
     pub interval: Extent1d,
     /// Its pcurve on `surface`, over `interval`.
     pub pcurve: &'a Curve2,
+    /// How far (millimetres) the maker proved the side to stand off the edge along the even map
+    /// of the two parameters: a ring side refitted on fewer knots is not the edge's own form.
+    pub off: f64,
 }
 
 /// Why a side has no pcurve on the edge.
@@ -80,9 +84,22 @@ pub(super) fn pcurve_on(
     stop: &Stop,
 ) -> Result<(Curve2, f64), Off> {
     let zone = res.zone().mm();
-    if let Some((pc, known)) =
-        closed_form(curve, over, side, ends, res.approx().mm(), budget, stop)?
-    {
+    // Past what a refitted side may stand off, the distance is the even map's own: a rational
+    // side does not run evenly along its edge, and has its own form below.
+    let off = if side.off <= 0.5 * zone {
+        side.off
+    } else {
+        0.0
+    };
+    if let Some((pc, known)) = closed_form(
+        curve,
+        over,
+        side,
+        ends,
+        res.approx().mm() + off,
+        budget,
+        stop,
+    )? {
         if let Some(gap) = known {
             return Ok((pc, gap));
         }
@@ -346,6 +363,7 @@ mod tests {
             curve: &row,
             interval: Extent1d::new(0.0, 1.0).unwrap(),
             pcurve: &pcurve,
+            off: 0.0,
         };
         let over = Extent1d::new(0.0, FRAC_PI_2).unwrap();
         let ask = |mut budget: Budget, stop: &Stop| {

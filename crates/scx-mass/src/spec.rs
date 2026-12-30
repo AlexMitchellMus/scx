@@ -14,6 +14,11 @@ use crate::error::{MassError, MassRefusal};
 pub struct RelAccuracy(f64);
 
 impl RelAccuracy {
+    /// Whether `error` is within this accuracy of `value`.
+    pub(crate) fn holds(self, value: f64, error: f64) -> bool {
+        error <= self.0 * value.abs()
+    }
+
     /// `value`, checked.
     ///
     /// # Errors
@@ -40,6 +45,12 @@ impl RelAccuracy {
 /// rounding (research 72 §14.31): the samples' rounding, the rules' sums and the shifts, so
 /// that a value whose terms cancel (a thin shell, a face far from the reference) states
 /// what the cancellation cost. The truncation part stays an estimate.
+///
+/// **It can be over the accuracy asked**, by far, and the value is still given: where a net has a
+/// wall between two knots a few floats apart, where a body's stored gaps or its coordinates' own
+/// rounding are what limits it, or where a trim's turn was not found. [`Estimate::reached`]
+/// compares the two; a caller that decides by the value reads it first, or [`Estimate::error`]. A
+/// miss that no sample shows is in neither.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Estimate {
     /// The value.
@@ -48,6 +59,10 @@ pub struct Estimate {
     /// a face by to hold it (`scx_step`'s `Recognition::deviation`) is on the import's record, and no
     /// part of this.
     pub error: f64,
+    /// Whether `error` is at most the accuracy asked times the value: that comparison and no
+    /// more. The error is an estimate, so true is no certificate that the value is that near. False
+    /// is no ordinary success: the value may hold no digit asked for.
+    pub reached: bool,
     /// Of an area, [`Mass::area_edges`]: an estimate, not a bound, and no part of `error`, of
     /// what the stored edges' standing off the surfaces moves it by. Zero for a volume or a
     /// length.
@@ -255,6 +270,27 @@ impl Mass {
     #[must_use]
     pub fn mass(&self) -> f64 {
         self.volume * self.density
+    }
+
+    /// Whether the stated errors are within `accuracy`: a comparison with the estimates, no
+    /// certificate, as [`Estimate::reached`].
+    ///
+    /// Compared are [`MassErrors::volume`] with the volume, [`MassErrors::area`] with the area,
+    /// each entry of [`MassErrors::first`] (the raw moment `∫ p dV` about [`Mass::about`], not the
+    /// centroid) with the volume times [`Mass::reach`], and each of [`MassErrors::second`] with the
+    /// volume times the reach squared. Nothing is said of the centroid's own error, nor of the
+    /// inertia's about it, nor of [`Mass::area_first`]. False where the reach is not known.
+    #[must_use]
+    pub fn reached(&self, accuracy: RelAccuracy) -> bool {
+        let (held, e) = (accuracy.get() * self.volume.abs(), &self.error);
+        let (f, s) = (&e.first, &e.second);
+        self.reach.is_finite()
+            && e.volume <= held
+            && e.area <= accuracy.get() * self.area.abs()
+            && [f.x, f.y, f.z].iter().all(|&x| x <= held * self.reach)
+            && [s.xx, s.yy, s.zz, s.yz, s.zx, s.xy]
+                .iter()
+                .all(|&x| x <= held * self.reach * self.reach)
     }
 
     /// The centre of volume, or `None` for no volume.

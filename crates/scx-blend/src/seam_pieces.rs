@@ -60,7 +60,7 @@
 //! seam into the widest gap of its face's features first, decided before the blend, and a
 //! seam ending on the notch's wall moves off it onto the rim's arc.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Warning, WarningKind};
 use scx_brep::record::UseGeom;
@@ -674,22 +674,30 @@ fn side_end_in_band(
 ///
 /// Each such face's seam is turned into the widest gap its face's features leave
 /// ([`Region::Features`]), its end sliding along the two pieces, which keep their ids:
-/// neither is short after. The pin moves the seam into the widest gap the chain leaves on
-/// the face instead (for #19691 the notch, the seam then ending on the notch's floor and
+/// neither is short after. A short piece the blend is estimated to leave some of keeps its seam
+/// ([`taken_back`], row `PF11507`): where the blends at its far end run on past it, as at the mouth of a slot in a
+/// post, it is blended where it is.
+///
+/// The pin moves the seam into the widest gap the chain leaves on the face instead (for #19691 the notch, the seam then ending on the notch's floor and
 /// the two pieces joined), which a closed B-spline's turn does not carry (its seam ends on
 /// the rims it ended on); the point set and the blend are the same. The seam stays turned,
 /// as the pin leaves it. `None` where no piece is short, no seam has room to go, a join
 /// would change what is asked or take an edge a setback of `opts` names, or the draft does
 /// not finish: the blend then runs on the body as given.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
 pub(crate) fn off_short_pieces(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Option<Off> {
-    let faces = short_piece_faces(body, asks);
+) -> Result<Option<Off>, InsertError> {
+    let faces = short_piece_faces(body, asks, budget, cx)?;
     if faces.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut draft = body.edit();
     let mut joins: Vec<EdgeJoin> = Vec::new();
@@ -720,14 +728,27 @@ pub(crate) fn off_short_pieces(
             .iter()
             .any(|j| opts.setbacks.iter().any(|s| s.edge == j.absorbed))
     {
-        return None;
+        return Ok(None);
     }
-    mapped(draft, &joins, &asks, cx)
+    Ok(mapped(draft, &joins, &asks, cx))
 }
 
-/// The faces whose own seam cuts off a short piece of the chain ([`off_short_pieces`]), in
-/// order.
-fn short_piece_faces(body: &Brep, asks: &[BlendAsk]) -> Vec<FaceId> {
+/// The faces whose own seam cuts off a short piece of the chain that the blends are estimated to take
+/// back ([`off_short_pieces`]), in order.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: PF11507: for a short piece alone, a look at the edges at its far end and a foot of that
+// end on each of its two faces
+fn short_piece_faces(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<FaceId>, InsertError> {
+    // every asked edge, listed for the first short piece
+    let mut asked: Option<BTreeSet<EdgeId>> = None;
     let mut faces: Vec<FaceId> = Vec::new();
     let faces_of = |e: &Edge| {
         let mut on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
@@ -760,17 +781,122 @@ fn short_piece_faces(body: &Brep, asks: &[BlendAsk]) -> Vec<FaceId> {
                     b.edges.contains(&next.id()) && b.size == a.size && b.section == a.section
                 });
                 let one_rim = faces_of(&edge) == faces_of(next) && faces_of(&edge).contains(&f);
-                if alike
-                    && one_rim
-                    && !faces.contains(&f)
-                    && (no_longer_than(edge.shape(), reach) || no_longer_than(next.shape(), reach))
-                {
-                    faces.push(f);
+                if !(alike && one_rim) || faces.contains(&f) {
+                    continue;
+                }
+                for piece in [&edge, next] {
+                    if !no_longer_than(piece.shape(), reach) {
+                        continue;
+                    }
+                    let asked = match &mut asked {
+                        Some(asked) => asked,
+                        none => {
+                            for b in asks {
+                                pay(b.edges.len(), budget, cx.stop)?;
+                            }
+                            none.insert(asks.iter().flat_map(|b| b.edges.clone()).collect())
+                        }
+                    };
+                    if taken_back(body, asked, (piece, v.id()), reach, budget, cx.stop)? {
+                        faces.push(f);
+                        break;
+                    }
                 }
             }
         }
     }
-    faces
+    Ok(faces)
+}
+
+/// Whether the blends at the far end of the short piece `piece` of a rim are taken to reach back along
+/// it as far as the seam's vertex `v` at its other end (row `PF11507`): an estimate by straight
+/// sides and one size, the piece's own, whatever the neighbour's. Read at that far end, on each of its two
+/// faces, by the angle between the piece and the face's other edge there:
+///
+/// - One asked too: the two rails meet the piece's `reach` times the half angle's cotangent back
+///   along it, and past its end at a concave corner of the face
+///   ([`crate::corner::concave_turn`]).
+/// - One not asked, where the chain ends at the piece: the piece's rail ends on it, `reach` times
+///   the angle's cotangent back, and not before the piece's end from a right angle on. At a corner
+///   with another asked edge, the piece's blend goes on past the corner to that edge's, whatever
+///   this face's rail does.
+///
+/// The way back is held against the straight distance between the piece's ends, no longer than the
+/// piece. An end that cannot be read so (no other edge of the face there, several, no tangent, or
+/// one the rim runs smoothly on through) is taken as taken. It chooses the route and proves nothing: the corner's own crossings decide.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn taken_back(
+    body: &Brep,
+    asked: &BTreeSet<EdgeId>,
+    (piece, v): (&Edge<'_>, VertexId),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let far = piece.ends().into_iter().find(|&w| w != v);
+    let Some((from, end)) = body.vertex(v).zip(far.and_then(|w| body.vertex(w))) else {
+        return Ok(true);
+    };
+    let w = end.id();
+    let left = from.point().distance(end.point());
+    let Some(along) = crate::runout::leaving(body, piece.id(), w) else {
+        return Ok(true);
+    };
+    // the other edges at the far end, each with its faces
+    let mut beside: Vec<(EdgeId, Vec<FaceId>)> = Vec::new();
+    for x in end.edges() {
+        pay(1, budget, stop)?;
+        if x.id() != piece.id() {
+            beside.push((x.id(), x.fins().map(|fin| fin.face).collect()));
+        }
+    }
+    let corner = beside.iter().any(|(x, _)| asked.contains(x));
+    for f in piece.fins().map(|fin| fin.face) {
+        pay(beside.len(), budget, stop)?;
+        let mut others = beside.iter().filter(|(_, on)| on.contains(&f));
+        let (Some(&(other, _)), None) = (others.next(), others.next()) else {
+            return Ok(true);
+        };
+        if corner && !asked.contains(&other) {
+            continue;
+        }
+        let Some(beside) = crate::runout::leaving(body, other, w) else {
+            return Ok(true);
+        };
+        let (cos, sin) = (along.dot(beside), along.cross(beside).length());
+        if cos < 0.0 && sin <= crate::crease::SMOOTH {
+            return Ok(true);
+        }
+        let back = if corner {
+            let edges = [piece.id(), other];
+            // the face's uses it walks, before it looks at one
+            for l in body.face(f).iter().flat_map(|f| &f.record().loops) {
+                pay(1 + l.uses.len(), budget, stop)?;
+            }
+            match crate::corner::concave_turn(body, f, w, edges, budget, stop) {
+                Ok(Some(_)) => 0.0,
+                Ok(None) => reach * sin / (1.0 - cos),
+                Err(crate::TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(_) => return Err(InsertError::Stopped),
+            }
+        } else {
+            (reach * cos / sin).max(0.0)
+        };
+        // (one that is no number is not shown to be less)
+        if back.is_nan() || back >= left {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `steps` units charged and the stop polled, before the walk they are for.
+fn pay(steps: usize, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
+    stop.check().map_err(|_| InsertError::Stopped)?;
+    Ok(budget.charge(steps as u64)?)
 }
 
 /// The ends of `face`'s own seam edges (each with the face on both its sides), in order.
@@ -3008,5 +3134,87 @@ mod tests {
         let mut want = vec![said(other), said(pieces[0]), said(pieces[1])];
         want.sort();
         assert_eq!(warnings, want);
+    }
+
+    /// Review 1381X: the look for short pieces, before a blend, is paid from the blend's one budget and
+    /// hears a stop, also where it finds nothing to turn: here the seam cuts the arc of a slot's floor 0.08
+    /// beside its corner, and stays.
+    #[test]
+    fn the_look_for_short_pieces_and_the_blend_share_one_budget() {
+        let doc = Document::default();
+        let at = Frame::new(Point3::new(0.0, -3.0, 14.0), Vec3::Z, Vec3::X).unwrap();
+        let size = [mm(40.0), mm(6.0), mm(20.0)];
+        let slot = block(&at, size, &mut PlainCx::new().cx(&doc)).unwrap().body;
+        let b = minus(&whole_post(17.0), &slot);
+        // the floor's arc in two pieces, and the uprights at its ends
+        let mouth: Vec<EdgeId> = (b.edges())
+            .filter(|e| {
+                let EdgeShape::Curve { curve, interval } = e.shape() else {
+                    return false;
+                };
+                let p = curve.point(interval.mid());
+                let wall = (fmath::hypot(p.x, p.y) - 10.0).abs() < 1e-6 && p.x > 0.0;
+                wall && p.z > 14.0 - 1e-6 && p.z < 20.0 - 1e-6 && p.y.abs() < 3.0 + 1e-6
+            })
+            .map(Edge::id)
+            .collect();
+        assert_eq!(mouth.len(), 4);
+        let asks = [round(mouth.clone(), 1.0)];
+
+        let look = |limit: u64, stop: &Stop| {
+            let (settings, mut scratch) = (Settings::new(), Scratch::new());
+            let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let mut budget = Budget::new(limit);
+            let found = short_piece_faces(&b, &asks, &mut budget, &cx);
+            (found, budget.used())
+        };
+        let (found, spent) = look(u64::MAX, &Stop::new());
+        assert!(found.unwrap().is_empty());
+        assert!(spent > 0);
+        assert!(look(spent, &Stop::new()).0.is_ok());
+        let short = look(spent - 1, &Stop::new()).0;
+        assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+
+        // a stop that comes after the edges are listed
+        let piece = (mouth.iter().map(|&e| b.edge(e).unwrap()))
+            .find(|e| no_longer_than(e.shape(), 1.0))
+            .unwrap();
+        let v = (piece.ends().into_iter())
+            .find(|&v| (b.vertex(v).unwrap().point().y - 3.0).abs() > 1e-3)
+            .unwrap();
+        let asked: BTreeSet<EdgeId> = mouth.iter().copied().collect();
+        let taken = |stop: &Stop| {
+            let mut budget = Budget::unlimited();
+            taken_back(&b, &asked, (&piece, v), 1.0, &mut budget, stop)
+        };
+        let stop = Stop::new();
+        assert!(!taken(&stop).unwrap());
+        stop.set();
+        assert!(matches!(taken(&stop), Err(InsertError::Stopped)));
+
+        // the blend's work is the look's and the build's, and what the look leaves is all it has
+        let opts = BlendOptions::default();
+        let blend = |whole: bool, limit: Option<u64>| {
+            let (mut settings, mut scratch) = (Settings::new(), Scratch::new());
+            if let Some(limit) = limit {
+                settings.budget = limit;
+            }
+            let stop = Stop::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let earlier = crate::plan::Earlier::default();
+            let made = if whole {
+                crate::insert::blend_whole(&b, &asks, &opts, earlier, &mut cx)
+            } else {
+                crate::insert::blend_supported(&b, &asks, &opts, earlier, &mut cx)
+            };
+            (made.map(|m| m.done.report.work), scratch.unreported())
+        };
+        let [whole, build] = [true, false].map(|w| blend(w, None).0.unwrap());
+        assert_eq!(whole, build + spent);
+        for limit in [spent - 1, spent] {
+            let (made, unreported) = blend(true, Some(limit));
+            assert!(made.is_err());
+            assert!(unreported >= limit, "{unreported} of {limit}");
+        }
     }
 }

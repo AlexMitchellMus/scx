@@ -772,6 +772,7 @@ fn a_contact_not_proved_one_point_is_refused_where_both_sides_are_kept() {
         tangent: false,
         banded: false,
         crossed: 0.0,
+        inside: Vec::new(),
     }];
     let turn = 2.0 * PI;
     found.spans = vec![lying_on(rim, wall, [turn - 5e-4, turn + 5e-4])];

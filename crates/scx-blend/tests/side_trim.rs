@@ -14,7 +14,8 @@
 )]
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, Size, SurfaceExtension, blend_with,
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, EndStyle, InsertError, Size, SurfaceExtension,
+    blend_with,
 };
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, Warning, WarningKind};
@@ -592,7 +593,11 @@ fn round_takes(t: f64, s: f64, to: f64, r: f64) -> f64 {
         // over z in 0..top: the stations past (z + s y) / t, of `to`
         let clear = (to * t - s * y).clamp(0.0, top);
         let beside = clear * (to * t - s * y) - clear * clear / 2.0;
-        sum += (beside / t + (60.0 - to) * top) * 2.0 * r * u / f64::from(n);
+        // a plane that rises into the block goes back past x = 0, and the block to -30
+        let air = (-s * y - 30.0 * t).max(0.0);
+        let gone = air.min(top);
+        let air = air * gone - gone * gone / 2.0;
+        sum += ((beside - air) / t + (60.0 - to) * top) * 2.0 * r * u / f64::from(n);
     }
     sum
 }
@@ -718,6 +723,58 @@ fn a_round_past_the_foot_s_end_keeps_the_same_either_side_of_a_smooth_end() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Under [`EndStyle::Square`] the shelf's plane holds the round past the shelf's end too, at every angle
+/// (Brett D193): what goes is what goes beside a shelf as long as the edge. The box the plane was carried
+/// on in ended a few sizes past the shelf, so at 1 degree a round of 1.0314 beside a shelf 6 long was
+/// refused and one of 1.2095 beside one 40 long took 9.055 for 7.1418.
+#[test]
+fn a_round_that_stops_is_held_by_the_shelf_s_plane_past_its_end() {
+    assert!(
+        (round_takes(0.3 * fmath::tan(1.0_f64.to_radians()), 0.0, 60.0, 1.2095) - 7.1418).abs()
+            < 1e-3
+    );
+    let opts = BlendOptions {
+        ends: EndStyle::Square,
+        ..BlendOptions::default()
+    };
+    let mut wrong = Vec::new();
+    for degrees in [1.0_f64, 4.0, 11.0, 20.0] {
+        for s in [-1.0_f64, 0.0, 0.5, 2.0] {
+            let t = s.abs().max(0.3) * fmath::tan(degrees.to_radians());
+            for to in [6.0, 14.0, 40.0] {
+                for way in [1.0, -1.0] {
+                    let body = shelved(t, s, to, way);
+                    let edges = vec![edge_at(&body, [way * 50.0, 0.0, 0.0])];
+                    for over in [-0.02, 0.02, 0.3, 1.0] {
+                        let r = t * to + over;
+                        if r <= 0.05 || r > 15.0 {
+                            continue;
+                        }
+                        let what = format!("{degrees} degrees s {s} to {to} way {way} round {r}");
+                        let ask = BlendAsk {
+                            edges: edges.clone(),
+                            size: Size::Radius(mm(r)),
+                            section: Section::Circle,
+                        };
+                        match with_cx(|cx| blend_with(&body, &[ask], &opts, cx)) {
+                            Ok(out) => {
+                                sound(&what, &out.done.body);
+                                let got = vol(&body) - vol(&out.done.body);
+                                let want = round_takes(t, s, 60.0, r);
+                                if (got - want).abs() > 1e-4 {
+                                    wrong.push(format!("{what}: takes {got}, not {want}"));
+                                }
+                            }
+                            Err(e) => wrong.push(format!("{what}: {e:?}")),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
 
 /// Row `PF9585`: the same just past the foot's end where the shelf's plane runs level into the block, falls gently, or

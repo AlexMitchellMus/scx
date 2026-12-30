@@ -28,7 +28,7 @@ mod transform;
 
 pub(crate) use heal::{joined_bound, joined_geom, larger};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_curve::Curve;
@@ -50,7 +50,8 @@ use crate::id::{EdgeId, Entity, EntityKind, FaceId, RegionId, ShellId, VertexId}
 use crate::line_piece::LinePiece;
 use crate::op::Removed;
 use crate::record::{
-    EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, Fin, RegionRecord, ShellRecord, VertexRecord,
+    CrossingRuns, EdgeAdj, EdgeGeom, EdgeShape, FaceRecord, Fin, RegionRecord, ShellRecord,
+    VertexRecord,
 };
 use crate::tables::{Along, Tables, surfaces_at};
 use crate::touched::Touched;
@@ -126,12 +127,12 @@ fn settle_along(t: &mut Tables, changes: &Changes, reach: f64) {
     if left.along().is_empty() && carried.is_empty() {
         return;
     }
-    let became = |own: Origin, whole: Option<EdgeId>| {
+    let became = |e: EdgeId| {
+        let own = Origin::Edge(e);
         let made = changes.edges.created.iter();
-        let made = made.filter(move |(_, o)| o.iter().any(|&x| x == own));
-        let merged = changes.edges.merged.iter().filter(move |m| {
-            m.taken.contains(&own) || whole.is_some_and(|e| m.absorbed.contains(&e))
-        });
+        let made = made.filter(move |(_, o)| o.contains(own));
+        let merged = changes.edges.merged.iter();
+        let merged = merged.filter(move |m| m.taken.contains(&own) || m.absorbed.contains(&e));
         made.map(|x| x.0).chain(merged.map(|m| m.survivor))
     };
     let (edges, faces, adjacency) = (&t.edges, &t.faces, &t.adjacency);
@@ -151,17 +152,15 @@ fn settle_along(t: &mut Tables, changes: &Changes, reach: f64) {
         walls: x.walls.clone(),
         stood: None,
     };
-    let own = left.along().iter().map(|x| {
-        read(x, &|e| {
-            let now = became(Origin::Edge(e), Some(e));
-            core::iter::once(e).chain(now).collect()
-        })
-    });
+    let own = left
+        .along()
+        .iter()
+        .map(|x| read(x, &|e| core::iter::once(e).chain(became(e)).collect()));
     let theirs = carried.iter().map(|(k, x)| {
         read(x, &|e| {
             let onto = changes.edges.coincident.iter();
             let onto = onto.filter(|c| c.operand == *k && c.entity == e);
-            let now = became(Origin::Operand(*k, Entity::Edge(e)), None);
+            let now = changes.edges.from_operand(*k, e);
             onto.map(|c| c.onto).chain(now).collect()
         })
     });
@@ -885,13 +884,120 @@ impl Draft {
 
     /// Merges the vertex `absorbed` into `survivor`: removes it and gives it back, a mark its
     /// record carries (Sampled, Deferred or Decided) joined into the survivor's
-    /// ([`scx_num::cert::Basis::join`], row PF3475). `None` when either is not live, or they
+    /// ([`scx_num::cert::Basis::join`], row PF3475), and the runs of crossings it has at the
+    /// survivor's point beside the survivor's (#652). `None` when either is not live, or they
     /// are one vertex.
+    ///
+    /// An operation with a budget that merges several into one takes [`Draft::merge_vertices`].
     pub fn merge_vertex(&mut self, absorbed: VertexId, survivor: VertexId) -> Option<VertexRecord> {
-        self.t.vertices.get(survivor)?;
-        if absorbed == survivor {
-            return None;
+        let mut free = || Ok::<(), std::convert::Infallible>(());
+        match self.merge_vertices(&[absorbed], survivor, &mut free) {
+            Ok(records) => records?.pop(),
+            Err(never) => match never {},
         }
+    }
+
+    /// Merges each vertex of `absorbed` into `survivor`, in order, as [`Draft::merge_vertex`] does
+    /// one, and gives their records back. `None`, and nothing merged, when one of them is not live,
+    /// is named twice or is the survivor.
+    ///
+    /// `look` comes before each vertex and each run read, for the caller to pay for it and poll its
+    /// stop. The survivor's own runs are read once, however many vertices bring one, and not at all
+    /// where none does.
+    ///
+    /// # Errors
+    ///
+    /// What `look` answers; nothing is merged then.
+    pub fn merge_vertices<E>(
+        &mut self,
+        absorbed: &[VertexId],
+        survivor: VertexId,
+        look: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Vec<VertexRecord>>, E> {
+        if self.t.vertices.get(survivor).is_none() {
+            return Ok(None);
+        }
+        self.absorb(absorbed.iter().map(|&v| (v, survivor)), look)
+    }
+
+    /// Merges each pair's first vertex into its second, in order, as [`Draft::merge_vertex`] does
+    /// one: for an operation whose merges have several survivors. `None`, and nothing merged, when
+    /// a vertex of a pair is not live by its turn, or a pair names one vertex twice. A survivor may
+    /// itself be absorbed by a later pair.
+    ///
+    /// `look` is asked as in [`Draft::merge_vertices`]. Each survivor's own runs are read once,
+    /// however many pairs name it and in whatever order, and not at all where none brings it one.
+    ///
+    /// # Errors
+    ///
+    /// What `look` answers; nothing is merged then.
+    pub fn merge_vertex_pairs<E>(
+        &mut self,
+        pairs: &[(VertexId, VertexId)],
+        look: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<()>, E> {
+        Ok(self.absorb(pairs.iter().copied(), look)?.map(|_| ()))
+    }
+
+    /// The merges of [`Draft::merge_vertices`] and [`Draft::merge_vertex_pairs`]: all is read
+    /// before anything is changed.
+    fn absorb<E>(
+        &mut self,
+        pairs: impl Iterator<Item = (VertexId, VertexId)> + Clone,
+        look: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Vec<VertexRecord>>, E> {
+        use std::collections::btree_map::Entry;
+        let mut gone = BTreeSet::new();
+        // the lists that grow, each of a survivor
+        let mut lists: BTreeMap<VertexId, CrossingRuns> = BTreeMap::new();
+        for (v, survivor) in pairs.clone() {
+            look()?;
+            let (Some(rec), Some(kept)) = (self.t.vertices.get(v), self.t.vertices.get(survivor))
+            else {
+                return Ok(None);
+            };
+            if v == survivor || gone.contains(&survivor) || !gone.insert(v) {
+                return Ok(None);
+            }
+            // a survivor absorbed in its turn brings what the pairs before gave it
+            let grown = lists.remove(&v);
+            let brought = match &grown {
+                Some(runs) => runs.as_slice(),
+                None => rec.crossing_runs(),
+            };
+            // a crossing's run is of its point and walls, whichever vertex stands there (#652)
+            for &run in brought {
+                look()?;
+                if run.at() != kept.point {
+                    continue;
+                }
+                let list = match lists.entry(survivor) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => {
+                        let mut own = CrossingRuns::default();
+                        for &had in kept.crossing_runs() {
+                            look()?;
+                            own.note(had);
+                        }
+                        e.insert(own)
+                    }
+                };
+                list.note(run);
+            }
+        }
+        let records = pairs
+            .filter_map(|(v, survivor)| self.absorb_vertex(v, survivor))
+            .collect();
+        for (survivor, runs) in lists {
+            if let Some(s) = self.vertex_mut(survivor) {
+                s.set_crossing_runs(runs);
+            }
+        }
+        Ok(Some(records))
+    }
+
+    /// [`Draft::merge_vertex`] of two live vertices, but for the runs.
+    fn absorb_vertex(&mut self, absorbed: VertexId, survivor: VertexId) -> Option<VertexRecord> {
         let vertex = self.t.vertices.remove(absorbed)?;
         // the absorbed vertex's mark goes on with it (row PF3475): a merge never erases one
         if let Some(r) = vertex
@@ -1102,6 +1208,13 @@ impl Draft {
         &self,
     ) -> impl ExactSizeIterator<Item = Edge<'_, Drafting<'_>>> + DoubleEndedIterator + Clone {
         self.at().edges()
+    }
+
+    /// One past the highest edge id ever given: what a pass over the edges walks, the deleted
+    /// ones' slots included.
+    #[must_use]
+    pub fn edge_slots(&self) -> usize {
+        self.t.edges.slots()
     }
 
     /// The live vertices in id order.

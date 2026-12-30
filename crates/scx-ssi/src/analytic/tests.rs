@@ -17,7 +17,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
-    Closed, Cylinder, Plane, Procedural, Screw, Sphere, Surface, Sweep, Torus, pcurve_of,
+    Closed, Cone, Cylinder, Plane, Procedural, Screw, Sphere, Surface, Sweep, Torus, pcurve_of,
 };
 
 use super::{Intersection, intersect};
@@ -1909,6 +1909,62 @@ fn linked_tori_touching_along_two_circles_are_read_in_closed_form() {
             assert!(
                 super::linked::touching(&a, &whole, &thick, &whole, 1e-9).is_none(),
                 "{what}"
+            );
+        }
+    }
+}
+
+/// PF11846: opposite wedges of one cone, each in a frame turned to its own first side, share the
+/// apex and no more: they touch within the tolerance about it, whatever angle lies between them.
+/// Over all of the height the angle cannot tell that touch from a gap, and the pair went to the
+/// general method, which cannot trace one cone against itself. Off the apex they are apart.
+#[test]
+fn opposite_wedges_of_one_cone_touch_about_its_apex_alone() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let apex = Point3::new(0.0, 0.0, 6.0);
+    let half = fmath::atan(-0.5);
+    let on = |from: f64| {
+        let x = [fmath::cos(from), fmath::sin(from), 0.0];
+        // the second's axis a rounding off the first's
+        let f = frame([0.0; 3], [1e-16 * from, 0.0, 1.0], x);
+        Cone::new(f, Length::from_mm(3.0), half, Sense::Forward).unwrap()
+    };
+    let wedge = |k: &Cone, wide: f64, v: [f64; 2]| {
+        let [p, q] = [
+            k.from_step(Point2::new(0.0, v[0])),
+            k.from_step(Point2::new(wide, v[1])),
+        ];
+        Extent2d::from_bounds(p.x.min(q.x), p.y.min(q.y), p.x.max(q.x), p.y.max(q.y)).unwrap()
+    };
+    for (wide, from) in [(PI / 2.0, PI), (PI / 3.0, 2.0 * PI / 3.0), (3.0, 3.1)] {
+        let (k, l) = (on(0.0), on(from));
+        let (s, t) = (Surface::Cone(k), Surface::Cone(l));
+        // the least angle between them, to one side or the other
+        let gap = (from - wide).min(TAU - from - wide);
+        let (a, b) = (wedge(&k, wide, [0.0, 6.0]), wedge(&l, wide, [0.0, 6.0]));
+        for (s, a, t, b) in [(&s, &a, &t, &b), (&t, &b, &s, &a)] {
+            let got = intersect(s, a, t, b, acc(), res);
+            let Closed::Solved(Intersection::Coincident(pieces)) = got else {
+                panic!("{wide} from {from}: {got:?}");
+            };
+            assert!(!pieces.is_empty());
+            for o in &pieces {
+                assert!(!o.has_width(s, res.zone().mm()), "{o:?}");
+                for q in &o.on_a {
+                    let far = s.point(*q).distance(apex);
+                    // `rho` from the axis there, `rho sqrt(5)` from the apex
+                    let most = 1.1 * res.zone().mm() / (2.0 * fmath::sin(0.5 * gap))
+                        * fmath::hypot(1.0, 2.0);
+                    assert!(far <= most, "{wide} from {from}: {far}, at most {most}");
+                }
+            }
+        }
+        let (a, b) = (wedge(&k, wide, [0.0, 5.9]), wedge(&l, wide, [0.0, 5.9]));
+        if gap > 0.1 {
+            let got = intersect(&s, &a, &t, &b, acc(), res);
+            assert!(
+                matches!(got, Closed::Solved(Intersection::Empty)),
+                "{got:?}"
             );
         }
     }

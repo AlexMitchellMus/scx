@@ -35,7 +35,7 @@
 //!   characters each ([`Provenance::lines`]), that a reader gives back ([`Provenance::read`]).
 //!   A certified body's file is unchanged.
 //!
-//! - **Meshes.** With [`WriteOptions::meshes`] a part has tessellated solids and shells too,
+//! - **Meshes.** [`WriteOptions::meshes`] adds tessellated solids, shells, wires and sets,
 //!   alone or beside the exact bodies they are of and tied to them. None is written unless
 //!   asked for. With validation properties the file states how many triangles a part's have,
 //!   their area with its centroid and their box ([`MeshValidation`]).
@@ -44,6 +44,7 @@
 //! - **Scans.** [Point clouds](WriteOptions::with_scans) follow their part's
 //!   placements. Coordinates and normal directions stay local. Normals, colours and
 //!   intensities can travel together or separately in AP242 edition 2 or later.
+//!   An optional [scanner](Scanner) records the acquisition frame separately.
 //! - **Composite parts.** [`write_composite`] takes the layers of the parts beside them: laminate
 //!   tables, plies, cores, materials and fibre directions ([`composite`]).
 //!
@@ -122,14 +123,17 @@ pub use error::{
 };
 pub use files::{FileNames, Files, FilesPlan, PartFile, PartPlan, plan_files, write_files};
 pub use ids::{Identifier, Ids, PRACTICE, Target};
-pub use mesh::{Mesh, MeshCause, MeshFace, MeshLinks, UnresolvedMeshLink};
+pub use mesh::{
+    Mesh, MeshCause, MeshEdge, MeshFace, MeshLinkIssue, MeshLinkProblem, MeshLinks,
+    UnresolvedMeshLink,
+};
 pub use nets::{KeptNets, NetPlace, NewItem, Unnamed, WrittenNet, WrittenNets};
 pub use primitive::PrimitiveCause;
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
-pub use scan::{Scan, ScanCause, ScanChannel};
+pub use scan::{Scan, ScanCause, ScanChannel, Scanner};
 pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
 pub use sweep::{Sweep, SweepCause};
-pub use topology::{Layout, Piece, layout, sheet};
+pub use topology::{Layout, Piece, Uncut, layout, sheet};
 pub use validation::Validation;
 pub use validation::items::ItemValidation;
 pub use validation::meshes::MeshValidation;
@@ -175,7 +179,8 @@ pub enum OnUnwritable {
     LeaveOut,
     /// Refuse the whole file with the first such record, mesh, scan, piece of drawn PMI, identifier, net or
     /// attribute, also a record that writes but does not keep a rule of the schema
-    /// ([`Omitted::Rule`]), a mesh whose carried link cannot be kept ([`Omitted::MeshLink`]), and
+    /// ([`Omitted::Rule`]), a mesh whose link cannot be kept ([`Omitted::MeshLink`],
+    /// [`Omitted::UnresolvedMeshLink`]), and
     /// a record's check that the edition named does not hold though the
     /// record itself does ([`WriteError::Pmi`], [`WriteError::Mesh`], [`WriteError::Scan`], [`WriteError::Drawn`],
     /// [`WriteError::Id`], [`WriteError::Net`], [`WriteError::Attribute`]); and also with a dimensioning standard that
@@ -221,7 +226,7 @@ pub struct WriteOptions {
     pub occurrence_styles: Vec<OccurrenceStyle>,
     /// The meshes the parts are written with as tessellated geometry; none by default. One of a
     /// part the root does not reach is left out with the part, whatever is in it. The points,
-    /// triangles and faces of all of them have a limit together, taken in this order: a mesh of a
+    /// triangles, items and strip corners have file-wide limits. A mesh of a
     /// body that is past it is left out and listed ([`Omitted::Mesh`]).
     pub meshes: Vec<Mesh>,
     /// Scans with optional per-point channels attached to parts, empty by default.
@@ -605,6 +610,23 @@ pub struct File {
     pub text: String,
 }
 
+impl File {
+    // All export paths that can contain scans must poll while emitting the
+    // final text, even when the instances have already been validated.
+    fn from_exchange(
+        exchange: Exchange,
+        has_scans: bool,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Self, WriteError> {
+        let text = if has_scans {
+            scx_p21::write::write_with(&exchange, stopped)?
+        } else {
+            scx_p21::write(&exchange)?
+        };
+        Ok(Self { exchange, text })
+    }
+}
+
 /// What a write gives. The file comes out only with what in it is not certified
 /// ([`Written::into_parts`], research 105 §5.3): a sampled, deferred or decided body is written,
 /// and says so.
@@ -624,10 +646,13 @@ pub struct Written {
     pub needing: Vec<Need>,
     /// The distance uncertainty the context states, mm.
     pub uncertainty: f64,
-    /// Each face written and its `ADVANCED_FACE`, by part and body in the input's order. A body
-    /// written as a primitive or sweep has none.
+    /// Each face written and its `ADVANCED_FACE`, by part and body in the input's order: several
+    /// for a face between two solids, and for one that winds round its surface
+    /// ([`uncut`](Self::uncut)). A body written as a primitive or sweep has none.
     pub faces: Vec<Vec<Vec<(FaceId, u64)>>>,
     /// Each edge written and its `EDGE_CURVE`, by part and body.
+    /// An edge that the cuts of a face cross is written in parts, and the seam of a face written in
+    /// pieces ([`uncut`](Self::uncut)) is left out.
     /// A sphere's seam from pole to pole may be left out, whole or in pieces between the holes that
     /// lie across it: the face is then bounded by a pole, and each hole's rim, instead. One that
     /// the part's PMI, an identifier or a net is on, or whose pole PMI or a net is on, is always here.
@@ -638,16 +663,25 @@ pub struct Written {
     /// written.
     pub vertices: Vec<Vec<Vec<(VertexId, u64)>>>,
     /// Each mesh written, by its index in [`WriteOptions::meshes`], and its
-    /// `TESSELLATED_SOLID` or `TESSELLATED_SHELL`.
+    /// `TESSELLATED_SOLID`, `TESSELLATED_SHELL`, `TESSELLATED_WIRE` or `TESSELLATED_GEOMETRIC_SET`.
     pub meshes: Vec<(usize, u64)>,
-    /// Each scan by its index in [`WriteOptions::scans`] and its `POINT_CLOUD_DATASET`.
+    /// Each scan by its index in [`WriteOptions::scans`] and its representation item
+    /// (`SCAN_3D_MODEL` with a scanner, otherwise the point cloud dataset).
     pub scans: Vec<(usize, u64)>,
     /// The edges, vertices and procedural faces (their nets' gaps, PF1477) written whose
     /// accuracy is worse than the resolution.
     pub accuracies: Vec<EntityAccuracy>,
+    /// Each face that winds round its surface for more than a whole turn and is written as one
+    /// `ADVANCED_FACE` all the same, and why: a record that is kept may name it or an edge of it
+    /// ([`Uncut::Retained`]). Other such faces, a thread's, are written in pieces of at most half a
+    /// turn each: [`faces`](Self::faces) has every piece under the one face, and
+    /// [`edges`](Self::edges) every part of an edge the cuts cross. The file is as true of a face
+    /// not cut, but a reader may misread its turns, so this is no reason for
+    /// [`OnUnwritable::Refuse`] to refuse it.
+    pub uncut: Vec<(u64, Uncut)>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
-    /// Those of its meshes, one per part with a mesh.
+    /// Those of its meshes, one per part with triangles.
     pub mesh_validation: Vec<MeshValidation>,
     /// What was left out and which written records depart from schema rules, each with the
     /// index of its part and why. The user attributes of all parts come first, then the
@@ -836,6 +870,13 @@ pub enum Omitted {
     MeshLink {
         /// The mesh, by its index in [`WriteOptions::meshes`].
         mesh: usize,
+    },
+    /// An exact link left out by [`Mesh::of_import_for_edition`]. The mesh is written.
+    UnresolvedMeshLink {
+        /// The index in [`WriteOptions::meshes`].
+        mesh: usize,
+        /// The original relationship and why it was left out.
+        issue: MeshLinkIssue,
     },
     /// The mass integrals failed: the part's volume, areas and centroids are not written.
     Mass(MassError),
@@ -1293,6 +1334,14 @@ fn first_of_each(written: &[(FaceId, u64)], asked: bool) -> BTreeMap<FaceId, u64
     first
 }
 
+/// What of the cut faces of `written` is not at the resolution, and which faces were not cut.
+fn cuts_of(written: &topology::Out, out: &mut Written) {
+    for &(entity, accuracy) in &written.cuts {
+        out.accuracies.push(EntityAccuracy { entity, accuracy });
+    }
+    out.uncut.extend(&written.uncut);
+}
+
 /// Writes the part tree under `root` as one AP242 file.
 ///
 /// `cx` gives the document (its resolution is the context's uncertainty), the budget, the stop
@@ -1304,7 +1353,7 @@ fn first_of_each(written: &[(FaceId, u64)], asked: bool) -> BTreeMap<FaceId, u64
 /// (a procedural surface, a shell of wires), a faulty or over-budget scan, an instance the
 /// exchange structure refuses, only
 /// with [`OnUnwritable::Refuse`] a scan, PMI record or piece of drawn PMI that does not write, or
-/// `cx.stop` set before the last part and its validation properties were done.
+/// `cx.stop` set while writing a part, its validation properties or the scan lists.
 pub fn write(
     parts: &[Part<'_>],
     root: usize,
@@ -1378,7 +1427,14 @@ fn write_with(
         lines.push(PRACTICE.to_owned());
     }
     lines.extend(out.provenance.lines());
-    out.file = finish(w, out.edition, &opts.file_name, lines)?;
+    out.file = finish(
+        w,
+        out.edition,
+        &opts.file_name,
+        lines,
+        !out.scans.is_empty(),
+        &|| cx.stop.is_set(),
+    )?;
     Ok(out)
 }
 
@@ -1388,15 +1444,15 @@ fn finish(
     edition: Ap242Edition,
     name: &FileName,
     lines: Vec<String>,
-) -> Result<File, P21Error> {
+    has_scans: bool,
+    stopped: &dyn Fn() -> bool,
+) -> Result<File, WriteError> {
     let description = FileDescription {
         description: lines,
         implementation_level: "2;1".to_owned(),
     };
     let header = Header::new(&description, name, &[edition::schema(edition)]);
-    let exchange = Exchange::new(header, w.finish(None));
-    let text = scx_p21::write(&exchange)?;
-    Ok(File { exchange, text })
+    File::from_exchange(Exchange::new(header, w.finish(None)), has_scans, stopped)
 }
 
 /// What [`write`] with the same input and options takes and leaves out, and no file: for a
@@ -1493,7 +1549,9 @@ fn instances(
     let order: Vec<usize> = (0..parts.len())
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
-    let drawn = mesh::check(&opts.meshes, parts, &reach, opts.unwritable)?;
+    let drawn = mesh::check(&opts.meshes, parts, &reach, opts.unwritable, &|| {
+        cx.stop.is_set()
+    })?;
     let scans = scan::check(opts, &reach, &|| cx.stop.is_set())?;
     let has_construction = order
         .iter()
@@ -1804,6 +1862,7 @@ fn instances(
         meshes: Vec::new(),
         scans: Vec::new(),
         accuracies: Vec::new(),
+        uncut: Vec::new(),
         validation: Vec::new(),
         mesh_validation: Vec::new(),
         omitted,
@@ -1876,6 +1935,10 @@ fn instances(
         let mut materials: Vec<(Option<&Material>, &str, Vec<u64>)> = Vec::new();
         // Each body's items, for the meshes tied to them.
         let mut written_items: Vec<Vec<u64>> = Vec::new();
+        // Each body's faces once each time they are in the file, those written in pieces by
+        // their first, and the surfaces of those.
+        let mut whole_faces: Vec<Vec<(FaceId, u64)>> = Vec::with_capacity(p.bodies.len());
+        let mut cut_surfaces: BTreeMap<u64, u64> = BTreeMap::new();
         for (bi, b) in p.bodies.iter().enumerate() {
             let mut budget = cx.budget();
             let face_name = |f: FaceId| {
@@ -1885,6 +1948,7 @@ fn instances(
             };
             let mut named = pmi::named(records, bi);
             ids.name_edges(pi, bi, &mut named);
+            drawn.name_edges(pi, bi, &mut named, &|| cx.stop.is_set())?;
             if let Some(drawn) = pmi_drawn {
                 drawn.name(&mut named, bi);
             }
@@ -1990,9 +2054,13 @@ fn instances(
                 b.body.face(*f).ok_or_else(not_its)?;
                 // A face no shell uses is not written, so it has nothing to style (as the pin).
                 if let Some(&id) = by_face.get(f) {
-                    styled.push(style(&mut w, id, c)?);
+                    for id in written.all_of(id) {
+                        styled.push(style(&mut w, id, c)?);
+                    }
                 }
             }
+            whole_faces.push(written.whole_faces());
+            cut_surfaces.extend(&written.surfaces);
             if !items.is_empty() {
                 materials.push((b.material, b.name, items.clone()));
             }
@@ -2003,6 +2071,7 @@ fn instances(
                 solids: written.solids.clone(),
                 sheets: written.sheets.into_iter().chain(written.closed).collect(),
                 sheets_from: written.sheets_from,
+                rest: written.rest.clone(),
             });
             if constructed.is_none() {
                 solids.extend(written.solids.iter().copied());
@@ -2025,13 +2094,16 @@ fn instances(
                     });
                 }
             }
+            cuts_of(&written, &mut out);
             // A procedural face written as its net past the resolution (PF1477, the pin's
             // `as_form`): listed with the net's gap, and the write owes its certificate, in
             // the provenance it hands back (PF3474).
             for &(f, gap) in &written.loose {
                 let entity = by_face.get(&f).copied();
                 if let (Some(entity), Some(accuracy)) = (entity, gap) {
-                    out.accuracies.push(EntityAccuracy { entity, accuracy });
+                    for entity in written.all_of(entity) {
+                        out.accuracies.push(EntityAccuracy { entity, accuracy });
+                    }
                 }
                 out.provenance.export(Owed::ExportNetGap);
             }
@@ -2083,7 +2155,7 @@ fn instances(
             *slot = Some(rep);
         }
         // Only body representations can be named by the body's items and their PMI.
-        let [solid_rep, sheet_rep, ..] = reps;
+        let [solid_rep, sheet_rep, wire_rep, _] = reps;
         let reps = [solid_rep, sheet_rep];
         if let Some(indices) = scans.get(&pi) {
             if taken.holds(scan::FIRST) {
@@ -2119,7 +2191,10 @@ fn instances(
                 ctx,
                 bodies: &p.bodies,
                 items: &written_items,
-                faces: out.faces.get(pi).map_or(&[][..], Vec::as_slice),
+                faces: &whole_faces,
+                surfaces: &cut_surfaces,
+                edges: out.edges.get(pi).map_or(&[][..], Vec::as_slice),
+                stopped: &|| cx.stop.is_set(),
             },
             cx,
         )?;
@@ -2139,6 +2214,15 @@ fn instances(
             anchored.part(pi, entities);
         }
         out.meshes.extend(&meshes.items);
+        for &(mesh, _) in &meshes.items {
+            if let Some(m) = opts.meshes.get(mesh) {
+                out.omitted.extend(
+                    m.unresolved_links()
+                        .iter()
+                        .map(|&issue| (pi, Omitted::UnresolvedMeshLink { mesh, issue })),
+                );
+            }
+        }
         let left = drawn.left.iter();
         let left = left.filter(|(k, _)| opts.meshes.get(*k).is_some_and(|m| m.part == pi));
         out.omitted.extend(left.map(|(mesh, cause)| {
@@ -2273,19 +2357,22 @@ fn instances(
                 out.provenance.figures();
             }
             if let Some(drawn) = drawn {
-                // An assembly is shown whole, through its own representation; a part alone by
-                // its geometry, bodies and meshes.
+                // An assembly is shown whole, through its own representation. A leaf
+                // with only free curves needs its wireframe in both draughting models.
                 let assembly = (!p.children.is_empty()).then_some(srep);
+                let mut shown: Vec<_> = reps
+                    .into_iter()
+                    .flatten()
+                    .chain(meshes.rep)
+                    .chain(assembly)
+                    .collect();
+                if shown.is_empty() && drawn.views().next().is_some() {
+                    shown.extend(wire_rep);
+                }
                 let context = drawn::Context {
                     at: &anchors,
                     records: &done.records,
-                    shown: reps
-                        .iter()
-                        .flatten()
-                        .copied()
-                        .chain(meshes.rep)
-                        .chain(assembly)
-                        .collect(),
+                    shown,
                     origin,
                     edition: taken.edition,
                     zone,
@@ -2305,7 +2392,7 @@ fn instances(
             }));
         }
         if let Some(accuracy) = opts.validation.filter(|_| !p.bodies.is_empty()) {
-            let faces = out.faces.get(pi).into_iter().flatten().map(Vec::as_slice);
+            let faces = whole_faces.iter().map(Vec::as_slice);
             let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();
             let each = bodies.iter().copied().zip(faces);
             let mut budget = cx.budget();
@@ -2346,7 +2433,7 @@ fn instances(
                 accuracy,
                 bodies: &p.bodies,
                 written: &stated,
-                faces: out.faces.get(pi).map_or(&[][..], Vec::as_slice),
+                faces: &whole_faces,
                 edges: out.edges.get(pi).map_or(&[][..], Vec::as_slice),
                 reps,
                 pds,

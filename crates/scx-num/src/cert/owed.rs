@@ -252,4 +252,8 @@ owed_kinds! {
     WallBeside = 127, "wall_beside", "none", pending;
     RuledStripClear = 120, "ruled_strip_clear", "crates/kernel/src/surface_ruled.rs::crossed_face_loops", pending;
     RimsApart = 128, "rims_apart", "none", pending;
+    ChamferWall = 138, "chamfer_wall", "none", pending;
+    FeetOnRim = 149, "feet_on_rim", "none", decision;
+    RingRodSide = 148, "ring_rod_side", "none", pending;
+    RingRodNet = 229, "ring_rod_net", "none", pending;
 }

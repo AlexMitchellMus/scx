@@ -33,6 +33,8 @@ use super::{
     Malformed, TessellatedError, count, index, unsupported,
 };
 use crate::presentation::Style;
+use crate::turned::{Digits, Through};
+use crate::validation::sums::norm;
 
 type Result<T> = core::result::Result<T, TessellatedError>;
 
@@ -43,6 +45,7 @@ type Result<T> = core::result::Result<T, TessellatedError>;
 /// such as those a drawn annotation is made of, reads them by entity id with one of its own.
 #[derive(Debug)]
 pub struct Reader<'a> {
+    pub(super) edges: bool,
     pub(super) ex: &'a Exchange,
     /// The points the budget still has: each `COORDINATES_LIST` is read, and charged, once in
     /// each unit it is used in.
@@ -297,21 +300,24 @@ impl<'a> Reader<'a> {
     /// A reader of `ex` with the whole budget.
     #[must_use]
     pub fn new(ex: &'a Exchange) -> Self {
-        Self::styled(ex, BTreeMap::new(), None)
+        Self::styled(ex, BTreeMap::new(), &crate::ReadOptions::default())
     }
 
     /// [`Reader::new`], giving each face its look from `styles`.
     pub(super) fn styled(
         ex: &'a Exchange,
         styles: BTreeMap<u64, Arc<Style>>,
-        max_scan_points: Option<usize>,
+        opts: &crate::ReadOptions,
     ) -> Self {
         Self {
             ex,
+            edges: opts.tessellated_edges == super::MeshEdges::IncludeBoundaries,
             points: MAX_VERTICES,
             triangles: MAX_TRIANGLES,
             corners: MAX_CORNERS,
-            clouds: max_scan_points.map_or(MAX_CLOUD_POINTS, |limit| limit.min(MAX_CLOUD_POINTS)),
+            clouds: opts
+                .max_scan_points
+                .map_or(MAX_CLOUD_POINTS, |limit| limit.min(MAX_CLOUD_POINTS)),
             items: MAX_ITEMS,
             lists: BTreeMap::new(),
             checked: BTreeMap::new(),
@@ -344,7 +350,9 @@ impl<'a> Reader<'a> {
     /// ([`TessellatedMesh::closed`] says empty).
     pub(super) fn soup(&mut self, id: u64, mm: f64) -> Result<TessellatedMesh> {
         let pieces = self.pieces(id, mm)?;
-        self.joined(id, &pieces, mm)
+        let mut mesh = self.joined(id, &pieces, mm)?;
+        mesh.skipped_edges = pieces.skipped_edges;
+        Ok(mesh)
     }
 
     /// Whether item `id` reads by itself, with the triangles and points of the whole budget;
@@ -391,7 +399,31 @@ impl<'a> Reader<'a> {
         mesh.turned = turned.fold((0.0, false), |(by, more), turned| {
             (turned.sheared().max(by), more || turned.uncertain())
         });
+        mesh.digits = self.digits(pieces, &lists, mm);
         Ok(mesh)
+    }
+
+    /// How far the digits of the placements of `pieces`, each of its list, leave open where they are
+    /// ([`TessellatedMesh::digits`]).
+    fn digits(&self, pieces: &Pieces, lists: &[u64], mm: f64) -> Digits {
+        if !pieces.through.iter().any(Through::any) {
+            return Digits::NONE;
+        }
+        let of = pieces.of.iter().zip(lists).filter_map(|(piece, list)| {
+            let sides = (*self.boxes.get(list)?)?;
+            let at = pieces.placements.get(piece.placement as usize)?;
+            let middle = sides.map(|[low, high]| 0.5 * (low + high) * mm);
+            let half = norm(sides.map(|[low, high]| 0.5 * (high - low) * mm));
+            let [x, y, z] = middle;
+            let middle = at.apply(Point3::new(x, y, z)).to_array();
+            let through = pieces.through.get(piece.placement as usize)?;
+            Some(Digits::of(through, middle, half))
+        });
+        let all = of.reduce(|sum, one| sum.beside(&one));
+        // The numbers of the places are those of this item alone.
+        all.map_or(Digits::NONE, |all| {
+            all.moved(&Affine::IDENTITY, &Through::default())
+        })
     }
 
     /// How far the `positions` of `pieces`, each of its list, may be from what the file states

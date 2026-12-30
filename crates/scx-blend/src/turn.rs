@@ -36,7 +36,8 @@ use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line};
-use scx_num::budget::{Budget, Stop, Stopped};
+use scx_local::Halted;
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{Basis, DecisionSite, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -67,6 +68,7 @@ use crate::geom::GeomError;
 use crate::pole_fault::over_pole;
 use crate::retried::Retried;
 use crate::rib_march::Miss;
+use crate::split_back::{BLOCK, Meter};
 use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
 
 mod closing;
@@ -276,6 +278,8 @@ pub(crate) fn crossed(body: &Brep, corner: &Corner) -> bool {
 /// The analytic face may be a round's too (row `PF2459`: a torus round on the cove beside a
 /// round net on the slope, #23831's stand-in rounded): the pin's limited pair takes any
 /// section, and so does [`stepped_mitre`].
+/// At a [`crossed`] turn an analytic face is one only where it is the one kept: its side rail
+/// ends farther from the vertex than the net's.
 pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     if let Some(s) = sides(body, plan, corner) {
         let plane = |f: &FaceId| {
@@ -310,9 +314,25 @@ pub(crate) fn stepped(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
         (Some(_) | None, None) => (a, b),
         _ => return false,
     };
-    let Some([_, j]) = one_surface(body, exact.faces(), net.faces()) else {
+    let Some([i, j]) = one_surface(body, exact.faces(), net.faces()) else {
         return false;
     };
+    // off a shared support [`stepped_mitre`] runs the split face's rail on over its net, and it
+    // splits the face whose side rail ends nearer the vertex ([`split_of`]): an analytic round
+    // that ends nearer than the net has none to run on over, so the turn is not this one
+    if exact.exact().is_some() {
+        let v = corner.vertex();
+        let Some(at) = body.vertex(v).map(scx_brep::Vertex::point) else {
+            return false;
+        };
+        let reach = |run: &Run, k: usize| foot_at(body, run, k, v, at).map(|p| (p - at).length());
+        let (Some(kept), Some(split)) = (reach(exact, 1 - i), reach(net, 1 - j)) else {
+            return false;
+        };
+        if !(kept > split + body.resolution().approx().mm()) {
+            return false;
+        }
+    }
     net.faces().get(1 - j).and_then(|f| body.face(*f)).is_some()
 }
 
@@ -3012,6 +3032,133 @@ fn net_feet(
     Ok(Some(uv))
 }
 
+/// The foot on face `faces[0]` of the one ball of radius `r` that touches all three `faces`, from the
+/// ball over the first point of `near` toward the second ([`rail_x::ball_on`]); `rounds` are points
+/// inside the two rounds that hold it, the first between `faces[0]` and `faces[1]`. An estimate, with no
+/// certificate: a net that lies in one plane within `tol` is read as that plane, since the ball may
+/// touch it past the net's end, and its contacts are read to `tol`, as a foot on a net settles no
+/// nearer than about 1e-8. `None` too beside a procedural surface, whose copy into the solve's frame
+/// has no known cost.
+///
+/// # Errors
+///
+/// Those of [`rail_x::ball_on`]; a spent budget and a stop ([`flattened`]).
+pub(crate) fn ball_foot(
+    body: &Brep,
+    faces: [FaceId; 3],
+    (r, tol): (f64, f64),
+    near: (Point3, Point3),
+    rounds: [Point3; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, CornerError> {
+    let surface = |f| Ok::<_, CornerError>(body.face(f).ok_or(CornerError::Faces)?.surface());
+    let s = [surface(faces[0])?, surface(faces[1])?, surface(faces[2])?];
+    let on = flattened(s, tol, &mut Meter::new(budget, stop)).map_err(|h| match h {
+        Halted::Exhausted(x) => CornerError::Exhausted(x),
+        Halted::Stopped => CornerError::Stopped,
+    })?;
+    let Some([s0, s1, s2]) = &on else {
+        return Ok(None);
+    };
+    rail_x::ball_on([s0, s1, s2], s0, (r, tol), near, rounds, budget, stop)
+}
+
+/// The surfaces `s` for [`ball_foot`], a net within `tol` of one plane as that plane; `None` where one is
+/// procedural. What [`rail_x::ball_on`] copies of a net that stays one it pays for itself.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn flattened(
+    s: [&Surface; 3],
+    tol: f64,
+    m: &mut Meter<'_>,
+) -> Result<Option<[Surface; 3]>, Halted> {
+    let mut on = s.map(Clone::clone);
+    for slot in &mut on {
+        let net = match slot {
+            Surface::Nurbs(net) => Arc::clone(net),
+            Surface::Procedural(_) => return Ok(None),
+            _ => continue,
+        };
+        let plane =
+            flat_net(&net, tol, m)?.and_then(|(o, n)| Frame::new(o, n, n.any_perp().as_vec()));
+        if let Some(at) = plane {
+            *slot = Surface::Plane(Plane::new(at));
+        }
+    }
+    Ok(Some(on))
+}
+
+/// A point and the unit normal of a plane every control point of `net` lies within `tol` of, its weights
+/// positive: square to the control point farthest from their middle and the one farthest from that line.
+/// Each pass is paid block by block before it is read, so a net on no plane costs what one on a plane
+/// does at most.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn flat_net(
+    net: &NurbsSurface<3>,
+    tol: f64,
+    m: &mut Meter<'_>,
+) -> Result<Option<(Point3, Vec3)>, Halted> {
+    /// Whether `holds` of each of `all`, paid.
+    fn each<T>(
+        all: &[T],
+        m: &mut Meter<'_>,
+        mut holds: impl FnMut(&T) -> bool,
+    ) -> Result<bool, Halted> {
+        for block in all.chunks(BLOCK) {
+            m.step(block.len() as u64)?;
+            if !block.iter().all(&mut holds) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    if let Some(w) = net.weights()
+        && !each(w.points(), m, |w| w.is_finite() && *w > 0.0)?
+    {
+        return Ok(None);
+    }
+    let points = net.points().points();
+    #[allow(clippy::cast_precision_loss)]
+    let count = points.len() as f64;
+    let at = |p: &[f64; 3]| Vec3::new(p[0], p[1], p[2]);
+    let mut middle = Vec3::new(0.0, 0.0, 0.0);
+    if !each(points, m, |p| {
+        middle += at(p) / count;
+        p.iter().all(|x| x.is_finite())
+    })? {
+        return Ok(None);
+    }
+    let mut far = (0.0, Vec3::new(0.0, 0.0, 0.0));
+    each(points, m, |p| {
+        let d = at(p) - middle;
+        if d.length() >= far.0 {
+            far = (d.length(), d);
+        }
+        true
+    })?;
+    let mut wide = (0.0, Vec3::new(0.0, 0.0, 0.0));
+    each(points, m, |p| {
+        let d = at(p) - middle;
+        let off = far.1.cross(d).length();
+        if off >= wide.0 {
+            wide = (off, d);
+        }
+        true
+    })?;
+    let Some(n) = far.1.cross(wide.1).normalized() else {
+        return Ok(None);
+    };
+    let n = n.as_vec();
+    let flat = each(points, m, |p| (at(p) - middle).dot(n).abs() <= tol)?;
+    Ok(flat.then_some((Point3::ORIGIN + middle, n)))
+}
+
 /// The pin's crossing X of the shared rails, with its feet on the two nets: the foot on the
 /// shared support of the one ball both rounds hold ([`rail_x::ball_foot`]), solved from the
 /// pin's guesses ([`rail_x::guesses`], row PF4598). `None` where the nets are not
@@ -3927,7 +4074,8 @@ impl Spines {
     /// where they do not cross at an angle.
     fn crossing(&self, near: Point3) -> Option<f64> {
         let (cx, cy) = self.centre;
-        let disc = self.major * self.major - cy * cy;
+        // as a product, as [`Lift`] reads it: the squares of two spines that nearly touch cancel
+        let disc = (self.major - cy.abs()) * (self.major + cy.abs());
         if !(disc > 0.0) {
             return None;
         }
@@ -4301,6 +4449,13 @@ impl CurveFn<3> for TwoRings {
 /// turn: `x` there is the root of a double zero, `sqrt(2 r (1 - sin t))` times a smooth
 /// factor. It is read as `2 sqrt(r) sin((pi/2 - t) / 2)`, the same number, smooth through the
 /// touch. The root itself has no bounded derivative there and no fit of it is certified.
+///
+/// Where a line runs on into an arc at a slight turn (row `PF12264`: an outline whose points are
+/// rounded to four decimals), the two squares under the root agree but for `R^2 a^2`, `a` the turn.
+/// Their difference over a span of `t` then encloses 0 until the span is about `a^2` long, and
+/// the fit's certificate cuts it down that far. As a product each factor is a constant and 0 or
+/// `2 r sin t` or its negative, so monotone in `t` up to `pi / 2` and again after it, and the small
+/// one, the spines' own gap, is constant where both rounds lie on one side.
 #[derive(Debug, Clone, Copy)]
 struct Lift {
     spines: Spines,
@@ -4344,15 +4499,18 @@ impl CurveFn<3> for Lift {
         let (sin, cos) = t.sin_cos();
         let delta = T::lift(s.r) * sin;
         let y = T::lift(self.sides.0) * delta;
-        let rho = T::lift(s.major) + T::lift(self.sides.1) * delta;
-        let dy = y - T::lift(s.centre.1);
+        // `rho^2 - dy^2`, of the foot's distance `rho` to the torus's axis and its height `dy` over
+        // the centre, as `(rho - |dy|) (rho + |dy|)`, each factor with `r sin t` gathered
+        let (major, height) = (T::lift(s.major), T::lift(s.centre.1.abs()));
+        let toward = s.centre.1.signum() * self.sides.0;
+        let far = major + height + T::lift(self.sides.1 - toward) * delta;
         let along = if self.touch {
-            // `rho^2 - dy^2` as `(rho - |dy|) (rho + |dy|)`, the first `4 r sin^2(u / 2)`
+            // the first factor is `4 r sin^2(u / 2)`
             let (half, _) = ((T::lift(core::f64::consts::FRAC_PI_2) - t) * T::lift(0.5)).sin_cos();
-            let far = if s.centre.1 > 0.0 { rho - dy } else { rho + dy };
             T::lift(2.0) * T::lift(s.r).sqrt() * half * far.sqrt()
         } else {
-            (rho * rho - dy * dy).sqrt()
+            let near = major - height + T::lift(self.sides.1 + toward) * delta;
+            (near * far).sqrt()
         };
         let x = T::lift(s.centre.0) + T::lift(self.branch) * along;
         let h = T::lift(s.r) * cos;
@@ -4708,6 +4866,42 @@ pub(crate) fn plane_mitre(
     )
 }
 
+/// The most work, in units of the budget, the fit of a mitre in closed form may take. Chosen, not
+/// derived: 18 times the most any of 324 mitres of plates took (3,640; the least 1,165), and some
+/// 0.2 s where a fit goes nowhere. One that comes to it is refused as a fit past the aim
+/// ([`CornerError::Fit`]), so a turn asked mitred first goes on to the next; the caller's own
+/// budget running out stays [`CornerError::Exhausted`].
+const MITRE_WORK: u64 = 1 << 16;
+
+/// What `fit` makes with at most [`MITRE_WORK`] units of `budget`, its spend carried back. Work past
+/// what the caller had left is the caller's budget run out, whichever limit the last charge met
+/// first and however far past both it went; only work past the fit's own bound alone is a fit
+/// past the aim.
+///
+/// # Errors
+///
+/// [`CornerError::Exhausted`], [`CornerError::Stopped`] and [`CornerError::Fit`].
+fn own_work<T>(
+    budget: &mut Budget,
+    fit: impl FnOnce(&mut Budget) -> Result<T, FitError>,
+) -> Result<T, CornerError> {
+    let left = budget.remaining();
+    let mut own = Budget::new(MITRE_WORK.min(left));
+    let made = fit(&mut own);
+    budget.record(own.used());
+    if own.used() > left {
+        return Err(CornerError::Exhausted(Exhausted {
+            limit: budget.limit(),
+        }));
+    }
+    made.map_err(|e| match e {
+        FitError::Stopped(_) => CornerError::Stopped,
+        _ => CornerError::Fit {
+            bound: f64::INFINITY,
+        },
+    })
+}
+
 /// The cubic fit of a mitre in closed form that stands at most `off` off either round; with its
 /// run. The fit's certified bound and `off` together are within half `tol` where `off` is within a
 /// quarter. Past that (edges that cross at an angle, their rounds read within `tol` only) they are
@@ -4725,13 +4919,7 @@ fn fitted_mitre(
         start: None,
         end: None,
     };
-    let fitted = fit_within(mitre, &aim, budget, stop).map_err(|e| match e {
-        FitError::Exhausted(x) => CornerError::Exhausted(x),
-        FitError::Stopped(_) => CornerError::Stopped,
-        _ => CornerError::Fit {
-            bound: f64::INFINITY,
-        },
-    })?;
+    let fitted = own_work(budget, |own| fit_within(mitre, &aim, own, stop))?;
     let bound = sum(&[fitted.bound, off]).hi;
     if fitted.ended != Ended::Within || !(fitted.bound <= aim.within) || !(bound <= tol) {
         return Err(CornerError::Fit { bound });
@@ -7789,6 +7977,65 @@ mod tests {
 
     const R: f64 = 0.5;
 
+    /// Review 1385U: a strip of 4,000 spans, flat but for one control point at its far end, is read to that
+    /// end to say it is on no plane, and is paid for block by block: a short grant and a
+    /// stop inside the walk end it there. Without the dent it is the plane it lies in.
+    #[test]
+    fn a_long_net_is_paid_for_whether_or_not_it_is_flat() {
+        use crate::split_back::Meter;
+        use scx_local::Halted;
+
+        let long = 4000_u32;
+        let knots = |n: u32| {
+            let mut k = vec![0.0; 2];
+            k.extend((1..n).map(f64::from));
+            k.extend([f64::from(n); 2]);
+            scx_nurbs::KnotVector::new(1, k).unwrap()
+        };
+        let strip = |dent: f64| {
+            let mut rows: Vec<[f64; 3]> = (0..3)
+                .flat_map(|i| (0..=long).map(move |j| [f64::from(i), 0.01 * f64::from(j), 2.0]))
+                .collect();
+            // the middle row's last but one
+            rows[2 * long as usize] = [1.0, 0.01 * f64::from(long - 1), 2.0 + dent];
+            let net = scx_nurbs_surface::Net::new(3, long as usize + 1, rows).unwrap();
+            let s = scx_nurbs_surface::NurbsSurface::new(knots(2), knots(long), net, None);
+            Surface::Nurbs(std::sync::Arc::new(s.unwrap()))
+        };
+        let other = Surface::Plane(d_top().2);
+        let poles = 3 * (u64::from(long) + 1);
+        for (dent, flat, all) in [(0.0, true, 4 * poles), (0.1, false, 3 * poles)] {
+            let s = strip(dent);
+            let run = |grant: u64, halt: u64| {
+                let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                let mut m = Meter::new(&mut budget, &stop);
+                m.halt = halt;
+                let on = super::flattened([&s, &other, &other], 1e-5, &mut m);
+                (on, budget.used())
+            };
+            let (on, used) = run(u64::MAX, u64::MAX);
+            let [first, _, _] = on.unwrap().unwrap();
+            assert!(used >= all, "{used}");
+            match &first {
+                Surface::Plane(p) => {
+                    assert!(flat);
+                    assert!((p.frame().z().z.abs() - 1.0).abs() < 1e-12);
+                    assert!((p.frame().origin().z - 2.0).abs() < 1e-9);
+                }
+                _ => assert!(!flat),
+            }
+            for at in [1, 700, poles, used / 2, used - 1] {
+                let (short, _) = run(at, u64::MAX);
+                assert!(matches!(short, Err(Halted::Exhausted(_))), "{at} of {used}");
+                let (halted, spent) = run(u64::MAX, at);
+                if at + 64 < used {
+                    assert!(matches!(halted, Err(Halted::Stopped)), "{at} of {used}");
+                    assert!(spent <= at + 64, "{spent} for {at}");
+                }
+            }
+        }
+    }
+
     /// The rounds of a D-shaped top at `z = 10`: the flat side along `y = 0`, the arc of
     /// radius 5 about `(0, 3)`, meeting at `(4, 0, 10)`; both rounds of radius `R`.
     fn d_top() -> (Cylinder, Torus, Plane) {
@@ -8318,6 +8565,50 @@ mod tests {
 
     fn ring(t: &Torus) -> super::Ring {
         super::Ring::of(&scx_surface::blend::ExactRound::Torus(*t)).unwrap()
+    }
+
+    /// The fit's own bound against the caller's budget: a failed charge past what the caller had
+    /// left is the caller's budget run out, at the tie and where one block leaps over both limits;
+    /// past the fit's own bound alone it is a fit past the aim, which a turn asked mitred first
+    /// goes on from. The spend is the caller's either way.
+    #[test]
+    fn a_fit_past_its_own_bound_is_told_from_the_caller_s_budget_run_out() {
+        use super::{CornerError, FitError, MITRE_WORK, own_work};
+        assert_eq!(MITRE_WORK, 65_536);
+        let spend = |left: u64, blocks: &[u64]| {
+            let mut budget = Budget::new(left + 7);
+            budget.charge(7).unwrap();
+            let got = own_work(&mut budget, |own| {
+                blocks
+                    .iter()
+                    .try_for_each(|&w| own.charge(w))
+                    .map_err(FitError::Exhausted)
+            });
+            (got, budget.used() - 7)
+        };
+        for (left, blocks, out) in [
+            (65_535, vec![65_535, 1], true),
+            (65_536, vec![65_536, 1], true),
+            (65_537, vec![65_536, 1], false),
+            (65_537, vec![65_536, 2], true),
+            (100_000, vec![200_000], true),
+            (1 << 20, vec![200_000], false),
+        ] {
+            let (got, used) = spend(left, &blocks);
+            assert_eq!(used, blocks.iter().sum::<u64>(), "{left} {blocks:?}");
+            let told = match &got {
+                Err(CornerError::Exhausted(x)) => out && x.limit == left + 7,
+                Err(CornerError::Fit { .. }) => !out,
+                _ => false,
+            };
+            assert!(told, "{left} {blocks:?}: {got:?}");
+        }
+        // room for all of it, in both: to the last unit of each
+        for left in [65_536, 1 << 20] {
+            let (got, used) = spend(left, &[65_535, 1]);
+            assert!(got.is_ok(), "{left}: {got:?}");
+            assert_eq!(used, 65_536);
+        }
     }
 }
 

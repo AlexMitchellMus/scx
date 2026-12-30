@@ -66,6 +66,7 @@ use scx_surface::patch::Jet;
 use scx_surface::trace_refit::image_speed;
 use scx_surface::{Cone, Cylinder, Definition, Plane, Sphere, Surface, Torus};
 
+use crate::breaks::in_span;
 use crate::face::{
     EVAL_ROUNDINGS, NetRead, POINT_ROUNDINGS, StripPlace, Terms, abs3, derivative_error_at,
 };
@@ -905,6 +906,23 @@ impl<'a> EdgeRail<'a> {
         }
     }
 
+    /// The edge itself, for what reads its spans ([`narrow`](crate::narrow)).
+    pub(crate) fn curve(&self) -> &Curve {
+        &self.edge
+    }
+
+    /// The same rail along `edge`, a piece of its curve.
+    pub(crate) fn along(&self, edge: Curve) -> EdgeRail<'static> {
+        EdgeRail {
+            edge: Cow::Owned(edge),
+            reference: self.reference,
+            terms: self.terms,
+            off: self.off,
+            world: self.world,
+            whole: self.whole,
+        }
+    }
+
     /// The point at `t` about the face's reference, and per axis how far it is from the exact
     /// one.
     pub(crate) fn point(&self, t: f64) -> (Vec3, Vec3) {
@@ -1092,6 +1110,9 @@ fn strip_from(
     out: &mut [f64],
     rounding: Option<&mut [f64]>,
 ) -> Result<(f64, f64), Fail> {
+    let (u, from) = in_span(face.surface, ParamAxis::U, uv.x, sides[0]);
+    let (v, up) = in_span(face.surface, ParamAxis::V, uv.y, sides[1]);
+    let (uv, sides) = (Point2::new(u, v), [from, up]);
     let j = face.surface.jet::<1>(uv, sides);
     let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
         return Err(Fail::NotFinite);

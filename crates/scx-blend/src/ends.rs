@@ -20,6 +20,7 @@
 //! parts the edge in two stored pieces that are one edge of the part. A blend of either piece
 //! covers both, in every style, and its ends are those of the two together ([`past_seams`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Warning, WarningKind};
@@ -33,7 +34,9 @@ use scx_num::math::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Plane, Surface};
 
+use crate::flat::Halt;
 use crate::insert::InsertError;
+use crate::opening::pay;
 use crate::plan::{Bend, BlendAsk, Character, Earlier, Reach};
 use crate::{BlendOptions, EdgeOverflow, PlanError, RollWhy, Size};
 
@@ -50,9 +53,22 @@ pub enum EndStyle {
     /// The blend stops at the end of the edge picked: square to it, or on the face across it
     /// ([`EndsNow`] tells which). Where only a support's seam parts the edge, the
     /// edge picked is all of it, over the seam.
+    ///
+    /// A wall across the end holds the blend on its whole plane, at every angle and also past where the
+    /// wall itself ends (Brett D193). Beside a shelf that leans over the edge at a small angle the blend so
+    /// fades in past the shelf's end, over the stations the shelf's plane is still within it, where
+    /// [`EndStyle::AsBefore`] has the whole section from the shelf's end on.
     Square,
     /// The blend's section at the end goes straight on along the edge's line, through the piece
     /// of stock it starts in, until that piece ends. It never follows the next edge.
+    ///
+    /// Where a wall ends the edge and the opening beside it widens behind that wall, it goes on over
+    /// the opening alone, to the wall that stands there, and the blend says how far
+    /// ([`WarningKind::BlendRanPastEnd`], row `PF11166`, Brett D193). That wall holds the blend as any wall it
+    /// meets does ([`crate::WallFoot`]): under [`crate::WallFoot::Stop`] it is cut off along that wall, also where
+    /// the wall comes back inside the front wall's plane; under [`crate::WallFoot::CutUnder`] it takes the wider of
+    /// that cut and the one up to the front wall's plane. Under neither does it cut on through the stock behind.
+    /// An end beside it that is not asked to run on keeps the cut its own style gives it.
     RunOn,
 }
 
@@ -115,6 +131,9 @@ pub struct BlendEnd {
     pub choice: EndChoice,
     /// What the rule before Brett's D166 did there, for the size and the options asked.
     pub old_rule: OldRule,
+    /// The piece of the edge that ends at `vertex`: `edge` itself, or the last one past the seams of a
+    /// support. What is read or built there is asked of it, and what is said names `edge`.
+    pub(crate) piece: EdgeId,
 }
 
 impl BlendEnd {
@@ -166,6 +185,24 @@ pub enum NoChoice {
     EndsOnFace,
     /// The end is on the open border of a sheet.
     SheetEdge,
+    /// A wall ends the edge, and the opening does not widen behind it to another: the blend ends on that wall.
+    EndsOnWall,
+    /// The opening widens behind the wall there, and a blend of this size's kind, or beside turns that have rules of
+    /// their own, can't be built on over it. Asked to run on, for the end or for the whole blend, it is refused.
+    NotFollowed,
+    /// A wall ends the edge, and whether the opening goes on behind it could not be read. Asked to run on, for the end
+    /// or for the whole blend, it is refused.
+    BehindUnread,
+}
+
+impl EndChoice {
+    /// Whether every style gives the same at the end.
+    const fn settled(&self) -> bool {
+        matches!(
+            self,
+            Self::None(NoChoice::EndsOnFace | NoChoice::SheetEdge | NoChoice::EndsOnWall)
+        )
+    }
 }
 
 /// What the rule before Brett's D166 did at an end. A reading of the old rule, not of a body
@@ -231,6 +268,13 @@ impl core::fmt::Display for EndAtWhy {
             Self::NoChoice(NoChoice::EndsOnFace) => {
                 f.write_str("the blend already runs out of the part there")
             }
+            Self::NoChoice(NoChoice::EndsOnWall) => f.write_str("a wall ends the blend there"),
+            Self::NoChoice(NoChoice::NotFollowed) => {
+                f.write_str("such a blend can't follow the opening behind the wall there")
+            }
+            Self::NoChoice(NoChoice::BehindUnread) => {
+                f.write_str("whether the opening goes on behind the wall there could not be read")
+            }
             Self::NoChoice(NoChoice::SheetEdge) => {
                 f.write_str("the sheet ends there, with nothing to run on into")
             }
@@ -266,6 +310,11 @@ pub enum RunOnWhy {
     NoOuterSide,
     /// The cut could not be made.
     NotCut,
+    /// The end runs on over an opening to the wall behind it, and another of the request goes straight on.
+    OverOpening,
+    /// The end named does not run on, and the walls another one runs on to would change the cut there: one line of
+    /// walls ends the edge at both, or they stand too near.
+    TakesOtherEnd,
 }
 
 impl RunOnWhy {
@@ -282,6 +331,8 @@ impl RunOnWhy {
             Self::MeetsWall => "blend_run_on_meets_wall",
             Self::NoOuterSide => "blend_run_on_no_outer_side",
             Self::NotCut => "blend_run_on_not_cut",
+            Self::OverOpening => "blend_run_on_over_opening",
+            Self::TakesOtherEnd => "blend_run_on_takes_other_end",
         }
     }
 }
@@ -298,6 +349,10 @@ impl core::fmt::Display for RunOnWhy {
             Self::MeetsWall => "a wall or a boss stands in its way",
             Self::NoOuterSide => "the part goes out there with no outer side to stop at",
             Self::NotCut => "the cut could not be made",
+            Self::OverOpening => {
+                "it follows an opening there, which can't be mixed with an end that goes straight on"
+            }
+            Self::TakesOtherEnd => "running on at another end would change the blend there",
         })
     }
 }
@@ -343,7 +398,11 @@ pub fn blend_ends(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<BlendEnd>, InsertError> {
     let mut budget = cx.budget();
-    let out = ends_of(body, asks, opts, &mut budget, cx.stop);
+    // a chamfer by a radius ends as the chamfer of the distances it is built as
+    let out = crate::by_radius::read(body, asks, &mut budget, cx).and_then(|read| {
+        let asks = read.as_ref().map_or(asks, |r| r.asks.as_slice());
+        ends_of(body, asks, opts, Openings::Read, &mut budget, cx)
+    });
     cx.scratch.note_charged(budget.used());
     out
 }
@@ -433,13 +492,56 @@ fn places<'a>(
     Ok(out)
 }
 
+/// What an end beside `walls` has to choose from (row `PF11166`, Brett D193): where the opening widens behind the
+/// wall there a run-on goes over it, and into a wall it never goes.
+fn over_opening(
+    walls: &crate::insert::AtOpening,
+    followed: bool,
+    (default, choice, old): &mut (EndsNow, EndChoice, OldRule),
+) {
+    if walls.fill {
+        return;
+    }
+    if !walls.widens.is_empty() {
+        *choice = if followed {
+            EndChoice::Offered
+        } else {
+            EndChoice::None(NoChoice::NotFollowed)
+        };
+        // the rule before stopped where the blend fits on the front, and followed where it does not
+        let fits = walls.widens.iter().filter(|x| x.fits).count();
+        *old = match fits {
+            0 => OldRule::Is(EndStyle::RunOn),
+            n if n == walls.widens.len() => OldRule::Is(EndStyle::Square),
+            _ => OldRule::Unknown,
+        };
+    } else if walls.wall && *default != EndsNow::Square && *choice == EndChoice::Offered {
+        *choice = EndChoice::None(match walls.unread {
+            None => NoChoice::EndsOnWall,
+            Some(_) => NoChoice::BehindUnread,
+        });
+    }
+}
+
+/// Whether the choice an end has is read with what the openings beside it do ([`over_opening`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Openings {
+    /// As a caller is offered it.
+    Read,
+    /// The straight run-on alone, for a pass that builds that one.
+    Unread,
+}
+
 fn ends_of(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    openings: Openings,
     budget: &mut Budget,
-    stop: &Stop,
+    cx: &Cx<'_>,
 ) -> Result<Vec<BlendEnd>, InsertError> {
+    let stop = cx.stop;
+    let mut flats = crate::flat::Flats::default();
     let picked: BTreeSet<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     // one edge alone keeps its face's far edge; every larger request rolls past it
     let keeps = opts.edge_overflow == EdgeOverflow::KeepEdges && picked.len() == 1;
@@ -474,6 +576,25 @@ fn ends_of(
                 OldRule::Unknown,
             ),
         };
+        // a wall that ends the edge ends every blend of it, but one that runs on behind it
+        let mut said = (default, choice, old_rule);
+        if openings == Openings::Read
+            && place.read
+            && !matches!(
+                said.1,
+                EndChoice::None(NoChoice::SheetEdge) | EndChoice::Unread(_)
+            )
+        {
+            let at = (e, v, place.faces);
+            let walls = crate::insert::at_opening(body, place.ask, at, &mut flats, budget, cx)?;
+            // (the route into the walls takes none of them, nor a pick that ends past a seam:
+            // [`crate::round_into_wall::blend_into_walls`])
+            let followed = !matches!(place.ask.size, Size::Law(_))
+                && opts.edge_turns.is_empty()
+                && e == place.picked;
+            over_opening(&walls, followed, &mut said);
+        }
+        let (default, choice, old_rule) = said;
         out.push(BlendEnd {
             edge: place.picked,
             vertex: v,
@@ -483,6 +604,7 @@ fn ends_of(
             default,
             choice,
             old_rule,
+            piece: e,
         });
     }
     Ok(out)
@@ -517,7 +639,7 @@ struct Pieces {
 }
 
 /// Whether `o` is a seam of a face: both its sides are that face.
-fn own_seam(body: &Brep, o: EdgeId) -> bool {
+pub(crate) fn own_seam(body: &Brep, o: EdgeId) -> bool {
     body.edge(o).is_some_and(|x| {
         let of: Vec<FaceId> = x.fins().map(|f| f.face).collect();
         matches!(of[..], [a, b] if a == b)
@@ -1107,7 +1229,7 @@ pub(crate) fn unchanged(
     opts: &BlendOptions,
     ends: &[(BlendEnd, EndStyle)],
 ) -> Option<Warning> {
-    let none = |x: &BlendEnd| matches!(x.choice, EndChoice::None(_));
+    let none = |x: &BlendEnd| x.choice.settled();
     if opts.ends != EndStyle::RunOn || !ends.iter().all(|(x, _)| none(x)) {
         return None;
     }
@@ -1169,7 +1291,7 @@ pub(crate) fn records_as_before(
 /// no end takes, so that it is that rule's blend. An end without a choice is the same by every rule, and
 /// goes by the others. With no end at all it is by the style asked for the whole.
 pub(crate) fn all_as_before(opts: &BlendOptions, ends: &[(BlendEnd, EndStyle)]) -> bool {
-    let free = |x: &BlendEnd| matches!(x.choice, EndChoice::None(_));
+    let free = |x: &BlendEnd| x.choice.settled();
     let mut choosing = ends
         .iter()
         .filter(|(x, s)| !s.stops() || !free(x))
@@ -1193,7 +1315,7 @@ pub(crate) fn built(
         let style = match (style, &end.choice, end.old_rule) {
             (EndStyle::Square | EndStyle::RunOn, ..) => *style,
             // every rule ends on the faces there
-            (EndStyle::AsBefore, EndChoice::None(_), _) => EndStyle::Square,
+            (EndStyle::AsBefore, choice, _) if choice.settled() => EndStyle::Square,
             (EndStyle::AsBefore, _, OldRule::Is(style)) => style,
             (EndStyle::AsBefore, _, rule) => {
                 return Err(InsertError::EndStyle {
@@ -1217,16 +1339,69 @@ fn not_read(e: EdgeId, cause: crate::TraceError) -> PlanError {
     }
 }
 
+/// `own` in the order [`own_style`] looks in, by edge and vertex, each end once: of an end listed again the first
+/// style stands. Asked once wherever a list comes in from outside or is made, before anything looks in it; a
+/// list in order already is only read.
+///
+/// # Errors
+///
+/// A spent budget or a stop: a unit for each end read, and for each a sort may move, once for each halving.
+pub(crate) fn in_order<'a>(
+    own: &'a [EndAt],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Cow<'a, [EndAt]>, Halt> {
+    let mut last = None;
+    let mut ordered = true;
+    for x in own {
+        pay(budget, stop)?;
+        ordered = last.is_none_or(|was| was < end_key(x));
+        if !ordered {
+            break;
+        }
+        last = Some(end_key(x));
+    }
+    if ordered {
+        return Ok(Cow::Borrowed(own));
+    }
+    let n = own.len() as u64;
+    let moves = n.saturating_mul(u64::from(n.ilog2()) + 1);
+    stop.check().map_err(|_| Halt::Stopped)?;
+    budget.charge(moves).map_err(Halt::Exhausted)?;
+    let mut out = own.to_vec();
+    // stable: the first of an end's styles stays the first
+    out.sort_by_key(end_key);
+    out.dedup_by_key(|x| end_key(x));
+    Ok(Cow::Owned(out))
+}
+
+const fn end_key(x: &EndAt) -> (EdgeId, VertexId) {
+    (x.edge, x.vertex)
+}
+
+/// Whether `own` is as [`in_order`] leaves it.
+pub(crate) fn is_in_order(own: &[EndAt]) -> bool {
+    own.is_sorted_by(|a, b| end_key(a) < end_key(b))
+}
+
+/// The style `own` has for an end of its own, its edge and its vertex: `own` as [`in_order`] leaves it, so that
+/// many such ends are not each looked for among all.
+pub(crate) fn own_style(own: &[EndAt], at: (EdgeId, VertexId)) -> Option<EndStyle> {
+    let i = own.binary_search_by_key(&at, end_key).ok()?;
+    own.get(i).map(|x| x.style)
+}
+
 /// The style asked at each end of the blend of `asks`, or the refusal of a style that can't be
 /// asked there, before anything is built.
 pub(crate) fn asked(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    openings: Openings,
     budget: &mut Budget,
-    stop: &Stop,
+    cx: &Cx<'_>,
 ) -> Result<Vec<(BlendEnd, EndStyle)>, InsertError> {
-    let ends = match ends_of(body, asks, opts, budget, stop) {
+    let ends = match ends_of(body, asks, opts, openings, budget, cx) {
         // with no style asked the blend itself says what is wrong with the request
         Err(e)
             if opts.end_at.is_empty()
@@ -1281,22 +1456,25 @@ pub(crate) fn asked(
             let style = match (pick, &x.choice) {
                 (Some(p), _) => p.style,
                 // nothing there to run on into: the blend ends on the faces, as it does by every style
-                (None, EndChoice::None(_)) if opts.ends == EndStyle::RunOn => EndStyle::Square,
+                (None, choice) if opts.ends == EndStyle::RunOn && choice.settled() => {
+                    EndStyle::Square
+                }
                 (None, _) => opts.ends,
             };
             (x, style)
         })
         .collect();
     for (end, style) in &styled {
-        if *style == EndStyle::RunOn
-            && let EndChoice::Unread(why) = &end.choice
-        {
-            return Err(InsertError::EndStyle {
-                edge: end.edge,
-                vertex: end.vertex,
-                why: EndAtWhy::Unread(why.clone()),
-            });
-        }
+        let why = match (style, &end.choice) {
+            (EndStyle::RunOn, EndChoice::Unread(why)) => EndAtWhy::Unread(why.clone()),
+            (EndStyle::RunOn, EndChoice::None(why)) => EndAtWhy::NoChoice(*why),
+            _ => continue,
+        };
+        return Err(InsertError::EndStyle {
+            edge: end.edge,
+            vertex: end.vertex,
+            why,
+        });
     }
     Ok(styled)
 }

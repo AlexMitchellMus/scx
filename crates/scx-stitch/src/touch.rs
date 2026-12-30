@@ -72,6 +72,7 @@ use scx_surface::{Aim, GapError, Short, curve_curve_gap};
 
 use crate::error::{StitchDefect, StitchError};
 use crate::report::NoItems;
+use crate::stitch::ends_off;
 
 /// Work charged per entity read.
 const UNIT: u64 = 1;
@@ -279,19 +280,23 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
         let &(v0, p0, a0) = verts
             .get(first)
             .ok_or(StitchError::Defect(StitchDefect::Draft))?;
-        let mut far = 0.0_f64;
+        let (mut far, mut gone) = (0.0_f64, Vec::new());
         for &m in members.iter().skip(1) {
             let &(w, q, _) = verts
                 .get(m)
                 .ok_or(StitchError::Defect(StitchDefect::Draft))?;
-            far = far.max(p0.distance(q));
-            let edges: Vec<EdgeId> = body
+            let taken = body
                 .vertex(w)
-                .ok_or(StitchError::Defect(StitchDefect::Draft))?
-                .edges()
-                .map(scx_brep::Edge::id)
-                .collect();
+                .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+            // As far as its point, and as the ends of its edges, which it may have reached
+            // by an accuracy the kept vertex does not have.
+            far = far
+                .max(p0.distance(q))
+                .max(ends_off(taken, p0, &mut budget, cx.stop)?);
+            let edges: Vec<EdgeId> = taken.edges().map(scx_brep::Edge::id).collect();
             for e in edges {
+                budget.charge(UNIT)?;
+                cx.stop.check()?;
                 let g = draft
                     .edge_mut(e)
                     .ok_or(StitchError::Defect(StitchDefect::Draft))?;
@@ -301,10 +306,9 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
                     }
                 }
             }
-            draft
-                .merge_vertex(w, v0)
-                .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+            gone.push(w);
         }
+        crate::stitch::merge(&mut draft, &gone, v0, &mut budget, cx.stop)?;
         warnings.push(Warning {
             entity: Entity::Vertex(v0),
             kind: WarningKind::Coincident,

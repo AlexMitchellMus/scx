@@ -2115,7 +2115,7 @@ pub(crate) fn offset_on_quadric(
 /// # Errors
 ///
 /// [`recognize`]'s.
-pub(crate) fn leans_from_quadric(
+pub fn leans_from_quadric(
     base: &Surface,
     exact: &Surface,
     over: &Extent2d,

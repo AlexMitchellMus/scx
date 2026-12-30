@@ -59,7 +59,7 @@ pub(crate) fn integrate(
 }
 
 /// The native frame reading uses the same record and a separate memo key.
-/// Its frame and scale follow from that record alone.
+/// The cone's local origin also depends on which trim it shares with the floor.
 pub(crate) fn integrate_on(
     face: Face<'_>,
     set: Set,
@@ -75,8 +75,11 @@ pub(crate) fn integrate_on(
     let Some(mut bits) = bits(face, face.surface(), set, accuracy) else {
         return read(meter);
     };
-    if native.is_some() {
+    if let Some((surface, _)) = native {
         bits.push(1);
+        if let Surface::Cone(c) = surface {
+            bits.extend(c.frame().origin().z.to_le_bytes());
+        }
     }
     let key = bits_key(&bits);
     let miss = match scratch.memo::<Vec<u8>, FaceIntegral>(key, bits) {

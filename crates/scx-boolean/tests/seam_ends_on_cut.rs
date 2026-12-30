@@ -27,7 +27,8 @@
 //! `s = sqrt(20 x - x^2)`, integrated (t2 12-18): 4379.621811887 (`h` 15), 5121.686078618
 //! (`h` 20) and 5863.750345348 mm3 (`h` 25).
 //!
-//! A real corner at the seam (a V notch whose two faces meet there) keeps its vertex.
+//! A real corner at the seam (a V notch whose two faces meet there) keeps its vertex. So does a
+//! seam on a smooth curve the input body came with, which is no section of the cut (#2478).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -408,5 +409,117 @@ fn the_users_cut_records_the_rim_it_split() {
         }
         let (va, vb) = (volume(&ab), volume(&ba));
         assert!((va - vb).abs() <= 1e-9 * va, "{va} {vb}");
+    }
+}
+
+/// A cylinder of radius `r` along +y through `(x, *, z)`, longer than any post here is wide.
+fn across(x: f64, z: f64, r: f64, cx: &mut Cx<'_>) -> Brep {
+    made::cylinder(
+        &frame([x, -20.0, z], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        mm(r),
+        mm(40.0),
+        cx.doc,
+    )
+    .unwrap()
+    .body
+}
+
+/// The block from the corner `lo`, of the sizes `size`.
+fn slab(lo: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Brep {
+    let at = frame(lo, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    made::block(&at, size.map(mm), cx.doc).unwrap().body
+}
+
+/// The lowest point of the curve [`worn`]'s second cut leaves, on the post's seam.
+const WORN: Point3 = Point3::new(10.0, 0.0, 11.0);
+
+/// The post cut across twice, from -x and then from +x, each cut past the middle: the two curves
+/// meet in corners and nothing is left of the top cap. The second curve is smooth and its lowest
+/// point is on the seam, but it ends on no cap, so the seam stays there: a body that comes with a
+/// seam's vertex between two pieces of one smooth curve.
+fn worn(cx: &mut Cx<'_>) -> Brep {
+    let p = post([1.0, 0.0, 0.0], cx);
+    let [left, right] = [-10.0, 10.0].map(|x| across(x, 25.0, 14.0, cx));
+    let once = op(&p, &left, BooleanOp::Subtract, cx);
+    op(&once, &right, BooleanOp::Subtract, cx)
+}
+
+/// A vertex the seam has on a smooth curve of the input body stays, whatever is cut elsewhere: the
+/// curve is no section of this cut. So does it where the cut gives the curve the plane cap it
+/// lacked, which is all that kept the seam there before.
+#[test]
+fn a_seam_vertex_of_the_input_stays() {
+    for proofs in PROOFS {
+        with(proofs, |cx| {
+            let body = worn(cx);
+            assert_eq!(edges_at(&body, WORN), 3, "{proofs:?}: the input");
+            let notch = slab([-11.0, -1.0, 2.0], [2.0, 2.0, 2.0], cx);
+            let top = slab([-20.0, -20.0, 14.0], [40.0, 40.0, 16.0], cx);
+            for (name, tool) in [("notch", &notch), ("top", &top)] {
+                let done = op(&body, tool, BooleanOp::Subtract, cx);
+                assert_eq!(edges_at(&done, WORN), 3, "{name} {proofs:?}");
+                full(&done, proofs);
+            }
+        });
+    }
+}
+
+/// Faces of both bodies that coincide: the tool's wall is the worn post's own second cut, so no new
+/// curve is made on it and the seam's vertex stays, also where the tool gives the curve a plane cap.
+/// A tool whose wall coincides with the post's makes no curve on that wall either.
+#[test]
+fn a_seam_on_a_curve_where_the_bodies_coincide_stays() {
+    for proofs in PROOFS {
+        with(proofs, |cx| {
+            let body = worn(cx);
+            let again = across(10.0, 25.0, 14.0, cx);
+            let top = slab([-20.0, -20.0, 14.0], [60.0, 40.0, 31.0], cx);
+            let capped = op(&again, &top, BooleanOp::Union, cx);
+            for (name, tool) in [("again", &again), ("capped", &capped)] {
+                let done = op(&body, tool, BooleanOp::Subtract, cx);
+                assert_eq!(edges_at(&done, WORN), 3, "{name} {proofs:?}");
+                full(&done, proofs);
+            }
+        });
+    }
+}
+
+/// A stepped shaft, radius 10 to `z` 20 and radius 4 to `z` 40, its two seams at +x, each on the
+/// lowest point of its own cut's curve. The step's plane is beside both walls: the first turn
+/// splits its rim. Both walls are turned by the one cut that made both curves, as they are cut one
+/// after the other, and each curve is one edge.
+#[test]
+fn a_wall_is_turned_after_its_neighbour() {
+    let lows = [
+        Point3::new(10.0, 0.0, 20.0 - 75f64.sqrt()),
+        Point3::new(4.0, 0.0, 37.0),
+    ];
+    for proofs in PROOFS {
+        with(proofs, |cx| {
+            let wide = post([1.0, 0.0, 0.0], cx);
+            let thin = made::cylinder(
+                &frame([0.0, 0.0, 20.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                mm(4.0),
+                mm(20.0),
+                cx.doc,
+            )
+            .unwrap()
+            .body;
+            let shaft = op(&wide, &thin, BooleanOp::Union, cx);
+            let cuts = [across(15.0, 20.0, 10.0, cx), across(8.0, 40.0, 5.0, cx)];
+            let both = op(&cuts[0], &cuts[1], BooleanOp::Union, cx);
+            let at_once = op(&shaft, &both, BooleanOp::Subtract, cx);
+            let first = op(&shaft, &cuts[0], BooleanOp::Subtract, cx);
+            let in_turn = op(&first, &cuts[1], BooleanOp::Subtract, cx);
+            for (name, body) in [("at once", &at_once), ("in turn", &in_turn)] {
+                for low in lows {
+                    assert_eq!(edges_at(body, low), 0, "{name} {proofs:?}: {low:?}");
+                }
+                assert_eq!(cut_edges(body).len(), 2, "{name} {proofs:?}");
+                full(body, proofs);
+            }
+            let (a, b) = (volume(&at_once), volume(&in_turn));
+            assert!((a - b).abs() <= 1e-9 * a, "{proofs:?}: {a} {b}");
+        });
     }
 }

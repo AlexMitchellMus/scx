@@ -151,25 +151,26 @@ fn an_outline_is_followed_once() {
         let rim = body.face(top).unwrap().uses().last().unwrap().edge().id();
         let frame = Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
         let run = |rim: EdgeId, most: usize| {
-            let (mut calls, mut work) = (0, 0);
-            let found = crate::fill_past_rim::outline_at(&body, &[top], rim, &frame, |k| {
-                if calls == most {
-                    return Err(());
-                }
-                calls += 1;
-                work += k;
-                Ok(())
-            });
-            (found, calls, work)
+            let mut calls = 0;
+            let mut step = || {
+                let on = calls < most;
+                calls += usize::from(on);
+                on.then_some(())
+            };
+            let up = (&BTreeSet::new(), 0.0);
+            let floor = [top];
+            let found =
+                crate::fill_past_rim::outline_at(&body, &floor, rim, &frame, up, &mut step);
+            (found, calls)
         };
-        let (found, calls, work) = run(rim, usize::MAX);
-        let (region, along) = found.unwrap().unwrap();
+        let (found, calls) = run(rim, usize::MAX);
+        let (region, along, _) = found.unwrap();
         assert_eq!((region.outer().segments().len(), along.len()), (n, n));
         assert_eq!(along[0], rim);
-        assert!(last == 0 || work == 2 * last, "{n}: {work} after {last}");
-        last = work;
+        assert!(last == 0 || calls == 2 * last, "{n}: {calls} after {last}");
+        last = calls;
         for most in 0..calls {
-            assert!(run(rim, most).0.is_err(), "{n} {most}");
+            assert!(run(rim, most).0.is_none(), "{n} {most}");
         }
         // an edge of the bottom
         let far = body
@@ -181,9 +182,9 @@ fn an_outline_is_followed_once() {
             })
             .unwrap()
             .id();
-        let (found, _, work) = run(far, usize::MAX);
-        assert!(found.unwrap().is_none());
-        assert_eq!(work, n);
+        let (found, calls) = run(far, usize::MAX);
+        assert!(found.is_none());
+        assert_eq!(calls, n);
     }
 }
 

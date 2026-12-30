@@ -20,7 +20,8 @@
 //! - A body: its resolution, then every table in id order with its slot count (which fixes
 //!   the ids the next edit gives): each region's solidity; each shell's region, wires and
 //!   lone vertices; each face's content with its sides and its uses' edge ids; each edge's
-//!   content with its ends and its fins in radial order; each vertex's point and accuracy.
+//!   content with its ends and its fins in radial order; each vertex's point and accuracy, and
+//!   the runs of the crossings noted at it.
 //!   Two bodies with the same content are the same input to any operation, ids included.
 //!
 //! **Exact.** Every number is compared and hashed by its bits, so `0.0` and `-0.0` differ
@@ -49,6 +50,8 @@
 //! them unless asked: no existing path reads them.
 //!
 //! [`mix`]: scx_base::hash::mix
+
+use core::convert::Infallible;
 
 use scx_base::hash::finalize;
 use scx_curve::arcs::Arcs;
@@ -166,17 +169,135 @@ impl Words for Check<'_> {
     }
 }
 
+/// How a compare asks its caller to pay: told how many units are read next, before they are.
+pub(crate) type Pay<'p, E> = dyn FnMut(usize) -> Result<(), E> + 'p;
+
+/// The words one unit pays for.
+const WORDS: usize = 8;
+
+/// The most of a list read on one payment: words of a record, or items of a run of ids.
+const BLOCK: usize = 1024;
+
+/// Pays for `n` units, [`BLOCK`] at a time at most, so that a stop is heard on the way.
+pub(crate) fn in_blocks<E>(n: usize, pay: &mut Pay<'_, E>) -> Result<(), E> {
+    let mut left = n;
+    while left > 0 {
+        let block = left.min(BLOCK);
+        pay(block)?;
+        left -= block;
+    }
+    Ok(())
+}
+
+/// Words on their way to `to`, each paid for before it is read. Once `pay` refuses, no more are read.
+struct Paid<'a, 'p, W, E> {
+    to: W,
+    pay: &'a mut Pay<'p, E>,
+    /// The words paid for and not yet read.
+    held: usize,
+    ended: Option<E>,
+}
+
+impl<'a, 'p, W: Words, E> Paid<'a, 'p, W, E> {
+    /// What `put` writes, given to `to`.
+    fn read(to: W, pay: &'a mut Pay<'p, E>, put: impl FnOnce(&mut dyn Words)) -> Result<W, E> {
+        let (held, ended) = (0, None);
+        let mut paid = Paid {
+            to,
+            pay,
+            held,
+            ended,
+        };
+        put(&mut paid);
+        paid.ended.map_or(Ok(paid.to), Err)
+    }
+
+    /// Whether the next `n` words are paid for.
+    fn hold(&mut self, n: usize) -> bool {
+        if self.ended.is_some() {
+            return false;
+        }
+        if n > self.held {
+            let units = (n - self.held).div_ceil(WORDS);
+            if let Err(e) = (self.pay)(units) {
+                self.ended = Some(e);
+                return false;
+            }
+            self.held += units * WORDS;
+        }
+        self.held -= n;
+        true
+    }
+}
+
+impl<W: Words, E> Words for Paid<'_, '_, W, E> {
+    fn word(&mut self, w: u64) {
+        if self.hold(1) {
+            self.to.word(w);
+        }
+    }
+
+    fn address(&mut self, at: usize) {
+        if self.hold(1) {
+            self.to.address(at);
+        }
+    }
+
+    fn open(&self) -> bool {
+        self.ended.is_none() && self.to.open()
+    }
+
+    fn all(&mut self, xs: &[f64]) {
+        for block in xs.chunks(BLOCK) {
+            if !self.open() || !self.hold(block.len()) {
+                return;
+            }
+            self.to.all(block);
+        }
+    }
+}
+
 /// Whether `put` writes the same words for `a` and `b`. All of `a` is walked, and `b` up to the
-/// first word that differs: the work is that of `a`, whatever `b` is.
-fn same_words<T: ?Sized>(a: &T, b: &T, put: impl Fn(&mut dyn Words, &T)) -> bool {
-    let mut list = List::default();
-    put(&mut list, a);
-    let mut check = Check {
+/// first word that differs: the work is that of `a`, whatever `b` is. Every word of either is paid for
+/// before it is read, [`BLOCK`] at a time at most, so the list kept of `a` is no longer than what was paid.
+fn same_words_by<T: ?Sized, E>(
+    a: &T,
+    b: &T,
+    put: impl Fn(&mut dyn Words, &T),
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
+    let list = Paid::read(List::default(), pay, |w| put(w, a))?;
+    let check = Check {
         rest: list.0.iter(),
         same: true,
     };
-    put(&mut check, b);
-    check.done()
+    Ok(Paid::read(check, pay, |w| put(w, b))?.done())
+}
+
+/// [`same_words_by`] for a caller that does not pay.
+fn same_words<T: ?Sized>(a: &T, b: &T, put: impl Fn(&mut dyn Words, &T)) -> bool {
+    let Ok(same) = same_words_by(a, b, put, &mut |_| Ok::<_, Infallible>(()));
+    same
+}
+
+/// Whether two lists are as long and `same` calls each two items alike, a unit an item, [`BLOCK`] at a
+/// time at most.
+pub(crate) fn same_run_by<T, E>(
+    a: &[T],
+    b: &[T],
+    same: impl Fn(&T, &T) -> bool,
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
+    if a.len() != b.len() {
+        return Ok(false);
+    }
+    for (x, y) in a.chunks(BLOCK).zip(b.chunks(BLOCK)) {
+        pay(x.len())?;
+        if !x.iter().zip(y).all(|(x, y)| same(x, y)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 // ---- geometry -----------------------------------------------------------------------------
@@ -456,6 +577,9 @@ fn cert(w: &mut dyn Words, c: &Cert) {
     let keys = c.reads.keys();
     w.len(keys.len());
     for &k in keys {
+        if !w.open() {
+            return;
+        }
         w.word(k);
     }
 }
@@ -604,6 +728,21 @@ pub(crate) fn same_face(a: &FaceRecord, b: &FaceRecord) -> bool {
     same_words(a, b, face)
 }
 
+/// [`same_face`] for a caller that pays. The hash cells are not looked at: what is paid does not hang on
+/// whether an earlier read has filled them.
+pub(crate) fn same_face_by<E>(
+    a: &FaceRecord,
+    b: &FaceRecord,
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
+    Ok(core::ptr::eq(a, b) || same_words_by(a, b, face, pay)?)
+}
+
+/// [`same_edge`] for a caller that pays, as [`same_face_by`].
+pub(crate) fn same_edge_by<E>(a: &EdgeGeom, b: &EdgeGeom, pay: &mut Pay<'_, E>) -> Result<bool, E> {
+    Ok(core::ptr::eq(a, b) || same_words_by(a, b, edge, pay)?)
+}
+
 /// Whether two edge geometry parts have the same content (module doc).
 pub(crate) fn same_edge(a: &EdgeGeom, b: &EdgeGeom) -> bool {
     if core::ptr::eq(a, b) {
@@ -648,6 +787,24 @@ pub(crate) fn same_ids(a: &FaceRecord, b: &FaceRecord) -> bool {
         })
 }
 
+/// [`same_ids`] for a caller that pays: a unit for each loop and each use.
+pub(crate) fn same_ids_by<E>(
+    a: &FaceRecord,
+    b: &FaceRecord,
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
+    if a.sides != b.sides || a.loops.len() != b.loops.len() {
+        return Ok(false);
+    }
+    for (p, q) in a.loops.iter().zip(&b.loops) {
+        pay(1)?;
+        if !same_run_by(&p.uses, &q.uses, |u, v| u.edge == v.edge, pay)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Every part of a body but its faces' and edges' contents; `face` and `edge` write those.
 fn body(
     w: &mut dyn Words,
@@ -683,7 +840,24 @@ fn body(
     table(w, &t.vertices, |w, v| {
         w.all(&[v.point.x, v.point.y, v.point.z]);
         recorded(w, v.accuracy.as_deref());
+        runs(w, v);
     });
+}
+
+/// The runs of the crossings noted at a vertex, the last of its words: none where it has none, so
+/// that the hash of a body without any is what it was before there were runs.
+fn runs(w: &mut dyn Words, v: &VertexRecord) {
+    let runs = v.crossing_runs();
+    if !runs.is_empty() {
+        w.len(runs.len());
+    }
+    for r in runs {
+        w.all(&[r.at().x, r.at().y, r.at().z]);
+        r.walls()
+            .into_iter()
+            .for_each(|c| surface(w, &Surface::Cylinder(c)));
+        w.f64(r.length().mm());
+    }
 }
 
 /// The body's content hash, filled on first read; fills its faces' and edges' hash cells.
@@ -734,13 +908,24 @@ pub(crate) fn same_body(a: &Brep, b: &Brep) -> bool {
         && same_table(&s.vertices, &t.vertices, same_vertex)
 }
 
-/// Whether two vertices have the same point and accuracy, to the bit.
+/// Whether two vertices have the same point, accuracy and crossings' runs, to the bit.
 pub(crate) fn same_vertex(x: &VertexRecord, y: &VertexRecord) -> bool {
-    [x.point.x, x.point.y, x.point.z]
-        .iter()
-        .zip([y.point.x, y.point.y, y.point.z])
-        .all(|(p, q)| p.to_bits() == q.to_bits())
-        && same_words(x, y, |w, v| recorded(w, v.accuracy.as_deref()))
+    let Ok(same) = same_vertex_by(x, y, &mut |_| Ok::<_, Infallible>(()));
+    same
+}
+
+/// [`same_vertex`] for a caller that pays, but for the point.
+pub(crate) fn same_vertex_by<E>(
+    x: &VertexRecord,
+    y: &VertexRecord,
+    pay: &mut Pay<'_, E>,
+) -> Result<bool, E> {
+    let at = |v: &VertexRecord| [v.point.x, v.point.y, v.point.z].map(f64::to_bits);
+    let rest = |w: &mut dyn Words, v: &VertexRecord| {
+        recorded(w, v.accuracy.as_deref());
+        runs(w, v);
+    };
+    Ok(at(x) == at(y) && same_words_by(x, y, rest, pay)?)
 }
 
 // ---- the public reads ---------------------------------------------------------------------

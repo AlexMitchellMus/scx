@@ -770,6 +770,9 @@ impl fmt::Display for MoveUnsupported {
             }
             Self::SpindleOffset { .. } => "a face's offset would be a spindle torus",
             Self::ClipSection { .. } => "the tilted section could not be closed",
+            Self::StopAtPlate { .. } => {
+                "stopping this tilt at the plate is not built yet; cutting into the plate may be"
+            }
             Self::ClipBudget { .. } => "the budget ran out before the tilted section closed",
             Self::CarryExhausted => "the budget ran out before the parallel ends could turn",
             Self::TangencyUndecided { .. } => {
@@ -847,6 +850,9 @@ impl fmt::Display for DeleteUnsupported {
                 f.write_str("a collapsing neighbour is not on a plane, cylinder or cone")
             }
             Self::LoopSense { .. } => f.write_str("a hole loop's sense does not show"),
+            Self::UnreadOutline { .. } => f.write_str(
+                "a flat face's outline cannot be read, so the new edge on it is not shown clear of it",
+            ),
             Self::MeetsOtherFaces { .. } => {
                 f.write_str("faces outside the gap meet the closing patch's box")
             }

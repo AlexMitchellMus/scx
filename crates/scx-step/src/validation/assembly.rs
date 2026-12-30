@@ -27,20 +27,17 @@ use scx_p21::exchange::Instance;
 use super::outcome::{Compared, Kind, Value, Why};
 use super::sums::{Total, norm};
 use super::{
-    Judged, Limits, Property, Sum, Totals, Unread, apart, count, counted, is_occurrence, item_name,
-    point,
+    Judged, Limits, Property, Sum, Totals, Turns, Unread, apart, count, counted, is_occurrence,
+    item_name, point,
 };
 use crate::products::{LackingUses, LeftOutUse, ProductTree};
+use crate::turned::{Turn, Written, alike};
 
 /// The name every assembly validation property carries.
 pub(crate) const NAME: &str = "assembly validation property";
 
 /// The coordinate, on each axis of what is placed, of its notional solid's centre.
 const CENTRE: f64 = 10.0;
-
-/// How far from square, or from one length, the images of a placement's axes may be, relatively,
-/// for it to scale every area alike.
-const SIMILAR: f64 = 1e-9;
 
 /// How far a place in an assembly may be off by rounding, for each millimetre the assembly and what
 /// it places stand from the file's origin: the reader has their places there, and this one is
@@ -295,6 +292,12 @@ impl<'a> Placed<'a> {
             let local = self.local(c)?;
             let [origin, axes] = self.rounding(c).ok_or(Why::NotRead)?;
             notional.n += 1.0;
+            let written = self.tree.instances.get(c).map(|i| i.written);
+            let written = written.unwrap_or_default();
+            let [turned, moved] = &mut notional.written;
+            let [_, open] = written.moved([0.0; 3], 1.0);
+            *turned += written.open;
+            *moved += open;
             let diagonal = local.apply_vec(Vec3::new(1.0, 1.0, 1.0));
             for (sums, of, error) in [
                 (&mut notional.origins, local.translation_part(), origin),
@@ -437,7 +440,8 @@ impl<'a> Placed<'a> {
             Err(why) => return Totals::Unknown(why),
         };
         let by = self.tree.instances.get(i).and_then(|i| i.by.as_ref());
-        match (sum.moved(&local), by) {
+        let written = self.tree.instances.get(i).map(|i| i.written);
+        match (sum.moved(&local, written.unwrap_or_default()), by) {
             (Some(sum), _) => Totals::Known(sum),
             (None, Some(by)) => Totals::Unknown(Why::Stretched {
                 occurrence: by.entity,
@@ -481,26 +485,54 @@ impl From<LeftOutUse> for Why {
 }
 
 impl Sum {
-    /// These bodies moved by `map`; `None` for a map that does not scale every direction alike,
-    /// which gives no area from the area alone.
-    fn moved(&self, map: &Affine) -> Option<Self> {
-        let [x, y, z] = [map.x_axis(), map.y_axis(), map.z_axis()].map(|a| norm(a.to_array()));
-        let scale = (x + y + z) / 3.0;
-        let even = |l: f64| (l - scale).abs() <= SIMILAR * scale;
-        let square = |a: Vec3, b: Vec3| a.dot(b).abs() <= SIMILAR * scale * scale;
-        let (ax, ay, az) = (map.x_axis(), map.y_axis(), map.z_axis());
-        if !(map.is_finite() && scale > 0.0 && even(x) && even(y) && even(z))
-            || !(square(ax, ay) && square(ay, az) && square(az, ax))
-        {
-            return None;
-        }
+    /// These bodies moved by `map`, which may be off by `written`; `None` for a map that does not
+    /// scale every direction alike, which gives no area from the area alone.
+    fn moved(&self, map: &Affine, written: Written) -> Option<Self> {
+        let scale = alike(map)?;
         let (by_area, by_volume) = (scale * scale, scale * scale * scale);
         let centre = |sum: [f64; 3], w: f64, by: f64| {
             let [x, y, z] = sum;
             let moved = map.apply_vec(Vec3::new(x, y, z)) + map.translation_part() * w;
             [moved.x * by, moved.y * by, moved.z * by]
         };
+        // What this place adds to what those further in do, each by the distance at its own level.
+        let [of_volume, of_area] = self.written;
+        let [open_volume, open_area] = self.open;
+        let off = |before: [f64; 2], sum: [f64; 3], w: f64, by: f64| {
+            let [turn, open] = written.moved(sum, w);
+            let [before_turn, before_open] = before;
+            [
+                (before_turn + turn) * scale * by,
+                (before_open + open) * scale * by,
+            ]
+        };
+        let [volume_off, volume_open] = off(
+            [of_volume, open_volume],
+            self.by_volume,
+            self.volume,
+            by_volume,
+        );
+        let [area_off, area_open] = off([of_area, open_area], self.by_area, self.area, by_area);
+        let turns = match self.turns {
+            Turns::None if written.rounded => Turns::One(Turn::of(written, *map)),
+            Turns::One(turn) if !written.rounded => Turns::One(turn.moved(map)),
+            Turns::None => Turns::None,
+            Turns::One(_) | Turns::Several => Turns::Several,
+        };
+        let one = matches!(turns, Turns::One(_)) && written.rounded;
+        let [volume, area] = self.others;
+        let others = |before: f64, sum: [f64; 3], w: f64, by: f64| {
+            let [_, open] = written.moved(sum, w);
+            (before + if one { 0.0 } else { open }) * scale * by
+        };
         Some(Self {
+            others: [
+                others(volume, self.by_volume, self.volume, by_volume),
+                others(area, self.by_area, self.area, by_area),
+            ],
+            turns,
+            written: [volume_off, area_off],
+            open: [volume_open, area_open],
             volume: self.volume * by_volume,
             area: self.area * by_area,
             by_volume: centre(self.by_volume, self.volume, by_volume),
@@ -541,6 +573,9 @@ fn relating(e: &Instance) -> Option<u64> {
 struct Notional {
     origins: [Total; 3],
     diagonals: [Total; 3],
+    /// The sums of how far the axes of their places may be turned at the most by the digits these are
+    /// written with ([`Written::open`]), and of that by how far from the child's own origin the place turns it (mm).
+    written: [f64; 2],
     /// How many children there are.
     n: f64,
 }
@@ -558,13 +593,22 @@ impl Notional {
         }
         (at, norm(error))
     }
+
+    /// How far the centroid of solids whose centre is at `centre` on each axis may be off by the
+    /// digits the places are written with.
+    fn digits(&self, centre: f64) -> f64 {
+        let [turned, moved] = self.written;
+        (turned * norm([centre; 3]) + moved) / self.n
+    }
 }
 
 /// A notional solids centroid against the children's. The practice gives the notional solid no
 /// unit: a file in inches may mean ten of them, or 10 mm, and the centroid is right when it is
-/// so for either. Where rounding could take it over the limit nothing is said of it.
+/// so for either. Where rounding could take it over the limit nothing is said of it, and neither is
+/// where it is over it by no more than the digits allow that the places are written with: they bound
+/// how far it may be, and do not say that it may be there.
 fn judged_notional(stated: [f64; 3], unit: f64, notional: &Notional, limits: &Limits) -> Judged {
-    let (mut uncertain, mut nearest) = (false, None::<([f64; 3], Compared)>);
+    let (mut uncertain, mut nearest) = (None, None::<([f64; 3], Compared)>);
     for centre in [CENTRE, CENTRE * unit] {
         let (found, error) = notional.centroid(centre);
         let off = apart(stated, found);
@@ -583,18 +627,260 @@ fn judged_notional(stated: [f64; 3], unit: f64, notional: &Notional, limits: &Li
             if off + error <= limit {
                 return Judged::Matches(Some(compared));
             }
-            uncertain |= off - error <= limit;
+            if off - error <= limit {
+                uncertain = uncertain.or(Some(Why::Uncertain));
+            } else if limit >= 0.0 && off - error <= limit + notional.digits(centre) {
+                uncertain = uncertain.or(Some(Why::FewDigits));
+            }
         }
         if nearest.is_none_or(|(_, nearest)| off < nearest.off) {
             nearest = Some((found, compared));
         }
     }
-    let Some((found, compared)) = nearest.filter(|_| !uncertain) else {
-        return Judged::Skipped(Why::Uncertain);
+    let Some((found, compared)) = nearest.filter(|_| uncertain.is_none()) else {
+        return Judged::Skipped(uncertain.unwrap_or(Why::Uncertain));
     };
     Judged::Off {
         stated: Value::Point(stated),
         found: Value::Point(found),
         compared: Some(compared),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_base::hash::Rng;
+    use scx_num::vector3d::Point3;
+    use scx_p21::part42::geom::Placement;
+    use scx_p21::product::Frame;
+
+    use super::*;
+    use crate::turned::Made;
+    use crate::validation::{Near, centre};
+
+    /// Places in places, up to eight deep, each of a pair of placements with origins up to 1e6 mm out
+    /// and directions of six decimals: what is in the innermost is no further from where the exact
+    /// directions put it than is said, and at the worst by more than a tenth of that.
+    #[test]
+    fn what_the_digits_allow_holds_for_places_in_places() {
+        let mut draw = Rng::new(9347);
+        let mut worst = 0.0_f64;
+        for k in 0..5_000 {
+            let mut three = |far: f64| [0; 3].map(|_| far * draw.next_signed_unit());
+            let (volume, at) = (8.0, three(1e3));
+            let mut exact = Point3::new(at[0], at[1], at[2]);
+            let mut sum = Sum {
+                volume,
+                area: 24.0,
+                by_volume: at.map(|x| x * volume),
+                by_area: at.map(|x| x * 24.0),
+                any: true,
+                ..Sum::NONE
+            };
+            for _ in 0..=k % 8 {
+                let mut made = || {
+                    let origin = three(1e6);
+                    let [z, x] = [three(1.0), three(1.0)].map(|[x, y, z]| {
+                        let v = Vec3::new(x, y, z).normalized();
+                        v.unwrap().to_array()
+                    });
+                    let of = |write: &dyn Fn(f64) -> f64| {
+                        Made::frame(&Frame::Placement(Placement {
+                            origin,
+                            axis: Some(z.map(write)),
+                            ref_direction: Some(x.map(write)),
+                        }))
+                    };
+                    let written = of(&|x| format!("{x:.6}").parse().unwrap());
+                    (of(&|x| x).unwrap(), written.unwrap())
+                };
+                let ((to, to_written), (from, from_written)) = (made(), made());
+                exact = (*to.map() * from.map().inverse().unwrap()).apply(exact);
+                let map = *to_written.map() * from_written.map().inverse().unwrap();
+                let written = Written::of(&to_written, Some(&from_written));
+                sum = sum.moved(&map, written).unwrap();
+            }
+            for (by, w, written) in [
+                (sum.by_volume, sum.volume, sum.written[0]),
+                (sum.by_area, sum.area, sum.written[1]),
+            ] {
+                let off = apart(by.map(|x| x / w), exact.to_array());
+                let said = written / w;
+                // 1e-6: the rounding of coordinates of some 1e7 mm.
+                assert!(off <= said + 1e-6, "{k}: {off} {said}");
+                worst = worst.max(off / said);
+            }
+        }
+        assert!(worst > 0.1, "{worst}");
+    }
+
+    /// A body of volume 8 and area 24 with its centre at `at`.
+    fn body(at: [f64; 3]) -> Sum {
+        Sum {
+            volume: 8.0,
+            area: 24.0,
+            by_volume: at.map(|x| x * 8.0),
+            by_area: at.map(|x| x * 24.0),
+            any: true,
+            ..Sum::NONE
+        }
+    }
+
+    /// The place with these axes at `origin`; `None` where they give no map.
+    fn place(origin: [f64; 3], [z, x]: [[f64; 3]; 2]) -> Option<Made> {
+        Made::frame(&Frame::Placement(Placement {
+            origin,
+            axis: Some(z),
+            ref_direction: Some(x),
+        }))
+    }
+
+    /// Z written (0.6, 0.8, 0) may be just that, or be rounded from what is 0.087 off. A right centre
+    /// that the second would explain is not compared, one that is nearer to the origin differs, and so
+    /// does one that neither explains. Where other digits show that such a Z would have more, 5 mm
+    /// off differs.
+    #[test]
+    fn a_direction_that_seems_exact_leaves_a_centre_open() {
+        let says = |x: [f64; 3], leaning: f64, further: f64| {
+            let to = place([0.0; 3], [[0.6, 0.8, 0.0], x]).unwrap();
+            let sum = body([0.0, 0.0, 100.0]);
+            let sum = sum.moved(to.map(), Written::of(&to, None)).unwrap();
+            let far = 100.0 + further;
+            let (s, c) = scx_num::fmath::sin_cos(leaning);
+            // Z turned about the z axis of the frame it is in.
+            let at = [(0.6 * c - 0.8 * s) * far, (0.8 * c + 0.6 * s) * far, 0.0];
+            centre(at, &sum, false, 20.0, Limits::default().centre)
+        };
+        let short = [0.8, -0.6, 0.0];
+        assert!(matches!(says(short, 0.0, 0.0), Judged::Matches(_)));
+        assert!(matches!(
+            says(short, 0.05, 0.0),
+            Judged::Skipped(Why::FewDigits)
+        ));
+        assert!(matches!(says(short, 0.05, 1.0), Judged::Off { .. }));
+        assert!(matches!(says(short, 0.4, 0.0), Judged::Off { .. }));
+        let long = [0.4, -0.3, 0.866_025_4];
+        assert!(matches!(says(long, 0.05, 0.0), Judged::Off { .. }));
+    }
+
+    /// The right centre never differs, by volume or by area, where one place of up to three is
+    /// written with one to six decimals: the turn the exact directions make of it is one that
+    /// [`Turn::takes`] finds, or one that the digits leave open. But for a place whose directions are
+    /// all of whole numbers: that is exact.
+    #[test]
+    fn a_right_centre_never_differs_for_the_digits_of_one_place() {
+        let mut draw = Rng::new(1111);
+        let (mut matched, mut open) = (0, 0);
+        for k in 0..20_000 {
+            let mut three = |far: f64| [0; 3].map(|_| far * draw.next_signed_unit());
+            let at = three(1e3);
+            let (mut exact, mut sum) = (Point3::new(at[0], at[1], at[2]), body(at));
+            for level in 0..3 {
+                let mut made = || {
+                    let origin = three(1e3);
+                    let axes = [three(1.0), three(1.0)]
+                        .map(|[x, y, z]| Vec3::new(x, y, z).normalized().unwrap().to_array());
+                    let n = 1 + k % 6;
+                    let short = |x: f64| format!("{x:.n$}").parse().unwrap();
+                    let written = if level == k % 3 {
+                        axes.map(|v| v.map(short))
+                    } else {
+                        axes
+                    };
+                    let whole = written.iter().flatten().all(|x: &f64| x.fract() == 0.0);
+                    let written = if whole { axes } else { written };
+                    let exact = || place(origin, axes).unwrap();
+                    // One decimal may leave the two directions along each other.
+                    (exact(), place(origin, written).unwrap_or_else(exact))
+                };
+                let ((to, to_written), (from, from_written)) = (made(), made());
+                exact = (*to.map() * from.map().inverse().unwrap()).apply(exact);
+                let map = *to_written.map() * from_written.map().inverse().unwrap();
+                let written = Written::of(&to_written, Some(&from_written));
+                sum = sum.moved(&map, written).unwrap();
+            }
+            for by_area in [false, true] {
+                let limit = Limits::default().centre;
+                match centre(exact.to_array(), &sum, by_area, 10.0, limit) {
+                    Judged::Matches(_) => matched += 1,
+                    Judged::Skipped(Why::FewDigits) => open += 1,
+                    _ => panic!("{k}, {by_area}"),
+                }
+            }
+        }
+        assert!(matched > 10_000 && open > 1_000, "{matched} {open}");
+    }
+
+    /// A right centre over its limit behind one placement with two to five decimals is found in nine of ten
+    /// (the turns looked for keep the angle between the two directions as it is written), and else
+    /// left open.
+    #[test]
+    fn most_right_centres_are_found_from_the_digits() {
+        let mut draw = Rng::new(2390);
+        let (mut found, mut open) = (0, 0);
+        for k in 0..4_000 {
+            let mut three = |far: f64| [0; 3].map(|_| far * draw.next_signed_unit());
+            let (at, n) = (three(1e5), 2 + k % 4);
+            let axes = [three(1.0), three(1.0)]
+                .map(|[x, y, z]| Vec3::new(x, y, z).normalized().unwrap().to_array());
+            let short = |x: f64| format!("{x:.n$}").parse().unwrap();
+            let exact = place([0.0; 3], axes).unwrap();
+            let Some(to) = place([0.0; 3], axes.map(|v| v.map(short))) else {
+                continue;
+            };
+            let sum = body(at).moved(to.map(), Written::of(&to, None)).unwrap();
+            let right = exact.map().apply(Point3::new(at[0], at[1], at[2]));
+            let off = apart(right.to_array(), sum.by_volume.map(|x| x / sum.volume));
+            if off <= 0.03 {
+                continue;
+            }
+            for by_area in [false, true] {
+                // To 0.03 mm, of something larger than the digits allow.
+                match centre(right.to_array(), &sum, by_area, 1e9, Near::new(0.03, 0.0)) {
+                    Judged::Matches(_) => found += 1,
+                    Judged::Skipped(Why::FewDigits) => open += 1,
+                    _ => panic!("{k}, {by_area}"),
+                }
+            }
+        }
+        assert!(found > 9 * open && open > 0, "{found} {open}");
+    }
+
+    /// With X written (0.7, 0.7, 0) a centre 105 mm out may be 5 mm round the axis, and not 5 mm
+    /// further along x, by volume and by area. Where only one of two bodies stands in such a place,
+    /// or they stand in two, the digits leave both open, and far enough off both differ.
+    #[test]
+    fn the_digits_of_several_places_leave_a_centre_open() {
+        let (z, x) = ([0.0, 0.0, 1.0], [0.7, 0.7, 0.0]);
+        let to = place([0.0; 3], [z, x]).unwrap();
+        let placed = body([105.0, 5.0, 5.0]);
+        let placed = placed.moved(to.map(), Written::of(&to, None)).unwrap();
+        let twice = placed.moved(to.map(), Written::of(&to, None)).unwrap();
+        for by_area in [false, true] {
+            let says = |sum: &Sum, turn: f64, further: f64| {
+                let [x, y, z] = sum.by_volume.map(|x| x / sum.volume);
+                let (s, c) = scx_num::fmath::sin_cos(turn);
+                let at = [x * c - y * s + further, x * s + y * c, z];
+                centre(at, sum, by_area, 20.0, Limits::default().centre)
+            };
+            let open = |j: Judged| matches!(j, Judged::Skipped(Why::FewDigits));
+            let off = |j: Judged| matches!(j, Judged::Off { .. });
+            assert!(matches!(says(&placed, 0.05, 0.0), Judged::Matches(_)));
+            assert!(off(says(&placed, 0.0, 5.0)));
+            // X would be written (0.6, 0.8, 0) there.
+            assert!(open(says(&placed, 0.086, 0.0)));
+            for sum in [
+                placed.and(&body([105.0, 5.0, 5.0])),
+                placed.and(&placed),
+                twice,
+            ] {
+                assert!(matches!(says(&sum, 0.0, 0.0), Judged::Matches(_)));
+                assert!(open(says(&sum, 0.04, 0.0)));
+                assert!(open(says(&sum, 0.0, 3.0)));
+                assert!(off(says(&sum, 0.0, 60.0)));
+            }
+        }
     }
 }

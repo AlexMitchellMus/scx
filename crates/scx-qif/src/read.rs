@@ -27,7 +27,7 @@ mod xml;
 
 use scx_p21::units::Units;
 
-pub use document::{NotRead, Unread};
+pub use document::{LoopGap, NotRead, Unread};
 pub use error::{Malformed, Position, ReadError, XmlFault, XmlLimit};
 pub use items::{ExternalItem, ItemDocument, ItemResolution, item_document};
 pub use model::{Model, ModelBody, model};
@@ -38,8 +38,9 @@ pub use plan::{
 };
 pub use results::{
     Characteristic, Component, DeviceId, Measurement, PlanReference, ProcessId, Quantity,
-    Reference, Requirement, ResourceError, ResourceRole, ResultSet, Results, Skipped, Status,
-    Unreadable, results,
+    Reference, Requirement, ResourceError, ResourceRole, ResultSet, Results, SimpleStudy,
+    SimpleStudyPlan, Skipped, Status, StudyInput, StudyInputs, StudyPlanReference, Unreadable,
+    results,
 };
 pub use tree::{MAX_ELEMENTS, MAX_WORK};
 pub use xml::{MAX_ATTRIBUTES, MAX_BYTES, MAX_DEPTH, MAX_NAME, MAX_NODES};

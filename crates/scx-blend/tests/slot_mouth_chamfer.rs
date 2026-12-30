@@ -246,6 +246,9 @@ fn the_whole_mouth_chamfers_at_every_size() {
                 judge(&body, d, proofs, &format!("seam {seam}"));
             }
         }
+        // the seam 0.08 beside the floor's corner: only the arc's longer piece rolls over, and the
+        // two are blended as two links (row PF11507)
+        judge(&slotted(17.0, proofs), 3.0, proofs, "seam 17");
     }
 }
 
@@ -261,6 +264,186 @@ fn the_mouth_chamfers_the_same_on_nurbs_faces() {
             // stations of a chamfer held along a net (row PF1992): a debt, not the chamfer's shape
             let also = [Owed::BandCutSections, Owed::PinRetry];
             judge_owing(&twin, 2.2, proofs, &format!("twin, seam {seam}"), &also);
+        }
+    }
+}
+
+/// The mouth on the walls' nets, kept as nets (the case lab's twin), `size` over all of it.
+fn on_nets(seam: f64, size: Size, proofs: Proofs) -> Blended {
+    let body = slotted(seam, proofs);
+    nets_blended(&body, |b| mouth(b, &ALL), seam, size, proofs)
+}
+
+/// `size` over the edges `pick` names on the nets of `body`, its post's seam at `seam`.
+fn nets_blended(
+    body: &Brep,
+    pick: impl Fn(&Brep) -> Vec<EdgeId>,
+    seam: f64,
+    size: Size,
+    proofs: Proofs,
+) -> Blended {
+    let tag = format!("seam {seam} {size:?} {proofs:?}");
+    let section = match size {
+        Size::Chamfer(_) => Section::Chord,
+        _ => Section::Circle,
+    };
+    let twin = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    let ask = BlendAsk {
+        edges: pick(&twin),
+        size,
+        section,
+    };
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = proofs;
+    settings.disable_geometry_promotion = true;
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = blend(&twin, &[ask], &mut cx).unwrap_or_else(|e| panic!("{tag}: {e}"));
+    full_clean(&done.done.body, proofs, &tag);
+    done
+}
+
+/// The post's seam on the floor's arc, beside its corner with an upright at 17.46 degrees or on it
+/// (row PF11507, a lab report: seam 10 at 2.2 refused): the short piece of the arc between them
+/// is blended where it is, its rails run on past the corner on the same net, and the seam is not
+/// turned away. Every seam gives the one solid.
+#[test]
+fn the_mouth_chamfers_over_a_seam_beside_its_corner() {
+    let corner = fmath::asin(HALF / R).to_degrees();
+    for proofs in PROOFS {
+        for (seam, d) in [
+            (10.0, 2.2),
+            (-14.0, 2.2),
+            (17.2, 1.0),
+            (corner, 1.0),
+            (corner + 1e-6, 1.0),
+            (22.0, 2.2),
+        ] {
+            let b = on_nets(seam, Size::Chamfer(Chamfer::Equal(mm(d))), proofs)
+                .done
+                .body;
+            assert_eq!(b.faces().count(), 13, "seam {seam} {d} {proofs:?}");
+            let (v, want) = (vol(&b), truth(d));
+            assert!(
+                (v - want).abs() <= 2e-5,
+                "seam {seam} {d} {proofs:?}: {v} against {want}"
+            );
+        }
+    }
+}
+
+/// The same on another part: a post cut flat at `x = 7` down to 12, its floor's arc meeting the flat
+/// at 45.57 degrees in an acute corner of the floor whose other edge is not picked. The floor's rail
+/// ends on that edge, and the seam beside the corner stays (row PF11507). Every seam gives the solid
+/// of the seam at the back.
+#[test]
+fn a_flat_cut_chamfers_over_a_seam_beside_its_corner() {
+    const FLAT: f64 = 7.0;
+    const LOW: f64 = 12.0;
+    let cut = |seam: f64, d: f64, proofs: Proofs| {
+        let body = with(proofs, |cx| {
+            let s = seam.to_radians();
+            let x = Vec3::new(fmath::cos(s), fmath::sin(s), 0.0);
+            let frame = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+            let post = made::cylinder(&frame, mm(R), mm(TOP), cx.doc).unwrap().body;
+            let corner = Frame::new(Point3::new(FLAT, -20.0, LOW), Vec3::Z, Vec3::X).unwrap();
+            let tool = made::block(&corner, [mm(40.0), mm(40.0), mm(20.0)], cx.doc)
+                .unwrap()
+                .body;
+            boolean(&post, &tool, BooleanOp::Subtract, cx).unwrap().body
+        });
+        // the floor's arc, the two uprights and the top's chord
+        let pick = |b: &Brep| -> Vec<EdgeId> {
+            b.edges()
+                .filter(|e| {
+                    let EdgeShape::Curve { curve, interval } = e.shape() else {
+                        return false;
+                    };
+                    let p = curve.point(interval.mid());
+                    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+                    let arc = near(p.z, LOW) && near(fmath::hypot(p.x, p.y), R) && p.x > FLAT;
+                    let on_flat = near(p.x, FLAT) && !near(p.z, LOW);
+                    arc || on_flat
+                })
+                .map(scx_brep::Edge::id)
+                .collect()
+        };
+        let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+        nets_blended(&body, pick, seam, size, proofs).done.body
+    };
+    for proofs in PROOFS {
+        for (seam, d) in [(44.57, 1.0), (42.57, 2.2)] {
+            let (b, back) = (cut(seam, d, proofs), cut(180.0, d, proofs));
+            assert_eq!(b.faces().count(), 9, "seam {seam} {d} {proofs:?}");
+            let (v, want) = (vol(&b), vol(&back));
+            assert!(
+                (v - want).abs() <= 1e-5,
+                "seam {seam} {d} {proofs:?}: {v} against {want}"
+            );
+        }
+    }
+}
+
+/// The picks a blend says it did not honour.
+fn passed_over(done: &Blended) -> Vec<&WarningKind> {
+    (done.done.report.warnings.iter())
+        .map(|w| &w.kind)
+        .filter(|k| matches!(k, WarningKind::PickNotHonoured { .. }))
+        .collect()
+}
+
+/// The mouth rounded by 3, half its width, so that the two uprights' rounds just meet, on its nets: one
+/// solid at every seam, the exact faces' own (row `PF11741`). The floor round's rail on the post meets an
+/// upright's 7.1 past the corner, where its foot on the floor stands at `y = 6`, the end of the floor's
+/// net grown by its whole width.
+#[test]
+fn the_mouth_rounds_at_half_its_width_over_every_seam() {
+    let r = Size::Radius(mm(HALF));
+    // the seam on the floor's corner with an upright
+    let corner = fmath::asin(HALF / R).to_degrees();
+    for proofs in PROOFS {
+        let body = slotted(45.0, proofs);
+        let ask = BlendAsk {
+            edges: mouth(&body, &ALL),
+            size: r.clone(),
+            section: Section::Circle,
+        };
+        let exact = with(proofs, |cx| blend(&body, &[ask], cx)).unwrap();
+        let want = vol(&exact.done.body);
+        for seam in [0.0, 45.0, 90.0, 16.0, 17.0, -17.0, corner, 180.0] {
+            let v = vol(&on_nets(seam, r.clone(), proofs).done.body);
+            assert!(
+                (v - want).abs() <= 1e-4,
+                "seam {seam} {proofs:?}: {v} against {want}"
+            );
+        }
+    }
+}
+
+/// The mouth rounded, the seam under an upright's strip: it leaves the strip across the floor
+/// round's rail there, which no walk from the corner names (row PF11507). The volume at radius 1 is
+/// the case lab's derived one. An upright's width is no reason to say that a pick was not honoured:
+/// the post's wall is no plane, whatever its net's corners span.
+#[test]
+fn the_mouth_rounds_over_a_seam_under_an_upright() {
+    for proofs in PROOFS {
+        for (seam, r, want) in [
+            (20.0, 1.0, Some(5_915.471_934)),
+            (-20.0, 1.0, Some(5_915.471_934)),
+            (35.0, 2.2, None),
+        ] {
+            let round = |seam| on_nets(seam, Size::Radius(mm(r)), proofs);
+            let done = round(seam);
+            let v = vol(&done.done.body);
+            // at 2.2 the same mouth with its seam at the back
+            let want = want.unwrap_or_else(|| vol(&round(180.0).done.body));
+            assert!(
+                (v - want).abs() <= 5e-5,
+                "seam {seam} {r} {proofs:?}: {v} against {want}"
+            );
+            let passed = passed_over(&done);
+            assert!(passed.is_empty(), "seam {seam} {r} {proofs:?}: {passed:?}");
         }
     }
 }
@@ -292,16 +475,20 @@ fn an_upright_and_the_top_beside_it_meet_across_the_rim() {
 ///
 /// At `u` below the top the front stands `front - u` in and the arc `arc - u`, so the volume is
 /// the circle's segments summed over the height.
+///
+/// With the seam 0.75 beside the arc's end, the arc's 1 is estimated to take that piece back at the front
+/// (row `PF11507`) though the front's 0.25 leaves half of it: an estimate that only says where the seam
+/// goes, and both sizes are cut as asked.
 #[test]
 fn a_front_and_an_arc_of_unequal_chamfers_cut_the_deeper_by_the_others_wall() {
     let segment = |c: f64, w: f64| c * c * fmath::acos(w / c) - w * (c * c - w * w).sqrt();
     for proofs in PROOFS {
-        for (front, arc) in [(1.0, 2.0), (2.0, 1.0)] {
-            let tag = format!("front {front} arc {arc}");
+        for (seam, front, arc) in [(0.0, 1.0, 2.0), (0.0, 2.0, 1.0), (0.075, 0.25, 1.0)] {
+            let tag = format!("seam {seam} front {front} arc {arc}");
             let done = with(proofs, |cx| {
-                let post = made::cylinder(&Frame::WORLD, mm(R), mm(R), cx.doc)
-                    .unwrap()
-                    .body;
+                let x = Vec3::new(fmath::cos(seam), fmath::sin(seam), 0.0);
+                let frame = Frame::new(Point3::ORIGIN, Vec3::Z, x).unwrap();
+                let post = made::cylinder(&frame, mm(R), mm(R), cx.doc).unwrap().body;
                 let at = Frame::new(Point3::new(-20.0, -20.0, -5.0), Vec3::Z, Vec3::X).unwrap();
                 let off = made::block(&at, [mm(40.0), mm(20.0), mm(30.0)], cx.doc)
                     .unwrap()
@@ -329,6 +516,7 @@ fn a_front_and_an_arc_of_unequal_chamfers_cut_the_deeper_by_the_others_wall() {
             .unwrap_or_else(|e| panic!("{tag} {proofs:?}: {e}"));
             let b = &done.done.body;
             assert!(sampled_warnings(b).is_empty(), "{tag} {proofs:?}");
+            assert!(passed_over(&done).is_empty(), "{tag} {proofs:?}");
             let (lo, hi) = (front.min(arc), front.max(arc));
             let section = |u: f64| segment(R - (arc - u).max(0.0), (front - u).max(0.0));
             let want = integral(0.0, lo, 16, &section)

@@ -29,7 +29,7 @@ use crate::carry_on::{concave_edge, wedge_read};
 use crate::corner::{Cap, FLUSH};
 use crate::flat::{Flats, line_of};
 use crate::round_into_wall::{Reached, backs_of, leaving};
-use crate::{BlendAsk, EndKind, InsertError, Size, opening};
+use crate::{BlendAsk, BlendOptions, EndKind, EndStyle, InsertError, Size, opening};
 
 /// A wall that covers part of a picked edge from one of its ends.
 #[derive(Debug, Clone, Copy)]
@@ -448,7 +448,8 @@ pub(crate) fn apart(walls: &[Covering], cap: Option<&Cap>, tol: f64) -> bool {
 /// The walls a blend refused at its end `v` is built into: every one that covers part of its
 /// edge there, for the cap that parts from one of them ends the blend on none. Empty where none
 /// does, and where the end is cut on its own face or its rail runs out (`end`) and that is the one wall there, unless the
-/// wall ends short of the blend ([`Covering::short`]).
+/// wall ends short of the blend ([`Covering::short`]), or the rail runs out past the wall's end where the blend is asked
+/// to stop: the wall's plane then holds it there too, however low the wall ends (Brett D193).
 ///
 /// # Errors
 ///
@@ -456,6 +457,7 @@ pub(crate) fn apart(walls: &[Covering], cap: Option<&Cap>, tol: f64) -> bool {
 pub(crate) fn reached(
     body: &Brep,
     asks: &[BlendAsk],
+    opts: &BlendOptions,
     (v, end): (VertexId, EndKind),
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Reached>, InsertError> {
@@ -468,9 +470,11 @@ pub(crate) fn reached(
         if body.edge(e).is_none_or(|e| !e.ends().contains(&v)) {
             continue;
         }
+        let stops = opts.style_at(e, v) == EndStyle::Square;
+        let held = |w: &Covering| w.short || stops && end == EndKind::RunsOut;
         found = covering(body, ask, e, v, &mut budget, cx).map(|walls| match walls.as_slice() {
             _ if end == EndKind::RunsOut && walls.len() > 1 => Vec::new(),
-            [w] if !w.short && matches!(end, EndKind::OnEndFace | EndKind::RunsOut) => Vec::new(),
+            [w] if !held(w) && matches!(end, EndKind::OnEndFace | EndKind::RunsOut) => Vec::new(),
             walls => walls.iter().map(|w| w.reached).collect(),
         });
         if !matches!(&found, Ok(walls) if walls.is_empty()) {

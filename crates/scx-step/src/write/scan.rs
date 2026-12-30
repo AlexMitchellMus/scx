@@ -7,12 +7,13 @@ use core::fmt;
 use std::collections::BTreeMap;
 
 use scx_num::error::ErrorKind;
+use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param, Record};
 use scx_p21::protocol::Ap242Edition;
 
-use super::{WriteError, WriteOptions, r, refs, s};
+use super::{WriteError, WriteOptions, axis_item, r, refs, s};
 use crate::tessellated::{MAX_CLOUD_POINTS, MAX_COORDINATE};
 
 /// The first edition with both `POINT_CLOUD_DATASET` and `SCAN_DATA_SHAPE_REPRESENTATION`.
@@ -37,6 +38,8 @@ pub struct Scan {
     pub colours: Option<Vec<[u8; 3]>>,
     /// One finite value per sample. Zero is distinct from no channel.
     pub intensities: Option<Vec<f64>>,
+    /// The device at acquisition. Its frame describes the device only.
+    pub scanner: Option<Scanner>,
 }
 
 impl Scan {
@@ -50,6 +53,38 @@ impl Scan {
             normals: None,
             colours: None,
             intensities: None,
+            scanner: None,
+        }
+    }
+}
+
+/// The `SCANNER_BASIC_PROPERTIES` of one acquisition.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Scanner {
+    /// Name of the scanner record.
+    pub name: String,
+    /// The device's `scanner_identification`.
+    pub identification: String,
+    /// Device frame in the scan's local coordinates, with origin in millimetres.
+    pub location: Frame,
+    /// If supplied, a finite positive length in millimetres.
+    pub uncertainty: Option<f64>,
+}
+
+impl Scanner {
+    /// A scanner with no stated uncertainty.
+    #[must_use]
+    pub fn new(
+        name: impl Into<String>,
+        identification: impl Into<String>,
+        location: Frame,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            identification: identification.into(),
+            location,
+            uncertainty: None,
         }
     }
 }
@@ -105,6 +140,8 @@ pub enum ScanCause {
         /// The sample, counted from zero.
         point: usize,
     },
+    /// The scanner's uncertainty is non-finite or not positive.
+    ScannerUncertainty,
     /// The dataset exceeds the remaining budget for points or for all values together.
     TooMany {
         /// How many entries it needs from that budget.
@@ -139,6 +176,7 @@ impl ScanCause {
             Self::Coordinate { .. } => "step_write_scan_coordinate",
             Self::ChannelLength { .. } => "step_write_scan_channel_length",
             Self::ChannelValue { .. } => "step_write_scan_channel_value",
+            Self::ScannerUncertainty => "step_write_scan_scanner_uncertainty",
             Self::TooMany { .. } => "step_write_scan_too_many",
             Self::Edition { .. } => "step_write_scan_edition",
         }
@@ -164,6 +202,9 @@ impl fmt::Display for ScanCause {
             Self::ChannelValue { channel, point } => {
                 write!(f, "its {channel} have a non-finite value at sample {point}")
             }
+            Self::ScannerUncertainty => {
+                f.write_str("its scanner uncertainty must be a finite positive length")
+            }
             Self::TooMany { count, left } => write!(f, "it needs {count} entries with {left} left"),
             Self::Edition { first } => write!(f, "it needs edition {} of AP242", first.number()),
         }
@@ -173,7 +214,7 @@ impl fmt::Display for ScanCause {
 impl std::error::Error for ScanCause {}
 
 /// How many samples are looked at or written between two looks at the caller's stop.
-const BLOCK: usize = 4096;
+pub(super) const BLOCK: usize = 4096;
 
 /// [`WriteError::Cancelled`] once the caller asks to stop. `stopped` is
 /// [`Stop::is_set`](scx_num::budget::Stop::is_set).
@@ -206,6 +247,11 @@ pub(super) fn check(
         let count = cloud.points.len();
         if count == 0 {
             return Err(fault(ScanCause::Empty));
+        }
+        if let Some(u) = cloud.scanner.as_ref().and_then(|s| s.uncertainty)
+            && (!u.is_finite() || u <= 0.0)
+        {
+            return Err(fault(ScanCause::ScannerUncertainty));
         }
         let mut entries = count;
         for (channel, len) in [
@@ -320,6 +366,7 @@ impl Scan {
             normals: copy(self.normals.as_deref(), stopped)?,
             colours: copy(self.colours.as_deref(), stopped)?,
             intensities: copy(self.intensities.as_deref(), stopped)?,
+            scanner: self.scanner.clone(),
         })
     }
 }
@@ -376,6 +423,24 @@ fn dataset(scan: &Scan, stopped: &dyn Fn() -> bool) -> Result<Instance, WriteErr
     Ok(Instance::complex(records))
 }
 
+/// Even identical properties belong to separate acquisitions.
+fn model(w: &mut Writer, name: &str, scanner: &Scanner, dataset: u64) -> Result<u64, WriteError> {
+    let location = axis_item(w, "", &scanner.location)?;
+    let device = w.add_distinct(Instance::simple(
+        "SCANNER_BASIC_PROPERTIES",
+        vec![
+            s(&scanner.name),
+            s(&scanner.identification),
+            r(location),
+            scanner.uncertainty.map_or(Param::Unset, Param::Real),
+        ],
+    ))?;
+    Ok(w.add_distinct(Instance::simple(
+        "SCAN_3D_MODEL",
+        vec![s(name), refs(&[device]), refs(&[dataset])],
+    ))?)
+}
+
 /// Write distinct datasets, even for two equal lists. Their context gives millimetres. Hears a
 /// stop before each dataset and in each block of samples.
 pub(super) fn write(
@@ -390,10 +455,21 @@ pub(super) fn write(
     let mut written = Vec::new();
     for (k, scan) in indices.iter().filter_map(|&k| Some((k, scans.get(k)?))) {
         go_on(stopped)?;
-        let id = w.add_distinct(dataset(scan, stopped)?)?;
+        let id = w.add_distinct_with(dataset(scan, stopped)?, stopped)?;
         written.push((k, id));
     }
-    let items: Vec<_> = written.iter().map(|&(_, id)| id).collect();
+    // Both sets on a SCAN_3D_MODEL must be nonempty. Without a device, the
+    // dataset itself is the item in the representation and in Written::scans.
+    let mut items = Vec::with_capacity(written.len());
+    for (k, item) in &mut written {
+        if let Some(scan) = scans.get(*k)
+            && let Some(scanner) = &scan.scanner
+        {
+            go_on(stopped)?;
+            *item = model(w, &scan.name, scanner, *item)?;
+        }
+        items.push(*item);
+    }
     let rep = w.add_distinct(Instance::simple(
         "SCAN_DATA_SHAPE_REPRESENTATION",
         vec![s(name), refs(&items), r(ctx)],
@@ -476,15 +552,55 @@ mod tests {
         assert_eq!(got.unwrap_err(), WriteError::Cancelled);
     }
 
+    /// Bypass the input check so a bad value in the second intensity block
+    /// distinguishes a stop during formatting from a check after the whole list.
+    #[test]
+    fn a_stop_while_formatting_intensities_precedes_the_next_block() {
+        use crate::write::File;
+        use scx_p21::{DataSection, Exchange, Header};
+
+        let mut scan = large(0, 1.);
+        let mut values = vec![0.; scan.points.len()];
+        *values.get_mut(BLOCK).unwrap() = f64::NAN;
+        scan.intensities = Some(values);
+        let mut w = Writer::new();
+        // One scan, six blocks built, then the instance and three point
+        // blocks formatted. Stop at the end of the first intensity block.
+        let scans = std::slice::from_ref(&scan);
+        let (got, _) = stopping(11, |stop| write(&mut w, scans, &[0], "part", 1, 2, stop));
+        assert_eq!(got.unwrap_err(), WriteError::Cancelled);
+        assert!(w.is_empty());
+
+        // The last instance in the final file is the same scan. Let the
+        // first instance, the scan and its three point blocks through.
+        let first = Instance::simple("A", vec![]);
+        assert_eq!(w.add_distinct(first.clone()).unwrap(), 1);
+        let last = dataset(&scan, &|| false).unwrap();
+        let data = DataSection::new(None, vec![(1, first), (2, last)]).0;
+        let ex = Exchange::new(Header::default(), data);
+        let (got, _) = stopping(5, |stop| File::from_exchange(ex.clone(), true, stop));
+        assert_eq!(got.unwrap_err(), WriteError::Cancelled);
+
+        // One more block would reach the invalid value before any later
+        // check. An end-of-file check alone therefore cannot pass this test.
+        let (got, _) = stopping(6, |stop| File::from_exchange(ex, true, stop));
+        assert!(matches!(
+            got,
+            Err(WriteError::Exchange(error))
+                if error.id() == Some(2) && error.name() == "non_finite_real"
+        ));
+    }
+
     #[test]
     fn a_late_stop_is_heard_while_one_scan_is_written() {
         let scans = [large(0, 1.0)];
-        for free in 0..=4 {
+        // Scan, three blocks built, instance, three blocks formatted, commit.
+        for free in 0..=9 {
             let mut w = Writer::new();
             let (got, _) = stopping(free, |stopped| {
                 write(&mut w, &scans, &[0], "part", 1, 2, stopped)
             });
-            if free < 4 {
+            if free < 9 {
                 assert_eq!(got.unwrap_err(), WriteError::Cancelled, "{free}");
             } else {
                 assert_eq!(got.unwrap().len(), 1);

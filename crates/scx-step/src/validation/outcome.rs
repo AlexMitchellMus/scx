@@ -312,6 +312,17 @@ pub enum Why {
         /// The occurrence that places it (entity id).
         occurrence: u64,
     },
+    /// The digits the file writes the axes of its places with leave open whether the centre, or the
+    /// bounding box, is right.
+    /// It is over its limit, and by no more than they, and the rounding of the axes, may move it. That
+    /// is the most they can; whether they do is known only of bodies that all stand in one place
+    /// with rounded axes. So it is said of a centre behind several such places, of a notional
+    /// solids centroid, where they allow more than what is placed is large, and where no directions
+    /// are found that are written with the same digits and take the centre there. A place is that of an
+    /// occurrence, of a mapped item, or of a tessellated item that has one of its own. A bounding box
+    /// does not show how what is in it was turned, so it is said of any that they may explain. A value
+    /// within its limit matches whatever the digits, and one that they cannot explain differs.
+    FewDigits,
     /// The part is no assembly: it places nothing to have a notional solids centroid of.
     NoChildren,
     /// The file states it of an item no such value is compared for: one that is no body of the
@@ -427,6 +438,9 @@ impl fmt::Display for Why {
             Self::Assembly => f.write_str("it is a total over an assembly"),
             Self::Unplaced { occurrence } => write!(f, "#{occurrence} gives its part no place"),
             Self::Stretched { occurrence } => write!(f, "#{occurrence} stretches its part"),
+            Self::FewDigits => {
+                f.write_str("the axes of its placements are written with too few digits")
+            }
             Self::NoChildren => f.write_str("the part is no assembly"),
             Self::Item { item } => write!(f, "scx does not compare one of #{item}"),
             Self::NoBoxes => f.write_str("the bodies' boxes were not given"),

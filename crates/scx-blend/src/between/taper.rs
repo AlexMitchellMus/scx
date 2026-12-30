@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The filling between two boss walls of which at least one is a cone.
+//! The filling between two boss walls where at least one is a cone or the ball varies.
 //!
 //! The ball's centre no longer runs along the axes. Where the walls draw apart upwards it
 //! climbs in front, crosses over the gap at the *saddle* and comes down behind
@@ -18,10 +18,11 @@
 //! Walls that draw apart downwards are read upside down, so the saddle is always above.
 
 use core::f64::consts::PI;
-use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape, Entity, FaceId, Origin, RegionId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, Origin, RegionId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -34,22 +35,25 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Blend;
 use scx_surface::{Cone, Cylinder, Surface};
 
-use super::apart;
 use super::crest::Crest;
 use super::lid::{self, Work};
 use super::ridge::WHOLE;
 use super::section::{Pair, Shape};
 use super::sheet::{Rounds, Shop, filling};
 use super::track::{Flank, Run, Track};
-use super::wall::{self, Cut, CutKind, End, Level, Reach, Read, Rim, STRAY, Seat, Stands, Strip};
-use super::wall::{first_face, material, rim, turned_out};
+use super::wall::{
+    self, Cut, CutKind, End, Floors, Level, Reach, Read, Rim, STRAY, Seat, Stands, Strip,
+};
+use super::wall::{first_face, material, outlines_paid, rim, turned_out};
 use super::{
     Asked, BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, Placing, one,
     operand_origins, placed, radius, rounds_asked, shared_edges, united,
 };
+use super::{apart, height};
 use crate::MadeBlend;
 
-/// How many places an edge of a wall is read at to see whether it reaches under the filling.
+/// How many places an edge of a wall is read at to see whether it reaches under the filling of
+/// a ball that keeps its radius; under a law it is bounded instead ([`height::Rolled::under`]).
 /// One that does so between them is still met by the union ([`placed`]).
 const READ: usize = 129;
 
@@ -270,8 +274,9 @@ impl Gap {
     }
 
     /// The path of a ball of radius `size`.
-    fn track(&self, size: f64) -> Track {
+    fn track(&self, size: f64) -> Track<'static> {
         Track {
+            law: None,
             flanks: self.flanks,
             apart: self.apart,
             size,
@@ -334,31 +339,61 @@ impl Gap {
         Some([(lo, deep), (lo, -deep), (hi, deep), (hi, -deep)].map(|(x, y)| Point2::new(x, y)))
     }
 
-    /// What stands on side `i`'s wall under the filling: its rims there and what else cuts it.
+    /// What stands on side `i`'s wall under the filling of `tracks` between two heights: its rims
+    /// there and what else cuts it. Without tracks, the rims across the line that faces the
+    /// other wall, which every filling covers.
     fn over(
         &self,
         body: &Brep,
         (wall, i): (&Wall<'_>, usize),
-        tracks: &[Track; 2],
+        under: Option<(&[Track; 2], [f64; 2])>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Read, BetweenError> {
         let zone = body.resolution().zone().mm();
         let tol = zone * STRAY;
         let (centre, toward) = self.axis(i);
+        let strip = |z: f64| {
+            let (tracks, [low, high]) = under?;
+            (z >= low - zone && z <= high + zone)
+                .then(|| self.strip(tracks, i, z))
+                .flatten()
+        };
         let mut out = Read {
             rims: Vec::new(),
             beside: Vec::new(),
             cuts: Vec::new(),
         };
+        // a varying ball's strip is judged over its whole height, not at stations
+        let rolled = under.and_then(|(tracks, heights)| {
+            Some(height::Rolled {
+                law: tracks[0].law?,
+                heights,
+                seat: &self.seat,
+                centre,
+                radius: self.flanks.get(i)?.radius,
+                toward,
+                contacts: move |z: f64| {
+                    let strip = self.strip(tracks, i, z)?;
+                    Some(strip.contacts.map(|c| c - centre))
+                },
+                zone,
+            })
+        });
+        // whether a face across an edge is this wall's own surface, read once for all of them
+        let mut own = BTreeMap::new();
         let mut seen = BTreeSet::new();
         for &face in wall.faces {
             let Some(f) = body.face(face) else { continue };
             for edge in f.uses().map(scx_brep::Use::edge) {
+                // a unit an edge before it is looked at, whatever it turns out to be
+                stop.check()?;
+                budget.charge(1).map_err(BetweenError::Exhausted)?;
                 let two = edge.fins().len() == 2;
                 let other = edge
                     .fins()
                     .map(|x| x.face)
+                    .take(2)
                     .find(|x| *x != face)
                     .filter(|_| two);
                 // a seam, or an edge between two faces of this side
@@ -371,7 +406,7 @@ impl Gap {
                 };
                 if let (Some(across), Curve::Circle(c)) = (other, curve) {
                     let z = self.seat.height(c.frame().origin());
-                    let strip = self.strip(tracks, i, z);
+                    let strip = strip(z);
                     // past the saddle the wall is still read towards the other one
                     let on = strip.unwrap_or_else(|| Strip {
                         centre,
@@ -402,18 +437,27 @@ impl Gap {
                         continue;
                     }
                 }
+                if under.is_none() {
+                    continue;
+                }
+                let mut span: Option<[f64; 2]> = None;
+                let stations = if let Some(rolled) = &rolled {
+                    span = rolled.under(curve, *interval, budget, stop)?;
+                    0
+                } else {
+                    READ
+                };
                 stop.check()?;
                 budget
-                    .charge(READ as u64)
+                    .charge(stations as u64)
                     .map_err(BetweenError::Exhausted)?;
                 let (lo, hi) = (interval.min(), interval.max());
-                let mut span: Option<[f64; 2]> = None;
-                for k in 0..READ {
+                for k in 0..stations {
                     let p = curve.point(lo + (hi - lo) * k as f64 / (READ - 1) as f64);
                     let z = self.seat.height(p);
                     let d = p - self.seat.origin;
                     let q = Vec2::new(d.dot(self.seat.x) - centre.x, d.dot(self.seat.y));
-                    let under = self.strip(tracks, i, z).is_some_and(|s| {
+                    let under = strip(z).is_some_and(|s| {
                         let angle = |v: Vec2| fmath::atan2(v.y, v.x * toward);
                         let [front, behind] = s.contacts.map(|c| angle(c - centre));
                         let slack = zone / s.shape.radius();
@@ -426,11 +470,15 @@ impl Gap {
                     }
                 }
                 let Some(span) = span else { continue };
-                let own = |g: FaceId| {
-                    round_of(body, g)
-                        .is_some_and(|(r, _)| wall.round.same(&r, r.length(&starts(body, g)), tol))
-                };
-                let kind = if other.is_some_and(own) {
+                if let Some(g) = other
+                    && let Entry::Vacant(own) = own.entry(g)
+                {
+                    outlines_paid(body, &[g], budget, stop)?;
+                    own.insert(round_of(body, g).is_some_and(|(r, _)| {
+                        wall.round.same(&r, r.length(&starts(body, g)), tol)
+                    }));
+                }
+                let kind = if other.is_some_and(|g| own.get(&g) == Some(&true)) {
                     CutKind::Join
                 } else if matches!(curve, Curve::Line(_)) {
                     CutKind::Along
@@ -503,16 +551,7 @@ impl Gap {
         });
         let top = feet.fold(f64::NEG_INFINITY, f64::max);
         let [a, b] = &stretches;
-        let mut common: Vec<[f64; 2]> = Vec::new();
-        for s in a {
-            for t in b {
-                let both = [s[0].max(t[0]), s[1].min(t[1])];
-                // one that starts above the balls is no matter
-                if both[1] - both[0] > zone && (both[0] < top || common.is_empty()) {
-                    common.push(both);
-                }
-            }
-        }
+        let common = shared(a, b, top, zone);
         let all = [f64::NEG_INFINITY, f64::INFINITY];
         let cut = |over: [f64; 2]| reads.iter().find_map(|r| r.cut_over(over, zone));
         let least = LEAST_ZONES * zone;
@@ -649,7 +688,7 @@ fn rounds(
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Rounds, BetweenError> {
+) -> Result<Rounds<'static>, BetweenError> {
     let least = LEAST_ZONES * zone;
     let tracks = sizes.map(|r| gap.track(r));
     let asks = asked.either();
@@ -807,6 +846,40 @@ impl Named {
     }
 }
 
+/// The stretches of heights in both lists, each of which rises: what ends first meets nothing
+/// further on in the other. One that starts above the balls, at `top`, counts only as the first.
+fn shared(a: &[[f64; 2]], b: &[[f64; 2]], top: f64, zone: f64) -> Vec<[f64; 2]> {
+    let mut out: Vec<[f64; 2]> = Vec::new();
+    let (mut a, mut b) = (a.iter().peekable(), b.iter().peekable());
+    while let (Some(s), Some(t)) = (a.peek(), b.peek()) {
+        let both = [s[0].max(t[0]), s[1].min(t[1])];
+        if both[1] - both[0] > zone && (both[0] < top || out.is_empty()) {
+            out.push(both);
+        }
+        if s[1] <= t[1] {
+            a.next();
+        } else {
+            b.next();
+        }
+    }
+    out
+}
+
+/// The rim that ends the stretch `levels` short of the heights a law is `placed` on.
+fn rim_inside(
+    reads: &[Read; 2],
+    (levels, placed): ([f64; 2], [f64; 2]),
+    zone: f64,
+) -> Option<EdgeId> {
+    let (z, _) = levels
+        .into_iter()
+        .zip(placed)
+        .find(|(z, want)| (z - want).abs() > zone)?;
+    let rims = reads.iter().flat_map(|r| &r.rims);
+    rims.min_by(|a, b| (a.height - z).abs().total_cmp(&(b.height - z).abs()))
+        .map(|r| r.edge)
+}
+
 /// `blend` with its supports the other way round.
 pub(super) fn swapped(blend: &Blend) -> Option<Blend> {
     let [a, b] = blend.supports().clone();
@@ -826,6 +899,10 @@ pub(super) fn fill(
 ) -> Result<Filled, BetweenError> {
     let zone = body.resolution().zone().mm();
     let [a, b] = sides;
+    let before = budget.used();
+    for side in sides {
+        outlines_paid(body, side, budget, cx.stop)?;
+    }
     let walls = [Wall::read(body, a)?, Wall::read(body, b)?];
     let [wall_a, wall_b] = &walls;
     if let Some(&edge) = shared_edges(body, a, b).first() {
@@ -840,7 +917,6 @@ pub(super) fn fill(
     let alike = near
         .iter()
         .all(|n| radius(asks, n.ask).to_bits() == size.to_bits());
-    let before = budget.used();
     let stands = |i: usize, budget: &mut Budget| {
         let side = if i == 0 { a } else { b };
         wall::axes(body, side, budget, cx.stop).map(Stands::Along)
@@ -864,33 +940,91 @@ pub(super) fn fill(
         (Err(e), false) => return Err(e.clone()),
     };
     let tracks = sizes.map(|r| gap.track(r));
-    let reads = [
-        gap.over(body, (wall_a, 0), &tracks, budget, cx.stop)?,
-        gap.over(body, (wall_b, 1), &tracks, budget, cx.stop)?,
-    ];
-    let [read_a, read_b] = &reads;
-    let levels = Gap::levels([read_a, read_b], &tracks, zone)?;
-    let rounds = rounds(&gap, sizes, &asked, levels, zone, budget, cx.stop)?;
+    let mut read = |under: Option<(&[Track; 2], [f64; 2])>| -> Result<[Read; 2], BetweenError> {
+        Ok([
+            gap.over(body, (wall_a, 0), under, budget, cx.stop)?,
+            gap.over(body, (wall_b, 1), under, budget, cx.stop)?,
+        ])
+    };
+    let common = |[a, b]: &[Read; 2]| Gap::levels([a, b], &tracks, zone);
+    let all = [f64::NEG_INFINITY, f64::INFINITY];
+    // How wide a varying ball's filling is at a height follows from the common height, on which
+    // its law is placed. So that is read first, where the walls face each other: whatever the
+    // radius, the filling covers that line. What stands beside it is judged by the law's own
+    // contacts at its height, never by those of a wider ball.
+    let law = match near.first().and_then(|n| n.from) {
+        None => None,
+        Some(from) => {
+            let request = asks.get(first).ok_or(BetweenError::NoAsks)?;
+            let levels = match common(&read(None)?) {
+                Ok(levels) if levels[1].is_finite() => levels,
+                // walls that have no common height have no law either: the largest ball's strip
+                // tells what they end on
+                _ => {
+                    let widest = read(Some((&tracks, all)))?;
+                    return Err(common(&widest).err().unwrap_or(BetweenError::Apart));
+                }
+            };
+            let start = gap.seat.height(from);
+            let pair = gap.pair(levels[0]);
+            let law = height::place(pair, &request.size, first, start, levels, zone)?;
+            Some((law, levels))
+        }
+    };
+    let tracks = tracks.map(|track| Track {
+        law: law.as_ref().map(|(law, _)| law),
+        ..track
+    });
+    let reads = read(Some((&tracks, law.as_ref().map_or(all, |l| l.1))))?;
+    let levels = common(&reads)?;
+    if let Some((_, placed)) = &law
+        && let Some(edge) = rim_inside(&reads, (levels, *placed), zone)
+    {
+        return Err(BetweenError::WallCut { edge });
+    }
+    let rounds = if let Some((law, _)) = &law {
+        let both = Rounds::Two(tracks);
+        // The two arcs are mirrors, so the caps cut both over the same heights.
+        let over = super::sheet::reach(&both, 0, levels).ok_or(BetweenError::LawExtent)?;
+        height::check(
+            gap.pair(levels[0]),
+            law,
+            first,
+            [over.min(), over.max()],
+            zone,
+        )
+        .map_err(|_| BetweenError::LawExtent)?;
+        both
+    } else {
+        rounds(&gap, sizes, &asked, levels, zone, budget, cx.stop)?
+    };
     let halves = match (&rounds, asked.halves.clone()) {
         (Rounds::Two(_), halves) => halves?,
         (_, halves) => [halves.map_or(first, |h| h[0]); 2],
     };
-    let level = |height: f64, upper: bool| -> Result<Level, BetweenError> {
+    // each face across the walls' ends is read once for all their rims, at both ends
+    let mut floors = Floors::new(body, &gap.seat);
+    let mut level = |height: f64, upper: bool| -> Result<Level, BetweenError> {
+        let mut work = Work {
+            budget: &mut *budget,
+            stop: cx.stop,
+        };
         let mut end = End::Cap;
         for (i, r) in reads.iter().enumerate() {
             // a plane the filling does not reach may be any
             if upper && !rounds.cut(i) {
                 continue;
             }
-            if r.end(body, &gap.seat, (height, upper), zone)? == Some(End::Floor) {
+            if r.end(&mut floors, (height, upper), zone, &mut work)? == Some(End::Floor) {
                 end = End::Floor;
             }
         }
-        let on = [0, 1].map(|i| !upper || rounds.cut(i));
-        let drawn_in = reads.iter().zip(on).filter(|(_, on)| *on);
-        let drawn_in = drawn_in
-            .flat_map(|(r, _)| wall::drawn_in(body, &gap.seat, [r], height))
-            .collect();
+        let mut drawn_in = Vec::new();
+        for (i, r) in reads.iter().enumerate() {
+            if !upper || rounds.cut(i) {
+                drawn_in.extend(wall::drawn_in(&mut floors, [r], height, &mut work)?);
+            }
+        }
         Ok(Level {
             height,
             upper,
@@ -929,6 +1063,7 @@ pub(super) fn fill(
         {
             ridge(&gap, sizes, halves, levels, c.lowest, zone)
         }
+        (_, e) if law.is_some() => e,
         (_, e) => unmade(e, &gap, (sizes, halves), levels[0]),
     })?;
     cx.scratch
@@ -976,6 +1111,7 @@ pub(super) fn fill(
             between,
             ask,
             blend: MadeBlend::Rolled(blend),
+            contact: None,
         });
     }
     // in front is told along side A's own axis
@@ -991,4 +1127,239 @@ pub(super) fn fill(
         made: out,
         warnings: united.report.warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use core::f64::consts::TAU;
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::extent1d::Extent1d;
+
+    use super::super::blocks::tests::circle;
+    use super::*;
+
+    /// The walls of the two [`posts`].
+    fn walls_of(body: &Brep) -> [FaceId; 2] {
+        let wall = |x: f64| {
+            let on = |f: &scx_brep::Face<'_>| match f.surface() {
+                Surface::Cylinder(c) => {
+                    c.radius() == Length::from_mm(15.0) && (c.frame().origin().x - x).abs() < 1e-9
+                }
+                _ => false,
+            };
+            body.faces().find(on).unwrap().id()
+        };
+        [wall(0.0), wall(40.0)]
+    }
+
+    /// Two posts of 15 on a plate, 40 apart and 30 high, the top rim of the first in `n` edges.
+    fn posts(n: u32) -> (Brep, [FaceId; 2]) {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mm = Length::from_mm;
+        let mut post = |x: f64, z: f64, r: f64, h: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            scx_make::cylinder(&f, mm(r), mm(h), &mut cx).unwrap().body
+        };
+        let parts = [post(20.0, -5.0, 60.0, 5.0), post(0.0, 0.0, 15.0, 30.0)];
+        let last = post(40.0, 0.0, 15.0, 30.0);
+        let [plate, one] = parts;
+        let two = boolean(&plate, &one, BooleanOp::Union, &mut cx).unwrap();
+        let body = boolean(&two.body, &last, BooleanOp::Union, &mut cx)
+            .unwrap()
+            .body;
+        let circle = |x: f64, z: f64| {
+            let at = Point3::new(x, 0.0, z);
+            let on = |e: &scx_brep::Edge<'_>| match e.shape() {
+                EdgeShape::Curve { curve, .. } => match curve {
+                    Curve::Circle(c) => c.frame().origin().distance(at) < 1e-9,
+                    _ => false,
+                },
+                EdgeShape::Collapsed => false,
+            };
+            body.edges().find(on).unwrap()
+        };
+        let top = circle(0.0, 30.0);
+        let EdgeShape::Curve { interval, .. } = top.shape() else {
+            unreachable!()
+        };
+        let cuts: Vec<f64> = (1..n)
+            .map(|k| interval.min() + interval.length() * f64::from(k) / f64::from(n))
+            .collect();
+        let mut draft = body.edit();
+        draft.split_edge_at(top.id(), &cuts).unwrap();
+        let body = draft.finish(&doc).unwrap().0;
+        let ids = walls_of(&body);
+        (body, ids)
+    }
+
+    /// Every edge of a wall is paid for before it is looked at, though a circle's height costs
+    /// nothing: a grant one short of the outline ends at its last edge, and a stop at its first,
+    /// in the first reading and in the one under the balls.
+    #[test]
+    fn a_rim_in_many_circles_is_paid_for_and_polls_the_stop() {
+        let mut works = Vec::new();
+        for n in [64, 128, 256] {
+            let (body, [a, b]) = posts(n);
+            let (a, b) = ([a], [b]);
+            let walls = [&a, &b].map(|f| Wall::read(&body, f).unwrap());
+            let gap = Gap::read(&body, walls.each_ref()).unwrap();
+            let tracks = [gap.track(10.0); 2];
+            let all = [f64::NEG_INFINITY, f64::INFINITY];
+            for under in [None, Some((&tracks, all))] {
+                let read = |limit: u64, stop: &Stop| {
+                    let mut budget = Budget::new(limit);
+                    let read = gap.over(&body, (&walls[0], 0), under, &mut budget, stop);
+                    (read.map(|r| r.rims.len()), budget.used())
+                };
+                let (rims, used) = read(u64::MAX, &Stop::new());
+                assert!(rims.unwrap() >= if under.is_none() { 2 } else { 12 });
+                let uses = body.face(a[0]).unwrap().uses().count() as u64;
+                assert_eq!(used, uses);
+                let (short, used) = read(uses - 1, &Stop::new());
+                assert!(matches!(short, Err(BetweenError::Exhausted(_))));
+                assert_eq!(used, uses);
+                let stop = Stop::new();
+                stop.set();
+                let (stopped, used) = read(u64::MAX, &stop);
+                assert!(matches!(stopped, Err(BetweenError::Stopped)));
+                assert_eq!(used, 0);
+            }
+            works.push(body.face(a[0]).unwrap().uses().count());
+        }
+        assert_eq!(works[1] - works[0], 64);
+        assert_eq!(works[2] - works[1], 128);
+    }
+
+    /// The floor of two posts with holes away from the round, each rim a circle in `n` spans, is
+    /// paid for by all its spans before they are read, once for both walls and both ends.
+    #[test]
+    fn a_floor_with_holes_is_paid_for_once_however_often_it_is_asked() {
+        let (posts, _) = posts(2);
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mm = Length::from_mm;
+        let holes = [2.0, 2.5, 3.0, 3.5, 4.0].map(|turn: f64| {
+            let (s, c) = fmath::sin_cos(turn);
+            Point3::new(20.0 + 50.0 * c, 50.0 * s, 0.0)
+        });
+        let mut drilled = posts;
+        for p in holes {
+            let f = Frame::new(p - Vec3::Z * 9.0, Vec3::Z, Vec3::X).unwrap();
+            let drill = scx_make::cylinder(&f, mm(3.0), mm(18.0), &mut cx).unwrap();
+            drilled = boolean(&drilled, &drill.body, BooleanOp::Subtract, &mut cx)
+                .unwrap()
+                .body;
+        }
+        for n in [64, 10_000] {
+            let mut draft = drilled.edit();
+            for edge in drilled.edges() {
+                let p = edge.start().point();
+                let Some(o) = holes.iter().find(|o| (p - **o).length() < 3.1) else {
+                    continue;
+                };
+                let x = (p - *o) / 3.0;
+                let EdgeShape::Curve { curve, .. } = edge.shape() else {
+                    continue;
+                };
+                if matches!(curve, Curve::Circle(_)) {
+                    draft.edge_mut(edge.id()).unwrap().shape = EdgeShape::Curve {
+                        curve: circle(*o, [x, Vec3::Z.cross(x)], 3.0, n),
+                        interval: Extent1d::new(0.0, TAU).unwrap(),
+                    };
+                }
+            }
+            let body = draft.finish(&doc).unwrap().0;
+            let [a, b] = walls_of(&body).map(|id| [id]);
+            let walls = [&a, &b].map(|f| Wall::read(&body, f).unwrap());
+            let gap = Gap::read(&body, walls.each_ref()).unwrap();
+            let free = Stop::new();
+            let reads = [0, 1].map(|i| {
+                let budget = &mut Budget::unlimited();
+                gap.over(&body, (&walls[i], i), None, budget, &free)
+                    .unwrap()
+            });
+            let rims = |r: &Read| r.rims.len() as u64;
+            let foot = |r: &Read| r.rims[0].across;
+            let floor = foot(&reads[0]);
+            assert_eq!(floor, foot(&reads[1]));
+            let uses = body.face(floor).unwrap().uses().count() as u64;
+            // every other edge is one circle
+            let spans = uses - 5 + 5 * u64::from(n);
+            let zone = body.resolution().zone().mm();
+            let ends = |limit: u64, stop: &Stop| {
+                let mut floors = Floors::new(&body, &gap.seat);
+                let mut budget = Budget::new(limit);
+                let mut out = Vec::new();
+                for r in &reads {
+                    let mut work = Work {
+                        budget: &mut budget,
+                        stop,
+                    };
+                    out.push(r.end(&mut floors, (0.0, false), zone, &mut work));
+                    let drawn = wall::drawn_in(&mut floors, [r], 0.0, &mut work);
+                    out.push(drawn.map(|d| d.is_empty().then_some(End::Floor)));
+                }
+                (out, budget.used())
+            };
+            let all = rims(&reads[0]) + rims(&reads[1]);
+            let (told, used) = ends(u64::MAX, &free);
+            assert!(told.iter().all(|t| matches!(t, Ok(Some(End::Floor)))));
+            assert_eq!(used, spans + all);
+            // a small grant ends inside the first hole, whatever its length
+            let (short, used) = ends(uses, &free);
+            assert!(matches!(short[0], Err(BetweenError::Exhausted(_))));
+            assert!(used <= 4 * (uses + 17), "{used}");
+            let stop = Stop::new();
+            stop.set();
+            let (stopped, used) = ends(u64::MAX, &stop);
+            assert!(matches!(stopped[0], Err(BetweenError::Stopped)));
+            assert_eq!(used, 0);
+        }
+    }
+
+    /// The merge finds what every pair of stretches gives, in the same order.
+    #[test]
+    fn the_shared_heights_are_those_of_every_pair() {
+        let every = |a: &[[f64; 2]], b: &[[f64; 2]], top: f64| {
+            let mut out: Vec<[f64; 2]> = Vec::new();
+            for s in a {
+                for t in b {
+                    let both = [s[0].max(t[0]), s[1].min(t[1])];
+                    if both[1] - both[0] > 0.1 && (both[0] < top || out.is_empty()) {
+                        out.push(both);
+                    }
+                }
+            }
+            out
+        };
+        // steps of 1 to 7 from a fixed row of numbers, the last stretch open or not
+        let list = |mut k: u32, n: usize, open: bool| {
+            let mut z = 0.0;
+            let mut step = || {
+                k = (k * 75 + 74) % 65_537;
+                z += f64::from(k % 7 + 1);
+                z
+            };
+            let mut out: Vec<[f64; 2]> = (0..n).map(|_| [step(), step()]).collect();
+            if let (true, Some(last)) = (open, out.last_mut()) {
+                last[1] = f64::INFINITY;
+            }
+            out
+        };
+        for k in 0..200 {
+            let (n, m) = (k as usize % 9, k as usize % 7);
+            let (a, b) = (list(k + 1, n, k % 2 == 0), list(k + 300, m, k % 3 == 0));
+            for top in [f64::INFINITY, 12.0, -1.0] {
+                assert_eq!(shared(&a, &b, top, 0.1), every(&a, &b, top), "{k} {top}");
+            }
+        }
+    }
 }

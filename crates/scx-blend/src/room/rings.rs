@@ -23,6 +23,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, circle_beyond, circles_clear};
 
 use super::held;
+use crate::edge_reach::spans_met as spans;
 use crate::insert::clear::boxes_apart;
 use crate::keep_features::stored;
 use crate::{InsertError, MadeFace};
@@ -51,7 +52,7 @@ pub(super) struct Meter<'a> {
     walked: usize,
     /// The units after which the stop is set, for a test.
     #[cfg(test)]
-    halt: u64,
+    pub(super) halt: u64,
 }
 
 impl<'a> Meter<'a> {
@@ -66,7 +67,7 @@ impl<'a> Meter<'a> {
     }
 
     /// Takes `n` units, before what they pay for.
-    fn pay(&mut self, n: u64) -> Result<(), InsertError> {
+    pub(super) fn pay(&mut self, n: u64) -> Result<(), InsertError> {
         #[cfg(test)]
         if self.budget.used() >= self.halt {
             self.stop.set();
@@ -77,31 +78,30 @@ impl<'a> Meter<'a> {
 
     /// Pays for a walk over `n` entities. What makes no whole unit is kept for the next walk: one short
     /// loop costs nothing, many are paid together.
-    fn walk(&mut self, n: usize) -> Result<(), InsertError> {
+    pub(super) fn walk(&mut self, n: usize) -> Result<(), InsertError> {
         let all = self.walked.saturating_add(n);
         self.walked = all % READ_PER_UNIT;
         self.pay((all / READ_PER_UNIT) as u64)
     }
 
     /// The region `rec` bounds, each step of its reading paid for.
-    fn region(&mut self, rec: FaceRecord) -> Result<PaidRegion, InsertError> {
+    pub(super) fn region(&mut self, rec: FaceRecord) -> Result<PaidRegion, InsertError> {
         PaidRegion::read(rec, &mut |n| self.pay(n))
     }
 
     /// Where all of `cell` lies against `region`; `None` where that is not told.
-    fn side(&mut self, region: &PaidRegion, cell: Extent2d) -> Result<Option<UvSide>, InsertError> {
+    pub(super) fn side(
+        &mut self,
+        region: &PaidRegion,
+        cell: Extent2d,
+    ) -> Result<Option<UvSide>, InsertError> {
         region.side_cell(cell, &mut |n| self.pay(n))
     }
-}
 
-/// What one enclosure of `curve` over `[a, b]` reads: the knot spans of a net's that it meets.
-fn spans(curve: &Curve, a: f64, b: f64) -> u64 {
-    let Curve::Nurbs(n) = curve else {
-        return 1;
-    };
-    let past = n.knots().partition_point(|&k| k <= a);
-    let to = n.knots().partition_point(|&k| k < b);
-    1 + to.saturating_sub(past) as u64
+    /// The budget and the stop, for a reading that pays for itself.
+    pub(super) const fn purse(&mut self) -> (&mut Budget, &Stop) {
+        (self.budget, self.stop)
+    }
 }
 
 /// What building the boundary of `uses` reads whatever comes of it.

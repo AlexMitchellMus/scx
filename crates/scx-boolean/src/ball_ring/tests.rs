@@ -675,3 +675,52 @@ fn a_seam_off_its_ball_crosses_on_its_own_circle() {
         "{s} {t} {half}"
     );
 }
+
+/// A ball of 0.1 at `(at, at, 0)` whose seam, turned by `lean` about the poles' axis, runs under a
+/// plane `off` farther than the reach there, and whether the seam's half turn from pole to pole is clear of the circle there, at
+/// the reach a body there has less `less`.
+fn seam_clear(at: f64, off: f64, lean: f64) -> bool {
+    let centre = Point3::new(at, at, 0.0);
+    let (sin, cos) = scx_num::fmath::sin_cos(lean);
+    let (axis, out) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(cos, 0.0, sin));
+    let mm = Length::from_mm;
+    let ball = Sphere::new(
+        Frame::new(centre, axis, out).unwrap(),
+        mm(0.1),
+        Sense::Forward,
+    )
+    .unwrap();
+    let across = out.cross(axis);
+    let seam = Circle::new(
+        Frame::new(centre, across, out).unwrap(),
+        mm(0.1),
+        Sense::Forward,
+    )
+    .unwrap();
+    let reach = ZONE + rounding_of_copies(at + 1.0).mm();
+    let wall = Frame::new(Point3::new(0.0, 0.0, reach + off), Vec3::Z, Vec3::X).unwrap();
+    let wall = Plane::new(wall);
+    let ring = Ring::on_plane(&ball, &wall, reach, ZONE).unwrap();
+    let half = Extent1d::new(-FRAC_PI_2, FRAC_PI_2).unwrap();
+    ring.clear_of_stretch(&ball, (&seam, half), &wall, reach)
+}
+
+/// The seam in a plane beside the wall stands `hypot(g, g^2 / (r + sqrt(r^2 - g^2)))` from the circle
+/// everywhere, `1.25e-14` more than `g`: clear where that is over the reach and not before, wherever the
+/// ball stands. Made as places in space, whose rounding out there is `1.5e-9`, the seam was read as clear
+/// from `1e-13` under the reach on.
+#[test]
+fn a_seam_along_a_wall_is_clear_by_its_true_distance_wherever_it_stands() {
+    for at in [0.0, 16_777_217.0] {
+        for off in [-1e-12, -1e-13, -5e-14, -1.4e-14] {
+            assert!(!seam_clear(at, off, 0.0), "{off:e} at {at}");
+        }
+        for off in [0.0, 1e-13, 1e-9] {
+            assert!(seam_clear(at, off, 0.0), "{off:e} at {at}");
+        }
+        // leant towards the wall the seam's middle comes `1e-8` nearer it than its poles, or `1e-10`
+        assert!(!seam_clear(at, 1e-9, 1e-7), "leant at {at}");
+        assert!(seam_clear(at, 1e-9, 1e-9), "leant a little at {at}");
+        assert!(seam_clear(at, 1e-9, -1e-7), "leant away at {at}");
+    }
+}

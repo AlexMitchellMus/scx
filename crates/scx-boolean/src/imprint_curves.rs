@@ -914,6 +914,7 @@ fn merged(
                 tangent: false,
                 banded: false,
                 crossed: 0.0,
+                inside: Vec::new(),
             });
             continue;
         }
@@ -947,6 +948,7 @@ fn merged(
             tangent: false,
             banded: false,
             crossed: 0.0,
+            inside: Vec::new(),
         });
     }
     Ok((out, feet))

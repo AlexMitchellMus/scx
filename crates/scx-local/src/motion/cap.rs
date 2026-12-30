@@ -14,7 +14,11 @@ use scx_num::expansion::{difference3, dot3, vec3};
 use scx_num::interval::Ivl;
 use scx_num::{budget::Budget, fmath};
 
+mod boss;
+
 struct Plan {
+    /// Only these edges belong to the prism when it stands on a plate.
+    boss: Option<BTreeSet<EdgeId>>,
     fixed: FaceId,
     axis: Vec3,
     normal: Vec3,
@@ -32,13 +36,15 @@ struct Plan {
 
 /// What is done where the plane passes a corner of a straight-sided section closely.
 #[derive(Clone, Copy, PartialEq)]
-enum Near {
+pub(super) enum Near {
     /// Its caller has another way of cutting there.
     Left,
     /// The corner is on the plane where what is left beside it is thinner than the resolution
     /// ([`Level::corner`]). The rulings run along the axis: an end that slants already is no
     /// square section, so its way is the other end's, away from it.
     Taken(Vec3),
+    /// The fixed end is the inner loop of the plate face.
+    Boss,
 }
 
 /// The plane asked for, over the fixed end of a prism.
@@ -67,7 +73,7 @@ enum Corner {
 /// How far `p` is past the plane through `o` square to the unit `n`: the exact sum of the exact
 /// products of the stored numbers, rounded outward once. Its sign is that of the sum, and it is
 /// `[0, 0]` for a zero alone; how far off `o` is along the plane is no part of it.
-fn past(o: Point3, n: Vec3, p: Point3) -> Ivl {
+pub(super) fn past(o: Point3, n: Vec3, p: Point3) -> Ivl {
     dot3(&difference3(p, o), &vec3(n)).enclosure()
 }
 
@@ -444,11 +450,11 @@ struct Corners {
     met: bool,
 }
 
-/// The corners of `base` read ([`Level::corner`], [`Level::beside_arc`]); `None` where one is open.
+/// The corners of the fixed end read ([`Level::corner`], [`Level::beside_arc`]); `None` where one is open.
 /// Where only what is `left` of the end is asked for, one within the resolution of the plane is
 /// open too, unless it is as good as on it.
-fn corners_on(
-    base: scx_brep::Face<'_>,
+fn corners_on<'a>(
+    foot: impl Iterator<Item = scx_brep::Use<'a>>,
     level: &Level,
     left: bool,
     tick: &mut impl FnMut() -> Result<(), LocalError>,
@@ -465,7 +471,7 @@ fn corners_on(
         let shape = u.edge().shape();
         matches!(shape, EdgeShape::Curve { curve, .. } if matches!(curve, Curve::Line(_)))
     };
-    for u in base.uses() {
+    for u in foot {
         tick()?;
         let before = u.prev();
         let at = u.start().point();
@@ -515,6 +521,7 @@ fn plan(
     let axis = match near {
         Near::Left => p.frame().z().as_vec() * sign,
         Near::Taken(axis) => axis,
+        Near::Boss => return boss::plan(body, top, q, sign, zone, &mut tick),
     };
     let normal = q.frame().z().as_vec() * sign;
     let point = q.frame().origin();
@@ -613,7 +620,7 @@ fn plan(
             return Ok(None);
         }
     }
-    let Some(mut read) = corners_on(base, &level, !taken, &mut tick)? else {
+    let Some(mut read) = corners_on(base.uses(), &level, !taken, &mut tick)? else {
         return Ok(None);
     };
     if taken {
@@ -656,6 +663,7 @@ fn plan(
     }
 
     Ok(Some(Plan {
+        boss: None,
         fixed: base.id(),
         normal,
         point,
@@ -831,7 +839,10 @@ fn direct(
             - map(bot.frame().origin() - Point3::ORIGIN)
             - axis * ((bot.frame().origin() - Point3::ORIGIN).dot(axis)),
     );
+    // A boss's foot winds as a hole in the plate. Its projection on the top
+    // must wind as the outside, even when both surface normals agree.
     let parallel = old.frame().z().as_vec().dot(bot.frame().z().as_vec()) > 0.;
+    let same_order = parallel != pl.boss.is_some();
     let mut d = body.edit();
     let mut lids = BTreeSet::new();
     let mut wallmap = BTreeMap::new();
@@ -841,14 +852,8 @@ fn direct(
     let mut unchanged = true;
     let mut outer = BTreeSet::new();
     let mut partners = BTreeMap::new();
-    let outside: BTreeSet<_> = base
-        .record()
-        .loops
-        .first()?
-        .uses
-        .iter()
-        .map(|u| u.edge)
-        .collect();
+    let foot = base.loops().skip(usize::from(pl.boss.is_some()));
+    let outside: BTreeSet<_> = foot.clone().next()?.uses().map(|u| u.edge().id()).collect();
     let mut low = Path::new();
     let mut ends = BTreeMap::<VertexId, i32>::new();
     for u in top.uses() {
@@ -860,12 +865,22 @@ fn direct(
             return None;
         }
     }
-    for u in base.uses() {
+    for u in foot.clone().flat_map(scx_brep::Loop::uses) {
         tick()?;
         lids.insert(u.edge().id());
     }
     for e in body.edges().filter(|e| !lids.contains(&e.id())) {
         tick()?;
+        if pl
+            .boss
+            .as_ref()
+            .is_some_and(|edges| !edges.contains(&e.id()))
+        {
+            // Neither endpoint belongs to the boss. Keep the plate intact.
+            used.insert(e.id());
+            held.extend(e.ends());
+            continue;
+        }
         let (mut a, mut b) = (e.start(), e.end());
         if (b.point() - a.point()).dot(axis) < 0. {
             std::mem::swap(&mut a, &mut b);
@@ -876,7 +891,8 @@ fn direct(
         match cut.side(a) {
             Ordering::Greater => continue,
             Ordering::Equal => {
-                d.merge_vertex(b.id(), a.id())?;
+                (d.merge_vertices(&[b.id()], a.id(), &mut || tick().ok_or(()))
+                    .ok())??;
                 pillars.insert(a.id(), (a.id(), None));
                 continue;
             }
@@ -894,7 +910,7 @@ fn direct(
         used.insert(e.id());
         held.extend([a.id(), b.id()]);
     }
-    for u in base.uses() {
+    for u in foot.flat_map(scx_brep::Loop::uses) {
         tick()?;
         let e = u.edge();
         let w = wall_of(body, e.id(), pl.fixed)?;
@@ -1137,9 +1153,12 @@ fn direct(
         let mut upper = Path::with_capacity(path.len());
         for &(e, s) in path {
             tick()?;
-            upper.push((*partners.get(&e)?, if parallel { s } else { s.reversed() }));
+            upper.push((
+                *partners.get(&e)?,
+                if same_order { s } else { s.reversed() },
+            ));
         }
-        if !parallel {
+        if !same_order {
             upper.reverse();
         }
         ordered.push(upper);
@@ -1215,10 +1234,14 @@ fn direct(
         let mut all: Vec<_> = all.into_iter().map(Some).collect();
         for (j, g) in groups.iter().enumerate() {
             tick()?;
-            let loops = g
+            let mut loops = g
                 .iter()
                 .map(|&i| all.get_mut(i)?.take())
                 .collect::<Option<Vec<_>>>()?;
+            if id == pl.fixed && pl.boss.is_some() {
+                // Only the hole changes. Preserve the outer loop, including its trims.
+                loops.insert(0, base.loops().next()?.record().clone());
+            }
             if j == 0 {
                 d.edit_face(id, |r| {
                     r.surface = s.clone();
@@ -1277,7 +1300,7 @@ pub fn clip_end(
     clipped(body, cap, plane, Near::Left, cx, budget)
 }
 
-fn clipped(
+pub(super) fn clipped(
     body: &Brep,
     cap: FaceId,
     plane: &Surface,
@@ -1318,7 +1341,7 @@ fn clipped(
         .map(|&f| (f, crate::replace::Verdict::Holds))
         .collect();
 
-    crate::replace::loops_hold_read(body, &made, &ids, &read, cx.stop)?;
+    crate::replace::loops_hold_read(body, &made, &ids, &read, cx)?;
     cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mut done = Done::new(made, changes, Report::empty(0));
     let base = body.face(pl.fixed).ok_or(LocalRefusal::NoFace(pl.fixed))?;
@@ -1344,7 +1367,7 @@ fn clipped(
 
 /// The walls `gone` from between the end `cap` and the fixed end `base`, as closures: one for
 /// each run of them round a loop of `base`. A turn has no travel distance in mm.
-fn used_up(
+pub(super) fn used_up(
     base: scx_brep::Face<'_>,
     cap: FaceId,
     gone: &[FaceId],
@@ -1403,7 +1426,7 @@ fn sliver(
     tick: &mut impl FnMut() -> Option<()>,
 ) -> Option<Removed> {
     let mut round = 0.;
-    for u in base.loops().next()?.uses() {
+    for u in base.loops().nth(usize::from(pl.boss.is_some()))?.uses() {
         tick()?;
         let e = u.edge();
         let EdgeShape::Curve { curve, interval } = e.shape() else {

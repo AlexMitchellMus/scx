@@ -294,12 +294,13 @@ impl Profile {
 /// at a held chamfer's feet), and the foot is on the wall, so the fold is in the kept sheet:
 /// the plan finds [`TraceError::Folds`] at a station within that band, on either symmetric half
 /// (the body is symmetric across the plane `y = 25`), and the blend refuses the chamfer as too
-/// large, with no size named.
+/// large, naming the size at which that foot stands still less the fit margin (row PF11519).
 #[test]
 fn the_g2_rim_chamfers_past_the_rims_fold_are_refused_where_the_sheet_crosses_itself() {
     use scx_blend::{InsertError, PlanError, TraceError};
     let body = rounded(G2, Proofs::Prove);
     let profile = Profile::of(&body);
+    let mut named = Vec::new();
     for (d, band) in [(8.0, (104.0, 120.0)), (8.6, (101.0, 122.0))] {
         let rim = edges(&body, on_hole);
         let doc = Document::default();
@@ -327,7 +328,8 @@ fn the_g2_rim_chamfers_past_the_rims_fold_are_refused_where_the_sheet_crosses_it
         };
         match blend_with(&body, &[ask], &BlendOptions::default(), &mut cx) {
             Err(InsertError::TooLarge { edge: e, fits, .. }) => {
-                assert_eq!((e, fits), (edge, 0.0), "{d}");
+                assert_eq!(e, edge, "{d}");
+                named.push(fits);
             }
             Err(e) => panic!("{d}: {e:?}"),
             Ok(_) => panic!("{d}: built"),
@@ -342,4 +344,19 @@ fn the_g2_rim_chamfers_past_the_rims_fold_are_refused_where_the_sheet_crosses_it
             "{d}: folds at {angle}° (t {t}), outside {band:?}"
         );
     }
+    // the size named does not hang on the one asked, and the chamfer builds at it
+    let [a, b] = named.as_slice() else {
+        panic!("{named:?}");
+    };
+    assert!((a - b).abs() < 1e-6 && *a > 7.0, "{named:?}");
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: edges(&body, on_hole),
+        size: Size::Chamfer(Chamfer::Equal(mm(*a))),
+        section: Section::Chord,
+    };
+    let built = blend_with(&body, &[ask], &BlendOptions::default(), &mut cx);
+    assert!(built.is_ok(), "{a}: {:?}", built.err());
 }

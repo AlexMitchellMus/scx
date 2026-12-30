@@ -624,13 +624,14 @@ impl Boundary {
         self.decided && self.tree.as_ref().is_some_and(|t| t.w_in == 1)
     }
 
-    /// For an outer region, the unclipped box the winding test uses. A point
-    /// strictly outside gives zero crossings on the first or second ray.
-    pub(crate) fn outer_hull(&self) -> Option<Extent2d> {
-        self.tree
-            .as_ref()
-            .filter(|t| self.decided && t.w_in == 1)?
-            .hull
+    /// The hull of all pieces used by `winding_of_lifts`, before domain clipping.
+    pub(crate) fn winding_hull(&self) -> Option<Extent2d> {
+        self.tree.as_ref().filter(|_| self.decided)?.hull
+    }
+
+    /// How many pieces the uses are cut into.
+    pub(crate) fn pieces(&self) -> usize {
+        self.tree.as_ref().map_or(0, |t| t.pieces.len())
     }
 
     /// How many pieces, and how many bytes the cell holds on the heap.
@@ -736,6 +737,16 @@ impl Boundary {
         kept: Option<&mut Enclosed>,
     ) -> Option<UvSide> {
         self.side_cell_paid(rec, cell, kept, &mut Free)
+    }
+
+    /// [`Boundary::side_cell`] with `pay` asked before each step, however large.
+    pub(crate) fn side_cell_by<E>(
+        &self,
+        rec: &FaceRecord,
+        cell: Extent2d,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Option<UvSide>, E> {
+        paid_whole(pay, |pay| self.side_cell_paid(rec, cell, None, pay))
     }
 
     /// [`Boundary::side_cell_kept`], each step paid for first; `None` too where `pay` ends it.

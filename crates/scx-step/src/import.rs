@@ -162,7 +162,7 @@ impl fmt::Display for Blocked {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LocalSplineFault {
-    /// A form, degree or boundary condition outside the open linear and quadratic cases.
+    /// A form, degree or boundary condition outside the supported open patches of degrees one to three.
     Unsupported,
     /// The grid or the work of expanding the terms exceeds the import limit.
     Size,
@@ -180,7 +180,7 @@ impl fmt::Display for LocalSplineFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unsupported => {
-                "expected an open bilinear or biquadratic spline patch with explicit local products"
+                "expected an open bilinear, biquadratic or bicubic spline patch with explicit local products"
             }
             Self::Size => "common knot grid or expansion too large",
             Self::Support => "inconsistent local supports, parameter domain or lists",
@@ -686,12 +686,12 @@ impl std::error::Error for AreaFault {}
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DirectrixFault {
-    /// The path is not a chain of lines and circular arcs or a single full ellipse for a solid disc.
+    /// The path is not a chain of lines and circular arcs or a supported single curve for a solid disc.
     Kind,
     /// It has a corner where this curve of it starts: its direction turns there by this angle, in
     /// radians.
     Corner(f64),
-    /// The disc reaches the minimum radius of curvature (mm) of an ellipse, or goes past
+    /// The disc reaches the minimum radius of curvature (mm) of a smooth path, or goes past
     /// the centre of an arc (up to it in half a turn or more).
     Tight(f64),
     /// The swept wall could not be bounded within the allowed distance.
@@ -734,7 +734,7 @@ impl fmt::Display for DirectrixFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Kind => f.write_str(
-                "expected lines and circular arcs, or one full ellipse for a solid disc",
+                "expected lines and circular arcs, or a full ellipse, one piece of a parabola or one piece of a cubic for a solid disc",
             ),
             Self::Corner(angle) => write!(
                 f,
@@ -947,6 +947,23 @@ impl fmt::Display for Apart {
     }
 }
 
+/// Why a closed shell of a surface model was not read as a hollow ([`Note::ClosedShellWithin`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HollowDoubt {
+    /// It lies in a solid and faces outward, as a solid does.
+    FacesOutward,
+    /// It lies in a shell that faces inward itself: which of the two is material is not said.
+    AroundFacesInward,
+    /// It lies in a shell whose own place is not told ([`Note::ClosedShellWithin`] names that one
+    /// too): what it would be rests on what that one is.
+    AroundUntold,
+    /// It meets the other shell: it touches the solid's faces from inside, or the two cross.
+    Meets,
+    /// Whether it lies in the other shell, or crosses it, was not settled.
+    Open,
+}
+
 /// What the build changed in the file's data, besides the raises.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -1018,6 +1035,18 @@ pub enum Note {
     TurnedShell {
         /// The shell.
         shell: u64,
+    },
+    /// The closed shell of a surface model may be a hollow, and nothing the file says tells it is:
+    /// it was read as a solid of its own, as every closed shell of such a model is unless it is
+    /// told to be a hollow. Where it lies in another shell the body holds the space twice, and is
+    /// possibly a wrong body.
+    ClosedShellWithin {
+        /// The shell.
+        shell: u64,
+        /// The shell it lies in (the innermost), or the one it meets; `None` where that is open.
+        around: Option<u64>,
+        /// Why it was not read as a hollow.
+        why: HollowDoubt,
     },
     /// The face, on a sphere or a torus, was turned over ([`Note::TurnedFace`]) and then its shell
     /// ([`Note::TurnedShell`], or the stitch of a body sewn from its faces, which notes none), and
@@ -1194,6 +1223,17 @@ pub enum Note {
         /// How many control points were left out.
         count: usize,
     },
+    /// A pcurve or a surface that an edge's curve lists as its associated geometry does not read:
+    /// it is not in the file, or it or what it lies on is bad or of a kind not read here. Nothing
+    /// of the body rests on it: the edge runs where its curve in space says, and the build makes
+    /// its own pcurves. Each once, by its own number, also where the curve prefers it
+    /// (`PCURVE_S1`, `PCURVE_S2`), and where it lies on the surface of a face left out
+    /// ([`Built::surfaces`]). Not said of one on a locally refined surface
+    /// ([`Reader::unread_associated`](scx_p21::part42::read::Reader::unread_associated)).
+    AssociatedUnread {
+        /// The `PCURVE` or surface.
+        entity: u64,
+    },
     /// The edge's two `VERTEX_POINT`s are written at one point (their coordinates equal): the
     /// edge is closed, and both are its one vertex, under the lower entity number (the pin's
     /// `at_one_point`, as when the file writes that vertex once). A full circle or a closed
@@ -1287,7 +1327,7 @@ pub enum Note {
     /// What a disc (`SWEPT_DISK_SOLID`) is swept along is a little off what it can be, as rounded
     /// numbers put it, and is moved there: a parameter to the end of the curve, or to where the
     /// circle is whole; and what follows a joint to go on where, and the way, what is before it ends.
-    /// Said where that is farther than the document's zone. For a full ellipse this always
+    /// Said where that is farther than the document's zone. For a fitted wall this always
     /// includes the bound on the distance from the fitted wall to the true swept wall.
     DirectrixMoved {
         /// The solid.

@@ -151,7 +151,7 @@ pub(crate) fn proved_plane(
 
 /// Pays for the first read of `f`'s box before it is made: one unit for each use, and one for each pole of its
 /// image, or of the 3-D spline its image is a chart of.
-fn pay_boundary(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+pub(crate) fn pay_boundary(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
     for u in f.uses() {
         pay(1 + u.geom().stored_points(), budget, stop)?;
     }
@@ -180,7 +180,7 @@ pub(crate) fn pay_wall(f: Face<'_>, budget: &mut Budget, stop: &Stop) -> Result<
 
 /// A box that holds all of `f` ([`Face::uv_reach_by`]), `paid` told of the refinement of its boundary
 /// ([`Face::uv_box_by`]) before what the reach reads of it.
-fn reach_paid(
+pub(crate) fn reach_paid(
     f: Face<'_>,
     mut paid: impl FnMut(u64) -> Result<(), Halt>,
 ) -> Result<Option<Extent2d>, Halt> {
@@ -788,6 +788,37 @@ pub(crate) fn whole_plane(
     }
 }
 
+/// Pays for the stored trims a proof over the face `f` reads ([`cover`]) and fills what the face keeps of them; nothing
+/// for a face that is no net, whose surface is read as it is.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn trims_paid(
+    body: &Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), Halt> {
+    let net = |x: &Face<'_>| matches!(x.surface(), Surface::Nurbs(_));
+    let Some(face) = body.face(f).filter(net) else {
+        return Ok(());
+    };
+    match face.read_region_within(budget, stop) {
+        Err(CurveError::Exhausted(e)) => return Err(Halt::Exhausted(e)),
+        Err(CurveError::Stopped) => return Err(Halt::Stopped),
+        Ok(()) | Err(_) => {}
+    }
+    // once more for a side at the cut of a closed net
+    for u in face.uses() {
+        budget
+            .charge(1 + u.geom().stored_points())
+            .map_err(Halt::Exhausted)?;
+        stop.check().map_err(|_| Halt::Stopped)?;
+    }
+    Ok(())
+}
+
 /// The face's uv box clipped to its surface's own domain, for a place on the face; a proof of
 /// the whole face reads [`cover`]. `None` where there is no box, or nothing is left of it.
 pub(crate) fn patch(f: Face<'_>) -> Option<Extent2d> {
@@ -890,7 +921,7 @@ fn plane_over(
 }
 
 /// [`plane_over`] with the proved bound.
-fn plane_bound_over(
+pub(crate) fn plane_bound_over(
     s: &Surface,
     over: &Extent2d,
     acc: Accuracy,
@@ -1119,6 +1150,8 @@ pub(crate) struct Flats {
     read: BTreeMap<FaceId, (usize, Option<Plane>)>,
     /// Nets read on planes given for them ([`Self::given`]), each with its natural normal.
     given: BTreeMap<FaceId, Plane>,
+    /// The loops of the faces read so far ([`crate::opening`]).
+    pub(crate) loops: crate::opening::Loops,
 }
 
 impl Flats {
@@ -1430,6 +1463,48 @@ impl Flats {
         }
         (with, first)
     }
+}
+
+/// The plane or cylinder a straight between-wall can use without moving any edge.
+/// Use the same whole-cover, side, seam and edge checks as [`Flats::wall`].
+pub(crate) fn straight_surface(
+    body: &Brep,
+    face: FaceId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Surface>, Halt> {
+    let Some(f) = body
+        .face(face)
+        .filter(|f| cx.promotes() && matches!(f.surface(), Surface::Nurbs(_)))
+    else {
+        return Ok(None);
+    };
+    let tol = cx.doc.resolution().approx();
+    let (Some(over), Some(acc)) = (cover(f), Accuracy::new(tol)) else {
+        return Ok(None);
+    };
+    let Some(s) = sided(f.surface(), &over, acc, UP_TO_CYLINDER, budget, cx.stop)? else {
+        return Ok(None);
+    };
+    let s = match s {
+        Surface::Plane(_) => s,
+        Surface::Cylinder(_) => {
+            let Some(turned) = turned_to(body, face, &s) else {
+                return Ok(None);
+            };
+            turned
+        }
+        _ => return Ok(None),
+    };
+    Ok(edges_stay(
+        f,
+        &s,
+        0.5 * tol.mm(),
+        body.resolution().zone(),
+        budget,
+        cx.stop,
+    )
+    .then_some(s))
 }
 
 /// Whether every edge of `f` is proved to stay within `tol` of `s`, a plane, cylinder or
@@ -1854,13 +1929,209 @@ fn convex_on_planes(body: &Brep, plan: &Plan, corner: &Corner, route: &CornerRou
         && !crate::mixed::convex_nxn::crossing_class(body, plan, corner)
 }
 
+/// Where one round ends at a corner between two end faces ([`Corner::same_side`], [`end_between`]).
+struct Between {
+    /// The round's edge.
+    edge: EdgeId,
+    /// Each support with the end face that goes on from it.
+    pairs: [[FaceId; 2]; 2],
+    /// Whether the edge the two end faces share leaves the corner towards the round.
+    heads_in: bool,
+    /// The cosine of the angle between the supports' ways in, square to the edge.
+    spread: f64,
+    /// How far back along the edge each end face's plane reaches the other support, for each
+    /// length in from the edge: less than 0 for one that leans in.
+    back: [f64; 2],
+    /// The edge's length.
+    long: f64,
+}
+
+impl Between {
+    /// Whether the planes end the round of `ask` there: past the corner, where the edge the two
+    /// share leaves towards the round, or before it, where one of the two leans in and the plane
+    /// of the other, which stands out, leaves the farther support within the round's edge.
+    fn on_planes(&self, ask: &crate::BlendAsk) -> bool {
+        let [p, q] = self.back;
+        self.heads_in || (p < 0.0 || q < 0.0) && foot(ask, self.spread) * p.max(q) < self.long
+    }
+}
+
+/// How one round ends at `corner` between two end faces, read at the corner alone; `None` where it
+/// does not end so.
+///
+/// Towards the round is towards the middle between the two supports, square to the round's edge:
+/// each support's own way in is read from its side edge there. An end face's plane holds the shared
+/// edge and its own support's side edge.
+fn end_between(body: &Brep, corner: &Corner) -> Option<Between> {
+    let [edge] = corner.blended() else {
+        return None;
+    };
+    let edge = body.edge(*edge)?;
+    let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    let supports = <[FaceId; 2]>::try_from(faces).ok()?;
+    corner.same_side(supports[0])?;
+    let (shared, [f, g]) = crate::corner::two_end_faces(body, corner.others(), supports)?;
+    let leaving = |x: EdgeId| crate::runout::leaving(body, x, corner.vertex());
+    let (along, line) = (leaving(edge.id())?, leaving(shared)?);
+    let mut sides = Vec::with_capacity(2);
+    for &side in corner.others().iter().filter(|&&x| x != shared) {
+        let t = leaving(side)?;
+        sides.push((t, Vec3::from((t - along * t.dot(along)).normalized()?)));
+    }
+    let [(a, s), (b, t)] = <[(Vec3, Vec3); 2]>::try_from(sides).ok()?;
+    let back = |own: Vec3, other: Vec3| {
+        let normal = line.cross(own);
+        -other.dot(normal) / along.dot(normal)
+    };
+    Some(Between {
+        edge: edge.id(),
+        pairs: [[supports[0], f], [supports[1], g]],
+        heads_in: line.dot(s + t) > scx_local::TANGENT_ANGLE,
+        spread: s.dot(t),
+        back: [back(a, t), back(b, s)],
+        long: (edge.end().point() - edge.start().point()).length(),
+    })
+}
+
+/// What the ends between two end faces ask of a whole plan ([`between_flat_ends`]), read in one
+/// pass when the first of them asks.
+struct Picked {
+    /// By edge, the ask of the first chain that runs over it ([`crate::corner::ask_of`]).
+    asks: BTreeMap<EdgeId, usize>,
+    /// By edge, the corners where it alone is blended, in the plan's order.
+    ends: BTreeMap<EdgeId, Vec<usize>>,
+}
+
+impl Picked {
+    /// `chains`: each chain's ask and the edges it runs over; `corners`: each corner's blended
+    /// edges.
+    ///
+    /// perf: a unit and a look at the stop for every chain, every edge of one and every corner,
+    /// those that give nothing too
+    fn read<'a, E: IntoIterator<Item = EdgeId>>(
+        chains: impl IntoIterator<Item = (usize, E)>,
+        corners: impl IntoIterator<Item = &'a [EdgeId]>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, InsertError> {
+        let mut step = || -> Result<(), InsertError> {
+            stop.check().map_err(|_| Halt::Stopped)?;
+            Ok(budget.charge(1)?)
+        };
+        let (mut asks, mut ends) = (BTreeMap::new(), BTreeMap::<_, Vec<usize>>::new());
+        for (ask, edges) in chains {
+            step()?;
+            for e in edges {
+                step()?;
+                asks.entry(e).or_insert(ask);
+            }
+        }
+        for (i, blended) in corners.into_iter().enumerate() {
+            step()?;
+            if let [e] = blended {
+                ends.entry(*e).or_default().push(i);
+            }
+        }
+        Ok(Self { asks, ends })
+    }
+
+    fn of(plan: &Plan, budget: &mut Budget, stop: &Stop) -> Result<Self, InsertError> {
+        let chains = plan.chains().iter().map(|c| {
+            let edges = c.chain().links().iter().flat_map(|l| l.pieces().iter());
+            (c.ask(), edges)
+        });
+        Self::read(
+            chains,
+            plan.corners().iter().map(Corner::blended),
+            budget,
+            stop,
+        )
+    }
+}
+
+/// How far from its edge the blend of `ask` lands on two planes whose ways in make the angle of
+/// cosine `between`: at most, for sizes other than a ball's and an equal chamfer's.
+fn foot(ask: &crate::BlendAsk, between: f64) -> f64 {
+    match (&ask.size, ask.section) {
+        (crate::Size::Radius(r), scx_surface::blend::Section::Circle) => {
+            r.mm() * ((1.0 + between) / (1.0 - between)).sqrt()
+        }
+        (crate::Size::Chamfer(crate::Chamfer::Equal(d)), _) => d.mm(),
+        _ => crate::past_voids::reach(ask, -between),
+    }
+}
+
+/// Whether the round that ends at `corner` between two end faces ([`end_between`]) is the planes'
+/// to build or refuse: its net would be run on to be cut past its rails' ends, and the end faces
+/// are flat and bend away from their supports. The supports are put on their planes whole, so the
+/// same is asked of the round's other end where that lies between two end faces too.
+///
+/// Beside a curved end face, one that goes straight on from its support, and where both end faces
+/// stand out from the supports, the round keeps its net: the planes' ends there refuse, or take
+/// more or less than the part has to lose (a chamfer of 1.5 before walls of radius 150 that steepen
+/// from 1 degree took 9.7 mm3 for 29.1, its net the 29.1). So does the round that an end face
+/// standing out beside one that leans in would cut back past its whole edge.
+///
+/// perf: each support and end face read once as a plane, at such an end alone; the plan read once
+/// for all of them, into `picked`, when the first asks
+///
+/// # Errors
+///
+/// [`InsertError`] where the budget runs out or the call is stopped.
+fn between_flat_ends(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[crate::BlendAsk],
+    corner: &Corner,
+    picked: &mut Option<Picked>,
+    flats: &mut Flats,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(here) = end_between(body, corner) else {
+        return Ok(false);
+    };
+    let picked = match picked {
+        Some(p) => p,
+        None => picked.insert(Picked::of(plan, budget, cx.stop)?),
+    };
+    let Some(ask) = picked.asks.get(&here.edge).and_then(|&i| asks.get(i)) else {
+        return Ok(false);
+    };
+    let ends = picked.ends.get(&here.edge).into_iter().flatten();
+    for at in ends.filter_map(|&i| plan.corners().get(i)) {
+        budget.charge(1)?;
+        let Some(end) = end_between(body, at) else {
+            continue;
+        };
+        if !end.on_planes(ask) {
+            return Ok(false);
+        }
+        for [support, end] in end.pairs {
+            budget.charge(2)?;
+            let (Some(p), Some(q)) = (
+                flats.plane(body, support, 0, budget, cx)?,
+                flats.plane(body, end, 0, budget, cx)?,
+            ) else {
+                return Ok(false);
+            };
+            let [p, q] = [p, q].map(|x| Vec3::from(x.frame().z()));
+            if p.cross(q).length() <= scx_local::TANGENT_ANGLE {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// NURBS faces to put on their planes, cylinders and spheres, and the corner they are asked for by.
 pub(crate) struct CornerFlats {
     /// The first corner whose faces are among them, in the plan's order.
     pub vertex: VertexId,
     /// Whether a turn of two net rounds that builds on its nets
     /// ([`crate::corner::turns_on_nets`]), or a convex N x N corner ([`convex_on_planes`], row
-    /// `PF6552`), or an apex of four or more ([`crate::corner::apex_on_nets`], row `PF7984`), is among the corners whose faces these are: the planes replace that route, and
+    /// `PF6552`), or an apex of four or more ([`crate::corner::apex_on_nets`], row `PF7984`), or
+    /// an end between two flat end faces ([`between_flat_ends`]), is among the corners whose faces these are: the planes replace that route, and
     /// it is not tried after them.
     pub replaces: bool,
     /// Each face with its surface.
@@ -1882,7 +2153,8 @@ impl CornerFlats {
 /// setback as `NotPlanar` or refuse as a turn ([`flattens`]), or turn on two nets
 /// ([`crate::corner::turns_on_nets`]), or that are convex N x N ([`convex_on_planes`]), or whose
 /// crowded end the free cap would close on its nets ([`crate::free_cap::crowded_nets`], row
-/// `PF6955`), where every round at the corner is a line edge between planes once its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
+/// `PF6955`), or where a round ends between two flat end faces
+/// ([`between_flat_ends`]), where every round at the corner is a line edge between planes once its NURBS curve is read as a line ([`line_of`]) and its NURBS faces as planes
 /// ([`Flats::plane`]). A corner with a face or edge that is not so proved adds nothing, so
 /// its refusal stands; a corner with no NURBS face adds nothing (it is refused for another
 /// reason). With them come the NURBS planes at those rounds' ends ([`Flats::at_ends`]). At a
@@ -1914,6 +2186,7 @@ pub(crate) fn corner_flats<R>(
     let tol = cx.doc.resolution().approx().mm();
     let mut from: Vec<(VertexId, bool)> = Vec::new();
     let mut flats = Flats::default();
+    let mut picked = None;
     let mut with: BTreeMap<FaceId, Plane> = BTreeMap::new();
     let mut edges = BTreeSet::new();
     let mut walls: BTreeMap<FaceId, Wall> = BTreeMap::new();
@@ -1923,7 +2196,20 @@ pub(crate) fn corner_flats<R>(
             || crate::corner::turns_on_nets(body, plan, asks, corner, route)
             || crate::corner::apex_on_nets(body, plan, asks, corner, route);
         // a crowded end is its caller's to leave to the planes (row `PF6955`)
-        if !replaces && !flattens(route) && !crate::free_cap::crowded_nets(body, corner) {
+        let left = flattens(route) || crate::free_cap::crowded_nets(body, corner);
+        let replaces = replaces
+            || (!left
+                && between_flat_ends(
+                    body,
+                    plan,
+                    asks,
+                    corner,
+                    &mut picked,
+                    &mut flats,
+                    budget,
+                    cx,
+                )?);
+        if !replaces && !left {
             // row PF7233: a turn of two nets on one curved wall that is a cylinder
             if let Some(shared) = crate::turn::nets_on_a_wall(body, plan, corner)
                 && let Some(s) = Flats::wall(body, shared, UP_TO_CYLINDER, budget, cx)?
@@ -2295,7 +2581,16 @@ pub(crate) fn put_on(
     walls: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes), LocalError> {
-    let mut budget = cx.budget();
+    put_on_under(body, walls, &mut cx.budget(), cx)
+}
+
+/// [`put_on`] on the caller's budget, shared with the proof and the filling.
+pub(crate) fn put_on_under(
+    body: &Brep,
+    walls: &[(FaceId, Surface)],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(Brep, Changes), LocalError> {
     let zone = body.resolution().zone();
     let tol = cx.doc.resolution().approx();
     let mut d = body.edit();
@@ -2315,17 +2610,10 @@ pub(crate) fn put_on(
             if exact_on_its_faces(&r) {
                 edge.accuracy = None;
             } else if let (Some(c), Some(tol)) = (left_of_a_proof(&r, zone), Accuracy::new(tol)) {
-                edge.accuracy = Some(Arc::new(stated_again(
-                    e,
-                    (&r, c),
-                    s,
-                    tol,
-                    &mut budget,
-                    cx.stop,
-                )));
+                edge.accuracy = Some(Arc::new(stated_again(e, (&r, c), s, tol, budget, cx.stop)));
             }
         }
-        d.write_pcurves_fitting(*face, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
+        d.write_pcurves_fitting(*face, cx.doc, cx.settings.proofs, budget, cx.stop)
             .map_err(|e| match e {
                 _ if cx.stop.is_set() => LocalError::Stopped,
                 PcurveWriteError::Fit {
@@ -2577,7 +2865,7 @@ fn edge_stays(before: &Brep, after: &Brep, edge: EdgeId, tol: f64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Document, UseGeom};
@@ -2636,12 +2924,9 @@ mod tests {
         whole_wall(f, acc, budget, stop)
     }
 
-    /// PF11516 (t2 1382H): a flat net between a cubic wave and the same wave a hair above it. Its boundary is
-    /// refined for far more than its stored numbers come to: their price alone, one unit more, or a grant
-    /// that ends in the refinement, or a stop there, ends the read with nothing kept, and a boundary read
-    /// before is paid for as one read now.
-    #[test]
-    fn a_thin_walls_boundary_is_paid_for_to_its_end() {
+    /// A flat net between a cubic wave and the same wave a hair above it, its boundary not read yet: that
+    /// is refined for far more than its stored numbers come to.
+    pub(crate) fn thin_wall() -> (Brep, FaceId) {
         let doc = Document::default();
         let settings = Settings::new();
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -2669,13 +2954,22 @@ mod tests {
         let made = scx_make::face(&plane, &scx_make::Bound::Region(region), &mut cx).unwrap();
         let id = made.faces;
         let over = made.body.face(id).unwrap().uv_box().unwrap();
-        let net = Arc::new(plane.to_nurbs(&over).unwrap());
-        let cold = || {
-            let mut fresh = made.body.edit();
-            fresh.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::clone(&net));
-            let done = fresh.finish_unoriented(&doc);
-            done.map_err(|u| u.cause).unwrap().0
-        };
+        let mut fresh = made.body.edit();
+        fresh.face_mut(id).unwrap().surface =
+            Surface::Nurbs(Arc::new(plane.to_nurbs(&over).unwrap()));
+        let done = fresh.finish_unoriented(&doc);
+        (done.map_err(|u| u.cause).unwrap().0, id)
+    }
+
+    /// PF11516 (t2 1382H): the boundary of [`thin_wall`]: its stored numbers'
+    /// price alone, one unit more, or a grant
+    /// that ends in the refinement, or a stop there, ends the read with nothing kept, and a boundary read
+    /// before is paid for as one read now.
+    #[test]
+    fn a_thin_walls_boundary_is_paid_for_to_its_end() {
+        let stop = Stop::new();
+        let id = thin_wall().1;
+        let cold = || thin_wall().0;
         let kept = |b: &Brep| b.face(id).unwrap().uv_box_is_read();
         let b = cold();
         let mut stored = Budget::unlimited();
@@ -3055,6 +3349,178 @@ mod tests {
             }
         }
         assert_eq!(first_bowed, [true; 2], "both orders");
+    }
+
+    /// An edge of two chains is the first one's, a chain without an edge and a corner of no edge or
+    /// of two give nothing, and each of them is paid for: a grant one short is refused wherever it
+    /// runs out, and a stop is heeded. An edge of no chain is told from the index alone.
+    #[test]
+    fn the_first_chain_over_an_edge_is_its_owner() {
+        let e = EdgeId::from_raw;
+        let chains = || {
+            [
+                (4, vec![e(1), e(2)]),
+                (9, vec![]),
+                (7, vec![e(2), e(3)]),
+                (4, vec![e(8)]),
+            ]
+        };
+        let corners: [&[EdgeId]; 5] = [&[e(3)], &[], &[e(1), e(2)], &[e(1)], &[e(3)]];
+        let read = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            Picked::read(chains(), corners, &mut budget, stop).map(|p| (p, budget.used()))
+        };
+        let stop = Stop::new();
+        let whole = 4 + 5 + 5;
+        let (picked, used) = read(whole, &stop).unwrap();
+        assert_eq!(used, whole);
+        let owners = [1, 2, 3, 8, 90].map(|i| picked.asks.get(&e(i)).copied());
+        assert_eq!(owners, [Some(4), Some(4), Some(7), Some(4), None]);
+        assert_eq!(
+            picked.ends,
+            BTreeMap::from([(e(1), vec![3]), (e(3), vec![0, 4])])
+        );
+        for short in 0..whole {
+            let got = read(short, &stop).map(|(_, used)| used);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{short}: {got:?}"
+            );
+        }
+        stop.set();
+        let got = read(whole, &stop).map(|(_, used)| used);
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+    }
+
+    /// A comb of `teeth` bars 10 wide and 8 high along x, whose tops and far walls lean in by 5
+    /// degrees past x = 0, or go straight on; and the long top edge of each tooth's far wall.
+    fn comb(teeth: u32, leaning: bool) -> (Brep, Vec<crate::BlendAsk>) {
+        use scx_testkit::bodies::made;
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let low = if leaning {
+            5.0 * 0.087_488_663_525_924
+        } else {
+            0.0
+        };
+        let extruded = |at: Vec<[f64; 2]>, z: Vec3, span: [f64; 2]| {
+            let next = at.iter().cycle().skip(1);
+            let p = |q: &[f64; 2]| Point2::new(q[0], q[1]);
+            let outline = at.iter().zip(next).map(|(a, b)| Segment::line(p(a), p(b)));
+            let region = Region::new(outline.collect(), vec![], doc.resolution()).unwrap();
+            let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), z, Vec3::X).unwrap();
+            made::extrude(
+                &region,
+                &frame,
+                made::Span::new(mm(span[0]), mm(span[1])),
+                &doc,
+            )
+            .unwrap()
+            .body
+        };
+        let wide = 20.0 * f64::from(teeth);
+        let mut plan = vec![[-30.0, 0.0]];
+        for y in (0..teeth).map(|i| 20.0 * f64::from(i)) {
+            plan.extend([[5.0, y], [5.0, y + 10.0 - low]]);
+            if leaning {
+                plan.push([0.0, y + 10.0]);
+            }
+            plan.extend([[-20.0, y + 10.0], [-20.0, y + 20.0]]);
+        }
+        plan.push([-30.0, wide]);
+        let mut side = vec![[-40.0, 0.0], [5.0, 0.0], [5.0, 8.0 - low]];
+        if leaning {
+            side.push([0.0, 8.0]);
+        }
+        side.push([-40.0, 8.0]);
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = scx_boolean::boolean(
+            &extruded(plan, Vec3::Z, [-5.0, 20.0]),
+            &extruded(side, Vec3::Y * -1.0, [-wide - 5.0, 5.0]),
+            scx_boolean::BooleanOp::Intersect,
+            &mut cx,
+        )
+        .unwrap()
+        .body;
+        let asks = (0..teeth)
+            .map(|i| {
+                let at = Point3::new(-10.0, 20.0 * f64::from(i) + 10.0, 8.0);
+                let on = |e: &Edge| {
+                    let [a, b] = [e.start().point(), e.end().point()];
+                    let (ab, aq) = (b - a, at - a);
+                    ab.cross(aq).length() < 1e-9 && ab.dot(aq) > 0.0 && (a - b).dot(at - b) > 0.0
+                };
+                crate::BlendAsk {
+                    edges: body.edges().filter(|e| on(e)).map(Edge::id).collect(),
+                    size: crate::Size::Radius(mm(1.0)),
+                    section: scx_surface::blend::Section::Circle,
+                }
+            })
+            .collect::<Vec<_>>();
+        assert!(asks.iter().all(|a| a.edges.len() == 1), "one edge a tooth");
+        (body, asks)
+    }
+
+    /// The plan is read once for all the ends between two end faces and not at all where there is
+    /// none, so the work of a comb's bars grows as they do. A grant that ends before the work does,
+    /// and a stop, end the call with their own refusals.
+    #[test]
+    fn the_plan_is_read_once_for_the_ends_between_two_end_faces() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let route = CornerRoute::Unsupported {
+            event: crate::CornerEvent::End(crate::EndKind::OnEndFace),
+            row: "BL14h",
+        };
+        let work = |teeth: u32, leaning: bool, limit: u64, cx: &Cx<'_>| {
+            let (body, asks) = comb(teeth, leaning);
+            let tol = doc.resolution().approx();
+            let plan =
+                crate::plan(&body, &asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let (mut flats, mut picked) = (Flats::default(), None);
+            let mut budget = Budget::new(limit);
+            let mut between = 0;
+            for c in plan.corners() {
+                between += u32::from(between_flat_ends(
+                    &body,
+                    &plan,
+                    &asks,
+                    c,
+                    &mut picked,
+                    &mut flats,
+                    &mut budget,
+                    cx,
+                )?);
+            }
+            let routes = vec![((), route.clone()); plan.corners().len()];
+            let mut whole = Budget::new(limit);
+            corner_flats(&body, &plan, &asks, &routes, &mut whole, cx)?;
+            Ok::<_, InsertError>((between, picked.is_some(), budget.used(), whole.used()))
+        };
+        let all = u64::MAX;
+        let (between, read, used, _) = work(3, false, all, &cx).unwrap();
+        assert_eq!((between, read, used), (0, false, 0), "straight ends");
+        let [a, b, c] = [4, 8, 16].map(|n| {
+            let (between, read, used, whole) = work(n, true, all, &cx).unwrap();
+            assert_eq!((between, read), (n, true), "{n} teeth");
+            [used, whole]
+        });
+        for i in 0..2 {
+            assert_eq!(c[i] - b[i], 2 * (b[i] - a[i]), "{a:?} {b:?} {c:?}");
+        }
+        let used = work(2, true, all, &cx).unwrap().2;
+        for short in 0..used {
+            let got = work(2, true, short, &cx);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{short}: {got:?}"
+            );
+        }
+        stop.set();
+        let got = work(2, true, all, &cx);
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
     }
 
     /// The net of `rows`, each of the points and weights of a clamped Bezier in `v`.

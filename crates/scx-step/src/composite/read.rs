@@ -1,8 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! The read of the tables: first every table's chain, then what its entries are.
 
+mod no_splice;
 #[cfg(test)]
 mod tests;
+
+pub use no_splice::{AreaLocation, NoSpliceArea};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -13,7 +16,7 @@ use scx_p21::exchange::Exchange;
 use scx_p21::part42::geom::{P3, Surface};
 
 use super::graph::{
-    Categories, Graph, Property, Role, Usage, any_table, definition, items, plain, product_of,
+    Categories, Graph, Property, Role, Usage, any_composite, definition, items, plain, product_of,
     representation, role, text,
 };
 use super::orientation::{self, Guides, Orientation, item_name};
@@ -32,10 +35,10 @@ use crate::material::{self, Target};
 /// names none, as for [`read`](crate::read); without them the geometry in such a context is
 /// [`Composites::unread`].
 ///
-/// Nothing here fails, and a file with no table costs one walk of its instances.
+/// A file with neither tables nor no-splice areas costs one walk of its instances.
 #[must_use]
 pub fn read(ex: &Exchange, opts: &ReadOptions) -> Composites {
-    if !any_table(ex) {
+    if !any_composite(ex, true) {
         return Composites::default();
     }
     let graph = Graph::new(ex);
@@ -227,6 +230,7 @@ impl<'a> Reading<'a> {
             self.table(id, kind, chain);
         }
         self.pieces(&chained);
+        self.no_splice_areas();
     }
 
     /// What the walk took or said, with the tables and the shapes [`finish`](Self::finish) says.

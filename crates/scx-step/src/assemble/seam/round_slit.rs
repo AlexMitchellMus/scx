@@ -36,7 +36,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_base::union_find;
 use scx_brep::{EdgeId, VertexId};
+use scx_curve::CurveError;
 use scx_curve::arcs::Arcs;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::UnitVec3;
@@ -45,8 +47,11 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Sphere, Surface};
 
 use super::about::Perpendicular;
-use super::slit::slit_path;
-use super::{Assembler, Result, Seam, Work, closed_at_two_poles, poles, revolution, through_pole};
+use super::slit::{slit_path, slit_path_paid};
+use super::{
+    Assembler, BLOCK, Result, Seam, Steps, Work, closed_at_two_poles, poles, revolution,
+    spline_ends, through_pole,
+};
 use crate::import::{BuildError, Note, Waits};
 
 /// The most points along a face's slits tried for the upper pole (the pin's
@@ -56,6 +61,19 @@ const MAX_SLIT_POINTS: usize = 12;
 /// Where along each slit edge, as a share of its interval, the upper pole is tried, in the
 /// pin's order.
 const SLIT_SHARES: [f64; 3] = [0.5, 0.25, 0.75];
+
+/// What [`Assembler::seam_slit_outer`] read of a spline, for [`Assembler::inner_slits`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum SplineRead {
+    /// Its poles were not asked for, or the surface is no spline.
+    NotAsked,
+    /// It does not close at two poles.
+    Open,
+    /// It closes at these two poles, and no slit is shown to be its seam.
+    Closed([Point3; 2]),
+    /// Its seam was found: it is the face's outer bound now.
+    Seamed,
+}
 
 impl Assembler<'_> {
     /// Seam face `fi` (on `surface`, its loops `nat` about the natural normal, none winding
@@ -240,17 +258,19 @@ impl Assembler<'_> {
     /// ([`Note::SeamMarkLeft`]); on a sphere it is then an inner slit like any other
     /// ([`Self::inner_slits`]). So a slit still marked outer at loop 0 beside other loops is a
     /// verified seam, and the only slit kept. A spline closed at two poles has no axis to read an
-    /// angle about: [`Self::spline_seam_outer`].
-    pub(super) fn seam_slit_outer(&mut self, fi: usize, work: &mut Work<'_>) {
-        let Some(f) = self.faces.get(fi) else { return };
+    /// angle about: [`Self::spline_seam_outer`]. Returns what that read of a spline: on one the
+    /// mark alone does not say that the seam was found.
+    pub(super) fn seam_slit_outer(&mut self, fi: usize, work: &mut Work<'_>) -> Result<SplineRead> {
+        let Some(f) = self.faces.get(fi) else {
+            return Ok(SplineRead::NotAsked);
+        };
         if f.loops.len() < 2 {
-            return;
+            return Ok(SplineRead::NotAsked);
         }
         // The surface's two poles and the frame about its axis the seam's angle is read in.
         let surface = f.surface.clone();
         if let Surface::Nurbs(n) = &surface {
-            self.spline_seam_outer(fi, n, work);
-            return;
+            return self.spline_seam_outer(fi, n, work);
         }
         let ps = poles(&surface);
         let frame = match (&surface, revolution(&surface)) {
@@ -265,11 +285,11 @@ impl Assembler<'_> {
             _ => None,
         };
         let (Some(frame), [south, north]) = (frame, ps.as_slice()) else {
-            return;
+            return Ok(SplineRead::NotAsked);
         };
         let [south, north] = [south.point, north.point];
         if (south - north).length() <= self.allowance() {
-            return;
+            return Ok(SplineRead::NotAsked);
         }
         // The slits (by loop index, with their paths) and the other loops, in one pass.
         let mut slits: Vec<(usize, Vec<(EdgeId, Sense)>)> = Vec::new();
@@ -281,7 +301,7 @@ impl Assembler<'_> {
             }
         }
         if slits.is_empty() {
-            return;
+            return Ok(SplineRead::NotAsked);
         }
         let first_slit = slits.first().is_some_and(|(li, _)| *li == 0);
         let (marked, beside) = (f.marked && first_slit, !rest.is_empty());
@@ -318,7 +338,7 @@ impl Assembler<'_> {
             }
         }
         let Some(f) = self.faces.get_mut(fi) else {
-            return;
+            return Ok(SplineRead::NotAsked);
         };
         match seam {
             Some(k) => {
@@ -333,6 +353,7 @@ impl Assembler<'_> {
             }
             None => {}
         }
+        Ok(SplineRead::NotAsked)
     }
 
     /// [`Self::seam_slit_outer`] for the spline `n` of face `fi`, closed at two poles whichever
@@ -345,46 +366,91 @@ impl Assembler<'_> {
     /// round, and leaves a spline closed round `v` out: its seam is then dropped as a slit, and
     /// the face is what the rim cuts off (docs/12 `spline-seam-loop-round-v-read-as-slit`). Where
     /// no slit is shown to be the seam, the face is left as read, a slit marked outer included.
-    fn spline_seam_outer(&mut self, fi: usize, n: &NurbsSurface<3>, work: &mut Work<'_>) {
-        let Some(f) = self.faces.get(fi) else { return };
-        let slits: Vec<(usize, Vec<(EdgeId, Sense)>)> = f
-            .loops
-            .iter()
-            .enumerate()
-            .filter_map(|(li, l)| slit_path(l).map(|p| (li, p)))
-            .collect();
-        if slits.is_empty() {
-            return;
-        }
-        let round_v = n.period(ParamAxis::U).is_none() && n.period(ParamAxis::V).is_some();
-        let turned = round_v.then(|| Arc::new(n.swapped()));
-        let n = turned.as_deref().unwrap_or(n);
-        let surface = Surface::Nurbs(turned.clone().unwrap_or_else(|| Arc::new(n.clone())));
-        let [south, north] = poles(&surface)[..] else {
-            return;
+    ///
+    /// The uses of the loops are charged to the work's budget before they are looked at, and the net
+    /// before it is copied with its parameters exchanged, which is only for a slit that runs from
+    /// one pole to the other.
+    fn spline_seam_outer(
+        &mut self,
+        fi: usize,
+        n: &Arc<NurbsSurface<3>>,
+        work: &mut Work<'_>,
+    ) -> Result<SplineRead> {
+        let Some(f) = self.faces.get(fi) else {
+            return Ok(SplineRead::NotAsked);
         };
-        let ends = [south.point, north.point];
-        if (ends[0] - ends[1]).length() <= self.allowance() {
-            return;
+        let mut slits: Vec<(usize, Vec<(EdgeId, Sense)>)> = Vec::new();
+        // The other loops, whose uses are not read before a slit is asked against them.
+        let mut rims: Vec<&[(EdgeId, Sense)]> = Vec::new();
+        let mut steps = Steps::default();
+        for (li, l) in f.loops.iter().enumerate() {
+            steps.next(&mut |n| work.charge(n))?;
+            match slit_path_paid(l, &mut |n| work.charge(n))? {
+                Some(path) => slits.push((li, path)),
+                None if l.is_empty() => {}
+                None => rims.push(l),
+            }
         }
-        let seam = slits.iter().find(|(_, path)| {
-            self.runs_between(path, ends)
-                && self
-                    .column_of(path, &surface, n, work)
-                    .is_some_and(|_| self.keeps_clear(fi, path, ends, work))
-        });
-        let Some(&(seam, _)) = seam else { return };
+        if slits.is_empty() {
+            return Ok(SplineRead::NotAsked);
+        }
+        let net = n.points().points().len();
+        work.charge(net)?;
+        let Some(ends) = spline_ends(n) else {
+            return Ok(SplineRead::Open);
+        };
+        let none = Ok(SplineRead::Closed(ends));
+        if (ends[0] - ends[1]).length() <= self.allowance()
+            || !self.points_at(&f.points, ends, work)?
+        {
+            return none;
+        }
+        let mut through = Vec::new();
+        for slit in slits {
+            steps.next(&mut |n| work.charge(n))?;
+            if self.runs_between(&slit.1, ends) {
+                through.push(slit);
+            }
+        }
+        let slits = through;
+        if slits.is_empty() {
+            return none;
+        }
+        let round_v = n.period(ParamAxis::U).is_none();
+        let n = if round_v {
+            work.charge(net)?;
+            Arc::new(n.swapped())
+        } else {
+            Arc::clone(n)
+        };
+        let surface = Surface::Nurbs(Arc::clone(&n));
+        let mut seam = None;
+        for (li, path) in &slits {
+            // The net is read for the column at each slit.
+            work.charge(net)?;
+            let on_column = self.column_of(path, &surface, &n, work).is_some();
+            // A search that was ended says nothing of the slit.
+            work.charge(0)?;
+            if on_column && self.keeps_clear(&rims, path, work)? {
+                seam = Some(*li);
+                break;
+            }
+        }
+        let Some(seam) = seam else {
+            return none;
+        };
         let Some(f) = self.faces.get_mut(fi) else {
-            return;
+            return none;
         };
         let l = f.loops.remove(seam);
         f.loops.insert(0, l);
         f.marked = true;
-        if turned.is_some() {
+        if round_v {
             f.surface = surface;
             f.natural = !f.natural;
             f.given.clear();
         }
+        Ok(SplineRead::Seamed)
     }
 
     /// Whether `path` runs from one of the points `ends` to the other, within the allowance.
@@ -400,50 +466,71 @@ impl Assembler<'_> {
         (near(a, south) && near(b, north)) || (near(a, north) && near(b, south))
     }
 
-    /// Whether every loop of face `fi` that is no slit is proved farther than the allowance from
-    /// `path`, a cut from pole to pole ([`scx_curve::Curve::meetings`]): one that goes round
-    /// the poles crosses it. A `VERTEX_LOOP` at a pole crosses nothing. One anywhere else declines
-    /// the seam: how near `path` it is is not asked, and the face waits for that point anyway
-    /// ([`Waits::VertexLoop`]).
-    fn keeps_clear(
+    /// Whether each of `points` is at one of `poles`. A `VERTEX_LOOP` there crosses no seam. One
+    /// anywhere else declines it: how near it the point is is not asked, and the face waits for that
+    /// point anyway ([`Waits::VertexLoop`]). The points are charged to the work's budget block by block
+    /// before they are looked at.
+    fn points_at(
         &self,
-        fi: usize,
-        path: &[(EdgeId, Sense)],
+        points: &[VertexId],
         poles: [Point3; 2],
         work: &mut Work<'_>,
-    ) -> bool {
-        let Some(f) = self.faces.get(fi) else {
-            return false;
-        };
+    ) -> Result<bool> {
         let reach = self.allowance();
         let at_a_pole = |p: Point3| poles.iter().any(|q| (p - *q).length() <= reach);
-        if !f
-            .points
-            .iter()
-            .all(|&v| self.point_of(v).is_some_and(at_a_pole))
-        {
-            return false;
-        }
-        let rims = f.loops.iter().filter(|l| slit_path(l).is_none()).flatten();
-        for &(e, _) in rims {
-            for &(c, _) in path {
-                let (Some(x), Some(y)) = (self.edge_in(e), self.edge_in(c)) else {
-                    return false;
-                };
-                let met = x.curve.meetings(
-                    x.interval,
-                    &y.curve,
-                    y.interval,
-                    reach,
-                    work.budget,
-                    work.stop,
-                );
-                if !met.is_ok_and(|m| m.proved && m.meets.is_empty()) {
-                    return false;
+        for block in points.chunks(BLOCK) {
+            work.charge(block.len())?;
+            for &v in block {
+                #[cfg(test)]
+                work.walks(super::Walk::Points);
+                if !self.point_of(v).is_some_and(at_a_pole) {
+                    return Ok(false);
                 }
             }
         }
-        true
+        Ok(true)
+    }
+
+    /// Whether each edge of `rims`, the loops of a face that are no slits, is proved farther than
+    /// the allowance from `path`, a cut from pole to pole ([`scx_curve::Curve::meetings`]): a loop
+    /// that goes round the poles crosses it. Each edge is paid for before it is held against one of
+    /// `path`. A search that the budget or the stop ended is that error, and no answer.
+    fn keeps_clear(
+        &self,
+        rims: &[&[(EdgeId, Sense)]],
+        path: &[(EdgeId, Sense)],
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
+        let reach = self.allowance();
+        for rim in rims {
+            #[cfg(test)]
+            work.walks(super::Walk::Loops);
+            for &(e, _) in *rim {
+                #[cfg(test)]
+                work.walks(super::Walk::Rims);
+                for &(c, _) in path {
+                    work.charge(1)?;
+                    let (Some(x), Some(y)) = (self.edge_in(e), self.edge_in(c)) else {
+                        return Ok(false);
+                    };
+                    let met = x.curve.meetings(
+                        x.interval,
+                        &y.curve,
+                        y.interval,
+                        reach,
+                        work.budget,
+                        work.stop,
+                    );
+                    match met {
+                        Ok(m) if m.proved && m.meets.is_empty() => {}
+                        Err(CurveError::Exhausted(e)) => return Err(BuildError::Exhausted(e)),
+                        Err(CurveError::Stopped) => return Err(BuildError::Cancelled),
+                        Ok(_) | Err(_) => return Ok(false),
+                    }
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// The middle of the edge of `path` farthest from `frame`'s axis (the pin's `mark_seam_outer`
@@ -468,50 +555,143 @@ impl Assembler<'_> {
     /// outer at loop 0; on a sphere the verified seam, [`Self::seam_slit_outer`]),
     /// and whose every edge has exactly its two uses in the body, out and
     /// back along it (a use anywhere else, a rim of this face or a `VERTEX_LOOP`'s face
-    /// included, keeps it). A face of slits alone is left as it is, and so is a surface other
-    /// than a sphere closed at two poles, whichever parameter goes round, where a slit can be
-    /// the seam. The face's own loops are
+    /// included, keeps it). A face of slits alone is left as it is, and so is a revolution closed
+    /// at two poles, where a slit can be the seam. On a spline closed so, whichever parameter goes
+    /// round, a slit can be the seam only where it reaches both poles, alone or with others it
+    /// meets ([`Self::leave_possible_seams`]), and none can beside the seam
+    /// [`Self::seam_slit_outer`] found (`spline`), which bounds the face with or without a
+    /// rim. The face's own loops are
     /// looked at first; the body's uses are counted only where it has both a slit and a rim,
-    /// for its slits' edges alone, the count charged to the work's budget.
-    pub(super) fn inner_slits(&self, fi: usize, work: &mut Work<'_>) -> Result<Vec<usize>> {
+    /// for its slits' edges alone. All that is looked at is charged to the work's budget before, the
+    /// loops block by block.
+    pub(super) fn inner_slits(
+        &self,
+        fi: usize,
+        spline: SplineRead,
+        work: &mut Work<'_>,
+    ) -> Result<Vec<usize>> {
         let Some(f) = self.faces.get(fi) else {
             return Ok(Vec::new());
         };
         // Most faces have one loop, and no surface is asked for its poles.
         let sphere = matches!(f.surface, Surface::Sphere(_));
-        if f.loops.len() < 2 || (!sphere && closed_at_two_poles(&f.surface)) {
+        let net = match &f.surface {
+            Surface::Nurbs(n) => Some(n),
+            _ => None,
+        };
+        if f.loops.len() < 2 || (!sphere && net.is_none() && closed_at_two_poles(&f.surface)) {
             return Ok(Vec::new());
         }
         let mut slits: Vec<usize> = Vec::new();
-        let mut rim = false;
+        let mut rim = spline == SplineRead::Seamed;
+        let mut steps = Steps::default();
         for (li, l) in f.loops.iter().enumerate() {
-            if !self.encloses_nothing(l, sphere) {
-                rim |= !l.is_empty();
-            } else if li != 0 || !f.marked {
+            steps.next(&mut |n| work.charge(n))?;
+            if self.encloses_nothing(l, sphere, work)? {
                 slits.push(li);
+            } else {
+                rim |= !l.is_empty();
             }
         }
         if slits.is_empty() || !rim {
             return Ok(Vec::new());
         }
-        let mine: BTreeSet<EdgeId> = slits
-            .iter()
-            .filter_map(|&li| f.loops.get(li))
-            .flatten()
-            .map(|&(e, _)| e)
-            .collect();
-        let uses = self.uses_of(&mine, work)?;
-        let Some(f) = self.faces.get(fi) else {
-            return Ok(Vec::new());
+        let ends = match (spline, net) {
+            (SplineRead::Closed(ends), _) => Some(ends),
+            // Slits that branch alone: nothing asked for the poles before.
+            (SplineRead::NotAsked, Some(n)) => {
+                work.charge(n.points().points().len())?;
+                spline_ends(n)
+            }
+            _ => None,
         };
-        Ok(slits
-            .into_iter()
-            .filter(|&li| {
-                f.loops
-                    .get(li)
-                    .is_some_and(|l| l.iter().all(|(e, _)| uses.get(e) == Some(&2)))
-            })
-            .collect())
+        // A slit marked outer can be a piece of the seam as any other.
+        if let Some(ends) = ends {
+            self.leave_possible_seams(&f.loops, &mut slits, ends, work)?;
+        }
+        slits.retain(|&li| li != 0 || !f.marked);
+        if slits.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The slits' uses are paid for: the stop alone is looked at, here and once they are counted.
+        let mut mine: BTreeSet<EdgeId> = BTreeSet::new();
+        for &(e, _) in slits.iter().filter_map(|&li| f.loops.get(li)).flatten() {
+            steps.next(&mut |n| work.charge(n))?;
+            #[cfg(test)]
+            work.walks(super::Walk::Mine);
+            mine.insert(e);
+        }
+        let uses = self.uses_of(&mine, work)?;
+        let mut inner = Vec::new();
+        for li in slits {
+            let mut own = f.loops.get(li).is_some();
+            for (e, _) in f.loops.get(li).into_iter().flatten() {
+                steps.next(&mut |n| work.charge(n))?;
+                #[cfg(test)]
+                work.walks(super::Walk::Counted);
+                own = uses.get(e) == Some(&2);
+                if !own {
+                    break;
+                }
+            }
+            if own {
+                inner.push(li);
+            }
+        }
+        Ok(inner)
+    }
+
+    /// Takes from `slits` (indices in `loops`) each that could be the seam between `poles`: one
+    /// with a vertex at every pole, and the pieces that have so together, each sharing a vertex
+    /// off the poles with another. The uses are charged to the work's budget block by block, its
+    /// stop asked before each.
+    fn leave_possible_seams(
+        &self,
+        loops: &[Vec<(EdgeId, Sense)>],
+        slits: &mut Vec<usize>,
+        poles: [Point3; 2],
+        work: &mut Work<'_>,
+    ) -> Result<()> {
+        let reach = self.allowance();
+        let mut parent: Vec<usize> = (0..slits.len()).collect();
+        let mut met: BTreeMap<VertexId, usize> = BTreeMap::new();
+        let mut at_pole: Vec<(usize, usize)> = Vec::new();
+        for (k, &li) in slits.iter().enumerate() {
+            for block in loops.get(li).into_iter().flat_map(|l| l.chunks(BLOCK)) {
+                work.charge(block.len())?;
+                for &u in block {
+                    let Some(v) = self.start_of(u) else { continue };
+                    let Some(p) = self.point_of(v) else { continue };
+                    let near = poles.map(|q| (p - q).length() <= reach);
+                    at_pole.extend(
+                        (0..)
+                            .zip(near)
+                            .filter(|&(_, near)| near)
+                            .map(|(i, _)| (k, i)),
+                    );
+                    if near == [false; 2] {
+                        union_find::join(&mut parent, *met.entry(v).or_insert(k), k);
+                    }
+                }
+            }
+        }
+        // Paid for above, both walks.
+        let mut steps = Steps::default();
+        let mut reached: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for (k, i) in at_pole {
+            steps.next(&mut |n| work.charge(n))?;
+            reached.insert((union_find::root(&mut parent, k), i));
+        }
+        let mut kept = Vec::new();
+        for (k, &li) in slits.iter().enumerate() {
+            steps.next(&mut |n| work.charge(n))?;
+            let run = union_find::root(&mut parent, k);
+            if (0..2).any(|i| !reached.contains(&(run, i))) {
+                kept.push(li);
+            }
+        }
+        *slits = kept;
+        Ok(())
     }
 
     /// Whether loop `l` is a slit of no area. On a sphere, a loop out along edges and straight
@@ -519,28 +699,45 @@ impl Assembler<'_> {
     /// sphere's seam. On any other surface, a loop that walks edges branching like a tree out
     /// and back (the pin's `walks_a_tree`, #37222), a straight run among them: each edge once
     /// each way, one after another, with no way round among them. A closed edge out and back
-    /// (a torus's seam) is a way round.
-    fn encloses_nothing(&self, l: &[(EdgeId, Sense)], sphere: bool) -> bool {
+    /// (a torus's seam) is a way round. The uses are charged to the work's budget block by block
+    /// before they are looked at, its stop asked with each.
+    fn encloses_nothing(
+        &self,
+        l: &[(EdgeId, Sense)],
+        sphere: bool,
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
         if sphere {
-            return slit_path(l).is_some();
+            return Ok(slit_path_paid(l, &mut |n| work.charge(n))?.is_some());
         }
         let mut ways: BTreeMap<EdgeId, [usize; 2]> = BTreeMap::new();
-        for &(e, s) in l {
-            let [out, back] = ways.entry(e).or_default();
-            *(if s == Sense::Forward { out } else { back }) += 1;
+        for block in l.chunks(BLOCK) {
+            work.charge(block.len())?;
+            for &(e, s) in block {
+                let [out, back] = ways.entry(e).or_default();
+                let way = if s == Sense::Forward { out } else { back };
+                if *way > 0 {
+                    // Twice the same way: whatever follows, it is none.
+                    return Ok(false);
+                }
+                *way = 1;
+            }
         }
         if l.is_empty() || ways.values().any(|w| *w != [1, 1]) {
-            return false;
+            return Ok(false);
         }
         let mut met = BTreeSet::new();
-        for (&(e, s), &next) in l.iter().zip(l.iter().cycle().skip(1)) {
+        for (k, (&(e, s), &next)) in l.iter().zip(l.iter().cycle().skip(1)).enumerate() {
+            if k.is_multiple_of(BLOCK) {
+                work.charge(BLOCK.min(l.len() - k))?;
+            }
             match self.start_of(next) {
                 Some(v) if self.start_of((e, s.reversed())) == Some(v) => met.insert(v),
-                _ => return false,
+                _ => return Ok(false),
             };
         }
         // One connected walk: a tree has one vertex more than edges, a way round fewer.
-        met.len() == ways.len() + 1
+        Ok(met.len() == ways.len() + 1)
     }
 
     /// Leave the inner slits `inner` (loop indices, from [`Self::inner_slits`]) out of face
@@ -582,9 +779,18 @@ impl Assembler<'_> {
                 .sum(),
         )?;
         let mut uses: BTreeMap<EdgeId, usize> = BTreeMap::new();
-        for &(e, _) in self.faces.iter().flat_map(|f| f.loops.iter().flatten()) {
-            if of.contains(&e) {
-                *uses.entry(e).or_default() += 1;
+        for block in self
+            .faces
+            .iter()
+            .flat_map(|f| &f.loops)
+            .flat_map(|l| l.chunks(BLOCK))
+        {
+            // Paid for above: only the stop is asked.
+            work.charge(0)?;
+            for &(e, _) in block {
+                if of.contains(&e) {
+                    *uses.entry(e).or_default() += 1;
+                }
             }
         }
         Ok(uses)
@@ -702,18 +908,22 @@ impl Assembler<'_> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use scx_brep::Document;
     use scx_curve::{Circle, Curve};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent2d::Extent2d;
+    use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::{Sphere, Surface};
 
     use super::super::super::{Assembler, BoundSpec, EdgeSpec, FaceSpec, ShellSpec};
+    use super::super::{BLOCK, BuildError, Result, Walk, Work};
+    use super::{ParamAxis, SplineRead};
     use crate::import::Note;
     use crate::{ShellRole, SolidOrSheet, Uncertainty};
 
@@ -889,8 +1099,8 @@ mod tests {
             points,
         });
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut work = super::super::Work::new(&mut budget, &stop);
-        asm.seam_slit_outer(0, &mut work);
+        let mut work = Work::new(&mut budget, &stop);
+        asm.seam_slit_outer(0, &mut work).unwrap();
         let f = &asm.faces[0];
         f.marked && f.loops[0].first().is_some_and(|u| u.0 == seam)
     }
@@ -912,6 +1122,494 @@ mod tests {
             ] {
                 assert!(!takes_the_seam(round_v, p, false), "{round_v} {p:?}");
             }
+        }
+    }
+
+    /// The slits [`Assembler::inner_slits`] takes out of the face of
+    /// [`a_meridian_from_pole_to_pole_is_kept_whichever_parameter_goes_round`]'s whole sphere, by
+    /// loop index once the seam pass has looked for its seam: the rim first, then a slit for each
+    /// of `slits` along the meridian so many degrees round from x, between two heights in degrees.
+    /// Ends at one place are one vertex. With `marked`, the first slit is the outer bound and so
+    /// the first loop; with `shared`, another face runs its edge.
+    fn left_out(round_v: bool, slits: &[(i32, [i32; 2])], how: [bool; 2]) -> Vec<usize> {
+        left_out_within(round_v, slits, how, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    }
+
+    /// [`left_out`] within `budget` and until `stop`.
+    fn left_out_within(
+        round_v: bool,
+        slits: &[(i32, [i32; 2])],
+        how: [bool; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<usize>> {
+        let mut work = Work::new(budget, stop);
+        with_slits(round_v, 0, slits, how, |asm| classed(asm, &mut work))
+    }
+
+    /// The inner slits of face 0, as the seam pass asks for them.
+    fn classed(asm: &mut Assembler<'_>, work: &mut Work<'_>) -> Result<Vec<usize>> {
+        let spline = asm.seam_slit_outer(0, work)?;
+        asm.inner_slits(0, spline, work)
+    }
+
+    /// `run` on what holds the face of [`left_out`], its net with `more` knots each way.
+    fn with_slits<R>(
+        round_v: bool,
+        more: u32,
+        slits: &[(i32, [i32; 2])],
+        [marked, shared]: [bool; 2],
+        run: impl FnOnce(&mut Assembler<'_>) -> R,
+    ) -> R {
+        let (o, r) = (Point3::ORIGIN, Length::from_mm(5.0));
+        let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z];
+        let ball = Sphere::new(Frame::new(o, z, x).unwrap(), r, Sense::Forward).unwrap();
+        let all = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let mut net = Surface::Sphere(ball).to_nurbs(&all).unwrap();
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let (lo, hi) = net.knot_vector(axis).ends();
+            for k in 0..more {
+                // Off the knots there are, at quarters.
+                let at = (f64::from(k) + 0.37) / f64::from(more);
+                net = net.insert_knot(axis, lo + (hi - lo) * at, 1).unwrap();
+            }
+        }
+        let net = net.with_periods();
+        let net = Arc::new(if round_v { net.swapped() } else { net });
+        let doc = Document::default();
+        let mut asm = Assembler::new(
+            &doc,
+            SolidOrSheet::Sheet,
+            Uncertainty::Stated(1e-6),
+            crate::ProvedTo::Document,
+            vec![ShellSpec {
+                entity: 1,
+                role: ShellRole::Outer,
+                reversed: false,
+            }],
+            None,
+        );
+        let mut edge = |key: u64, at: Frame, r: f64, ends: [(u64, Point3); 2]| {
+            let [start, end] = ends.map(|(key, p)| asm.add_vertex(key, p).unwrap());
+            let k = Circle::new(at, Length::from_mm(r), Sense::Forward).unwrap();
+            let spec = EdgeSpec {
+                entity: key,
+                curve_entity: key + 1000,
+                curve: Curve::Circle(k),
+                start,
+                end,
+                same_sense: true,
+            };
+            asm.add_edge(spec, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+        };
+        let c = Vec3::new(-0.6, 0.0, 0.8);
+        let at = o + c * 4.8;
+        let rim = Frame::new(at, c, y).unwrap();
+        let mut loops = vec![vec![edge(10, rim, 1.4, [(11, at + y * 1.4); 2])]];
+        for (key, &(turn, ends)) in (20..).zip(slits) {
+            let (s, c) = fmath::sin_cos(f64::from(turn).to_radians());
+            let out = Vec3::new(c, s, 0.0);
+            let ends = ends.map(|t| match t {
+                -90 => (100, o - z * 5.0),
+                90 => (101, o + z * 5.0),
+                _ => {
+                    let (up, along) = fmath::sin_cos(f64::from(t).to_radians());
+                    let key = u64::try_from(1000 * turn + t + 500).unwrap();
+                    (key, o + out * (5.0 * along) + z * (5.0 * up))
+                }
+            });
+            let up = Frame::new(o, Vec3::new(s, -c, 0.0), out).unwrap();
+            let (e, s) = edge(key, up, 5.0, ends);
+            loops.push(vec![(e, s), (e, s.reversed())]);
+        }
+        let other = shared.then(|| loops[1].clone());
+        if marked {
+            loops.swap(0, 1);
+        }
+        for (entity, loops) in [(7, Some(loops)), (8, other.map(|l| vec![l]))] {
+            let Some(loops) = loops else { continue };
+            let bound = |(i, uses)| BoundSpec {
+                uses,
+                outer: marked && i == 0,
+                pcurves: Vec::new(),
+            };
+            asm.add_face(FaceSpec {
+                entity,
+                shell: 0,
+                surface: Surface::Nurbs(Arc::clone(&net)),
+                natural: !round_v,
+                bounds: (0..).zip(loops).map(bound).collect(),
+                points: Vec::new(),
+            });
+        }
+        run(&mut asm)
+    }
+
+    /// Every use and every net is paid for before it is looked at, and the stop is heard on the way,
+    /// through the seam pass itself: for a walk of 10,740 uses, each edge out and back, that is no slit
+    /// as it leaps from one meridian to the next; for the seam with 1,790 slits beside it; and for the
+    /// seam of a net of 100 more knots each way, closed round `v`, which is copied. A grant short of
+    /// what telling the slits takes ends in [`BuildError::Exhausted`], and a stop set at any look on the way in
+    /// [`BuildError::Cancelled`].
+    #[test]
+    fn slits_are_paid_for_before_they_are_told() {
+        let up = |turn: i32| (-90..89).map(move |t| (turn, [t, t + 1]));
+        let long: Vec<_> = (0..30).flat_map(|k| up(5 * k)).collect();
+        let seam = [(0, [-90, 90])];
+        let many: Vec<_> = (1..11).flat_map(|k| up(5 * k)).chain(seam).collect();
+        let few = [(0, [-90, 90]), (60, [-20, 30])];
+        for (what, round_v, more, slits, walk, least, gone) in [
+            ("late", false, 0, &long[..], true, 10_740, 0),
+            ("many", true, 0, &many, false, 2 * 2 * 1_790, 1_790),
+            ("dense", true, 100, &few, false, 2 * 100 * 100, 1),
+        ] {
+            let on_face = |run: &mut dyn FnMut(&mut Assembler<'_>)| {
+                with_slits(round_v, more, slits, [false; 2], |asm| {
+                    if walk {
+                        let loops = &mut asm.faces[0].loops;
+                        let out: Vec<_> = loops.drain(1..).map(|l| l[0]).collect();
+                        let back = out.iter().rev().map(|&(e, s)| (e, s.reversed()));
+                        loops.push(out.iter().copied().chain(back).collect());
+                    }
+                    run(asm);
+                });
+            };
+            let (mut paid, mut looks) = (0, 0);
+            on_face(&mut |asm| {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let mut work = Work::new(&mut budget, &stop);
+                assert_eq!(classed(asm, &mut work).unwrap().len(), gone, "{what}");
+                looks = work.looks.0;
+                paid = budget.used();
+            });
+            assert!(paid >= least && looks > 2, "{what}: {paid} {looks}");
+            for grant in [0, 1, paid / 2, paid - 1] {
+                on_face(&mut |asm| {
+                    let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                    let out = asm.seam_face(0, &mut Work::new(&mut budget, &stop));
+                    let ran_out = matches!(out, Err(BuildError::Exhausted(_)));
+                    assert!(ran_out, "{what} {grant} of {paid}: {out:?}");
+                });
+            }
+            for look in [1, 2, looks / 2, looks] {
+                on_face(&mut |asm| {
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let mut work = Work::new(&mut budget, &stop);
+                    work.looks.1 = Some(look);
+                    let out = asm.seam_face(0, &mut work);
+                    let heard = matches!(out, Err(BuildError::Cancelled));
+                    assert!(heard, "{what} look {look} of {looks}: {out:?}");
+                });
+            }
+        }
+    }
+
+    /// The stop is heard within a block of where it is set, in each walk that asks no more budget: the
+    /// slits' uses gathered, and asked for their count where every slit's edge is used elsewhere too,
+    /// so that none goes.
+    #[test]
+    fn a_stop_is_heard_in_the_last_walks_too() {
+        let slits: Vec<_> = (0..30)
+            .flat_map(|k| (-90..89).map(move |t| (5 * k, [t, t + 1])))
+            .collect();
+        let run = |stop_at: Option<(Walk, usize)>| {
+            with_slits(false, 0, &slits, [false, true], |asm| {
+                asm.faces[1].loops = asm.faces[0].loops[1..].to_vec();
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let mut work = Work::new(&mut budget, &stop);
+                work.walked.1 = stop_at;
+                (classed(asm, &mut work), work.walked.0)
+            })
+        };
+        let n = slits.len();
+        let all = BTreeMap::from([(Walk::Mine, 2 * n), (Walk::Counted, n)]);
+        assert_eq!(run(None), (Ok(Vec::new()), all));
+        for (walk, at) in [(Walk::Mine, 100), (Walk::Mine, 5_000), (Walk::Counted, 100)] {
+            let (out, walked) = run(Some((walk, at)));
+            assert_eq!(out, Err(BuildError::Cancelled), "{walk:?} {at}");
+            let here = walked[&walk];
+            assert!((at..=at + BLOCK).contains(&here), "{walk:?} {at}: {here}");
+            assert_eq!(walked.contains_key(&Walk::Counted), walk == Walk::Counted);
+        }
+    }
+
+    /// A rim of an odd number of uses is no slit by that alone. It is not read or copied before a slit
+    /// is paid for, nor where no slit goes from pole to pole; where one does, it is read then. The
+    /// `VERTEX_LOOP`s are paid for before they are looked at.
+    #[test]
+    fn a_long_rim_is_not_read_before_it_is_needed() {
+        const LONG: usize = 2 * BLOCK + 1;
+        let run = |slit: [i32; 2], points: usize, grant: u64| {
+            with_slits(false, 0, &[(0, slit)], [false; 2], |asm| {
+                let of = asm.faces[0].loops[0][0];
+                asm.faces[0].loops[0] = vec![of; LONG];
+                let pole = asm.start_of(asm.faces[0].loops[1][0]).unwrap();
+                asm.faces[0].points = vec![pole; points];
+                let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                let mut work = Work::new(&mut budget, &stop);
+                let out = asm.seam_slit_outer(0, &mut work);
+                let (looks, walked) = (work.looks.0, work.walked.0);
+                (out, looks, walked, budget.used())
+            })
+        };
+        let (out, looks, walked, _) = run([-90, 90], 0, 0);
+        assert!(matches!(out, Err(BuildError::Exhausted(_))), "{out:?}");
+        assert!(looks <= 2 && walked.is_empty(), "{looks} {walked:?}");
+        let (out, _, walked, _) = run([-90, 30], 0, 1 << 40);
+        assert!(matches!(out, Ok(SplineRead::Closed(_))), "{out:?}");
+        assert!(walked.is_empty(), "{walked:?}");
+        let (out, _, walked, _) = run([-90, 90], 0, 1 << 40);
+        assert_eq!(out, Ok(SplineRead::Seamed));
+        assert_eq!(
+            walked,
+            BTreeMap::from([(Walk::Rims, LONG), (Walk::Loops, 1)])
+        );
+
+        let (out, _, walked, paid) = run([-90, 30], LONG, 1 << 40);
+        assert!(matches!(out, Ok(SplineRead::Closed(_))), "{out:?}");
+        assert_eq!(walked, BTreeMap::from([(Walk::Points, LONG)]));
+        let (out, _, walked, _) = run([-90, 30], LONG, paid - 1);
+        assert!(matches!(out, Err(BuildError::Exhausted(_))), "{out:?}");
+        assert_eq!(walked, BTreeMap::from([(Walk::Points, 2 * BLOCK)]));
+    }
+
+    /// Each of many columns that a rim round the pole crosses is held against that rim alone, not
+    /// against the other columns, wherever the rim stands among them: twice as many cost twice as
+    /// much. A stop on the way, at the last of them too, ends it as one, and so does the budget's end:
+    /// neither is told as a face with no seam.
+    #[test]
+    fn a_column_is_held_against_the_rims_alone() {
+        let run = |n: usize, last: bool, stop_at: Option<usize>, grant: u64| {
+            let slits: Vec<_> = (0..60).map(|k| (5 * k, [-90, 90])).collect();
+            with_slits(false, 0, &slits, [false; 2], |asm| {
+                // The circle 45 degrees up.
+                let h = 5.0 * fmath::sin_cos(45.0_f64.to_radians()).0;
+                let at = Point3::ORIGIN + Vec3::Z * h;
+                let v = asm.add_vertex(9_000, at + Vec3::X * h).unwrap();
+                let round = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+                let round = Circle::new(round, Length::from_mm(h), Sense::Forward).unwrap();
+                let spec = EdgeSpec {
+                    entity: 9_001,
+                    curve_entity: 9_002,
+                    curve: Curve::Circle(round),
+                    start: v,
+                    end: v,
+                    same_sense: true,
+                };
+                let rim = asm
+                    .add_edge(spec, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap();
+                let loops = &mut asm.faces[0].loops;
+                let columns: Vec<_> = loops.drain(..).skip(1).collect();
+                loops.extend(columns.into_iter().cycle().take(n));
+                loops.insert(if last { n } else { 0 }, vec![rim]);
+                let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                let mut work = Work::new(&mut budget, &stop);
+                work.walked.1 = stop_at.map(|at| (Walk::Loops, at));
+                let out = asm.seam_slit_outer(0, &mut work);
+                let walked = work.walked.0;
+                (out, walked, budget.used())
+            })
+        };
+        for last in [false, true] {
+            let [one, two] = [40, 80].map(|n| {
+                let (out, walked, paid) = run(n, last, None, 1 << 40);
+                assert!(matches!(out, Ok(SplineRead::Closed(_))), "{out:?}");
+                let each = BTreeMap::from([(Walk::Loops, n), (Walk::Rims, n)]);
+                assert_eq!(walked, each, "rim last {last}");
+                paid
+            });
+            assert!(two <= 2 * one, "rim last {last}: {one} {two}");
+            for at in [1, 20, 40] {
+                let (out, walked, _) = run(40, last, Some(at), 1 << 40);
+                assert_eq!(out, Err(BuildError::Cancelled), "rim last {last}, {at}");
+                assert_eq!(walked[&Walk::Loops], at, "rim last {last}");
+            }
+            for grant in [one / 2, one - 1] {
+                let (out, ..) = run(40, last, None, grant);
+                assert!(matches!(out, Err(BuildError::Exhausted(_))), "{out:?}");
+            }
+        }
+    }
+
+    /// Slits that hang together in long chains are looked at once each: ten chains cost at most ten
+    /// times the work of one, whether each could be the seam (it stays) or ends short of a pole (it goes).
+    /// The budget's end and the stop are heard.
+    #[test]
+    fn a_long_chain_of_slits_costs_what_it_is_long() {
+        // From one pole up each of `n` meridians in steps of a degree to `last`.
+        let chains = |n: i32, last: i32| -> Vec<(i32, [i32; 2])> {
+            let up = |turn| (-90..last).map(move |t| (turn, [t, t + 1]));
+            (0..n).flat_map(|k| up(5 * k)).collect()
+        };
+        for (last, stays) in [(90, true), (89, false)] {
+            let [few, many] = [1, 10].map(|n| {
+                let slits = chains(n, last);
+                let mut budget = Budget::new(1 << 40);
+                let gone = left_out_within(false, &slits, [false; 2], &mut budget, &Stop::new());
+                let gone = gone.unwrap().len();
+                assert_eq!(gone, if stays { 0 } else { slits.len() });
+                budget.used()
+            });
+            assert!(few > 0 && many <= 10 * few, "{few} {many}");
+            let slits = chains(1, last);
+            let out = left_out_within(
+                false,
+                &slits,
+                [false; 2],
+                &mut Budget::new(100),
+                &Stop::new(),
+            );
+            assert!(matches!(out, Err(BuildError::Exhausted(_))), "{out:?}");
+            let stop = Stop::new();
+            stop.set();
+            let out = left_out_within(false, &slits, [false; 2], &mut Budget::unlimited(), &stop);
+            assert!(matches!(out, Err(BuildError::Cancelled)), "{out:?}");
+        }
+    }
+
+    /// Which slits go from a spline closed at two poles, beside a rim round a point at -x: one that
+    /// cannot be the seam, alone or with those it meets, and any beside the seam. One that runs
+    /// from pole to pole but crosses the rim stays, and so do two that meet and together run so,
+    /// and one whose edge another face runs too. A slit that meets another at a pole alone is not
+    /// joined to it.
+    #[test]
+    fn a_slit_goes_from_a_closed_spline_unless_it_could_be_the_seam() {
+        for round_v in [false, true] {
+            let plain = [false, false];
+            let pieces = &[(60, [-90, 10]), (60, [10, 90])][..];
+            for (what, slits, how, gone) in [
+                ("part of the way", &[(60, [-20, 30])][..], plain, &[1][..]),
+                ("up to a pole", &[(60, [10, 90])], plain, &[1]),
+                ("across the rim", &[(180, [-90, 90])], plain, &[]),
+                ("in two pieces", pieces, plain, &[]),
+                ("in two pieces, one marked", pieces, [true, false], &[]),
+                (
+                    "in four pieces, in no order",
+                    &[
+                        (60, [30, 70]),
+                        (60, [-90, -40]),
+                        (60, [70, 90]),
+                        (60, [-40, 30]),
+                    ],
+                    plain,
+                    &[],
+                ),
+                (
+                    "in three pieces, short of a pole",
+                    &[(60, [30, 70]), (60, [-90, -40]), (60, [-40, 30])],
+                    plain,
+                    &[1, 2, 3],
+                ),
+                (
+                    "two that meet the seam at its poles",
+                    &[(120, [-90, 5]), (60, [10, 90]), (0, [-90, 90])],
+                    plain,
+                    &[2, 3],
+                ),
+                (
+                    "in two apart",
+                    &[(60, [-90, 0]), (60, [10, 90])],
+                    plain,
+                    &[1, 2],
+                ),
+                (
+                    "met at a pole only",
+                    &[(60, [10, 90]), (180, [-90, 90])],
+                    plain,
+                    &[1],
+                ),
+                ("run elsewhere too", &[(60, [-20, 30])], [false, true], &[]),
+                // The seam is moved to the front.
+                (
+                    "beside the seam",
+                    &[(0, [-90, 90]), (60, [-20, 30])],
+                    plain,
+                    &[2],
+                ),
+            ] {
+                assert_eq!(left_out(round_v, slits, how), gone, "{what}, {round_v}");
+            }
+            // With neither a seam nor a rim every slit stays.
+            let short = [(60, [-90, 0]), (60, [10, 90])];
+            let stays = with_slits(round_v, 0, &short, plain, |asm| {
+                asm.faces[0].loops.remove(0);
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                classed(asm, &mut Work::new(&mut budget, &stop)).unwrap()
+            });
+            assert!(stays.is_empty(), "{round_v}: {stays:?}");
+        }
+    }
+    /// A spline closed both ways (a torus) has no pole a seam could end at: a slit goes from it as
+    /// from any surface, one along the line the spline starts at too, and a circle round the tube
+    /// run out and back, which can be a seam of it, stays.
+    #[test]
+    fn a_slit_goes_from_a_spline_closed_both_ways() {
+        let (o, [big, small]) = (Point3::ORIGIN, [10.0, 3.0].map(Length::from_mm));
+        let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z];
+        let ring = Frame::new(o, z, x).unwrap();
+        let ring = scx_surface::Torus::new(ring, big, small, Sense::Forward).unwrap();
+        let all = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let net = Surface::Torus(ring).to_nurbs(&all).unwrap().with_periods();
+        for net in [net.swapped(), net] {
+            let doc = Document::default();
+            let shell = ShellSpec {
+                entity: 1,
+                role: ShellRole::Outer,
+                reversed: false,
+            };
+            let (kind, zone) = (SolidOrSheet::Sheet, Uncertainty::Stated(1e-6));
+            let proved = crate::ProvedTo::Document;
+            let mut asm = Assembler::new(&doc, kind, zone, proved, vec![shell], None);
+            // Round the tube at x and at y from its outside up, by so many degrees.
+            let mut round = |key: u64, out: Vec3, degrees: f64| {
+                let tube = Frame::new(o + out * 10.0, out.cross(z), out).unwrap();
+                let (s, c) = fmath::sin_cos(degrees.to_radians());
+                let end = o + out * (10.0 + 3.0 * c) + z * (3.0 * s);
+                let start = asm.add_vertex(key, o + out * 13.0).unwrap();
+                let end = if degrees < 360.0 {
+                    asm.add_vertex(key + 1, end).unwrap()
+                } else {
+                    start
+                };
+                let spec = EdgeSpec {
+                    entity: key + 2,
+                    curve_entity: key + 3,
+                    curve: Curve::Circle(Circle::new(tube, small, Sense::Forward).unwrap()),
+                    start,
+                    end,
+                    same_sense: true,
+                };
+                asm.add_edge(spec, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+            };
+            let back = |(e, s): (super::EdgeId, Sense)| vec![(e, s), (e, s.reversed())];
+            let rim = vec![round(10, -x, 360.0)];
+            let bounds = [
+                rim,
+                back(round(20, x, 50.0)),
+                back(round(30, y, 360.0)),
+                back(round(40, -y, 90.0)),
+            ];
+            let bound = |uses| BoundSpec {
+                uses,
+                outer: false,
+                pcurves: Vec::new(),
+            };
+            asm.add_face(FaceSpec {
+                entity: 7,
+                shell: 0,
+                surface: Surface::Nurbs(Arc::new(net)),
+                natural: true,
+                bounds: bounds.into_iter().map(bound).collect(),
+                points: Vec::new(),
+            });
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut work = Work::new(&mut budget, &stop);
+            let read = asm.seam_slit_outer(0, &mut work).unwrap();
+            assert_eq!(read, SplineRead::Open);
+            assert_eq!(asm.inner_slits(0, read, &mut work).unwrap(), [1, 3]);
         }
     }
 }

@@ -476,7 +476,8 @@ fn is_outside(body: &Brep, face: FaceId) -> Result<bool, EmbossError> {
 }
 
 /// The angles a wall face spans about the axis, from one of its arcs about the axis: the
-/// angles of the arc's ends about the angle of its middle, seen from `radial`.
+/// angles of the arc's ends about the angle of its middle, seen from `radial`. `pay` is asked before each use is
+/// read, up to that arc.
 fn wall_angles(
     body: &Brep,
     face: FaceId,
@@ -484,15 +485,21 @@ fn wall_angles(
     axis: Vec3,
     radial: Vec3,
     tangent: Vec3,
-) -> Option<(f64, f64)> {
-    let f = body.face(face)?;
+    pay: &mut wrap::Pay<'_>,
+) -> Result<Option<(f64, f64)>, BodyqError> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
     let angle = |p: Point3| {
         let w = p - o;
         let w = w - axis * w.dot(axis);
         fmath::atan2(w.dot(tangent), w.dot(radial))
     };
     for u in f.uses() {
-        let e = body.edge(u.record().edge)?;
+        pay(1)?;
+        let Some(e) = body.edge(u.record().edge) else {
+            return Ok(None);
+        };
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             continue;
         };
@@ -511,21 +518,32 @@ fn wall_angles(
         let (lo, hi) = (wrap(angle(a)), wrap(angle(b)));
         // a whole turn from its seam: both ends at one angle
         if (lo - hi).abs() < 1e-9 {
-            return Some((mid - TAU / 2.0, mid + TAU / 2.0));
+            return Ok(Some((mid - TAU / 2.0, mid + TAU / 2.0)));
         }
-        return Some((lo.min(hi), lo.max(hi)));
+        return Ok(Some((lo.min(hi), lo.max(hi))));
     }
-    None
+    Ok(None)
 }
 
 /// The heights along the axis a face reaches, read at its edges' ends and middles.
-fn axial_bounds(body: &Brep, face: FaceId, o: Point3, axis: Vec3) -> Option<(f64, f64)> {
-    let f = body.face(face)?;
+/// `pay` is asked before each use is read.
+fn axial_bounds(
+    body: &Brep,
+    face: FaceId,
+    o: Point3,
+    axis: Vec3,
+    pay: &mut wrap::Pay<'_>,
+) -> Result<Option<(f64, f64)>, BodyqError> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
     let mut range: Option<(f64, f64)> = None;
     for u in f.uses() {
-        let e = body.edge(u.record().edge)?;
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
-            return None;
+        pay(1)?;
+        let Some(EdgeShape::Curve { curve, interval }) =
+            body.edge(u.record().edge).map(scx_brep::Edge::shape)
+        else {
+            return Ok(None);
         };
         for k in 0..=4 {
             let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 4.0;
@@ -533,7 +551,7 @@ fn axial_bounds(body: &Brep, face: FaceId, o: Point3, axis: Vec3) -> Option<(f64
             range = Some(range.map_or((h, h), |(l, u)| (l.min(h), u.max(h))));
         }
     }
-    range
+    Ok(range)
 }
 
 /// The raised or sunk caps of `emboss` joined to or cut from `body`: each profile is cut out

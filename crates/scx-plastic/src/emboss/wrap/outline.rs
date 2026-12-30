@@ -12,8 +12,10 @@
 use core::f64::consts::TAU;
 use std::collections::BTreeSet;
 
-use scx_bodyq::{Near, Wave, angle_about, circle_round_axis, ellipse_on_wall, line_along_axis};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
+use scx_bodyq::{
+    BodyqError, Near, Wave, angle_about, circle_round_axis, ellipse_on_wall, line_along_axis,
+};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, Loop};
 use scx_curve::Curve;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -22,7 +24,7 @@ use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Place, Region, Segment};
 
-use super::{Laid, Wall, segments};
+use super::{Laid, Pay, Wall, segments};
 
 /// The most edge uses a wall's boundary is read over (the pin's).
 const MAX_EDGES: usize = 4096;
@@ -73,6 +75,22 @@ impl WallEdge {
             Self::Wave { xa, xb, .. } => (xa, xb),
         };
         (a.min(b), a.max(b))
+    }
+
+    /// Whether a ray up from `p` crosses it.
+    fn over(&self, p: Vec2) -> bool {
+        let (lo, hi) = self.xs();
+        lo <= p.x && p.x < hi && self.height(p.x) > p.y
+    }
+
+    /// Whether it and `other` are the two uses of one line, a whole `turn` apart: the wall goes on across it.
+    fn is_seam_with(&self, other: &Self, turn: f64, tol: f64) -> bool {
+        let (&Self::Line(a, b), &Self::Line(c, d)) = (self, other) else {
+            return false;
+        };
+        let apart =
+            |p: Vec2, q: Vec2| ((p.x - q.x).abs() - turn).abs() <= tol && (p.y - q.y).abs() <= tol;
+        (apart(a, c) && apart(b, d)) || (apart(a, d) && apart(b, c))
     }
 
     fn shifted(&self, dx: f64) -> Self {
@@ -128,15 +146,7 @@ pub(super) struct WallLoop {
 impl WallLoop {
     /// Whether `p` is inside: a ray up from it crosses an odd number of edges.
     fn contains(&self, p: Vec2) -> bool {
-        self.edges
-            .iter()
-            .filter(|e| {
-                let (lo, hi) = e.xs();
-                lo <= p.x && p.x < hi && e.height(p.x) > p.y
-            })
-            .count()
-            % 2
-            == 1
+        self.edges.iter().filter(|e| e.over(p)).count() % 2 == 1
     }
 }
 
@@ -268,8 +278,92 @@ fn on_face(loops: &[WallLoop], p: Vec2) -> bool {
     loops.first().is_some_and(|o| o.contains(p)) && !loops.iter().skip(1).any(|h| h.contains(p))
 }
 
+/// The edges of an outline, as the work of one walk over it.
+fn count(loops: &[WallLoop]) -> u64 {
+    loops.iter().map(|l| l.edges.len() as u64).sum()
+}
+
+/// Where a pick is to a wall's face.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Held {
+    /// On the face.
+    Face,
+    /// In a window of it.
+    Window,
+    /// Outside its outer loop, or on its very ends.
+    Off,
+    /// Not known: the face's outline is not read.
+    Unread,
+}
+
+/// Where the point `at` of the wall `w` is to its face of the outline `loops`, on whichever turn that is. One that
+/// is not clear of the outer loop by `tol` is off it: within `tol` of its least or greatest height, or with a part
+/// of one of its edges within `tol` of the point both along and up, a corner included whichever way it points. A
+/// seam of a wall that runs all the way round is no end of it.
+///
+/// # Errors
+///
+/// `pay`'s, asked before each edge is read.
+// perf: a unit an edge for the box, one for each edge of the outer loop on the turns it comes to the point on, no edge
+// being longer than a turn, and one an edge for the loops within; an edge beside the point is looked for once more
+pub(super) fn held(
+    loops: &[WallLoop],
+    w: &Wall,
+    at: Point3,
+    tol: f64,
+    pay: &mut Pay<'_>,
+) -> Result<Held, BodyqError> {
+    let Some(outer) = loops.first() else {
+        return Ok(Held::Off);
+    };
+    let turn = TAU * w.r;
+    let p = Vec2::new(angle(w, at) * w.r, (at - w.o).dot(w.axis));
+    pay(count(loops))?;
+    let (_, (low, high)) = extent(loops);
+    if p.y <= low + tol || p.y >= high - tol {
+        return Ok(Held::Off);
+    }
+    // the turns on which an edge is over the point, once for each such edge, and the edges beside it
+    let (mut over, mut beside) = (Vec::new(), Vec::new());
+    for e in &outer.edges {
+        pay(1)?;
+        let (mut k, to) = turns((p.x, p.x), e.xs(), tol, turn);
+        while k <= to {
+            let there = Vec2::new(p.x - k * turn, p.y);
+            if e.over(there) {
+                over.push(k);
+            }
+            let point = Shade {
+                mid: there,
+                half: Vec2::new(0.0, 0.0),
+            };
+            if point.beside(e, tol) {
+                beside.push(e);
+            }
+            k += 1.0;
+        }
+    }
+    over.sort_by(f64::total_cmp);
+    let inside = over.chunk_by(|a, b| a == b).find(|on| on.len() % 2 == 1);
+    let Some(k) = inside.and_then(|on| on.first()) else {
+        return Ok(Held::Off);
+    };
+    for e in beside {
+        pay(outer.edges.len() as u64)?;
+        if !outer.edges.iter().any(|f| e.is_seam_with(f, turn, tol)) {
+            return Ok(Held::Off);
+        }
+    }
+    pay(count(loops))?;
+    Ok(if on_face(loops, Vec2::new(p.x - k * turn, p.y)) {
+        Held::Face
+    } else {
+        Held::Window
+    })
+}
+
 /// The angle of `p` about the wall's axis, from its line of contact towards `round`.
-fn angle(w: &Wall, p: Point3) -> f64 {
+pub(super) fn angle(w: &Wall, p: Point3) -> f64 {
     angle_about(p, w.o, w.axis, w.radial, w.round)
 }
 
@@ -284,112 +378,140 @@ fn wrapped(d: f64) -> f64 {
 /// read) for an edge that is neither along the axis, round it, nor a plane's cut across it,
 /// a pole, an ellipse whose cosine misses its own ends, or a boundary that winds round the
 /// axis (no seam).
-pub(super) fn read(body: &Brep, face: FaceId, w: &Wall, near: &Near) -> Option<Vec<WallLoop>> {
-    let f = body.face(face)?;
-    let r = Length::from_mm(w.r);
-    let tol = near.coincidence().mm();
+///
+/// # Errors
+///
+/// `pay`'s, asked before each edge use is read: a wall whose reading was cut short is not one of no shape.
+// perf: a unit a use, which reads an edge at 17 points
+pub(super) fn read(
+    body: &Brep,
+    face: FaceId,
+    w: &Wall,
+    near: &Near,
+    pay: &mut Pay<'_>,
+) -> Result<Option<Vec<WallLoop>>, BodyqError> {
+    let Some(f) = body.face(face) else {
+        return Ok(None);
+    };
     let mut out = Vec::new();
     for lp in f.loops() {
-        if lp.len() > MAX_EDGES {
-            return None;
-        }
-        let mut points: Vec<Vec2> = Vec::new();
-        let mut waves: Vec<Option<Wave>> = Vec::new();
-        let mut running: Option<f64> = None;
-        let mut first = None;
-        for u in lp.uses() {
-            let e = u.edge();
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                return None;
-            };
-            let (pa, pb) = (u.start().point(), u.end().point());
-            let at = angle(w, pa);
-            let start = running.map_or(at, |t| t + wrapped(at - t));
-            let mut wave = None;
-            let sweep = match curve {
-                Curve::Line(_) => {
-                    if !line_along_axis(pa, pb, w.axis, near).ok()? {
-                        return None;
-                    }
-                    0.0
-                }
-                Curve::Circle(_) | Curve::Ellipse(_) => {
-                    match curve {
-                        Curve::Circle(c) => {
-                            if !circle_round_axis(c, w.o, w.axis, r, near) {
-                                return None;
-                            }
-                        }
-                        Curve::Ellipse(el) => {
-                            wave = Some(ellipse_on_wall(
-                                el, w.o, w.axis, w.radial, w.round, r, near,
-                            )?);
-                        }
-                        _ => {}
-                    }
-                    let (t0, t1) = (interval.min(), interval.max());
-                    let mut sum = 0.0;
-                    let mut prev = angle(w, curve.point(t0));
-                    for k in 1..=SWEEP_STEPS {
-                        let t = t0 + (t1 - t0) * f64::from(k) / f64::from(SWEEP_STEPS);
-                        let a = angle(w, curve.point(t));
-                        sum += wrapped(a - prev);
-                        prev = a;
-                    }
-                    match u.sense() {
-                        Sense::Forward => sum,
-                        Sense::Reversed => -sum,
-                    }
-                }
-                _ => return None,
-            };
-            first.get_or_insert(start);
-            points.push(Vec2::new(start * w.r, (pa - w.o).dot(w.axis)));
-            waves.push(wave);
-            running = Some(start + sweep);
-        }
-        let (Some(f0), Some(end)) = (first, running) else {
-            return None;
+        let Some(lp) = read_loop(lp, w, near, pay)? else {
+            return Ok(None);
         };
-        // a loop that winds round the axis has no seam to unroll at
-        if ((end - f0) * w.r).abs() > tol {
-            return None;
-        }
-        let n = points.len();
-        let mut edges = Vec::new();
-        for i in 0..n {
-            let (Some(&a), Some(&c)) = (points.get(i), points.get((i + 1) % n)) else {
-                continue;
-            };
-            match waves.get(i).copied().flatten() {
-                Some(wave) => {
-                    let edge = WallEdge::Wave {
-                        xa: a.x,
-                        xb: c.x,
-                        wave,
-                    };
-                    // the cosine runs through both ends of its edge, or it is not this edge's
-                    let miss = (edge.height(a.x) - a.y)
-                        .abs()
-                        .max((edge.height(c.x) - c.y).abs());
-                    if miss > tol {
-                        return None;
-                    }
-                    if c.x != a.x {
-                        edges.push(edge);
-                    }
-                }
-                None if a != c => edges.push(WallEdge::Line(a, c)),
-                None => {}
-            }
-        }
-        if edges.len() < 3 {
-            return None;
-        }
-        out.push(WallLoop { edges });
+        out.push(lp);
     }
     on_one_turn(&mut out, TAU * w.r);
-    Some(out)
+    Ok(Some(out))
+}
+
+/// One loop of [`read`].
+fn read_loop(
+    lp: Loop<'_>,
+    w: &Wall,
+    near: &Near,
+    pay: &mut Pay<'_>,
+) -> Result<Option<WallLoop>, BodyqError> {
+    let r = Length::from_mm(w.r);
+    let tol = near.coincidence().mm();
+    if lp.len() > MAX_EDGES {
+        return Ok(None);
+    }
+    let mut points: Vec<Vec2> = Vec::new();
+    let mut waves: Vec<Option<Wave>> = Vec::new();
+    let mut running: Option<f64> = None;
+    let mut first = None;
+    for u in lp.uses() {
+        pay(1)?;
+        let e = u.edge();
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Ok(None);
+        };
+        let (pa, pb) = (u.start().point(), u.end().point());
+        let at = angle(w, pa);
+        let start = running.map_or(at, |t| t + wrapped(at - t));
+        let mut wave = None;
+        let sweep = match curve {
+            Curve::Line(_) => {
+                if !line_along_axis(pa, pb, w.axis, near).unwrap_or(false) {
+                    return Ok(None);
+                }
+                0.0
+            }
+            Curve::Circle(_) | Curve::Ellipse(_) => {
+                match curve {
+                    Curve::Circle(c) => {
+                        if !circle_round_axis(c, w.o, w.axis, r, near) {
+                            return Ok(None);
+                        }
+                    }
+                    Curve::Ellipse(el) => {
+                        wave = ellipse_on_wall(el, w.o, w.axis, w.radial, w.round, r, near);
+                        if wave.is_none() {
+                            return Ok(None);
+                        }
+                    }
+                    _ => {}
+                }
+                let (t0, t1) = (interval.min(), interval.max());
+                let mut sum = 0.0;
+                let mut prev = angle(w, curve.point(t0));
+                for k in 1..=SWEEP_STEPS {
+                    let t = t0 + (t1 - t0) * f64::from(k) / f64::from(SWEEP_STEPS);
+                    let a = angle(w, curve.point(t));
+                    sum += wrapped(a - prev);
+                    prev = a;
+                }
+                match u.sense() {
+                    Sense::Forward => sum,
+                    Sense::Reversed => -sum,
+                }
+            }
+            _ => return Ok(None),
+        };
+        first.get_or_insert(start);
+        points.push(Vec2::new(start * w.r, (pa - w.o).dot(w.axis)));
+        waves.push(wave);
+        running = Some(start + sweep);
+    }
+    let (Some(f0), Some(end)) = (first, running) else {
+        return Ok(None);
+    };
+    // a loop that winds round the axis has no seam to unroll at
+    if ((end - f0) * w.r).abs() > tol {
+        return Ok(None);
+    }
+    let n = points.len();
+    let mut edges = Vec::new();
+    for i in 0..n {
+        let (Some(&a), Some(&c)) = (points.get(i), points.get((i + 1) % n)) else {
+            continue;
+        };
+        match waves.get(i).copied().flatten() {
+            Some(wave) => {
+                let edge = WallEdge::Wave {
+                    xa: a.x,
+                    xb: c.x,
+                    wave,
+                };
+                // the cosine runs through both ends of its edge, or it is not this edge's
+                let miss = (edge.height(a.x) - a.y)
+                    .abs()
+                    .max((edge.height(c.x) - c.y).abs());
+                if miss > tol {
+                    return Ok(None);
+                }
+                if c.x != a.x {
+                    edges.push(edge);
+                }
+            }
+            None if a != c => edges.push(WallEdge::Line(a, c)),
+            None => {}
+        }
+    }
+    if edges.len() < 3 {
+        return Ok(None);
+    }
+    Ok(Some(WallLoop { edges }))
 }
 
 /// Each loop's angle starts within half a turn of the line of contact, so a hole can be read on another
@@ -433,7 +555,21 @@ pub(super) enum Lies {
 
 /// How `region`, laid by `laid`, lies to the face of the outline `loops` on a wall of radius `r`. The wall
 /// repeats every `tau r`, and each turn of it that comes to the region's box is looked at.
-pub(super) fn lies(loops: &[WallLoop], region: &Region, laid: &Laid, tol: f64, r: f64) -> Lies {
+///
+/// # Errors
+///
+/// `pay`'s: how a region whose test was cut short lies is not one of the answers.
+// perf: a unit an edge and a segment for the boxes, then on each turn one for each pair of the two and
+// for each halving of one
+pub(super) fn lies(
+    loops: &[WallLoop],
+    region: &Region,
+    laid: &Laid,
+    tol: f64,
+    r: f64,
+    pay: &mut Pay<'_>,
+) -> Result<Lies, BodyqError> {
+    pay(count(loops) + region.outer().segments().len() as u64)?;
     let (face, own) = (extent(loops), [0, 1].map(|w| laid.region_extent(region, w)));
     let [across, up] = own;
     // The laying keeps lengths, so no number it adds up is past this.
@@ -444,10 +580,10 @@ pub(super) fn lies(loops: &[WallLoop], region: &Region, laid: &Laid, tol: f64, r
         + laid.at.length();
     // `far` is not finite for a curve with no box.
     if !far.is_finite() || ROUNDINGS * f64::EPSILON * far > tol {
-        return Lies::Unknown;
+        return Ok(Lies::Unknown);
     }
     if up.0 > face.1.1 + tol || up.1 < face.1.0 - tol {
-        return Lies::Off;
+        return Ok(Lies::Off);
     }
     let turn = TAU * r;
     let (from, to) = turns(across, face.0, tol, turn);
@@ -455,18 +591,18 @@ pub(super) fn lies(loops: &[WallLoop], region: &Region, laid: &Laid, tol: f64, r
     for k in 0..=MAX_TURNS {
         let k = from + f64::from(k);
         if k > to {
-            return if known { Lies::Off } else { Lies::Unknown };
+            return Ok(if known { Lies::Off } else { Lies::Unknown });
         }
         let there = laid.moved(-k * turn);
-        match on_turn(loops, region, &there, tol) {
+        match on_turn(loops, region, &there, tol, pay)? {
             // No two turns of the face overlap, so a profile inside one is clear of the rest.
-            Some(Lies::On { round, .. }) => return Lies::On { turn: k, round },
-            Some(Lies::Crosses) => return Lies::Crosses,
+            Some(Lies::On { round, .. }) => return Ok(Lies::On { turn: k, round }),
+            Some(Lies::Crosses) => return Ok(Lies::Crosses),
             Some(_) => {}
             None => known = false,
         }
     }
-    Lies::Unknown
+    Ok(Lies::Unknown)
 }
 
 /// The first and the last whole turn, `turn` long, that can bring `region` within `tol` of `face`, both
@@ -480,39 +616,53 @@ fn turns(region: (f64, f64), face: (f64, f64), tol: f64, turn: f64) -> (f64, f64
 
 /// [`lies`] on the one turn `laid` lays the region on, [`Lies::On`] with a turn of nought; `None` where it is
 /// not known.
-fn on_turn(loops: &[WallLoop], region: &Region, laid: &Laid, tol: f64) -> Option<Lies> {
+fn on_turn(
+    loops: &[WallLoop],
+    region: &Region,
+    laid: &Laid,
+    tol: f64,
+    pay: &mut Pay<'_>,
+) -> Result<Option<Lies>, BodyqError> {
     let mut clear = true;
     for s in segments(region) {
-        match crosses(loops, s, laid, tol) {
-            Some(true) => return Some(Lies::Crosses),
+        match crosses(loops, s, laid, tol, pay)? {
+            Some(true) => return Ok(Some(Lies::Crosses)),
             Some(false) => {}
             None => clear = false,
         }
     }
     if !clear {
-        return None;
+        return Ok(None);
     }
     // Clear of every edge, its boundary is on the face or off it as a whole, and each loop of the face is
     // inside it or outside it as a whole.
-    let first = region.outer().segments().first()?;
+    let Some(first) = region.outer().segments().first() else {
+        return Ok(None);
+    };
+    pay(count(loops))?;
     let on = on_face(loops, laid.point(first.start()));
     let mut round = Vec::new();
     let mut known = true;
+    let around = segments(region).count() as u64;
     for (i, l) in loops.iter().enumerate() {
-        match region.classify(laid.back(l.edges.first()?.start())) {
+        let Some(edge) = l.edges.first() else {
+            return Ok(None);
+        };
+        pay(around)?;
+        match region.classify(laid.back(edge.start())) {
             Ok(Place::Outside) => {}
             Ok(Place::Inside) => round.push(i),
             _ => known = false,
         }
     }
-    if on {
+    Ok(if on {
         known.then_some(Lies::On { turn: 0.0, round })
     } else if round.is_empty() {
         known.then_some(Lies::Off)
     } else {
         // It is drawn round the face, or some of it.
         Some(Lies::Crosses)
-    }
+    })
 }
 
 /// The outline's box: its arc length and height extents.
@@ -583,29 +733,43 @@ impl Piece<'_> {
 
 /// Whether the piece crosses `edge` or comes within `tol` of it: both boxes halved, the
 /// larger first, until they part or are both within `tol`; out of `budget` halvings it is
-/// taken to meet.
-fn meets(edge: WallEdge, piece: Piece<'_>, laid: &Laid, tol: f64, budget: &mut usize) -> bool {
+/// taken to meet. `pay` is asked before each pair of boxes is compared.
+fn meets(
+    edge: WallEdge,
+    piece: Piece<'_>,
+    laid: &Laid,
+    tol: f64,
+    budget: &mut usize,
+    pay: &mut Pay<'_>,
+) -> Result<bool, BodyqError> {
+    pay(1)?;
     let ((sl, sh), (el, eh)) = (piece.bounds(laid), edge.bounds());
     if sl.x > eh.x + tol || el.x > sh.x + tol || sl.y > eh.y + tol || el.y > sh.y + tol {
-        return false;
+        return Ok(false);
     }
     let (ss, es) = ((sh - sl).length(), (eh - el).length());
     if (ss <= tol && es <= tol) || *budget == 0 {
-        return true;
+        return Ok(true);
     }
     *budget -= 1;
     if ss >= es {
         let (a, b) = piece.halves();
-        meets(edge, a, laid, tol, budget) || meets(edge, b, laid, tol, budget)
+        Ok(meets(edge, a, laid, tol, budget, pay)? || meets(edge, b, laid, tol, budget, pay)?)
     } else {
         let (a, b) = edge.halves();
-        meets(a, piece, laid, tol, budget) || meets(b, piece, laid, tol, budget)
+        Ok(meets(a, piece, laid, tol, budget, pay)? || meets(b, piece, laid, tol, budget, pay)?)
     }
 }
 
 /// Whether profile segment `seg` comes within `tol` of an edge of the face; `None` where the halvings ran
 /// out before that was known of one, and it comes to no other.
-fn crosses(loops: &[WallLoop], seg: &Segment, laid: &Laid, tol: f64) -> Option<bool> {
+fn crosses(
+    loops: &[WallLoop],
+    seg: &Segment,
+    laid: &Laid,
+    tol: f64,
+    pay: &mut Pay<'_>,
+) -> Result<Option<bool>, BodyqError> {
     let whole = Piece {
         seg,
         s0: 0.0,
@@ -614,14 +778,14 @@ fn crosses(loops: &[WallLoop], seg: &Segment, laid: &Laid, tol: f64) -> Option<b
     let mut known = Some(false);
     for &e in loops.iter().flat_map(|l| &l.edges) {
         let mut budget = MEET_HALVINGS;
-        if meets(e, whole, laid, tol, &mut budget) {
+        if meets(e, whole, laid, tol, &mut budget, pay)? {
             if budget > 0 {
-                return Some(true);
+                return Ok(Some(true));
             }
             known = None;
         }
     }
-    known
+    Ok(known)
 }
 
 #[cfg(test)]
@@ -636,6 +800,11 @@ mod tests {
     use scx_testkit::bodies::made;
 
     const TOL: f64 = 1e-5;
+
+    fn lies(loops: &[WallLoop], region: &Region, laid: &Laid, tol: f64, r: f64) -> Lies {
+        super::lies(loops, region, laid, tol, r, &mut |_| Ok(())).unwrap()
+    }
+
     const R: f64 = 10.0;
     const BADGE: [(f64, f64); 4] = [(-2.0, 5.0), (2.0, 5.0), (2.0, 10.0), (-2.0, 10.0)];
 
@@ -648,6 +817,158 @@ mod tests {
             Document::default().resolution(),
         )
         .unwrap()
+    }
+
+    /// A band that climbs round the wall 300 times, a step up at each turn.
+    fn climbing() -> ([WallLoop; 1], Wall) {
+        let turn = TAU * R;
+        let step = |k: i32, up: f64| {
+            [0.0, 1.0].map(|j| Vec2::new(turn * (f64::from(k) + j), f64::from(k) + up))
+        };
+        let below = (0..300).flat_map(|k| step(k, 0.0));
+        let above = (0..300).rev().flat_map(|k| step(k, 0.5).into_iter().rev());
+        let at: Vec<Vec2> = below.chain(above).collect();
+        let ends = at.iter().zip(at.iter().cycle().skip(1));
+        let edges = ends.map(|(a, b)| WallEdge::Line(*a, *b)).collect();
+        let loops = [WallLoop { edges }];
+        let w = Wall {
+            face: FaceId::from_raw(0),
+            o: Point3::new(0.0, 0.0, 0.0),
+            axis: Vec3::new(0.0, 0.0, 1.0),
+            r: R,
+            outside: true,
+            radial: Vec3::new(1.0, 0.0, 0.0),
+            round: Vec3::new(0.0, 1.0, 0.0),
+            angles: (-TAU, TAU),
+        };
+        (loops, w)
+    }
+
+    /// Whether `p` is on the face or in a window of it.
+    fn within_outer(loops: &[WallLoop], w: &Wall, p: Point3) -> bool {
+        let held = held(loops, w, p, TOL, &mut |_| Ok(())).unwrap();
+        matches!(held, Held::Face | Held::Window)
+    }
+
+    /// A point is found inside an outline on whichever turn it is there: a band that climbs round
+    /// the wall 300 times, a step up at each turn.
+    #[test]
+    fn a_point_is_looked_for_on_every_turn_of_an_outline() {
+        let (loops, w) = climbing();
+        for k in [0, 1, 128, 255, 256, 257, 299] {
+            for (up, on) in [(0.25, true), (0.75, false)] {
+                let p = Point3::new(-R, 0.0, f64::from(k) + up);
+                assert_eq!(within_outer(&loops, &w, p), on, "{k} and {up} up");
+            }
+        }
+    }
+
+    /// Each edge of a long climb is paid for before it is looked at, with a look at the stop: a short grant
+    /// and a stop part of the way end the search at the next edge, and are no point off the wall. Whichever turn
+    /// the point is on, the price is that of the edges.
+    #[test]
+    fn every_turn_of_a_climb_is_paid_for() {
+        use scx_num::budget::{Budget, Stop};
+        let (loops, w) = climbing();
+        let edges = count(&loops);
+        let ask = |k: i32, limit: u64, after: usize| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut asked = 0;
+            let mut pay = super::super::paying(&mut budget, &stop);
+            let p = Point3::new(-R, 0.0, f64::from(k) + 0.25);
+            let got = held(&loops, &w, p, TOL, &mut |units| {
+                asked += 1;
+                pay(units)?;
+                if asked == after {
+                    stop.set();
+                }
+                Ok(())
+            });
+            drop(pay);
+            (got, budget.used(), asked)
+        };
+        let (near, first, _) = ask(299, u64::MAX, usize::MAX);
+        let (far, whole, asked) = ask(0, u64::MAX, usize::MAX);
+        assert_eq!((near, far), (Ok(Held::Face), Ok(Held::Face)));
+        assert_eq!((first, whole), (3 * edges, 3 * edges));
+        for limit in [0, edges, whole / 2, whole - 1] {
+            let (got, used, _) = ask(0, limit, usize::MAX);
+            assert_eq!(got, Err(BodyqError::Exhausted { limit }));
+            assert!(used <= limit + edges, "{limit}: {used}");
+        }
+        assert_eq!(ask(0, whole, usize::MAX).0, Ok(Held::Face));
+        for after in [1, 2, asked / 2, asked - 1] {
+            let (got, _, n) = ask(0, u64::MAX, after);
+            assert_eq!((got, n), (Err(BodyqError::Cancelled), after + 1));
+        }
+    }
+
+    /// A point beside the tip of a notch is not clear of the outline, whichever way the tip points; one twice the
+    /// tolerance off it is. Beside the seam of a band all the way round a point is on the face, but not at the
+    /// foot of a notch there.
+    #[test]
+    fn a_point_beside_a_corner_is_off_the_face() {
+        let turn = TAU * R;
+        let tip = |along: Vec2, up: Vec2| {
+            // a narrow notch with its tip at a height of 10 opposite the line of contact, and a frame round it
+            let (at, side) = (Vec2::new(0.5 * turn, 10.0), up * 0.05);
+            let (a, b) = (at - along * 5.0 - side, at - along * 5.0 + side);
+            let corners = [
+                along * -5.0 - up * 5.0,
+                along * 5.0 - up * 5.0,
+                along * 5.0 + up * 5.0,
+                along * -5.0 + up * 5.0,
+            ]
+            .map(|c| at + c);
+            let c = [corners[0], corners[1], corners[2], corners[3], b, at, a];
+            let edges = (0..7).map(|i| WallEdge::Line(c[i], c[(i + 1) % 7]));
+            [WallLoop {
+                edges: edges.collect(),
+            }]
+        };
+        let (_, w) = climbing();
+        let on = |loops: &[WallLoop], q: Vec2| {
+            let (s, c) = fmath::sin_cos(q.x / R);
+            within_outer(loops, &w, Point3::new(R * c, R * s, q.y))
+        };
+        let (x, y) = (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0));
+        for (along, up) in [(x, y), (-x, y), (y, x), (-y, x)] {
+            let loops = tip(along, up);
+            let at = Vec2::new(0.5 * turn, 10.0);
+            for (off, want) in [(-0.5, false), (0.5, false), (2.0, true), (-2.0, false)] {
+                assert_eq!(
+                    on(&loops, at + along * (off * TOL)),
+                    want,
+                    "{along:?} {off}"
+                );
+            }
+        }
+        // a band from 0 to 20 with a notch 2 wide and 3 high in its foot beside its seam
+        let c = [
+            (0.0, 3.0),
+            (2.0, 3.0),
+            (2.0, 0.0),
+            (turn, 0.0),
+            (turn, 3.0),
+            (turn, 20.0),
+            (0.0, 20.0),
+        ]
+        .map(|(x, y)| Vec2::new(x, y));
+        let edges = (0..7).map(|i| WallEdge::Line(c[i], c[(i + 1) % 7]));
+        let loops = [WallLoop {
+            edges: edges.collect(),
+        }];
+        for (x, y, want) in [
+            (0.0, 10.0, true),
+            (0.5 * TOL, 10.0, true),
+            (-0.5 * TOL, 10.0, true),
+            (0.0, 3.0 + 0.5 * TOL, false),
+            (-0.5 * TOL, 1.0, false),
+            (-2.0 * TOL, 1.0, true),
+            (1.0, 1.0, false),
+        ] {
+            assert_eq!(on(&loops, Vec2::new(x, y)), want, "{x} {y}");
+        }
     }
 
     fn laid(at: f64) -> Laid {

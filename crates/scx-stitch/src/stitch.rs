@@ -101,12 +101,14 @@ const UNIT: u64 = 1;
 ///   [`EdgePending`](crate::EdgePending) says which); for [`Want::Solid`],
 ///   [`StitchUnsupported::SolidOperand`] for a sheet that is already a solid where no other
 ///   has an edge to join to it,
-///   [`StitchUnsupported::Undecided`] for an open edge the edge stage left undecided,
+///   [`StitchUnsupported::Undecided`] for an open edge the edge stage left undecided by
+///   precision,
 ///   [`StitchUnsupported::Sign`] and [`StitchUnsupported::Nesting`] where the volume sign or
 ///   the point classification cannot answer yet; for a result left as sheets,
 ///   [`StitchUnsupported::Turn`] for a face turned to face its set's way whose pcurve cannot
 ///   follow; [`StitchUnsupported::TooLarge`] past the ids.
-/// - [`StitchError::Exhausted`] when `cx`'s budget runs out, [`StitchError::Cancelled`]
+/// - [`StitchError::Exhausted`] when `cx`'s budget runs out, or for [`Want::Solid`] an edge is
+///   open and a share of it ran out on a test, [`StitchError::Cancelled`]
 ///   when `cx.stop` is set, and [`StitchError::Defect`] for the method's own failure.
 pub fn stitch(sheets: &[&Brep], want: Want, cx: &mut Cx<'_>) -> Result<Stitched, StitchError> {
     stitched(sheets, want, None, cx).map(|(s, _)| s)
@@ -165,7 +167,10 @@ impl Seam {
 ///
 /// # Errors
 ///
-/// As [`stitch`].
+/// As [`stitch`]. For [`Want::Solid`] an open edge that no test left untold is
+/// [`SolidFault::Open`](crate::SolidFault::Open), also where a share of the budget ran out on
+/// another seam: each seam is told by itself, so no budget closes the sheets, and a caller that
+/// takes sheets too may ask for them.
 pub fn stitch_along(
     sheets: &[&Brep],
     seams: &[Seam],
@@ -420,7 +425,7 @@ fn stitched_on(
             ix.group_of = vec![None; items.len()];
             let mut b = Build::new(sheets, &ix, &[], first, cx.settings.proofs);
             (b.gap, b.seams) = (gap, Some(tested.as_slice()));
-            b.vertices()?;
+            b.vertices(budget, cx.stop)?;
             b.copy(budget, cx.stop)?;
             let joins = b.seams_joined(zone, *cx.doc, budget, cx.stop)?;
             set_joined(&mut tested, &joins);
@@ -435,7 +440,7 @@ fn stitched_on(
     let mut b = Build::new(sheets, &ix, &groups, first, cx.settings.proofs);
     (b.gap, b.seams) = (gap, met.as_deref());
     b.given_rims = given_rims;
-    b.vertices()?;
+    b.vertices(budget, cx.stop)?;
     let (mut warnings, mut raised, identified) = b.accuracy(zone, budget, cx.stop)?;
     b.copy(budget, cx.stop)?;
     let edges = b.edges(zone, *cx.doc, budget, cx.stop, &mut warnings, &mut raised)?;
@@ -503,7 +508,7 @@ fn stitched_on(
         // The sheets that close on their own beside the solid (row PF11389).
         let filled = b.fill_beside(&left, cx, budget)? || filled;
         if want == Want::Solid {
-            b.solids_only(&left)?;
+            b.solids_only(&left, budget, cx.stop)?;
             if !filled {
                 return Err(StitchError::Unsupported(StitchUnsupported::SolidOperand {
                     operand,
@@ -656,7 +661,7 @@ pub(crate) fn gathered(bodies: &[&Brep], cx: &mut Cx<'_>) -> Result<Done<NoItems
         group_of: vec![None; items.len()],
     };
     let mut b = Build::new(bodies, &ix, &[], first, cx.settings.proofs);
-    b.vertices()?;
+    b.vertices(&mut budget, cx.stop)?;
     b.copy(&mut budget, cx.stop)?;
     let (body, changes) = b
         .draft
@@ -834,7 +839,7 @@ impl Build<'_> {
     /// Every vertex in the draft: sheet 0's kept (a group's record written over its own
     /// where another member is kept), a group's first copy where sheet 0 has none, and a
     /// copy of each other vertex.
-    pub(crate) fn vertices(&mut self) -> Result<(), StitchError> {
+    pub(crate) fn vertices(&mut self, budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
         let groups = self.groups;
         for (g, group) in groups.iter().enumerate() {
             let Some(&m0) = group.members.first() else {
@@ -856,7 +861,7 @@ impl Build<'_> {
                 *slot = Some(v0);
             }
             if self.own {
-                self.fold(group, v0)?;
+                self.fold(group, v0, budget, stop)?;
             }
         }
         for k in 0..self.ix.items.len() {
@@ -900,7 +905,14 @@ impl Build<'_> {
 
     /// A sheet's own group merged in place onto `v0`, its first member: every other
     /// member's edges end at `v0` instead, and the member is merged into it.
-    fn fold(&mut self, group: &Group, v0: VertexId) -> Result<(), StitchError> {
+    fn fold(
+        &mut self,
+        group: &Group,
+        v0: VertexId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), StitchError> {
+        let mut gone = Vec::new();
         let sheets = self.sheets;
         let sheet = sheets
             .first()
@@ -925,10 +937,9 @@ impl Build<'_> {
                     }
                 }
             }
-            self.draft
-                .merge_vertex(w, v0)
-                .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+            gone.push(w);
         }
+        merge(&mut self.draft, &gone, v0, budget, stop)?;
         Ok(())
     }
 
@@ -998,7 +1009,7 @@ impl Build<'_> {
                 let it = *self.item(m)?;
                 members.push((it.operand, it.vertex));
                 spread = spread.max(it.point.distance(p));
-                need = need.max(self.moved(it, p, budget)?);
+                need = need.max(self.moved(it, p, budget, stop)?);
             }
             need = need.max(spread);
             let before = self
@@ -1046,46 +1057,19 @@ impl Build<'_> {
         Ok((warnings, raised, identified))
     }
 
-    /// How far from `p` the merge moves the ends of `it`'s edges and pcurves: each edge
-    /// curve's end at it, and each use's surface point there.
-    fn moved(&self, it: Item, p: Point3, budget: &mut Budget) -> Result<f64, StitchError> {
-        let sheet = self.sheet(it.operand.index())?;
-        let vertex = sheet
+    /// How far from `p` the merge moves the ends of `it`'s edges and pcurves ([`ends_off`]).
+    fn moved(
+        &self,
+        it: Item,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, StitchError> {
+        let vertex = self
+            .sheet(it.operand.index())?
             .vertex(it.vertex)
             .ok_or(StitchError::Defect(StitchDefect::Draft))?;
-        let mut far: f64 = 0.0;
-        for e in vertex.edges() {
-            let g = e.geometry();
-            // A pcurve runs over the edge's interval min to max, whatever its use's sense:
-            // its min end is at `ends[0]`, its max end at `ends[1]`.
-            let at = [g.ends[0] == it.vertex, g.ends[1] == it.vertex];
-            if let EdgeShape::Curve { curve, interval } = &g.shape {
-                for (hit, t) in at.into_iter().zip([interval.min(), interval.max()]) {
-                    if hit {
-                        far = far.max(curve.point(t).distance(p));
-                    }
-                }
-            }
-            for u in e.uses() {
-                budget.charge(UNIT)?;
-                let surface = u.face().surface();
-                match u.geom() {
-                    UseGeom::Point(uv) => {
-                        if at.contains(&true) {
-                            far = far.max(surface.point(*uv).distance(p));
-                        }
-                    }
-                    UseGeom::Pcurve { curve, interval } => {
-                        for (hit, t) in at.into_iter().zip([interval.min(), interval.max()]) {
-                            if hit {
-                                far = far.max(surface.point(curve.point(t)).distance(p));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(far)
+        ends_off(vertex, p, budget, stop)
     }
 
     /// Every other sheet's regions, edges, shells and faces, copied in that order with its
@@ -1197,5 +1181,149 @@ impl Build<'_> {
             }
         }
         Ok(())
+    }
+}
+
+/// How far from `p` the edges and pcurves of `vertex` end at it: each edge curve's end there,
+/// and each use's surface point there. A vertex at `p` that takes its edges on must reach it.
+///
+/// # Errors
+///
+/// [`StitchError::Exhausted`] past `budget`, a unit for each edge and each use of one, and
+/// [`StitchError::Cancelled`] once `stop` is set: both are asked before each is read, however many the
+/// vertex has.
+pub fn ends_off(
+    vertex: scx_brep::Vertex<'_>,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, StitchError> {
+    ends_off_paid(vertex, p, &mut paying(budget, stop))
+}
+
+/// What takes the pay for the next steps of a walk: the caller's balance, and a look at its stop.
+type Pay<'p> = dyn FnMut(u64) -> Result<(), StitchError> + 'p;
+
+/// `budget` charged, then a look at `stop`.
+fn paying<'p>(
+    budget: &'p mut Budget,
+    stop: &'p Stop,
+) -> impl FnMut(u64) -> Result<(), StitchError> + 'p {
+    move |units| {
+        budget.charge(units)?;
+        stop.check()?;
+        Ok(())
+    }
+}
+
+/// [`ends_off`] by `pay`.
+// perf: a unit an edge at the vertex and one for each use of it
+fn ends_off_paid(
+    vertex: scx_brep::Vertex<'_>,
+    p: Point3,
+    pay: &mut Pay<'_>,
+) -> Result<f64, StitchError> {
+    let mut far: f64 = 0.0;
+    for e in vertex.edges() {
+        pay(UNIT)?;
+        let g = e.geometry();
+        // A pcurve runs over the edge's interval min to max, whatever its use's sense:
+        // its min end is at `ends[0]`, its max end at `ends[1]`.
+        let at = g.ends.map(|v| v == vertex.id());
+        if let EdgeShape::Curve { curve, interval } = &g.shape {
+            for (hit, t) in at.into_iter().zip([interval.min(), interval.max()]) {
+                if hit {
+                    far = far.max(curve.point(t).distance(p));
+                }
+            }
+        }
+        for u in e.uses() {
+            pay(UNIT)?;
+            let surface = u.face().surface();
+            match u.geom() {
+                UseGeom::Point(uv) => {
+                    if at.contains(&true) {
+                        far = far.max(surface.point(*uv).distance(p));
+                    }
+                }
+                UseGeom::Pcurve { curve, interval } => {
+                    for (hit, t) in at.into_iter().zip([interval.min(), interval.max()]) {
+                        if hit {
+                            far = far.max(surface.point(curve.point(t)).distance(p));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(far)
+}
+
+/// Merges the vertices `gone` into `v0`: a unit for each, and for each run of a crossing read there.
+pub(crate) fn merge(
+    draft: &mut Draft,
+    gone: &[VertexId],
+    v0: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), StitchError> {
+    let merged = draft.merge_vertices(gone, v0, &mut || {
+        stop.check()?;
+        budget.charge(1)?;
+        Ok::<(), StitchError>(())
+    })?;
+    merged.ok_or(StitchError::Defect(StitchDefect::Draft))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_testkit::bodies::{Kind, generate};
+
+    /// The pole of a sphere of many lunes holds an edge for each side of each, used by both its faces, and
+    /// one of no length for each lune, which starts and ends there. Every edge and every use is paid for
+    /// before it is read: a short grant and a stop part of the way round end the walk at the next of them.
+    #[test]
+    fn a_vertex_of_many_edges_is_paid_for_and_can_be_left_half_read() {
+        let lunes = 300;
+        let draft = generate(Kind::Sphere, 0, lunes).unwrap().draft;
+        let body = draft.finish(&Document::default()).unwrap().0;
+        let pole = body.vertices().max_by_key(|v| v.edges().count()).unwrap();
+        let (edges, uses) = pole
+            .edges()
+            .fold((0, 0), |(e, u), edge| (e + 1, u + edge.uses().len()));
+        assert!(edges >= 2 * lunes && uses >= 3 * lunes, "{edges} {uses}");
+        let off = pole.point() + scx_num::vector3d::Vec3::new(0.0, 0.0, 0.25);
+        let ask = |limit: u64, after: usize| {
+            let (mut budget, stop) = (Budget::new(limit), Stop::new());
+            let mut asked = 0;
+            let mut pay = paying(&mut budget, &stop);
+            let far = ends_off_paid(pole, off, &mut |units| {
+                asked += 1;
+                pay(units)?;
+                if asked == after {
+                    stop.set();
+                }
+                Ok(())
+            });
+            drop(pay);
+            (far, budget.used(), asked)
+        };
+        let (far, whole, _) = ask(u64::MAX, usize::MAX);
+        assert!((far.unwrap() - 0.25).abs() < 1e-9);
+        assert_eq!(whole, (edges + uses) as u64);
+        for limit in [0, 1, whole / 2, whole - 1] {
+            let (far, used, _) = ask(limit, usize::MAX);
+            assert_eq!(far, Err(StitchError::Exhausted { limit }));
+            assert_eq!(used, limit + 1);
+        }
+        assert!(ask(whole, usize::MAX).0.is_ok());
+        let paid = edges + uses;
+        for after in [1, 2, paid / 2, paid - 1] {
+            let (far, _, asked) = ask(u64::MAX, after);
+            assert_eq!((far, asked), (Err(StitchError::Cancelled), after + 1));
+        }
     }
 }

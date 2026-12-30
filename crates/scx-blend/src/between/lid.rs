@@ -96,10 +96,13 @@ pub(super) struct Work<'a> {
 
 impl Work<'_> {
     fn read(&mut self, boxes: usize) -> Result<(), BetweenError> {
+        self.pay(boxes as u64)
+    }
+
+    /// Looks at the stop, then charges `units`: before what they pay for.
+    pub(super) fn pay(&mut self, units: u64) -> Result<(), BetweenError> {
         self.stop.check()?;
-        self.budget
-            .charge(boxes as u64)
-            .map_err(BetweenError::Exhausted)
+        self.budget.charge(units).map_err(BetweenError::Exhausted)
     }
 }
 

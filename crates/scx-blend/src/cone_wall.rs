@@ -21,11 +21,15 @@
 //!   the rail's the trace's own on its support;
 //! - the two caps on those planes, each between the edge's end point, the rib and the rails'
 //!   ends, bounded by the planes' sections of the supports (a line, a conic). An end face that
-//!   is no plane (a net) leaves the cap square to the edge past it ([`past_end`], row
+//!   is no plane leaves the cap square to the edge past it ([`past_end`], row
 //!   `PF6026`), and the Boolean cuts the round at the face: only where the body is proved to
 //!   have nothing in `W` past the end ([`nothing_past`]). Where it has (an end bowed out, or
 //!   another part of the body there), `W` is first cut back by the end face's own surface,
 //!   continued and proved to cross it as one sheet ([`crate::carried_end`], row `PF7157`).
+//!
+//! **A plate over the end's mouth** (row `PF11822`): a blend wider than the mouth leaves its supports
+//! at the plate's underside, below where the end face carried on meets it. `W` is cut at that plane as
+//! well ([`under`], [`ceiling`]), so the plate stays whole.
 //!
 //! `W` then lies between the end faces' planes as written, and is taken from the body (row
 //! SD8: the caps once stood square to the edge past its ends and `W` was cut by the slab
@@ -76,6 +80,7 @@ use scx_surface::blend::{Blend, Section};
 use scx_surface::{Closed, Cone, Plane, Surface};
 
 use crate::carry_on::{stopped, stops};
+use crate::crease::ceiling;
 use crate::crease_trim::{Creased, Cut, end_plane};
 use crate::geom::Off;
 use crate::on_edge::EndCut;
@@ -538,7 +543,7 @@ fn tool(
                     .iter()
                     .flat_map(|t| feet(*t).map(|q| spine.point(*t).distance(q)))
                     .fold(0.0, f64::max);
-                let sheet = net_end(
+                let sheet = end_sheet(
                     body,
                     v,
                     &chain_faces,
@@ -758,6 +763,34 @@ fn tool(
             .reduce(Basis::join);
         (cut.0, cut.1, Some((carried + cut.2, rests)))
     };
+    // a plate over the end's mouth stays whole: `W` ends where the rails leave their supports too
+    let [s0, s1] = run.faces();
+    let mut cut = (w, rounds);
+    for (v, t) in [(v0, ts), (v1, te)] {
+        let on = [(s0, r0.curve().point(t)), (s1, r1.curve().point(t))];
+        let grows = match run.blend().size() {
+            scx_surface::blend::Size::Law(law) if law.varies() => {
+                let long = body
+                    .edge(edge)
+                    .map_or(0.0, |e| (e.end().point() - e.start().point()).length());
+                // the law's parameter runs evenly along a straight edge, the only kind asked
+                let step = (te - ts) / long * if v == v0 { -1.0 } else { 1.0 };
+                ceiling::Grows::With(law, t, step)
+            }
+            _ => ceiling::Grows::No,
+        };
+        match ceiling::past_support(body, edge, v, (on, grows), &cut.0, tol, budget, cx)? {
+            Ok(Some(past)) => {
+                let Some(c) = under(cut, past, (face.surface(), beside), budget, cx)? else {
+                    return Ok(None);
+                };
+                cut = c;
+            }
+            Ok(None) => {}
+            Err(()) => return Ok(None),
+        }
+    }
+    let (w, rounds) = cut;
     let Some(held) = w.bounding_box() else {
         return Ok(None);
     };
@@ -778,6 +811,48 @@ fn tool(
         turns,
         sampled,
     }))
+}
+
+/// `W` and the round's faces in it, kept on the side of the plane at `at` that its normal `back`
+/// points to (row `PF11822`, [`ceiling`]): as they are where all of `W` lies there. `on` is the
+/// round's surface and `inside` the point of `W` beside the edge. `None` where the plane does not
+/// part `W` there.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn under(
+    (w, rounds): (Brep, Vec<FaceId>),
+    (at, back): (Point3, Vec3),
+    (on, inside): (&Surface, Point3),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Brep, Vec<FaceId>)>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    ceiling::pay_box(&w, budget, cx.stop)?;
+    let reaches = |b: Extent3d| b.corners().iter().any(|q| (*q - at).dot(back) < -tol);
+    if !w.bounding_box().is_some_and(reaches) {
+        return Ok(Some((w, rounds)));
+    }
+    let Some(by) = crate::own_plane::surface(at, back) else {
+        return Ok(None);
+    };
+    let cut = EndCut {
+        by,
+        read: 0.0,
+        front: true,
+        reach: crate::on_edge::Reach::Plane(back),
+    };
+    let share = crate::balance::Share::Apart;
+    let one = core::iter::once(&cut);
+    let Some(kept) = crate::on_edge::cut_ends(w, one, inside, &[], share, budget, cx)? else {
+        return Ok(None);
+    };
+    ceiling::pay_box(&kept, budget, cx.stop)?;
+    let rounds: Vec<FaceId> = (kept.faces().filter(|f| f.surface() == on))
+        .map(scx_brep::Face::id)
+        .collect();
+    Ok((!rounds.is_empty()).then_some((kept, rounds)))
 }
 
 /// What `W` states of each rail's distance from its support, and the most one is read off it.
@@ -1367,15 +1442,15 @@ fn nothing_past(
     }
 }
 
-/// The end face of the edge's end at a vertex, as the cut that can end `W` there ([`net_end`]).
+/// The end face of the edge's end at a vertex, as the cut that can end `W` there ([`end_sheet`]).
 struct Sheet {
     /// The end face's surface as the cut ([`crate::on_edge::end_cut`], as the end of a round
     /// rolled on an edge is cut).
     cut: EndCut,
-    /// About how far the end face stands out past the edge's end beside `W` ([`stands_out`]), along
-    /// the edge, in its parameter: a choice of the cap's place.
+    /// A square cap nearer the vertex than this (in edge parameters) is
+    /// moved to `past`. For a net this is the estimate from [`stands_out`].
     reach: f64,
-    /// The station halfway from there to where the rails end.
+    /// The proposed station within the reach of both rails.
     past: f64,
 }
 
@@ -1396,7 +1471,7 @@ impl Sheet {
 /// # Errors
 ///
 /// A spent budget or a stop.
-fn net_end(
+fn end_sheet(
     body: &Brep,
     v: VertexId,
     chain_faces: &[FaceId],
@@ -1417,8 +1492,7 @@ fn net_end(
     };
     let at = curve.point(t);
     let cut = crate::on_edge::end_cut(body, g, at, &line, tol, cx.promotes(), budget, cx.stop)?;
-    // no other surface is proved to end `W` once ([`crate::carried_end`])
-    let Some(cut) = cut.filter(|c| matches!(c.by, Surface::Plane(_) | Surface::Nurbs(_))) else {
+    let Some(cut) = cut else {
         return Ok(None);
     };
     let speed =
@@ -1428,6 +1502,42 @@ fn net_end(
         return Ok(None);
     };
     let out = dir * (to - t).signum();
+    // At the foot of a cone, the wall of a bore can cross the edge's line twice.
+    // The span of the whole face includes the far crossing. Put the square cap
+    // inside the bore, no farther than halfway to the closest approach to its
+    // axis. This only chooses a station: the written region must still meet
+    // just the near sheet, and the split must take the entire cap away.
+    if let Surface::Cylinder(c) = &cut.by {
+        // The section argument needs a straight ruling. On a bore the
+        // material is on the radially outward side of the cylinder.
+        if !matches!(curve, Curve::Line(_))
+            || cut.front != (c.sense() == Sense::Forward)
+            || !chain_faces.iter().any(|&id| {
+                matches!(
+                    body.face(id).map(scx_brep::Face::surface),
+                    Some(Surface::Cone(_))
+                )
+            })
+        {
+            return Ok(None);
+        }
+        let axis = c.frame().z().as_vec();
+        let across = out.cross(axis);
+        let from = (at - c.frame().origin()).cross(axis);
+        let closest = -from.dot(across) / across.length_squared();
+        if !(closest.is_finite() && closest > 0.0) {
+            return Ok(None);
+        }
+        let step = 0.5 * room.min(closest / speed);
+        return Ok(Some(Sheet {
+            cut,
+            reach: step,
+            past: t + step.copysign(to - t),
+        }));
+    }
+    if !matches!(cut.by, Surface::Plane(_) | Surface::Nurbs(_)) {
+        return Ok(None);
+    }
     let Some(reach) = stands_out(f, (at, out), wide, budget, cx)? else {
         return Ok(None);
     };
@@ -1585,7 +1695,7 @@ fn cut_back(
         cx.stop.check()?;
         let Some((by, shift)) =
             crate::carried_end::Swath::along(*foot, out, radius, ahead.abs() / along.length())
-                .and_then(|s| s.of(w, &capped, tol))
+                .and_then(|s| s.of(w, &capped, tol, &c.by))
                 .and_then(|s| crate::carried_end::end_sheet(c, &s, left))
         else {
             return Ok(None);

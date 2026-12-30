@@ -11,7 +11,9 @@
 //!   edge (a closed edge's two ends in two fans) is left as it is, as the pin leaves it.
 //! - [`join_vertex_fans`]: the inverse. The other vertex's edge ends move to the survivor and
 //!   the other vertex is merged into it. The two must be within the larger of their reaches
-//!   (the zone, or a recorded accuracy past it) and share no edge.
+//!   (the zone, or a recorded accuracy past it) and share no edge. Where the survivor does not
+//!   reach the edge ends it takes on, which the other may have reached by its accuracy alone, its
+//!   own is raised to what they measure, and the report says so.
 //!
 //! The split changes no geometry, so the body's volume and area are as they were.
 //!
@@ -32,10 +34,14 @@ use core::fmt;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Outcome, Report};
+use scx_brep::op::{Cx, Done, Outcome, Raise, Report, Warning, WarningKind, rewrite};
 use scx_brep::{Absent, Brep, Changes, Entity, VertexId};
+use scx_num::budget::Budget;
 use scx_num::cert::Recorded;
+use scx_num::units::{Accuracy, Length};
+use scx_stitch::{StitchError, ends_off};
 
 use crate::error::{LocalDefect, LocalError};
 use crate::part::{Ring, fans, split_ends, write_ends};
@@ -52,6 +58,14 @@ pub enum FanRefusal {
     Apart,
     /// The two vertices are the two ends of one edge.
     ShareEdge,
+    /// The edges to be joined along a touch ([`crate::join_touching_edges`]) are not on one curve.
+    Curves,
+    /// An order a join along a touch rests on is not proved: of the faces about the joined edge, or
+    /// along the curve, of ends that stand within the resolution of one another.
+    Order,
+    /// An operation took one side's edge of a touch whole, and the two sides still run within the
+    /// resolution of one another along the line.
+    Grazes,
 }
 
 impl fmt::Display for FanRefusal {
@@ -61,6 +75,9 @@ impl fmt::Display for FanRefusal {
             Self::SameVertex => "the same vertex was named twice",
             Self::Apart => "the two vertices are not at one point",
             Self::ShareEdge => "the two vertices bound one edge",
+            Self::Curves => "the edges of the touch are not on one curve",
+            Self::Grazes => "the parts still touch along a line where one has no edge left",
+            Self::Order => "the order of the faces about the edge of the touch, or of the edges' ends along it, is not proved",
         })
     }
 }
@@ -103,7 +120,7 @@ impl Outcome for FansSplit {
         Cow::Borrowed(&self.done.changes)
     }
 
-    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
+    fn warnings(&self) -> Cow<'_, [Warning]> {
         Cow::Borrowed(&self.done.report.warnings)
     }
 
@@ -150,7 +167,7 @@ pub fn split_vertex_fans(
             }
         }
     }
-    let fans = fans(body, vertex, &ends, &mut rings).ok_or(FanUnsupported::Unpaired)?;
+    let fans = fans(body, vertex, &ends, &mut rings, true).ok_or(FanUnsupported::Unpaired)?;
     if fans.len() < 2 {
         return Ok(left());
     }
@@ -190,12 +207,29 @@ pub fn split_vertex_fans(
 ///
 /// - [`FanRefusal`] (as [`LocalRefusal::Fans`]): a vertex not in the body, the same vertex
 ///   twice, vertices apart or bounding one edge.
+/// - [`LocalError::Stitch`] where `cx`'s budget ran out over `other`'s edges, [`LocalError::Stopped`] where its
+///   stop was set by then.
 /// - [`LocalDefect::Finish`]: the joined body did not finish.
 pub fn join_vertex_fans(
     body: &Brep,
     survivor: VertexId,
     other: VertexId,
     cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, LocalError> {
+    cx.own_budget(|budget, cx| {
+        let made = joined(body, survivor, other, budget, cx);
+        cx.scratch.note_charged(budget.used());
+        made
+    })
+}
+
+/// [`join_vertex_fans`], its work taken from `budget`.
+fn joined(
+    body: &Brep,
+    survivor: VertexId,
+    other: VertexId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
 ) -> Result<Done<NoItems>, LocalError> {
     let (Some(a), Some(b)) = (body.vertex(survivor), body.vertex(other)) else {
         return Err(FanRefusal::NoVertex.into());
@@ -209,11 +243,42 @@ pub fn join_vertex_fans(
     if a.point().distance(b.point()) > reach(a.accuracy()).max(reach(b.accuracy())) {
         return Err(FanRefusal::Apart.into());
     }
-    if b.edges().any(|e| e.geometry().ends.contains(&survivor)) {
-        return Err(FanRefusal::ShareEdge.into());
-    }
-    let mut draft = body.edit();
+    // perf: a unit an edge at `other` here, one for it and each of its uses as they are measured, and one as
+    // its end is moved; then what the merge of the vertices reads
+    let pay = |budget: &mut Budget| {
+        budget.charge(1).map_err(|e| LocalError::Stitch(e.into()))?;
+        cx.stop.check().map_err(|_| LocalError::Stopped)
+    };
     for e in b.edges() {
+        pay(budget)?;
+        if e.geometry().ends.contains(&survivor) {
+            return Err(FanRefusal::ShareEdge.into());
+        }
+    }
+    let far = ends_off(b, a.point(), budget, cx.stop).map_err(|e| match e {
+        StitchError::Cancelled => LocalError::Stopped,
+        e => LocalError::Stitch(e),
+    })?;
+    let mut report = Report::empty(0);
+    let mut draft = body.edit();
+    if far > reach(a.accuracy())
+        && let Some(after) = Recorded::measured(Length::from_mm(far))
+        && let Some(kept) = draft.vertex_mut(survivor)
+    {
+        let entity = Entity::Vertex(survivor);
+        report.raised.push(Raise {
+            entity,
+            before: a.accuracy().map_or(Accuracy::ZERO, |r| r.acc),
+            after: after.acc,
+        });
+        report.warnings.push(Warning {
+            entity,
+            kind: WarningKind::AccuracyRaised,
+        });
+        rewrite(&mut kept.accuracy, Some(Arc::new(after)));
+    }
+    for e in b.edges() {
+        pay(budget)?;
         let mut to = e.geometry().ends;
         for end in &mut to {
             if *end == other {
@@ -225,12 +290,13 @@ pub fn join_vertex_fans(
         }
     }
     draft
-        .merge_vertex(other, survivor)
+        .merge_vertex_pairs(&[(other, survivor)], &mut || pay(budget))?
         .ok_or_else(|| absent(other.into()))?;
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))?;
-    Ok(Done::new(out, changes, Report::empty(0)))
+    report.work = budget.used();
+    Ok(Done::new(out, changes, report))
 }
 
 /// The entity a draft or body read does not hold.

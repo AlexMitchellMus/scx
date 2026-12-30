@@ -2619,3 +2619,37 @@ fn a_cut_that_leaves_the_shared_side_and_comes_back_takes_its_piece() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// A U, 30 wide and 24 high with legs and foot 6 wide, and a wall across its right leg alone. One
+/// point keeps the piece it lies on, also one on the left leg, which the wall does not reach (the
+/// pin's #42669).
+#[test]
+fn one_point_on_either_leg_of_a_u_keeps_the_piece_it_is_on() {
+    let u = polygons(&[(
+        &[
+            [0.0, 0.0, 0.0],
+            [30.0, 0.0, 0.0],
+            [30.0, 24.0, 0.0],
+            [24.0, 24.0, 0.0],
+            [24.0, 6.0, 0.0],
+            [6.0, 6.0, 0.0],
+            [6.0, 24.0, 0.0],
+            [0.0, 24.0, 0.0],
+        ],
+        [0.0, 0.0, 1.0],
+    )]);
+    let whole = 2.0 * 6.0 * 24.0 + 18.0 * 6.0;
+    for (at, over) in [(15.0, 0.5), (15.0, 9.0), (21.0, 2.0)] {
+        let wall = wall_y(at, [24.0 - over, 30.0 + over], [-5.0, 5.0]);
+        let tip = 6.0 * (24.0 - at);
+        for (keep, want) in [
+            ([3.0, 23.5, 0.0], whole - tip),
+            ([27.0, 23.5, 0.0], tip),
+            ([27.0, at - 0.5, 0.0], whole - tip),
+        ] {
+            let (got, faces) = kept(&u, &wall, &[keep]);
+            close(got, want, &format!("wall at {at}, {over} over, {keep:?}"));
+            assert_eq!(faces, 1);
+        }
+    }
+}

@@ -17,6 +17,7 @@ mod choices;
 mod devices;
 mod items;
 mod plan;
+mod studies;
 
 fn results(bytes: &[u8]) -> Result<Results, ReadError> {
     scx_qif::read::results(bytes, &ReadOptions::default())
@@ -538,6 +539,22 @@ fn values_come_in_millimetres_and_radians() {
         );
     }
     assert!((one(&r)[2].uncertainty.unwrap() - 0.001).abs() < 1e-18);
+}
+
+/// The schema scales the lengths of `Product` and `Features` alone: what was measured is what it
+/// says, whatever the product's `ScaleCoefficient`.
+#[test]
+fn a_products_scale_is_not_the_results() {
+    let of = |product: &str| {
+        let values = "<Value>8.01</Value>";
+        let m = all(&[measured("Diameter", 201, "PASS", &item(101), values)]);
+        results(text(MM, &format!("{STANDARD}{product}"), &characteristics(), &m).as_bytes())
+            .unwrap()
+    };
+    let scale = "<Product><Header><ScaleCoefficient>2</ScaleCoefficient></Header></Product>";
+    let (one, two) = (of(""), of(scale));
+    assert_eq!(one.sets, two.sets);
+    assert_eq!(self::one(&two)[0].value, Some(8.01));
 }
 
 /// Every verdict of the schema and a document's own.

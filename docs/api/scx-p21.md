@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure.
 
-**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 244 (244 with a doc comment)
+**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 247 (247 with a doc comment)
 
 ### Entry-point functions
 
@@ -49,6 +49,7 @@
 | `scx_p21::units::stated_prefix` | `fn stated_prefix(p: Option<&Param>) -> Option<f64>` | [units.rs](../../crates/scx-p21/src/units.rs) | The factor of an SI prefix (`$`: 1) where it is stated: `None` for one STEP does not define. |
 | `scx_p21::units::unit_factor` | `fn unit_factor(ex: &impl Lookup, id: u64) -> Option<(UnitKind, f64)>` | [units.rs](../../crates/scx-p21/src/units.rs) | A unit's kind and size: millimetres for lengths, radians for plane angles (1 for anything else, times the values of the conversions to it; nobody reads it). |
 | `scx_p21::write` | `fn write(ex: &Exchange) -> Result<String, P21Error>` | [write.rs](../../crates/scx-p21/src/write.rs) | `ex` as Part 21 text. |
+| `scx_p21::write::write_with` | `fn write_with(ex: &Exchange, stopped: impl Fn() -> bool) -> Result<String, P21Error>` | [write.rs](../../crates/scx-p21/src/write.rs) | `write` checking for a stop before each instance and after every 4096 entries of a parameter list, including on the padded pass. |
 | `scx_p21::write_into` | `fn write_into(ex: &Exchange, o: &mut String) -> Result<(), P21Error>` | [write.rs](../../crates/scx-p21/src/write.rs) | `write` appending to `o`. On an error, `o` holds what was written before it. |
 
 ### Types
@@ -118,6 +119,7 @@
 | `Writer::new` | `fn new() -> Self` | [write.rs](../../crates/scx-p21/src/write.rs) | An empty section. |
 | `Writer::add` | `fn add(&mut self, e: Instance) -> Result<u64, P21Error>` | [write.rs](../../crates/scx-p21/src/write.rs) | Add `e`, or return the id of an earlier instance with the same text. |
 | `Writer::add_distinct` | `fn add_distinct(&mut self, e: Instance) -> Result<u64, P21Error>` | [write.rs](../../crates/scx-p21/src/write.rs) | Add `e` as an instance of its own, even when an earlier one has the same text (topology: two faces on one surface are two faces). |
+| `Writer::add_distinct_with` | `fn add_distinct_with(&mut self, e: Instance, stopped: impl Fn() -> bool) -> Result<u64, P21Error>` | [write.rs](../../crates/scx-p21/src/write.rs) | `Self::add_distinct` checking for a stop before formatting, after every 4096 entries of a parameter list and before committing the instance. Cancellation consumes no id. |
 | `Writer::get` | `fn get(&self, id: u64) -> Option<&Instance>` | [write.rs](../../crates/scx-p21/src/write.rs) | The instance `#id` added so far. |
 | `Writer::len` | `fn len(&self) -> usize` | [write.rs](../../crates/scx-p21/src/write.rs) | How many instances. |
 | `Writer::is_empty` | `fn is_empty(&self) -> bool` | [write.rs](../../crates/scx-p21/src/write.rs) | Whether none is added. |
@@ -163,6 +165,7 @@
 | `scx_p21::part42::read::Reader` | `struct Reader<'a>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | Reads geometry from one exchange structure, in one context's units. |
 | `Reader::new` | `fn new(ex: &'a Exchange, units: Units) -> Self` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A reader of `ex` whose lengths and angles are in `units`. |
 | `Reader::unused_points` | `fn unused_points(&self) -> &BTreeMap<u64, usize>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The B-splines read so far (entity ids) that list control points nothing uses, each with how many it left out: the outermost point (a surface's outermost row) at an end whose knot has the multiplicity degree + 2, one more than ISO 10303-42 allows. |
+| `Reader::unread_associated` | `fn unread_associated(&mut self) -> BTreeSet<u64>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The items of associated geometry (entity ids) of the curves read so far that do not read, each a pcurve or a surface: the curves in space stand without them. |
 | `Reader::units` | `fn units(&self) -> Units` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | The units the reader converts from. |
 | `Reader::point` | `fn point(&self, id: u64) -> Result<P3>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A `CARTESIAN_POINT` in millimetres. |
 | `Reader::plane_point` | `fn plane_point(&self, id: u64) -> Result<P3>` | [read.rs](../../crates/scx-p21/src/part42/read.rs) | A `CARTESIAN_POINT` of a drawing in the plane, of one or two coordinates: in millimetres, at z = 0. |

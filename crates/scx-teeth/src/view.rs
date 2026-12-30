@@ -10,7 +10,7 @@ use scx_num::error::ErrorKind;
 use scx_nurbs::NurbsError;
 use scx_nurbs::fit::{Ended, FitError};
 
-use crate::error::TeethError;
+use crate::error::{TeethError, TooMany};
 
 /// Why a view could not be made.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,6 +59,8 @@ pub enum ViewError {
     Section(SectionRefusal),
     /// The budget ran out.
     Exhausted(Exhausted),
+    /// The whole outline would be longer than one may be, whatever the budget.
+    TooMany(TooMany),
     /// The caller stopped it.
     Stopped(Stopped),
 }
@@ -85,13 +87,19 @@ impl ViewError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Exhausted(_) | Self::TooMany(_) => ErrorKind::Exhausted,
             Self::Stopped(_) => ErrorKind::Cancelled,
             Self::NoRoom | Self::NotWithin { .. } | Self::AimTooFine { .. } => {
                 ErrorKind::Unsupported
             }
             _ => ErrorKind::Refused,
         }
+    }
+}
+
+impl From<TooMany> for ViewError {
+    fn from(e: TooMany) -> Self {
+        Self::TooMany(e)
     }
 }
 
@@ -161,6 +169,7 @@ impl fmt::Display for ViewError {
             Self::Teeth(e) => e.fmt(f),
             Self::Section(e) => e.fmt(f),
             Self::Exhausted(e) => e.fmt(f),
+            Self::TooMany(e) => e.fmt(f),
             Self::Stopped(e) => e.fmt(f),
         }
     }

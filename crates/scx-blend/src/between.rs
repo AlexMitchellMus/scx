@@ -10,7 +10,7 @@
 //! **What is built.** Straight boss walls: each side is faces of one cylinder with the
 //! material inside, and the two axes are parallel. Square to the axes the walls are two
 //! circles of radii `R1` and `R2`, `D` apart, and a ball of radius `r` that touches both has its
-//! centre `R1 + r` from one and `R2 + r` from the other. Its path is a line along the axes, so
+//! centre `R1 + r` from one and `R2 + r` from the other. At constant radius its path is a line, so
 //! each round is an exact cylinder, tangent to each wall along a line. Nothing is sampled or
 //! fitted.
 //!
@@ -18,6 +18,20 @@
 //! The ball's centre is then `r` from the plane and `R + r` from the axis, its path a line as
 //! before. Two flat walls leave no such line that closes a gap, and a groove's floor would be
 //! swallowed by one round: both are refused as the walls they are ([`BetweenError::Wall`]).
+//!
+//! **Variable radius.** One rolling radius law can supply both rounds between separate
+//! cylinders with square ends ([`BetweenAsk::size`]). For centre `C(h)` and radius `r(h)`
+//! at axial height `h`, a point `P` of the envelope satisfies both `|P - C|² = r²` and
+//! `(P - C) dot C' = -r r'`. The wall contacts lie at height `h`. The intervening arc
+//! can leave that plane. Its centre is `C - C' r r' / |C'|²`. The end planes trim this
+//! envelope, using the same polynomial past the ends where necessary. Where the rounds in
+//! front and behind leave less than the required material between them, the refusal names
+//! the height from the chosen end ([`BetweenError::RollsThroughAt`]).
+//!
+//! **Spline walls.** Both sides may be NURBS copies of straight bosses ([`spline`]).
+//! Two convex spline profiles extruded from the same floor to separate coplanar caps
+//! also admit a pair of rounds at one radius, asked without a near point. Their
+//! contact bounds cover the whole height ([`MadeBetween::contact_bound`]).
 //!
 //! **Tapered walls.** A side may be faces of one cone about such an axis instead ([`taper`]),
 //! beside a boss, not beside a flat wall.
@@ -103,12 +117,15 @@ use crate::keep_features::operand_origins;
 use crate::{MadeBlend, Size};
 
 mod apart;
+mod blocks;
 mod crest;
 mod error;
+mod height;
 mod lid;
 mod ridge;
 mod section;
 mod sheet;
+mod spline;
 mod taper;
 mod track;
 mod wall;
@@ -117,7 +134,7 @@ pub use error::BetweenError;
 use lid::{Ground, Lid, Work};
 use section::{Ball, Pair, Shape, waist};
 pub(crate) use wall::material;
-use wall::{End, Level, Reach, Seat, Strip, Wall};
+use wall::{End, Floors, Level, Reach, Seat, Strip, Wall};
 
 /// The least size built, in zones, of a radius, of the material between two rounds and of
 /// the height they run over: [`crate::radius_supported`]'s.
@@ -134,7 +151,11 @@ fn one<T>(pair: &[T; 2], i: usize) -> &T {
 pub struct BetweenAsk {
     /// The faces of side A and of side B, each in any order.
     pub sides: [Vec<FaceId>; 2],
-    /// The size: a ball's radius.
+    /// A ball's radius. For two separate cylindrical bosses with square ends, a single
+    /// ask for both rounds also takes a one-piece rolling radius [law](crate::EdgeLaw).
+    /// Its first value is at the end of the common height containing the vertex
+    /// [from](crate::EdgeLaw::from), its last at the other end. The parameter between
+    /// them is the height of the ball's centre as a fraction of that overlap.
     pub size: Size,
     /// The cross-section.
     pub section: Section,
@@ -192,6 +213,7 @@ pub struct MadeBetween {
     between: [FaceId; 2],
     ask: usize,
     blend: MadeBlend,
+    contact: Option<[Length; 2]>,
 }
 
 impl MadeBetween {
@@ -214,6 +236,14 @@ impl MadeBetween {
         self.ask
     }
 
+    /// For an extruded spline profile, upper bounds on the separation of the round
+    /// and each supporting wall along the complete contact lines, in [`Self::between`]
+    /// order. Other constructions, including recognized cylinders, return `None`.
+    #[must_use]
+    pub const fn contact_bound(&self) -> Option<[Length; 2]> {
+        self.contact
+    }
+
     /// The blend definition.
     #[must_use]
     pub const fn blend(&self) -> &MadeBlend {
@@ -233,6 +263,8 @@ struct Gap {
 #[derive(Debug, Clone, Copy)]
 struct Asked {
     ask: usize,
+    /// The law's start in the original body, before earlier fillings can renumber vertices.
+    from: Option<Point3>,
     /// Its point.
     near: Option<Point3>,
     /// Whether it names the gap's two sides the other way round.
@@ -243,9 +275,10 @@ struct Asked {
 /// within `cx.doc`'s resolution. Asks that name the same two sides, in either order, are for one
 /// gap; gaps are filled one after another in the order they are first asked.
 ///
-/// "Between" is the gap between two walls that stand apart, each a straight boss wall. It is not
-/// the round along the edge two faces share: [`blend`](crate::blend) makes that one, and sides
-/// that share an edge are refused here ([`BetweenError::SharedEdge`]).
+/// "Between" is the gap between two walls that stand apart. For spline walls use
+/// two cylindrical copies or two convex extrusions as described in the module docs.
+/// For the round along a shared edge use [`blend`](crate::blend). Sides that cross
+/// at an edge are refused here ([`BetweenError::SharedEdge`]).
 ///
 /// The filling ends at the lower of two tops. Tops within the document's resolution of each
 /// other may come out as one face on one plane (the module docs, "Where it ends").
@@ -258,8 +291,9 @@ struct Asked {
 ///   an edge they do not merely touch in, one round alone, a ball that does not reach or rolls
 ///   through (naming a radius that fills the gap, where one was found), walls no ball touches
 ///   or that stand over no common height, another face in the way, no floor under the filling;
-/// - unsupported: a side that is neither a straight or tapered boss wall nor a flat wall along a
-///   straight one's axis, two flat sides, axes that lean to each other, an end on a face that is
+/// - [`BetweenError::Contact`] when refinement cannot prove both contacts of a spline round,
+/// - unsupported: a wall outside the spline and boss pairs above, a flat wall away from
+///   a straight boss, two flat sides, axes that lean to each other, an end on a face that is
 ///   none of those the module docs name or on two that cross in the gap, an end between tapered
 ///   walls that is not square to them, another size or section, an edge that parts a wall in the
 ///   gap, such as a groove's, which leaves two stretches of height to choose from, a ridge
@@ -386,9 +420,7 @@ fn gaps<'a>(
     let mut places: BTreeMap<[Vec<FaceId>; 2], usize> = BTreeMap::new();
     for (i, ask) in asks.into_iter().enumerate() {
         stop.check()?;
-        let Size::Radius(size) = ask.size else {
-            return Err(BetweenError::SizeKind { ask: i });
-        };
+        let (size, from) = height::read(body, ask, i)?;
         if ask.section != Section::Circle {
             return Err(BetweenError::Section { ask: i });
         }
@@ -418,6 +450,7 @@ fn gaps<'a>(
         let turned = a > b;
         let asked = Asked {
             ask: i,
+            from,
             near: ask.near,
             turned,
         };
@@ -452,6 +485,8 @@ fn gaps<'a>(
 fn radius(asks: &[BetweenAsk], i: usize) -> f64 {
     match asks.get(i).map(|a| &a.size) {
         Some(Size::Radius(r)) => r.mm(),
+        // The largest control bounds the wall strip read before the overlap is known.
+        Some(Size::Law(law)) => law.largest(),
         _ => f64::NAN,
     }
 }
@@ -582,6 +617,26 @@ fn fill_as_asked(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Filled, BetweenError> {
+    let nets = !sides.iter().any(Vec::is_empty)
+        && sides.iter().flatten().all(|&id| {
+            body.face(id)
+                .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        });
+    if let Some(a) = gap.iter().find(|a| a.from.is_some()) {
+        if gap.len() != 1 || taper::is_tapered(body, sides) {
+            return Err(BetweenError::SizeKind { ask: a.ask });
+        }
+        if nets {
+            return spline::fill(body, sides, gap, asks, budget, cx);
+        }
+        return taper::fill(body, sides, gap, asks, budget, cx);
+    }
+    if sides.iter().any(Vec::is_empty) {
+        return Err(BetweenError::NoFaces);
+    }
+    if nets {
+        return spline::fill(body, sides, gap, asks, budget, cx);
+    }
     if taper::is_tapered(body, sides) {
         return taper::fill(body, sides, gap, asks, budget, cx);
     }
@@ -667,15 +722,16 @@ impl Place<'_> {
         let ground = Ground::new(&strips, balls).ok_or(BetweenError::Definition)?;
         let before = budget.used();
         let (on_a, on_b) = ((strip_a, wall_b.faces), (strip_b, wall_a.faces));
-        let read_a = wall_a.over(body, seat, on_a, &ground, budget, cx.stop)?;
-        let read_b = wall_b.over(body, seat, on_b, &ground, budget, cx.stop)?;
+        let mut floors = Floors::new(body, seat);
+        let read_a = wall_a.over(&mut floors, on_a, &ground, budget, cx.stop)?;
+        let read_b = wall_b.over(&mut floors, on_b, &ground, budget, cx.stop)?;
         let mut work = Work {
             budget,
             stop: cx.stop,
         };
         let [read_a, read_b] = wall::together(body, seat, &ground, [read_a, read_b]);
         let reads = [&read_a, &read_b];
-        let reach = wall::reach(body, seat, reads, (&strips, &ground), zone, &mut work)?;
+        let reach = wall::reach(&mut floors, reads, (&strips, &ground), zone, &mut work)?;
         // the faces each round starts on
         let mut starts = |ball: &Ball| {
             let [foot_a, foot_b] = ball.feet.map(|foot| (foot, &reach.lower));
@@ -688,7 +744,7 @@ impl Place<'_> {
         let on = [starts(front)?, starts(behind)?];
         cx.scratch
             .note_charged(budget.used().saturating_sub(before));
-        let clear = self.kept_clear(body, strips, &reach, budget, cx)?;
+        let clear = self.kept_clear(&mut floors, strips, &reach, budget, cx)?;
         let filling = filling(seat, &clear, balls, (&reach, &ground), budget, cx)?;
         let united = united(body, &filling.body, budget, cx)?;
         let lies_at = |f: FaceId, level: &Level| {
@@ -741,6 +797,7 @@ impl Place<'_> {
                 between: feet.map(|(on, _)| on),
                 ask,
                 blend: MadeBlend::Rolled(blend),
+                contact: None,
             });
         }
         Ok(Filled {
@@ -759,12 +816,13 @@ impl Place<'_> {
     /// that, and what the union did says whether a face is in its way.
     fn kept_clear(
         &self,
-        body: &Brep,
+        floors: &mut Floors<'_>,
         strips: [Strip; 2],
         reach: &Reach,
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<[Strip; 2], BetweenError> {
+        let body = floors.body();
         let [Some(behind_a), Some(behind_b)] = strips.each_ref().map(Strip::behind) else {
             return Ok(strips);
         };
@@ -778,23 +836,27 @@ impl Place<'_> {
                 .any(|l| l.on.contains(&f) || l.drawn_in.contains(&f))
         };
         // the filling ends on a level plane at or past its ends, it never runs into one
-        let past = |f: scx_brep::Face<'_>| {
+        let before = budget.used();
+        let mut others: Vec<FaceId> = Vec::new();
+        for f in body.faces() {
+            if self.sides.iter().any(|s| s.binary_search(&f.id()).is_ok()) || ends(f.id()) {
+                continue;
+            }
             let start = f.uses().next().map(|u| u.edge().start().point());
-            start.is_some_and(|p| {
+            let past = start.is_some_and(|p| {
                 let h = self.seat.height(p);
-                (h <= heights[0] + zone || h >= heights[1] - zone)
-                    && wall::level_face(body, f.id(), &self.seat).is_some()
-            })
-        };
-        let others: Vec<FaceId> = body
-            .faces()
-            .filter(|f| {
-                self.sides.iter().all(|s| s.binary_search(&f.id()).is_err())
-                    && !past(*f)
-                    && !ends(f.id())
-            })
-            .map(scx_brep::Face::id)
-            .collect();
+                h <= heights[0] + zone || h >= heights[1] - zone
+            });
+            let mut work = Work {
+                budget: &mut *budget,
+                stop: cx.stop,
+            };
+            if !(past && floors.level(f.id(), &mut work)?.is_some()) {
+                others.push(f.id());
+            }
+        }
+        cx.scratch
+            .note_charged(budget.used().saturating_sub(before));
         if others.is_empty() {
             return Ok(strips);
         }
@@ -1409,16 +1471,11 @@ fn met_at(
                 continue;
             }
             let on = match e.shape() {
-                EdgeShape::Curve { curve, interval } => curve
-                    .ends_along_within(
-                        interval.min(),
-                        interval.max(),
-                        seat.z,
-                        work.budget,
-                        work.stop,
-                    )
-                    .map_err(BetweenError::curve)?
-                    .is_some_and(|ends| ends.iter().all(near)),
+                EdgeShape::Curve { curve, interval } => {
+                    let over = [interval.min(), interval.max()];
+                    blocks::ends_along(curve, over, seat.z, work.budget, work.stop)?
+                        .is_some_and(|ends| ends.iter().all(near))
+                }
                 EdgeShape::Collapsed => near(&e.start().point()),
             };
             if !on {

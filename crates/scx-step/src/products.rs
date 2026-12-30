@@ -29,6 +29,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use scx_num::expansion::{cross3, dot3, vec3};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::error::{EntityCause, Limit};
@@ -49,7 +50,7 @@ use crate::external::ExternalFile;
 use crate::report::{ImportWarning, MappedFault};
 use crate::shapes::{self, Alternatives, Given, PartShape, Shapes};
 use crate::tessellated::{self, Holders, PlacedMesh};
-use crate::turned::{Made, Turned};
+use crate::turned::{Made, Through, Turn, Turned, Written};
 
 pub(crate) mod related;
 
@@ -128,6 +129,8 @@ pub struct Instance {
     pub parent: Option<usize>,
     /// Where it is in the file's world frame.
     pub world: World,
+    /// How far its place in its parent may be off by the digits the file writes and by rounding.
+    pub written: Written,
 }
 
 /// Where something sits in the file's world frame.
@@ -220,6 +223,8 @@ pub struct PlacedBody {
     /// the instance's own representation lists. Two placements of one body in one instance
     /// differ here.
     pub mapped_by: Vec<u64>,
+    /// How far the digits of their placements leave open where it is.
+    pub through: Through,
     /// Where it is.
     pub world: World,
     /// Its place in [`ProductTree::placed`] as that list once was: with the bodies of
@@ -603,6 +608,8 @@ fn tree_within<'a>(
         meshes_cut: None,
         path: Vec::new(),
         turned: Turned::NONE,
+        through: Vec::new(),
+        mappings: 0,
         of: Default::default(),
         shapes: Shapes::default(),
         lengths: &lengths.meshes,
@@ -721,7 +728,8 @@ fn tree_within<'a>(
     // after that no representation is walked, and what they lack is told by this.
     let of_parts = OnceCell::new();
     let of_parts = || of_parts.get_or_init(|| bringing.main(ps, related, alternatives));
-    let mut places: BTreeMap<usize, core::result::Result<Affine, Unplaced>> = BTreeMap::new();
+    let mut places: BTreeMap<usize, core::result::Result<(Affine, Written), Unplaced>> =
+        BTreeMap::new();
     let mut own_places = OwnPlaces::of(ps);
     let mut amounts = BTreeSet::new();
     for node in &nodes {
@@ -736,12 +744,16 @@ fn tree_within<'a>(
                 o.map(|o| (at, o)).ok_or_else(|| missing(definition.entity))
             })
             .transpose()?;
+        let mut written = Written::default();
         let world = match (used, node.parent.map(|p| instances.get(p))) {
             (Some((at, o)), Some(Some(parent))) => match parent.world {
                 World::Placed(parent) => {
                     let local = places.entry(at);
                     match local.or_insert_with(|| walk.occurrence(o, node.definition)) {
-                        Ok(local) => composed(&parent, local, o.entity),
+                        Ok((local, by)) => {
+                            written = *by;
+                            composed(&parent, local, o.entity)
+                        }
                         Err(why) => World::Unplaced(*why),
                     }
                 }
@@ -750,7 +762,7 @@ fn tree_within<'a>(
             (Some((_, o)), _) => return Err(missing(o.entity)),
             _ => World::Placed(Affine::IDENTITY),
         };
-        let world = own_places.place(&walk, &instances, node, world);
+        let (world, written) = own_places.place(&walk, &instances, node, (world, written));
         if let Some((_, o)) = used
             && o.quantity.is_some_and(|q| !q.is_one())
         {
@@ -786,6 +798,7 @@ fn tree_within<'a>(
             }),
             parent: node.parent,
             world,
+            written,
         });
     }
     let old_places = if reach.uncounted {
@@ -1026,12 +1039,13 @@ enum Upper {
 
 /// The place that higher usages give what they name.
 #[derive(Clone, Copy, Default)]
+#[allow(clippy::large_enum_variant)] // a plain `Copy` value, one a usage that is asked for
 enum OwnPlace {
     #[default]
     NotAskedFor,
     /// None is known, or two differ.
     Unknown,
-    At(Affine),
+    At(Affine, Written),
 }
 
 /// One placement that higher usages name: one of them, by ISO 10303-44 (`UR1`).
@@ -1085,10 +1099,10 @@ impl OwnPlaces {
         walk: &Walk<'_>,
         instances: &[Instance],
         node: &Node,
-        mut world: World,
-    ) -> World {
+        (mut world, mut written): (World, Written),
+    ) -> (World, Written) {
         if !self.any {
-            return world;
+            return (world, written);
         }
         let mut names = Vec::new();
         if let (Some(next), Some(above)) = (node.occurrence, node.parent) {
@@ -1107,19 +1121,19 @@ impl OwnPlaces {
             if world.placed().is_some() {
                 named.not_used = true;
             } else if let Some(World::Placed(from)) = instances.get(from).map(|i| i.world)
-                && let Some(local) = named.place(walk, node.definition)
+                && let Some((local, by)) = named.place(walk, node.definition)
                 && let Some(o) = named
                     .usages
                     .first()
                     .and_then(|&o| walk.ps.occurrences.get(o))
                 && let placed @ World::Placed(_) = composed(&from, &local, o.entity)
             {
-                world = placed;
+                (world, written) = (placed, by);
             }
         }
         self.names.push(names);
         self.of_instance.push(node.occurrence.zip(node.parent));
-        world
+        (world, written)
     }
 
     /// What is to be said: the places not used, and the usages that name one placement together.
@@ -1146,7 +1160,7 @@ impl OwnPlaces {
 impl NamedPlacement {
     /// The place its usages give the instance of definition `child`: none where one of theirs cannot be
     /// formed or two are not the same to the bit, as nothing says which is meant.
-    fn place(&mut self, walk: &Walk<'_>, child: usize) -> Option<Affine> {
+    fn place(&mut self, walk: &Walk<'_>, child: usize) -> Option<(Affine, Written)> {
         if let OwnPlace::NotAskedFor = self.place {
             let usages = self.usages.iter();
             let usages = usages.filter_map(|&o| walk.ps.occurrences.get(o));
@@ -1154,11 +1168,13 @@ impl NamedPlacement {
                 .filter(|o| !o.placements.is_empty())
                 .map(|o| walk.occurrence(o, child).ok());
             let first = places.next().flatten();
-            let one = first.filter(|_| places.all(|p| p == first));
-            self.place = one.map_or(OwnPlace::Unknown, OwnPlace::At);
+            // The same place may be written with other digits.
+            let map = |p: Option<(Affine, Written)>| p.map(|(map, _)| map);
+            let one = first.filter(|_| places.all(|p| map(p) == map(first)));
+            self.place = one.map_or(OwnPlace::Unknown, |(map, by)| OwnPlace::At(map, by));
         }
         match self.place {
-            OwnPlace::At(place) => Some(place),
+            OwnPlace::At(map, by) => Some((map, by)),
             OwnPlace::NotAskedFor | OwnPlace::Unknown => None,
         }
     }
@@ -1549,6 +1565,10 @@ struct Reach<'a> {
     path: Vec<(u64, Unit)>,
     /// How far these may put a mesh from where the file does, in the frame of the instance.
     turned: Turned,
+    /// Those items, for the digits of their placements.
+    through: Vec<Mapping>,
+    /// How many of all these placements were worked out so far.
+    mappings: usize,
     /// The part being walked and the representation of its shape.
     of: (usize, Given),
     shapes: Shapes,
@@ -1565,7 +1585,46 @@ struct Reach<'a> {
     too_deep: BTreeSet<usize>,
 }
 
+/// A mapped item being walked. Its digits are looked at once something it copies is placed.
+struct Mapping {
+    target: Frame,
+    origin: Frame,
+    /// Where the representation that lists it is.
+    world: World,
+    /// What is reached through it and those above.
+    through: Option<Through>,
+}
+
+impl Mapping {
+    /// `above` and this, number `place`; `home` is where the instance is.
+    fn within(&self, above: &Through, home: &World, place: usize) -> Option<Through> {
+        let (home, world) = home.placed().zip(self.world.placed())?;
+        let (to, from) = Made::frame(&self.target).zip(Made::frame(&self.origin))?;
+        let map = *to.map() * from.map().inverse()?;
+        let out = home.inverse()? * *world;
+        let turn = Turn::of(Written::of(&to, Some(&from)), map);
+        Some(above.and(&turn, place, out))
+    }
+}
+
 impl Reach<'_> {
+    /// What the mapped items being walked reach, in the frame of their instance.
+    fn reached(&mut self) -> Through {
+        // The outermost is listed by the instance's own representation, which is where that is.
+        let home = self.through.first().map(|m| m.world);
+        let mut above = Through::default();
+        for m in &mut self.through {
+            if m.through.is_none() {
+                self.mappings += 1;
+                let within = home.and_then(|home| m.within(&above, &home, self.mappings));
+                // One with no place reaches nothing that has one.
+                m.through = Some(within.unwrap_or_default());
+            }
+            above = m.through.clone().unwrap_or_default();
+        }
+        above
+    }
+
     /// The place among the shapes of the one being walked.
     fn shape(&mut self, ps: &ProductStructure) -> usize {
         self.shapes.place(ps, self.of.0, self.of.1)
@@ -2308,12 +2367,13 @@ impl Walk<'_> {
         Duplicates::new(reps.iter().flat_map(listed), same_unit, sketches)
     }
 
-    /// The map that places definition `child`, that of `occurrence`, in its parent.
+    /// The map that places definition `child`, that of `occurrence`, in its parent, and how far it
+    /// may be off by the digits written.
     fn occurrence(
         &self,
         occurrence: &Occurrence,
         child: usize,
-    ) -> core::result::Result<Affine, Unplaced> {
+    ) -> core::result::Result<(Affine, Written), Unplaced> {
         if occurrence.placements.is_empty() {
             return Err(Unplaced::NoRelationship {
                 occurrence: occurrence.entity,
@@ -2353,7 +2413,10 @@ impl Walk<'_> {
                 entity: link.entity,
             };
             let map = match &link.transformation {
-                Some(Transformation::Frame(f)) => frame(f).ok_or_else(degenerate)?,
+                Some(Transformation::Frame(f)) => {
+                    let to = Made::frame(f).ok_or_else(degenerate)?;
+                    (*to.map(), Written::of(&to, None))
+                }
                 Some(Transformation::Items {
                     item_1,
                     item_2,
@@ -2365,16 +2428,20 @@ impl Walk<'_> {
                         (item_2, item_1)
                     };
                     let bad = || Unplaced::Degenerate { entity: *entity };
-                    let from = frame(from).ok_or_else(bad)?;
-                    let to = frame(to).ok_or_else(bad)?;
-                    to * from.inverse().ok_or_else(bad)?
+                    let from = Made::frame(from).ok_or_else(bad)?;
+                    let to = Made::frame(to).ok_or_else(bad)?;
+                    let back = from.map().inverse().ok_or_else(bad)?;
+                    let one = after(to.map(), &back).ok_or_else(bad)?;
+                    (one, Written::of(&to, Some(&from)))
                 }
                 None => continue,
             };
             maps.push(map);
         }
-        let (Some(&one), true) = (maps.first(), maps.iter().all(|m| Some(m) == maps.first()))
-        else {
+        // The same place may be written with other digits.
+        let first = maps.first().map(|(map, _)| map);
+        let same = maps.iter().all(|(map, _)| Some(map) == first);
+        let (Some(&one), true) = (maps.first(), same) else {
             return Err(Unplaced::Several {
                 occurrence: occurrence.entity,
             });
@@ -2542,6 +2609,7 @@ impl Walk<'_> {
                         instance,
                         shape: reach.shape(self.ps),
                         mapped_by: via.clone(),
+                        through: reach.reached(),
                         world: self.sized(item.entity, r.entity, world),
                         number: 0,
                     };
@@ -2602,12 +2670,19 @@ impl Walk<'_> {
                     };
                     let turned = turned.unwrap_or(Turned::NONE);
                     let outer = core::mem::replace(&mut reach.turned, turned);
+                    reach.through.push(Mapping {
+                        target: target.clone(),
+                        origin: m.origin.clone(),
+                        world: *world,
+                        through: None,
+                    });
                     for &next in shape.iter() {
                         let sketched = sketched || by_sketch(next);
                         self.rep(next, &placed, via, sketched, instance, out, reach);
                     }
                     reach.had = above;
                     reach.turned = outer;
+                    reach.through.pop();
                     reach.path.pop();
                     via.pop();
                 }
@@ -2626,6 +2701,7 @@ impl Walk<'_> {
                             .is_some_and(|had| had.contains(&(unit, item.entity)))
                     {
                         let shape = reach.shape(self.ps);
+                        let through = reach.reached();
                         reach.meet_mesh(PlacedMesh {
                             mesh: item.entity,
                             representation: r.entity,
@@ -2635,6 +2711,7 @@ impl Walk<'_> {
                             world: self.sized(item.entity, r.entity, world),
                             construction: sketched,
                             turned: reach.turned,
+                            through,
                         });
                     }
                 }
@@ -2685,7 +2762,12 @@ pub(crate) fn mapped(world: &World, target: &Frame, origin: &Frame, entity: u64)
     let World::Placed(w) = world else {
         return Some(*world);
     };
-    let local = frame(target)? * frame(origin)?.inverse()?;
+    let (target, back) = (frame(target)?, frame(origin)?.inverse()?);
+    // The two of the item itself can flatten it as well as those above it.
+    let Some(local) = after(&target, &back) else {
+        let finite = (target * back).is_finite();
+        return finite.then_some(World::Unplaced(Unplaced::Degenerate { entity }));
+    };
     (*w * local)
         .is_finite()
         .then(|| composed(w, &local, entity))
@@ -2693,20 +2775,51 @@ pub(crate) fn mapped(world: &World, target: &Frame, origin: &Frame, entity: u64)
 
 /// `outer` after `inner`, placed by `entity` (an occurrence, a mapped item or a
 /// representation): [`Unplaced::Degenerate`] naming it where the product leaves the finite
-/// range or loses an axis (scales whose product overflows, or underflows to nothing), so
-/// that one placement is not placed and the rest of the file still is (PF3203). Each map
-/// alone is regular; only their product is not.
+/// range, loses an axis or flattens the part ([`after`]), so that one placement is not placed and
+/// the rest of the file still is (PF3203). Each map alone is regular; only their product is not.
 pub(crate) fn composed(outer: &Affine, inner: &Affine, entity: u64) -> World {
+    after(outer, inner).map_or(
+        World::Unplaced(Unplaced::Degenerate { entity }),
+        World::Placed,
+    )
+}
+
+/// `outer` after `inner`, or `None` where the product of the two rounds away what one of them
+/// keeps: an entry past the finite range, or a volume that is not the one the two give.
+///
+/// Three columns that round one by one do not come out in one plane exactly, so asking whether
+/// they are independent is not enough: a part that is flattened mostly keeps a determinant that is
+/// rounding alone. The volume a map gives is its determinant, and that of the exact product is the
+/// product of the two determinants. A map whose own is off by half of that or more has a thickness
+/// that is mostly rounding.
+pub(crate) fn after(outer: &Affine, inner: &Affine) -> Option<Affine> {
     let map = *outer * *inner;
-    let regular = map.is_finite()
-        && [map.x_axis(), map.y_axis(), map.z_axis()]
-            .iter()
-            .all(|a| a.length() > 0.0);
-    if regular {
-        World::Placed(map)
-    } else {
-        World::Unplaced(Unplaced::Degenerate { entity })
+    if !map.is_finite() {
+        return None;
     }
+    // perf: nearly every pair ends here. No entry of a column is off by more than three roundings
+    // of the sizes added up for it, so the determinant by no more than some 2^-48 of the product of
+    // the three sums. They are kept far from where a product could underflow.
+    let axes = |m: &Affine| [m.x_axis(), m.y_axis(), m.z_axis()];
+    let outer_size = axes(outer).map(Vec3::length);
+    let sums = axes(inner).map(|v| {
+        let parts = v.to_array().into_iter().zip(outer_size);
+        parts.map(|(x, size)| x.abs() * size).sum::<f64>()
+    });
+    let [x, y, z] = axes(&map);
+    if sums.iter().all(|s| (1e-60..=1e60).contains(s))
+        && x.dot(y.cross(z)).abs() > 1e-12 * sums.iter().product::<f64>()
+    {
+        return Some(map);
+    }
+    let volume = |m: &Affine| {
+        let [x, y, z] = axes(m).map(vec3);
+        dot3(&x, &cross3(&y, &z))
+    };
+    let true_volume = volume(outer).mul(&volume(inner));
+    // The quotient is 0 where the exact product has no volume, and by itself where the map has none.
+    let kept = volume(&map).quotient(&true_volume);
+    (0.5 < kept && kept < 1.5).then_some(map)
 }
 
 /// The map from a file's frame to its parent: a placement's, or an operator's.
@@ -2776,7 +2889,100 @@ pub(crate) fn operator_axes(o: &Operator) -> Option<(Affine, [Vec3; 3], bool)> {
 mod tests {
     use std::fmt::Write;
 
+    use scx_num::fmath::powi;
+
     use super::*;
+
+    #[test]
+    fn two_placements_can_flatten_a_part_while_all_three_axes_keep_nonzero_length() {
+        // Scale along the local axes, then turn 45 degrees about Z.
+        let c = core::f64::consts::FRAC_1_SQRT_2;
+        let turned = |x: f64, y: f64, z: f64| {
+            Affine::from_axes(
+                Vec3::new(c, c, 0.0) * x,
+                Vec3::new(-c, c, 0.0) * y,
+                Vec3::Z * z,
+                Point3::ORIGIN,
+            )
+        };
+        let outer = turned(1e160, 1e-80, 1e-80);
+        let inner = turned(1e-80, 1e-80, 1e80);
+        for map in [outer, inner] {
+            assert_eq!(composed(&Affine::IDENTITY, &map, 1), World::Placed(map));
+        }
+        // The contribution of the outer Y axis rounds away in both columns.
+        let flat = outer * inner;
+        assert_ne!(flat.x_axis(), Vec3::ZERO);
+        assert_eq!(flat.x_axis(), -flat.y_axis());
+        assert_eq!(
+            composed(&outer, &inner, 2),
+            World::Unplaced(Unplaced::Degenerate { entity: 2 })
+        );
+
+        let uneven = turned(1000.0, 0.001, 1.0);
+        assert_eq!(
+            composed(&uneven, &uneven, 3),
+            World::Placed(uneven * uneven)
+        );
+    }
+
+    /// A turn about Z by 30 degrees after a scale along each axis.
+    fn turned(scale: [f64; 3]) -> Affine {
+        let (s, c) = (0.5, 0.75_f64.sqrt());
+        let [x, y, z] = scale;
+        Affine::from_axes(
+            Vec3::new(c, s, 0.0) * x,
+            Vec3::new(-s, c, 0.0) * y,
+            Vec3::Z * z,
+            Point3::ORIGIN,
+        )
+    }
+
+    /// At 30 degrees each column rounds on its own, so the flattened map has a determinant, all of
+    /// it rounding: that the axes are independent does not make it a placement.
+    #[test]
+    fn a_part_flattened_up_to_rounding_is_not_placed() {
+        for scales in [[1e160, 1e-80, 1e-80], [1e9, 1e-9, 1.0], [1e9, -1e-9, 1.0]] {
+            let one = turned(scales);
+            assert_eq!(composed(&Affine::IDENTITY, &one, 1), World::Placed(one));
+            let flat = World::Unplaced(Unplaced::Degenerate { entity: 2 });
+            assert_eq!(composed(&one, &one, 2), flat, "{scales:?}");
+        }
+        // The first makes what the second hands it `10^(2k)` times as long as it is thick, across
+        // the axes: a double has 16 digits, and with just as many the last one decides.
+        for k in (1..=12).filter(|&k| k != 8) {
+            let one = turned([powi(10.0, k), powi(0.1, k), 1.0]);
+            let placed = composed(&one, &one, 3) == World::Placed(one * one);
+            assert_eq!(placed, 2 * k < 16, "{k}");
+            // The second alone only makes it small along one of its own axes, which loses nothing.
+            let thin = turned([1.0, powi(0.1, 3 * k), 1.0]);
+            let turn = turned([1.0; 3]);
+            assert_eq!(composed(&turn, &thin, 4), World::Placed(turn * thin), "{k}");
+        }
+    }
+
+    #[test]
+    fn uneven_mirrored_tiny_and_undone_placements_are_kept() {
+        let kept = |outer: Affine, inner: Affine| {
+            let map = outer * inner;
+            assert_eq!(composed(&outer, &inner, 1), World::Placed(map));
+            map
+        };
+        kept(turned([1e3, 1e-3, 1.0]), turned([1e3, 1e-3, 1.0]));
+        kept(turned([1e3, -1e-3, 1.0]), turned([1e3, 1e-3, 1.0]));
+        kept(turned([-1.0; 3]), turned([1.0; 3]));
+        for size in [1e-150, 1e-100, 1e-20, 1e20, 1e100, 1e150] {
+            kept(turned([size; 3]), turned([size; 3]));
+            kept(turned([size; 3]), turned([1e3 * size, 1e-3 * size, -size]));
+        }
+        // Along the axes nothing rounds away, however uneven, and the next one undoes it.
+        let aligned =
+            |x: f64, y: f64| Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z, Point3::ORIGIN);
+        let both = kept(aligned(1e160, 1e-80), aligned(1e80, 1e-80));
+        kept(both, aligned(1e-240, 1e160));
+        let uneven = turned([1e3, 1e-3, 1.0]);
+        kept(uneven, uneven.inverse().unwrap());
+    }
 
     /// Where the count of the old places ends at the limit of items looked at, it is not known,
     /// and the bodies the count did not come to have none of its numbers.

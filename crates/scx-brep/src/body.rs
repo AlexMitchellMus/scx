@@ -15,16 +15,18 @@
 //! edit left alone and computes the rest (research 63 §6.14). The tree over them is one
 //! function of the faces' boxes, so a seeded build and a fresh one are the same.
 
+use core::convert::Infallible;
 use core::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 
 use crate::id::{EdgeId, FaceId, ShellId};
 use crate::meeting::Meetings;
 use crate::proof::ContractProof;
-use crate::record::FaceSide;
+use crate::record::{FaceRecord, FaceSide};
 use crate::table::Id;
 use crate::tables::Tables;
 
@@ -43,6 +45,40 @@ pub(crate) struct BodyCells {
     proof: OnceLock<ContractProof>,
     /// The curves its edges' faces meet in ([`Brep::edge_meeting`](crate::Brep::edge_meeting)).
     meetings: Meetings,
+    /// Where the uses of a face of many are, by the face's slot: filled for a face whose edges ask
+    /// for them. Here and not with the face's record, which a caller may copy, write and put into
+    /// another body: a finished body's loops stay as they are.
+    uses: OnceLock<Box<[OnceLock<UsesByEdge>]>>,
+}
+
+/// Where each edge's use in each sense stands first in one face's loops, sorted by edge.
+#[derive(Debug)]
+pub(crate) struct UsesByEdge(Box<[(EdgeId, bool, [usize; 2])]>);
+
+impl UsesByEdge {
+    fn of(rec: &FaceRecord) -> Self {
+        let mut all: Vec<_> = rec
+            .loops
+            .iter()
+            .enumerate()
+            .flat_map(|(l, lp)| {
+                let uses = lp.uses.iter().enumerate();
+                uses.map(move |(k, u)| (u.edge, u.sense == Sense::Forward, [l, k]))
+            })
+            .collect();
+        all.sort_unstable();
+        Self(all.into())
+    }
+
+    /// The loop and the place in it of the first use of `edge` in `sense`.
+    pub(crate) fn first(&self, edge: EdgeId, sense: Sense) -> Option<[usize; 2]> {
+        let key = (edge, sense == Sense::Forward);
+        let at = self.0.partition_point(|&(e, s, _)| (e, s) < key);
+        self.0
+            .get(at)
+            .filter(|&&(e, s, _)| (e, s) == key)
+            .map(|&(.., at)| at)
+    }
 }
 
 /// A base body's boxes, and the faces (sorted) whose box may differ in the new body: every
@@ -64,6 +100,7 @@ impl fmt::Debug for BodyCells {
             .field("seed", &self.seed.lock().is_ok_and(|s| s.is_some()))
             .field("proof", &self.proof.get().is_some())
             .field("meetings", &self.meetings.lock().map_or(0, |m| m.len()))
+            .field("uses", &self.uses.get().is_some())
             .finish()
     }
 }
@@ -115,10 +152,22 @@ impl BodyCells {
         &self.meetings
     }
 
+    /// Where the uses of the face `id` of `t` are, built on first read.
+    pub(crate) fn uses_of(&self, t: &Tables, id: FaceId) -> Option<&UsesByEdge> {
+        let rec = t.faces.get(id)?;
+        self.uses
+            .get_or_init(|| (0..t.faces.slots()).map(|_| OnceLock::new()).collect())
+            .get(id.slot())
+            .map(|cell| cell.get_or_init(|| UsesByEdge::of(rec)))
+    }
+
     /// Whether nothing is filled.
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.adjacency.get().is_none() && self.boxes.get().is_none() && self.content.get().is_none()
+        self.adjacency.get().is_none()
+            && self.boxes.get().is_none()
+            && self.content.get().is_none()
+            && self.uses.get().is_none()
     }
 }
 
@@ -335,20 +384,43 @@ impl Boxes {
 
     /// The faces whose box meets `b`, and those with no box, in id order.
     pub(crate) fn faces_meeting(&self, b: Extent3d) -> Vec<FaceId> {
-        let mut out = self.tree.unboxed.clone();
-        if !self.tree.nodes.is_empty() {
-            self.collect(0, b, &mut out);
-        }
+        let mut out = Vec::new();
+        let Ok(()) = self.walk_meeting(b, &mut |_| Ok::<_, Infallible>(()), &mut |f| out.push(f));
         out.sort_unstable();
         out
     }
 
-    fn collect(&self, node: usize, b: Extent3d, out: &mut Vec<FaceId>) {
+    /// [`Self::faces_meeting`], each face given to `found` in the tree's order, those with no box
+    /// first. `pay` is told how many boxes or faces are looked at next, before they are.
+    pub(crate) fn walk_meeting<E>(
+        &self,
+        b: Extent3d,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+        found: &mut impl FnMut(FaceId),
+    ) -> Result<(), E> {
+        for &f in &self.tree.unboxed {
+            pay(1)?;
+            found(f);
+        }
+        if self.tree.nodes.is_empty() {
+            return Ok(());
+        }
+        self.descend(0, b, pay, found)
+    }
+
+    fn descend<E>(
+        &self,
+        node: usize,
+        b: Extent3d,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+        found: &mut impl FnMut(FaceId),
+    ) -> Result<(), E> {
         let Some(n) = self.tree.nodes.get(node) else {
-            return;
+            return Ok(());
         };
+        pay(1)?;
         if !meets(n.bx, b) {
-            return;
+            return Ok(());
         }
         if n.right == 0 {
             let leaf = self
@@ -356,10 +428,16 @@ impl Boxes {
                 .faces
                 .get(n.first as usize..n.end as usize)
                 .unwrap_or(&[]);
-            out.extend(leaf.iter().filter(|(_, fb)| meets(*fb, b)).map(|&(f, _)| f));
+            for &(f, fb) in leaf {
+                pay(1)?;
+                if meets(fb, b) {
+                    found(f);
+                }
+            }
+            Ok(())
         } else {
-            self.collect(node + 1, b, out);
-            self.collect(n.right as usize, b, out);
+            self.descend(node + 1, b, pay, found)?;
+            self.descend(n.right as usize, b, pay, found)
         }
     }
 

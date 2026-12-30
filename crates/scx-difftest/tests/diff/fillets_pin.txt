@@ -1,4 +1,4 @@
-# pin 6589c047a1de203725af9c08baec97b0453d1bdb driver d7323f3f575e5a1f
+# pin 42939542c5e3131494ad8f914bd7d31f060c4d01 driver d7323f3f575e5a1f
 1008-fillet-tray-floor-and-three-of-four-corners%233 966e0172cef1950e built ok 4101c3a5a966de40 ok
 1080-chamfer-beside-openings-fits%233 76d67acb7a986fce built ok 40ae000000000004 ok
 1080-chamfer-equal-slope-basin-1-mm-rim-loop-0-5%233 dcc152b3da723fa7 built ok 410120a705b5a274 ok
@@ -241,7 +241,7 @@
 556-fillet-edge-ending-on-curved-boss%233 59949d201eb8aab5 built ok 40e64068084af0d4 ok
 5747-round-plate-top-and-cove-round-a-standing-cylinder%235 3014ab81dfbedf07 built ok 40d2152b42d14f92 ok
 5835-chamfer-sloped-basin-1-mm-rim-0-5-4-edges%233 1623d08da30124c9 built ok 4101a3f154546663 ok
-5835-chamfer-sloped-basin-1-mm-rim-2-two-edges%233 12418f885c2334cc built ok 41019fa06ef82579 ok
+5835-chamfer-sloped-basin-1-mm-rim-2-two-edges%233 12418f885c2334cc built ok 41019fa06ef82578 ok
 5835-chamfer-sloped-basin-4-mm-rim-2-2-edges%233 4e063165240122d7 built ok 4101d12a9d954af6 ok
 7053-fillet-boss-foot-touching-its-plate-rim%231 a81694cd4773f2fa built ok 40a7c92544717acc ok
 7770-hole-rim-chamfer-meets-disc-rim-chamfer%235 297989cc9fba17b6 built ok 40f2ca2bca0bc849 ok

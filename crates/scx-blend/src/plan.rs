@@ -71,6 +71,7 @@ use scx_nurbs::Approach;
 use scx_surface::{StandIn, Surface};
 
 use crate::chain::{curve_of, read, rolls_on, runs_on};
+use crate::foot_on_foot::Beside;
 use crate::retried::Retried;
 use crate::trace::{
     Crossing, Toward, roll_on_chained, roll_on_next, trace_on_rims, trace_tried, traced_past,
@@ -3215,6 +3216,8 @@ fn joins_read(
 #[allow(clippy::struct_excessive_bools)] // independent readings of one blend
 pub struct Plan {
     chains: Vec<Planned>,
+    /// Row `PF10873`: for each chain that blends a boss's foot, the other feet's blends it meets.
+    feet: Vec<Option<Beside>>,
     corners: Vec<Corner>,
     overflows: Vec<Overflow>,
     /// Row `BL23`: the leaves (chain, run, leave) past their end face
@@ -3273,8 +3276,12 @@ pub struct Plan {
     stops: bool,
     /// [`Earlier::cut`].
     cut: CutEdges,
+    /// [`Earlier::rims`].
+    rims: Option<RimPair>,
     /// Row `PF10807`: the pairs of vertices whose new ones stay two ([`Reads::opened`]).
     opened: Vec<[VertexId; 2]>,
+    /// Row `PF11166`: the ends with a style of their own ([`Reads::end_at`]).
+    end_at: Vec<crate::EndAt>,
     /// [`Reads::wall_foot`].
     wall_foot: crate::WallFoot,
     /// Row `PF9585`: the ends where a rail runs on over a hollow edge past the end of the blend
@@ -3310,6 +3317,35 @@ pub(crate) struct Earlier<'a> {
     pub(crate) stops: bool,
     /// The edges an earlier pass cut short (row `PF11647`), by either rule for the ends.
     pub(crate) cut: &'a CutEdges,
+    /// The two rims' chamfers let past the contact of their bands (#649): no pass of others has them.
+    pub(crate) rims: Option<RimPair>,
+}
+
+/// Equal chamfers of two whole rims that overlap and may be cut all the same (#649), decided before
+/// the plan by [`crate::crease::chamfer_rims_meet`]: only this pair goes past the bands' contact, and
+/// `first`, where they touch, is what a trim that refuses it answers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RimPair {
+    /// The two rims.
+    pub(crate) edges: [EdgeId; 2],
+    /// The one distance both are cut at.
+    pub(crate) size: Length,
+    /// The size at which the bands first touch, the edge it is named on, and where.
+    pub(crate) first: (f64, EdgeId, crate::insert::FitSite),
+}
+
+impl RimPair {
+    /// Whether `asks` are this pair and nothing else.
+    pub(crate) fn asked(&self, asks: &[BlendAsk]) -> bool {
+        let [a, b] = self.edges;
+        let mut edges = asks.iter().flat_map(|x| x.edges.iter().copied());
+        let two = [edges.next(), edges.next(), edges.next()];
+        (two == [Some(a), Some(b), None] || two == [Some(b), Some(a), None])
+            && asks.iter().all(|x| {
+                x.section == Section::Chord
+                    && matches!(x.size, Size::Chamfer(crate::Chamfer::Equal(d)) if d == self.size)
+            })
+    }
 }
 
 impl<'a> Earlier<'a> {
@@ -3329,6 +3365,7 @@ impl<'a> Earlier<'a> {
             ends,
             stops: true,
             cut: CutEdges::none(),
+            rims: None,
         }
     }
 
@@ -3366,6 +3403,11 @@ impl Plan {
         self.turned.contains(&(v, face, x))
     }
 
+    /// What the blend does at the foot of a wall ([`Reads::wall_foot`]).
+    pub(crate) const fn wall_foot(&self) -> crate::WallFoot {
+        self.wall_foot
+    }
+
     /// What a further plan of the same blend is read under: `proofs`, and this plan's choice.
     pub(crate) const fn reads(&self, proofs: Proofs) -> Reads<'_> {
         Reads {
@@ -3379,7 +3421,15 @@ impl Plan {
             },
             opened: self.opened.as_slice(),
             wall_foot: self.wall_foot,
+            end_at: self.end_at.as_slice(),
         }
+    }
+
+    /// Whether the blend of `e` stops at `v` on the plane of the wall there, however the opening goes on
+    /// behind it ([`crate::EndStyle::Square`], [`crate::behind_front`]).
+    pub(crate) fn stops_at(&self, e: EdgeId, v: VertexId) -> bool {
+        let own = crate::ends::own_style(&self.end_at, (e, v));
+        self.stops && own.is_none_or(|x| x == crate::EndStyle::Square)
     }
 
     /// This plan with the pairs `opened` ([`Reads::opened`]).
@@ -3499,14 +3549,23 @@ impl Plan {
     /// rule before D166 none, as such a plan never met them, but for the edges they cut short.
     fn earlier(&self) -> Earlier<'_> {
         if !self.stops {
-            return Earlier::default().cutting(&self.cut);
+            return Earlier {
+                rims: self.rims,
+                ..Earlier::default().cutting(&self.cut)
+            };
         }
         Earlier {
             faces: &self.made,
             ends: &self.meets,
             stops: true,
             cut: &self.cut,
+            rims: self.rims,
         }
+    }
+
+    /// The two rims' chamfers let past the contact of their bands ([`Earlier::rims`]).
+    pub(crate) const fn rims(&self) -> Option<&RimPair> {
+        self.rims.as_ref()
     }
 
     /// Row `PF102`: the arcs bridged.
@@ -3598,6 +3657,12 @@ impl Plan {
         v: VertexId,
     ) -> Option<crate::past_first::PastFirst> {
         self.past_firsts.get(&(e, v)).copied()
+    }
+
+    /// What the foot `chain` blends meets; `None` for a chain that blends no boss's foot (row
+    /// `PF10873`).
+    pub(crate) fn foot(&self, chain: usize) -> Option<&Beside> {
+        self.feet.get(chain)?.as_ref()
     }
 
     /// The overflows, in chain order and then run order.
@@ -3697,6 +3762,9 @@ pub struct Reads<'a> {
     pub opened: &'a [[VertexId; 2]],
     /// What a blend does at the foot of a wall ([`crate::BlendOptions::wall_foot`]).
     pub wall_foot: crate::WallFoot,
+    /// The ends where the opening widens that don't stop square under [`Reads::ends`]
+    /// ([`crate::BlendOptions::end_at`]), in any order; of an end listed again the first style stands.
+    pub end_at: &'a [crate::EndAt],
 }
 
 /// Reads of these proofs under the default [`SurfaceExtension`].
@@ -3709,6 +3777,7 @@ impl From<Proofs> for Reads<'_> {
             ends: crate::EndStyle::AsBefore,
             opened: &[],
             wall_foot: crate::WallFoot::Stop,
+            end_at: &[],
         }
     }
 }
@@ -3761,6 +3830,11 @@ pub fn plan_under(
     stop: &Stop,
     reads: Reads<'_>,
 ) -> Result<Plan, PlanError> {
+    let end_at = crate::ends::in_order(reads.end_at, budget, stop)?;
+    let reads = Reads {
+        end_at: &end_at,
+        ..reads
+    };
     plan_ends(
         body,
         asks,
@@ -4208,10 +4282,16 @@ fn plan_body(
         ends: style,
         opened,
         wall_foot,
+        end_at: own_styles,
     } = reads;
+    debug_assert!(crate::ends::is_in_order(own_styles), "{own_styles:?}");
     let earlier = Earlier {
         stops: style.stops(),
         ..earlier
+    };
+    // whether the blend of an edge ends on the end wall's plane where the opening widens behind it
+    let stops_at = |e: EdgeId, v: VertexId| {
+        crate::ends::own_style(own_styles, (e, v)).unwrap_or(style) == crate::EndStyle::Square
     };
     // The asked edges in first-appearance order, each with its ask and convexity.
     let mut order = Vec::new();
@@ -4581,8 +4661,15 @@ fn plan_body(
         Some(s) => (s.surface().clone(), s.within().length().mm()),
         None => (own.clone(), 0.0),
     };
-    let too_wide = crate::groove_rim::too_wide(body, &of, read, tolerance.mm(), budget, stop)
+    let mut too_wide = crate::groove_rim::too_wide(body, &of, read, tolerance.mm(), budget, stop)
         .map_err(|cause| PlanError::trace(0, cause))?;
+    // a foot's blend that runs onto another foot's is the crease trim's, no rail of it traced (row
+    // PF10873)
+    let feet = crate::foot_on_foot::feet(body, &of, tolerance.mm(), budget, stop)
+        .map_err(|cause| PlanError::trace(0, cause))?;
+    for (wide, foot) in too_wide.iter_mut().zip(&feet) {
+        *wide = wide.or(foot.as_ref().filter(|f| f.meets()).map(Beside::at));
+    }
     for ((first, edges, mut chain), wide) in built.into_iter().zip(too_wide) {
         let ask = ask_of.get(&first).copied().unwrap_or(0);
         let index = chains.len();
@@ -4647,18 +4734,30 @@ fn plan_body(
         };
         // row PF2602: a lone edge traced from a quarter in (its middle's foot off its face)
         // keeps that trace only where each rail leaves onto an end face at its end (the
-        // end face cuts the round there, as the pin's trace from the end sections does);
-        // any other leave stays off its face, for the roll, the crease
+        // end face cuts the round there, as the pin's trace from the end sections does).
+        // A start beside a hole may also leave onto its rim (#1983).
+        // Any other leave stays off its face, for the roll, the crease
         // trim and the traces past the face, as before
         // perf: on a lone edge at a corner, or behind a curved end face (row PF5487),
         // that stays off, the quarter's run is traced, then dropped
         let traced = match traced {
             Ok(t)
-                if let Some((edge, face)) = t.lone_off()
-                    && !lone_on_end_faces(body, &t, &bridges, neighbours, budget, stop)
-                        .map_err(|cause| PlanError::trace(ask, cause))? =>
+                if let Some((edge, off)) = t.lone_off()
+                    && !lone_on_end_faces(
+                        body,
+                        &t,
+                        off.opening.then_some(off.face),
+                        &bridges,
+                        neighbours,
+                        budget,
+                        stop,
+                    )
+                    .map_err(|cause| PlanError::trace(ask, cause))? =>
             {
-                Err(TraceError::StartsOutside { edge, face })
+                Err(TraceError::StartsOutside {
+                    edge,
+                    face: off.face,
+                })
             }
             t => t,
         };
@@ -5362,7 +5461,7 @@ fn plan_body(
                                     || (wall_foot.is_stop()
                                         && bend_of.get(&run.at_vertex(body, v))
                                             == Some(&Bend::Convex)
-                                        && past_first_blend(body, run, (&ls, l), v, (size, tolerance.mm()), budget, stop)?
+                                        && past_first_blend(body, run, (&ls, l), v, (size, tolerance.mm(), stops_at(run.at_vertex(body, v), v)), budget, stop)?
                                             .is_some_and(|p| {
                                                 past_firsts.insert((p.edge, p.vertex), p);
                                                 true
@@ -5671,6 +5770,7 @@ fn plan_body(
     }
     let mut plan = Plan {
         chains,
+        feet,
         corners,
         overflows,
         beyond,
@@ -5686,6 +5786,7 @@ fn plan_body(
         extension,
         listed: listed.to_vec(),
         opened: opened.to_vec(),
+        end_at: own_styles.to_vec(),
         chamfers: (asks.iter().enumerate())
             .filter(|(_, a)| a.section == Section::Chord)
             .map(|(i, _)| i)
@@ -5698,6 +5799,7 @@ fn plan_body(
         cut: earlier.cut.clone(),
         wall_foot,
         past_firsts,
+        rims: earlier.rims,
         ends_owed,
         touch_owed,
         rolls_owed,
@@ -8953,7 +9055,7 @@ fn past_first_blend(
     run: &Run,
     leaves: (&[Leave], &Leave),
     v: VertexId,
-    sizes: (f64, f64),
+    sizes: (f64, f64, bool),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<crate::past_first::PastFirst>, PlanError> {
@@ -9440,7 +9542,8 @@ fn holds_section(body: &Brep, run: &Run, g: FaceId, t: f64, reach: f64) -> bool 
 
 /// Row `PF2602`: whether every rail of a lone edge's run leaves onto a face holding the
 /// vertex at that end (an end face, which cuts the round there), plane or not (row PF5487: a
-/// screw blade's helicoid flanks). A leave not settled is the plan's [`Overflow::Unsettled`]
+/// screw blade's helicoid flanks), or across an inner loop on the plane where the
+/// middle was in a hole. A leave not settled is the plan's [`Overflow::Unsettled`]
 /// as on any run.
 ///
 /// # Errors
@@ -9449,6 +9552,7 @@ fn holds_section(body: &Brep, run: &Run, g: FaceId, t: f64, reach: f64) -> bool 
 fn lone_on_end_faces(
     body: &Brep,
     t: &Trace,
+    opening: Option<FaceId>,
     bridges: &[crate::tight::Bridge],
     neighbours: bool,
     budget: &mut Budget,
@@ -9465,6 +9569,12 @@ fn lone_on_end_faces(
     Ok(got.read.iter().all(|l| {
         ev.get(l.end())
             .is_some_and(|&v| face_holds(body, l.onto(), v))
+            || opening.is_some_and(|wall| {
+                run.faces().get(l.rail()) == Some(&wall)
+                    && body
+                        .edge(l.edge())
+                        .is_some_and(|e| e.uses_on(|f| f.id() == wall).any(|u| u.lp().index() > 0))
+            })
     }))
 }
 

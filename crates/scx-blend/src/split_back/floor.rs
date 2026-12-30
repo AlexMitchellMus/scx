@@ -26,6 +26,7 @@ use scx_boolean::Cut;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
+use scx_local::Halted;
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -62,16 +63,16 @@ pub(crate) fn floor_splits(
 }
 
 /// What the reading is paid from and stopped by: each step pays before it is taken.
-pub(super) struct Meter<'a> {
+pub(crate) struct Meter<'a> {
     pub(super) budget: &'a mut Budget,
     pub(super) stop: &'a Stop,
     /// The work at which a test stops it from outside.
     #[cfg(test)]
-    halt: u64,
+    pub(crate) halt: u64,
 }
 
 impl<'a> Meter<'a> {
-    pub(super) const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+    pub(crate) const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
         Self {
             budget,
             stop,
@@ -85,7 +86,16 @@ impl<'a> Meter<'a> {
     /// # Errors
     ///
     /// A stop and a spent budget.
-    pub(super) fn pay(&mut self, units: u64) -> Result<(), InsertError> {
+    pub(crate) fn pay(&mut self, units: u64) -> Result<(), InsertError> {
+        Ok(self.step(units)?)
+    }
+
+    /// [`Meter::pay`], for a reader with another error of its own.
+    ///
+    /// # Errors
+    ///
+    /// A stop and a spent budget.
+    pub(crate) fn step(&mut self, units: u64) -> Result<(), Halted> {
         self.stop.check()?;
         self.budget.charge(units)?;
         #[cfg(test)]

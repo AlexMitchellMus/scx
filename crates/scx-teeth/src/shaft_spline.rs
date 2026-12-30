@@ -45,7 +45,7 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath;
 
 use crate::InvoluteRack;
-use crate::error::{Proof, Quantity, TeethError, TeethRefusal};
+use crate::error::{Proof, Quantity, TeethError, TeethRefusal, lengths, listed};
 use crate::hub::{HubFit, hub_for};
 use crate::master::{Form, MasterSpline, Placement, Span, master_spline};
 use crate::outline::Outline;
@@ -606,6 +606,7 @@ fn blame(stage: Stage, cause: &TeethError) -> Option<SplineQuantity> {
         _ => straight_shaft_blame(c, stage == Stage::SerrationShaft),
     };
     match (stage, cause) {
+        (_, TeethError::TooMany(_)) => Some(S::Teeth),
         (Stage::InvoluteHub, TeethError::Refused(r)) => match r {
             TeethRefusal::OutOfRange { what, .. } => match what {
                 Quantity::SideClearance | Quantity::SpaceWidth => Some(S::SideClearance),
@@ -1097,8 +1098,9 @@ fn seams_and_spaces(teeth: u32, master: Option<(u32, f64)>) -> (f64, f64, Vec<Sp
 ///
 /// # Errors
 /// [`PlanError::Refused`] for a number the planner refuses; [`PlanError::Teeth`] for a refusal
-/// of the tooth modules, naming the number to change where one is to blame, and for their
-/// exhausted budgets and stops.
+/// of the tooth modules, naming the number to change where one is to blame, for their
+/// exhausted budgets and stops, and for more teeth than a plan may list
+/// ([`MOST_ITEMS`](crate::MOST_ITEMS)).
 pub fn plan(n: &SplineNumbers, budget: &mut Budget, stop: &Stop) -> Result<SplinePlan, PlanError> {
     use SplineQuantity as S;
     if !(n.length.is_finite() && n.length > 0.0) {
@@ -1123,6 +1125,10 @@ pub fn plan(n: &SplineNumbers, budget: &mut Budget, stop: &Stop) -> Result<Splin
     budget
         .charge(2 * u64::from(n.teeth))
         .map_err(|e| teeth(Stage::InvoluteShaft, e.into()))?;
+    stop.check()
+        .map_err(|e| teeth(Stage::InvoluteShaft, e.into()))?;
+    const { assert!(listed::<SpacedTooth>()) };
+    let [_] = lengths(n.teeth, [1]).map_err(|e| teeth(Stage::InvoluteShaft, e.into()))?;
     let end_chamfer = chamfer_size(
         n.end_chamfer,
         S::EndChamfer,

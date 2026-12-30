@@ -29,8 +29,9 @@
 //!   across its crease.
 //!
 //! A closed sheet (no rim) bounds a void: the inner layer faces a cavity. Where the sheet's record
-//! already parts the space inside from the outside (a solid with its material taken out, row
-//! `PF11421`), that region is the cavity, and says which layer is the inner one. The records carry
+//! already parts the space inside from the outside (a solid with its material taken out, rows
+//! `PF11421`, `PF11450`), the sheet is not built in layers: it is the shell of the solid it encloses
+//! ([`crate::closed`]). The records carry
 //! their lineage: the new layer's records are [`Origin::Offset`] of the sheet's, each wall
 //! [`Origin::Edge`] of its first rim edge and each edge between the layers
 //! [`Origin::Vertex`] of its vertex. [`Thicken::Both`] moves the sheet's own records to the
@@ -97,6 +98,7 @@ use scx_surface::{
     WholeBox,
 };
 
+use crate::closed;
 use crate::error::{
     JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
     Part, SheetWhy,
@@ -111,28 +113,38 @@ use crate::thick_tip::{self, Tip};
 
 /// Which way, and how far, a sheet is thickened: along its up side (`Out`: the faces'
 /// natural normals, which face one way), against it (`In`), or both.
+///
+/// **A sheet that records its inside.** Where every face lies between one shell of the outside and one
+/// shell of another empty region (a solid with its material taken out, or its faces stitched), the up
+/// side is the outside, whichever way the faces look: after a mirror or a turn of the normals `Out`
+/// still adds outside, and in a bore, which is outside too, so the bore gets narrower. A closed sheet
+/// with one shell round both sides of its faces records no inside, and its up side is its faces'.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Thicken {
-    /// The solid on the natural normal's side of the sheet, this thick.
+    /// The solid on the natural normal's side of the sheet, this thick; outside a sheet that records
+    /// its inside.
     Out(Length),
-    /// The solid on the other side, this thick.
+    /// The solid on the other side, this thick; inside a sheet that records its inside.
     In(Length),
     /// The solid on the side of the sheet that `point` is on (read at the sheet's point
     /// nearest it), this thick. The side is named by a place, not by the surface's natural
     /// normal, so the result moves with the sheet: a mirror turns the natural normal to the
     /// image of the old back side (a sheet records no side of its own), but the image of
-    /// `point` is on the image of the side.
+    /// `point` is on the image of the side. For a sheet that records its inside the side is the space
+    /// `point` is in, inside or outside, wherever the sheet's nearest point to it is.
     Toward {
-        /// A point off the sheet's plane, by more than the resolution.
+        /// A point off the sheet's plane, by more than the resolution; for a sheet that records its
+        /// inside, off its faces.
         point: Point3,
         /// The thickness.
         thickness: Length,
     },
-    /// The solid on both sides: `out` along the natural normal, `inside` against it.
+    /// The solid on both sides: `out` along the natural normal, `inside` against it; `out` outside
+    /// and `inside` inside a sheet that records its inside.
     Both {
-        /// The part along the natural normal.
+        /// The part along the natural normal, or outside.
         out: Length,
-        /// The part against it.
+        /// The part against it, or inside.
         inside: Length,
     },
 }
@@ -219,7 +231,8 @@ enum Moved {
 /// The work in the report is one unit per record written (the sheet's own records, moved
 /// back for [`Thicken::Both`], are not counted). For a sheet with an edge of three or more faces it
 /// is that of its parts and of their unions, with the units reading the sheet and taking it apart
-/// were charged.
+/// were charged; for a sheet that records its inside, all that its shell, offsets and differences
+/// took, and the reads between them.
 ///
 /// # Errors
 ///
@@ -308,6 +321,11 @@ fn metered_thicken(
         None
     };
     let sheet_body = read_as.as_ref().unwrap_or(sheet_body);
+    // A closed sheet that says what it encloses is the shell of that solid, with the shell's own
+    // refusals, its room's among them.
+    if let Some(region) = closed::enclosed_region(sheet_body, budget, cx.stop)? {
+        return closed::thicken_closed(sheet_body, region, how, (budget, nested), cx);
+    }
     let made = thickened(sheet_body, how, budget, nested, cx);
     // The pin tests a closed sheet's room before an inward thicken (`thicken_closed`'s
     // `bare_room`, `NoRoom`); here the room is read only on the refusal path, so no thicken
@@ -407,45 +425,6 @@ enum Enclosed {
     OtherSide,
 }
 
-/// The two empty regions a closed sheet parts, by its one shell in each ([`parts_space`]).
-#[derive(Clone, Copy)]
-struct Parts {
-    /// The shell in the outside region.
-    outer: ShellId,
-    /// The shell in the region the sheet encloses.
-    inner: ShellId,
-    /// Whether the faces' fronts are to the outside.
-    fronts_out: bool,
-}
-
-/// The shells of a sheet whose record already tells the
-/// space it encloses from the outside: a solid with its material taken out, say. `None` for a sheet
-/// with one shell round both sides of its faces, an open one or a closed one as the makers of
-/// closed sheets write it. Read off one face: the sheet's faces are in one piece and face one way
-/// ([`one_way`]), or a defect or a wrong side is told.
-fn parts_space(body: &Brep) -> Result<Option<Parts>, OffsetError> {
-    let [front, back] = body.faces().next().ok_or_else(defect)?.record().sides;
-    if front == back {
-        return Ok(None);
-    }
-    let out = |s: ShellId| -> Result<bool, OffsetError> {
-        Ok(body.shell(s).ok_or_else(defect)?.region().is_outside())
-    };
-    Ok(match [out(front)?, out(back)?] {
-        [true, false] => Some(Parts {
-            outer: front,
-            inner: back,
-            fronts_out: true,
-        }),
-        [false, true] => Some(Parts {
-            outer: back,
-            inner: front,
-            fronts_out: false,
-        }),
-        _ => return Err(defect()),
-    })
-}
-
 /// `sheet` (closed) with a solid region on every face's `side`: the solid where the volume
 /// its shell bounds is positive, [`Enclosed::OtherSide`] where it is negative; `None` where
 /// the body cannot be written or the sign is not decided.
@@ -456,21 +435,6 @@ fn enclosed(
     budget: &mut Budget,
 ) -> Result<Option<Enclosed>, OffsetError> {
     let mut draft = sheet.edit();
-    // A sheet that parts space already says which side it encloses.
-    if let Some(two) = parts_space(sheet)? {
-        if (side == FaceSide::Front) == two.fronts_out {
-            return Ok(Some(Enclosed::OtherSide));
-        }
-        let region = sheet
-            .shell(two.inner)
-            .and_then(|s| draft.region_mut(s.region().id()))
-            .ok_or_else(defect)?;
-        region.solid = true;
-        return Ok(draft
-            .finish_unoriented(cx.doc)
-            .ok()
-            .map(|(b, _)| Enclosed::Solid(b)));
-    }
     let Ok(region) = draft.add_region(true) else {
         return Ok(None);
     };
@@ -2383,13 +2347,15 @@ impl Read {
             let at = ts.iter().copied().zip(ups);
             match spline_rim::plane(curve, *interval, from, sign, at, SAME) {
                 Some(p) => return Ok(Wall::On(Surface::Plane(p))),
-                None if spline_rim::rules(curve, *interval) => return Ok(Wall::Ruled),
                 // A circle on a revolution (a parallel) has its image on each layer in closed
                 // form, a circle about the axis (`certified_image`, as in `crate::sheets`), so
                 // its normals sweep a cylinder or cone, read below as on a surface of
                 // revolution in closed form: a parallel where the meridian runs square to the
                 // axis has axial normals and a cylinder wall (row `PF5015`, the dome's top).
                 None if matches!(curve, Curve::Circle(_)) && is_revolution(&surface) => {}
+                // Any other rim, a circle on a net among them (row `PF12208`, a crowned patch
+                // trimmed round): ruled between the rim and its image.
+                None if spline_rim::rules(curve, *interval) => return Ok(Wall::Ruled),
                 None => return Err(fail()),
             }
         } else {
@@ -4557,11 +4523,7 @@ fn build(
     let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
     let pcurve = |e| OffsetError::Defect(OffsetDefect::Pcurve(e));
     let [kept, new] = layers;
-    let parted_by = parts_space(body)?;
-    let outside = match parted_by {
-        Some(two) => two.outer,
-        None => body.faces().next().ok_or_else(defect)?.record().sides[0],
-    };
+    let outside = body.faces().next().ok_or_else(defect)?.record().sides[0];
     let region: RegionId = draft.add_region(true).map_err(table)?;
     let solid: ShellId = draft.add_shell(ShellRecord::new(region)).map_err(table)?;
     let mut work: u64 = 2;
@@ -4571,23 +4533,15 @@ fn build(
     let (material, cavity) = if closed {
         let material = draft.add_shell(ShellRecord::new(region)).map_err(table)?;
         work += 1;
-        let cavity = if let Some(two) = parted_by {
-            two.inner
-        } else {
-            let void = draft.add_region(false).map_err(table)?;
-            work += 2;
-            draft.add_shell(ShellRecord::new(void)).map_err(table)?
-        };
+        let void = draft.add_region(false).map_err(table)?;
+        let cavity = draft.add_shell(ShellRecord::new(void)).map_err(table)?;
+        work += 2;
         (material, cavity)
     } else {
         (solid, outside)
     };
     let (low, high) = if kept_low { (kept, new) } else { (new, kept) };
-    let outer_low = closed
-        && match parted_by {
-            Some(two) => !two.fronts_out,
-            None => low.size() > high.size(),
-        };
+    let outer_low = closed && low.size() > high.size();
     let sides = |is_low: bool| {
         let (out, mat) = if closed && is_low != outer_low {
             (cavity, material)
@@ -4898,8 +4852,10 @@ fn build(
                     start,
                     end,
                 };
-                let (surface, lp) = spline_rim::ruled([a, b], interval, r.travel, &edges)
-                    .ok_or_else(|| sheet(SheetWhy::Wall { edge: r.edge }))?;
+                let within = body.resolution().approx().mm();
+                let (surface, lp) =
+                    spline_rim::ruled([a, b], interval, r.travel, &edges, within, budget, cx.stop)?
+                        .ok_or_else(|| sheet(SheetWhy::Wall { edge: r.edge }))?;
                 let w = draft
                     .add_face(FaceRecord::new(surface, [outside, solid], vec![lp]))
                     .map_err(table)?;

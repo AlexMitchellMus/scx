@@ -220,20 +220,67 @@ impl<const D: usize> NurbsSurface<D> {
 
     /// The ranges of the net's own knots that hold every place [`NurbsSurface::home`] reads the
     /// surface at for a parameter in `t`: for a bound of its values over `t`, or a search of it
-    /// there. [`NurbsSurface::own_parts`]' where it has them. Where the period does not meet the
-    /// last knot ([`NurbsSurface::period_meets_knots`]) the part of `t` on the knots as it is, and
-    /// what lies past them moved by the period, as a parameter there is read. That a place on one copy
-    /// is a place on another is not shown by them there; a proof that needs it takes
-    /// `own_parts`, which has none.
+    /// there, from either side: a place on the cut, one that only rounds onto it too, is held at both
+    /// of the knots' ends, the one that `t` does not come to as a part of no width.
+    /// [`NurbsSurface::own_parts`]' where it has them, each taken out to what `home` reads, a
+    /// rounding off the exact copy. Where the period does not meet the last knot
+    /// ([`NurbsSurface::period_meets_knots`]) the part of `t` on the knots as it is, and what lies
+    /// past them moved by the period, as a parameter there is read. That a place on one copy is a
+    /// place on another is not shown by them there; a proof that needs it takes `own_parts`, which
+    /// has none.
     ///
-    /// `None` for a range not finite, one that leaves the knots of a direction with no period, and
-    /// one too many periods out for its copy to be told ([`NurbsSurface::copies_met`]).
+    /// `None` for a range not finite, one that leaves the knots of a direction with no period, one
+    /// too many periods out for its copy to be told ([`NurbsSurface::copies_met`]), and one so far
+    /// from the knots that the difference overflows.
     #[must_use]
     pub fn parts_read(&self, axis: ParamAxis, t: Ivl) -> Option<Vec<Ivl>> {
         let own = self.own_parts(axis, t);
-        if own.is_some() || !t.is_finite() || self.period(axis).is_none() {
+        let (a, b) = self.knot_vector(axis).ends();
+        let Some(p) = self.period(axis).filter(|_| !(a <= t.lo && t.hi <= b)) else {
             return own;
+        };
+        if !t.is_finite() {
+            return None;
         }
+        let mut out = match own {
+            Some(own) => own,
+            None => self.parts_past_knots(axis, t)?,
+        };
+        if t.hi - t.lo >= p {
+            return Some(vec![Ivl::new(a, b)]);
+        }
+        // `home` keeps the order on one copy, so what it reads lies between the ends' own places,
+        // over the cut where the way between is a period short.
+        let ([below, from], [to, above]) = (self.homes(axis, t.lo), self.homes(axis, t.hi));
+        if from.is_nan() || to.is_nan() {
+            return None;
+        }
+        let further = (to - from) - (t.hi - t.lo);
+        if further < -0.5 * p {
+            // What the range leaves out lies between the two: a part belongs to the end it is
+            // nearer to than half of that, however long the range is.
+            let reach = (0.5 * (from - to)).max(0.0);
+            take_out(&mut out, Ivl::new(from, b), reach);
+            take_out(&mut out, Ivl::new(a, to), reach);
+            return Some(out);
+        }
+        // Else nothing but the cut, read at both ends, where the way is a period too long.
+        if further <= 0.5 * p {
+            take_out(&mut out, Ivl::new(from, to), 0.5 * p);
+        }
+        // Only an end of the range can be read on the cut now, and it is at the knots' other end from
+        // its other side: a part of its own, for what lies between is not read, short as it may be
+        // where the period ends before the last knot.
+        for end in [below, above] {
+            take_out(&mut out, Ivl::from(end), 0.0);
+        }
+        Some(out)
+    }
+
+    /// The part of `t` on the knots of `axis` as it is, and what lies past them moved by whole
+    /// periods, for a period that does not meet the last knot
+    /// ([`NurbsSurface::period_meets_knots`]). `None` where the copy of `t` cannot be told.
+    fn parts_past_knots(&self, axis: ParamAxis, t: Ivl) -> Option<Vec<Ivl>> {
         self.copies_met(axis, t.lo, t.lo)?;
         let (a, b) = self.knot_vector(axis).ends();
         let domain = self.param_domain(axis);
@@ -1843,6 +1890,17 @@ impl Iterator for Cuts<'_> {
         // The start picks the span to its right (a part one ulp wide may end on the next
         // knot, so its middle is no guide).
         Some((Ivl::new(a, b), span(self.knots, a, Approach::Above)))
+    }
+}
+
+/// The part of `out` nearest to `read` taken out to hold it too; one of its own where none is
+/// within `reach` of it.
+fn take_out(out: &mut Vec<Ivl>, read: Ivl, reach: f64) {
+    let apart = |w: &Ivl| (w.lo - read.hi).max(read.lo - w.hi);
+    let nearest = out.iter_mut().min_by(|v, w| apart(v).total_cmp(&apart(w)));
+    match nearest.filter(|w| apart(w) <= reach) {
+        Some(w) => *w = w.hull(read),
+        None => out.push(read),
     }
 }
 

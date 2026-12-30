@@ -15,6 +15,7 @@
 //! - [`FeatureError`] is the failure as data: which [`StepName`] failed and a typed cause.
 //! - [`Params`] is a gear feature's parameters as a canonical record (R24): [`Canonical::of`]
 //!   writes them behind this crate's own [`MAGIC`] (`SCXG`) and the [`Feature`] tag.
+//!   [`GearParams::build`] regenerates the teeth from the saved rack in a caller-supplied frame.
 //!
 //! The crate depends on the plain-value crates and its own [`Kernel`] only, never on another
 //! feature crate (research 89) nor on a kernel crate's bodies or operations.
@@ -23,6 +24,7 @@
 
 mod error;
 mod exit;
+mod gear_record;
 mod kernel;
 mod params;
 mod round_end;
@@ -31,6 +33,7 @@ mod spline_record;
 mod toothed;
 
 pub use error::{Caused, FeatureError, Stage, StepName};
+pub use gear_record::{GearForm, GearParams};
 pub use kernel::{Combine, Kernel, KernelError};
 pub use params::{Canonical, Feature, MAGIC, ParamError, Params};
 pub use shaft_spline::{

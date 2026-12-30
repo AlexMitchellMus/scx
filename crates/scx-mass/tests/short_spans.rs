@@ -18,7 +18,10 @@ use scx_brep::op::Scratch;
 use scx_brep::record::{EdgeShape, UseGeom};
 use scx_brep::{Brep, Document, Draft, EdgeId};
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart, ParamShift, shifted_nurbs};
-use scx_mass::{Settle, Sign, enclose_volume, volume_sign};
+use scx_mass::{
+    Estimate, MassSpec, RelAccuracy, Settle, Sign, area, edge_length, enclose_volume, face_area,
+    mass, volume, volume_sign,
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -148,8 +151,66 @@ fn splined(edge: &Along, flat: &Along, side: &Along) -> Brep {
     finish(d)
 }
 
-/// The enclosure of `b` reaches each width asked and holds the box's volume.
+/// The measures of `b` are the box's, here and moved, each within the accuracy asked by its own
+/// error too.
+fn measures(b: &Brep, name: &str) {
+    let by = Vec3::new(1234.5, -2e4, 77.7);
+    let mut moved = b.edit();
+    let map = Affine::translation(by);
+    moved.transform(&map, &Document::default()).unwrap();
+    for (b, name) in [
+        (b, name.to_owned()),
+        (&finish(moved), format!("{name}, moved")),
+    ] {
+        let accuracy = RelAccuracy::new(1e-9).unwrap();
+        let (mut s, stop) = (Scratch::default(), Stop::new());
+        let mut all = Budget::unlimited();
+        let near = |of: &str, e: Estimate, truth: f64| {
+            let off = (e.value - truth).abs();
+            assert!(
+                off <= e.error + e.edges && e.error <= 1e-7 * truth,
+                "{name}: {of} {truth}: {e:?}"
+            );
+        };
+        near(
+            "volume",
+            volume(b, accuracy, &mut s, &mut all, &stop).unwrap(),
+            TRUTH,
+        );
+        near(
+            "area",
+            area(b, accuracy, &mut s, &mut all, &stop).unwrap(),
+            148.0,
+        );
+        for e in b.edges() {
+            let (p, q) = (e.start().point(), e.end().point());
+            near(
+                "length",
+                edge_length(e, accuracy, &mut all, &stop).unwrap(),
+                p.distance(q),
+            );
+        }
+        let m = mass(b, &MassSpec::new(accuracy), &mut s, &mut all, &stop).unwrap();
+        let middle = b.bounding_box().unwrap().mid();
+        assert!(m.reached(RelAccuracy::new(1e-7).unwrap()), "{name}: {m:?}");
+        let c = m.centroid().unwrap();
+        assert!((c - middle).length() < 1e-7, "{name}: {c:?}");
+        let i = m.inertia().unwrap();
+        for (got, want) in [(i.xx, 610.0), (i.yy, 520.0), (i.zz, 410.0), (i.xy, 0.0)] {
+            assert!((got - want).abs() < 1e-5, "{name}: {i:?}");
+        }
+    }
+}
+
+/// The enclosure of `b` reaches each width asked and holds the box's volume, and its measures are
+/// the box's.
 fn holds(b: &Brep, name: &str) {
+    measures(b, name);
+    encloses(b, name);
+}
+
+/// The enclosure of `b` alone, of an edge that leaves its line by more than its measures may.
+fn encloses(b: &Brep, name: &str) {
     for width in [1e-3, 1e-9] {
         let mut budget = Budget::new(1_000_000);
         let v = enclose_volume(b, width, &mut budget, &Stop::new()).unwrap();
@@ -255,7 +316,7 @@ fn corners_of_an_edge_alone_are_held() {
         edge.at[2].1 = step;
         for flat in [&straight, &edge] {
             let b = splined(&edge, flat, &straight);
-            holds(&b, &format!("{step:e}, {} knots", flat.knots.len()));
+            encloses(&b, &format!("{step:e}, {} knots", flat.knots.len()));
         }
     }
     // The same on two spans a few floats long, which the pcurves have too.
@@ -263,7 +324,7 @@ fn corners_of_an_edge_alone_are_held() {
     let side = Along::new(1, UNIT, &knots, &[0.0, 0.1, 0.5, 0.9, 1.0]);
     let mut edge = side.clone();
     edge.at[2].1 = 5e-5;
-    holds(&splined(&edge, &edge, &side), "short spans");
+    encloses(&splined(&edge, &edge, &side), "short spans");
 }
 
 /// A cubic edge of many spans, off its line and back at each, whose pcurves are straight. A
@@ -285,7 +346,7 @@ fn an_edge_of_many_spans_takes_few_cells() {
         .collect();
     let straight = Along::new(1, UNIT, &[], &[0.0, 1.0]);
     let b = splined(&edge, &straight, &straight);
-    holds(&b, "200 spans");
+    encloses(&b, "200 spans");
     let v = enclose_volume(&b, 1e-9, &mut Budget::unlimited(), &Stop::new()).unwrap();
     assert!(v.cells <= 60, "{v:?}");
 }
@@ -606,5 +667,85 @@ fn a_width_out_of_reach_ends_soon() {
         let v = enclose_volume(&b, 1e-9, &mut budget, &Stop::new()).unwrap();
         assert!(v.holds(TRUTH) && v.settle == Settle::Floor, "{v:?}");
         assert!(v.width() < 1e-4 && v.cells < 500, "{v:?}");
+    }
+}
+
+/// The box with each edge along `x`, and its pcurves on the faces across `z`, one piece of degree
+/// eight that waves about the straight edge by up to `size` times 1.3 and is on it at five even places: at
+/// the ends, the middle and the quarters. The part it adds beside the edge is a mean of `size` 2 / 9.
+fn waved(range: (f64, f64), size: f64) -> Brep {
+    let mut wave = Along::new(8, range, &[], &[0.0; 9]);
+    let steps = [0.0, 0.0, 15.0, -40.0, 52.0, -40.0, 15.0, 0.0, 0.0];
+    for (i, (at, step)) in wave.at.iter_mut().zip(steps).enumerate() {
+        *at = (i as f64 / 8.0, step * size);
+    }
+    let straight = Along::new(1, range, &[], &[0.0, 1.0]);
+    splined(&wave, &wave, &straight)
+}
+
+/// Trims and strips read such a wave over two floats as over a whole unit (t2 1385P): at five even
+/// places it does not leave the edge, and the old places are all among them.
+#[test]
+fn a_wave_over_two_floats_measures_as_over_a_unit() {
+    let narrow = (1.0, 1.0 + 4.0 / 9_007_199_254_740_992.0);
+    // The edge leaves the face across `y` by the wave: no more than an edge may.
+    for size in [1e-6, 5e-5] {
+        for asked in [1e-3, 1e-6, 1e-9] {
+            let accuracy = RelAccuracy::new(asked).unwrap();
+            let [wide, thin] = [UNIT, narrow].map(|range| {
+                let b = waved(range, size);
+                let (mut s, stop) = (Scratch::default(), Stop::new());
+                let mut all = Budget::unlimited();
+                let edges = b
+                    .edges()
+                    .map(|e| edge_length(e, accuracy, &mut all, &stop).unwrap());
+                let edges: Vec<Estimate> = edges.collect();
+                let mut read = vec![
+                    volume(&b, accuracy, &mut s, &mut all, &stop).unwrap(),
+                    area(&b, accuracy, &mut s, &mut all, &stop).unwrap(),
+                ];
+                for f in b.faces() {
+                    read.push(face_area(f, accuracy, &mut s, &mut all, &stop).unwrap());
+                }
+                read.extend(edges);
+                read
+            });
+            // the lids: 20 and what the waves of their two edges add
+            let lid = 20.0 + 2.0 * 4.0 * size * 2.0 / 9.0;
+            let lids = thin.iter().filter(|e| (e.value - lid).abs() <= lid * asked);
+            assert!(lids.count() == 2, "{size}: {thin:?}");
+            for (i, (w, t)) in wide.iter().zip(&thin).enumerate() {
+                assert!(
+                    (w.value - t.value).abs() <= w.error + t.error && t.reached == w.reached,
+                    "{size} at {asked}, {i}: {t:?} and over a unit {w:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A chart whose parameter is moved has its knots between the floats, and no piece can be cut there:
+/// what may be lost is in the error.
+#[test]
+fn a_short_span_on_a_moved_chart_is_in_the_error() {
+    for (d, by) in [
+        (1.03e-9, 1e3),
+        (1.03e-12, 0.37),
+        (1.03e-14, 0.37),
+        (1.03e-6, 1e9),
+    ] {
+        let b = on_charts(d, ParamShift::try_affine(by, 1.0).unwrap());
+        for asked in [1e-3, 1e-9] {
+            let accuracy = RelAccuracy::new(asked).unwrap();
+            let (mut s, mut all, stop) = (Scratch::default(), Budget::unlimited(), Stop::new());
+            let v = volume(&b, accuracy, &mut s, &mut all, &stop).unwrap();
+            let a = area(&b, accuracy, &mut s, &mut all, &stop).unwrap();
+            for (e, want) in [(v, TRUTH), (a, 148.0)] {
+                assert!(
+                    (e.value - want).abs() <= e.error,
+                    "{d:e} by {by:e}: {e:?} for {want}"
+                );
+            }
+        }
     }
 }

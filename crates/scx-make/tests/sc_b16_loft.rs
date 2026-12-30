@@ -307,7 +307,10 @@ fn loft_and_sweep() {
 
 fn swept(profile: &Region, plane: &Frame, pieces: &[Piece]) -> Result<Brep, scx_make::MakeError> {
     let path = Path::new(pieces, Document::default().resolution()).unwrap();
-    run(|cx| sweep(profile, plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx)).map(|m| m.body)
+    run(|cx| sweep(profile, plane, &path, &PathFrame::Shaped(Shape::PLAIN), cx)).map(|m| {
+        crate::sweep_corner_beside_arc::assert_cut_flat(&path, &m.faces.warnings);
+        m.body
+    })
 }
 
 /// A counter-clockwise arc about `c` from `a` to `b`.
@@ -1227,31 +1230,34 @@ fn rounded_corner_path() -> [Piece; 4] {
 
 /// The diameters of SolidCraft's test and the volume at each: the pin's body's (54472e42f5), which
 /// an integral made without a kernel gives too at 58 to 70 (to 1e-9: `mitre_reach.rs` says how).
+/// To each is added what the last corner, 43 degrees between a line and an arc, holds between the
+/// plane halving it and the curve equally far from both, where its runs meet: in closed form
+/// 0.014 at 40, 0.093 at 58 and 0.24 at 70 (PF11426).
 /// At 80 the first corner's mitre plane reaches the path's first line, the corner keeps every
 /// swept point (PF6806) and the volume is the swept tubes' union, integrated on a grid to about 2;
 /// the pin gouges that line up to its cutter's end (1,647,740).
 const ROUNDED_CORNER: [(f64, f64); 15] = [
-    (40.0, 413_698.562_735_8),
-    (44.0, 500_545.989_708_8),
-    (46.0, 547_065.280_750_4),
-    (48.0, 595_646.988_261_6),
-    (50.0, 646_289.920_362_9),
-    (51.0, 672_383.915_184_9),
-    (52.0, 698_992.668_405_4),
-    (54.0, 753_753.556_057_3),
-    (56.0, 810_570.570_063_2),
-    (58.0, 869_441.262_932_5),
-    (60.0, 930_362.610_434_2),
-    (62.0, 993_330.791_504_8),
-    (64.0, 1_058_340.822_934_2),
-    (70.0, 1_265_532.823_485_1),
-    (80.0, 1_654_498.0),
+    (40.0, 413_698.577_0),
+    (44.0, 500_546.012_8),
+    (46.0, 547_065.309_6),
+    (48.0, 595_647.024_0),
+    (50.0, 646_289.964_3),
+    (51.0, 672_383.963_7),
+    (52.0, 698_992.721_9),
+    (54.0, 753_753.620_8),
+    (56.0, 810_570.647_8),
+    (58.0, 869_441.355_7),
+    (60.0, 930_362.720_5),
+    (62.0, 993_330.921_4),
+    (64.0, 1_058_340.975_4),
+    (70.0, 1_265_533.063_3),
+    (80.0, 1_654_498.5),
 ];
 
 /// Either side of where the first corner's mitre stops, by the same integrals: the rounded
 /// bend's mitre plane passes the first line's pipe from 70.71232 on. Past it, the
 /// mitred integral and, on the grid, what the mitre would take (1,460.8).
-const ROUNDED_CORNER_TURN: [(f64, f64); 2] = [(70.7, 1_290_876.426_5), (70.73, 1_293_428.6)];
+const ROUNDED_CORNER_TURN: [(f64, f64); 2] = [(70.7, 1_290_876.678_7), (70.73, 1_293_428.9)];
 
 /// What the full check does not decide of [`rounded_corner_builds`]' bodies, by name: the
 /// tubes' faces where they meet at a tangent corner (the bend, the next line, the last arc);
@@ -1331,7 +1337,7 @@ fn a_pipe_round_a_corner_of_rounded_points_builds() {
 
 /// Case 2 of SolidCraft's test at its every size, and either side of where its mitre stops.
 #[test]
-#[ignore = "slow: eight to twenty minutes, the full check of seventeen bodies"]
+#[ignore = "slow: half a minute, the full check of seventeen bodies"]
 fn a_pipe_round_a_corner_of_rounded_points_builds_at_every_diameter() {
     rounded_corner_builds(|_| true);
 }

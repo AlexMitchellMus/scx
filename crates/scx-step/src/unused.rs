@@ -70,6 +70,7 @@ use crate::pmi::{
 };
 use crate::report::ImportWarning;
 use crate::tessellated;
+pub(crate) use kinds::PLY_RULES;
 use kinds::{ABOUT, GROUPS, HELPERS, KNOWN, POINTERS};
 
 /// The most groups an import names; past it, [`ImportWarning::UnusedInAll`] gives the totals.

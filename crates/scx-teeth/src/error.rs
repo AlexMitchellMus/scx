@@ -1,6 +1,7 @@
 // Written for solidcorex (docs/research/79-layer4-sketch-teeth-dxf.md §3.7, TE1, TE2, TE3).
 //! [`TeethError`]: why teeth could not be made. Every refusal names a geometric cause
-//! ([`TeethRefusal`]); counts that cap work go on the budget, not here (79 R8).
+//! ([`TeethRefusal`]); counts that cap work go on the budget, not here (79 R8). The one count
+//! kept here is [`TooMany`]'s: what a list of every tooth may hold, whatever the budget.
 
 use core::fmt;
 
@@ -22,8 +23,67 @@ pub enum TeethError {
     Segment(SegmentKind),
     /// The work budget ran out.
     Exhausted(Exhausted),
+    /// A list of every tooth would be longer than one may be, whatever the budget.
+    TooMany(TooMany),
     /// The caller stopped the work.
     Stopped(Stopped),
+}
+
+/// The most items the lists that hold every tooth of an outline may have together
+/// ([`outline_loop`](crate::section::outline_loop)'s segments, joints and pieces, the points of
+/// [`Outline::points`](crate::Outline::points), a plan's
+/// [`SpacedTooth`](crate::shaft_spline::SpacedTooth)s). A count of teeth may be any `u32`, also
+/// one read from a file, so this is asked before memory is taken for them; the lists then take
+/// at most 96 MiB. It is the same on every machine.
+pub const MOST_ITEMS: u64 = 1 << 19;
+
+/// The teeth are too many to list one by one: `teeth` of them, `items` items in all, where at
+/// most [`MOST_ITEMS`] may be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct TooMany {
+    /// The count of teeth.
+    pub teeth: u32,
+    /// The items their lists would hold together.
+    pub items: u64,
+}
+
+impl fmt::Display for TooMany {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} teeth make an outline of {} items, more than the {MOST_ITEMS} one may have",
+            self.teeth, self.items
+        )
+    }
+}
+
+impl std::error::Error for TooMany {}
+
+/// How long the lists are that hold `per_tooth` items each for every one of `teeth` teeth, or
+/// that they are too long together. Nothing is reserved here.
+///
+/// # Errors
+/// [`TooMany`] where the lists together pass [`MOST_ITEMS`].
+pub(crate) fn lengths<const N: usize>(
+    teeth: u32,
+    per_tooth: [usize; N],
+) -> Result<[usize; N], TooMany> {
+    let one = per_tooth
+        .iter()
+        .fold(0_u64, |sum, &n| sum.saturating_add(n as u64));
+    let items = one.saturating_mul(u64::from(teeth));
+    if items > MOST_ITEMS {
+        return Err(TooMany { teeth, items });
+    }
+    // Each product is at most the sum, so it fits any `usize`; so do the bytes (`FITS`).
+    Ok(per_tooth.map(|n| n * teeth as usize))
+}
+
+/// Whether [`MOST_ITEMS`] of `T` are at most 96 MiB, so their bytes fit a list on every target
+/// (32-bit ones too). Asked when the crate is compiled, for each kind of item listed.
+pub(crate) const fn listed<T>() -> bool {
+    (size_of::<T>() as u64) * MOST_ITEMS <= 96 << 20
 }
 
 /// A proof [`TeethError::NotProved`] names.
@@ -45,7 +105,7 @@ impl TeethError {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
             Self::NotProved(_) | Self::Segment(_) => ErrorKind::Unsupported,
-            Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Exhausted(_) | Self::TooMany(_) => ErrorKind::Exhausted,
             Self::Stopped(_) => ErrorKind::Cancelled,
         }
     }
@@ -57,6 +117,12 @@ impl TeethError {
             Self::Refused(r) => Some(*r),
             _ => None,
         }
+    }
+}
+
+impl From<TooMany> for TeethError {
+    fn from(e: TooMany) -> Self {
+        Self::TooMany(e)
     }
 }
 
@@ -442,6 +508,7 @@ impl fmt::Display for TeethError {
             }
             Self::Segment(kind) => write!(f, "a {kind} segment is not read as a piece yet"),
             Self::Exhausted(e) => e.fmt(f),
+            Self::TooMany(e) => e.fmt(f),
             Self::Stopped(e) => e.fmt(f),
         }
     }
@@ -478,4 +545,51 @@ pub(crate) const fn out_of_range(what: Quantity, value: f64, low: f64, high: f64
 
 pub(crate) const fn refused(why: TeethRefusal) -> TeethError {
     TeethError::Refused(why)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MOST_ITEMS, TooMany, lengths};
+
+    /// The size decision alone: nothing is allocated here.
+    #[test]
+    fn lists_of_every_tooth_are_as_long_as_the_limit_and_no_longer() {
+        let most = u32::try_from(MOST_ITEMS).unwrap_or(0);
+        let at = most as usize;
+        assert_eq!(lengths(most - 1, [1]), Ok([at - 1]));
+        assert_eq!(lengths(most, [1]), Ok([at]));
+        assert_eq!(
+            lengths(most + 1, [1]),
+            Err(TooMany {
+                teeth: most + 1,
+                items: MOST_ITEMS + 1
+            })
+        );
+        // The lists count together: 5 + 1 + 2 items a tooth.
+        let eighth = most / 8;
+        assert_eq!(
+            lengths(eighth, [5, 1, 2]),
+            Ok([at / 8 * 5, at / 8, at / 8 * 2])
+        );
+        assert_eq!(
+            lengths(eighth + 1, [5, 1, 2]),
+            Err(TooMany {
+                teeth: eighth + 1,
+                items: MOST_ITEMS + 8
+            })
+        );
+        // No teeth, or nothing a tooth, is no list; the largest numbers do not wrap round.
+        assert_eq!(lengths(0, [usize::MAX, usize::MAX]), Ok([0, 0]));
+        assert_eq!(lengths(u32::MAX, [0, 0, 0]), Ok([0, 0, 0]));
+        assert_eq!(
+            lengths(1 << 31, [2]),
+            Err(TooMany {
+                teeth: 1 << 31,
+                items: 1 << 32
+            })
+        );
+        for per_tooth in [[1, 0], [0, 7], [usize::MAX, usize::MAX]] {
+            assert!(lengths(u32::MAX, per_tooth).is_err());
+        }
+    }
 }

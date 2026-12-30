@@ -737,14 +737,35 @@ fn damaged_files_never_panic() {
 /// from (0, 0, 0) to (0, 20, 0) stops `gap` short of (0, 20, 0) in both faces that use it.
 /// Ported from the pin's `trimmed_box` (iges_in/tests.rs).
 fn trimmed_box(f: &mut Iges, x: f64, gap: f64) {
+    trimmed_box_with(f, x, gap, &mut |f, a, b| f.line(a, b));
+}
+
+/// [`trimmed_box`], the edge that stops short written by `short_edge` from its start and end.
+fn trimmed_box_with(
+    f: &mut Iges,
+    x: f64,
+    gap: f64,
+    short_edge: &mut dyn FnMut(&mut Iges, V, V) -> i64,
+) {
+    trimmed_box_sized(f, 1.0, x, gap, short_edge);
+}
+
+/// [`trimmed_box_with`], the box `k` times the size.
+fn trimmed_box_sized(
+    f: &mut Iges,
+    k: f64,
+    x: f64,
+    gap: f64,
+    short_edge: &mut dyn FnMut(&mut Iges, V, V) -> i64,
+) {
     let c = |i: usize| -> V {
         [
-            x + if i & 1 != 0 { 10.0 } else { 0.0 },
-            if i & 2 != 0 { 20.0 } else { 0.0 },
-            if i & 4 != 0 { 30.0 } else { 0.0 },
+            x + if i & 1 != 0 { 10.0 * k } else { 0.0 },
+            if i & 2 != 0 { 20.0 * k } else { 0.0 },
+            if i & 4 != 0 { 30.0 * k } else { 0.0 },
         ]
     };
-    let short = [x, 20.0 - gap, 0.0];
+    let short = [x, 20.0 * k - gap, 0.0];
     let quads = [
         [0, 2, 3, 1],
         [4, 5, 7, 6],
@@ -758,14 +779,14 @@ fn trimmed_box(f: &mut Iges, x: f64, gap: f64) {
         let s = f.patch([a, b, d, cc]);
         let mut lines = vec!["4".to_owned()];
         for (p0, p1) in [(a, b), (b, cc), (cc, d), (d, a)] {
-            let (p0, p1) = if p0 == c(0) && p1 == c(2) {
-                (p0, short)
+            let piece = if p0 == c(0) && p1 == c(2) {
+                short_edge(f, p0, short)
             } else if p0 == c(2) && p1 == c(0) {
-                (short, p1)
+                short_edge(f, short, p1)
             } else {
-                (p0, p1)
+                f.line(p0, p1)
             };
-            lines.push(f.line(p0, p1).to_string());
+            lines.push(piece.to_string());
         }
         let comp = f.add(102, 0, 0, &lines);
         let cos = f.add(
@@ -904,6 +925,14 @@ fn entities_of(text: &str) -> Iges {
 /// moves by (100, 0, 0) too). "Frame" is the one member of a group (402 form `form`) named
 /// "Motion" by a name property. Ported from the pin's `assembly_file` (iges_in/tests.rs).
 fn assembly_file(form: i64, scale: f64) -> String {
+    let quarter = [
+        0.0, -1.0, 0.0, 100.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+    ];
+    placed_assembly(form, scale, &quarter)
+}
+
+/// [`assembly_file`] with the second instance's transformation `map`.
+fn placed_assembly(form: i64, scale: f64, map: &[f64; 12]) -> String {
     let body = scx_make::block(
         &at([0.0; 3]),
         [mm(2.0), mm(3.0), mm(4.0)],
@@ -942,14 +971,7 @@ fn assembly_file(form: i64, scale: f64) -> String {
             "1.".into(),
         ],
     );
-    let rotation = f.add(
-        124,
-        0,
-        0,
-        &Iges::reals(&[
-            0.0, -1.0, 0.0, 100.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
-        ]),
-    );
+    let rotation = f.add(124, 0, 0, &Iges::reals(map));
     let second = f.add(
         408,
         0,
@@ -1020,6 +1042,22 @@ fn groups_and_subfigure_instances_keep_names_structure_and_placements() {
         let (lo, hi) = placed_box(&body.body, &placed[1].world);
         near(lo, [80.0 - 3.0 * scale, 0.0, 0.0]);
         near(hi, [80.0, 2.0 * scale, 4.0 * scale]);
+    }
+}
+
+/// An instance placed by a map that stretches one way as far as it shrinks another keeps its
+/// placement: the map's volume scale is 1, whatever the products it is made of come to.
+#[test]
+fn an_instance_of_an_extreme_stretch_is_placed() {
+    for [x, y, z] in [
+        [1e110, 1e-110, 1.0],
+        [1.0, 1e-110, 1e110],
+        [1e-110, 1e110, -1.0],
+    ] {
+        let map = [x, 0., 0., 0., 0., y, 0., 0., 0., 0., z, 0.];
+        let text = placed_assembly(1, 1.0, &map);
+        let tr = to_step(&read(&text, 1 << 30).unwrap()).unwrap();
+        assert!(tr.skipped.is_empty(), "{map:?}: {:?}", tr.skipped);
     }
 }
 
@@ -1906,7 +1944,12 @@ fn an_arc_placed_by_a_mirror_keeps_its_side() {
         ),
     ];
     for (name, chain) in &placements {
-        for (typ, axes) in [(100, [3.0, 3.0]), (104, [2.0, 1.0]), (104, [1.0, 2.0])] {
+        for (typ, axes) in [
+            (100, [3.0, 3.0]),
+            (104, [2.0, 2.0]),
+            (104, [2.0, 1.0]),
+            (104, [1.0, 2.0]),
+        ] {
             for turn in [
                 [0.0, 0.5 * PI],
                 [0.4, 1.0],
@@ -1926,4 +1969,1942 @@ fn an_arc_placed_by_a_mirror_keeps_its_side() {
             }
         }
     }
+}
+
+/// The first and the last control point of each rational curve of the STEP file `text`, with the
+/// weights the same entity gives, in its order.
+fn weighted_ends(text: &str) -> Vec<([V; 2], Vec<f64>)> {
+    let entity = |id: &str| -> &str {
+        let from = text.find(&format!("\n{id}=")).expect("a listed point");
+        text[from..].split(';').next().unwrap()
+    };
+    let list = |e: &str, before: &str| -> Vec<String> {
+        let from = e.find(before).expect(before) + before.len();
+        let inner = e[from..].split(')').next().unwrap();
+        inner.split(',').map(|x| x.trim().to_owned()).collect()
+    };
+    let numbers = |of: Vec<String>| -> Vec<f64> { of.iter().map(|x| x.parse().unwrap()).collect() };
+    text.split(';')
+        .filter(|e| e.contains("RATIONAL_B_SPLINE_CURVE("))
+        .map(|e| {
+            let poles = list(e, "B_SPLINE_CURVE(2,(");
+            let at = |id: &String| -> V {
+                numbers(list(entity(id), "CARTESIAN_POINT('',("))
+                    .try_into()
+                    .unwrap()
+            };
+            let ends = [at(&poles[0]), at(&poles[poles.len() - 1])];
+            (ends, numbers(list(e, "RATIONAL_B_SPLINE_CURVE((")))
+        })
+        .collect()
+}
+
+/// A B-spline trim piece that misses its corner by a hundredth of a millimetre is made to end
+/// there as a line is, whichever end of it misses and whichever way round the file writes it: a
+/// rational piece keeps its weights, and the box is one solid of its own volume. A piece half a
+/// millimetre short is not moved: the gap stays open and is counted.
+#[test]
+fn a_spline_trim_piece_is_closed_onto_its_corner() {
+    // The straight edge as a rational quadratic, each of its weights another: 2 at the origin,
+    // whichever end the piece begins at.
+    let conic = |f: &mut Iges, a: V, b: V| {
+        let mid: V = std::array::from_fn(|k| 0.5 * (a[k] + b[k]));
+        let mut q: Vec<String> = ["2", "2", "1", "0", "0", "0"].map(str::to_owned).to_vec();
+        q.extend(Iges::reals(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]));
+        let weights = if a[1] < b[1] {
+            [2.0, 3.0, 5.0]
+        } else {
+            [5.0, 3.0, 2.0]
+        };
+        q.extend(Iges::reals(&weights));
+        q.extend(Iges::reals(&[a, mid, b].concat()));
+        q.extend(Iges::reals(&[0.0, 1.0, 0.0, 0.0, 1.0]));
+        f.add(126, 0, 0, &q)
+    };
+    // The way round of the piece in the first of its two faces, and in the second.
+    for turned in [[false, false], [true, false], [false, true], [true, true]] {
+        for (gap, whole) in [(0.0, true), (0.01, true), (0.5, false)] {
+            let mut f = Iges::default();
+            let mut k = 0;
+            trimmed_box_with(&mut f, 0.0, gap, &mut |f, a, b| {
+                k += 1;
+                if turned[k - 1] {
+                    conic(f, b, a)
+                } else {
+                    conic(f, a, b)
+                }
+            });
+            assert_eq!(k, 2, "the edge is in two faces");
+            let what = format!("turned {turned:?}, {gap} short");
+            let (imp, tr) = import_all(&f.text());
+            assert!(tr.skipped.is_empty(), "{what}: {:?}", tr.skipped);
+            let bodies: Vec<&Brep> = imp.built.iter().map(|b| &b.body).collect();
+            if whole {
+                assert_eq!(tr.open_gaps, 0, "{what}");
+                assert_eq!(bodies.len(), 1, "{what}");
+                close(vol(bodies[0]), 6000.0, 1e-9);
+                close(surface_area(bodies[0]), 2200.0, 1e-9);
+                let text = scx_p21::write(&tr.exchange).unwrap();
+                let kept = weighted_ends(&text);
+                assert!(!kept.is_empty(), "{what}: no rational piece");
+                for (ends, weights) in kept {
+                    // the end at the origin has the weight 2, the one at the corner 5
+                    let (along, of) = if ends[0][1] < ends[1][1] {
+                        ([0.0, 20.0], [2.0, 3.0, 5.0])
+                    } else {
+                        ([20.0, 0.0], [5.0, 3.0, 2.0])
+                    };
+                    assert_eq!(weights, of, "{what}: the weights from {ends:?}");
+                    for (p, y) in ends.iter().zip(along) {
+                        assert_eq!(*p, [0.0, y, 0.0], "{what}");
+                    }
+                }
+            } else {
+                let text = scx_p21::write(&tr.exchange).unwrap();
+                assert!(!text.contains("CLOSED_SHELL"), "{what}: the gap was closed");
+                assert_eq!(tr.open_gaps, 2, "{what}: once in each face");
+            }
+        }
+    }
+}
+
+/// A gap the reader leaves open is counted in each face it is in, by the two limits: a tenth of a
+/// millimetre, and a twentieth of the shorter piece beside it.
+#[test]
+fn a_gap_left_open_is_counted() {
+    for (gap, open) in [
+        (0.0, 0),
+        (1e-7, 0),
+        (0.05, 0),
+        (0.099, 0),
+        (0.101, 2),
+        (0.5, 2),
+        (5.0, 2),
+    ] {
+        let mut f = Iges::default();
+        trimmed_box(&mut f, 0.0, gap);
+        let (_, tr) = import_all(&f.text());
+        assert_eq!(tr.open_gaps, open, "{gap} short");
+    }
+    // The same box a hundredth the size. A twentieth is 0.005 beside the side of 0.1 in one face,
+    // and just under 0.01 in the other, which up to there still makes the ends one vertex for both.
+    for (gap, open) in [(0.004, 0), (0.006, 0), (0.01, 2), (0.05, 2)] {
+        let mut f = Iges::default();
+        trimmed_box_sized(&mut f, 0.01, 0.0, gap, &mut |f, a, b| f.line(a, b));
+        let (_, tr) = import_all(&f.text());
+        assert_eq!(tr.open_gaps, open, "{gap} short, small");
+    }
+}
+
+/// A trim gap at an arc is closed by moving the line it meets, since an arc keeps its ends; where
+/// two arcs miss each other neither can be moved, and the gap is counted.
+#[test]
+fn a_gap_at_an_arc_is_closed_by_a_line_and_else_counted() {
+    // the arc of radius 6 from `a` to `b`
+    let arc = |f: &mut Iges, a: f64, b: f64| {
+        let at = |t: f64| [6.0 * fmath::cos(t), 6.0 * fmath::sin(t)];
+        let ([ax, ay], [bx, by]) = (at(a), at(b));
+        let reals = Iges::reals(&[0.0, 0.0, 0.0, ax, ay, bx, by]);
+        f.add(100, 0, 0, &reals)
+    };
+    for (gap, open) in [(0.0, 0), (0.01, 1)] {
+        let short = gap / 6.0;
+        for arcs in [false, true] {
+            let mut f = Iges::default();
+            let base = f.patch([
+                [-9.0, -9.0, 0.0],
+                [9.0, -9.0, 0.0],
+                [-9.0, 9.0, 0.0],
+                [9.0, 9.0, 0.0],
+            ]);
+            let ring = if arcs {
+                vec![arc(&mut f, 0.0, PI - short), arc(&mut f, PI, 2.0 * PI)]
+            } else {
+                vec![
+                    f.line([0.0; 3], [6.0, 0.0, 0.0]),
+                    arc(&mut f, 0.0, 0.5 * PI - short),
+                    f.line([0.0, 6.0, 0.0], [0.0; 3]),
+                ]
+            };
+            trimmed_144(&mut f, base, &ring);
+            let tr = to_step(&read(&f.text(), 1 << 20).unwrap()).unwrap();
+            let left = if arcs { open } else { 0 };
+            assert_eq!(tr.open_gaps, left, "{gap} short, two arcs: {arcs}");
+            if !arcs {
+                // the sector the arc bounds
+                let (area, _) = one_face_area(&f, "2,2HMM");
+                close(area, 18.0 * (0.5 * PI - short), 1e-6);
+            }
+        }
+    }
+}
+
+/// A curved piece is closed with its own start at the piece before it and its own end at the piece
+/// after it, whichever way round the file writes it: a cubic, not the same read backwards, bounds
+/// the closed form's area. Its lines come first, so the corners are theirs.
+#[test]
+fn a_curved_spline_piece_is_closed_at_its_own_ends() {
+    let points = [[10.0, 0.0], [10.0, 4.0], [3.0, 9.0], [0.0, 8.0]];
+    let cross = |i: usize, j: usize| {
+        let ([ax, ay], [bx, by]): ([f64; 2], [f64; 2]) = (points[i], points[j]);
+        ax * by - ay * bx
+    };
+    // half the integral of `x dy - y dx` along the cubic; the two lines run through the origin
+    let near = 6.0 * (cross(0, 1) + cross(2, 3)) + 3.0 * (cross(0, 2) + cross(1, 2) + cross(1, 3));
+    let area = (near + cross(0, 3)) / 20.0;
+    for short in [[0.0, 0.0], [0.01, 0.0], [0.0, 0.01], [0.01, 0.01]] {
+        for turned in [false, true] {
+            let mut f = Iges::default();
+            let base = f.patch([
+                [-1.0, -1.0, 0.0],
+                [12.0, -1.0, 0.0],
+                [-1.0, 12.0, 0.0],
+                [12.0, 12.0, 0.0],
+            ]);
+            let mut q: Vec<V> = points.map(|[x, y]| [x, y, 0.0]).to_vec();
+            q[0][1] += short[0];
+            q[3][0] += short[1];
+            if turned {
+                q.reverse();
+            }
+            let mut c: Vec<String> = ["3", "3", "1", "0", "1", "0"].map(str::to_owned).to_vec();
+            c.extend(Iges::reals(&[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]));
+            // equal weights, which the ends keep when they are moved
+            c.extend(Iges::reals(&[2.0; 4]));
+            c.extend(Iges::reals(&q.concat()));
+            c.extend(Iges::reals(&[0.0, 1.0, 0.0, 0.0, 1.0]));
+            let ring = [
+                f.line([0.0, 8.0, 0.0], [0.0; 3]),
+                f.line([0.0; 3], [10.0, 0.0, 0.0]),
+                f.add(126, 0, 0, &c),
+            ];
+            trimmed_144(&mut f, base, &ring);
+            let (got, _) = one_face_area(&f, "2,2HMM");
+            assert!(
+                (got - area).abs() < 1e-7,
+                "{short:?}, turned {turned}: {got}, not {area}"
+            );
+        }
+    }
+}
+
+/// `surface` trimmed (144) by one curve on it (142) made of `ring`.
+fn trimmed_144(f: &mut Iges, surface: i64, ring: &[i64]) {
+    let mut c = vec![ring.len().to_string()];
+    c.extend(ring.iter().map(i64::to_string));
+    let c = f.add(102, 0, 0, &c);
+    let on = f.add(142, 0, 0, &[1, surface, 0, c, 2].map(|v| v.to_string()));
+    f.add(144, 0, 0, &[surface, 1, 0, on].map(|v| v.to_string()));
+}
+
+/// `text` read whole: nothing skipped, no gap left open, one body; its area.
+fn one_face_area(f: &Iges, units: &str) -> (f64, Brep) {
+    let (imp, tr) = import_all(&f.text_with_units(units, "1.0E-6"));
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    assert_eq!(
+        (tr.open_gaps, imp.unbuilt.len(), imp.built.len()),
+        (0, 0, 1)
+    );
+    let body = imp.built[0].body.clone();
+    (surface_area(&body), body)
+}
+
+const MM: &str = "2,2HMM";
+const INCH: &str = "1,2HIN";
+
+/// The file's units, and the area one of its square units has in square millimetres.
+const UNITS: [(&str, f64); 2] = [(MM, 1.0), (INCH, 25.4 * 25.4)];
+
+/// A bounded surface (143) over a boundary (141): the boundary's curves run in their stated
+/// sense, 2 for a curve named end to start, whichever of them are (all but one, one, or a
+/// composite of two), with or without parameter curves beside them.
+#[test]
+fn a_bounded_surface_reads_its_boundary_in_each_curves_sense() {
+    let c = [
+        [0.0; 3],
+        [10.0, 0.0, 0.0],
+        [10.0, 8.0, 0.0],
+        [0.0, 8.0, 0.0],
+    ];
+    for turned in 0..16_u32 {
+        for with_uv in [0, 1, 2] {
+            for (units, square) in UNITS {
+                let mut f = Iges::default();
+                let base = f.patch([c[0], c[1], c[3], c[2]]);
+                let uv = f.line([0.0; 3], [1.0, 0.0, 0.0]);
+                let mut q = vec![0, 1, base, 4];
+                for k in 0..4 {
+                    let (a, b) = (c[k], c[(k + 1) % 4]);
+                    let back = turned & (1 << k) != 0;
+                    let side = if back { f.line(b, a) } else { f.line(a, b) };
+                    q.extend([side, if back { 2 } else { 1 }, with_uv]);
+                    q.extend(std::iter::repeat_n(uv, with_uv as usize));
+                }
+                let boundary = f.add(141, 0, 0, &q.iter().map(i64::to_string).collect::<Vec<_>>());
+                f.add(143, 0, 0, &[1, base, 1, boundary].map(|v| v.to_string()));
+                let (area, _) = one_face_area(&f, units);
+                close(area, 80.0 * square, 1e-9);
+            }
+        }
+    }
+    // Two sides as one composite curve, named from its end: its pieces run back, last first.
+    let mut f = Iges::default();
+    let base = f.patch([c[0], c[1], c[3], c[2]]);
+    let (one, two) = (f.line(c[2], c[1]), f.line(c[1], c[0]));
+    let both = f.add(102, 0, 0, &[2, one, two].map(|v| v.to_string()));
+    let (three, four) = (f.line(c[2], c[3]), f.line(c[3], c[0]));
+    let q = [0, 1, base, 3, both, 2, 0, three, 1, 0, four, 1, 0];
+    let boundary = f.add(141, 0, 0, &q.map(|v: i64| v.to_string()));
+    f.add(143, 0, 0, &[1, base, 1, boundary].map(|v| v.to_string()));
+    close(one_face_area(&f, MM).0, 80.0, 1e-9);
+}
+
+/// A plane given by its equation (108), `a x + b y + c z = d` with a normal of any length: the
+/// face lies on it, in the file's units.
+#[test]
+fn a_plane_by_its_equation_lies_at_its_distance() {
+    for (units, square) in UNITS {
+        let mm_per = square.sqrt();
+        for (n, d) in [
+            ([0.0, 0.0, 2.0], 4.0),
+            ([0.0, 0.0, -0.5], 1.5),
+            ([3.0, 0.0, 4.0], 10.0),
+            ([1.0, -2.0, 2.0], 0.0),
+        ] {
+            let len = f64::sqrt(n.iter().map(|x| x * x).sum());
+            let z = n.map(|x: f64| x / len);
+            let foot = z.map(|x| x * d / len);
+            // Two directions in the plane.
+            let u = if z[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let cross = |a: V, b: V| {
+                [
+                    a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0],
+                ]
+            };
+            let v = cross(z, u);
+            let v = v.map(|x| x / f64::sqrt(v.iter().map(|x| x * x).sum()));
+            let u = cross(v, z);
+            let at =
+                |a: f64, b: f64| -> V { std::array::from_fn(|k| foot[k] + a * u[k] + b * v[k]) };
+            let c = [at(0.0, 0.0), at(3.0, 0.0), at(3.0, 2.0), at(0.0, 2.0)];
+            let mut f = Iges::default();
+            let plane = f.add(108, 0, 0, &{
+                let mut q = Iges::reals(&[n[0], n[1], n[2], d]);
+                q.push("0".into());
+                q.extend(Iges::reals(&[0.0; 4]));
+                q
+            });
+            let ring: Vec<i64> = (0..4).map(|k| f.line(c[k], c[(k + 1) % 4])).collect();
+            trimmed_144(&mut f, plane, &ring);
+            let (area, body) = one_face_area(&f, units);
+            close(area, 6.0 * square, 1e-9);
+            let face = body.faces().next().unwrap();
+            let uv = face.uv_box().unwrap();
+            for p in [uv.min(), uv.mid(), uv.max()] {
+                let p = face.surface().point(p);
+                let off = z[0] * p.x + z[1] * p.y + z[2] * p.z - d / len * mm_per;
+                assert!(off.abs() < 1e-9 * mm_per, "{n:?} {d} {units}: {off} off");
+            }
+        }
+    }
+}
+
+/// An extrusion (122) of a line, whose end point is where the line's start is carried to, and a
+/// line turned about an axis (120): a cylinder's wall and a cone's, half a turn of each. Their
+/// areas are the closed forms, in the file's units.
+#[test]
+fn extruded_and_turned_lines_have_their_closed_form_areas() {
+    for (units, square) in UNITS {
+        // 10 along x from (1, 2, 3), carried by (0, 3, 4): a rectangle 10 by 5.
+        let (a, by) = ([1.0, 2.0, 3.0], [0.0, 3.0, 4.0]);
+        let at = |x: f64, k: f64| -> V { [a[0] + x, a[1] + k * by[1], a[2] + k * by[2]] };
+        let mut f = Iges::default();
+        let line = f.line(at(0.0, 0.0), at(10.0, 0.0));
+        let mut q = vec![line.to_string()];
+        q.extend(Iges::reals(&at(0.0, 1.0)));
+        let wall = f.add(122, 0, 0, &q);
+        let ring = [
+            f.line(at(0.0, 0.0), at(10.0, 0.0)),
+            f.line(at(10.0, 0.0), at(10.0, 1.0)),
+            f.line(at(10.0, 1.0), at(0.0, 1.0)),
+            f.line(at(0.0, 1.0), at(0.0, 0.0)),
+        ];
+        trimmed_144(&mut f, wall, &ring);
+        close(one_face_area(&f, units).0, 50.0 * square, 1e-9);
+
+        // About z, from (r0, 0, 0) to (r1, 0, 2), over the half turn y >= 0.
+        for [r0, r1] in [[1.0, 1.0], [3.0, 1.5], [1.0, 2.5]] {
+            let mut f = Iges::default();
+            let axis = f.line([0.0; 3], [0.0, 0.0, 1.0]);
+            let side = f.line([r0, 0.0, 0.0], [r1, 0.0, 2.0]);
+            let mut q = vec![axis.to_string(), side.to_string()];
+            q.extend(Iges::reals(&[0.0, PI]));
+            let wall = f.add(120, 0, 0, &q);
+            let half = |f: &mut Iges, r: f64, z: f64| {
+                f.add(100, 0, 0, &Iges::reals(&[z, 0.0, 0.0, r, 0.0, -r, 0.0]))
+            };
+            let ring = [
+                half(&mut f, r0, 0.0),
+                f.line([-r0, 0.0, 0.0], [-r1, 0.0, 2.0]),
+                half(&mut f, r1, 2.0),
+                f.line([r1, 0.0, 2.0], [r0, 0.0, 0.0]),
+            ];
+            trimmed_144(&mut f, wall, &ring);
+            let slant = fmath::hypot(2.0, r1 - r0);
+            let (area, _) = one_face_area(&f, units);
+            close(area, 0.5 * PI * (r0 + r1) * slant * square, 1e-8);
+        }
+    }
+}
+
+/// An ellipse's arc (104) runs counter-clockwise from its start to its end point: the sector it
+/// bounds has the closed form's area, over less than half a turn or more, whichever axis is the
+/// longer, and as a circle where they are equal.
+#[test]
+fn an_ellipse_arc_bounds_its_own_sector() {
+    for (units, square) in UNITS {
+        for [ra, rb] in [[2.0, 1.0], [1.0, 2.0], [1.5, 1.5]] {
+            for [from, sweep] in [
+                [0.0, 0.5 * PI],
+                [0.4, 1.0],
+                [2.0, 1.5 * PI],
+                [5.5, 1.2 * PI],
+            ] {
+                let on = |t: f64| [ra * fmath::cos(t), rb * fmath::sin(t), 0.5];
+                let (s, e) = (on(from), on(from + sweep));
+                let mut f = Iges::default();
+                let base = f.patch(
+                    [[-9.0, -9.0], [9.0, -9.0], [-9.0, 9.0], [9.0, 9.0]].map(|[x, y]| [x, y, 0.5]),
+                );
+                let conic = [1.0 / (ra * ra), 0.0, 1.0 / (rb * rb), 0.0, 0.0, -1.0, 0.5];
+                let mut q = Iges::reals(&conic);
+                q.extend(Iges::reals(&[s[0], s[1], e[0], e[1]]));
+                let o = [0.0, 0.0, 0.5];
+                let ring = [f.line(o, s), f.add(104, 1, 0, &q), f.line(e, o)];
+                trimmed_144(&mut f, base, &ring);
+                let (area, _) = one_face_area(&f, units);
+                close(area, 0.5 * ra * rb * sweep * square, 1e-8);
+            }
+        }
+    }
+}
+
+/// A placement that stretches or shears a circle or an ellipse makes another ellipse of it: the
+/// sector it bounds has the area of the one it was, as often as the placement makes areas in
+/// its plane larger.
+#[test]
+fn an_arc_placed_by_a_stretch_is_the_stretched_arc() {
+    let placements: [(&str, Vec<[f64; 12]>, f64); 8] = [
+        (
+            "one scale",
+            vec![[2., 0., 0., 1., 0., 2., 0., 0., 0., 0., 2., 3.]],
+            4.0,
+        ),
+        (
+            "along x",
+            vec![[2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.]],
+            2.0,
+        ),
+        (
+            "along y, a little",
+            vec![[1., 0., 0., 0., 0., 1.001, 0., 0., 0., 0., 1., 0.]],
+            1.001,
+        ),
+        (
+            "off its plane only",
+            vec![[1., 0., 0., 4., 0., 1., 0., 0., 0., 0., 3., 1.]],
+            1.0,
+        ),
+        (
+            "sheared in its plane",
+            vec![[1., 0.5, 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.]],
+            1.0,
+        ),
+        (
+            "sheared out of its plane",
+            vec![[1., 0., 0., 0., 0., 1., 0., 0., 0.75, 0., 1., 0.]],
+            1.25,
+        ),
+        (
+            "stretched and mirrored",
+            vec![[-2., 0., 0., 0., 0., 1., 0., 5., 0., 0., 1., 0.]],
+            2.0,
+        ),
+        (
+            "a stretch after a turn",
+            vec![
+                [1., 0., 0., 0., 0., 3., 0., 0., 0., 0., 1., 0.],
+                [0.6, -0.8, 0., 1., 0.8, 0.6, 0., 0., 0., 0., 1., 0.],
+            ],
+            3.0,
+        ),
+    ];
+    for (name, chain, larger) in &placements {
+        for (typ, axes) in [
+            (100, [3.0, 3.0]),
+            (104, [2.0, 2.0]),
+            (104, [2.0, 1.0]),
+            (104, [1.0, 2.0]),
+        ] {
+            for turn in [[0.0, 0.5 * PI], [2.0, 1.5 * PI], [5.5, 1.2 * PI]] {
+                let got = imported_area(&sector(typ, axes, turn, chain));
+                let want = 0.5 * axes[0] * axes[1] * turn[1] * larger;
+                assert!(
+                    (got - want).abs() < 1e-6 * want,
+                    "{name}, {typ} {axes:?} {turn:?}: {got}, not {want}"
+                );
+            }
+        }
+    }
+}
+
+/// A 10 mm square of a surface (`plane`: a plane entity) placed by `m`, trimmed by the lines
+/// between the placed corners.
+fn placed_face(f: &mut Iges, surface: i64, m: &[f64; 12], corners: [V; 4]) {
+    let q = corners.map(|p| mapped(m, p));
+    let sides = [0, 1, 2, 3].map(|i| f.line(q[i], q[(i + 1) % 4]).to_string());
+    let mut ring = vec!["4".to_string()];
+    ring.extend(sides);
+    let ring = f.add(102, 0, 0, &ring);
+    let on = ["1", &surface.to_string(), "0", &ring.to_string(), "2"].map(String::from);
+    let outer = f.add(142, 0, 0, &on);
+    let face = [&surface.to_string(), "1", "0", &outer.to_string()].map(String::from);
+    f.add(144, 0, 0, &face);
+}
+
+/// A plane placed by a stretch or a shear is the plane its points go to, which is square to the
+/// image of its normal only under a placement that keeps shape.
+#[test]
+fn a_plane_placed_by_a_stretch_holds_its_points() {
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 10.0],
+        [10.0, 10.0, 10.0],
+        [0.0, 10.0, 0.0],
+    ];
+    for m in [
+        [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+        [2., 0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 0.],
+        [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 3., -2.],
+        [1., 0.5, 0., 0., 0., 1., 0.25, 0., 0., 0., 1., 0.],
+        [-2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 4.],
+    ] {
+        for typ in [108, 190] {
+            let mut f = Iges::default();
+            let xf = f.add(124, 0, 0, &Iges::reals(&m));
+            // the plane x = z
+            let plane = if typ == 108 {
+                let mut q = Iges::reals(&[1.0, 0.0, -1.0, 0.0]);
+                q.push("0".into());
+                q.extend(Iges::reals(&[0.0, 0.0, 0.0, 0.0]));
+                f.add(108, 0, xf, &q)
+            } else {
+                let at = f.add(116, 0, 0, &Iges::reals(&[0.0, 0.0, 0.0]));
+                let up = f.add(123, 0, 0, &Iges::reals(&[1.0, 0.0, -1.0]));
+                f.add(190, 0, xf, &[at.to_string(), up.to_string()])
+            };
+            placed_face(&mut f, plane, &m, corners);
+            let q = corners.map(|p| mapped(&m, p));
+            let [u, v] = [q[1], q[3]].map(|p| [p[0] - q[0][0], p[1] - q[0][1], p[2] - q[0][2]]);
+            let c = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            let want = c.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let got = imported_area(&f.text());
+            assert!(
+                (got - want).abs() < 1e-7 * want,
+                "{typ} {m:?}: {got}, not {want}"
+            );
+        }
+    }
+}
+
+/// A surface given by its radii or by a turn has no such form once stretched: it is refused by
+/// name, not read with a radius between the ones it has.
+#[test]
+fn a_round_surface_placed_by_a_stretch_is_refused() {
+    let turn = [0.6, -0.8, 0., 1., 0.8, 0.6, 0., 0., 0., 0., 1., 0.];
+    // off by 6e-7 of any length, more than its digits or single precision explain, but under the
+    // tolerance of 1e-5 mm at the small radii
+    let rounded = [
+        0.6,
+        -0.800_000_4,
+        0.,
+        1.,
+        0.799_999_6,
+        0.6,
+        0.,
+        0.,
+        0.,
+        0.,
+        1.,
+        0.,
+    ];
+    let one_scale = [2., 0., 0., 0., 0., 2., 0., 0., 0., 0., 2., 0.];
+    let stretch = [2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    let shear = [1., 0.1, 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    let flat = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0.];
+    for (m, size, kept) in [
+        (turn, 1.0, true),
+        (turn, 1e5, true),
+        (rounded, 1.0, true),
+        (rounded, 1e5, false),
+        (one_scale, 1.0, true),
+        (stretch, 1.0, false),
+        (shear, 1.0, false),
+        (flat, 1.0, false),
+    ] {
+        for typ in [192, 194, 196, 198, 120] {
+            let mut f = Iges::default();
+            let xf = f.add(124, 0, 0, &Iges::reals(&m));
+            let at = f.add(116, 0, 0, &Iges::reals(&[0.0, 0.0, 0.0])).to_string();
+            let up = f.add(123, 0, 0, &Iges::reals(&[0.0, 0.0, 1.0])).to_string();
+            let radii = |r: &[f64]| Iges::reals(&r.iter().map(|x| x * size).collect::<Vec<_>>());
+            let q = match typ {
+                192 => [vec![at, up], radii(&[3.0])].concat(),
+                194 => [vec![at, up], radii(&[3.0]), Iges::reals(&[30.0])].concat(),
+                196 => [vec![at], radii(&[3.0])].concat(),
+                198 => [vec![at, up], radii(&[5.0, 2.0])].concat(),
+                _ => {
+                    let axis = f.line([0.0; 3], [0.0, 0.0, 1.0]).to_string();
+                    let side = f
+                        .line([3.0 * size, 0.0, 0.0], [3.0 * size, 0.0, 5.0])
+                        .to_string();
+                    [vec![axis, side], Iges::reals(&[0.0, 6.0])].concat()
+                }
+            };
+            let surface = f.add(typ, 0, xf, &q);
+            let square = [
+                [3.0 * size, 0.0, 0.0],
+                [3.0 * size, 0.0, 5.0],
+                [3.0 * size, 0.0, 5.0],
+                [3.0 * size, 0.0, 0.0],
+            ];
+            placed_face(&mut f, surface, &m, square);
+            // by its name and its entity: the line it is trimmed by here bounds no face
+            let said = match read(&f.text(), 1 << 20).and_then(|g| to_step(&g)) {
+                Ok(tr) => tr.skipped,
+                Err(e) => vec![e],
+            };
+            let named = said.iter().any(|e| {
+                e.name() == "iges_degenerate"
+                    && format!("{e:?}").contains(&format!("de: {surface},"))
+            });
+            assert_eq!(!named, kept, "{typ} {m:?}, size {size}: {said:?}");
+        }
+    }
+}
+
+/// A solid with a void keeps it under a placement or is refused: a round void that is stretched
+/// has no form here, and the solid without it would hold more than the file's.
+#[test]
+fn a_solid_is_not_read_without_its_void() {
+    let made = |void: &Brep| {
+        let cube = run(|cx| scx_make::block(&at([-5.0; 3]), [mm(10.0); 3], cx))
+            .unwrap()
+            .body;
+        run(|cx| scx_boolean::boolean(&cube, void, scx_boolean::BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let ball = run(|cx| scx_make::sphere(&at([0.0; 3]), mm(2.0), cx))
+        .unwrap()
+        .body;
+    let can = run(|cx| scx_make::cylinder(&at([0.0; 3]), mm(2.0), mm(3.0), cx))
+        .unwrap()
+        .body;
+    let cell = run(|cx| scx_make::block(&at([-1.0; 3]), [mm(2.0); 3], cx))
+        .unwrap()
+        .body;
+    let one_scale = [2., 0., 0., 1., 0., 2., 0., 0., 0., 0., 2., 0.];
+    let mirror = [-1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    let stretch = [2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    for (name, void, holds) in [
+        ("ball", ball, 32.0 * PI / 3.0),
+        ("can", can, 12.0 * PI),
+        ("cell", cell, 8.0),
+    ] {
+        let text = write(&made(&void), "Hollow");
+        for (m, grows) in [(one_scale, 8.0), (mirror, 1.0), (stretch, 2.0)] {
+            let what = format!("{name} {m:?}");
+            let mut f = entities_of(&text);
+            let xf = f.add(124, 0, 0, &Iges::reals(&m));
+            let solid = f.ents.iter_mut().find(|e| e.0 == 186).unwrap();
+            assert_eq!(solid.2, 0, "{what}");
+            solid.2 = xf;
+            if grows == 2.0 && name != "cell" {
+                let said = match read(&f.text(), 1 << 30).and_then(|g| to_step(&g)) {
+                    Ok(tr) => {
+                        let text = scx_p21::write(&tr.exchange).unwrap();
+                        let solid = ["SOLID_BREP", "BREP_WITH_VOIDS"].map(|s| text.contains(s));
+                        assert_eq!(solid, [false; 2], "{what}: a solid is left");
+                        tr.skipped
+                    }
+                    Err(e) => vec![e],
+                };
+                let named = said.iter().any(|e| e.name() == "iges_degenerate");
+                assert!(named, "{what}: {said:?}");
+            } else {
+                let (imp, tr) = import_all(&f.text());
+                assert!(tr.skipped.is_empty(), "{what}: {:?}", tr.skipped);
+                assert_eq!(imp.built.len(), 1, "{what}");
+                close(vol(&imp.built[0].body), grows * (1000.0 - holds), 1e-9);
+            }
+        }
+    }
+}
+
+/// An arc stretched by its own placement turns to the surface its ellipse sweeps, not to the
+/// torus or sphere of a circle: a quarter turn of it has the area `PI / 2` times its distance
+/// from the axis taken along it. A slight stretch counts as well where the arc is large: by nine
+/// parts in a hundred thousand, one of a metre is off its circle by 0.09 mm.
+#[test]
+fn a_stretched_arc_turned_about_an_axis_is_not_a_torus() {
+    for (size, stretch, middle, [from, to]) in [
+        (1.0, 1.0, 4.0, [-0.5, 1.0]),
+        (1.0, 1.0, 0.0, [0.2, 1.0]),
+        (1.0, 2.0, 4.0, [-0.5, 1.0]),
+        (1.0, 0.5, 4.0, [-0.5, 1.0]),
+        (1.0, 2.0, 0.0, [0.2, 1.0]),
+        (1000.0, 1.0, 4.0, [-0.5, 1.0]),
+        (1000.0, 1.00009, 4.0, [-0.5, 1.0]),
+        (1000.0, 1.00009, 0.0, [0.2, 1.0]),
+    ] {
+        let what = format!("{size} {stretch} {middle} {from} {to}");
+        let mut f = Iges::default();
+        // the definition plane's u goes out from the axis, its v up; a quarter turn further
+        let first = [stretch, 0., 0., 0., 0., 0., -1., 0., 0., 1., 0., 0.];
+        let last = [0., 0., 1., 0., stretch, 0., 0., 0., 0., 1., 0., 0.];
+        let arc = {
+            let (a, b) = (fmath::sin_cos(from), fmath::sin_cos(to));
+            let at = [0.0, middle, 0.0, middle + a.1, a.0, middle + b.1, b.0];
+            Iges::reals(&at.map(|x| size * x))
+        };
+        let [near, far] = [first, last].map(|m| {
+            let xf = f.add(124, 0, 0, &Iges::reals(&m));
+            f.add(100, 0, xf, &arc)
+        });
+        let [low, high] = [from, to].map(|t| {
+            let (s, c) = fmath::sin_cos(t);
+            let r = size * stretch * (middle + c);
+            f.add(
+                100,
+                0,
+                0,
+                &Iges::reals(&[size * s, 0.0, 0.0, r, 0.0, 0.0, r]),
+            )
+        });
+        let axis = f.line([0.0; 3], [0.0, 0.0, 1.0]);
+        let mut turned = vec![axis.to_string(), near.to_string()];
+        turned.extend(Iges::reals(&[0.0, 0.5 * PI]));
+        let surface = f.add(120, 0, 0, &turned).to_string();
+        let ring = [
+            "4".into(),
+            near.to_string(),
+            high.to_string(),
+            far.to_string(),
+            low.to_string(),
+        ];
+        let ring = f.add(102, 0, 0, &ring).to_string();
+        let on = ["1", &surface, "0", &ring, "2"].map(String::from);
+        let outer = f.add(142, 0, 0, &on).to_string();
+        f.add(144, 0, 0, &[&surface, "1", "0", &outer].map(String::from));
+
+        let n = 4000;
+        let step = (to - from) / f64::from(n);
+        let along: f64 = (0..n)
+            .map(|k| {
+                let (s, c) = fmath::sin_cos(from + (f64::from(k) + 0.5) * step);
+                stretch * (middle + c) * (stretch * stretch * s * s + c * c).sqrt() * step
+            })
+            .sum();
+        let (imp, tr) = import_all(&f.text());
+        assert!(tr.skipped.is_empty(), "{what}: {:?}", tr.skipped);
+        let got: f64 = imp.built.iter().map(|b| surface_area(&b.body)).sum();
+        let want = 0.5 * PI * size * size * along;
+        assert!(
+            (got - want).abs() < 1e-6 * want,
+            "{what}: {got}, not {want}"
+        );
+        let step = scx_p21::write(&tr.exchange).unwrap();
+        let round = step.contains("TOROIDAL_SURFACE") || step.contains("SPHERICAL_SURFACE");
+        assert_eq!(round, stretch == 1.0, "{what}");
+    }
+}
+
+/// A plane is placed by a scale or a stretch of any size, on the side its normal is carried to:
+/// neither the square of a scale nor its cube need be a number.
+#[test]
+fn a_plane_placed_by_an_extreme_scale_is_not_degenerate() {
+    let point = |text: &str, from: &str, at: usize| -> String {
+        let start = text.find(from).expect(from) + from.len();
+        let list = text[start..].split([')', ';']).next().unwrap();
+        list.split(',').nth(at).unwrap().trim().to_owned()
+    };
+    let flat = |[x, y, z]: [f64; 3]| [x, 0., 0., 0., y, 0., 0., 0., z];
+    for (m, up) in [
+        (flat([1e80; 3]), 1.0),
+        (flat([1e-90; 3]), 1.0),
+        (flat([1e110; 3]), 1.0),
+        (flat([1e-110; 3]), 1.0),
+        (flat([-1e80; 3]), -1.0),
+        (flat([-1e-90; 3]), -1.0),
+        (flat([-1e110; 3]), -1.0),
+        (flat([-1e-110; 3]), -1.0),
+        (flat([1e160, 1.0, 1.0]), 1.0),
+        (flat([1e-170, 1.0, 1.0]), 1.0),
+        (flat([-1e160, 1.0, 1.0]), 1.0),
+        (flat([1.0, 1e-170, -1.0]), -1.0),
+        // axes whose images are far from square, and of sizes far apart
+        ([1e80, 1e80, 1e80, 0., 1e-90, 0., 0., 0., 1e-90], 1.0),
+        ([1e80, 1e80, 1e80, 0., 1e-90, 0., 0., 0., -1e-90], -1.0),
+        ([1e-90, 0., 0., 1e80, 1e-90, 0., 0., 0., -1.0], -1.0),
+        (flat([1e110, 1e-110, -1.0]), -1.0),
+    ] {
+        for typ in [108, 190] {
+            let mut f = Iges::default();
+            let [a, b, c, d, e, g, h, i, j] = m;
+            let m = [a, b, c, 0., d, e, g, 0., h, i, j, 0.];
+            let xf = f.add(124, 0, 0, &Iges::reals(&m));
+            let plane = if typ == 108 {
+                f.add(
+                    108,
+                    0,
+                    xf,
+                    &Iges::reals(&[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                )
+            } else {
+                let o = f.add(116, 0, 0, &Iges::reals(&[0.0, 0.0, 0.0]));
+                let up = f.add(123, 0, 0, &Iges::reals(&[0.0, 0.0, 1.0]));
+                f.add(190, 0, xf, &[o.to_string(), up.to_string()])
+            };
+            let unplaced = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+            let corners = [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+            placed_face(&mut f, plane, &unplaced, corners);
+            let tr = to_step(&read(&f.text(), 1 << 20).unwrap()).unwrap();
+            let what = format!("{typ} {m:?}");
+            assert!(tr.skipped.is_empty(), "{what}: {:?}", tr.skipped);
+            let text = scx_p21::write(&tr.exchange).unwrap();
+            let axes = point(&text, "=PLANE('',", 0);
+            let normal = point(&text, &format!("\n{axes}=AXIS2_PLACEMENT_3D('',"), 1);
+            let along = format!("\n{normal}=DIRECTION('',(");
+            let got: f64 = point(&text, &along, 2).parse().unwrap();
+            assert_eq!(got, up, "{what}");
+        }
+    }
+}
+
+/// An arc stretched by a scale whose cube is no number is not taken for a circle: the file is
+/// read, with the arc as a spline or the face left out by its name.
+#[test]
+fn an_arc_under_an_extreme_stretch_is_no_circle() {
+    for k in [1e110, 1e160, 1e300, 1e-110] {
+        let mut f = Iges::default();
+        let xf = [2.0 * k, 0., 0., 0., 0., k, 0., 0., 0., 0., k, 0.];
+        let xf = f.add(124, 0, 0, &Iges::reals(&xf));
+        let arc = Iges::reals(&[0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0]);
+        let arc = f.add(100, 0, xf, &arc).to_string();
+        let back = f
+            .line([-2.0 * k, 0.0, 0.0], [2.0 * k, 0.0, 0.0])
+            .to_string();
+        let up = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let plane = f.add(108, 0, 0, &Iges::reals(&up)).to_string();
+        let ring = f.add(102, 0, 0, &["2".into(), arc, back]).to_string();
+        let on = ["1", &plane, "0", &ring, "2"].map(String::from);
+        let outer = f.add(142, 0, 0, &on).to_string();
+        f.add(144, 0, 0, &[&plane, "1", "0", &outer].map(String::from));
+        match to_step(&read(&f.text(), 1 << 20).unwrap()) {
+            Ok(tr) => {
+                let text = scx_p21::write(&tr.exchange).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+                assert!(!text.contains("CIRCLE("), "{k}");
+                let spline = text.contains("B_SPLINE_CURVE");
+                assert!(spline || !tr.skipped.is_empty(), "{k}");
+            }
+            Err(e) => assert!(e.name().starts_with("iges_"), "{k}: {e:?}"),
+        }
+    }
+}
+
+/// Of a file's two solids the one whose void is not read is left out by name, with nothing of it
+/// in the parts; the other is read as if it were alone.
+#[test]
+fn a_solid_left_out_for_its_void_leaves_the_others() {
+    let cube = run(|cx| scx_make::block(&at([-5.0; 3]), [mm(10.0); 3], cx))
+        .unwrap()
+        .body;
+    let ball = run(|cx| scx_make::sphere(&at([0.0; 3]), mm(2.0), cx))
+        .unwrap()
+        .body;
+    let hollow = run(|cx| scx_boolean::boolean(&cube, &ball, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let mut f = entities_of(&write(&hollow, "Hollow"));
+    let stretch = [2., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
+    let xf = f.add(124, 0, 0, &Iges::reals(&stretch));
+    let solid = f.ents.iter_mut().find(|e| e.0 == 186).unwrap();
+    solid.2 = xf;
+    let outer = solid.3.split(',').nth(1).unwrap().to_owned();
+    f.add(186, 0, 0, &[outer, "1".into(), "0".into()]);
+    let (imp, tr) = import_all(&f.text());
+    assert!(!tr.skipped.is_empty());
+    assert_eq!(imp.built.len(), 1);
+    close(vol(&imp.built[0].body), 1000.0, 1e-9);
+}
+
+/// Every void a solid lists is read, however many it says it has: one past the ten thousandth
+/// that is not there leaves the solid out as any other does.
+#[test]
+fn the_last_of_many_voids_is_read_too() {
+    let [cube, cell] = [10.0, 2.0].map(|side| {
+        run(|cx| scx_make::block(&at([-0.5 * side; 3]), [mm(side); 3], cx))
+            .unwrap()
+            .body
+    });
+    let hollow = run(|cx| scx_boolean::boolean(&cube, &cell, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let mut f = entities_of(&write(&hollow, "Hollow"));
+    let solid = f.ents.iter_mut().find(|e| e.0 == 186).unwrap();
+    let own: Vec<&str> = solid.3.trim_end_matches(';').split(',').collect();
+    let mut listed = vec![own[0], own[1], own[2], "10001"];
+    listed.extend([own[4], own[5]].iter().cycle().take(20_000));
+    listed.extend(["999999", "1;"]);
+    solid.3 = listed.join(",");
+    let left = match read(&f.text(), 1 << 30).and_then(|g| to_step(&g)) {
+        Ok(tr) => scx_p21::write(&tr.exchange)
+            .unwrap()
+            .contains("BREP_WITH_VOIDS"),
+        Err(_) => false,
+    };
+    assert!(!left, "a solid without its last void");
+}
+
+/// A cube of 10 with a cell of 2 in it, as written.
+fn hollow_cube() -> Iges {
+    let [cube, cell] = [10.0, 2.0].map(|side| {
+        run(|cx| scx_make::block(&at([-0.5 * side; 3]), [mm(side); 3], cx))
+            .unwrap()
+            .body
+    });
+    let hollow = run(|cx| scx_boolean::boolean(&cube, &cell, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    entities_of(&write(&hollow, "Hollow"))
+}
+
+/// The parameters of entity `de`, its type first.
+fn fields(f: &Iges, de: usize) -> Vec<String> {
+    let params = f.ents[(de - 1) / 2].3.trim_end_matches(';');
+    params.split(',').map(str::to_owned).collect()
+}
+
+/// The solid of [`hollow_cube`], its void, and the void's first face.
+fn hollow_parts(f: &Iges) -> [usize; 3] {
+    let solid = 2 * f.ents.iter().position(|e| e.0 == 186).unwrap() + 1;
+    let void: usize = fields(f, solid)[4].parse().unwrap();
+    [solid, void, fields(f, void)[2].parse().unwrap()]
+}
+
+/// What the file of `f` is refused by, where nothing of it is read: no solid, and no shell of a
+/// refused solid as a body of its own.
+fn refused_whole(f: &Iges, what: &str) -> Vec<IgesError> {
+    match read(&f.text(), 1 << 30).and_then(|g| to_step(&g)) {
+        Ok(tr) => {
+            let text = scx_p21::write(&tr.exchange).unwrap();
+            for of in ["SOLID_BREP", "BREP_WITH_VOIDS", "SURFACE_MODEL"] {
+                assert!(!text.contains(of), "{what}: {of} is left");
+            }
+            tr.skipped
+        }
+        Err(e) => vec![e],
+    }
+}
+
+/// A solid whose count of voids counts none, or whose list ends before it, is refused by name, and
+/// its void is not a body beside it.
+#[test]
+fn a_solid_whose_list_of_voids_is_broken_is_refused() {
+    for (count, name) in [
+        ("-1", "iges_count"),
+        ("4294967297", "iges_count"),
+        ("1.5", "iges_number"),
+        ("2", "iges_missing"),
+    ] {
+        let mut f = hollow_cube();
+        let [solid, ..] = hollow_parts(&f);
+        let mut own = fields(&f, solid);
+        // its outer shell and one void, and no property after them
+        own.truncate(6);
+        own[3] = count.to_owned();
+        f.ents[(solid - 1) / 2].3 = own.join(",") + ";";
+        let said = refused_whole(&f, count);
+        let of = format!("de: {solid},");
+        let named = |e: &IgesError| e.name() == name && format!("{e:?}").contains(&of);
+        assert!(said.iter().any(named), "{count}: {said:?}");
+    }
+}
+
+/// A face of a void with a loop that is none, or whose lists are broken, costs the solid: beside
+/// its other loops it had been passed over.
+#[test]
+fn a_void_with_a_loop_of_another_kind_costs_its_solid() {
+    for broken in ["another kind", "no count", "no kind"] {
+        let mut f = hollow_cube();
+        let [_, _, face] = hollow_parts(&f);
+        let mut own = fields(&f, face);
+        let ring: usize = own[4].parse().unwrap();
+        let mut edges = fields(&f, ring);
+        let (at, name) = match broken {
+            "another kind" => {
+                // the edge list of its loop as one loop more
+                own[2] = "2".to_owned();
+                own.insert(5, edges[3].clone());
+                f.ents[(face - 1) / 2].3 = own.join(",") + ";";
+                (edges[3].clone(), "iges_wrong_type")
+            }
+            "no count" => {
+                edges[1] = "-4".to_owned();
+                (ring.to_string(), "iges_count")
+            }
+            _ => {
+                edges[2] = "7".to_owned();
+                (ring.to_string(), "iges_wrong_type")
+            }
+        };
+        if broken != "another kind" {
+            f.ents[(ring - 1) / 2].3 = edges.join(",") + ";";
+        }
+        let said = refused_whole(&f, broken);
+        let of = format!("de: {at},");
+        let named = |e: &IgesError| e.name() == name && format!("{e:?}").contains(&of);
+        assert!(said.iter().any(named), "{broken}: {said:?}");
+    }
+}
+
+/// A void of one face twice, its sides opposite, is read whole and encloses nothing: the solid
+/// comes in without it, and with a note.
+#[test]
+fn a_flat_void_is_left_out_with_a_note() {
+    let mut f = hollow_cube();
+    let [_, void, face] = hollow_parts(&f);
+    f.ents[(void - 1) / 2].3 = format!("514,2,{face},1,{face},0;");
+    let (imp, tr) = import_all(&f.text());
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    assert_eq!(imp.built.len(), 1);
+    close(vol(&imp.built[0].body), 1000.0, 1e-9);
+    let notes = &imp.built[0].notes;
+    let left = |n: &scx_step::Note| matches!(n, scx_step::Note::FlatVoidLeftOut { .. });
+    assert!(notes.iter().any(left), "{notes:?}");
+}
+
+/// The face on `surface` within the curves `sides`, all placed by the entity `xf` already.
+fn face_within(f: &mut Iges, surface: i64, sides: &[i64]) {
+    let mut ring = vec![sides.len().to_string()];
+    ring.extend(sides.iter().map(i64::to_string));
+    let ring = f.add(102, 0, 0, &ring);
+    let on = ["1", &surface.to_string(), "0", &ring.to_string(), "2"].map(String::from);
+    let outer = f.add(142, 0, 0, &on);
+    let face = [&surface.to_string(), "1", "0", &outer.to_string()].map(String::from);
+    f.add(144, 0, 0, &face);
+}
+
+/// What the file of `f` gives: the area of its one face, or `None` where `surface` is refused.
+fn placed_area(f: &Iges, resolution: &str, surface: i64, form: &str) -> Option<f64> {
+    let text = f.text_with_units("2,2HMM", resolution);
+    match read(&text, 1 << 20).and_then(|g| to_step(&g)) {
+        Ok(tr) if tr.skipped.is_empty() => {
+            let step = scx_p21::write(&tr.exchange).unwrap();
+            assert!(step.contains(form), "no {form}");
+            Some(imported_area(&text))
+        }
+        Ok(tr) => {
+            let step = scx_p21::write(&tr.exchange).unwrap();
+            assert!(!step.contains(form), "{form} written and refused");
+            let of = format!("de: {surface},");
+            let named = |e: &IgesError| format!("{e:?}").contains(&of);
+            assert!(tr.skipped.iter().any(named), "{:?}", tr.skipped);
+            None
+        }
+        Err(e) => {
+            assert!(
+                format!("{e:?}").contains(&format!("de: {surface},")),
+                "{e:?}"
+            );
+            None
+        }
+    }
+}
+
+/// An eighth of a sphere of 25 mm, stretched along y by a share: it is the sphere while
+/// no point of it is off by more than the file's resolution (1e-5 mm at least), and refused past
+/// that, not made with a radius between the two it has.
+#[test]
+fn a_stretched_sphere_is_held_to_a_length_not_a_share() {
+    let r = 25.0;
+    // the greatest stretch kept is the resolution over 0.82 of the radius
+    for (resolution, share, kept) in [
+        ("1.0E-6", 0.0, true),
+        ("1.0E-6", 4e-7, true),
+        ("1.0E-6", 6e-7, false),
+        ("1.0E-6", 5e-5, false),
+        ("1.0E-6", 1e-3, false),
+        ("1.0E-3", 4e-5, true),
+        ("1.0E-3", 6e-5, false),
+        ("1.0E-3", 1e-3, false),
+    ] {
+        let mut f = Iges::default();
+        let m = [1., 0., 0., 0., 0., 1. + share, 0., 0., 0., 0., 1., 0.];
+        let xf = f.add(124, 0, 0, &Iges::reals(&m));
+        let at = f.add(116, 0, 0, &Iges::reals(&[0.0; 3])).to_string();
+        let ball = f.add(196, 0, xf, &[vec![at], Iges::reals(&[r])].concat());
+        // the quarter circle from x to y, and the same turned to run from y to z and from z to x
+        let turns = [
+            [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+            [0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 0., 0.],
+            [0., 1., 0., 0., 0., 0., 1., 0., 1., 0., 0., 0.],
+        ];
+        let sides = turns.map(|t| {
+            let own = f.add(124, 0, xf, &Iges::reals(&t));
+            f.add(100, 0, own, &Iges::reals(&[0.0, 0.0, 0.0, r, 0.0, 0.0, r]))
+        });
+        face_within(&mut f, ball, &sides);
+        let got = placed_area(&f, resolution, ball, "SPHERICAL_SURFACE");
+        assert_eq!(got.is_some(), kept, "{share} at {resolution}");
+        if let Some(got) = got {
+            close(got, 0.5 * PI * r * r, 2.0 * share + 1e-7);
+        }
+    }
+}
+
+/// A cone widens: a face of it near its own radius keeps its form under a stretch that a face far
+/// out does not.
+#[test]
+fn a_stretched_cone_is_held_as_far_as_its_face_goes() {
+    for (share, far, kept) in [
+        (0.0, 1000.0, true),
+        (5e-7, 2.0, true),
+        (5e-7, 1000.0, false),
+        (1e-3, 2.0, false),
+    ] {
+        let mut f = Iges::default();
+        let m = [1., 0., 0., 0., 0., 1. + share, 0., 0., 0., 0., 1., 0.];
+        let xf = f.add(124, 0, 0, &Iges::reals(&m));
+        let at = f.add(116, 0, 0, &Iges::reals(&[0.0; 3])).to_string();
+        let up = f.add(123, 0, 0, &Iges::reals(&[0.0, 0.0, 1.0])).to_string();
+        let cone = f.add(
+            194,
+            0,
+            xf,
+            &[vec![at, up], Iges::reals(&[1.0, 45.0])].concat(),
+        );
+        // a quarter of it from radius 1 to `far`
+        let mut arc = |r: f64| f.add(100, 0, xf, &Iges::reals(&[r - 1.0, 0., 0., r, 0., 0., r]));
+        let (low, high) = (arc(1.0), arc(far));
+        let mut line = |a: V, b: V| f.add(110, 0, xf, &Iges::reals(&[a, b].concat()));
+        let at_x = line([1.0, 0.0, 0.0], [far, 0.0, far - 1.0]);
+        let at_y = line([0.0, 1.0, 0.0], [0.0, far, far - 1.0]);
+        face_within(&mut f, cone, &[at_x, high, at_y, low]);
+        let got = placed_area(&f, "1.0E-6", cone, "CONICAL_SURFACE");
+        assert_eq!(got.is_some(), kept, "{share}, out to {far}");
+        if let Some(got) = got {
+            let want = 0.25 * PI * (far + 1.0) * (far - 1.0) * 2.0_f64.sqrt();
+            close(got, want, 2.0 * share + 1e-7);
+        }
+    }
+}
+
+/// How far a stretched cone's face goes is read from its edges, for each use of one. A loop that has
+/// one edge of many points thousands of times is refused by name for it; with a few uses it is read,
+/// and under a placement that keeps shape nothing is to be read there.
+#[test]
+fn what_a_stretched_cone_reads_of_its_edges_is_bounded() {
+    let points = 3000_u32;
+    for (share, uses, read_whole) in [(0.0, 4000, true), (5e-7, 4, true), (5e-7, 4000, false)] {
+        let mut f = Iges::default();
+        let m = [1., 0., 0., 0., 0., 1. + share, 0., 0., 0., 0., 1., 0.];
+        let xf = f.add(124, 0, 0, &Iges::reals(&m));
+        let at = f.add(116, 0, 0, &Iges::reals(&[0.0; 3])).to_string();
+        let up = f.add(123, 0, 0, &Iges::reals(&[0.0, 0.0, 1.0])).to_string();
+        let cone = f.add(
+            194,
+            0,
+            0,
+            &[vec![at, up], Iges::reals(&[1.0, 45.0])].concat(),
+        );
+        // up the cone from radius 1 to 2, a point at every step
+        let last = f64::from(points - 1);
+        let steps = || (0..points).map(|i| f64::from(i) / last);
+        let mut knots = vec![0.0];
+        knots.extend(steps());
+        knots.push(1.0);
+        let places: Vec<f64> = steps().flat_map(|t| [1.0 + t, 0.0, t]).collect();
+        let ones = vec![1.0; points as usize];
+        let mut own: Vec<String> = [points - 1, 1, 0, 0, 1, 0].map(|k| k.to_string()).into();
+        own.extend(Iges::reals(
+            &[knots, ones, places, vec![0., 1., 0., 0., 0.]].concat(),
+        ));
+        let curve = f.add(126, 0, 0, &own);
+        let mut ends = vec!["2".to_owned()];
+        ends.extend(Iges::reals(&[1.0, 0.0, 0.0, 2.0, 0.0, 1.0]));
+        let ends = f.add(502, 1, 0, &ends);
+        let mut whole = |typ: i64, form: i64, xf: i64, of: &[i64]| {
+            let of: Vec<String> = of.iter().map(i64::to_string).collect();
+            f.add(typ, form, xf, &of)
+        };
+        let list = whole(504, 1, 0, &[1, curve, ends, 1, ends, 2]);
+        let mut ring = vec![uses];
+        for _ in 0..uses {
+            ring.extend([0, list, 1, 1, 0]);
+        }
+        let ring = whole(508, 1, 0, &ring);
+        let face = whole(510, 1, 0, &[cone, 1, 1, ring]);
+        whole(514, 2, xf, &[1, face, 1]);
+        let got = to_step(&read(&f.text(), 1 << 30).unwrap());
+        let said = match &got {
+            Ok(tr) => format!("{:?}", tr.skipped),
+            Err(e) => format!("{e:?}"),
+        };
+        let what = format!("{share}, {uses} uses: {said}");
+        assert_eq!(said.contains("cone edges"), !read_whole, "{what}");
+        let cones = got.is_ok_and(|tr| {
+            let text = scx_p21::write(&tr.exchange).unwrap();
+            text.contains("CONICAL_SURFACE")
+        });
+        assert_eq!(cones, read_whole, "{what}");
+    }
+}
+
+/// A circle lies in the plane its own plane goes to, whatever the placement does off that plane.
+#[test]
+fn a_circle_lies_in_the_image_of_its_plane() {
+    let lean = [1., 0., 9e-6, 0., 0., 1., 9e-6, 0., 0., 0., 1., 0.];
+    let (imp, tr) = import_all(&sector(100, [1.0, 1.0], [0.0, 0.5 * PI], &[lean]));
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    let axes: Vec<[f64; 3]> = imp
+        .built
+        .iter()
+        .flat_map(|b| b.body.edges())
+        .filter_map(|e| match e.shape() {
+            scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } => Some(c.frame().z().as_vec().to_array()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(axes.len(), 1, "one arc");
+    assert!(axes[0][0].abs().max(axes[0][1].abs()) < 1e-12, "{axes:?}");
+}
+
+/// The turn by `angle` about the unit `d`, its columns times `stretch`, as nine entries by rows.
+fn slanted(d: V, angle: f64, stretch: V) -> [V; 3] {
+    let (s, c) = fmath::sin_cos(angle);
+    let skew = [[0., -d[2], d[1]], [d[2], 0., -d[0]], [-d[1], d[0], 0.]];
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            let one = if i == j { c } else { 0.0 };
+            stretch[j] * (one + s * skew[i][j] + (1.0 - c) * d[i] * d[j])
+        })
+    })
+}
+
+/// `m` after a shear by `u` above the diagonal.
+fn sheared(m: [V; 3], u: f64) -> [V; 3] {
+    m.map(|[a, b, c]| [a, b + u * a, c + u * (a + b)])
+}
+
+/// How a file writes its reals.
+#[derive(Clone, Copy, Debug)]
+enum Digits {
+    /// So many after the point, the zeros at the end written.
+    After(usize),
+    /// So many after the point, the zeros at the end dropped.
+    Short(usize),
+    /// So many in all, with an exponent.
+    InAll(usize),
+    /// So many after the point, the rest cut off and not rounded.
+    Cut(usize),
+    /// Kept in single precision, printed with 15 after the point.
+    Single,
+}
+
+impl Digits {
+    fn matrix(self, m: [V; 3], shift: V) -> Vec<String> {
+        let real = |x: f64| match self {
+            Digits::After(n) => format!("{x:.n$}"),
+            Digits::Short(n) => format!("{x:.n$}").trim_end_matches('0').to_string(),
+            Digits::InAll(n) => format!("{x:.0$E}", n - 1).replace('E', "D"),
+            Digits::Cut(n) => {
+                let long = format!("{x:.15}");
+                long[..long.len() - 15 + n].to_string()
+            }
+            Digits::Single => format!("{:.15}", f64::from(x as f32)),
+        };
+        (0..3)
+            .flat_map(|i| [m[i][0], m[i][1], m[i][2], shift[i]].map(real))
+            .collect()
+    }
+}
+
+/// A file's matrices are rounded: an eighth of a ball of a metre's radius under matrices of six
+/// digits is the whole ball's part, wherever they turn it, in a mirror and through two of them,
+/// and its radius is the one written. A real stretch by a ten-thousandth stays one.
+#[test]
+fn a_matrix_of_few_digits_is_the_motion_it_was_rounded_from() {
+    let r = 1000.0;
+    let (d, e) = ([1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0], [0.6, 0.0, 0.8]);
+    let turn = slanted(d, 0.7, [1.0; 3]);
+    let other = slanted(e, -2.1, [1.0; 3]);
+    let mirror = slanted(d, 0.7, [1.0, 1.0, -1.0]);
+    let double = slanted(d, 0.7, [2.0; 3]);
+    let long = 1.0001;
+    let along_x = slanted(d, 0.0, [long, 1.0, 1.0]);
+    let turned_long = slanted(d, 0.7, [long, 1.0, 1.0]);
+    let six = [
+        Digits::After(6),
+        Digits::Short(6),
+        Digits::InAll(6),
+        Digits::Cut(6),
+        Digits::Single,
+    ];
+    let mut cases: Vec<(Vec<[V; 3]>, Digits, Option<f64>)> = Vec::new();
+    for how in six {
+        cases.push((vec![turn], how, Some(1.0)));
+        cases.push((vec![mirror], how, Some(1.0)));
+        cases.push((vec![double], how, Some(2.0)));
+        cases.push((vec![turn, other], how, Some(1.0)));
+        cases.push((vec![mirror, other], how, Some(1.0)));
+        cases.push((vec![along_x], how, None));
+        cases.push((vec![turned_long], how, None));
+    }
+    cases.push((vec![along_x], Digits::InAll(7), None));
+    cases.push((vec![along_x], Digits::Short(4), None));
+    // a hundred-thousandth, in numbers of full length
+    let slight = [1.00001, 1.0, 1.0];
+    for m in [slanted(d, 0.0, slight), slanted(d, 0.7, slight)] {
+        cases.push((vec![m], Digits::After(15), None));
+    }
+    cases.push((vec![turn], Digits::After(4), Some(1.0)));
+    cases.push((vec![turn], Digits::After(3), Some(1.0)));
+    // A shear by one last digit: every entry, and every pair of rows, is within its digits of a
+    // rotation's, but no one rotation is all nine. It is 0.05 mm off one at a metre.
+    for n in [3, 4, 5, 6] {
+        let u = [1e-3, 1e-4, 1e-5, 1e-6][n - 3];
+        let up = [[1.0, u, u], [0.0, 1.0, u], [0.0, 0.0, 1.0]];
+        let down = [[1.0, 0.0, 0.0], [u, 1.0, 0.0], [u, u, 1.0]];
+        for how in [Digits::After(n), Digits::Short(n), Digits::InAll(n + 1)] {
+            cases.push((vec![up], how, None));
+            cases.push((vec![down], how, None));
+        }
+    }
+    // the same shear on a turn
+    cases.push((vec![sheared(turn, 1e-4)], Digits::After(6), None));
+    // one scale as it is written is that scale, as near to 1 as it is: by itself, on a turn by a
+    // quarter and in a mirror
+    let small = [0.9999; 3];
+    let quarter = slanted([0.0, 0.0, 1.0], 0.5 * PI, small);
+    for m in [
+        slanted(d, 0.0, small),
+        quarter,
+        slanted(d, 0.0, [0.9999, 0.9999, -0.9999]),
+    ] {
+        for how in [Digits::After(4), Digits::Short(4), Digits::After(9)] {
+            cases.push((vec![m], how, Some(0.9999)));
+        }
+    }
+    // two ones short are a turn by a hair about the third axis; one alone is a stretch
+    let hair = slanted([0.0, 0.0, 1.0], 2e-5, [1.0; 3]);
+    let flat = slanted(d, 0.0, [0.9999, 1.0, 1.0]);
+    for (m, scale) in [(hair, Some(1.0)), (flat, None)] {
+        cases.push((vec![m], Digits::Cut(4), scale));
+    }
+    // rotations about every axis, by a hair and by nearly half a turn
+    for i in 0..24 {
+        let (s, c) = fmath::sin_cos(2.4 * f64::from(i));
+        let z = (f64::from(i) - 11.5) / 12.0;
+        let flat = (1.0 - z * z).sqrt();
+        let angle = [2e-5, 3e-3, 0.4, 2.9][i as usize % 4];
+        let m = slanted([flat * c, flat * s, z], angle, [1.0; 3]);
+        for how in [
+            Digits::After(4),
+            Digits::After(7),
+            Digits::InAll(5),
+            Digits::Cut(4),
+            Digits::Cut(6),
+            Digits::Single,
+        ] {
+            // by a hair and cut off at four places nothing is left of the turn: one scale
+            let scale = match how {
+                Digits::Cut(4) if angle < 1e-4 => 0.9999,
+                _ => 1.0,
+            };
+            cases.push((vec![m], how, Some(scale)));
+        }
+    }
+    for (chain, how, scale) in cases {
+        let what = format!("{chain:?} {how:?}");
+        let mut f = Iges::default();
+        let mut xf = 0;
+        for m in &chain {
+            xf = f.add(124, 0, xf, &how.matrix(*m, [30.0, -20.0, 10.0]));
+        }
+        let at = f.add(116, 0, 0, &Iges::reals(&[0.0; 3])).to_string();
+        let ball = f.add(196, 0, xf, &[vec![at], Iges::reals(&[r])].concat());
+        let turns = [
+            [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.],
+            [0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 0., 0.],
+            [0., 1., 0., 0., 0., 0., 1., 0., 1., 0., 0., 0.],
+        ];
+        let sides = turns.map(|t| {
+            let own = f.add(124, 0, xf, &Iges::reals(&t));
+            f.add(100, 0, own, &Iges::reals(&[0.0, 0.0, 0.0, r, 0.0, 0.0, r]))
+        });
+        face_within(&mut f, ball, &sides);
+        let got = placed_area(&f, "1.0E-6", ball, "SPHERICAL_SURFACE");
+        assert_eq!(got.is_some(), scale.is_some(), "{what}");
+        if let (Some(got), Some(k)) = (got, scale) {
+            // a scale of its own is read from the digits; no scale is none at all
+            let rel = if k == 1.0 { 1e-9 } else { 1e-5 };
+            close(got, 0.5 * PI * (k * r) * (k * r), rel);
+        }
+    }
+}
+
+/// The rims of a wall of a metre's radius lie on it when one matrix of six digits places both.
+#[test]
+fn a_rim_stays_on_its_wall_under_a_matrix_of_few_digits() {
+    let (r, high) = (1000.0, 50.0);
+    let d = [1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0];
+    let written = [Digits::After(6), Digits::Cut(6), Digits::Single];
+    for (side, how) in written.into_iter().flat_map(|h| [(1.0, h), (-1.0, h)]) {
+        let m = slanted(d, 0.7, [1.0, 1.0, side]);
+        let mut f = Iges::default();
+        let xf = f.add(124, 0, 0, &how.matrix(m, [30.0, -20.0, 10.0]));
+        let at = f.add(116, 0, 0, &Iges::reals(&[0.0; 3])).to_string();
+        let up = f.add(123, 0, 0, &Iges::reals(&[0.0, 0.0, 1.0])).to_string();
+        let wall = f.add(192, 0, xf, &[vec![at, up], Iges::reals(&[r])].concat());
+        let rim = |f: &mut Iges, z: f64| {
+            let arc = Iges::reals(&[z, 0.0, 0.0, r, 0.0, 0.0, r]);
+            f.add(100, 0, xf, &arc)
+        };
+        let line = |f: &mut Iges, x: f64, y: f64| {
+            f.add(110, 0, xf, &Iges::reals(&[x, y, 0.0, x, y, high]))
+        };
+        let sides = [
+            rim(&mut f, 0.0),
+            line(&mut f, 0.0, r),
+            rim(&mut f, high),
+            line(&mut f, r, 0.0),
+        ];
+        face_within(&mut f, wall, &sides);
+        let (imp, tr) = import_all(&f.text());
+        assert!(tr.skipped.is_empty(), "{side} {how:?}: {:?}", tr.skipped);
+        assert_eq!(imp.built.len(), 1, "{side} {how:?}");
+        let body = &imp.built[0].body;
+        close(surface_area(body), 0.5 * PI * r * high, 1e-9);
+        let scx_surface::Surface::Cylinder(on) = body.faces().next().unwrap().surface() else {
+            panic!("{side} {how:?}: no cylinder");
+        };
+        close(on.radius().mm(), r, 1e-12);
+        let (o, z) = (
+            on.frame().origin().to_array(),
+            on.frame().z().as_vec().to_array(),
+        );
+        let mut rims = 0;
+        for edge in body.edges() {
+            let scx_brep::EdgeShape::Curve {
+                curve: scx_curve::Curve::Circle(c),
+                ..
+            } = edge.shape()
+            else {
+                continue;
+            };
+            rims += 1;
+            let c0 = c.frame().origin().to_array();
+            let [x, y] = [c.frame().x(), c.frame().y()].map(|v| v.as_vec().to_array());
+            for k in 0..64 {
+                let (s, t) = fmath::sin_cos(PI * f64::from(k) / 32.0);
+                let p: V =
+                    std::array::from_fn(|i| c0[i] + c.radius().mm() * (t * x[i] + s * y[i]) - o[i]);
+                let h: f64 = (0..3).map(|i| p[i] * z[i]).sum();
+                let from = (0..3)
+                    .map(|i| {
+                        let x = p[i] - h * z[i];
+                        x * x
+                    })
+                    .sum::<f64>()
+                    .sqrt();
+                assert!(
+                    (from - r).abs() < 1e-5,
+                    "{side} {how:?}: off by {}",
+                    from - r
+                );
+            }
+        }
+        assert_eq!(rims, 2, "{side} {how:?}");
+    }
+}
+
+/// The B-spline curve (126) of degree `knots`' own over `span`, its point at `t` the plane point
+/// `(t, t^2)`: the control points are the blossoms of the homogeneous curve
+/// `(t w, t^2 w, w)`, with `w = 1` at degree 2 and `w = 1 + t` at degree 3. Its parameter is
+/// `scale t`.
+fn parabola(f: &mut Iges, degree: usize, knots: &[f64], span: [f64; 2], scale: f64) -> i64 {
+    let n = knots.len() - degree - 1;
+    let (mut weights, mut points) = (vec![], vec![]);
+    for i in 0..n {
+        let k = &knots[i + 1..=i + degree];
+        let (x, y, w) = if degree == 2 {
+            (0.5 * (k[0] + k[1]), k[0] * k[1], 1.0)
+        } else {
+            let one = (k[0] + k[1] + k[2]) / 3.0;
+            let two = (k[0] * k[1] + k[0] * k[2] + k[1] * k[2]) / 3.0;
+            (one + two, two + k[0] * k[1] * k[2], 1.0 + one)
+        };
+        weights.push(w);
+        points.extend([x / w, y / w, 0.0]);
+    }
+    let mut q: Vec<String> = [n - 1, degree, 1, 0, usize::from(degree == 2), 0]
+        .map(|v| v.to_string())
+        .to_vec();
+    q.extend(Iges::reals(
+        &knots.iter().map(|k| k * scale).collect::<Vec<_>>(),
+    ));
+    q.extend(Iges::reals(&weights));
+    q.extend(Iges::reals(&points));
+    q.extend(Iges::reals(&[
+        span[0] * scale,
+        span[1] * scale,
+        0.0,
+        0.0,
+        1.0,
+    ]));
+    f.add(126, 0, 0, &q)
+}
+
+/// The area read, and the trim gaps left open, for the region under the parabola from `a` to
+/// `b`, whose upper side is a [`parabola`]: named in the loop from `a` to `b` or, `turned`, the
+/// loop running the other way round.
+fn under_parabola(
+    degree: usize,
+    knots: &[f64],
+    span: [f64; 2],
+    scale: f64,
+    [a, b]: [f64; 2],
+    turned: bool,
+) -> (f64, usize) {
+    let mut f = Iges::default();
+    let base = f.patch([
+        [-1.0, -1.0, 0.0],
+        [9.0, -1.0, 0.0],
+        [-1.0, 70.0, 0.0],
+        [9.0, 70.0, 0.0],
+    ]);
+    let top = parabola(&mut f, degree, knots, span, scale);
+    let at = |x: f64, y: f64| [x, y, 0.0];
+    let mut ring = [
+        f.line(at(a, 0.0), at(b, 0.0)),
+        f.line(at(b, 0.0), at(b, b * b)),
+        top,
+        f.line(at(a, a * a), at(a, 0.0)),
+    ];
+    if turned {
+        ring.reverse();
+    }
+    let mut c = vec!["4".to_owned()];
+    c.extend(ring.iter().map(i64::to_string));
+    let c = f.add(102, 0, 0, &c);
+    let on_face = [1, base, 0, c, 2].map(|v| v.to_string());
+    let outer = f.add(142, 0, 0, &on_face);
+    f.add(144, 0, 0, &[base, 1, 0, outer].map(|v| v.to_string()));
+    let (imp, tr) = import_all(&f.text());
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    let area = imp.built.iter().map(|b| surface_area(&b.body)).sum();
+    (area, tr.open_gaps)
+}
+
+/// A B-spline curve (126) is the part of its spline from its start to its end parameter (V0,
+/// V1): a longer spline of which a face's side is a part bounds the face by that part, wherever
+/// the ends lie among the knots, whatever the knots' scale, clamped or not, rational or not.
+#[test]
+fn a_spline_curve_runs_from_its_start_to_its_end_parameter() {
+    let two = [0., 0., 0., 1., 2., 2., 5., 8., 8., 8.];
+    let open = [-2., -1., 0., 1., 2., 5., 8., 9., 11.];
+    let three = [0., 0., 0., 0., 1., 2., 5., 5., 8., 8., 8., 8.];
+    for (name, degree, knots) in [
+        ("degree 2", 2, &two[..]),
+        ("not clamped", 2, &open[..]),
+        ("rational, degree 3", 3, &three[..]),
+    ] {
+        for [a, b] in [
+            [0.0, 8.0],
+            [0.5, 0.75],
+            [0.5, 6.0],
+            [1.0, 5.0],
+            [0.0, 3.0],
+            [2.5, 8.0],
+            [2.0, 8.0],
+        ] {
+            for scale in [1.0, 1e-7, 1e-15, 1e3] {
+                for turned in [false, true] {
+                    let (got, gaps) = under_parabola(degree, knots, [a, b], scale, [a, b], turned);
+                    let want = (b * b * b - a * a * a) / 3.0;
+                    let what = format!("{name}, [{a}, {b}] of {scale}, turned {turned}");
+                    assert_eq!(gaps, 0, "{what}");
+                    assert!(
+                        (got - want).abs() < 1e-7 * want,
+                        "{what}: {got}, not {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Start and end parameters that name no part of the spline leave it whole: absent (both 0), the
+/// wrong way round, or past its knots' ends. An end within rounding of a knot is that knot.
+#[test]
+fn a_spline_curve_with_no_range_of_its_own_is_whole() {
+    let knots = [2., 2., 2., 3., 4., 4., 4.];
+    let whole = (64.0 - 8.0) / 3.0;
+    for span in [
+        [2.0, 4.0],
+        [0.0, 0.0],
+        [3.0, 3.0],
+        [4.0, 2.0],
+        [-5.0, 50.0],
+        [2.0 + 1e-13, 4.0 - 1e-13],
+    ] {
+        let (got, gaps) = under_parabola(2, &knots, span, 1.0, [2.0, 4.0], false);
+        assert_eq!(gaps, 0, "{span:?}");
+        assert!((got - whole).abs() < 1e-7 * whole, "{span:?}: {got}");
+    }
+    for (span, [a, b]) in [
+        ([3.0 - 1e-13, 50.0], [3.0, 4.0]),
+        ([-5.0, 3.0 + 1e-13], [2.0, 3.0]),
+    ] {
+        let (got, gaps) = under_parabola(2, &knots, span, 1.0, [a, b], false);
+        let want = (b * b * b - a * a * a) / 3.0;
+        assert_eq!(gaps, 0, "{span:?}");
+        assert!(
+            (got - want).abs() < 1e-7 * want,
+            "{span:?}: {got}, not {want}"
+        );
+    }
+}
+
+/// A B-spline curve (126) of degree 2 over `span` of `knots`, through the points and weights
+/// `net`.
+fn quadratic(f: &mut Iges, knots: &[f64], net: &[(V, f64)], span: [f64; 2]) -> i64 {
+    let mut q: Vec<String> = [net.len() - 1, 2, 0, 0, 0, 0]
+        .map(|v| v.to_string())
+        .to_vec();
+    q.extend(Iges::reals(knots));
+    q.extend(net.iter().map(|(_, w)| format!("{w:?}")));
+    for (p, _) in net {
+        q.extend(Iges::reals(p));
+    }
+    q.extend(Iges::reals(&[span[0], span[1], 0.0, 0.0, 1.0]));
+    f.add(126, 0, 0, &q)
+}
+
+/// The circle of radius 3 about the origin, a quarter turn from each whole parameter 0 to 4 to
+/// the next.
+fn circle(f: &mut Iges, span: [f64; 2]) -> i64 {
+    let knots = [0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.];
+    let h = 0.5_f64.sqrt();
+    let net = [
+        ([3.0, 0.0, 0.0], 1.0),
+        ([3.0, 3.0, 0.0], h),
+        ([0.0, 3.0, 0.0], 1.0),
+        ([-3.0, 3.0, 0.0], h),
+        ([-3.0, 0.0, 0.0], 1.0),
+        ([-3.0, -3.0, 0.0], h),
+        ([0.0, -3.0, 0.0], 1.0),
+        ([3.0, -3.0, 0.0], h),
+        ([3.0, 0.0, 0.0], 1.0),
+    ];
+    quadratic(f, &knots, &net, span)
+}
+
+/// How a face names the curves around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Bounds {
+    /// A trimmed surface (144) over a curve on the surface (142).
+    OnSurface,
+    /// A bounded surface (143) over a boundary (141).
+    Boundary,
+    /// A face (510) of a shell, its edges (504) between vertices.
+    Edges,
+}
+
+/// The file of a face of the plane z = 0 inside `ring`: each curve with its two ends.
+fn plane_face(f: Iges, ring: &[(i64, [V; 2])], how: Bounds) -> String {
+    plane_face_against(f, ring, how, 0)
+}
+
+/// [`plane_face`] whose curve `against` runs against the loop.
+fn plane_face_against(mut f: Iges, ring: &[(i64, [V; 2])], how: Bounds, against: i64) -> String {
+    let base = f.patch([
+        [-9.0, -9.0, 0.0],
+        [9.0, -9.0, 0.0],
+        [-9.0, 70.0, 0.0],
+        [9.0, 70.0, 0.0],
+    ]);
+    let ints = |v: &[i64]| v.iter().map(i64::to_string).collect::<Vec<_>>();
+    let n = ring.len() as i64;
+    match how {
+        Bounds::OnSurface => {
+            let mut c = vec![n];
+            c.extend(ring.iter().map(|(c, _)| *c));
+            let c = f.add(102, 0, 0, &ints(&c));
+            let on = f.add(142, 0, 0, &ints(&[1, base, 0, c, 2]));
+            f.add(144, 0, 0, &ints(&[base, 1, 0, on]));
+        }
+        Bounds::Boundary => {
+            let mut b = vec![0, 2, base, n];
+            for (c, _) in ring {
+                b.extend([*c, if *c == against { 2 } else { 1 }, 0]);
+            }
+            let b = f.add(141, 0, 0, &ints(&b));
+            f.add(143, 0, 0, &ints(&[0, base, 1, b]));
+        }
+        Bounds::Edges => {
+            let mut v = vec![(2 * n).to_string()];
+            for (c, [a, b]) in ring {
+                let ends = if *c == against { [b, a] } else { [a, b] };
+                v.extend(ends.iter().flat_map(|p| Iges::reals(*p)));
+            }
+            let v = f.add(502, 1, 0, &v);
+            let (mut e, mut l) = (vec![n], vec![n]);
+            for (k, (c, _)) in (1..).zip(ring) {
+                e.extend([*c, v, 2 * k - 1, v, 2 * k]);
+            }
+            let e = f.add(504, 1, 0, &ints(&e));
+            for (k, (c, _)) in (1..).zip(ring) {
+                l.extend([0, e, k, i64::from(*c != against), 0]);
+            }
+            let l = f.add(508, 1, 0, &ints(&l));
+            let face = f.add(510, 1, 0, &ints(&[base, 1, 1, l]));
+            f.add(514, 2, 0, &ints(&[1, face, 1]));
+        }
+    }
+    f.text()
+}
+
+/// The area read from `text`, nothing skipped.
+fn area_of(text: &str) -> f64 {
+    let (imp, tr) = import_all(text);
+    assert!(tr.skipped.is_empty(), "{:?}", tr.skipped);
+    imp.built.iter().map(|b| surface_area(&b.body)).sum()
+}
+
+const EVERY: [Bounds; 3] = [Bounds::OnSurface, Bounds::Boundary, Bounds::Edges];
+
+/// Some files state 0 and 1 for every spline, over knots that run from 0 to 5. The curve is that
+/// part where it ends at its neighbours, or at its edge's vertices, and else the whole spline.
+#[test]
+fn a_stated_range_that_does_not_fit_the_face_is_not_its_curves() {
+    let knots = [0., 0., 0., 1., 2., 3., 4., 5., 5., 5.];
+    for how in EVERY {
+        for (span, [a, b]) in [
+            ([0.0, 1.0], [0.0, 5.0]),
+            ([0.0, 1.0], [0.0, 1.0]),
+            ([0.0, 5.0], [0.0, 5.0]),
+            // A range of almost nothing, just wide enough to be one.
+            ([2.0, 2.0 + 6e-9], [0.0, 5.0]),
+        ] {
+            let mut f = Iges::default();
+            let top = parabola(&mut f, 2, &knots, span, 1.0);
+            let at = |x: f64, y: f64| [x, y, 0.0];
+            let mut ring = vec![(top, [at(a, a * a), at(b, b * b)])];
+            let mut corners = vec![at(b, b * b), at(b, 0.0), at(a, 0.0), at(a, a * a)];
+            corners.dedup();
+            for w in corners.windows(2) {
+                ring.push((f.line(w[0], w[1]), [w[0], w[1]]));
+            }
+            let got = area_of(&plane_face(f, &ring, how));
+            let want = (b * b * b - a * a * a) / 3.0;
+            assert!(
+                (got - want).abs() < 1e-7 * want,
+                "{how:?} {span:?}, {a} to {b}: {got}, not {want}"
+            );
+        }
+    }
+}
+
+/// The area under the parabola from 2 to `end`, whose upper side states the range `span` of the
+/// knots 2 to 4, the loop running either way round.
+fn area_to(end: f64, span: [f64; 2], how: Bounds, turned: bool) -> f64 {
+    let mut f = Iges::default();
+    let top = parabola(&mut f, 2, &[2., 2., 2., 3., 4., 4., 4.], span, 1.0);
+    let at = |x: f64, y: f64| [x, y, 0.0];
+    let mut corners = [at(2.0, 4.0), at(end, end * end), at(end, 0.0), at(2.0, 0.0)];
+    if turned {
+        corners.swap(0, 1);
+        corners.swap(2, 3);
+    }
+    let [a, b, c, d] = corners;
+    let mut ring = vec![(top, [a, b])];
+    for (p, q) in [(b, c), (c, d), (d, a)] {
+        ring.push((f.line(p, q), [p, q]));
+    }
+    area_of(&plane_face_against(
+        f,
+        &ring,
+        how,
+        if turned { top } else { 0 },
+    ))
+}
+
+/// A stated range that ends a little short of its corner could be stretched onto it. Where the
+/// whole spline meets the corner as it is, that is the curve; where the part does, the part is.
+#[test]
+fn a_curve_that_meets_its_corner_beats_one_that_could_be_moved_there() {
+    for how in EVERY {
+        for turned in [false, true] {
+            for (end, stated) in [(4.0, 3.99), (4.0, 3.9999), (4.0, 3.98), (3.99, 3.99)] {
+                let got = area_to(end, [2.0, stated], how, turned);
+                let want = (end * end * end - 8.0) / 3.0;
+                assert!(
+                    (got - want).abs() < 1e-9 * want,
+                    "{how:?}, turned {turned}, to {end}, stated {stated}: {got}, not {want}"
+                );
+            }
+        }
+    }
+}
+
+/// Where neither the part nor the whole spline meets the corner, the nearer one is taken.
+#[test]
+fn of_two_curves_that_miss_their_corner_the_nearer_is_taken() {
+    for how in EVERY {
+        for turned in [false, true] {
+            for (end, whole) in [(3.998, true), (3.992, false)] {
+                let got = area_to(end, [2.0, 3.99], how, turned);
+                let as_whole = area_to(end, [2.0, 4.0], how, turned);
+                assert_eq!(
+                    got == as_whole,
+                    whole,
+                    "{how:?}, turned {turned}, to {end}: {got}, whole {as_whole}"
+                );
+            }
+        }
+    }
+}
+
+/// A gap elsewhere in the loop, which both readings have, doesn't cost a part its range.
+#[test]
+fn a_gap_elsewhere_in_the_loop_leaves_a_stated_range_alone() {
+    for how in [Bounds::OnSurface, Bounds::Boundary] {
+        let mut f = Iges::default();
+        let top = parabola(&mut f, 2, &[2., 2., 2., 3., 4., 4., 4.], [2.0, 3.0], 1.0);
+        let at = |x: f64, y: f64| [x, y, 0.0];
+        let mut ring = vec![(top, [at(2.0, 4.0), at(3.0, 9.0)])];
+        for (p, q) in [
+            (at(3.0, 9.0), at(3.0, 0.04)),
+            (at(3.0, 0.0), at(2.0, 0.0)),
+            (at(2.0, 0.0), at(2.0, 4.0)),
+        ] {
+            ring.push((f.line(p, q), [p, q]));
+        }
+        let got = area_of(&plane_face(f, &ring, how));
+        assert!((got - 19.0 / 3.0).abs() < 0.03, "{how:?}: {got}");
+    }
+}
+
+/// A closed spline cut to a part of itself is that part and no longer closed; one that states a
+/// range past its own start is still the whole.
+#[test]
+fn a_part_of_a_closed_spline_curve_bounds_its_face() {
+    let disc = 9.0 * PI;
+    for how in EVERY {
+        for (span, half) in [([1.0, 3.0], true), ([0.0, 4.0], false), ([1.0, 5.0], false)] {
+            let mut f = Iges::default();
+            let round = circle(&mut f, span);
+            let ring = if half {
+                let (a, b) = ([0.0, 3.0, 0.0], [0.0, -3.0, 0.0]);
+                vec![(round, [a, b]), (f.line(b, a), [b, a])]
+            } else {
+                vec![(round, [[3.0, 0.0, 0.0]; 2])]
+            };
+            let got = area_of(&plane_face(f, &ring, how));
+            let want = if half { disc / 2.0 } else { disc };
+            assert!(
+                (got - want).abs() < 1e-6 * want,
+                "{how:?} {span:?}: {got}, not {want}"
+            );
+        }
+    }
+}
+
+/// An edge that runs over the start of its closed spline states an end past the knots. Its
+/// vertices bound the whole spline.
+#[test]
+fn an_edge_over_the_start_of_a_closed_spline_ends_at_its_vertices() {
+    let mut f = Iges::default();
+    let round = circle(&mut f, [3.0, 5.0]);
+    let (a, b) = ([0.0, -3.0, 0.0], [0.0, 3.0, 0.0]);
+    let ring = [(round, [a, b]), (f.line(b, a), [b, a])];
+    let got = area_of(&plane_face(f, &ring, Bounds::Edges));
+    close(got, 4.5 * PI, 1e-6);
+}
+
+/// An edge that is a part of its spline is written with its range, and read back the same.
+#[test]
+fn an_edge_on_a_part_of_a_spline_round_trips() {
+    let knots = [0., 0., 0., 1., 2., 3., 4., 5., 5., 5.];
+    let mut f = Iges::default();
+    let top = parabola(&mut f, 2, &knots, [0.0, 5.0], 1.0);
+    let ring = [
+        [1.5, 2.25, 0.0],
+        [3.5, 12.25, 0.0],
+        [3.5, 0.0, 0.0],
+        [1.5, 0.0, 0.0],
+    ];
+    let mut sides = vec![(top, [ring[0], ring[1]])];
+    for (a, b) in [(ring[1], ring[2]), (ring[2], ring[3]), (ring[3], ring[0])] {
+        sides.push((f.line(a, b), [a, b]));
+    }
+    let (imp, _) = import_all(&plane_face(f, &sides, Bounds::Edges));
+    let want = (3.5 * 3.5 * 3.5 - 1.5 * 1.5 * 1.5) / 3.0;
+    assert_eq!(imp.built.len(), 1);
+    close(surface_area(&imp.built[0].body), want, 1e-7);
+    close(area_of(&write(&imp.built[0].body, "part")), want, 1e-7);
+}
+
+/// A surface swept (122) along a spline runs from where the spline is stated to start to the
+/// point given: the wall over `y = x^2` from 1 to 2, 3 high, on a spline that begins at 0.
+#[test]
+fn a_swept_surface_starts_at_its_curves_start_parameter() {
+    let knots = [0., 0., 0., 1., 2., 3., 3., 3.];
+    let mut f = Iges::default();
+    let side = |f: &mut Iges, z: f64| {
+        let net: Vec<(V, f64)> = (0..5)
+            .map(|i| (knots[i + 1], knots[i + 2]))
+            .map(|(a, b)| ([0.5 * (a + b), a * b, z], 1.0))
+            .collect();
+        quadratic(f, &knots, &net, [1.0, 2.0])
+    };
+    let (low, high) = (side(&mut f, 0.0), side(&mut f, 3.0));
+    let (a, b) = ([1.0, 1.0, 0.0], [2.0, 4.0, 0.0]);
+    let up = |p: V| [p[0], p[1], 3.0];
+    let mut wall = vec![low.to_string()];
+    wall.extend(Iges::reals(&up(a)));
+    let wall = f.add(122, 0, 0, &wall);
+    let ints = |v: &[i64]| v.iter().map(i64::to_string).collect::<Vec<_>>();
+    let (rise, fall) = (f.line(b, up(b)), f.line(up(a), a));
+    let ring = f.add(102, 0, 0, &ints(&[4, low, rise, high, fall]));
+    let on = f.add(142, 0, 0, &ints(&[1, wall, 0, ring, 2]));
+    f.add(144, 0, 0, &ints(&[wall, 1, 0, on]));
+    let length = |x: f64| 0.5 * x * (1.0 + 4.0 * x * x).sqrt() + fmath::asinh(2.0 * x) / 4.0;
+    close(area_of(&f.text()), 3.0 * (length(2.0) - length(1.0)), 1e-6);
 }

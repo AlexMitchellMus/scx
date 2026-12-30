@@ -26,7 +26,7 @@
 //! [`Ivl`]) a few times: the Bernstein bound's excess shrinks with the square of the length.
 //!
 //! The pass gives an upper bound only. The caller returns it when it meets the aim and runs
-//! [`self_gap_search`] otherwise: the same spans' Bézier pieces, bounded the same way, with
+//! [`OnOwnChart::search`] otherwise: the same spans' Bézier pieces, bounded the same way, with
 //! the gap's values at their ends for the lower end, the piece of the largest bound halved
 //! until the bracket meets the aim (row PF3790). It replaces, for these shapes, the field
 //! search's interval jets of the chart pcurve, which took thousands of points to narrow a
@@ -37,7 +37,7 @@ use core::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use scx_curve::{ChartKind, Curve, Curve2, ParamShift};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Stop, Stopped};
 use scx_num::domain::ParamDomain;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_nurbs::NurbsCurve;
@@ -54,36 +54,48 @@ const DEPTH: u32 = 3;
 /// the coordinates' size.
 const AXES: f64 = 64.0 * f64::EPSILON;
 
+/// The entries of a spline read between two looks at the stop flag.
+const READ: usize = 1024;
+
 /// What the pass reports: the bound and the number of curve spans it read.
 pub(super) struct SelfGap {
     pub(super) upper: f64,
     pub(super) spans: u64,
 }
 
-/// The spans of `curve` meeting `[lo, hi]`, at most: what [`self_gap`] reads.
-pub(super) fn spans_in(curve: &Curve, (lo, hi): (f64, f64)) -> u64 {
+/// The spans of `curve` meeting `[lo, hi]`, at most: what [`OnOwnChart::bound`] reads. `poll` is
+/// asked every [`READ`] of them.
+pub(super) fn spans_in(
+    curve: &Curve,
+    range: (f64, f64),
+    mut poll: impl FnMut() -> Result<(), Stopped>,
+) -> Result<u64, Stopped> {
     let Curve::Nurbs(c) = curve else {
-        return 0;
+        return Ok(0);
     };
-    let k = c.knots();
-    k.windows(2)
-        .filter(|w| matches!(w, [a, b] if a < b && *b > lo && *a < hi))
-        .count() as u64
+    let mut spans = 0;
+    for _ in spans_meeting(c.knots(), range) {
+        if spans % READ as u64 == 0 {
+            poll()?;
+        }
+        spans += 1;
+    }
+    Ok(spans)
 }
 
-/// `sup |S(p(t)) - C(t)|` over `[lo, hi]` when `pcurve` is `curve` through `surface`'s own
-/// plane, cylinder, cone, sphere or torus chart at the same parameter and `curve` is a B-spline,
-/// polynomial or with positive weights; each span halved while its bound is above `target`, [`DEPTH`] times at most. `None` where
-/// the shapes differ (the search decides those) or a value is not finite.
-pub(super) fn self_gap(
-    surface: &Surface,
-    pcurve: &Curve2,
-    curve: &Curve,
+/// The spans `(k, a, b)` of `knots` that meet `[lo, hi]` in more than an end: found by halving,
+/// so the knots outside it are not walked.
+fn spans_meeting(
+    knots: &[f64],
     (lo, hi): (f64, f64),
-    target: f64,
-) -> Option<SelfGap> {
-    let on = OnOwnChart::of(surface, pcurve, curve, (lo, hi))?;
-    bound_spans(&on, (lo, hi), target, || Some(()))
+) -> impl Iterator<Item = (usize, f64, f64)> + '_ {
+    let first = knots.partition_point(|&k| k <= lo).saturating_sub(1);
+    let ends = knots.iter().copied().enumerate().skip(first);
+    ends.clone()
+        .zip(ends.skip(1))
+        .map(|((k, a), (_, b))| (k, a, b))
+        .take_while(move |&(_, a, _)| a < hi)
+        .filter(move |&(_, a, b)| a < b && b > lo)
 }
 
 fn bound_spans(
@@ -97,13 +109,7 @@ fn bound_spans(
     let mut spans = 0_u64;
     let mut scale = 0.0_f64;
     let last = knots.len().saturating_sub(p + 1);
-    for (k, w) in knots.windows(2).enumerate().take(last).skip(p) {
-        let &[a, b] = w else {
-            continue;
-        };
-        if !(a < b && b > lo && a < hi) {
-            continue;
-        }
+    for (k, a, b) in spans_meeting(knots, (lo, hi)).filter(|s| (p..last).contains(&s.0)) {
         step()?;
         spans += 1;
         let bez = bezier(knots, &on.pts, p, k, (a, b))?;
@@ -115,24 +121,78 @@ fn bound_spans(
     (spans > 0 && upper.is_finite()).then_some(SelfGap { upper, spans })
 }
 
-/// A chart pcurve read through its curve's spans ([`self_gap`]'s shapes): the curve, its
+/// A chart pcurve read through its curve's spans ([`OnOwnChart::of`]'s shapes): the curve, its
 /// homogeneous points and the shape's frame.
-struct OnOwnChart<'a> {
+pub(super) struct OnOwnChart<'a> {
     c: &'a NurbsCurve<3>,
     ctx: Ctx,
     /// Homogeneous points `(w P, w)`; a polynomial curve's weight is exactly one.
     pts: Vec<[f64; 4]>,
-    /// The largest coordinate of the control points (a rational span lies in their hull).
+    /// The largest coordinate of a rational curve's control points (a span lies in their hull);
+    /// zero for a polynomial one, whose pieces' own points are read.
     hull_scale: f64,
 }
 
 impl<'a> OnOwnChart<'a> {
-    fn of(
+    /// `pcurve` read so when it is `curve` through `surface`'s own plane, cylinder, cone, sphere
+    /// or torus chart at the same parameter over `[lo, hi]`, and `curve` is a B-spline, polynomial
+    /// or with positive weights. `None` where the shapes differ (the search decides those).
+    ///
+    /// The splines are compared and their points gathered whole, however short `[lo, hi]` is,
+    /// once everything that takes no such walk agrees: `poll` is asked every [`READ`] entries of
+    /// it. The walk is not charged here; a caller with a budget of its own charges it first
+    /// (`scx-mass`'s `proved_gap`).
+    pub(super) fn of(
         surface: &Surface,
         pcurve: &Curve2,
         curve: &'a Curve,
+        range: (f64, f64),
+        mut poll: impl FnMut() -> Result<(), Stopped>,
+    ) -> Result<Option<Self>, Stopped> {
+        let Some((c, own, ctx)) = Self::shape(surface, pcurve, curve, range) else {
+            return Ok(None);
+        };
+        if !std::ptr::eq(c, own) && !same_spline(c, own, &mut poll)? {
+            return Ok(None);
+        }
+        let mut pts: Vec<[f64; 4]> = Vec::with_capacity(c.points().len());
+        let mut hull_scale = 0.0_f64;
+        if let (Some(wp), Some(w)) = (c.weighted_points(), c.weights()) {
+            let parts = wp.chunks(READ).zip(w.chunks(READ));
+            for ((wp, w), p) in parts.zip(c.points().chunks(READ)) {
+                poll()?;
+                if !w.iter().all(|x| *x > 0.0) {
+                    return Ok(None);
+                }
+                pts.extend(wp.iter().zip(w).map(|(q, w)| [q[0], q[1], q[2], *w]));
+                hull_scale = p
+                    .iter()
+                    .flatten()
+                    .map(|x| x.abs())
+                    .fold(hull_scale, f64::max);
+            }
+        } else {
+            for p in c.points().chunks(READ) {
+                poll()?;
+                pts.extend(p.iter().map(|q| [q[0], q[1], q[2], 1.0]));
+            }
+        }
+        Ok(Some(Self {
+            c,
+            ctx,
+            pts,
+            hull_scale,
+        }))
+    }
+
+    /// What of [`OnOwnChart::of`] takes no walk of the splines: the edge's, the pcurve's still to
+    /// be compared with it, and the frame.
+    fn shape<'b>(
+        surface: &Surface,
+        pcurve: &'b Curve2,
+        curve: &'a Curve,
         (lo, hi): (f64, f64),
-    ) -> Option<Self> {
+    ) -> Option<(&'a NurbsCurve<3>, &'b NurbsCurve<3>, Ctx)> {
         let (Curve2::OnChart(on), Curve::Nurbs(c)) = (pcurve, curve) else {
             return None;
         };
@@ -140,13 +200,9 @@ impl<'a> OnOwnChart<'a> {
         if *on.chart() != chart || on.shift() != ParamShift::NONE {
             return None;
         }
-        let same = match on.curve() {
-            Curve::Nurbs(d) => std::sync::Arc::ptr_eq(c, d) || **c == **d,
-            _ => false,
-        };
-        if !same {
+        let Curve::Nurbs(own) = on.curve() else {
             return None;
-        }
+        };
         let covers = |a: f64, b: f64| a <= lo && hi <= b;
         let dom = c.domain();
         if !covers(dom.min(), dom.max()) {
@@ -203,29 +259,7 @@ impl<'a> OnOwnChart<'a> {
             weights: weights(c.degree()),
             rational: c.weights().is_some(),
         };
-        let pts: Vec<[f64; 4]> = match (c.weighted_points(), c.weights()) {
-            (Some(wp), Some(w)) => {
-                if !w.iter().all(|x| *x > 0.0) {
-                    return None;
-                }
-                wp.iter()
-                    .zip(w)
-                    .map(|(q, w)| [q[0], q[1], q[2], *w])
-                    .collect()
-            }
-            _ => c.points().iter().map(|q| [q[0], q[1], q[2], 1.0]).collect(),
-        };
-        let hull_scale = c
-            .points()
-            .iter()
-            .flat_map(|q| q.iter().map(|x| x.abs()))
-            .fold(0.0, f64::max);
-        Some(Self {
-            c,
-            ctx,
-            pts,
-            hull_scale,
-        })
+        Some((&**c, &**own, ctx))
     }
 
     /// `scale` widened to the coordinates of a piece's points.
@@ -250,29 +284,41 @@ impl<'a> OnOwnChart<'a> {
     }
 }
 
-/// [`self_gap`]'s spans searched to `aim` (row PF3790): the gap is bounded over Bézier pieces
-/// by [`Ctx::bound`] and at their ends by [`Ctx::at`], and the piece of the largest bound is
-/// halved (de Casteljau) until the bracket meets the aim, one budget unit per piece bounded.
-/// The pieces are cut in the same order whatever the aim, which only says when to stop
-/// ([`GapRoute::Analytic`](super::GapRoute::Analytic)). Each piece is clipped to `[lo, hi]`,
-/// so the ends' values are points of the range. `None` where [`self_gap`] has no shape for
-/// the inputs (decided by the inputs alone, before any piece is bounded), else the bracket
-/// or [`Short`] with the bracket reached.
-pub(super) fn self_gap_search(
-    surface: &Surface,
-    pcurve: &Curve2,
-    curve: &Curve,
-    (lo, hi): (f64, f64),
-    aim: Aim,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Option<Result<Bracket, (Bracket, Short)>> {
-    let on = OnOwnChart::of(surface, pcurve, curve, (lo, hi))?;
-    // one parameter has no Bézier piece to search
-    (lo < hi).then(|| on.search((lo, hi), aim, budget, stop))
+/// Whether two splines are one, as their `==` says, `poll` asked every [`READ`] entries.
+fn same_spline(
+    a: &NurbsCurve<3>,
+    b: &NurbsCurve<3>,
+    poll: &mut impl FnMut() -> Result<(), Stopped>,
+) -> Result<bool, Stopped> {
+    fn same<T: PartialEq>(
+        a: &[T],
+        b: &[T],
+        poll: &mut impl FnMut() -> Result<(), Stopped>,
+    ) -> Result<bool, Stopped> {
+        if a.len() != b.len() {
+            return Ok(false);
+        }
+        for (a, b) in a.chunks(READ).zip(b.chunks(READ)) {
+            poll()?;
+            if a != b {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    if a.degree() != b.degree() || a.is_rational() != b.is_rational() {
+        return Ok(false);
+    }
+    let none = || (&[][..], &[][..]);
+    let (aw, ap) = a.weights().zip(a.weighted_points()).unwrap_or_else(none);
+    let (bw, bp) = b.weights().zip(b.weighted_points()).unwrap_or_else(none);
+    Ok(same(a.knots(), b.knots(), poll)?
+        && same(a.points(), b.points(), poll)?
+        && same(aw, bw, poll)?
+        && same(ap, bp, poll)?)
 }
 
-/// A Bézier piece of [`self_gap_search`] over `[a, b]`, by its bound.
+/// A Bézier piece of [`OnOwnChart::search`] over `[a, b]`, by its bound.
 struct BezPiece {
     upper: f64,
     a: f64,
@@ -301,12 +347,27 @@ impl Ord for BezPiece {
 }
 
 impl OnOwnChart<'_> {
-    fn search(
+    /// `sup |S(p(t)) - C(t)|` over `[lo, hi]`, each span halved while its bound is above `target`,
+    /// [`DEPTH`] times at most. `None` where a value is not finite, or `stop` is set.
+    pub(super) fn bound(&self, range: (f64, f64), target: f64, stop: &Stop) -> Option<SelfGap> {
+        bound_spans(self, range, target, || stop.check().ok())
+    }
+
+    /// [`OnOwnChart::bound`]'s spans searched to `aim` (row PF3790): the gap is bounded over
+    /// Bézier pieces by [`Ctx::bound`] and at their ends by [`Ctx::at`], and the piece of the
+    /// largest bound is halved (de Casteljau) until the bracket meets the aim, one budget unit
+    /// per piece bounded, charged before it is read. The pieces are cut in the same order
+    /// whatever the aim, which only says when to stop
+    /// ([`GapRoute::Analytic`](super::GapRoute::Analytic)). Each piece is clipped to `[lo, hi]`,
+    /// so the ends' values are points of the range. The bracket, or [`Short`] with the bracket
+    /// reached. `poll` is asked for every piece each time it is taken up: to form it, to bound it
+    /// (also where the budget has run out, for the lower end) and to halve it.
+    pub(super) fn search(
         &self,
         (lo, hi): (f64, f64),
         aim: Aim,
         budget: &mut Budget,
-        stop: &Stop,
+        mut poll: impl FnMut() -> Result<(), Stopped>,
     ) -> Result<Bracket, (Bracket, Short)> {
         let (knots, p) = (self.c.knots(), self.c.degree());
         let open = |lower: f64| Bracket {
@@ -316,14 +377,17 @@ impl OnOwnChart<'_> {
         // Every piece and every end in [lo, hi]: the pad is taken of the widest.
         let mut first = Vec::new();
         let mut scale = 0.0_f64;
+        let mut short = None;
         let last = knots.len().saturating_sub(p + 1);
-        for (k, w) in knots.windows(2).enumerate().take(last).skip(p) {
-            let &[a, b] = w else {
-                continue;
-            };
+        for (k, a, b) in spans_meeting(knots, (lo, hi)).filter(|s| (p..last).contains(&s.0)) {
             let (a, b) = (a.max(lo), b.min(hi));
             if a >= b {
                 continue;
+            }
+            poll().map_err(|_| (open(0.0), Short::Stopped))?;
+            if let Err(e) = budget.charge(1) {
+                short = Some(e);
+                break;
             }
             let Some(bez) = bezier(knots, &self.pts, p, k, (a, b)) else {
                 return Err((open(0.0), Short::Precision));
@@ -343,9 +407,8 @@ impl OnOwnChart<'_> {
         let mut heap = BinaryHeap::new();
         let mut stuck = f64::NEG_INFINITY;
         for (a, b, bez) in first {
-            budget
-                .charge(1)
-                .map_err(|e| (open(lower), Short::Exhausted(e)))?;
+            // the ends read so far are points of the range, so what they raise stands
+            poll().map_err(|_| (open(lower), Short::Stopped))?;
             // An end without an enclosed value raises neither end of the bracket: the piece's
             // bound covers it.
             for (l, u) in [bez.first(), bez.last()]
@@ -360,6 +423,9 @@ impl OnOwnChart<'_> {
             // the axis) is unbounded: the largest, so cut first.
             let upper = self.ctx.bound(&bez).unwrap_or(f64::INFINITY);
             heap.push(BezPiece { upper, a, b, bez });
+        }
+        if let Some(e) = short {
+            return Err((open(lower), Short::Exhausted(e)));
         }
         loop {
             let top = heap
@@ -382,12 +448,12 @@ impl OnOwnChart<'_> {
             let Some(q) = heap.pop() else {
                 return Err((now, Short::Precision));
             };
+            poll().map_err(|_| (now, Short::Stopped))?;
             let m = q.a + (q.b - q.a) / 2.0;
             if !(m > q.a && m < q.b) {
                 stuck = stuck.max(q.upper);
                 continue;
             }
-            stop.check().map_err(|_| (now, Short::Stopped))?;
             budget.charge(2).map_err(|e| (now, Short::Exhausted(e)))?;
             let (l, r) = halves(&q.bez);
             if let Some((gl, gu)) = l.last().and_then(|x| at(*x)) {
@@ -862,7 +928,7 @@ pub(super) fn placed_cylinder(
         err = err.max(delta.hi);
     }
     let source = Surface::Cylinder(c.placed(*old.frame(), old.sense()));
-    let own = OnOwnChart::of(&source, pc, on.curve(), range)?;
+    let own = OnOwnChart::of(&source, pc, on.curve(), range, || stop.check()).ok()??;
     // Use the original Bernstein pieces without refinement. An aim
     // tests only the final bracket, so a tighter and a wider aim pay
     // the same for this pass even on the way to the field search.
