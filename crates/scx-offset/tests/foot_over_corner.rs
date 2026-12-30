@@ -7,7 +7,9 @@
 //! round is `f (1 - cos a)` high at `b + f (1 - sin a)` from it, the chamfer `f (1 - u)` at `b + f u`,
 //! over the part of each circle on the plate. The circle of radius `r`, its middle `s` from the
 //! corner's, leaves the corner's circle, radius `c`, where the cosine of the angle from the line
-//! through both is `(c^2 - s^2 - r^2) / (2 s r)`. No kernel result is in it.
+//! through both is `(c^2 - s^2 - r^2) / (2 s r)`. The corner is a quarter of that circle: a boss
+//! whose axis lies past an end of it loses nothing there. Every foot here is clear of the plate's
+//! straight sides. No kernel result is in it.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::PI;
@@ -71,6 +73,7 @@ impl Plate<'_> {
                 o.y.abs() - (self.w / 2.0 - self.c),
             );
             let s = (dx * dx + dy * dy).sqrt();
+            let beside_corner = dx > 0.0 && dy > 0.0;
             for i in 0..N {
                 let u = (f64::from(i) + 0.5) / f64::from(N);
                 let a = u * PI / 2.0;
@@ -81,7 +84,7 @@ impl Plate<'_> {
                     (o.b + o.f * (1.0 - sin(a)), o.f * (1.0 - cos(a)), wide)
                 };
                 let past = (self.c * self.c - s * s - r * r) / (2.0 * s * r);
-                let off = if past < 1.0 {
+                let off = if beside_corner && past < 1.0 {
                     acos(past.max(-1.0))
                 } else {
                     0.0
@@ -96,7 +99,7 @@ impl Plate<'_> {
     /// the part made there.
     fn moves(&self, by: &[f64]) {
         let part = self.made();
-        assert!(rel(vol(&part), self.volume(0.0)) < 1e-7, "{self:?}");
+        assert!(rel(vol(&part), self.volume(0.0)) < 1e-9, "{self:?}");
         for &d in by {
             let side = face_at(&part, [self.l / 2.0, 0.0, self.t / 2.0]);
             for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -109,7 +112,7 @@ impl Plate<'_> {
                     .body;
                 sound("moved", &made);
                 let (got, want) = (vol(&made), self.volume(d));
-                assert!(rel(got, want) < 1e-7, "{what}: {got}, not {want}");
+                assert!(rel(got, want) < 1e-9, "{what}: {got}, not {want}");
                 assert_eq!(made.faces().len(), part.faces().len(), "{what}");
             }
         }
@@ -185,8 +188,8 @@ fn a_side_moves_beside_a_foot_chamfer_over_its_corner() {
 }
 
 /// The shape of <https://github.com/tangency-labs/scx/issues/2681>: the foot runs over the corner by
-/// about 0.5 and stays clear of the straight sides. The volumes, before the move, 0.4 in and 0.4 out, are
-/// the truth above, written out.
+/// about 0.5 and stays clear of the straight sides. The volumes, before the move, 0.4 in and 0.4
+/// out, are the truth above, written out.
 #[test]
 fn a_side_moves_in_and_out_beside_a_foot_of_1_over_a_corner_of_11() {
     for (chamfered, before, inward, outward) in [
@@ -207,11 +210,13 @@ fn a_side_moves_in_and_out_beside_a_foot_of_1_over_a_corner_of_11() {
     }
 }
 
-/// A hole or a slot cuts the foot on its far side, which a new blend would not put back: the foot stays on. The side
-/// moves out so far that the corner stands clear of the foot, and the cut is as it was.
+/// A hole or a slot cuts the foot on its far side, which a new blend would not put back: the foot
+/// stays on. The side moves out so far that the corner stands clear of the foot, and the cut is as
+/// it was.
 ///
-/// By hand: the foot runs 0.1 over the plate's side at y = 25 too, 8.1 from the boss's axis, so a circle of radius
-/// `r` in it loses `2 acos(8.1 / r)`. Its height at `r = 8.2 - 1.2 sin a` is `1.2 (1 - cos a)`.
+/// By hand: the foot runs 0.1 over the plate's side at y = 25 too, 8.1 from the boss's axis, so a
+/// circle of radius `r` in it loses `2 acos(8.1 / r)`. Its height at `r = 8.2 - 1.2 sin a` is
+/// `1.2 (1 - cos a)`.
 #[test]
 fn a_foot_with_a_hole_or_a_slot_in_it_stays_on_as_the_side_moves_clear_of_it() {
     const N: u32 = 20_000;

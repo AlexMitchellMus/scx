@@ -9,8 +9,8 @@
 //! its side beside it.
 //!
 //! Decided up front, from the body alone: a torus or a cone from a plane that stays to the wall of a
-//! cylinder standing on it, which one of the carried rounds ends on, and nothing cuts but that corner: beside the
-//! foot are only its two faces, the carried rounds and theirs.
+//! cylinder standing on it, which one of the carried rounds ends on, and nothing cuts but that
+//! corner: beside the foot are only its two faces, the carried rounds and theirs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,7 +34,7 @@ use crate::thin::outward_plane;
 /// A read that ran out of budget or was stopped ([`OffsetError::spent`]): it says nothing of the foot.
 ///
 /// **Cost.** A walk of the edges of each carried round and of each face beside one, and one reading
-/// of the chain for each torus among these that has the shape of a foot.
+/// of the chain for each torus among these that has the shape of a foot: all on one balance.
 pub(super) fn feet(
     body: &Brep,
     carried: &[Carried],
@@ -42,13 +42,14 @@ pub(super) fn feet(
     open: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Carried>, OffsetError> {
-    let mut balance = cx.budget();
-    let found = feet_on(body, carried, (asked, open), &mut balance, cx);
-    cx.scratch.note_charged(balance.used());
-    found
+    cx.counted(|cx| {
+        let mut balance = cx.budget();
+        let found = feet_on(body, carried, (asked, open), &mut balance, cx);
+        (found, balance.used())
+    })
 }
 
-/// [`feet`], its walks charged to `balance`.
+/// [`feet`], its walks and readings charged to `balance`.
 fn feet_on(
     body: &Brep,
     carried: &[Carried],
@@ -81,8 +82,8 @@ fn feet_on(
         if beside.iter().any(|f| asked.contains_key(f)) {
             continue;
         }
-        // Whole but for the corner: a hole through the foot, a slot, a rib or another foot across it, or a flat
-        // on the post, is not put back by a new blend, and the foot stays on as before.
+        // Whole but for the corner: a hole through the foot, a slot, a rib or another foot across it,
+        // or a flat on the post, is not put back by a new blend, and the foot stays on as before.
         let cut = |on: [FaceId; 2]| {
             let corner = |f: &FaceId| {
                 carried
@@ -96,12 +97,14 @@ fn feet_on(
                 let (mut linked, mut split) = (Links::default(), BTreeSet::new());
                 let marks = (&mut linked, &mut split);
                 let how = (asked, Moves::Offset, marks, (true, true));
-                match analytic(body, g, t.minor(), how, cx) {
+                let read = cx.metered(&mut *balance, |cx| analytic(body, g, t.minor(), how, cx));
+                match read {
                     Err(e) if e.spent() => return Err(e),
                     Ok(Some((on, size, section))) if linked.is_empty() && split.is_empty() => {
                         stands(body, on).then_some((on, size, section))
                     }
-                    // (a face the read refuses, one of a chain or one beside a face in pieces is no clean foot alone)
+                    // (a face the read refuses, one of a chain or one beside a face in pieces is no
+                    // clean foot alone)
                     _ => None,
                 }
             }
@@ -200,4 +203,106 @@ fn chamfer(
         }
     };
     Some(([flat, wall], AskSize::Chamfer(size), Section::Chord))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_blend::{BlendAsk, Size, blend};
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::*;
+
+    fn mm(x: f64) -> Length {
+        Length::from_mm(x)
+    }
+
+    /// `f` on a budget of `limit`, and what it charged.
+    fn on<T>(limit: u64, f: impl FnOnce(&mut Cx<'_>) -> T) -> (T, u64) {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::new();
+        let made = f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace));
+        (made, scratch.charged())
+    }
+
+    /// `body` with a round of `r` on its edge whose middle is nearest `p`.
+    fn rounded(body: &Brep, p: [f64; 3], r: f64, cx: &mut Cx<'_>) -> Brep {
+        let p = Point3::new(p[0], p[1], p[2]);
+        let off = |e: &scx_brep::Edge<'_>| {
+            let x = e.bounding_box().unwrap();
+            x.min().midpoint(x.max()).distance(p)
+        };
+        let edge = body.edges().min_by(|a, b| off(a).total_cmp(&off(b)));
+        let ask = BlendAsk {
+            edges: vec![edge.unwrap().id()],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        blend(body, &[ask], cx).unwrap().done.body
+    }
+
+    /// The walks and the readings of the feet are on one balance: what they charge together is
+    /// enough, and one unit less is not.
+    #[test]
+    fn the_feet_are_read_on_one_budget() {
+        let whole = Settings::new().budget().remaining();
+        // a plate 40 x 40 x 10, its corner at (40, 40) rounded 8, the foot of a boss 1.3 over it
+        let (body, _) = on(whole, |cx| {
+            let at = |x, z| Frame::new(Point3::new(x, x, z), Vec3::Z, Vec3::X).unwrap();
+            let plate = scx_make::block(&at(0.0, 0.0), [40.0, 40.0, 10.0].map(mm), cx).unwrap();
+            let plate = rounded(&plate.body, [40.0, 40.0, 5.0], 8.0, cx);
+            let boss = scx_make::cylinder(&at(33.4, 9.0), mm(5.0), mm(11.0), cx).unwrap();
+            let body = boolean(&plate, &boss.body, BooleanOp::Union, cx).unwrap();
+            rounded(&body.body, [33.4, 33.4, 10.0], 1.3, cx)
+        });
+        let corner = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius() == mm(8.0)))
+            .unwrap()
+            .id();
+        let (sides, _) = on(whole, |cx| {
+            feet::beside(&body, corner, (&mut cx.budget(), cx.stop)).unwrap()
+        });
+        let upright = |f: &FaceId| {
+            outward_plane(body.face(*f).unwrap()).is_some_and(|(_, n)| n.z.abs() < 0.5)
+        };
+        let sides: Vec<FaceId> = sides.into_iter().filter(upright).collect();
+        let [a, b] = sides[..] else {
+            unreachable!("the corner lies between two sides: {sides:?}")
+        };
+        let round = Carried {
+            face: corner,
+            supports: [a, b],
+            size: AskSize::Radius(mm(8.0)),
+            section: Section::Circle,
+            route: Route::Reblend,
+            linked: false,
+            picked: false,
+            stretches: None,
+        };
+        let asked = BTreeMap::from([(a, mm(0.4))]);
+        let read = |limit| {
+            on(limit, |cx| {
+                let found = feet(
+                    &body,
+                    std::slice::from_ref(&round),
+                    &asked,
+                    &BTreeSet::new(),
+                    cx,
+                );
+                found.map(|f| f.len())
+            })
+        };
+        let (found, charged) = read(whole);
+        assert_eq!(found.unwrap(), 1);
+        assert_eq!(read(charged).0.unwrap(), 1);
+        assert!(matches!(read(charged - 1).0, Err(OffsetError::Exhausted)));
+    }
 }

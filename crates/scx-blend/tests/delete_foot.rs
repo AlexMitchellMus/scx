@@ -97,23 +97,33 @@ fn plate() -> Brep {
 }
 
 /// The boss on the plate `off` from the middle of its corner's round, `way` radians round it, its
-/// seam `seam` radians round.
-fn with_boss(off: f64, way: f64, seam: f64) -> (Brep, [f64; 2]) {
+/// seam `seam` radians round. Its wall leans in by `lean` for each mm up: a cone, or a cylinder at 0.
+fn with_boss(off: f64, way: f64, seam: f64, lean: f64) -> (Brep, [f64; 2]) {
     let c = SIDE - CORNER;
     let at = [c + off * cos(way), c + off * sin(way)];
     let boss = frame([at[0], at[1], THICK - 1.0], seam);
-    let boss = with_cx(|cx| scx_make::cylinder(&boss, mm(BOSS), mm(HIGH + 1.0), cx))
-        .unwrap()
-        .body;
+    let boss = with_cx(|cx| {
+        if lean == 0.0 {
+            let made = scx_make::cylinder(&boss, mm(BOSS), mm(HIGH + 1.0), cx);
+            return made.unwrap().body;
+        }
+        let ends = [BOSS + lean, BOSS - lean * HIGH].map(mm);
+        let made = scx_make::cone(&boss, ends, mm(HIGH + 1.0), cx);
+        made.unwrap().body
+    });
     let b = with_cx(|cx| boolean(&plate(), &boss, BooleanOp::Union, cx)).unwrap();
     (b.body, at)
 }
 
-/// The blend at the foot: the one torus or cone.
+/// The blend at the foot: the one torus or cone that ends far below the boss's top.
 fn foot(b: &Brep) -> FaceId {
+    let low = |f: &scx_brep::Face<'_>| {
+        f.uses()
+            .all(|u| u.edge().bounding_box().unwrap().max().z < THICK + HIGH / 2.0)
+    };
     let mut found = b
         .faces()
-        .filter(|f| matches!(f.surface(), Surface::Torus(_) | Surface::Cone(_)));
+        .filter(|f| matches!(f.surface(), Surface::Torus(_) | Surface::Cone(_)) && low(f));
     let foot = found.next().unwrap().id();
     assert!(found.next().is_none());
     foot
@@ -131,10 +141,42 @@ fn close(what: &str, got: f64, want: f64) {
     );
 }
 
-/// The plate and the boss without its foot.
-fn sharp() -> f64 {
+/// The plate and the boss, leaning in by `lean`, without its foot.
+fn sharp(lean: f64) -> f64 {
     let corner = CORNER * CORNER * (1.0 - PI / 4.0);
-    (SIDE * SIDE - corner) * THICK + PI * BOSS * BOSS * HIGH
+    let top = BOSS - lean * HIGH;
+    let boss = PI * HIGH * (BOSS * BOSS + BOSS * top + top * top) / 3.0;
+    (SIDE * SIDE - corner) * THICK + boss
+}
+
+/// The foot of the boss at `off`, `way`, `seam` and `lean`, rounded or chamfered `wide`, taken off
+/// and put on again: the plate and the boss, then the body before.
+fn off_and_on([off, way, seam]: [f64; 3], lean: f64, wide: f64, round: bool) {
+    let what = format!("off {off} way {way} wide {wide} seam {seam} lean {lean} round {round}");
+    let (b, at) = with_boss(off, f64::to_radians(way), f64::to_radians(seam), lean);
+    close(&what, vol(&b), sharp(lean));
+    let rim = [at[0], at[1], THICK];
+    let put = |when: &str, b: &Brep| {
+        let (size, section) = if round {
+            (Size::Radius(mm(wide)), Section::Circle)
+        } else {
+            (Size::Chamfer(Chamfer::Equal(mm(wide))), Section::Chord)
+        };
+        let when = format!("{what}, {when}");
+        blended(&when, b, edge_at(b, rim), size, section)
+    };
+    let footed = put("first", &b);
+    let before = vol(&footed);
+    assert!(before > sharp(lean) + 1.0, "{what}: {before}");
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let what = format!("{what}, {proofs:?}");
+        let done = with_proofs(proofs, |cx| delete_faces(&footed, &[foot(&footed)], cx));
+        let back = done.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;
+        close(&what, vol(&back), sharp(lean));
+        assert_eq!(back.faces().len(), b.faces().len(), "{what}");
+        sound(&what, &back);
+        close(&what, vol(&put("again", &back)), before);
+    }
 }
 
 /// A foot round and a foot chamfer over the corner alone, the boss in the middle of the corner and
@@ -143,42 +185,21 @@ fn sharp() -> f64 {
 /// is left out: the Fillet refuses the first round there on the last of the three bosses.
 #[test]
 fn a_foot_blend_over_a_rounded_corner_comes_off_and_goes_back() {
-    let chamfer = |d| Size::Chamfer(Chamfer::Equal(mm(d)));
     for (off, way, wide) in [(2.0, 45.0, 1.3), (2.2, 25.0, 0.95), (2.2, 70.0, 0.9)] {
         for seam in [0.0, 45.0, 100.0, 225.0] {
             for round in [true, false] {
-                let what = format!("off {off} way {way} wide {wide} seam {seam} round {round}");
-                let (b, at) = with_boss(off, f64::to_radians(way), f64::to_radians(seam));
-                close(&what, vol(&b), sharp());
-                let rim = [at[0], at[1], THICK];
-                let put = |when: &str, b: &Brep| {
-                    let (size, section) = if round {
-                        (Size::Radius(mm(wide)), Section::Circle)
-                    } else {
-                        (chamfer(wide), Section::Chord)
-                    };
-                    blended(
-                        &format!("{what}, {when}"),
-                        b,
-                        edge_at(b, rim),
-                        size,
-                        section,
-                    )
-                };
-                let footed = put("first", &b);
-                let before = vol(&footed);
-                assert!(before > sharp() + 1.0, "{what}: {before}");
-                for proofs in [Proofs::Prove, Proofs::Sample] {
-                    let what = format!("{what}, {proofs:?}");
-                    let done =
-                        with_proofs(proofs, |cx| delete_faces(&footed, &[foot(&footed)], cx));
-                    let back = done.unwrap_or_else(|e| panic!("{what}: {e:?}")).body;
-                    close(&what, vol(&back), sharp());
-                    assert_eq!(back.faces().len(), b.faces().len(), "{what}");
-                    sound(&what, &back);
-                    close(&what, vol(&put("again", &back)), before);
-                }
+                off_and_on([off, way, seam], 0.0, wide, round);
             }
+        }
+    }
+}
+
+/// The same on a boss that is a cone, narrower or wider at its top.
+#[test]
+fn a_foot_blend_on_a_cone_over_a_rounded_corner_comes_off_and_goes_back() {
+    for lean in [0.2, -0.2] {
+        for round in [true, false] {
+            off_and_on([2.0, 45.0, 0.0], lean, 1.3, round);
         }
     }
 }

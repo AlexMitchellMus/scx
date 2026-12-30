@@ -329,10 +329,10 @@ fn a_corner_that_comes_off_under_a_foot_follows_its_side() {
     }
 }
 
-/// Row `PF10364`: here the corner comes off and goes back, and its new round took the plate away from
-/// under the foot, which stayed whole and hung over it, 0.033 too much. The face offset cuts the foot
-/// along it. The direct move does not take the foot off yet: refused, naming the foot. Out by 2 the
-/// corner has left the foot, which runs over the plate's other side alone, and both build.
+/// Row `PF10364`: here the corner comes off and goes back, and its new round took the plate away
+/// from under the foot, which stayed whole and hung over it, 0.033 too much. The face offset cuts
+/// the foot along it. The direct move does not take the foot off yet: refused, naming the foot. Out
+/// by 2 the corner has left the foot, which runs over the plate's other side alone, and both build.
 #[test]
 fn a_foot_is_not_left_hanging_over_the_corner_that_follows_a_side() {
     let at = [11.5, 16.9];
@@ -403,8 +403,8 @@ fn a_chamfered_foot_is_not_left_hanging_either() {
     }
 }
 
-/// The side moved in, and out until the corner stands clear of the foot, which is then whole again. Wherever the
-/// boss's seam is: at 45 and 90 degrees it runs into the foot where the corner cuts it.
+/// The side moved in, and out until the corner stands clear of the foot. Wherever the boss's seam
+/// is: at 45 and 90 degrees it runs into the foot where the corner cuts it.
 #[test]
 fn a_side_moves_out_until_its_corner_is_clear_of_the_foot_wherever_the_seam_is() {
     let at = [11.5, 16.9];
