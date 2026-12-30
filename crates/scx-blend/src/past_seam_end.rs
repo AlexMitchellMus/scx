@@ -44,8 +44,10 @@ use scx_curve::circle_gap::{conic_range, distance_range};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::expansion::{dot3, sub3, vec3};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -88,6 +90,10 @@ const LENGTH_WORK: u64 = 64;
 
 /// The work a conic's range is paid for as: its terms are added exactly.
 const CONIC_WORK: u64 = 64;
+
+/// The least square of a run's rate and of a chord that a range is told on. On less, what a product loses
+/// below the doubles' normal range might not be far under [`Flat::blur`].
+const LEAST: f64 = 1e-20;
 
 /// The residual a foot has settled at, far under any zone.
 const SETTLED: f64 = 1e-9;
@@ -280,12 +286,20 @@ impl Reach {
 
     /// The least share of the chord toward support `k`'s foot.
     fn least(&self, k: usize) -> f64 {
-        if k == 0 { 1.0 - self.v[1] } else { self.v[0] }
+        if k == 0 {
+            round_down(1.0 - self.v[1])
+        } else {
+            self.v[0]
+        }
     }
 
     /// The most.
     fn most(&self, k: usize) -> f64 {
-        if k == 0 { 1.0 - self.v[0] } else { self.v[1] }
+        if k == 0 {
+            round_up(1.0 - self.v[0])
+        } else {
+            self.v[1]
+        }
     }
 }
 
@@ -476,9 +490,45 @@ impl Flat {
     /// How far (mm) a place read against the feet may be off by its rounding, no coordinates of it adding
     /// up to more than `size`.
     fn blur(&self, size: f64) -> f64 {
+        8.0 * f64::EPSILON * (self.own() + size)
+    }
+
+    /// What the coordinates of its own point and feet add up to.
+    fn own(&self) -> f64 {
         let own = self.on - Point3::ORIGIN;
-        let far: f64 = [own, self.feet[0], self.feet[1]].map(added).iter().sum();
-        8.0 * f64::EPSILON * (far + size)
+        [own, self.feet[0], self.feet[1]].map(added).iter().sum()
+    }
+
+    /// The shares of the chord of a piece whose products with the run and with the chord, as the doubles
+    /// have it, are in the ranges `along` and `over`, each place off by at most `off` (mm) and at most
+    /// `away` from the first foot. The chord is square to the run but for the feet's rounding, and what it
+    /// leans by is added up by a long way along: it is taken off. Exact but for the roundings, which are
+    /// enclosed; the whole line where one overflows.
+    fn shares(&self, [along, over]: [(f64, f64); 2], off: f64, away: f64) -> Ivl {
+        let run = vec3(self.run);
+        let chord = sub3(&vec3(self.feet[1]), &vec3(self.feet[0]));
+        let [rate, wide, lean] =
+            [(&run, &run), (&chord, &chord), (&run, &chord)].map(|(a, b)| dot3(a, b).enclosure());
+        let within = |by: f64| {
+            if by.is_finite() {
+                Ivl::new(-by, by)
+            } else {
+                Ivl::whole()
+            }
+        };
+        let wider = |(lo, hi): (f64, f64), square: Ivl| {
+            let by = Ivl::from(off).mul_ulp(square.sqrt_ulp()).hi;
+            Ivl::new(lo, hi).add_ulp(within(by))
+        };
+        // the chord's own rounding, against every place
+        let lost: Ivl = sub3(&chord, &vec3(self.feet[1] - self.feet[0]))
+            .iter()
+            .map(|d| Ivl::from(d.enclosure().mag()))
+            .fold(Ivl::from(0.0), Ivl::add_ulp);
+        let lost = within(lost.mul_ulp(Ivl::from(away)).hi);
+        let drift = wider(along, rate).mul_ulp(lean).div_ulp(rate);
+        let over = wider(over, wide).add_ulp(lost);
+        over.sub_ulp(drift).div_ulp(wide)
     }
 
     /// How far the station `s` of such a place may be off.
@@ -503,12 +553,21 @@ impl Flat {
     ) -> Result<Option<Reach>, InsertError> {
         let across = self.feet[1] - self.feet[0];
         let (rate, wide) = (self.run.dot(self.run), across.dot(across));
+        if !(rate >= LEAST && wide >= LEAST && rate.is_finite() && wide.is_finite()) {
+            return Ok(None);
+        }
         let of = [(self.on, self.run), (self.on + self.feet[0], across)];
         let ends = [t.min(), t.max()].map(|t| curve.point(t));
         let size = |p: Point3| added(p - Point3::ORIGIN);
         let last = t.min().abs().max(t.max().abs());
         // what the terms its points are made of add up to: they may cancel
         let mut far = size(ends[0]).max(size(ends[1]));
+        // how far a conic's points are from the place its shares are read at, twice over
+        let around = |c: Point3, r: f64| {
+            let read = 8.0 * f64::EPSILON * (size(c) + r);
+            2.0 * (added(ends[0] - of[1].0) + read + r * (t.max() - t.min()))
+        };
+        let mut away = None;
         let ranges = match curve {
             Curve::Nurbs(c) => {
                 // a net's curve keeps within its points, whose weights are above zero; they may reach
@@ -532,6 +591,14 @@ impl Flat {
                 pay(CONIC_WORK, budget, stop)?;
                 // enclosed: a centre and a radius that cancel leave no rounding, and only the feet's is left
                 far = 0.0;
+                away = match curve {
+                    Curve::Circle(c) => Some(around(c.frame().origin(), c.radius().mm())),
+                    Curve::Ellipse(e) => {
+                        let r = e.semi_x().mm().max(e.semi_y().mm());
+                        Some(around(e.frame().origin(), r))
+                    }
+                    _ => None,
+                };
                 of.map(|(o, n)| conic_range(curve, t, o, n).map(|r| (r.holds.lo, r.holds.hi)))
             }
             Curve::Line(l) => {
@@ -539,7 +606,10 @@ impl Flat {
                 of.map(|(o, n)| distance_range(curve, t, o, n))
             }
             Curve::Parabola(c) => {
-                // a turn missed by its rate's rounding is off by as much of these again
+                // the quadratic read is off the exact one by the rounding of its two coefficients, some
+                // 3 eps of F L (L + 2) over the piece, L its farthest parameter. An extreme, a turn missed
+                // by its rate's rounding too, is off by that twice, once at each one's own place: far under
+                // the 64 eps this comes to
                 far += size(c.frame().origin()) + 8.0 * c.focal().mm() * last * (last + 2.0);
                 of.map(|(o, n)| distance_range(curve, t, o, n))
             }
@@ -553,17 +623,17 @@ impl Flat {
             let s = self.t + s / rate;
             s + way * (off / self.run.length() + self.added_to(s))
         };
-        // the chord is square to the run but for the feet's rounding, which a long way along adds up
-        let drift = (self.run.dot(across) / rate).abs() * a.abs().max(b.abs());
-        let wider = |v: f64, way: f64| {
-            (v + way * (off * wide.sqrt() + drift + 8.0 * f64::EPSILON * v.abs())) / wide
-        };
+        let v = self.shares(
+            [(a, b), (v, w)],
+            off,
+            away.unwrap_or_else(|| far + self.own()),
+        );
         let [s, e] = ends.map(|p| self.t + (p - self.on).dot(self.run) / rate);
         // a conic is no line
         let straight = matches!(curve, Curve::Line(_) | Curve::Nurbs(_));
         Ok(Some(Reach {
             station: [outward(a, -1.0), outward(b, 1.0)],
-            v: [wider(v, -1.0), wider(w, 1.0)],
+            v: [v.lo, v.hi],
             ends: [s.min(e), s.max(e)],
             at: if s <= e { at } else { [at[1], at[0]] },
             slack: self.slack(far, s.abs().max(e.abs())),

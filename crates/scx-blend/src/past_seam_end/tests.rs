@@ -704,6 +704,66 @@ fn a_crossing_is_told_at_stations_far_from_zero() {
     }
 }
 
+/// t2's 1400U: a chord off square to the run by so little that the doubles' product of the two is zero,
+/// and a long way along adds it up. The arc's start is halfway between the feet, and its shares hold that,
+/// whichever foot is the first and whichever way the arc leaves. With a chord that is square they do too.
+#[test]
+fn a_chord_nearly_square_to_the_run_drifts_by_what_it_leans() {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let span = Extent1d::new(0.0, 0.3).unwrap();
+    for e in [0.0, 1.0 / (1_u64 << 27) as f64] {
+        let run = Vec3::new(1.0 + e, 1.0, 0.0);
+        let half = Vec3::new(1.0 - e, -1.0, 0.0) * 0.5;
+        assert_eq!(run.dot(half * 2.0), 0.0);
+        for n in [16, 22, 30, 40] {
+            let start = Point3::ORIGIN + run * (1_u64 << n) as f64 + Vec3::Z;
+            for (first, way) in [(-1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (1.0, -1.0)] {
+                let f = Flat {
+                    t: 0.0,
+                    on: Point3::ORIGIN,
+                    run,
+                    feet: [Vec3::Z + half * first, Vec3::Z - half * first],
+                };
+                let to = Vec3::X * way;
+                let at = Frame::new(start - to * 0.25, Vec3::Z, to).unwrap();
+                let arc = Circle::new(at, Length::from_mm(0.25), Sense::Forward).unwrap();
+                let got = f.reach((&Curve::Circle(arc), span), [None; 2], &mut budget, &stop);
+                let got = got.unwrap().unwrap();
+                for k in 0..2 {
+                    let (least, most) = (got.least(k), got.most(k));
+                    let what = format!("{e} {n} {first} {way} {k}: {least} {most}");
+                    assert!(least <= 0.5 && 0.5 <= most, "{what}");
+                    // and the start is an end of them
+                    let past = (0.5 - least).min(most - 0.5);
+                    assert!(past < 1e-9, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// A run or a chord whose square is near the end of the doubles tells no range: it is measured.
+#[test]
+fn a_run_or_a_chord_too_small_for_its_products_tells_nothing() {
+    let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+    let span = Extent1d::new(0.0, 1.0).unwrap();
+    for (run, foot, told) in [(1.0, 1.0, true), (1e-160, 1.0, false), (1.0, 1e-160, false)] {
+        let f = Flat {
+            t: 0.0,
+            on: Point3::ORIGIN,
+            run: Vec3::X * run,
+            feet: [Vec3::Z * foot, Vec3::Y * foot],
+        };
+        let got = f.reach(
+            (&line, span),
+            [None; 2],
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(got.unwrap().is_some(), told, "{run} {foot}");
+    }
+}
+
 /// Three chamfers that meet at the end of a step: the flats run on past each other's feet, and one's
 /// boundary has a stretch past a foot before the one along it. The wall is the face the foot is on, not
 /// the flat across that stretch, whose edges are no seams of the wall.
