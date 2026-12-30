@@ -1453,6 +1453,7 @@ fn the_sides_at_a_chamfer_tip_keep_clear_when_turned() {
     }
 }
 
+/// A check for the fault seen, a sharp trim where the rounds meet: a body given back unchanged would pass.
 #[test]
 fn tilting_a_flat_bar_does_not_return_a_sharp_trim_at_the_meeting_rounds() {
     let doc = Document::default();

@@ -1930,6 +1930,7 @@ fn separate_caps_on_arcs_move_together() {
     }
 }
 
+/// A check for the fault seen, the wall cut by its bevel alone: only a lower limit on the volume.
 #[test]
 fn an_inward_turn_is_not_the_intersection_of_a_wall_and_its_bevel() {
     let doc = Document::default();
