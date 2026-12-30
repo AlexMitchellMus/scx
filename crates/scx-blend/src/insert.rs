@@ -35204,7 +35204,8 @@ impl Insert<'_> {
     /// polynomial, which leaves the rim (5.3e-5 after 0.07 of a parameter in issue 2599). An image
     /// that is a line or an angle is the rim's all along and is left as it is. So is one that has no
     /// fit: whether it still holds the rim is asked when the draft is finished.
-    // perf: one certified gap search and one fit for each image of a rim run on past it
+    // perf: a unit for each use of the rounds beside `x`, asked at each end of it that is moved, and
+    // one certified gap search and one fit for each image of a rim run on past it
     fn images_on_rounds(&mut self, x: EdgeId, budget: &mut Budget) -> Result<(), InsertError> {
         let Some(edge) = self.draft.edge(x) else {
             return Ok(());
@@ -35212,10 +35213,13 @@ impl Insert<'_> {
         let EdgeShape::Curve { curve, interval } = edge.geometry().shape.clone() else {
             return Ok(());
         };
+        // a list to read, not a walk: next to nothing on an edge between two faces
+        budget.charge(edge.fins().len() as u64 / 64)?;
         let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         on.sort_unstable();
         on.dedup();
         for face in on {
+            self.stop.check()?;
             let bad = InsertError::Loop { face };
             let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
             if !matches!(rec.surface, Surface::Procedural(_)) {
