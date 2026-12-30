@@ -400,13 +400,9 @@ pub(super) fn reaches_a_bend(
 /// helix, or a section of `segments` tilted off the start's normal plane.
 fn across(segments: &[Segment], plane: &Frame, path: &Path, zone: f64) -> Option<Across> {
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
-    let (t, start) = pieces.first().and_then(|p| {
-        let at = match *p {
-            Piece::Line { from, .. } => from,
-            Piece::Arc { start, .. } | Piece::Helix { start, .. } => start,
-        };
-        p.tangents().map(|(t, _)| (t.as_vec(), at))
-    })?;
+    let (t, start) = pieces
+        .first()
+        .and_then(|p| p.tangents().map(|(t, _)| (t.as_vec(), p.start())))?;
     // the path's plane: an arc's axis, else the turn between two lines
     let normal = pieces
         .iter()
