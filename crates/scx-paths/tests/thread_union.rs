@@ -278,3 +278,39 @@ fn a_sampled_gap_that_fills_the_room_by_itself_is_still_refused() {
         assert!(!f.undecided.is_empty(), "{off}: {f:?}");
     }
 }
+
+/// `b` with its coil's records at 9.9e-6, each owing as `basis` gives it by its place among them.
+fn with_records(b: &Brep, basis: impl Fn(usize) -> Owed) -> Brep {
+    let mut d = b.edit();
+    let walls = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Procedural(_)));
+    for f in walls {
+        let rec = d.face_mut(f.id()).unwrap();
+        for (i, u) in rec.loops.iter_mut().flat_map(|l| &mut l.uses).enumerate() {
+            u.bound = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(9.9e-6)).unwrap(),
+                basis: Basis::Deferred { owed: basis(i) },
+            }));
+        }
+    }
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// A record the search does not touch fills the coil's room by itself, so no gap is searched
+/// for the pairs that are refused either way: the check takes a unit a use more, not a search.
+#[test]
+fn no_gap_is_searched_beside_a_record_that_fills_the_room() {
+    let coil = coil_through_a_wall();
+    let other = full(&with_records(&coil, |_| Owed::CurveOnSurface));
+    let mixed = full(&with_records(&coil, |i| match i {
+        0 => Owed::CurveOnSurface,
+        _ => Owed::PcurveEdgeGap,
+    }));
+    assert_eq!(other.undecided.len(), mixed.undecided.len(), "{mixed:?}");
+    let more = mixed.spent.work.saturating_sub(other.spent.work);
+    assert!(more <= 100, "{more} units more");
+}
