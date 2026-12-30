@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 4: surface-surface intersection (research 63 §5, research 73).
 
-**Layer:** 4 · **Path:** `scx_ssi` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 258 (258 with a doc comment)
+**Layer:** 4 · **Path:** `scx_ssi` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 259 (259 with a doc comment)
 
 ### Entry-point functions
 
