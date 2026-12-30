@@ -7393,6 +7393,7 @@ fn stage(
         }
     }
     crate::seam_strip::seam_strips(ops, &mut found.points, &mut out, budget, stop)?;
+    crate::passing_edge::passing_edges(ops, &mut found.points, &mut out, budget, stop)?;
     pole_join::seams(
         ops,
         &found.points,

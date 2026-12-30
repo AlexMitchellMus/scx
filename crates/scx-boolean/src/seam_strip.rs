@@ -93,9 +93,9 @@ use crate::points::Point;
 
 /// A section's end joined to a seam piece's end: the point `from` goes into `into`.
 #[derive(Debug, Clone, Copy)]
-struct Join {
-    from: usize,
-    into: usize,
+pub(crate) struct Join {
+    pub(crate) from: usize,
+    pub(crate) into: usize,
 }
 
 /// The index of `side`: 0 for `a`, 1 for `b`.
@@ -1754,7 +1754,7 @@ fn covered(ops: Operands<'_>, from: &Point, into: &Point) -> bool {
 
 /// [`covered`] under a caller's work limit: a unit for each pair of entities asked, and for each use of a
 /// face walked to tell whether it holds an edge or a vertex.
-fn covered_paid(
+pub(crate) fn covered_paid(
     ops: Operands<'_>,
     from: &Point,
     into: &Point,
@@ -2105,7 +2105,7 @@ fn left_over(
 /// Joins the points of `joins` (each `from` into its `into`), drops the sections `dropped` and the
 /// points `gone`, which nothing in `ff` ends at, and renumbers every index in `ff`; pieces both of
 /// whose ends join into one point go.
-fn apply(
+pub(crate) fn apply(
     points: &mut Vec<Point>,
     ff: &mut FaceFace,
     joins: &[Join],

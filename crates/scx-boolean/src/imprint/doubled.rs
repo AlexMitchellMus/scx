@@ -38,6 +38,7 @@ use crate::error::{BooleanDefect, BooleanError, NurbsSite};
 use crate::faceface::FaceFace;
 use crate::geom::nurbs_at;
 use crate::geom::recorded;
+use crate::passing_edge::bounds_nothing;
 
 impl Build<'_> {
     /// Folds each section into the lying piece it doubles (module docs). A section is folded
@@ -105,6 +106,7 @@ impl Build<'_> {
             let Some(own) = self.ops.of(l.side).edge(l.edge) else {
                 continue;
             };
+            let seam = (own.fins().next()).is_some_and(|x| bounds_nothing(own, x.face));
             // Both lying and fold leave each face's cuts sorted. Read the
             // adjacent lists once and test membership before searching
             // the sections, which span both operands.
@@ -176,6 +178,18 @@ impl Build<'_> {
                     };
                     let sa = recorded(sg.accuracy.as_deref());
                     let reach = self.ops.coincidence(ka, sa);
+                    let reach = if chain.len() == 1 && seam {
+                        lens_reach(
+                            &kc,
+                            kt,
+                            sc,
+                            *st,
+                            reach,
+                            2.0 * self.ops.coincidence(None, None),
+                        )
+                    } else {
+                        reach
+                    };
                     // The stretch ending at a vertex the section shares with the piece (coordinator
                     // ruling for PF3671, the triangle bound): the section's end lies within its
                     // own gap and the vertex's record of the vertex (stage 5's reach pass widens
@@ -317,6 +331,36 @@ fn add(x: Option<Accuracy>, y: Option<Accuracy>) -> Option<Accuracy> {
     }
 }
 
+/// How wide a lens of a seam and a section that join the same two merged points may be to be one edge:
+/// `reach`, or how far apart the two end where that is more, up to `spread`, the most the merge lets the
+/// places of one point part ([`crate::points`]: twice the coincidence). A point that stands for an end of
+/// each holds them that far apart; a lens nowhere wider than there has nothing the point has not
+/// (`PF12710`: a seam `1.00009e-5` beside a box's corner, the box's edge leaning, so that the two edges
+/// pass each other `8.4e-6` apart just below it). A record that is wider already (two rods' touch,
+/// `8.7e-3`) stays the limit it is.
+pub(crate) fn lens_reach(
+    keep: &Curve,
+    tk: Extent1d,
+    other: &Curve,
+    to: Extent1d,
+    reach: f64,
+    spread: f64,
+) -> f64 {
+    let ([a, b], [p, q]) = (
+        [tk.min(), tk.max()].map(|t| keep.point(t)),
+        [to.min(), to.max()].map(|t| other.point(t)),
+    );
+    let straight = a.distance(p).max(b.distance(q));
+    let ends = straight.min(a.distance(q).max(b.distance(p)));
+    // the end's own distance as the lens's bound reads it, to rounding
+    let ends = ends * (1.0 + 1e-6);
+    if ends <= spread {
+        reach.max(ends)
+    } else {
+        reach
+    }
+}
+
 /// A bound on how far any point of `other` over `to` lies from `keep` over `tk`, where it is
 /// within `reach`; `None` where none is proved. The route is chosen from `keep`'s kind:
 /// - a line: the largest distance of `other`'s hull from `keep`'s segment
@@ -333,7 +377,7 @@ fn add(x: Option<Accuracy>, y: Option<Accuracy>) -> Option<Accuracy> {
 /// # Errors
 ///
 /// [`CurveError`] where the proof runs out of budget or is stopped.
-pub(super) fn near(
+pub(crate) fn near(
     keep: &Curve,
     tk: Extent1d,
     other: &Curve,

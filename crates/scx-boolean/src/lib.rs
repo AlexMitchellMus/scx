@@ -96,6 +96,7 @@ mod one_touch;
 mod over_seam;
 mod own_crossing;
 mod pairs;
+mod passing_edge;
 mod past_rim;
 mod pinch;
 mod planar;

@@ -180259,3 +180259,26 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## PF12710 as built (12-30): a seam that passes a corner of the section a hair beside it (issue #3428)
+
+A box's upright edge meets a ball at a corner of the section; the ball's seam passes `8e-6` beside that corner. The
+seam goes through the corner's merged point and crosses the section `2.5e-5` on, so the ball's face had two edges
+between the two places, the section's and the seam's, and a face between them thinner than the resolution:
+`Defect(Seeds)`. The seam stays where it is.
+
+- **The piece of the edge is the section there** (`passing_edge.rs`). Where a section and an edge of the face it cuts
+  join the same two merged points, nothing else between them on the edge, and every point of the one is proved within
+  the coincidence of the other, the edge's piece is given as a lying piece, and stage 5 folds the section into it as it
+  folds every such pair (`doubled`). Same proof under both kinds of proofs. A seam alone: beside an edge between two
+  walls the sliver can be the end of a body exactly as thin as the resolution (two rods' lens at a chamfer), which stays.
+- **How wide** (`lens_reach`). The coincidence; or the distance the two end apart at the merged points they share, up to
+  the spread the merge allows a point (`2e-5`). A leaning edge passes a seam nearer than its corner stands from it: seam
+  `1.00009e-5` beside the corner, `8.4e-6` from the edge.
+- **One place read twice** (`one_place`), joined up to the spread the merge allows a point: the ends of a traced section
+  without length (a ring, `8e-6`, was `Defect(Trace)`), and a short piece of an edge on a face with nothing else ending at
+  one of its ends (a cone, `1.2e-5`, was `Defect(Build)`). Joining every pair of an edge's contacts with a seam and with
+  its face was tried and is wrong: two places past the coincidence that both carry sections stay two.
+- **solidcore (pin 42939542c5), run:** has no such step, and refuses part of the same places
+  ([12](../12-solidcore-bugs.md), `seam-a-hair-beside-an-edge-refused`). Nothing is ported.
+- Tests: `crates/scx-boolean/tests/seam_beside_corner.rs`, volumes by an integral that reads no seam.
