@@ -237,7 +237,7 @@ pub enum Refusal {
         piece: usize,
     },
     /// The coils of a sweep along a helix piece of more than one turn run into each other: the
-    /// outer wall of one was found to cross the next one's, or the helix rises no more than the
+    /// samples of the search indicate an outer-wall crossing (no certified passage), or the helix rises no more than the
     /// resolution in a turn, so that each coil lies on the one before. Only the profile's outer
     /// outline is read, so a hollow profile is refused as the solid one is, though its walls may
     /// share no more than thin rims. Helix pieces that run on as one are named by the first.
@@ -1080,7 +1080,7 @@ impl fmt::Display for MakeError {
                 clear_at,
             }) => write!(
                 f,
-                "path piece {piece}'s helix rises {pitch} mm a turn, and the outer walls of neighbouring coils cross or lie on each other: try a pitch of {clear_at} mm"
+                "path piece {piece}'s helix rises {pitch} mm a turn, and the samples indicate an outer-wall crossing of neighbouring coils, or the coils lie on each other: try a pitch of {clear_at} mm"
             ),
             Self::Refused(Refusal::MitresMeet { piece }) => write!(
                 f,

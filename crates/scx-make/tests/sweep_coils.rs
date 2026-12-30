@@ -577,7 +577,7 @@ fn a_thin_tube_is_refused_for_its_outer_walls() {
         "tube",
     );
     assert!(
-        said.contains("the outer walls of neighbouring coils cross"),
+        said.contains("the samples indicate an outer-wall crossing of neighbouring coils"),
         "{said}"
     );
 }

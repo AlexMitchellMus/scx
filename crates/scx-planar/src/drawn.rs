@@ -185,6 +185,12 @@ impl Region {
     /// vertex at the touch, a pinch: the pieces of a segment on either side of it are both of the
     /// one given ([`Drawn::given`]).
     ///
+    /// A vertex already in the drawing is kept. The side through it may move by the accepted gap. For a
+    /// computed point the area change at that point is limited on straight sides. Curves use a distance
+    /// test and their new controls are rounded. These tests give no total area error against the input.
+    /// A touch may be refused if a suitable point or valid split cannot be found, also after a loop is
+    /// rotated or reversed.
+    ///
     /// # Errors
     ///
     /// As [`Region::new`], naming the segments and loops as given: a cubic that crosses itself

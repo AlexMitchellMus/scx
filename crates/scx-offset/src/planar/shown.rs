@@ -38,7 +38,11 @@
 //! (`runs_on`), by its own rule, and depends on how the body was made: where walls and block are one
 //! extrusion it may be missing.
 //!
-//! An edge of a moved face with another moved face at its end is not looked at.
+//! An edge of a moved face with another moved face at its end is not looked at. An edge with no trimming wall
+//! gets no rule; one with two, or with none that stayed, gets only the first. A pinch, a repeated foot and a
+//! tiny first piece are not evaluated. Stretches in common count piece by piece, each past one zone.
+//!
+//! perf: `beyond` is quadratic in the sides of the old face; its cost was not measured.
 //!
 //! The tetrahedron is read at five places. Where it shows at one of them the body is wrong there. They vouch for
 //! no body: a piece that shows at none, or where the number lies too near a half to be told, leaves the
