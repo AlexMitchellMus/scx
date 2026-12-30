@@ -1222,7 +1222,8 @@ pub fn one_sweep(
 
 /// How many pairs of poles [`intersect`] may cross of the profiles of `a` and `b`: where both are nets of
 /// extrusions, and where both are revolutions of a generator. Whether the two share their line or axis is not
-/// asked. 0 for any other pair: it is answered, or not, from a reading of each surface by itself.
+/// asked. 0 rules out these two crossings and nothing else: it is no bound for the certificate that two nets
+/// are one surface, which [`intersect_unless_one`] leaves out.
 // perf: a pass or two over each net, the second's only where the first is of the kind.
 #[must_use]
 pub fn profile_pairs(a: &Surface, b: &Surface, res: Resolution) -> u64 {
