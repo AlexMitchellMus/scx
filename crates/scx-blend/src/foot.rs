@@ -8,13 +8,15 @@
 //! (or defect, as its cause says) of the caller's step.
 
 use core::fmt;
+use std::collections::BTreeMap;
 
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
-use scx_num::vector3d::Point3;
+use scx_num::trig::Trig;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::SurfaceError;
 
 use crate::flat::{Halt, pay};
@@ -82,17 +84,47 @@ fn distance(
 /// The parts of an open conic's edge looked at before [`open_conic_near`] gives up.
 const PARTS: usize = 2048;
 
+/// The displacement from `q` of an open conic's points over `t`, rounding included: `None` for a curve
+/// of any other kind. `q` is taken from the frame's origin before the curve's own terms are added, so
+/// the box is as wide as the curve's size rounds, however far out both lie.
+fn open_conic_from(curve: &Curve, t: Ivl, q: Point3) -> Option<Vec3<Ivl>> {
+    let of = Ivl::from;
+    let (frame, along, aside) = match curve {
+        Curve::Parabola(c) => {
+            let f = c.focal().mm();
+            let side = of(2.0 * f * c.sense().sign());
+            (c.frame(), of(f) * t.square(), side * t)
+        }
+        Curve::Hyperbola(c) => {
+            let (sinh, cosh) = t.sinh_cosh();
+            let side = of(c.semi_y().mm() * c.sense().sign());
+            (c.frame(), of(c.semi_x().mm()) * cosh, side * sinh)
+        }
+        _ => return None,
+    };
+    let o = frame.origin();
+    let origin = Vec3::new(
+        Ivl::difference(o.x, q.x),
+        Ivl::difference(o.y, q.y),
+        Ivl::difference(o.z, q.z),
+    );
+    let (x, y) = (frame.x().as_vec().map(of), frame.y().as_vec().map(of));
+    Some(origin + (x * along + y * aside))
+}
+
 /// [`near_edge`] on a parabola or a hyperbola.
 ///
-/// A hit is a point of the edge itself within `tol`, as the curve is evaluated: the whole curve's foot
-/// where that is on the edge, the place across the axis from it, the ends, and the middle of each part
-/// looked at. A miss is proved: every part of the edge lies in a box, rounding included
-/// ([`Curve::enclose_over`]), farther than `tol` from `q`. The part whose box is nearest is halved
-/// first. Where one can't be halved any more, or after [`PARTS`] of them, neither is told.
+/// Both answers are proved on the edge itself, by the displacement from `q` with its rounding
+/// ([`open_conic_from`]). A hit is a parameter of the edge whose point is no farther than `tol` at the
+/// most: tried are the whole curve's foot, the place across the axis from it, the ends, and the middle
+/// of each part looked at. A miss needs every part of the edge in a box farther than `tol`. The part
+/// whose box is nearest is halved first. Where one can't be halved any more, or after [`PARTS`] of
+/// them, neither is told.
 ///
 /// # Errors
 ///
-/// The budget's, a unit first and one a part, and the stop's.
+/// The budget's, a unit first and one a part before it is halved, and the stop's. Only the parts not yet
+/// proved apart are kept, in order, so a unit is one point, two boxes and a step in a sorted map.
 fn open_conic_near(
     curve: &Curve,
     interval: Extent1d,
@@ -105,36 +137,36 @@ fn open_conic_near(
     let (a, b) = (interval.min(), interval.max());
     let whole = curve.invert_within(q, Some(&interval), budget, stop)?;
     let foot = whole.foot();
-    if whole.is_inside() && foot.distance <= tol {
-        return Ok(Some(true));
-    }
-    let hit = |t: f64| (a..=b).contains(&t) && (curve.point(t) - q).length() <= tol;
+    // the distance of `q` from the points over `t`: no bound where it is not read
+    let off = |t: Ivl| {
+        open_conic_from(curve, t, q).map_or_else(Ivl::whole, |d| {
+            (d.x.square() + d.y.square() + d.z.square()).sqrt()
+        })
+    };
+    let hit = |t: f64| (a..=b).contains(&t) && off(Ivl::from(t)).hi <= tol;
     let across = -foot.at;
-    if [a, b, across.next_down(), across, across.next_up()]
+    if [foot.at, a, b, across.next_down(), across, across.next_up()]
         .into_iter()
         .any(hit)
     {
         return Ok(Some(true));
     }
-    // a bound of the distance of `q` from the part, rounded down; 0 where there is none
-    let apart = |lo: f64, hi: f64| {
-        let p = curve.enclose_over(lo, hi);
-        let gap = |x: Ivl, c: f64| (x - Ivl::from(c)).mig();
-        let [x, y, z] =
-            [gap(p.x, q.x), gap(p.y, q.y), gap(p.z, q.z)].map(|g| Ivl::from(g).square());
-        let bound = (x + y + z).sqrt().lo;
-        if bound.is_nan() { 0.0 } else { bound }
+    // the parts not proved apart, the nearest box first: a bound that is not negative orders as its bits
+    let mut live = BTreeMap::new();
+    let mut made = 0_usize;
+    let mut keep = |live: &mut BTreeMap<(u64, usize), (f64, f64)>, lo: f64, hi: f64| {
+        let least = off(Ivl::new(lo, hi)).lo;
+        let least = if least > 0.0 { least } else { 0.0 };
+        if least <= tol {
+            made += 1;
+            live.insert((least.to_bits(), made), (lo, hi));
+        }
     };
-    let mut parts = vec![(apart(a, b), a, b)];
+    keep(&mut live, a, b);
     for _ in 0..PARTS {
-        parts.retain(|p| p.0 <= tol);
-        let nearest = (parts.iter().enumerate())
-            .min_by(|x, y| x.1.0.total_cmp(&y.1.0))
-            .map(|(k, _)| k);
-        let Some(nearest) = nearest else {
+        let Some((_, (lo, hi))) = live.pop_first() else {
             return Ok(Some(false));
         };
-        let (_, lo, hi) = parts.swap_remove(nearest);
         pay(1, budget, stop)?;
         let mid = 0.5 * lo + 0.5 * hi;
         if hit(mid) {
@@ -143,10 +175,10 @@ fn open_conic_near(
         if !(lo < mid && mid < hi) {
             return Ok(None);
         }
-        parts.push((apart(lo, mid), lo, mid));
-        parts.push((apart(mid, hi), mid, hi));
+        keep(&mut live, lo, mid);
+        keep(&mut live, mid, hi);
     }
-    Ok(None)
+    Ok(live.is_empty().then_some(false))
 }
 
 /// Pays for the index of a spline's spans before it is asked for ([`near_edge`]).
@@ -289,7 +321,6 @@ mod tests {
     use scx_curve::{Hyperbola, Parabola, Unsupported};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
-    use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     /// An undecided foot is none; a spent budget and a stop are themselves; any other
@@ -366,14 +397,14 @@ mod tests {
     /// The hyperbolas of 1401K, trimmed a quarter either way of `t`, asked at the point across the axis from
     /// `C(t)`, which stands within the tolerance of it: one of ordinary size, one whose coordinates
     /// round by more than the margin, and one within `1e-14` of the tolerance. None is a miss, and the
-    /// first two are found. A trim that stops short of `t` is a miss where the rounding lets it be
+    /// first is found; the second's points are not known to the tolerance, not even its own. A trim that stops short of `t` is a miss where the rounding lets it be
     /// proved, and the point 1 off the plane always.
     #[test]
     fn an_edge_across_a_flat_hyperbola_is_never_a_miss() {
         let mm = Length::from_mm;
         for (major, minor, t, found) in [
             (10.0, 1.999_657_601_362_405_5e-6, 1.0, true),
-            (1e10, 1.999_657_601_362_405_5e-6, 1.0, true),
+            (1e10, 1.999_657_601_362_405_5e-6, 1.0, false),
             (10_000.0, 1.369_732_685_883_008_6e-8, 5.9, false),
         ] {
             let curve = Hyperbola::new(Frame::WORLD, mm(major), mm(minor), Sense::Forward);
@@ -384,10 +415,60 @@ mod tests {
             let got = near(&curve, over, beside);
             assert_ne!(got, Some(false), "{major}");
             assert!(!found || got == Some(true), "{major}");
-            assert_eq!(near(&curve, over, own), Some(true));
+            assert_ne!(near(&curve, over, own), Some(false), "{major}");
+            assert!(major > 1e9 || near(&curve, over, own) == Some(true));
             assert_eq!(near(&curve, [t - 0.25, t - 0.125], beside), Some(false));
             assert_eq!(near(&curve, over, beside + Vec3::Z), Some(false));
         }
+    }
+
+    /// The hyperbola of 1402M, far from the origin of the coordinates: its vertex is 5.4147e-6 from the
+    /// point, though the distance as the points round there is 3.8e-6. A miss at any distance, and a
+    /// point 1.6e-6 from the vertex a hit, read at the edge's end as at a middle of it.
+    #[test]
+    fn an_open_conics_edge_far_out_is_read_as_at_the_origin() {
+        let mm = Length::from_mm;
+        // the last is 2^34, where doubles are 2^-18 apart
+        for k in [0.0, 1e10, 17_179_869_184.0] {
+            let at = Frame::from_axes(Point3::new(k, 0.0, 0.0), Vec3::X, Vec3::Z).unwrap();
+            let curve = Hyperbola::new(at, mm(10.000_001_6), mm(3.0), Sense::Forward).unwrap();
+            let curve = Curve::Hyperbola(curve);
+            let short = Point3::new(k + 10.0 - 1.0 / 262_144.0, 0.0, 0.0);
+            let on = Point3::new(k + 10.0, 0.0, 0.0);
+            for over in [[0.0, 0.2], [-0.2, 0.0], [-0.2, 0.2], [-0.1, 0.2]] {
+                assert_eq!(near(&curve, over, short), Some(false), "{k} {over:?}");
+                assert_eq!(near(&curve, over, on), Some(true), "{k} {over:?}");
+            }
+        }
+    }
+
+    /// An ordinary hyperbola and a point beside its middle, farther than the tolerance by `past`: the
+    /// nearer, the more parts, and in the end neither is told. One unit a part and one before.
+    #[test]
+    fn a_near_miss_of_an_open_conic_takes_a_bounded_search() {
+        let mm = Length::from_mm;
+        let curve = Hyperbola::new(Frame::WORLD, mm(10.0), mm(3.0), Sense::Forward).unwrap();
+        let (sinh, cosh) = scx_num::fmath::sinh_cosh(0.5);
+        let aside = Vec3::new(-3.0 * cosh, 10.0 * sinh, 0.0);
+        let (foot, aside) = (curve.point(0.5), aside * aside.length().recip());
+        let curve = Curve::Hyperbola(curve);
+        let over = Extent1d::new(0.0, 2.5).unwrap();
+        let got = [1e-6, 1e-10, 1e-11, 1e-12].map(|past| {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let q = foot + aside * (5e-6 + past);
+            let near = near_edge(&curve, over, q, 5e-6, &mut budget, &stop).unwrap();
+            (near, budget.used())
+        });
+        let told = [
+            (Some(false), 25),
+            (Some(false), 671),
+            (None, 2049),
+            (None, 2049),
+        ];
+        assert_eq!(got, told);
+        // and as far inside it, a hit at once
+        let q = foot + aside * (5e-6 - 1e-12);
+        assert_eq!(near(&curve, [0.0, 2.5], q), Some(true));
     }
 
     /// The search of an open conic's edge is paid for: a grant one short ends in a spent budget, and a
