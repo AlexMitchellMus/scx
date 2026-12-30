@@ -355,6 +355,7 @@ mod thicken_off_iso;
 mod thicken_open_bend;
 mod thicken_past_bend;
 mod thicken_plane_rim;
+mod thicken_round_patch;
 mod thicken_sculpted;
 mod thicken_shared_edge;
 mod thicken_sphere_rim;

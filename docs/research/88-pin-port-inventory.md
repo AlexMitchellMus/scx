@@ -179138,3 +179138,34 @@ An IGES B-spline curve (126) is the part of its spline from V0 to V1. `scx-iges`
 - **What is left over the time before.** With the riser staying the work is 33.9 million at 1,600 sides against 36.2. With the riser used up the body as given is cut by the raw offset's own 8 planes, which is most of the rest on a small body: about 1.8 to 1.9 times the time before at six sides. A pit, 1.6 times slower than before while each piece was read against its floor and the tread's old hole corner by corner (row PF11912), takes 0.95 to 1.3 times the time before from 100 sides on.
 - **Checked against the full reading** (the planes of a plain pass over all the loops beside those kept), on what was run and no more: the kept ones are the same to the bit and in the same order, and each one left out was read in full and has no face. 466 tests of the crate: 6,173 kept, 14,354 left out. A sweep of 4,800 moves (leaning posts and pits, tilted caps from 0 to 1e-3 off the tread's end, turned, up to 1e7 out) with `swallowed_post.rs`: 0 kept, 13,332 left out, and of the 4,800 answers 4,798 are those of main; two it refused now build, with caps a zone off the tread's end, the removals named, no finding and four gaps of just the allowance left undecided, as in 15 rows beside them that main builds. Pieces crossed and were cut on 39 planes of the sweep and the timing, none in the tests; Euler's count showed each of the 39. Drawn at random: 1,000,000 sets of 2 to 4 loops, each in cells without a crossing; 20,000 rings of 3 to 200 sides; 200,000 boxes under leaning bricks; 200,000 bodies of 2 to 5 near treads, steps of 0.1 to 3 zones, in any order; 100,000 blocks with bends that touch a loop; 200,000 ridges between two boxes whose ends are 0 to 1.02 zones apart, on both sides of 63 of 64 parts.
 - Tests: `swallowed_post.rs` (volumes by hand, all three operations, both modes; the work with the riser used up against that with it staying), `planar/idle.rs` (the verdicts, the cases of t2, the bend under a loop, 1,000 bodies of 2 to 5 near treads set against the full reading, the ridges, a tall wall that leans a hair, a box under leaning bricks and 1,000 such drawn, a strip over one side of a box, rings of sides under the zone and 1,000 such drawn, each with a brick far above and without, the corners of a joined polygon, a solid open by itself, 40,000 random loops near the sides of a turned block up to 1e7 out, every short grant, a stop inside a long loop), `planar/cells.rs` (loops in, across and beside each other, a ring under the zone, a crossing, an open loop, the triangles in both orders and apart, parts that cross or touch or lie along each other, pieces that cross all but parallel, 5,000 sets of loops drawn). sampled: none. retries: none.
+
+## PF12208 as built (12-30, loft-shell-1): a patch trimmed round is thickened
+
+- **Row.** PF12208 (tier B): a crowned boundary surface over a circle, one net trimmed by four
+  quarter circles, refused by `thicken` (`Sheet(Wall)`) at any crown, however small.
+- **Cause.** `Read::wall` had no wall for a circle on a face whose offset is a net: where the surface
+  is not a revolution its normals along the circle sweep neither a plane nor a cone, and
+  `spline_rim::rules` took lines, splines and ellipses only.
+- **Rule** (`crates/scx-offset/src/spline_rim.rs`, `rules`, `side`, `ruled`; `spline_rim/image.rs`,
+  `own`). A circle has the wall an ellipse has, ruled between the rim and its image: the pin rules
+  any edge use against its offset (`build_side_wall_of_edgeuse_with`). The rim's exact rational form
+  runs on its quarter-arc parameter and the image, a fit on the offset net, on the rim's angle, so
+  their like points are not at one parameter (an ellipse was refused there too), and the form of an arc
+  that is no whole number of quarters has uneven end weights. There the rim's side is fitted on its own angle within
+  the approximation tolerance, certified, its bound on the wall's use of the rim edge; the edge stays
+  the circle. Two sides on one parameter are ruled as before. A circle on a revolution keeps its
+  cylinder or cone, which is asked first.
+- **Results** (radius 40; the crown `h (1 - r^2 / R^2)^2`, level at the rim): h 12, 2 thick up
+  10640.044 and down 10626.893, for 10640.046 and 10626.889 by the integral of
+  `t - M t^2 + K t^3 / 3` over the patch.
+- **Open.** A boundary surface as it is fitted, 53 x 53 poles of degree 5 over a rim of radius 50
+  crowned 17.31, builds 0.5 thick to 4224.602 under Prove (its own integral 4224.60). At 0.5 under
+  Sample, and at 2 to either side under both, it is refused one step later, `Sheet(Net)`: no net of
+  its offset is found within the tolerance. The same dome as one polynomial patch builds 0.5 thick
+  under both. So the wall is no longer what refuses it; the offset net is.
+- **Tests** (`crates/scx-offset/tests/thicken_round_patch.rs`):
+  `a_crowned_disc_thickens_to_its_integrated_volume`,
+  `a_crowned_disc_thickens_wherever_its_rim_is_cut`, `a_disc_that_slopes_at_its_rim_thickens`,
+  `a_crowned_oval_thickens`.
+- sampled: none new. retries: none. slow-downs: one certified fit an edge, only where such a sheet
+  was refused.
