@@ -545,3 +545,117 @@ fn level_faces_split_in_two() {
     let through = split(&b, at(&b, top), 3.0);
     assert_eq!(open(&through, &[floor]), WhyOpen::RunsOut);
 }
+
+/// Whether a copy is sealed in, or stands apart, is asked of that copy: a cavity or a loose piece
+/// that was there and goes in the same step does not hide it.
+#[test]
+fn a_copy_sealed_in_is_not_hidden_by_a_cavity_another_opens() {
+    // the pad covers the third pocket; the second opens the cavity 4 x 6 x 4, of which 3 deep are
+    // below its floor
+    let padded = join(
+        &pocketed(),
+        &block([-58.0, -30.0, 10.0], [-20.0, 30.0, 16.0]),
+    );
+    let pad = 38.0 * 60.0 * 6.0;
+    let hollow = cut(&padded, &block([-2.0, -3.0, 3.0], [2.0, 3.0, 7.0]));
+    let floor = [[40.0, 0.0, 6.0]];
+    let to = |count| row([-40.0, 0.0, 0.0], count);
+    for (what, b, below) in [("whole", &padded, 0.0), ("hollow", &hollow, 72.0)] {
+        assert!(
+            matches!(why(b, &floor, to(3)), PatternCause::Buried),
+            "{what}"
+        );
+        repeats(what, b, &floor, to(2), 4, PLATE + pad - 1600.0 - below);
+    }
+    // a pocket copied into the cavity itself opens into it
+    let deep = cut(&padded, &block([-42.0, -3.0, 8.0], [-38.0, 3.0, 13.0]));
+    let one = row([-80.0, 0.0, 0.0], 2);
+    let want = PLATE + pad - 1600.0 - 72.0;
+    repeats("into a cavity", &deep, &floor, one, 4, want);
+}
+
+#[test]
+fn a_boss_apart_is_not_hidden_by_a_piece_another_joins() {
+    // a loose block 2 beside the plate, which the second boss (reaching over the edge) bridges to
+    let b = join(&plate(), &block([20.0, -5.0, 10.0], [40.0, 5.0, 14.0]));
+    let b = join(&b, &block([62.0, -5.0, 0.0], [80.0, 5.0, 12.0]));
+    let top = [[30.0, 0.0, 14.0]];
+    // boss 2 at x 55 to 75: 800 less the 13 x 10 x 2 it shares with the block
+    let want = PLATE + 800.0 + 18.0 * 120.0 + 800.0 - 260.0;
+    let step = [35.0, 0.0, 0.0];
+    repeats("two", &b, &top, row(step, 2), 4, want);
+    // the third stands clear of everything
+    assert!(matches!(why(&b, &top, row(step, 3)), PatternCause::Apart));
+}
+
+/// A pocket of 240 walls round (40, 0), 5 across its corners, 4 deep.
+fn many_walls() -> Brep {
+    let n = 240;
+    let ring = |z: f64| {
+        (0..n).map(move |i| {
+            let (s, c) = scx_num::fmath::sin_cos(2.0 * PI * f64::from(i) / f64::from(n));
+            p3([40.0 + 5.0 * c, 5.0 * s, z])
+        })
+    };
+    let corners: Vec<Point3> = ring(6.0).chain(ring(14.0)).collect();
+    let n = n as usize;
+    let mut faces: Vec<Vec<usize>> = vec![(0..n).rev().collect(), (n..2 * n).collect()];
+    faces.extend((0..n).map(|i| vec![i, (i + 1) % n, n + (i + 1) % n, n + i]));
+    let tool = scx_make::polyhedron(&corners, &faces, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    cut(&plate(), &tool)
+}
+
+/// The walk that finds the pocket is paid for and stopped like the rest: a set stop answers before
+/// a face is read, a grant too short for the outline ends in it, with no answer about the picks.
+#[test]
+fn the_walk_is_paid_for_and_stops() {
+    use scx_num::error::ErrorKind;
+    let kind = |b: &Brep, pick: [f64; 3], limit: u64, stop: &Stop| {
+        let mut plain = PlainCx::with_budget(limit);
+        let d = doc();
+        let e = closing_faces(b, &[at(b, pick)], &mut plain.cx_stopping(&d, stop)).unwrap_err();
+        assert!(matches!(e, ClosingError::Local(_)), "{e:?}");
+        (e.kind(), plain.charged())
+    };
+    let set = Stop::new();
+    set.set();
+    let big = join(&plate(), &block([-50.0, -50.0, 10.0], [50.0, 50.0, 14.0]));
+    let round = many_walls();
+    for (b, pick) in [(&big, [0.0, 0.0, 14.0]), (&round, [40.0, 0.0, 6.0])] {
+        assert_eq!(kind(b, pick, u64::MAX, &set), (ErrorKind::Cancelled, 0));
+    }
+    let (short, spent) = kind(&round, [40.0, 0.0, 6.0], 200, &Stop::new());
+    assert_eq!(short, ErrorKind::Exhausted);
+    assert!((200..1000).contains(&spent), "{spent}");
+    // a wall: its own deletion is refused, and the walks and the second deletion draw on what is left
+    let mut plain = PlainCx::new();
+    let d = doc();
+    let wall = [at(&pocketed(), [35.0, 0.0, 8.0])];
+    let whole = closing_faces(&pocketed(), &wall, &mut plain.cx(&d)).unwrap();
+    let all = plain.charged();
+    assert_eq!(whole.healed.report.work, all);
+    for limit in [all - 1, all / 2, 1] {
+        let made = closing_faces(&pocketed(), &wall, &mut PlainCx::with_budget(limit).cx(&d));
+        let e = made.map(|c| c.added).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {all}: {e:?}");
+    }
+    assert!(closing_faces(&pocketed(), &wall, &mut PlainCx::with_budget(all).cx(&d)).is_ok());
+}
+
+/// Its floor and one wall of the finely divided pocket give the whole of it.
+#[test]
+fn a_finely_divided_pocket_is_repeated_whole() {
+    let b = many_walls();
+    // 240 triangles of 12.5 sin(1.5 deg)
+    let one = 4.0 * 240.0 * 12.5 * scx_num::fmath::sin(PI / 120.0);
+    repeats(
+        "floor",
+        &b,
+        &[[40.0, 0.0, 6.0]],
+        ROUND,
+        240,
+        PLATE - 4.0 * one,
+    );
+}

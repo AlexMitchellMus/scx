@@ -13,8 +13,11 @@
 //! - [`stands`] and [`open_direction`] (the pin's `solidcore_ops::lump::stands` over
 //!   `solidcore::open_direction`): whether a lump short of some faces still closes round.
 
+use core::convert::Infallible;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
+use scx_base::union_find;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId, UseGeom, VertexId};
 use scx_num::budget::Budget;
@@ -58,45 +61,67 @@ pub enum LumpBound {
 /// plane) cross. Those are tried, the pin's order.
 #[must_use]
 pub fn open_direction(bounds: &[LumpBound], tol: f64) -> Option<Vec3> {
+    match open_direction_paid(bounds, tol, &mut |_| Ok::<_, Infallible>(())) {
+        Ok(found) => found,
+        Err(never) => match never {},
+    }
+}
+
+/// [`open_direction`], with `pay` asked before each direction is tried and for the bounds it was
+/// tried against: of `n` planes there are up to `n` squared directions.
+fn open_direction_paid<E>(
+    bounds: &[LumpBound],
+    tol: f64,
+    pay: &mut dyn FnMut(usize) -> Result<(), E>,
+) -> Result<Option<Vec3>, E> {
     let mut normals = Vec::new();
     let mut axes = Vec::new();
     for b in bounds {
-        match *b {
-            LumpBound::Plane { n } => normals.push(n.normalized()?.as_vec()),
-            LumpBound::Base { n } => normals.push(-n.normalized()?.as_vec()),
-            LumpBound::Axis { a } => axes.push(a.normalized()?.as_vec()),
-            LumpBound::Closed => return None,
-        }
+        let (v, to, by) = match *b {
+            LumpBound::Plane { n } => (n, &mut normals, 1.0),
+            LumpBound::Base { n } => (n, &mut normals, -1.0),
+            LumpBound::Axis { a } => (a, &mut axes, 1.0),
+            LumpBound::Closed => return Ok(None),
+        };
+        let Some(v) = v.normalized() else {
+            return Ok(None);
+        };
+        to.push(v.as_vec() * by);
     }
-    let fits = |d: Vec3| {
-        normals.iter().all(|n| n.dot(d) <= tol) && axes.iter().all(|a| a.cross(d).length() <= tol)
+    let mut fits = |d: Vec3| {
+        pay(1)?;
+        let out = normals.iter().position(|n: &Vec3| n.dot(d) > tol);
+        pay(out.unwrap_or(normals.len()) / 64)?;
+        Ok(out.is_none() && axes.iter().all(|a: &Vec3| a.cross(d).length() <= tol))
     };
-    let mut tries: Vec<Vec3> = Vec::new();
     if let Some(a) = axes.first() {
-        tries.extend([*a, -*a]);
-    } else if normals.is_empty() {
-        return Some(Vec3::new(0.0, 0.0, 1.0));
-    } else {
-        let world = [
-            Vec3::new(1.0, 0.0, 0.0),
-            Vec3::new(0.0, 1.0, 0.0),
-            Vec3::new(0.0, 0.0, 1.0),
-        ];
-        for (i, n) in normals.iter().enumerate() {
-            tries.push(-*n);
-            let across = normals.iter().skip(i + 1).chain(&world);
-            tries.extend(
-                across
-                    .filter_map(|m| {
-                        n.cross(*m)
-                            .normalized()
-                            .map(scx_num::math::UnitVec3::as_vec)
-                    })
-                    .flat_map(|d| [d, -d]),
-            );
+        for d in [*a, -*a] {
+            if fits(d)? {
+                return Ok(Some(d));
+            }
+        }
+        return Ok(None);
+    }
+    if normals.is_empty() {
+        return Ok(Some(Vec3::Z));
+    }
+    let world = [Vec3::X, Vec3::Y, Vec3::Z];
+    for (i, n) in normals.iter().enumerate() {
+        if fits(-*n)? {
+            return Ok(Some(-*n));
+        }
+        for m in normals.iter().skip(i + 1).chain(&world) {
+            let Some(d) = n.cross(*m).normalized() else {
+                continue;
+            };
+            for d in [d.as_vec(), -d.as_vec()] {
+                if fits(d)? {
+                    return Ok(Some(d));
+                }
+            }
         }
     }
-    tries.into_iter().find(|d| fits(*d))
+    Ok(None)
 }
 
 /// Whether a boss or pocket bounded by `bounds` (its faces left, each with its outward
@@ -105,6 +130,11 @@ pub fn open_direction(bounds: &[LumpBound], tol: f64) -> Option<Vec3> {
 #[must_use]
 pub fn stands(bounds: &[LumpBound], tol: f64) -> bool {
     open_direction(bounds, tol).is_none()
+}
+
+/// [`stands`] at [`LUMP_SINE`], paid for ([`open_direction_paid`]).
+pub(crate) fn stands_paid(bounds: &[LumpBound], pay: &mut Pay<'_>) -> Result<bool, LocalError> {
+    Ok(open_direction_paid(bounds, LUMP_SINE, pay)?.is_none())
 }
 
 /// The edges each face's loops use, in loop order, by face (each face once per edge use).
@@ -179,22 +209,51 @@ pub(crate) const LUMP_SINE: f64 = 1e-6;
 /// proved false); the pin reads a record loop after the first as one.
 #[must_use]
 pub fn fallen_lump(body: &Brep, picked: &[FaceId]) -> Option<Vec<FaceId>> {
+    // a query without a context: nothing ends it, so an error is none of its answers
+    fallen_lump_paid(body, picked, &mut |_| Ok(()))
+        .ok()
+        .flatten()
+}
+
+fn fallen_lump_paid(
+    body: &Brep,
+    picked: &[FaceId],
+    pay: &mut Pay<'_>,
+) -> Result<Option<Vec<FaceId>>, LocalError> {
     let del: BTreeSet<FaceId> = picked.iter().copied().collect();
-    let Lump { faces, bases } = Lump::of(body, &del)?;
-    if faces.len() == del.len() || faces.len() + 4 > body.faces().len() || !small(body, &faces)? {
-        return None;
+    let Some(Lump { faces, bases }) = Lump::of(body, &del, pay)? else {
+        return Ok(None);
+    };
+    if faces.len() == del.len()
+        || faces.len() + 4 > body.faces().len()
+        || small(body, &faces, pay)? != Some(true)
+    {
+        return Ok(None);
     }
     let mut bounds = Vec::new();
-    for &f in faces.iter().filter(|f| !del.contains(f)) {
-        bounds.push(bound(body, f, false)?);
+    let left = faces.iter().filter(|f| !del.contains(f));
+    for (&f, base) in left
+        .map(|f| (f, false))
+        .chain(bases.keys().map(|(g, _)| (g, true)))
+    {
+        let Some(b) = bound(body, f, base, pay)? else {
+            return Ok(None);
+        };
+        bounds.push(b);
     }
-    for &(g, _) in bases.keys() {
-        bounds.push(bound(body, g, true)?);
+    if stands_paid(&bounds, pay)? {
+        return Ok(None);
     }
-    if stands(&bounds, LUMP_SINE) {
-        return None;
-    }
-    Some(faces.difference(&del).copied().collect())
+    Ok(Some(faces.difference(&del).copied().collect()))
+}
+
+/// What a walk asks before each step, with the units the step comes to: its caller's budget and
+/// stop, which end it by the error.
+pub(crate) type Pay<'a> = dyn FnMut(usize) -> Result<(), LocalError> + 'a;
+
+/// How many edge uses the loops of `f` have.
+pub(crate) fn uses_of(f: scx_brep::Face<'_>) -> usize {
+    f.record().loops.iter().map(|l| l.uses.len()).sum()
 }
 
 /// A boss, pocket or hole held whole inside the faces it stands on or opens into.
@@ -202,7 +261,7 @@ pub(crate) struct Lump {
     /// Its faces, the picked ones among them.
     pub(crate) faces: BTreeSet<FaceId>,
     /// The holes it is bounded by, each with its edges, by the face and the place among its
-    /// [`outlines`].
+    /// [`Outlines`].
     pub(crate) bases: BTreeMap<(FaceId, usize), Vec<EdgeId>>,
 }
 
@@ -210,138 +269,293 @@ impl Lump {
     /// The lump the faces `del` are on: the faces reached from them across edges, never across a
     /// footprint (an edge of a hole loop of the face across). `None` where a face of `del` is not
     /// in `body`, where no hole loop bounds it, or where one is not whole: the faces run out into
-    /// the rest of the body.
-    pub(crate) fn of(body: &Brep, del: &BTreeSet<FaceId>) -> Option<Self> {
+    /// the rest of the body. The loops of the faces reached and of those beside them are read once
+    /// each, and no other's; `pay` is asked for each edge use of them.
+    pub(crate) fn of(
+        body: &Brep,
+        del: &BTreeSet<FaceId>,
+        pay: &mut Pay<'_>,
+    ) -> Result<Option<Self>, LocalError> {
+        pay(del.len())?;
         if del.iter().any(|f| body.face(*f).is_none()) {
-            return None;
+            return Ok(None);
         }
-        // Each face's loops, each with whether it is a hole of its face.
-        let loops: BTreeMap<FaceId, Vec<(bool, Vec<EdgeId>)>> =
-            body.faces().map(|f| (f.id(), outlines(f))).collect();
-        // Who uses each edge: (face, loop).
-        let mut owners: BTreeMap<EdgeId, Vec<(FaceId, usize)>> = BTreeMap::new();
-        for (&f, ls) in &loops {
-            for (k, (_, es)) in ls.iter().enumerate() {
-                for &e in es {
-                    owners.entry(e).or_default().push((f, k));
-                }
+        let mut read: BTreeMap<FaceId, Rc<Outlines>> = BTreeMap::new();
+        let mut outlines = |f: FaceId, pay: &mut Pay<'_>| -> Result<Rc<Outlines>, LocalError> {
+            if let Some(o) = read.get(&f) {
+                return Ok(Rc::clone(o));
             }
-        }
-        let the_loop = |g: FaceId, k: usize| loops.get(&g).and_then(|ls| ls.get(k));
+            let o = Rc::new(match body.face(f) {
+                Some(face) => Outlines::of(face, pay)?,
+                None => Outlines::default(),
+            });
+            read.insert(f, Rc::clone(&o));
+            Ok(o)
+        };
         let mut faces: BTreeSet<FaceId> = del.clone();
-        let mut bases = BTreeMap::new();
+        let mut bases: BTreeMap<(FaceId, usize), Vec<EdgeId>> = BTreeMap::new();
         let mut todo: Vec<FaceId> = del.iter().copied().collect();
         while let Some(f) = todo.pop() {
-            for e in loops.get(&f).into_iter().flatten().flat_map(|l| &l.1) {
-                for &(g, k) in owners.get(e).into_iter().flatten() {
-                    if g == f || faces.contains(&g) {
+            for &e in outlines(f, pay)?.on.keys() {
+                for n in body.edge(e).into_iter().flat_map(scx_brep::Edge::fins) {
+                    pay(1)?;
+                    let g = n.face;
+                    if faces.contains(&g) {
                         continue;
                     }
-                    if let Some((true, es)) = the_loop(g, k) {
-                        bases.insert((g, k), es.clone());
-                    } else if faces.insert(g) {
-                        todo.push(g);
+                    let across = outlines(g, pay)?;
+                    for &k in across.on.get(&e).into_iter().flatten() {
+                        match across.list.get(k) {
+                            Some((true, es)) => {
+                                // one copy a hole, whichever of its edges is met first
+                                bases.entry((g, k)).or_insert_with(|| es.clone());
+                            }
+                            _ => {
+                                if faces.insert(g) {
+                                    todo.push(g);
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
-        let foot_free = bases.iter().all(|(&(g, _), es)| {
-            !faces.contains(&g)
-                && es.iter().all(|e| {
-                    owners
-                        .get(e)
-                        .is_some_and(|os| os.iter().any(|(h, _)| faces.contains(h)))
-                })
-        });
-        (!bases.is_empty() && foot_free).then_some(Self { faces, bases })
+        for (&(g, _), es) in &bases {
+            if faces.contains(&g) {
+                return Ok(None);
+            }
+            for &e in es {
+                pay(1)?;
+                let mut on = body.edge(e).into_iter().flat_map(scx_brep::Edge::fins);
+                if !on.any(|n| faces.contains(&n.face)) {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok((!bases.is_empty()).then_some(Self { faces, bases }))
     }
 }
 
-/// The outlines of `f`, each with whether it is a hole of it, proved, and its edges: its loops, but
-/// where a round wall's loop runs along the wall's seam and back, what is left of it without the
-/// seam, ring by ring. A boss that stands on the seam has its foot in that one loop. A ring that
-/// does not go round the wall is a hole where another of the loop does: the wall between is all that
-/// loop can bound.
-fn outlines(f: scx_brep::Face<'_>) -> Vec<(bool, Vec<EdgeId>)> {
-    let s = f.surface();
-    let round = matches!(s, Surface::Cylinder(_) | Surface::Cone(_));
-    let mut out = Vec::new();
-    for (l, uses) in f.record().loops.iter().zip(f.loops()) {
-        let twice = |e: EdgeId| l.uses.iter().filter(|u| u.edge == e).count() > 1;
-        if !round || !l.uses.iter().any(|u| twice(u.edge)) {
-            let edges = l.uses.iter().map(|u| u.edge).collect();
-            out.push((l.is_outer(s) == Some(false), edges));
-            continue;
-        }
-        // each ring: its corners, its edges and how far it goes round, in uv
-        let mut rings: Vec<(BTreeSet<VertexId>, Vec<EdgeId>, [f64; 2])> = Vec::new();
-        for u in uses.uses().filter(|u| !twice(u.record().edge)) {
-            let by = match u.geom() {
-                UseGeom::Point(_) => [0.0; 2],
-                UseGeom::Pcurve { curve, interval } => {
+/// The outlines of a face: its loops, but where a round wall's loop runs along the wall's seam and
+/// back, what is left of it without the seam, ring by ring. A boss that stands on the seam has its
+/// foot in that one loop. A ring that does not go round the wall is a hole where another of the loop
+/// does: the wall between is all that loop can bound.
+#[derive(Default)]
+struct Outlines {
+    /// Each, with whether it is a hole of the face, proved, and its edges.
+    list: Vec<(bool, Vec<EdgeId>)>,
+    /// The places in `list` each edge is on.
+    on: BTreeMap<EdgeId, Vec<usize>>,
+}
+
+impl Outlines {
+    fn of(f: scx_brep::Face<'_>, pay: &mut Pay<'_>) -> Result<Self, LocalError> {
+        let s = f.surface();
+        let round = matches!(s, Surface::Cylinder(_) | Surface::Cone(_));
+        let mut out = Self::default();
+        for (l, uses) in f.record().loops.iter().zip(f.loops()) {
+            let mut times: BTreeMap<EdgeId, usize> = BTreeMap::new();
+            for u in &l.uses {
+                pay(1)?;
+                *times.entry(u.edge).or_default() += 1;
+            }
+            let twice = |e: EdgeId| times.get(&e).is_some_and(|&n| n > 1);
+            if !round || times.values().all(|&n| n < 2) {
+                let hole = l.is_outer_paid(s, &mut *pay)? == Some(false);
+                out.push(hole, l.uses.iter().map(|u| u.edge));
+                continue;
+            }
+            // the uses off the seam, joined where they share a corner
+            let off: Vec<_> = uses.uses().filter(|u| !twice(u.record().edge)).collect();
+            let mut set: Vec<usize> = (0..off.len()).collect();
+            let mut at: BTreeMap<VertexId, usize> = BTreeMap::new();
+            for (i, u) in off.iter().enumerate() {
+                pay(1)?;
+                for v in u.edge().geometry().ends {
+                    union_find::join(&mut set, *at.entry(v).or_insert(i), i);
+                }
+            }
+            // each ring's edges and how far it goes round, in uv
+            let mut rings: BTreeMap<usize, (Vec<EdgeId>, [f64; 2])> = BTreeMap::new();
+            for (i, u) in off.iter().enumerate() {
+                pay(1)?;
+                let ring = rings.entry(union_find::root(&mut set, i)).or_default();
+                ring.0.push(u.record().edge);
+                if let UseGeom::Pcurve { curve, interval } = u.geom() {
                     let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
                     let way = u.sense().sign();
-                    [way * (b.x - a.x), way * (b.y - a.y)]
+                    ring.1 = [ring.1[0] + way * (b.x - a.x), ring.1[1] + way * (b.y - a.y)];
                 }
-            };
-            let mut ring = (
-                BTreeSet::from(u.edge().geometry().ends),
-                vec![u.record().edge],
-                by,
-            );
-            rings.retain(|r| {
-                let apart = r.0.is_disjoint(&ring.0);
-                if !apart {
-                    ring.0.extend(&r.0);
-                    ring.1.extend(&r.1);
-                    ring.2 = [ring.2[0] + r.2[0], ring.2[1] + r.2[1]];
-                }
-                apart
-            });
-            rings.push(ring);
+            }
+            // a whole turn or none: anything between them parts the two
+            let goes_round = |r: &[f64; 2]| r[0].abs().max(r[1].abs()) > core::f64::consts::PI;
+            let any = rings.values().any(|r| goes_round(&r.1));
+            for (edges, by) in rings.into_values() {
+                out.push(any && !goes_round(&by), edges.into_iter());
+            }
         }
-        // a whole turn or none: anything between them parts the two
-        let goes_round = |r: &[f64; 2]| r[0].abs().max(r[1].abs()) > core::f64::consts::PI;
-        let any = rings.iter().any(|r| goes_round(&r.2));
-        out.extend(rings.into_iter().map(|r| (any && !goes_round(&r.2), r.1)));
+        Ok(out)
     }
-    out
+
+    fn push(&mut self, hole: bool, edges: impl Iterator<Item = EdgeId>) {
+        let k = self.list.len();
+        let edges: Vec<EdgeId> = edges.collect();
+        for &e in &edges {
+            let on = self.on.entry(e).or_default();
+            if on.last() != Some(&k) {
+                on.push(k);
+            }
+        }
+        self.list.push((hole, edges));
+    }
+}
+
+/// Faces that go, and how many others each face beside them still has to meet: counted once for a
+/// face, then one less for each of its neighbours that goes.
+pub(crate) struct Going<'b> {
+    body: &'b Brep,
+    /// The faces gone.
+    pub(crate) gone: BTreeSet<FaceId>,
+    near: BTreeMap<FaceId, Rc<BTreeSet<FaceId>>>,
+    left: BTreeMap<FaceId, usize>,
+    /// Faces with at most one other left to meet, not yet asked for.
+    alone: Vec<FaceId>,
+}
+
+impl<'b> Going<'b> {
+    /// The faces `del` gone.
+    pub(crate) fn of(
+        body: &'b Brep,
+        del: &BTreeSet<FaceId>,
+        pay: &mut Pay<'_>,
+    ) -> Result<Self, LocalError> {
+        let mut going = Self {
+            body,
+            gone: BTreeSet::new(),
+            near: BTreeMap::new(),
+            left: BTreeMap::new(),
+            alone: Vec::new(),
+        };
+        for &f in del {
+            going.take(f, pay)?;
+        }
+        Ok(going)
+    }
+
+    /// The faces that share an edge with `f`.
+    pub(crate) fn near(
+        &mut self,
+        f: FaceId,
+        pay: &mut Pay<'_>,
+    ) -> Result<Rc<BTreeSet<FaceId>>, LocalError> {
+        if let Some(n) = self.near.get(&f) {
+            return Ok(Rc::clone(n));
+        }
+        let mut near = BTreeSet::new();
+        for u in self.body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+            pay(1)?;
+            near.extend(u.edge().fins().map(|n| n.face).filter(|&g| g != f));
+        }
+        let near = Rc::new(near);
+        self.near.insert(f, Rc::clone(&near));
+        Ok(near)
+    }
+
+    /// Lets `f` go. Whether it was still there.
+    pub(crate) fn take(&mut self, f: FaceId, pay: &mut Pay<'_>) -> Result<bool, LocalError> {
+        if !self.gone.insert(f) {
+            return Ok(false);
+        }
+        for &g in self.near(f, pay)?.iter() {
+            pay(1)?;
+            if self.gone.contains(&g) {
+                continue;
+            }
+            let left = if let Some(n) = self.left.get(&g) {
+                n.saturating_sub(1)
+            } else {
+                let near = self.near(g, pay)?;
+                near.iter().filter(|h| !self.gone.contains(h)).count()
+            };
+            self.left.insert(g, left);
+            if left <= 1 {
+                self.alone.push(g);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Lets one of the faces of `among` go that has at most one other left to meet (none, for a
+    /// blind hole's floor), against which nothing closes. `None` where there is none.
+    pub(crate) fn take_alone(
+        &mut self,
+        among: impl Fn(FaceId) -> bool,
+        pay: &mut Pay<'_>,
+    ) -> Result<Option<FaceId>, LocalError> {
+        while let Some(f) = self.alone.pop() {
+            pay(1)?;
+            if among(f) && self.take(f, pay)? {
+                return Ok(Some(f));
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// Whether `faces` reach across at most half of the body's span ([`Brep::span`]). `None` where an
 /// edge has no box.
-pub(crate) fn small(body: &Brep, faces: &BTreeSet<FaceId>) -> Option<bool> {
+pub(crate) fn small(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    pay: &mut Pay<'_>,
+) -> Result<Option<bool>, LocalError> {
     // By the edges' curves, not their ends: a circle edge has one vertex.
     let mut span: Option<scx_num::extent3d::Extent3d> = None;
-    for e in faces
+    for u in faces
         .iter()
         .filter_map(|&f| body.face(f))
-        .flat_map(|f| f.uses().collect::<Vec<_>>())
+        .flat_map(scx_brep::Face::uses)
     {
-        let b = e.edge().curve_box()?;
+        pay(1)?;
+        let Some(b) = u.edge().curve_box() else {
+            return Ok(None);
+        };
         span = Some(span.map_or(b, |s| s.union(b)));
     }
-    let span = span?;
-    Some((span.max() - span.min()).length() <= 0.5 * body.span())
+    let Some(span) = span else { return Ok(None) };
+    // three points of each edge
+    pay(body.edges().len())?;
+    Ok(Some(
+        (span.max() - span.min()).length() <= 0.5 * body.span(),
+    ))
 }
 
 /// How face `f` bounds a lump, as one of its own faces or as a `base`; `None` for a flat face with
 /// no outward normal.
-pub(crate) fn bound(body: &Brep, f: FaceId, base: bool) -> Option<LumpBound> {
-    let face = body.face(f)?;
-    Some(match face.surface() {
+pub(crate) fn bound(
+    body: &Brep,
+    f: FaceId,
+    base: bool,
+    pay: &mut Pay<'_>,
+) -> Result<Option<LumpBound>, LocalError> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    Ok(match face.surface() {
         Surface::Plane(_) => {
-            let (_, n) = crate::outward_normal(body, f)?;
-            if base {
-                LumpBound::Base { n }
-            } else {
-                LumpBound::Plane { n }
-            }
+            pay(1 + uses_of(face))?;
+            crate::outward_normal(body, f).map(|(_, n)| {
+                if base {
+                    LumpBound::Base { n }
+                } else {
+                    LumpBound::Plane { n }
+                }
+            })
         }
-        Surface::Cylinder(c) if !base => LumpBound::Axis {
+        Surface::Cylinder(c) if !base => Some(LumpBound::Axis {
             a: c.frame().z().as_vec(),
-        },
-        _ => LumpBound::Closed,
+        }),
+        _ => Some(LumpBound::Closed),
     })
 }
 
@@ -363,15 +577,25 @@ pub fn emptied_rounds(
     picked: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Vec<FaceId>>, LocalError> {
+    // one budget for the whole query, every round's plans drawing on it (a round never
+    // starts afresh: the last round, the one that finds nothing more, is paid for too)
+    let mut budget = cx.budget();
+    emptied_rounds_on(body, picked, &mut budget, cx)
+}
+
+/// [`emptied_rounds`] on the budget of a caller that does more.
+pub(crate) fn emptied_rounds_on(
+    body: &Brep,
+    picked: &[FaceId],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Vec<FaceId>>, LocalError> {
     let del: BTreeSet<FaceId> = picked.iter().copied().collect();
     let n = body.faces().len();
     let mut set = del.clone();
     let mut rounds = Vec::new();
-    // one budget for the whole query, every round's plans drawing on it (a round never
-    // starts afresh: the last round, the one that finds nothing more, is paid for too)
-    let mut budget = cx.budget();
     for _ in 0..3 {
-        let more = emptied(body, &set, &mut budget, cx)?;
+        let more = emptied(body, &set, budget, cx)?;
         if more.is_empty() || set.len() + more.len() >= n {
             break;
         }
@@ -676,6 +900,66 @@ mod tests {
                 matches!(&spent, Err(e) if format!("{e:?}").contains("Exhausted")),
                 "limit {limit} of {whole} ({first} + {second}): {spent:?}"
             );
+        }
+    }
+
+    /// The walk that finds a lump reads each use of its outline a fixed number of times, however
+    /// finely it is divided, and ends at the look at which the stop comes.
+    #[test]
+    fn a_lump_is_found_in_a_line_and_stops_on_the_way() {
+        use super::Lump;
+        use crate::LocalError;
+        use scx_num::budget::{Budget, Stop};
+        use scx_num::vector3d::Point3;
+        use std::collections::BTreeSet;
+        let d = scx_brep::Document::default();
+        let walked = |n: u32, stop_at: u64| {
+            let ring = |z: f64| {
+                (0..n).map(move |i| {
+                    let a = core::f64::consts::TAU * f64::from(i) / f64::from(n);
+                    let (s, c) = scx_num::fmath::sin_cos(a);
+                    Point3::new(5.0 * c, 5.0 * s, z)
+                })
+            };
+            let corners: Vec<Point3> = ring(6.0).chain(ring(14.0)).collect();
+            let m = n as usize;
+            let mut faces: Vec<Vec<usize>> = vec![(0..m).rev().collect(), (m..2 * m).collect()];
+            faces.extend((0..m).map(|i| vec![i, (i + 1) % m, m + (i + 1) % m, m + i]));
+            let cx = &mut scx_brep::op::PlainCx::new();
+            let tool = scx_make::polyhedron(&corners, &faces, &mut cx.cx(&d)).unwrap();
+            let (z, x) = (Vec3::Z, Vec3::X);
+            let at = scx_num::frame::Frame::new(Point3::new(-20.0, -20.0, 0.0), z, x).unwrap();
+            let size = [40.0, 40.0, 10.0].map(scx_num::units::Length::from_mm);
+            let plate = scx_make::block(&at, size, &mut cx.cx(&d)).unwrap();
+            let less = scx_boolean::BooleanOp::Subtract;
+            let b = scx_boolean::boolean(&plate.body, &tool.body, less, &mut cx.cx(&d));
+            let b = b.unwrap().body;
+            let floor = b.faces().find(|f| {
+                let c = f.uv_box().unwrap().mid();
+                (f.surface().point(c).z - 6.0).abs() < 1e-9 && f.uses().count() == m
+            });
+            let del = BTreeSet::from([floor.unwrap().id()]);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut looks = 0;
+            let found = Lump::of(&b, &del, &mut |units| {
+                looks += 1;
+                if looks == stop_at {
+                    stop.set();
+                }
+                crate::merge::pay(&mut budget, &stop, units)
+            });
+            (found.map(|l| l.unwrap().faces.len()), looks, budget.used())
+        };
+        let (few, _, work) = walked(60, 0);
+        assert_eq!(few, Ok(61));
+        let (many, _, more) = walked(480, 0);
+        assert_eq!(many, Ok(481));
+        assert!(more <= 8 * work, "{work} {more}");
+        // in the floor's outline, and in the walls'
+        for at in [30, 200] {
+            let (found, looks, _) = walked(60, at);
+            assert!(matches!(found, Err(LocalError::Stopped)), "{found:?}");
+            assert_eq!(looks, at);
         }
     }
 }

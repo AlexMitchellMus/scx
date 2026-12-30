@@ -26,10 +26,11 @@
 //! Instance 0 is the seed where it is given; the layout's maps place the others. A seed of the
 //! body's own faces ([`Seed::Faces`]) lies there already, so only the others are made.
 
-use scx_boolean::{BooleanError, BooleanOp, boolean, boolean_all};
+use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean, boolean_all};
 use scx_brep::op::{Cx, Done, Report, Skipped, Warning, WarningKind};
 use scx_brep::{Brep, Entity, FaceId, TransformError};
 use scx_local::{ClosingError, closing_faces};
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
@@ -287,7 +288,7 @@ pub enum PatternCause {
     /// The picked faces are partly a recess and partly a raised shape, so a copy would be neither
     /// cut nor joined. [`ErrorKind::Refused`].
     Mixed,
-    /// A copy of a recess lies wholly inside the material and would be a closed cavity, as a hole
+    /// A copy of a recess lies wholly inside the material and is a closed cavity there, as a hole
     /// in a pocket's floor copied past the pocket. [`ErrorKind::Refused`].
     Buried,
     /// A copy of a boss does not stand on the body and would be a piece of its own.
@@ -801,6 +802,8 @@ pub struct FacesTool {
     pub op: Op,
     /// The faces it has beyond the picked ones, in id order.
     pub added: Vec<FaceId>,
+    /// The work of finding it: [`closing_faces`]' and the two Booleans'.
+    pub work: u64,
 }
 
 /// The solid the picked `faces` of `body` stand for: what differs between the body and the body
@@ -820,36 +823,75 @@ pub fn faces_tool(
     let make = |cause| fail(Stage::Make, cause);
     let closing = closing_faces(body, faces, cx).map_err(|e| make(PatternCause::Faces(e)))?;
     let healed = &closing.healed.body;
+    let mut work = closing.healed.report.work;
     let mut less = |a: &Brep, b: &Brep| {
-        boolean(a, b, BooleanOp::Subtract, cx)
-            .map(|d| Some(d.body).filter(|b| b.faces().len() > 0))
-            .map_err(|e| make(PatternCause::Boolean(e)))
+        let d = boolean(a, b, BooleanOp::Subtract, cx).map_err(|e| {
+            cx.scratch.note_unreported(work);
+            make(PatternCause::Boolean(e))
+        })?;
+        work = work.saturating_add(d.report.work);
+        Ok(Some(d.body).filter(|b| b.faces().len() > 0))
     };
-    let (tool, op) = match (less(healed, body)?, less(body, healed)?) {
-        (Some(space), None) => (space, Op::Cut),
-        (None, Some(material)) => (material, Op::Join),
-        (None, None) => return Err(make(PatternCause::NoVolume)),
-        (Some(_), Some(_)) => return Err(make(PatternCause::Mixed)),
+    let found = match (less(healed, body)?, less(body, healed)?) {
+        (Some(space), None) => Ok((space, Op::Cut)),
+        (None, Some(material)) => Ok((material, Op::Join)),
+        (None, None) => Err(PatternCause::NoVolume),
+        (Some(_), Some(_)) => Err(PatternCause::Mixed),
     };
+    let (tool, op) = found.map_err(|cause| {
+        cx.scratch.note_unreported(work);
+        make(cause)
+    })?;
     Ok(FacesTool {
         tool,
         op,
         added: closing.added,
+        work,
     })
 }
 
-/// How many regions of `body` are solid (`true`) or closed cavities (`false`).
-fn regions(body: &Brep, solid: bool) -> usize {
-    body.regions()
-        .filter(|r| r.is_solid() == solid && !r.is_outside())
-        .count()
+/// Whether copies alone bound a closed cavity of the result `made` (`solid` false) or a piece of it
+/// (`solid` true): one with no face of the body the copies were cut from or joined to. Each is asked
+/// by where its faces come from, not by how many there are: a copy may open or cover one that was
+/// there before. A copy that opens into a cavity the body had is not sealed in by itself.
+fn copies_alone(
+    made: &Done<NoItems>,
+    solid: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let from_body = |f: FaceId| {
+        made.changes
+            .faces
+            .origins(f)
+            .is_none_or(|from| from.iter().any(|o| o.part_of().is_some()))
+    };
+    for r in made.body.regions() {
+        if r.is_solid() != solid || r.is_outside() {
+            continue;
+        }
+        let mut alone = true;
+        for (f, _) in r.shells().flat_map(scx_brep::Shell::faces) {
+            stop.check().map_err(|_| BooleanError::Cancelled)?;
+            (budget.charge(1)).map_err(|e| BooleanError::Exhausted { limit: e.limit })?;
+            if from_body(f.id()) {
+                alone = false;
+                break;
+            }
+        }
+        if alone {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `body` with every instance of the pattern cut or joined in one n-ary Boolean, then the
 /// contract (module docs for the set rules). The input is unchanged.
 ///
 /// The report's `skipped` names each cut instance proved clear of the body
-/// ([`Skip::Clear`]); its work is the Boolean's.
+/// ([`Skip::Clear`]); its work is the Boolean's, and for [`Seed::Faces`] that of finding what the
+/// faces stand for too.
 ///
 /// # Errors
 ///
@@ -932,12 +974,23 @@ pub fn pattern(
     if done.changes.is_empty() {
         return Err(fail(Stage::Boolean, PatternCause::Misses));
     }
-    if picked.is_some() {
+    let mut looked = 0;
+    if let Some((_, t)) = &picked {
         let (solid, cause) = match op {
             Op::Cut => (false, PatternCause::Buried),
             Op::Join => (true, PatternCause::Apart),
         };
-        if regions(&done.body, solid) > regions(body, solid) {
+        let mut budget = cx.budget();
+        let alone = copies_alone(&done, solid, &mut budget, cx.stop);
+        looked = t.work.saturating_add(budget.used());
+        let refused = match alone {
+            Ok(false) => None,
+            Ok(true) => Some(cause),
+            Err(e) => Some(PatternCause::Boolean(e)),
+        };
+        if let Some(cause) = refused {
+            let spent = looked.saturating_add(done.report.work);
+            cx.scratch.note_unreported(spent);
             return Err(fail(Stage::Boolean, cause));
         }
     }
@@ -958,7 +1011,8 @@ pub fn pattern(
             kind: WarningKind::TakenToClose { by },
         }));
     }
-    let report = Report::new(warnings, skipped, report.raised, report.work);
+    let work = report.work.saturating_add(looked);
+    let report = Report::new(warnings, skipped, report.raised, work);
     let contacts = crate::exit::contacts_of(&result);
     exit_since(
         Feature::Pattern,
