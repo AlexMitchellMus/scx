@@ -8,9 +8,12 @@ use super::*;
 use core::f64::consts::PI;
 use scx_boolean::{BooleanOp, Tool, boolean};
 use scx_make::Turn;
+use scx_num::cert::{Basis, Recorded};
 use scx_num::frame::Sense;
+use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_planar::{Region, Segment};
+use std::sync::Arc;
 
 /// A wall of radius `foot` at `z = 0` that loses `slope` a height, up to `rim`, with a ball of
 /// radius `ball` on it.
@@ -513,4 +516,72 @@ fn a_dome_higher_than_half_a_ball_keeps_the_circle_under_its_middle() {
             );
         }
     }
+}
+
+/// Review 1411E: the rim's vertex records that it is known to 1e-6 and nothing is moved. That says nothing
+/// of how far apart the two circles are: the grown dome keeps the circle it has without the record. By hand
+/// as above, on both walls, the wall's seam ending at the rim or, `down`, starting there.
+fn recorded_rim(down: bool) {
+    let mut px = PlainCx::new();
+    let doc = Document::default();
+    let cx = &mut px.cx(&doc);
+    for (under, upper) in [
+        (0.0, true),
+        (4e-6, true),
+        (5e-6, false),
+        (6e-6, false),
+        (10e-6, false),
+        (20e-6, false),
+    ] {
+        for net in [false, true] {
+            let (plain, centre, r) = domed((5.0, under), down, net, cx);
+            let mut draft = plain.edit();
+            let on_rim = plain
+                .vertices()
+                .filter(|v| (v.point().z.abs() - 15.0).abs() < 1e-9);
+            let mut count = 0;
+            for v in on_rim {
+                draft.vertex_mut(v.id()).unwrap().accuracy = Some(Arc::new(Recorded {
+                    acc: Accuracy::new(mm(1e-6)).unwrap(),
+                    basis: Basis::Measured,
+                }));
+                count += 1;
+            }
+            assert_eq!(count, 1);
+            let known = draft.finish(cx.doc).map_err(|u| u.cause).unwrap().0;
+            let half = ((r + 1.0) * (r + 1.0) - 25.0).sqrt();
+            let want = centre + if upper { half } else { -half };
+            for b in [&plain, &known] {
+                let pick = [(ball(b), mm(1.0))];
+                let join = scx_offset::Join::Extend;
+                let grown = scx_offset::offset_faces(b, &pick, join, cx).unwrap().body;
+                let mut bodies = vec![grown];
+                if net {
+                    let moved = scx_local::move_faces(b, &[ball(b)], Motion::Offset(mm(1.0)), cx);
+                    bodies.push(moved.unwrap().body);
+                }
+                for b in &bodies {
+                    let ends = rim(b);
+                    assert!(!ends.is_empty());
+                    for z in ends {
+                        assert!(
+                            (z.abs() - want).abs() < 1e-5,
+                            "{under}, {net}: {z}, not {want}"
+                        );
+                    }
+                    valid(b, cx);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_recorded_rim_at_the_end_of_its_wall_keeps_its_circle() {
+    recorded_rim(false);
+}
+
+#[test]
+fn a_recorded_rim_at_the_start_of_its_wall_keeps_its_circle() {
+    recorded_rim(true);
 }
