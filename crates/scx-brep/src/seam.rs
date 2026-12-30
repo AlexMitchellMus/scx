@@ -51,6 +51,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::fmt;
+use std::collections::BTreeSet;
 
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -2968,8 +2969,8 @@ fn nurbs_rim_moved(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Kept {
-    /// The face's split seam was carried whole past its loops ([`Turned::carried_whole`]),
-    /// and nothing crosses it at its input place.
+    /// The face's split seam was carried whole past its loops ([`Turned::carried_whole`]), and
+    /// the face no longer has it on both sides.
     CarriedWhole,
     /// Where the face's edges cross the input seam is not decided ([`SeamError::Undecided`]).
     Undecided {
@@ -3018,6 +3019,12 @@ enum Plan {
     Across(across::Across),
 }
 
+/// Whether the face of `record` has the edge `id` on both its sides, as it has a seam.
+fn twice(record: &FaceRecord, id: EdgeId) -> bool {
+    let uses = record.loops.iter().flat_map(|l| &l.uses);
+    uses.filter(|u| u.edge == id).count() == 2
+}
+
 /// The put-back of `t`'s seam across the face's holes ([`across`]): its pieces the moved edges
 /// the face uses twice. `None` where nothing crosses it.
 ///
@@ -3027,20 +3034,11 @@ enum Plan {
 /// face then keeps the turned seam, which the turn put clear of its edges.
 fn across_of(draft: &Draft, t: &Turned, res: Resolution) -> Result<Option<across::Across>, Kept> {
     let f = draft.face(t.face).ok_or(Kept::Replaced)?;
-    let twice = |id: EdgeId| {
-        f.record()
-            .loops
-            .iter()
-            .flat_map(|l| &l.uses)
-            .filter(|u| u.edge == id)
-            .count()
-            == 2
-    };
     let skip: Vec<EdgeId> = t.edges.iter().map(|(id, _, _)| *id).collect();
     let seams: Vec<(EdgeId, EdgeShape)> = t
         .edges
         .iter()
-        .filter(|(id, _, _)| twice(*id))
+        .filter(|(id, _, _)| twice(f.record(), *id))
         .map(|(id, before, _)| (*id, before.clone()))
         .collect();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -3056,8 +3054,14 @@ fn across_of(draft: &Draft, t: &Turned, res: Resolution) -> Result<Option<across
     }
 }
 
-/// Whether `t`'s face can be turned back now, and how (see [`turn_back`]).
-fn plan_back(draft: &Draft, t: &Turned, res: Resolution) -> Result<Result<Plan, Kept>, SeamError> {
+/// Whether `t`'s face can be turned back now, and how (see [`turn_back`]); `past` where a hole that
+/// only touches the seam is to stay a loop of its own ([`turn_back_past`]).
+fn plan_back(
+    draft: &Draft,
+    t: &Turned,
+    past: bool,
+    res: Resolution,
+) -> Result<Result<Plan, Kept>, SeamError> {
     let zone = res.zone().mm();
     let Some(f) = draft.face(t.face) else {
         return Ok(Err(Kept::Replaced));
@@ -3076,8 +3080,14 @@ fn plan_back(draft: &Draft, t: &Turned, res: Resolution) -> Result<Result<Plan, 
         return Ok(Err(Kept::Moved));
     }
     if t.carried_whole {
-        let plan = across_of(draft, t, res);
-        return Ok(plan.and_then(|p| p.map(Plan::Across).ok_or(Kept::CarriedWhole)));
+        // (a seam the face no longer has on both sides has no place to go back to)
+        let whole = t.edges.iter().all(|(e, ..)| twice(f.record(), *e));
+        return Ok(across_of(draft, t, res).and_then(|p| match p {
+            Some(a) if past && a.touches_only() => Ok(Plan::Plain),
+            Some(a) => Ok(Plan::Across(a)),
+            None if whole => Ok(Plan::Plain),
+            None => Err(Kept::CarriedWhole),
+        }));
     }
     if let Some(back) = &t.spline {
         // A lifted end is read first: the join at the vertex it left moves the loop's uses.
@@ -3131,6 +3141,7 @@ fn plan_back(draft: &Draft, t: &Turned, res: Resolution) -> Result<Result<Plan, 
             // A hole the round left across the input ruling: cut it there, as the pin does.
             if t.lifted.is_none() {
                 match across_of(draft, t, res) {
+                    Ok(Some(a)) if past && a.touches_only() => return Ok(Ok(Plan::Plain)),
                     Ok(Some(a)) => return Ok(Ok(Plan::Across(a))),
                     Ok(None) => {}
                     Err(kept) => return Ok(Err(kept)),
@@ -3175,7 +3186,7 @@ fn plan_back(draft: &Draft, t: &Turned, res: Resolution) -> Result<Result<Plan, 
 /// A cylinder whose split seam was carried whole ([`Turned::carried_whole`]) gets its input
 /// ruling back across the holes it crosses, cut there again and each hole's loop merged into
 /// the seam's loop ([`across`]: the pin's `turn_seam` back, decided from certified crossings
-/// before anything is written); any other such face keeps the turned seam. A seam whose end moved off a feature ([`Turned::lifted`]) is carried back to the
+/// before anything is written), or back whole where none crosses it any more. A seam whose end moved off a feature ([`Turned::lifted`]) is carried back to the
 /// vertex it left and the rim's arc joined again where it landed, as the pin's `seams_back`
 /// turns every seam back to its input ruling and joins at the turned seam's ends; the
 /// features at the vertex it left do not block it, and a face where that vertex is gone, or
@@ -3192,12 +3203,27 @@ pub fn turn_back(
     turned: &[Turned],
     doc: &Document,
 ) -> Result<TurnedBack, SeamError> {
+    turn_back_past(draft, turned, &BTreeSet::new(), doc)
+}
+
+/// [`turn_back`], a hole that only touches the input seam of a face in `past` left a loop of its own,
+/// the seam running past it whole, where [`turn_back`] joins the two at the touch.
+///
+/// # Errors
+///
+/// As [`turn_back`].
+pub fn turn_back_past(
+    draft: &mut Draft,
+    turned: &[Turned],
+    past: &BTreeSet<FaceId>,
+    doc: &Document,
+) -> Result<TurnedBack, SeamError> {
     let mut out = TurnedBack::default();
     for t in turned {
         if t.by == 0.0 {
             continue;
         }
-        let plan = match plan_back(draft, t, doc.resolution())? {
+        let plan = match plan_back(draft, t, past.contains(&t.face), doc.resolution())? {
             Ok(plan) => plan,
             Err(kept) => {
                 out.kept.push((t.face, kept));

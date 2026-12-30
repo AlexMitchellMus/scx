@@ -42,7 +42,8 @@ fn unfinished(cause: FinishCause) -> OffsetError {
 
 /// The asked faces and their neighbours on procedural surfaces other than blends, put on
 /// their certified nets; `None` where there is none, or one whose net does not cover the face
-/// or is unproven (the join then refuses it by name).
+/// or is unproven (the join then refuses it by name). The walls across a neighbour that is a blend
+/// go on their nets with them where they can: the blend may be taken off and its walls run on.
 pub(crate) fn read(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -55,6 +56,18 @@ pub(crate) fn read(
         for u in face.uses() {
             near.extend(u.edge().fins().map(|f| f.face));
         }
+    }
+    let mut far = near.clone();
+    for face in near.iter().filter_map(|&f| body.face(f)) {
+        let blend = matches!(face.surface(), Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_)));
+        for u in face.uses().filter(|_| blend) {
+            far.extend(u.edge().fins().map(|f| f.face));
+        }
+    }
+    if far.len() > near.len()
+        && let Some(read) = on_nets(body, far, asks, cx)?
+    {
+        return Ok(Some(read));
     }
     on_nets(body, near, asks, cx)
 }

@@ -1,0 +1,208 @@
+// Written for solidcorex. Apache-2.0.
+//! Cells long beside the other surface's (issue 2829).
+//!
+//! A cell is a knot-span rectangle, so a net of many spans one way and one the other has cells a few
+//! hundredths of a millimetre by its whole width: a rolled round, a station every fraction of a
+//! degree and one rational arc across. The box of such an arc holds all that is inside its bend. Of a
+//! round and the round a wall inside it, 1.5 mm apart everywhere, each of the one's 2829 cells met
+//! every cell of the other at its station, 10 million pairs of which not one was near, and the
+//! search's units went to looking at each once.
+//!
+//! Where that many pairs meet, the cells of one side longer than those of the other are first cut in
+//! halves, as the search would cut them pair by pair ([`Candidates::halve`]), each cell once for all
+//! its pairs. Boxes of the halves are certified as the cells' are, so what is left out is proved
+//! apart, and what is left is searched on as before.
+//!
+//! [`Candidates::halve`]: super::Candidates::halve
+
+use scx_algo::box_tree::BoxTree;
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_surface::Surface;
+
+use super::{CellBox, box_tolerance, magnitude};
+use crate::error::SsiError;
+
+/// The most pairs of cells taken as they are: a sixteenth of what a check may spend on one pair of
+/// faces (a choice of method, not of proof).
+pub(super) const CROWD: usize = 1 << 20;
+
+/// How many times the longest of the other side's cells a cell may be long and stay whole.
+const LONG: f64 = 2.0;
+
+/// Each side's cells cut so (module docs), with the pairs of them whose boxes meet within `tol`;
+/// `None` where that does not leave fewer than `found`, or no cell is long beside the others.
+/// Charges a unit a half, and `stop` polled.
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] and [`SsiError::Stopped`].
+#[allow(clippy::type_complexity)]
+pub(super) fn cut(
+    surfaces: [&Surface; 2],
+    cells: [&[CellBox]; 2],
+    tol: f64,
+    found: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<([Vec<CellBox>; 2], Vec<(usize, usize)>)>, SsiError> {
+    let longest = |cs: &[CellBox]| cs.iter().map(|c| c.bbox.max_length()).fold(0.0, f64::max);
+    let [a, b] = cells;
+    let most = [LONG * longest(b), LONG * longest(a)];
+    let mut out = [Vec::new(), Vec::new()];
+    let mut any = false;
+    for (((s, cs), most), out) in surfaces.into_iter().zip(cells).zip(most).zip(&mut out) {
+        for c in cs {
+            // The parts still to be looked at, the next one last.
+            let mut left = vec![*c];
+            while let Some(p) = left.pop() {
+                // (never more cells than the pairs they are to save)
+                let room = out.len() + left.len() < found / 4;
+                match (room && p.bbox.max_length() > most).then(|| halves(s, p.uv)) {
+                    Some(Some([low, high])) => {
+                        budget.charge(2)?;
+                        stop.check()?;
+                        left.extend([high, low]);
+                        any = true;
+                    }
+                    _ => out.push(p),
+                }
+            }
+        }
+    }
+    if !any {
+        return Ok(None);
+    }
+    let reach = (out.iter().flatten()).fold(0.0_f64, |m, c| m.max(magnitude(&c.bbox)));
+    let tree = |cs: &[CellBox]| BoxTree::new(&cs.iter().map(|c| c.bbox).collect::<Vec<_>>());
+    let pairs = tree(&out[0]).pairs(&tree(&out[1]), box_tolerance(tol, reach));
+    Ok((pairs.len() < found).then_some((out, pairs)))
+}
+
+/// The two halves of `uv` on the side that leaves them the shorter boxes; `None` where neither side
+/// splits or a box cannot be enclosed.
+fn halves(s: &Surface, uv: Extent2d) -> Option<[CellBox; 2]> {
+    let (u, v) = (uv.x_interval(), uv.y_interval());
+    let half = |x0, y0, x1, y1| {
+        let uv = Extent2d::from_bounds(x0, y0, x1, y1)?;
+        Some(CellBox {
+            uv,
+            bbox: s.box_over(uv)?,
+            cell: None,
+        })
+    };
+    let across = |m: f64| (m > u.min() && m < u.max()).then_some(m);
+    let by_u = across(u.mid()).and_then(|m| {
+        Some([
+            half(u.min(), v.min(), m, v.max())?,
+            half(m, v.min(), u.max(), v.max())?,
+        ])
+    });
+    let along = |m: f64| (m > v.min() && m < v.max()).then_some(m);
+    let by_v = along(v.mid()).and_then(|m| {
+        Some([
+            half(u.min(), v.min(), u.max(), m)?,
+            half(u.min(), m, u.max(), v.max())?,
+        ])
+    });
+    let worst = |h: &[CellBox; 2]| {
+        let long = |b: &Extent3d| b.max_length();
+        long(&h[0].bbox).max(long(&h[1].bbox))
+    };
+    match (by_u, by_v) {
+        (Some(u), Some(v)) => Some(if worst(&v) < worst(&u) { v } else { u }),
+        (Some(h), None) | (None, Some(h)) => Some(h),
+        (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::f64::consts::FRAC_PI_4;
+
+    use scx_num::fmath::sin_cos;
+    use scx_num::units::{Accuracy, Length, Resolution};
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::super::Candidates;
+    use super::*;
+
+    /// How many spans a pipe has along it.
+    const SPANS: u32 = 2400;
+
+    /// The quarter of the pipe of radius `r` about the line x = `x`, z = 0, 40 long along y: `arcs`
+    /// arcs across and [`SPANS`] spans along, its stations askew to it as a round's are to an axis.
+    fn quarter(r: f64, x: f64, arcs: u32) -> (Surface, Extent2d) {
+        let half = FRAC_PI_4 / f64::from(arcs);
+        let (_, w) = sin_cos(half);
+        // on the pipe at every other one, the arc's middle point between
+        let section: Vec<_> = (0..=2 * arcs)
+            .map(|k| {
+                let (sin, cos) = sin_cos(half * f64::from(k));
+                let w = if k % 2 == 0 { 1.0 } else { w };
+                (r * cos / w, r * sin / w, w)
+            })
+            .collect();
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for k in 0..=SPANS {
+            let y = 40.0 * f64::from(k) / f64::from(SPANS);
+            for &(a, z, w) in &section {
+                points.push([x + a, y + a, z]);
+                weights.push(w);
+            }
+        }
+        let mut along = vec![0.0];
+        along.extend((0..=SPANS).map(f64::from));
+        along.push(f64::from(SPANS));
+        let mut across = vec![0.0];
+        across.extend((0..=arcs).flat_map(|k| [f64::from(k); 2]));
+        across.push(f64::from(arcs));
+        let (rows, cols) = (SPANS as usize + 1, section.len());
+        let net = NurbsSurface::new(
+            KnotVector::new(1, along).unwrap(),
+            KnotVector::new(2, across).unwrap(),
+            Net::new(rows, cols, points).unwrap(),
+            Some(Net::new(rows, cols, weights).unwrap()),
+        );
+        let e = Extent2d::from_bounds(0.0, 0.0, f64::from(SPANS), f64::from(arcs)).unwrap();
+        (Surface::from(net.unwrap()), e)
+    }
+
+    /// The pairs of cells the proofs leave of two such pipes, and the units spent.
+    fn left(a: &(Surface, Extent2d), b: &(Surface, Extent2d)) -> (Vec<[Extent3d; 2]>, u64) {
+        let acc = [Accuracy::new(Length::from_mm(1e-9)).unwrap(); 2];
+        let res = Resolution::new(Length::from_mm(1e-9)).unwrap();
+        let mut budget = Budget::unlimited();
+        let found =
+            Candidates::new(&a.0, &a.1, &b.0, &b.1, acc, res, &mut budget, &Stop::new()).unwrap();
+        let boxes = found.pairs().iter().map(|p| [p.a.bbox, p.b.bbox]);
+        (boxes.collect(), budget.used())
+    }
+
+    /// Two pipes one inside the other, 1.5 apart: the boxes of their cells meet in millions of pairs. None is left, for less than a look at each of those.
+    #[test]
+    fn a_pipe_of_slivers_inside_another_is_apart_without_a_look_at_each_pair() {
+        let (pairs, used) = left(&quarter(8.2, 0.0, 1), &quarter(6.7, 0.0, 8));
+        assert!(pairs.is_empty(), "{}", pairs.len());
+        assert!(used < CROWD as u64 / 8, "{used}");
+    }
+
+    /// Two that cross along a line keep a pair at every place of it.
+    #[test]
+    fn two_pipes_of_slivers_keep_what_they_cross_in() {
+        // x^2 + z^2 = 8.2^2 and (x - 3)^2 + z^2 = 6.7^2
+        let x: f64 = (8.2 * 8.2 - 6.7 * 6.7 + 9.0) / 6.0;
+        let z = (8.2 * 8.2 - x * x).sqrt();
+        let (pairs, _) = left(&quarter(8.2, 0.0, 1), &quarter(6.7, 3.0, 8));
+        for k in 0..=100 {
+            // where both pipes are
+            let p = Point3::new(x, x + 0.3 * f64::from(k), z);
+            let holds = |b: &Extent3d| b.contains_point(p, 1e-9);
+            assert!(pairs.iter().any(|[a, b]| holds(a) && holds(b)), "{k}");
+        }
+    }
+}

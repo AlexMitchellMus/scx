@@ -290,6 +290,13 @@ pub(super) struct Across {
 }
 
 impl Across {
+    /// Whether no loop crosses the seam: each only touches it, away from the vertices between its
+    /// pieces.
+    pub(super) fn touches_only(&self) -> bool {
+        let touch = |c: &Cut| matches!(c.turn, Turn::Touch { .. }) && c.end.is_none();
+        self.pieces.iter().flat_map(|p| &p.cuts).all(touch) && self.gone.is_empty()
+    }
+
     /// These cuts without the `j`th stretch of the `i`th piece, which goes as those in the holes do,
     /// and without the crossings at its ends: past each the piece is out of the face already, so the
     /// edge there is not split. At a touch the seam ends on the loop from its other side, as at a
