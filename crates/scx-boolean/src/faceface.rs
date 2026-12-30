@@ -1315,9 +1315,10 @@ fn stretch_between(
 ///
 /// So the edge decides, which is known better, but only where the crossing itself is proved to go with it: both
 /// ends of the piece are merged points on it, the piece is proved within the reach and `off` of the stretch between them,
-/// and all of the two walls' crossing in the tube about that stretch which holds the piece is one curve within the reach of
-/// the edge ([`follows_rim`]), the edge's own distance from its face taken off ([`off_own_face`]). That the edge lies near the other wall would not do: at a shallow crossing the walls
-/// cross far from an edge both all but hold.
+/// and the walls' crossing met on connected parts of the lines through the stretch, in the tube about it, is one
+/// curve within the reach of the edge, with which the piece goes ([`follows_rim`]), the edge's own distance from its
+/// face taken off ([`off_own_face`]). Of any other crossing in the tube nothing is said. That the edge lies near the
+/// other wall would not do: at a shallow crossing the walls cross far from an edge both all but hold.
 ///
 /// Only where a sample of the piece does stand past the reach: a piece within it was kept for another reason
 /// ([`judge`]: walls that cross there), which stands. And never a seam, which is no rim: a section beside one that
