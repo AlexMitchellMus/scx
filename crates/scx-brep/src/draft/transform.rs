@@ -122,6 +122,7 @@ use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::{Frame2, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::{Affine, square_and_even, square_range};
@@ -629,9 +630,26 @@ fn on_surfaces(rec: Arc<Recorded>) -> Arc<Recorded> {
     }
 }
 
-/// The sign of the linear part's determinant, for a map proved regular.
+/// Whether the linear part's determinant is negative, for a map proved regular.
+///
+/// The products of its entries leave the range of `f64` where the entries do not: at a scale below
+/// about 1e-108 all are 0, and above about 1e103 the difference of two can be of infinities, no
+/// number at all (#1460). So the image of each axis is first scaled by the power of two that takes
+/// its largest entry to 1 or more and below 2: exact but for entries far below that one, and no
+/// change of the sign.
+///
+/// The products are then no smaller than those of [`Affine::is_regular`], which scales all three
+/// images by one power of two, and round by no more than it allows for. So where the sign could
+/// be lost still, one row of the map so far above the others that the products vanish or the
+/// images nearly in one plane, the map isn't proved regular and never comes here.
 fn mirrors(a: &Affine) -> bool {
-    let (x, y, z): (Vec3, Vec3, Vec3) = (a.x_axis(), a.y_axis(), a.z_axis());
+    let [x, y, z] = [a.x_axis(), a.y_axis(), a.z_axis()].map(|v| {
+        let largest = v.to_array().iter().fold(0.0_f64, |m, c| m.max(c.abs()));
+        // The exponent as stored, up to 2046. A subnormal's is 0: it is taken to 2^-51 or more.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // 11 bits
+        let stored = (largest.to_bits() >> 52) as i32;
+        v * fmath::powi(2.0, 1023 - stored)
+    });
     x.dot(y.cross(z)) < 0.0
 }
 
@@ -2572,5 +2590,109 @@ mod tests {
                 r.lin
             );
         }
+    }
+
+    /// Whether a map turns a body inside out is told at every size (#1460): diag(-k, k, k) does,
+    /// diag(k, k, k) doesn't, nor with both turned off the axes.
+    #[test]
+    fn a_mirror_is_one_at_any_size() {
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74)
+            .unwrap_or(Affine::IDENTITY);
+        assert_ne!(turn, Affine::IDENTITY);
+        let map = |x: f64, k: f64| {
+            Affine::from_axes(
+                Vec3::new(x, 0.0, 0.0),
+                Vec3::new(0.0, k, 0.0),
+                Vec3::new(0.0, 0.0, k),
+                Point3::ORIGIN,
+            )
+        };
+        let mut wrong = Vec::new();
+        for e in -150..=150 {
+            let k = fmath::powi(10.0, e);
+            for (what, x) in [("mirror", -k), ("scale", k)] {
+                let a = map(x, k);
+                for (how, a) in [("", a), (" turned", turn * a)] {
+                    if mirrors(&a) != (x < 0.0) {
+                        wrong.push(format!("{what}{how} 1e{e}"));
+                    }
+                }
+            }
+            // two that lean, of determinant -3 and 3 times the size's cube
+            for (x, y, want) in [
+                ([1.0, 2.0], [2.0, 1.0], true),
+                ([2.0, 1.0], [1.0, 2.0], false),
+            ] {
+                let [x, y] = [x, y].map(|[a, b]| Vec3::new(a, b, 0.0) * k);
+                let a = Affine::from_axes(x, y, Vec3::Z * k, Point3::ORIGIN);
+                for (how, a) in [("", a), (" turned", turn * a)] {
+                    if mirrors(&a) != want {
+                        wrong.push(format!("leaning, {want}{how} 1e{e}"));
+                    }
+                }
+            }
+        }
+        // each axis at a size of its own, the axes' images square to each other
+        let sizes = [1e-150, 1e-75, 1.0, 1e75, 1e150];
+        for x in sizes {
+            for y in sizes {
+                for z in sizes {
+                    for sign in [-1.0, 1.0] {
+                        let [p, q, r] = [turn.x_axis(), turn.y_axis(), turn.z_axis()];
+                        let even = Affine::from_axes(
+                            Vec3::X * (sign * x),
+                            Vec3::Y * y,
+                            Vec3::Z * z,
+                            Point3::ORIGIN,
+                        );
+                        let turned =
+                            Affine::from_axes(p * (sign * x), q * y, r * z, Point3::ORIGIN);
+                        for (how, a) in [("", even), (" turned", turned)] {
+                            if mirrors(&a) != (sign < 0.0) {
+                                wrong.push(format!("{sign} {x:e} {y:e} {z:e}{how}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+    }
+
+    /// Scales that differ after a turn: every image has its large entry in one row, and the
+    /// products vanish where the other two rows are small enough. Each such map is refused as not
+    /// proved regular before a mirror is asked for, and of those that pass each is told right.
+    #[test]
+    fn a_mirror_that_stretches_after_a_turn_is_told_or_refused() {
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(0.3, -0.5, 0.8), 0.74)
+            .unwrap_or(Affine::IDENTITY);
+        assert_ne!(turn, Affine::IDENTITY);
+        let after = |[x, y, z]: [f64; 3]| {
+            Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z * z, Point3::ORIGIN) * turn
+        };
+        assert!(!after([-1e150, 1e-150, 1e-150]).is_regular(0.0).is_yes());
+        let (mut told, mut refused) = (0, 0);
+        for i in 0..=165 {
+            for j in 0..=165 {
+                // the small rows down to 1e-330 of the large one
+                let small = [i, j].map(|e| fmath::powi(10.0, 150 - 2 * e));
+                for large in 0..3 {
+                    for sign in [-1.0, 1.0] {
+                        let mut rows = [0.0; 3];
+                        rows[(large + 1) % 3] = small[1];
+                        rows[(large + 2) % 3] = small[0];
+                        rows[large] = sign * 1e150;
+                        let a = after(rows);
+                        if a.is_regular(0.0).is_yes() {
+                            told += 1;
+                            assert_eq!(mirrors(&a), sign < 0.0, "{rows:?}");
+                        } else {
+                            refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(told > 50_000 && refused > 50_000, "{told} {refused}");
     }
 }
