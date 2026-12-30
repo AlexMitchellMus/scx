@@ -214,6 +214,12 @@ pub(super) struct Notch {
 }
 
 impl Notch {
+    /// The plane the pick ends at: a point, the unit normal on past the pick, and how near is near.
+    pub(super) fn until(&self) -> Option<(Point3, Vec3, f64)> {
+        let (on, normal) = self.end;
+        Some((on, normal.normalized()?.into(), self.near))
+    }
+
     /// The new faces of `cut`, the filled part less the notch, off the end's plane: a blend
     /// that comes to one is not the undrilled edge's.
     pub(super) fn others(&self, new: &[FaceId], cut: &Brep) -> Vec<FaceId> {

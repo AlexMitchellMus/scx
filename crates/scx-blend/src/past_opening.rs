@@ -74,6 +74,7 @@ use crate::round_into_wall::{Pick, carried};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size};
 
 pub(crate) mod lone_piece;
+mod own_ends;
 pub(crate) mod past_bevel;
 pub(crate) mod past_face;
 pub(crate) mod past_side;
@@ -4149,23 +4150,38 @@ fn built(
     // the made faces as they are after the cuts (and the heal), each named by the asked edge it runs on
     // (a run-on edge by its ask's first edge)
     let ask_of = |e: EdgeId| asks.iter().position(|a| a.edges.contains(&e)).unwrap_or(0);
+    let pieces = own_ends::Pieces::of(body, picked, notches);
     let mut faces = Vec::new();
     for mf in made {
-        let original = picked
+        // the pieces an opening parts are one edge here, found by each of them
+        let on: Vec<EdgeId> = found_by
             .iter()
-            .copied()
-            .find(|&p| before.edges.kept(p).contains(&mf.edge))
-            .or_else(|| groups.get(mf.ask)?.edges.first().copied());
-        let Some(original) = original else {
-            continue;
-        };
+            .filter(|(e, _)| *e == mf.edge)
+            .map(|x| x.1)
+            .collect();
+        if on.len() > 1 {
+            let each = on.len().saturating_mul(on.len());
+            m.charge(u64::try_from(each).unwrap_or(u64::MAX), cx)?;
+        }
         for f in cuts.faces.kept(mf.face) {
-            if out.face(f).is_some() {
+            if out.face(f).is_none() {
+                continue;
+            }
+            let at = own_ends::corners(&out, f);
+            let beside = pieces.beside(&on, &at, body, cx);
+            let went = |p: &EdgeId| before.edges.kept(*p).contains(&mf.edge);
+            let original = picked
+                .iter()
+                .copied()
+                .find(|p| beside.contains(p))
+                .or_else(|| picked.iter().copied().find(went))
+                .or_else(|| groups.get(mf.ask)?.edges.first().copied());
+            if let Some(edge) = original {
                 faces.push(MadeFace {
                     face: f,
-                    edge: original,
+                    edge,
                     chain: mf.chain,
-                    ask: ask_of(original),
+                    ask: ask_of(edge),
                     blend: mf.blend.clone(),
                 });
             }
@@ -4175,7 +4191,9 @@ fn built(
         return Ok(None);
     }
     changes = changes.then(cuts, &out, |o| o);
-    let changes = own(changes, &faces);
+    let mut changes = own(changes, &faces);
+    let on: Vec<FaceId> = faces.iter().map(|f| f.face).collect();
+    pieces.give_back(&mut changes, &out, body, &on, m, cx)?;
     // the pin's round past an opening, tried after the blend's refusal (PF4577)
     if retry {
         for f in &faces {
