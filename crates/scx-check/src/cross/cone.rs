@@ -1158,6 +1158,9 @@ fn cap(n: &NurbsSurface<3>, idx: usize, base: X, axis: X, allowed: f64) -> Optio
 }
 
 #[cfg(test)]
+mod tests;
+
+#[cfg(test)]
 mod arrow_tests {
     use super::*;
     use scx_nurbs::KnotVector;
