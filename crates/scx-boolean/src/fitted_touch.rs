@@ -313,8 +313,8 @@ pub(crate) fn one_patch(
 /// As [`placed`], and the intersector's by `failed`; every search is on `budget`.
 // perf: per fitted edge and face whose boxes meet, the closed form of the face with each of the edge's
 // walls but for leaning cylinders; the edge is read against the face once more only where one of them
-// touches it. A touch found is held against the hit on either side of it, not against each. Not measured: many
-// fitted rims whose boxes overlap those of dense nets, where each pair is paid the product of the poles.
+// touches it. A touch found is held against the hit on either side of it, not against each. Beside a net a pair
+// is paid its poles, and the product of the profiles' only where both walls have one (PF12845).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 pub(crate) fn missed(
     (ops, side, touched): (Operands<'_>, Side, &Touched),
@@ -487,7 +487,10 @@ fn touches_of(
     let (Some(ae), Some(be)) = (a.uv_box(), b.uv_box()) else {
         return Ok(Vec::new());
     };
-    pay(price([a.surface(), b.surface()]), budget, stop)?;
+    let (sa, sb) = (a.surface(), b.surface());
+    pay(price([sa, sb]), budget, stop)?;
+    let crossed = analytic::profile_pairs(sa, sb, ops.a.resolution());
+    pay(crossed, budget, stop)?;
     pay(records([mine, theirs]), budget, stop)?;
     let [pa, pb] = pair_accuracy(ops, faces, budget, stop)?;
     let met = ops.closed_form(
@@ -575,11 +578,11 @@ fn level(
     Ok(m.as_vec().dot(n.as_vec()).abs() >= LEVEL)
 }
 
-/// What the closed form of two walls is paid: a unit, one a pole of a wall stored as a net, and for two
-/// nets one a pair of poles, as their profiles are crossed piece by piece.
+/// What reading two walls for their closed form is paid: a unit, and one a pole of each stored as a net.
+/// Where their profiles are crossed piece by piece, [`analytic::profile_pairs`] is paid beside it.
 fn price(walls: [&Surface; 2]) -> u64 {
     let [a, b] = walls.map(|s| s.net().map_or(0, |n| n.points().points().len() as u64));
-    (1 + a).saturating_mul(1 + b)
+    1 + a + b
 }
 
 /// What [`pair_accuracy`] reads of two faces: each wide vertex of one beside each wide edge of the
