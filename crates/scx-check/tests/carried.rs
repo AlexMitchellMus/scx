@@ -8,12 +8,21 @@
 use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document, Edge, EdgeId, Vertex, VertexId};
+use scx_brep::{
+    Brep, Document, Draft, Edge, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
+    LoopRecord, RegionId, ShellRecord, UseGeom, Vertex, VertexId, VertexRecord,
+};
 use scx_check::{Finding, Findings, Scope, check, check_edit, check_feature, check_since};
+use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::cert::{Basis, Recorded};
-use scx_num::frame::Frame;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath::hypot;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Vec2;
 use scx_num::vector3d::Vec3;
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::block;
 
 fn recorded(mm: f64) -> Arc<Recorded> {
@@ -134,4 +143,175 @@ fn a_moved_edge_or_corner_is_the_step_s() {
     let found = step(&now, &was);
     assert_eq!(named(&found.list), (vec![edge], vec![corner]));
     assert!(found.carried.is_empty());
+}
+
+/// `over` with its start moved in by `by[0]` and its end by `by[1]`.
+fn within(over: &Extent1d, by: [f64; 2]) -> Extent1d {
+    Extent1d::new(over.min() + by[0], over.max() - by[1]).unwrap()
+}
+
+/// `body` with the edge `id` and its two trims ending `by` short of its vertices, which stay, and recorded as
+/// `mm` by `basis`; and its two ends' vertices recorded as `ends`, 0 for no record.
+fn short(body: &Brep, id: EdgeId, by: [f64; 2], (mm, basis): (f64, Basis), ends: [f64; 2]) -> Brep {
+    let edge = body.edge(id).unwrap();
+    let EdgeShape::Curve { interval: all, .. } = edge.shape() else {
+        panic!("a side of the block is a line");
+    };
+    // the line runs evenly: from a length to a stretch of its parameter
+    let length = edge.start().point().distance(edge.end().point());
+    let by = by.map(|mm| mm * (all.max() - all.min()) / length);
+    let mut d = body.edit();
+    let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    for f in faces {
+        for l in &mut d.face_mut(f).unwrap().loops {
+            for u in l.uses.iter_mut().filter(|u| u.edge == id) {
+                if let UseGeom::Pcurve { interval, .. } = &mut u.geom {
+                    *interval = within(interval, by);
+                }
+            }
+        }
+    }
+    let e = d.edge_mut(id).unwrap();
+    if let EdgeShape::Curve { interval, .. } = &mut e.shape {
+        *interval = within(interval, by);
+    }
+    let acc = Accuracy::new(Length::from_mm(mm)).unwrap();
+    e.accuracy = Some(Arc::new(Recorded { acc, basis }));
+    for (v, mm) in edge.ends().into_iter().zip(ends) {
+        d.vertex_mut(v).unwrap().accuracy = (mm > 0.0).then(|| recorded(mm));
+    }
+    d.finish(&Document::default()).unwrap().0
+}
+
+fn loose(list: &[Finding], id: EdgeId) -> usize {
+    (list.iter())
+        .filter(|f| matches!(f, Finding::LooseEdge { edge, .. } if *edge == id))
+        .count()
+}
+
+/// An edge that ends 0.0004 mm short of its vertex, at either end, was no fault while an importer stated its
+/// record or while the vertex's record reached over the gap. Once the step takes that away the fault is new.
+#[test]
+fn an_end_that_was_bridged_otherwise_before_is_a_new_loose_edge() {
+    let whole = plain();
+    let id = whole.edges().next().unwrap().id();
+    for by in [[4e-4, 0.0], [0.0, 4e-4]] {
+        let bare = |basis| short(&whole, id, by, (1e-3, basis), [0.0; 2]);
+        let held = by.map(|b| if b > 0.0 { 5e-4 } else { 0.0 });
+        let reached = short(&whole, id, by, (1e-3, Basis::Measured), held);
+        let now = bare(Basis::Measured);
+        for was in [bare(Basis::Stated), reached] {
+            assert_eq!(loose(&step(&was, &whole).list, id), 0);
+            let found = step(&now, &was);
+            assert_eq!((loose(&found.list, id), found.carried.len()), (1, 0));
+        }
+        // the same fault before is an old one
+        let found = step(&now, &now.clone());
+        assert_eq!((found.list.len(), loose(&found.carried, id)), (0, 1));
+        // the other end's fault does not answer for it
+        let both = short(&whole, id, [4e-4; 2], (1e-3, Basis::Measured), [0.0; 2]);
+        let other = by.map(|b| if b > 0.0 { 5e-4 } else { 0.0 });
+        let one = short(&whole, id, [4e-4; 2], (1e-3, Basis::Measured), other);
+        assert_eq!(loose(&step(&one, &whole).list, id), 1);
+        let found = step(&both, &one);
+        assert_eq!((loose(&found.list, id), found.carried.len()), (1, 0));
+    }
+}
+
+/// A wide edge cut 0.004 mm short of a vertex: a record of 0.005 there that the step wrote does not
+/// excuse it, one the body had does.
+#[test]
+fn a_corner_s_record_counts_only_where_the_body_had_it() {
+    let whole = plain();
+    let id = whole.edges().next().unwrap().id();
+    let wide = (0.015, Basis::Stated);
+    let cut = short(&whole, id, [0.0, 0.004], wide, [0.0, 0.005]);
+    let of = |l: &[Finding]| {
+        (l.iter())
+            .filter(|f| matches!(f, Finding::WideEdge { .. }))
+            .count()
+    };
+    for (had, own, carried) in [(0.0, 1, 0), (0.002, 1, 0), (0.005, 0, 1)] {
+        let was = short(&whole, id, [0.0; 2], wide, [0.0, had]);
+        let found = step(&cut, &was);
+        assert_eq!(
+            (of(&found.list), of(&found.carried)),
+            (own, carried),
+            "{had}"
+        );
+    }
+}
+
+/// A flat sheet between a stretch of a quarter ellipse, written as a rational curve, and its chord. The ellipse
+/// is 100 by 0.0225 mm, so its radius at the parameter 0 is half the resolution.
+fn sliver(over: [f64; 2]) -> Brep {
+    let (a, b): (f64, f64) = (100.0, 0.0225);
+    let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+    let weights = Some(vec![1., core::f64::consts::FRAC_1_SQRT_2, 1.]);
+    let flat = vec![[a, 0.], [a, b], [0., b]];
+    let space = flat.iter().map(|p| [p[0], p[1], 0.0]).collect();
+    let space = NurbsCurve::new(knots.clone(), space, weights.clone()).unwrap();
+    let flat = NurbsCurve::new(knots, flat, weights).unwrap();
+    let over = Extent1d::new(over[0], over[1]).unwrap();
+    let (space, flat) = (Curve::Nurbs(Arc::new(space)), Curve2::Nurbs(Arc::new(flat)));
+    let (p, q) = (flat.point(over.max()), flat.point(over.min()));
+    let v = Vec2::new(q.x - p.x, q.y - p.y);
+    let length = hypot(v.x, v.y);
+    let v = v * (1.0 / length);
+    let chord = Line::new(space.point(over.max()), Vec3::new(v.x, v.y, 0.0)).unwrap();
+    let back = Extent1d::new(0.0, length).unwrap();
+    let sides = [
+        (space, flat, over),
+        (
+            Curve::Line(chord),
+            Curve2::Line(Line2::new(p, v).unwrap()),
+            back,
+        ),
+    ];
+    let mut d = Draft::new();
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let ends = [0, 1].map(|i: usize| {
+        let (c, _, over) = &sides[i];
+        d.add_vertex(VertexRecord::new(c.point(over.min())))
+            .unwrap()
+    });
+    let uses = sides
+        .into_iter()
+        .enumerate()
+        .map(|(i, (curve, flat, interval))| {
+            let shape = EdgeShape::Curve { curve, interval };
+            let e = d
+                .add_edge(EdgeGeom::new(shape, [ends[i], ends[1 - i]]))
+                .unwrap();
+            let geom = UseGeom::Pcurve {
+                curve: flat,
+                interval,
+            };
+            EdgeUse::new(e, Sense::Forward, geom)
+        });
+    let loops = vec![LoopRecord::new(uses.collect())];
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    d.add_face(FaceRecord::new(plane, [shell, shell], loops))
+        .unwrap();
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// A curve that turns too tightly outside the stretch the body used had no fault there, though the place lies in
+/// the same span: a step that takes the edge on over it makes one. One that trims the edge elsewhere does not.
+#[test]
+fn a_tight_place_the_body_did_not_use_is_the_step_s() {
+    let shapes = |l: &[Finding]| {
+        (l.iter())
+            .filter(|f| matches!(f, Finding::CurveShape { .. }))
+            .count()
+    };
+    let [clear, all, less] = [[0.2, 0.9], [0.0, 0.9], [0.0, 0.8]].map(sliver);
+    assert_eq!(shapes(&step(&clear, &clear).list), 0);
+    let found = step(&all, &clear);
+    assert_eq!((shapes(&found.list), shapes(&found.carried)), (1, 0));
+    let found = step(&less, &all);
+    assert_eq!((shapes(&found.list), shapes(&found.carried)), (0, 1));
 }

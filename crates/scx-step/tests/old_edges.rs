@@ -31,6 +31,7 @@ use scx_planar::{Region, Segment};
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{ReadOptions, import};
 use scx_surface::blend::Section;
+use scx_surface::{Cylinder, Surface};
 use scx_testkit::bodies::made::block;
 
 mod prisms;
@@ -437,5 +438,43 @@ fn a_hole_in_a_wall_with_two_breaks_a_hair_apart_builds_with_a_warning() {
                 found.carried
             );
         }
+    }
+}
+
+/// A thin rod cut lengthwise by a plane that leans 0.0004 off its axis: the section is an ellipse of 100 by 0.04 mm
+/// whose ends turn tighter than the resolution, which is no fault between that plane and that cylinder. Once a step
+/// has put another wall there the same ellipse on the same stretch is one, and new.
+#[test]
+fn a_tight_section_its_old_wall_cleared_is_a_new_fault() {
+    let rod = rod([0.0, 0.0, 0.0], 0.02, 140.0);
+    let (cos, sin) = turned(0.0004);
+    let along = Vec3::new(sin, 0.0, cos);
+    let out = Vec3::new(cos, 0.0, -sin);
+    let at = Point3::new(0.0, -1.0, 70.0) - along * 100.0;
+    let frame = Frame::new(at, along, out).unwrap();
+    let tool = block(&frame, [2.0, 2.0, 200.0].map(mm), &Document::default());
+    let shapes = |l: &[Finding]| {
+        (l.iter())
+            .filter(|f| matches!(f, Finding::CurveShape { .. }))
+            .count()
+    };
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let part = cut(proofs, &rod, &tool.as_ref().unwrap().body);
+        let alone = run(proofs, |cx| scx_check::check(&part, cx, Scope::Full)).unwrap();
+        assert_eq!(shapes(&alone.list), 0, "{:?}", alone.list);
+        let mut d = part.edit();
+        for f in part.faces() {
+            if let Surface::Cylinder(c) = f.surface() {
+                let wider = Cylinder::new(*c.frame(), mm(0.020_000_5), c.sense()).unwrap();
+                d.face_mut(f.id()).unwrap().surface = Surface::Cylinder(wider);
+            }
+        }
+        let now = d.finish(&Document::default()).unwrap().0;
+        let found = edit(proofs, &now, &part);
+        assert!(shapes(&found.list) > 0, "{:?}", found.list);
+        assert_eq!(shapes(&found.carried), 0);
+        // from a body that has the other wall already it is an old one
+        let found = edit(proofs, &now.clone(), &now);
+        assert!(shapes(&found.carried) > 0 && shapes(&found.list) == 0);
     }
 }
