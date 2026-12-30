@@ -249,6 +249,7 @@ impl Pieces {
             from.entry(f).or_default();
         }
         for (piece, origins) in &c.faces.created {
+            pay(1)?;
             for o in origins {
                 pay(1)?;
                 if let Origin::Face(f) = o
@@ -668,6 +669,7 @@ mod tests {
             .iter()
             .map(|(_, os)| os.iter().count())
             .sum();
-        assert_eq!(paid, asked().count() + named + c.faces.removed.len());
+        let entries = c.faces.created.len() + c.faces.removed.len();
+        assert_eq!(paid, asked().count() + named + entries);
     }
 }

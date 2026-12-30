@@ -461,6 +461,7 @@ impl<I: Tracked> EntityChanges<I> {
         pay: &mut Pay<'_, E>,
     ) -> Result<(), E> {
         for (_, origins) in &mut self.created {
+            pay(1)?;
             let mut mapped = Vec::new();
             for &o in origins.iter() {
                 pay(1)?;

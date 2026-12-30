@@ -1418,3 +1418,55 @@ fn composing_is_paid_for_by_every_origin_as_often_as_it_is_named() {
         assert!(used >= out, "{used} for {out}");
     }
 }
+
+/// Entries that add nothing to what comes out are paid for as they are passed: a second edit's replacements of
+/// the first's own creations, each on a payment of its own, a stop in the middle of them heard; and the first's
+/// merges into survivors the second removes.
+#[test]
+fn composing_is_paid_for_by_the_entries_it_skips() {
+    let (s, _) = edit_of(1);
+    let (body, _) = done(s.draft);
+    let id = |k: usize| FaceId::from_raw(u32::try_from(k).unwrap());
+    let n = 8192;
+    let mut first = Changes::default();
+    first.faces.created = (0..n)
+        .map(|k| (id(1000 + k), Origins::new(vec![Origin::Free])))
+        .collect();
+    let run = |skipped: usize, stop: Option<usize>| {
+        let mut next = Changes::default();
+        next.faces.replaced = (0..skipped)
+            .map(|k| (id(1000 + k), Touch::Boundary))
+            .collect();
+        paid_then([&first, &next], &body, usize::MAX, stop)
+    };
+    let (none, used, times) = run(0, None);
+    for skipped in [1, 6, n] {
+        let (got, more, calls) = run(skipped, None);
+        assert_eq!(got, none, "{skipped}");
+        assert_eq!((more - used, calls - times), (skipped, skipped));
+    }
+    // after them come the creations once more, an entry and an origin each, and little else
+    let (_, all, calls) = run(n, None);
+    let within = calls - 2 * n - n / 2;
+    let (got, spent, _) = run(n, Some(within));
+    assert_eq!(got, Err("stopped"));
+    assert!(
+        spent < all - 2 * n && spent > all - 3 * n,
+        "{spent} of {all}"
+    );
+
+    let merges = |n: usize| {
+        let (mut first, mut next) = (Changes::default(), Changes::default());
+        first.faces.merged = (0..n)
+            .map(|k| Merge {
+                survivor: id(1000 + k),
+                absorbed: vec![id(20_000 + k)],
+                taken: Vec::new(),
+            })
+            .collect();
+        next.faces.removed = (0..n).map(|k| id(1000 + k)).collect();
+        price([&first, &next], &body)
+    };
+    // the merge three times, what it absorbed twice, the removal; both faces three times on their way out
+    assert_eq!(merges(300) - merges(100), 200 * 12);
+}

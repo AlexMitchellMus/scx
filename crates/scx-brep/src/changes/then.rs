@@ -159,7 +159,7 @@ impl First {
             pay: &mut Pay<'_, E>,
         ) -> Result<(), E> {
             for (id, o) in &k.created {
-                in_blocks(o.as_slice().len(), pay)?;
+                in_blocks(1 + o.as_slice().len(), pay)?;
                 made.insert((*id).into(), o.as_slice().to_vec());
             }
             for m in &k.merged {
@@ -253,6 +253,7 @@ fn fate_by<I: Tracked, E>(
         to.insert(r, None);
     }
     for m in &c.merged {
+        pay(1)?;
         for &a in &m.absorbed {
             pay(1)?;
             to.insert(a, Some(m.survivor));
@@ -317,12 +318,14 @@ fn compose<I: Tracked, E>(
         }
     }
     for m in &c1.merged {
+        pay(1)?;
         if let Some(z) = at2(m.survivor) {
             in_blocks(m.taken.len(), pay)?;
             extra.entry(z).or_default().extend(m.taken.iter().copied());
         }
     }
     for m in &c2.merged {
+        pay(1)?;
         let to = extra.entry(m.survivor).or_default();
         for &o in &m.taken {
             to.extend(resolve(o, pay)?);
@@ -377,12 +380,14 @@ fn compose<I: Tracked, E>(
         }
     }
     let mut touched: BTreeMap<I, Touch> = BTreeMap::new();
-    for (x, t) in c1.replaced.into_iter().chain(
-        c2.replaced
-            .into_iter()
-            .filter(|(x, _)| !made1.contains_key(x)),
-    ) {
+    let both = (c1.replaced.into_iter().map(|r| (r, false)))
+        .chain(c2.replaced.into_iter().map(|r| (r, true)));
+    for ((x, t), second) in both {
         pay(1)?;
+        // the first edit's own creations are replaced within them
+        if second && made1.contains_key(&x) {
+            continue;
+        }
         if at(x) == Some(x) {
             let was = touched.entry(x).or_insert(t);
             *was = (*was).max(t);
@@ -453,6 +458,7 @@ fn splits<I: Tracked, E>(
         .map(|(id, o)| (*id, o.as_slice()))
         .chain(k.merged.iter().map(|m| (m.survivor, m.taken.as_slice())));
     for (id, o) in named {
+        pay(1)?;
         for f in o {
             pay(1)?;
             if let Some(f) = f.part_of().and_then(I::of)
