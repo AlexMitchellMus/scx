@@ -109,7 +109,7 @@ use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
 use scx_surface::{
     Aim, Closed, CurveSurfaceHit, GapError, PcurveError, Procedural, Short, Surface, SurfaceError,
-    curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
+    curve_curve_gap, curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
 };
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
@@ -2388,8 +2388,7 @@ fn plane_holds(
     }
     let outer = loops.remove(0);
     let read = gaps.bounds(face, (outer, loops), meter)?;
-    if matches!(read, Ok(()) | Err(PlanarError::Degenerate { .. })) && has_strip(face, res, meter)?
-    {
+    if matches!(read, Ok(()) | Err(PlanarError::Degenerate { .. })) && too_near(face, res, meter)? {
         return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
     }
     match read {
@@ -2414,51 +2413,95 @@ fn plane_holds(
     }
 }
 
-/// Whether two straight edges of one loop of `face` run along each other for longer than the resolution and
-/// stand no farther apart than it, as their own lines run in space. The check of a body reads the width of
-/// such a strip there, with no error for the places: one that is the resolution wide in the plane's own
-/// coordinates and a rounding less in space is a finding of its. Each edge beside the later ones of its loop
-/// is paid before they are gone through.
+/// Whether the check of a body would find two places of one loop of `face` nearer than the resolution: two
+/// straight edges that run along each other for longer than it, or the two ends of one straight edge. Such a
+/// face may be the resolution wide in the plane's own coordinates and a rounding less in space.
 ///
-/// perf: asked only of a face whose loops come within [`LOOP_BOX_PAD`] resolutions of themselves.
-fn has_strip(face: Face<'_>, res: Resolution, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
+/// It is told by the check's own means, so that neither says more than the other: the edges' lines by the
+/// certified gap ([`curve_curve_gap`]), not their vertices, which may be a rounding off them; the ends by the
+/// distance of the vertices, enclosed. What is not proved so near stands. Each edge beside the later ones of
+/// its loop is paid before they are gone through.
+///
+/// perf: asked only of a face whose loops come within [`LOOP_BOX_PAD`] resolutions of themselves; a gap is
+/// searched only for two edges that near by plain arithmetic.
+fn too_near(face: Face<'_>, res: Resolution, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
     let r = res.zone().mm();
+    // more than any rounding, for what is worth proving
+    let about = r * (1.0 + 1e-3);
     for lp in face.loops() {
-        // each as its own line runs, which is what the check reads: a vertex may be a rounding off it
-        let sides: Vec<[Point3; 2]> = (lp.uses())
-            .filter_map(|u| match u.edge().shape() {
-                EdgeShape::Curve {
-                    curve: curve @ Curve::Line(_),
-                    interval,
-                } => Some([interval.min(), interval.max()].map(|t| curve.point(t))),
-                _ => None,
-            })
-            .collect();
-        for (i, &[p, q]) in sides.iter().enumerate() {
+        let mut sides = Vec::new();
+        for u in lp.uses() {
+            let e = u.edge();
+            let EdgeShape::Curve {
+                curve: curve @ Curve::Line(_),
+                interval,
+            } = e.shape()
+            else {
+                continue;
+            };
+            let [p, q] = [e.start().point(), e.end().point()];
+            let d = |a: f64, b: f64| Ivl::from(a) - Ivl::from(b);
+            if p.distance(q) <= about
+                && Vec3::new(d(p.x, q.x), d(p.y, q.y), d(p.z, q.z)).norm().hi <= r
+            {
+                return Ok(true);
+            }
+            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+            sides.push((curve, interval, ends));
+        }
+        for (i, a) in sides.iter().enumerate() {
             let rest = sides.get(i + 1..).unwrap_or_default();
             meter.pay(1 + u64::try_from(rest.len() / 64).unwrap_or(u64::MAX))?;
-            let long = p.distance(q);
-            if long <= r {
-                continue;
-            }
-            let u = (q - p) * (1.0 / long);
-            // how far along the side a place is, and how far it stands off
-            let read = |x: Point3| {
-                let at = (x - p).dot(u);
-                (at, (x - p) - u * at)
-            };
-            let beside = rest.iter().any(|&[x, y]| {
-                let [(s, a), (t, b)] = [read(x), read(y)];
-                let (lo, hi) = (s.min(t).max(0.0), s.max(t).min(long));
-                let off = |at: f64| (a + (b - a) * ((at - s) / (t - s))).length();
-                hi - lo > r && off(lo) <= r && off(hi) <= r
-            });
-            if beside {
-                return Ok(true);
+            for b in rest {
+                for (on, other) in [(a, b), (b, a)] {
+                    let Some(run) = run_beside(on.2, other.2, about, r) else {
+                        continue;
+                    };
+                    let (from, long) = (on.1.min(), on.1.max() - on.1.min());
+                    let [lo, hi] = run.map(|x| from + long * x);
+                    let Some(over) = Extent1d::new(lo, hi) else {
+                        continue;
+                    };
+                    let aim = Aim::Decide {
+                        allowance: r,
+                        width: 1e-3 * r,
+                    };
+                    let gap = |budget: &mut Budget, stop: &Stop| {
+                        Ok(curve_curve_gap(
+                            on.0, &over, other.0, other.1, aim, budget, stop,
+                        ))
+                    };
+                    match meter.walk(gap)? {
+                        Ok(gap) if gap.exceeds(r) == Some(false) => return Ok(true),
+                        Err(GapError::Undecided {
+                            why: Short::Stopped,
+                            ..
+                        }) => return Err(LocalError::Stopped),
+                        _ => {}
+                    }
+                }
             }
         }
     }
     Ok(false)
+}
+
+/// The part of the straight side `on`, as fractions of it, beside which the side `other` runs no farther off
+/// than `off`, where that is longer than `r`; by plain arithmetic.
+fn run_beside([p, q]: [Point3; 2], other: [Point3; 2], off: f64, r: f64) -> Option<[f64; 2]> {
+    let long = p.distance(q);
+    if long <= r {
+        return None;
+    }
+    let u = (q - p) * (1.0 / long);
+    // how far along the side a place is, and how far it stands off
+    let [(s, a), (t, b)] = other.map(|x| {
+        let at = (x - p).dot(u);
+        (at, (x - p) - u * at)
+    });
+    let (lo, hi) = (s.min(t).max(0.0), s.max(t).min(long));
+    let stands = |at: f64| (a + (b - a) * ((at - s) / (t - s))).length();
+    (hi - lo > r && stands(lo) <= off && stands(hi) <= off).then(|| [lo / long, hi / long])
 }
 
 /// Whether `made` is a plane face proved to have lost its outer loop: its loops wind the wrong
