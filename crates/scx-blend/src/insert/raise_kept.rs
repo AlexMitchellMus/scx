@@ -229,5 +229,6 @@ fn a_raise_outlives_the_cut_of_a_seam_elsewhere() {
         kind: WarningKind::AccuracyRaised,
     };
     assert!(out.report.warnings.contains(&told));
-    assert_eq!(out.report.work, work + 15);
+    // and what the cut of the seams charged
+    assert_eq!(out.report.work, work + cx.scratch.charged() - began);
 }
