@@ -39,7 +39,8 @@ const LONG: f64 = 2.0;
 /// Each side's cells cut so (module docs), with the pairs of them whose boxes meet within `tol`;
 /// `None` where no cell is long beside the others, or where pairing the parts takes more than
 /// half of `found` steps, a pair a step at least: so no more than that are left. Charges a unit a cell, a
-/// unit a half and a unit a step of the pairing, each before it is made, and `stop` is polled at each.
+/// unit a half and a unit a step of the pairing, each before it is made. `stop` is polled at each attempt to cut
+/// and each pair, not while a tree is built or the list is sorted.
 ///
 /// # Errors
 ///
