@@ -2221,7 +2221,6 @@ fn selected(
         recorded.push((faces, Place::Pieces(goes)));
         lump_volume(ops, faces, areas, depth).note(&mut m.draft, how, areas.iter().sum());
     }
-    slit::refuse_pinched(ops, &m, &kept, budget, stop)?;
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
             .into_iter()
@@ -2455,6 +2454,8 @@ fn selected(
             .collect();
         cells::shells(&mut m, &solid, doc, budget, stop)?;
     } else {
+        // PF12231: after the wafers, lenses and crumbs, which close most strips this thin.
+        slit::refuse_pinched(ops, &m, &kept, budget, stop)?;
         shells(ops, &mut m, &kept, &absorbed, doc, budget, stop)?;
     }
     // The result's faces from an operand face with no contact stage 4 found (CO8's guard

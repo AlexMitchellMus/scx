@@ -7,6 +7,9 @@
 //! plane face it lies along), both faces go on past the line on either side: the result touches
 //! itself in the middle of a gap that is nothing, and between that line and the next one the two
 //! faces are one surface to the resolution. That is no body of this resolution, and is refused.
+//!
+//! Asked of the draft the shells are made from: a strip that the steps before them close (a wafer, a
+//! lens, a crumb) is no slit of the result.
 
 use std::collections::BTreeMap;
 
@@ -31,7 +34,7 @@ use crate::imprint::Imprint;
 /// # Errors
 ///
 /// [`BooleanRefusal::ThinnerThanResolution`] naming the two faces.
-// perf: one pass over the kept faces' uses; a foot on the wall for each corner of a piece at an edge
+// perf: one pass over the kept faces' uses, not charged; a foot on the wall for each corner of a piece at an edge
 // with two kept pieces of each operand, and the wall's height over it.
 pub(super) fn refuse_pinched(
     ops: Operands<'_>,
@@ -47,7 +50,6 @@ pub(super) fn refuse_pinched(
             continue;
         };
         for u in face.uses() {
-            step(budget, stop)?;
             at.entry(u.record().edge)
                 .or_default()
                 .push((f, k.side, k.of));
