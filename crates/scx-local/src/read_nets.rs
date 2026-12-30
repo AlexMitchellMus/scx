@@ -28,10 +28,14 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, Entity, FaceId, FinishCause};
+use scx_curve::CurveError;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_surface::{Definition, Motion, NetProof, Procedural, Surface};
+
+use crate::{LocalDefect, LocalError};
 
 /// A face to read on its net.
 #[derive(Debug, Clone, Copy)]
@@ -72,13 +76,24 @@ fn fitted(p: &Procedural) -> bool {
 
 /// Whether `face`, an edit of a face on `own`'s net, runs past a side of what `own` is defined over
 /// (a barrel's wall whose end was moved out: the arc turned ends where it was drawn). By more than
-/// the extent is read to ([`scx_brep::Face::uv_extent`], a thousandth of [`READ`]): a side that
-/// stayed is the domain's own, to its rounding.
-fn runs_past(own: &Surface, face: scx_brep::Face<'_>) -> bool {
+/// the extent is read to ([`scx_brep::Face::uv_enclosure_within`], a thousandth of [`READ`]): a side
+/// that stayed is the domain's own, to its rounding.
+///
+/// The work charged is the extent's search, a cell a unit.
+///
+/// # Errors
+///
+/// [`CurveError::Exhausted`] and [`CurveError::Stopped`] from `budget` and `stop`.
+fn runs_past(
+    own: &Surface,
+    face: scx_brep::Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CurveError> {
     /// Of the greater of 1 and the domain's largest parameter.
     const READ: f64 = 1e-9;
-    let Some(over) = face.uv_extent() else {
-        return false;
+    let Some(over) = face.uv_enclosure_within(budget, stop)? else {
+        return Ok(false);
     };
     let past = |d: ParamDomain, e: Extent1d| match d {
         ParamDomain::Bounded(b) => {
@@ -88,7 +103,7 @@ fn runs_past(own: &Surface, face: scx_brep::Face<'_>) -> bool {
         _ => false,
     };
     let d = own.domain();
-    past(d.u, over.x_interval()) || past(d.v, over.y_interval())
+    Ok(past(d.u, over.x_interval()) || past(d.v, over.y_interval()))
 }
 
 /// `picks` put on their nets; `None` where none is on a procedural surface, or one has a net that
@@ -166,28 +181,38 @@ impl Read {
 
     /// `done`, the edit of [`Read::body`], with the faces not `asked` put back on their own
     /// surfaces where their nets were closed forms and the face ends within them, and [`Owed::FitNetRead`] recorded where a
-    /// fitted net stays. Every id of `done` stands; some surfaces change.
+    /// fitted net stays. Every id of `done` stands; some surfaces change. What each such face covers is
+    /// read on a budget of its own, and that work is added to its report.
     ///
     /// # Errors
     ///
-    /// Why the body with the surfaces put back did not finish.
+    /// Why the body with the surfaces put back did not finish
+    /// ([`LocalDefect::Finish`](crate::LocalDefect::Finish)); [`LocalError::Stopped`], and the budget's exhaustion, of that kind.
     pub fn back<K>(
         self,
         asked: impl Fn(FaceId) -> bool,
         done: Done<K>,
         cx: &mut Cx<'_>,
-    ) -> Result<Done<K>, FinishCause> {
+    ) -> Result<Done<K>, LocalError> {
         let mark = cx.scratch.owed_mark();
         let faces = &done.changes.faces;
         let mut draft = done.body.edit();
-        for (f, own) in self.own {
-            let gone = faces.split_of(f).is_some() || faces.removed.binary_search(&f).is_ok();
-            let past = done.body.face(f).is_some_and(|f| runs_past(&own, f));
-            if !gone && !past && !asked(f) && !self.fitted.contains(&f) {
-                draft.edit_face(f, |r| r.surface = own);
+        let read = cx.own_budget(|budget, cx| {
+            for (f, own) in self.own {
+                let gone = faces.split_of(f).is_some() || faces.removed.binary_search(&f).is_ok();
+                if gone || asked(f) || self.fitted.contains(&f) {
+                    continue;
+                }
+                let Some(face) = done.body.face(f) else {
+                    continue;
+                };
+                if !runs_past(&own, face, budget, cx.stop)? {
+                    draft.edit_face(f, |r| r.surface = own);
+                }
             }
-        }
-        let (body, changes) = draft.finish(cx.doc).map_err(|un| un.cause)?;
+            Ok::<_, LocalError>(budget.used())
+        })?;
+        let (body, changes) = (draft.finish(cx.doc)).map_err(|un| LocalDefect::Finish(un.cause))?;
         // sampled: a face on a fitted net is within its bound of the definition, not on it
         // (Owed::FitNetRead; the pin's B-spline base is its net).
         for &f in &self.fitted {
@@ -200,6 +225,7 @@ impl Read {
                 .then(done.changes, &done.body, |o| o)
                 .then(changes, &body, |o| o);
         let mut out = Done::new(body, changes, done.report);
+        out.report.work += read;
         out.settle(cx.scratch, mark);
         Ok(out)
     }

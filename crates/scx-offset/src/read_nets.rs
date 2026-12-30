@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, FaceId, FinishCause};
 use scx_local::read_nets::{Pick, Read};
+use scx_local::{LocalDefect, LocalError};
 use scx_num::units::Length;
 use scx_surface::{Definition, Surface};
 
@@ -132,6 +133,9 @@ pub(crate) fn back(
         before @ Passed::Before(_) => before,
     });
     let asked = |f: FaceId| asks.iter().any(|&(a, _)| a == f);
-    let done = read.back(asked, done, cx).map_err(unfinished)?;
+    let done = read.back(asked, done, cx).map_err(|e| match e {
+        LocalError::Defect(LocalDefect::Finish(cause)) => unfinished(cause),
+        e => OffsetError::of_read(e),
+    })?;
     Ok(Gated { done, passed })
 }

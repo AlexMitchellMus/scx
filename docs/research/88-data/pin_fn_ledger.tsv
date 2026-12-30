@@ -48895,7 +48895,7 @@ solidcore::offset::offset_executive::reach::short_turn	solidcore-offset	offset/o
 solidcore::offset::offset_executive::reach::place_on_arc	solidcore-offset	offset/offset_executive/reach.rs	718	34	offset	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
 solidcore::offset::offset_executive::reach::arc_share	solidcore-offset	offset/offset_executive/reach.rs	760	24	offset	replaced	scx_surface::extend_turned_arc	JUDGED	PF12664	PF12664: stopped short of the axis (About::stopped)
 solidcore::offset::offset_executive::reach::turn_share	solidcore-offset	offset/offset_executive/reach.rs	793	29	offset	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)
-solidcore::offset::offset_executive::reach::arc_carried_on	solidcore-offset	offset/offset_executive/reach.rs	834	11	offset	replaced	scx_surface::extend_turned_arc	JUDGED	PF12664	PF12664: the end span carried on is the arc, exact
+solidcore::offset::offset_executive::reach::arc_carried_on	solidcore-offset	offset/offset_executive/reach.rs	834	11	offset	replaced	scx_surface::extend_turned_arc	JUDGED	PF12664	PF12664: the end span carried on, all of it proved on the same circle
 solidcore::offset::offset_executive::reach::arc_carried_by	solidcore-offset	offset/offset_executive/reach.rs	852	30	offset	replaced	scx_surface::extend_turned_arc	JUDGED	PF12664	PF12664: one continuation, no steps
 solidcore::offset::offset_executive::reach::stays_on	solidcore-offset	offset/offset_executive/reach.rs	898	25	offset	replaced	scx_surface::extend_turned_arc	JUDGED	PF12664	PF12664: the continuation is the arc, nothing to hold
 solidcore::offset::offset_executive::reach::Rounds::run_arcs_straight	solidcore-offset	offset/offset_executive/reach.rs	950	3	offset	unmapped			PI-ledger	new at pin e5dbdcde30 (repin-c33)

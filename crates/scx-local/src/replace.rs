@@ -4762,7 +4762,9 @@ impl Work<'_, '_> {
                     accuracy,
                 )),
                 // perf: PF12664: a kept net that is none of those is read as an arc turned
-                None => scx_surface::extend_turned_arc(s, fb, margin, accuracy),
+                None => {
+                    scx_surface::extend_turned_arc(s, fb, margin, accuracy, self.budget, self.stop)?
+                }
             }
         };
         let grown = if let Some((x, to)) = exact {

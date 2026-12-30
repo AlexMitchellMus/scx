@@ -1302,8 +1302,7 @@ fn met_around(
     let mut done = match read_beside(body, &with, cx)? {
         Some(nets) => {
             let done = replace_carrying(&nets.body, &with, carry, cx)?;
-            nets.back(|_| false, done, cx)
-                .map_err(LocalDefect::Finish)?
+            nets.back(|_| false, done, cx)?
         }
         None => replace_carrying(body, &with, carry, cx)?,
     };

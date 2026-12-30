@@ -13,16 +13,18 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::op::{Cx, Done, NoTrace, Proofs, Report, Scratch, Settings};
+use scx_brep::{Brep, Changes, Document, FaceId};
 use scx_check::Scope;
+use scx_local::LocalError;
+use scx_local::read_nets::{self, Pick, Read};
 use scx_make::Turn;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, offset_faces};
 use scx_planar::{Region, Segment};
@@ -328,4 +330,117 @@ fn a_barrels_end_moves_beside_the_walls_of_a_hole() {
         let made = moved(&b, &ends(&b, [false, true]), by, Proofs::Sample).unwrap();
         right(&made, 4, outer - holds, what);
     }
+}
+
+/// The barrel's wall moved out by 0.17 and its upper end by 0.6 in one call. A wall that is asked
+/// itself goes straight on past the ends of its offset (row PF9013), not round its arc as one that
+/// is only met by the moved end does: the arc 0.17 farther from the same centre up to where the
+/// drawn wall's end comes to, and a cone from there.
+#[test]
+fn a_barrels_wall_and_its_end_move_together() {
+    let ([c, m], r) = BARREL.circle();
+    let far = r + 0.17;
+    let root = |z: f64| (far * far - (z - m) * (z - m)).sqrt();
+    let out = Wall {
+        radii: [0.0, -4.5, -9.0].map(|z| c + root(z)),
+        high: 9.0,
+    };
+    let end = m - m * far / r;
+    let (low, slope) = (c + root(end), (m - end) / root(end));
+    let high = low + slope * (0.6 - end);
+    let cone = PI * (0.6 - end) / 3.0 * (low * low + low * high + high * high);
+    let want = out.holds(-9.0, end) + cone;
+    let b = BARREL.body(SEAM, &[]);
+    let top = ends(&b, [false, true]);
+    let mut asks: Vec<_> = top.iter().map(|&f| (f, Length::from_mm(0.6))).collect();
+    let wall = b
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)));
+    asks.extend(wall.map(|f| (f.id(), Length::from_mm(0.17))));
+    assert_eq!(asks.len(), 2);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let made = cx_run(proofs, |cx| offset_faces(&b, &asks, Join::Extend, cx)).unwrap();
+        // the wall's offset is a fit: 5.3e-6 mm^3 over 600 mm^2 of it
+        let got = vol(&made.body);
+        assert!((got - want).abs() < 2e-5, "{proofs:?}: {got} is not {want}");
+        right(&made.body, 3, got, &format!("{proofs:?}"));
+    }
+}
+
+/// A wall that is an ellipse's arc turned, `(-4 + 10 cos t, 7.2 sin t)` from (6, 0) to
+/// (2, -5.76): no circle to go on round, so it goes straight on along its end tangent, which is
+/// upright there: a cylinder of radius 6 above the old end.
+#[test]
+fn the_end_of_a_wall_turned_from_an_ellipse_moves_along_its_end_tangent() {
+    let p = Point2::new;
+    let profile = vec![
+        Segment::line(p(0.0, 0.0), p(6.0, 0.0)),
+        Segment::Ellipse {
+            centre: p(-4.0, 0.0),
+            major: Vec2::new(10.0, 0.0),
+            ratio: 0.72,
+            start: p(6.0, 0.0),
+            end: p(2.0, -5.76),
+            sense: Sense::Reversed,
+        },
+        Segment::line(p(2.0, -5.76), p(0.0, -5.76)),
+        Segment::line(p(0.0, -5.76), p(0.0, 0.0)),
+    ];
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+    let b = cx_run(Proofs::Prove, |cx| {
+        let region = Region::new(profile, vec![], cx.doc.resolution()).unwrap();
+        scx_make::revolve(&region, &frame, Turn::Full, cx)
+            .unwrap()
+            .body
+    });
+    // the integral of `(10 sqrt(1 - (z / 7.2)^2) - 4)^2` from the bottom to `hi`
+    let holds = |hi: f64| {
+        let whole = |z: f64| {
+            let s = z / 7.2;
+            let root = (1.0 - s * s).sqrt();
+            let circle = 0.5 * 7.2 * (s * root + fmath::asin(s));
+            100.0 * (z - z * z * z / (3.0 * 7.2 * 7.2)) - 80.0 * circle + 16.0 * z
+        };
+        PI * (whole(hi) - whole(-5.76))
+    };
+    for by in [0.5, 2.0, -0.27] {
+        let made = moved(&b, &ends(&b, [false, true]), by, Proofs::Sample).unwrap();
+        let want = holds(f64::min(by, 0.0)) + PI * 36.0 * f64::max(by, 0.0);
+        right(&made, 3, want, &format!("by {by}"));
+    }
+}
+
+/// Which own surfaces come back after an edit on the nets is read only for the faces that may get
+/// one back, and that reading stops.
+#[test]
+fn the_faces_put_back_are_read_only_where_they_may_be_and_stop() {
+    let b = BARREL.body(0.0, &[]);
+    let wall = |f: FaceId| {
+        let at = b.face(f).unwrap();
+        !matches!(at.surface(), Surface::Plane(_))
+    };
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let picks = || {
+        b.faces().map(|f| Pick {
+            face: f.id(),
+            estimated: false,
+        })
+    };
+    let [one, other] = [(); 2].map(|()| read_nets::read(&b, picks(), &cx).unwrap().unwrap());
+    stop.set();
+    let done = |read: &Read| {
+        Done::new(
+            read.body.clone(),
+            Changes::default(),
+            Report::<()>::empty(0),
+        )
+    };
+    let edited = done(&one);
+    let kept = one.back(wall, edited, &mut cx).unwrap();
+    assert_eq!(kept.report.work, 0);
+    let edited = done(&other);
+    let e = other.back(|_| false, edited, &mut cx).unwrap_err();
+    assert!(matches!(e, LocalError::Stopped), "{e:?}");
 }
