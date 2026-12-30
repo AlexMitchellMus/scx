@@ -361,7 +361,7 @@ impl Contact {
 
     /// The contact, its member on `edge` of `side` placed there through a foot owing
     /// `owed` (none leaves it as it is).
-    const fn owing(mut self, owed: Option<Owed>, side: Side, edge: EdgeId) -> Self {
+    pub(crate) const fn owing(mut self, owed: Option<Owed>, side: Side, edge: EdgeId) -> Self {
         if owed.is_some() {
             let [a, b] = &mut self.sampled;
             *match side {
@@ -802,7 +802,7 @@ impl Sampling {
     }
 
     /// Keeps that the result owes `owed` for a search along these edges, on their faces.
-    fn owe(&mut self, owed: Owed, edges: [(Side, EdgeId); 2], ops: Operands<'_>) {
+    pub(crate) fn owe(&mut self, owed: Owed, edges: [(Side, EdgeId); 2], ops: Operands<'_>) {
         let faces = edges
             .into_iter()
             .flat_map(|(side, e)| {
@@ -1627,6 +1627,7 @@ pub(crate) fn interferences(
                 }
             }
         }
+        crate::rolled_rim::touches_at_rims(ops, &touched, found, sampling, budget, stop)?;
         // perf: where a run beside an edge is dropped, the two readings of the spans below are
         // made again without it; elsewhere they are made once.
         let hits = found.contacts.len();
@@ -2516,7 +2517,8 @@ fn unnamed_crossings(
         };
         // A face's own seam (PF8138) does not end a span: an edge that runs over it goes on in
         // the face, so no end of the span shows where the two cross. Only a seam that lies along
-        // every face of the edge can cross it unnamed.
+        // every face of the edge can cross it unnamed: one that touches a face of it is put on the
+        // edge there ([`crate::rolled_rim`]).
         // perf: one crossing search per span and seam where both lie on each other's faces and
         // not both are lines
         let seam = |g: EdgeId| {

@@ -179908,6 +179908,36 @@ Delete Face continues a later round's surface along its spine by the body's size
 - Not paid yet: the callers of `extend` that hold no budget (a single edit each, no search).
 - Tests: `delete_later_round::a_round_that_cannot_run_on_is_refused_for_little`, `mirror::tests` (the early end, that a distance just short of the last ask is still met, a least step past the distance, and a grant or a stop that ends the search at any ask), `net/tests.rs` (`edited_paid`, on kept spans and built afresh).
 
+## PF12252 as built (12-30): a seam under the rim of a round that rolls onto its wall
+
+A filling between two posts touches each post along a contact, and where that contact leans (a radius that changes with the height, or a tapered post) it crosses the post's seam. The union was refused for most places of the seam under the contact, in 0.3.0 and 0.4.0: `Unsupported(Nurbs at an edge, AfterFoot(Build))`, an edge left with one face.
+
+- **The cause.** The seam lies on the post's wall and touches the round where it crosses the round's rim. The round leaves the wall so slowly that the seam is within the resolution of it for up to 1e-2 mm along, and the search puts the touch anywhere there, by the last digits of the fitted net: 6.9e-3 mm off in the case found, 4e-4 mm from the rim. That was read as a point inside the round. The seam was cut there and the rim was not.
+- **The cure** (`rolled_rim.rs`). The two edges cross at an angle, so the place is searched on the two curves, and the touch becomes a contact of the two edges there. No seam moves, and no tolerance is raised. The pin splits every pair of edges that meet, curve against curve (`split_proto_edge_pairs`); scx had only the edge against the face there.
+- **When it is done**, else the touch stays where it was found:
+  - The crossing is the nearest to the touch, by distance, of all with rims that lie on a wall of the edge, and no contact or corner as near names a place. Two as near as each other are no answer, so the ids of the edges decide nothing.
+  - The rim is recorded to lie on the edge's wall at that very place, whole periods away included.
+  - The edge is proved within the reach of the round on the way, and that rim alone bounds the round about it (`about_rim`): no hole comes between.
+  - The gap, with its sign, is proved to bend one way on the way (`one_place`), and its rate to be continuous there (`one_rate`): the edge and the net have no knot held as often as their degree on the way and in the foot's box, and neither runs over a period's cut. So nowhere on the way is the edge more than a 64th of the reach deeper than at the crossing. The 64th is a chosen measure, 6e-11 mm at most is met on these nets. It isn't proved that the edge is nearest at one place alone (a gap that changes its sign is nought at two), and nothing is said of the edge past the touch. A round that dips on past its rim has a touch of its own.
+- Three versions before were wrong. The first moved touches that were right (ridges and bars a hair off a wall): 16 tests refused or lost a point. The second took the first of two crossings as near by the order of the face's edges, and did not prove that the touch was no other. The third read the bend of every span and not the jump of the rate between two: an edge with a corner between two touches 0.08 mm apart passed as one.
+- **Measured**, Full check, volume against the parts' sum (within 1.5e-10 mm3 wherever a union is built), against 0.4.0 and against 0.4.0 with #575 put back, whose tighter normal gives the coarse net. The first post's seam at 22 places from 29.6 to 36.86 degrees:
+
+| calls that are clean | calls | 0.4.0 | with #575 | with the cure |
+|---|---|---|---|---|
+| fine net, union in both orders, Prove | 44 | 14 | 9 | 39 |
+| the same at three seams, Sample | 6 | 2 | 2 | 6 |
+| second post's seam at 17 places | 17 | 9 | 5 | 17 |
+| coarse net, both orders, Prove and Sample | 88 | not read | 24 | 80 |
+| coarse net, posts 41 and 30 high | 12 | not read | 0 | 12 |
+| coarse net, walls on their nets | 6 | not read | 0 | 6 |
+| tapered post 40 apart, seam at 20 to 40 degrees, Prove and Sample | 82 | 56 | 56 | 80 |
+| tapered post 36 apart, 43 apart | 52 | 45 | 45 | 52 |
+
+- The cure loses no clean result. #575 loses one of 0.4.0's: the fine net with the seam at 36.85 degrees, posts first, one of the places below.
+- **Left, refused by name:** a seam at 36.84 to 36.86 degrees, a few hundredths of a degree from the end of the contact, where the contact runs up the wall beside it and a strip of the wall 5e-3 mm wide or less is left (13 calls); and one at 29.5 degrees on the tapered post, whose foot is 8.5e-3 mm from the filling's corner (2 calls). The filling taken from the posts is refused as `ThinnerThanResolution` with the seam at 0 and at 36 degrees, the posts taken from the filling at 36, with and without the cure.
+- **The pin** on the same two pairs of bodies: on the fine net it builds the union, the difference in both orders and nothing in common. On the coarse net it builds the union and the difference with the filling first, and refuses the same calls with the posts first. scx builds the union of both nets in both orders.
+- Tests: `between_over_seam.rs`, `rolled_rim_tests.rs`. sampled: under Sample the place is found by `meetings_under` and what that owes is owed where a crossing it found moves the touch or keeps it from moving, and not where it found none; the point on a spline rim owes `NurbsEdgeFoot`, as any such contact, beside what the touch owed. retries: none. slow-downs: per touch inside a face, one search per edge of that face that lies on a wall of the touching edge, and the proofs for the nearest crossing alone.
+
 ## Issue #2623 as built (12-30): a rim's round or chamfer larger than the pull under it
 
 - **The fault.** A plate's top pulled up by drawing it again with its hole and joining it on leaves the hole's wall one face, but each part's cylinder had its own seam. The seam is then one run with a step: up the old wall, along what is left of the old rim, up the new wall. A closed rim's rail was looked for on the piece of the seam that ends on the rim alone, so past the pull it was refused, `blend_rail_at_seam`. Where both seams stand at one angle, or the plate is drawn at its full height, the Boolean leaves one straight seam and every size built.
