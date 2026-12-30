@@ -9896,8 +9896,9 @@ fn pairs<'o>(
             // edge-face tests answer (PF2714, `tangent_along::stands_clear`): nothing to
             // trace. A loft's wall leaving a cylinder's end rim is such a pair.
             // A procedural face, a round's, is read through its net (PF7660). A round against the
-            // cylinder or cone it leaves, on the other body, meets it only along its rim too
-            // (PF8516, `tangent_wall::stands_clear`): a rounded boss drawn longer.
+            // cylinder, cone, sphere or torus it leaves, on the other body, meets it only along its
+            // rim too (PF8516, PF12602, `tangent_wall::stands_clear`): a rounded boss drawn longer, or
+            // a tool the body was taken out of.
             // The proof against a wall reads the two as one place from the rim to wherever they meet
             // within the pair's coincidence. Where stage 2 has an edge of the wall crossing the net off
             // all of the net's edges, the walls part again there: a section ends at it, and
@@ -9918,11 +9919,17 @@ fn pairs<'o>(
                 else {
                     return Ok(false);
                 };
-                Ok(
-                    crate::tangent_along::stands_clear(&read, other, other_uv, reach).is_some()
-                        || !ix.crossed_by(net, wall, budget, stop)?
-                            && crate::tangent_wall::stands_clear(&read, (other, 0.0), reach),
-                )
+                if crate::tangent_along::stands_clear(&read, other, other_uv, reach).is_some() {
+                    return Ok(true);
+                }
+                if ix.crossed_by(net, wall, budget, stop)? {
+                    return Ok(false);
+                }
+                let mut pay = |n: u64| {
+                    stop.check()?;
+                    budget.charge(n).map_err(BooleanError::of_budget)
+                };
+                crate::tangent_wall::stands_clear(&read, (other, 0.0), reach, &mut pay)
             };
             if clear((Side::A, fa), fb, (sa, &ua), &ta, (sb, ub), budget)?
                 || clear((Side::B, fb), fa, (sb, &ub), &tb, (sa, ua), budget)?
@@ -10003,10 +10010,15 @@ fn pairs<'o>(
                     return Ok::<_, BooleanError>(false);
                 };
                 let stated = rests_on_estimate(own, proofs);
-                Ok(
-                    crate::tangent_along::NetRead::of(own, uv, (&net.0, net.1), stated)
-                        .is_some_and(|net| crate::tangent_wall::stands_clear(&net, wall, reach)),
-                )
+                let Some(net) = crate::tangent_along::NetRead::of(own, uv, (&net.0, net.1), stated)
+                else {
+                    return Ok(false);
+                };
+                let mut pay = |n: u64| {
+                    stop.check()?;
+                    budget.charge(n).map_err(BooleanError::of_budget)
+                };
+                crate::tangent_wall::stands_clear(&net, wall, reach, &mut pay)
             };
             if read.is_none()
                 && (held((sa, &ua), &ta, (Side::B, face_b))?
