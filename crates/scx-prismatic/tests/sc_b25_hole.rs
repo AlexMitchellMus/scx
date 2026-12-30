@@ -41,7 +41,9 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_prismatic::{CutCause, Depth, FeatureError, Hole, Shape, UpTo, extrude_to_next, hole};
+use scx_prismatic::{
+    CutCause, Depth, FeatureError, Hole, MixedStart, Shape, UpTo, extrude_to_next, hole,
+};
 
 fn doc() -> Document {
     Document::default()
@@ -1200,6 +1202,7 @@ fn extrude_to_a_slanted_face_in_another_moved_component() {
             profile: &pad,
             plane: down(0.0, 0.0, 0.0),
             reach: 100.0,
+            mixed: MixedStart::Refuse,
         };
         let next = run(|cx| extrude_to_next(&up, &[&target], cx)).unwrap_or_else(|e| panic!("{e}"));
         let leg = next.kept.body.body();
