@@ -1486,6 +1486,17 @@ pub enum SizeError {
         /// The edge.
         edge: EdgeId,
     },
+    /// The section of a smooth round of this size passes out through the face, beside which it bends: it
+    /// would leave material outside the part at an outer edge, or take some inside it at an inner one
+    /// (`crate::section_out`). A smaller round, or a circular one, may stay inside.
+    SectionLeavesFace {
+        /// The edge.
+        edge: EdgeId,
+        /// The face passed.
+        face: FaceId,
+        /// By how much at the least, millimetres.
+        by: f64,
+    },
     /// A chamfer by its offsets ([`Chamfer::Offsets`], the pin's constant round with a second
     /// radius) was asked with a section other than [`Section::Chord`] (module docs).
     OffsetsNeedChord {
@@ -1657,6 +1668,7 @@ impl SizeError {
         | Self::ChamferThroughFace { edge, .. }
         | Self::AngleNotHeld { edge, .. }
         | Self::LeadInBesideBend { edge }
+        | Self::SectionLeavesFace { edge, .. }
         | Self::ConicNotStraight { edge, .. }
         | Self::ConicFolds { edge, .. }
         | Self::ConicNoRoom { edge, .. } = &mut self
@@ -1689,6 +1701,7 @@ impl SizeError {
             Self::OffsetsNeedChord { .. } => "size_offsets_need_chord",
             Self::TouchesNeedsLeadIn { .. } => "size_touches_needs_lead_in",
             Self::LeadInBesideBend { .. } => "size_lead_in_beside_bend",
+            Self::SectionLeavesFace { .. } => "size_section_leaves_face",
             Self::Law { .. } => "size_law",
             Self::LawNotOnEdge { .. } => "size_law_not_on_edge",
             Self::LawNotMapped { .. } => "size_law_not_mapped",
@@ -1760,6 +1773,11 @@ impl fmt::Display for SizeError {
                 f,
                 "a lead-in is built between two flat faces or along the rim of a round one, and a \
                  face at the edge bends across the round"
+            ),
+            Self::SectionLeavesFace { by, .. } => write!(
+                f,
+                "a smooth round of this size passes out through a face that bends beside it, by {by} mm; \
+                 a smaller or a circular one may fit"
             ),
             Self::Law { cause } => write!(f, "the size law does not build: {cause}"),
             Self::LawNotOnEdge { .. } => write!(
@@ -1877,6 +1895,7 @@ impl scx_brep::Located for SizeError {
             | Self::ConicFolds { edge } => edge.loci(),
             Self::NotAlong { edge, face }
             | Self::ChamferThroughFace { edge, face, .. }
+            | Self::SectionLeavesFace { edge, face, .. }
             | Self::ConicNoRoom { edge, face, .. } => [edge.loci(), face.loci()].concat(),
             Self::LawNotOnEdge { edge, from } => [edge.loci(), from.loci()].concat(),
             Self::NotPositive { .. }
