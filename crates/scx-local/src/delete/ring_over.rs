@@ -15,23 +15,24 @@
 //!   there. Two spokes that are one line over the gap (a seam the round runs over) are met on
 //!   that line between them alone, each at the crossing nearest it.
 //! - **A line the other neighbour does not reach**, or touches in one point (the round's foot
-//!   reaches the seam, the pipe does not), runs through whole. The new edge is then a loop of its own on the face it lies
-//!   in. A rail that only touches the seam leaves nothing between its two spokes.
+//!   reaches the seam, the pipe does not), runs through whole. The new edge is then a loop of its
+//!   own on the face it lies in. A rail that only touches the seam leaves nothing between its two
+//!   spokes.
 //!
 //! The new edge runs along the section of each face of the wall with the cap, from vertex to
-//! vertex, one edge each. Every face stays on its surface and no seam is turned. The neighbours
-//! are met on their own extent first, and continued past it only where that closes nothing: a net
-//! run on past a pole folds over.
+//! vertex, one edge each. Every face stays on its surface and no seam is turned. A neighbour on
+//! a net is met on the net's own domain: the round lies on it already, and continued past an end it
+//! may lie over the face beyond a division, or fold over at a pole.
 //!
 //! **Not built** (`None`, the gap refused as before): both cycles on several faces, a vertex of a
 //! rail with more spokes than these, a wall of which some lines are cut and others not, a spoke
-//! that does not reach the other neighbour, and a section that is not one curve from vertex to
-//! vertex.
+//! that does not reach the other neighbour, a net that ends short of the new edge, and a section
+//! that is not one curve from vertex to vertex.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::cert::{Mark, Proofs, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -47,9 +48,9 @@ use super::cut_edges::one_curve;
 use super::mouths::closed_from;
 use super::{
     Bound, DeleteRefusal, Drawn, Extended, Ins, NewLoop, Plan, Reach, Run, arc_over_seam,
-    bound_use, closed_near, continue_nurbs, extend, face_curves, gap_edge, grown_reach, growth,
-    metered, nearest_run, nth, oriented_arc, placed, rail_sense, run_mid, shared_ok, spoke_curve,
-    standing, within,
+    bound_use, closed_near, extend, face_curves, gap_edge, grown_reach, growth, metered,
+    nearest_run, nth, oriented_arc, placed, rail_sense, run_mid, shared_ok, spoke_curve, standing,
+    within,
 };
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::replace::{NewCurve, Sampled, Taken, Work, absent};
@@ -119,9 +120,11 @@ pub(super) fn or(
     (plan, proofs): (&mut Plan, Proofs),
     old: LocalError,
 ) -> Result<Reach, LocalError> {
-    let mut made = close(work, faces, cycles, reach, (&mut *plan, proofs), false);
-    if !matches!(made, Ok(Some(_))) && !made.as_ref().is_err_and(LocalError::spent) {
-        made = close(work, faces, cycles, reach, (plan, proofs), true);
+    // ([`take`] takes them away; the closures asked after this one read them)
+    let wide = work.wide.clone();
+    let made = close(work, faces, cycles, reach, (plan, proofs));
+    if !matches!(made, Ok(Some(_))) {
+        work.wide = wide;
     }
     match made {
         Ok(Some(r)) => Ok(r),
@@ -150,12 +153,13 @@ fn close(
     cycles: &[Vec<Bound>],
     reach: &BTreeMap<FaceId, Length>,
     (plan, proofs): (&mut Plan, Proofs),
-    continued: bool,
 ) -> Result<Option<Reach>, LocalError> {
-    let body = work.body;
     let [c0, c1] = cycles else { return Ok(None) };
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
-    let (Some(a), Some(b)) = (read(body, &gone, c0)?, read(body, &gone, c1)?) else {
+    let Some(a) = read(work, &gone, c0)? else {
+        return Ok(None);
+    };
+    let Some(b) = read(work, &gone, c1)? else {
         return Ok(None);
     };
     let Some((wall, cap)) = wall_and_cap(a, b) else {
@@ -163,7 +167,7 @@ fn close(
     };
     let cap_face = nth(&cap.runs, 0)?.face;
     let on: BTreeSet<FaceId> = wall.runs.iter().map(|r| r.face).collect();
-    if !take(work, &on, cap_face, continued)? {
+    if !take(work, &on, cap_face)? {
         return Ok(None);
     }
     let cap_surface = work.surface_of(cap_face)?.clone();
@@ -218,6 +222,7 @@ fn close(
         for (r, (e, c, q)) in cap.runs.iter().zip(at) {
             spokes.push((*e, c.clone()));
             // A vertex of the wall's there already is the cap's too.
+            metered(work.budget, work.stop, places.at.len() as u64)?;
             let held = places.at.iter().find(|(_, p)| p.distance(*q) <= work.tol);
             if let Some((v, _)) = held {
                 places.merges.insert(r.junction, *v);
@@ -241,12 +246,9 @@ fn close(
         moved.insert(*v, *places.at.get(w).ok_or(LocalDefect::Boundary)?);
     }
     // An edge that ends on the gap twice is one spoke.
-    let mut once: Vec<(EdgeId, Curve)> = Vec::with_capacity(spokes.len());
-    for s in spokes {
-        if !once.iter().any(|o| o.0 == s.0) {
-            once.push(s);
-        }
-    }
+    let mut seen = BTreeSet::new();
+    let mut once = spokes;
+    once.retain(|(e, _)| seen.insert(*e));
     let Some(extended) = extend(work, &once, &moved, &placed(plan))? else {
         return Ok(None);
     };
@@ -321,13 +323,8 @@ fn wall_and_cap(a: Side, b: Side) -> Option<(Side, Side)> {
 }
 
 /// Whether the faces are ones this closes: the cap not on the wall, every face between the same
-/// two shells, on an analytic or a NURBS surface, which is continued past its domain.
-fn take(
-    work: &mut Work<'_, '_>,
-    wall: &BTreeSet<FaceId>,
-    cap: FaceId,
-    continued: bool,
-) -> Result<bool, LocalError> {
+/// two shells, on an analytic or a NURBS surface, the net over its own domain (module docs).
+fn take(work: &mut Work<'_, '_>, wall: &BTreeSet<FaceId>, cap: FaceId) -> Result<bool, LocalError> {
     let body = work.body;
     let shells = |f: FaceId| -> Result<_, LocalError> {
         Ok(body.face(f).ok_or_else(|| absent(f.into()))?.record().sides)
@@ -343,12 +340,8 @@ fn take(
         }
         let s = work.surface_of(*f)?;
         if matches!(s, Surface::Nurbs(_)) {
-            if continued {
-                continue_nurbs(work, *f)?;
-            } else {
-                // (what an attempt before this one continued)
-                work.wide.remove(f);
-            }
+            // (what an earlier closure continued)
+            work.wide.remove(f);
         } else if !s.is_analytic() {
             return Ok(false);
         }
@@ -356,13 +349,21 @@ fn take(
     Ok(true)
 }
 
-/// The cycle `c` cut at its spokes; `None` where it is not a [`Side`].
-fn read(body: &Brep, gone: &BTreeSet<FaceId>, c: &[Bound]) -> Result<Option<Side>, LocalError> {
+/// The cycle `c` cut at its spokes; `None` where it is not a [`Side`]. A unit a bound and an edge
+/// at its vertices.
+fn read(
+    work: &mut Work<'_, '_>,
+    gone: &BTreeSet<FaceId>,
+    c: &[Bound],
+) -> Result<Option<Side>, LocalError> {
+    let body = work.body;
     let mut met: Vec<(usize, Vec<EdgeId>)> = Vec::new();
     for (i, b) in c.iter().enumerate() {
         let vx = body.vertex(b.to).ok_or_else(|| absent(b.to.into()))?;
+        metered(work.budget, work.stop, 1)?;
         let mut off: Vec<EdgeId> = Vec::new();
         for e in vx.edges() {
+            metered(work.budget, work.stop, 1)?;
             if !e.fins().any(|f| gone.contains(&f.face)) && !off.contains(&e.id()) {
                 off.push(e.id());
             }
@@ -807,6 +808,7 @@ fn inside(
     }
     let start = *nth(&polygon, 0)?;
     for k in 0..SAMPLES {
+        metered(work.budget, work.stop, polygon.len() as u64)?;
         let (uv, _) = work.foot(&surface, ring.curve.point(ring.ivl.evaluate(share(k))))?;
         let p = near(uv, start);
         let mut odd = false;
@@ -907,6 +909,7 @@ fn gained(
     if all.iter().any(|f| reach.contains_key(f)) {
         let mut each = Vec::with_capacity(all.len());
         for f in all {
+            metered(work.budget, work.stop, out.len() as u64)?;
             let own = out.iter().filter(|(of, ..)| of.contains(&f));
             let own = own.map(|(_, c, lo, hi)| (c.clone(), *lo, *hi)).collect();
             each.push((f, face_curves(body, f)?, own));
@@ -966,6 +969,10 @@ fn write(
                 ends.reverse();
             }
         }
+        // Each piece by the vertex it goes from.
+        let from_at: BTreeMap<VertexId, usize> = (all.iter().enumerate())
+            .filter_map(|(k, (.., e))| Some((e[0]?, k)))
+            .collect();
         let mut lone = None;
         let mut uses: Vec<Vec<(Ins, Sense)>> = Vec::with_capacity(side.runs.len());
         match ends {
@@ -975,8 +982,7 @@ fn write(
                     let from =
                         at(nth(&side.runs, (k + side.runs.len() - 1) % side.runs.len())?.junction);
                     let to = at(r.junction);
-                    let first = all.iter().position(|(.., e)| e[0] == Some(from));
-                    let first = first.ok_or(LocalDefect::Boundary)?;
+                    let first = *from_at.get(&from).ok_or(LocalDefect::Boundary)?;
                     let mut list = Vec::new();
                     for j in 0..n {
                         let (idx, .., e) = *nth(&all, (first + j) % n)?;

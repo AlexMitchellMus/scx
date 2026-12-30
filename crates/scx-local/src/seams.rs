@@ -1064,6 +1064,9 @@ fn over_box(
 /// A hole that moved to where it only touches the input seam of its face stays a loop of its own,
 /// the seam running past it: joined to it at the touch, the seam would run along the hole's edge
 /// within the resolution on both sides.
+///
+/// Whether the joined loop crosses itself is read on the body with it, and the seams are put back
+/// again past such holes: [`Owed::ScxRetry`], recorded on a result made so.
 pub(crate) fn back<C>(cleared: Cleared, done: Done<C>, cx: &mut Cx<'_>) -> Done<C> {
     let Done {
         body,
@@ -1092,19 +1095,25 @@ pub(crate) fn back<C>(cleared: Cleared, done: Done<C>, cx: &mut Cx<'_>) -> Done<
             return Done::new(body, changes, report);
         };
         // perf: the uv loops of a face whose seam was cut across a hole of it
-        let crossed: Vec<FaceId> = (back.into_iter())
-            .filter(|&f| {
-                let loops = |b: &Brep| b.face(f).map(|f| f.loops().len());
-                loops(&made) < loops(&body)
-                    && matches!(
-                        crate::replace::one_loop_verdict(&made, f, cx.stop),
-                        Ok(Some(Verdict::Refused(
-                            ReplaceRefusal::LoopCrossesItself { .. }
-                        )))
-                    )
-            })
-            .collect();
+        let mut crossed: Vec<FaceId> = Vec::new();
+        for f in back {
+            let loops = |b: &Brep| b.face(f).map(|f| f.loops().len());
+            if loops(&made) >= loops(&body) {
+                continue;
+            }
+            match crate::replace::one_loop_verdict(&made, f, cx.stop) {
+                Ok(Some(Verdict::Refused(ReplaceRefusal::LoopCrossesItself { .. }))) => {
+                    crossed.push(f);
+                }
+                // (a stop: the loop is not read, and the body stands on its turned seams)
+                Err(e) if e.spent() => return Done::new(body, changes, report),
+                Ok(_) | Err(_) => {}
+            }
+        }
         if crossed.is_empty() {
+            if !past.is_empty() {
+                cx.scratch.owe(Owed::ScxRetry, None);
+            }
             let changes = changes.then(more, &made, |o| o);
             return Done::new(made, changes, report);
         }

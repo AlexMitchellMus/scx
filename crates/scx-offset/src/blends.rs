@@ -673,13 +673,13 @@ fn found_each(
                     none => none.insert(placed(&out, &mut step)?),
                 };
                 let mate = at.get(&n.face).and_then(|i| out.get(*i));
-                if mate.is_some_and(|o| divided::run_on(body, c, o)) {
-                    continue;
+                if let Some(o) = mate {
+                    if divided::run_on(body, c, o, &mut step)? {
+                        continue;
+                    }
+                    mitred = !o.supports.contains(&c.face)
+                        && (mitres && round(o) || divided::pieces(body, c, o, &mut step)?);
                 }
-                mitred = mate.is_some_and(|o| {
-                    !o.supports.contains(&c.face)
-                        && (mitres && round(o) || divided::pieces(body, c, o))
-                });
             }
             if !mitred {
                 return Err(unsupported(c.face, BlendWhy::Chain));
@@ -1900,7 +1900,7 @@ enum On {
     /// The records differ, as three makers write them ([`on_support`]; rows `PF4434`,
     /// `PF8990`): run on past the wall's end, or read on its net. Or a fourth: the round runs over
     /// the seam of a closed net and has the wall gone round more than once
-    /// ([`scx_blend::is_unrolled`], issue 2829). The round is moved in place
+    /// ([`gone_round`], issue 2829). The round is moved in place
     /// ([`in_place`]), as the pin offsets a round on a B-spline wall as itself
     /// (`surface::procedural_blend::offset::procedural_offset` gives none there). Rolled again
     /// instead, the ball runs on past the wall's end over the offset of the wall alone, not of
@@ -2038,7 +2038,7 @@ fn beside(
                     .map_or_else(|| s.surface(), |(placed, _)| placed);
                 // a round over the seam of a closed net has the wall gone round more than once
                 let mut kin = matches!((wall, surface), (Surface::Nurbs(net), Surface::Nurbs(on))
-                    if scx_blend::is_unrolled(on, net));
+                    if gone_round(net, on, res));
                 if !kin
                     && let Some(rail) = rails.get(k).copied().flatten()
                     && can_be_on(g.surface(), surface)
@@ -2057,9 +2057,11 @@ fn beside(
                 } else if core::mem::discriminant(wall) != core::mem::discriminant(surface) {
                     // two kinds are never one record
                     continue;
-                } else if matches!(wall, Surface::Nurbs(_)) {
-                    // nor are two nets ever one but as records, whatever they are read over
-                    wall == surface
+                } else if let (Surface::Nurbs(net), Surface::Nurbs(on)) = (wall, surface) {
+                    // nor are two nets ever one but as records, whatever they are read over: to the
+                    // resolution, since a body moved twice has its wall rounded twice and the
+                    // support placed once
+                    wall == surface || apart(net, on).is_some_and(|d| d <= res.zone().mm())
                 } else {
                     // The two faces' reach: where a support's surface must agree with the face's.
                     // Without a box only the same record is the same surface.
@@ -2153,6 +2155,15 @@ fn on_support(
             .is_some_and(|(net, _)| one(wall, net)),
         _ => false,
     }
+}
+
+/// Whether `support` is the closed net `wall` gone round more than once
+/// ([`scx_blend::unrolled_like`]), the two nowhere farther apart than the zone: a body moved twice
+/// has its wall rounded twice and the support placed once.
+fn gone_round(wall: &NurbsSurface<3>, support: &NurbsSurface<3>, res: Resolution) -> bool {
+    scx_blend::unrolled_like(wall, support)
+        .and_then(|u| apart(&u, support))
+        .is_some_and(|d| d <= res.zone().mm())
 }
 
 /// Whether [`on_support`] compares two records of these kinds at all: it says no to any other pair.

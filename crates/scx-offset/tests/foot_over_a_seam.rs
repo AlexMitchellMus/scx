@@ -31,6 +31,7 @@ use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Findings, Scope};
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, offset_faces};
 use scx_surface::{Definition, Surface};
@@ -73,6 +74,18 @@ pub(crate) fn moved(body: &Brep, walls: &[FaceId], d: f64, proofs: Proofs, tag: 
     under(proofs, |cx| offset_faces(body, &asks, Join::Extend, cx))
         .unwrap_or_else(|e| panic!("{tag}: {e:?}"))
         .body
+}
+
+/// `body` moved along and moved along again, its ids kept.
+pub(crate) fn moved_twice(body: &Brep) -> Brep {
+    let doc = Document::default();
+    let mut placed = body.clone();
+    for by in [Vec3::new(0.1, 0.7, -13.3), Vec3::new(11.1, 5.3, 0.9)] {
+        let mut draft = placed.edit();
+        draft.transform(&Affine::translation(by), &doc).unwrap();
+        placed = draft.finish(&doc).unwrap().0;
+    }
+    placed
 }
 
 /// The rounds of `body` stored as such.
@@ -188,6 +201,22 @@ fn a_pipe_is_moved_with_its_foot_over_the_post_s_seam() {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let tag = format!("seam {seam}, {proofs:?}");
             let made = moved(&body, &[face_at(&body, PIPE)], 0.5, proofs, &tag);
+            holds(&made, ROUNDED[1], &tag);
+            stands_still(&body, &made, seam, &tag);
+        }
+    }
+}
+
+/// The seam as near the foot as the resolution, and half as near: beside the pipe's edge and beside the
+/// round's rail, on either side of each.
+#[test]
+fn a_pipe_is_moved_with_the_post_s_seam_a_resolution_from_its_foot() {
+    for at in [touch(6.0, 16.0), touch(8.0, 18.0)] {
+        for off in [-1e-5, -5e-6, 5e-6, 1e-5] {
+            let seam = at + f64::to_degrees(off / 16.0);
+            let body = post(seam, 2.0);
+            let tag = format!("{at} and {off}");
+            let made = moved(&body, &[face_at(&body, PIPE)], 0.5, Proofs::Sample, &tag);
             holds(&made, ROUNDED[1], &tag);
             stands_still(&body, &made, seam, &tag);
         }

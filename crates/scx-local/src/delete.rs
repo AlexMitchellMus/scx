@@ -5609,7 +5609,18 @@ fn close(
                     ..
                 })),
             ) => {
-                // Rounds that turn a corner in a patch, or run on past one ([`rebuild`], asked last).
+                // A ring a seam or a division of its neighbours runs into ([`ring_over`]).
+                let proofs = cx.settings.proofs;
+                let e = match ring_over::or(work, faces, cycles, reach, (plan, proofs), e) {
+                    Err(
+                        e @ LocalError::Unsupported(LocalCause::Delete(
+                            DeleteUnsupported::MixedLoops { .. },
+                        )),
+                    ) => e,
+                    r => return r,
+                };
+                // Rounds that turn a corner in a patch, or run on past one ([`rebuild`], asked last:
+                // it names a cause of its own where it reads a seam's ends as corners).
                 if let Some(reach) = rebuild::close(work, faces, cycles, (limits, true), plan)? {
                     return Ok(reach);
                 }
@@ -5624,9 +5635,7 @@ fn close(
                         .into());
                     }
                 }
-                // A ring a seam or a division of its neighbours runs into ([`ring_over`]).
-                let proofs = cx.settings.proofs;
-                ring_over::or(work, faces, cycles, reach, (plan, proofs), e)
+                Err(e)
             }
             r => r,
         };

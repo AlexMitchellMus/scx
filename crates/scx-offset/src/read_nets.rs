@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, FaceId, FinishCause};
+use scx_brep::{Brep, Face, FaceId, FinishCause};
 use scx_local::read_nets::{Pick, Read};
 use scx_num::units::Length;
 use scx_surface::{Definition, Surface};
@@ -42,8 +42,10 @@ fn unfinished(cause: FinishCause) -> OffsetError {
 
 /// The asked faces and their neighbours on procedural surfaces other than blends, put on
 /// their certified nets; `None` where there is none, or one whose net does not cover the face
-/// or is unproven (the join then refuses it by name). The walls across a neighbour that is a blend
-/// go on their nets with them where they can: the blend may be taken off and its walls run on.
+/// or is unproven (the join then refuses it by name). A wall across a neighbour that is a blend and
+/// that is a revolution or an extrusion goes on its net with them where all can: the blend may be
+/// taken off and its walls run on, and such a net is its definition's closed form, put back after.
+/// A wall whose net is a fit stays as it is, since it would keep the net.
 pub(crate) fn read(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -57,11 +59,18 @@ pub(crate) fn read(
             near.extend(u.edge().fins().map(|f| f.face));
         }
     }
+    let defined = |f: FaceId, of: fn(&Definition) -> bool| matches!(body.face(f).map(Face::surface), Some(Surface::Procedural(p)) if of(p.definition()));
     let mut far = near.clone();
-    for face in near.iter().filter_map(|&f| body.face(f)) {
-        let blend = matches!(face.surface(), Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_)));
-        for u in face.uses().filter(|_| blend) {
-            far.extend(u.edge().fins().map(|f| f.face));
+    for &blend in &near {
+        if !defined(blend, |d| matches!(d, Definition::Blend(_))) {
+            continue;
+        }
+        for u in body.face(blend).into_iter().flat_map(Face::uses) {
+            far.extend(u.edge().fins().map(|n| n.face).filter(|&g| {
+                defined(g, |d| {
+                    matches!(d, Definition::Revolution(_) | Definition::Extrusion(_))
+                })
+            }));
         }
     }
     if far.len() > near.len()

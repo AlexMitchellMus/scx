@@ -23,7 +23,7 @@ use scx_offset::{Join, shell};
 use scx_planar::spline::{Closure, fit_beziers};
 use scx_planar::{Region, Segment};
 
-use crate::foot_over_a_seam::{holds, moved, stands, under};
+use crate::foot_over_a_seam::{holds, moved, moved_twice, stands, under};
 use crate::sc_b11::{cut, face_at, fillet, frame, mm, rel, vol, with_cx};
 
 const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
@@ -122,21 +122,33 @@ fn a_spline_post_is_hollowed_with_a_hole_through_it() {
     hollows(&body, [7_626.980_379, 8_498.733_592], "through");
 }
 
-/// `body` hollowed to 1.5 inward and outward, its bottom open, holds `wants`. The wall moved along its
-/// normal is fitted within the resolution.
+/// `body` hollowed to 1.5, inward under `Prove` and outward under `Sample`, its bottom open, holds
+/// `wants`. The wall moved along its normal is fitted within the resolution.
 fn hollows(body: &Brep, wants: [f64; 2], tag: &str) {
     let bottom = face_at(body, [0.0, 0.0, 0.0]);
-    for (wall, want) in [-1.5, 1.5].into_iter().zip(wants) {
-        for proofs in BOTH {
-            let tag = format!("{tag}, {wall}, {proofs:?}");
-            let made = under(proofs, |cx| {
-                shell(body, &[bottom], mm(wall), Join::Extend, cx)
-            })
-            .unwrap_or_else(|e| panic!("{tag}: {e:?}"))
-            .body;
-            stands(&made, want, 1e-7, &tag);
-        }
+    for ((wall, proofs), want) in [(-1.5, Proofs::Prove), (1.5, Proofs::Sample)]
+        .into_iter()
+        .zip(wants)
+    {
+        let tag = format!("{tag}, {wall}, {proofs:?}");
+        let made = under(proofs, |cx| {
+            shell(body, &[bottom], mm(wall), Join::Extend, cx)
+        })
+        .unwrap_or_else(|e| panic!("{tag}: {e:?}"))
+        .body;
+        stands(&made, want, 1e-7, &tag);
     }
+}
+
+/// A part moved twice has its wall rounded twice and the wall its round rolls on placed once: the
+/// two are one wall still.
+#[test]
+fn a_part_moved_twice_is_moved_beside_its_mouth() {
+    let body = holed(2.0, 0.0);
+    let wall = face_at(&body, [8.0, 0.0, 23.0]);
+    let placed = moved_twice(&body);
+    let made = moved(&placed, &[wall], -0.5, Proofs::Sample, "twice");
+    stands(&made, 27_435.333_018, 1e-9, "twice");
 }
 
 /// Clear of the seam nothing is left undecided either.

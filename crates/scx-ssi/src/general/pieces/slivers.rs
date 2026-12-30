@@ -33,7 +33,7 @@ const LONG: f64 = 2.0;
 
 /// Each side's cells cut so (module docs), with the pairs of them whose boxes meet within `tol`;
 /// `None` where that does not leave fewer than `found`, or no cell is long beside the others.
-/// Charges a unit a half, and `stop` polled.
+/// Charges a unit a cell and a unit a half before it is made, and `stop` polled at each.
 ///
 /// # Errors
 ///
@@ -49,6 +49,8 @@ pub(super) fn cut(
 ) -> Result<Option<([Vec<CellBox>; 2], Vec<(usize, usize)>)>, SsiError> {
     let longest = |cs: &[CellBox]| cs.iter().map(|c| c.bbox.max_length()).fold(0.0, f64::max);
     let [a, b] = cells;
+    budget.charge((a.len() + b.len()) as u64)?;
+    stop.check()?;
     let most = [LONG * longest(b), LONG * longest(a)];
     let mut out = [Vec::new(), Vec::new()];
     let mut any = false;
@@ -59,14 +61,17 @@ pub(super) fn cut(
             while let Some(p) = left.pop() {
                 // (never more cells than the pairs they are to save)
                 let room = out.len() + left.len() < found / 4;
-                match (room && p.bbox.max_length() > most).then(|| halves(s, p.uv)) {
-                    Some(Some([low, high])) => {
-                        budget.charge(2)?;
-                        stop.check()?;
-                        left.extend([high, low]);
-                        any = true;
-                    }
-                    _ => out.push(p),
+                if !(room && p.bbox.max_length() > most) {
+                    out.push(p);
+                    continue;
+                }
+                budget.charge(2)?;
+                stop.check()?;
+                if let Some([low, high]) = halves(s, p.uv) {
+                    left.extend([high, low]);
+                    any = true;
+                } else {
+                    out.push(p);
                 }
             }
         }
@@ -189,6 +194,27 @@ mod tests {
         let (pairs, used) = left(&quarter(8.2, 0.0, 1), &quarter(6.7, 0.0, 8));
         assert!(pairs.is_empty(), "{}", pairs.len());
         assert!(used < CROWD as u64 / 8, "{used}");
+    }
+
+    /// The exact grant tells the two apart, a unit less or a stop does not.
+    #[test]
+    fn cutting_the_cells_is_paid() {
+        let [a, b] = [quarter(8.2, 0.0, 1), quarter(6.7, 0.0, 8)];
+        let (_, used) = left(&a, &b);
+        let tried = |grant: u64, stop: &Stop| {
+            let acc = [Accuracy::new(Length::from_mm(1e-9)).unwrap(); 2];
+            let res = Resolution::new(Length::from_mm(1e-9)).unwrap();
+            let mut budget = Budget::new(grant);
+            Candidates::new(&a.0, &a.1, &b.0, &b.1, acc, res, &mut budget, stop).map(|_| ())
+        };
+        assert!(tried(used, &Stop::new()).is_ok());
+        assert!(matches!(
+            tried(used - 1, &Stop::new()),
+            Err(SsiError::Budget(_))
+        ));
+        let stop = Stop::new();
+        stop.set();
+        assert!(matches!(tried(used, &stop), Err(SsiError::Stopped)));
     }
 
     /// Two that cross along a line keep a pair at every place of it.
