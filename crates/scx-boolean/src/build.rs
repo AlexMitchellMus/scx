@@ -2593,7 +2593,7 @@ fn selected(
     // does not integrate the result's volume (24.5 s of the 150-cut aircraft chain's
     // 129 s). The orientation check is the caller's (`scx_check::contract`), as for every
     // op (ops don't self-check).
-    let (body, changes) = m
+    let finished = m
         .draft
         .finish_sides_carried(&doc, &[ops.a, ops.b])
         .map_err(|e| match e.cause {
@@ -2602,6 +2602,7 @@ fn selected(
             }
             _ => defect(),
         })?;
+    let (body, changes) = crate::pieces::measured_again(finished, doc, budget, stop)?;
     // A result that cannot be enclosed (a face or an edge with no box) is one its own
     // queries (classification, mass, the contract) cannot answer for: not a result.
     if body.bounding_box().is_none() && body.faces().next().is_some() {
