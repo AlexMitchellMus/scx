@@ -40,54 +40,65 @@ pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineS
     if !n.checked_mul(free.max(1)).is_some_and(fits::<f64>) {
         return None;
     }
-    // each row with its right-hand side last
-    let mut rows: Vec<Vec<f64>> = a
-        .as_slice()
-        .chunks(n)
-        .zip(b)
-        .map(|(row, &rhs)| {
-            let size = row.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
-            let by = if size > 0.0 { size } else { 1.0 };
-            row.iter().chain([&rhs]).map(|x| x / by).collect()
-        })
-        .collect();
+    // Contiguous row-major buffer: each row has `n` coefficients followed by its right-hand side.
+    let stride = n + 1;
+    let m = a.num_rows();
+    let mut rows = vec![0.0_f64; m * stride];
+    for (i, (src, &rhs)) in a.as_slice().chunks(n).zip(b).enumerate() {
+        let size = src.iter().fold(0.0_f64, |mx, x| mx.max(x.abs()));
+        let by = if size > 0.0 { size } else { 1.0 };
+        let dst = rows.get_mut(i * stride..(i + 1) * stride)?;
+        for (d, &x) in dst.iter_mut().zip(src) {
+            *d = x / by;
+        }
+        *dst.get_mut(n)? = rhs / by;
+    }
+    let mut pivot = vec![0.0_f64; stride];
     let mut unknowns: Vec<usize> = (0..n).collect();
     let mut rank = 0;
-    while rank < rows.len() && rank < n {
+    while rank < m && rank < n {
         let mut best = PIVOT_FLOOR;
         let mut at = None;
-        for (i, row) in rows.iter().enumerate().skip(rank) {
-            for (j, x) in row.iter().enumerate().take(n).skip(rank) {
-                if x.abs() > best {
-                    best = x.abs();
-                    at = Some((i, j));
+        for i in rank..m {
+            let row = rows.get(i * stride..i * stride + n)?;
+            for (j_off, &x) in row.get(rank..)?.iter().enumerate() {
+                let ax = x.abs();
+                if ax > best {
+                    best = ax;
+                    at = Some((i, rank + j_off));
                 }
             }
         }
         let Some((i, j)) = at else {
             break;
         };
-        rows.swap(i, rank);
+        if i != rank {
+            let (head, tail) = rows.split_at_mut(i * stride);
+            let r1 = head.get_mut(rank * stride..(rank + 1) * stride)?;
+            let r2 = tail.get_mut(..stride)?;
+            r1.swap_with_slice(r2);
+        }
         if j != rank {
-            for row in &mut rows {
+            for row in rows.chunks_exact_mut(stride) {
                 row.swap(j, rank);
             }
             unknowns.swap(j, rank);
         }
-        let pivot = rows.get(rank)?.clone();
+        pivot.copy_from_slice(rows.get(rank * stride..(rank + 1) * stride)?);
         let lead = *pivot.get(rank)?;
-        for (i, row) in rows.iter_mut().enumerate() {
+        let piv_tail = pivot.get(rank..)?;
+        for (ri, row) in rows.chunks_exact_mut(stride).enumerate() {
             let f = *row.get(rank)? / lead;
-            if i == rank || f == 0.0 {
+            if ri == rank || f == 0.0 {
                 continue;
             }
-            for (x, p) in row.iter_mut().zip(&pivot).skip(rank) {
+            for (x, &p) in row.get_mut(rank..)?.iter_mut().zip(piv_tail) {
                 *x -= f * p;
             }
         }
         rank += 1;
     }
-    for row in rows.iter().skip(rank) {
+    for row in rows.chunks_exact(stride).skip(rank) {
         if !(row.last()?.abs() <= tolerance) {
             return None;
         }
@@ -95,7 +106,7 @@ pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineS
     // row i, i below the rank: `a_ii x_i + Σ a_if x_f = b_i` over the free unknowns f
     let solved = |from: &dyn Fn(&[f64]) -> Option<f64>| -> Option<Vec<f64>> {
         let mut x = vec![0.0; n];
-        for (i, row) in rows.iter().enumerate().take(rank) {
+        for (i, row) in rows.chunks_exact(stride).enumerate().take(rank) {
             *x.get_mut(*unknowns.get(i)?)? = from(row)? / row.get(i)?;
         }
         Some(x)
@@ -125,22 +136,21 @@ pub fn least_squares(a: &Matrix, b: &[f64], tolerance: f64) -> Option<Vec<f64>> 
     if m < n || b.len() != m || !finite(a.as_slice()) || !finite(b) {
         return None;
     }
-    // the columns, the right-hand side last
-    let mut columns = columns_of(a);
-    columns.push(b.to_vec());
-    let diagonal = reflect(&mut columns, n)?;
-    let largest = diagonal.iter().fold(0.0_f64, |m, d| m.max(d.abs()));
+    // Contiguous column-major buffer: `n` columns of `A`, then `b`.
+    let mut columns = columns_of(a, Some(b));
+    let diagonal = reflect(&mut columns, m, n + 1, n)?;
+    let largest = diagonal.iter().fold(0.0_f64, |mx, d| mx.max(d.abs()));
     if !diagonal.iter().all(|d| d.abs() > tolerance * largest) {
         return None;
     }
-    let mut x = columns.pop()?;
-    x.truncate(n);
+    let mut x = columns.get(n * m..n * m + n)?.to_vec();
     for k in (0..n).rev() {
         let (before, here) = x.split_at_mut(k);
         let value = here.first_mut()?;
         *value /= diagonal.get(k)?;
-        for (b, r) in before.iter_mut().zip(columns.get(k)?) {
-            *b -= r * *value;
+        let col = columns.get(k * m..k * m + k)?;
+        for (bv, &r) in before.iter_mut().zip(col) {
+            *bv -= r * *value;
         }
     }
     finite(&x).then_some(x)
@@ -156,13 +166,13 @@ pub fn triangular_factor(a: &Matrix) -> Option<Matrix> {
     if m < n || n == 0 || !finite(a.as_slice()) {
         return None;
     }
-    let mut columns = columns_of(a);
-    let diagonal = reflect(&mut columns, n)?;
+    let mut columns = columns_of(a, None);
+    let diagonal = reflect(&mut columns, m, n, n)?;
     let mut out = vec![0.0; n * n];
     for (i, (row, d)) in out.chunks_mut(n).zip(diagonal).enumerate() {
         *row.get_mut(i)? = d;
-        for (x, column) in row.iter_mut().zip(&columns).skip(i + 1) {
-            *x = *column.get(i)?;
+        for (j_off, x) in row.get_mut(i + 1..)?.iter_mut().enumerate() {
+            *x = *columns.get((i + 1 + j_off) * m + i)?;
         }
     }
     if !finite(&out) {
@@ -171,37 +181,124 @@ pub fn triangular_factor(a: &Matrix) -> Option<Matrix> {
     Matrix::from_row_major(n, n, out).ok()
 }
 
-fn columns_of(a: &Matrix) -> Vec<Vec<f64>> {
-    let n = a.num_columns();
-    (0..n)
-        .map(|j| a.as_slice().iter().skip(j).step_by(n).copied().collect())
-        .collect()
+/// Packs `a` (row-major `m x n`) into a single contiguous column-major buffer of stride `m`
+/// using 16x16 cache blocks, optionally appending column `b` (length `m`).
+fn columns_of(a: &Matrix, b: Option<&[f64]>) -> Vec<f64> {
+    const BLK: usize = 16;
+    let (m, n) = (a.num_rows(), a.num_columns());
+    let ncols = n + usize::from(b.is_some());
+    let mut out = vec![0.0_f64; ncols * m];
+    let src = a.as_slice();
+    let mut i0 = 0;
+    while i0 < m {
+        let i_end = (i0 + BLK).min(m);
+        let mut j0 = 0;
+        while j0 < n {
+            let j_end = (j0 + BLK).min(n);
+            for i in i0..i_end {
+                if let Some(row) = src.get(i * n + j0..i * n + j_end) {
+                    for (j_off, &val) in row.iter().enumerate() {
+                        if let Some(slot) = out.get_mut((j0 + j_off) * m + i) {
+                            *slot = val;
+                        }
+                    }
+                }
+            }
+            j0 += BLK;
+        }
+        i0 += BLK;
+    }
+    if let Some(rhs) = b
+        && let Some(dst) = out.get_mut(n * m..ncols * m)
+    {
+        dst.copy_from_slice(rhs);
+    }
+    out
 }
 
 /// Householder's reflections that clear the first `count` columns below their diagonal,
-/// applied to every column after each: the triangle's diagonal, its rows above the diagonal
-/// left in the columns. A zero column is left as it is, its diagonal zero; so is one whose
-/// squares are all under the range. One whose squares overflow leaves values not finite.
-fn reflect(columns: &mut [Vec<f64>], count: usize) -> Option<Vec<f64>> {
+/// applied to every column after each in 4-column blocks (reading the reflector from L1 once
+/// per 4 columns while keeping each column's exact summation order): the triangle's diagonal,
+/// its rows above the diagonal left in the columns.
+fn reflect(columns: &mut [f64], m: usize, ncols: usize, count: usize) -> Option<Vec<f64>> {
     let mut diagonal = Vec::with_capacity(count);
     for k in 0..count {
-        let (done, rest) = columns.split_at_mut_checked(k + 1)?;
-        let column = done.last_mut()?.get_mut(k..)?;
-        let size = column.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let split_at = (k + 1) * m;
+        let (done, rest) = columns.split_at_mut_checked(split_at)?;
+        let column = done.get_mut(k * m + k..split_at)?;
+        let first_val = *column.first()?;
+        let tail_sq = column.get(1..)?.iter().map(|&x| x * x).sum::<f64>();
+        let size = (first_val * first_val + tail_sq).sqrt();
         if size == 0.0 {
             diagonal.push(0.0);
             continue;
         }
         // reflected onto the first axis, away from the column so that nothing cancels
-        let first = column.first_mut()?;
-        let to = if *first > 0.0 { -size } else { size };
-        *first -= to;
-        let square = column.iter().map(|x| x * x).sum::<f64>();
-        for other in rest {
-            let other = other.get_mut(k..)?;
-            let s = 2.0 * column.iter().zip(&*other).map(|(v, x)| v * x).sum::<f64>() / square;
-            for (x, v) in other.iter_mut().zip(&*column) {
-                *x -= s * v;
+        let to = if first_val > 0.0 { -size } else { size };
+        let v0 = first_val - to;
+        *column.first_mut()? = v0;
+        let square = v0 * v0 + tail_sq;
+        let inv_scale = 2.0 / square;
+        let n_rest = ncols.saturating_sub(k + 1);
+        let full_blocks = n_rest / 4;
+        // Apply reflector 4 columns at a time (4x L1 reuse of `column`, 4x ILP).
+        let (four_rest, rem_rest) = rest.split_at_mut_checked(full_blocks * 4 * m)?;
+        for blk in four_rest.chunks_exact_mut(4 * m) {
+            let (c01, c23) = blk.split_at_mut_checked(2 * m)?;
+            let (c0, c1) = c01.split_at_mut_checked(m)?;
+            let (c2, c3) = c23.split_at_mut_checked(m)?;
+            let (o0, o1, o2, o3) = (
+                c0.get_mut(k..m)?,
+                c1.get_mut(k..m)?,
+                c2.get_mut(k..m)?,
+                c3.get_mut(k..m)?,
+            );
+            let (mut d0, mut d1, mut d2, mut d3) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            for ((((&v, &x0), &x1), &x2), &x3) in column
+                .iter()
+                .zip(o0.iter())
+                .zip(o1.iter())
+                .zip(o2.iter())
+                .zip(o3.iter())
+            {
+                d0 += v * x0;
+                d1 += v * x1;
+                d2 += v * x2;
+                d3 += v * x3;
+            }
+            let (s0, s1, s2, s3) = (
+                d0 * inv_scale,
+                d1 * inv_scale,
+                d2 * inv_scale,
+                d3 * inv_scale,
+            );
+            if s0 != 0.0 || s1 != 0.0 || s2 != 0.0 || s3 != 0.0 {
+                for ((((&v, x0), x1), x2), x3) in column
+                    .iter()
+                    .zip(o0.iter_mut())
+                    .zip(o1.iter_mut())
+                    .zip(o2.iter_mut())
+                    .zip(o3.iter_mut())
+                {
+                    *x0 -= s0 * v;
+                    *x1 -= s1 * v;
+                    *x2 -= s2 * v;
+                    *x3 -= s3 * v;
+                }
+            }
+        }
+        for other_col in rem_rest.chunks_exact_mut(m) {
+            let other = other_col.get_mut(k..m)?;
+            let dot = column
+                .iter()
+                .zip(&*other)
+                .map(|(&v, &x)| v * x)
+                .sum::<f64>();
+            let s = dot * inv_scale;
+            if s != 0.0 {
+                for (x, &v) in other.iter_mut().zip(&*column) {
+                    *x -= s * v;
+                }
             }
         }
         diagonal.push(to);

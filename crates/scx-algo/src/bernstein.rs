@@ -483,6 +483,11 @@ impl Bernstein2 {
             3 => accumulate::<3>(&a, b, (wa, w), &mut out),
             4 => accumulate::<4>(&a, b, (wa, w), &mut out),
             5 => accumulate::<5>(&a, b, (wa, w), &mut out),
+            6 => accumulate::<6>(&a, b, (wa, w), &mut out),
+            8 => accumulate::<8>(&a, b, (wa, w), &mut out),
+            10 => accumulate::<10>(&a, b, (wa, w), &mut out),
+            11 => accumulate::<11>(&a, b, (wa, w), &mut out),
+            12 => accumulate::<12>(&a, b, (wa, w), &mut out),
             _ => accumulate_any(&a, b, (wa, wb, w), &mut out),
         }
         let (bu, bv) = (binomials(du), binomials(dv));
@@ -730,25 +735,10 @@ impl Bernstein2 {
     /// same bits as splitting the transpose along `v`.
     #[must_use]
     pub fn split_u(&self, t: f64) -> (Self, Self) {
-        let w = self.dv + 1;
         let mut left = Vec::with_capacity(self.c.len());
         let mut right = self.c.clone();
-        for k in 0..=self.du {
-            if k > 0 {
-                for i in 0..=self.du - k {
-                    for j in 0..w {
-                        let (a, b) = (
-                            right.get(i * w + j).copied().unwrap_or(0.0),
-                            right.get((i + 1) * w + j).copied().unwrap_or(0.0),
-                        );
-                        if let Some(x) = right.get_mut(i * w + j) {
-                            *x = (1.0 - t) * a + t * b;
-                        }
-                    }
-                }
-            }
-            left.extend_from_slice(right.get(..w).unwrap_or(&[]));
-        }
+        left.resize(self.c.len(), 0.0);
+        split_u_into(&self.c, self.du, self.dv, t, &mut left, &mut right);
         (
             Self {
                 du: self.du,
@@ -811,39 +801,16 @@ impl Bernstein2 {
     /// the answer undecided unless another refutes.
     #[must_use]
     pub fn nonneg(&self, eps: f64, depth: usize) -> Nonneg {
-        let c = &self.c;
-        let last = c.len().saturating_sub(1);
-        let corners = [0, self.dv, self.du * (self.dv + 1), last];
-        if corners.iter().any(|&i| c.get(i).is_some_and(|&x| x < -eps)) {
-            return Nonneg::Refuted;
+        if let Some(res) = nonneg_check(&self.c, self.du, self.dv, eps) {
+            return res;
         }
-        // the first least coefficient by `<`
-        let least =
-            c.iter().skip(1).fold(
-                c.first().copied().unwrap_or(0.0),
-                |m, &x| {
-                    if x < m { x } else { m }
-                },
-            );
-        if least >= -eps {
-            return Nonneg::Proved;
-        }
-        let Some(depth) = depth.checked_sub(1) else {
+        let Some(next) = depth.checked_sub(1) else {
             return Nonneg::Undecided;
         };
-        let (low, high) = self.split_u(0.5);
-        let mut out = Nonneg::Proved;
-        for half in [low, high] {
-            let (a, b) = half.split_v(0.5);
-            for piece in [a, b] {
-                match piece.nonneg(eps, depth) {
-                    Nonneg::Refuted => return Nonneg::Refuted,
-                    Nonneg::Undecided => out = Nonneg::Undecided,
-                    Nonneg::Proved => {}
-                }
-            }
-        }
-        out
+        let len = self.c.len();
+        // One scratch slab for the entire recursion tree: 4 buffers per depth level (low, high, a, b).
+        let mut scratch = vec![0.0_f64; (next + 1) * 4 * len];
+        nonneg_recurse(&self.c, self.du, self.dv, eps, next, &mut scratch)
     }
 
     /// The determinant of a 3 x 3 matrix of polynomials, by its first row:
@@ -961,6 +928,116 @@ impl Algebra for Bernstein2 {
     }
 }
 
+/// Immediate corner/min check for [`Bernstein2::nonneg`]; `None` if subdivision is needed.
+#[inline]
+fn nonneg_check(c: &[f64], du: usize, dv: usize, eps: f64) -> Option<Nonneg> {
+    let last = c.len().saturating_sub(1);
+    let corners = [0, dv, du * (dv + 1), last];
+    if corners.iter().any(|&i| c.get(i).is_some_and(|&x| x < -eps)) {
+        return Some(Nonneg::Refuted);
+    }
+    let least = c.iter().skip(1).fold(
+        c.first().copied().unwrap_or(0.0),
+        |m, &x| {
+            if x < m { x } else { m }
+        },
+    );
+    (least >= -eps).then_some(Nonneg::Proved)
+}
+
+/// Zero-allocation recursive subdivision for [`Bernstein2::nonneg`], using `scratch` slices.
+fn nonneg_recurse(
+    c: &[f64],
+    du: usize,
+    dv: usize,
+    eps: f64,
+    depth: usize,
+    scratch: &mut [f64],
+) -> Nonneg {
+    let len = c.len();
+    let Some((level, deeper)) = scratch.split_at_mut_checked(4 * len) else {
+        return Nonneg::Undecided;
+    };
+    let (uhalves, vhalves) = level.split_at_mut(2 * len);
+    let (low, high) = uhalves.split_at_mut(len);
+    split_u_into(c, du, dv, 0.5, low, high);
+    let (va, vb) = vhalves.split_at_mut(len);
+    let mut out = Nonneg::Proved;
+    for half in [&*low, &*high] {
+        split_v_into(half, du, dv, 0.5, va, vb);
+        for piece in [&*va, &*vb] {
+            let status = match nonneg_check(piece, du, dv, eps) {
+                Some(res) => res,
+                None => match depth.checked_sub(1) {
+                    Some(next) => nonneg_recurse(piece, du, dv, eps, next, deeper),
+                    None => Nonneg::Undecided,
+                },
+            };
+            match status {
+                Nonneg::Refuted => return Nonneg::Refuted,
+                Nonneg::Undecided => out = Nonneg::Undecided,
+                Nonneg::Proved => {}
+            }
+        }
+    }
+    out
+}
+
+/// Splits tensor-product Bernstein grid `src` along `u` at `t` into preallocated `left` and `right`
+/// (same arithmetic and bits as [`Bernstein2::split_u`], with slice ops and zero extra allocs).
+fn split_u_into(src: &[f64], du: usize, dv: usize, t: f64, left: &mut [f64], right: &mut [f64]) {
+    let w = dv + 1;
+    right.copy_from_slice(src);
+    let om = 1.0 - t;
+    for k in 0..=du {
+        if k > 0 {
+            for i in 0..=du - k {
+                let Some((head, tail)) = right.split_at_mut_checked((i + 1) * w) else {
+                    break;
+                };
+                let (Some(r0), Some(r1)) = (head.get_mut(i * w..), tail.get_mut(..w)) else {
+                    break;
+                };
+                for (a, &b) in r0.iter_mut().zip(r1.iter()) {
+                    *a = om * *a + t * b;
+                }
+            }
+        }
+        if let (Some(dst), Some(top)) = (left.get_mut(k * w..(k + 1) * w), right.get(..w)) {
+            dst.copy_from_slice(top);
+        }
+    }
+}
+
+/// Splits tensor-product Bernstein grid `src` along `v` at `t` into preallocated `left` and `right`
+/// (same arithmetic and bits as [`Bernstein2::split_v`]).
+fn split_v_into(src: &[f64], du: usize, dv: usize, t: f64, left: &mut [f64], right: &mut [f64]) {
+    let w = dv + 1;
+    let om = 1.0 - t;
+    let _ = du;
+    for ((row, lrow), rrow) in src
+        .chunks_exact(w)
+        .zip(left.chunks_exact_mut(w))
+        .zip(right.chunks_exact_mut(w))
+    {
+        rrow.copy_from_slice(row);
+        for k in 0..w {
+            if k > 0 {
+                for i in 0..w - k {
+                    if let Some((a, rest)) = rrow.get_mut(i..).and_then(<[f64]>::split_first_mut)
+                        && let Some(&b) = rest.first()
+                    {
+                        *a = om * *a + t * b;
+                    }
+                }
+            }
+            if let (Some(l), Some(&first)) = (lrow.get_mut(k), rrow.first()) {
+                *l = first;
+            }
+        }
+    }
+}
+
 /// de Casteljau's halves of the Bernstein coefficients `c` at `t`.
 fn split_1d_into(c: &[f64], t: f64, left: &mut Vec<f64>, right: &mut Vec<f64>) {
     // The levels run in place over the right half's slots: level `k` writes its values over
@@ -973,15 +1050,14 @@ fn split_1d_into(c: &[f64], t: f64, left: &mut Vec<f64>, right: &mut Vec<f64>) {
         return;
     };
     let n = w.len();
+    let om = 1.0 - t;
     for k in 0..n {
         if k > 0 {
             for i in 0..n - k {
-                let (a, b) = (
-                    w.get(i).copied().unwrap_or(0.0),
-                    w.get(i + 1).copied().unwrap_or(0.0),
-                );
-                if let Some(x) = w.get_mut(i) {
-                    *x = (1.0 - t) * a + t * b;
+                if let Some((a, rest)) = w.get_mut(i..).and_then(<[f64]>::split_first_mut)
+                    && let Some(&b) = rest.first()
+                {
+                    *a = om * *a + t * b;
                 }
             }
         }
