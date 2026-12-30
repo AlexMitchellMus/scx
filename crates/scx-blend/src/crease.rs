@@ -5600,7 +5600,13 @@ fn section(
     let (start, dir, turned) = match curve {
         Curve::Line(_) | Curve::Nurbs(_) => {
             // a NURBS curve only where it is proved a line (`flat`)
-            let Some((start, dir)) = line_of(curve, *interval, tol) else {
+            // perf: each pole read is paid for, at every call: the edge is read anew by each
+            let line = curve.line_within_paid(*interval, tol, || {
+                #[cfg(test)]
+                crate::trace::sets_the_stop(cx.stop, budget.used());
+                crate::insert::spend(budget, cx.stop)
+            })?;
+            let Some((start, dir)) = line else {
                 return Ok(Err(RollWhy::NotLine { edge }));
             };
             (start, dir, None)
@@ -14528,6 +14534,33 @@ pub(crate) fn under_dished_top(
     let (Some(ask), Bend::Concave) = (asks.get(planned.ask()), planned.bend()) else {
         return Ok(false);
     };
+    // a law is read as its one size: reading it for the edge may walk all of the edge's curve, and
+    // the trim takes no concave blend of a size that varies
+    let one;
+    let ask = if let Size::Law(l) = &ask.size {
+        let mut size = None;
+        for v in (0..l.pieces()).flat_map(|j| l.values(j)) {
+            crate::insert::spend(budget, cx.stop)?;
+            if size.is_some_and(|s: f64| s.total_cmp(v).is_ne()) {
+                return Ok(false);
+            }
+            size = Some(*v);
+        }
+        let Some(v) = size.map(Length::from_mm) else {
+            return Ok(false);
+        };
+        one = BlendAsk {
+            edges: vec![edge],
+            size: match l.measure() {
+                Measure::Radius => Size::Radius(v),
+                Measure::ChordWidth => Size::ChordWidth(v),
+            },
+            section: ask.section,
+        };
+        &one
+    } else {
+        ask
+    };
     let (nets, mut flats) = (Nets::default(), Flats::default());
     let read = section(
         body,
@@ -15277,6 +15310,7 @@ mod tests {
 
     use super::*;
 
+    mod dished_top;
     mod over_supports;
     mod past_piece;
     mod short_of_walls;
