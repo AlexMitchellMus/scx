@@ -813,7 +813,8 @@ fn neighbours_of(body: &Brep, group: &[FaceId]) -> Vec<FaceId> {
 }
 
 /// Whether `face` meets one of the faces `on` across its border. Each loop and each face met there is paid
-/// for before it is looked at, and the first of them met ends it.
+/// for before it is looked at, and the first of them met ends it. A fin names its face; the use behind it
+/// is not asked for, as finding that may read all of the other face's border.
 ///
 /// # Errors
 ///
@@ -830,9 +831,9 @@ fn borders_on(
     };
     for l in face.loops() {
         m.pay(1, cx)?;
-        for fin in l.uses().flat_map(|u| u.edge().uses()) {
+        for fin in l.uses().flat_map(|u| u.edge().fins()) {
             m.pay(1, cx)?;
-            if on.contains(&fin.face().id()) {
+            if on.contains(&fin.face) {
                 return Ok(true);
             }
         }
@@ -3274,7 +3275,7 @@ fn short_of_others(
     for f in taken.faces() {
         whole += border_paid(f, m, cx)?;
     }
-    whole += (taken.edges().count() + taken.vertices().count()) as u64;
+    whole += (taken.edges().len() + taken.vertices().len()) as u64;
     let (mut cuts, mut others, mut any) = (Vec::new(), Vec::new(), false);
     for r in pieces {
         m.pay(whole, cx)?;
@@ -5365,7 +5366,7 @@ pub(crate) mod tests {
             let lid = (body.faces().max_by_key(|f| f.loops().len())).unwrap();
             let loops = lid.loops().len() as u64;
             assert_eq!(loops, u64::from(n) + 1);
-            let fins: u64 = (lid.uses().map(|u| u.edge().uses().len() as u64)).sum();
+            let fins: u64 = (lid.uses().map(|u| u.edge().fins().len() as u64)).sum();
             let (lid, none) = (lid.id(), BTreeSet::new());
             // the answer and what it took, on a grant
             let asked = |on: &BTreeSet<FaceId>, grant: u64| {
@@ -5393,6 +5394,65 @@ pub(crate) mod tests {
         }
         // three units a hole, its loop and the two faces at its rim
         assert_eq!(prices[1] - prices[0], 3 * 21, "{prices:?}");
+    }
+
+    /// A face that meets a wall of many holes at one of the last uses of that wall's border, on a body
+    /// nothing has read yet: the answer takes a few units and leaves the wall's uses unread. Asking for
+    /// the use there reads them all, which is what is held here not to happen.
+    #[test]
+    fn a_large_neighbours_border_is_not_read_for_its_name() {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let square = |x: f64, y: f64, long: f64, high: f64| -> Vec<Segment> {
+            let p = Point2::new;
+            let c = [
+                p(x, y),
+                p(x + long, y),
+                p(x + long, y + high),
+                p(x, y + high),
+            ];
+            (0..4)
+                .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+                .collect()
+        };
+        let holes = (0..20)
+            .map(|i| square(1.0 + 3.0 * f64::from(i), 1.0, 2.0, 2.0))
+            .collect();
+        let made = prism(
+            &Frame::WORLD,
+            square(0.0, 0.0, 62.0, 4.0),
+            holes,
+            [0.0, 2.0],
+            &mut cx,
+        );
+        let (body, _) = made.unwrap().unwrap().edit().finish(&doc).unwrap();
+        let wall = body.faces().max_by_key(|f| f.loops().len()).unwrap();
+        let last = wall.uses().last().unwrap();
+        assert!(wall.uses().count() > 80);
+        let edge = last.edge();
+        let beside = edge.fins().find(|f| f.face != wall.id()).unwrap().face;
+        // whether the uses of any face have been looked up
+        let looked_up = || {
+            let said = format!("{body:?}");
+            let (yes, no) = (
+                said.contains("uses: true }"),
+                said.contains("uses: false }"),
+            );
+            assert_ne!(yes, no);
+            yes
+        };
+        assert!(!looked_up());
+        let mut m = Meter::new(&cx, 0, false, None).unwrap();
+        let on = BTreeSet::from([wall.id()]);
+        assert!(borders_on(&body, beside, &on, &mut m, &mut cx).unwrap());
+        assert!(m.used() <= 9, "{}", m.used());
+        assert!(!looked_up());
+        // the use itself is found by reading them
+        assert_eq!(edge.uses().count(), 2);
+        assert!(edge.uses().any(|u| u.face().id() == wall.id()));
+        assert!(looked_up());
     }
 
     /// Two calls that count and fail the same kind of step at once each see their own, whichever comes
