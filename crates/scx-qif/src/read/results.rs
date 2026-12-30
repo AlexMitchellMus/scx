@@ -55,6 +55,10 @@ pub struct Component {
 pub struct Results {
     /// The document's identifier (`QPId`).
     pub document: Uuid,
+    /// The `QPId` of each document listed in `ExternalQIFReferences`, keyed by the local
+    /// document number used by [`StudyInput::External`] and [`StudyPlanReference::External`].
+    /// A repeated document number is a read error. No other document is opened.
+    pub external_documents: BTreeMap<u32, Uuid>,
     /// Its result sets (`MeasurementResults`), such as one for each part measured.
     pub sets: Vec<ResultSet>,
     /// Simple study plans in document order, including ones no result names.
@@ -487,6 +491,7 @@ fn read(
             .only("QPId")?
             .ok_or_else(|| root.wrong(Malformed::Missing("QPId")))?
             .uuid()?,
+        external_documents: BTreeMap::new(),
         sets: Vec::new(),
         study_plans: Vec::new(),
         studies: Vec::new(),
@@ -503,28 +508,33 @@ fn read(
     };
     let mut unread = Unread::default();
     reader.studies(root, &mut unread, &mut out);
-    let Some(results) = root.only("Results")? else {
-        unread.name(None, &mut out.skipped);
-        return Ok(out);
-    };
-    for c in results.children() {
-        if !matches!(c.name(), "MeasurementResultsSet" | "ActualComponentSets") {
-            unread.add(None, c.name(), None);
+    if let Some(results) = root.only("Results")? {
+        for c in results.children() {
+            if !matches!(c.name(), "MeasurementResultsSet" | "ActualComponentSets") {
+                unread.add(None, c.name(), None);
+            }
         }
-    }
-    out.components = reader.components(results, &mut unread, &mut out.skipped)?;
-    for s in results
-        .only("MeasurementResultsSet")?
-        .into_iter()
-        .flat_map(At::children)
-    {
-        if s.name() == "MeasurementResults" {
-            out.sets.push(reader.set(s, &mut out.skipped)?);
-        } else {
-            unread.add(Some("MeasurementResultsSet"), s.name(), None);
+        out.components = reader.components(results, &mut unread, &mut out.skipped)?;
+        for s in results
+            .only("MeasurementResultsSet")?
+            .into_iter()
+            .flat_map(At::children)
+        {
+            if s.name() == "MeasurementResults" {
+                out.sets.push(reader.set(s, &mut out.skipped)?);
+            } else {
+                unread.add(Some("MeasurementResultsSet"), s.name(), None);
+            }
         }
     }
     unread.name(None, &mut out.skipped);
+    // A study accepts only XML white space round a document number. A measurement
+    // may have used a looser spelling, so narrow the table only after reading the sets.
+    out.external_documents = reader.others;
+    if out.external_documents.len() != reader.resources.listed.len() {
+        out.external_documents
+            .retain(|number, _| reader.resources.listed.contains(number));
+    }
     Ok(out)
 }
 

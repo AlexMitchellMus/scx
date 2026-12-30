@@ -163,7 +163,7 @@ pub(super) struct Tables {
     /// is read, but has not the number a link asks for.
     pub(super) reports: BTreeSet<u32>,
     /// The documents of `ExternalQIFReferences`, by the same rule.
-    listed: BTreeSet<u32>,
+    pub(super) listed: BTreeSet<u32>,
     /// The simple study plans, which a study names.
     pub(super) study_plans: BTreeSet<u32>,
     numbers: Numbers,
