@@ -18,10 +18,10 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, SurfaceExtension, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::{Span, block, cylinder, extrude};
 use scx_mass::{RelAccuracy, volume};
@@ -38,15 +38,15 @@ use scx_surface::blend::Section;
 const R: f64 = 6.5;
 const LONG: f64 = 5.0;
 const HIGH: f64 = 30.0;
-const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+pub(crate) const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
 
-fn mm(x: f64) -> Length {
+pub(crate) fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
 /// The lower outline: `(0, 0)`, a joint at each `x` of `joints`, and the far side, the last piece
 /// climbing by `slope`.
-fn outline(joints: &[f64], slope: f64) -> Vec<Point2> {
+pub(crate) fn outline(joints: &[f64], slope: f64) -> Vec<Point2> {
     let mut out = vec![Point2::new(0.0, 0.0)];
     out.extend(joints.iter().map(|&x| Point2::new(x, 0.0)));
     let last = joints.last().copied().unwrap_or(0.0);
@@ -55,7 +55,12 @@ fn outline(joints: &[f64], slope: f64) -> Vec<Point2> {
 }
 
 /// What a chamfer of `d` by `down` takes along `line` (module docs).
-fn taken(line: &[Point2], d: f64, down: f64) -> f64 {
+pub(crate) fn taken(line: &[Point2], d: f64, down: f64) -> f64 {
+    taken_under(line, d, |t| (d - t) * down / d)
+}
+
+/// What a blend takes along `line` that ends at `d` on the bottom and is `depth(t)` deep at `t`.
+pub(crate) fn taken_under(line: &[Point2], d: f64, depth: impl Fn(f64) -> f64) -> f64 {
     const N: u32 = 40_000;
     let ways: Vec<Vec2> = line
         .windows(2)
@@ -101,22 +106,22 @@ fn taken(line: &[Point2], d: f64, down: f64) -> f64 {
             } else {
                 0.0
             };
-            sum += ((to - from).max(0.0) - boss) * (d - at(i));
+            sum += ((to - from).max(0.0) - boss) * depth(at(i));
         }
     }
-    sum * step * down / d
+    sum * step
 }
 
-struct Plate {
-    body: Brep,
-    line: Vec<Point2>,
-    edges: Vec<EdgeId>,
+pub(crate) struct Plate {
+    pub(crate) body: Brep,
+    pub(crate) line: Vec<Point2>,
+    pub(crate) edges: Vec<EdgeId>,
 }
 
 impl Plate {
     /// The plate over `line`, turned about `z` by `degrees`, which moves the seam of the arc's
     /// cylinder along the arc, and mirrored in `x` first if `mirror`.
-    fn new(line: Vec<Point2>, degrees: f64, mirror: bool) -> Self {
+    pub(crate) fn new(line: Vec<Point2>, degrees: f64, mirror: bool) -> Self {
         let (s, c) = (
             fmath::sin(degrees.to_radians()),
             fmath::cos(degrees.to_radians()),
@@ -163,8 +168,19 @@ impl Plate {
         Self::new(outline(joints, 0.0), 0.0, false)
     }
 
+    /// The face of the bottom.
+    pub(crate) fn bottom(&self) -> FaceId {
+        let edge = self.body.edge(self.edges[0]).unwrap();
+        edge.fins()
+            .find_map(|f| {
+                let (_, n) = self.body.face(f.face)?.outward_flat()?;
+                (n.z.abs() > 0.5).then_some(f.face)
+            })
+            .unwrap()
+    }
+
     #[track_caller]
-    fn holds(&self, chamfer: Chamfer, truth: f64, proofs: Proofs) {
+    pub(crate) fn holds(&self, chamfer: Chamfer, truth: f64, proofs: Proofs) {
         let got = chamfered(&self.body, &self.edges, chamfer, proofs)
             .unwrap_or_else(|e| panic!("{:?}, {chamfer:?} {proofs:?}: {e:?}", self.line));
         assert!(
@@ -176,7 +192,7 @@ impl Plate {
 
     /// The chamfer of `d` takes what the outline says, exactly and by samples.
     #[track_caller]
-    fn holds_at(&self, d: f64) {
+    pub(crate) fn holds_at(&self, d: f64) {
         let truth = taken(&self.line, d, d);
         for proofs in BOTH {
             self.holds(Chamfer::Equal(mm(d)), truth, proofs);
@@ -207,10 +223,28 @@ fn vol(b: &Brep) -> f64 {
 }
 
 /// What the chamfer takes off `body`, which it leaves a clean solid.
-fn chamfered(
+pub(crate) fn chamfered(
     body: &Brep,
     edges: &[EdgeId],
     chamfer: Chamfer,
+    proofs: Proofs,
+) -> Result<f64, InsertError> {
+    let size = Size::Chamfer(chamfer);
+    blended(
+        body,
+        edges,
+        (size, Section::Chord),
+        SurfaceExtension::default(),
+        proofs,
+    )
+}
+
+/// What a blend of this size and section takes off `body`, which it leaves a clean solid.
+pub(crate) fn blended(
+    body: &Brep,
+    edges: &[EdgeId],
+    (size, section): (Size, Section),
+    surface_extension: SurfaceExtension,
     proofs: Proofs,
 ) -> Result<f64, InsertError> {
     let doc = Document::default();
@@ -219,12 +253,14 @@ fn chamfered(
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let ask = BlendAsk {
         edges: edges.to_vec(),
-        size: Size::Chamfer(chamfer),
-        section: Section::Chord,
+        size,
+        section,
     };
-    let out = blend_with(body, &[ask], &BlendOptions::default(), &mut cx)?
-        .done
-        .body;
+    let opts = BlendOptions {
+        surface_extension,
+        ..BlendOptions::default()
+    };
+    let out = blend_with(body, &[ask], &opts, &mut cx)?.done.body;
     let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
     assert!(report.list.is_empty(), "{report:?}");
@@ -311,17 +347,8 @@ fn a_chamfer_of_two_lengths_ends_as_one() {
     for joints in [&[2.0][..], &[0.5, 2.0]] {
         let plate = Plate::split(joints);
         for (out, down) in [(4.0, 2.0), (2.0, 4.0)] {
-            let along = plate
-                .body
-                .edge(plate.edges[0])
-                .unwrap()
-                .fins()
-                .find_map(|f| {
-                    let (_, n) = plate.body.face(f.face)?.outward_flat()?;
-                    (n.z.abs() > 0.5).then_some(f.face)
-                });
             let chamfer = Chamfer::Distances {
-                along: along.unwrap(),
+                along: plate.bottom(),
                 first: mm(out),
                 second: mm(down),
             };
@@ -392,55 +419,52 @@ fn a_piece_the_end_face_parts_is_refused() {
     }
 }
 
+/// The plate over `line` with a post of 6.5 on its left side in place of the arc, about an axis
+/// through `(-2.5, 6)` that leans by `lean`, and the edges along `line`.
+pub(crate) fn on_a_leaning_post(lean: f64, line: &[Point2]) -> (Brep, Vec<EdgeId>) {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let mut around = vec![Point2::new(-2.5, 0.0)];
+    around.extend(&line[1..]);
+    around.extend([
+        Point2::new(LONG, 12.0),
+        Point2::new(-2.5, 12.0),
+        Point2::new(-2.5, 0.0),
+    ]);
+    let sides = around
+        .windows(2)
+        .map(|w| Segment::line(w[0], w[1]))
+        .collect();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(HIGH));
+    let plate = extrude(&region, &Frame::WORLD, span, &mut plain.cx(&doc))
+        .unwrap()
+        .body;
+    let foot = Point3::new(-2.5 + 10.0 * lean, 6.0, -10.0);
+    let along = Frame::new(foot, Vec3::new(-lean, 0.0, 1.0), Vec3::X).unwrap();
+    let post = cylinder(&along, mm(R), mm(60.0), &mut plain.cx(&doc))
+        .unwrap()
+        .body;
+    let corner = Frame::new(Point3::new(-50.0, -50.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let sides = [mm(100.0), mm(100.0), mm(HIGH)];
+    let level = block(&corner, sides, &mut plain.cx(&doc)).unwrap().body;
+    let mut op = |a: &Brep, b: &Brep, op| boolean(a, b, op, &mut plain.cx(&doc)).unwrap().body;
+    let post = op(&post, &level, BooleanOp::Intersect);
+    let body = op(&plate, &post, BooleanOp::Union);
+    // (the post meets the edge a little past 0: by 0.05 at the most)
+    let edges = line
+        .windows(2)
+        .map(|w| low_edge(&body, w[0] + (w[1] - w[0]) * 0.5, 0.05))
+        .collect();
+    (body, edges)
+}
+
 /// The post leans, so its section is an ellipse and its seam runs aslant over the chamfer.
 #[test]
 fn an_end_on_a_leaning_post() {
-    let doc = Document::default();
     for lean in [0.05, -0.2] {
-        let made = |joints: &[f64]| {
-            let mut plain = PlainCx::new();
-            let mut line = vec![Point2::new(-2.5, 0.0)];
-            line.extend(joints.iter().map(|&x| Point2::new(x, 0.0)));
-            line.extend([
-                Point2::new(LONG, 0.0),
-                Point2::new(LONG, 12.0),
-                Point2::new(-2.5, 12.0),
-                Point2::new(-2.5, 0.0),
-            ]);
-            let sides = line.windows(2).map(|w| Segment::line(w[0], w[1])).collect();
-            let region = Region::new(sides, vec![], doc.resolution()).unwrap();
-            let span = Span::new(mm(0.0), mm(HIGH));
-            let plate = extrude(&region, &Frame::WORLD, span, &mut plain.cx(&doc))
-                .unwrap()
-                .body;
-            let foot = Point3::new(-2.5 + 10.0 * lean, 6.0, -10.0);
-            let along = Frame::new(foot, Vec3::new(-lean, 0.0, 1.0), Vec3::X).unwrap();
-            let post = cylinder(&along, mm(R), mm(60.0), &mut plain.cx(&doc))
-                .unwrap()
-                .body;
-            let around = Frame::new(Point3::new(-50.0, -50.0, 0.0), Vec3::Z, Vec3::X).unwrap();
-            let level = block(
-                &around,
-                [mm(100.0), mm(100.0), mm(HIGH)],
-                &mut plain.cx(&doc),
-            )
-            .unwrap()
-            .body;
-            let mut op =
-                |a: &Brep, b: &Brep, op| boolean(a, b, op, &mut plain.cx(&doc)).unwrap().body;
-            let post = op(&post, &level, BooleanOp::Intersect);
-            let body = op(&plate, &post, BooleanOp::Union);
-            // (the post meets the edge a little past 0: by 0.05 at the most)
-            let mut at = vec![0.0];
-            at.extend(joints);
-            at.push(LONG);
-            let edges = at
-                .windows(2)
-                .map(|w| low_edge(&body, Point2::new(0.5 * (w[0] + w[1]), 0.0), 0.05))
-                .collect::<Vec<_>>();
-            (body, edges)
-        };
-        let (whole, pieces) = (made(&[]), made(&[1.0, 2.0]));
+        let whole = on_a_leaning_post(lean, &outline(&[], 0.0));
+        let pieces = on_a_leaning_post(lean, &outline(&[1.0, 2.0], 0.0));
         for d in [2.0, 4.0] {
             let chamfer = Chamfer::Equal(mm(d));
             for proofs in BOTH {

@@ -22847,7 +22847,13 @@ fn once_made(
         if !built {
             return Err(e);
         }
-        let Some(o) = crate::end_fits::past_side_edge(body, plan, &e, budget, cx.stop)? else {
+        let past = crate::end_fits::past_side_edge(body, plan, &e, budget, cx.stop)?;
+        // the end piece between a curved end face and a turn has no rail left (issue 3336)
+        let over = match past {
+            None => crate::end_fits::used_up(body, plan, routes, &e, budget, cx.stop)?,
+            past => past,
+        };
+        let Some(o) = over else {
             return Err(e);
         };
         match crate::crease::crease(body, plan, asks, o, budget, cx) {

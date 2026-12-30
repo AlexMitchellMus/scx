@@ -110,6 +110,7 @@ mod chamfer_split_edge_end;
 mod chamfer_split_floor_end;
 mod chamfer_through_wall;
 mod chamfer_turn;
+mod chamfer_turn_near_arc_end;
 mod chamfer_under_overhang;
 mod chamfered_rounded_outline;
 mod chamfers_join_across_arcs;
