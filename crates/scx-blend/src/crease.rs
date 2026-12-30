@@ -14552,7 +14552,7 @@ pub(crate) fn under_dished_top(
     }
     let tol = cx.doc.resolution().approx().mm();
     for u in face.uses() {
-        budget.charge(1)?;
+        crate::insert::spend(budget, cx.stop)?;
         let e = u.record().edge;
         if e == r.edge {
             continue;
