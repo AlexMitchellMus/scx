@@ -4,6 +4,7 @@
 
 mod axes_spindles;
 mod band_cross;
+mod barrel_touch;
 mod bead_on_bead;
 mod bend_drill;
 mod bent_plate_holes;
@@ -45,6 +46,7 @@ mod face_nurbs;
 mod far_crossing;
 mod fill_matched_points;
 mod flat_nurbs_beside_plane;
+mod flat_ridge;
 mod flush_with_a_bowed_wall;
 mod frames;
 mod frames_path_tp;
