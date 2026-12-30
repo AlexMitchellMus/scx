@@ -118,7 +118,7 @@ impl<'a> Meter<'a> {
     /// [`LocalError::Stopped`]; the budget's exhaustion, of that kind.
     pub fn flat(&mut self, f: Face<'_>) -> Result<Option<(Point3, Vec3, f64)>, LocalError> {
         self.spend(1)?;
-        f.outward_flat_by(|n| self.spend(usize::try_from(n).unwrap_or(usize::MAX)))
+        f.outward_flat_by(|n| self.pay(n))
     }
 
     /// Runs `walk`, which pays and polls for itself, on what is left.

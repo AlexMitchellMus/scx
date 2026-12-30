@@ -584,17 +584,22 @@ fn flat_over<E>(
 /// The plane `surface` lies in, by a point of it and its unit normal: its own, or the one its net lies in
 /// over the whole of its domain, by the rule of [`Face::outward_flat`]. For a surface that is not on a face
 /// yet, as a draft's before it is put in; a face is read by that. `None` for one that is not flat so.
+///
+/// `charge` is told before each read how many control points of a net it takes; a plane costs nothing.
+///
+/// # Errors
+///
+/// The one `charge` gives, which ends the read: it says nothing of whether the surface is flat.
 // perf: a net's control points, read once until one stands off.
-#[must_use]
-pub fn flat_surface(surface: &Surface, res: Resolution) -> Option<(Point3, Vec3)> {
+pub fn flat_surface_by<E>(
+    surface: &Surface,
+    res: Resolution,
+    charge: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<(Point3, Vec3)>, E> {
     match surface {
-        Surface::Plane(p) => Some((p.frame().origin(), p.frame().z().as_vec())),
-        Surface::Nurbs(net) => {
-            let over = (net.domain(), 0.0);
-            let Ok(flat) = flat_over((surface, net), over, res, |_| Ok::<_, Infallible>(()));
-            flat
-        }
-        _ => None,
+        Surface::Plane(p) => Ok(Some((p.frame().origin(), p.frame().z().as_vec()))),
+        Surface::Nurbs(net) => flat_over((surface, net), (net.domain(), 0.0), res, charge),
+        _ => Ok(None),
     }
 }
 

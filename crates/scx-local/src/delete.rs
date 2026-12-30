@@ -143,6 +143,7 @@ use crate::replace::{
     NewCurve, ReplaceRefusal, ReplaceUnsupported, Sampled, Taken, Work, absent, closure,
     run_holding, uses_within,
 };
+use crate::runs_on::Meter;
 use crate::turns::{from_on, holds_step, negligible, past, whole_turn};
 pub(crate) use held::Held;
 use slide::{Slid, Slide};
@@ -1952,6 +1953,7 @@ fn plan(
         // (filled_clear, #19692). For planar strips, try pairing the
         // ridges only if a face survived both coarse tests.
         let strip = std::cell::OnceCell::new();
+        let mut normals = BTreeMap::new();
         let mut apart = BTreeSet::new();
         for &f in &near {
             if filled_clear(work, f, &faces, zone)? {
@@ -1966,10 +1968,11 @@ fn plan(
                 work.budget
                     .charge(gone.len() as u64)
                     .map_err(CurveError::Exhausted)?;
+                normals = strip_normals(body, gone, &mut Meter::new(work.budget, work.stop))?;
             }
             if let Some(parts) = strip.get_or_init(|| {
                 if faces.len() == gone.len() {
-                    return strip_boxes(body, gone, &plan);
+                    return strip_boxes(body, gone, &plan, &normals);
                 }
                 // The plan accumulates pieces in key order. Prove the
                 // entire prefix, including any earlier disjoint spans.
@@ -1977,7 +1980,7 @@ fn plan(
                     .iter()
                     .filter_map(|(&id, k)| (k <= p).then_some(id))
                     .collect();
-                strip_boxes(body, &covered, &plan)
+                strip_boxes(body, &covered, &plan, &normals)
             }) {
                 let face = body.face(f).ok_or_else(|| absent(f.into()))?;
                 let mut clear = true;
@@ -2158,8 +2161,29 @@ fn plan(
     Ok(plan)
 }
 
-/// A flat strip can turn around an unrelated wall, on planes or on nets that
-/// [`Face::outward_flat`](scx_brep::Face::outward_flat) reads. Pair each deleted
+/// A normal of each of `gone` and of the faces beside them that is flat, stored as a plane or as a net that
+/// [`Face::outward_flat_by`](scx_brep::Face::outward_flat_by) reads.
+// perf: a net's control points, read once for each of these faces.
+fn strip_normals(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    meter: &mut Meter<'_>,
+) -> Result<BTreeMap<FaceId, Vec3>, LocalError> {
+    let own = gone.iter().filter_map(|&g| body.face(g));
+    let beside = own.flat_map(|f| f.uses().flat_map(|u| u.edge().fins()));
+    let of: BTreeSet<FaceId> = beside.map(|fin| fin.face).collect();
+    let mut normals = BTreeMap::new();
+    for f in of.into_iter().filter_map(|id| body.face(id)) {
+        let normal = match f.surface() {
+            Surface::Plane(p) => Some(p.frame().z().as_vec()),
+            _ => f.outward_flat_by(|n| meter.pay(n))?.map(|(_, n, _)| n),
+        };
+        normals.extend(normal.map(|n| (f.id(), n)));
+    }
+    Ok(normals)
+}
+
+/// A flat strip can turn around an unrelated wall. `normals` are [`strip_normals`]. Pair each deleted
 /// quadrilateral with its own new ridge. Each transverse edge must
 /// collapse to a single junction, and the two rails must be replaced
 /// on their original supports.
@@ -2167,7 +2191,12 @@ fn plan(
 /// convex hull of the quad and the ridge. At the ends the same hull
 /// contains the closing triangle. Adjacent spans share the connector
 /// at their common junction. Straight spokes move along their lines.
-fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<(Held, Extent3d)>> {
+fn strip_boxes(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    plan: &Plan,
+    normals: &BTreeMap<FaceId, Vec3>,
+) -> Option<Vec<(Held, Extent3d)>> {
     if plan.edges.len() != gone.len()
         || !plan.fresh.is_empty()
         || !plan.caps.is_empty()
@@ -2260,15 +2289,10 @@ fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<
         }
         Some(key)
     };
-    // perf: a net's control points, read for the strip it is and for each strip beside it.
-    let normal = |f: scx_brep::Face<'_>| match f.surface() {
-        Surface::Plane(p) => Some(*p.frame().z()),
-        _ => Some(f.outward_flat()?.1),
-    };
     let mut parts = Vec::with_capacity(gone.len());
     for &g in gone {
         let f = body.face(g)?;
-        if normal(f).is_none() || f.loops().len() != 1 {
+        if !normals.contains_key(&g) || f.loops().len() != 1 {
             return None;
         }
         let mut edges = f.loops().next()?.uses();
@@ -2282,7 +2306,7 @@ fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<
                 return None;
             }
             let n = e.fins().find(|fin| fin.face != g)?.face;
-            normal(body.face(n)?).map(|_| n)
+            normals.contains_key(&n).then_some(n)
         };
         let follows = |u: scx_brep::Use<'_>| {
             let v = u.start().id();
@@ -2315,8 +2339,8 @@ fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<
         }
         // A single world box can still span the middle of a turned
         // part. Bound each strip along its ridge and a support normal.
-        let z = normal(body.face(walls[0])?)?;
-        let along = z.cross(normal(body.face(walls[1])?)?);
+        let z = *normals.get(&walls[0])?;
+        let along = z.cross(*normals.get(&walls[1])?);
         if along.length() < 1e-6 {
             return None;
         }

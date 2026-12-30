@@ -439,8 +439,6 @@ impl Build<'_> {
                 let mid = Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y));
                 vec![short(mid, end)]
             }
-            // the regions above an event at the end have their caps there
-            Top::Event if self.apart - reached <= self.tol => Vec::new(),
             Top::Event => self
                 .left_out(st, stages, si, tops)
                 .into_iter()
