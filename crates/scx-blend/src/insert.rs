@@ -28042,19 +28042,7 @@ impl Insert<'_> {
                 budget,
                 self.stop,
             )?;
-            if again.is_empty() {
-                continue;
-            }
-            self.draft
-                .edit_face(face, |rec| {
-                    for ([i, k], geom, bound) in again {
-                        if let Some(u) = rec.loops.get_mut(i).and_then(|l| l.uses.get_mut(k)) {
-                            u.geom = geom;
-                            u.bound = bound;
-                        }
-                    }
-                })
-                .ok_or(bad)?;
+            self.take_images(face, again).ok_or(bad)?;
         }
         Ok(())
     }
@@ -35812,9 +35800,7 @@ impl Insert<'_> {
         // the three faces' common point (#3062, [`crate::geom`]) stands that far from its fit
         let own = edge.accuracy().map_or(0.0, |r| r.acc.length().mm());
         let reach = own.max(self.reach);
-        let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-        on.sort_unstable();
-        on.dedup();
+        let on = faces_beside(edge.fins(), budget, self.stop)?;
         // an edge of a face whose rib lies past it runs on along the face's continued
         // surface where a corner's side edge can ([`Self::extend_past`]); elsewhere refused
         // by name, before any smaller size is tried
@@ -35947,13 +35933,75 @@ impl Insert<'_> {
         }
         let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
         *g.ends.get_mut(k).ok_or_else(|| trim.clone())? = id;
-        self.trimmed_to(x, new).ok_or(trim)?;
-        for f in on {
+        self.trimmed_to(x, new, &on).ok_or(trim)?;
+        for &f in &on {
             if self.refitted.contains(&(x, f)) || self.asked_past_arc(v, f, x, budget)? {
                 self.past_last_arc(x, f, budget)?;
             }
         }
+        self.images_on_rounds(x, &on, budget)
+    }
+
+    /// Edge `x`'s images on the rounds among `on`, the faces beside it, each fitted again where `x` was run on past its
+    /// end ([`run_on_image`]).
+    ///
+    /// A round's surface goes on past the corner its rim ended at, and so does the rim's curve, but
+    /// the rim's image there is a cubic fitted up to that corner: past it, it is its last span's own
+    /// polynomial, which leaves the rim (5.3e-5 after 0.07 of a parameter in issue 2599). An image
+    /// that is a line or an angle is the rim's all along and is left as it is. So is one that has no
+    /// fit: whether it still holds the rim is asked when the draft is finished.
+    // perf: a unit for each use of the rounds beside `x`, asked at each end of it that is moved, and
+    // one certified gap search and one fit for each image of a rim run on past it
+    fn images_on_rounds(
+        &mut self,
+        x: EdgeId,
+        on: &BTreeSet<FaceId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let Some(edge) = self.draft.edge(x) else {
+            return Ok(());
+        };
+        let EdgeShape::Curve { curve, interval } = edge.geometry().shape.clone() else {
+            return Ok(());
+        };
+        for &face in on {
+            self.stop.check()?;
+            let bad = InsertError::Loop { face };
+            let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
+            if !matches!(rec.surface, Surface::Procedural(_)) {
+                continue;
+            }
+            let again = run_on_image::images_again(
+                &rec.surface,
+                &rec.loops,
+                |id| (id == x).then(|| (curve.clone(), interval)),
+                self.res,
+                &bad,
+                budget,
+                self.stop,
+            );
+            match again {
+                Ok(again) => self.take_images(face, again).ok_or(bad)?,
+                Err(InsertError::Loop { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
         Ok(())
+    }
+
+    /// Puts the images `again` in `face`'s loops. `None` where `face` is not in the draft.
+    fn take_images(&mut self, face: FaceId, again: Vec<run_on_image::Again>) -> Option<()> {
+        if again.is_empty() {
+            return Some(());
+        }
+        self.draft.edit_face(face, |rec| {
+            for ([i, k], geom, bound) in again {
+                if let Some(u) = rec.loops.get_mut(i).and_then(|l| l.uses.get_mut(k)) {
+                    u.geom = geom;
+                    u.bound = bound;
+                }
+            }
+        })
     }
 
     /// Whether the draft's edge `x` and all its uses may be read over `new` as they are stored
@@ -35977,14 +36025,11 @@ impl Insert<'_> {
     }
 
     /// Puts edge `x` and its uses over `new`. `None` where `x` is not in the draft.
-    fn trimmed_to(&mut self, x: EdgeId, new: Extent1d) -> Option<()> {
-        let mut on: Vec<FaceId> = self.draft.edge(x)?.fins().map(|f| f.face).collect();
-        on.sort_unstable();
-        on.dedup();
+    fn trimmed_to(&mut self, x: EdgeId, new: Extent1d, on: &BTreeSet<FaceId>) -> Option<()> {
         if let EdgeShape::Curve { interval, .. } = &mut self.draft.edge_mut(x)?.shape {
             *interval = new;
         }
-        for f in on {
+        for &f in on {
             self.draft.edit_face(f, |rec| {
                 for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
                     if u.edge == x
@@ -36222,7 +36267,7 @@ impl Insert<'_> {
         x: EdgeId,
         geom: &EdgeGeom,
         key: VertexId,
-        on: &[FaceId],
+        on: &BTreeSet<FaceId>,
         reach: f64,
         trim: InsertError,
         budget: &mut Budget,
@@ -36498,7 +36543,7 @@ impl Insert<'_> {
         let Some(edge) = self.draft.edge(x) else {
             return Ok(false);
         };
-        let on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let on = faces_beside(edge.fins(), budget, self.stop)?;
         let near: Vec<Point3> = self
             .verts
             .iter()
@@ -38892,6 +38937,29 @@ impl Insert<'_> {
         Ok(id)
     }
 
+    /// Puts edge `x`, taken for collapsed, back over the interval `over` it was trimmed to, its uses
+    /// on the faces beside it with it. Whether `x` is in the draft.
+    fn restored(
+        &mut self,
+        x: EdgeId,
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let Some(edge) = self.draft.edge(x) else {
+            return Ok(false);
+        };
+        let on = faces_beside(edge.fins(), budget, self.stop)?;
+        if self.trimmed_to(x, over, &on).is_none() {
+            return Ok(false);
+        }
+        let again = self.refitted.iter().filter(|r| r.0 == x).map(|r| r.1);
+        for f in again.collect::<Vec<_>>() {
+            self.past_last_arc(x, f, budget)?;
+        }
+        self.images_on_rounds(x, &on, budget)?;
+        Ok(true)
+    }
+
     /// The faces a blend consumes (row `BL33`): each collapsed edge (both its ends re-ended
     /// at one point, [`Insert::reend`]) leaves its faces' loops and is removed, its two ends
     /// one vertex; a face left with one loop of two uses on coincident edges (two rails that
@@ -38924,16 +38992,7 @@ impl Insert<'_> {
         collapsed.sort_unstable();
         collapsed.dedup();
         for (x, over) in self.standing(&collapsed, new_edges, budget)? {
-            if self.trimmed_to(x, over).is_some() {
-                let again: Vec<FaceId> = self
-                    .refitted
-                    .iter()
-                    .filter(|r| r.0 == x)
-                    .map(|r| r.1)
-                    .collect();
-                for f in again {
-                    self.past_last_arc(x, f, budget)?;
-                }
+            if self.restored(x, over, budget)? {
                 collapsed.retain(|&c| c != x);
             }
         }
@@ -38949,10 +39008,7 @@ impl Insert<'_> {
                 continue;
             };
             let [a, b] = e.ends();
-            let mut on: Vec<FaceId> = e.fins().map(|f| f.face).collect();
-            on.sort_unstable();
-            on.dedup();
-            for f in on {
+            for f in faces_beside(e.fins(), budget, self.stop)? {
                 let rec = self.draft.face(f).map(scx_brep::Face::record);
                 if let Some(rec) = rec.filter(|r| !matches!(r.surface, Surface::Plane(_))) {
                     whole.entry(f).or_insert_with(|| rec.clone());
@@ -40462,13 +40518,10 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<Vec<(EdgeId, Extent1d)>, InsertError> {
         let zone = self.res.zone().mm();
-        let mut faces: Vec<FaceId> = collapsed
-            .iter()
-            .filter_map(|&x| self.draft.edge(x))
-            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
-            .collect();
-        faces.sort_unstable();
-        faces.dedup();
+        let mut faces = BTreeSet::new();
+        for e in collapsed.iter().filter_map(|&x| self.draft.edge(x)) {
+            faces.extend(faces_beside(e.fins(), budget, self.stop)?);
+        }
         let mut stand: Vec<(EdgeId, Extent1d)> = Vec::new();
         for f in faces {
             budget.charge(1)?;
@@ -44417,6 +44470,31 @@ fn loop_order(
 fn outlives([p, q]: [EdgeId; 2], new_edges: &[EdgeId]) -> [EdgeId; 2] {
     let rank = |e: EdgeId| (new_edges.contains(&e), e);
     if rank(q) < rank(p) { [q, p] } else { [p, q] }
+}
+
+/// How many fins of an edge are listed between two looks at the stop, and how many cost nothing.
+const FINS: usize = 64;
+
+/// The faces of an edge's `fins`, each once and in order. The stop is asked before each [`FINS`] of
+/// them, and each such block after the first is paid before it is listed, a unit a fin: an edge
+/// between two faces costs nothing.
+fn faces_beside(
+    fins: impl ExactSizeIterator<Item = scx_brep::Fin>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, InsertError> {
+    let all = fins.len();
+    let mut on = BTreeSet::new();
+    for (k, fin) in fins.enumerate() {
+        if k % FINS == 0 {
+            ring::look(stop)?;
+            if k > 0 {
+                budget.charge((all - k).min(FINS) as u64)?;
+            }
+        }
+        on.insert(fin.face);
+    }
+    Ok(on)
 }
 
 /// Whether edge `x` of `draft` still ends at corner `o` with its other end, another vertex,
@@ -52626,6 +52704,84 @@ mod ring_rim_tests {
             );
             assert!(stands && new == many.new, "{n}");
             many.told_at_every_walk(&Ok(()));
+        }
+    }
+
+    /// An edge with `n` faces round it, listed where it is re-ended, where it is taken for collapsed
+    /// and where it is put back: a set stop ends each before a face is listed, one that comes during
+    /// the list ends it there, and a grant a unit short of the fins past the first 64 runs out. Two
+    /// fins and 64 cost nothing.
+    #[test]
+    fn a_long_list_of_faces_round_an_edge_is_paid_at_every_entrance() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum At {
+            End,
+            Collapsed,
+            Restored,
+        }
+        for n in [2_u32, 64, 65, 1000] {
+            let mut draft = Draft::new();
+            let (x, v) = rim(&mut draft, 0.0, 3.0, 0.0);
+            for _ in 0..n {
+                let flat = Surface::Plane(Plane::new(at(0.0)));
+                looped(&mut draft, flat, &[(vec![x], Sense::Forward)]);
+            }
+            assert_eq!(draft.edge(x).unwrap().fins().len(), n as usize);
+            let half = Extent1d::new(0.0, PI).unwrap();
+            let run = |site: At, limit: u64, looks: Option<usize>| {
+                let (mut draft, stop) = (draft.clone(), Stop::new());
+                let mut budget = Budget::new(limit);
+                let got = over(&mut draft, &stop, |ins| {
+                    let mut ask = || match site {
+                        // no new vertex to end at: refused once the faces are listed
+                        At::End => ins.reend_onto(x, v, v, Onto::Nearest, &mut budget),
+                        At::Collapsed if limit == u64::MAX && looks.is_none() => {
+                            ins.standing(&[x], &[], &mut budget).map(drop)
+                        }
+                        At::Collapsed => {
+                            ins.collapsed = vec![x];
+                            ins.consume(&[], &mut Vec::new(), &mut Vec::new(), &mut budget)
+                        }
+                        At::Restored => ins.restored(x, half, &mut budget).map(|r| assert!(r)),
+                    };
+                    match looks {
+                        Some(looks) => ring::tests::stopped_after(&stop, looks, ask),
+                        None => ask(),
+                    }
+                });
+                (got, budget.used())
+            };
+            let paid = u64::from(n.saturating_sub(64));
+            for site in [At::End, At::Collapsed, At::Restored] {
+                let (whole, used) = run(site, u64::MAX, None);
+                assert_eq!(
+                    matches!(whole, Err(InsertError::Trim { .. })),
+                    site == At::End,
+                    "{n} {site:?}: {whole:?}"
+                );
+                // a unit a face beside the list, where each is asked whether its strip stands
+                let faces = if site == At::Collapsed { n.into() } else { 0 };
+                assert_eq!(used, paid + faces, "{n} {site:?}");
+                let blocks = n.div_ceil(64) as usize;
+                for looks in 0..blocks {
+                    let (got, used) = run(site, u64::MAX, Some(looks));
+                    assert!(
+                        matches!(got, Err(InsertError::Stopped)),
+                        "{n} {site:?}: {got:?}"
+                    );
+                    assert_eq!(used, 64 * (looks as u64).saturating_sub(1), "{n} {site:?}");
+                }
+                if paid > 0 {
+                    for grant in [0, paid / 2, paid - 1] {
+                        let (got, used) = run(site, grant, None);
+                        assert!(
+                            matches!(got, Err(InsertError::Exhausted(_))),
+                            "{n} {site:?}: {got:?}"
+                        );
+                        assert!(used <= grant + 64, "{n} {site:?}: {used} of {grant}");
+                    }
+                }
+            }
         }
     }
 
