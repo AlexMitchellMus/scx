@@ -1597,30 +1597,41 @@ enum Off {
     Yes,
 }
 
-/// How far `m` stands off the line from `a` to `b`, `stored` being what the three may be off their places.
+/// How far `m` stands off the line between `a` and `b`, `stored` being what the three may be off their places. The same
+/// whichever of the two is named first.
 ///
-/// It is enclosed from the exact differences of the coordinates, so that how far off the origin the three stand counts
-/// for nothing but the last half digit each coordinate is kept to, in its own direction. What is `stored` never brings
-/// a corner under `tol`: it tells why one stands off a line, not that the line is there.
+/// It is enclosed from the exact differences of the coordinates, once from each end, and the closer bounds count: from
+/// the far end of a long line what is taken off is as long as the line, and so is its rounding. Half a last digit of
+/// each coordinate, in its own direction, is added as a guard, so that a corner drawn as high as the resolution and
+/// stored a little lower stays; it does not bound all that went into the three points. What is `stored` never brings a
+/// corner under `tol`: it tells why one stands off a line, not that the line is there.
 fn off_the_line([a, m, b]: [Point3; 3], stored: f64, tol: f64) -> Off {
-    // On each axis: from `a` to `b`, from `a` to `m`, and half the last digit of the three.
-    let axes = [(a.x, m.x, b.x), (a.y, m.y, b.y), (a.z, m.z, b.z)].map(|(a, m, b)| {
-        let digit = 0.5 * f64::EPSILON * (a.abs() + m.abs() + b.abs());
-        (Ivl::difference(b, a), Ivl::difference(m, a), digit)
-    });
     let sum = |[x, y, z]: [Ivl; 3]| x + y + z;
-    let along = sum(axes.map(|(way, to, _)| way * to)) / sum(axes.map(|(way, ..)| way.square()));
-    if !(along.lo > 0.0 && along.hi < 1.0) {
-        return Off::Yes;
-    }
-    let off = axes.map(|(way, to, digit)| (to - way * along, digit));
     let long = |v: [Ivl; 3]| sum(v.map(Ivl::square)).sqrt();
-    let most = long(off.map(|(d, digit)| Ivl::from(d.mag()) + Ivl::from(digit))).hi;
-    let least = long(off.map(|(d, digit)| Ivl::from((d.mig() - digit).max(0.0)))).lo;
-    let surely_less = most < tol;
+    // At least and at most, read from the end `a`; `None` where `m` does not surely lie ahead of it.
+    let from = |a: Point3, b: Point3| {
+        // On each axis: from `a` to `b`, from `a` to `m`, and half the last digit of the three.
+        let axes = [(a.x, m.x, b.x), (a.y, m.y, b.y), (a.z, m.z, b.z)].map(|(a, m, b)| {
+            let digit = 0.5 * f64::EPSILON * ((a.abs() + b.abs()) + m.abs());
+            (Ivl::difference(b, a), Ivl::difference(m, a), digit)
+        });
+        let ahead = sum(axes.map(|(way, to, _)| way * to));
+        if !ahead.is_positive() {
+            return None;
+        }
+        let along = ahead / sum(axes.map(|(way, ..)| way.square()));
+        let off = axes.map(|(way, to, digit)| (to - way * along, digit));
+        let least = long(off.map(|(d, digit)| Ivl::from((d.mig() - digit).max(0.0)))).lo;
+        let most = long(off.map(|(d, digit)| Ivl::from(d.mag()) + Ivl::from(digit))).hi;
+        Some((least, most))
+    };
+    let (Some((least, most)), Some((low, high))) = (from(a, b), from(b, a)) else {
+        return Off::Yes;
+    };
+    let surely_less = most.min(high) < tol;
     if !surely_less {
         Off::Yes
-    } else if least <= stored {
+    } else if least.max(low) <= stored {
         Off::No
     } else {
         Off::Less
@@ -1661,7 +1672,9 @@ fn divides(
     }
     let corners = [ends[0], at[1].ends[0], ends[1]];
     let stored = |v: &scx_brep::Vertex<'_>| v.accuracy().map_or(0.0, |r| r.acc.length().mm());
-    let stored = corners.iter().map(stored).sum();
+    let [from, mid, to] = corners.each_ref().map(stored);
+    // The two ends first: the same sum the other way round.
+    let stored = (from + to) + mid;
     match off_the_line(corners.map(scx_brep::Vertex::point), stored, tol) {
         Off::No => return Ok(true),
         Off::Less => {}
@@ -2638,6 +2651,47 @@ mod tests {
         let far = 1e12;
         let on = [0.0, 4.0, 8.0].map(|x| Point3::new(x, far, 0.0));
         assert_eq!(off_the_line(on, zone, zone), Off::Yes);
+    }
+
+    /// A corner close to one end of a long line is read the same from either end: from the far one alone the rounding of
+    /// the long way hides it.
+    #[test]
+    fn a_corner_is_read_the_same_from_both_ends_of_the_line() {
+        let zone = 1e-5;
+        for (long, h, stands) in [
+            (100.0, 0.0, Off::No),
+            (1e5, 0.000_009_999_999_999_9, Off::Less),
+            (5e9, 0.0, Off::No),
+            (1e10, 0.0, Off::No),
+            (5e9, zone, Off::Yes),
+        ] {
+            let (a, b) = (Point3::ORIGIN, Point3::new(long, 0.0, 0.0));
+            let m = Point3::new(0.000_015, h, 0.0);
+            assert_eq!(off_the_line([a, m, b], 0.0, zone), stands, "{long} {h}");
+            assert_eq!(
+                off_the_line([b, m, a], 0.0, zone),
+                stands,
+                "{long} {h} back"
+            );
+        }
+        // Off every axis and off the origin, at either end and between.
+        for long in [1.0, 1e3, 1e6, 1e9] {
+            let way = Vec3::new(0.6, 0.48, 0.64);
+            let up = Vec3::new(-0.8, 0.36, 0.48);
+            let a = Point3::new(3.0, -7.0, 11.0);
+            let b = a + way * long;
+            for along in [1.5e-5, 0.3 * long, 0.5 * long, long - 1.5e-5] {
+                for h in [0.0, 2e-6, 9.99e-6, zone, 2e-5] {
+                    for stored in [0.0, 3e-6] {
+                        let m = a + way * along + up * h;
+                        let [there, back] =
+                            [[a, m, b], [b, m, a]].map(|p| off_the_line(p, stored, zone));
+                        assert_eq!(there, back, "{long} {along} {h} {stored}");
+                        assert!(h < zone || there == Off::Yes, "{long} {along} {h}");
+                    }
+                }
+            }
+        }
     }
 
     /// A step 12 x 12 on ground that climbs from its foot and rises along y, up to the top's far corner: the top is
