@@ -16,11 +16,17 @@
 //!
 //! How square the two stand says nothing of how far apart the places are: on a ball of radius 1000 a
 //! pin that meets it at a sine of 0.0009 has them 1.8 apart. So a closed form is asked, not an angle.
-//! Along the curve, one stretch about the place has to hold the crossing and no other: over all of it
-//! the form's rate has one sign, and past its ends the curve is off the surface by more than the place
-//! and the surface may be ([`crossing`]). Of two faces the same is asked of a box about the place: over
-//! all of it `(a x b) . t` has one sign, and it is wide enough to hold their section ([`hand`]). Where
-//! either fails nothing is told, whatever the angle.
+//! Along the curve, one stretch about the place has to hold one crossing of the form and no other: over
+//! all of it the form's rate has one sign, and past its ends the curve is off the surface by more than
+//! the place and the surface may be ([`crossing`]). Of two faces a common sign is asked, no more: over
+//! all of a box about the place `(a x b) . t` has one sign, and the box is wide enough to hold some of
+//! their section ([`hand`]). That says which way they cross at every point of the section in the box;
+//! not in how many pieces it lies there, nor that the faces' trimmed parts reach it. Where either fails
+//! nothing is told, whatever the angle.
+//!
+//! That the place is one of both, within what is recorded, is not proved here: it is the corner of the
+//! body, or the intersector gave it. At the end of a curve the direction rests on that, as there is no
+//! curve past it to be on the other side.
 //!
 //! On a net there is no such form. There the angle at the place tells, past [`SQUARE`]: a reading at
 //! one point, which does not say how near the next place is.
@@ -126,7 +132,8 @@ fn widened(x: Vec3<Ivl>, by: f64) -> Vec3<Ivl> {
 /// Proved over a stretch `[t - s, t + s]` of the curve, held in its domain: the rate of the form
 /// along it has one sign all over, so it holds one crossing at most, and at its ends the curve is off
 /// the surface by more than the pad, on the two sides, so it holds that one. A curve that ends on the
-/// surface has no far side there: it comes to it from the other, and the rate says which way.
+/// surface has no far side there. That it does end on it is the caller's word (a corner of the body, or a
+/// place the intersector gave), not proved here; then the one inner side and the rate say which way.
 ///
 /// `s` is doubled from the pad on until the ends are told. A rate that changes sign, or may, does so
 /// in every wider stretch too: then nothing is told, `None`.
@@ -174,7 +181,8 @@ fn crossing(
 /// their values `a`, `b` within the pads of `p`. From `p` a path goes straight down both values to a
 /// point of the section, at a speed of at most `(|a| |B| + |b| |A|) / |A x B|` for a unit of time: where that
 /// is no more than `r` all over the box, the path ends inside it. And `(A x B) . t` of one sign all over the box
-/// says which way the two cross at every point of the section in it, that one too.
+/// says which way the two cross at every point of the section in it, that one too. It does not say that
+/// the section there is one piece, nor that it lies within the faces' trims.
 ///
 /// `r` is doubled from the pad on. A sign that changes, or may, does so in every wider box too: then
 /// nothing is told, `None`.
@@ -254,6 +262,27 @@ pub(super) struct Alike {
     pub(super) crossed: bool,
 }
 
+/// The box round some places. They are one place where it is no longer than the resolution from corner to
+/// corner, so that no two of them are farther apart, in whatever order they come: near a common third
+/// is not near each other. (Places in a row across the axes may count as apart a little earlier.)
+#[derive(Default)]
+struct Spread(Option<Extent3d>);
+
+impl Spread {
+    fn take(&mut self, p: Point3) {
+        self.0 = Extent3d::hull(
+            self.0
+                .into_iter()
+                .flat_map(|b| [b.min(), b.max()])
+                .chain([p]),
+        );
+    }
+
+    fn over(&self, tol: f64) -> bool {
+        self.0.is_some_and(|b| b.size().length() > tol)
+    }
+}
+
 /// Which of `hits` stay, by what is `told` of each: whether it is passed as the old corner at `old`
 /// was, `None` for a touch and where that is not told. With it, whether one was left out, or all were,
 /// because it is not told ([`Work::passed_alike`]). `formed`: closed forms were asked, so that a place
@@ -265,10 +294,9 @@ fn weigh(
     (formed, doubted): (bool, bool),
     mut pay: impl FnMut() -> Result<(), LocalError>,
 ) -> Result<(Alike, bool), LocalError> {
-    // The nearest place told alike and the nearest crossing not told, and whether any two of them
-    // lie apart.
+    // The nearest place told alike and the nearest crossing not told, and how far all of them spread.
     let (mut own, mut other) = (f64::INFINITY, f64::INFINITY);
-    let (mut first, mut apart) = (None, false);
+    let mut spread = Spread::default();
     for (&(_, p, contact), told) in hits.iter().zip(told) {
         pay()?;
         if contact == HitContact::Tangent || *told == Some(false) {
@@ -276,9 +304,9 @@ fn weigh(
         }
         let near = if told.is_some() { &mut own } else { &mut other };
         *near = near.min(p.distance(old));
-        apart |= p.distance(*first.get_or_insert(p)) > tol;
+        spread.take(p);
     }
-    let near = formed && apart && other.is_finite();
+    let near = formed && spread.over(tol) && other.is_finite();
     let none = near && other < own;
     let mut keep = Vec::with_capacity(hits.len());
     for ((.., contact), told) in hits.iter().zip(told) {
@@ -593,9 +621,8 @@ impl<'a> Work<'a, '_> {
         let [new_a, new_b] = [self.surface_of(a)?, self.surface_of(b)?].map(Clone::clone);
         let formed = [&new_a, &new_b].iter().any(|s| Implicit::of(s).is_some());
         let mut kept = Vec::with_capacity(ps.len());
-        // the pieces kept: the nearest place of the first, whether another's lies apart from it, and
-        // whether one was not told
-        let (mut first, mut apart, mut unsure) = (None, false, false);
+        // the nearest places of the pieces kept, and whether one of those was not told
+        let (mut spread, mut unsure) = (Spread::default(), false);
         for piece in ps {
             shared_corner::pay(self.budget, self.stop)?;
             let inv = self
@@ -613,11 +640,11 @@ impl<'a> Work<'a, '_> {
             };
             if now.is_none_or(|now| now == was) {
                 unsure |= now.is_none() && formed && piece.contact == Contact::Transversal;
-                apart |= p.distance(*first.get_or_insert(p)) > self.tol;
+                spread.take(p);
                 kept.push(piece.clone());
             }
         }
-        if unsure && apart {
+        if unsure && spread.over(self.tol) {
             self.doubted.insert(e);
         }
         Ok((!kept.is_empty() && kept.len() < ps.len()).then_some(kept))
@@ -712,14 +739,21 @@ mod tests {
         }
     }
 
-    fn weighed(
+    type Weighed = (Vec<f64>, bool, bool);
+
+    fn weighed(hits: &[(f64, HitContact, Option<bool>)], how: (bool, bool)) -> Weighed {
+        weighed_at(Point3::ORIGIN, hits, how)
+    }
+
+    fn weighed_at(
+        old: Point3,
         hits: &[(f64, HitContact, Option<bool>)],
         how: (bool, bool),
-    ) -> (Vec<f64>, bool, bool) {
+    ) -> Weighed {
         let at = |x: f64| Point3::new(x, 0.0, 0.0);
         let told: Vec<_> = hits.iter().map(|h| h.2).collect();
         let hits: Vec<Crossing> = hits.iter().map(|h| (h.0, at(h.0), h.1)).collect();
-        let (alike, near) = weigh(&hits, &told, (Point3::ORIGIN, 1e-5), how, || Ok(())).unwrap();
+        let (alike, near) = weigh(&hits, &told, (old, 1e-5), how, || Ok(())).unwrap();
         let kept = hits.iter().zip(&alike.keep).filter(|(_, keep)| **keep);
         (kept.map(|(h, _)| h.0).collect(), alike.crossed, near)
     }
@@ -744,6 +778,22 @@ mod tests {
         assert_eq!(weighed(&hits[..1], formed), (vec![1.0], false, false));
         let hits = [(1.0, Cross, None), (1.000_001, Cross, None)];
         assert_eq!(weighed(&hits, formed).0, vec![1.0, 1.000_001]);
+        // Review 1404R: near a common third is not near each other, whatever the order they come in.
+        let three = |by: f64| [(0.0, Cross, None), (-by, Cross, None), (by, Cross, alike)];
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let old = Point3::new(-7.5e-6, 0.0, 0.0);
+            let far = weighed_at(old, &order.map(|i| three(7.5e-6)[i]), formed);
+            assert_eq!(far, (vec![], false, true), "{order:?}");
+            let (kept, crossed, near) = weighed_at(old, &order.map(|i| three(4e-6)[i]), formed);
+            assert_eq!((kept.len(), crossed, near), (3, true, false), "{order:?}");
+        }
         // on a section in doubt only one told alike
         let hits = [(1.0, Touch, None), (2.0, Cross, None)];
         assert_eq!(weighed(&hits, (true, true)), (vec![], false, true));
