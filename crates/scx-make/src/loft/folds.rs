@@ -50,17 +50,20 @@
 //!   `V` or the other does. A loop ends where it began, so along `g` it is no wider than the slice runs
 //!   back, and along `h` no wider than it runs the way it runs less: its width is at most the root of
 //!   the sum of the two squares.
+//! - From either end of the wall to the first fold a slice in `V` goes on along `g` by more than twice the
+//!   resolution. All of the folds take back no more than one, so a loop through the wall's end is wider
+//!   than the resolution only where the wall next to it comes back by more than that itself.
 //!
 //! How far a slice runs back is bounded above by its control polygon's own way back, piece by piece (a
 //! curve crosses no plane more often than its polygon), and that a slice runs one way along a direction is
 //! read off the polygon's steps, all in enclosed arithmetic.
 //!
-//! Where any of this is not shown the folds are refused, as before: one that goes on to a corner, one
-//! in a wall closed on itself (which runs no one way), one with a place without speed, some that are
-//! deeper all together, however far apart, some in a wall that bends so much that no direction serves
-//! all along it, some in a wall whose control points turn back on themselves where a section's do
-//! ([`step_turns_back`]: the full check reads any fold of such a net as a flaw, however shallow), and
-//! some in a wall with a rational side (an arc), which this does not read.
+//! Where any of this is not shown the folds are refused, as before: one that goes on to a corner or
+//! lies close to it, one in a wall closed on itself (which runs no one way), one with a place without
+//! speed, some that are deeper all together, however far apart, some in a wall that bends so much
+//! that no direction serves all along it, some in a wall whose control points turn back on themselves
+//! where a section's do ([`step_turns_back`]: the full check reads any fold of such a net as a flaw,
+//! however shallow), and some in a wall with a rational side (an arc), which this does not read.
 //!
 //! **Work.** Every sample and every place a depth is read at charges the budget one unit for each
 //! of the two curves, and polls the stop, before it is read.
@@ -116,6 +119,8 @@ const HALVINGS: u32 = 24;
 /// a share of the resolution beside a cusp runs aside that much slower than it runs back.
 const LEAN: f64 = 1.0 / 1024.0;
 const SLACK: f64 = 1.0 / 65_536.0;
+/// How far in resolutions a slice must go on between a fold that is let go and either end of its wall.
+const END_MARGIN: f64 = 2.0;
 /// How wide a loop may be to the side for the stretch `V` of slices round a fold, as shares of the
 /// resolution, tried in this order.
 const SHARES: [f64; 3] = [1.0 / 128.0, 1.0 / 16.0, 1.0 / 3.0];
@@ -674,6 +679,9 @@ impl Slices<'_> {
         // each goes against `h` and along it.
         let mut back = [Ivl::from(0.0); 2];
         let mut aside = [[Ivl::from(0.0); 2]; 2];
+        // How far at least the slices of `V` go on along `g` before the first place that runs back, and
+        // since the last one.
+        let (mut lead, mut since) = (None::<f64>, Ivl::from(0.0));
         let knots = [a, b].map(|c| c.knot_vector().knots());
         spend(budget, stop, knots.iter().map(|k| k.len() as u64).sum())?;
         let mut at = vec![lo, hi];
@@ -716,15 +724,23 @@ impl Slices<'_> {
                 let most = along(net, g.map(|x| -x));
                 // It runs back by no less than its ends do.
                 let all = steps(net, g).fold(Ivl::from(0.0), |sum, s| sum + s);
-                (most, (-all.hi).max(0.0))
+                (most, all)
             });
             let close = runs
                 .iter()
-                .all(|(most, least)| most.hi - least <= gap * SLACK);
+                .all(|(most, all)| most.hi - (-all.hi).max(0.0) <= gap * SLACK);
             let mid = f64::midpoint(lo, hi);
             if parted && (close || halved == HALVINGS) {
                 for (sum, (most, _)) in back.iter_mut().zip(runs) {
                     *sum = *sum + most;
+                }
+                // A sum of nought is enclosed a hair above it.
+                if [&s, &t].iter().any(|net| steps(net, g).any(|s| s.lo < 0.0)) {
+                    lead.get_or_insert(since.lo);
+                    since = Ivl::from(0.0);
+                } else {
+                    let [(_, s), (_, t)] = runs;
+                    since = since + Ivl::from(s.lo.min(t.lo));
                 }
                 for (sums, net) in aside.iter_mut().zip([&s, &t]) {
                     for (sum, way) in sums.iter_mut().zip([against, h]) {
@@ -740,6 +756,10 @@ impl Slices<'_> {
             } else {
                 return Ok(false);
             }
+        }
+        // Beside a fold nearer the wall's end a loop may go on into the next wall.
+        if lead.unwrap_or(since.lo).min(since.lo) <= END_MARGIN * gap {
+            return Ok(false);
         }
         // A slice in `V` goes back along `g`, against `h` and along it each no farther than the one end's
         // slice or the other's does.

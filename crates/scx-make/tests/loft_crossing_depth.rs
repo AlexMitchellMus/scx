@@ -387,22 +387,38 @@ fn twice_back(turns: [f64; 4]) -> ([f64; 6], impl Fn(f64) -> f64) {
     (points, move |t| poly(&c, t))
 }
 
-/// The body lofted from a section whose side goes to y = -10 to one where it goes to 10, x the same.
-fn folded_twice(x: [f64; 6]) -> Result<Brep, MakeError> {
+/// The body lofted from a section whose side goes to y = -10 to one where it goes to 10, x the same; that
+/// side is drawn as two, held corner to corner in its middle, where it is `parted`.
+fn folded_twice(x: [f64; 6], parted: bool) -> Result<Brep, MakeError> {
     let sections = [(0.0, -10.0), (10.0, 10.0)].map(|(z, y)| {
         let whole = section(z, y, 0.0, 0, false);
         let mut sides = whole.segments.clone();
         let points: Vec<Point2> = (x.iter().zip(0_u32..))
             .map(|(&x, i)| Point2::new(x, y * f64::from(i) / 5.0))
             .collect();
-        sides[0] = Segment::Bezier(Bezier::new(&points).unwrap());
+        if parted {
+            // De Casteljau's points at 1 / 2: the first of each row, and the last.
+            let (mut row, mut first, mut last) = (points, Vec::new(), Vec::new());
+            while !row.is_empty() {
+                first.push(row[0]);
+                last.push(row[row.len() - 1]);
+                row = (row.windows(2))
+                    .map(|w| Point2::new(0.5 * (w[0].x + w[1].x), 0.5 * (w[0].y + w[1].y)))
+                    .collect();
+            }
+            last.reverse();
+            let halves = [first, last].map(|p| Segment::Bezier(Bezier::new(&p).unwrap()));
+            sides.splice(0..1, halves);
+        } else {
+            sides[0] = Segment::Bezier(Bezier::new(&points).unwrap());
+        }
         Section::new(whole.frame, sides)
     });
     let corner = |segment| {
         let fraction = 0.0;
         vec![SectionPoint { segment, fraction }; 2]
     };
-    let how = Loft::new().with_connectors((0..5).map(corner).collect());
+    let how = Loft::new().with_connectors((0..5 + usize::from(parted)).map(corner).collect());
     let doc = Document::default();
     loft(&sections, &how, &mut PlainCx::new().cx(&doc)).map(|m| m.body)
 }
@@ -417,28 +433,34 @@ fn two_folds_of_a_wall_share_one_resolution() {
     let apart = |w: f64| [-0.1875 - w, -0.1875 + w, 0.1875 - w, 0.1875 + w];
     // The second fold lies between two samples, and none sees it.
     let unseen = [-0.1895, -0.1855, 0.192, 0.212];
-    for (turns, built) in [
-        (near(0.035), true),
-        (near(0.039), false),
-        (near(0.042), false),
-        (apart(0.0021), true),
-        (apart(0.0030), false),
-        (unseen, false),
+    for (turns, parted, built) in [
+        (near(0.035), false, true),
+        (near(0.039), false, false),
+        (near(0.042), false, false),
+        (apart(0.0021), false, true),
+        (apart(0.0030), false, false),
+        (unseen, false, false),
+        // One fold in each of two walls that meet: one loop takes in both unless they are apart.
+        (near(0.039), true, false),
+        (apart(0.0021), true, true),
+        (apart(0.0030), true, true),
     ] {
         let (points, x) = twice_back(turns);
         let deep = [x(turns[0]) - x(turns[1]), x(turns[2]) - x(turns[3])];
         assert!(deep.iter().all(|&d| d > 1e-6), "{turns:?}: {deep:?}");
-        assert_eq!(deep[0] + deep[1] < 1e-5, built, "{turns:?}: {deep:?}");
-        match folded_twice(points) {
+        if !parted {
+            assert_eq!(deep[0] + deep[1] < 1e-5, built, "{turns:?}: {deep:?}");
+        }
+        match folded_twice(points, parted) {
             Ok(body) if built => {
-                assert_eq!(body.faces().count(), 7);
+                assert_eq!(body.faces().count(), 7 + usize::from(parted));
                 let doc = Document::default();
                 let mut cx = PlainCx::new();
                 let found = scx_check::check(&body, &mut cx.cx(&doc), Scope::Full).unwrap();
                 assert!(found.list.is_empty(), "{turns:?}: {found:?}");
             }
             Err(MakeError::Loft(LoftError::Refused(LoftRefusal::WallsFold { .. }))) if !built => {}
-            got => panic!("{turns:?}: {:?}", got.map(|b| b.faces().count())),
+            got => panic!("{turns:?} {parted}: {:?}", got.map(|b| b.faces().count())),
         }
     }
     // The case the rule was found wanting on, by its control points.
