@@ -135,6 +135,7 @@ mod end_fits;
 mod end_notes;
 mod end_read;
 mod end_sheet;
+mod end_solid;
 mod end_tight;
 mod ends;
 mod ends_shown;

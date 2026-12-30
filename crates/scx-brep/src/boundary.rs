@@ -639,6 +639,11 @@ impl Boundary {
         self.tree.as_ref().map_or(0, |t| t.pieces.len())
     }
 
+    /// How many pieces the uses are cut into.
+    pub(crate) fn pieces(&self) -> usize {
+        self.tree.as_ref().map_or(0, |t| t.pieces.len())
+    }
+
     /// How many pieces, and how many bytes the cell holds on the heap.
     #[cfg(test)]
     pub(crate) fn footprint(&self) -> (usize, usize) {
