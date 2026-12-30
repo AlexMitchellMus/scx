@@ -15,17 +15,27 @@
 //!
 //! Walls with no such line in closed form are left as they are read: of two holes, a cylinder beside one
 //! stored as a net is such a pair.
+//!
+//! The rim's error also hides a touch. Two walls a gap apart under the coincidence are one along the line,
+//! and a rim that stands off its own wall on the far side passes the other by the gap and its error: past
+//! the coincidence, where no contact is read. The line then ended at no point, and the cut was refused.
+//! [`missed`] reads such an edge once more, its recorded accuracy allowed for, and takes the touch only
+//! where the walls there are proved nearer than the resolution.
 
 use scx_brep::{Edge, EdgeShape, Face};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::interval::round_up;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection, IntersectionCurve, Rims};
-use scx_surface::{Closed, Surface};
+use scx_surface::{
+    Closed, Contact as HitContact, CurveSurfaceHit, Surface, SurfaceError, intersect_curve,
+};
 
 use crate::contact::{Parts, Scanned, Touched, pair_accuracy};
 use crate::error::{BooleanDefect, BooleanError};
@@ -291,22 +301,118 @@ pub(crate) fn one_patch(
     )? && proved(curve, run, other.surface(), reach, budget, stop)?)
 }
 
-/// The curve the faces `own` of `side` and `other` touch along, the nearest to `from` of several, as
-/// stage 4 reads the pair, with those as near at the same place ([`nearest_ones`]).
-fn touch_of(
+/// The touches of the fitted edge `ed` of `side` with the face `other` that `hits`, read at `reach`, leave
+/// out: the two walls touch, and the edge, held up to its recorded accuracy off its own wall, passes
+/// the other one farther off than `reach`. `surface` over `over` is the face as it is read.
+///
+/// # Errors
+///
+/// As [`placed`], and the intersector's by `failed`.
+// perf: per fitted edge and face whose boxes meet, the closed form of the face with each of the edge's
+// walls; the edge is read against the face once more only where one of them touches it.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+pub(crate) fn missed(
+    (ops, side, touched): (Operands<'_>, Side, &Touched),
+    ed: Edge<'_>,
+    other: Face<'_>,
+    (curve, interval): (&Curve, &Extent1d),
+    (surface, over): (&Surface, &Extent2d),
+    hits: &[CurveSurfaceHit],
+    reach: f64,
+    failed: impl Fn(SurfaceError) -> BooleanError,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Placed>, BooleanError> {
+    let mut out = Vec::new();
+    let Some(off) = recorded(ed.accuracy()).map(|a| a.length().mm()) else {
+        return Ok(out);
+    };
+    if !matches!(curve, Curve::Nurbs(_)) || off <= 0.0 {
+        return Ok(out);
+    }
+    let mut walls = Vec::new();
+    for own in ed.fins().filter_map(|fin| ops.of(side).face(fin.face)) {
+        if !touches_of((ops, side, touched), own, other, budget, stop)?.is_empty() {
+            walls.push(own);
+        }
+    }
+    let wide = reach + off;
+    let Some(res) = Resolution::new(Length::from_mm(wide)).filter(|_| !walls.is_empty()) else {
+        return Ok(out);
+    };
+    let found =
+        intersect_curve(curve, interval, surface, over, res, budget, stop).map_err(failed)?;
+    'found: for h in found {
+        let CurveSurfaceHit::Point {
+            t,
+            contact: HitContact::Tangent,
+            ..
+        } = h
+        else {
+            continue;
+        };
+        // One the hits have: the edge stays by the face from there to here.
+        for h in hits {
+            let (from, to) = match *h {
+                CurveSurfaceHit::Point { t: s, .. } => (s.min(t), s.max(t)),
+                CurveSurfaceHit::Overlap { t: s } => (s.min().min(t), s.max().max(t)),
+            };
+            let run = Extent1d::new(from, to);
+            if run.is_none_or(|r| r.length() == 0.0)
+                || proved(
+                    curve,
+                    run.unwrap_or(*interval),
+                    other.surface(),
+                    wide,
+                    budget,
+                    stop,
+                )?
+            {
+                continue 'found;
+            }
+        }
+        let at = placed(
+            (ops, side, touched),
+            ed,
+            other,
+            (curve, t),
+            wide,
+            budget,
+            stop,
+        )?;
+        let Some(x) = at else {
+            continue;
+        };
+        // Only walls nearer than the resolution, past the rounding of copies: at the resolution they
+        // may be two.
+        let zone = ops.a.resolution().zone().mm();
+        let bar = zone - (ops.coincidence(None, None) - zone);
+        let on = other.surface().point(x.uv);
+        for own in &walls {
+            let (_, foot, _) = surface_foot(*own, side, x.at, budget, stop)?;
+            if foot.distance(on) < bar {
+                out.push(x);
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The curves the faces `own` of `side` and `other` touch along, as stage 4 reads the pair.
+fn touches_of(
     (ops, side, touched): (Operands<'_>, Side, &Touched),
     own: Face<'_>,
     other: Face<'_>,
-    (from, apart): (Point3, f64),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Among<Vec<Curve>>, BooleanError> {
+) -> Result<Vec<Curve>, BooleanError> {
     // A face stage 2 does not hold is in no pair of stage 4's.
     let (Some(mine), Some(theirs)) = (
         touched.parts(side, own.id()),
         touched.parts(side.other(), other.id()),
     ) else {
-        return Ok(Among::No);
+        return Ok(Vec::new());
     };
     let faces = match side {
         Side::A => [(own, mine), (other, theirs)],
@@ -314,11 +420,8 @@ fn touch_of(
     };
     let [(a, _), (b, _)] = faces;
     let (Some(ae), Some(be)) = (a.uv_box(), b.uv_box()) else {
-        return Ok(Among::No);
+        return Ok(Vec::new());
     };
-    if !level([(own, side), (other, side.other())], from, budget, stop)? {
-        return Ok(Among::No);
-    }
     pay(price([a.surface(), b.surface()]), budget, stop)?;
     pay(records([mine, theirs]), budget, stop)?;
     let [pa, pb] = pair_accuracy(ops, faces, budget, stop)?;
@@ -330,10 +433,26 @@ fn touch_of(
         Rims::default(),
     )?;
     let Closed::Solved(Intersection::Pieces { curves, .. }) = met else {
-        return Ok(Among::No);
+        return Ok(Vec::new());
     };
     let touch = |c: IntersectionCurve| (c.contact == analytic::Contact::Tangent).then_some(c.curve);
-    let lines: Vec<Curve> = curves.into_iter().filter_map(touch).collect();
+    Ok(curves.into_iter().filter_map(touch).collect())
+}
+
+/// The curve of [`touches_of`] nearest to `from`,
+/// with those as near at the same place ([`nearest_ones`]).
+fn touch_of(
+    (ops, side, touched): (Operands<'_>, Side, &Touched),
+    own: Face<'_>,
+    other: Face<'_>,
+    (from, apart): (Point3, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Among<Vec<Curve>>, BooleanError> {
+    if !level([(own, side), (other, side.other())], from, budget, stop)? {
+        return Ok(Among::No);
+    }
+    let lines = touches_of((ops, side, touched), own, other, budget, stop)?;
     let several = lines.len() > 1;
     let mut feet: Vec<(Place, Curve)> = Vec::new();
     for curve in lines {

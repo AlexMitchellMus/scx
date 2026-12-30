@@ -5838,7 +5838,34 @@ fn on_face(
         .collect();
     // A fitted edge touching the face that one of its own walls touches: placed by the surfaces.
     let at = ((ops, side, touched), ed, fc, (acc, reach));
-    let (hits, by_surfaces) = placed_by_surfaces(at, curve, hits, budget, stop)?;
+    let (mut hits, mut by_surfaces) = placed_by_surfaces(at, curve, hits, budget, stop)?;
+    // One the reach leaves out by the edge's own accuracy, where the walls touch.
+    let missed = crate::fitted_touch::missed(
+        (ops, side, touched),
+        ed,
+        fc,
+        (curve, interval),
+        (&surface, &over),
+        &hits,
+        reach,
+        on_surface,
+        budget,
+        stop,
+    )?;
+    for at in missed {
+        let at = on_the_face(ops, touched, (side, ed), fc, at, (acc, reach), budget, stop)?;
+        if let Some(x) = at
+            && let Err(i) = by_surfaces.binary_search_by(|t| t.total_cmp(&x.foot.t))
+        {
+            by_surfaces.insert(i, x.foot.t);
+            hits.push(CurveSurfaceHit::Point {
+                t: x.foot.t,
+                uv: x.uv,
+                point: x.foot.point,
+                contact: HitContact::Tangent,
+            });
+        }
+    }
     // PF9899: which crossings of a run that ends in a touch are places of their own on this face.
     let hits = crate::returning::one_touch(ops, ed, (fside, fc), hits, reach, budget, stop)?;
     // PF11523: an edge between two spindles crosses a third where the three walls meet.

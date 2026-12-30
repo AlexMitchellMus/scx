@@ -345,3 +345,67 @@ fn the_rim_owes_the_proof_of_the_touch() {
         assert_eq!(owing.count(), 2, "{proofs:?}");
     }
 }
+
+/// Holes a gap apart that is under the resolution: the fitted rim passes the second hole's wall farther off
+/// than the resolution, and the two walls touch all the same.
+#[test]
+fn two_holes_nearly_the_resolution_apart_touch() {
+    for wall in [Wall::Cylinder, Wall::Cone, Wall::Ball] {
+        holes(wall, &upright(), &SEAMS[1..4], &[9e-6, 9.9999e-6]);
+    }
+    holes(Wall::Ring, &upright(), &SEAMS[2..3], &[9e-6]);
+    holes(Wall::Cylinder, &far(), &SEAMS[1..2], &[9e-6]);
+}
+
+/// The same with the first hole's rim proved, on every wall.
+#[test]
+fn two_holes_nearly_the_resolution_apart_touch_at_a_proved_rim() {
+    for wall in [Wall::Cylinder, Wall::Cone, Wall::Ball, Wall::Ring] {
+        let whole = wall.body(&upright());
+        for (seam, beside) in [(40.1, false), (130.1, true)] {
+            let pair = Pair {
+                wall,
+                at: upright(),
+                beside,
+                seam,
+            };
+            let name = format!("{wall:?}, beside {beside}, seam {seam}");
+            let first = less(&whole, &pair.rod(0.0), Proofs::Prove).unwrap();
+            let out = less(&first, &pair.rod(2.0 * R + 9e-6), Proofs::Sample);
+            let out = out.unwrap_or_else(|e| panic!("{name}: {e}"));
+            let corner = pair.corner(&out);
+            assert!(corner <= 9e-6 + 1e-9, "{name}: {corner:e} off");
+        }
+    }
+}
+
+/// Past the resolution there is a wall between them: no corner is made at the place.
+#[test]
+fn two_holes_past_the_resolution_apart_do_not_touch() {
+    let whole = Wall::Cylinder.body(&upright());
+    let was = volume(&whole);
+    for (seam, gap) in SEAMS
+        .into_iter()
+        .flat_map(|s| [1.0001e-5, 1.1e-5, 1.6e-5].map(|g| (s, g)))
+    {
+        let pair = Pair {
+            wall: Wall::Cylinder,
+            at: upright(),
+            beside: false,
+            seam,
+        };
+        let name = format!("seam {seam}, gap {gap}");
+        let second = pair.rod(2.0 * R + gap);
+        let first = less(&whole, &pair.rod(0.0), Proofs::Sample).unwrap();
+        let out = less(&first, &second, Proofs::Sample);
+        let out = out.unwrap_or_else(|e| panic!("{name}: {e}"));
+        let corner = pair.corner(&out);
+        assert!(corner > 1e-3, "{name}: a corner {corner:e} off");
+        let alone = less(&whole, &second, Proofs::Sample).unwrap();
+        let (now, want) = (volume(&out), volume(&first) + volume(&alone) - was);
+        assert!(
+            (now - want).abs() <= 1e-8 * was,
+            "{name}: {now}, not {want}"
+        );
+    }
+}
