@@ -374,6 +374,17 @@ pub(crate) fn walk(n: u64, budget: &mut Budget, stop: &Stop) -> Result<(), Halt>
     stop.check().map_err(|_| Halt::Stopped)
 }
 
+/// The knots and poles `shape` stores: what a comparison of it, or its box, reads.
+pub(crate) fn curve_numbers(shape: &EdgeShape) -> u64 {
+    match shape {
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            ..
+        } => (n.points().len() + n.knots().len()) as u64,
+        _ => 0,
+    }
+}
+
 /// [`face_edges`] as a set, each use paid for before it is read.
 pub(crate) fn edges_paid(
     body: &Brep,
@@ -2548,7 +2559,8 @@ pub(crate) fn refused<T>(kind: ErrorKind, cx: &Cx<'_>) -> Result<Option<T>, Inse
 ///
 /// The face is then the same piece of the same surface.
 ///
-/// perf: one recognition per net of the body outside the reach set, the Boolean's own again.
+/// perf: one recognition per net of the body outside the reach set, the Boolean's own again; before it a unit a use
+/// twice over, and each edge's stored knots and poles.
 ///
 /// # Errors
 ///
@@ -2567,26 +2579,34 @@ pub(crate) fn only_read(
     if !matches!(was.surface(), Surface::Nurbs(_)) || matches!(is.surface(), Surface::Nurbs(_)) {
         return Ok(false);
     }
-    let same_loops = was.loops().len() == is.loops().len()
-        && was.loops().zip(is.loops()).all(|(a, b)| {
-            a.uses().len() == b.uses().len()
-                && a.uses().zip(b.uses()).all(|(x, y)| {
-                    let (x, y) = (x.record(), y.record());
-                    x.edge == y.edge && x.sense == y.sense
-                })
-        });
-    if !same_loops {
+    if was.loops().len() != is.loops().len() {
         return Ok(false);
     }
-    let same_edges = face_edges(at, f).into_iter().all(|e| {
-        at.edge(e).zip(done.edge(e)).is_some_and(|(a, b)| {
-            a.shape() == b.shape()
-                && a.start().point() == b.start().point()
-                && a.end().point() == b.end().point()
-        })
-    });
-    if !same_edges {
-        return Ok(false);
+    for (a, b) in was.loops().zip(is.loops()) {
+        walk(1, budget, stop)?;
+        if a.uses().len() != b.uses().len() {
+            return Ok(false);
+        }
+        for (x, y) in a.uses().zip(b.uses()) {
+            walk(1, budget, stop)?;
+            let (x, y) = (x.record(), y.record());
+            if x.edge != y.edge || x.sense != y.sense {
+                return Ok(false);
+            }
+        }
+    }
+    for e in edges_paid(at, f, budget, stop)? {
+        let Some((a, b)) = at.edge(e).zip(done.edge(e)) else {
+            return Ok(false);
+        };
+        // both curves are read to the first number that differs
+        walk(1 + curve_numbers(a.shape()), budget, stop)?;
+        if a.shape() != b.shape()
+            || a.start().point() != b.start().point()
+            || a.end().point() != b.end().point()
+        {
+            return Ok(false);
+        }
     }
     match analytic_reading(was.surface(), res, budget, stop) {
         Ok(read) => Ok(read.is_some_and(|r| r.surface == *is.surface())),
@@ -3978,5 +3998,54 @@ mod tests {
             .flat_map(|e| faces_of(b, e))
             .filter(|g| *g != f)
             .collect()
+    }
+
+    /// A net elsewhere that comes back as its plane, the last of its many sides written another way: found to be more than a read
+    /// only after every use and side is paid for, and short of that the answer is that the budget is spent.
+    #[test]
+    fn a_far_face_of_many_sides_is_paid_for_before_it_is_compared() {
+        const SIDES: usize = 300;
+        let doc = Document::default();
+        let made = scx_testkit::bodies::generate(scx_testkit::bodies::Kind::Prism, 3, SIDES);
+        let plain = made.unwrap().draft.finish(&doc).map_err(|u| u.cause);
+        let plain = plain.unwrap().0;
+        let sides = |f: &scx_brep::Face<'_>| f.uses().count();
+        let cap = plain.faces().max_by_key(sides).unwrap().id();
+        let n = sides(&plain.face(cap).unwrap()) as u64;
+        assert!(n >= 100, "{n}");
+        let at = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
+        let last = *face_edges(&at, cap).last().unwrap();
+        let mut done = at.edit();
+        let plane = plain.face(cap).unwrap().surface().clone();
+        done.edit_face(cap, |f| f.surface = plane).unwrap();
+        let side = done.edge_mut(last).unwrap();
+        let EdgeShape::Curve { curve, interval } = side.shape.clone() else {
+            panic!()
+        };
+        // the same side, as a spline of three poles
+        let (lo, hi) = (interval.min(), interval.max());
+        let at_places = [lo, 0.5 * (lo + hi), hi];
+        let poles = at_places.map(|t| curve.point(t)).map(|p| [p.x, p.y, p.z]);
+        let [_, mid, _] = at_places;
+        let knots = scx_nurbs::KnotVector::new(1, vec![lo, lo, mid, hi, hi]).unwrap();
+        let spline = scx_nurbs::NurbsCurve::new(knots, poles.to_vec(), None).unwrap();
+        side.shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(spline)),
+            interval,
+        };
+        let done = done.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let stop = Stop::new();
+        let read =
+            |budget: &mut Budget| only_read(&at, &done, cap, doc.resolution(), budget, &stop);
+        let mut all = Budget::unlimited();
+        assert!(matches!(read(&mut all), Ok(false)));
+        assert!(all.used() >= 3 * n, "{} for {n}", all.used());
+        for limit in [0, 1, n / 2, n, 2 * n, all.used() - 1] {
+            let cut = read(&mut Budget::new(limit)).unwrap_err();
+            assert_eq!(cut.kind(), ErrorKind::Exhausted, "{limit}");
+        }
+        stop.set();
+        let halted = read(&mut Budget::unlimited()).unwrap_err();
+        assert_eq!(halted.kind(), ErrorKind::Cancelled);
     }
 }

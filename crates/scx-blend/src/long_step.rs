@@ -47,10 +47,10 @@ use scx_surface::Surface;
 use scx_surface::blend::{Blend, Section};
 
 use crate::balance::Share;
-use crate::flat::{Halt, read_as};
+use crate::flat::{Halt, read_as, trims_paid};
 use crate::on_edge::{
-    Band, EndCut, cut_ends, edges_paid, end_cut, faces_of, only_read, read_at, refused, straight,
-    swept_past, walk,
+    Band, EndCut, curve_numbers, cut_ends, edges_paid, end_cut, faces_of, only_read, read_at,
+    refused, straight, swept_past, walk,
 };
 use crate::{BlendAsk, InsertError, MadeBlend, MadeCorner, MadeFace, Plan};
 
@@ -155,6 +155,11 @@ fn read(
     else {
         return Ok(None);
     };
+    // what the reads below take of a net's trims, at the foot's vertices the two faces of the foot among them; the
+    // edges about a vertex are the body's own index, read when the plan was made
+    for g in across.iter().flatten() {
+        trims_paid(body, *g, budget, stop)?;
+    }
     let Some(rd) = read_at(body, e, interval.min(), budget, stop)? else {
         return Ok(None);
     };
@@ -188,6 +193,7 @@ fn read(
             body.face(x.onto).map(scx_brep::Face::surface),
             Some(Surface::Nurbs(_))
         );
+        trims_paid(body, x.onto, budget, stop)?;
         let Some(Surface::Cylinder(round)) = read_as(body, x.onto, tol, budget, stop)? else {
             return Ok(None);
         };
@@ -299,7 +305,7 @@ fn read(
         for g in edges_paid(body, top, budget, stop)? {
             walk(1, budget, stop)?;
             let sides = sides.map(|(d, q)| (d, p3 + lift(q)));
-            if g != far && !clear_of(body, g, p3, du, over, sides, tol) {
+            if g != far && !clear_of(body, g, p3, du, over, sides, tol, budget, stop)? {
                 return Ok(None);
             }
         }
@@ -356,6 +362,12 @@ fn flush(
 /// the ends `over` along the foot and, up the round, the lines `up` at a point each, the first where the strip starts and
 /// the second where it ends: the round turns less than half way between, so a point of it past
 /// the square to it at a side is off the strip there.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out, a unit a stored knot and pole of a curve whose box is read, or the call is
+/// stopped.
+#[allow(clippy::too_many_arguments)]
 fn clear_of(
     body: &Brep,
     g: EdgeId,
@@ -364,36 +376,45 @@ fn clear_of(
     [from, to]: [f64; 2],
     [(low, start), (high, end)]: [(Vec3, Point3); 2],
     tol: f64,
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
     let Some(edge) = body.edge(g) else {
-        return false;
+        return Ok(false);
     };
     let EdgeShape::Curve { curve, .. } = edge.shape() else {
-        return true;
+        return Ok(true);
     };
     let ends = [edge.start().point(), edge.end().point()];
-    let range = |o: Point3, d: Vec3, whole: bool| {
-        if whole {
-            let [a, b] = ends.map(|q| (q - o).dot(d));
-            Some([a.min(b), a.max(b)])
-        } else {
-            edge.bounding_box().map(|b| b.span_along(o, d))
-        }
-    };
     let is_line = matches!(curve, Curve::Line(_));
     let level = is_line
         || matches!(curve, Curve::Circle(c) if {
             let z: Vec3 = c.frame().z().into();
             z.cross(du).length() * c.radius().mm() <= tol
         });
+    // one box for the three sides
+    let whole = if is_line {
+        None
+    } else {
+        walk(1 + curve_numbers(edge.shape()), budget, stop)?;
+        edge.bounding_box()
+    };
+    let range = |o: Point3, d: Vec3, by_ends: bool| {
+        if by_ends {
+            let [a, b] = ends.map(|q| (q - o).dot(d));
+            Some([a.min(b), a.max(b)])
+        } else {
+            whole.map(|b| b.span_along(o, d))
+        }
+    };
     let (Some(along), Some(before), Some(after)) = (
         range(o, du, level),
         range(start, low, is_line),
         range(end, high, is_line),
     ) else {
-        return false;
+        return Ok(false);
     };
-    along[1] <= from + tol || along[0] >= to - tol || before[1] <= tol || after[0] >= -tol
+    Ok(along[1] <= from + tol || along[0] >= to - tol || before[1] <= tol || after[0] >= -tol)
 }
 
 /// The section's points (module docs).
@@ -562,21 +583,28 @@ impl Fill {
         let barred = |f: FaceId| body.face(f).is_some() && !self.reach.contains(&f);
         let mut replaced = Vec::new();
         for (f, _) in &ch.replaced {
+            walk(1, budget, cx.stop)?;
             // a net elsewhere that the Boolean writes as its analytic surface is not reached
             if barred(*f) && !only_read(body, &done.body, *f, cx.doc.resolution(), budget, cx.stop)?
             {
                 replaced.push(*f);
             }
         }
-        let mut touched = (replaced.into_iter())
+        let touched = (replaced.into_iter())
             .chain(ch.removed.iter().copied())
             .chain(ch.split.iter().map(|x| x.from))
             .chain(
                 (ch.merged.iter())
                     .flat_map(|m| core::iter::once(m.survivor).chain(m.absorbed.iter().copied())),
             );
-        if touched.any(barred) {
-            return Ok(None);
+        for f in touched {
+            walk(1, budget, cx.stop)?;
+            if barred(f) {
+                return Ok(None);
+            }
+        }
+        for _ in &ch.created {
+            walk(1, budget, cx.stop)?;
         }
         let (changes, rounds) = crate::crease::own(done.changes, &[(round, self.edge)]);
         let made: Vec<MadeFace> = (changes.faces.created.iter())
@@ -593,5 +621,67 @@ impl Fill {
             return Ok(None);
         }
         Ok(Some((done.body, changes, made, Vec::new())))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// A side of many poles is boxed once for the three places it is held against, its knots and poles paid for
+    /// before; short of them the budget is spent, and a stop is a stop.
+    #[test]
+    fn a_side_s_box_is_paid_for_once_before_it_is_read() {
+        let doc = scx_brep::Document::default();
+        let plain = scx_testkit::bodies::generate(scx_testkit::bodies::Kind::Block, 1, 6);
+        let mut draft = plain.unwrap().draft;
+        let g = draft.edges().next().unwrap();
+        let (id, a, b) = (g.id(), g.start().unwrap().point(), g.end().unwrap().point());
+        for n in [8_u32, 128, 8192] {
+            let at = |i: u32| f64::from(i) / f64::from(n - 1);
+            let mut knots = vec![0.0];
+            knots.extend((0..n).map(at));
+            knots.push(1.0);
+            let poles = (0..n).map(|i| a + (b - a) * at(i));
+            let poles = poles.map(|p| [p.x, p.y, p.z]).collect();
+            let knots = KnotVector::new(1, knots).unwrap();
+            draft.edge_mut(id).unwrap().shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, poles, None).unwrap())),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            let body = draft.clone().finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let stop = Stop::new();
+            let clear = |budget: &mut Budget| {
+                let sides = [(Vec3::Y, a), (Vec3::Z, a)];
+                clear_of(
+                    &body,
+                    id,
+                    a,
+                    Vec3::X,
+                    [1e3, 2e3],
+                    sides,
+                    1e-5,
+                    budget,
+                    &stop,
+                )
+            };
+            let cost = 2 * u64::from(n) + 3;
+            let mut all = Budget::unlimited();
+            assert!(matches!(clear(&mut all), Ok(true)));
+            assert_eq!(all.used(), cost);
+            for limit in [0, 7, cost - 1] {
+                let cut = clear(&mut Budget::new(limit));
+                assert!(matches!(cut, Err(Halt::Exhausted(_))), "{limit}");
+            }
+            stop.set();
+            let halted = clear(&mut Budget::unlimited());
+            assert!(matches!(halted, Err(Halt::Stopped)));
+        }
     }
 }

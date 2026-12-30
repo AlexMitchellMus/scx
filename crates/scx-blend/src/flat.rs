@@ -668,6 +668,37 @@ pub(crate) fn whole_plane(
     }
 }
 
+/// Pays for the stored trims a proof over the face `f` reads ([`cover`]) and fills what the face keeps of them; nothing
+/// for a face that is no net, whose surface is read as it is.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+pub(crate) fn trims_paid(
+    body: &Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), Halt> {
+    let net = |x: &Face<'_>| matches!(x.surface(), Surface::Nurbs(_));
+    let Some(face) = body.face(f).filter(net) else {
+        return Ok(());
+    };
+    match face.read_region_within(budget, stop) {
+        Err(CurveError::Exhausted(e)) => return Err(Halt::Exhausted(e)),
+        Err(CurveError::Stopped) => return Err(Halt::Stopped),
+        Ok(()) | Err(_) => {}
+    }
+    // once more for a side at the cut of a closed net
+    for u in face.uses() {
+        budget
+            .charge(1 + u.geom().stored_points())
+            .map_err(Halt::Exhausted)?;
+        stop.check().map_err(|_| Halt::Stopped)?;
+    }
+    Ok(())
+}
+
 /// The face's uv box clipped to its surface's own domain, for a place on the face; a proof of
 /// the whole face reads [`cover`]. `None` where there is no box, or nothing is left of it.
 pub(crate) fn patch(f: Face<'_>) -> Option<Extent2d> {
