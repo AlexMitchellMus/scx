@@ -177,9 +177,9 @@ pub(crate) fn touch_as_held(licence: &Licence<'_>) -> Result<Unproved<bool>, Ref
 /// plus 3 even samples, `max_needed` the reach ([`sampled_curve_curve_gap`]; the pin's `this`
 /// is the section, its `other` the edge, whose points are sampled). Nothing is proved.
 ///
-/// Of two circles in parallel planes the place where the piece stands farthest off the edge's circle is
-/// known, and is asked first: past the reach there, the piece does not run along the edge, wherever the
-/// even samples fall (PF12533: two rims 1.006e-5 apart over a few degrees between them).
+/// Of two circles the places on the line of their centres are asked first, where circles in parallel planes
+/// part most: farther there than the reach from the whole of the edge's circle, the piece does not run
+/// along the edge, wherever the even samples fall (PF12533: two rims 1.006e-5 apart over a few degrees between them).
 pub(crate) fn edge_coincides(
     licence: &Licence<'_>,
     (curve, t): (&Curve, Extent1d),

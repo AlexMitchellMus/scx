@@ -1204,3 +1204,30 @@ fn an_arc_and_a_circle_a_hair_apart_cross_no_deeper_than_they_do() {
     }
     assert!(told > 1000 && left > 1000, "{told} {left}");
 }
+
+/// PF12533's review: an arc 1e12 turns out. Taking the turns off lost the place where it stands farthest
+/// out, 1e-4 past the circle it crosses.
+#[test]
+fn an_arc_far_out_along_its_parameter_is_left_to_the_search() {
+    let circle = |x: f64, y: f64, r: f64| {
+        let f = Placed::new(Point3::new(x, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+        Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
+    };
+    let (sin, cos) = fmath::sin_cos(0.1);
+    let (a, b) = (
+        circle(5e4 * cos, 5e4 * sin, 1e5),
+        circle(0.0, 0.0, 149_999.999_9),
+    );
+    let near = 0.099_853_933_811_428_46;
+    for lo in [near, near + 3.0 * TAU, 6_283_185_307_456.146] {
+        assert!(!crosses_no_deeper((&a, [lo, lo + 0.1]), &b, 2e-5), "{lo}");
+    }
+    // Clear of the farthest place it stays inside the circle: told near by, not asked far out.
+    let told = [
+        near + 0.1,
+        near + 0.1 + 100.0 * TAU,
+        near + 0.1 + 1e12 * TAU,
+    ]
+    .map(|lo| crosses_no_deeper((&a, [lo, lo + 0.1]), &b, 2e-5));
+    assert_eq!(told, [true, true, false]);
+}

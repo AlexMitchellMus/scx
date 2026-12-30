@@ -2670,16 +2670,25 @@ fn nested(a: &Curve, b: &Curve) -> bool {
     apart > a.frame().origin().distance(b.frame().origin()) + written(a, b)
 }
 
+/// The farthest parameter [`crosses_no_deeper`] takes an arc's whole turns off at: the rounding of that is
+/// some ulps of the parameter, 1e-12 here, far below the 1e-9 the arc is asked wider by.
+const FAR_OUT: f64 = 1e3;
+
 /// Whether the arc `a` stays, on one side at least, within `allowed` of the whole circle `b` in its plane, so
 /// that no crossing of the two is deeper than that (the module's **Clear**). How far a point of
 /// `a` stands outside `b` runs one way between the two places where the centres' line meets `a`'s circle,
 /// so it is widest at one of those or at an end. Two rims that part by the resolution over a quarter turn
-/// of 1500 mm (PF12533) are told so at once, and by no number of boxes this search takes.
+/// of 1500 mm (PF12533) are told so at once, and by no number of boxes this search takes. Not asked of an
+/// arc more than [`FAR_OUT`] along its parameter.
 // perf: one closed form per pair of circles not nested nor in planes apart, two arcs' ends each.
 fn crosses_no_deeper((a, [lo, hi]): (&Curve, [f64; 2]), b: &Curve, allowed: f64) -> bool {
     let (Curve::Circle(ca), Curve::Circle(cb)) = (a, b) else {
         return false;
     };
+    // Written so that a NaN declines.
+    if !(lo.abs() <= FAR_OUT && hi.abs() <= FAR_OUT) {
+        return false;
+    }
     let (fa, fb) = (ca.frame(), cb.frame());
     let (ra, rb) = (ca.radius().mm(), cb.radius().mm());
     let (z, d) = (fa.z().as_vec(), fa.origin() - fb.origin());
