@@ -1338,7 +1338,7 @@ fn gated(
         }
         // Both routes below run the face on along the slope such a wall ends on (row PF12109).
         // perf: the walls beside the moved faces are read once more.
-        let mut meter = scx_local::Meter::new(&mut budget, cx.stop);
+        let mut meter = Meter::new(&mut budget, cx.stop);
         match scx_local::passes::kept_on_a_slope(body, asks, &mut meter) {
             Ok(None) => {}
             Ok(Some(face)) => {
