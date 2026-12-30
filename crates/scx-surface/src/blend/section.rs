@@ -384,19 +384,70 @@ const MIDDLE_BOTTOM: f64 = -1.0e6;
 /// The middle radius solve's steps at most.
 const MIDDLE_STEPS: usize = 200;
 
-/// The jets of order `n` at each foot taken along that foot's unit normal only (row BL56).
+/// The order-`n` jet at each foot, less what of it runs along the support and does not help (row
+/// `BL56`, issue #3382).
 ///
-/// The form's end controls are the feet's jets up to order `n`. The jets below `n` fix the
-/// contact of order `n` and are kept whole. The order-`n` jet's part along the support
-/// carries the feet's own order-`n` travel, which the wedge's frame does not see. Kept, it
-/// bends the section at the foot away from the support's normal section (Meusnier), so the
-/// pin keeps only the normal part `m (m · c_n)`. Between planes `c_n` is zero for `n >= 2`,
-/// so nothing changes there.
-pub(super) fn onto_normal(n: usize, jets: &mut [[Vec3; feet::JETS]; 2], normals: [Vec3; 2]) {
+/// The form's end controls are the feet's jets up to order `n`. The jets below `n` are kept whole. Of
+/// the order-`n` one the part along the foot's unit normal `m` gives the section its contact of order
+/// `n`, and is kept as it is. The part across the section's plane, along `m_1 x m_2`, would turn the
+/// section at the foot out of the support's normal section (Meusnier), and is dropped: it lies in both
+/// supports' tangent planes. The part in the plane and along the support changes no curvature at the
+/// foot, only how fast the section leaves it, and is kept by [`share`]: where a wall bends towards the
+/// ball it slows the section down on its way to the corner, and without it the section runs out
+/// through the walls; where the walls bend away it would speed the section up, and is dropped. The
+/// pin drops it everywhere. Between straight walls `c_n` is zero for `n >= 2`, so nothing changes there.
+pub(super) fn held_in(n: usize, jets: &mut [[Vec3; feet::JETS]; 2], normals: [Vec3; 2]) {
+    let across = normals[0].cross(normals[1]);
     for (c, m) in jets.iter_mut().zip(normals) {
+        // along the support in the section's plane, as long as `across`
+        let along = m.cross(across);
+        let first = c.get(1).map_or(0.0, |c| along.dot(*c));
         if let Some(top) = c.get_mut(n) {
+            let own = along.dot(*top);
+            let kept = share(slowing(n, own / first));
             *top = m * m.dot(*top);
+            if kept > 0.0 {
+                *top += along * (kept * own / along.dot(along));
+            }
         }
+    }
+}
+
+/// `ratio`, the order-`n` jet's part along the support over the first's, signed so that it is above
+/// zero where it slows the section down on its way from the foot: the jet of order `k` enters it times
+/// `(-p)^k`.
+pub(in crate::blend) fn slowing<R: scx_num::ring::Ring>(n: usize, ratio: R) -> R {
+    if n.is_multiple_of(2) {
+        ratio
+    } else {
+        R::lift(0.0) - ratio
+    }
+}
+
+/// Where [`share`] comes to 1. A bar 24 times as thick as the ball gives 1/64; below 1/256 a section
+/// without the part leaves the walls by less than a hundred-millionth of the ball's radius.
+pub(in crate::blend) const WHOLE_AT: f64 = 1.0 / 256.0;
+
+/// The coefficients of [`share`] from the fifth power to the ninth.
+pub(in crate::blend) const SHARE: [f64; 5] = [126.0, -420.0, 540.0, -315.0, 70.0];
+
+/// The argument of [`share`]'s polynomial, 1 at [`WHOLE_AT`], up to which it is under the rounding of 1.
+pub(in crate::blend) const RESTS: f64 = 1.0 / 8192.0;
+
+/// How much of an order-`n` jet's part along the support is kept, by its [`slowing`]: none up to 0, all
+/// from [`WHOLE_AT`] on, and between them the polynomial of degree 9 that joins the two with four
+/// continuous derivatives, so that a wall that turns from hollow to round leaves no crease in the
+/// surface. A share under the rounding of 1 is none.
+fn share(slowing: f64) -> f64 {
+    let x = slowing / WHOLE_AT;
+    if !(x > RESTS) {
+        0.0
+    } else if x >= 1.0 {
+        1.0
+    } else {
+        let [a, b, c, d, e] = SHARE;
+        let x5 = x * x * x * x * x;
+        x5 * (a + x * (b + x * (c + x * (d + x * e))))
     }
 }
 
@@ -415,7 +466,7 @@ fn smooth(
     }
     let (mut jets, normals) = feet::feet_jets(blend, station)
         .map_err(|feet::NoJets(s)| SectionError::NoJet { support: s })?;
-    onto_normal(n, &mut jets, normals);
+    held_in(n, &mut jets, normals);
     let crossing = crossing_of(fullness);
     match fullness {
         Fullness::EqualArea => {

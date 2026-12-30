@@ -33,7 +33,7 @@ use super::{Hom, Solved, station};
 use crate::Surface;
 use crate::blend::section::form::form_in;
 use crate::blend::section::tay::Tay;
-use crate::blend::section::{SectionMemo, crossing_of};
+use crate::blend::section::{SectionMemo, crossing_of, slowing};
 use crate::blend::{Blend, Fullness, Section};
 
 /// The coefficients of `e` kept: `e^0` to `e^4`, what the form of order 4 takes.
@@ -363,11 +363,17 @@ pub(super) fn controls(
         })
     };
     let (mut c1, mut c2) = (jet(&p1), jet(&p2));
-    // the top jet along the normal only (`section::onto_normal`, row BL56)
+    // the top jet as the section at a station takes it (`section::held_in`)
     let [m1, m2] = sol.feet.m;
     for (c, m) in [(&mut c1, m1), (&mut c2, m2)] {
+        let along = m.cross(d);
+        let first = along.dot(*c.get(1).ok_or(Fail::Over)?);
         let top = c.get_mut(n).ok_or(Fail::Over)?;
+        let own = along.dot(*top);
         *top = m * m.dot(*top);
+        if let Some(kept) = slowing(n, own / first).share() {
+            *top = *top + along * (kept * own / along.dot(along));
+        }
     }
     if !c1
         .iter()

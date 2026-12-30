@@ -287,8 +287,10 @@ fn unequal_g2_rounds_past_the_full_round_go_one_after_the_other() {
         let got = pair(front, back, G2).unwrap_or_else(|e| panic!("{front} {back}: {e:?}"));
         assert_eq!(got.done.body.faces().count(), 7, "{front} {back}");
         let v = sound_volume(&got);
+        // the small round runs on the large one's fitted face, and its own is fitted along it: seen
+        // from the other side the fit differs by some hundred-millionths of a millimetre
         assert!(
-            (v - by_hand).abs() < 1e-6,
+            (v - by_hand).abs() < 1e-5,
             "{front} {back}: {v} vs {by_hand}"
         );
     }

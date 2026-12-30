@@ -252,6 +252,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`small-loft-common-with-a-cone-beside-it-is-the-whole-cone`](#small-loft-common-with-a-cone-beside-it-is-the-whole-cone): a small loft from a circle and a cone standing 9e-6 beside that circle: their common is the whole cone, valid, and the join is refused.
 - [`patch-of-two-rounds-stands-out-past-the-chamfer`](#patch-of-two-rounds-stands-out-past-the-chamfer): two rounds and a chamfer at one corner in one kernel call are closed by a patch that stands out past the chamfer, and at large chamfers adds material.
 - [`step-with-a-large-chamfer-among-rounds-comes-back-open`](#step-with-a-large-chamfer-among-rounds-comes-back-open): a step whose inside edge is chamfered more than its other edges are rounded, in one kernel call, comes back open and without an error.
+- [`curvature-round-passes-a-wall-that-bends-towards-it`](#curvature-round-passes-a-wall-that-bends-towards-it): a curvature-matched round along a flat on a bar passes out through the round wall, unsaid at small sizes and refused at middling ones that have a sound round.
 
 **Wrong intersections, projections and sections**
 
@@ -2550,6 +2551,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (pin d917cbe37f, every fix on, run): the common is 9461.296933, the whole cone, "valid", at d 9e-6, 1e-5, -1e-5, 1.3e-5, 1.5e-5 and 2e-5; at three times the size 255455.017194 at the same but 1.3e-5. The join is refused at those (`UnionLostMaterial`), and to 7e-6 it builds or fails the check ("Face has partially Coincident Edges"). The cut has the right volume, and fails the check at 6e-6, 7e-6 and 2e-5. At ten times the size all three are right at every `d` from 0 to 2e-5.
 - scx (PF7452): the common and the join at each of these `d`, both sizes, Sample, Full clean. The cut has the right volume and scx's own check finds its faces in the wrong order at the touch (PF8391), or it is refused.
 - Evidence: `crates/scx-blend/tests/tapered_join.rs` `a_small_cone_beside_the_lofts_circle_is_common_with_it_and_joined`. Seen: pin d917cbe37f.
+
+### `curvature-round-passes-a-wall-that-bends-towards-it`
+
+**A curvature-matched round beside a wall that bends towards the ball passes out through that wall; past some size it is refused, though a section with the walls' curvature at both feet stays inside.**
+
+- Input: a bar of radius 12, 14 tall, cut flat along it 6 from its axis; the curvature round (equal area) on one long edge of the flat. The part of 120 degree edges, then the one of 60.
+- Truth: the round is on an outside edge, so no point of it lies outside the bar. How far one does was worked out apart from both kernels, from the section's formula in the plane.
+- solidcore (pin 6589c047a1, every fix on, run): the first part builds at 1.5 (5093.419198 mm3) and at 2 (5091.912145), "valid". That section stands 8.2e-6 mm outside at 1.5 and 4.2e-5, four times the resolution, at 2. From 2.25 on it is refused ("a blend past its faces lies on the body's boundary away from its creases"). The second part builds at 1 and is refused from 1.5 on (`TooLarge`).
+- Why: of the feet's second-order travel it keeps only the part along each wall's normal. The part along a wall that bends towards the ball slows the section down on its way to the corner; without it the section overshoots the wall, and turns the other way once on its way across.
+- scx: before PF12669 the same section and no refusal (at 7.5 the part grew to 5124.119). Now that part is kept where it slows the section down: 5093.302 at 1.5, 5085.823 at 3, 5012.041 at 6, inside at each, and the second part 32.362 off at 1.5. What still leaves the part, a third-order `Unimodal` one, is refused by name. Where a wall bends away from the ball, between flat walls and along rims the section is as in solidcore.
+- Evidence: `crates/scx-blend/tests/smooth_beside_bend.rs` `second_order_sections_stay_between_the_faces`. Row: PF12669.
 
 ## Wrong intersections, projections and sections
 

@@ -16,10 +16,12 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::hypot;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{Fullness, Section, SmoothOrder};
+use scx_nurbs::Approach;
+use scx_surface::blend::{Fullness, Section, SectionMemo, SmoothOrder, StationCache};
 use scx_testkit::bodies::made;
 
 const TALL: f64 = 14.0;
@@ -108,8 +110,6 @@ fn volume_of(body: &Brep) -> f64 {
 fn a_section_that_leaves_the_part_is_refused_by_name() {
     let body = bar(true);
     for (order, fullness, radius, want) in [
-        (SmoothOrder::G2, Fullness::Unimodal, 1.5, 2.9e-4),
-        (SmoothOrder::G2, Fullness::EqualArea, 3.0, 5.0e-4),
         (SmoothOrder::G3, Fullness::Unimodal, 1.5, 1.31e-4),
         (SmoothOrder::G3, Fullness::Unimodal, 3.0, 6.64e-3),
     ] {
@@ -123,10 +123,75 @@ fn a_section_that_leaves_the_part_is_refused_by_name() {
     }
 }
 
-/// One that stays inside to the resolution builds as it did.
+/// The second-order sections stay inside at every size, on the wall bent towards the ball and with the
+/// flat's edge open or sharp. The areas they take off were worked out apart from this code: the feet's
+/// jets by differences of the ball's place in the plane, the area by summing the curve's points.
 #[test]
-fn a_section_inside_to_the_resolution_builds() {
-    let on = smooth(SmoothOrder::G2, Fullness::EqualArea);
-    let v = volume_of(&round(&bar(true), 1.5, on).unwrap().done.body);
-    assert!((v - 5093.4192).abs() < 2e-3, "{v}");
+fn second_order_sections_stay_between_the_faces() {
+    let on = |f| smooth(SmoothOrder::G2, f);
+    for (larger, radius, [equal_area, unimodal]) in [
+        (true, 1.5, [0.139_432, 0.040_105]),
+        (true, 3.0, [0.673_625, 0.249_867]),
+        (true, 4.5, [2.018_903, 1.190_420]),
+        (true, 6.0, [5.943_775, 6.135_157]),
+        (false, 1.0, [0.874_461, 0.628_021]),
+        (false, 1.5, [2.311_572, 1.758_934]),
+        (false, 2.0, [5.071_827, 4.150_463]),
+    ] {
+        let body = bar(larger);
+        let before = volume_of(&body);
+        for (fullness, area) in [
+            (Fullness::EqualArea, equal_area),
+            (Fullness::Unimodal, unimodal),
+        ] {
+            let made = round(&body, radius, on(fullness))
+                .unwrap_or_else(|e| panic!("{larger} {radius} {fullness:?}: {e}"));
+            let off = before - volume_of(&made.done.body);
+            let want = TALL * area;
+            assert!(
+                (off - want).abs() < 2e-3 + 1e-4 * want,
+                "{larger} {radius} {fullness:?}: {off} for {want}"
+            );
+        }
+    }
+}
+
+/// At both feet the section has the face's own curvature: how far it stands off the face goes with the
+/// cube of the way from the foot, so half the way is an eighth of it (a quarter if only the tangents
+/// met).
+#[test]
+fn a_section_meets_both_faces_with_their_curvature() {
+    let body = bar(true);
+    let chain = Chain::new(&body, &[long_edge(&body)]).unwrap();
+    let (tol, stop) = (body.resolution().approx(), Stop::new());
+    for fullness in [Fullness::EqualArea, Fullness::Unimodal] {
+        for radius in [1.5, 3.0, 6.0] {
+            let (on, size) = (smooth(SmoothOrder::G2, fullness), Size::Radius(mm(radius)));
+            let mut budget = Budget::unlimited();
+            let traced = trace(&body, &chain, &size, on, tol, &mut budget, &stop).unwrap();
+            let run = &traced.runs()[0];
+            let [[a, b], _] = run.rails();
+            let station = run
+                .blend()
+                .station_in(0.5 * (a + b), &mut StationCache::new())
+                .unwrap();
+            let section = run
+                .blend()
+                .section_at(&station, &mut SectionMemo::new())
+                .unwrap();
+            // off the flat and off the circle, whichever the end is on
+            let off = |u: f64| {
+                let [x, y, _] = section.curve().point(u, Approach::Above).unwrap();
+                (6.0 - x).abs().min((12.0 - hypot(x, y)).abs())
+            };
+            for at in [|h: f64| h, |h: f64| 1.0 - h] {
+                assert!(off(at(0.0)) < 1e-12);
+                let ratio = off(at(1.0 / 128.0)) / off(at(1.0 / 64.0));
+                assert!(
+                    (0.08..0.17).contains(&ratio),
+                    "{fullness:?} {radius}: {ratio}"
+                );
+            }
+        }
+    }
 }
