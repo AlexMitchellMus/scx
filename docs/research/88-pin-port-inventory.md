@@ -179296,6 +179296,7 @@ A closed shell of 1.2 round an M6x1 thread of 15 turns whose grown turns meet co
 1.53e7. Its CPU time went from 219 s to 80 s, and the instructions of the whole run, the body made and measured too, from
 1,698 G to 1,163 G; the result has the same bits and the same work units. A box, a filleted plate and a net part make no such cut and count the same.
 Pinned: `a_box_is_cut_as_the_whole_net_is` (both kinds of factor), `a_small_box_of_a_long_net_is_cut_from_the_points_it_meets`.
+
 - **A face the check would find too narrow is refused** (`too_near` in scx-local replace.rs, join 1315): a side turned until a wall is left whose vertices stand 1e-5 apart and whose edge's line runs 4e-16 nearer was built, and the full check found `EdgesOverlap` on it. Edges of one loop and the ends of one edge are asked as the check asks them; what is not proved nearer than the resolution stands. Two loops exactly the resolution apart still hold by the error of their separation.
 
 ## PF12152 and PF12078 as built (12-29, area-lab-notch-rim-3): a chain of rounds that ends on a face lower than the rounds are deep
@@ -179745,3 +179746,30 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Also built now:** a rim chamfer split at its joints (`rim_tangent_chamfer.rs`, hx 13, d 8.1) moved in 0.1, refused before: 20892.636308 for an integral's 20892.636336.
 - **Left:** under Prove, with the foot open and a wall of 0.3, the check leaves open whether two of the chamfer's pieces meet anywhere but at their edge, where it runs on from a tangent (8 pairs, none at 1.1). They are owed (`Owed::EditPairs`) and the shell warns of them.
 - Tests: `drafted_foot_chamfer.rs`. sampled: the run-on's stations, as the rest of the edge's (`Owed::CreaseStations`). retries: none new.
+
+### PF11534 as built, slice 2 (2026-12-30): a moved thread flank and a cylinder on its axis
+
+A thread's flank moved off by a wall is a face on a plain net, so the closed forms for a screw's sweep never saw it, and the
+general search traced it turn by turn against the bore, the crest and the floor. The net is now read back as a screw's sweep
+(`net_screw`), and where the profile's distance from the axis is proved to run one way wherever it comes near the radius
+(`crosses_once`, on the interval polynomials of `touches`), the meeting is the net's own row through the one crossing, or
+none. Nothing is sampled. A profile that turns near the radius, runs along it or grazes it, another axis, or a net that is no
+screw's sweep goes the general way as before.
+A move leaves its rounding on the net, about 1e-10 mm here, more than a row's arcs are asked to keep to. So the arcs are proved
+on the net of the sweep read, and what the given net stands from it (`net_screw`'s own bound) is added to the deviation.
+The same rounding moves the crossing, on a steep profile many times its own size (review 1404X: 5e-8 mm on a profile rising
+750 to 1 lifted it 3.75e-5 mm, back inside a cylinder the row had been clipped out of). `Root::stray` bounds how far, by the
+profile's speed over the stretch within the rounding of the radius. The heights and angles of the faces are asked with that
+let out and taken in: the pieces left must be as many, and the bound at most a tenth of the tolerance, else the general way.
+On M6x1 threads of 1.1 and 3 turns it is about 3e-10 mm.
+
+A net whose profile is straight lines, a thread's own flank, keeps the traced meeting. Given the row there, eight threads of the
+Boolean corpus lost a proof: the run of the row along an edge of the thread was only read at samples (`RunAlongSampled`), for
+the exact pairing of two rows of one helix (`phased_rows`) reads procedural walls alone.
+
+The shell of slice 1's M6x1 body asks 30 such pairs, and none is traced now. Its work goes from 22.2 M units to 9.5 M, at the
+same volume to nine decimals.
+Of slice 1: the cuts read only the spans they meet, but the bound on a net's rounding still reads the whole net's largest
+homogeneous pole, so not all the work of a cut is local to its box. A wall of 0.1, whose turns stay apart, saved no instructions.
+Pinned: `a_flank_stored_as_a_net_meets_a_coaxial_cylinder_along_its_own_row`,
+`a_crossing_the_nets_rounding_moves_past_a_limit_is_no_miss`.
