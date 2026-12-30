@@ -1175,6 +1175,7 @@ mod form_runs;
 mod interior;
 mod knot_fork;
 mod knot_line_graze;
+mod knot_lines_passed;
 mod knot_saddle;
 mod leave_found;
 mod node_join;

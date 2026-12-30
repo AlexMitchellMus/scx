@@ -3,7 +3,9 @@
 //! lie 3e-6 mm apart on the wall and a different speed of the net between them (public issue 3204).
 //!
 //! A cut that ended between the two was refused ("the imprint's walk lost its way"): the short span
-//! was read as a strip of the wall in the cutting plane, whose two ends gave a ruling each.
+//! was read as a strip of the wall in the cutting plane, whose two ends gave a ruling each. And where
+//! the crossing with a second such wall passed the knots, the edge's image on the net, which turns
+//! a corner on each knot line, was one smooth span over both (the check's `TrimShape` `Sharp`).
 //!
 //! Volumes are integrals of the wall's own polynomial pieces, exact to rounding.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
@@ -18,6 +20,7 @@ use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::block;
@@ -188,4 +191,87 @@ fn a_cut_that_ends_at_or_between_two_knots_a_hair_apart_is_the_plain_cut() {
         }
     }
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The second wall is of the first kind, turned a quarter about x: over each `x` the two hold `y`
+/// from the one wall to 8 and `z` from half a millimetre over the other to 9.
+///
+/// Moved by 5e-7 the knots of the two walls lie nearer each other than an edge may have a span between
+/// them: they are met in one point.
+#[test]
+fn a_cut_by_a_second_such_wall_across_the_first_is_clean() {
+    let doc = Document::default();
+    let mut wrong = Vec::new();
+    for ([long, apart], [other, there], by) in [
+        ([3e-6, 8e-7], [8e-5, 6e-5], 1e-6),
+        ([3e-6, 8e-7], [3e-6, 8e-7], 0.0),
+        ([3e-6, 8e-7], [3e-6, 8e-7], 5e-7),
+        ([3e-6, 8e-7], [8e-5, 6e-5], 0.3),
+        ([2e-5, 6e-5], [9e-6, 1e-7], -1e-6),
+        ([3e-6, 8e-7], [0.5, 0.01], 0.2),
+        ([0.5, 0.01], [0.7, 0.05], 0.1),
+        ([0.5, 0.01], [0.7, 0.05], 0.0),
+    ] {
+        let (first, second) = (Wall::new(long, apart), Wall::new(other, there));
+        let mut turned = second.block().edit();
+        // its y is up, its z runs down from y = 8
+        let map = Affine::from_axes(
+            Vec3::X,
+            Vec3::Z,
+            Vec3::new(0.0, -1.0, 0.0),
+            Point3::new(by, 8.0, 0.5),
+        );
+        turned.transform(&map, &doc).unwrap();
+        let turned = turned.finish(&doc).unwrap().0;
+        let both = common(&first, &second, by);
+        let at = format!("{long:e} {apart:e} and {other:e} {there:e} by {by}");
+        all(&first.block(), &turned, (both, 3e-4), &at, &mut wrong);
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The common part of the two, the second moved along x `by`.
+fn common(first: &Wall, second: &Wall, by: f64) -> f64 {
+    let height = |w: &Wall, x: f64| {
+        let i = if x <= w.points[3][0] {
+            0
+        } else if x <= w.points[6][0] {
+            3
+        } else {
+            6
+        };
+        let p = &w.points[i..i + 4];
+        let at = |t: f64, k: usize| {
+            let s = 1.0 - t;
+            s * s * s * p[0][k]
+                + 3.0 * s * s * t * p[1][k]
+                + 3.0 * s * t * t * p[2][k]
+                + t * t * t * p[3][k]
+        };
+        let (mut a, mut b) = (0.0, 1.0);
+        for _ in 0..80 {
+            let m = 0.5 * (a + b);
+            if at(m, 0) < x { a = m } else { b = m }
+        }
+        at(0.5 * (a + b), 1)
+    };
+    // smooth but for the joins, which are cut at
+    let mut cuts = vec![0.0_f64.max(by), 38.0_f64.min(38.0 + by)];
+    for i in [3, 6] {
+        cuts.extend([first.points[i][0], second.points[i][0] + by]);
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let n = 4000;
+    cuts.windows(2)
+        .map(|w| {
+            let h = (w[1] - w[0]) / f64::from(2 * n);
+            let f = |i: i32| {
+                let x = w[0] + h * f64::from(i);
+                (8.0 - height(first, x)) * (HIGH - 0.5 - height(second, x - by))
+            };
+            let inner: f64 = (1..2 * n).map(|i| f64::from(2 + 2 * (i % 2)) * f(i)).sum();
+            h / 3.0 * (f(0) + inner + f(2 * n))
+        })
+        .sum()
 }
