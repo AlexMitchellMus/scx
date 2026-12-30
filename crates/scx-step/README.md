@@ -119,12 +119,20 @@ that cannot be built is reported with its cause, and the rest of the file is sti
 ## Writing a no-splice area
 
 `write::write_composite` writes the no-splice areas of a laminate, which need AP242 edition 4.
-Give the ply's shape a `PlyShape::key` of your own and name it in `NoSpliceArea::target`: the area
+Give the ply's shape a `PlyShape::key` of your own and name it in `Instruction::target`: the area
 stays with that ply however the plies are ordered, and is never given to another that looks the
 same. The outline and the frame are both in the part's coordinates, in millimetres; that is this
 writer's convention, as the recommended practice names neither. The frame does not move the outline.
 An area without its ply, outline or frame is left out and listed with its cause, or refuses the file
 where the options ask for that. `composite::read` returns the areas of a file with their plies.
+
+`composite::Instruction` has the other instructions of AP242 edition 4 in the same way: areas with
+an outline and a frame, guide curves and edge sealings with a curve, strategy points and core
+samples with a point. To check them, give Q a guide curve and a strategy point at (4, 2) as well,
+and place the plate at 0 and at 80 mm. The point is at x = 4 in the part, and at x = 84 in the
+second place, whichever ply is laid first. `Instruction::located` tells a location that the file
+doesn't give from one that leads nowhere. `Instruction::documents` has the id of the document the
+file names. No document is opened. A kind that is not read is in `Composites::unread` by its name.
 
 ## Writing a scan
 

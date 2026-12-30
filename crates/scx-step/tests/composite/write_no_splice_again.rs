@@ -13,7 +13,7 @@ use scx_p21::exchange::Exchange;
 use scx_p21::part42::geom::{Curve, Placement, Trim, TrimPreference};
 use scx_step::composite::{Composites, Outline, PlyKind, Segment, Shape, TableKind, read};
 use scx_step::write::composite::{
-    Angle, Composite, NoSpliceArea, Ply, PlyShape, PlyShapeId, Record, Rosette, Sequence, Stock,
+    Angle, Composite, Instruction, Ply, PlyShape, PlyShapeId, Record, Rosette, Sequence, Stock,
     Table,
 };
 use scx_step::write::{Body, Child, CompositeCause, Omitted, Part, WriteOptions, write_composite};
@@ -136,14 +136,14 @@ fn again(parts: &[Part<'_>], root: usize, text: &str) -> String {
                 rosettes: t.rosettes.clone(),
             })
             .collect(),
-        no_splice_areas: c
-            .no_splice_areas
+        instructions: c
+            .instructions
             .iter()
-            .map(|a| NoSpliceArea {
-                id: id_of(&ex, a.entity),
+            .map(|a| Instruction {
                 target: Some(PlyShapeId(a.targets[0])),
                 outline: a.outline.as_deref().cloned(),
                 frame: a.frame.map(|f| f.1),
+                ..Instruction::new(a.kind, id_of(&ex, a.entity))
             })
             .collect(),
     };
@@ -157,7 +157,7 @@ fn comes_back(parts: &[Part<'_>], root: usize, text: &str) {
     let second = again(parts, root, text);
     let areas = |text: &str| -> Vec<_> {
         let (ex, c) = parsed(text);
-        c.no_splice_areas
+        c.instructions
             .iter()
             .map(|a| {
                 let ply = c.plies[a.ply.unwrap()].name.clone();
@@ -239,7 +239,7 @@ fn in_inches(text: &str) -> String {
 
 /// The same area on Q, 4 × 3 = 12 mm² with its frame at x = 80, within an ulp or two.
 fn assert_area(ex: &Exchange, c: &Composites, a: usize, ply: &str) {
-    let a = &c.no_splice_areas[a];
+    let a = &c.instructions[a];
     assert_eq!(c.plies[a.ply.unwrap()].name, ply);
     assert_eq!(id_of(ex, a.entity), "keep whole");
     assert!((size(a.outline.as_ref().unwrap()) - 12.).abs() < 1e-12);
@@ -292,11 +292,11 @@ fn two_plates_in_an_assembly_keep_their_own_areas() {
         c.tables.push(t);
     }
     // The areas in the other order than the parts.
-    c.no_splice_areas.insert(
+    c.instructions.insert(
         0,
-        NoSpliceArea {
+        Instruction {
             target: Some(PlyShapeId(58)),
-            ..c.no_splice_areas[0].clone()
+            ..c.instructions[0].clone()
         },
     );
     let at = |x: f64, y: f64| Frame::new(Point3::new(x, y, 0.), Vec3::Z, Vec3::X).unwrap();
@@ -321,14 +321,14 @@ fn two_plates_in_an_assembly_keep_their_own_areas() {
     let first = file(&parts, 2, &c);
     for text in [&first, &in_inches(&first)] {
         let (ex, back) = parsed(text);
-        assert_eq!(back.no_splice_areas.len(), 2);
+        assert_eq!(back.instructions.len(), 2);
         for (i, (ply, table)) in [("other Q", "table 2"), ("Q", "table 1")]
             .into_iter()
             .enumerate()
         {
             assert_area(&ex, &back, i, ply);
             // The area is a definition of the same version of the plate as its table.
-            let area = ex.get(back.no_splice_areas[i].entity).unwrap();
+            let area = ex.get(back.instructions[i].entity).unwrap();
             let of = back.tables.iter().find(|t| t.name == table).unwrap();
             let of = ex.get(of.entity).unwrap();
             assert_eq!(
@@ -353,7 +353,7 @@ fn two_plates_in_an_assembly_keep_their_own_areas() {
             tree.placed.len(),
         ]
     };
-    c.no_splice_areas.clear();
+    c.instructions.clear();
     let without = imported(&file(&parts, 2, &c));
     assert_eq!(imported(&first), without);
     assert_eq!(without[5], 3);
@@ -372,14 +372,14 @@ fn a_ply_of_pieces_and_a_piece_can_each_have_an_area() {
     }
     c.plies[1].pieces = vec![2, 3];
     for key in [59, 58] {
-        c.no_splice_areas.push(NoSpliceArea {
+        c.instructions.push(Instruction {
             target: Some(PlyShapeId(key)),
-            ..c.no_splice_areas[0].clone()
+            ..c.instructions[0].clone()
         });
     }
     let first = file(&parts(&b[0]), 0, &c);
     let (ex, back) = parsed(&first);
-    assert_eq!(back.no_splice_areas.len(), 3);
+    assert_eq!(back.instructions.len(), 3);
     for (i, ply) in ["Q", "Q2", "Q1"].into_iter().enumerate() {
         assert_area(&ex, &back, i, ply);
     }
@@ -427,9 +427,9 @@ fn an_area_whose_table_is_left_out_is_listed_after_it() {
         left.iter().map(|l| l.1).collect()
     };
     let left = left_out(&b[0], &c);
-    assert_eq!(of(&left), [Record::Table(0), Record::NoSpliceArea(0)]);
+    assert_eq!(of(&left), [Record::Table(0), Record::Instruction(0)]);
     assert_eq!(left[0].2, CompositeCause::Mismatch { table: 0 });
-    assert_eq!(left[1].2, CompositeCause::NoSplicePly { area: 0 });
+    assert_eq!(left[1].2, CompositeCause::InstructionPly { instruction: 0 });
     // A second table, on P alone, which has the key of Q too.
     c.plies[0].shapes[0].key = Some(Q);
     let mut other = c.tables[0].clone();
@@ -437,7 +437,7 @@ fn an_area_whose_table_is_left_out_is_listed_after_it() {
     other.sequences.truncate(1);
     c.tables.push(other);
     let left = left_out(&b[0], &c);
-    assert_eq!(of(&left), [Record::Table(0), Record::NoSpliceArea(0)]);
+    assert_eq!(of(&left), [Record::Table(0), Record::Instruction(0)]);
 }
 
 /// A ply, or a piece of one, in the tables of two parts: the area would be a definition of one of
@@ -448,8 +448,8 @@ fn an_area_on_a_ply_of_two_parts_is_left_out() {
     let b = [sheet(0.), sheet(0.125)];
     let area = (
         0,
-        Record::NoSpliceArea(0),
-        CompositeCause::NoSplicePly { area: 0 },
+        Record::Instruction(0),
+        CompositeCause::InstructionPly { instruction: 0 },
     );
     for piece in [false, true] {
         for owners in [[0, 1], [1, 0]] {
@@ -543,11 +543,11 @@ fn an_outline_comes_back_as_it_is_given() {
     };
     for outline in outlines {
         let mut c = plate(&b);
-        c.no_splice_areas[0].outline = Some(outline.clone());
-        c.no_splice_areas[0].frame = Some(turned);
+        c.instructions[0].outline = Some(outline.clone());
+        c.instructions[0].frame = Some(turned);
         let first = file(&parts(&b[0]), 0, &c);
         let (_, back) = parsed(&first);
-        let a = &back.no_splice_areas[0];
+        let a = &back.instructions[0];
         assert_eq!(a.outline.as_ref().unwrap().segments, outline.segments);
         assert_eq!(a.frame.unwrap().1, turned);
         comes_back(&parts(&b[0]), 0, &first);
@@ -561,6 +561,6 @@ fn an_area_on_a_core_is_left_out() {
     let mut c = plate(&b);
     c.plies[1].kind = PlyKind::Core;
     c.tables[0].kind = TableKind::CompositeAssembly;
-    let cause = CompositeCause::NoSplicePly { area: 0 };
-    assert_eq!(left_out(&b[0], &c), [(0, Record::NoSpliceArea(0), cause)]);
+    let cause = CompositeCause::InstructionPly { instruction: 0 };
+    assert_eq!(left_out(&b[0], &c), [(0, Record::Instruction(0), cause)]);
 }
