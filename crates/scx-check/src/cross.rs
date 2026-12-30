@@ -869,7 +869,7 @@ use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, ContactError, FaceUv, face_uv, faces_contact};
 use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, UseGeom, UvSide, VertexId,
+    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId,
 };
 use scx_curve::circle_gap::{arc_apart, arc_gap, circle_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
@@ -3013,12 +3013,16 @@ impl Rim {
 
 /// A face's accuracy from its uses with every gap its build left to samples
 /// ([`crate::gaps::left_to_samples`]: the distance seen, doubled) searched instead, kept in its
-/// `rim`; `None` where it has no such gap.
-// perf: one lift search a use so recorded, once a face, asked only for a pair that would be
-// refused for that record.
+/// `rim`; `None` where it has no such gap, or where a gap leaves the pair no `room`: the records that
+/// aren't left to samples are asked first, and the search ends at the first gap past it. The room is
+/// the face's own (its net's distance, and an allowance no record widened), so one answer does for
+/// all its pairs.
+// perf: a unit a use and one lift search a use so recorded, once a face, asked only for a pair that
+// would be refused for that record.
 fn searched_accuracy(
     face: Face<'_>,
     rim: &Rim,
+    room: impl Fn(f64) -> bool,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -3026,18 +3030,24 @@ fn searched_accuracy(
     if let Some(&kept) = rim.searched.get() {
         return Ok(kept);
     }
-    let sampled = |u| crate::gaps::left_to_samples(u).is_some();
-    let mut most = face.uses().any(sampled).then_some(0.0_f64);
+    let sampled = |u: &Use<'_>| crate::gaps::left_to_samples(*u).is_some();
+    let (mut stated, mut left) = (0.0_f64, false);
+    for u in face.uses() {
+        spend(budget, stop)?;
+        match u.bound() {
+            Some(_) if sampled(&u) => left = true,
+            Some(r) => stated = stated.max(r.acc.length().mm()),
+            None => {}
+        }
+    }
+    let mut most = (left && room(stated)).then_some(stated);
     if most.is_some() {
-        for u in face.uses() {
-            spend(budget, stop)?;
-            let Some(r) = u.bound() else { continue };
-            let gap = if sampled(u) {
-                crate::gaps::searched_gap(u, zone, budget, stop)
-            } else {
-                Some(r.acc.length().mm())
-            };
-            most = most.zip(gap).map(|(m, g)| m.max(g));
+        for u in face.uses().filter(sampled) {
+            let Some(so_far) = most else { break };
+            stop.check().map_err(|_| Halt::Cancelled)?;
+            most = crate::gaps::searched_gap(u, zone, budget, stop)
+                .map(|gap| so_far.max(gap))
+                .filter(|&gap| room(gap));
         }
         // A search the budget cut short mostly leaves it run out, and is then not kept; with a
         // unit or two left the use's allowance stands for its gap, which is no less.
@@ -3870,13 +3880,16 @@ fn pair<'n, 'b: 'n>(
         // Only where no record is past the zone: one that is (a gap is left to samples up to its
         // edge's own reach) has widened `allowed` itself, and a gap found smaller is not to be
         // judged by the width its own record gave.
+        // perf: such a pair was refused at once and is now asked, in every mode: the full check of a
+        // coil of two turns joined through a cylinder's wall takes 53,452 units for 20,341.
         let mut accs = accs;
         let unwidened = accs.iter().all(|acc| acc.length().mm() <= zone);
         if unwidened && (!shared.is_empty() || !corners_of().is_empty()) {
             for ((acc, pad), (face, rim)) in accs.iter_mut().zip(pads).zip(rimmed) {
                 let own = rim.accuracy == Some(*acc) && near.is_none_or(|n| n < *acc);
-                if pad > 0.0 && own && net_accuracy(acc.length().mm(), pad) >= allowed {
-                    match searched_accuracy(face, rim, zone, budget, stop) {
+                let room = |gap| net_accuracy(gap, pad) < allowed;
+                if pad > 0.0 && own && !room(acc.length().mm()) {
+                    match searched_accuracy(face, rim, room, zone, budget, stop) {
                         Ok(Some(found)) if found < *acc => {
                             *acc = near.filter(|&n| n > found).unwrap_or(found);
                         }
