@@ -49,7 +49,7 @@ pub struct FacePlan {
     /// Its surface entity.
     pub surface: u64,
     /// The surface's entity type, as the file names it (the finite pending list of 04 is made
-    /// of these).
+    /// of these); empty where the file has no such entity.
     pub surface_kind: String,
     /// The face's `same_sense`: whether its normal is the surface's.
     pub same_sense: bool,
@@ -265,7 +265,11 @@ fn plain_face(ex: &Exchange, id: u64, each: Each<'_>) -> Result<FacePlan> {
             },
         )
     })?;
-    let surface_kind = get(ex, surface)?.name().to_owned();
+    // A surface that is not in the file is the fault of this face, which its build names. The
+    // body's other faces do not need it (row PF12146).
+    let surface_kind = ex
+        .get(surface)
+        .map_or_else(String::new, |s| s.name().to_owned());
     Ok(FacePlan {
         entity: id,
         surface,
