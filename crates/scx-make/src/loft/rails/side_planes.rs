@@ -55,7 +55,9 @@
 //!   plane both chords run in.
 //!
 //! **When the station turns instead.** Which move a station gets is decided from the geometry
-//! before either is built. The guided points land by construction, so the kept move is made
+//! before either is built. The move takes the one guided point to its rail and the other within about
+//! twice the tolerance the planes are read to, what the skin is held to its rails being proved after
+//! ([`guide`](super::super::guide)), so the kept move is made
 //! exactly when the sizes the rails ask keep every kept plane, and the station is turned as
 //! before otherwise: the kept planes are a gain where they hold, never a refusal or a miss.
 //! The sizes cannot keep the planes when a size is not positive (a rail crosses a kept plane);
@@ -70,8 +72,10 @@
 //! that runs a good part along the other. Either way one plane is sized along then, and the other
 //! kept where it is sized as much.
 //!
-//! What the turn refuses (a rail through the station's middle, rails coming together) is
-//! refused first, by the turn.
+//! **What is refused.** A span is kept or turned, never both, so what the turn refuses (a rail through
+//! the station's middle, rails coming together) is refused only where the span is turned. A kept
+//! span's sizes are positive at its stations, however small; its corners are proved apart on the
+//! skin between the stations too ([`parted`](super::super::parted)).
 
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -425,7 +429,8 @@ pub(super) fn kept_map(
         return None;
     }
     // Decided from the geometry, before a move is built ([`keeps_plane`]): the sizes keep every
-    // plane or the station turns. The guided points land by construction.
+    // plane or the station turns. The one guided point lands on its rail, the other as near as the ways
+    // read the chords (`2 tol` for each).
     let sizing = Sizing {
         d,
         e1,
@@ -480,7 +485,7 @@ pub(super) fn off(planes: &[SidePlane], x: Point3) -> f64 {
 /// rail, its points at the span's stations) stay nearest a kept plane, the farthest of each
 /// taken (a rail in a kept plane is 0 throughout). On a tie, the rail whose first point is
 /// least by its coordinates in turn, so the choice does not depend on the order the rails are
-/// given in (both land by construction either way).
+/// given in (both land either way, within what the chords are read to).
 pub(super) fn carried(planes: &[SidePlane], targets: &[Vec<Point3>]) -> usize {
     let worst = |r: &[Point3]| r.iter().map(|&x| off(planes, x)).fold(0.0_f64, f64::max);
     let first = |r: &[Point3]| r.first().map_or([0.0; 3], |p| p.to_array());
@@ -548,17 +553,16 @@ fn crosses_well(a: Vec3, b: Vec3, reach: f64, size: f64) -> bool {
 }
 
 /// The size along the unit `line` alone that takes the plain station's chord `a` to the rails' `r`
-/// within twice `tol`: `None` where they ask for more, or for a size along a line `a` hardly runs
-/// ([`SPAN`]).
+/// within twice `tol`: `None` where they ask for more, all of what is left counted together, or for a
+/// size along a line `a` hardly runs ([`SPAN`]).
 fn alone(a: Vec3, r: Vec3, line: Vec3, tol: f64) -> Option<f64> {
     let asked = r - a;
-    let along = asked.dot(line);
-    if (asked - line * along).length() > 2.0 * tol {
+    if (asked - line * asked.dot(line)).length() > 2.0 * tol {
         None
     } else if a.dot(line).abs() >= SPAN * a.length() {
         Some(r.dot(line) / a.dot(line))
     } else {
-        (along.abs() <= 2.0 * tol).then_some(1.0)
+        (asked.length() <= 2.0 * tol).then_some(1.0)
     }
 }
 
@@ -577,7 +581,7 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
 
     use super::super::{Affine, turn_map};
-    use super::{Keep, SidePlane, Ways, carried, kept_map, side_planes, ways};
+    use super::{Keep, SidePlane, Ways, alone, carried, kept_map, side_planes, ways};
     use crate::sweep::RailFit;
 
     const SIZE: f64 = 10.0;
@@ -1073,6 +1077,24 @@ mod tests {
                 assert!(kept_map(&pairs, &planes, mid, dir, fit, SIZE, keep).is_none());
             }
         }
+    }
+
+    /// Rails whose chord hardly runs along the line, asked for 1.9 tolerances along it and as much
+    /// across: each is within twice the tolerance, and the two together are not.
+    #[test]
+    fn what_is_left_over_beside_a_line_is_counted_whole() {
+        let (a, tol) = (Vec3::X * 3.0, 1e-9);
+        let asked = |along: f64, across: f64| {
+            alone(
+                a,
+                a + Vec3::Y * (along * tol) + Vec3::Z * (across * tol),
+                Vec3::Y,
+                tol,
+            )
+        };
+        assert_eq!(asked(1.9, 0.0), Some(1.0));
+        assert_eq!(asked(0.0, 1.9), Some(1.0));
+        assert_eq!(asked(1.9, 1.9), None);
     }
 
     /// Issue 1498: the sizes a move carries are part of its rounding. Two planes `1.5e-3` apart, the

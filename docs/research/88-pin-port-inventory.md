@@ -178797,7 +178797,8 @@ the general intersector cannot trace.
 - `sizes_well` -> `kept_map` asks `crosses_well` of the longest length the move carries or makes. `runs_well` and `leans_well` ask no more than `ANGLE` and the least chord `1e-6` of the size already do.
 - The order of the ways: with two rails, the line two planes meet in alone, where the rails ask for nothing beside it (`Ways::Line`); two planes that meet along the loft; one of them across that line; one plane across the loft's direction; two planes that meet across the loft, which leans the station. Compared over listing orders, starts, mirror and section order: one body each.
 - Three or four directions of planes are kept with two rails, two with one.
+- A kept span is held to more than its rails: the lines at the corners between its walls are proved farther apart than the resolution on the skin between its stations (`loft/parted.rs`). Rails can thin a plate far under the tolerance they are held to, and the skin's own error then took two walls through each other beside the neck (0.00007 mm at a neck of two resolutions), with a level plate too, which solidcorex 0.4.0 had. Where it is not proved a station is put, as where a rail is not held; at the most stations there can be, or with two corners within the resolution on a station, the loft is refused (`LoftRefusal::WidthLost`).
 - PF9102: no side was found that is judged wrongly by its rounded control points, so nothing was changed for it.
 - `perf:` a loft with three or four directions of planes reads its stations now, as one with two did. The reading and the ways tried are charged and can be stopped.
-- sampled: `Owed::KeptSpan`, as before. retries: none, the ways are decided before a station is built.
+- sampled: `Owed::KeptSpan`, as before; the corners between the stations are proved, not sampled. retries: none, the ways are decided before a station is built, and the stations the corners ask for are the loop's own.
 

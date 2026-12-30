@@ -1021,6 +1021,157 @@ fn a_plate_that_thins_widens_between_its_flat_sides_where_the_loft_leans_along_t
     }
 }
 
+/// A plate 40 long, 20 wide and 10 thick at z = 0, its bottom on y = 0, its top falling by `deg`
+/// and its far end `shift` further along x, thinned by its two rails to `least` at the share `at` of its
+/// length: one runs up the left edge of its bottom and the other up the right edge of its top, or, as
+/// `other`, the left of its top and the right of its bottom. `middle` widens the neck. The loft, and
+/// its width at a share.
+#[allow(clippy::type_complexity)] // the loft as `loft_rails` gives it, and the width asked
+fn necked(
+    (deg, shift): (f64, f64),
+    (at, middle, least): (f64, f64, f64),
+    other: bool,
+    proofs: Proofs,
+) -> (Result<Made<LoftFaces>, MakeError>, impl Fn(f64) -> f64) {
+    // (t - at)^2 times a polynomial that is 1 over it at both ends, as Bernstein coefficients
+    let a = [at * at, at * (at - 1.0), (1.0 - at) * (1.0 - at)];
+    let b = [1.0 / a[0], middle, 1.0 / a[2]];
+    let q = [
+        1.0,
+        0.5 * (a[0] * b[1] + a[1] * b[0]),
+        (a[0] * b[2] + 4.0 * a[1] * b[1] + a[2] * b[0]) / 6.0,
+        0.5 * (a[1] * b[2] + a[2] * b[1]),
+        1.0,
+    ];
+    let tan = fmath::tan(deg.to_radians());
+    let high = |z: f64| 10.0 - z * tan;
+    let section = |z: f64| {
+        let (m, h) = (shift * z / 40.0, high(z));
+        let (l, r) = (m - 10.0, m + 10.0);
+        let p = Point2::new;
+        outline(z, &[p(l, 0.0), p(r, 0.0), p(r, h), p(l, h)], 0)
+    };
+    let rail = |side: f64, top: bool| {
+        let pole = |(z, q): (f64, f64)| {
+            let wide = least + (20.0 - least) * q;
+            [
+                shift * z / 40.0 + side * 0.5 * wide,
+                if top { high(z) } else { 0.0 },
+                z,
+            ]
+        };
+        bezier(
+            [0.0, 10.0, 20.0, 30.0, 40.0]
+                .into_iter()
+                .zip(q)
+                .map(pole)
+                .collect(),
+        )
+    };
+    let coarse = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let (doc, mut scratch, stop) = (coarse, Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let made = loft_rails(
+        &[section(0.0), section(40.0)],
+        &Loft::new(),
+        &[rail(-1.0, other), rail(1.0, !other)],
+        RailFit::Scale,
+        tol(1e-3),
+        &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
+    );
+    let wide = move |t: f64| {
+        let s = 1.0 - t;
+        let c = [1.0, 4.0, 6.0, 4.0, 1.0];
+        let q: f64 = (0..5)
+            .map(|i| c[i] * q[i] * fmath::powi(t, i as i32) * fmath::powi(s, 4 - i as i32))
+            .sum();
+        least + (20.0 - least) * q
+    };
+    (made, wide)
+}
+
+/// The x of a wall of a loft along z at the height `z`, halfway across it.
+fn wall_x(m: &Made<LoftFaces>, wall: usize, z: f64) -> f64 {
+    let face = m.body.face(m.faces.walls[wall]).unwrap();
+    let Surface::Nurbs(s) = face.surface() else {
+        panic!("wall {wall} is flat");
+    };
+    let d = s.domain();
+    let at = |u: f64, v: f64| {
+        let uv = [
+            d.x_min() + u * (d.x_max() - d.x_min()),
+            d.y_min() + v * (d.y_max() - d.y_min()),
+        ];
+        Point3::from_array(s.point(uv, [Approach::Above; 2]).unwrap())
+    };
+    let along_v = (at(0.5, 1.0).z - at(0.5, 0.0).z).abs() > (at(1.0, 0.5).z - at(0.0, 0.5).z).abs();
+    let point = |t: f64| if along_v { at(0.5, t) } else { at(t, 0.5) };
+    let up = point(1.0).z > point(0.0).z;
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if (point(mid).z < z) == up {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    point(0.5 * (lo + hi)).x
+}
+
+/// Rails that thin a plate to two resolutions between its flat sides, far under the tolerance they are
+/// held to: the skin's own error took the two other walls through each other and back beside the neck
+/// (-0.0000706 apart at z = 16.4), with every rail held and every station right. They stay apart by what
+/// the rails ask, along either two opposite edges, sampled and proved; and at a wider neck, and where the
+/// plate is level.
+#[test]
+fn a_plate_thinned_to_a_neck_under_the_tolerance_keeps_its_walls_apart() {
+    let (thinning, level) = ((1.0, 5.0), (0.0, 0.0));
+    for (plate, middle, other, proofs) in [
+        (thinning, 0.0, false, Proofs::Sample),
+        (thinning, 0.0, false, Proofs::Prove),
+        (thinning, 0.0, true, Proofs::Sample),
+        (thinning, 12.0, false, Proofs::Sample),
+        (thinning, 12.0, true, Proofs::Prove),
+        (level, 0.0, false, Proofs::Sample),
+        (level, 0.0, true, Proofs::Prove),
+    ] {
+        let what = format!("{plate:?} {middle} {other} {proofs:?}");
+        let (made, wide) = necked(plate, (0.41, middle, 2e-5), other, proofs);
+        let m = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        assert_valid(&m.body);
+        // every 0.004 beside the neck, and every 0.1 over the length
+        let near = (-200..=200).map(|i| 16.4 + 0.004 * f64::from(i));
+        for z in near.chain((1..400).map(|i| 0.1 * f64::from(i))) {
+            let (gap, asked) = (wall_x(&m, 1, z) - wall_x(&m, 3, z), wide(z / 40.0));
+            assert!(gap > 1e-5, "{what}: {gap} apart at {z}");
+            assert!((gap - asked).abs() <= 2e-3, "{what}: {gap} for {asked}");
+        }
+        let tan = fmath::tan(plate.0.to_radians());
+        let truth = 40.0 * integral(|t| wide(t) * (10.0 - 40.0 * t * tan));
+        let v = volume(&m.body);
+        assert!((v - truth).abs() <= 0.1, "{what}: {v} vs {truth}");
+    }
+}
+
+/// Thinned to half the resolution the plate has no width there, and is refused by name: once its rails
+/// are held where a station is on the neck, and else when its walls are not proved apart on all the
+/// stations there can be.
+#[test]
+fn a_plate_thinned_under_the_resolution_is_refused() {
+    for (at, most) in [(0.5, 256), (0.41, 257)] {
+        for other in [false, true] {
+            match necked((1.0, 5.0), (at, 0.0, 5e-6), other, Proofs::Sample).0 {
+                Err(MakeError::Loft(LoftError::Refused(LoftRefusal::WidthLost {
+                    span: 0,
+                    wires,
+                }))) => assert!(wires <= most, "{at}: {wires} wires"),
+                e => panic!("{at} {other}: {e:?}"),
+            }
+        }
+    }
+}
+
 /// Two flat sides from the line x = y = 0 out: one 10 along -x, one 10 at `deg` over +x, under a
 /// roof at y = 12, tapering to 0.6 of that over 40; its section's area at z = 0.
 fn keel(deg: f64) -> ([Section; 2], f64) {

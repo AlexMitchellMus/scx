@@ -1992,6 +1992,11 @@ impl Guides for Railed<'_> {
         Ok(())
     }
 
+    fn thinned(&self, span: usize) -> Option<f64> {
+        let kept = self.keeps.get(span).is_some_and(Option::is_some);
+        kept.then_some(self.res)
+    }
+
     fn wide(&self, span: usize, f: f64) -> bool {
         self.rolled
             .as_ref()

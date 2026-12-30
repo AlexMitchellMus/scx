@@ -820,6 +820,16 @@ pub enum LoftRefusal {
         /// The wires skinned.
         wires: usize,
     },
+    /// The rails thin a loft whose flat sides they keep down to the resolution between two sections:
+    /// two of its corners come within it of each other on a station, or are not proved to stay farther
+    /// apart than that on the skin between the stations of [`MAX_WIRES`](super::MAX_WIRES) wires, where its
+    /// sides could go through each other (PF4923).
+    WidthLost {
+        /// Between which sections (`span` and `span + 1`).
+        span: usize,
+        /// The wires skinned.
+        wires: usize,
+    },
 }
 
 /// Something that went wrong inside the loft: our fault, never the input's.
@@ -1010,6 +1020,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::HolesAmbiguous { .. }) => "loft_holes_ambiguous",
             Self::Refused(LoftRefusal::RailPastStationCap { .. }) => "loft_rail_past_station_cap",
             Self::Refused(LoftRefusal::BendPastStationCap { .. }) => "loft_bend_past_station_cap",
+            Self::Refused(LoftRefusal::WidthLost { .. }) => "loft_width_lost",
             Self::Refused(LoftRefusal::StepAtCorner { .. }) => "loft_step_at_corner",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
@@ -1559,6 +1570,10 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::BendPastStationCap { span, asked, wires }) => write!(
                 f,
                 "{wires} wires are too few for the loft to follow its bend after section {span} within {asked} mm; its rails are held"
+            ),
+            Self::Refused(LoftRefusal::WidthLost { span, wires }) => write!(
+                f,
+                "the rails thin the loft to almost nothing after section {span}: on {wires} wires two of its corners are not proved to stay farther apart than the resolution"
             ),
             Self::Pair { section, cause } => {
                 write!(f, "pairing section {section} with the one before: {cause}")
