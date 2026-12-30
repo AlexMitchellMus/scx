@@ -9718,6 +9718,11 @@ fn pairs<'o>(
                     _ => Route::Proved,
                 };
                 let mut crossings = rim_crossings(ops, &ix, &found.points, [fa, fb], budget, stop)?;
+                // A lens under the resolution that a rim cuts open: a subtraction and a common
+                // part leave it out, and a union keeps it (PF11532, as `ThinLens` for the closed forms).
+                if found.pinch.is_some_and(|p| !p.unites()) {
+                    crossings.push(general::RimCrossing::Gone);
+                }
                 crossings.extend(stated_nodes(
                     ops,
                     &ix,
@@ -10080,6 +10085,23 @@ fn pairs<'o>(
                 made.push(end);
             }
         }
+        // Whether the walls are two rods with a lens under the resolution between them, each wall as
+        // stage 2 read it: a net that is a cylinder is one here too, or an edge is cut for the lens and
+        // the section's ends are not (PF11532). perf: both nets are read already where one is a net.
+        let thin = {
+            let mut walls = [Cow::Borrowed(sa), Cow::Borrowed(sb)];
+            let rods = walls
+                .iter()
+                .all(|w| matches!(**w, Surface::Cylinder(_) | Surface::Nurbs(_)));
+            let sides = [(Side::A, face_a), (Side::B, face_b)];
+            for (wall, (side, face)) in walls.iter_mut().zip(sides).filter(|_| rods) {
+                if let Some(r) = readings.of(ops, side, face, budget, stop)? {
+                    *wall = Cow::Owned(r.surface().clone());
+                }
+            }
+            let [a, b] = &walls;
+            crate::rim_crossings::thin_lens(a, b, reach)
+        };
         for (((((c, closed), given), sampled), stated), defs) in found_here
             .curves
             .iter()
@@ -10113,7 +10135,10 @@ fn pairs<'o>(
                     welded,
                 ),
                 &found.touches,
-                found.pinch.is_some_and(crate::mouth::Pinch::unites),
+                (
+                    found.pinch.is_some_and(crate::mouth::Pinch::unites),
+                    lens == analytic::ThinLens::Cross && thin,
+                ),
             )?;
             if across {
                 out.dropped_across.insert([fa, fb]);
@@ -10166,19 +10191,22 @@ fn pairs<'o>(
             // their edges meet, a stage-3 point already. Where both are seams the faces run on
             // across them, and the touch is inside both (row PF2875: a ball dipping into a
             // torus's inner equator, its seam over the torus's seam meridian, was dropped and
-            // the lens there lost unread).
-            let (mut outside, mut boundary, mut edge) = (false, 0, false);
+            // the lens there lost unread). Where only the one is a seam, that face runs on and
+            // holds the touch inside it: read so for two leaning cylinders (PF11532: a rod's rim
+            // on the other's seam, whose lens a common part then names).
+            let (mut outside, mut boundary, mut edges) = (false, 0, 0);
             for o in &of {
                 match place(ops, &ix, *o, p, worst, Want::First, budget, stop)? {
                     Place::Outside => outside = true,
                     Place::Boundary(first) => {
                         boundary += 1;
                         // Every edge there is asked only past a seam first found.
-                        edge |= !seams_only(ops, *o, &first)
+                        let edge = !seams_only(ops, *o, &first)
                             || match place(ops, &ix, *o, p, worst, Want::All, budget, stop)? {
                                 Place::Boundary(all) => !seams_only(ops, *o, &all),
                                 _ => true,
                             };
+                        edges += usize::from(edge);
                     }
                     Place::Inside | Place::Near => {}
                 }
@@ -10186,7 +10214,8 @@ fn pairs<'o>(
             if let Some(feet) = feet {
                 *ix.feet.lock().unwrap_or_else(PoisonError::into_inner) = feet;
             }
-            if !outside && (boundary < of.len() || !edge) {
+            let inside = boundary < of.len() || edges == 0 || edges < of.len() && thin;
+            if !outside && inside {
                 out.touches.push(Touch {
                     faces: [fa, fb],
                     at: p,
@@ -11591,7 +11620,7 @@ fn sections(
     joins: &mut Vec<pole_join::Join>,
     (fresh, dips, rulings, opened, welded): (&mut Vec<EdgeEnd>, &mut Dips, &[Point3], bool, bool),
     read_touches: &[VertexTouch],
-    unites: bool,
+    (unites, keeps_lens): (bool, bool),
 ) -> Result<bool, BooleanError> {
     let [oa, ob] = *of;
     // A band's ruling (PF670): a line the closed form placed off both walls, beside the
@@ -12455,7 +12484,11 @@ fn sections(
                     // rim's tangent point the mouth replaces, however near it (PF2957: a gap
                     // a hair under the resolution, the lines within the capture distance of
                     // that point, ran both lines into it).
-                    _ => match if opened {
+                    // Nor is a section of two leaning cylinders a union keeps as their crossing
+                    // ([`FaceFace::crossed`]): the rim's dip past the wall is the lens itself, and the
+                    // section ends where the rim crosses the wall, either side of the dip's touch
+                    // (PF11532: read as the touch, both ends ran into one vertex 5.8e-3 wide).
+                    _ => match if opened || keeps_lens {
                         None
                     } else {
                         spread_end(
@@ -14803,7 +14836,13 @@ fn line_sphere_roots(o: Point3, d: Vec3, c: Point3, r: f64) -> Option<[Ivl; 2]> 
 /// are taken square to the axis, `v - z (z . v) / (z . z)` in intervals, so the axis need
 /// not be unit to the bit; the roots are then the sphere's of the flattened line in the
 /// plane square to the axis.
-fn line_cylinder_roots(o: Point3, d: Vec3, c: Point3, z: Vec3, r: f64) -> Option<[Ivl; 2]> {
+pub(crate) fn line_cylinder_roots(
+    o: Point3,
+    d: Vec3,
+    c: Point3,
+    z: Vec3,
+    r: f64,
+) -> Option<[Ivl; 2]> {
     let dot = |p: Vec3<Ivl>, q: Vec3<Ivl>| p.x * q.x + p.y * q.y + p.z * q.z;
     let zi = z.map(Ivl::from);
     let zz = dot(zi, zi);

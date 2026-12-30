@@ -615,6 +615,10 @@ pub enum RimCrossing {
         /// The point.
         at: Point3,
     },
+    /// No point, but what the caller's operation does with a lens no deeper than the tolerance that
+    /// a rim cuts open (row PF11532): it leaves the lens out, so the lens is one touch on that rim, as
+    /// a closed one is one touch (the `lens` module). Not said, the lens is the surfaces' crossing.
+    Gone,
 }
 
 /// [`intersect_read`] (and so [`intersect`] or [`intersect_sampled`], with no gaps), told the
@@ -869,7 +873,7 @@ fn spindles_by(
                     parted,
                 },
                 // The form finds its own nodes.
-                c @ (RimCrossing::Node { .. } | RimCrossing::Touch { .. }) => c,
+                c @ (RimCrossing::Node { .. } | RimCrossing::Touch { .. } | RimCrossing::Gone) => c,
             })
             .collect();
         let [acc_a, acc_b] = acc;
@@ -2277,7 +2281,7 @@ fn met_at(s: [&Surface; 2], crossings: &[RimCrossing]) -> Vec<(Point3, bool)> {
             RimCrossing::Through { side, uv, parted } => {
                 Some((if side == 0 { a } else { b }.point(uv), parted))
             }
-            RimCrossing::Node { .. } | RimCrossing::Touch { .. } => None,
+            RimCrossing::Node { .. } | RimCrossing::Touch { .. } | RimCrossing::Gone => None,
         })
         .collect()
 }
