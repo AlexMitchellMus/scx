@@ -1466,8 +1466,11 @@ fn looked<T>(
     Ok(false)
 }
 
-/// The box of `edge` over `t` on `face`'s chart, from the first of its uses there; `None` where it has none
-/// or its image is no line.
+/// The box of `edge` over `t` on `face`'s chart, from the lowest of its uses there ([`lowest`]); `None`
+/// where it has none or an image is no line.
+///
+/// A seam is used twice, at places whole periods apart that need not be the domain's ends, and either use
+/// may be listed first: every use is read, and what is told does not hang on their order.
 fn seam_line(
     face: Face<'_>,
     edge: EdgeId,
@@ -1475,48 +1478,46 @@ fn seam_line(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Extent2d>, BooleanError> {
-    let mut on = None;
+    let mut boxes = Vec::new();
     let uses = face.loops().flat_map(scx_brep::Loop::uses);
     looked(uses, budget, stop, |u| {
-        let hit = u.record().edge == edge;
-        if hit {
-            on = Some(u);
+        if u.record().edge == edge {
+            let UseGeom::Pcurve { curve, .. } = u.geom() else {
+                boxes.push(None);
+                return false;
+            };
+            // a line, whose box is its ends'
+            let ends = || Extent2d::hull([t.min(), t.max()].map(|t| curve.point(t)));
+            boxes.push(curve.as_line().and_then(|_| ends()));
         }
-        hit
+        false
     })?;
-    let boxed = || {
-        let UseGeom::Pcurve { curve, .. } = on?.geom() else {
-            return None;
-        };
-        // a line, whose box is its ends'
-        curve.as_line()?;
-        Extent2d::hull([t.min(), t.max()].map(|t| curve.point(t)))
-    };
-    Ok(boxed())
+    Ok(lowest(&boxes))
+}
+
+/// The box with the least `u`, then the least `v`, of its lower corner, then of its upper one: the same one
+/// in whatever order they are listed. `None` for no box, or where one could not be read.
+fn lowest(boxes: &[Option<Extent2d>]) -> Option<Extent2d> {
+    let key = |b: &Extent2d| [b.min().x, b.min().y, b.max().x, b.max().y];
+    let read: Option<Vec<Extent2d>> = boxes.iter().copied().collect();
+    read?.into_iter().min_by(|a, b| {
+        let by = key(a).into_iter().zip(key(b));
+        by.map(|(x, y)| x.total_cmp(&y))
+            .fold(core::cmp::Ordering::Equal, core::cmp::Ordering::then)
+    })
 }
 
 /// The copy of `x` nearest `to` in a direction that repeats, `x` itself in any other. `None` half a period
 /// off, to rounding: both copies are as near there.
-///
-/// The two uses of a seam lie a period apart, and either may be the one listed first. So the copy is
-/// chosen for the place of `to` in the period from the domain's base, one value for both, and then moved to
-/// `to`'s own copy: both uses decline together, or give copies a period apart.
 fn nearest_copy(d: ParamDomain, x: f64, to: f64) -> Option<f64> {
     /// How near half a turn is a tie, in turns.
     const TIE: f64 = 1e-9;
-    let ParamDomain::Periodic { period, base, .. } = d else {
+    let ParamDomain::Periodic { period, .. } = d else {
         return Some(x);
     };
-    // `to` in turns from the base: its copy, and its place there, the base's own where it is at either end
-    let round = (to - base) / period;
-    let (copy, place) = if (round - round.round()).abs() < TIE {
-        (round.round(), 0.0)
-    } else {
-        (round.floor(), round - round.floor())
-    };
-    let turns = (x - base) / period - place;
+    let turns = (x - to) / period;
     let whole = turns.round();
-    ((turns - whole).abs() < 0.5 - TIE).then_some(x - period * (whole - copy))
+    ((turns - whole).abs() < 0.5 - TIE).then_some(x - period * whole)
 }
 
 /// Whether the rim of the stretch `run` lies on the same face past the stretch's end `end` too: the stretch is then a
@@ -2189,9 +2190,10 @@ mod tests {
     use scx_num::units::Length;
     use scx_num::vector2d::Vec2;
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
     use scx_surface::Plane;
     use scx_testkit::bodies::made::{Hole, plate};
+    use scx_testkit::bodies::net_tube;
     use scx_testkit::data::slowed_net;
 
     use super::*;
@@ -2249,7 +2251,7 @@ mod tests {
             .find(|e| !uses.contains(e))
             .unwrap();
         let t = Extent1d::new(0.0, 1.0).unwrap();
-        // a circle's image is no line, so both are `None`: the hit is in the count
+        // a circle's image is no line, so both are `None`: every use is looked at, hit or not
         for edge in [last, off] {
             let ask = |b: &mut Budget, s: &Stop| seam_line(face, edge, t, b, s);
             assert_eq!(costs(ask, &None), n);
@@ -2307,39 +2309,77 @@ mod tests {
         }
     }
 
-    /// Both uses of the seam are answered alike at the edge of the tie too, on both of its sides and
-    /// to the last bit, with a period and a base that round.
+    /// A seam's two uses give one box and one answer in whichever order they are listed, at the domain's ends
+    /// and away from them, and beside the tie.
     #[test]
-    fn a_foot_at_the_edge_of_the_tie_is_answered_alike_from_either_use() {
-        for (period, base) in [(1.0, 0.0), (0.7, 0.1), (core::f64::consts::TAU, -3.0)] {
-            let d = ParamDomain::periodic(period, base).unwrap();
-            // `true` for the edges, where a step may fall either way
-            for (turn, near, edge) in [
-                (0.499_999_998, Some(0.0), false),
-                (0.499_999_999, Some(0.0), true),
-                (0.499_999_999_5, None, false),
-                (0.500_000_000_5, None, false),
-                (0.500_000_001, Some(1.0), true),
-                (0.500_000_002, Some(1.0), false),
-            ] {
-                let mut x: f64 = base + turn * period;
-                for _ in 0..40 {
-                    x = x.next_down();
-                }
-                for _ in 0..80 {
-                    let [a, b] = [base, base + period].map(|to| nearest_copy(d, x, to));
-                    assert_eq!(a.is_some(), b.is_some(), "{period} {x:e}");
-                    if !edge {
-                        assert_eq!(a.is_some(), near.is_some(), "{period} {x:e}");
-                    }
-                    if let (Some(a), Some(b), Some(near)) = (a, b, near) {
-                        assert!((a - (x - near * period)).abs() < 1e-14, "{period} {x:e}");
-                        assert!((b - a - period).abs() < 1e-14, "{period} {x:e}");
-                    }
-                    x = x.next_up();
+    fn a_seam_s_uses_are_answered_alike_in_either_order() {
+        let d = ParamDomain::periodic(1.0, 0.0).unwrap();
+        let at = |x: f64| Extent2d::hull([Point2::new(x, 0.0), Point2::new(x, 2.0)]);
+        for (seam, x, want) in [
+            (0.1, 0.599_999_999_5, None),
+            (0.1, 0.599_999_998, Some(0.599_999_998)),
+            (0.1, 0.600_000_002, Some(-0.399_999_998)),
+            (-9e-10, 0.499_999_998_9, None),
+            (-9e-10, 0.499_999_998, Some(0.499_999_998)),
+            (0.0, 0.499_999_999_5, None),
+            (0.0, 0.499_999_998, Some(0.499_999_998)),
+        ] {
+            let uses = [at(seam), at(seam + 1.0)];
+            for listed in [uses, [uses[1], uses[0]]] {
+                let line = lowest(&listed);
+                assert_eq!(line, uses[0], "{seam}");
+                let got = nearest_copy(d, x, line.unwrap().mid().x);
+                assert_eq!(got.is_some(), want.is_some(), "{seam} {x}: {got:?}");
+                if let (Some(got), Some(want)) = (got, want) {
+                    assert!((got - want).abs() < 1e-14, "{seam} {x}: {got}");
                 }
             }
         }
+        // on the edge of the tie itself a rounding decides, for both orders at once
+        for (seam, x) in [(0.1, 0.599_999_999), (0.999_999_999, 0.5)] {
+            let [a, b] = [[seam, seam + 1.0], [seam + 1.0, seam]].map(|listed| {
+                let line = lowest(&listed.map(at)).unwrap();
+                nearest_copy(d, x, line.mid().x)
+            });
+            assert_eq!(a, b, "{seam} {x}");
+        }
+        assert_eq!(lowest(&[at(0.0), None]), None);
+        assert_eq!(lowest(&[]), None);
+    }
+
+    /// A closed wall's seam is told at the lower of its two uses, whichever its loop has first, and each use
+    /// of the face is paid for.
+    #[test]
+    fn a_closed_wall_s_seam_is_read_at_its_lower_use() {
+        let u = vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0];
+        let ring = [[2.0, 0.0], [2.0, 3.0], [-2.0, 3.0], [-2.0, 0.0], [2.0, 0.0]];
+        let points = (ring.iter())
+            .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(2, u).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, points).unwrap(),
+            None,
+        )
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+        let cap = |z: f64, n: Vec3| Frame::new(Point3::new(0.0, 0.0, z), n, Vec3::X).unwrap();
+        let doc = Document::default();
+        let tube = net_tube(&net, [cap(0.0, -Vec3::Z), cap(1.0, Vec3::Z)], &doc).unwrap();
+        let body = tube.finish(&doc).unwrap().0;
+        let wall = (body.faces())
+            .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .unwrap();
+        let [seam] = seams_of(wall)[..] else {
+            panic!("one seam")
+        };
+        let t = Extent1d::new(0.25, 0.75).unwrap();
+        let want = Extent2d::hull([Point2::new(0.0, 0.25), Point2::new(0.0, 0.75)]);
+        let ask = |b: &mut Budget, s: &Stop| seam_line(wall, seam, t, b, s);
+        let n = wall.loops().flat_map(scx_brep::Loop::uses).count() as u64;
+        assert_eq!(costs(ask, &want), n);
     }
 
     /// The stop is looked at in blocks along a long list of plain comparisons too, each one paid for.
