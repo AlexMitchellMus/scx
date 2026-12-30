@@ -1858,6 +1858,8 @@ fn reading<'a, 'b>(body: &'a Brep, budget: &'b mut Budget, stop: &'b Stop) -> Wo
         riding: BTreeMap::new(),
         rounds: BTreeMap::new(),
         noded: Vec::new(),
+        unplaced: None,
+        doubted: BTreeSet::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
         cone_pairs: crate::replace::cone_pair::ConePairs::default(),

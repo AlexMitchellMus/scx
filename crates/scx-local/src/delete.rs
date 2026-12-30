@@ -1088,6 +1088,8 @@ fn planning<'a, 'b>(
         riding: BTreeMap::new(),
         rounds: BTreeMap::new(),
         noded: Vec::new(),
+        unplaced: None,
+        doubted: BTreeSet::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
         cone_pairs: crate::replace::cone_pair::ConePairs::default(),
