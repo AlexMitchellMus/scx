@@ -330,7 +330,7 @@ fn by_winding(
         }
         // Beside a face that stands, one that moves may be turned over with nothing closed: a slot's floor,
         // where the corner of a deeper slot comes out past the shallower one's side, is the roof there.
-        if !all_grow(&ins, tol) {
+        if !(all_grow(&ins, tol) || all_in(&ins)) {
             soup.swept.clear();
         }
     }
@@ -1119,6 +1119,32 @@ pub(crate) fn all_flat(body: &Brep, meter: &mut scx_local::Meter<'_>) -> Result<
     Ok(true)
 }
 
+/// Whether strips of the walls of `body` close on the way as every face but the open ones goes by `asks`,
+/// and all where this path takes them out ([`stages::strips_close`]): the faces do not keep their loops
+/// then, though each can be drawn with them. `None` where none closes, or `body` is not this path's input.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`].
+pub(crate) fn strips_close(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, OffsetError> {
+    let Some(ins) = inputs(body, asks) else {
+        return Ok(None);
+    };
+    let tol = body.resolution().zone().mm();
+    let reading = &mut Reading::Stands(BTreeSet::new());
+    let told = told(body, &ins);
+    match Soup::raw(body, &ins, tol, told, asks, true, reading, budget, stop) {
+        Ok(soup) => Ok(soup.and_then(|s| stages::strips_close(&s.swept, tol))),
+        Err(e) if e.spent() => Err(e),
+        Err(_) => Ok(None),
+    }
+}
+
 /// Each face's outward plane and distance, or `None` when a face is not a plane with solid
 /// on one side, or an edge is not a line between two faces.
 fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
@@ -1239,6 +1265,11 @@ fn all_grow(ins: &[In], tol: f64) -> bool {
     let mut ways = Ways::default();
     ins.iter()
         .all(|i| (ways.first(i.n, i.d) - i.d).abs() <= tol)
+}
+
+/// Whether no face goes out: a wall inward, with the open faces standing.
+fn all_in(ins: &[In]) -> bool {
+    ins.iter().all(|i| i.d <= 0.0)
 }
 
 /// Directions, each kept once with the value it first came with, by the cell of a grid [`SAME_DIR`] wide.
@@ -2050,8 +2081,11 @@ impl Soup {
                         (first, second)
                     } else if let Some(o) =
                         match splits.entry(u.start().id()).or_insert_with(|| {
-                            let slides = every.then(|| slides(u.start(), &planes, tol)).flatten();
-                            slides.unwrap_or_else(|| split(u.start(), &planes, tol))
+                            let v = u.start();
+                            let own = every.then(|| {
+                                slides(v, &planes, tol).or_else(|| wedges(v, &planes, tol))
+                            });
+                            own.flatten().unwrap_or_else(|| split(v, &planes, tol))
                         }) {
                             Split::Kept => None,
                             Split::Joins(x, y) => joined_to((*x, *y), face.id()),
@@ -2089,6 +2123,7 @@ impl Soup {
                 let mut pts = Vec::with_capacity(2 * k);
                 let mut from = Vec::with_capacity(2 * k);
                 let mut stands = Vec::with_capacity(2 * k);
+                let mut steps = Vec::with_capacity(2 * k);
                 for (i, u) in uses.iter().enumerate() {
                     let (first, second) = get(&at_start, i, (0, 0));
                     let third = between.get(&i).copied();
@@ -2119,6 +2154,16 @@ impl Soup {
                     let run = if turned { (end, second) } else { (second, end) };
                     ends.insert((u.edge().id(), face.id()), run);
                     let along = u.end().point() - u.start().point();
+                    // How far its two neighbours lead to the side of it: a step's lead to either side.
+                    let (i0, i1) = ((i + k - 1) % k, (i + 1) % k);
+                    let aside = me.n.cross(along);
+                    let [back, on_from] = [i0, i1].map(|j| {
+                        let by = |u: &scx_brep::Use<'_>| u.end().point() - u.start().point();
+                        uses.get(j).map_or(0.0, |u| by(u).dot(aside))
+                    });
+                    let both = get(&goes, i0, false) && get(&goes, i1, false);
+                    steps.extend(third.map(|_| false));
+                    steps.extend([false, both && back * on_from > 0.0]);
                     let to = get(&b.points, end, ZERO) - get(&b.points, second, ZERO);
                     if to.dot(along) < -tol * along.length() {
                         ran.entry(u.edge().id()).or_insert_with(|| Ran {
@@ -2132,7 +2177,6 @@ impl Soup {
                         let was = along.length();
                         closes = closes.min(was * was / (was * was - to.dot(along)));
                         least = least.min(was);
-                        let (i0, i1) = ((i + k - 1) % k, (i + 1) % k);
                         let still = |j: usize| !get(&goes, j, true);
                         // What ends it here, where this face has one corner there. Where a corner of four
                         // parts, one of the edge's two faces has two and the other one tells.
@@ -2176,6 +2220,9 @@ impl Soup {
                 if turned {
                     pts.reverse();
                     from.reverse();
+                    // an edge goes with the corner it now starts at
+                    steps.reverse();
+                    steps.rotate_left(1);
                 }
                 if every {
                     swept.push(stages::Swept {
@@ -2185,6 +2232,7 @@ impl Soup {
                         d: me.d,
                         from,
                         to: pts.iter().map(|&p| get(&b.points, p, ZERO)).collect(),
+                        steps,
                     });
                 }
                 polys.push(Poly {
@@ -2236,6 +2284,7 @@ impl Soup {
                     d: 0.0,
                     from: vec![v_e, v_s, v_s, v_e],
                     to: pts.iter().map(|&p| get(&b.points, p, ZERO)).collect(),
+                    steps: vec![false; 4],
                 });
             }
             polys.push(Poly {
@@ -2328,7 +2377,7 @@ impl Soup {
             unparted = parts.is_none() && far > tol;
         }
         // Beside a face that stands ([`in_stages`]) the way each looks is held to as where nothing is swept.
-        let round = !swept.is_empty() && all_grow(ins, tol);
+        let round = !swept.is_empty() && (all_grow(ins, tol) || all_in(ins));
         let mut looks: BTreeMap<Src, Vec3> = if round {
             swept.iter().map(|l| (l.src, l.n)).collect()
         } else {
@@ -3550,6 +3599,81 @@ fn slides(v: scx_brep::Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> O
         slide(&r0.0, at_p),
         slide(&r1.0, at_q),
     ])))
+}
+
+/// The corner `v` of four faces whose edges are hollow and raised in turn, as a strip of a wall between
+/// two others leaves it where it closes over a floor (#2899): a slot's end wall down to the floor of the
+/// slot that crosses it. Moved in, what is not stock there are two wedges, one along each hollow edge,
+/// and each stays the wedge of its two moved planes. The edge of the one goes on until it is in the other,
+/// past both of its planes, and ends at the one it comes to last: that face joins the farther of the
+/// edge's two. Moved out the same holds of the stock and the raised edges. `None` for any other corner,
+/// where some faces go in and some out, and where the moved planes still meet in one point.
+fn wedges(v: scx_brep::Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<Split> {
+    // Each edge's faces, the way it comes to the corner, and whether it is hollow.
+    let mut round: Vec<([In; 2], Vec3, bool)> = Vec::with_capacity(4);
+    for e in v.edges().take(5) {
+        let mut uses = e.uses();
+        let (Some(u), Some(w), None) = (uses.next(), uses.next(), uses.next()) else {
+            return None;
+        };
+        let (x, y) = (*planes.get(&u.face().id())?, *planes.get(&w.face().id())?);
+        let along = (u.end().point() - u.start().point()).normalized()?.as_vec();
+        let Surface::Plane(on) = u.face().surface() else {
+            return None;
+        };
+        let rises = on.frame().z().as_vec().cross(along).dot(y.n);
+        if rises.abs() <= SQUARE {
+            return None;
+        }
+        let comes = if u.end().id() == v.id() {
+            along
+        } else {
+            -along
+        };
+        round.push(([x, y], comes, rises > 0.0));
+    }
+    let goes = |f: fn(f64) -> bool| round.iter().all(|r| r.0.iter().all(|i| f(i.d)));
+    let hollow = if goes(|d| d <= 0.0) {
+        true
+    } else if goes(|d| d >= 0.0) {
+        false
+    } else {
+        return None;
+    };
+    let own: Vec<_> = round.iter().filter(|r| r.2 == hollow).collect();
+    let others: Vec<_> = round.iter().filter(|r| r.2 != hollow).collect();
+    let ([one, other], [_, _]) = (own.as_slice(), others.as_slice()) else {
+        return None;
+    };
+    let ([p, q], [r, s]) = (one.0, other.0);
+    if [r.id, s.id].iter().any(|f| [p.id, q.id].contains(f)) {
+        return None;
+    }
+    let moved = |i: &In| (i.n, i.h + i.d);
+    let at = meet3(moved(&p), moved(&q), (one.1, one.1.dot(v.point().to_vec())))?;
+    // Where the edge comes past the plane of `i`, along its way: before all of it for one beside it.
+    let past = |i: &In| {
+        let (n, c) = moved(i);
+        let side = if hollow { 1.0 } else { -1.0 };
+        let (rate, left) = (side * n.dot(one.1), side * (c - n.dot(at)));
+        if rate.abs() <= SQUARE {
+            return (left < -tol).then_some(f64::NEG_INFINITY);
+        }
+        (rate > 0.0).then(|| left / rate)
+    };
+    let (to_r, to_s) = (past(&r)?, past(&s)?);
+    let apart = (to_r - to_s).abs();
+    if apart.is_nan() || apart <= tol {
+        return None;
+    }
+    let last = if to_r > to_s { r.id } else { s.id };
+    let beside = |f: FaceId| {
+        others
+            .iter()
+            .any(|e| e.0.iter().all(|i| i.id == f || i.id == last))
+    };
+    let far = [p.id, q.id].into_iter().find(|&f| !beside(f))?;
+    Some(Split::Joins(last, far))
 }
 
 /// The face opposite `me` at the corner `v` of four faces and four edges, the one that shares no
