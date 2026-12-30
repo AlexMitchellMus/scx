@@ -1179,6 +1179,15 @@ impl FaceEnd {
         }
     }
 
+    /// How many ribs [`Self::last_ribs`] lists at most.
+    pub(crate) fn rib_count(&self) -> usize {
+        match self {
+            Self::Cuts { cuts, .. } => cuts.len(),
+            Self::Mitred { ribs, .. } => ribs.len(),
+            _ => 3,
+        }
+    }
+
     /// Each cut of this end by an end face, with that face.
     pub(crate) fn cuts(&self) -> Vec<(FaceId, &Rib)> {
         match self {
@@ -2712,12 +2721,6 @@ pub(crate) fn chain_faces(
             out.push(face);
             blends.push(run.blend().clone());
         }
-    }
-    if !planned.chain().is_closed()
-        && let Some(blend) = blends.first()
-    {
-        let size = blend.size().length().mm();
-        crate::ends_clear::check(body, (&out, size), tol, budget, stop)?;
     }
     Ok((out, blends))
 }

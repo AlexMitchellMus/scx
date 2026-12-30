@@ -24048,6 +24048,17 @@ fn once_routed(
             Err(_) => Err(bands_cross(body, &all, x, reach)),
         };
     }
+    // after the crease trim has had what it takes: that builds a blend its end faces cut in two
+    // where the end face shows on the far side (issue 3094)
+    for (chain, (planned, faces)) in plan.chains().iter().zip(&all).enumerate() {
+        if !planned.chain().is_closed()
+            && let Some(blend) = blends_of.get(chain).and_then(|b| b.first())
+        {
+            let size = blend.size().length().mm();
+            crate::ends_clear::check(body, (faces, size), tol, budget, cx.stop)
+                .map_err(|cause| faces_refused(plan, chain, cause))?;
+        }
+    }
     crate::pinched_end::none_pinched(&all, &caps, reach, budget, cx.stop)?;
     let crowded = crowded_ends(body, plan, routes, all.iter().flatten());
     let open = open_run_outs(body, plan, &all, reach, budget, cx.stop)?;

@@ -12,6 +12,7 @@
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, GeomError, InsertError, Size, SurfaceExtension, blend_with,
 };
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
@@ -23,6 +24,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -154,7 +156,9 @@ impl Plate {
         let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
         assert_eq!(report.class, Class::Solid, "{report:?}");
         assert!(report.list.is_empty(), "{report:?}");
-        assert!(report.undecided.is_empty(), "{report:?}");
+        // the two ends of a plate 4 long touch, which no reading in numbers decides
+        let touches = (self.long - 4.0).abs() < 1e-6;
+        assert!(touches || report.undecided.is_empty(), "{report:?}");
         Ok(vol(&self.body) - vol(&out))
     }
 
@@ -290,10 +294,14 @@ fn the_seam_s_place_does_not_change_the_answer() {
     }
 }
 
-/// Ends that come nearer than the resolution and do not cross leave the chamfer whole.
+/// Ends that come nearer than the resolution and do not pass each other by it leave the chamfer
+/// whole: it narrows to a point at most. The far side of the plate 4 long touches the cylinder.
 #[test]
 fn a_chamfer_that_narrows_and_is_not_cut_in_two_is_built() {
     for proofs in BOTH {
+        for d in [7.0, 8.0, 9.0, 11.9] {
+            Plate::new(4.0).holds(d, proofs);
+        }
         for over in [1e-9, 1e-6, 1e-5, 1e-3] {
             Plate::new(4.0 + over).holds(8.0, proofs);
         }
@@ -310,6 +318,84 @@ fn a_chamfer_that_narrows_and_is_not_cut_in_two_is_built() {
                 "{short:e} short, {proofs:?}: {got:?}"
             );
         }
+    }
+}
+
+/// A round narrows to a point beside the same end face, and is built too.
+#[test]
+fn a_round_that_narrows_to_a_point_is_built() {
+    for proofs in BOTH {
+        for r in [7.0, 9.0, 10.5] {
+            for over in [0.0, 1e-9, 1e-6] {
+                let got = Plate::new(4.0 + over).rounded(r, proofs);
+                // longer by 1e-3, it takes that much more of its section
+                let wide = Plate::new(4.0 + 1e-3).rounded(r, proofs).unwrap();
+                let quarter = core::f64::consts::FRAC_PI_4;
+                let want = wide - (1e-3 - over) * r * r * (1.0 - quarter);
+                assert!(
+                    matches!(got, Ok(v) if (want - v).abs() < 1e-6),
+                    "{r} on {over:e}, {proofs:?}: {got:?}, not {want}"
+                );
+            }
+        }
+    }
+}
+
+/// A cone in place of the arc, 6.5 at the bottom and 8 at the top, 30 up, that shows on the far side
+/// of a plate 4.1 long above `z = 2`. A chamfer of 11.9 is in two pieces beside it, and each is made.
+/// What it takes is `int int (4.1 - x) dz dy` over `y + z < 11.9`, `x` the cone's, where above zero.
+#[test]
+fn a_chamfer_in_two_pieces_beside_an_end_that_shows_on_the_far_side_is_built() {
+    let (doc, long, d) = (Document::default(), 4.1, 11.9);
+    let mut plain = PlainCx::new();
+    let mut cx = plain.cx(&doc);
+    let frame = |x: f64, y: f64| Frame::new(Point3::new(x, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let size = [mm(long + 2.5), mm(12.0), mm(30.0)];
+    let block = scx_make::block(&frame(-2.5, 0.0), size, &mut cx)
+        .unwrap()
+        .body;
+    let cone = scx_make::cone(&frame(-2.5, 6.0), [mm(6.5), mm(8.0)], mm(30.0), &mut cx)
+        .unwrap()
+        .body;
+    let body = boolean(&block, &cone, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let on_edge = |p: Point3| p.y.abs() < 1e-7 && p.z.abs() < 1e-7;
+    let edge = (body.edges())
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                on_edge(curve.point(interval.min())) && on_edge(curve.point(interval.max()))
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    let round = (body.faces())
+        .find(|f| matches!(f.surface(), Surface::Cone(_)))
+        .unwrap()
+        .id();
+    let plate = Plate {
+        long,
+        body,
+        edges: vec![edge],
+        round,
+    };
+    let n = 1500;
+    let step = d / f64::from(n);
+    let mut want = 0.0;
+    for i in 0..n {
+        for j in 0..n - i {
+            let (y, z) = ((f64::from(i) + 0.5) * step, (f64::from(j) + 0.5) * step);
+            let r = 6.5 + 0.05 * z;
+            let x = (r * r - (y - 6.0) * (y - 6.0)).sqrt() - 2.5;
+            // half of the cells on the slope
+            let part = if i + j == n - 1 { 0.5 } else { 1.0 };
+            want += part * (long - x).max(0.0) * step * step;
+        }
+    }
+    for proofs in BOTH {
+        let got = plate.chamfered(d, proofs).unwrap();
+        assert!((got - want).abs() < 1e-3, "{proofs:?}: {got}, not {want}");
     }
 }
 
