@@ -1167,30 +1167,8 @@ impl Inside {
             };
             steps.push((f, step.wall));
         }
-        of_the_body(&mut stitched, piece_of);
         let result = &done.body;
-        let ib = &imprint.body;
-        let mut faces: Vec<FaceId> = ib
-            .faces()
-            .map(scx_brep::Face::id)
-            .filter(|f| result.face(*f).is_none() && !stitched.faces.removed.contains(f))
-            .collect();
-        let mut edges: Vec<EdgeId> = ib
-            .edges()
-            .map(scx_brep::Edge::id)
-            .filter(|e| result.edge(*e).is_none() && !stitched.edges.removed.contains(e))
-            .collect();
-        let mut vertices: Vec<VertexId> = ib
-            .vertices()
-            .map(scx_brep::Vertex::id)
-            .filter(|v| result.vertex(*v).is_none() && !stitched.vertices.removed.contains(v))
-            .collect();
-        stitched.faces.removed.append(&mut faces);
-        stitched.edges.removed.append(&mut edges);
-        stitched.vertices.removed.append(&mut vertices);
-        stitched.faces.removed.sort_unstable();
-        stitched.edges.removed.sort_unstable();
-        stitched.vertices.removed.sort_unstable();
+        sewn_changes(&mut stitched, piece_of, &imprint.body, result);
         let changes = imprint.changes.then(stitched, result, |o| o);
         Ok(Some(Sewn {
             body: done.body,
@@ -3023,6 +3001,40 @@ fn of_the_body(stitched: &mut Changes, piece_of: impl Fn(FaceId) -> Option<Origi
         Entity::Face(f) if op == Operand::from_raw(1) => piece_of(f).into_iter().collect(),
         _ => Vec::new(),
     });
+}
+
+/// Stitching a sheet into an opening also removes the entities taken off to make it.
+pub(crate) fn sewn_changes(
+    stitched: &mut Changes,
+    piece_of: impl Fn(FaceId) -> Option<Origin>,
+    ib: &Brep,
+    result: &Brep,
+) {
+    of_the_body(stitched, piece_of);
+    let known: BTreeSet<FaceId> = stitched.faces.removed.iter().copied().collect();
+    let mut faces: Vec<FaceId> = ib
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| result.face(*f).is_none() && !known.contains(f))
+        .collect();
+    let known: BTreeSet<EdgeId> = stitched.edges.removed.iter().copied().collect();
+    let mut edges: Vec<EdgeId> = ib
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|e| result.edge(*e).is_none() && !known.contains(e))
+        .collect();
+    let known: BTreeSet<VertexId> = stitched.vertices.removed.iter().copied().collect();
+    let mut vertices: Vec<VertexId> = ib
+        .vertices()
+        .map(scx_brep::Vertex::id)
+        .filter(|v| result.vertex(*v).is_none() && !known.contains(v))
+        .collect();
+    stitched.faces.removed.append(&mut faces);
+    stitched.edges.removed.append(&mut edges);
+    stitched.vertices.removed.append(&mut vertices);
+    stitched.faces.removed.sort_unstable();
+    stitched.edges.removed.sort_unstable();
+    stitched.vertices.removed.sort_unstable();
 }
 
 #[cfg(test)]

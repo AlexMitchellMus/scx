@@ -7316,6 +7316,25 @@ pub(crate) fn blend_whole(
     earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // A pin meeting a post (#1103). Follow the whole intersection on the original
+    // faces, including any seam through the contact, before joining split chains.
+    let spent = match crate::cone_post::round(body, asks, opts, cx)? {
+        crate::cone_post::Taken::Built(made) => return Ok(*made),
+        crate::cone_post::Taken::Declined(spent) => spent,
+    };
+    after_spending(spent, cx, |cx| {
+        blend_past_posts(body, asks, opts, earlier, cx)
+    })
+}
+
+/// [`blend_whole`] where no pin meets a post.
+fn blend_past_posts(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    earlier: Earlier<'_>,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     // two faces of one cylinder or cone split at its seam, an asked edge cut by the split
     // where it runs on: the faces joined across the split and the pieces joined first, then
     // blended as scx's own body of the part (pin #23833, row PF2226)

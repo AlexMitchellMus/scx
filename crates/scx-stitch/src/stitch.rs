@@ -101,12 +101,14 @@ const UNIT: u64 = 1;
 ///   [`EdgePending`](crate::EdgePending) says which); for [`Want::Solid`],
 ///   [`StitchUnsupported::SolidOperand`] for a sheet that is already a solid where no other
 ///   has an edge to join to it,
-///   [`StitchUnsupported::Undecided`] for an open edge the edge stage left undecided,
+///   [`StitchUnsupported::Undecided`] for an open edge the edge stage left undecided by
+///   precision,
 ///   [`StitchUnsupported::Sign`] and [`StitchUnsupported::Nesting`] where the volume sign or
 ///   the point classification cannot answer yet; for a result left as sheets,
 ///   [`StitchUnsupported::Turn`] for a face turned to face its set's way whose pcurve cannot
 ///   follow; [`StitchUnsupported::TooLarge`] past the ids.
-/// - [`StitchError::Exhausted`] when `cx`'s budget runs out, [`StitchError::Cancelled`]
+/// - [`StitchError::Exhausted`] when `cx`'s budget runs out, or for [`Want::Solid`] an edge is
+///   open and a share of it ran out on a test, [`StitchError::Cancelled`]
 ///   when `cx.stop` is set, and [`StitchError::Defect`] for the method's own failure.
 pub fn stitch(sheets: &[&Brep], want: Want, cx: &mut Cx<'_>) -> Result<Stitched, StitchError> {
     stitched(sheets, want, None, cx).map(|(s, _)| s)
@@ -165,7 +167,10 @@ impl Seam {
 ///
 /// # Errors
 ///
-/// As [`stitch`].
+/// As [`stitch`]. For [`Want::Solid`] an open edge that no test left untold is
+/// [`SolidFault::Open`](crate::SolidFault::Open), also where a share of the budget ran out on
+/// another seam: each seam is told by itself, so no budget closes the sheets, and a caller that
+/// takes sheets too may ask for them.
 pub fn stitch_along(
     sheets: &[&Brep],
     seams: &[Seam],
@@ -503,7 +508,7 @@ fn stitched_on(
         // The sheets that close on their own beside the solid (row PF11389).
         let filled = b.fill_beside(&left, cx, budget)? || filled;
         if want == Want::Solid {
-            b.solids_only(&left)?;
+            b.solids_only(&left, budget, cx.stop)?;
             if !filled {
                 return Err(StitchError::Unsupported(StitchUnsupported::SolidOperand {
                     operand,
