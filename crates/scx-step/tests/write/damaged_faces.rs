@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::Proofs;
 use scx_mass::face_area;
 use scx_num::budget::Budget;
-use scx_step::{Built, Note, SolidOrSheet};
+use scx_step::{BuildError, Built, Note, SolidOrSheet};
 
 use super::*;
 
@@ -165,10 +165,22 @@ fn coarsest(b: &Brep) -> f64 {
         .fold(0., f64::max)
 }
 
-/// `text` comes in as a sheet of the faces of `whole` but `bad`, which are named: each kept face
-/// with its area, and nothing less accurate than in the whole body.
+/// [`all_but_as`], the bad faces listed by their own numbers.
 #[track_caller]
 fn all_but(text: &str, whole: &Built, bad: &BTreeSet<u64>, opts: &ReadOptions, proofs: Proofs) {
+    all_but_as(text, whole, (bad, bad), opts, proofs);
+}
+
+/// `text` comes in as a sheet of the faces of `whole` but `lost`, which are named as `bad`: each
+/// kept face with its area, and nothing less accurate than in the whole body.
+#[track_caller]
+fn all_but_as(
+    text: &str,
+    whole: &Built,
+    (lost, bad): (&BTreeSet<u64>, &BTreeSet<u64>),
+    opts: &ReadOptions,
+    proofs: Proofs,
+) {
     let r = read_in(text, opts, proofs);
     assert!(r.unbuilt.is_empty(), "{bad:?}: {:?}", r.unbuilt);
     let [b] = &r.built[..] else {
@@ -181,7 +193,7 @@ fn all_but(text: &str, whole: &Built, bad: &BTreeSet<u64>, opts: &ReadOptions, p
     assert_eq!(surfaces.retries, 0);
     assert_eq!(b.kind, SolidOrSheet::Sheet);
     let mut want = areas(whole);
-    want.retain(|face, _| !bad.contains(face));
+    want.retain(|face, _| !lost.contains(face));
     let got = areas(b);
     assert!(got.keys().eq(want.keys()), "{got:?} for {want:?}");
     assert_eq!(b.body.faces().len(), want.len());
@@ -335,6 +347,113 @@ fn every_kind_of_bad_surface_costs_its_face_alone() {
     all_but(&gone, &r.built[0], &[face].into(), &kept(), Proofs::Sample);
 }
 
+/// A shell that lists what is no face, or is not in the file, or a face whose own records do not
+/// read, loses that face alone (row PF12200). It is named by the number the shell lists.
+#[test]
+fn a_listed_face_that_does_not_read_costs_itself_alone() {
+    let plate = block_less_cylinder([40., 30., 20.], [12., 15., -1.], 5., 22.);
+    for body in [block([0.; 3], [2., 3., 5.]), plate] {
+        let s = solid(&body);
+        let r = read_in(&s.file.text, &ReadOptions::default(), Proofs::Prove);
+        let whole = &r.built[0];
+        for &(face, surface) in &s.faces {
+            let copy = || File {
+                text: s.file.text.clone(),
+                next: s.file.next,
+            };
+            let at = s.file.place(face);
+            let own = &s.file.text[at];
+            let head = &own[..own.find(",(").unwrap()];
+            let mut cases = Vec::new();
+            // What the shell lists in its place, by the number it has then.
+            for wrapped in [
+                "ORIENTED_FACE('',*,$,.T.)",
+                "ORIENTED_FACE('',*,#999999,.T.)",
+            ] {
+                let mut file = copy();
+                let to = file.add(wrapped);
+                cases.push((file, to));
+            }
+            let mut file = copy();
+            let to = file.add(&format!("ORIENTED_FACE('',*,#{face},$)"));
+            cases.push((file, to));
+            cases.push((copy(), 999_999));
+            // Its surface, and that of a face the shell lists too.
+            cases.push((copy(), surface));
+            let other = s.faces.iter().find(|(f, _)| *f != face).unwrap();
+            cases.push((copy(), other.1));
+            for (file, to) in &mut cases {
+                let shell = file.text.find("=CLOSED_SHELL(").unwrap();
+                let end = shell + file.text[shell..].find(';').unwrap();
+                let list = file.text[shell..end].to_owned();
+                let mut new = list.replace(&format!("#{face},"), &format!("#{to},"));
+                new = new.replace(&format!("#{face})"), &format!("#{to})"));
+                assert_ne!(new, list);
+                file.text.replace_range(shell..end, &new);
+            }
+            // The face itself without a surface, a sense, or a list of bounds.
+            for bad in [
+                own.replace(&format!("#{surface},"), "$,"),
+                format!("{}$)", &own[..own.rfind(',').unwrap() + 1]),
+                format!("{head},$,#{surface},.T.)"),
+            ] {
+                let mut file = copy();
+                assert_ne!(bad, own);
+                file.set(face, &bad);
+                cases.push((file, face));
+            }
+            for (file, named) in &cases {
+                let r = read_in(&file.text, &ReadOptions::default(), Proofs::Sample);
+                let [refused] = &r.unbuilt[..] else {
+                    panic!("{:?}", r.unbuilt)
+                };
+                let why = refused.why.to_string();
+                assert!(why.contains(&format!("#{named}")), "{why}");
+                let both = (&[face].into(), &[*named].into());
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    all_but_as(&file.text, whole, both, &kept(), proofs);
+                }
+                let closing = kept().closing_gaps();
+                all_but_as(&file.text, whole, both, &closing, Proofs::Sample);
+            }
+        }
+    }
+}
+
+/// A shell that also lists a hundred oriented faces of one instance that is no face, with a long
+/// name: each is named by its own number, the six faces are kept, and the name is not held whole.
+#[test]
+fn many_wrappers_of_what_is_no_face_cost_themselves_alone() {
+    let mut s = solid(&block([0.; 3], [2., 3., 5.]));
+    let r = read_in(&s.file.text, &ReadOptions::default(), Proofs::Prove);
+    let none = s.file.add(&format!("{}('')", "A".repeat(4_096)));
+    let bad: BTreeSet<u64> = (0..100)
+        .map(|_| s.file.add(&format!("ORIENTED_FACE('',*,#{none},.T.)")))
+        .collect();
+    let list: String = bad.iter().map(|id| format!("#{id},")).collect();
+    let (head, first) = ("=CLOSED_SHELL('',(", s.file.text.find("=CLOSED_SHELL('',("));
+    s.file.text.insert_str(first.unwrap() + head.len(), &list);
+    all_but_as(
+        &s.file.text,
+        &r.built[0],
+        (&BTreeSet::new(), &bad),
+        &kept(),
+        Proofs::Prove,
+    );
+    let read = read_in(&s.file.text, &kept(), Proofs::Prove);
+    let surfaces = read.built[0].surfaces.as_ref().unwrap();
+    for u in &surfaces.left_out {
+        let BuildError::Malformed(e) = &u.why else {
+            panic!("{:?}", u.why)
+        };
+        let why = e.innermost().to_string();
+        assert!(
+            why.contains(&format!("#{none}")) && why.len() < 500,
+            "{why}"
+        );
+    }
+}
+
 /// With every face good, a pcurve that does not read, or one on a surface no face has, costs
 /// nothing: the curve in space says where the edge runs. The import names each such pcurve once.
 #[test]
@@ -360,11 +479,28 @@ fn a_bad_pcurve_beside_good_faces_costs_nothing() {
         };
         single.set(one, &format!("PCURVE('',#999998,#{})", s.flat));
         let all = s.pcurves.concat();
+        // The list itself: not there, or longer than there are sides; an empty one loses nothing. The curve is named.
+        let curves: Vec<u64> = s.pcurves.iter().map(|p| p[1] + 1).collect();
+        let list = |of: &dyn Fn([u64; 2]) -> String| {
+            let mut text = s.file.text.clone();
+            for &[p, q] in &s.pcurves {
+                text = text.replace(&format!("(#{p},#{q})"), &of([p, q]));
+            }
+            text
+        };
+        let (unset, empty, long) = (
+            list(&|_| "$".to_owned()),
+            list(&|_| "()".to_owned()),
+            list(&|[p, q]| format!("(#{p},#{q},#{p})")),
+        );
         for (text, named) in [
             (s.file.text.clone(), vec![]),
             (no_curve, all.clone()),
             (stray, all),
             (single.text, vec![one]),
+            (unset, curves.clone()),
+            (empty, vec![]),
+            (long, curves),
         ] {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let r = read_in(&text, &ReadOptions::default(), proofs);

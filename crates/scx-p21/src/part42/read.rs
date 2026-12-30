@@ -745,11 +745,16 @@ impl<'a> Reader<'a> {
     }
 
     /// The items of associated geometry (entity ids) of the curves read so far that do not read,
-    /// each a pcurve or a surface: the curves in space stand without them. One that was nested
+    /// each a pcurve or a surface: the curves in space stand without them. A surface curve is
+    /// here by its own number where its list of them does not read. One that was nested
     /// too deep is read again from there once what was past the limit has been read, and is here
     /// if it is lost there still. What only that reading comes to and loses is here too. One on a
     /// locally refined spline surface is not here: this module has no form for it, and nothing is
     /// known to be wrong with it.
+    ///
+    /// The list is of the depths the items were met at. It does not replay a curve's whole
+    /// request, in which a result kept for that request alone can let an item through or come to
+    /// another: a new request of the curve says what it loses now.
     pub fn unread_associated(&mut self) -> BTreeSet<u64> {
         // Each reading gets past what stopped the one before it, and may free others or lose more.
         while let Some((id, depth)) = self.ready.pop_first() {
@@ -1226,16 +1231,20 @@ impl<'a> Reader<'a> {
                     _ => SurfaceCurveKind::Surface,
                 };
                 let curve_3d = self.curve_in(f.reference(1)?, depth + 1)?;
-                let items = f.list(2, "a list of associated geometry")?;
-                if items.len() > 2 {
-                    return invalid(id, InvalidValue::SurfaceCurveItems);
-                }
+                // A list that is none, or one longer than a curve has sides, is one item that
+                // does not read, by the curve's own number. So is an item that is no reference.
+                // An empty one is read as it stands: nothing in it is lost.
+                let own = [Param::Unset];
+                let items = f.get(2).and_then(Param::as_list);
+                let items = items.filter(|l| l.len() <= 2).unwrap_or(&own);
                 let mut associated = Vec::new();
                 for item in items {
-                    let r = item
-                        .as_ref_id()
-                        .ok_or_else(|| f.bad(2, "associated geometry references"))?;
-                    associated.push(self.associated(r, depth + 1));
+                    associated.push(if let Some(r) = item.as_ref_id() {
+                        self.associated(r, depth + 1)
+                    } else {
+                        self.unread.insert(id);
+                        Associated::Unread(id)
+                    });
                 }
                 let master = match f.enumeration(3) {
                     Some("PCURVE_S1") => PreferredRep::PcurveS1,

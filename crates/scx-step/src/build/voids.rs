@@ -224,7 +224,10 @@ impl<'a> Voids<'a> {
         };
         for f in faces {
             self.charge(1)?;
-            if self.plane(f.surface).is_none() || !self.face_in(f.entity, &plane)? {
+            if !f.reads
+                || self.plane(f.surface).is_none()
+                || !self.face_in(f.entity, &plane)?
+            {
                 return Ok(false);
             }
         }

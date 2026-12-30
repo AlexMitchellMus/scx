@@ -1553,20 +1553,22 @@ fn intersection_and_bounded_surface_curves() {
         Curve::SurfaceCurve { kind: SurfaceCurveKind::BoundedSurface, master: PreferredRep::PcurveS2, associated, .. }
             if associated.len() == 1
     ));
-    // At most two associated items (ISO 10303-42 surface_curve: SET [1:2]).
-    assert_eq!(
-        curve_err(
-            "#10=CIRCLE('',#4,5.);#11=PLANE('',#4);\
-             #13=SURFACE_CURVE('',#10,(#11,#11,#11),.CURVE_3D.);",
-            13,
-            MM
-        )
-        .map(|_| ()),
-        Err(P21Error::entity(
-            13,
-            EntityCause::Invalid(InvalidValue::SurfaceCurveItems)
-        ))
-    );
+    // At most two associated items (ISO 10303-42 surface_curve: SET [1:2]), each a reference.
+    // The curve in space stands where that does not hold, and the list is named by the curve.
+    for (list, good) in [("(#11,#11,#11)", 0), ("$", 0), ("#11", 0), ("(#11,$)", 1)] {
+        let ex = file(&format!(
+            "{BASE}#10=CIRCLE('',#4,5.);#11=PLANE('',#4);\
+             #13=SURFACE_CURVE('',#10,{list},.CURVE_3D.);"
+        ));
+        let mut reader = Reader::new(&ex, MM);
+        let c = reader.curve(13).unwrap();
+        let Curve::SurfaceCurve { associated, .. } = &*c else {
+            panic!("{c:?}")
+        };
+        assert_eq!(associated.len(), good + 1, "{list}");
+        assert_eq!(associated[good], Associated::Unread(13), "{list}");
+        assert_eq!(reader.unread_associated(), [13].into(), "{list}");
+    }
 }
 
 /// The reader has no form for a locally refined surface. A curve that lies on one is still its
