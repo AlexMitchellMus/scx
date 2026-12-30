@@ -229,6 +229,7 @@ mod rim_tangent_chamfer;
 mod rim_through_holes;
 mod rims_stop_at_uprights;
 mod ring_side;
+mod roof_with_a_valley;
 mod round_at_recess;
 mod round_corner_pinch;
 mod round_hole_pinch;
