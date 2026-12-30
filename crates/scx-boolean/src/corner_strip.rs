@@ -404,8 +404,9 @@ pub(crate) fn fold(
 /// recorded past the resolution is asked, whatever the operands' own are: a loose edge of theirs says nothing of the
 /// ones beside this one.
 // perf: a unit for up to 64 edges, then for each edge recorded past the resolution a unit for up to 64 uses of its
-// faces, and for each edge there four feet, and three to six more where a run joins two ends. A foot is a unit
-// or two; on a spline or on the cut-away side of a parabola or hyperbola its search, once no bound puts it past reach.
+// faces, and for each edge there four feet, three to six more where a run joins two ends, and up to 24 where one edge
+// turns back. A foot is a unit or two; on a spline or on the cut-away side of a parabola or hyperbola its search, once
+// no bound puts it past reach.
 fn too_loose(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Option<Loose>, BooleanError> {
     let mut looks = Looks {
         left: 0,
@@ -468,13 +469,14 @@ const LONG: f64 = 10.0;
 /// corner they share.
 type Mark = ([f64; 2], bool);
 
-/// Whether the two edges `pair` may lie along each other within `same` over more than [`LONG`] times that: a run
-/// from an end of either to another end, each within `same` of the other edge, and the run too at three places of
-/// it. These are the first steps of the full check, which then proves the whole run and reads what follows past its
-/// ends: so this may hold where it finds no overlap. It is no proof the other way: where an end is within `same` of
-/// the other edge at two places, each reads the one it finds nearest, and those need not be the same. A nearest
-/// place that cannot be settled counts as a run. A corner the two share is one end of a run like any other; between
-/// two such corners the full check finds no fault for sure, and nothing is said.
+/// Whether the two edges `pair` may lie along each other within `same` over more than [`LONG`] times that: a run from
+/// an end of either to another end, each within `same` of the other edge, and the run too at three places of it. These
+/// are the first steps of the full check, which then proves the whole run and reads what follows past its ends: so this
+/// may hold where it finds no overlap. It is no proof the other way, as the two may find other ends on the other edge,
+/// or an end at another place. A nearest place that cannot be settled counts as a run. Where one edge turns back over
+/// the other (the ends found on them are in another order along each), the furthest two may be on either side of the
+/// turn, and the run between two neighbours is asked too. A corner the two share is one end of a run like any other;
+/// between two such corners the full check finds no fault for sure, and nothing is said.
 fn runs_along(
     body: &Brep,
     pair: [Edge<'_>; 2],
@@ -515,17 +517,18 @@ fn runs_along(
         }
     }
     // the furthest two apart along the one, then along the other (where the first is closed)
-    let by_a = |x: &&Mark, y: &&Mark| x.0[0].total_cmp(&y.0[0]);
-    let by_b = |x: &&Mark, y: &&Mark| x.0[1].total_cmp(&y.0[1]);
-    let first = marks.iter().min_by(by_a).zip(marks.iter().max_by(by_a));
-    let second = marks.iter().min_by(by_b).zip(marks.iter().max_by(by_b));
-    for ((on, other), run) in [((a, b), first), ((b, a), second)] {
-        let Some((from, to)) = run else {
-            continue;
-        };
-        let [lo, hi] = [from, to].map(|m| if on.id() == a.id() { m.0[0] } else { m.0[1] });
-        if !(from.1 && to.1) && lies_along(body, [on, other], [lo, hi], same, looks)? {
-            return Ok(true);
+    for (edges, first) in [([a, b], true), ([b, a], false)] {
+        let on = |m: &Mark| if first { m.0[0] } else { m.0[1] };
+        let across = |m: &Mark| if first { m.0[1] } else { m.0[0] };
+        marks.sort_by(|x, y| on(x).total_cmp(&on(y)));
+        let next = || marks.iter().zip(marks.iter().skip(1));
+        let turns = next().any(|(x, y)| across(x) < across(y))
+            && next().any(|(x, y)| across(x) > across(y));
+        let outer = marks.first().zip(marks.last());
+        for (from, to) in outer.into_iter().chain(next().filter(|_| turns)) {
+            if !(from.1 && to.1) && lies_along(body, edges, [on(from), on(to)], same, looks)? {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
@@ -1088,6 +1091,25 @@ mod tests {
         }
     }
 
+    /// An arc that runs round its ellipse's tip and on over the top, beside a line under its start. The line's far end
+    /// is on the arc too, past the top, and the run between those two is too far off in its middle. The short run at
+    /// the start is found all the same. Farther off, as a control, there is none.
+    #[test]
+    fn a_run_is_found_beside_an_arc_that_turns_back_over_it() {
+        let arc = ellipse(0.19, 1.45e-3);
+        let over = [-0.57, 3.993_392];
+        for (y, runs) in [
+            (-8.1e-4, true),
+            (-8.3e-4, true),
+            (-8.5e-4, true),
+            (-8.7e-4, true),
+            (-2.99e-3, false),
+        ] {
+            let body = sheet(&arc, over, [-0.123, 0.184], y, true);
+            assert_eq!(along(&body), [runs; 2], "{y}");
+        }
+    }
+
     /// The arcs of the table below.
     #[derive(Debug, Clone, Copy)]
     enum Arcs {
@@ -1095,6 +1117,8 @@ mod tests {
         Parabola,
         Hyperbola,
         Spline,
+        /// An ellipse's, and on round its tips.
+        Round,
     }
 
     /// Of `n` sheets under random arcs of a kind, each the upper side of a curve less than 0.004 thick whose lower side
@@ -1110,6 +1134,10 @@ mod tests {
             let (arc, over) = match kind {
                 Arcs::Ellipse => {
                     let over = [between(0.1, 1.2), PI - between(0.1, 1.2)];
+                    (ellipse(far, h), over)
+                }
+                Arcs::Round => {
+                    let over = [between(-1.0, 0.6), PI - between(-1.0, 0.6)];
                     (ellipse(far, h), over)
                 }
                 Arcs::Parabola => {
@@ -1150,11 +1178,17 @@ mod tests {
     /// The guard finds each overlap the full check does under random trims of each kind, and refuses few beside them.
     #[test]
     fn the_guard_finds_what_the_full_check_does_under_random_trims() {
-        for kind in [Arcs::Ellipse, Arcs::Parabola, Arcs::Hyperbola, Arcs::Spline] {
+        for kind in [
+            Arcs::Ellipse,
+            Arcs::Parabola,
+            Arcs::Hyperbola,
+            Arcs::Spline,
+            Arcs::Round,
+        ] {
             let [both, full, guard, neither] = trims(kind, 60);
             assert_eq!(full, 0, "{kind:?}");
             assert!(
-                both >= 10 && neither >= 10 && guard <= 6,
+                both >= 10 && neither >= 10 && guard <= 12,
                 "{kind:?} {both} {guard} {neither}"
             );
         }
