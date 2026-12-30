@@ -1396,7 +1396,7 @@ point slab_both_nurbs
   expect match
 
 point slab_top_half
-  note The box of slab_both with its top rounded 3, half its side, and junction and uprights 1.65: the four top rounds meet in one point and leave no flat top. Issue 1483 gives 3132.047358456 for both kernels. Open question: the pin's area is not recorded here. scx builds the body with a warning and its volume agrees with issue 1483. Compare area and volume when the pin is asked again.
+  note The box of slab_both, its top rounded 3, half its side, junction and uprights 1.65: the four top rounds meet in one point. Issue 1483 gives 3132.047358456 for both kernels. scx builds it with a warning at that volume. Open: the pin's area is not recorded; compare both when the pin is asked again.
   row PF6656
   mode sample
   param angle 0.0
@@ -1418,7 +1418,7 @@ point slab_top_half
   scx {"area":1759.0604615671377,"edges":60,"faces":26,"outcome":"warned","rank":3,"vertices":37,"volume":3132.047358456223}
 
 point slab_top_half_nurbs
-  note NURBS twin of slab_top_half: The box of slab_both with its top rounded 3, half its side, and junction and uprights 1.65: the four top rounds meet in one point and leave no flat top. Issue 1483 gives 3132.047358456 for both kernels. Open question: the pin's area is not recorded here. scx builds the body with a warning and its volume agrees with issue 1483. Compare area and volume when the pin is asked again.
+  note NURBS twin of slab_top_half: the box of slab_both, its top rounded 3, half its side, junction and uprights 1.65: the four top rounds meet in one point. Issue 1483 gives 3132.047358456 for both kernels. scx builds it with a warning at that volume. Open: the pin's area is not recorded; compare both when the pin is asked again.
   row PF6656
   mode sample
   param angle 0.0
