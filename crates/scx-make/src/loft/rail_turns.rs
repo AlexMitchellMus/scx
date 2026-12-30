@@ -1257,6 +1257,29 @@ fn follows([a, b]: [Vec3; 2], out: [Vec3; 2], by: &Turn, tol: f64) -> bool {
                 || angle(turned(by, out[0]), out[1]) <= angle(out[0], out[1]) + CORNER)
 }
 
+/// The ways of the sections' middle along the rail's `stretches`: the rail's, less what it goes round the
+/// sections. From it to the middle it is `out` at the first section and at the last, and between them it is
+/// turned from the one to the other by the share of the way.
+fn middle_ways(stretches: &[Stretch], out: [Vec3; 2]) -> Vec<Vec3> {
+    let whole: f64 = stretches.iter().map(|s| s.long).sum();
+    let round = turn(out[0], out[1]);
+    let [from, to] = out.map(Vec3::length);
+    let at = |share: f64| {
+        let way = turned(&map(round * share), out[0]).normalized();
+        way.map_or(Vec3::ZERO, |v| v.as_vec() * (from + (to - from) * share))
+    };
+    let mut ways = Vec::new();
+    let mut gone = 0.0;
+    for s in stretches {
+        let ends = [gone, gone + s.long].map(|far| at(far / whole));
+        gone += s.long;
+        let own = (ends[1] - ends[0]) / s.long;
+        let own = s.ways.iter().filter_map(|&way| (way + own).normalized());
+        ways.extend(own.map(UnitVec3::as_vec));
+    }
+    ways
+}
+
 /// How far the turn `by` goes about `axis`: the part of it that is left when that of tilting the axis is taken off.
 fn share_about(by: &Turn, axis: UnitVec3) -> f64 {
     let [x, y, z] = [Vec3::X, Vec3::Y, Vec3::Z].map(|v| turned(by, v));
@@ -2174,8 +2197,12 @@ impl Along<'_> {
             *v = to - way * to.dot(way);
         }
         // (a rail straight all the way turns nothing round, and asks for nothing)
+        // (a rail that goes round the sections turns by itself: less that, they may turn as their planes do)
         if !one && !follows(ways, out, &by, self.tol) {
-            return Ok(None);
+            pay(all.iter().map(|s| s.ways.len()).sum(), budget, stop)?;
+            if !follows(ways, out, &along(middle_ways(&all, out)), self.tol) {
+                return Ok(None);
+            }
         }
         let here = Span {
             all: self,

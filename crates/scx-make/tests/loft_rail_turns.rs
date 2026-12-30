@@ -645,14 +645,15 @@ fn round([x, y]: [f64; 2], turn: f64, seam: f64) -> CurveSection {
 /// the last section; that of outlines was built with a mitre too small by `cos(a / 2)`, 4 % too little for 30
 /// degrees; and with the rail on top of the pipe or under it the corner was not seen, for up to 60 % too much.
 /// Mitred halfway between the rail's ways, and not between its own, it stood out by 0.07 beside the mitre for 10
-/// degrees.
+/// degrees. At a slight corner a rail that goes far round turns more by that than the pipe does, and the corner was
+/// not seen: 90 degrees round at one of 3 gave 3.9 % too much.
 ///
 /// It is the pipe but for the straight stretches. Those are sized by a rail that is a chord of the circle seen
 /// along them: a fraction `f` on, the square of its distance from the middle is less by `2 f (1 - f) (1 - cos
 /// a)`, a third of `1 - cos a` over the whole. Where the circles begin makes no difference.
 #[test]
 fn a_rail_that_goes_round_its_pipe_is_followed() {
-    for degrees in [30.0, 60.0, 90.0, -60.0] {
+    for degrees in [1.0, 3.0, 5.0, 10.0, 30.0, 60.0, 90.0, -3.0, -60.0] {
         let bend = Bend::new(degrees, 0.0, 0.0);
         for (from, to) in [
             (0.0, 2.0),
@@ -664,6 +665,8 @@ fn a_rail_that_goes_round_its_pipe_is_followed() {
             (265.0, 275.0),
             (60.0, 120.0),
             (170.0, 200.0),
+            (0.0, 90.0),
+            (90.0, 180.0),
             (0.0, 120.0),
         ] {
             for before in [30.0, 15.0] {
@@ -1719,4 +1722,107 @@ fn a_loft_made_again_by_the_earlier_spacing_has_nothing_laid_in() {
     let (again, walls) = by(LoftRules::new().with_weighted_spacing(true));
     near(again, 14_680.0, 1e-3, "again");
     assert_eq!(walls, 4);
+}
+
+/// Pipes of radius 5 round a corner of `turn` degrees, `long` on both sides of it, along a rail that goes round
+/// them from `from` to `to` degrees (issue 3572). The rail's own turn at the corner holds the change of its way
+/// round the pipe too, and is up to half as much again or as little as the pipe's: the corner was not seen, and
+/// they had from 30 % too little to 7 % too much. By hand they are `25 pi 2 long (1 - (1 - cos w) / 3)`, `w` what
+/// the rail goes round on each leg. The points are written down, not worked out by the code beside. The fourth goes
+/// 134 degrees round, about as far as still tells which way round it goes: it is right, or refused by name.
+#[test]
+fn a_corner_is_seen_though_its_rail_goes_far_round_the_pipe() {
+    for (turn, long, rail, (right, near_half)) in [
+        (
+            5.0,
+            30.0,
+            [
+                [5.0, -30.0, 0.0],
+                [3.535534, 0.154365, 3.535534],
+                [-2.614672, 29.885841, 5.0],
+            ],
+            (4252.313, false),
+        ),
+        (
+            7.0,
+            30.0,
+            [
+                [0.0, -30.0, 5.0],
+                [-3.535534, -0.216243, 3.535534],
+                [-8.618811, 29.167038, 0.0],
+            ],
+            (4252.313, false),
+        ),
+        (
+            10.0,
+            30.0,
+            [
+                [-3.535534, -30.0, 3.535534],
+                [-5.0, -0.437443, 0.0],
+                [-8.691267, 28.930294, -3.535534],
+            ],
+            (4252.313, false),
+        ),
+        (
+            20.0,
+            30.0,
+            [
+                [-1.953656, -30.0, 4.602524],
+                [-5.0, -0.881635, 0.0],
+                [-12.09644, 27.522589, -4.602524],
+            ],
+            (3755.352, true),
+        ),
+        (
+            30.0,
+            10.0,
+            [
+                [-3.535534, -10.0, 3.535534],
+                [-5.0, -1.339746, 0.0],
+                [-8.061862, 6.892487, -3.535534],
+            ],
+            (1417.438, false),
+        ),
+    ] {
+        let a = turn * PI / 180.0;
+        let end = [-long * fmath::sin(a), long * fmath::cos(a)];
+        let rail = chords(&rail);
+        for seam in [0.0, 0.6131, 1.226, 2.5, 0.5 * PI, PI] {
+            let what = format!("{turn} degrees, {long} long, seam at {seam}");
+            let ends = [
+                standing(0.0, -long, 0.0, ring(seam)),
+                standing(end[0], end[1], a, ring(seam)),
+            ];
+            let undecided = |e: &LoftError| {
+                matches!(
+                    e,
+                    LoftError::Refused(LoftRefusal::TurnUndecided { span: 0 })
+                )
+            };
+            let made = tried(&ends, &rail, RailFit::Scale);
+            match made {
+                Ok(made) => {
+                    near(volume(&made.body), right, 2e-3, &what);
+                    assert_eq!(made.faces.walls.len(), 2, "{what}");
+                    assert!(straddled(&made).is_empty(), "{what}");
+                }
+                Err(e) => assert!(near_half && undecided(&e), "{what}: {e}"),
+            }
+            let made = loft_rails_space(
+                &[round([0.0, -long], 0.0, seam), round(end, a, seam)],
+                core::slice::from_ref(&rail),
+                RailFit::Scale,
+                accuracy(TOL),
+                SpaceEnds::Capped,
+                &mut PlainCx::new().cx(&fine()),
+            );
+            match made {
+                Ok(made) => near(volume(&made.body), right, 2e-3, &what),
+                Err(MakeError::Loft(e)) => {
+                    assert!(near_half && undecided(&e), "{what}, of curves: {e}");
+                }
+                Err(e) => panic!("{what}, of curves: {e}"),
+            }
+        }
+    }
 }
