@@ -17,12 +17,41 @@
 //!
 //! Without such an `h` the crossing stays: two edges that leave a corner at a shallow angle and
 //! cross beyond it are one up to the crossing and two past it.
+//!
+//! # A curve that hasn't left the edge yet (issue 1088)
+//!
+//! **The case.** The corner `w` stands anywhere on `e`, and `g` is a curve that leaves it nearly along
+//! `e`: the line of a round on a box's top, which touches the box's edge at its two ends and goes
+//! 1.2e-5 away from it between them. Fitted, it starts 2e-7 on the wrong side and crosses `e` 0.02 from
+//! `w`. Another edge `h` of the same body runs along `e` from `w`. The crossing cut `e` and `g` and not
+//! `h`, so the piece of `e` that `h` lies on was missing. An arc against a line states the same place as
+//! one touch.
+//!
+//! **The proof.** `g` is proved to run along `e` from `w` to that place, within the coincidence of the
+//! two edges ([`runs_along`]): all of it up to there is on `e`, as `w` is, and nothing tells the place
+//! from `w`. `h` is proved to run along `e` to its other end, or as far as `e` goes, so `h` is the edge of
+//! its body that lies on `e`. `g` is not proved to, so it is the one that leaves. With the place left out
+//! nothing is cut and nothing is gone.
+//!
+//! **A seam of `e` before the place** is a vertex that both `g` and `h` pass within coincidence. Read on
+//! both, it made one edge of the two up to there, with four faces. By the same proof it is on `h` alone.
+//!
+//! Where `e` ends at the place, or before it and another edge of its body goes on, the place stays: a
+//! corner of that body is a place of its own.
 
-use scx_brep::{Edge, EdgeShape, VertexId};
+use std::collections::BTreeSet;
+
+use scx_brep::{Edge, EdgeId, EdgeShape, VertexId};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
 use scx_num::tol::rounding_of_copies;
 
 use crate::contact::{Contact, Member, On};
-use crate::geom::{Operands, Side};
+use crate::error::BooleanError;
+use crate::faceface::{EdgeArcs, RunProof, curve_failed, foot_within, runs_along};
+use crate::geom::{Operands, Side, recorded};
+use crate::points::as_vertex;
 
 /// The member of `side`.
 const fn of(c: &Contact, side: Side) -> Member {
@@ -99,6 +128,198 @@ fn is_corner(ops: Operands<'_>, contacts: &[Contact], c: &Contact, side: Side) -
                 together.is_some_and(|l| of(c, other).point.distance(corner.point()) <= l)
             })
     })
+}
+
+/// The corners of either side that stand on an edge of the other, or at its end: the corner's side,
+/// the corner and the edge.
+type OnEdges = BTreeSet<(Side, VertexId, EdgeId)>;
+
+/// `contacts` without the places where an edge meets one it hasn't left yet since a corner on it
+/// (issue 1088, see the module).
+///
+/// # Errors
+///
+/// The budget's, the stop's, and those of a foot on an edge that is not found.
+pub(crate) fn without_meetings_before_leaving(
+    ops: Operands<'_>,
+    mut contacts: Vec<Contact>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Contact>, BooleanError> {
+    let mut corners = OnEdges::new();
+    for c in &contacts {
+        for side in Side::BOTH {
+            if let On::Vertex(w) = of(c, side.other()).on {
+                let on = edges_at(ops, side, c);
+                corners.extend(on.into_iter().map(|e| (side.other(), w, e)));
+            }
+        }
+    }
+    // perf: a run is proved only where an edge meets one that has a corner of its own on it.
+    let mut gone = Vec::with_capacity(contacts.len());
+    for c in &contacts {
+        gone.push(
+            meets_before_leaving(ops, &corners, c, Side::A, budget, stop)?
+                || meets_before_leaving(ops, &corners, c, Side::B, budget, stop)?,
+        );
+    }
+    let mut gone = gone.into_iter();
+    contacts.retain(|_| !gone.next().unwrap_or(false));
+    Ok(contacts)
+}
+
+/// The edges of `side` that end at the vertex `c`'s member stands at, or the member's own edge where it
+/// stands at none.
+fn edges_at(ops: Operands<'_>, side: Side, c: &Contact) -> Vec<EdgeId> {
+    if let Some(v) = as_vertex(ops, side, c).and_then(|v| ops.of(side).vertex(v)) {
+        return v.edges().map(Edge::id).collect();
+    }
+    match of(c, side).on {
+        On::Edge { edge, .. } => vec![edge],
+        On::Vertex(_) | On::Face { .. } => Vec::new(),
+    }
+}
+
+/// The edges of `side` that go on through `c`: as [`edges_at`], at a vertex only a closed edge, which
+/// has its seam there.
+fn edges_through(ops: Operands<'_>, side: Side, c: &Contact) -> Vec<EdgeId> {
+    let mut on = edges_at(ops, side, c);
+    if as_vertex(ops, side, c).is_some() {
+        let closed = |e: Edge<'_>| {
+            let [a, b] = e.ends();
+            a == b
+        };
+        on.retain(|e| ops.of(side).edge(*e).is_some_and(closed));
+    }
+    on
+}
+
+/// Whether `c` is where an edge `g` of the other side meets `side`'s edge `e` before it leaves it: `g`
+/// has run along `e` since its end on `e` and goes away from it later, and another edge of the other
+/// side runs from that end along `e` as long as there is an edge to run along.
+fn meets_before_leaving(
+    ops: Operands<'_>,
+    corners: &OnEdges,
+    c: &Contact,
+    side: Side,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let other = side.other();
+    let On::Edge { edge: g, t: at_g } = of(c, other).on else {
+        return Ok(false);
+    };
+    // Beside an end of `g` the place is that end.
+    let Some(g) = ops.of(other).edge(g) else {
+        return Ok(false);
+    };
+    if as_vertex(ops, other, c).is_some() {
+        return Ok(false);
+    }
+    let met = edges_through(ops, side, c);
+    for (w, from) in ends(g) {
+        let Some(corner) = ops.of(other).vertex(w) else {
+            continue;
+        };
+        for &e in &met {
+            if !corners.contains(&(other, w, e))
+                || !runs(ops, (side, e), g, [from, at_g], budget, stop)?
+                || stays(ops, (side, e), g, from, budget, stop)?
+            {
+                continue;
+            }
+            for h in corner.edges().filter(|h| h.id() != g.id()) {
+                for (_, from) in ends(h).filter(|(v, _)| *v == w) {
+                    if stays(ops, (side, e), h, from, budget, stop)? {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The two ends of `x`, each with its parameter: none for an edge that is a point.
+fn ends(x: Edge<'_>) -> impl Iterator<Item = (VertexId, f64)> {
+    let at = match x.shape() {
+        EdgeShape::Curve { interval, .. } => Some([interval.min(), interval.max()]),
+        EdgeShape::Collapsed => None,
+    };
+    at.into_iter()
+        .flat_map(move |at| x.ends().into_iter().zip(at))
+}
+
+/// Whether `x`, an edge of the other side, is proved to run along `side`'s edge `e` from its end at
+/// `from` until one of the two ends: to its own other end, or to where it is beside an end of `e`.
+fn stays(
+    ops: Operands<'_>,
+    (side, e): (Side, EdgeId),
+    x: Edge<'_>,
+    from: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(along), EdgeShape::Curve { curve, interval }) = (ops.of(side).edge(e), x.shape())
+    else {
+        return Ok(false);
+    };
+    let reach = ops.coincidence(recorded(along.accuracy()), recorded(x.accuracy()));
+    let mut to = if from == interval.min() {
+        interval.max()
+    } else {
+        interval.min()
+    };
+    let [a, b] = along.ends();
+    // A closed edge has no end, only a seam to run through.
+    for v in [a, b].into_iter().filter(|_| a != b) {
+        let Some(end) = ops.of(side).vertex(v) else {
+            continue;
+        };
+        let at = foot_within(curve, interval, end.point(), budget, stop)
+            .map_err(|err| curve_failed(err, x.id(), side.other()))?;
+        let beside = curve.point(at);
+        if beside.distance(end.point()) <= reach
+            && beside.distance(curve.point(from)) > reach
+            && (at - from).abs() < (to - from).abs()
+        {
+            to = at;
+        }
+    }
+    runs(ops, (side, e), x, [from, to], budget, stop)
+}
+
+/// Whether `x`, an edge of the other side, is proved to run along `side`'s edge `e` between two of its
+/// parameters, within the coincidence of the two edges ([`runs_along`]; through a seam of `e` too).
+fn runs(
+    ops: Operands<'_>,
+    (side, e): (Side, EdgeId),
+    x: Edge<'_>,
+    [from, to]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (EdgeShape::Curve { curve, .. }, Some(t)) =
+        (x.shape(), Extent1d::new(from.min(to), from.max(to)))
+    else {
+        return Ok(false);
+    };
+    // Proved under `Proofs::Sample` too: a place is left out for good, and owes nothing.
+    let proof = runs_along(
+        ops,
+        &EdgeArcs::default(),
+        side,
+        e,
+        curve,
+        t,
+        [None, None],
+        None,
+        recorded(x.accuracy()),
+        Proofs::Prove,
+        budget,
+        stop,
+    )?;
+    Ok(proof == RunProof::Proved)
 }
 
 /// Whether `e` is straight to `tol` over its whole length.

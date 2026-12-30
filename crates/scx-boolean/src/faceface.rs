@@ -3152,7 +3152,7 @@ fn vertex_ball(ops: Operands<'_>, side: Side, ends: [VertexId; 2], points: [Poin
 /// The foot of `x` on `edge` over `interval`, which only chooses the edge's stretch. A foot
 /// outside the interval is the interval's end nearer `x`: on a closed edge a foot a rounding
 /// before the start is read a turn on, past the far end.
-fn foot_within(
+pub(crate) fn foot_within(
     edge: &Curve,
     interval: &Extent1d,
     x: Point3,
