@@ -100,33 +100,52 @@ fn solid(
     }
 }
 
-/// The plane z = 1 with its frame's origin at `x`.
-fn level(x: f64) -> Surface {
-    let at = Frame::new(Point3::new(x, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
+/// The plane z = 1 with its frame's origin at `x` and its X turned by `turn` from the x axis.
+fn turned(x: f64, turn: f64) -> Surface {
+    let along = Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0);
+    let at = Frame::new(Point3::new(x, 0.0, 1.0), Vec3::Z, along).unwrap();
     Surface::Plane(Plane::new(at))
 }
 
-/// The block 3 x 1 x 1, its top in three pieces of a unit along x: faces 0 to 2, on `tops`. The top's end at x = 3 is
-/// raised by `rise`, which the third piece takes up.
-fn block(tops: [Option<Surface>; 3], rise: f64) -> Built {
+fn level(x: f64) -> Surface {
+    turned(x, 0.0)
+}
+
+/// A block 1 deep and 1 high, its top in pieces of a unit along x: the first faces, one on each of `tops`, or on the
+/// plane through its own corners. The top's corners at x = k are `rise[k]` above z = 1.
+fn bar<const N: usize>(tops: [Option<Surface>; N], rise: &[f64]) -> Built {
     let mut points: Vec<[f64; 3]> = Vec::new();
-    for (x, z) in [(0.0, 1.0), (1.0, 1.0), (2.0, 1.0), (3.0, 1.0 + rise)] {
-        points.extend([[x, 0.0, z], [x, 1.0, z]]);
+    for k in 0..=N {
+        let z = 1.0 + rise.get(k).copied().unwrap_or(0.0);
+        points.extend([[k as f64, 0.0, z], [k as f64, 1.0, z]]);
     }
-    points.extend([[0.0, 0.0, 0.0], [3.0, 0.0, 0.0]]);
-    points.extend([[3.0, 1.0, 0.0], [0.0, 1.0, 0.0]]);
-    let [a, b, c] = tops;
-    let rings: [Ring<'_>; 8] = [
-        (&[0, 2, 3, 1], a),
-        (&[2, 4, 5, 3], b),
-        (&[4, 6, 7, 5], c),
-        (&[8, 9, 6, 4, 2, 0], None),
-        (&[10, 11, 1, 3, 5, 7], None),
-        (&[11, 8, 0, 1], None),
-        (&[9, 10, 7, 6], None),
-        (&[8, 11, 10, 9], None),
-    ];
+    let (end, low) = (2 * N, 2 * N + 2);
+    let long = N as f64;
+    points.extend([[0.0, 0.0, 0.0], [long, 0.0, 0.0]]);
+    points.extend([[long, 1.0, 0.0], [0.0, 1.0, 0.0]]);
+    let pieces: Vec<[usize; 4]> = (0..N)
+        .map(|k| [2 * k, 2 * k + 2, 2 * k + 3, 2 * k + 1])
+        .collect();
+    let front: Vec<usize> = [low, low + 1]
+        .into_iter()
+        .chain((0..=N).rev().map(|k| 2 * k))
+        .collect();
+    let back: Vec<usize> = [low + 2, low + 3]
+        .into_iter()
+        .chain((0..=N).map(|k| 2 * k + 1))
+        .collect();
+    let mut rings: Vec<Ring<'_>> = pieces.iter().zip(tops).map(|(c, s)| (&c[..], s)).collect();
+    let ends = [[low + 3, low, 0, 1], [low + 1, low + 2, end + 1, end]];
+    let bottom = [low, low + 3, low + 2, low + 1];
+    rings.extend([(&front[..], None), (&back[..], None)]);
+    rings.extend(ends.iter().map(|c| (&c[..], None)));
+    rings.push((&bottom, None));
     solid(&points, &rings, |_, _| None)
+}
+
+/// [`bar`] of three pieces, the top's end at x = 3 raised by `rise`, which the third piece takes up.
+fn block(tops: [Option<Surface>; 3], rise: f64) -> Built {
+    bar(tops, &[0.0, 0.0, 0.0, rise])
 }
 
 fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -172,6 +191,11 @@ fn pieces_of_one_plane_are_one_face_wherever_their_frames_lie() {
         assert_counts(&m, [6, 12], 3.0, &what);
         assert!(m.report.left.is_empty(), "{what}: {:?}", m.report.left);
         assert_eq!(m.report.faces.len(), 2, "{what}");
+        // the frames turned as well
+        let turn = [0.7, 0.0, -2.0];
+        let b = block([0, 1, 2].map(|i| Some(turned(places[i], turn[i]))), 0.0);
+        assert_counts(&merged(&b, &b.faces), [6, 12], 3.0, &what);
+        let b = block(places.map(|x| Some(level(x))), 0.0);
         // the walls not asked for, so that the top's rim stays in pieces
         let m = merged(&b, &b.faces[..3]);
         assert_counts(&m, [6, 16], 3.0, &what);
@@ -211,12 +235,14 @@ fn pieces_of_nets_that_run_on_from_each_other_are_one_face() {
 }
 
 /// The quarter of the cylinder of radius 1 about z over a height of 3, its round wall in three pieces of a unit: faces
-/// 0 to 2, their cylinders' frames at the heights `places`.
-fn column(places: [f64; 3]) -> Built {
+/// 0 to 2, their cylinders' frames at the heights `places` and turned by `turn`.
+fn column(places: [f64; 3], turn: [f64; 3]) -> Built {
     let about = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
     let one = Length::from_mm(1.0);
-    let [a, b, c] = places.map(|z| {
-        let wall = Cylinder::new(about(z), one, Sense::Forward).unwrap();
+    let [a, b, c] = [0, 1, 2].map(|i| {
+        let along = Vec3::new(fmath::cos(turn[i]), fmath::sin(turn[i]), 0.0);
+        let at = Frame::new(Point3::new(0.0, 0.0, places[i]), Vec3::Z, along).unwrap();
+        let wall = Cylinder::new(at, one, Sense::Forward).unwrap();
         Some(Surface::Cylinder(wall))
     });
     let mut points: Vec<[f64; 3]> = Vec::new();
@@ -251,7 +277,14 @@ fn pieces_of_one_cylinder_are_one_face_wherever_their_frames_lie() {
         [0.0, 0.0, 5.0],
         [0.0, 5.0, 7.0],
     ] {
-        let b = column(places);
+        // the seam off the wall, along its side and down its middle
+        for turn in [0.0, 0.7] {
+            let b = column(places, [turn, 0.0, -2.0]);
+            let m = merged(&b, &b.faces);
+            assert_counts(&m, [5, 9], volume, &format!("{places:?} turned by {turn}"));
+            assert!(m.report.left.is_empty(), "{:?}", m.report.left);
+        }
+        let b = column(places, [0.0; 3]);
         let what = format!("{places:?}");
         let m = merged(&b, &b.faces);
         assert_counts(&m, [5, 9], volume, &what);
@@ -312,6 +345,96 @@ fn a_piece_that_leans_is_merged_within_the_resolution_and_named_past_it() {
         panic!("{:?}", m.report.left);
     };
     assert_eq!(edge, b.edges[&(2, 3)]);
+}
+
+/// The edges `m` names between faces it left apart, in order.
+fn apart(m: &Merged) -> Vec<EdgeId> {
+    let edge = |l: &MergeLeft| match l {
+        MergeLeft::Surfaces { edge, .. } => Some(*edge),
+        _ => None,
+    };
+    let mut edges: Vec<EdgeId> = m.report.left.iter().filter_map(edge).collect();
+    edges.sort_unstable();
+    edges
+}
+
+/// The pieces that are not on the surface of their group are merged with each other all the same. Each edge that is
+/// left between two pieces is named, and no other.
+#[test]
+fn the_pieces_a_group_leaves_are_merged_among_themselves() {
+    let lean = 0.8 * approx();
+    let at = |x: f64| Some(level(x));
+    let on = |span: [f64; 2]| Some(net(span));
+    let cases: Vec<(&str, Built, &[usize])> = vec![
+        // the first piece leans, and its plane has the least frame: only the second is on it
+        (
+            "leaning at the start",
+            bar([None, at(9.0), at(9.0), at(10.0)], &[-lean]),
+            &[2],
+        ),
+        (
+            "leaning at the end",
+            bar(
+                [at(9.0), at(9.0), at(9.0), None],
+                &[0.0, 0.0, 0.0, 0.0, lean],
+            ),
+            &[2],
+        ),
+        (
+            "each on a frame of its own",
+            bar([None, at(9.0), at(10.0), at(11.0)], &[-lean]),
+            &[2],
+        ),
+        // a net is not moved onto a plane
+        (
+            "nets beside a plane",
+            bar(
+                [
+                    on([0.0, 1.0]),
+                    on([1.0, 2.0]),
+                    on([2.0, 4.0]),
+                    on([2.0, 4.0]),
+                    at(0.0),
+                ],
+                &[],
+            ),
+            &[4],
+        ),
+    ];
+    for (what, b, seams) in cases {
+        let m = merged(&b, &b.faces);
+        let tops = 1 + seams.len();
+        assert_eq!(
+            m.done.body.faces().len(),
+            5 + tops,
+            "{what}: {:?}",
+            m.report.left
+        );
+        let want: Vec<EdgeId> = seams
+            .iter()
+            .map(|&k| b.edges[&(2 * k, 2 * k + 1)])
+            .collect();
+        assert_eq!(apart(&m), want, "{what}: {:?}", m.report.left);
+        assert!(
+            want.iter().all(|&e| m.done.body.edge(e).is_some()),
+            "{what}"
+        );
+    }
+}
+
+/// Each piece leans on from the one before by less than the resolution, but the last lies far off the first's plane.
+/// The top is as many faces as it takes, not one.
+#[test]
+fn a_chain_of_small_steps_is_not_one_face() {
+    let lean = 0.4 * approx();
+    let rise: Vec<f64> = (0..=12).map(|k| lean * f64::from(k * k)).collect();
+    let b = bar([const { None }; 12], &rise);
+    let m = merged(&b, &b.faces);
+    let body = &m.done.body;
+    let pieces = body.faces().len() - 5;
+    assert!((2..12).contains(&pieces), "{pieces}");
+    assert_eq!(apart(&m).len(), pieces - 1);
+    assert!(apart(&m).iter().all(|&e| body.edge(e).is_some()));
 }
 
 /// A face that is not asked for stays, with every edge it has.
