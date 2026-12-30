@@ -82,6 +82,7 @@ mod at_plate;
 mod cap;
 mod ends;
 mod foot;
+mod steps_off;
 #[cfg(test)]
 mod tests;
 mod unread;
@@ -166,6 +167,19 @@ pub enum Motion {
 }
 
 impl Motion {
+    /// The translation requested where there is no turn.
+    fn translation(self) -> Option<Vec3> {
+        match self {
+            Self::Translate(t)
+            | Self::TurnThenShift {
+                angle: 0.0,
+                shift: t,
+                ..
+            } => Some(t),
+            _ => None,
+        }
+    }
+
     /// The rigid map it is; `None` for an offset, or a turn that is not finite.
     #[must_use]
     pub fn rigid(self) -> Option<Affine> {
@@ -339,7 +353,15 @@ pub enum MoveUnsupported {
 }
 
 /// `body` with each of `faces` moved by `by` and the body closed around them (module docs). A
-/// motion that leaves every surface as it was returns the body as it was.
+/// motion that leaves every surface as it was returns the body as it was, and nothing is said of it.
+/// Which steps count:
+/// - a translation moves a plane or another analytic surface from exactly the resolution on, wherever
+///   the body stands; one that takes the surface off itself by less leaves it ([`Motion::steps_off`]);
+/// - a turn is judged by the two surfaces as they are stored ([`same_surface`]). One that they show
+///   within the resolution leaves the face; far from the origin their rounding has a part in that;
+/// - a spline surface, and a procedural one that is no revolution, is moved by any motion that changes
+///   what is stored of it;
+/// - an [`Motion::Offset`] is made at any distance.
 ///
 /// One end of a right prism turned until it reaches the other end, or past it, is made as the
 /// prism clipped by the turned plane (#741): the walls it runs out on go, each run of them with a
@@ -690,13 +712,7 @@ fn moved_by_route(
     };
     // The rounds in the inside corners of a flat face moved straight go with it (row PF11620). A step
     // of another operation has taken its rounds off or named them all.
-    let straight = match by {
-        Motion::Translate(t) => Some(t),
-        Motion::TurnThenShift {
-            angle: 0.0, shift, ..
-        } => Some(shift),
-        _ => None,
-    };
+    let straight = by.translation();
     // No round is left behind by the whole body moved as one, nor by no move.
     let whole = moved.len() == body.faces().len();
     let asked = |t: &Vec3| sweep.0 == Sweep::Asked && !whole && *t != Vec3::ZERO;
@@ -1134,16 +1150,20 @@ fn moved_as_given(
     // that changes no face's surface leaves the body as it was (the pin's `transform_face` on
     // an invariant support).
     let over = body.bounding_box();
+    let res = cx.doc.resolution();
     let changed: BTreeSet<FaceId> = with
         .iter()
         .filter(|(f, s)| {
-            body.face(*f).is_some_and(|face| {
-                face.surface() != s
-                    && !(map.is_some()
-                        && over.is_some_and(|o| {
-                            same_surface(face.surface(), s, &o, cx.doc.resolution())
-                        }))
-            })
+            body.face(*f)
+                .map(scx_brep::Face::surface)
+                .is_some_and(|old| {
+                    // A step of one resolution counts (#2653), and less does not, by the translation
+                    // itself. A turn is judged by where the two surfaces are stored.
+                    old != s
+                        && by.steps_off(old, res).unwrap_or_else(|| {
+                            map.is_none() || !over.is_some_and(|o| same_surface(old, s, &o, res))
+                        })
+                })
         })
         .map(|(f, _)| *f)
         .collect();
