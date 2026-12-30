@@ -797,7 +797,13 @@ fn as_unpicked(
 ) -> Result<Done<Shelled>, OffsetError> {
     let mut budget = cx.budget();
     budget.record(spent);
-    let made = pay(&mut budget, open.len() + said.warnings.len(), cx.stop).and_then(|()| {
+    let paid = pay(&mut budget, open.len() + said.warnings.len(), cx.stop);
+    // this look's own work, told with `said` on either way out; charged too, as a caller goes by the larger of the scratch's
+    // counts (`Tried`). What the second shell takes is noted by itself.
+    let took = budget.used().saturating_sub(spent);
+    cx.scratch.note_charged(took);
+    let said = said.plus_work(took);
+    let made = paid.and_then(|()| {
         let covered: BTreeSet<Entity> = said.warnings.iter().map(|w| w.entity).collect();
         let left = |f: &FaceId| !covered.contains(&Entity::Face(*f));
         let picks: Vec<FaceId> = open.iter().copied().filter(left).collect();
@@ -5373,6 +5379,82 @@ mod tests {
                 assert!(!on && apart >= 0.0 && apart <= least, "{y} {a}: {apart}");
                 assert!(a != 0.0 || apart >= 0.999 * least, "{y}: {apart}");
             }
+        }
+    }
+
+    /// What it takes to leave the covered picks out before the second shell is in that shell's report, or with the work no report carries,
+    /// once: the grant that is needed is the sum, one unit less is `Exhausted`, and what comes after has only the rest (review 1410K).
+    #[test]
+    fn leaving_the_covered_picks_out_is_told_once() {
+        let doc = Document::default();
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let size = [10.0, 11.0, 12.0].map(Length::from_mm);
+        let made = scx_make::block(&at, size, &mut PlainCx::new().cx(&doc));
+        let body = made.unwrap().body;
+        let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let shut = |picks: &[FaceId], work: u64| {
+            let mut said = Report::empty(work);
+            said.warnings.extend(picks.iter().map(|&f| Warning {
+                entity: Entity::Face(f),
+                kind: WarningKind::PickNotHonoured {
+                    why: NotHonoured::ShellSealed,
+                },
+            }));
+            said
+        };
+        let wall = |t: f64| (Length::from_mm(t), Join::Extend);
+        let (told, spent) = (20, 20);
+        for (open, covered) in [(1, 1), (2, 1), (3, 2), (6, 1), (6, 6)] {
+            let case = format!("{open} open, {covered} covered");
+            let (open, covered) = (&faces[..open], &faces[..covered]);
+            let own = (open.len() + covered.len()) as u64;
+            let (thickness, join) = wall(-1.0);
+            let left = &open[covered.len()..];
+            let second = shell(&body, left, thickness, join, &mut PlainCx::new().cx(&doc));
+            let Report { work: second, .. } = second.unwrap().report;
+            let whole = spent + own + second;
+            let run = |grant: u64, look: usize| {
+                let mut p = PlainCx::with_budget(grant);
+                let cx = &mut p.cx(&doc);
+                let said = shut(covered, told);
+                let done = as_unpicked(&body, open, wall(-1.0), said, spent, cx);
+                let charged = cx.scratch.charged();
+                let done = done.and_then(|done| {
+                    let Report { work, .. } = done.report;
+                    assert_eq!(work, whole, "{case}");
+                    assert_eq!(charged, own + second, "{case}");
+                    on_balance(done, cx, |_, budget, cx| pay(budget, look, cx.stop))
+                });
+                (done.map(|_| ()), cx.scratch.overruns())
+            };
+            assert!(matches!(run(whole, 0), (Ok(()), 0)), "{case}");
+            for short in 1..=own + 1 {
+                let (got, overruns) = run(whole - short, 0);
+                assert!(matches!(got, Err(OffsetError::Exhausted)), "{case} {short}");
+                assert!(overruns > 0, "{case} {short}");
+            }
+            // the balance after it has the rest and no more
+            assert!(matches!(run(whole + 3, 3), (Ok(()), 0)), "{case}");
+            let (got, overruns) = run(whole + 3, 4);
+            assert!(matches!(got, Err(OffsetError::Exhausted)), "{case}");
+            assert_eq!(overruns, 1, "{case}");
+
+            // a second shell that is refused: a wall of 20 in a block of 10 to 12
+            let (thickness, join) = wall(-20.0);
+            let (mut p, mut q) = (PlainCx::new(), PlainCx::new());
+            let (cx, alone) = (&mut p.cx(&doc), &mut q.cx(&doc));
+            assert!(
+                shell(&body, left, thickness, join, alone).is_err(),
+                "{case}"
+            );
+            let tried = Tried::new(cx);
+            let refused = as_unpicked(&body, open, wall(-20.0), shut(covered, told), spent, cx);
+            assert!(refused.is_err(), "{case}");
+            let (lost, charged) = (alone.scratch.unreported(), alone.scratch.charged());
+            assert_eq!(cx.scratch.unreported(), told + own + lost, "{case}");
+            assert_eq!(cx.scratch.charged(), own + charged, "{case}");
+            // what `kept_thin` starts from
+            assert_eq!(tried.work(cx), own + charged.max(told + lost), "{case}");
         }
     }
 
