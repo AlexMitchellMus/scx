@@ -317,6 +317,34 @@ fn a_torus_that_touches_the_ball_is_not_enough() {
     assert!(!on(off, off));
 }
 
+/// A plane ends a tube only where the whole circle the torus draws there is within a zone of it, by the
+/// axes it stores: one a little short of square lifts the circle's far side, by 1e-9 mm on a radius of
+/// 1e6 mm, and past the zone where the plane is near its end. On either side of the torus.
+#[test]
+fn a_plane_ends_a_tube_by_the_axes_the_torus_stores() {
+    let zone = scx_num::units::Resolution::default().zone().mm();
+    let torus = |x: Vec3| {
+        let at = Frame::from_axes(ORIGIN, x, Vec3::Z).unwrap();
+        Torus::new(at, mm(1e6), mm(1.0), Sense::Forward).unwrap()
+    };
+    let (square, leaning) = (torus(Vec3::X), torus(Vec3::new(1.0, 0.0, 1e-15)));
+    for side in [1.0, -1.0] {
+        let ends = |t: &Torus, z: f64| {
+            let plane = (Point3::new(0.0, 0.0, side * z), Vec3::Z * side);
+            ends_tube(t, plane, zone)
+        };
+        assert!(ends(&square, 1.0) && ends(&leaning, 1.0));
+        assert!(ends(&square, 1.0 + 9.9995e-6), "{side}");
+        assert!(!ends(&leaning, 1.0 + 9.9995e-6), "{side}");
+        assert!(!ends(&square, 1.0 + 1.00005e-5));
+        assert!(!ends(&leaning, 1.0 + 1.00005e-5));
+        // the plane of the other side
+        assert!(!ends(&square, -1.0));
+    }
+    // a plane along the axis ends nothing
+    assert!(!ends_tube(&square, (ORIGIN + Vec3::X, Vec3::X), zone));
+}
+
 /// The circle a far plane gives is not taken for the ball's: with its origin 1e8 mm along it, the height
 /// is 4.5e-9 mm short, and that near the pole the circle by three zones. Measured against what is
 /// computed the same way it would be off by nothing. The same plane told from near by is sure.
@@ -392,13 +420,79 @@ fn a_history_is_paid_for_before_it_is_walked() {
     let of = scx_brep::Origins::new(vec![Origin::Face(face)]);
     next.edges.created = vec![(edge, of); 40];
     let mut budget = Budget::unlimited();
-    expansion(&before, &next, &mut budget, &Stop::new()).unwrap();
+    expansion(&Stood::of(&before), &next, &mut budget, &Stop::new()).unwrap();
     assert!(wide > 1 && budget.used() == 40 * wide as u64);
+    // and so it is where a merge tells of that face too
+    before.faces.merged = vec![scx_brep::Merge {
+        survivor: face,
+        absorbed: Vec::new(),
+        taken: vec![Origin::Free],
+    }];
+    let mut budget = Budget::unlimited();
+    expansion(&Stood::of(&before), &next, &mut budget, &Stop::new()).unwrap();
+    assert_eq!(budget.used(), 40 * wide as u64);
     let stop = Stop::new();
     stop.set();
     let mut budget = Budget::unlimited();
     let got = history(&long(5000), (Some(face), 300), &mut budget, &stop);
     assert!(matches!(got, Err(PlanError::Stopped)) && budget.used() == 0);
+}
+
+/// Composing two edits puts the pieces of a split in order by their outlines, the face they were cut
+/// from among them where it is still there: each use is paid for first, though the edits tell of one
+/// face alone; it ends where the grant does, and at a stop.
+#[test]
+fn the_outlines_of_a_split_are_paid_for_before_they_are_read() {
+    let mut b = part(&[Vec3::Y]);
+    let mut spent = Vec::new();
+    for _ in 0..7 {
+        for e in rim(&b, Vec3::Y) {
+            let EdgeShape::Curve { interval, .. } = b.edge(e).unwrap().shape() else {
+                panic!("{e:?}")
+            };
+            let middle = interval.mid();
+            b = with_cx(|cx, _| scx_local::split_edge(&b, e, middle, cx))
+                .unwrap()
+                .done
+                .body;
+        }
+        let uses = |f: FaceId| b.face(f).unwrap().uses().count();
+        let old = b
+            .faces()
+            .map(scx_brep::Face::id)
+            .max_by_key(|f| uses(*f))
+            .unwrap();
+        let new = b
+            .faces()
+            .map(scx_brep::Face::id)
+            .min_by_key(|f| uses(*f))
+            .unwrap();
+        let before = Changes::default();
+        let mut next = Changes::default();
+        next.faces.replaced = vec![(old, scx_brep::Touch::Geometry)];
+        let from = scx_brep::Origins::new(vec![Origin::Face(old)]);
+        next.faces.created = vec![(new, from)];
+        let stood = Stood::of(&before);
+        let read = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let got = outlines((&before, &stood), &next, &b, &mut budget, stop);
+            (got, budget.used())
+        };
+        let (got, all) = read(u64::MAX, &Stop::new());
+        got.unwrap();
+        assert_eq!(all, 2 * (uses(old) + uses(new)) as u64);
+        for grant in [0, 1, all / 2, all - 1] {
+            let (got, _) = read(grant, &Stop::new());
+            assert!(matches!(got, Err(PlanError::Exhausted(_))), "{grant}");
+        }
+        assert!(read(all, &Stop::new()).0.is_ok());
+        let stop = Stop::new();
+        stop.set();
+        let (got, used) = read(u64::MAX, &stop);
+        assert!(matches!(got, Err(PlanError::Stopped)) && used == 0);
+        spent.push(all);
+    }
+    assert!(spent[6] > spent[0] + 200, "{spent:?}");
 }
 
 /// A second rim in many arcs, in a part with many pockets clear of it: what is done after the cut is

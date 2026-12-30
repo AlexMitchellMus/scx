@@ -53,7 +53,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Sphere, Surface, Torus};
 
@@ -203,12 +203,26 @@ fn off_circle(c: &Circle, on: &Common) -> f64 {
 }
 
 /// Whether the plane through `at` with the unit normal `out` out of the part ends the part on the tube
-/// of `t`: square to its axis, its tube's radius out from the tube's middle, within `zone` together.
+/// of `t`: no point of the circle where the tube is farthest out that way is more than `zone` off the
+/// plane, by the axes the torus stores, which may be a little short of square. That circle is on the
+/// side of the torus's axis that `out` points to, or on the other where `out` runs against the axis;
+/// `false` where it is not sure which.
 fn ends_tube(t: &Torus, (at, out): (Point3, Vec3), zone: f64) -> bool {
-    let z = Vec3::from(t.frame().z());
-    let tilt = (z - out).length().min((z + out).length());
-    let rise = height(at, t.frame().origin(), out) - Ivl::from(t.minor().mm());
-    t.major().mm() * tilt + rise.mag() <= zone
+    let n = stored(out);
+    let n = n.map(|c| c / length(n));
+    let along = |d: UnitVec3| dot(n, stored(d.into()));
+    let frame = t.frame();
+    let pole = Ivl::from(t.minor().mm()) * along(frame.z());
+    let pole = if pole.lo > 0.0 {
+        pole
+    } else if pole.hi < 0.0 {
+        Ivl::from(0.0) - pole
+    } else {
+        return false;
+    };
+    let off = pole - height(at, frame.origin(), out);
+    let lean = (along(frame.x()).square() + along(frame.y()).square()).sqrt();
+    (Ivl::from(off.mag()) + Ivl::from(t.major().mm()) * lean).hi <= zone
 }
 
 /// The faces round the face `f` where it is the round of a rim of `ball`: a torus about an axis through
@@ -661,48 +675,224 @@ fn history(
     Ok(size)
 }
 
-/// Pays for what each origin of `next` stands for in the terms before `before`, where that is more than
-/// itself: composing the two writes it out each time `next` names it.
+/// How many entities of each kind a list of origins names as those it is part of, and how many others.
+#[derive(Debug, Clone, Copy, Default)]
+struct Names {
+    faces: usize,
+    edges: usize,
+    vertices: usize,
+    others: usize,
+}
+
+impl Names {
+    fn add(&mut self, o: Self) {
+        self.faces = self.faces.saturating_add(o.faces);
+        self.edges = self.edges.saturating_add(o.edges);
+        self.vertices = self.vertices.saturating_add(o.vertices);
+        self.others = self.others.saturating_add(o.others);
+    }
+
+    const fn all(self) -> usize {
+        (self.faces.saturating_add(self.edges))
+            .saturating_add(self.vertices)
+            .saturating_add(self.others)
+    }
+
+    fn one(o: Origin) -> Self {
+        let mut n = Self::default();
+        match o.part_of() {
+            Some(Entity::Face(_)) => n.faces = 1,
+            Some(Entity::Edge(_)) => n.edges = 1,
+            Some(Entity::Vertex(_)) => n.vertices = 1,
+            _ => n.others = 1,
+        }
+        n
+    }
+
+    fn of<'a>(os: impl IntoIterator<Item = &'a Origin>) -> Self {
+        let mut n = Self::default();
+        for &o in os {
+            n.add(Self::one(o));
+        }
+        n
+    }
+
+    /// How many are of the kind of `e`: those it may be a piece of.
+    const fn like(self, e: Entity) -> usize {
+        match e {
+            Entity::Face(_) => self.faces,
+            Entity::Edge(_) => self.edges,
+            Entity::Vertex(_) => self.vertices,
+            _ => 0,
+        }
+    }
+}
+
+/// What the entities an edit made or merged stand for in the terms before it.
+struct Stood(BTreeMap<Entity, Names>);
+
+impl Stood {
+    fn of(c: &Changes) -> Self {
+        fn kind<I: Tracked>(k: &EntityChanges<I>, to: &mut BTreeMap<Entity, Names>) {
+            for m in &k.merged {
+                let mut n = Names::one(m.survivor.origin());
+                for a in &m.absorbed {
+                    n.add(Names::one(a.origin()));
+                }
+                n.add(Names::of(&m.taken));
+                to.insert(m.survivor.into(), n);
+            }
+            // an entity the edit made stands for its origins, whatever else tells of it
+            for (id, os) in &k.created {
+                to.insert((*id).into(), Names::of(os.as_slice()));
+            }
+        }
+        let mut to = BTreeMap::new();
+        kind(&c.faces, &mut to);
+        kind(&c.edges, &mut to);
+        kind(&c.vertices, &mut to);
+        Self(to)
+    }
+
+    /// What the origin `o` of a later edit stands for.
+    fn names(&self, o: Origin) -> Names {
+        let own = |e: Entity| self.0.get(&e).copied();
+        match o {
+            Origin::Offset(e) => Names {
+                others: own(e).map_or(1, Names::all),
+                ..Names::default()
+            },
+            o => o.part_of().and_then(own).unwrap_or_else(|| Names::one(o)),
+        }
+    }
+}
+
+/// Pays for what each origin of `next` stands for in the terms before the edit `stood` tells of, where
+/// that is more than itself: composing the two writes it out each time `next` names it.
 fn expansion(
-    before: &Changes,
+    stood: &Stood,
     next: &Changes,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), PlanError> {
-    fn wide<I: Tracked>(k: &EntityChanges<I>, to: &mut BTreeMap<Entity, usize>) {
-        let made = k.created.iter().map(|(i, os)| (*i, os.as_slice().len()));
-        let took = (k.merged.iter()).map(|m| (m.survivor, 1 + m.absorbed.len() + m.taken.len()));
-        to.extend(
-            made.chain(took)
-                .filter(|x| x.1 > 1)
-                .map(|(i, n)| (i.into(), n)),
-        );
-    }
     fn named<I>(
         k: &EntityChanges<I>,
-        to: &BTreeMap<Entity, usize>,
+        stood: &Stood,
         pay: &mut impl FnMut(usize) -> Result<(), PlanError>,
     ) -> Result<(), PlanError> {
         let made = k.created.iter().flat_map(|(_, os)| os.as_slice());
         for &o in made.chain(k.merged.iter().flat_map(|m| &m.taken)) {
-            let of = match o {
-                Origin::Offset(e) => Some(e),
-                o => o.part_of(),
-            };
-            if let Some(n) = of.and_then(|e| to.get(&e)) {
-                pay(*n)?;
+            let n = stood.names(o).all();
+            if n > 1 {
+                pay(n)?;
             }
         }
         Ok(())
     }
-    let mut to = BTreeMap::new();
-    wide(&before.faces, &mut to);
-    wide(&before.edges, &mut to);
-    wide(&before.vertices, &mut to);
     let mut told = |n: usize| pay(n, budget, stop);
-    named(&next.faces, &to, &mut told)?;
-    named(&next.edges, &to, &mut told)?;
-    named(&next.vertices, &to, &mut told)
+    named(&next.faces, stood, &mut told)?;
+    named(&next.edges, stood, &mut told)?;
+    named(&next.vertices, stood, &mut told)
+}
+
+/// Pays for the outlines that composing `before`, which `stood` tells of, with `next`, whose result is
+/// `body`, reads to put the pieces of each split in order: that of every piece for each entity of its kind
+/// it may be a piece of, and that of the entity itself where it is still there. An outline is each use of
+/// a face, or each end and fin of an edge, and all that what bounds it there came from.
+fn outlines(
+    (before, stood): (&Changes, &Stood),
+    next: &Changes,
+    body: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PlanError> {
+    /// What the pieces came from in the first terms, and every entity an origin names.
+    #[derive(Default)]
+    struct Pieces {
+        made: BTreeMap<Entity, Names>,
+        named: BTreeSet<Entity>,
+    }
+    impl Pieces {
+        fn add(&mut self, id: Entity, from: Names, os: &[Origin]) {
+            self.made.entry(id).or_default().add(from);
+            self.named.extend(os.iter().filter_map(|o| o.part_of()));
+        }
+
+        fn first<I: Tracked>(&mut self, k: &EntityChanges<I>) {
+            let made = k.created.iter().map(|(id, os)| (*id, os.as_slice()));
+            for (id, os) in made.chain(k.merged.iter().map(|m| (m.survivor, m.taken.as_slice()))) {
+                self.add(id.into(), Names::of(os), os);
+            }
+        }
+
+        fn then<I: Tracked>(&mut self, k: &EntityChanges<I>, stood: &Stood) {
+            let made = k.created.iter().map(|(id, os)| (*id, os.as_slice()));
+            for (id, os) in made.chain(k.merged.iter().map(|m| (m.survivor, m.taken.as_slice()))) {
+                let mut from = Names::default();
+                for &o in os {
+                    from.add(stood.names(o));
+                }
+                self.add(id.into(), from, os);
+            }
+            for m in &k.merged {
+                for a in &m.absorbed {
+                    let o = a.origin();
+                    self.add(m.survivor.into(), stood.names(o), &[o]);
+                }
+            }
+        }
+
+        /// How much is copied for `e` where it bounds a piece.
+        fn bounding(&self, e: Entity) -> usize {
+            1 + self.made.get(&e).map_or(1, |n| n.all().max(1))
+        }
+
+        /// Pays for the outline of `e`, `times` over.
+        fn outline(
+            &self,
+            body: &Brep,
+            (e, times): (Entity, usize),
+            pay: &mut impl FnMut(usize) -> Result<(), PlanError>,
+        ) -> Result<(), PlanError> {
+            let mut each = |by: Entity| pay(self.bounding(by).saturating_mul(times));
+            match e {
+                Entity::Face(f) => {
+                    for u in body.face(f).iter().flat_map(|f| f.uses()) {
+                        each(Entity::Edge(u.record().edge))?;
+                    }
+                }
+                Entity::Edge(e) => {
+                    if let Some(e) = body.edge(e) {
+                        each(Entity::Vertex(e.start().id()))?;
+                        each(Entity::Vertex(e.end().id()))?;
+                        for fin in e.fins() {
+                            each(Entity::Face(fin.face))?;
+                        }
+                    }
+                }
+                _ => pay(times)?,
+            }
+            Ok(())
+        }
+    }
+    let mut pieces = Pieces::default();
+    pieces.first(&before.faces);
+    pieces.first(&before.edges);
+    pieces.first(&before.vertices);
+    pieces.then(&next.faces, stood);
+    pieces.then(&next.edges, stood);
+    pieces.then(&next.vertices, stood);
+    let mut told = |n: usize| pay(n, budget, stop);
+    for (&e, from) in &pieces.made {
+        let times = from.like(e);
+        if times > 0 {
+            pieces.outline(body, (e, times), &mut told)?;
+        }
+    }
+    for &e in &pieces.named {
+        pieces.outline(body, (e, 1), &mut told)?;
+    }
+    Ok(())
 }
 
 /// Whether one of `asks` names no edge, each look paid for and noted in the scratch.
@@ -827,7 +1017,9 @@ pub(crate) fn first(
             None => mapped,
             Some((_, before, _)) => {
                 noted(budget, cx, |budget, cx| {
-                    expansion(&before, &mapped, budget, cx.stop)
+                    let stood = Stood::of(&before);
+                    expansion(&stood, &mapped, budget, cx.stop)?;
+                    outlines((&before, &stood), &mapped, &cut.body, budget, cx.stop)
                 })
                 .map_err(InsertError::Plan)?;
                 before.then(mapped, &cut.body, |o| o)
