@@ -116,12 +116,22 @@ are all supplied values. Nonzero direction ratios give unit normals on read. A s
 or long list, a non-finite direction ratio or a non-finite intensity refuses the write
 with the scan index and the affected channel.
 
+Set `scan.scanner` to `Some(write::Scanner::new(name, identification, location))`
+to record the device. Its frame is local to the scan. The origin and optional
+positive `uncertainty` are in millimetres. Only the part placement moves the points.
+`Written::scans` gives the id of the `SCAN_3D_MODEL` that links the device to its
+dataset. Without a device it gives the dataset id directly.
+
+A `Scan` has one optional scanner. A scan that was read with several
+(`ImportedMesh::scanners`) cannot be written back through this interface without loss.
+The writer never picks one from a list: the caller says which, or sets none.
+
 `WriteOptions::with_scans` takes the scans and a total limit. Three points with all
 three channels cost twelve entries, even if the part occurs twice. All files of a
 split export share the limit. The reader's separate ceiling on points still applies.
 AP242 editions 2 to 4 hold any combination of these channels in one dataset. Edition
 1 leaves out the entire scan and reports it, or refuses the write in strict mode or
-if no geometry would remain. Acquisition device records are outside this interface.
+if no geometry would remain.
 
 When writing a scan, the writer checks for cancellation while building
 its lists, while validating the dataset and again while producing the
