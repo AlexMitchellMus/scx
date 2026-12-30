@@ -1966,7 +1966,7 @@ impl Reach {
 }
 
 /// A look at the stop, and `units` of the budget.
-fn pay(work: &mut CapWork<'_>, units: u64) -> Result<(), OffsetError> {
+pub(crate) fn pay(work: &mut CapWork<'_>, units: u64) -> Result<(), OffsetError> {
     work.stop.check().map_err(|_| OffsetError::Stopped)?;
     (work.budget.charge(units)).map_err(|_| OffsetError::Exhausted)
 }

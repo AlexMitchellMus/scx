@@ -170598,6 +170598,8 @@ A lip thinner than the wall under an open side: scx kept the lip and left the si
 - Base against this over 4608 shells (sharp, rounded and chamfered lips; walls 0.2 to 0.5; 16 leans; planes, nets, turned; with and without that taper; at 0, 2^20 and -2^18): the base gave a sharp lip another answer by place on turned nets, and kept 266 lips without a word where the same part of planes ends on the opening (126) or is refused by the lip's name (140). All 266 now answer as that part does; nothing else changed, and no sharp lip's answer hangs on its place. A rounded or chamfered lip's does on a turned body 2^20 off, as before (`WallTooThin`, `FacesUndecided`, `TopologyChanges`).
 - Where the strip closes (12-26, second correction): the width was taken as if the wall ran along the strip. The zone lets a short strip's wall run across it: 0.0002 long, with a wall leaning 0.04 along it and an opening leaning 0.2, the largest wall was told as 0.208160205 for 0.208187930. `closing` takes the motion of the strip's edge in the section itself. Test: `a_short_strip_closes_where_its_insets_edges_meet`.
 - Its sign (12-26, last correction): the two terms of the rate may all but cancel, and between steep faces that lean across each other the cross products' part along the strip may be less than their rounding, so no guard scaled by the terms told the sign safely. `closing` encloses the rate from the stored normals in intervals. A rate not shown to be over 0 gives no closing limit, which does not show that the strip never closes; otherwise the upper end is taken. Only the rate is enclosed: the depth and its division by the rate are ordinary floating point. 4.3 million triples of normals aimed at such places, through the function itself, against 60 digits: no wrong sign and no rate told too small; the guard before it told 14,109 signs wrong. Of the signs that guard told right 122,914 are open now, each of a rate at most 1.9 times what the last bits of its normals move it by, and 62,399 it left open are told. Tests: `a_strip_between_steep_faces_closes_by_the_sign_of_what_is_left`, `a_strip_whose_steep_faces_run_across_each_other_does_not_close`.
+- Where another wall ends the cavity before the lip's top moved in (12-30): a slab 4 thick beside a ledge, walled 5, with a second bar over its front. The cavity still ends on the open plane before that, and the wall is read over
+  the flat it has there (`short_of_low`). Nothing was said there before. Not covered: a lip's top with more than four edges, as beside a ledge with a notch.
 - One list of the shell's flats and one budget serve all its lips. Where that budget runs out, a lip the plan kept is said with its thickness open.
 - A chamfered outer edge under a wall it does not survive: the wall square to the chamfer may be a little thinner than asked where the opening leans (lip 0.25, chamfer 0.1, wall 0.2, slope 0.08: 0.1964). Said too.
 - Nets: a net that is a plane is read as one, and the figures are the planes'. With geometry promotion off the shell of such a lip is refused, as before.
@@ -172707,6 +172709,49 @@ Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It rea
   the sides and the points and decides nothing.
 - **Moves that `grows` takes** keep their stages (PF8509). The stages split at 0.31, 0.5 and 0.618, and this in place of the stages, give the same volumes in 6153 rows.
 - **Tests**: `scx-offset/tests/gone_by_its_own_walls.rs`, and three in `reach.rs`.
+
+### PF11994 as built (2026-12-30): a pick its neighbours' walls cover is shelled as if not picked
+
+- **The rule** (D200, a chosen difference from solidcore, docs/12 `covered-pick-cavity-ends-in-its-plane`): a face asked open that the walls beside it cover to within the resolution can't open. The
+  shell is the very body made without that pick, with the full wall behind the face too, and names the face (`PickNotHonoured`). Before, the cavity went up to the face's plane as if it were open, so
+  the wall next to it came out thinner than asked. A face of which more than the resolution opens is open, as before.
+- **What tells**: the shell made with the pick still has all of the face (`left_of`), or the Boolean that cuts the cavity off refuses the stated `FaceOnFace` between the cavity and the pick because the two
+  share no area (`covered_pick`). That refusal was the answer to the plainest covered step before (PF12011).
+- **Beside a round rim in the face's own plane** the look at the rim's edges gave up. The face is now told by itself: a face of the result with its edges and no other, with a point of the pick on it.
+- **Pieces of one face** (`pieces_of`): a piece beside one that opens is the rim of that opening, not covered. How a face is split decides nothing.
+- **Where the shell without the pick can't be built** (`kept_thin`; Brett, D203): the body made with the pick is given, with the thin wall, where another pick opens and a wall of at least the resolution is proved behind
+  every pick that stays closed. Two bars 15.7 to 18.4 degrees apart, all ends open (#905), have 0.008 to 1.92 there for a wall of 2. Each such pick is named with that bound (`ThinBehindPick { at_least, asked }`): the
+  least distance from the face to the cavity's walls, which `faces_contact` proves, no estimate by rays. Refused as before: where no pick opens, where the cavity touches the face, and where whether it does is not told. A
+  budget spent on the second shell is said as that. The bound speaks of the wall behind that face only.
+- **What is a wall** for that bound: every face of the shell but those shown to lie on the body's outside (`on_outside`): what an opening left of its face may meet the pick at a corner and is no wall. An id is no
+  proof, as a cavity floor level with a ledge may be one face with it. Shown is: the two are one surface but for rounding (1e-9 mm, a ten thousandth of the resolution), the material is on the same side, a point of the face is on
+  the outside there, and no edge that bounds the outside there comes inside the face. The part of such an edge that runs on the face's own edge, or ends at its corner, is passed over only where the two are one but
+  for rounding. Where a rim touches a straight edge of the outside in a point, how fast it bends away tells it from a wall (`beside_line`, in intervals rounded outward: a coarse parameter makes the way to the line smaller, never larger). A floor that looks the other way, 1e-5 or less over the old underside, is so a wall. A face not shown so counts as a wall, which can only make the bound smaller.
+- **One balance**: every look at a shell once it is made (`on_balance`: what is still there of the picks, the pieces of a face, the end of a wall, the walls and the distance to them, the thin lips beside an opening) is paid
+  from what the shell's own work leaves of the grant, and told in the report. Where it runs out the answer is `Exhausted`, also with a bound in hand. A search that ends for its own limits is another matter: its
+  bound stands, and where it can't tell, the warning says so. What a way took that was refused, the routes decided up front among them, and what the gate and the walk of the rims take, is told with the shell made after it. No shell is given that tells more work than its grant. Walks over faces and edges are paid for as they go or before; a few single passes over the report's own warnings are not counted.
+- **A barrel** moved in by 12 with its floor picked is the closed shell now, whose cavity wall keeps a piece past the axis (`InternalPole`, row PF12326).
+- **The end of a wall** (`ends_a_wall`; Brett, D126, row PF7214): a curved pick that runs on smoothly from a closed face of another surface, whose own wall is there in the cavity, is that wall's end. The rest of
+  a dome cut off flat, picked with the flat, stays as it was: the rod's wall runs up to the outside. A closed round smaller than the wall has no wall there, and a flat pick is never such an end: a ledge
+  smooth with a small round, or half of a split ledge, gets its whole wall. The ring is named with the same bound (Brett, D202), `None` where none is proved; it is never refused for it.
+- **Not told** (`Left::Unknown`): the pick is not dropped, and the shell is as before with `ShellNotOpened`.
+- Tests: `scx-offset/tests/shell_covered_pick.rs`; volumes by hand in `offset_shell.rs`, `pad_cut_by_hole.rs`, `acid_tower_shells.rs`.
+- retries: none that change an answer's kind. slow-downs: a second whole shell where a pick is covered, a closest-distance search for each pick named with a bound, one more for each further pick found so by a refusal, all on one budget.
+
+### PF11527 as built (2026-12-30): a tunnel the wall fills is gone in a shell with an open face too
+
+- **What was wrong.** A 12 mm cube with a tunnel 4 x 4 through it, one side open, walled out by 3: 3252 mm3 for 3324, clean and without a word. The tunnel's walls had passed each other both ways across,
+  and came back as a tunnel 2 x 2 turned inside out. The same in the growth of a pocket's filling (`features.rs`), whose cap stands: three joined blocks with a stub on the far side, shelled inwards by 3,
+  had a cavity in the stub, 1532 for 1548. PF9262's rule was asked of Offset Face alone, and the stages (PF8509) are for a body whose faces all move.
+- **Now** a body walled outward with a face that stands goes in the same stages (`planar::in_stages`): all its moving faces go equally far, so it only grows, and what has closed is stock for good. That also
+  builds stepped tunnels, which came out dirty, and tunnels that cross, of which half were refused or came out too light. Inward it is not asked: the shell has its own rules there (`thin`, `drop`).
+- **A face turned over with nothing closed** is lawful where a face stands: a slot's corner that comes past the side of a shallower slot has that slot's floor for the cavity's roof. The check that took such a
+  face for the trace of a closed hole is asked only where every face moves.
+- **A tunnel that goes with a hair left**, the resolution or less, goes unsaid, as in a closed shell.
+- **A corner that runs along a slope** which cuts a rim is refused for an edge that turned round (PF11159) only where single faces move. In a move made in stages an edge that turned elsewhere takes nothing from
+  the wall, and what the wall itself meets twice the stages find.
+- **Round tunnels** that close are refused by name as before (`WallTooThin`, or the topology).
+- Tests: `scx-offset/tests/shell_closed_tunnel.rs`.
 
 ### PF11498 as built (2026-12-29): the mitre over a moved cap takes no cavity
 

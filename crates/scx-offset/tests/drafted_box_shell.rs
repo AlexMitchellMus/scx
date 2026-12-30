@@ -226,6 +226,25 @@ fn a_corner_that_runs_out_inside_the_wall_ends_in_a_point() {
     Outline::triangle(40.0, 30.0, 3.0).holds([12.0, -5.0, 2.5], 15);
 }
 
+/// What is read of a drafted box to see whether the wall uses its corners up is paid for with the shell, also
+/// where it does not and the shell is made by another way.
+#[test]
+fn a_corner_looked_at_for_nothing_is_paid_for_with_the_shell() {
+    for (outline, degrees) in [
+        (Outline::rectangle(30.0, 22.0, 4.0), 5.0),
+        (Outline::rectangle(28.0, 18.0, 3.0), -10.0),
+    ] {
+        let doc = Document::default();
+        let mut p = scx_brep::op::PlainCx::new();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let span = Span::new(Length::ZERO, Length::from_mm(12.0));
+        let taper = Taper::new(-degrees * (PI / 180.0), Corner::Extend);
+        let made = extrude(&outline.region(), &frame, span, taper, &mut p.cx(&doc)).unwrap();
+        crate::shell_covered_pick::told_whole(&made.body, &made.faces.ends);
+        crate::shell_covered_pick::only_paid_in_full(&made.body, &made.faces.ends);
+    }
+}
+
 /// Leaning out, the corner is used up at the floor and comes back above it.
 #[test]
 fn a_corner_that_begins_above_the_floor_begins_in_a_point() {

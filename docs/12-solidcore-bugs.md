@@ -525,6 +525,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`post-past-a-round-wall-not-deleted`](#post-past-a-round-wall-not-deleted): Delete Face refuses a post over the edge of a disc, or half over a hole, because a neighbour is a cylinder; scx heals it.
 - [`hole-wall-alone-takes-its-floor`](#hole-wall-alone-takes-its-floor): SolidCraft deletes a chamfered blind hole's floor with its wall when only the wall was picked; scx keeps the floor.
 - [`low-step-two-placements`](#low-step-two-placements): both rounds of a low step stand by the top's or by the foot's, by the call used.
+- [`covered-pick-cavity-ends-in-its-plane`](#covered-pick-cavity-ends-in-its-plane): a face asked open that the walls beside it cover stays closed, and the cavity still ends in its plane, so the wall there is thinner than asked; scx gives the shell without that pick.
 
 **Suspected**
 
@@ -4792,6 +4793,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Truth: both are balls that touch the two flats and each other; the sum of the section gives 273.3072 (1.0) and 272.2572 (0.97) with the top's in place, 276.6928 and 275.6428 with the foot's.
 - solidcore (pin d917cbe37f, the application's fixes on, run): both in one call refused; the top's first and then the foot's 273.3072, and at 0.97 the top's round alone refused; `BlendOptions::paired_riser` 276.6928 and 275.6428.
 - scx: the top's stays at every height, for unequal radii and on narrow upper faces. On a lower face too narrow for that the foot's stays, with the notice `StepFootKeptItsPlace`. Evidence: `crates/scx-blend/tests/low_step_pairs.rs`.
+
+### `covered-pick-cavity-ends-in-its-plane`
+
+**A face asked open in a shell that the walls beside it cover completely stays closed, and the cavity ends in its plane all the same, as if it were open: the wall there is as thin as it happens to be (differs on purpose, ruling D200).** The body is called valid.
+
+- Input: a bar of radius 6 along x from 0 to 14 joined to a block x -3 to 7, y -3 to 1, z -3 to 7; shelled 1.5 inward, the block's side at x = 7 asked open, alone or with the bar's ends. And a bar of radius 2.5 along x from 0 to 11 joined to a block x 1 to 12, y -1 to 7, z -1 to 7; shelled 1.5 inward, open at x = 0, x = 11 and z = 7.
+- Truth (the ruling): a face that can't be opened is a closed one, with the whole wall. 1011.745020 and 829.709468, integrals over slices of the bar and the block each moved in; the second body 522.970805, which solidcore gives too without the pick at x = 11.
+- solidcore (pin 6589c047a1, every fix on, run): 1010.061221 and 828.025669, with 0.30 of the bar's skin left beside x = 7 for 1.5; 518.376596, with 1 left behind the block's side at x = 12.
+- scx (PF11994): the very shell without the covered pick, which it names (`PickNotHonoured`). Where that shell can't be built, another pick opens and a wall is proved behind the face, the body with the thin wall, with how thick it is at least (`ThinBehindPick`; ruling D203). A face of which more than the resolution can open is open, as in solidcore.
+- Evidence: crates/scx-offset/tests/shell_covered_pick.rs. Row: PF11994. Seen: pin 6589c047a1.
 
 ### `shaping-a-slender-horn`
 
