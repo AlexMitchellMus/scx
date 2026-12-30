@@ -97,6 +97,7 @@ mod over_seam;
 mod own_crossing;
 mod pairs;
 mod past_rim;
+mod pieces;
 mod pinch;
 mod planar;
 mod plane_lens;
