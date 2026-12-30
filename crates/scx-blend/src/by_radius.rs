@@ -198,6 +198,16 @@ struct Side {
     lean: f64,
 }
 
+/// The ball that touches two faces beside an edge, the same all along it ([`Reader::straight`]).
+struct Ball {
+    /// How far back from the edge it touches them, mm.
+    back: f64,
+    /// How far its centre stands off them, mm.
+    off: f64,
+    /// The forms the two are read as.
+    on: [Surface; 2],
+}
+
 /// What the edges of one request are read with.
 struct Reader<'a> {
     body: &'a Brep,
@@ -785,10 +795,10 @@ impl Reader<'_> {
             Asked::Chamfer(_) => Section::Chord,
             Asked::Width(_) => Section::Circle,
         };
-        let Some(([d, offset], [s, t])) = self.straight(e, [f, g], (&asked.size(), section))?
-        else {
+        let Some(ball) = self.straight(e, [f, g], (&asked.size(), section))? else {
             return Ok(None);
         };
+        let (d, [s, t]) = (ball.back, ball.on);
         let closed = ends(body, e).len() < 2;
         let Some(beside) = Beside::new(curve, interval, &s, &t, closed, self)? else {
             return Ok(None);
@@ -806,7 +816,7 @@ impl Reader<'_> {
         }
         Ok(Some(match asked {
             Asked::Chamfer(_) => d,
-            Asked::Width(_) => offset,
+            Asked::Width(_) => ball.off,
         }))
     }
 
@@ -818,7 +828,7 @@ impl Reader<'_> {
         e: EdgeId,
         [f, g]: [FaceId; 2],
         (size, section): (&Size, Section),
-    ) -> Result<Option<([f64; 2], [Surface; 2])>, InsertError> {
+    ) -> Result<Option<Ball>, InsertError> {
         let body = self.body;
         let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape)
         else {
@@ -880,7 +890,11 @@ impl Reader<'_> {
                 return Ok(None);
             }
         }
-        Ok(Some(([d, at.offsets[0]], [s, t])))
+        Ok(Some(Ball {
+            back: d,
+            off: at.offsets[0],
+            on: [s, t],
+        }))
     }
 
     /// Whether both of `faces` are their own forms.
@@ -1353,10 +1367,35 @@ impl Read {
         }
     }
 
-    /// The edges at a corner asked by a width, built as a radius or as asked.
-    pub(crate) fn widths(&self) -> impl Iterator<Item = EdgeId> + '_ {
-        let width = |(&e, k): (&EdgeId, &Kind)| (*k == Kind::Width).then_some(e);
-        self.kinds.iter().filter_map(width)
+    /// Whether a width at a corner was asked.
+    pub(crate) fn has_widths(&self) -> bool {
+        self.kinds.values().any(|k| *k == Kind::Width)
+    }
+
+    /// The edges at a corner asked by a width, built as a radius or as asked, and that width, mm.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    pub(crate) fn widths(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BTreeMap<EdgeId, f64>, InsertError> {
+        let mut out = BTreeMap::new();
+        for ask in &self.asks {
+            stop.check().map_err(|_| InsertError::Stopped)?;
+            budget.charge(1 + ask.edges.len() as u64)?;
+            for &e in &ask.edges {
+                if self.kinds.get(&e) != Some(&Kind::Width) {
+                    continue;
+                }
+                let own = Asked::of(ask).map(Asked::mm);
+                let read = self.sizes.get(&e).map(|s| s[0]);
+                out.extend(read.or(own).map(|w| (e, w)));
+            }
+        }
+        Ok(out)
     }
 
     /// `made` with each face's ask the index in the asks given, and the debt of the edges read as a

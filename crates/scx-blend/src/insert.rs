@@ -3491,35 +3491,58 @@ fn with_balls(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    as_known(body, asks, cx, |asks, cx| blend_said(body, asks, opts, cx))
+}
+
+/// `blend` of `asks` in the sizes the routes know ([`crate::by_radius`]), the answer in the terms asked.
+fn as_known(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+    blend: impl FnOnce(&[BlendAsk], &mut Cx<'_>) -> Result<Blended, InsertError>,
+) -> Result<Blended, InsertError> {
+    let since = cx.scratch.charged();
     let (read, spent) = by_distance(body, asks, cx)?;
     let Some(read) = read else {
-        return after_spending(spent, cx, |cx| blend_said(body, asks, opts, cx));
+        return after_spending(spent, cx, |cx| blend(asks, cx));
     };
-    after_spending(spent, cx, |cx| blend_said(body, &read.asks, opts, cx))
-        .map_err(|e| read.refused(e))
-        .and_then(|made| widths_held(body, &read, made, cx))
+    let made =
+        after_spending(spent, cx, |cx| blend(&read.asks, cx)).map_err(|e| read.refused(e))?;
+    widths_held(body, &read, made, since, cx)
 }
 
 /// `made` of `read`, in the terms asked, where each round by a width at a corner has that width
-/// ([`crate::width_held`]).
+/// ([`crate::width_held`]), read on what the blend begun at `since` left of the budget. That work is in the
+/// report; where there is none, all of the blend's is noted as in no report.
 ///
 /// # Errors
 ///
 /// [`InsertError::TooLarge`], naming no size, where one has not; a spent budget or a stop.
-fn widths_held(
+pub(crate) fn widths_held(
     body: &Brep,
     read: &crate::by_radius::Read,
-    made: Blended,
+    mut made: Blended,
+    since: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let widths: BTreeSet<EdgeId> = read.widths().collect();
-    if !widths.is_empty() {
+    if read.has_widths() {
+        let spent = cx.scratch.charged().saturating_sub(since);
         let mut budget = cx.budget();
-        let lost =
-            crate::width_held::lost(body, (&read.asks, &widths), &made, &mut budget, cx.stop);
-        cx.scratch.note_charged(budget.used());
-        if let Some(edge) = lost? {
-            return Err(InsertError::too_large(edge, 0.0));
+        budget.record(spent);
+        let lost = read.widths(&mut budget, cx.stop).and_then(|widths| {
+            crate::width_held::lost(body, (&read.asks, &widths), &made, &mut budget, cx.stop)
+        });
+        let work = budget.used().saturating_sub(spent);
+        cx.scratch.note_charged(work);
+        made.done.report.work += work;
+        let refused = match lost {
+            Ok(None) => None,
+            Ok(Some(edge)) => Some(InsertError::too_large(edge, 0.0)),
+            Err(e) => Some(e),
+        };
+        if let Some(e) = refused {
+            cx.scratch.note_unreported(made.done.report.work);
+            return Err(e);
         }
     }
     Ok(read.made(made, cx))
@@ -3643,13 +3666,9 @@ fn step_with_balls(
 ) -> Result<Blended, InsertError> {
     let resolved = opts.ends_resolved(body, asks)?;
     let opts = resolved.as_ref().unwrap_or(opts);
-    let (read, spent) = by_distance(body, asks, cx)?;
-    let Some(read) = read else {
-        return after_spending(spent, cx, |cx| step_checked(body, asks, opts, cx));
-    };
-    after_spending(spent, cx, |cx| step_checked(body, &read.asks, opts, cx))
-        .map_err(|e| read.refused(e))
-        .and_then(|made| widths_held(body, &read, made, cx))
+    as_known(body, asks, cx, |asks, cx| {
+        step_checked(body, asks, opts, cx)
+    })
 }
 
 /// [`step_within`], its feet past a seam's end read.

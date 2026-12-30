@@ -309,3 +309,124 @@ fn a_width_at_a_corner_is_not_cut_off_by_a_wall_beside_a_part_of_it() {
         }
     }
 }
+
+/// The block of 30 by 20 by 10 with a post of 5 by 6 by 5 on its top, 3 from the edge at `x = 0`, all
+/// `scale` times as large, and its top edges in front and on that side.
+fn beside_a_post(scale: f64) -> (Brep, [EdgeId; 2]) {
+    let at = |x: f64, y: f64, z: f64| p(x * scale, y * scale, z * scale);
+    let of = |size: [f64; 3]| size.map(|l| l * scale);
+    let b = with_cx(Proofs::Prove, |cx| {
+        let base = cuboid(at(0., 0., 0.), of([30., 20., 10.]), cx);
+        let post = cuboid(at(3., 8., 10.), of([5., 6., 5.]), cx);
+        boolean(&base, &post, BooleanOp::Union, cx).unwrap().body
+    });
+    let edges = [edge(&b, at(15., 0., 10.)), edge(&b, at(0., 10., 10.))];
+    (b, edges)
+}
+
+/// How far apart the lines round the face made of `e` are at `y`, the outermost two of them.
+fn apart_at(got: &Blended, e: EdgeId, y: f64) -> f64 {
+    let face = got.made.iter().find(|m| m.edge() == e).unwrap().face();
+    let mut cut = Vec::new();
+    for u in got.done.body.face(face).unwrap().uses() {
+        let edge = u.edge();
+        let (a, b) = (edge.start().point(), edge.end().point());
+        if (a.y - y) * (b.y - y) < 0. {
+            let EdgeShape::Curve { curve, .. } = edge.shape() else {
+                panic!("no curve");
+            };
+            assert!(matches!(curve, scx_curve::Curve::Line(_)), "{curve:?}");
+            cut.push(a + (b - a) * ((y - a.y) / (b.y - a.y)));
+        }
+    }
+    let far = |a: &Point3| cut.iter().map(|b| (*a - *b).length()).fold(0., f64::max);
+    cut.iter().map(far).fold(0., f64::max)
+}
+
+/// The width is read off the body, halfway along the post: the foot of the ball is 2.9 from the edge and
+/// clear of it, 1e-6 behind its wall, where the round still has its width within the resolution, and then
+/// further behind it, where the wall takes the foot's place, by less than an angle shows.
+#[test]
+fn a_width_at_a_corner_has_that_width_beside_a_post() {
+    let past = |x: f64| 3. + x;
+    for scale in [0.1, 1., 1000.] {
+        let (b, edges) = beside_a_post(scale);
+        for proofs in MODES {
+            for (r, fits) in [
+                (2.9, true),
+                (past(1e-6 / scale), true),
+                (past(3e-5 / scale), false),
+                (3.00025, false),
+                (3.0004, false),
+            ] {
+                let w = r * scale * SQRT_2;
+                let opts = BlendOptions::default();
+                let asks = [ask(&edges, Size::ChordWidth(mm(w)))];
+                let what = format!("{r} times {scale}, {proofs:?}");
+                match with_cx(proofs, |cx| blend_with(&b, &asks, &opts, cx)) {
+                    Ok(got) if fits => {
+                        let is = apart_at(&got, edges[1], 11. * scale);
+                        assert!((is - w).abs() <= 1e-5, "{what}: {is} for {w}");
+                    }
+                    Err(InsertError::TooLarge { edge, .. }) if !fits => {
+                        assert_eq!(edge, edges[1], "{what}");
+                    }
+                    other => panic!("{what}: {:?}", other.map(|m| vol(&m.done.body))),
+                }
+            }
+        }
+    }
+}
+
+/// The look for the width is part of the blend's one budget and of its report, once. What builds is told
+/// at what it took, never more than was granted. Where the width is not there the refusal needs every unit
+/// it takes, one less runs out, and all of them are said to be in no report.
+#[test]
+fn a_width_at_a_corner_is_looked_for_on_what_the_blend_left() {
+    let (b, edges) = beside_a_post(1.);
+    let run = |r: f64, proofs: Proofs, grant: u64| {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let settings = Settings::new().with_proofs(proofs).with_budget(grant);
+        let mut scratch = Scratch::new();
+        let asks = [ask(&edges, Size::ChordWidth(mm(r * SQRT_2)))];
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = blend_with(&b, &asks, &BlendOptions::default(), &mut cx);
+        (got, scratch.charged(), scratch.unreported())
+    };
+    for proofs in MODES {
+        let (got, charged, _) = run(2.9, proofs, u64::MAX);
+        let work = got.unwrap().done.report.work;
+        assert_eq!(work, charged, "{proofs:?}");
+        // (a route may ask for more room than it takes, so the first grant that builds is not told here)
+        let mut built = 0;
+        for grant in (work / 2..8 * work).step_by(7) {
+            match run(2.9, proofs, grant) {
+                (Ok(got), charged, _) => {
+                    built += 1;
+                    let work = got.done.report.work;
+                    assert!(
+                        work == charged && work <= grant,
+                        "{work}, {charged} of {grant}"
+                    );
+                }
+                (Err(InsertError::Exhausted(_)), ..) => assert_eq!(built, 0, "{grant}"),
+                (other, ..) => panic!("{grant}: {:?}", other.map(|m| vol(&m.done.body))),
+            }
+        }
+        assert!(built > 0, "{proofs:?}");
+        let (got, all, unreported) = run(3.0004, proofs, u64::MAX);
+        assert!(
+            matches!(got, Err(InsertError::TooLarge { .. })),
+            "{proofs:?}"
+        );
+        assert_eq!(unreported, all, "{proofs:?}");
+        let got = run(3.0004, proofs, all).0;
+        assert!(
+            matches!(got, Err(InsertError::TooLarge { .. })),
+            "{proofs:?}"
+        );
+        let (got, charged, unreported) = run(3.0004, proofs, all - 1);
+        assert!(matches!(got, Err(InsertError::Exhausted(_))), "{proofs:?}");
+        assert_eq!(unreported, charged, "{proofs:?}");
+    }
+}
