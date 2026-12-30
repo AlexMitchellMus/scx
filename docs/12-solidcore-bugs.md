@@ -20,6 +20,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`ring-pin-chamfer-beside-where-the-seams-cross`](#ring-pin-chamfer-beside-where-the-seams-cross): the chamfer between a pin and a ring comes out too narrow, 12.8 mm3 short, where the ring's two seams cross just beside it.
 - [`wavy-tube-end-capped-far-too-high`](#wavy-tube-end-capped-far-too-high): a tube's end cut a little out of level, capped smoothly to its wall, gets a cap up to four times as high as the level end's.
 - [`cap-with-a-corner-between-walls-held-smooth`](#cap-with-a-corner-between-walls-held-smooth): a prism's end whose outline has a corner, capped smoothly to its walls, is refused, or bulges.
 - [`tilted-lens-opening-bulges`](#tilted-lens-opening-bulges): an opening between two arcs tilted out of one plane is filled by a sheet that bulges above both.
@@ -10832,6 +10833,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (58b1877ee3, every fix on, run): refuses, `TooLarge` with `RailLeavesFace`, or `NoRoom` and `BandsOverlap` in one call. At 5 and 7 it builds and is right.
 - scx (PF10873): builds, in either order and in one call.
 - Evidence: crates/scx-blend/tests/feet_that_overlap.rs, crates/scx-lab/cases/two_bosses_on_plate.points (`over_first_foot`).
+
+### `ring-pin-chamfer-beside-where-the-seams-cross`
+
+**The edge between a pin and the outer side of a ring, chamfered: with the point where the ring's two seams cross just inside the chamfer's rail, the body is 12.8 mm3 too small, and the check passes it.**
+
+- Input: a ring 20 and 6 about z, joined with a pin of radius 4 along x from the ring's axis out to 34; their edge on the outer side chamfered 1.5. The ring's seam circle round the tube stands 12 degrees off the pin.
+- Truth: turning the ring about its own axis changes no solid, so every turn has one volume. solidcore's own at 0, 5, -5, 8, 13, 20, 90 and 180 degrees is 15378.121627.
+- solidcore (pin 42939542c5, every fix on, run): 15365.326819 at 12 degrees, 7 faces, valid at its check's level `All`. At 9, 10 and 11 degrees it refuses (`NoRoomBecause`), and the round of 1.5 at 9 and 10 (`TooLarge`), though both fit.
+- scx (PF12387): 15377.090230 at every turn. The steady difference of 1.03 is the chamfer's law on an edge whose wedge varies (bug:chamfer-wedge-at-link-middle), not this fault.
+- Row: PF12387. Evidence: scx-blend `tests/ring_seams_in_band.rs`, `a_chamfer_goes_on_over_the_point_where_the_rings_seams_cross`.
 
 ### `wavy-tube-end-capped-far-too-high`
 
