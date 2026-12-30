@@ -49,8 +49,8 @@ use crate::skeleton::{Faults, Loop, boolean, get, reference, refs, wrong};
 use crate::solids;
 use crate::tessellated::Reads;
 use crate::{
-    FacePlan, GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole, SolidOrSheet,
-    StepError,
+    FacePlan, GapKind, ImportWarning, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole,
+    SolidOrSheet, StepError,
 };
 
 mod curveless;
@@ -377,6 +377,15 @@ fn exploded(body: &ImportedBody, mut keep: impl FnMut(&FacePlan) -> bool) -> Imp
             .map(|(s, f)| alone_in(s, f))
             .collect(),
     )
+}
+
+/// Whether `faces`, all that one body lists, have few enough uses to be walked one by one
+/// ([`uses`]): a body with more is refused before any work.
+pub(crate) fn few_enough_uses<'a>(
+    ex: &Exchange,
+    faces: impl IntoIterator<Item = &'a FacePlan>,
+) -> bool {
+    uses::bounded(ex, 0, faces).is_ok()
 }
 
 /// The faces of `body` as its shells list them.
@@ -1331,6 +1340,14 @@ fn import_on(
         ..
     } = read_with(ex, opts, None, used)?;
     let mut raised = Vec::new();
+    let said = read.report.warnings.iter();
+    let apart: BTreeSet<u64> = said
+        .filter_map(|w| match w {
+            ImportWarning::ClosedShellsApart { model, .. } => Some(*model),
+            _ => None,
+        })
+        .collect();
+    let mut shells_left_out = Vec::new();
     let mut all = |bodies: &[ImportedBody]| {
         let (mut built, mut unbuilt) = (Vec::new(), Vec::new());
         let mut collect = |body: &ImportedBody, made: Result<Built>| match made {
@@ -1338,10 +1355,17 @@ fn import_on(
                 raised.extend(b.raised.iter().copied());
                 built.push(b);
             }
-            Err(why) => unbuilt.push(Unbuilt {
-                entity: body.entity,
-                why,
-            }),
+            Err(why) => {
+                let model = body.entity;
+                if apart.contains(&model) && !matches!(why, BuildError::Cancelled) {
+                    let left_out = |s: &ShellPlan| ImportWarning::ShellLeftOut {
+                        model,
+                        shell: s.entity,
+                    };
+                    shells_left_out.extend(body.shells.iter().map(left_out));
+                }
+                unbuilt.push(Unbuilt { entity: model, why });
+            }
         };
         let build_one = |body: &ImportedBody, ctx: &mut Cx<'_>| {
             if ctx.stop.is_set() {
@@ -1402,6 +1426,7 @@ fn import_on(
     read.report.raised = raised;
     let (curves, left_out) = crate::curves::make(ex, &read.curves, cx);
     read.report.warnings.extend(left_out);
+    read.report.warnings.extend(shells_left_out);
     Ok(Import {
         read,
         presentation,
