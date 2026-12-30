@@ -1070,13 +1070,46 @@ fn march_piece(
         },
         _ => pair,
     };
+    // row PF11737: past an open end the spine may cross the seam as well. From there on it is the
+    // curve the face rolled onto meets the kept one in, and no section starts on the face rolled off
+    // Its sections are measured from there: that it stands on both walls is read at every span. A
+    // crossing past the end of a net of the run's is none of its walls' curve, and is passed over
+    // ([`super::past_seam`]); any other that is not followed refuses the piece
+    let mut followed_past = [false; 2];
+    let (pair, spine) = match (at.to, edge_t.get(at.end), pick(&pair, swap).leads().last()) {
+        (Toward::End, Some(&t_v), Some(lead))
+            if held_from_spine
+                && at.beyond.is_none()
+                && seam_edge.is_some()
+                && !splits_one(body, *pick(&run.faces(), swap), at.onto, budget, stop)? =>
+        {
+            let supports = [pick(&pair, swap), pick(&pair, keep)];
+            let feet = [*pick(&seeds, swap), *pick(&seeds, keep)];
+            let past = (at.end, t_v, limit);
+            let faces = run.faces();
+            let crossed = super::past_seam::over(
+                body, &e, &spine, past, lead, faces, supports, feet, tol, budget, stop,
+            )?;
+            match crossed {
+                Some((spine, cross)) => {
+                    followed_past = [at.end == 0, at.end == 1];
+                    (led_until(pair, swap, at.end, cross), spine)
+                }
+                None => (pair, spine),
+            }
+        }
+        _ => (pair, spine),
+    };
     let blend = Blend::new(pair, spine, size.clone(), own.section())
         .map_err(|cause| TraceError::Blend { cause })?
         .narrowing_as(own);
     let ring = e.is_closed(body)?;
     let tracer = Tracer {
         held: Arc::default(),
-        sides: super::Sides::default(),
+        sides: super::Sides {
+            followed: followed_past,
+            ..super::Sides::default()
+        },
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
         edge: e,
@@ -2139,6 +2172,75 @@ pub(super) fn at_seam_vertex(
     }
 }
 
+/// Whether faces `f` and `g` are two parts of one surface: at the edge between them the wall goes on
+/// unchanged, and the spine keeps the edge's own exact curve (row PF11737).
+///
+/// # Errors
+///
+/// A spent budget or a stop, before two nets are compared point by point and before the body's size is
+/// read, off its edges and vertices.
+fn splits_one(
+    body: &Brep,
+    f: FaceId,
+    g: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    use scx_surface::Surface;
+    stop.check().map_err(|_| TraceError::Stopped)?;
+    budget.charge(1)?;
+    if f == g {
+        return Ok(true);
+    }
+    let of = |f| body.face(f).map(scx_brep::Face::surface);
+    let (Some(a), Some(b)) = (of(f), of(g)) else {
+        return Ok(false);
+    };
+    let nets = match (a, b) {
+        (Surface::Nurbs(a), Surface::Nurbs(b)) => Some([a, b]),
+        // a definition may hold a base of any depth: its exact net tells the surface as well
+        (Surface::Procedural(a), Surface::Procedural(b)) => Some([a.shared_net(), b.shared_net()]),
+        _ => None,
+    };
+    if let Some([a, b]) = nets {
+        if Arc::ptr_eq(a, b) {
+            return Ok(true);
+        }
+        let points = a.points().points().len().min(b.points().points().len());
+        budget.charge(points as u64)?;
+        return Ok(a == b);
+    }
+    Ok(a == b
+        || crate::past_opening::one_quadric(body, f, g, || {
+            stop.check().map_err(|_| TraceError::Stopped)?;
+            // three points an edge and one a vertex, each face's box left unread
+            budget.charge(3 * body.edges().len() as u64 + body.vertices().len() as u64)?;
+            Ok::<_, TraceError>(Some(body.span()))
+        })?)
+}
+
+/// `pair` with the leads of support `swap` ended at the spine parameter `cross` toward the run's
+/// `end`: past it the spine's point lies on that support itself (row PF11737).
+fn led_until(pair: [Support; 2], swap: usize, end: usize, cross: f64) -> [Support; 2] {
+    let leads = (pick(&pair, swap).leads().iter().cloned())
+        .map(|lead| {
+            let [lo, hi] = lead.on;
+            let on = if end == 1 {
+                [lo, Some(hi.map_or(cross, |hi| hi.min(cross)))]
+            } else {
+                [Some(lo.map_or(cross, |lo| lo.max(cross))), hi]
+            };
+            scx_surface::blend::RolledOff { on, ..lead }
+        })
+        .collect();
+    let [s0, s1] = pair;
+    if swap == 0 {
+        [s0.led_only_by(leads), s1]
+    } else {
+        [s0, s1.led_only_by(leads)]
+    }
+}
+
 fn pick<T>(pair: &[T; 2], j: usize) -> &T {
     let [a, b] = pair;
     if j == 0 { a } else { b }
@@ -2318,5 +2420,70 @@ mod tests {
         let back = |t: f64| -(t - 1.0) * (t - 2.0);
         assert_eq!(first_exit(back, [0.0, 4.0], 1e-9), Some(EndPlane::Short));
         assert_eq!(first_exit(|_| f64::NAN, [0.0, 4.0], 1e-9), None);
+    }
+}
+
+#[cfg(test)]
+mod one_wall_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made;
+
+    use super::*;
+
+    /// Two blocks apart whose tops are one plane, about different points: told so by the body's size, which
+    /// is paid for off its edges and vertices. A top and a side are told apart before it is asked.
+    #[test]
+    fn the_size_two_quadrics_are_one_by_is_paid_for() {
+        let doc = Document::default();
+        let block = |x: f64| {
+            let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let size = [Length::from_mm(5.0); 3];
+            made::block(&at, size, &doc).unwrap().body
+        };
+        let mut cx = PlainCx::new();
+        let both = boolean(
+            &block(0.0),
+            &block(20.0),
+            BooleanOp::Union,
+            &mut cx.cx(&doc),
+        );
+        let body = both.unwrap().body;
+        let facing = |n: Vec3| {
+            let on = move |f: &scx_brep::Face<'_>| match f.surface() {
+                scx_surface::Surface::Plane(p) => p.frame().z().as_vec().dot(n).abs() > 0.9,
+                _ => false,
+            };
+            body.faces()
+                .filter(on)
+                .map(scx_brep::Face::id)
+                .collect::<Vec<_>>()
+        };
+        let top = body.bounding_box().unwrap().max().z;
+        let mut tops = facing(Vec3::Z);
+        tops.retain(|&f| {
+            (body.face(f).unwrap().bounding_box().unwrap().min().z - top).abs() < 1e-3
+        });
+        let [f, g] = tops[..] else {
+            panic!("{} tops", tops.len());
+        };
+        let ask = |g: FaceId, grant: u64| {
+            let mut budget = Budget::new(grant);
+            let got = splits_one(&body, f, g, &mut budget, &Stop::new());
+            (got, budget.used())
+        };
+        let size = 3 * body.edges().len() as u64 + body.vertices().len() as u64;
+        let (got, work) = ask(g, u64::MAX);
+        assert!(got.unwrap());
+        assert_eq!(work, 1 + size);
+        assert!(matches!(ask(g, size).0, Err(TraceError::Exhausted(_))));
+        let (got, work) = ask(facing(Vec3::X)[0], u64::MAX);
+        assert!(!got.unwrap());
+        assert_eq!(work, 1);
     }
 }

@@ -16,7 +16,7 @@ use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::{Circle, Curve, Ellipse, Hyperbola};
+use crate::{Circle, Curve, Ellipse, Hyperbola, Parabola};
 
 /// The signed distance of a circle or an ellipse from the plane through `o` with unit
 /// normal `n`, as `d(s) = c + p cos s + q sin s`: `(c, p, q)`; `None` for other kinds.
@@ -42,16 +42,45 @@ pub fn conic_terms(curve: &Curve, o: Point3, n: Vec3) -> Option<(f64, f64, f64)>
     ))
 }
 
+/// `x`, where it is a number and has not overflowed.
+fn finite(x: f64) -> Option<f64> {
+    x.is_finite().then_some(x)
+}
+
+/// What a parabola's distance along `n` takes of its parameter's square and of the parameter.
+fn lin_terms(c: &Parabola, n: Vec3) -> (f64, f64) {
+    let (f, frame) = (c.focal().mm(), c.frame());
+    (
+        f * frame.x().as_vec().dot(n),
+        2.0 * f * c.sense().sign() * frame.y().as_vec().dot(n),
+    )
+}
+
 /// The range of the signed distance of `curve` over `t` from the plane through `o` with
-/// normal `n` (times `n`'s length, where that is not 1): exact for a line, a circle and an
-/// ellipse, `None` for other kinds and where a term overflows. The work is the same for every
+/// normal `n` (times `n`'s length, where that is not 1): exact for a line, a circle, an
+/// ellipse and a parabola, `None` for other kinds and where a term overflows. The work is the same for every
 /// `t`, however long or far from zero.
 #[must_use]
 pub fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<(f64, f64)> {
-    let lin = |p: Point3| (p - o).dot(n);
+    // each value is asked before it is compared: a comparison loses one that is not a number
+    let lin = |p: Point3| finite((p - o).dot(n));
     if let Curve::Line(_) = curve {
-        let (a, b) = (lin(curve.point(t.min())), lin(curve.point(t.max())));
+        let (a, b) = (lin(curve.point(t.min()))?, lin(curve.point(t.max()))?);
         return Some((a.min(b), a.max(b)));
+    }
+    if let Curve::Parabola(c) = curve {
+        // `d(t) = c + a t^2 + b t`, whose rate `2 a t + b` changes sign where it turns
+        let (a, b) = lin_terms(c, n);
+        let (d0, d1) = (lin(curve.point(t.min()))?, lin(curve.point(t.max()))?);
+        let (mut lo, mut hi) = (d0.min(d1), d0.max(d1));
+        let rate = |t: f64| finite(2.0 * a * t + b);
+        let (r0, r1) = (rate(t.min())?, rate(t.max())?);
+        if finite(2.0 * a).is_some() && (r0 < 0.0) != (r1 < 0.0) {
+            let turn = finite(-b / (2.0 * a))?.clamp(t.min(), t.max());
+            let d = lin(curve.point(turn))?;
+            (lo, hi) = (lo.min(d), hi.max(d));
+        }
+        return Some((lo, hi));
     }
     let (c, p, q) = conic_terms(curve, o, n)?;
     if !(c.is_finite() && p.is_finite() && q.is_finite()) {
@@ -60,8 +89,9 @@ pub fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<
     // `d(s) = c + a cos(s - s0)`, with `a = hypot(p, q)` and `s0 = atan2(q, p)`.
     let a = fmath::hypot(p, q);
     let width = t.max() - t.min();
+    let (least, most) = (finite(c - a)?, finite(c + a)?);
     if width >= TAU {
-        return Some((c - a, c + a));
+        return Some((least, most));
     }
     // The phase `s - s0` at the start, from the start's own sine and cosine, which are reduced
     // exactly at any magnitude. Counting `s0 + k pi` up to the start would lose the phase, and
@@ -69,10 +99,13 @@ pub fn distance_range(curve: &Curve, t: Extent1d, o: Point3, n: Vec3) -> Option<
     // reaches no turning point but these four; one missed by rounding is within it of an end.
     let (sin0, cos0) = fmath::sin_cos(t.min());
     let (sin1, cos1) = fmath::sin_cos(t.max());
-    let (d0, d1) = (c + p * cos0 + q * sin0, c + p * cos1 + q * sin1);
+    let (d0, d1) = (
+        finite(c + p * cos0 + q * sin0)?,
+        finite(c + p * cos1 + q * sin1)?,
+    );
     let (mut lo, mut hi) = (d0.min(d1), d0.max(d1));
-    let phase = fmath::atan2(p * sin0 - q * cos0, p * cos0 + q * sin0);
-    for (at, v) in [(0.0, c + a), (PI, c - a), (TAU, c + a), (3.0 * PI, c - a)] {
+    let phase = finite(fmath::atan2(p * sin0 - q * cos0, p * cos0 + q * sin0))?;
+    for (at, v) in [(0.0, most), (PI, least), (TAU, most), (3.0 * PI, least)] {
         if phase <= at && at <= phase + width {
             lo = lo.min(v);
             hi = hi.max(v);
@@ -724,7 +757,7 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
 
     use super::{arc_apart, conic_range, distance_range, one_circle, one_hyperbola, same_circle};
-    use crate::{Circle, Curve, Hyperbola};
+    use crate::{Circle, Curve, Hyperbola, Parabola};
 
     fn circle(c: Point3, r: f64, z: Vec3) -> Circle {
         let frame = Frame::new(c, z, Vec3::X).unwrap();
@@ -782,6 +815,59 @@ mod tests {
         )
         .unwrap();
         assert!(far.holds.hi - far.holds.lo > 21.0);
+    }
+
+    /// A parabola's range is its ends' and its turning point's, where that is on the piece.
+    #[test]
+    fn a_parabolas_range_holds_its_piece_and_no_more() {
+        let at = Frame::new(Point3::new(3.0, -4.0, 7.0), Vec3::Z, Vec3::X).unwrap();
+        let from = Point3::new(1.0, 1.0, 2.0);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let c = Parabola::new(at, Length::from_mm(0.7), sense).unwrap();
+            let c = Curve::Parabola(c);
+            for n in [Vec3::new(0.36, 0.48, 0.8), Vec3::Y, Vec3::X, -Vec3::X] {
+                for (a, b) in [(-2.0, 3.0), (0.5, 2.0), (-3.0, -0.2), (-0.4, 0.1)] {
+                    let (lo, hi) = distance_range(&c, arc(a, b), from, n).unwrap();
+                    let read = (0..=100_000)
+                        .map(|i| (c.point(a + (b - a) * f64::from(i) / 100_000.0) - from).dot(n));
+                    let (l, h) = read.fold((f64::MAX, f64::MIN), |r, d| (r.0.min(d), r.1.max(d)));
+                    assert!(lo <= l + 1e-12 && h <= hi + 1e-12, "{n:?} {a} {b}");
+                    assert!(l - lo < 1e-8 && hi - h < 1e-8, "{n:?} {a} {b}");
+                }
+            }
+        }
+    }
+
+    /// t2's 1394Q: `d(t) = k (t^2 - t / 2)` is least at `t = 1/4`, `-k / 16`. At 1e308 twice `k` is no
+    /// double, and the range was read as nothing but zero: there is none.
+    #[test]
+    fn a_range_whose_terms_overflow_is_none() {
+        let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let c = Parabola::new(at, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let c = Curve::Parabola(c);
+        let read = |k: f64| {
+            distance_range(
+                &c,
+                arc(0.0, 0.5),
+                Point3::ORIGIN,
+                Vec3::new(k, -k / 4.0, 0.0),
+            )
+        };
+        for k in [1.0, 1e307] {
+            let (lo, hi) = read(k).unwrap();
+            assert!(
+                (lo + k / 16.0).abs() <= 1e-15 * k && hi.abs() <= 1e-15 * k,
+                "{k}"
+            );
+        }
+        assert_eq!(read(1e308), None);
+        // a term that is not a number is not passed over for the other end's
+        let line = Curve::Line(crate::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let n = Vec3::new(1e308, 0.0, 0.0);
+        assert_eq!(
+            distance_range(&line, arc(0.0, 10.0), Point3::ORIGIN, n),
+            None
+        );
     }
 
     /// A range that is returned holds the arc, whatever its radius. At 1e155 (t2's 1290F)

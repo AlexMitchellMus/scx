@@ -209,6 +209,7 @@ mod past_ends;
 mod past_first;
 mod past_opening;
 mod past_part;
+mod past_seam_end;
 mod past_voids;
 mod patched_corners;
 mod pieces;
