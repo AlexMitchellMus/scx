@@ -644,17 +644,36 @@ fn a_crossing_beside_a_joint_counts_from_the_resolution_on() {
         LoopCrossing::Crosses { segments, .. } => Some(segments),
         other => panic!("{other:?}"),
     };
-    for (e, named) in [(0.003, false), (0.004, true), (0.02, true)] {
+    // a square whose right side dips below the bottom and is back on it 1.7e-5 before the joint,
+    // up to 6e-5 below; all of the bottom's stretch lies within 0.85e-5 of one of its ends
+    let dips = vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::cubic(
+            p(10.0, 0.0),
+            p(10.006541277357988, -0.02),
+            p(8.0, 5.0),
+            p(10.0, 10.0),
+        ),
+        Segment::line(p(10.0, 10.0), p(0.0, 10.0)),
+        Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+    ];
+    let loops = [
+        (tip(0.003), false),
+        (tip(0.004), true),
+        (tip(0.02), true),
+        (dips, true),
+    ];
+    for (drawn_first, named) in loops {
         for t in [0.0, 0.6131, 2.0] {
             for start in 0..4 {
                 for over in [false, true] {
-                    let mut drawn = turned(&tip(e), t);
+                    let mut drawn = turned(&drawn_first, t);
                     drawn.rotate_left(start);
                     if over {
                         drawn.reverse();
                         drawn = drawn.iter().map(Segment::reversed).collect();
                     }
-                    let what = format!("{e} {t} {start} {over}");
+                    let what = format!("{drawn_first:?} {t} {start} {over}");
                     let two = found(&drawn);
                     assert!(two.is_some(), "{what}");
                     assert_eq!(wider(&drawn), two.filter(|_| named), "{what}");
@@ -672,4 +691,63 @@ fn a_crossing_beside_a_joint_counts_from_the_resolution_on() {
     let thin_first = [both[2], both[0], both[1]];
     assert_eq!(found(&thin_first), Some([0, 1]));
     assert_eq!(wider(&thin_first), Some([1, 2]));
+}
+
+/// The answer turns on the width of the strip, not on how near the joint the two cross nor on the
+/// side the loop starts with: a square whose right side leaves (10, 0) below the bottom by the
+/// depth of its second pole `y` and is back on it `far` before the corner. The pole's x follows
+/// from the root `t` of the cubic's height, `3 y (1 - t)^2 + 15 t (1 - t) + 10 t^2 = 0`. The strip
+/// is 0.6e-6, 3.7e-6, 1.5e-5, 6e-5 and 2.4e-4 deep.
+#[test]
+fn a_crossing_as_near_a_joint_as_the_resolution_counts_by_its_strip() {
+    let res = Resolution::new(Length::from_mm(RES)).unwrap();
+    for (y, named) in [
+        (-0.002, false),
+        (-0.005, false),
+        (-0.01, true),
+        (-0.02, true),
+        (-0.04, true),
+    ] {
+        for far in [
+            1e-3, 1e-4, 2.3e-5, 1.7e-5, 1.2e-5, 1.05e-5, 1e-5, 0.95e-5, 0.9e-5, 0.7e-5, 0.5e-5,
+        ] {
+            let height =
+                |t: f64| 3.0 * y * (1.0 - t) * (1.0 - t) + 15.0 * t * (1.0 - t) + 10.0 * t * t;
+            let (mut lo, mut hi) = (0.0, 0.3);
+            for _ in 0..100 {
+                let mid = 0.5 * (lo + hi);
+                if height(mid) < 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let (t, u) = (lo, 1.0 - lo);
+            let rest = 10.0 * u * u * u + 24.0 * t * t * u + 10.0 * t * t * t;
+            let x = (10.0 - far - rest) / (3.0 * t * u * u);
+            let square = [
+                Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+                Segment::cubic(p(10.0, 0.0), p(x, y), p(8.0, 5.0), p(10.0, 10.0)),
+                Segment::line(p(10.0, 10.0), p(0.0, 10.0)),
+                Segment::line(p(0.0, 10.0), p(0.0, 0.0)),
+            ];
+            for start in 0..4 {
+                for over in [false, true] {
+                    let mut drawn = square.to_vec();
+                    drawn.rotate_left(start);
+                    if over {
+                        drawn.reverse();
+                        drawn = drawn.iter().map(Segment::reversed).collect();
+                    }
+                    let got =
+                        loop_crossing_wider(&drawn, res, &mut Budget::unlimited(), &Stop::new());
+                    let crosses = matches!(got.unwrap(), LoopCrossing::Crosses { .. });
+                    assert_eq!(
+                        crosses, named,
+                        "y {y}, far {far}, from {start}, over {over}"
+                    );
+                }
+            }
+        }
+    }
 }

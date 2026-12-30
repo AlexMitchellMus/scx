@@ -104,9 +104,10 @@ pub fn loop_crossing(
 
 /// [`loop_crossing`], passing over a crossing beside a joint where the strip between the two
 /// segments is no wider than the resolution: to the resolution that is the joint, as a
-/// [`Region`](crate::Region) reads it. The strip is measured at sixteenths of the way, so one a
-/// hair wider may be passed over too; one that is named has a point of one segment further than
-/// the resolution from all of the other.
+/// [`Region`](crate::Region) reads it. The width alone decides, however near the joint the two
+/// cross. Each side of the strip is measured against the other at
+/// sixteenths of its way, so one a hair wider may be passed over too; one that is named has a point
+/// of one side further than the resolution from all of the other.
 ///
 /// # Errors
 ///
@@ -120,30 +121,66 @@ pub fn loop_crossing_wider(
     search(segments, res, true, budget, stop)
 }
 
+/// How many points of each side of a strip [`thin`] asks: at the sixteenths between its ends.
+const ASKED: u32 = 15;
+
 /// Whether the segments `p` and `q` of the loop `segments`, which cross at `at`, stay within the
-/// `zone` of each other from there to a joint they share: each point asked of `p` between the two
-/// lies that near `q`. For one segment against itself, whether its own loop reaches no further.
-/// `false` for two that share no joint.
-fn thin(segments: &[Segment], [p, q]: [usize; 2], at: Point2, zone: f64) -> bool {
+/// `zone` of each other from there to a joint they share: each point asked of either between the
+/// two lies that near the other's stretch between the two. Both are asked, for a short straight
+/// side lies all of it near the ends of one that bows far from it. For one segment against itself,
+/// whether its own loop reaches no further. `false` for two that share no joint.
+///
+/// # Errors
+///
+/// By `budget` or `stop`: a unit is charged for each point before one side of a strip is asked.
+fn thin(
+    segments: &[Segment],
+    [p, q]: [usize; 2],
+    at: Point2,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CrossError> {
     let (Some(a), Some(b)) = (segments.get(p), segments.get(q)) else {
-        return false;
+        return Ok(false);
     };
     if p == q {
-        return matches!(a, Segment::Cubic { .. }) && !crosses_itself(a, zone);
+        return Ok(matches!(a, Segment::Cubic { .. }) && !crosses_itself(a, zone));
     }
+    // the stretch of `s` between its joint, at its start or its end, and the crossing
+    let stretch = |s: &Segment, start: bool| {
+        let there = s.closest_param(at)?;
+        if start {
+            s.part(0.0, there)
+        } else {
+            s.part(there, 1.0)
+        }
+    };
     let n = segments.len();
-    let joints = [((q + 1) % n == p, 0.0), ((p + 1) % n == q, 1.0)];
-    let Some(there) = a.closest_param(at) else {
-        return false;
-    };
-    let near = |s: f64| {
-        let on = a.point_at(s);
-        b.closest_param(on)
-            .is_some_and(|t| on.distance(b.point_at(t)) <= zone)
-    };
-    joints.iter().any(|&(shared, joint)| {
-        shared && (1..16).all(|k| near(joint + (there - joint) * f64::from(k) / 16.0))
-    })
+    // where a joint is shared, whether it is the start of `a`; the other then ends there
+    for (shared, start) in [((q + 1) % n == p, true), ((p + 1) % n == q, false)] {
+        if !shared {
+            continue;
+        }
+        let (Some(a), Some(b)) = (stretch(a, start), stretch(b, !start)) else {
+            continue;
+        };
+        let mut near = true;
+        for (one, other) in [(a, b), (b, a)] {
+            budget.charge(u64::from(ASKED))?;
+            stop.check()?;
+            near = near
+                && (1..=ASKED).all(|k| {
+                    let on = one.point_at(f64::from(k) / f64::from(ASKED + 1));
+                    let foot = other.closest_param(on);
+                    foot.is_some_and(|t| on.distance(other.point_at(t)) <= zone)
+                });
+        }
+        if near {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// [`loop_crossing`], or with `wider` [`loop_crossing_wider`].
@@ -273,9 +310,16 @@ fn search(
             b,
             joints: [(i + 1) % n == j, (j + 1) % n == i],
             alone: p == q,
-            zone,
+            clear: if wider {
+                // any crossing the numbers part from the joint: the strip's width decides
+                a.track.unsure + b.track.unsure
+            } else {
+                zone
+            },
         };
-        let passed = |at: Point2| wider && thin(of_loop, segments, at, zone);
+        let passed = |at: Point2, budget: &mut Budget| {
+            Ok(wider && thin(of_loop, segments, at, zone, budget, stop)?)
+        };
         match pair.cross(res, passed, budget, stop)? {
             Pair::Apart => {}
             Pair::Undecided => {
@@ -683,7 +727,8 @@ struct Tracks<'a> {
     joints: [bool; 2],
     /// Whether they are parts of one segment, whose ranges must not come to share a point.
     alone: bool,
-    zone: f64,
+    /// A meet this near a joint the two share is the joint.
+    clear: f64,
 }
 
 impl Tracks<'_> {
@@ -691,7 +736,7 @@ impl Tracks<'_> {
     fn cross(
         &self,
         res: Resolution,
-        passed: impl Fn(Point2) -> bool,
+        passed: impl Fn(Point2, &mut Budget) -> Result<bool, CrossError>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Pair, CrossError> {
@@ -717,16 +762,16 @@ impl Tracks<'_> {
         }
         let mut place = None;
         for m in &meets {
-            // At a segment's own end it touches; within the resolution of their joint two
-            // segments share a point by right.
+            // At a segment's own end it touches; as near their joint as `clear` two segments
+            // share a point by right.
             let inside = |[lo, hi]: [f64; 2], t: &Track| lo > 0.0 && hi < t.len();
             let touches = m.exact && !m.crosses();
             let ends = self.ends();
             if touches
                 || !inside(m.a, self.a.track)
                 || !inside(m.b, self.b.track)
-                || ends.iter().any(|joint| m.at.distance(*joint) <= self.zone)
-                || passed(m.at)
+                || ends.iter().any(|joint| m.at.distance(*joint) <= self.clear)
+                || passed(m.at, budget)?
             {
                 continue;
             }
@@ -752,8 +797,8 @@ impl Tracks<'_> {
             .collect()
     }
 
-    /// Whether the two are proved to have a point in common about the meet `m`, further than the
-    /// resolution from their `joints`, wherever they run within what they are unsure.
+    /// Whether the two are proved to have a point in common about the meet `m`, further than
+    /// `clear` from their `joints`, wherever they run within what they are unsure.
     fn proved(
         &self,
         m: &Meet,
@@ -765,11 +810,11 @@ impl Tracks<'_> {
         let unsure = self.a.track.unsure + self.b.track.unsure;
         let [ab, ba] = self.joints;
         // The joint's share of the way from it to the meet that the rectangle leaves out: half,
-        // where the strip between the sides is widest, or halfway to the resolution's circle.
+        // where the strip between the sides is widest, or halfway to the circle of `clear`.
         let off = |joint: bool, at: Option<IP>| {
             let far = at.map_or(f64::INFINITY, |p| m.at.distance(middle(p).to_point()));
             if joint {
-                0.5 + 0.5 * (self.zone / far).min(1.0)
+                0.5 + 0.5 * (self.clear / far).min(1.0)
             } else {
                 0.5
             }
@@ -791,7 +836,7 @@ impl Tracks<'_> {
             self.alone,
         );
         for joint in joints {
-            let clear = self.zone + unsure;
+            let clear = self.clear + unsure;
             let q = IP::exact(*joint);
             if self
                 .a

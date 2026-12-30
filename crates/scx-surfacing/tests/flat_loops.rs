@@ -452,6 +452,15 @@ fn neighbours_that_cross_again_beside_their_corner_are_refused() {
     is_refused_as_crossed([9.0, -0.1]);
 }
 
+/// The same where the second crossing is so near the corner that all of the bottom side between
+/// the two lies near one of them: by this pole the cubic is back on it 1.7e-5 from the corner, and
+/// up to 6e-5 below it on the way. The answer does not turn on the side the loop starts with.
+#[test]
+fn neighbours_that_cross_again_within_two_resolutions_of_their_corner_are_refused() {
+    is_refused_as_crossed([10.006541277357988, -0.02]);
+    is_refused_as_crossed([10.006033923593202, -0.02]);
+}
+
 /// A strip thinner than the resolution between the corner and the second crossing is none: by
 /// (9.5, -0.006) the cubic is 5.4e-6 below the bottom side at most, and the area is the integral
 /// of `x dy`, 92.8732. By (9.5, -0.01) it is 1.5e-5 below, and refused.
