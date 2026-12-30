@@ -23,6 +23,186 @@ pub struct AffineSolutions {
     pub directions: Vec<Vec<f64>>,
 }
 
+/// Factored form of `A` from complete-pivoting Gauss-Jordan elimination, allowing multiple
+/// right-hand sides `b` to be solved against `A x = b` while reusing the elimination and
+/// null-space basis [`Self::directions`].
+#[derive(Debug, Clone)]
+pub struct AffineFactor {
+    m: usize,
+    n: usize,
+    rank: usize,
+    row_scales: Vec<f64>,
+    row_swaps: Vec<usize>,
+    unknowns: Vec<usize>,
+    leads: Vec<f64>,
+    /// Elimination multipliers per pivot step `r in 0..rank`, laid out as `rank` slices of
+    /// length `m` (`f_cols[r * m + r] == 0.0`).
+    f_cols: Vec<f64>,
+    directions: Vec<Vec<f64>>,
+}
+
+impl AffineFactor {
+    /// Factors `a` by complete-pivoting Gauss-Jordan elimination on rows scaled to a largest
+    /// entry of 1. Returns `None` if `a` has no columns, contains non-finite values, or its
+    /// null-space basis exceeds [`crate::limits::MAX_ALLOC_BYTES`].
+    #[must_use]
+    pub fn factor(a: &Matrix) -> Option<Self> {
+        let (m, n) = (a.num_rows(), a.num_columns());
+        if n == 0 || !finite(a.as_slice()) {
+            return None;
+        }
+        let free = n.saturating_sub(m);
+        if !n.checked_mul(free.max(1)).is_some_and(fits::<f64>) {
+            return None;
+        }
+        let mut rows = vec![0.0_f64; m * n];
+        let mut row_scales = vec![1.0_f64; m];
+        for (i, src) in a.as_slice().chunks(n).enumerate() {
+            let size = src.iter().fold(0.0_f64, |mx, x| mx.max(x.abs()));
+            let by = if size > 0.0 { size } else { 1.0 };
+            row_scales[i] = by;
+            let dst = rows.get_mut(i * n..(i + 1) * n)?;
+            for (d, &x) in dst.iter_mut().zip(src) {
+                *d = x / by;
+            }
+        }
+        let mut pivot = vec![0.0_f64; n];
+        let mut unknowns: Vec<usize> = (0..n).collect();
+        let mut row_swaps: Vec<usize> = Vec::with_capacity(m.min(n));
+        let mut f_cols: Vec<f64> = Vec::new();
+        let mut rank = 0;
+        while rank < m && rank < n {
+            let mut best = PIVOT_FLOOR;
+            let mut at = None;
+            for i in rank..m {
+                let row = rows.get(i * n..(i + 1) * n)?;
+                for (j_off, &x) in row.get(rank..)?.iter().enumerate() {
+                    let ax = x.abs();
+                    if ax > best {
+                        best = ax;
+                        at = Some((i, rank + j_off));
+                    }
+                }
+            }
+            let Some((i, j)) = at else {
+                break;
+            };
+            row_swaps.push(i);
+            if i != rank {
+                let (head, tail) = rows.split_at_mut(i * n);
+                let r1 = head.get_mut(rank * n..(rank + 1) * n)?;
+                let r2 = tail.get_mut(..n)?;
+                r1.swap_with_slice(r2);
+            }
+            if j != rank {
+                for row in rows.chunks_exact_mut(n) {
+                    row.swap(j, rank);
+                }
+                unknowns.swap(j, rank);
+            }
+            pivot.copy_from_slice(rows.get(rank * n..(rank + 1) * n)?);
+            let lead = *pivot.get(rank)?;
+            let piv_tail = pivot.get(rank..)?;
+            let mut f_col = vec![0.0_f64; m];
+            for (ri, row) in rows.chunks_exact_mut(n).enumerate() {
+                let f = *row.get(rank)? / lead;
+                if ri == rank || f == 0.0 {
+                    continue;
+                }
+                f_col[ri] = f;
+                for (x, &p) in row.get_mut(rank..)?.iter_mut().zip(piv_tail) {
+                    *x -= f * p;
+                }
+            }
+            f_cols.extend(f_col);
+            rank += 1;
+        }
+        let mut leads = Vec::with_capacity(rank);
+        for i in 0..rank {
+            leads.push(*rows.get(i * n + i)?);
+        }
+        if !n.checked_mul(n - rank).is_some_and(fits::<f64>) {
+            return None;
+        }
+        let mut directions = Vec::with_capacity(n - rank);
+        for f in rank..n {
+            let mut z = vec![0.0_f64; n];
+            for i in 0..rank {
+                *z.get_mut(*unknowns.get(i)?)? = -rows.get(i * n + f)? / leads[i];
+            }
+            *z.get_mut(*unknowns.get(f)?)? = 1.0;
+            if !finite(&z) {
+                return None;
+            }
+            directions.push(z);
+        }
+        Some(Self {
+            m,
+            n,
+            rank,
+            row_scales,
+            row_swaps,
+            unknowns,
+            leads,
+            f_cols,
+            directions,
+        })
+    }
+
+    /// Basis of the null space of `A` (`A z = 0`).
+    #[must_use]
+    pub fn directions(&self) -> &[Vec<f64>] {
+        &self.directions
+    }
+
+    /// Number of columns of `A`.
+    #[must_use]
+    pub const fn num_columns(&self) -> usize {
+        self.n
+    }
+
+    /// Solves `A x = b` for a particular solution `origin` (with every free unknown zero).
+    /// Returns `None` if `b` has the wrong length, contains non-finite values, or misses any
+    /// remaining dependent equation by more than `tolerance` (in the row-scaled coordinates).
+    #[must_use]
+    #[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN is refused
+    pub fn solve(&self, b: &[f64], tolerance: f64) -> Option<Vec<f64>> {
+        if b.len() != self.m || !finite(b) {
+            return None;
+        }
+        let mut rhs = vec![0.0_f64; self.m];
+        for (dst, (&bv, &by)) in rhs.iter_mut().zip(b.iter().zip(&self.row_scales)) {
+            *dst = bv / by;
+        }
+        for r in 0..self.rank {
+            let swap_i = self.row_swaps[r];
+            if swap_i != r {
+                rhs.swap(r, swap_i);
+            }
+            let piv = rhs[r];
+            if piv == 0.0 {
+                continue;
+            }
+            let f_col = &self.f_cols[r * self.m..(r + 1) * self.m];
+            for (dst, &f) in rhs.iter_mut().zip(f_col) {
+                if f != 0.0 {
+                    *dst -= f * piv;
+                }
+            }
+        }
+        for &rem in rhs.iter().skip(self.rank) {
+            if !(rem.abs() <= tolerance) {
+                return None;
+            }
+        }
+        let mut origin = vec![0.0_f64; self.n];
+        for i in 0..self.rank {
+            *origin.get_mut(*self.unknowns.get(i)?)? = rhs[i] / self.leads[i];
+        }
+        finite(&origin).then_some(origin)
+    }
+}
+
 /// Every solution of `A x = b`, by elimination with complete pivoting on the rows scaled to
 /// a largest entry of 1: `None` where the equations left without a pivot miss by more than
 /// `tolerance` (in those rows' scale), where `A` has no columns, where `b` is not as long as
@@ -31,98 +211,12 @@ pub struct AffineSolutions {
 #[must_use]
 #[allow(clippy::neg_cmp_op_on_partial_ord)] // a NaN is refused
 pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineSolutions> {
-    let n = a.num_columns();
-    if n == 0 || b.len() != a.num_rows() || !finite(a.as_slice()) || !finite(b) {
-        return None;
-    }
-    // at least `n` less the rows are free; the rank tells the rest
-    let free = n.saturating_sub(a.num_rows());
-    if !n.checked_mul(free.max(1)).is_some_and(fits::<f64>) {
-        return None;
-    }
-    // Contiguous row-major buffer: each row has `n` coefficients followed by its right-hand side.
-    let stride = n + 1;
-    let m = a.num_rows();
-    let mut rows = vec![0.0_f64; m * stride];
-    for (i, (src, &rhs)) in a.as_slice().chunks(n).zip(b).enumerate() {
-        let size = src.iter().fold(0.0_f64, |mx, x| mx.max(x.abs()));
-        let by = if size > 0.0 { size } else { 1.0 };
-        let dst = rows.get_mut(i * stride..(i + 1) * stride)?;
-        for (d, &x) in dst.iter_mut().zip(src) {
-            *d = x / by;
-        }
-        *dst.get_mut(n)? = rhs / by;
-    }
-    let mut pivot = vec![0.0_f64; stride];
-    let mut unknowns: Vec<usize> = (0..n).collect();
-    let mut rank = 0;
-    while rank < m && rank < n {
-        let mut best = PIVOT_FLOOR;
-        let mut at = None;
-        for i in rank..m {
-            let row = rows.get(i * stride..i * stride + n)?;
-            for (j_off, &x) in row.get(rank..)?.iter().enumerate() {
-                let ax = x.abs();
-                if ax > best {
-                    best = ax;
-                    at = Some((i, rank + j_off));
-                }
-            }
-        }
-        let Some((i, j)) = at else {
-            break;
-        };
-        if i != rank {
-            let (head, tail) = rows.split_at_mut(i * stride);
-            let r1 = head.get_mut(rank * stride..(rank + 1) * stride)?;
-            let r2 = tail.get_mut(..stride)?;
-            r1.swap_with_slice(r2);
-        }
-        if j != rank {
-            for row in rows.chunks_exact_mut(stride) {
-                row.swap(j, rank);
-            }
-            unknowns.swap(j, rank);
-        }
-        pivot.copy_from_slice(rows.get(rank * stride..(rank + 1) * stride)?);
-        let lead = *pivot.get(rank)?;
-        let piv_tail = pivot.get(rank..)?;
-        for (ri, row) in rows.chunks_exact_mut(stride).enumerate() {
-            let f = *row.get(rank)? / lead;
-            if ri == rank || f == 0.0 {
-                continue;
-            }
-            for (x, &p) in row.get_mut(rank..)?.iter_mut().zip(piv_tail) {
-                *x -= f * p;
-            }
-        }
-        rank += 1;
-    }
-    for row in rows.chunks_exact(stride).skip(rank) {
-        if !(row.last()?.abs() <= tolerance) {
-            return None;
-        }
-    }
-    // row i, i below the rank: `a_ii x_i + Σ a_if x_f = b_i` over the free unknowns f
-    let solved = |from: &dyn Fn(&[f64]) -> Option<f64>| -> Option<Vec<f64>> {
-        let mut x = vec![0.0; n];
-        for (i, row) in rows.chunks_exact(stride).enumerate().take(rank) {
-            *x.get_mut(*unknowns.get(i)?)? = from(row)? / row.get(i)?;
-        }
-        Some(x)
-    };
-    let origin = solved(&|row| row.last().copied())?;
-    if !n.checked_mul(n - rank).is_some_and(fits::<f64>) {
-        return None;
-    }
-    let mut directions = Vec::with_capacity(n - rank);
-    for f in rank..n {
-        let mut z = solved(&|row| row.get(f).map(|x| -x))?;
-        *z.get_mut(*unknowns.get(f)?)? = 1.0;
-        directions.push(z);
-    }
-    (finite(&origin) && directions.iter().all(|z| finite(z)))
-        .then_some(AffineSolutions { origin, directions })
+    let factor = AffineFactor::factor(a)?;
+    let origin = factor.solve(b, tolerance)?;
+    Some(AffineSolutions {
+        origin,
+        directions: factor.directions,
+    })
 }
 
 /// The `x` at which `|A x - b|` is least, by Householder QR: `None` for fewer rows than
@@ -132,28 +226,47 @@ pub fn affine_solutions(a: &Matrix, b: &[f64], tolerance: f64) -> Option<AffineS
 /// stay in the range: past it the answer is `None` or wrong.
 #[must_use]
 pub fn least_squares(a: &Matrix, b: &[f64], tolerance: f64) -> Option<Vec<f64>> {
+    let mut xs = least_squares_multi(a, &[b], tolerance)?;
+    xs.pop()
+}
+
+/// Solves `min_x |A x - b_k|` for multiple right-hand sides `bs` sharing one matrix `A`
+/// with a single Householder QR factorization. Returns `None` under the same conditions as
+/// [`least_squares`].
+#[must_use]
+pub fn least_squares_multi(a: &Matrix, bs: &[&[f64]], tolerance: f64) -> Option<Vec<Vec<f64>>> {
     let (m, n) = (a.num_rows(), a.num_columns());
-    if m < n || b.len() != m || !finite(a.as_slice()) || !finite(b) {
+    if m < n || !finite(a.as_slice()) || bs.iter().any(|b| b.len() != m || !finite(b)) {
         return None;
     }
-    // Contiguous column-major buffer: `n` columns of `A`, then `b`.
-    let mut columns = columns_of(a, Some(b));
-    let diagonal = reflect(&mut columns, m, n + 1, n)?;
+    let k_rhs = bs.len();
+    if k_rhs == 0 {
+        return Some(Vec::new());
+    }
+    let mut columns = columns_of_multi(a, bs);
+    let diagonal = reflect(&mut columns, m, n + k_rhs, n)?;
     let largest = diagonal.iter().fold(0.0_f64, |mx, d| mx.max(d.abs()));
     if !diagonal.iter().all(|d| d.abs() > tolerance * largest) {
         return None;
     }
-    let mut x = columns.get(n * m..n * m + n)?.to_vec();
-    for k in (0..n).rev() {
-        let (before, here) = x.split_at_mut(k);
-        let value = here.first_mut()?;
-        *value /= diagonal.get(k)?;
-        let col = columns.get(k * m..k * m + k)?;
-        for (bv, &r) in before.iter_mut().zip(col) {
-            *bv -= r * *value;
+    let mut out = Vec::with_capacity(k_rhs);
+    for r_idx in 0..k_rhs {
+        let mut x = columns.get((n + r_idx) * m..(n + r_idx) * m + n)?.to_vec();
+        for k in (0..n).rev() {
+            let (before, here) = x.split_at_mut(k);
+            let value = here.first_mut()?;
+            *value /= diagonal.get(k)?;
+            let col = columns.get(k * m..k * m + k)?;
+            for (bv, &r) in before.iter_mut().zip(col) {
+                *bv -= r * *value;
+            }
         }
+        if !finite(&x) {
+            return None;
+        }
+        out.push(x);
     }
-    finite(&x).then_some(x)
+    Some(out)
 }
 
 /// The upper triangle `R` of `A`'s QR factors, square: `|R x| = |A x|` for every `x`, so a
@@ -166,7 +279,7 @@ pub fn triangular_factor(a: &Matrix) -> Option<Matrix> {
     if m < n || n == 0 || !finite(a.as_slice()) {
         return None;
     }
-    let mut columns = columns_of(a, None);
+    let mut columns = columns_of_multi(a, &[]);
     let diagonal = reflect(&mut columns, m, n, n)?;
     let mut out = vec![0.0; n * n];
     for (i, (row, d)) in out.chunks_mut(n).zip(diagonal).enumerate() {
@@ -182,11 +295,11 @@ pub fn triangular_factor(a: &Matrix) -> Option<Matrix> {
 }
 
 /// Packs `a` (row-major `m x n`) into a single contiguous column-major buffer of stride `m`
-/// using 16x16 cache blocks, optionally appending column `b` (length `m`).
-fn columns_of(a: &Matrix, b: Option<&[f64]>) -> Vec<f64> {
+/// using 16x16 cache blocks, optionally appending right-hand-side columns `bs` (each length `m`).
+fn columns_of_multi(a: &Matrix, bs: &[&[f64]]) -> Vec<f64> {
     const BLK: usize = 16;
     let (m, n) = (a.num_rows(), a.num_columns());
-    let ncols = n + usize::from(b.is_some());
+    let ncols = n + bs.len();
     let mut out = vec![0.0_f64; ncols * m];
     let src = a.as_slice();
     let mut i0 = 0;
@@ -208,10 +321,10 @@ fn columns_of(a: &Matrix, b: Option<&[f64]>) -> Vec<f64> {
         }
         i0 += BLK;
     }
-    if let Some(rhs) = b
-        && let Some(dst) = out.get_mut(n * m..ncols * m)
-    {
-        dst.copy_from_slice(rhs);
+    for (idx, rhs) in bs.iter().enumerate() {
+        if let Some(dst) = out.get_mut((n + idx) * m..(n + idx + 1) * m) {
+            dst.copy_from_slice(rhs);
+        }
     }
     out
 }

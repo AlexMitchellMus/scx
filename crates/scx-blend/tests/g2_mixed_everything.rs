@@ -412,8 +412,7 @@ fn mixed_g1_g2_convex_box_corner() {
         assert!(g2 > 0, "{name}: expected G2 seams");
     }
 
-    // Documented remaining convexity-certification stress cases (not yet certified convex
-    // by `star_fill_g2` at default setbacks).
+    // Unimodal and unequal-radius mixed G1+G2 convex box corners (all 6-patch radial stars).
     for (name, sections, radii) in [
         ("circle_g2_uni_eq2", [G1, G2_UNI, G2_UNI], [2.0, 2.0, 2.0]),
         ("circle_g2_g2_uneq", [G1, G2_EQ, G2_EQ], [1.5, 3.0, 5.0]),
@@ -426,14 +425,15 @@ fn mixed_g1_g2_convex_box_corner() {
                 section: sections[i],
             })
             .collect();
-        match run_blend(&body, &asks, &mvs_opts()) {
-            Ok(got) => {
-                check_solid(&got.done.body, name);
-                let (_g2, _g1, fail) = audit_fill_continuity(&got, name);
-                assert_eq!(fail, 0, "{name}");
-            }
-            Err(e) => println!("{name}: OPEN_GAP {e:?}"),
-        }
+        let got =
+            run_blend(&body, &asks, &mvs_opts()).unwrap_or_else(|e| panic!("{name} failed: {e:?}"));
+        check_solid(&got.done.body, name);
+        let fills = got.fills();
+        assert_eq!(fills.len(), 1, "{name}: expected 1 radial star fill");
+        assert_eq!(fills[0].faces().len(), 6, "{name}: expected 6 star faces");
+        let (g2, _g1, fail) = audit_fill_continuity(&got, name);
+        assert_eq!(fail, 0, "{name}: unexpected continuity failures");
+        assert!(g2 >= 14, "{name}: expected >= 14 G2 seams, got {g2}");
     }
 }
 
@@ -500,30 +500,17 @@ fn mixed_g1_g2_acute_wedge_135_deg_arc_sweep() {
             section: G2_EQ,
         },
     ];
-    match run_blend(&body, &asks, &mvs_opts()) {
-        Ok(got) => {
-            check_solid(&got.done.body, "acute_wedge_g1_g2");
-            let v = vol(&got.done.body);
-            assert!(v < v0 && v > 0.5 * v0, "bad vol {v} vs {v0}");
-            let (_g2, _g1, fail) = audit_fill_continuity(&got, "acute_wedge_g1_g2");
-            assert_eq!(fail, 0);
-        }
-        Err(e) => {
-            assert!(
-                matches!(
-                    e,
-                    InsertError::Fill {
-                        cause: FillError::Planar(
-                            scx_blend::PlanarFillRefusal::MinimumVariationNotCertified
-                        ),
-                        ..
-                    }
-                ),
-                "unexpected error on acute wedge G1+G2: {e:?}"
-            );
-            println!("acute_wedge_g1_g2: OPEN_GAP {e:?}");
-        }
-    }
+    let got = run_blend(&body, &asks, &mvs_opts())
+        .unwrap_or_else(|e| panic!("acute_wedge_g1_g2 failed: {e:?}"));
+    check_solid(&got.done.body, "acute_wedge_g1_g2");
+    let v = vol(&got.done.body);
+    assert!(v < v0 && v > 0.5 * v0, "bad vol {v} vs {v0}");
+    let (g2, _g1, fail) = audit_fill_continuity(&got, "acute_wedge_g1_g2");
+    assert_eq!(fail, 0);
+    assert!(
+        g2 >= 14,
+        "acute_wedge_g1_g2: expected >= 14 G2 seams, got {g2}"
+    );
 }
 
 #[test]
@@ -637,15 +624,13 @@ fn unequal_radii_convex_box_g2() {
                 section,
             })
             .collect();
-        match run_blend(&body, &asks, &mvs_opts()) {
-            Ok(got) => {
-                check_solid(&got.done.body, name);
-                assert!(vol(&got.done.body) < v0);
-                let (_g2, _g1, fail) = audit_fill_continuity(&got, name);
-                assert_eq!(fail, 0, "{name}");
-            }
-            Err(e) => println!("{name}: OPEN_GAP {e:?}"),
-        }
+        let got =
+            run_blend(&body, &asks, &mvs_opts()).unwrap_or_else(|e| panic!("{name} failed: {e:?}"));
+        check_solid(&got.done.body, name);
+        assert!(vol(&got.done.body) < v0);
+        let (g2, _g1, fail) = audit_fill_continuity(&got, name);
+        assert_eq!(fail, 0, "{name}");
+        assert!(g2 >= 14, "{name}: expected >= 14 G2 seams, got {g2}");
     }
 }
 
@@ -734,7 +719,7 @@ fn unequal_radii_four_edge_pyramid_g2_and_mixed() {
     let (_g2, _g1, fail) = audit_fill_continuity(&got_eq, "pyramid_eq_g2");
     assert_eq!(fail, 0);
 
-    // Unequal G2 [2, 3, 4, 5] (stress case: report exact status if not certified convex)
+    // Unequal G2 [2, 3, 4, 5]
     let asks_uneq: Vec<_> = es
         .iter()
         .zip([2.0, 3.0, 4.0, 5.0])
@@ -744,14 +729,14 @@ fn unequal_radii_four_edge_pyramid_g2_and_mixed() {
             section: G2_EQ,
         })
         .collect();
-    match run_blend(&body, &asks_uneq, &mvs_opts()) {
-        Ok(got_uneq) => {
-            check_solid(&got_uneq.done.body, "pyramid_uneq_g2");
-            let (_g2, _g1, fail) = audit_fill_continuity(&got_uneq, "pyramid_uneq_g2");
-            assert_eq!(fail, 0);
-        }
-        Err(e) => println!("pyramid_uneq_g2: OPEN_GAP {e:?}"),
-    }
+    let got_uneq = run_blend(&body, &asks_uneq, &mvs_opts()).expect("pyramid unequal G2");
+    check_solid(&got_uneq.done.body, "pyramid_uneq_g2");
+    let (g2, _g1, fail) = audit_fill_continuity(&got_uneq, "pyramid_uneq_g2");
+    assert_eq!(fail, 0);
+    assert!(
+        g2 >= 20,
+        "pyramid_uneq_g2: expected >= 20 G2 seams, got {g2}"
+    );
 
     // Mixed G1+G2 [G2, G1, G2, G1]
     let asks_mix: Vec<_> = es
@@ -763,14 +748,14 @@ fn unequal_radii_four_edge_pyramid_g2_and_mixed() {
             section,
         })
         .collect();
-    match run_blend(&body, &asks_mix, &mvs_opts()) {
-        Ok(got_mix) => {
-            check_solid(&got_mix.done.body, "pyramid_mixed_g1_g2");
-            let (_g2, _g1, fail) = audit_fill_continuity(&got_mix, "pyramid_mixed_g1_g2");
-            assert_eq!(fail, 0);
-        }
-        Err(e) => println!("pyramid_mixed_g1_g2: OPEN_GAP {e:?}"),
-    }
+    let got_mix = run_blend(&body, &asks_mix, &mvs_opts()).expect("pyramid mixed G1+G2");
+    check_solid(&got_mix.done.body, "pyramid_mixed_g1_g2");
+    let (g2, _g1, fail) = audit_fill_continuity(&got_mix, "pyramid_mixed_g1_g2");
+    assert_eq!(fail, 0);
+    assert!(
+        g2 >= 16,
+        "pyramid_mixed_g1_g2: expected >= 16 G2 seams, got {g2}"
+    );
 }
 
 #[test]
@@ -830,9 +815,56 @@ fn curved_face_g2_and_mixed_diagnostic() {
         "Planar should refuse G2 beside cylinder"
     );
 
-    // Check what MinimumVariation currently produces.
+    let audit_g1_seams = |made: &Blended, label: &str| {
+        let b = &made.done.body;
+        let fill_faces: Vec<_> = made
+            .fills()
+            .iter()
+            .flat_map(|f| f.faces())
+            .copied()
+            .collect();
+        assert_eq!(fill_faces.len(), 6, "{label}: expected 6 fill faces");
+        let mut count = 0usize;
+        let mut worst_gap = 0.0_f64;
+        let mut worst_ang = 0.0_f64;
+        for e in b.edges() {
+            if matches!(e.shape(), EdgeShape::Collapsed) {
+                continue;
+            }
+            let fins: Vec<_> = e.fins().collect();
+            if fins.len() != 2 {
+                continue;
+            }
+            let in0 = fill_faces.contains(&fins[0].face);
+            let in1 = fill_faces.contains(&fins[1].face);
+            if !in0 && !in1 {
+                continue;
+            }
+            let c =
+                continuity(b, e.id(), &TOL, &mut Budget::new(50_000_000), &Stop::new()).unwrap();
+            assert!(
+                c.proved >= Some(Order::G1),
+                "{label}: edge {:?} only {:?} (limit={:?})",
+                e.id(),
+                c.proved,
+                c.limit
+            );
+            worst_gap = worst_gap.max(c.measured[0].bracket.hi);
+            worst_ang = worst_ang.max(c.measured[1].bracket.hi);
+            count += 1;
+        }
+        assert!(
+            count >= 12,
+            "{label}: expected >= 12 fill seams, got {count}"
+        );
+        println!("{label}: g1_seams={count}, max_gap={worst_gap:.2e}, max_ang={worst_ang:.2e}");
+    };
+
+    // MinimumVariation builds G2 and mixed G1+G2 corners beside a cylindrical face cleanly.
     let res_mvs = run_blend(&body, &asks_g2, &mvs_opts());
-    println!("curved_face G2 MVS result: {:?}", res_mvs.as_ref().err());
+    let got_g2 = res_mvs.unwrap_or_else(|e| panic!("curved_face G2 MVS failed: {e:?}"));
+    check_solid(&got_g2.done.body, "curved_face_g2_mvs");
+    audit_g1_seams(&got_g2, "curved_face_g2_mvs");
 
     let asks_mix = vec![
         BlendAsk {
@@ -852,7 +884,9 @@ fn curved_face_g2_and_mixed_diagnostic() {
         },
     ];
     let res_mix = run_blend(&body, &asks_mix, &mvs_opts());
-    println!("curved_face G1+G2 MVS result: {:?}", res_mix.as_ref().err());
+    let got_mix = res_mix.unwrap_or_else(|e| panic!("curved_face G1+G2 MVS failed: {e:?}"));
+    check_solid(&got_mix.done.body, "curved_face_mix_mvs");
+    audit_g1_seams(&got_mix, "curved_face_mix_mvs");
 
     let _ = (
         FillError::NotPlane {

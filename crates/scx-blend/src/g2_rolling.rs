@@ -45,7 +45,7 @@ use scx_brep::{
 use scx_curve::{Curve, Curve2, Line2};
 use scx_make::{Defect, MakeError, PatchError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::dense::{AffineSolutions, affine_solutions, least_squares};
+use scx_num::dense::{AffineFactor, AffineSolutions, affine_solutions, least_squares_multi};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -1330,92 +1330,91 @@ fn solve_star(rounds: &[RoundGeom]) -> Result<Vec<Vec<[f64; 4]>>, FillError> {
         .map_err(|_| defect("g2 rolling star matrix"))?;
 
     // Build discrete control-net smoothness energy (second-difference Laplacian +
-    // mixed twist + optional third-difference MVS) over all 3 quads.
-    // Unlike continuous Gauss-quadrature energy on degree-13 Bernstein polynomials,
-    // discrete control-net differences have no high-degree wiggle nullspace and
-    // guarantee smooth, monotonic, non-folding control nets.
-    let build_net_energy = |w_lap: f64, w_twist: f64, w_d3: f64| -> (Vec<f64>, [Vec<f64>; 4]) {
-        let mut e_free: Vec<f64> = Vec::new();
-        let mut e_rhs: [Vec<f64>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-        let mut push_stencil = |terms: &[(usize, f64)]| {
-            let start = e_free.len();
-            e_free.resize(start + n_free, 0.0);
-            let mut fixed_sum = [0.0; 4];
-            for &(p_idx, coeff) in terms {
-                if let Some(f_col) = free_map[p_idx] {
-                    e_free[start + f_col] += coeff;
-                } else if let Some(val) = fixed[p_idx] {
-                    for ch in 0..4 {
-                        fixed_sum[ch] += coeff * val[ch];
+    // mixed twist + optional third-difference MVS) over all 3 quads, stored sparsely
+    // (each stencil has 2-4 nonzeros instead of 363).
+    let build_net_energy =
+        |w_lap: f64, w_twist: f64, w_d3: f64| -> (Vec<Vec<(usize, f64)>>, [Vec<f64>; 4]) {
+            let mut e_sparse: Vec<Vec<(usize, f64)>> = Vec::new();
+            let mut e_rhs: [Vec<f64>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+            let mut push_stencil = |terms: &[(usize, f64)]| {
+                let mut free_terms: Vec<(usize, f64)> = Vec::with_capacity(terms.len());
+                let mut fixed_sum = [0.0; 4];
+                for &(p_idx, coeff) in terms {
+                    if let Some(f_col) = free_map[p_idx] {
+                        free_terms.push((f_col, coeff));
+                    } else if let Some(val) = fixed[p_idx] {
+                        for ch in 0..4 {
+                            fixed_sum[ch] += coeff * val[ch];
+                        }
                     }
                 }
-            }
-            for ch in 0..4 {
-                e_rhs[ch].push(-fixed_sum[ch]);
-            }
-        };
-        for m in 0..3 {
-            if w_lap > 0.0 {
-                for i in 1..DEG {
+                e_sparse.push(free_terms);
+                for ch in 0..4 {
+                    e_rhs[ch].push(-fixed_sum[ch]);
+                }
+            };
+            for m in 0..3 {
+                if w_lap > 0.0 {
+                    for i in 1..DEG {
+                        for j in 1..DEG {
+                            push_stencil(&[
+                                (idx(m, i - 1, j), w_lap),
+                                (idx(m, i, j), -2.0 * w_lap),
+                                (idx(m, i + 1, j), w_lap),
+                            ]);
+                            push_stencil(&[
+                                (idx(m, i, j - 1), w_lap),
+                                (idx(m, i, j), -2.0 * w_lap),
+                                (idx(m, i, j + 1), w_lap),
+                            ]);
+                        }
+                    }
+                    // Also smooth along spoke edges so center CPs stay monotonic.
                     for j in 1..DEG {
                         push_stencil(&[
-                            (idx(m, i - 1, j), w_lap),
-                            (idx(m, i, j), -2.0 * w_lap),
-                            (idx(m, i + 1, j), w_lap),
-                        ]);
-                        push_stencil(&[
-                            (idx(m, i, j - 1), w_lap),
-                            (idx(m, i, j), -2.0 * w_lap),
-                            (idx(m, i, j + 1), w_lap),
+                            (idx(m, DEG, j - 1), w_lap),
+                            (idx(m, DEG, j), -2.0 * w_lap),
+                            (idx(m, DEG, j + 1), w_lap),
                         ]);
                     }
                 }
-                // Also smooth along spoke edges so center CPs stay monotonic.
-                for j in 1..DEG {
-                    push_stencil(&[
-                        (idx(m, DEG, j - 1), w_lap),
-                        (idx(m, DEG, j), -2.0 * w_lap),
-                        (idx(m, DEG, j + 1), w_lap),
-                    ]);
-                }
-            }
-            if w_twist > 0.0 {
-                for i in 2..=DEG {
-                    for j in 2..=DEG {
-                        push_stencil(&[
-                            (idx(m, i, j), w_twist),
-                            (idx(m, i - 1, j), -w_twist),
-                            (idx(m, i, j - 1), -w_twist),
-                            (idx(m, i - 1, j - 1), w_twist),
-                        ]);
+                if w_twist > 0.0 {
+                    for i in 2..=DEG {
+                        for j in 2..=DEG {
+                            push_stencil(&[
+                                (idx(m, i, j), w_twist),
+                                (idx(m, i - 1, j), -w_twist),
+                                (idx(m, i, j - 1), -w_twist),
+                                (idx(m, i - 1, j - 1), w_twist),
+                            ]);
+                        }
                     }
                 }
-            }
-            if w_d3 > 0.0 {
-                for i in 0..=(DEG - 3) {
-                    for j in 0..=DEG {
-                        push_stencil(&[
-                            (idx(m, i, j), -w_d3),
-                            (idx(m, i + 1, j), 3.0 * w_d3),
-                            (idx(m, i + 2, j), -3.0 * w_d3),
-                            (idx(m, i + 3, j), w_d3),
-                        ]);
+                if w_d3 > 0.0 {
+                    for i in 0..=(DEG - 3) {
+                        for j in 0..=DEG {
+                            push_stencil(&[
+                                (idx(m, i, j), -w_d3),
+                                (idx(m, i + 1, j), 3.0 * w_d3),
+                                (idx(m, i + 2, j), -3.0 * w_d3),
+                                (idx(m, i + 3, j), w_d3),
+                            ]);
+                        }
                     }
-                }
-                for i in 0..=DEG {
-                    for j in 0..=(DEG - 3) {
-                        push_stencil(&[
-                            (idx(m, i, j), -w_d3),
-                            (idx(m, i, j + 1), 3.0 * w_d3),
-                            (idx(m, i, j + 2), -3.0 * w_d3),
-                            (idx(m, i, j + 3), w_d3),
-                        ]);
+                    for i in 0..=DEG {
+                        for j in 0..=(DEG - 3) {
+                            push_stencil(&[
+                                (idx(m, i, j), -w_d3),
+                                (idx(m, i, j + 1), 3.0 * w_d3),
+                                (idx(m, i, j + 2), -3.0 * w_d3),
+                                (idx(m, i, j + 3), w_d3),
+                            ]);
+                        }
                     }
                 }
             }
-        }
-        (e_free, e_rhs)
-    };
+            (e_sparse, e_rhs)
+        };
 
     // Pin weight at the central apex to the average section midpoint weight (strictly
     // positive and scale-independent; keeps W > 0 everywhere with zero oscillation).
@@ -1429,7 +1428,103 @@ fn solve_star(rounds: &[RoundGeom]) -> Result<Vec<Vec<[f64; 4]>>, FillError> {
 
     let mut solved_full: Vec<[f64; 4]> = fixed.iter().map(|s| s.unwrap_or([0.0; 4])).collect();
 
-    let dot = |row: &[f64], x: &[f64]| row.iter().zip(x).map(|(a, b)| a * b).sum::<f64>();
+    // Helper: transpose `directions` into row-major `n_free x k` and solve sparse energy LS
+    // for one or more channels sharing the same `(directions, e_sparse)`.
+    let solve_sparse_ls = |e_sparse: &[Vec<(usize, f64)>],
+                           origins: &[Vec<f64>],
+                           r_bufs: &[&[f64]],
+                           directions: &[Vec<f64>]|
+     -> Result<Vec<Vec<f64>>, FillError> {
+        let k = directions.len();
+        let n_ch = origins.len();
+        if k == 0 {
+            return Ok(origins.to_vec());
+        }
+        let mut d_rows = vec![0.0_f64; n_free * k];
+        for (j, dir) in directions.iter().enumerate() {
+            for (v, &dv) in dir.iter().enumerate() {
+                d_rows[v * k + j] = dv;
+            }
+        }
+        let n_erows = e_sparse.len();
+        let mut m_flat = vec![0.0_f64; (n_erows + k) * k];
+        let mut rhs_all_ch: Vec<Vec<f64>> = (0..n_ch).map(|_| vec![0.0_f64; n_erows + k]).collect();
+        let mut max_entry = 0.0_f64;
+        for (ri, terms) in e_sparse.iter().enumerate() {
+            let dst = &mut m_flat[ri * k..(ri + 1) * k];
+            for &(v, coef) in terms {
+                let d_r = &d_rows[v * k..(v + 1) * k];
+                for (m_slot, &dv) in dst.iter_mut().zip(d_r) {
+                    *m_slot += coef * dv;
+                }
+            }
+            for &val in dst.iter() {
+                max_entry = max_entry.max(val.abs());
+            }
+            for ch in 0..n_ch {
+                let mut o_dot = 0.0_f64;
+                for &(v, coef) in terms {
+                    o_dot += coef * origins[ch][v];
+                }
+                rhs_all_ch[ch][ri] = r_bufs[ch][ri] - o_dot;
+            }
+        }
+        let reg = 1e-9 * (1.0 + max_entry);
+        for r in 0..k {
+            m_flat[(n_erows + r) * k + r] = reg;
+        }
+        let m_mat = Matrix::from_row_major(n_erows + k, k, m_flat)
+            .map_err(|_| defect("g2 rolling star ls"))?;
+        let rhs_refs: Vec<&[f64]> = rhs_all_ch.iter().map(Vec::as_slice).collect();
+        let ts = least_squares_multi(&m_mat, &rhs_refs, 1e-12).ok_or_else(|| {
+            eprintln!(
+                "g2_rolling solve_star: least_squares_multi failed (n_erows={n_erows}, k={k}, max_entry={max_entry:.3e})"
+            );
+            FillError::Planar(crate::PlanarFillRefusal::NoInteriorMap)
+        })?;
+        let mut out = Vec::with_capacity(n_ch);
+        for (orig, t) in origins.iter().zip(&ts) {
+            let mut x = orig.clone();
+            for (d, &tk) in directions.iter().zip(t) {
+                for (xi, &di) in x.iter_mut().zip(d) {
+                    *xi += di * tk;
+                }
+            }
+            out.push(x);
+        }
+        Ok(out)
+    };
+
+    // Factor `a_mat` ONCE for ch = 0, 1, 2 (identical constraint matrix, directions, and energy!).
+    let Some(a_factor) = AffineFactor::factor(&a_mat) else {
+        eprintln!("g2_rolling solve_star: AffineFactor failed (n_eq={n_eq}, n_free={n_free})");
+        return Err(FillError::Planar(crate::PlanarFillRefusal::NoInteriorMap));
+    };
+    let mut origins_p = Vec::with_capacity(3);
+    for ch in 0..3 {
+        let scale = rhs_all[ch].iter().fold(0.0_f64, |acc, &x| acc.max(x.abs()));
+        let tol_lin = 1e-8 * (1.0 + scale);
+        let Some(origin) = a_factor.solve(&rhs_all[ch], tol_lin) else {
+            eprintln!(
+                "g2_rolling solve_star ch={ch}: affine solve failed (n_eq={n_eq}, n_free={n_free}, scale={scale:.3e})"
+            );
+            return Err(FillError::Planar(crate::PlanarFillRefusal::NoInteriorMap));
+        };
+        origins_p.push(origin);
+    }
+    let xs_p = solve_sparse_ls(
+        &e_p,
+        &origins_p,
+        &[&r_p[0], &r_p[1], &r_p[2]],
+        a_factor.directions(),
+    )?;
+    for (ch, x) in xs_p.into_iter().enumerate() {
+        for p_idx in 0..TOTAL_CP {
+            if let Some(f_col) = free_map[p_idx] {
+                solved_full[p_idx][ch] = x[f_col];
+            }
+        }
+    }
 
     // For ch == 3 (weights), augment the exact constraint matrix with Q_0(1, 1) = w_center_target
     // (C0 already forces Q_1(1, 1) = Q_2(1, 1) = Q_0(1, 1)).
@@ -1443,73 +1538,23 @@ fn solve_star(rounds: &[RoundGeom]) -> Result<Vec<Vec<[f64; 4]>>, FillError> {
     } else {
         a_mat.clone()
     };
-
-    for ch in 0..4 {
-        let (a_cur, rhs_cur) = if ch == 3 {
-            let mut r = rhs_all[ch].clone();
-            r.push(w_center_target);
-            (&a_mat_w, r)
-        } else {
-            (&a_mat, rhs_all[ch].clone())
-        };
-        let scale = rhs_cur.iter().fold(0.0_f64, |acc, &x| acc.max(x.abs()));
-        let tol_lin = 1e-8 * (1.0 + scale);
-        let Some(AffineSolutions { origin, directions }) =
-            affine_solutions(a_cur, &rhs_cur, tol_lin)
-        else {
-            eprintln!(
-                "g2_rolling solve_star ch={ch}: affine_solutions failed (n_eq={n_eq}, n_free={n_free}, scale={scale:.3e})"
-            );
-            return Err(FillError::Planar(crate::PlanarFillRefusal::NoInteriorMap));
-        };
-        let k = directions.len();
-        let x = if k == 0 {
-            origin
-        } else {
-            let (e_buf, r_buf) = if ch == 3 {
-                (&e_w, &r_w[ch])
-            } else {
-                (&e_p, &r_p[ch])
-            };
-            let n_erows = r_buf.len();
-            let mut m_mat = Vec::with_capacity((n_erows + k) * k);
-            let mut rhs_m = Vec::with_capacity(n_erows + k);
-            let mut max_entry = 0.0_f64;
-            for (row, &rb) in e_buf.chunks(n_free).zip(r_buf) {
-                for d in &directions {
-                    let v = dot(row, d);
-                    max_entry = max_entry.max(v.abs());
-                    m_mat.push(v);
-                }
-                rhs_m.push(rb - dot(row, &origin));
-            }
-            let reg = 1e-9 * (1.0 + max_entry);
-            for r in 0..k {
-                for c in 0..k {
-                    m_mat.push(if r == c { reg } else { 0.0 });
-                }
-                rhs_m.push(0.0);
-            }
-            let m_mat = Matrix::from_row_major(n_erows + k, k, m_mat)
-                .map_err(|_| defect("g2 rolling star ls"))?;
-            let t = least_squares(&m_mat, &rhs_m, 1e-12).ok_or_else(|| {
-                eprintln!(
-                    "g2_rolling solve_star ch={ch}: least_squares failed (n_erows={n_erows}, k={k}, max_entry={max_entry:.3e})"
-                );
-                FillError::Planar(crate::PlanarFillRefusal::NoInteriorMap)
-            })?;
-            let mut x = origin;
-            for (d, tk) in directions.iter().zip(&t) {
-                for (xi, di) in x.iter_mut().zip(d) {
-                    *xi += di * tk;
-                }
-            }
-            x
-        };
-        for p_idx in 0..TOTAL_CP {
-            if let Some(f_col) = free_map[p_idx] {
-                solved_full[p_idx][ch] = x[f_col];
-            }
+    let mut rhs_w = rhs_all[3].clone();
+    rhs_w.push(w_center_target);
+    let scale_w = rhs_w.iter().fold(0.0_f64, |acc, &x| acc.max(x.abs()));
+    let tol_w = 1e-8 * (1.0 + scale_w);
+    let Some(AffineSolutions { origin, directions }) = affine_solutions(&a_mat_w, &rhs_w, tol_w)
+    else {
+        eprintln!(
+            "g2_rolling solve_star ch=3: affine_solutions failed (n_eq={n_eq}, n_free={n_free}, scale={scale_w:.3e})"
+        );
+        return Err(FillError::Planar(crate::PlanarFillRefusal::NoInteriorMap));
+    };
+    let x_w = solve_sparse_ls(&e_w, &[origin], &[&r_w[3]], &directions)?
+        .pop()
+        .ok_or(defect("g2 rolling star w solution"))?;
+    for p_idx in 0..TOTAL_CP {
+        if let Some(f_col) = free_map[p_idx] {
+            solved_full[p_idx][3] = x_w[f_col];
         }
     }
 

@@ -2046,7 +2046,11 @@ fn auto_route(
             && !blended.iter().any(|&e| opts.asked(e, v).is_some())
             && (crate::law_ball::takes(body, plan, asks, corner)
                 || quadric_ball::takes_laws(body, plan, asks, corner, budget, stop)?
-                || crate::law_coons::takes(body, plan, asks, corner))
+                || (!(opts.order2_fill == Order2Fill::MinimumVariation
+                    && blended.iter().any(|&e| {
+                        ask(e).is_some_and(|a| matches!(a.section, Section::Smooth { .. }))
+                    }))
+                    && crate::law_coons::takes(body, plan, asks, corner)))
         {
             // three law rounds ending on one ball (row `PF1244`): its sphere; or one round
             // ending on both its crossings and the other two apart on their shared face: the

@@ -28,7 +28,7 @@
 use core::f64::consts::PI;
 
 use scx_algo::bernstein::binomial;
-use scx_num::dense::{AffineSolutions, affine_solutions, triangular_factor};
+use scx_num::dense::{AffineFactor, triangular_factor};
 use scx_num::fmath;
 use scx_num::matrix::Matrix;
 use scx_num::qp::{DenseRows, QpOutcome, dual_qp};
@@ -638,6 +638,26 @@ fn build_round(
     })
 }
 
+/// Precomputed Gauss-point physical derivative operators per quad (shared by W, XYZ, and
+/// across all retry candidates sharing `(n, deg)`).
+struct GaussOp {
+    s_area: f64,
+    d0_idx: Vec<(usize, f64)>,
+    d1_idx: [Vec<(usize, f64)>; 2], // [dx, dy]
+    d2_idx: [Vec<(usize, f64)>; 3], // [dxx, dxy, dyy]
+    d3_uv: [Vec<(usize, f64)>; 4],  // [duuu, duuv, duvv, dvvv]
+}
+
+/// Quantities in `star_fill_g2_one` that depend only on `(n, deg)` and are reused across all
+/// `(alpha, face_cols, w2, w3, s_q_reg, refine_qp)` candidates.
+struct StarCache {
+    a_factor: AffineFactor,
+    tol_spoke: f64,
+    /// Row-major `nfree x k_null` transpose of the spoke null-space basis `u_basis`.
+    u_rows: Vec<f64>,
+    g_ops: Vec<GaussOp>,
+}
+
 /// Entry point for the `2n`-patch radial star G2 fill.
 pub(crate) fn star_fill_g2(
     sides: &[FillSide],
@@ -656,6 +676,7 @@ pub(crate) fn star_fill_g2(
     let min_fc = round_fc.iter().copied().min().unwrap_or(0);
     let has_g3 = min_fc >= 4;
     let mixed_with_circle = min_fc == 2;
+    let mut cache: Option<StarCache> = None;
 
     if is_mixed {
         // Mixed-convexity corners: try bending-dominated MVS smoothing with Fusion's spring
@@ -677,6 +698,7 @@ pub(crate) fn star_fill_g2(
         ] {
             match star_fill_g2_one(
                 sides, &round_fc, tolerance, work, alpha, fc, w2, w3, s_q_reg, false, false,
+                &mut cache,
             ) {
                 Err(FillError::Planar(
                     why @ (PlanarFillRefusal::NetTurnsBack
@@ -748,6 +770,7 @@ pub(crate) fn star_fill_g2(
     for &(alpha, fc, w2, w3, s_q_reg, refine_qp) in candidates {
         match star_fill_g2_one(
             sides, &round_fc, tolerance, work, alpha, fc, w2, w3, s_q_reg, refine_qp, true,
+            &mut cache,
         ) {
             Ok(fill) if fill.shaped => return Ok(fill),
             Ok(fill) => {
@@ -777,6 +800,7 @@ fn star_fill_g2_one(
     s_q_reg: f64,
     refine_qp: bool,
     check_convex: bool,
+    cache_slot: &mut Option<StarCache>,
 ) -> Result<PlanarFill, FillError> {
     let n = sides.len();
     let m2 = 2 * n;
@@ -1251,36 +1275,151 @@ fn star_fill_g2_one(
     }
     let _ = neg_g_1mt;
 
-    // Build sparse->dense constraint matrix A (same for all 4 channels!).
-    let nrows = spoke_rows.len();
-    let mut a_flat = vec![0.0; nrows * nfree];
-    let mut max_a = 0.0_f64;
-    for (ri, (terms, _)) in spoke_rows.iter().enumerate() {
-        for &(v, c) in terms {
-            a_flat[ri * nfree + v] = c;
-            max_a = max_a.max(c.abs());
+    // Build `StarCache` ONCE across all candidates sharing `(n, deg)`:
+    // - factored spoke constraint matrix `a_factor` and `tol_spoke`,
+    // - row-major transpose `u_rows` of the null-space basis `u_basis`,
+    // - Gauss-point physical derivative operators `g_ops`.
+    let cache = if let Some(c) = cache_slot.as_ref() {
+        c
+    } else {
+        let nrows = spoke_rows.len();
+        let mut a_flat = vec![0.0; nrows * nfree];
+        let mut max_a = 0.0_f64;
+        for (ri, (terms, _)) in spoke_rows.iter().enumerate() {
+            for &(v, c) in terms {
+                a_flat[ri * nfree + v] = c;
+                max_a = max_a.max(c.abs());
+            }
         }
-    }
-    let a_mat = Matrix::from_row_major(nrows, nfree, a_flat)
-        .map_err(|_| defect("the radial star fill's spoke matrix"))?;
-    let tol_spoke = 1.0e-9 * (1.0 + max_a);
+        let a_mat = Matrix::from_row_major(nrows, nfree, a_flat)
+            .map_err(|_| defect("the radial star fill's spoke matrix"))?;
+        let tol_spoke = 1.0e-9 * (1.0 + max_a);
+        let a_factor =
+            AffineFactor::factor(&a_mat).ok_or(refuse(PlanarFillRefusal::NoInteriorMap))?;
+        let k_null = a_factor.directions().len();
+        if k_null == 0 {
+            return Err(refuse(PlanarFillRefusal::NoInteriorMap));
+        }
+        let mut u_rows = vec![0.0_f64; nfree * k_null];
+        for (j, dir) in a_factor.directions().iter().enumerate() {
+            for (v, &dv) in dir.iter().enumerate() {
+                u_rows[v * k_null + j] = dv;
+            }
+        }
 
-    // Helper: compute affine solution `origin + U z` for channel `c` (0, 1, 2, or 3).
-    // Wait: we only need the nullspace basis `U` ONCE, so compute `affine_solutions` on W first,
-    // and reuse `U` (solving `origin_c` with the exact same pivoting or calling `affine_solutions`
-    // for each channel — it's ~4ms per call, super clean and exact!).
+        // Precompute exact Gauss-Legendre quadrature (degree-exact for |grad Q|^2 and |D^2 Q|^2).
+        let gauss = gauss_legendre(deg.max(8));
+        let mut g_ops: Vec<GaussOp> = Vec::with_capacity(m2 * gauss.len() * gauss.len());
+        for (k, chart) in charts.iter().enumerate() {
+            for &(u, wu) in &gauss {
+                let bu0 = bern_val(deg, u);
+                let bu1 = bern_deriv(deg, u, 1);
+                let bu2 = bern_deriv(deg, u, 2);
+                let bu3 = bern_deriv(deg, u, 3);
+                for &(v, wv) in &gauss {
+                    let bv0 = bern_val(deg, v);
+                    let bv1 = bern_deriv(deg, v, 1);
+                    let bv2 = bern_deriv(deg, v, 2);
+                    let bv3 = bern_deriv(deg, v, 3);
+                    let ([[xu, xv], [yu, yv]], [xuv, yuv]) = chart.jet(u, v);
+                    let det = xu * yv - xv * yu;
+                    let inv_det = 1.0 / det;
+                    let j_inv = [[yv * inv_det, -xv * inv_det], [-yu * inv_det, xu * inv_det]];
+                    let s_area = sqrt((wu * wv * det.abs()).max(0.0));
+
+                    let mut d0_idx: Vec<(usize, f64)> = Vec::new();
+                    let mut d1_idx: [Vec<(usize, f64)>; 2] = [Vec::new(), Vec::new()];
+                    let mut d2_idx: [Vec<(usize, f64)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+                    let mut d3_uv: [Vec<(usize, f64)>; 4] =
+                        [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+
+                    let ux = j_inv[0][0];
+                    let vx = j_inv[1][0];
+                    let uy = j_inv[0][1];
+                    let vy = j_inv[1][1];
+                    let cu_corr = xuv * ux + yuv * uy;
+                    let cv_corr = xuv * vx + yuv * vy;
+
+                    let h_coef = |ax: f64, ay: f64, bx: f64, by: f64| -> [f64; 5] {
+                        let c_uu = ax * bx;
+                        let c_uv = ax * by + ay * bx;
+                        let c_vv = ay * by;
+                        [-c_uv * cu_corr, -c_uv * cv_corr, c_uu, c_uv, c_vv]
+                    };
+                    let hxx = h_coef(ux, vx, ux, vx);
+                    let hxy = h_coef(ux, vx, uy, vy);
+                    let hyy = h_coef(uy, vy, uy, vy);
+
+                    for i in 0..=deg {
+                        let (u0, u1, u2, u3) = (bu0[i], bu1[i], bu2[i], bu3[i]);
+                        for j in 0..=deg {
+                            let (v0, v1, v2, v3) = (bv0[j], bv1[j], bv2[j], bv3[j]);
+                            let idx = q_idx(k, i, j);
+                            let p_u = u1 * v0;
+                            let p_v = u0 * v1;
+                            let p_uu = u2 * v0;
+                            let p_uv = u1 * v1;
+                            let p_vv = u0 * v2;
+
+                            let p00 = u0 * v0;
+                            if p00.abs() > 1.0e-15 {
+                                d0_idx.push((idx, p00));
+                            }
+                            let gx = ux * p_u + vx * p_v;
+                            let gy = uy * p_u + vy * p_v;
+                            if gx.abs() > 1.0e-15 {
+                                d1_idx[0].push((idx, gx));
+                            }
+                            if gy.abs() > 1.0e-15 {
+                                d1_idx[1].push((idx, gy));
+                            }
+                            for (slot, hc) in d2_idx.iter_mut().zip([hxx, hxy, hyy]) {
+                                let val = hc[0] * p_u
+                                    + hc[1] * p_v
+                                    + hc[2] * p_uu
+                                    + hc[3] * p_uv
+                                    + hc[4] * p_vv;
+                                if val.abs() > 1.0e-15 {
+                                    slot.push((idx, val));
+                                }
+                            }
+                            for (slot, val) in
+                                d3_uv.iter_mut().zip([u3 * v0, u2 * v1, u1 * v2, u0 * v3])
+                            {
+                                if val.abs() > 1.0e-15 {
+                                    slot.push((idx, val));
+                                }
+                            }
+                        }
+                    }
+                    g_ops.push(GaussOp {
+                        s_area,
+                        d0_idx,
+                        d1_idx,
+                        d2_idx,
+                        d3_uv,
+                    });
+                }
+            }
+        }
+        cache_slot.insert(StarCache {
+            a_factor,
+            tol_spoke,
+            u_rows,
+            g_ops,
+        })
+    };
+
+    let u_basis = cache.a_factor.directions();
+    let u_rows = &cache.u_rows;
+    let g_ops = &cache.g_ops;
+    let k_null = u_basis.len();
     let rhs_of = |c: usize| -> Vec<f64> { spoke_rows.iter().map(|(_, r)| r[c]).collect() };
 
-    let sol_w = affine_solutions(&a_mat, &rhs_of(3), tol_spoke)
+    let o_w = cache
+        .a_factor
+        .solve(&rhs_of(3), cache.tol_spoke)
         .ok_or(refuse(PlanarFillRefusal::NoInteriorMap))?;
-    let AffineSolutions {
-        origin: o_w,
-        directions: u_basis,
-    } = sol_w;
-    let k_null = u_basis.len();
-    if k_null == 0 {
-        return Err(refuse(PlanarFillRefusal::NoInteriorMap));
-    }
 
     // 5. Step 4a: Solve scalar weight channel W (harmonic + gentle bending energy on Ω_{2n}).
     let mut ew_rows: Vec<f64> = Vec::new();
@@ -1288,144 +1427,31 @@ fn star_fill_g2_one(
     let sqrt2 = sqrt(2.0);
     let sqrt3 = sqrt(3.0);
 
-    // Precompute Gauss-point physical derivative operators per quad (shared by W and XYZ!).
-    struct GaussOp {
-        quad: usize,
-        s_area: f64,
-        d0_idx: Vec<(usize, f64)>,
-        d1_idx: [Vec<(usize, f64)>; 2], // [dx, dy]
-        d2_idx: [Vec<(usize, f64)>; 3], // [dxx, dxy, dyy]
-        d3_uv: [Vec<(usize, f64)>; 4],  // [duuu, duuv, duvv, dvvv]
-    }
-    // Precompute exact Gauss-Legendre quadrature (degree-exact for |grad Q|^2 and |D^2 Q|^2).
-    let gauss = gauss_legendre(deg.max(8));
-    let mut g_ops: Vec<GaussOp> = Vec::with_capacity(m2 * gauss.len() * gauss.len());
-    for (k, chart) in charts.iter().enumerate() {
-        for &(u, wu) in &gauss {
-            let bu0 = bern_val(deg, u);
-            let bu1 = bern_deriv(deg, u, 1);
-            let bu2 = bern_deriv(deg, u, 2);
-            let bu3 = bern_deriv(deg, u, 3);
-            for &(v, wv) in &gauss {
-                let bv0 = bern_val(deg, v);
-                let bv1 = bern_deriv(deg, v, 1);
-                let bv2 = bern_deriv(deg, v, 2);
-                let bv3 = bern_deriv(deg, v, 3);
-                let ([[xu, xv], [yu, yv]], [xuv, yuv]) = chart.jet(u, v);
-                let det = xu * yv - xv * yu;
-                let inv_det = 1.0 / det;
-                let j_inv = [[yv * inv_det, -xv * inv_det], [-yu * inv_det, xu * inv_det]];
-                let s_area = sqrt((wu * wv * det.abs()).max(0.0));
-
-                // Map 2nd physical derivatives H_xx, H_xy, H_yy to parametric (Q_u, Q_v, Q_uu, Q_uv, Q_vv).
-                // For x_a in {x, y}, Q_{x_a} = J^{-T} [Q_u, Q_v]^T.
-                // Let g = [j_inv[0][0], j_inv[1][0]] for x, [j_inv[0][1], j_inv[1][1]] for y.
-                // Second deriv: Q_{x_a x_b} = g_a^T H_uv g_b - (Q_x * Phi_{x_a x_b} + Q_y * Phi_{x_a x_b})
-                // Wait: Phi_{uu} = Phi_{vv} = 0, Phi_{uv} = [xuv, yuv].
-                // So Q_uu = g_u^T ... -> H_{ab} = sum_{p,q} J^{-1}_{p,a} J^{-1}_{q,b} (Q_{p,q} - x_{pq} Q_x - y_{pq} Q_y)!
-                let mut d0_idx: Vec<(usize, f64)> = Vec::new();
-                let mut d1_idx: [Vec<(usize, f64)>; 2] = [Vec::new(), Vec::new()];
-                let mut d2_idx: [Vec<(usize, f64)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-                let mut d3_uv: [Vec<(usize, f64)>; 4] =
-                    [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-
-                // Coefficients of (Q_u, Q_v) in Q_x, Q_y:
-                // Q_x = j_inv[0][0] Q_u + j_inv[1][0] Q_v
-                // Q_y = j_inv[0][1] Q_u + j_inv[1][1] Q_v
-                let ux = j_inv[0][0];
-                let vx = j_inv[1][0];
-                let uy = j_inv[0][1];
-                let vy = j_inv[1][1];
-                // Chain rule for Phi_{uv} term: c_uv = xuv * Q_x + yuv * Q_y = cu_corr * Q_u + cv_corr * Q_v
-                let cu_corr = xuv * ux + yuv * uy;
-                let cv_corr = xuv * vx + yuv * vy;
-
-                // H_{ab} coefficients on [Q_u, Q_v, Q_uu, Q_uv, Q_vv]:
-                let h_coef = |ax: f64, ay: f64, bx: f64, by: f64| -> [f64; 5] {
-                    let c_uu = ax * bx;
-                    let c_uv = ax * by + ay * bx;
-                    let c_vv = ay * by;
-                    [-c_uv * cu_corr, -c_uv * cv_corr, c_uu, c_uv, c_vv]
-                };
-                let hxx = h_coef(ux, vx, ux, vx);
-                let hxy = h_coef(ux, vx, uy, vy);
-                let hyy = h_coef(uy, vy, uy, vy);
-
-                for i in 0..=deg {
-                    let (u0, u1, u2, u3) = (bu0[i], bu1[i], bu2[i], bu3[i]);
-                    for j in 0..=deg {
-                        let (v0, v1, v2, v3) = (bv0[j], bv1[j], bv2[j], bv3[j]);
-                        let idx = q_idx(k, i, j);
-                        let p_u = u1 * v0;
-                        let p_v = u0 * v1;
-                        let p_uu = u2 * v0;
-                        let p_uv = u1 * v1;
-                        let p_vv = u0 * v2;
-
-                        let p00 = u0 * v0;
-                        if p00.abs() > 1.0e-15 {
-                            d0_idx.push((idx, p00));
-                        }
-                        let gx = ux * p_u + vx * p_v;
-                        let gy = uy * p_u + vy * p_v;
-                        if gx.abs() > 1.0e-15 {
-                            d1_idx[0].push((idx, gx));
-                        }
-                        if gy.abs() > 1.0e-15 {
-                            d1_idx[1].push((idx, gy));
-                        }
-                        for (slot, hc) in d2_idx.iter_mut().zip([hxx, hxy, hyy]) {
-                            let val = hc[0] * p_u
-                                + hc[1] * p_v
-                                + hc[2] * p_uu
-                                + hc[3] * p_uv
-                                + hc[4] * p_vv;
-                            if val.abs() > 1.0e-15 {
-                                slot.push((idx, val));
-                            }
-                        }
-                        for (slot, val) in
-                            d3_uv.iter_mut().zip([u3 * v0, u2 * v1, u1 * v2, u0 * v3])
-                        {
-                            if val.abs() > 1.0e-15 {
-                                slot.push((idx, val));
-                            }
-                        }
-                    }
-                }
-                g_ops.push(GaussOp {
-                    quad: k,
-                    s_area,
-                    d0_idx,
-                    d1_idx,
-                    d2_idx,
-                    d3_uv,
-                });
-            }
-        }
-    }
-    let _ = g_ops.iter().map(|g| g.quad).count();
-
-    // Helper: push one energy row for a given operator list `op` onto flat matrix `e_flat`
-    // in nullspace `u_basis` with fixed origin `o_ch` (of length `nfree`) and channel `ch`.
-    let push_op_row =
+    // Reusable scratch buffer for sparse operator accumulation (zero per-row heap allocs).
+    let mut row_buf = vec![0.0_f64; k_null];
+    let mut push_op_row =
         |e_flat: &mut Vec<f64>, op: &[(usize, f64)], mult: f64, o_ch: &[f64], ch: usize| {
             if mult == 0.0 {
                 return;
             }
-            let mut grad = vec![0.0_f64; nfree];
-            let mut fixed_val = 0.0_f64;
+            row_buf.fill(0.0);
+            let mut o_val = 0.0_f64;
             for &(idx, coef) in op {
+                if coef == 0.0 {
+                    continue;
+                }
                 if let Some(v) = var_of[idx] {
-                    grad[v] += coef;
+                    o_val += coef * o_ch[v];
+                    let u_r = &u_rows[v * k_null..(v + 1) * k_null];
+                    for (rb, &uv) in row_buf.iter_mut().zip(u_r) {
+                        *rb += coef * uv;
+                    }
                 } else {
-                    fixed_val += coef * fixed_pts[idx][ch];
+                    o_val += coef * fixed_pts[idx][ch];
                 }
             }
-            let o_val = fixed_val + grad.iter().zip(o_ch).map(|(a, b)| a * b).sum::<f64>();
-            for dir in &u_basis {
-                let d_val: f64 = grad.iter().zip(dir).map(|(a, b)| a * b).sum();
-                e_flat.push(mult * d_val);
+            for &d in &row_buf {
+                e_flat.push(mult * d);
             }
             e_flat.push(mult * o_val);
         };
@@ -1433,7 +1459,7 @@ fn star_fill_g2_one(
     // Solve W with harmonic + 0.25 * bending energy: int (|grad W|^2 + 0.25 |D^2 W|^2) dx dy,
     // plus a small discrete control-net 2nd-difference stabilizer (Δ_uu, √2 Δ_uv, Δ_vv) to
     // suppress high-frequency (-1)^{i+j} Bernstein checkerboard modes at degree D >= 8.
-    for g in &g_ops {
+    for g in g_ops {
         let s1 = g.s_area;
         let s2 = 0.5 * g.s_area; // sqrt(0.25) = 0.5
         push_op_row(&mut ew_rows, &g.d1_idx[0], s1, &o_w, 3);
@@ -1516,7 +1542,7 @@ fn star_fill_g2_one(
             .map_err(|_| defect("the radial star weight QP Hessian"))?;
         let mut c_flat = Vec::with_capacity(nfree * k_null);
         for v in 0..nfree {
-            for dir in &u_basis {
+            for dir in u_basis {
                 c_flat.push(dir[v]);
             }
         }
@@ -1561,10 +1587,11 @@ fn star_fill_g2_one(
 
     // 6. Step 4b: Solve 3D homogeneous coordinates (w*x, w*y, w*z) in the SAME spoke nullspace.
     let mut o_xyz: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    for c in 0..3 {
-        let sol = affine_solutions(&a_mat, &rhs_of(c), tol_spoke)
+    for (c, slot) in o_xyz.iter_mut().enumerate() {
+        *slot = cache
+            .a_factor
+            .solve(&rhs_of(c), cache.tol_spoke)
             .ok_or(refuse(PlanarFillRefusal::NoInteriorMap))?;
-        o_xyz[c] = sol.origin;
     }
 
     // Build the fairness operator E ONCE in the scalar nullspace U (`n_e x k_null`)!
@@ -1575,55 +1602,46 @@ fn star_fill_g2_one(
     let e_cols = k_null + 3;
     let mut e_rows: Vec<f64> = Vec::new();
     let eval_w = |op: &[(usize, f64)]| -> f64 { op.iter().map(|&(idx, c)| c * weights[idx]).sum() };
-    let mut push_linear_op = |op_map: &[(usize, f64)], mult: f64| {
-        if mult == 0.0 || op_map.is_empty() {
+    let mut push_linear_combo = |terms: &[(&[(usize, f64)], f64)], mult: f64| {
+        if mult == 0.0 {
             return;
         }
-        let mut grad = vec![0.0_f64; nfree];
-        let mut fixed_c = [0.0_f64; 3];
-        for &(idx, coef) in op_map {
-            if let Some(v) = var_of[idx] {
-                grad[v] += coef;
-            } else {
-                for c in 0..3 {
-                    fixed_c[c] += coef * fixed_pts[idx][c];
-                }
+        row_buf.fill(0.0);
+        let mut o_vals = [0.0_f64; 3];
+        let mut any = false;
+        for &(op_map, scale) in terms {
+            if scale == 0.0 || op_map.is_empty() {
+                continue;
             }
-        }
-        for dir in &u_basis {
-            let d_val: f64 = grad.iter().zip(dir).map(|(a, b)| a * b).sum();
-            e_rows.push(mult * d_val);
-        }
-        for c in 0..3 {
-            let o_val = fixed_c[c] + grad.iter().zip(&o_xyz[c]).map(|(a, b)| a * b).sum::<f64>();
-            e_rows.push(mult * o_val);
-        }
-    };
-    let combine_ops = |base: &[(usize, f64)],
-                       terms: &[(&[(usize, f64)], f64)],
-                       inv_w: f64|
-     -> Vec<(usize, f64)> {
-        let mut out: Vec<(usize, f64)> = Vec::with_capacity(base.len());
-        let mut add = |src: &[(usize, f64)], scale: f64| {
-            if scale == 0.0 {
-                return;
-            }
-            for &(idx, c) in src {
-                let val = c * scale * inv_w;
-                if let Some(slot) = out.iter_mut().find(|(i, _)| *i == idx) {
-                    slot.1 += val;
+            any = true;
+            for &(idx, coef) in op_map {
+                let c_sc = coef * scale;
+                if let Some(v) = var_of[idx] {
+                    o_vals[0] += c_sc * o_xyz[0][v];
+                    o_vals[1] += c_sc * o_xyz[1][v];
+                    o_vals[2] += c_sc * o_xyz[2][v];
+                    let u_r = &u_rows[v * k_null..(v + 1) * k_null];
+                    for (rb, &uv) in row_buf.iter_mut().zip(u_r) {
+                        *rb += c_sc * uv;
+                    }
                 } else {
-                    out.push((idx, val));
+                    o_vals[0] += c_sc * fixed_pts[idx][0];
+                    o_vals[1] += c_sc * fixed_pts[idx][1];
+                    o_vals[2] += c_sc * fixed_pts[idx][2];
                 }
             }
-        };
-        add(base, 1.0);
-        for &(src, s) in terms {
-            add(src, s);
         }
-        out
+        if !any {
+            return;
+        }
+        for &d in &row_buf {
+            e_rows.push(mult * d);
+        }
+        e_rows.push(mult * o_vals[0]);
+        e_rows.push(mult * o_vals[1]);
+        e_rows.push(mult * o_vals[2]);
     };
-    for g in &g_ops {
+    for g in g_ops {
         let w00 = eval_w(&g.d0_idx);
         let wx = eval_w(&g.d1_idx[0]);
         let wy = eval_w(&g.d1_idx[1]);
@@ -1636,39 +1654,36 @@ fn star_fill_g2_one(
         let s2 = sw2 * g.s_area;
         let s3 = sw3 * g.s_area;
 
-        let pxx = combine_ops(
-            &g.d2_idx[0],
+        push_linear_combo(
             &[
-                (&g.d1_idx[0], -2.0 * lx),
-                (&g.d0_idx, 2.0 * lx * lx - wxx * inv_w),
+                (&g.d2_idx[0], inv_w),
+                (&g.d1_idx[0], -2.0 * lx * inv_w),
+                (&g.d0_idx, (2.0 * lx * lx - wxx * inv_w) * inv_w),
             ],
-            inv_w,
+            s2,
         );
-        let pxy = combine_ops(
-            &g.d2_idx[1],
+        push_linear_combo(
             &[
-                (&g.d1_idx[0], -ly),
-                (&g.d1_idx[1], -lx),
-                (&g.d0_idx, 2.0 * lx * ly - wxy * inv_w),
+                (&g.d2_idx[1], inv_w),
+                (&g.d1_idx[0], -ly * inv_w),
+                (&g.d1_idx[1], -lx * inv_w),
+                (&g.d0_idx, (2.0 * lx * ly - wxy * inv_w) * inv_w),
             ],
-            inv_w,
+            sqrt2 * s2,
         );
-        let pyy = combine_ops(
-            &g.d2_idx[2],
+        push_linear_combo(
             &[
-                (&g.d1_idx[1], -2.0 * ly),
-                (&g.d0_idx, 2.0 * ly * ly - wyy * inv_w),
+                (&g.d2_idx[2], inv_w),
+                (&g.d1_idx[1], -2.0 * ly * inv_w),
+                (&g.d0_idx, (2.0 * ly * ly - wyy * inv_w) * inv_w),
             ],
-            inv_w,
+            s2,
         );
-        push_linear_op(&pxx, s2);
-        push_linear_op(&pxy, sqrt2 * s2);
-        push_linear_op(&pyy, s2);
         if s3 > 0.0 {
-            push_linear_op(&g.d3_uv[0], s3 * inv_w);
-            push_linear_op(&g.d3_uv[1], sqrt3 * s3 * inv_w);
-            push_linear_op(&g.d3_uv[2], sqrt3 * s3 * inv_w);
-            push_linear_op(&g.d3_uv[3], s3 * inv_w);
+            push_linear_combo(&[(&g.d3_uv[0], 1.0)], s3 * inv_w);
+            push_linear_combo(&[(&g.d3_uv[1], 1.0)], sqrt3 * s3 * inv_w);
+            push_linear_combo(&[(&g.d3_uv[2], 1.0)], sqrt3 * s3 * inv_w);
+            push_linear_combo(&[(&g.d3_uv[3], 1.0)], s3 * inv_w);
         }
     }
     // Suppress degree-D Bernstein (-1)^{i+j} checkerboard modes in the 3D control net too.
@@ -1680,7 +1695,7 @@ fn star_fill_g2_one(
                     (q_idx(k, i + 1, j), -2.0 / weights[q_idx(k, i + 1, j)]),
                     (q_idx(k, i + 2, j), 1.0 / weights[q_idx(k, i + 2, j)]),
                 ];
-                push_linear_op(&op, s_q_reg);
+                push_linear_combo(&[(&op, 1.0)], s_q_reg);
             }
         }
         for i in 0..=deg {
@@ -1690,7 +1705,7 @@ fn star_fill_g2_one(
                     (q_idx(k, i, j + 1), -2.0 / weights[q_idx(k, i, j + 1)]),
                     (q_idx(k, i, j + 2), 1.0 / weights[q_idx(k, i, j + 2)]),
                 ];
-                push_linear_op(&op, s_q_reg);
+                push_linear_combo(&[(&op, 1.0)], s_q_reg);
             }
         }
         for i in 0..=deg - 1 {
@@ -1704,7 +1719,7 @@ fn star_fill_g2_one(
                         1.0 / weights[q_idx(k, i + 1, j + 1)],
                     ),
                 ];
-                push_linear_op(&op, sqrt2 * s_q_reg);
+                push_linear_combo(&[(&op, 1.0)], sqrt2 * s_q_reg);
             }
         }
     }
@@ -1754,6 +1769,24 @@ fn star_fill_g2_one(
             .collect(),
     ];
 
+    // Precompute `R^{-T} U[v,:]^T` and `o_xyz[c][v] + U[v,:] . z_star[c]` ONCE per free
+    // variable `v` instead of repeating `forward_sub_t` on every plane/inequality row.
+    let mut rt_u_of = vec![0.0_f64; nfree * k_null];
+    let mut val_star_of = [
+        vec![0.0_f64; nfree],
+        vec![0.0_f64; nfree],
+        vec![0.0_f64; nfree],
+    ];
+    for v in 0..nfree {
+        let u_r = &u_rows[v * k_null..(v + 1) * k_null];
+        let rt_u = forward_sub_t(&r_tri, k_null, u_r);
+        rt_u_of[v * k_null..(v + 1) * k_null].copy_from_slice(&rt_u);
+        for c in 0..3 {
+            let s: f64 = u_r.iter().zip(&z_star[c]).map(|(a, b)| a * b).sum();
+            val_star_of[c][v] = o_xyz[c][v] + s;
+        }
+    }
+
     // Coupled face-plane contact constraints:
     // On even quad Q_{2m}, face f = (m+1)%n sits at v=1 (j=D): constrain j = D-face_cols+1 ..= D-1.
     // On odd quad Q_{2m+1}, face f = (m+1)%n sits at u=1 (i=D): constrain i = D-face_cols+1 ..= D-1.
@@ -1770,8 +1803,7 @@ fn star_fill_g2_one(
         };
         let n_arr = face.normal.to_array();
         let target = weights[idx] * (face.point - Point3::ORIGIN).dot(face.normal);
-        let u_row: Vec<f64> = u_basis.iter().map(|d| d[v]).collect();
-        let rt_u = forward_sub_t(&r_tri, k_null, &u_row);
+        let rt_u = &rt_u_of[v * k_null..(v + 1) * k_null];
         let mut brow = vec![0.0_f64; n_w];
         let mut base = 0.0_f64;
         for c in 0..3 {
@@ -1779,15 +1811,10 @@ fn star_fill_g2_one(
             if nc == 0.0 {
                 continue;
             }
-            let val_star = o_xyz[c][v]
-                + u_row
-                    .iter()
-                    .zip(&z_star[c])
-                    .map(|(a, b)| a * b)
-                    .sum::<f64>();
-            base += nc * val_star;
-            for j in 0..k_null {
-                brow[c * k_null + j] = nc * rt_u[j];
+            base += nc * val_star_of[c][v];
+            let dst = &mut brow[c * k_null..(c + 1) * k_null];
+            for (slot, &rv) in dst.iter_mut().zip(rt_u) {
+                *slot = nc * rv;
             }
         }
         b_rows.push(brow);
@@ -1834,22 +1861,16 @@ fn star_fill_g2_one(
             for &(idx, coef) in terms {
                 let scale = coef / weights[idx];
                 if let Some(v) = var_of[idx] {
-                    let u_row: Vec<f64> = u_basis.iter().map(|d| d[v]).collect();
-                    let rt_u = forward_sub_t(&r_tri, k_null, &u_row);
+                    let rt_u = &rt_u_of[v * k_null..(v + 1) * k_null];
                     for c in 0..3 {
                         let dc = d_arr[c] * scale;
                         if dc == 0.0 {
                             continue;
                         }
-                        let val_star = o_xyz[c][v]
-                            + u_row
-                                .iter()
-                                .zip(&z_star[c])
-                                .map(|(a, b)| a * b)
-                                .sum::<f64>();
-                        base += dc * val_star;
-                        for j in 0..k_null {
-                            crow[c * k_null + j] += dc * rt_u[j];
+                        base += dc * val_star_of[c][v];
+                        let dst = &mut crow[c * k_null..(c + 1) * k_null];
+                        for (slot, &rv) in dst.iter_mut().zip(rt_u) {
+                            *slot += dc * rv;
                         }
                     }
                 } else {
@@ -2163,22 +2184,16 @@ fn star_fill_g2_one(
                     continue;
                 }
                 if let Some(v) = var_of[idx] {
-                    let u_row: Vec<f64> = u_basis.iter().map(|d| d[v]).collect();
-                    let rt_u = forward_sub_t(&r_tri, k_null, &u_row);
+                    let rt_u = &rt_u_of[v * k_null..(v + 1) * k_null];
                     for c in 0..3 {
                         let dc = d_arr[c] * coef;
                         if dc == 0.0 {
                             continue;
                         }
-                        let val_star = o_xyz[c][v]
-                            + u_row
-                                .iter()
-                                .zip(&z_star[c])
-                                .map(|(a, b)| a * b)
-                                .sum::<f64>();
-                        base += dc * val_star;
-                        for jj in 0..k_null {
-                            crow[c * k_null + jj] += dc * rt_u[jj];
+                        base += dc * val_star_of[c][v];
+                        let dst = &mut crow[c * k_null..(c + 1) * k_null];
+                        for (slot, &rv) in dst.iter_mut().zip(rt_u) {
+                            *slot += dc * rv;
                         }
                     }
                 } else {
