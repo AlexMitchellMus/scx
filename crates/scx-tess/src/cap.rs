@@ -495,7 +495,9 @@ pub(crate) fn fan_poles(
         let ringed = cap_ring(surface, a, b, pole, turned, chord, min);
         // What the cap covers: its copies, the points a crease laid on its pole's line
         // ([`crate::grid`]), and the inner points inside its polygon (the ring a straight line
-        // in `uv`, so the polygon of the ring as planned).
+        // in `uv`, so the polygon of the ring as planned). Where a rim meets the
+        // pole across a seam, two separate runs share one mesh vertex (#2730).
+        // Only take a point on the pole's line within this run's polygon.
         let polygon: Vec<Point2> = [cap.before, cap.after]
             .iter()
             .chain(cap.copies.iter().rev())
@@ -505,11 +507,10 @@ pub(crate) fn fan_poles(
         let covered: Vec<bool> = (0..s.uv.len())
             .map(|k| {
                 let mesh = s.mesh.get(k).copied().flatten();
+                let on_pole = s.pole.get(k).copied().unwrap_or(false) && mesh == pole_mesh;
                 cap.copies.contains(&(k as u32))
-                    || (s.pole.get(k).copied().unwrap_or(false)
-                        && mesh.is_some()
-                        && mesh == pole_mesh)
-                    || (mesh.is_none() && s.uv.get(k).is_some_and(|&q| in_or_on(&polygon, q)))
+                    || ((mesh.is_none() || on_pole)
+                        && s.uv.get(k).is_some_and(|&q| in_or_on(&polygon, q)))
             })
             .collect();
         let under = |i: u32| covered.get(i as usize).copied().unwrap_or(false);

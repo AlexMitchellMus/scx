@@ -4381,7 +4381,12 @@ pub(crate) fn refine(
                     }
                 }
             }
-            if spline && in_place && !strip {
+            // On a sphere a cut into a fan can leave three successive rim points
+            // making an ear in uv that faces inwards in space (#2730). Cutting
+            // the rim again makes more such ears. Lay them across their free
+            // sides before reading the chord, keeping the ring and fan intact.
+            let fanned_sphere = !s.fans.is_empty() && matches!(surface, Surface::Sphere(_));
+            if !strip && ((spline && in_place) || fanned_sphere) {
                 lay_ears(s, &mut tris, surface, stop, &lost)?;
             }
             // A restarted walk can shift points or edit constrained sides.
