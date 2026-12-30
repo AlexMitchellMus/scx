@@ -346,13 +346,13 @@ fn plan(
 }
 
 /// What a round takes off, and its round face.
-struct Region {
-    body: Brep,
-    round: FaceId,
-    blend: MadeBlend,
+pub(crate) struct Region {
+    pub(crate) body: Brep,
+    pub(crate) round: FaceId,
+    pub(crate) blend: MadeBlend,
     /// Whether a contact stated for the round rests on its net's sampled distance.
     estimated: bool,
-    work: u64,
+    pub(crate) work: u64,
 }
 
 /// The piece of `rim`'s cone from the height `lo` to `hi` along the axis, both from the top.
@@ -366,7 +366,7 @@ fn piece(rim: &Rim, [lo, hi]: [f64; 2], cx: &mut Cx<'_>) -> Result<Brep, CreaseE
 }
 
 /// `whole` less itself with its edges `edges` rounded `round`: what that round takes off.
-fn taken_off(
+pub(crate) fn taken_off(
     whole: &Brep,
     edges: Vec<EdgeId>,
     round: f64,
@@ -679,7 +679,7 @@ pub(crate) fn first(
 }
 
 /// Whether `face` of the result runs along `edge` of the body: their boxes meet.
-fn runs_beside(body: &Brep, at: &Brep, edge: EdgeId, face: FaceId) -> bool {
+pub(crate) fn runs_beside(body: &Brep, at: &Brep, edge: EdgeId, face: FaceId) -> bool {
     let (Some(e), Some(f)) = (
         body.edge(edge).and_then(scx_brep::Edge::bounding_box),
         at.face(face).and_then(scx_brep::Face::bounding_box),
