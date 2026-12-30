@@ -102,7 +102,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::{Boundary, ParamAxis};
+use scx_nurbs_surface::{Boundary, NurbsSurfaceError, ParamAxis};
 use scx_planar::{LoopId, PlanarError, Region};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
@@ -8532,7 +8532,7 @@ pub(crate) fn inner_place(face: Face<'_>) -> Option<(Point3, Point2)> {
 /// any number of such points may agree and be wrong: they say nothing. Where they leave no other
 /// point to decide, `inside` is read, a point known to lie inside the face
 /// ([`Face::inner_point`]); where that is missing or has no foot along its normal either, the
-/// answer is `None`.
+/// answer is `None`. A foot at a pole of `new` says nothing either ([`at_pole`]).
 /// The replacement turns the new surface by the answer
 /// (`Work::orient`), and the seam step reads the new surface's material side by it
 /// ([`crate::seams`]).
@@ -8572,7 +8572,7 @@ pub(crate) fn faces_alike(
 enum Reading {
     /// Both normals were read: alike, against, or `None`, square to each other.
     Side(Option<bool>),
-    /// The new surface ends on the point, within the zone.
+    /// The new surface ends on the point, within the zone, or in a pole at its foot.
     Ended,
     Nothing,
 }
@@ -8606,7 +8606,9 @@ fn side_at(
     {
         return Ok(Reading::Nothing);
     }
-    if fn_.is_on(zone) && ends_at(new, un, p, zone) {
+    if at_pole(new, un, fn_.point, zone, budget, stop)?
+        || (fn_.is_on(zone) && ends_at(new, un, p, zone))
+    {
         return Ok(Reading::Ended);
     }
     if sideways(new, un, fn_.point, nn) {
@@ -8661,6 +8663,46 @@ fn ends_at(s: &Surface, uv: Point2, p: Point3, zone: Length) -> bool {
                 .map(|v| Point2::new(uv.x, v)),
         )
         .any(|end| s.point(end).distance(p) <= zone.mm())
+}
+
+/// Whether the foot `at`, at `uv` on `s`, stands within `zone` of a side of the net `s` that is one
+/// point within `zone`: a pole. One partial is the size of a rounding there and its direction is noise.
+/// (Row PF12326: a barrel's side moved in past its axis and cut there ends in a pole, the nearest
+/// place to the old rim's vertex. 1e5 from the origin the normal read there pointed the other way.)
+///
+/// A side that cannot be read, its rounding not bounded, says nothing either: the foot counts as at a
+/// pole, and another point decides.
+///
+/// perf: four points of the net; an end row that near is read, a unit for each control point
+fn at_pole(
+    s: &Surface,
+    uv: Point2,
+    at: Point3,
+    zone: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let Surface::Nurbs(n) = s else {
+        return Ok(false);
+    };
+    let d = n.domain();
+    for (side, end) in [
+        (Boundary::UMin, Point2::new(d.x_min(), uv.y)),
+        (Boundary::UMax, Point2::new(d.x_max(), uv.y)),
+        (Boundary::VMin, Point2::new(uv.x, d.y_min())),
+        (Boundary::VMax, Point2::new(uv.x, d.y_max())),
+    ] {
+        if s.point(end).distance(at) > zone.mm() {
+            continue;
+        }
+        match n.boundary_collapsed_within(side, zone.mm(), budget, stop) {
+            Ok(false) => {}
+            Err(NurbsSurfaceError::Stopped(_)) => return Err(LocalError::Stopped),
+            Err(NurbsSurfaceError::Exhausted(x)) => return Err(CurveError::Exhausted(x).into()),
+            Ok(true) | Err(_) => return Ok(true),
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `s` closes on itself at an angle at `uv`, on an end of its domain with normal `n`:
