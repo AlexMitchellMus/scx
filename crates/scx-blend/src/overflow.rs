@@ -746,7 +746,8 @@ impl fmt::Display for RollWhy {
             Self::Outgrown { most, .. } => write!(
                 f,
                 "the round is too large for the part: a ball that touches both of its faces there \
-                 has a radius no larger than {most:.6} mm"
+                 has a radius no larger than {most:.6} mm, an upper bound and not a size that is \
+                 known to build"
             ),
             Self::Rollover { .. } => {
                 write!(

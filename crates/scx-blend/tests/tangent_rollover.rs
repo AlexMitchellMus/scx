@@ -343,6 +343,22 @@ fn a_round_thicker_than_the_part_tells_the_largest_that_fits() {
     }
 }
 
+/// The bound is half the block's width at other widths too, its rim rounded 2: 0.02 below it the
+/// round builds, 0.02 above it is refused with the bound.
+#[test]
+fn the_largest_round_told_is_half_the_blocks_width() {
+    for width in [2.8, 3.2, 3.6] {
+        let half = 0.5 * width;
+        let (got, rim, _) = block(width, 2.0, half - 0.02);
+        let got = got.unwrap();
+        sound(&got.done.body);
+        let took = changed(width - 2.0, 2.0, half - 0.02, false);
+        close(vol(&got.done.body), vol(&rim) - L * took);
+        let most = told_limit(block(width, 2.0, half + 0.02).0).unwrap();
+        assert!((most - half).abs() < 1e-6, "{width}: {most}");
+    }
+}
+
 /// The block's far side leans out under the top, 3 across for 4 down: the rim round ends before it
 /// is level with the side `x = 0`, and a ball past it goes on to the far side. The two faces set no
 /// limit, so none is told, though none past 1.63 touches both (`(1.26 + 2) / 2`; the strip is 1.26).
