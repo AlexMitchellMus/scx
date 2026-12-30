@@ -52,7 +52,7 @@ use crate::bend_holes::paid;
 use crate::error::OffsetFacesError;
 use crate::join::Offset;
 use crate::thin::outward_plane;
-use scx_brep::op::Report;
+use scx_brep::op::{Event, Report};
 use scx_brep::{EdgeShape, Face, Use};
 use scx_curve::{Curve, Line};
 use scx_local::blend::Recognised;
@@ -778,9 +778,18 @@ fn read_all(
     nets.map_err(OffsetError::of_move)
 }
 
+/// Who tells what the look for nets took where [`on_planes`] makes nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Look {
+    /// The caller, on whose balance it is.
+    Caller,
+    /// The scratch, as unreported: the caller keeps no balance.
+    Noted,
+}
+
 /// `make` of `body`, or of it with its nets read ([`read_all`]) and those that are to stay nets put back
 /// on what it made. `None` where `make` gives none, and where one of the nets does not go back. All of it is on
-/// one balance: a body says what the reading took, and where none is made that is left as unreported.
+/// one balance: a body says what the reading took, and where none is made `look` says who tells it.
 ///
 /// # Errors
 ///
@@ -788,6 +797,7 @@ fn read_all(
 pub(super) fn on_planes(
     body: &Brep,
     asks: &[(FaceId, Length)],
+    look: Look,
     cx: &mut Cx<'_>,
     make: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<Moved>>, OffsetError>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
@@ -796,7 +806,9 @@ pub(super) fn on_planes(
     let read = budget.used();
     let on = nets.as_ref().map_or(body, |n| &n.body);
     let Some(mut made) = cx.metered(&mut budget, |cx| make(on, cx))? else {
-        cx.scratch.note_unreported(read);
+        if look == Look::Noted {
+            cx.scratch.note_unreported(read);
+        }
         return Ok(None);
     };
     made.report = made.report.plus_work(read);
@@ -808,7 +820,9 @@ pub(super) fn on_planes(
     let back_took = budget.used() - before;
     cx.scratch.note_charged(back_took);
     let Some(mut made) = back.map_err(OffsetError::of_move)? else {
-        cx.scratch.note_unreported(budget.used());
+        if look == Look::Noted {
+            cx.scratch.note_unreported(budget.used());
+        }
         return Ok(None);
     };
     made.report = made.report.plus_work(back_took);
@@ -847,12 +861,10 @@ pub(crate) fn offset_past_flush(
         _ => None,
     };
     let on = healed.as_ref().map_or(body, |h| &h.body);
-    let since = cx.scratch.unreported();
     let made = cx.metered(&mut budget, |cx| past_flush(on, asks, cx));
     if !matches!(made, Ok(Some(_))) {
-        // The look for nets has told its own part, which is on this budget too: it counts once.
-        let told = cx.scratch.take_unreported(since);
-        cx.scratch.note_unreported(budget.used().max(told));
+        // Beside what a step that failed noted of its own, which is on no balance.
+        cx.scratch.note_unreported(budget.used());
     }
     Ok(made?.map(|made| match healed {
         Some(healed) => healed.then(made),
@@ -876,6 +888,9 @@ fn asked_once(
     }
     Some(Ok(()))
 }
+
+/// The step of the picks that are left, after the slanted risers have moved ([`slanted_risers`]).
+const REST: &str = "pull: the rest";
 
 /// A riser square to the low end but slanted across the wall (#1394). Sweeping its
 /// footprint along its normal would leave a sliver at the wall. Move the riser by
@@ -960,6 +975,7 @@ fn slanted_risers(
     let left = super::end::scan(cx, budget, |tick| still_to_go(b, &first, &lows, tick))?;
     // Unread only where the scan ended early, which is an error of its own.
     let left = left.unwrap_or(Err(BTreeSet::new())).map_err(lost)?;
+    cx.trace.event(Event::Phase(REST));
     let after = cx
         .metered(budget, |cx| flush(&first.body, &left, false, cx))?
         .ok_or_else(|| lost(picks))?;
@@ -1118,7 +1134,9 @@ fn flush(
     if asks.is_empty() || !asks.iter().all(|&(_, d)| inward(d)) {
         return Ok(None);
     }
-    on_planes(body, asks, cx, |b, cx| ends_past_flush(b, asks, risers, cx))
+    on_planes(body, asks, Look::Caller, cx, |b, cx| {
+        ends_past_flush(b, asks, risers, cx)
+    })
 }
 
 /// [`flush`] of ends that all go into the stock, on `b` with its nets read.
@@ -1488,12 +1506,16 @@ pub(crate) fn to_tangency(
         let by = Request::Motion(Motion::Offset(d));
         Ok(super::end::recess(b, id, by, None, cx)?.map(super::own))
     };
-    let made = crate::join::counted(
-        budget,
-        cx,
-        |cx| on_planes(body, asks, cx, make),
-        |d| d.as_ref().map(|d| &d.report),
-    )??;
+    // Where it fails, what a failed step in it noted stays noted beside this balance.
+    let step = |cx: &mut Cx<'_>| {
+        let since = cx.scratch.unreported();
+        let Some(mut made) = on_planes(body, asks, Look::Caller, cx, make)? else {
+            return Ok(None);
+        };
+        made.report = made.report.plus_work(cx.scratch.take_unreported(since));
+        Ok(Some(made))
+    };
+    let made = super::stage(cx, budget, step, |d| d.as_ref().map(|d| &d.report))?;
     made.map(|d| crate::join::settled(d.kind(), budget))
         .transpose()
 }

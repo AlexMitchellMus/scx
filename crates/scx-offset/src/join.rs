@@ -1061,7 +1061,9 @@ fn one_go(
         }
         cx.scratch.note_unreported(budget.used());
         // The same on a body with rounds, by the direct move's rule (row PF8500).
-        if let Some(done) = crate::direct::along::along(body, asks, cx)? {
+        if let Some(done) =
+            crate::direct::along::along(body, asks, crate::direct::pull::Look::Noted, cx)?
+        {
             return Ok(Gated::passed(done.kind()));
         }
     }

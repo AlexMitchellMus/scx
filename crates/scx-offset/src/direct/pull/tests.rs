@@ -349,7 +349,7 @@ fn the_look_for_nets_is_paid_for_with_promotion_off() {
     let mut left = None;
     let mut budget = Budget::new(look.used() + 7);
     let none = cx.metered(&mut budget, |cx| {
-        on_planes(&b, &asks, cx, |_, cx| {
+        on_planes(&b, &asks, Look::Caller, cx, |_, cx| {
             left = Some(cx.budget().remaining());
             Ok(None)
         })
@@ -357,6 +357,24 @@ fn the_look_for_nets_is_paid_for_with_promotion_off() {
     assert!(none.unwrap().is_none());
     assert_eq!(left, Some(7), "what the look took is not given again");
     let mut budget = Budget::new(look.used() - 1);
-    let short = cx.metered(&mut budget, |cx| on_planes(&b, &asks, cx, |_, _| Ok(None)));
+    let short = cx.metered(&mut budget, |cx| {
+        on_planes(&b, &asks, Look::Caller, cx, |_, _| Ok(None))
+    });
     assert!(short.is_err_and(|e| e.kind() == ErrorKind::Exhausted));
+}
+
+/// An offset that comes to nothing tells what it read once, the look for nets with it.
+#[test]
+fn an_offset_that_misses_tells_its_look_for_nets_once() {
+    let (b, asks) = prism(24);
+    let doc = Document::default();
+    let mut look = Budget::unlimited();
+    nets_near(&b, &asks, &mut look, &Stop::new()).unwrap();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let (mut scratch, trace) = (scx_brep::op::Scratch::new(), scx_brep::op::NoTrace);
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+    assert!(offset_past_flush(&b, &asks, cx).unwrap().is_none());
+    let (charged, told) = (scratch.charged(), scratch.unreported());
+    assert!(told > look.used(), "{told}");
+    assert_eq!(told, charged);
 }

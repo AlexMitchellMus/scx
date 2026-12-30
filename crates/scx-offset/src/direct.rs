@@ -1916,9 +1916,11 @@ fn without_corners(
     // bevel ends here: its walls are square to it. One that passes the floor of a hole in it, or the
     // top of a boss on it, takes that along first.
     if let Some(asks) = levels(body, faces, request)
-        && let Some(made) = cx.metered(remaining, |cx| match along::along(body, &asks, cx)? {
-            None => pull::past_flush(body, &asks, cx),
-            made => Ok(made),
+        && let Some(made) = cx.metered(remaining, |cx| {
+            match along::along(body, &asks, pull::Look::Caller, cx)? {
+                None => pull::past_flush(body, &asks, cx),
+                made => Ok(made),
+            }
         })?
     {
         let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
