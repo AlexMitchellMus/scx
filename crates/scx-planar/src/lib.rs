@@ -178,8 +178,7 @@ pub use recognition::{
 };
 pub use region::{
     InnerLine, Loop, Place, Polycurve, Region, bounds_region, loops_hold, loops_hold_as_stored,
-    separation_error,
-    touching_pairs,
+    separation_error, touching_pairs,
 };
 pub use scx_num::frame::Sense;
 pub use scx_profile::{

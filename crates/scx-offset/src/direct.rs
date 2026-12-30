@@ -2475,7 +2475,9 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     let discovery = window_work(&cut, local.body.face(id).unwrap());
     assert_eq!(
         report,
-        &local.report.plus_work(read + prior + gate.charged() + discovery)
+        &local
+            .report
+            .plus_work(read + prior + gate.charged() + discovery)
     );
     // One unit short of the local edit there is no body. Nor is there one short only of the
     // gate's search, which owes no pair the caller's budget left open: the budget sweeps in

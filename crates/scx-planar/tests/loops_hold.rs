@@ -67,7 +67,10 @@ fn a_remote_edge_does_not_let_a_thin_wall_through() {
 #[test]
 fn a_strip_a_rounding_short_is_told_by_the_stored_places() {
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
-    for (g, stored) in [(1e-5_f64.next_down().next_down(), false), (1.000_001e-5, true)] {
+    for (g, stored) in [
+        (1e-5_f64.next_down().next_down(), false),
+        (1.000_001e-5, true),
+    ] {
         let strip = || ring([[0.0, 0.0], [10.0, 0.0], [10.0, g], [0.0, g]], false);
         let error = |_: Point2, _: Vec2| 1e-14;
         let free = |_| Ok::<(), Infallible>(());

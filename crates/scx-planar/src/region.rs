@@ -1524,7 +1524,13 @@ fn verdict<E>(
         }));
     }
     let mut from = Vec::with_capacity(loops.len());
-    match held(&mut loops, &mut from, res.zone().mm(), (error, strips), &mut go_on) {
+    match held(
+        &mut loops,
+        &mut from,
+        res.zone().mm(),
+        (error, strips),
+        &mut go_on,
+    ) {
         Ok(()) => Ok(Ok(())),
         Err(Halt::Refused(e)) => Ok(Err(as_given(e, &loops, &from))),
         Err(Halt::Ended(e)) => Err(e),

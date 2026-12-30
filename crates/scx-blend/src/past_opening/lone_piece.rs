@@ -3724,7 +3724,7 @@ mod tests {
                 second: Length::from_mm(12.0),
                 along,
             }),
-            section: scx_surface::blend::Section::Chord,
+            section: Section::Chord,
         }]
     }
 
@@ -4250,7 +4250,7 @@ mod tests {
             [BlendAsk {
                 edges,
                 size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
-                section: scx_surface::blend::Section::Chord,
+                section: Section::Chord,
             }]
         };
         let blend = |x: f64, cx: &mut Cx<'_>| {
