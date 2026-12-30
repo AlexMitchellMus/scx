@@ -815,6 +815,207 @@ fn a_half_frustum_along_two_straight_rails_is_exact() {
     assert!(x[0].abs() <= 1e-12, "{}", x[0]);
 }
 
+/// The rail from `a` to `b` that bows out by `out` half way.
+fn bowed(a: Point3, b: Point3, out: Vec3) -> NurbsCurve<3> {
+    let apex = a.midpoint(b) + out * 2.0;
+    bezier(vec![a.to_array(), apex.to_array(), b.to_array()])
+}
+
+/// The closed profile through `corners` on z = `z`, started at its corner `start`.
+fn outline(z: f64, corners: &[Point2], start: usize) -> Section {
+    let n = corners.len();
+    let side = |i: usize| Segment::line(corners[(start + i) % n], corners[(start + i + 1) % n]);
+    Section::new(level(z), (0..n).map(side).collect())
+}
+
+/// How far the wall nearest the plane through `at` of normal `n` reaches off it.
+fn off_side(m: &Made<LoftFaces>, at: Point3, n: Vec3) -> f64 {
+    let off = |f: &scx_brep::FaceId| match m.body.face(*f).unwrap().surface() {
+        Surface::Plane(p) => {
+            let normal: Vec3 = *p.frame().z();
+            (p.frame().origin() - at).dot(n).abs() + normal.cross(n).length() * 40.0
+        }
+        Surface::Nurbs(s) => (s.points().points().iter())
+            .map(|&q| (Point3::from_array(q) - at).dot(n).abs())
+            .fold(0.0, f64::max),
+        _ => f64::INFINITY,
+    };
+    m.faces.walls.iter().map(off).fold(f64::INFINITY, f64::min)
+}
+
+/// `f` over 0 to 1, by the midpoint rule.
+fn integral(f: impl Fn(f64) -> f64) -> f64 {
+    let n = 20_000;
+    (0..n)
+        .map(|i| f((f64::from(i) + 0.5) / f64::from(n)))
+        .sum::<f64>()
+        / f64::from(n)
+}
+
+/// Issue 1498: a plate 40 long and 10 thick whose top falls by `deg` along the loft, its bottom on
+/// y = 0, from x = `left` to 10. Each rail bows out by 1: over the bottom's left edge where `left`
+/// is not 0 (a half plate's stays on x = 0), and over the top's right edge.
+///
+/// Truth: every flat side is kept and the rails widen the plate, so its volume is width times
+/// thickness over the length. (With the top level, `deg = 0`, it is what the kept move of parallel
+/// planes gives too.)
+fn plate(left: f64, deg: f64, start: usize, swapped: bool, fit: RailFit) {
+    let what = format!("from x {left}, {deg} degrees, corner {start}, {swapped}, {fit:?}");
+    let (sin, cos) = fmath::sin_cos(deg.to_radians());
+    let high = |z: f64| 10.0 - z * sin / cos;
+    let p = Point2::new;
+    let section = |z: f64| {
+        let h = high(z);
+        outline(
+            z,
+            &[p(left, 0.0), p(10.0, 0.0), p(10.0, h), p(left, h)],
+            start,
+        )
+    };
+    let out = if left == 0.0 { 0.0 } else { 1.0 };
+    let edge = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+    let mut rails = vec![
+        bowed(edge(left, 0.0, 0.0), edge(left, 0.0, 40.0), Vec3::X * -out),
+        bowed(
+            edge(10.0, high(0.0), 0.0),
+            edge(10.0, high(40.0), 40.0),
+            Vec3::X,
+        ),
+    ];
+    if swapped {
+        rails.reverse();
+    }
+    let m = kept(&[section(0.0), section(40.0)], &rails, fit, 1e-4);
+    assert_valid(&m.body);
+    let mut sides = vec![
+        (Point3::ORIGIN, Vec3::Y),
+        (Point3::new(0.0, 10.0, 0.0), Vec3::new(0.0, cos, sin)),
+    ];
+    if left == 0.0 {
+        sides.push((Point3::ORIGIN, Vec3::X));
+    }
+    for (at, n) in sides {
+        let off = off_side(&m, at, n);
+        assert!(off <= 1e-12, "{what}: {off} off the side of normal {n:?}");
+    }
+    let wide = |t: f64| 10.0 - left + (1.0 + out) * 4.0 * t * (1.0 - t);
+    let truth = 40.0 * integral(|t| wide(t) * high(40.0 * t));
+    let v = volume(&m.body);
+    assert!((v - truth).abs() <= 1e-5, "{what}: {v} vs {truth}");
+}
+
+/// Issue 1498: the sides of a plate that thins along the loft meet in a line that lies in the
+/// sections. Sized across that line the sections leaned over instead of widening (8503.546 mm3 came
+/// out as 7972.075 at 0.1 degrees).
+#[test]
+fn a_plate_that_thins_along_the_loft_widens_between_its_flat_sides() {
+    for deg in [0.0, 0.1, 1.0, 10.0] {
+        for fit in [RailFit::Scale, RailFit::Stretch] {
+            plate(-10.0, deg, 0, false, fit);
+        }
+        for start in 1..4 {
+            plate(-10.0, deg, start, start % 2 == 1, RailFit::Scale);
+        }
+    }
+}
+
+/// Issue 1498: half of such a plate has a third flat side, on its mirror plane, and lost all three:
+/// each came out up to 1 mm off, and the two halves did not join into one body.
+#[test]
+fn half_a_plate_that_thins_along_the_loft_keeps_its_three_flat_sides() {
+    for deg in [0.0, 0.01, 0.1, 1.0, 10.0] {
+        for fit in [RailFit::Scale, RailFit::Stretch] {
+            plate(0.0, deg, 0, false, fit);
+        }
+        for start in 1..4 {
+            plate(0.0, deg, start, start % 2 == 1, RailFit::Scale);
+        }
+    }
+}
+
+/// Two flat sides from the line x = y = 0 out: one 10 along -x, one 10 at `deg` over +x, under a
+/// roof at y = 12, tapering to 0.6 of that over 40; its section's area at z = 0.
+fn keel(deg: f64) -> ([Section; 2], f64) {
+    let (sin, cos) = fmath::sin_cos(deg.to_radians());
+    let corners = [
+        [-10.0, 0.0],
+        [0.0, 0.0],
+        [10.0 * cos, 10.0 * sin],
+        [8.0, 12.0],
+        [-8.0, 12.0],
+    ];
+    let at = |z: f64, k: f64| {
+        let scaled: Vec<Point2> = (corners.iter())
+            .map(|c| Point2::new(c[0] * k, c[1] * k))
+            .collect();
+        outline(z, &scaled, 0)
+    };
+    let next = corners.iter().cycle().skip(1);
+    let twice: f64 = (corners.iter().zip(next))
+        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+        .sum();
+    ([at(0.0, 1.0), at(40.0, 0.6)], 0.5 * twice)
+}
+
+/// Issue 1498: two flat sides that cross at 0.1, 1 and 10 degrees in a line along the loft, a rail
+/// at the outer end of each, both bowing out by 1. Every station is its section sized as much both
+/// ways, so the volume is the section's area times the size squared over the length.
+#[test]
+fn two_flat_sides_crossing_at_a_small_angle_are_both_kept() {
+    for deg in [0.1f64, 1.0, 10.0] {
+        let (sin, cos) = fmath::sin_cos(deg.to_radians());
+        let (sections, area) = keel(deg);
+        let top = Point3::new(0.0, 0.0, 40.0);
+        let rails = [-Vec3::X, Vec3::new(cos, sin, 0.0)]
+            .map(|way| bowed(Point3::ORIGIN + way * 10.0, top + way * 6.0, way));
+        let sized = |t: f64| 1.0 - 0.4 * t + 0.4 * t * (1.0 - t);
+        let truth = 40.0 * area * integral(|t| sized(t) * sized(t));
+        for fit in [RailFit::Scale, RailFit::Stretch] {
+            let m = kept(&sections, &rails, fit, 1e-5);
+            for n in [Vec3::Y, Vec3::new(-sin, cos, 0.0)] {
+                let off = off_side(&m, Point3::ORIGIN, n);
+                assert!(off <= 1e-12, "{deg} {fit:?}: {off} off {n:?}");
+            }
+            let v = volume(&m.body);
+            assert!((v - truth).abs() <= 1e-3, "{deg} {fit:?}: {v} vs {truth}");
+        }
+    }
+}
+
+/// Issue 1498: the same two sides, one rail on the line they meet in and one at the first side's
+/// outer end, `4e-8` off its plane: within the `1e-9` of the loft's size (46) a rail counts as
+/// running in it. That hair, divided by the sine between the planes, read as a way the rails ask
+/// about, and both sides were lost.
+///
+/// Stretched, the section is sized along the first side only, which no move that keeps the second
+/// does without leaning it over by the sine's inverse: it is turned as before, and its volume is
+/// that of the stretched section, not of one sized both ways.
+#[test]
+fn a_rail_a_hair_off_its_side_keeps_both_sides() {
+    for deg in [0.1f64, 1.0, 10.0] {
+        let (sin, cos) = fmath::sin_cos(deg.to_radians());
+        let (sections, area) = keel(deg);
+        let hair = Vec3::Y * 4e-8;
+        let (low, top) = (Point3::ORIGIN, Point3::new(0.0, 0.0, 40.0));
+        let (from, to) = (low - Vec3::X * 10.0 + hair, top - Vec3::X * 6.0 + hair);
+        let rails = [bowed(from, to, -Vec3::X), straight(low, top)];
+        let plain = |t: f64| 1.0 - 0.4 * t;
+        let sized = |t: f64| plain(t) + 0.4 * t * (1.0 - t);
+        let m = kept(&sections, &rails, RailFit::Scale, 1e-4);
+        for n in [Vec3::Y, Vec3::new(-sin, cos, 0.0)] {
+            let off = off_side(&m, low, n);
+            assert!(off <= 1e-12, "{deg}: {off} off {n:?}");
+        }
+        let truth = 40.0 * area * integral(|t| sized(t) * sized(t));
+        let v = volume(&m.body);
+        assert!((v - truth).abs() <= 3e-2, "{deg}: {v} vs {truth}");
+        let m = kept(&sections, &rails, RailFit::Stretch, 1e-4);
+        let truth = 40.0 * area * integral(|t| sized(t) * plain(t));
+        let v = volume(&m.body);
+        assert!((v - truth).abs() <= 3e-2, "{deg} stretched: {v} vs {truth}");
+    }
+}
+
 /// The polyline through `points` as a degree-1 curve, its knots the points' indices.
 fn polyline(points: &[[f64; 3]]) -> NurbsCurve<3> {
     let n = points.len();

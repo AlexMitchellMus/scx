@@ -98,7 +98,7 @@ use crate::sweep::{RailFit, apply, rail_map};
 
 mod side_planes;
 
-use side_planes::{SidePlane, carried, kept_map, side_planes};
+use side_planes::{Keep, SidePlane, carried, kept_map, side_planes, ways};
 
 /// How finely [`Railed::keeps`] reads a span: every station the guide loop builds halving a
 /// span evenly to [`MAX_WIRES`] wires (its stations are dyadic fractions of their span).
@@ -808,7 +808,7 @@ pub(super) struct Railed<'a> {
     /// Per span, whether its stations keep the side planes and, if so, the rail they are
     /// carried with ([`Railed::keeps`], PF5455): decided once before any station is built
     /// and fixed through the loop's refinement.
-    keeps: Vec<Option<usize>>,
+    keeps: Vec<Option<Keep>>,
     /// Per span, what its stations turn about ([`Railed::axis`]): decided once before any
     /// station is built.
     axes: Vec<Axis>,
@@ -1347,14 +1347,15 @@ impl<'a> Railed<'a> {
     }
 
     /// The plain loft's row at `v`.
-    /// Whether `span`'s stations keep the side planes, and the rail they are carried with
-    /// (PF5455; [`side_planes`](self::side_planes) docs): decided once for the whole span from
+    /// Whether `span`'s stations keep the side planes, and how: the ways they are sized along and
+    /// the rail they are carried with (PF5455; [`side_planes`](self::side_planes) docs): decided once for the whole span from
     /// the geometry, before any station is built, so a span is kept throughout or turned
     /// throughout. The pin (#29456) decides per station, and a span switching part-way folds
     /// its skin (two rails on a square, the turned rows Full clean).
     ///
     /// The span keeps when, at every station the check reads, the sizes the rails ask keep
-    /// every kept plane ([`kept_map`]) with one rail carrying throughout ([`carried`]). The
+    /// every kept plane ([`kept_map`]) along the same ways ([`ways`]) with one rail carrying
+    /// throughout ([`carried`]). The
     /// stations read are every station the guide loop builds when it halves the span evenly
     /// to [`MAX_WIRES`] (`f = j / 2^KEPT_DEPTH`), coarse first, and each fraction where a
     /// guided point crosses a wall boundary (a corner, where a chord's part can vanish).
@@ -1367,7 +1368,7 @@ impl<'a> Railed<'a> {
     // perf: up to 2^KEPT_DEPTH + 1 placings (a row and a crossing per rail) per kept span, before
     // the loop; a turned span stops at its first station that cannot keep (PF5455, not
     // measured on the corpus).
-    fn keeps(&self, span: usize) -> Option<usize> {
+    fn keeps(&self, span: usize) -> Option<Keep> {
         if self.planes.is_empty() || self.centred || !(1..=2).contains(&self.crossed.len()) {
             return None;
         }
@@ -1417,21 +1418,16 @@ impl<'a> Railed<'a> {
             })
             .collect();
         let carry = carried(&self.planes, &targets);
-        stations
-            .iter()
-            .all(|(pairs, middle, dir)| {
-                kept_map(
-                    pairs,
-                    &self.planes,
-                    *middle,
-                    *dir,
-                    self.fit,
-                    self.size,
-                    carry,
-                )
-                .is_some()
+        let dirs: Vec<Vec3> = stations.iter().map(|s| s.2).collect();
+        ways(&self.planes, &dirs)
+            .into_iter()
+            .map(|ways| Keep { ways, carry })
+            .find(|&keep| {
+                stations.iter().all(|(pairs, middle, dir)| {
+                    let (planes, fit, size) = (&self.planes, self.fit, self.size);
+                    kept_map(pairs, planes, *middle, *dir, fit, size, keep).is_some()
+                })
             })
-            .then_some(carry)
     }
 
     /// The fractions of `span` where a rail's guided `u` crosses a wall boundary (a whole
@@ -1719,18 +1715,10 @@ impl<'a> Railed<'a> {
                 m: [Vec3::X, Vec3::Y, Vec3::Z],
             },
             _ => match self.keeps.get(span).copied().flatten() {
-                Some(carry) => {
+                Some(keep) => {
                     kept = true;
-                    kept_map(
-                        &pairs,
-                        &self.planes,
-                        middle,
-                        dir,
-                        self.fit,
-                        self.size,
-                        carry,
-                    )
-                    .ok_or(LoftError::Refused(LoftRefusal::KeptPlanesLost { span }))?
+                    kept_map(&pairs, &self.planes, middle, dir, self.fit, self.size, keep)
+                        .ok_or(LoftError::Refused(LoftRefusal::KeptPlanesLost { span }))?
                 }
                 None => turn_map(&pairs, middle, dir, self.fit, self.size, span)?,
             },
