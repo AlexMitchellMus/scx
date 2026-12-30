@@ -10249,6 +10249,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: every line of the blend along the edge runs on to the opening's wall, or, where it passes beside the opening, to the plane halfway through the wall's gap. The section's integral of that length: 8.734326 on the shelf; 10.703090 (round) and 24.992516 (chamfer) on the box; 2.050826 in the pocket case.
 - solidcore (d917cbe37f): 8.509562 on the shelf and 1.967757 in the pocket case, the plain prism up to the pick's end; the box, and the pocket case's spline copy, are refused (`TooLarge`). It never builds the rest of the blend.
 - scx: 8.734326, 10.703090, 24.992516 and 2.050826 (`one_piece_past_opening.rs`, `pin_c28_run_out.rs`).
+- Also (public issue 1917, row PF11160; pin 97225bb2a3, every fix on): a block 15 x 12 x 10 on a slab 40 x 30 x 10, a bore of radius 2.125 about (0, 5) through its front, the piece of the front's top edge left of the bore blended 10, the wall's whole height. Truth, by the section's integral: 13486.309485 chamfered, 13610.194248 rounded; the right piece 13236.309485 and 13502.893330. solidcore ends the blend square: 13534.981265, 13623.084248, 13284.981265 and 13515.783329, each called valid. With every face a net the chamfer of either piece gives one volume, 13034.424878, valid too. scx builds the truths (`a_piece_whose_blend_just_reaches_the_walls_end_is_built`).
 - Row: none (scx right, PF7443; Brett's D161).
 
 ### `pieces-parted-by-a-shallow-slot-end-apart`
