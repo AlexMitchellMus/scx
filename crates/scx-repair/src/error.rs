@@ -214,6 +214,16 @@ pub enum PatchCause {
         /// The points the patch was to pass through.
         points: usize,
     },
+    /// The patch over the outline of a flat sheet would run through `face`, which the body keeps, or
+    /// touch it anew: another sheet or a solid stands in a hole of the sheet, or through it.
+    Obstructed {
+        /// The outline's edges.
+        edges: Vec<EdgeId>,
+        /// The face in the way.
+        face: FaceId,
+        /// A place where the two meet; `None` where it is not decided whether they do.
+        at: Option<Point3>,
+    },
     /// The patched body encloses no volume: the closing stitch's enclosure is proved within
     /// ±zone × its area / 6 (a patch that is the face across its hole, the two closing on
     /// nothing). No solid at least the zone thick is made (the
@@ -234,7 +244,8 @@ impl PatchCause {
             Self::NotALoop { .. }
             | Self::Nesting { .. }
             | Self::Neighbour { .. }
-            | Self::CrownAtG0 { .. } => ErrorKind::Unsupported,
+            | Self::CrownAtG0 { .. }
+            | Self::Obstructed { at: None, .. } => ErrorKind::Unsupported,
             // picks that make more than one loop ask one patch of several holes: the caller
             // picks one loop (row `PF3739`)
             Self::NotOneLoop { .. }
@@ -246,6 +257,7 @@ impl PatchCause {
             | Self::FlatCorner { .. }
             | Self::Within { .. }
             | Self::Crown { .. }
+            | Self::Obstructed { .. }
             | Self::EnclosesNoVolume { .. } => ErrorKind::Refused,
         }
     }
@@ -269,6 +281,7 @@ impl PatchCause {
             Self::Within { .. } => "within",
             Self::Crown { .. } => "crown",
             Self::CrownAtG0 { .. } => "crown_at_g0",
+            Self::Obstructed { .. } => "obstructed",
             Self::EnclosesNoVolume { .. } => "encloses_no_volume",
         }
     }
@@ -286,6 +299,7 @@ impl PatchCause {
             | Self::OffSupport { edges, .. }
             | Self::OffFill { edges, .. }
             | Self::FlatCorner { edges, .. }
+            | Self::Obstructed { edges, .. }
             | Self::EnclosesNoVolume { edges } => edges,
             Self::NotOpen { edge } => core::slice::from_ref(edge),
             Self::NoEdges
@@ -1441,6 +1455,17 @@ impl fmt::Display for PatchCause {
                 "not supported yet: a patch crowned {crown} through {points} points with no \
                  G1 or higher side"
             ),
+            Self::Obstructed { edges, at, .. } => {
+                let n = edges.len();
+                write!(
+                    f,
+                    "a face of the body stands in the way of the patch over {n} edges"
+                )?;
+                match at {
+                    Some(p) => write!(f, ": they meet at ({}, {}, {})", p.x, p.y, p.z),
+                    None => f.write_str(", or may: whether they meet is not decided"),
+                }
+            }
             Self::EnclosesNoVolume { edges } => write!(
                 f,
                 "the patched body over {} edges encloses no volume at the zone's thickness",
@@ -1601,7 +1626,9 @@ impl scx_brep::Located for PatchCause {
             | Self::Nesting { edges }
             | Self::EnclosesNoVolume { edges }
             | Self::FlatCorner { edges, .. } => edges.loci(),
-            Self::Neighbour { edges, face } => [edges.loci(), face.loci()].concat(),
+            Self::Neighbour { edges, face } | Self::Obstructed { edges, face, .. } => {
+                [edges.loci(), face.loci()].concat()
+            }
             Self::SupportFace { face } => face.loci(),
             Self::OffSupport { edges, edge, .. } | Self::OffFill { edges, edge, .. } => {
                 [edges.loci(), edge.loci()].concat()

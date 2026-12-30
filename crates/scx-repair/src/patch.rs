@@ -448,8 +448,11 @@ pub fn patch_holes(
 /// Without points, the outline of a flat sheet bounds the sheet itself and no hole. The patch
 /// takes the place of the sheet, all of its faces joined to that outline, on its plane and facing its
 /// way, and keeps the outline's edges. It fills the whole outline: a hole in the sheet that was not
-/// picked goes. The sheet is flat where every one of its faces is proved within the resolution of one
-/// plane. Through points, or crowned at G1 or G2, such a loop is still taken as a hole.
+/// picked goes. The sheet is flat where every one of its faces is proved less than the resolution off one
+/// plane. What else the body holds stays, and where some of it stands in the way of the patch, a sheet or
+/// a solid in a hole that was open, it is [`PatchCause::Obstructed`]. Through points, or crowned at G1 or
+/// G2, such a loop is still taken as a hole. So is one of several rims whose side is not proved, and the
+/// patch can then cover the sheet a second time.
 ///
 /// **A rim** (row PF2701, the pin's `patch_edges`, which fills any closed loop of a body's
 /// edges): picks that are one loop of the body's edges but not all open (the rim of a
@@ -472,7 +475,8 @@ pub fn patch_holes(
 /// [`scx_make::PatchRefusal::PointOutside`], [`scx_make::PatchUnsupported::PointsOff`]),
 /// [`PatchCause::Crown`] for a crown out of range, [`PatchCause::CrownAtG0`] for one at G0,
 /// [`PatchCause::EnclosesNoVolume`] when the patched body closes on no volume (a patch that
-/// is the face across its hole), and the placing's causes; otherwise as [`patch_holes`].
+/// is the face across its hole), [`PatchCause::Obstructed`] on the outline of a flat sheet, and the
+/// placing's causes; otherwise as [`patch_holes`].
 pub fn patch_loop(
     body: &Brep,
     edges: &[EdgeId],
@@ -981,6 +985,11 @@ fn patch(
     } else {
         (joined, changes, Vec::new(), Vec::new(), 0)
     };
+    if let Host::Flat(sheet) = host {
+        for &fill in placed.iter().flat_map(|(_, _, p)| &p.faces) {
+            sheet.clear(body, &result, fill, &mut budget, cx.stop)?;
+        }
+    }
     // The caps' raises come first: they are made before the closing stitch's.
     let warnings: Vec<Warning> = own_raised
         .iter()

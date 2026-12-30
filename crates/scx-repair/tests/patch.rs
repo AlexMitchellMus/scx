@@ -1135,3 +1135,96 @@ fn a_patch_that_is_the_face_it_fills_encloses_no_volume() {
     assert_eq!(got, want);
     assert_eq!(cause.name(), "encloses_no_volume");
 }
+
+/// `f`'s square from `lo` to `hi` as a sheet beside the 20 by 20 one with a hole from 5 to 15.
+fn holed_and(lo: [f64; 2], hi: [f64; 2], f: &Frame, d: &Document) -> Brep {
+    let p = Point2::new;
+    let at = [
+        p(lo[0], lo[1]),
+        p(hi[0], lo[1]),
+        p(hi[0], hi[1]),
+        p(lo[0], hi[1]),
+    ];
+    let ends = at.iter().zip(at.iter().cycle().skip(1));
+    let small = ends.map(|(a, b)| Segment::line(*a, *b)).collect();
+    let small = Region::new(small, vec![], d.resolution()).unwrap();
+    let large = Region::new(square(0., 20.), vec![square(5., 15.)], d.resolution()).unwrap();
+    with_cx(d, |cx| scx_make::sheet(&[large, small], f, cx))
+        .unwrap()
+        .body
+}
+
+/// The patch fills the holes of the sheet, so what stands in one of them is in its way: that is refused by
+/// name at every continuity. Beside the sheet the same piece stays as it is.
+#[test]
+fn a_patch_is_refused_where_something_stands_in_the_hole() {
+    let d = Document::default();
+    let every = [Continuity::G0, Continuity::G1, Continuity::G2];
+    let lean = Frame::new(
+        Point3::new(3., -7., 11.),
+        Vec3::new(0.3, -0.5, 0.8),
+        Vec3::new(1., 0.2, 0.1),
+    )
+    .unwrap();
+    let p = Point2::new;
+    let obstructed = |b: &Brep, f: &Frame, c: Continuity| {
+        let rim = rim_of(b, f, 0., 20.);
+        assert_eq!(rim.len(), 4);
+        let e = picked(b, &rim, c).unwrap_err();
+        let RepairError::Cause(RepairCause::Patch(cause)) = &e else {
+            panic!("{c:?}: {e:?}")
+        };
+        let PatchCause::Obstructed { edges, face, at } = cause else {
+            panic!("{c:?}: {e:?}")
+        };
+        assert_eq!((cause.name(), edges.len()), ("obstructed", 4));
+        assert!(at.is_some(), "{c:?}: {e:?}");
+        *face
+    };
+    for f in [Frame::WORLD, lean] {
+        let inside = holed_and([7., 7.], [12., 12.], &f, &d);
+        let beside = holed_and([25., 25.], [30., 30.], &f, &d);
+        // Laid against the outline: it touched the sheet before as it touches the patch.
+        let strip = [p(20., 3.), p(30., 3.), p(30., 9.), p(20., 9.)];
+        let ends = strip.iter().zip(strip.iter().cycle().skip(1));
+        let strip = ends.map(|(a, b)| Segment::line(*a, *b)).collect();
+        let strip = Region::new(strip, vec![], d.resolution()).unwrap();
+        let strip = with_cx(&d, |cx| scx_make::sheet(&[strip], &f, cx)).unwrap();
+        let ring = holed(&f, false, &d);
+        let against = scx_brep::compound(&[&ring, &strip.body], &d).unwrap().0;
+        for c in every {
+            let small = obstructed(&inside, &f, c);
+            assert_eq!(inside.face(small).unwrap().uses().count(), 4);
+            let made = picked(&beside, &rim_of(&beside, &f, 0., 20.), c).unwrap();
+            let made = made.done.body;
+            assert_eq!((made.faces().len(), open_edges(&made).len()), (2, 8));
+            assert!((flat_area(&made, f.z().as_vec(), &d) - 425.).abs() < 1e-7);
+            let mut rim = rim_of(&against, &f, 0., 20.);
+            rim.retain(|&e| {
+                let on = against.edge(e).unwrap().fins().next().unwrap().face;
+                against.face(on).unwrap().record().loops.len() == 2
+            });
+            let made = picked(&against, &rim, c).unwrap().done.body;
+            assert_eq!(made.faces().len(), 2, "{c:?}");
+        }
+    }
+    // A solid: its end in the sheet's plane, the sheet halfway up it, and one that stands clear below.
+    let ring = holed(&Frame::WORLD, false, &d);
+    for (z, clear) in [(-3., false), (-1.5, false), (0., false), (-4., true)] {
+        let at = Frame::new(Point3::new(7., 7., z), Vec3::Z, Vec3::X).unwrap();
+        let size = [5., 5., 3.].map(Length::from_mm);
+        let post = with_cx(&d, |cx| scx_make::block(&at, size, cx)).unwrap();
+        let both = scx_brep::compound(&[&ring, &post.body], &d).unwrap().0;
+        for c in every {
+            if clear {
+                let rim = rim_of(&both, &Frame::WORLD, 0., 20.);
+                let made = picked(&both, &rim, c).unwrap().done.body;
+                assert_eq!((made.faces().len(), open_edges(&made).len()), (7, 4));
+                let found = with_cx(&d, |cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+                assert!(found.is_clean() && found.undecided.is_empty(), "{found:?}");
+            } else {
+                obstructed(&both, &Frame::WORLD, c);
+            }
+        }
+    }
+}

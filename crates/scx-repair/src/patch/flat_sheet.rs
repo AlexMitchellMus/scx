@@ -7,9 +7,15 @@
 //! one plane: one face or many, planes or nets. What else the body holds stays. A rim inside the sheet that
 //! was not picked goes with the faces round it: the patch fills the whole outline.
 //!
+//! **What stands in the way.** The patch fills holes that were open, and other material of the body can
+//! stand in one: another sheet, a post, the end of a solid in the same plane. The patch is held against
+//! every kept face its box meets, and where one crosses it, or meets it anew, or that is not decided, the
+//! patch is refused ([`PatchCause::Obstructed`]).
+//!
 //! **Outline or hole.** The one rim of a flat sheet is its outline. Of several the loop's area tells, by
 //! its proved sign: about the face it is a loop of, or else about the sheet's plane. Where neither can
-//! be read (a sheet of several nets with several rims) the loop is taken as a hole, as before.
+//! be read (a sheet of several nets with several rims), or the sign is not proved, the loop is taken as a
+//! hole, as before: that older way can still cover the sheet a second time.
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -17,6 +23,7 @@ use scx_brep::{
     Brep, Document, Draft, EdgeId, EdgeUse, Entity, Face, FaceId, FaceRecord, LoopRecord, ShellId,
     UseGeom, VertexId,
 };
+use scx_check::{CheckError, Finding, Undecided};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
@@ -25,13 +32,13 @@ use scx_num::interval::Ivl;
 use scx_num::tol::least_apart_along;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface, plane_bound};
 
 use super::{
     Fail, Fill, Placed, Run, STATIONS, defect, holed, pcurve_fail, plane_of, raise_to, sides_of,
 };
-use crate::error::{RepairDefect, RepairError};
+use crate::error::{PatchCause, RepairCause, RepairDefect, RepairError};
 
 /// A flat sheet whose outline is patched.
 pub(super) struct Sheet {
@@ -167,23 +174,80 @@ pub(super) fn outlined(
             return Ok(None);
         }
     }
-    let on_rim: BTreeSet<VertexId> = hole.iter().flat_map(|r| [r.start, r.end]).collect();
-    for &e in &sheet.edges {
+    sheet.vertices = left_alone(body, hole, &sheet.edges, &mut meter)?;
+    Ok(Some(sheet))
+}
+
+/// The vertices off the outline `hole` that only the edges `gone` use.
+fn left_alone(
+    body: &Brep,
+    hole: &[Run],
+    gone: &BTreeSet<EdgeId>,
+    meter: &mut Meter<'_>,
+) -> Result<BTreeSet<VertexId>, RepairError> {
+    let bug = || RepairError::Defect(RepairDefect::Draft);
+    let mut alone = BTreeSet::new();
+    if gone.is_empty() {
+        return Ok(alone);
+    }
+    // The first read of a vertex's edges finds those of all of them.
+    body.read_stars_by(|n| meter.pay(n as u64))?;
+    // Each vertex is read once, a kept one too.
+    let mut read: BTreeSet<VertexId> = hole.iter().flat_map(|r| [r.start, r.end]).collect();
+    for &e in gone {
+        meter.pay(1)?;
         for v in body.edge(e).ok_or_else(bug)?.ends() {
-            if on_rim.contains(&v) || sheet.vertices.contains(&v) {
+            if !read.insert(v) {
                 continue;
             }
-            let mut alone = true;
+            let mut only = true;
             for at in body.vertex(v).ok_or_else(bug)?.edges() {
                 meter.pay(1)?;
-                alone &= sheet.edges.contains(&at.id());
+                if !gone.contains(&at.id()) {
+                    only = false;
+                    break;
+                }
             }
-            if alone {
-                sheet.vertices.insert(v);
+            if only {
+                alone.insert(v);
             }
         }
     }
-    Ok(Some(sheet))
+    Ok(alone)
+}
+
+/// The kept faces that `found` names, each against `fill`: with a point where one crosses it (`true`) or
+/// only meets it, or without where that is open.
+fn met(
+    (list, open): (Vec<Finding>, Vec<Undecided>),
+    fill: FaceId,
+) -> Result<Vec<(FaceId, Option<Point3>, bool)>, RepairError> {
+    if open.iter().any(Undecided::ran_short) {
+        return Err(RepairError::Exhausted { item: 0, work: 0 });
+    }
+    let other = |a: FaceId, b: FaceId| if a == fill { b } else { a };
+    let mut met = Vec::new();
+    for f in list {
+        match f {
+            Finding::FacesCross { a, b, witness, .. } => {
+                met.push((other(a, b), Some(witness), true));
+            }
+            Finding::ShellsTouch { a, b, witness, .. } => {
+                met.push((other(a, b), Some(witness), false));
+            }
+            _ => {}
+        }
+    }
+    for u in open {
+        match u {
+            Undecided::ShellsTouch { a, b, .. } => met.push((other(a, b), None, false)),
+            Undecided::FacesCross { a, b, .. }
+            | Undecided::SsiRefused { a, b, .. }
+            | Undecided::FacesTangent { a, b, .. } => met.push((other(a, b), None, true)),
+            _ => return Err(RepairError::Defect(RepairDefect::Draft)),
+        }
+    }
+    Ok(met)
 }
 
 /// How far a face of a flat sheet may stand off its plane: less than the resolution. One that stands off by
@@ -346,6 +410,60 @@ impl Sheet {
         Ok(draft)
     }
 
+    /// Whether the patch `fill` of `made` is clear of all that `body` keeps beside the sheet.
+    ///
+    /// A face that crosses the patch stands in its way, and one that touches it anew. One that touched the
+    /// sheet before, as a sheet laid against its outline does, may go on touching it.
+    ///
+    /// # Errors
+    ///
+    /// [`PatchCause::Obstructed`], naming the face, also where it is not decided; the budget, the stop.
+    // perf: every face whose box meets the patch's is asked, a face that only stands beside the sheet too.
+    pub fn clear(
+        &self,
+        body: &Brep,
+        made: &Brep,
+        fill: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), RepairError> {
+        let pairs = |on: &Brep, of: FaceId, meter: &mut Meter<'_>| {
+            on.read_boxes_by(|n| meter.pay(n as u64))?;
+            let mut pairs = Vec::new();
+            if let Some(b) = on.face(of).and_then(Face::bounding_box) {
+                let pay = |n| meter.pay(n as u64);
+                on.walk_faces_meeting(b, pay, |f| pairs.push(f.id()))?;
+            }
+            pairs.sort_unstable();
+            Ok::<_, RepairError>(pairs)
+        };
+        let asked = |on: &Brep, of: FaceId, with: Vec<FaceId>, budget: &mut Budget| {
+            let pairs: Vec<_> = with.iter().map(|&g| (g.min(of), g.max(of))).collect();
+            let found = scx_check::faces_touch_pairs(on, &pairs, budget, stop);
+            let found = found.map_err(|e| match e {
+                CheckError::Cancelled => RepairError::Cancelled,
+                _ => RepairError::Exhausted { item: 0, work: 0 },
+            })?;
+            met(found, of)
+        };
+        let mut beside = pairs(made, fill, &mut Meter { budget, stop })?;
+        beside.retain(|&g| g != fill);
+        for (face, at, crosses) in asked(made, fill, beside, budget)? {
+            if !crosses {
+                let mut before = pairs(body, face, &mut Meter { budget, stop })?;
+                before.retain(|g| self.faces.contains(g));
+                let before = asked(body, face, before, budget)?;
+                if before.iter().any(|(_, at, _)| at.is_some()) {
+                    continue;
+                }
+            }
+            let edges = self.outline.iter().map(|r| r.edge).collect();
+            let cause = PatchCause::Obstructed { edges, face, at };
+            return Err(RepairError::Cause(RepairCause::Patch(cause)));
+        }
+        Ok(())
+    }
+
     /// The patch in `draft`: the sheet's plane inside its outline.
     fn face_in(
         &self,
@@ -401,5 +519,69 @@ impl Sheet {
             iso: None,
             owed: Vec::new(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::pedantic)]
+
+    use super::*;
+    use scx_brep::EntityKind;
+    use scx_brep::op::PlainCx;
+    use scx_planar::{Region, Segment};
+
+    /// The edges at a vertex are found from the whole tables: that is paid for and asks the stop before,
+    /// on a body nothing has been read of, its empty slots too.
+    #[test]
+    fn the_edges_at_the_vertices_are_paid_for_before_they_are_found() {
+        let doc = Document::default();
+        let square = |a: f64, b: f64| {
+            let at = [[a, a], [b, a], [b, b], [a, b]].map(|[x, y]| Point2::new(x, y));
+            let ends = at.iter().zip(at.iter().cycle().skip(1));
+            ends.map(|(p, q)| Segment::line(*p, *q)).collect::<Vec<_>>()
+        };
+        let region = Region::new(square(0., 20.), vec![square(5., 15.)], doc.resolution()).unwrap();
+        let mut plain = PlainCx::new();
+        let made = scx_make::sheet(&[region], &Frame::WORLD, &mut plain.cx(&doc));
+        let sheet = made.unwrap().body;
+        for empty in [0_u32, 8192, 65536] {
+            let cold = || {
+                let mut d = sheet.edit();
+                d.skip(EntityKind::Edge, empty).unwrap();
+                d.finish(&doc).map_err(|u| u.cause).unwrap().0
+            };
+            let read = |b: &Brep, limit: u64, stop: &Stop| {
+                let near = |e: &scx_brep::Edge<'_>, x: f64| {
+                    let v = e.ends().map(|v| b.vertex(v).unwrap().point());
+                    v.iter()
+                        .all(|p| (p.x - 10.).abs().max((p.y - 10.).abs()) == x)
+                };
+                let ids = |x: f64| b.edges().filter(move |e| near(e, x)).map(|e| e.id());
+                let rim: Vec<EdgeId> = ids(10.).collect();
+                let hole = super::super::loops(b, &rim).unwrap().remove(0).unwrap();
+                let gone: BTreeSet<EdgeId> = ids(5.).collect();
+                let mut budget = Budget::new(limit);
+                let mut meter = Meter {
+                    budget: &mut budget,
+                    stop,
+                };
+                let alone = left_alone(b, &hole, &gone, &mut meter)?;
+                assert_eq!((hole.len(), alone.len()), (4, 4));
+                Ok::<u64, RepairError>(budget.used())
+            };
+            let going = Stop::new();
+            let all = read(&cold(), u64::MAX, &going).unwrap();
+            assert!(all >= u64::from(empty) + 16, "{all} for {empty}");
+            assert_eq!(read(&cold(), all, &going).unwrap(), all);
+            for short in [0, 1, u64::from(empty) / 2, all - 1] {
+                let e = read(&cold(), short, &going).unwrap_err();
+                assert!(matches!(e, RepairError::Exhausted { .. }), "{e:?}");
+            }
+            let set = Stop::new();
+            set.set();
+            let e = read(&cold(), u64::MAX, &set).unwrap_err();
+            assert!(matches!(e, RepairError::Cancelled), "{e:?}");
+        }
     }
 }
