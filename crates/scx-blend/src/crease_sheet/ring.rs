@@ -129,7 +129,7 @@ pub(crate) fn ring_trim(
     let Some((body, sheet)) = ring_sheet(body, asks, shared, budget, cx)? else {
         return Ok(None);
     };
-    trimmed_in(&body, &sheet, cx)
+    trimmed_in(&body, &sheet, (crate::balance::Share::Apart, budget), cx)
 }
 
 /// A builder's refusal, which leaves the sheet unmade; a spent budget and a stop stay errors.
@@ -680,6 +680,7 @@ fn lamina(
         faces: sheets,
         bend: Bend::Convex,
         ends: Vec::new(),
+        across: None,
         curved: Vec::new(),
         middle: None,
         blends: of.iter().filter_map(|&i| blends.get(i).cloned()).collect(),

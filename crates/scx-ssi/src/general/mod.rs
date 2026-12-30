@@ -72,6 +72,7 @@ mod restated;
 mod rim_curves;
 mod rim_point;
 mod rims;
+mod ring_joint;
 mod ring_pair;
 mod same_place;
 mod sampled;
@@ -108,7 +109,7 @@ use std::cmp::Ordering;
 use std::marker::PhantomData;
 
 use scx_curve::{Curve, Curve2};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Decision, DecisionSite, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -460,9 +461,10 @@ pub fn intersect_within_under(
 /// Whether [`intersect`] answers the pair `a`, `b` in closed form wherever its general
 /// method does not: a ring torus and a cylinder on parallel axes off the torus's axis, or on
 /// square axes of the tube's radius (the `tube` module, research 80 `BL15s`, PF1723), two ring
-/// tori of one size on parallel axes with level centres (the `ring_pair` module, PF2205), or two
-/// of one size that mirror each other and nearly touch, over extents whose whole crossing lies in
-/// the mirror plane (the `mirror_rings` module, PF8508). The form holds the whole curves, so such a pair is
+/// tori of one size on parallel axes with level centres (the `ring_pair` module, PF2205), two that
+/// share a tube circle (the `ring_joint` module, PF12532), or two of one size that mirror each
+/// other and nearly touch, over extents whose whole crossing lies in the mirror plane (the
+/// `mirror_rings` module, PF8508). The form holds the whole curves, so such a pair is
 /// answered with a crease's coincident strip included; asked at the tolerances [`intersect`]
 /// reads (`res`, `within`). Decided from the surfaces, and from the extents only for the mirrored
 /// pair and where a pair is the form's to its numbers' rounding at one crossing of its axes and
@@ -481,6 +483,22 @@ pub fn in_closed_form(
     tube::tangent(a, ae, b, be, (res.approx().mm(), stored), bar).is_some()
         || ring_pair::tangent(a, b, stored, bar)
         || mirror_rings::takes(a, ae, b, be, res.zone().mm(), bar)
+        || ring_joint::tangent(a, b, stored, bar)
+}
+
+/// Whether `a` and `b` are two ring tori that share a tube circle (the `ring_joint` module,
+/// PF12532): alike in both orders, and read from the surfaces alone. It says nothing of which method
+/// answered the pair: [`intersect`] may have traced it by another closed form (two rings that also
+/// mirror each other) or by its general method, and the bounds of the branches are their
+/// certificates' to tell.
+///
+/// Where such rings cross they part from the circle at an angle that grows from nothing, 1e-7 of a
+/// radian at a fiftieth of the tube's radius. A curve within the tolerance of both may stand past it
+/// from their crossing there, so a re-trace judged by the distance to both walls
+/// ([`refit_keeping`]) can lose what a branch had, whoever traced it.
+#[must_use]
+pub fn share_a_circle([a, b]: [&Surface; 2], res: Resolution) -> bool {
+    ring_joint::tangent(a, b, tube::stored(a, b), res.approx().mm())
 }
 
 /// [`intersect`], and where that refuses two NURBS patches, the pin's boundary-curve step (row
@@ -615,6 +633,10 @@ pub enum RimCrossing {
         /// The point.
         at: Point3,
     },
+    /// No point, but what the caller's operation does with a lens no deeper than the tolerance that
+    /// a rim cuts open (row PF11532): it leaves the lens out, so the lens is one touch on that rim, as
+    /// a closed one is one touch (the `lens` module). Not said, the lens is the surfaces' crossing.
+    Gone,
 }
 
 /// [`intersect_read`] (and so [`intersect`] or [`intersect_sampled`], with no gaps), told the
@@ -869,7 +891,7 @@ fn spindles_by(
                     parted,
                 },
                 // The form finds its own nodes.
-                c @ (RimCrossing::Node { .. } | RimCrossing::Touch { .. }) => c,
+                c @ (RimCrossing::Node { .. } | RimCrossing::Touch { .. } | RimCrossing::Gone) => c,
             })
             .collect();
         let [acc_a, acc_b] = acc;
@@ -1563,35 +1585,74 @@ fn intersect_here(
     // Two ring tori of one size on parallel axes, centres level (PF2205): the closed form,
     // its four tangent nodes refuse the general method.
     if ring_pair::tangent(a, b, stored, bar)
-        && let Some(t) = ring_pair::closed(a, ae, b, be, stored, bar)?
+        && let Some(t) = ring_pair::closed(a, ae, b, be, stored, bar, budget, stop)?
     {
         return Ok(t);
     }
     // Two ring tori that mirror each other (PF8508): cut in the mirror plane, however nearly they
     // touch along it, where the extents are proved to hold no other crossing.
-    if let Some(t) = mirror_rings::closed(a, ae, b, be, res.zone().mm(), bar)? {
+    if let Some(t) = mirror_rings::closed(a, ae, b, be, res.zone().mm(), bar, budget, stop)? {
+        return Ok(t);
+    }
+    // Two ring tori that share a tube circle (PF12532): they touch along it and cross from two
+    // of its points, where the general method can prove nothing. The closed form, asked after the
+    // mirrored pair's, which proves its crossing up to the touch.
+    if let Some(t) = ring_joint::closed(a, ae, b, be, stored, bar, budget, stop)? {
         return Ok(t);
     }
     let near = (res.approx().mm(), stored);
-    let closed = || tube::closed(a, ae, b, be, near, bar);
+    let closed = |budget: &mut Budget| tube::closed(a, ae, b, be, near, bar, budget, stop);
     match tube::tangent(a, ae, b, be, near, bar) {
-        Some(true) => match closed()? {
+        Some(true) => match closed(budget)? {
             Some(t) => Ok(t),
             None => traced_here(
                 a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
             ),
         },
         Some(false) => {
-            match traced_here(
-                a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
-            ) {
-                Err(e) if !matches!(e, SsiError::Stopped) => closed()?.ok_or(e),
-                other => other,
-            }
+            // The general method can spend all it is given on such a pair and still miss, so it has
+            // a most of its own. That is one number, not a share of what is left: a grant that pays
+            // for the answer gives the same one at the same work (row PF6291).
+            let most = budget.remaining().min(closed_walk::GENERAL_FIRST);
+            let caller = most < closed_walk::GENERAL_FIRST;
+            let mut own = Budget::new(most);
+            let found = traced_here(
+                a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, &mut own, stop,
+            );
+            budget.record(own.used().min(most));
+            let ended = if caller {
+                SsiError::Budget(Exhausted {
+                    limit: budget.limit(),
+                })
+            } else {
+                tube::ceiling(a, b)
+            };
+            or_closed(found, (caller, ended), || closed(budget))
         }
         None => traced_here(
             a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
         ),
+    }
+}
+
+/// What the general method `found`, or the closed form's answer where it refused. A stop goes
+/// straight back, and so does the budget where it was the `caller`'s that ended it. Where it was the
+/// method's own most and the closed form declines the pair, the caller may have any amount left:
+/// that is no exhausted budget but the methods' own limit. `ended` is the refusal of either.
+fn or_closed(
+    found: Result<Traced, SsiError>,
+    (caller, ended): (bool, SsiError),
+    closed: impl FnOnce() -> Result<Option<Traced>, SsiError>,
+) -> Result<Traced, SsiError> {
+    match found {
+        Ok(t) => Ok(t),
+        Err(SsiError::Stopped) => Err(SsiError::Stopped),
+        Err(SsiError::Budget(_)) if caller => Err(ended),
+        Err(e) => closed()?.ok_or(if matches!(e, SsiError::Budget(_)) {
+            ended
+        } else {
+            e
+        }),
     }
 }
 
@@ -1779,6 +1840,7 @@ fn traced_over(
             (found.floor(), within.mm()),
             &crossings,
             rule,
+            keep.as_mut().map(|(st, ids)| (&mut **st, *ids)),
             budget,
             stop,
         ),
@@ -2277,7 +2339,7 @@ fn met_at(s: [&Surface; 2], crossings: &[RimCrossing]) -> Vec<(Point3, bool)> {
             RimCrossing::Through { side, uv, parted } => {
                 Some((if side == 0 { a } else { b }.point(uv), parted))
             }
-            RimCrossing::Node { .. } | RimCrossing::Touch { .. } => None,
+            RimCrossing::Node { .. } | RimCrossing::Touch { .. } | RimCrossing::Gone => None,
         })
         .collect()
 }

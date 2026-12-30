@@ -82,7 +82,9 @@ use scx_nurbs::fit::End as Held;
 use scx_nurbs::fit::averaging_repeated;
 use scx_nurbs_surface::fit::Edge;
 use scx_nurbs_surface::fit::SurfaceFitError;
-use scx_nurbs_surface::skin::{Skin, SkinError, Skinned, skin, skin_cornered, skin_open_on};
+use scx_nurbs_surface::skin::{
+    Across, Joint, Skin, SkinError, Skinned, skin, skin_cornered, skin_joined, skin_open_on,
+};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{creased_at, net_turns_back};
@@ -101,6 +103,7 @@ use super::lies_back::lies_back;
 use super::nurbs;
 use super::rails::Crossing;
 use super::rolled::Rolled;
+use super::rules::LoftRules;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
 use super::slab::{At, ChordEnds, SectionPlane, skinned};
@@ -218,6 +221,106 @@ pub struct Loft {
     /// For each section, the later ones its walls may meet it at, folding
     /// ([`Loft::with_folds`]); empty, or no entry, for none.
     pub folds: Vec<Range<usize>>,
+    /// How each section moves on through the loft ([`Loft::with_motions`]); empty for a loft
+    /// that finds its own way.
+    pub motions: Vec<Motion>,
+    /// The rules it is made by ([`Loft::with_rules`]).
+    pub rules: LoftRules,
+}
+
+/// How a section carried along a path moves there: at the loft's parameter `at`, its point `p`
+/// at the rate `way + turn x (p - about)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motion {
+    /// The parameter, increasing from section to section.
+    pub at: f64,
+    /// The point the rates are given about.
+    pub about: Point3,
+    /// `(way, turn)` as the loft comes into the section and as it leaves it, per unit of `at`.
+    pub sides: [(Vec3, Vec3); 2],
+}
+
+impl Motion {
+    /// The rate of the point `p` on the side `side` (0 coming in, 1 leaving).
+    fn rate(&self, side: usize, p: Point3) -> Option<Vec3> {
+        let &(way, turn) = self.sides.get(side)?;
+        Some(way + turn.cross(p - self.about))
+    }
+
+    /// The rates of the wire `row` of `wires` on the side `side`, in homogeneous space: the
+    /// sections are one rigid shape, so its weights do not change along the loft.
+    fn across(&self, wires: &CompatibleCurves<3>, row: usize, side: usize) -> Option<Across<3>> {
+        let n = wires.knot_vector().point_count();
+        let on = row.checked_mul(n)?..row.checked_add(1)?.checked_mul(n)?;
+        if let (Some(points), Some(weights)) = (wires.weighted_points(), wires.weights()) {
+            let (points, weights) = (points.get(on.clone())?, weights.get(on)?);
+            let ways = points
+                .iter()
+                .zip(weights)
+                .map(|(&[x, y, z], &w)| {
+                    let v = self.rate(side, Point3::new(x / w, y / w, z / w))? * w;
+                    Some([v.x, v.y, v.z])
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some((ways, Some(vec![0.0; weights.len()])))
+        } else {
+            let ways = wires
+                .points()
+                .get(on)?
+                .iter()
+                .map(|&p| {
+                    let v = self.rate(side, Point3::from_array(p))?;
+                    Some([v.x, v.y, v.z])
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some((ways, None))
+        }
+    }
+}
+
+/// The skin through `wires` held to its `motions` at three kinds of place and nowhere else: it starts
+/// at the rates the first section leaves by, ends at those the last comes in by, and at an inner
+/// section whose two sides differ, or that is one of `corners`, the piece before comes in and the
+/// piece after leaves by its own side's. There a jump of the rate on one side of a section does not
+/// bend the skin on the other. At every other section the skin only passes through the points and
+/// finds its own rate.
+///
+/// Each section is paid for by its points, the stop looked at, before its rates are read.
+fn skin_moving(
+    wires: &CompatibleCurves<3>,
+    motions: &[Motion],
+    corners: &[usize],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<At, LoftError> {
+    let bad = LoftError::Defect(LoftDefect::Matching);
+    let last = wires.count().checked_sub(1).filter(|&k| k > 0).ok_or(bad)?;
+    if motions.len() != last + 1 {
+        return Err(bad);
+    }
+    let width = 1 + wires.knot_vector().point_count() as u64;
+    let mut v: Vec<f64> = Vec::with_capacity(motions.len());
+    let mut joints = Vec::new();
+    let mut ends = [None, None];
+    for (k, m) in motions.iter().enumerate() {
+        stop.check().map_err(LoftError::Stopped)?;
+        budget.charge(width).map_err(LoftError::Exhausted)?;
+        if !m.at.is_finite() || v.last().is_some_and(|&before| before >= m.at) {
+            return Err(bad);
+        }
+        v.push(m.at);
+        let side = |side: usize| m.across(wires, k, side);
+        let [into, on] = &m.sides;
+        if k == 0 {
+            ends[0] = side(1);
+        } else if k == last {
+            ends[1] = side(0);
+        } else if into != on || corners.binary_search(&k).is_ok() {
+            joints.push((k, Joint::Corner([side(0), side(1)])));
+        }
+    }
+    let made = skin_joined(wires, &v, MAX_DEGREE, &joints, &ends)?;
+    Ok((v, made, None))
 }
 
 impl Loft {
@@ -231,7 +334,15 @@ impl Loft {
             connectors: Vec::new(),
             corners: Vec::new(),
             folds: Vec::new(),
+            motions: Vec::new(),
+            rules: LoftRules::new(),
         }
+    }
+
+    /// Made by `rules`.
+    #[must_use]
+    pub fn with_rules(self, rules: LoftRules) -> Self {
+        Self { rules, ..self }
     }
 
     /// Leaving the first section by `start` and the last by `end`.
@@ -312,6 +423,18 @@ impl Loft {
     pub fn with_folds(self, folds: Vec<Range<usize>>) -> Self {
         Self { folds, ..self }
     }
+
+    /// With sections that are one rigid shape carried along a path, each moving as `motions`
+    /// says, one for each section. The skin has the motions' parameters for its own. Their rates hold
+    /// it at its start, at its end, on each side of a section whose two sides differ (the path's
+    /// curvature jumps there), and at a corner ([`Self::with_corners`]); at any other section it
+    /// passes through the points at a rate of its own. Over a section whose sides differ it still runs
+    /// on smoothly, every point moving the same way on both, and is not cut into faces. For a plain
+    /// loft with free ends ([`loft`]); any other refuses it as a defect.
+    #[must_use]
+    pub fn with_motions(self, motions: Vec<Motion>) -> Self {
+        Self { motions, ..self }
+    }
 }
 
 /// Refuses corners on a loft that is not a plain loft through sections
@@ -319,6 +442,7 @@ impl Loft {
 pub(super) fn no_corners(how: &Loft) -> Result<(), LoftError> {
     match how.corners.first() {
         Some(&section) => Err(LoftError::Refused(LoftRefusal::Corner { section })),
+        None if !how.motions.is_empty() => Err(LoftError::Defect(LoftDefect::Matching)),
         None => Ok(()),
     }
 }
@@ -562,7 +686,9 @@ fn uncapped_within(
     let to = Holds {
         connectors: &how.connectors,
         corners: &how.corners,
+        motions: &how.motions,
         uncapped: true,
+        rules: how.rules,
         ..Holds::default()
     };
     let mut plan = Plan::build(sections, how.ends, to, *cx.doc, budget, cx.stop)?;
@@ -642,8 +768,10 @@ fn loft_searched(
     let holds = |way: Way| Holds {
         connectors: &how.connectors,
         corners: &how.corners,
+        motions: &how.motions,
         way,
         piecewise,
+        rules: how.rules,
         ..Holds::default()
     };
     let planned = |way: Way, cx: &mut Cx<'_>, budget: &mut Budget| -> Result<Plan, MakeError> {
@@ -1206,6 +1334,8 @@ pub(super) struct Plan {
     uncapped: bool,
     /// Uncapped, and the last section is the first again: the walls close on themselves.
     across: bool,
+    /// The rules the loft is made by.
+    pub(super) rules: LoftRules,
     res: f64,
 }
 
@@ -1330,6 +1460,8 @@ impl Plan {
         let to = Holds {
             connectors: &how.connectors,
             corners: &how.corners,
+            motions: &how.motions,
+            rules: how.rules,
             ..Holds::default()
         };
         Self::build(sections, how.ends, to, doc, budget, stop)
@@ -1423,9 +1555,15 @@ impl Plan {
             draft_end(ends[1], placed.len().checked_sub(1)),
         ];
         let sources = super::section::sources(sections, &placed, joins.as_deref())?;
-        let (v, plain, by_height) = plain_loft(
-            &curves, &placed, apex, ends, &drafts, to.corners, across, res, stop,
-        )?;
+        let (v, plain, by_height) = if to.motions.is_empty() {
+            plain_loft(
+                &curves, &placed, apex, ends, &drafts, to.corners, across, to.rules, res, stop,
+            )?
+        } else if apex.is_none() && !across && ends.iter().all(LoftEnd::is_free) {
+            skin_moving(&curves, to.motions, to.corners, budget, stop)?
+        } else {
+            return Err(LoftError::Defect(LoftDefect::Matching));
+        };
         owed.extend(by_height);
         Ok(Self {
             placed,
@@ -1448,6 +1586,7 @@ impl Plan {
             necks: Vec::new(),
             uncapped: to.uncapped,
             across,
+            rules: to.rules,
             res,
         })
     }
@@ -1478,6 +1617,7 @@ impl Plan {
             wires,
             v,
             corners,
+            self.rules,
             self.res,
         )
     }
@@ -1524,6 +1664,7 @@ impl Plan {
             &drafts,
             &[],
             false,
+            self.rules,
             self.res,
             stop,
         )
@@ -2009,6 +2150,7 @@ fn plain_loft(
     drafts: &[Option<DraftEnd>; 2],
     corners: &[usize],
     across: bool,
+    rules: LoftRules,
     res: f64,
     stop: &Stop,
 ) -> Result<At, LoftError> {
@@ -2025,6 +2167,7 @@ fn plain_loft(
         curves,
         Some(&planes),
         true,
+        rules,
         res,
         |v| {
             skin_between(
@@ -2034,6 +2177,7 @@ fn plain_loft(
                 curves,
                 v,
                 corners,
+                rules,
                 res,
             )
         },
@@ -2058,12 +2202,23 @@ pub(super) fn skin_between(
     wires: &CompatibleCurves<3>,
     v: &[f64],
     corners: &[usize],
+    rules: LoftRules,
     res: f64,
 ) -> Result<Skinned<3>, LoftError> {
     let count = wires.count();
     let orders = ends.map(|e| e.conditioned().map_or(0, |(_, order, _)| order));
     let last = count.saturating_sub(1);
-    let start = held(End::Start, normals, ends, drafts, wires, v, [0, 1], res)?;
+    let start = held(
+        End::Start,
+        normals,
+        ends,
+        drafts,
+        wires,
+        v,
+        [0, 1],
+        rules,
+        res,
+    )?;
     let end = held(
         End::End,
         normals,
@@ -2072,6 +2227,7 @@ pub(super) fn skin_between(
         wires,
         v,
         [last, last.saturating_sub(1)],
+        rules,
         res,
     )?;
     // A tangent alone at each end is the skin as it always was; a higher order fixes the
@@ -2225,6 +2381,7 @@ fn held(
     wires: &CompatibleCurves<3>,
     v: &[f64],
     rows: [usize; 2],
+    rules: LoftRules,
     res: f64,
 ) -> Result<Edge<3>, LoftError> {
     let i = match end {
@@ -2252,11 +2409,6 @@ fn held(
     }
     let toward = if step > 0.0 { normal } else { -normal };
     let dir = if end == End::Start { toward } else { -toward };
-    // One length for the whole section, the weight times the rows' mean speed (the pin's
-    // drafted field): each point's own |Q - P| would leave the knot points and the points
-    // between at different speeds, and the skin would crease across the section's knots.
-    let chord = section_chord(p, q);
-    let length = weight * chord / dv;
     // A square end leaves along the normal; a drafted one, each point along its own drafted
     // direction.
     let units = if angle == 0.0 {
@@ -2271,14 +2423,38 @@ fn held(
     // chord over the step), or pull the end so far (`weight` times the chord) that
     // rounding at that length is past the resolution, so no body made from it could
     // hold its own geometry: the caller's weight, refused by name (81 §39).
-    if !(length.is_finite() && weight * chord * f64::EPSILON <= res) {
-        return Err(LoftError::Refused(LoftRefusal::Weight {
-            end,
-            value: weight,
-        }));
-    }
-    let held = (0..p.len())
-        .map(|k| {
+    let speed = |chord: f64| {
+        let length = weight * chord / dv;
+        if length.is_finite() && weight * chord * f64::EPSILON <= res {
+            Ok(length)
+        } else {
+            Err(LoftError::Refused(LoftRefusal::Weight {
+                end,
+                value: weight,
+            }))
+        }
+    };
+    // By [`LoftRules::own_end_speeds`] a square end's points each leave at their own speed, each
+    // tested by itself: the farthest goes past what their mean does.
+    let own = rules.own_end_speeds && units.is_none();
+    // Else one length for the whole section, the weight times the rows' mean speed (the pin's
+    // drafted field): each point's own |Q - P| would leave the knot points and the points
+    // between at different speeds, and the skin would crease across the section's knots.
+    let mean = if own {
+        0.0
+    } else {
+        speed(section_chord(p, q))?
+    };
+    let held = p
+        .iter()
+        .zip(q)
+        .enumerate()
+        .map(|(k, (p, q))| {
+            let length = if own {
+                speed(Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).length())?
+            } else {
+                mean
+            };
             let along = match &units {
                 Some(unit) => *unit.get(k).ok_or_else(bad)?,
                 None => dir,
@@ -2299,6 +2475,52 @@ fn held(
         })
         .collect::<Result<_, LoftError>>()?;
     Ok(Edge::Held(held))
+}
+
+/// A square end's speed is tested where it is used.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod end_speeds {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// Two points, 1 and 9 from the next section. At the weight 8e9 their mean is still held to
+    /// 8.88e-6, within the resolution 1e-5, and the farther point only to 1.60e-5: refused where it
+    /// leaves by its own distance, and not at half the weight.
+    #[test]
+    fn the_farthest_point_is_held_to_the_resolution_too() {
+        let row = |z: [f64; 2]| {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            NurbsCurve::new(knots, vec![[0.0, 0.0, z[0]], [10.0, 0.0, z[1]]], None).unwrap()
+        };
+        let wires = CompatibleCurves::from_curves(&[row([0.0; 2]), row([1.0, 9.0])]).unwrap();
+        let ask = |weight, own, dv| {
+            let ends = [LoftEnd::Square { weight, order: 1 }, LoftEnd::Free];
+            let rules = LoftRules::new().with_own_end_speeds(own);
+            let up = [Some(Vec3::Z), None];
+            let v = [0.0, dv];
+            held(
+                End::Start,
+                up,
+                ends,
+                [None; 2],
+                &wires,
+                &v,
+                [0, 1],
+                rules,
+                1e-5,
+            )
+        };
+        let refused = |asked: Result<Edge<3>, LoftError>| {
+            matches!(asked, Err(LoftError::Refused(LoftRefusal::Weight { .. })))
+        };
+        assert!(ask(8e9, false, 1.0).is_ok());
+        assert!(refused(ask(8e9, true, 1.0)));
+        assert!(ask(4e9, true, 1.0).is_ok());
+        // The same displacement, at a speed that is not finite.
+        assert!(refused(ask(4e9, true, 1e-300)));
+    }
 }
 
 /// A loft made the other way round only after an answer about it, never after the end of the work.

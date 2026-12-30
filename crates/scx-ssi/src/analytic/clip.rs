@@ -788,7 +788,7 @@ impl<'a> Part<'a> {
     }
 
     /// The surface's normal at its point `p`, `None` where it has none (a cone's apex).
-    fn normal(&self, p: Point3) -> Option<Vec3> {
+    pub(super) fn normal(&self, p: Point3) -> Option<Vec3> {
         let surface = match self.normal {
             Normal::Fixed(n) => return Some(n),
             Normal::Hyperboloid => {
@@ -896,7 +896,18 @@ impl<'a> Clip<'a> {
     /// The caller's capture distance, in mm, where it asks for that.
     pub(super) fn capture(&self) -> Option<f64> {
         match self.places {
-            super::Places::Rounded { capture } => Some(capture.mm()),
+            super::Places::Rounded { capture } | super::Places::Read { capture, .. } => {
+                Some(capture.mm())
+            }
+            _ => None,
+        }
+    }
+
+    /// How far the two surfaces together may stand off nets they stand for, where the caller says that they
+    /// do.
+    pub(super) fn off_nets(&self) -> Option<f64> {
+        match self.places {
+            super::Places::Read { off, .. } => Some(off.mm()),
             _ => None,
         }
     }

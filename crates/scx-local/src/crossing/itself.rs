@@ -148,7 +148,7 @@ fn resolve_face(
     if found.len() < 2 || !found.len().is_multiple_of(2) {
         return Ok(None);
     }
-    let Some(xs) = cut_at(&mut draft, &found)? else {
+    let Some(xs) = cut_at(&mut draft, &found, &mut budget, stop)? else {
         return Ok(None);
     };
 
@@ -350,7 +350,9 @@ fn resolve_face(
         budget: &mut budget,
         stop,
         calls: 0,
+        off_trims: BTreeMap::new(),
         balls: BTreeMap::new(),
+        largest: None,
         carry: None,
         given: BTreeMap::new(),
         images: BTreeMap::new(),
@@ -371,6 +373,8 @@ fn resolve_face(
         riding: BTreeMap::new(),
         rounds: BTreeMap::new(),
         noded: Vec::new(),
+        unplaced: None,
+        doubted: BTreeSet::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
         cone_pairs: crate::replace::cone_pair::ConePairs::default(),

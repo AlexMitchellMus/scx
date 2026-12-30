@@ -76,6 +76,7 @@ use super::folds;
 use super::free::Free;
 use super::pair::{Event, Mark, Marked, about_start, align_marked};
 use super::rails::{Crossing, crossings};
+use super::rules::LoftRules;
 use super::runs::runs_on;
 use crate::sweep::rail::Rail;
 
@@ -751,6 +752,8 @@ pub(super) struct Holds<'a> {
     pub(super) connectors: &'a [Vec<SectionPoint>],
     /// The sections the walls turn a corner at (`Loft::with_corners`).
     pub(super) corners: &'a [usize],
+    /// How each section moves on (`Loft::with_motions`); empty where that is not given.
+    pub(super) motions: &'a [super::build::Motion],
     /// The rails the loft runs along.
     pub(super) rails: &'a [Rail],
     /// How far from a section a rail meeting its plane more than once may meet it
@@ -764,6 +767,8 @@ pub(super) struct Holds<'a> {
     pub(super) piecewise: bool,
     /// No caps: the walls alone ([`loft_uncapped`](super::loft_uncapped)).
     pub(super) uncapped: bool,
+    /// The rules it is made by.
+    pub(super) rules: LoftRules,
 }
 
 /// A loft's sections matched.

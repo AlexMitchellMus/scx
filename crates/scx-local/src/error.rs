@@ -850,6 +850,9 @@ impl fmt::Display for DeleteUnsupported {
                 f.write_str("a collapsing neighbour is not on a plane, cylinder or cone")
             }
             Self::LoopSense { .. } => f.write_str("a hole loop's sense does not show"),
+            Self::UnreadOutline { .. } => f.write_str(
+                "a flat face's outline cannot be read, so the new edge on it is not shown clear of it",
+            ),
             Self::MeetsOtherFaces { .. } => {
                 f.write_str("faces outside the gap meet the closing patch's box")
             }
@@ -1166,6 +1169,10 @@ impl fmt::Display for GapCause {
             Self::OtherCrossing { edge } => write!(
                 f,
                 "the new surfaces of edge {edge}'s faces meet for it only at another of their crossings"
+            ),
+            Self::NearTouch { vertex } => write!(
+                f,
+                "the new surfaces round vertex {vertex} nearly touch, and which of their crossings is its own is not told"
             ),
             Self::NoPoint { vertex } => {
                 write!(

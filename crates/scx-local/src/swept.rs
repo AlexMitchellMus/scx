@@ -456,7 +456,7 @@ fn space(
         made.body
     } else {
         match replace_step(&made.body, &with, cx) {
-            Ok(done) => {
+            Ok((done, _)) => {
                 cx.scratch.note_unreported(done.report.work);
                 done.body
             }
@@ -637,7 +637,7 @@ fn ways(from: &Plane, to: &Plane) -> Vec<bool> {
 }
 
 /// The normal of the flat face `f` out of its material.
-fn outward(body: &Brep, f: FaceId) -> Result<Option<Vec3>, LocalError> {
+pub(crate) fn outward(body: &Brep, f: FaceId) -> Result<Option<Vec3>, LocalError> {
     let Some(p) = flat(body, f) else {
         return Ok(None);
     };
@@ -671,11 +671,7 @@ fn far_edges(
     let zone = body.resolution().zone().mm();
     // Where a height at the resolution is told by its rounding only, the edge doesn't start on the way.
     let z = pick.from.frame().z().as_vec();
-    let far_out = body.bounding_box().map_or([0.0; 3], |b| {
-        let (a, b) = (b.min(), b.max());
-        [(a.x, b.x), (a.y, b.y), (a.z, b.z)].map(|(a, b)| a.abs().max(b.abs()))
-    });
-    let sure = zone + 2.0 * rounding_along(z, far_out).mm();
+    let sure = resolution_along(body, z);
     let beyond = pick.beyond(g, &mut Meter::new(walls, cx.stop))?;
     let mut before = BTreeSet::new();
     for &e in &beyond {
@@ -695,7 +691,7 @@ fn far_edges(
             .is_some_and(|e| goes_on_level(body, e, wall, at, zone));
         let reach = if level { zone } else { sure };
         let starts = read.as_ref().is_some_and(|r| starts_on_the_way(r, reach));
-        if starts && read.is_some_and(|r| leaves_a_stub(&r, reach)) {
+        if starts && read.is_some_and(|r| leaves_a_stub([r[1].most.lo, r[1].most.hi], reach)) {
             return Ok(BTreeSet::new());
         }
         let mut meter = Meter::new(walls, cx.stop);
@@ -781,6 +777,8 @@ fn folds_on(
 /// both its edges ([`turns_off`]) that is not in its own plane ([`in_one_plane`]). That last one holds whichever way
 /// the face moves (row PF12118).
 ///
+/// With `walls` false only that mark is looked for, and no wall is asked.
+///
 /// The outline is read and paid for in [`walls_passed`], which goes before; an edge in line with a wall's costs a
 /// unit here for each of them it is asked with, the edge after it another, and where the mark is found what
 /// [`in_one_plane`] asks for. Where a face falls away past a wall, the reading of that wall is paid once
@@ -789,6 +787,7 @@ fn runs_out(
     body: &Brep,
     f: FaceId,
     [from, to]: [&Plane; 2],
+    walls: bool,
     meter: &mut Meter<'_>,
 ) -> Result<(), LocalError> {
     let z = from.frame().z().as_vec();
@@ -822,9 +821,21 @@ fn runs_out(
         let n = edges.len();
         for (i, &e) in edges.iter().enumerate() {
             // An edge aslant to the face, within the resolution: the face stopped that short of what goes out
-            // beside it, and over the whole of a side there may be no wall left to stay on.
+            // beside it, and over the whole of a side there may be no wall left to stay on. Only where one end
+            // lies further behind the face than the other lies ahead, by more than the places are rounded, is the
+            // face past the place already: the two heights add up to less than nothing, whichever end is first.
             let along = e.end().point() - e.start().point();
-            if along.dot(z).abs() > SMOOTH * along.length() {
+            let (o, ends) = (
+                from.frame().origin(),
+                [e.start(), e.end()].map(Vertex::point),
+            );
+            let largest =
+                |of: fn(Point3) -> f64| ends.iter().fold(of(o).abs(), |m, &p| m.max(of(p).abs()));
+            let rounding =
+                rounding_along(way, [largest(|p| p.x), largest(|p| p.y), largest(|p| p.z)]);
+            let [a, b] = ends.map(|p| height(p, o, way));
+            let past = (a + b).hi < -2.0 * rounding.mm();
+            if walls && along.dot(z).abs() > SMOOTH * along.length() && !past {
                 for &x in [i + 1, i + n - 1].iter().filter_map(|&j| edges.get(j % n)) {
                     meter.spend(looks(x))?;
                     let Some(g) = behind(x, f) else { continue };
@@ -870,6 +881,9 @@ fn runs_out(
                             return Err(MoveRefusal::PassesEnd { faces: vec![f] }.into());
                         }
                     }
+                    if !walls {
+                        continue;
+                    }
                     // Down the face across, from the edge on the way of the move.
                     let down = leans.cross(x.end().point() - x.start().point());
                     let down = down * down.dot(way);
@@ -891,6 +905,32 @@ fn runs_out(
                 return Err(MoveRefusal::PassesEnd { faces: vec![f] }.into());
             }
         }
+    }
+    Ok(())
+}
+
+/// Refuses the move of `body`'s flat faces onto the planes `with` where one of them lost a wall no higher than the
+/// resolution beside it, so that a corner of it has one flat face across both its edges (module docs, "An edge in
+/// line with a wall's"): a route that reads no more of the outline would move it on along that face (row PF12109).
+/// Each outline is paid for here.
+///
+/// # Errors
+///
+/// [`MoveRefusal::PassesEnd`] naming the face; [`LocalError::Stopped`] and the budget's exhaustion.
+pub fn none_lost_beside(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    meter: &mut Meter<'_>,
+) -> Result<(), LocalError> {
+    for (f, to) in with {
+        let (Some(from), Surface::Plane(to), Some(face)) = (flat(body, *f), to, body.face(*f))
+        else {
+            continue;
+        };
+        for u in face.uses() {
+            meter.spend(looks(u.edge()))?;
+        }
+        runs_out(body, *f, [from, to], false, meter)?;
     }
     Ok(())
 }
@@ -921,8 +961,9 @@ fn turns_off(x: Edge<'_>, next: Edge<'_>, z: Vec3, zone: f64) -> bool {
 ///
 /// # Errors
 ///
-/// As [`Meter::spend`]: a unit for each of the two, and one for each edge of theirs where the bounds decide.
-fn in_one_plane(
+/// As [`Meter::spend`]: a unit for each of the two, what the box of each is read from ([`paid_box`]), and one for each
+/// edge of theirs where the bounds decide.
+pub(crate) fn in_one_plane(
     body: &Brep,
     sides: [(FaceId, Vec3); 2],
     shared: [Edge<'_>; 2],
@@ -931,13 +972,11 @@ fn in_one_plane(
 ) -> Result<bool, LocalError> {
     meter.spend(sides.len())?;
     let [(f, n), (g, m)] = sides;
-    let part = |id: FaceId| {
-        Some((
-            flat(body, id)?.frame().origin(),
-            body.face(id)?.surface_box()?,
-        ))
+    let (Some(p), Some(q)) = (flat(body, f), flat(body, g)) else {
+        return Ok(false);
     };
-    let (Some((p, a)), Some((q, b))) = (part(f), part(g)) else {
+    let (p, q) = (p.frame().origin(), q.frame().origin());
+    let (Some(a), Some(b)) = (paid_box(body, f, meter)?, paid_box(body, g, meter)?) else {
         return Ok(false);
     };
     let over = a.union(b);
@@ -973,6 +1012,24 @@ fn in_one_plane(
     }
     let stored = stored.into_iter().fold(0.0, f64::max).min(zone);
     Ok(apart <= stored + zone)
+}
+
+/// The box of the face `f` ([`Face::surface_box`]), what its trims hold paid for before it is read: 1 for each use and
+/// the stored points of its pcurve, and what [`Face::uv_box_by`] tells. The same whether an earlier read has filled it.
+///
+/// # Errors
+///
+/// As [`Meter::spend`].
+fn paid_box(body: &Brep, f: FaceId, meter: &mut Meter<'_>) -> Result<Option<Extent3d>, LocalError> {
+    let Some(face) = body.face(f) else {
+        return Ok(None);
+    };
+    let units = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+    for u in face.uses() {
+        meter.spend(units(1 + u.geom().stored_points()))?;
+    }
+    face.uv_box_by(|n| meter.spend(units(n)))?;
+    Ok(face.surface_box())
 }
 
 /// A wall a moved face ends on, with the faces level with it that it goes on in across an edge: what bounds it ahead
@@ -1135,12 +1192,24 @@ fn goes_on_level(body: &Brep, e: Edge<'_>, wall: FaceId, at: &Plane, zone: f64) 
     lean.length() * (b.max() - b.min()).length() <= 2.0 * zone
 }
 
+/// The resolution of `body`, and what the rounding of two of its places adds to their distance along `z`.
+#[must_use]
+pub fn resolution_along(body: &Brep, z: Vec3) -> f64 {
+    let far_out = body.bounding_box().map_or([0.0; 3], |b| {
+        let (a, b) = (b.min(), b.max());
+        [(a.x, b.x), (a.y, b.y), (a.z, b.z)].map(|(a, b)| a.abs().max(b.abs()))
+    });
+    body.resolution().zone().mm() + 2.0 * rounding_along(z, far_out).mm()
+}
+
 /// Whether an edge that starts on the way ends on the new plane, short of it by no more than the resolution or
-/// past it by no more than twice that: the wall it leads to beside the face is gone there, or too low to stay.
+/// past it by no more than twice that (`left`, the least and the greatest its highest end may lie past the plane;
+/// `reach`, the resolution, [`resolution_along`]): the wall it leads to beside the face is gone there, or too low to stay.
 /// Nothing in the body made then says that the next move goes along that wall, and not along what stands past it
-/// (row PF11966).
-fn leaves_a_stub([_, left]: &[HeightReach; 2], zone: f64) -> bool {
-    left.most.hi >= -zone && left.most.lo <= 2.0 * zone
+/// (row PF11966). `scx-offset` asks it too: such a move is the offset join's there (row PF11159).
+#[must_use]
+pub fn leaves_a_stub([lo, hi]: [f64; 2], reach: f64) -> bool {
+    hi >= -reach && lo <= 2.0 * reach
 }
 
 /// Whether an edge of the heights `gone` over the face and `left` over the new plane surely starts between
@@ -1836,7 +1905,7 @@ fn in_turn<K>(
     let mut mouth = false;
     let mut so_far: Option<Brep> = None;
     let mut size = largest_coordinate(body.bounding_box());
-    // One grant for every wall read near a space, over all the turns.
+    // One grant for every wall read near a space and every outline still to move, over all the turns.
     let mut read = cx.budget();
     for (i, (f, to)) in with.iter().enumerate() {
         let on = so_far.as_ref().unwrap_or(body);
@@ -1881,8 +1950,21 @@ fn in_turn<K>(
             break;
         }
         match replace_step(on, &[(*f, to.clone())], cx) {
-            Ok(done) => {
+            Ok((done, least)) => {
                 cx.scratch.note_unreported(done.report.work);
+                // A corner the resolution off another loop's side stays two with it (D190). The
+                // Boolean with the spaces, which reads such a gap at its coincidence reach, would
+                // make them one, so the replacement makes the move (row PF11531).
+                if !least.is_disjoint(&changed(&done)) {
+                    return Ok(Swept::Unread);
+                }
+                let later = with.iter().skip(i + 1).map(|w| w.0);
+                let before = read.used();
+                let hair = left_a_hair(on, later, &done, &mut read, cx.stop);
+                cx.scratch.note_unreported(read.used() - before);
+                if hair? {
+                    return Ok(Swept::Unread);
+                }
                 so_far = Some(done.body);
             }
             Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
@@ -1909,6 +1991,43 @@ fn in_turn<K>(
         return Ok(Swept::Unread);
     }
     sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+}
+
+/// Whether the step `done` leaves an edge of one of the faces `later` of `on` no longer than the section
+/// tolerance: of a face still to move the step leaves a hair there, and the space swept from that is not the one
+/// the two moves sweep together (row PF11477). The step's changes are read once; a unit for each entry of theirs,
+/// each edge of an outline and each edge it went to, found short or not.
+///
+/// # Errors
+///
+/// The stop, or the budget spent.
+fn left_a_hair<K>(
+    on: &Brep,
+    later: impl IntoIterator<Item = FaceId>,
+    done: &Done<K>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    let tol = on.resolution().xsect().mm();
+    let long = |e: Edge<'_>| e.start().point().distance(e.end().point()) > tol;
+    let went = (done.changes.edges).kept_index(|_| crate::seams::turn(budget, stop))?;
+    for u in later
+        .into_iter()
+        .filter_map(|g| on.face(g))
+        .flat_map(Face::uses)
+    {
+        crate::seams::turn(budget, stop)?;
+        if !long(u.edge()) {
+            continue;
+        }
+        for e in went.of(u.edge().id()) {
+            crate::seams::turn(budget, stop)?;
+            if done.body.edge(e).is_some_and(|e| !long(e)) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The faces of `body` that `near` takes and that the `space` in the box `room`, swept by the face
@@ -2171,7 +2290,8 @@ fn through<K>(
                 continue;
             };
             let [a, b] = b.span_along(from, z);
-            let deep = b.min(hi) - a.max(lo);
+            let over =
+                |a: f64, b: f64| b.min(hi) - a.max(lo) > if b - a <= zone { -zone } else { zone };
             let level = match g.surface() {
                 Surface::Plane(s) => {
                     let m = s.frame().z().as_vec();
@@ -2201,16 +2321,20 @@ fn through<K>(
                         onto = Some((g.surface().clone(), most));
                     }
                 }
-            } else if deep > if b - a <= zone { -zone } else { zone } {
+            } else if over(a, b) {
                 // Any other face only where the way goes past it, not where it touches: a wall
-                // of no thickness is the replacement's to name.
-                met.insert(g.id());
+                // of no thickness is the replacement's to name. The box of a flat one that stands
+                // askew to the axes reaches past the face, so its own edges are read then.
+                let own = span_of_flat(g, from, z, &mut search.budget, cx.stop)?;
+                if own.is_none_or(|s| over(s.lo, s.hi)) {
+                    met.insert(g.id());
+                }
             }
         }
         let turned = search.turned((body, *f, q), &moved, cx.stop)?;
         met.extend(turned);
         let mut meter = Meter::new(&mut search.budget, cx.stop);
-        runs_out(body, *f, [p, q], &mut meter)?;
+        runs_out(body, *f, [p, q], true, &mut meter)?;
         near.push(met);
         land.push(onto);
     }
@@ -2477,7 +2601,7 @@ fn held<K>(
     let moved: Vec<FaceId> = with.iter().map(|w| w.0).collect();
     crate::motion::something_left(&made.body, &moved)?;
     // A wall of no thickness left between the space and a face it only reaches is no solid.
-    loops_hold(body, &made.body, &changed(&made), cx.stop)?;
+    loops_hold(body, &made.body, &changed(&made), cx)?;
     if touches_itself(&made.body, body) {
         return Err(MoveRefusal::Touches {
             faces: faces().into_iter().collect(),

@@ -24,7 +24,10 @@
 //!    [`Owed::VolumeSign`] (PF3500) reads the side as the pin's stitch does, by its ray
 //!    fire ([`scx_bodyq::outside_of_shell`]): no thin test, recorded `Basis::Decided` on
 //!    each unit's least face.
-//! 4. **Nesting.** A unit whose box holds every vertex of another may hold it: a point of the inner
+//! 4. **Apart.** Units come loose of each other, so two may run through each other: made solid
+//!    they would count the overlap twice. That is [`SolidFault::Crossing`]; two that only stand
+//!    against each other are two solids ([`crossed`], issue 1059).
+//! 5. **Nesting.** A unit whose box holds every vertex of another may hold it: a point of the inner
 //!    unit is classified ([`scx_bodyq::classify_point`]) against a body of the outer unit alone, made
 //!    solid on its outward side. Each unit's parent is its deepest container. Units at
 //!    even depth bound solids; at odd depth, cavities (a void region, its outer side a
@@ -36,7 +39,7 @@
 //! The trial body is the answer when no sign is negative and nothing nests, so the common
 //! case finishes once; otherwise the stitched draft is labelled again and finished.
 //!
-//! Closed sheets beside a solid, joined to none, are oriented by the same four steps, and placed
+//! Closed sheets beside a solid, joined to none, are oriented by the same steps, and placed
 //! against the solids besides ([`beside`], row PF11389).
 //!
 //! A result left as sheets is oriented too, without regions ([`Build::face_one_way`], row
@@ -50,6 +53,7 @@ mod crossed;
 mod fill;
 mod loose;
 mod skin;
+mod standing;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -138,7 +142,7 @@ impl Build<'_> {
     ) -> Result<(Brep, Changes), StitchError> {
         let doc = *cx.doc;
         self.nothing_loose()?;
-        let units = self.units(self.draft.faces().map(Face::id), left)?;
+        let units = self.units(self.draft.faces().map(Face::id), left, budget, cx.stop)?;
         let mut trial = self.draft.clone();
         let plan = Plan::trivial(units.len());
         let made = label(&mut trial, &units, &plan, BTreeSet::new())?;
@@ -158,6 +162,8 @@ impl Build<'_> {
         &self,
         among: impl Iterator<Item = FaceId>,
         left: &[Left],
+        budget: &mut Budget,
+        stop: &Stop,
     ) -> Result<Vec<Unit>, StitchError> {
         let d = &self.draft;
         let mut by_shell: BTreeMap<ShellId, Vec<FaceId>> = BTreeMap::new();
@@ -197,7 +203,7 @@ impl Build<'_> {
                         }
                         let fins: Vec<_> = edge.fins().collect();
                         let [a, b] = fins.as_slice() else {
-                            return Err(self.open(e, left));
+                            return Err(self.open(e, left, budget, stop));
                         };
                         // Opposite senses: the material on the same side of both faces.
                         let flip = a.sense == b.sense;
@@ -232,9 +238,24 @@ impl Build<'_> {
         Ok(units)
     }
 
-    /// The open edge `e`: undecided when the edge stage left a test of it open, refused
-    /// otherwise.
-    fn open(&self, e: EdgeId, left: &[Left]) -> StitchError {
+    /// The open edge `e`. Along seams given ([`crate::stitch_along`]) an edge known to be free
+    /// ([`Self::free`]) is named before anything untold: no budget closes the sheets. Else out
+    /// of budget where a share ran out on any pair or touch of the edge stage, this edge's or
+    /// another's (an edge not cut at a vertex leaves its partners open): with more the sheets may
+    /// close. Else undecided when a test of this one was left open by precision, and refused
+    /// otherwise. A search for a free edge that the budget or the stop ends is told as that.
+    fn open(&self, e: EdgeId, left: &[Left], budget: &mut Budget, stop: &Stop) -> StitchError {
+        match self.free(left, budget, stop) {
+            Ok(Some(free)) => {
+                let (operand, edge) = self.name_edge(free);
+                return not_solid(operand, Entity::Edge(edge), SolidFault::Open);
+            }
+            Ok(None) => {}
+            Err(ended) => return ended,
+        }
+        if let Some(spent) = crate::report::spent(left) {
+            return spent.into();
+        }
         let (operand, edge) = self.name_edge(e);
         let undecided = left.iter().any(|l| match l {
             Left::Undecided { edge: x, with, .. } => *x == e || *with == Entity::Edge(e),
@@ -245,6 +266,42 @@ impl Build<'_> {
         } else {
             not_solid(operand, Entity::Edge(edge), SolidFault::Open)
         }
+    }
+
+    /// The first edge of one face that stays so whatever the tests left open would tell, where
+    /// the sheets are joined along seams given alone: each of those is told by itself and no edge
+    /// is cut, so only an edge named in `left` may still get a partner. `None` in any other
+    /// stitch, where a cut or a merged end that was not told leaves other edges open.
+    /// Nor is any looked for where nothing is untold: the open edge itself is one.
+    ///
+    /// The edges are read off their names, which the edge stage made and paid for one by one: the
+    /// empty slots of deleted edges are not walked.
+    ///
+    /// # Errors
+    ///
+    /// The budget or the stop ended the search ([`first_told`]).
+    // perf: one walk over the curve edges, only where the sheets do not close and a test is untold
+    fn free(
+        &self,
+        left: &[Left],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<EdgeId>, StitchError> {
+        if self.seams.is_none() || left.is_empty() {
+            return Ok(None);
+        }
+        let of_one_face = |e: EdgeId| {
+            self.draft.edge(e).is_some_and(|e| {
+                matches!(e.shape(), Some(EdgeShape::Curve { .. })) && e.fins().take(2).count() == 1
+            })
+        };
+        first_told(
+            left,
+            self.edge_name.keys().copied(),
+            of_one_face,
+            budget,
+            stop,
+        )
     }
 
     fn not_orientable(&self, e: EdgeId) -> StitchError {
@@ -311,10 +368,17 @@ impl Build<'_> {
             }
             boxes.push(bx.ok_or_else(lost)?);
         }
+        let lies = self.kept_apart(body, (units, &boxes), &plan, cx, budget)?;
+        for &(i, _) in &lies.open {
+            budget.charge(1)?;
+            let at = units.get(i).and_then(|u| u.faces.first());
+            cx.scratch
+                .owe(Owed::SetsTouch, at.map(|&(f, _)| Entity::Face(f)));
+        }
         let mut holds: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (i, j) in BoxTree::new(&boxes).self_pairs(0.0) {
             budget.charge(1)?;
-            if plan.base.get(i) != plan.base.get(j) {
+            if plan.base.get(i) != plan.base.get(j) || lies.apart.contains(&(i.min(j), i.max(j))) {
                 continue;
             }
             let (Some(bi), Some(bj)) = (boxes.get(i), boxes.get(j)) else {
@@ -337,6 +401,14 @@ impl Build<'_> {
                 }
             }
         }
+        // Two whose insides overlap are one in the other, or nothing tells what they are.
+        for &(i, j) in &lies.nested {
+            budget.charge(1)?;
+            let holds = |o: usize, k: usize| within.get(k).is_some_and(|w| w.contains(&o));
+            if plan.base.get(i) == plan.base.get(j) && !holds(i, j) && !holds(j, i) {
+                return Err(self.touching(units, j)?);
+            }
+        }
         // A unit's containers nest (closed surfaces that do not cross), so the parent is
         // the container held by the most others.
         for (k, outers) in within.iter().enumerate() {
@@ -346,12 +418,7 @@ impl Build<'_> {
                 .copied()
                 .find(|&o| within.get(o).is_some_and(|w| w.len() + 1 == depth));
             if depth > 0 && parent.is_none() {
-                let (operand, face) = self.first_face(units, k)?;
-                return Err(StitchError::Unsupported(StitchUnsupported::Nesting {
-                    operand,
-                    at: Entity::Face(face),
-                    why: NestingPending::Touching,
-                }));
+                return Err(self.touching(units, k)?);
             }
             *plan.depth.get_mut(k).ok_or_else(lost)? = depth;
             *plan.parent.get_mut(k).ok_or_else(lost)? = parent;
@@ -362,7 +429,8 @@ impl Build<'_> {
     /// Whether unit `k` lies inside unit `outer`, by a vertex of `k` classified against
     /// `alone` (unit `outer` alone, `region` its solid). A vertex on `outer`, or whose record
     /// reaches it, gives way to the next. One point stands for the unit only as the two units'
-    /// faces do not cross: a space to fill asks that first ([`skin`]), sheets alone do not.
+    /// faces do not cross, which is asked first: of a space to fill by [`skin`], of sheets alone
+    /// by [`crossed`].
     fn held(
         &self,
         alone: &Brep,
@@ -394,8 +462,13 @@ impl Build<'_> {
                 }
             }
         }
+        Err(self.touching(units, k)?)
+    }
+
+    /// Unit `k` touches another, and whether it lies in it is not told.
+    fn touching(&self, units: &[Unit], k: usize) -> Result<StitchError, StitchError> {
         let (operand, face) = self.first_face(units, k)?;
-        Err(StitchError::Unsupported(StitchUnsupported::Nesting {
+        Ok(StitchError::Unsupported(StitchUnsupported::Nesting {
             operand,
             at: Entity::Face(face),
             why: NestingPending::Touching,
@@ -656,6 +729,55 @@ impl Build<'_> {
     }
 }
 
+/// The first of `edges` that is `open` and that no entry of `left` names, as its edge, its partner
+/// or one of its partners.
+///
+/// # Errors
+///
+/// The budget or the stop ended the search, which then says nothing of the edges. Each entry, each
+/// partner and each edge costs a unit, paid before it is read, and the stop is asked every 256.
+fn first_told(
+    left: &[Left],
+    edges: impl Iterator<Item = EdgeId>,
+    open: impl Fn(EdgeId) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, StitchError> {
+    let mut read = 0_usize;
+    let mut step = || -> Result<(), StitchError> {
+        if read.is_multiple_of(256) {
+            stop.check()?;
+        }
+        read += 1;
+        Ok(budget.charge(1)?)
+    };
+    let mut untold: BTreeSet<EdgeId> = BTreeSet::new();
+    for l in left {
+        step()?;
+        untold.insert(l.edge());
+        match l {
+            Left::Ambiguous { partners, .. } => {
+                for &x in partners {
+                    step()?;
+                    untold.insert(x);
+                }
+            }
+            Left::Undecided { with, .. } => {
+                if let Entity::Edge(x) = with {
+                    untold.insert(*x);
+                }
+            }
+        }
+    }
+    for e in edges {
+        step()?;
+        if open(e) && !untold.contains(&e) {
+            return Ok(Some(e));
+        }
+    }
+    Ok(None)
+}
+
 /// `n` units of a walk: the stop asked, then paid.
 fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), StitchError> {
     stop.check()?;
@@ -668,15 +790,19 @@ fn pay_face(rec: &FaceRecord, budget: &mut Budget, stop: &Stop) -> Result<(), St
     ask_face(rec, &mut |n| pay(n, budget, stop))
 }
 
+/// The points of a surface's own net; none of any other surface.
+fn poles(s: &Surface) -> usize {
+    match s {
+        Surface::Nurbs(n) => n.points().points().len(),
+        _ => 0,
+    }
+}
+
 fn ask_face(
     rec: &FaceRecord,
     ask: &mut dyn FnMut(usize) -> Result<(), StitchError>,
 ) -> Result<(), StitchError> {
-    let net = match &rec.surface {
-        Surface::Nurbs(n) => n.points().points().len(),
-        _ => 0,
-    };
-    ask(net.saturating_add(1))?;
+    ask(poles(&rec.surface).saturating_add(1))?;
     for l in &rec.loops {
         ask(l.uses.len().saturating_add(1))?;
         for u in &l.uses {
@@ -1024,5 +1150,81 @@ mod sampled {
         outside_of_shell(licence, body, shell, budget, stop)
             .map(|o| o.map(|o| (o.region.map(|r| r == region), o.retried)))
             .map_err(err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::first_told;
+    use crate::error::StitchError;
+    use crate::report::Left;
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use scx_brep::EdgeId;
+    use scx_num::budget::{Budget, Stop};
+
+    const EDGES: u32 = 10_000;
+
+    /// One entry with 1,000 partners: 1,001 units.
+    fn left() -> Vec<Left> {
+        vec![Left::Ambiguous {
+            edge: EdgeId::from_raw(0),
+            partners: (1..=1_000).map(EdgeId::from_raw).collect(),
+        }]
+    }
+
+    /// The search over [`EDGES`] edges, the open ones as told, `limit` granted: its answer and
+    /// what it paid.
+    fn search(
+        open: impl Fn(u32) -> bool,
+        limit: u64,
+        stop: &Stop,
+    ) -> (Result<Option<EdgeId>, StitchError>, u64) {
+        let mut budget = Budget::new(limit);
+        let edges = (0..EDGES).map(EdgeId::from_raw);
+        let open = |e: EdgeId| open(e.raw());
+        let got = first_told(&left(), edges, open, &mut budget, stop);
+        (got, budget.used())
+    }
+
+    #[test]
+    fn a_free_edge_is_paid_for_up_to_where_it_stands() {
+        let stop = Stop::new();
+        // the untold ones are open too, and the last edge is the first that is told
+        let last = |e: u32| e <= 1_000 || e == EDGES - 1;
+        let (got, paid) = search(last, 1_000_000, &stop);
+        assert_eq!(got.unwrap(), Some(EdgeId::from_raw(EDGES - 1)));
+        assert_eq!(paid, 1_001 + u64::from(EDGES));
+        // none to find: the same walk
+        let (got, paid) = search(|e| e <= 1_000, 1_000_000, &stop);
+        assert_eq!(got.unwrap(), None);
+        assert_eq!(paid, 1_001 + u64::from(EDGES));
+        // among the partners, among the edges, and one short of the edge
+        for limit in [0, 500, 5_000, 1_000 + u64::from(EDGES)] {
+            let (got, _) = search(last, limit, &stop);
+            assert!(matches!(got, Err(StitchError::Exhausted { .. })), "{limit}");
+        }
+        let (got, _) = search(last, 1_001 + u64::from(EDGES), &stop);
+        assert!(got.unwrap().is_some());
+    }
+
+    #[test]
+    fn a_stop_ends_the_search_for_a_free_edge() {
+        let stop = Stop::new();
+        let seen = AtomicUsize::new(0);
+        let last = |e: u32| {
+            if seen.fetch_add(1, Relaxed) == 5_000 {
+                stop.set();
+            }
+            e == EDGES - 1
+        };
+        let (got, _) = search(last, 1_000_000, &stop);
+        assert!(matches!(got, Err(StitchError::Cancelled)));
+        assert!(seen.load(Relaxed) <= 5_001 + 256);
+        // set before: nothing is read
+        let (got, paid) = search(|_| true, 1_000_000, &stop);
+        assert!(matches!(got, Err(StitchError::Cancelled)));
+        assert_eq!(paid, 0);
     }
 }

@@ -91,11 +91,13 @@ pub fn loft_connectors(
         apex: None,
         connectors: &how.connectors,
         corners: &[],
+        motions: &[],
         rails: &crossed(rails),
         way: Way::Step,
         within: 0.0,
         piecewise: false,
         uncapped: false,
+        rules: how.rules,
     };
     let zone = cx.doc.resolution().zone().mm();
     let mut budget = cx.budget();

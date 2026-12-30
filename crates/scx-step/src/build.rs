@@ -29,8 +29,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_p21::Exchange;
 use scx_p21::part42::read::Reader;
+use scx_p21::{Exchange, P21Error};
 use scx_stitch::open_edges;
 use scx_surface::{Crossing, Surface};
 
@@ -44,7 +44,7 @@ use crate::import::{
     AsSurfaces, Blocked, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
 use crate::read::{Whole, read_with};
-use crate::skeleton::{Loop, boolean, get, reference, refs, wrong};
+use crate::skeleton::{Faults, Loop, boolean, get, reference, refs, wrong};
 use crate::solids;
 use crate::tessellated::Reads;
 use crate::{
@@ -57,6 +57,14 @@ mod ellipsoid;
 mod no_length;
 mod slivers;
 mod turned;
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod unread_tests;
 mod uses;
 mod voids;
 
@@ -496,7 +504,9 @@ fn as_surfaces(
     };
     if !faces_made {
         let plans = listed.into_iter().map(|(s, f)| (f.entity, (s, f)));
+        let mut faults = Faults::default();
         let Some(bad) = each_alone(plans, cx, work, |(shell, plan), cx, work| {
+            readable(ex, plan, &mut faults, work, cx.stop)?;
             let alone = sheet_of(body, vec![alone_in(shell, plan)]);
             run(ex, &alone, cx, Some(join), outer, work).map(|_| ())
         }) else {
@@ -553,6 +563,32 @@ fn as_surfaces(
     Ok(built)
 }
 
+/// Refuses the face `plan` where it does not read, with why: a unit of `work` for it, and one for
+/// each part of its list of bounds that is walked for that.
+fn readable(
+    ex: &Exchange,
+    plan: &FacePlan,
+    faults: &mut Faults,
+    work: &mut Budget,
+    stop: &Stop,
+) -> Result<()> {
+    let mut spent = None;
+    let read = faults.why(ex, plan, &mut || {
+        if stop.is_set() {
+            return Err(P21Error::Cancelled);
+        }
+        work.charge(1).map_err(|e| {
+            spent = Some(e);
+            P21Error::Cancelled
+        })
+    });
+    match (read, spent) {
+        (_, Some(e)) => Err(BuildError::Exhausted(e)),
+        (Err(e), None) if e.kind() == ErrorKind::Cancelled => Err(BuildError::Cancelled),
+        (read, None) => Ok(read?),
+    }
+}
+
 /// The faces of `plans` (each with its entity) that `build` refuses alone, with why; `None` where
 /// `cx.stop` is set or `work` is spent before every face was judged. No further face is begun
 /// then, and the face it happened in is not called bad: what was not judged is not at fault.
@@ -582,8 +618,11 @@ fn each_alone<P>(
 /// `step_in/parallel.rs`), ported with it.
 const MAX_LEFT_OUT_ROUNDS: usize = 8;
 
-/// The most bounds a face may list: the pin's `MAX_BOUNDS` (`solidcore_step::topology`).
-pub const MAX_BOUNDS: usize = 10_000;
+/// The most bounds a face may list: the pin's `MAX_BOUNDS` (`solidcore_step::topology`), as many
+/// as a loop may have edges there since SolidCraft #41387 (10,000 before), so that a plate or a
+/// sieve of some ten thousand holes comes in. How often one loop may be listed is a limit of its
+/// own ([`uses`]).
+pub const MAX_BOUNDS: usize = 100_000;
 
 /// The pin's left-out rounds of `surface_part` (its step 1, kernel `step_in/parallel.rs`):
 /// `together` builds the body's faces not in `left_out`; where it is refused naming one of
@@ -638,11 +677,9 @@ fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
         } => face,
         _ => return None,
     };
-    body.shells
-        .iter()
-        .flat_map(|s| &s.faces)
-        .find(|f| f.entity == e || f.surface == e)
-        .map(|f| f.entity)
+    // By its own number first: a shell may list the surface of another of its faces as a face.
+    let by = |is: &dyn Fn(&FacePlan) -> bool| faces_of(body).find(|f| is(f)).map(|f| f.entity);
+    by(&|f| f.entity == e).or_else(|| by(&|f| f.surface == e))
 }
 
 /// What a body planned as `planned` was built as: a surface model whose shells all close
@@ -1176,6 +1213,9 @@ fn run_under(
         for (&entity, &count) in b.reader.unused_points() {
             b.asm.note(Note::UnusedControlPoints { entity, count });
         }
+        for entity in b.reader.unread_associated() {
+            b.asm.note(Note::AssociatedUnread { entity });
+        }
         spline = b.asm.has_spline_face();
         let finished = b.asm.finish_on(cx, work);
         // A step that saw the stop may have decided short of its answer (a join left unmade, a
@@ -1245,6 +1285,37 @@ pub fn import(
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> core::result::Result<Import, StepError> {
+    import_on(ex, opts, cx, None)
+}
+
+/// As [`import`], with independent bodies built by the caller's executor.
+/// Each gets its own scratch space and the same settings, budget per body,
+/// document and cancellation token. The results are collected in file order, and
+/// what each scratch counted is added to the caller's: the work charged, the work
+/// no report carries and the step budgets that ran out.
+///
+/// Already running builds poll the stop independently, so a stop on the way can
+/// leave a later body built beside an earlier one that is
+/// [`BuildError::Cancelled`].
+///
+/// # Errors
+///
+/// As [`import`]. A failed body is reported in the corresponding unbuilt list.
+pub fn import_with_executor(
+    ex: &Exchange,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+    executor: &dyn crate::Executor,
+) -> core::result::Result<Import, StepError> {
+    import_on(ex, opts, cx, Some(executor))
+}
+
+fn import_on(
+    ex: &Exchange,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+    executor: Option<&dyn crate::Executor>,
+) -> core::result::Result<Import, StepError> {
     let (presentation, used) = crate::presentation::read(ex);
     let Whole {
         mut read,
@@ -1255,22 +1326,55 @@ pub fn import(
     let mut raised = Vec::new();
     let mut all = |bodies: &[ImportedBody]| {
         let (mut built, mut unbuilt) = (Vec::new(), Vec::new());
-        for body in bodies {
-            // Once the stop is set no further body is built: each is cancelled.
-            let made = if cx.stop.is_set() {
+        let mut collect = |body: &ImportedBody, made: Result<Built>| match made {
+            Ok(b) => {
+                raised.extend(b.raised.iter().copied());
+                built.push(b);
+            }
+            Err(why) => unbuilt.push(Unbuilt {
+                entity: body.entity,
+                why,
+            }),
+        };
+        let build_one = |body: &ImportedBody, ctx: &mut Cx<'_>| {
+            if ctx.stop.is_set() {
                 Err(BuildError::Cancelled)
             } else {
-                build_body(ex, body, opts, cx)
+                build_body(ex, body, opts, ctx)
+            }
+        };
+        if let Some(pool) = executor.filter(|_| bodies.len() > 1 && !cx.stop.is_set()) {
+            // perf: no shared mutable assembler or caches. Each slot is
+            // consumed exactly once, including with a partial executor.
+            let limits = cx.scratch.limits();
+            let make = |body: &ImportedBody| {
+                let mut scratch = scx_brep::op::Scratch::with_limits(limits);
+                let mut local = Cx::new(cx.doc, cx.settings, &mut scratch, cx.stop, cx.trace);
+                let made = build_one(body, &mut local);
+                (
+                    made,
+                    scratch.charged(),
+                    scratch.unreported(),
+                    scratch.overruns(),
+                )
             };
-            match made {
-                Ok(b) => {
-                    raised.extend(b.raised.iter().copied());
-                    built.push(b);
+            let slots: Vec<_> = bodies.iter().map(|_| std::sync::OnceLock::new()).collect();
+            pool.scope(bodies.len(), &|i| {
+                if let Some((slot, body)) = slots.get(i).zip(bodies.get(i)) {
+                    slot.get_or_init(|| make(body));
                 }
-                Err(why) => unbuilt.push(Unbuilt {
-                    entity: body.entity,
-                    why,
-                }),
+            });
+            for (slot, body) in slots.into_iter().zip(bodies) {
+                let (made, charged, unreported, overruns) =
+                    slot.into_inner().unwrap_or_else(|| make(body));
+                cx.scratch.note_charged(charged);
+                cx.scratch.note_unreported(unreported);
+                cx.scratch.note_overruns(overruns);
+                collect(body, made);
+            }
+        } else {
+            for body in bodies {
+                collect(body, build_one(body, cx));
             }
         }
         (built, unbuilt)
@@ -1983,6 +2087,8 @@ impl Reading<'_> {
         shell: usize,
         rec: &mut geom::Recognize<'_>,
     ) -> Result<Read> {
+        // The build ends at the first that does not read: nothing is kept for another.
+        readable(self.ex, plan, &mut Faults::default(), rec.budget, rec.stop)?;
         let (id, surface) = (plan.entity, plan.surface);
         let e = get(self.ex, id)?;
         let p = e
@@ -2823,6 +2929,7 @@ mod listed_tests {
     fn face(entity: u64, reversed: bool) -> FacePlan {
         FacePlan {
             entity,
+            reads: true,
             surface: entity + 100,
             surface_kind: "PLANE".into(),
             same_sense: true,

@@ -103,6 +103,7 @@ mod bend_corner;
 mod between;
 mod blended_fans;
 mod by_radius;
+mod came_apart;
 mod capped_foot;
 mod carried;
 mod carried_down;
@@ -116,6 +117,7 @@ mod closed_turn;
 mod common_foot;
 mod cone_flat;
 mod cone_join;
+mod cone_post;
 mod cone_wall;
 mod corner;
 mod corner_face;
@@ -135,6 +137,7 @@ mod end_fits;
 mod end_notes;
 mod end_read;
 mod end_sheet;
+mod end_solid;
 mod end_tight;
 mod ends;
 mod ends_shown;
@@ -178,6 +181,7 @@ mod law_split;
 mod law_turn;
 mod leave;
 mod link_edge;
+mod long_step;
 mod low_corner;
 mod low_step;
 mod made_corner;
@@ -206,7 +210,9 @@ mod past_ends;
 mod past_first;
 mod past_opening;
 mod past_part;
+mod past_seam_end;
 mod past_voids;
+mod past_wall;
 mod patched_corners;
 mod pieces;
 mod pinched_end;
@@ -215,12 +221,15 @@ mod plan;
 mod planar_bands;
 mod planar_fill;
 mod pole_fault;
+mod pole_in_band;
+mod prismatic;
 mod query;
 mod rail_apart;
 mod rail_split;
 mod region_writer;
 mod retried;
 mod rib_march;
+mod rim_after_rim;
 mod rim_cone;
 mod rims;
 mod rolled_end;
@@ -247,6 +256,7 @@ mod square_end;
 mod square_fill;
 mod square_run;
 mod stand_in;
+mod stepped_line;
 mod still_line;
 mod straight_on;
 mod strip;
@@ -261,7 +271,9 @@ mod tight;
 mod too_small;
 mod touch;
 mod touch_strip;
+mod touching;
 mod touching_faces;
+mod touching_rims;
 mod trace;
 mod turn;
 mod turned_back;
@@ -287,10 +299,10 @@ pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, ChamfersMeet, CornerAt, CornerChoice, CornerError, CornerEvent,
     CornerRoute, CrossingMiss, EdgeExtension, EdgeOverflow, EdgeSetback, EdgeTurn, EndPickWhy,
-    Fallback, LeastSetback, LeastSetbackError, MixedChamfers, MixedPatch, NamedFit, Order2Fill,
-    PastSide, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SmallTurns, SurfaceExtension,
-    SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback,
-    patch_sphere, setbacks, vertex_least_setback,
+    Fallback, LeastSetback, LeastSetbackError, MixedChamfers, MixedPatch, NamedFit, NetGoal,
+    Order2Fill, PastSide, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy, SmallTurns,
+    SurfaceExtension, SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify,
+    least_setback, patch_sphere, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;
 pub use crease_sheet::{CreaseSheet, Inside, Lies, SheetFace, crease_sheet};

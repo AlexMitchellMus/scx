@@ -44,6 +44,7 @@
 //! - **Scans.** [Point clouds](WriteOptions::with_scans) follow their part's
 //!   placements. Coordinates and normal directions stay local. Normals, colours and
 //!   intensities can travel together or separately in AP242 edition 2 or later.
+//!   An optional [scanner](Scanner) records the acquisition frame separately.
 //! - **Composite parts.** [`write_composite`] takes the layers of the parts beside them: laminate
 //!   tables, plies, cores, materials and fibre directions ([`composite`]).
 //!
@@ -129,7 +130,7 @@ pub use mesh::{
 pub use nets::{KeptNets, NetPlace, NewItem, Unnamed, WrittenNet, WrittenNets};
 pub use primitive::PrimitiveCause;
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
-pub use scan::{Scan, ScanCause, ScanChannel};
+pub use scan::{Scan, ScanCause, ScanChannel, Scanner};
 pub use style::{BadColour, Colour, OccurrenceStyle, StyleFault, style};
 pub use sweep::{Sweep, SweepCause};
 pub use topology::{Layout, Piece, Uncut, layout, sheet};
@@ -664,7 +665,8 @@ pub struct Written {
     /// Each mesh written, by its index in [`WriteOptions::meshes`], and its
     /// `TESSELLATED_SOLID`, `TESSELLATED_SHELL`, `TESSELLATED_WIRE` or `TESSELLATED_GEOMETRIC_SET`.
     pub meshes: Vec<(usize, u64)>,
-    /// Each scan by its index in [`WriteOptions::scans`] and its `POINT_CLOUD_DATASET`.
+    /// Each scan by its index in [`WriteOptions::scans`] and its representation item
+    /// (`SCAN_3D_MODEL` with a scanner, otherwise the point cloud dataset).
     pub scans: Vec<(usize, u64)>,
     /// The edges, vertices and procedural faces (their nets' gaps, PF1477) written whose
     /// accuracy is worse than the resolution.
@@ -835,7 +837,8 @@ pub enum Omitted {
     Unnamed(Unnamed),
     /// Layers of a composite part ([`write_composite`]) that do not write, or that the edition
     /// named for the file does not hold. A table left out takes with it the plies, materials and
-    /// rosettes that no table in the file has. A record of no one part has the root's index.
+    /// rosettes that no table in the file has. A no-splice area is listed separately for
+    /// each missing link. A record of no one part has the root's index.
     Composite {
         /// The record.
         record: composite::Record,
@@ -1363,9 +1366,11 @@ pub fn write(
 
 /// [`write`], with the layers `laminates` some of the parts are made of ([`composite`]). They
 /// need edition 4: by default the file is in that one, and one named before it is written
-/// without them, each table listed ([`Omitted::Composite`]). A table that would not read back as
-/// it is given is left out too, or refuses the file with [`OnUnwritable::Refuse`]. A part used
-/// as a layer is written, though nothing places it. How many layers one read follows
+/// without them, each table and no-splice area listed ([`Omitted::Composite`]). An area
+/// missing its ply, outline or frame can be left out without losing the table. A table that
+/// would not read back as given is left out whole. Either omission refuses the file with
+/// [`OnUnwritable::Refuse`]. A part used as a layer is written, though nothing places it.
+/// How many layers one read follows
 /// ([`MAX_LINKS`](crate::composite::MAX_LINKS)) is the reader's own limit, for which no table is
 /// left out. With no layers this is [`write`].
 ///
@@ -1540,6 +1545,7 @@ fn instances(
     // before anything is asked of the parts.
     let mut laid = composite::Held::check(laminates, parts.len());
     let mut reach = laid.reached(laminates, parts, &placed)?;
+    laid.check_areas(laminates);
     if laid.within(opts.edition) {
         reach = placed;
     }
@@ -2641,7 +2647,10 @@ fn instances(
         Element::Net { at } => !nets.holds(at),
         // A check is asked for only where the record is in the file. An identifier that is left
         // out asked for no edition, or for one the file is not in.
-        Element::Check { .. } | Element::Id { .. } | Element::Scan { .. } => false,
+        Element::Check { .. }
+        | Element::Id { .. }
+        | Element::Scan { .. }
+        | Element::NoSpliceArea { .. } => false,
     });
     Ok((out, w))
 }

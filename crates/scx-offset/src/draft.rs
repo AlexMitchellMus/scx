@@ -45,15 +45,18 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::BodyqError;
-use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, FaceId};
-use scx_local::{AtPlate, Drafted, LocalDefect, LocalError};
+use scx_brep::op::{Cx, Done, WarningKind};
+use scx_brep::{Brep, Entity, FaceId};
+use scx_local::{
+    AtPlate, DraftAngle, DraftPicks, DraftRefusal, Drafted, LocalDefect, LocalError, LocalRefusal,
+    NetsRead,
+};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::UnitVec3;
-use scx_surface::{Plane, Surface};
+use scx_surface::Plane;
 
 use crate::blends::turned_with_blends;
 use crate::blends::{turned_blends, turned_rounds};
@@ -62,8 +65,9 @@ use crate::passed::{CutIn, passed_features};
 use crate::pockets::{Pocket, closed_pockets, draft_without_pockets};
 use crate::standing::{over_round, reached, refused, without};
 
-/// `body` with `faces` drafted by `angle` about their trace on `neutral` so that they pull free
-/// along `pull` ([`scx_local::draft_faces`]), the blends on them following (module docs). A
+/// `body` with `faces` drafted by `angle`, measured from the pull or from where each face stands
+/// ([`DraftAngle`]), about their trace on `neutral` so that they pull free along `pull`
+/// ([`scx_local::draft_faces`]), the blends on them following (module docs). A
 /// face asked with no draft of its own is left out and named by a warning as
 /// [`scx_local::draft_faces`] names it ([`scx_local::draft_picks`], row `PF3130`), the blends
 /// following only the faces drafted.
@@ -82,7 +86,7 @@ pub fn draft_faces(
     faces: &[FaceId],
     neutral: &Plane,
     pull: UnitVec3,
-    angle: f64,
+    angle: DraftAngle,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
     draft_faces_with(body, faces, neutral, (pull, angle), AtPlate::Stop, cx)
@@ -99,7 +103,7 @@ pub fn draft_faces_with(
     body: &Brep,
     faces: &[FaceId],
     neutral: &Plane,
-    (pull, angle): (UnitVec3, f64),
+    (pull, angle): (UnitVec3, DraftAngle),
     at: AtPlate,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
@@ -117,7 +121,7 @@ pub fn draft_faces_with(
     });
     let picks = within(&budget, picks)?;
     let made = cx.metered(&mut budget, |cx| {
-        pocketed(body, &picks.kept, neutral, (pull, angle, at), cx)
+        pocketed(body, &picks, neutral, (pull, angle, at), cx)
     });
     within(&budget, made).map(|mut done| {
         done.settle(cx.scratch, mark);
@@ -135,7 +139,7 @@ fn drafted(
     body: &Brep,
     faces: &[FaceId],
     neutral: &Plane,
-    (pull, angle, at): (UnitVec3, f64, AtPlate),
+    (pull, angle, at): (UnitVec3, DraftAngle, AtPlate),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
     let draft = |b: &Brep, cx: &mut Cx<'_>| {
@@ -175,27 +179,32 @@ fn drafted(
 /// a drafted face filled first and cut again after ([`crate::pockets`], the pin's #32349):
 /// drafted faces leaning in as far as or past such a pocket's walls close off the face it
 /// opens on, which the draft's replacement cannot take away. Where no such pocket opens, the
-/// draft as it always was; where that route fails too, the first refusal stands. The second
+/// draft as it always was, and one refused at a hole made again with the nets read
+/// ([`between_nets`]); where that route fails too, the first refusal stands. The second
 /// try is the pin's own retry (`move_draft_onto`), owing [`Owed::PinRetry`] on the result
 /// (RD row to be assigned, `PF4578`).
 fn pocketed(
     body: &Brep,
-    faces: &[FaceId],
+    picks: &DraftPicks,
     neutral: &Plane,
-    (pull, angle, at): (UnitVec3, f64, AtPlate),
+    (pull, angle, at): (UnitVec3, DraftAngle, AtPlate),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
-    // A reset moves only the tilted planes among the validated picks.
-    // Leave the other supports and their blends and pockets alone.
+    // A reset moves only the picks named as straightened, and a zero from where the faces stand
+    // none. Leave the other supports and their blends and pockets alone.
+    let faces = picks.kept.as_slice();
     let tilted;
-    let faces = if angle == 0.0 {
+    let faces = if angle.radians() == 0.0 {
+        let reset: BTreeSet<Entity> = picks
+            .warnings
+            .iter()
+            .filter(|w| matches!(w.kind, WarningKind::DraftStraightened { .. }))
+            .map(|w| w.entity)
+            .collect();
         tilted = faces
             .iter()
             .copied()
-            .filter(|&id| {
-                matches!(body.face(id).map(scx_brep::Face::surface), Some(Surface::Plane(p))
-                    if p.frame().z().as_vec().dot(pull.as_vec()).abs() > scx_local::PLANE_ACROSS_PULL)
-            })
+            .filter(|&id| reset.contains(&Entity::Face(id)))
             .collect::<Vec<_>>();
         if tilted.is_empty() {
             return scx_local::draft_faces_with(body, faces, neutral, (pull, angle), at, cx)
@@ -222,14 +231,18 @@ fn pocketed(
         drafted(body, faces, neutral, (pull, angle, at), cx)
     });
     let first = match within(&budget, made) {
-        Err(e) if !pockets.is_empty() && !ends(&e) => e,
+        Err(e) if !ends(&e) && (!pockets.is_empty() || through(&e)) => e,
         made => return made,
     };
     // The first try's notes go with it.
     drop(cx.scratch.take_owed(mark));
     let draft = |b: &Brep, cx: &mut Cx<'_>| drafted(b, faces, neutral, (pull, angle, at), cx);
     let again = cx.metered(&mut budget, |cx| {
-        draft_without_pockets(body, faces, &pockets, cx, draft)
+        if pockets.is_empty() {
+            between_nets(body, picks, neutral, (pull, angle, at), cx)
+        } else {
+            draft_without_pockets(body, faces, &pockets, cx, draft)
+        }
     });
     match within(&budget, again) {
         Ok(Some(done)) => {
@@ -243,6 +256,47 @@ fn pocketed(
             Err(first)
         }
     }
+}
+
+/// Whether `e` names a hole that a drafted face breaks through.
+const fn through(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Local(LocalError::Refused(LocalRefusal::Draft(
+            DraftRefusal::BreaksThrough { .. }
+        )))
+    )
+}
+
+/// [`pocketed`] of `body` with its nets read as the surfaces they are, where the draft of the nets breaks
+/// through a hole in the face beside it: a pocket's walls are known only as planes and cylinders
+/// ([`crate::pockets`]). The nets that are to stay nets go back on the body made ([`NetsRead`]). `None` where no
+/// net is read, and where one does not go back.
+///
+/// # Errors
+///
+/// Those of the reading and of the draft.
+// perf: the reading of every net of the body and a second draft, only for a draft that is refused at a hole.
+fn between_nets(
+    body: &Brep,
+    picks: &DraftPicks,
+    neutral: &Plane,
+    by: (UnitVec3, DraftAngle, AtPlate),
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Drafted>>, OffsetError> {
+    let mut budget = cx.budget();
+    let nets = NetsRead::of(body, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    let Some(nets) = nets.map_err(OffsetError::Local)? else {
+        return Ok(None);
+    };
+    let made = cx.metered(&mut budget, |cx| {
+        pocketed(&nets.body, picks, neutral, by, cx)
+    })?;
+    let before = budget.used();
+    let back = nets.back(made, &mut budget, cx);
+    cx.scratch.note_charged(budget.used() - before);
+    back.map_err(OffsetError::Local)
 }
 
 /// Whether `e` ends the draft whatever route is tried next: a stop or a spent budget at any
@@ -334,7 +388,7 @@ fn scan_error(e: BodyqError) -> OffsetError {
 fn reached_off(
     body: &Brep,
     faces: &[FaceId],
-    (neutral, pull, angle): (&Plane, UnitVec3, f64),
+    (neutral, pull, angle): (&Plane, UnitVec3, DraftAngle),
     cx: &mut Cx<'_>,
     follow: &impl Fn(&Brep, &mut Cx<'_>) -> Result<Done<Drafted>, OffsetError>,
 ) -> Result<Option<Done<Drafted>>, OffsetError> {
@@ -353,7 +407,8 @@ fn reached_off(
     let Some(on) = reached(body, &asked, &blends, &onto) else {
         return Ok(None);
     };
-    if on.closed_below(body, &asked, (neutral, pull.as_vec(), angle)) {
+    // Read of cylinders alone, which hold the pull: the angle is their lean either way.
+    if on.closed_below(body, &asked, (neutral, pull.as_vec(), angle.radians())) {
         return Ok(None);
     }
     let mark = cx.scratch.owed_mark();
@@ -384,7 +439,7 @@ fn past(
     body: &Brep,
     faces: &[FaceId],
     neutral: &Plane,
-    (pull, angle, at): (UnitVec3, f64, AtPlate),
+    (pull, angle, at): (UnitVec3, DraftAngle, AtPlate),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Drafted>>, OffsetError> {

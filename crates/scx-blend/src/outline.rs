@@ -437,6 +437,30 @@ pub(crate) fn line_edge(body: &Brep, e: EdgeId) -> Option<(Line, [Point3; 2])> {
     line_edge_within(body, e, CURVE_TOL)
 }
 
+/// [`line_edge`], with `each` asked before each pole of a spline is read ([`Curve::line_within_paid`]).
+///
+/// # Errors
+///
+/// `each`'s, at once.
+pub(crate) fn line_edge_paid<E>(
+    body: &Brep,
+    e: EdgeId,
+    each: impl FnMut() -> Result<(), E>,
+) -> Result<Option<(Line, [Point3; 2])>, E> {
+    let Some(ed) = body.edge(e) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return Ok(None);
+    };
+    let ends = [ed.start().point(), ed.end().point()];
+    if let Curve::Line(l) = curve {
+        return Ok(Some((*l, ends)));
+    }
+    let read = curve.line_within_paid(*interval, CURVE_TOL, each)?;
+    Ok(read.and_then(|(o, du)| Some((Line::new(o, du).ok()?, ends))))
+}
+
 /// [`line_edge`] within `tol`: for the edges of a face that itself is read as its plane within it.
 fn line_edge_within(body: &Brep, e: EdgeId, tol: f64) -> Option<(Line, [Point3; 2])> {
     let ed = body.edge(e)?;
@@ -5422,6 +5446,9 @@ fn touch(
         nets: supports,
         off,
         onto,
+        beside: None,
+        drawn: Vec::new(),
+        drawn_arcs: [None, None],
         far,
         turn,
         sect,
@@ -5683,6 +5710,9 @@ fn rolled(
         nets: Vec::new(),
         off,
         onto,
+        beside: None,
+        drawn: Vec::new(),
+        drawn_arcs: [None, None],
         far,
         turn: Turn::Full,
         sect,
@@ -6810,20 +6840,37 @@ mod tests {
         stop.set();
         let mut budget = Budget::unlimited();
         assert!(walk(&mut budget, &stop).is_err() && budget.used() == 0);
-        // set while it goes on: later and later, until one falls inside the walk
+        // set by another thread while the walk is made again and again: whenever that thread gets its
+        // turn, it falls inside one nearly always
         let inside = (0..20_000_u32).any(|k| {
-            let (stop, go) = (Stop::new(), std::sync::Barrier::new(2));
-            let mut budget = Budget::unlimited();
-            let said = std::thread::scope(|s| {
-                s.spawn(|| {
-                    go.wait();
-                    (0..k % 2_000).for_each(|_| core::hint::spin_loop());
-                    stop.set();
+            let stop = Stop::new();
+            let (said, used) = std::thread::scope(|s| {
+                // told once of a whole answer (a stop set at once would only be heard at the start), and let go
+                // where there is none
+                let (tell, told) = std::sync::mpsc::channel();
+                let halt = &stop;
+                s.spawn(move || {
+                    if told.recv().is_ok() {
+                        (0..k % 2_000).for_each(|_| core::hint::spin_loop());
+                        halt.set();
+                    }
                 });
-                go.wait();
-                walk(&mut budget, &stop)
+                let mut tell = Some(tell);
+                loop {
+                    let late = stop.is_set();
+                    let mut budget = Budget::unlimited();
+                    let said = walk(&mut budget, &stop);
+                    if said.is_err() {
+                        assert!(tell.is_none(), "failed with no stop set");
+                        break (said, budget.used());
+                    }
+                    assert!(!late, "a stop set before the walk was not heard");
+                    if let Some(tell) = tell.take() {
+                        tell.send(()).unwrap();
+                    }
+                }
             });
-            said.is_err() && budget.used() > 0 && budget.used() < cost
+            matches!(said, Err(InsertError::Stopped)) && used > 0 && used < cost
         });
         assert!(inside, "no stop was heard inside the walk");
     }

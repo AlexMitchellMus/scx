@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4).
 
-**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1787 (1787 with a doc comment)
+**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1799 (1799 with a doc comment)
 
 ### Entry-point functions
 
@@ -750,6 +750,7 @@
 | `Revolution::range` | `const fn range(&self) -> Extent1d` | [procedural.rs](../../crates/scx-surface/src/procedural.rs) | The generator's range in the surface's `v`. |
 | `Revolution::generator` | `fn generator(&self) -> Generator` | [procedural.rs](../../crates/scx-surface/src/procedural.rs) | The generator's curve. |
 | `Revolution::generator_nurbs` | `fn generator_nurbs(&self) -> Option<NurbsCurve<3>>` | [procedural.rs](../../crates/scx-surface/src/procedural.rs) | The generator over its range as a NURBS curve, exactly: its own net, a line's two ends, a conic's rational quadratic arcs over its range. |
+| `Revolution::generator_points` | `fn generator_points(&self) -> usize` | [procedural.rs](../../crates/scx-surface/src/procedural.rs) | The most control points `Self::generator_nurbs` has, without making it: for a caller that pays for them first. |
 | `Revolution::half_plane` | `fn half_plane(&self, c: &NurbsCurve<3>, slack: f64) -> Option<Vec3>` | [procedural.rs](../../crates/scx-surface/src/procedural.rs) | The unit radial direction `g` of the half-plane of the axis that holds the NURBS curve `c` (the generator, or a piece of it): every control point within `slack` of that half-plane (off it across, or behind the axis) and every weight positive, so the curve lies in it (in its points' hull), its distance from the axis `g . |
 | `Revolution::turn_to` | `fn turn_to(&self, g: Vec3, e: Vec3) -> f64` | [procedural.rs](../../crates/scx-surface/src/procedural.rs) | The turn `u` in `[0, period)` that carries the radial unit `g` to the radial unit `e` (both square to the axis): the turn's parameter of `e`'s direction seen from `g`, with no transcendental function (an axis direction exactly). |
 | `Revolution::turn_within` | `fn turn_within(u: f64, ue: Extent1d) -> Option<f64>` | [procedural.rs](../../crates/scx-surface/src/procedural.rs) | The turn `u` moved by whole periods into `ue`, to the rounding of its ends (then clamped into it); `None` where no such copy lies in `ue`. |
@@ -903,6 +904,7 @@
 | `Surface::jet_over_along` | `fn jet_over_along(&self, uv: Extent2d, frame: &[Vec3; 3]) -> Option<Jet>` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | `Surface::jet_over` read along `frame`: each part's jet is mapped (`Jet::mapped`) before the parts are hulled. |
 | `Surface::swept_jet_over` | `fn swept_jet_over(&self, uv: Extent2d) -> Option<Jet>` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | `Surface::jet_over`, and also for a revolution or an extrusion (not one that is exactly its net), read from its definition (`Patch::jet`) over the parts of the box cut at its arcs (`Procedural::near_arcs`), as `Surface::normal_over` reads its normal. |
 | `Surface::partials_over` | `fn partials_over(&self, uv: Extent2d) -> Option<(Vec3<Ivl>, Vec3<Ivl>)>` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | The two partials `S_u` and `S_v` over `uv`, certified: `Surface::swept_jet_over`'s, a blend's from the net it is exactly, and a sweep's and a drafted wall's from its definition, as `Surface::normal_over` reads its normal. |
+| `Surface::partials_units` | `fn partials_units(&self, uv: Extent2d) -> u64` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | What `Surface::partials_over` of `uv` is paid with, told without reading it: for a net, or a blend's, one unit for each 16 control points of each patch between the knots `uv` spans (all of the knots where it reaches past them). |
 | `Surface::parts_read` | `fn parts_read(&self, axis: ParamAxis, lo: f64, hi: f64) -> Option<Vec<(f64, f64)>>` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | The ranges `[lo, hi]` along `axis` is read at: a net's own knots, as evaluation reads it (`NurbsSurface::parts_read`), or another kind's base period (`ParamDomain::wrapped`); the range itself where it lies there, or along a direction with no period. |
 | `Surface::jet1_over` | `fn jet1_over(&self, uv: Extent2d) -> Option<Jet1>` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | The point and first partials over `uv`, as `Surface::jet_over` encloses them, at about a third of its cost (`Patch::jet1_tight`). |
 | `Surface::step_over` | `fn step_over(&self, uv: Extent2d) -> Option<f64>` | [enclose.rs](../../crates/scx-surface/src/enclose.rs) | The most the surface steps between two points of `uv`, which no partial counts: at the cut of a net with a period, by as much as its period's proof left its two ends apart (`NurbsSurface::cut_gap`), a point on the cut read from above included. |
@@ -1319,6 +1321,14 @@
 | `Lead::holds` | `fn holds(&self, t: f64) -> bool` | [lead.rs](../../crates/scx-surface/src/blend/lead.rs) | Whether `t` is on the end's span. |
 | `Lead::jet` | `fn jet<const N: usize>(&self, t: f64) -> CurveJet<N>` | [lead.rs](../../crates/scx-surface/src/blend/lead.rs) | `D` and its first `N` derivatives at `t` on the span (the jet's point is `D`), read from inside the span at its far end. |
 | `Lead::over` | `fn over<const N: usize>(&self, ts: Ivl, side: Approach) -> CurveJet<N, Ivl>` | [lead.rs](../../crates/scx-surface/src/blend/lead.rs) | `D` and its first `N` derivatives enclosed over `ts` (a point or a run within the span). |
+| `scx_surface::blend::LeadIn` | `struct LeadIn` | [blend.rs](../../crates/scx-surface/src/blend.rs) | The length of a lead-in, `0.2..=3`: how much further from the edge a smooth section starts than the circular round whose middle it touches (`Fullness::LeadIn`). |
+| `LeadIn::RANGE` | `const RANGE: [f64; 2]` | [blend.rs](../../crates/scx-surface/src/blend.rs) | The shortest and the longest. |
+| `LeadIn::USUAL` | `const USUAL: Self` | [blend.rs](../../crates/scx-surface/src/blend.rs) | The usual one, of length 1. |
+| `LeadIn::new` | `fn new(length: f64) -> Result<Self, SectionError>` | [blend.rs](../../crates/scx-surface/src/blend.rs) | The lead-in of `length`. |
+| `LeadIn::get` | `const fn get(self) -> f64` | [blend.rs](../../crates/scx-surface/src/blend.rs) | The length. |
+| `LeadIn::reach` | `fn reach(self) -> f64` | [blend.rs](../../crates/scx-surface/src/blend.rs) | How many times as far from the edge the section starts as the circular round it touches: `1 + 0.91 length`. |
+| `LeadIn::ball` | `fn ball(self, touched: Length) -> Length` | [blend.rs](../../crates/scx-surface/src/blend.rs) | The radius of the ball whose feet are the rails of the section touching a circle of radius `touched`: the size of its blend. |
+| `LeadIn::touched` | `fn touched(self, ball: Length) -> Length` | [blend.rs](../../crates/scx-surface/src/blend.rs) | The radius of the circle touched by the section whose rails are the feet of a ball of radius `ball` (`LeadIn::ball`'s inverse). |
 | `scx_surface::blend::Leader` | `enum Leader` | [revolve.rs](../../crates/scx-surface/src/blend/net/revolve.rs) | How a net's `u` runs along its blend's spine (module docs, "The leader map"). |
 | `Leader::u` | `fn u(self, t: f64) -> f64` | [revolve.rs](../../crates/scx-surface/src/blend/net/revolve.rs) | The net's `u` at the spine parameter `t`. |
 | `Leader::t` | `fn t(self, u: f64) -> f64` | [revolve.rs](../../crates/scx-surface/src/blend/net/revolve.rs) | The spine parameter at the net's `u`. |
@@ -1384,7 +1394,7 @@
 | `scx_surface::blend::SectionCurve` | `struct SectionCurve` | [section.rs](../../crates/scx-surface/src/blend/section.rs) | A station's section: the curve from foot 0 to foot 1, and for a Gⁿ section its weight. |
 | `SectionCurve::curve` | `const fn curve(&self) -> &NurbsCurve<3>` | [section.rs](../../crates/scx-surface/src/blend/section.rs) | The curve, on `[0, 1]`, from foot 0 to foot 1. |
 | `SectionCurve::weight` | `const fn weight(&self) -> Option<f64>` | [section.rs](../../crates/scx-surface/src/blend/section.rs) | A Gⁿ section's weight (the pin's thumbweight), `None` for the other sections. |
-| `SectionCurve::proved_weight` | `const fn proved_weight(&self) -> Option<Ivl>` | [section.rs](../../crates/scx-surface/src/blend/section.rs) | For an equal-area section, the interval proved to hold the exact equal-area weight (R16); `SectionCurve::weight` lies in it. |
+| `SectionCurve::proved_weight` | `const fn proved_weight(&self) -> Option<Ivl>` | [section.rs](../../crates/scx-surface/src/blend/section.rs) | For a section whose weight follows from its wedge (`Fullness::EqualArea`, `Fullness::Unimodal`, `Fullness::LeadIn`), the interval proved to hold the exact weight (R16); `SectionCurve::weight` lies in it. |
 | `scx_surface::blend::SectionMemo` | `struct SectionMemo` | [section.rs](../../crates/scx-surface/src/blend/section.rs) | The equal-area weights one call has solved, by order and half angle: owned by the caller and dropped with it (R15). A weight found here is the same as a fresh solve's. |
 | `SectionMemo::new` | `fn new() -> Self` | [section.rs](../../crates/scx-surface/src/blend/section.rs) | An empty memo. |
 | `SectionMemo::len` | `fn len(&self) -> usize` | [section.rs](../../crates/scx-surface/src/blend/section.rs) | The weights kept. |
@@ -1545,6 +1555,8 @@
 | `Path::joints` | `fn joints(&self) -> impl Iterator<Item = (&Piece, f64, Option<&Corner>)> + '_` | [frames.rs](../../crates/scx-surface/src/frames.rs) | Each piece with the fraction of the path's length at which it starts and the corner before it (none for the first): what a sweep builds its walls from. |
 | `scx_surface::frames::Piece` | `enum Piece` | [frames.rs](../../crates/scx-surface/src/frames.rs) | One piece of a path. |
 | `Piece::length` | `fn length(&self) -> f64` | [frames.rs](../../crates/scx-surface/src/frames.rs) | The piece's arc length (mm). |
+| `Piece::start` | `const fn start(&self) -> Point3` | [frames.rs](../../crates/scx-surface/src/frames.rs) | Where the piece starts, as it is stated. |
+| `Piece::end` | `fn end(&self) -> Point3` | [frames.rs](../../crates/scx-surface/src/frames.rs) | Where the piece ends: a line's end as it is stated, a curved piece's start turned about its centre and risen along its axis. |
 | `Piece::tangents` | `fn tangents(&self) -> Option<(UnitVec3, UnitVec3)>` | [frames.rs](../../crates/scx-surface/src/frames.rs) | The unit tangents at the piece's start and end; `None` for a piece with no length or radius. |
 | `scx_surface::frames::PieceFault` | `enum PieceFault` | [frames.rs](../../crates/scx-surface/src/frames.rs) | What is wrong with one piece. |
 | `scx_surface::frames::Rotation` | `struct Rotation` | [frames.rs](../../crates/scx-surface/src/frames.rs) | A rotation, by its columns (the images of the axes). |

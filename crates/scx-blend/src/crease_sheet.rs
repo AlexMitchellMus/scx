@@ -39,7 +39,10 @@
 //! one pass ([`split_faces`], certified as any split's sections are). Each piece's inner
 //! point is classified against the body ([`scx_bodyq::classify_point`]); the pieces outside
 //! are dropped, and one on the body's boundary refuses, as the pin's
-//! `PieceOnBoundaryAwayFromCreases` does.
+//! `PieceOnBoundaryAwayFromCreases` does. Where a rail of a plane/cone round passes
+//! an end corner, the two walls at that corner cut by their surfaces continued
+//! ([`corner`]). Their cuts are parted at the crossing and read against the original trims.
+//! A cylinder bounding the other end likewise cuts once, by its continued surface.
 //!
 //! **The chain's ends.** Before it trims, the pin bounds a chain's open ends by their end
 //! faces' surfaces continued (`bound_open_fillet_ends`): past its end the sheet may run on
@@ -66,7 +69,9 @@
 //! bound and the tolerance (both or neither refuses).
 //!
 //! **Several chains** are taken only as a closed ring on one net, whose corners are solved first
-//! and whose sheet is one lamina with them ([`ring`], row `PF7501`).
+//! and whose sheet is one lamina with them ([`ring`], row `PF7501`), or as whole rims that touch,
+//! each a ring of its own, one lamina along the sharp lines they meet in ([`touching`], row
+//! `PF6404`).
 //!
 //! **Refused** (`None`): any other plan of more than one chain, no trace, a link with no run, a swap whose seam
 //! section does not solve, a net not certified within the tolerance, a shared section not
@@ -80,7 +85,8 @@ use scx_bodyq::PointClass;
 use scx_boolean::{BooleanError, Cut as BoolCut, Tool, imprint_curves, split_faces};
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Merge, Operand, Origin, UvSide, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Merge, Operand, Origin, Origins, UvSide,
+    VertexId,
 };
 use scx_curve::{Curve, Curve2, Inversion, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -99,24 +105,29 @@ use scx_surface::extend_by_margin;
 use scx_surface::{Definition, Procedural};
 use scx_surface::{Surface, SurfaceError};
 
+use crate::balance::Share;
 use crate::crease_trim::{Creased, Cut};
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, open_sheet};
 use crate::trace::Piece;
 use crate::{Bend, BlendAsk, GeomError, InsertError, MadeBlend, MadeFace, PlanError};
 
+mod corner;
 mod even_rail;
 mod spent_wall;
 
 use even_rail::{EvenRail, Rail};
 use spent_wall::{FloorFoot, SpentWall};
+use touching::step;
 
 /// The intervals of each run's reach it is marched at to find its swaps (as the crease trim's
 /// first stations).
 const START: usize = 16;
 
 mod ring;
+mod touching;
 
 pub(crate) use ring::{net_ring, ring_trim};
+pub(crate) use touching::{Arc1, Rim, Touch, Uncut, rims_trim};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -201,6 +212,9 @@ pub struct CreaseSheet {
     ends: Vec<(EndBy, Cut)>,
     /// The curved end faces that bound the chain's ends, each once ([`CurvedEnd`]).
     curved: Vec<CurvedEnd>,
+    /// The end and the wall beyond a corner crossed by a rail, cut together
+    /// on their continued surfaces (#2399).
+    across: Option<corner::Across>,
     /// A face of the sheet and the uv of a point inside it, in the chain's middle: what the
     /// curved ends leave of the sheet is what hangs together with it ([`CreaseSheet::cut_off`]).
     /// `None` for a closed chain, which has no ends.
@@ -301,7 +315,12 @@ impl CreaseSheet {
     /// # Errors
     ///
     /// A spent budget or a stop.
-    fn sectioned(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Sectioned>, InsertError> {
+    fn sectioned(
+        &self,
+        body: &Brep,
+        (share, budget): (Share, &mut Budget),
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Sectioned>, InsertError> {
         let tol = cx.doc.resolution().approx().mm();
         let on_plane = |b: &Brep, e: EdgeId, c: &Cut| {
             b.edge(e).is_some_and(|x| {
@@ -367,7 +386,13 @@ impl CreaseSheet {
             (body.clone(), Changes::default())
         } else {
             let tools: Vec<Tool<'_>> = planes.iter().map(|(_, p)| Tool::Surface(p)).collect();
-            match split_faces(body, &split, &tools, cx) {
+            let done = share.run(
+                budget,
+                cx,
+                |cx| split_faces(body, &split, &tools, cx),
+                |r| r.as_ref().map_or(0, |d| d.report.work),
+            )?;
+            match done {
                 Ok(d) => (d.body, d.changes),
                 Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
                 Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
@@ -431,6 +456,21 @@ impl CreaseSheet {
     ///
     /// A spent budget or a stop.
     pub fn inside(&self, body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Inside>, InsertError> {
+        self.inside_on(body, (Share::Apart, &mut Budget::new(0)), cx)
+    }
+
+    /// [`Self::inside`], its split and its readings by `share` of `budget`.
+    fn inside_on(
+        &self,
+        body: &Brep,
+        (share, budget): (Share, &mut Budget),
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Inside>, InsertError> {
+        let mut own = cx.budget();
+        let budget = match share {
+            Share::Apart => &mut *own,
+            Share::One => budget,
+        };
         // a concave round's sheet lies in the void it fills (the pin keeps its pieces outside
         // the body); not taken here, as the crease trim takes no concave chain
         if self.bend != Bend::Convex {
@@ -464,6 +504,15 @@ impl CreaseSheet {
             }
         }
         held.extend(at_sections);
+        // Where a rail crosses the edge at a corner it touches the free boundary
+        // left by removing its support. Cut by the two surfaces through the corner
+        // instead: the cuts meet one another on the sheet, clear of that boundary.
+        if let Some(c) = self.across {
+            held.extend([c.wall, c.plane]);
+            // Both rail ends meet the free boundary of the opposite cylinder
+            // too. Its continued surface is already among the end tools.
+            held.extend(c.opposite);
+        }
         held.sort_unstable();
         held.dedup();
         // a wall taken whole cuts nothing, and the floor the sheet ends on holds its rail
@@ -486,9 +535,8 @@ impl CreaseSheet {
         let Ok(walls) = walls else {
             return Ok(None);
         };
-        // the tools: the walls (operand 1), then each end face's plane continued (operands
-        // 2 and on), as the pin cuts a chain's open ends by their end faces' surfaces before
-        // the trim
+        // The walls, then the wall across a corner if any, then the end
+        // surfaces. Each tool's operand is its index plus one.
         let mut ends: Vec<Surface> = Vec::with_capacity(self.ends.len());
         for &(by, c) in &self.ends {
             match by {
@@ -514,13 +562,25 @@ impl CreaseSheet {
                 facing: facing.id(),
             });
         }
+        if let Some(c) = self.across {
+            let Some(wall) = body.face(c.wall) else {
+                return Ok(None);
+            };
+            tools.push(Tool::Surface(wall.surface()));
+        }
         let first_end = tools.len() + 1;
         tools.extend(ends.iter().map(Tool::Surface));
         let (pieces, changes) = if tools.is_empty() {
             (self.body.clone(), Changes::default())
         } else {
             let asked: Vec<FaceId> = self.faces.iter().map(SheetFace::face).collect();
-            match split_faces(&self.body, &asked, &tools, cx) {
+            let split = share.run(
+                budget,
+                cx,
+                |cx| split_faces(&self.body, &asked, &tools, cx),
+                |r| r.as_ref().map_or(0, |d| d.report.work),
+            )?;
+            match split {
                 Ok(done) => (done.body, done.changes),
                 Err(BooleanError::Exhausted { limit }) => {
                     return Err(Exhausted { limit }.into());
@@ -531,7 +591,6 @@ impl CreaseSheet {
         };
         // each piece kept where its inner point is in the body's material; one on its
         // boundary is not decided (the pin refuses it, `PieceOnBoundaryAwayFromCreases`)
-        let mut budget = cx.budget();
         let Some(past) = self.cut_off(&pieces, &changes, first_end, cx.stop)? else {
             return Ok(None);
         };
@@ -555,20 +614,16 @@ impl CreaseSheet {
                 continue;
             }
             cx.rest_on_nets(body);
-            let class = match scx_bodyq::classify_point_under(
-                body,
-                p,
-                cx.settings.proofs,
-                &mut budget,
-                cx.stop,
-            ) {
-                Ok(c) => c,
-                Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
-                    return Err(Exhausted { limit }.into());
-                }
-                Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
-                Err(_) => return Ok(None),
-            };
+            let class =
+                match scx_bodyq::classify_point_under(body, p, cx.settings.proofs, budget, cx.stop)
+                {
+                    Ok(c) => c,
+                    Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+                        return Err(Exhausted { limit }.into());
+                    }
+                    Err(scx_bodyq::BodyqError::Cancelled) => return Err(InsertError::Stopped),
+                    Err(_) => return Ok(None),
+                };
             match class {
                 PointClass::In(r) if body.region(r).is_some_and(scx_brep::Region::is_solid) => {}
                 PointClass::In(_) => gone.push(f.id()),
@@ -578,12 +633,13 @@ impl CreaseSheet {
         }
         // each kept piece with the sheet face it is of: a face cut keeps its id among its
         // pieces, one not cut is its own piece
+        let dropped: BTreeSet<FaceId> = gone.iter().copied().collect();
         let mut of = Vec::new();
         for (i, sf) in self.faces.iter().enumerate() {
             let split = changes.faces.split_of(sf.face);
             let all =
                 split.map_or_else(|| core::slice::from_ref(&sf.face), |s| s.pieces.as_slice());
-            of.extend(all.iter().filter(|p| !gone.contains(p)).map(|&p| (p, i)));
+            of.extend(all.iter().filter(|p| !dropped.contains(p)).map(|&p| (p, i)));
         }
         let kept = if gone.is_empty() {
             pieces
@@ -593,8 +649,7 @@ impl CreaseSheet {
             };
             kept
         };
-        let Some(on) = self.lying_on(body, &kept, &of, &changes, first_end, &mut budget, cx)?
-        else {
+        let Some(on) = self.lying_on(body, &kept, &of, &changes, first_end, budget, cx)? else {
             return Ok(None);
         };
         Ok(Some(Inside { body: kept, of, on }))
@@ -709,7 +764,10 @@ impl CreaseSheet {
         cx: &mut Cx<'_>,
     ) -> Result<Option<Vec<(EdgeId, Lies)>>, InsertError> {
         let tol = cx.doc.resolution().approx().mm();
-        let faces = body_faces(body);
+        let mut sheet_face = BTreeMap::new();
+        for &(p, i) in of {
+            sheet_face.entry(p).or_insert(i);
+        }
         let walls = Operand::from_raw(1);
         let mut on = Vec::new();
         for e in kept.edges() {
@@ -728,7 +786,11 @@ impl CreaseSheet {
                 let Origin::Operand(op, Entity::Face(g)) = *o else {
                     continue;
                 };
-                if op == walls && first_end > 1 {
+                if let Some(c) = self.across
+                    && op.raw() as usize == first_end - 1
+                {
+                    end = Some(EndBy::Face(c.wall));
+                } else if op == walls && first_end > 1 {
                     cut.push(g);
                 } else if let Some(k) = (op.raw() as usize).checked_sub(first_end) {
                     let curved = || self.curved.get(k.checked_sub(self.ends.len())?);
@@ -750,7 +812,16 @@ impl CreaseSheet {
             // two make one cut, the end face is the wall: on it)
             match (end, cut.is_empty()) {
                 (Some(EndBy::Face(g)), true) => {
-                    on.push((e.id(), Lies::Past(g)));
+                    // At a crossed corner each tool stands for the face only
+                    // inside its trim. Outside, the cut is still past the face.
+                    let lies = if let Some(c) = self.across
+                        && c.holds(body, g, e, budget, cx.stop)?
+                    {
+                        Lies::On(vec![g])
+                    } else {
+                        Lies::Past(g)
+                    };
+                    on.push((e.id(), lies));
                     continue;
                 }
                 (Some(EndBy::Section(v)), true) => {
@@ -764,11 +835,7 @@ impl CreaseSheet {
                 (None, true) => {}
             }
             // a rail's stretch: on one of its piece's supports
-            let Some(sf) = of
-                .iter()
-                .find(|&&(p, _)| p == fin.face)
-                .and_then(|&(_, i)| self.faces.get(i))
-            else {
+            let Some(sf) = (sheet_face.get(&fin.face)).and_then(|&i| self.faces.get(i)) else {
                 return Ok(None);
             };
             // a step's own side is the body's edge it runs on past (row PF7501)
@@ -791,7 +858,7 @@ impl CreaseSheet {
                     Some(w) if w.wall == s => (w.floor, cx.doc.resolution().zone().mm()),
                     _ => (s, tol),
                 };
-                let Some((_, surface)) = faces.iter().find(|(g, _)| *g == s) else {
+                let Some(surface) = body.face(s).map(scx_brep::Face::surface) else {
                     return Ok(None);
                 };
                 let inv = match surface.invert(mid, None, None, budget, cx.stop) {
@@ -903,6 +970,38 @@ fn along_an_edge(
 const ALONG_DEPTH: u32 = 24;
 const ALONG_READS: u64 = 1 << 14;
 
+/// The points [`searched_foot`] reads.
+const SEARCH_READS: u64 = 33 + 2 * 60 + 1;
+
+/// A parameter within `over` near the one at which `far` is least, how far a curve's point is from a
+/// given one: the best of 33 evenly spaced ones, narrowed between its neighbours, each read once. No
+/// proof of the nearest: [`runs_along`] encloses how far the point it gives is, and any will do.
+fn searched_foot(mut far: impl FnMut(f64) -> f64, over: Extent1d) -> f64 {
+    let step = over.length() / 32.0;
+    let mut best = (over.min(), f64::INFINITY);
+    for k in 0..=32_u32 {
+        let t = (over.min() + step * f64::from(k)).min(over.max());
+        let d = far(t);
+        if d < best.1 {
+            best = (t, d);
+        }
+    }
+    let (mut a, mut b) = (
+        (best.0 - step).max(over.min()),
+        (best.0 + step).min(over.max()),
+    );
+    for _ in 0..60 {
+        let third = (b - a) / 3.0;
+        if far(a + third) < far(b - third) {
+            b -= third;
+        } else {
+            a += third;
+        }
+    }
+    let mid = 0.5 * (a + b);
+    if far(mid) < best.1 { mid } else { best.0 }
+}
+
 /// Whether every point of the edge's `curve` over `interval` is proved to lie within `tol` of the
 /// cut's own part of its curve (row PF8924): the stretch between two of their meets where no piece
 /// of the cut is kept, too near the edge to be told from it. A point whose foot on the curve is
@@ -915,9 +1014,8 @@ const ALONG_READS: u64 = 1 << 14;
 /// `tol` the stretch is told: each is enclosed, the ends at the parameters as they are held, so an
 /// edge far out, whose places round by more than it runs past the cut, is not. A foot is only a
 /// choice of parameter, and any on the cut's part will do. An end not proved within `tol` of its
-/// foot ends it, and an edge not told in [`ALONG_DEPTH`] halvings or [`ALONG_READS`] is not taken,
-/// nor one beside a cut whose curve gives no foot (a NURBS curve's of degree 2 or more). Each read
-/// is charged before it is made.
+/// foot ends it, and an edge not told in [`ALONG_DEPTH`] halvings or [`ALONG_READS`] is not taken.
+/// Each read is charged before it is made.
 ///
 /// # Errors
 ///
@@ -943,9 +1041,10 @@ fn runs_along(
         budget.charge(reads)?;
         Ok(true)
     };
-    // the foot on a polyline goes over all of it, on another NURBS curve there is none
+    // the foot on a polyline goes over all of it, on another NURBS curve it is searched for
     let to_foot = match on {
         Curve::Nurbs(n) if n.degree() == 1 => 1 + n.points().len() as u64,
+        Curve::Nurbs(_) => SEARCH_READS,
         _ => 1,
     };
     // the knots a box of the curve goes over
@@ -961,10 +1060,11 @@ fn runs_along(
     let foot = |t: f64| -> Option<(f64, f64, f64)> {
         let p = curve.point(t);
         let far = |at: f64| on.point(at).distance(p);
-        let at = match on.invert(p, Some(&over)).ok()? {
-            Inversion::Inside(f) => f.at.max(over.min()).min(over.max()),
-            Inversion::Outside(_) if far(over.min()) <= far(over.max()) => over.min(),
-            Inversion::Outside(_) => over.max(),
+        let at = match on.invert(p, Some(&over)) {
+            Ok(Inversion::Inside(f)) => f.at.max(over.min()).min(over.max()),
+            Ok(Inversion::Outside(_)) if far(over.min()) <= far(over.max()) => over.min(),
+            Ok(Inversion::Outside(_)) => over.max(),
+            Err(_) => searched_foot(far, over),
         };
         let (p, q) = (curve.enclose_over(t, t), on.enclose_over(at, at));
         let away = norm3_upper([(p.x - q.x).mag(), (p.y - q.y).mag(), (p.z - q.z).mag()]);
@@ -1002,13 +1102,6 @@ fn runs_along(
         stack.push((m, b, depth + 1));
     }
     Ok(true)
-}
-
-/// Each face of `body` with its surface.
-fn body_faces(body: &Brep) -> Vec<(FaceId, Surface)> {
-    body.faces()
-        .map(|f| (f.id(), f.surface().clone()))
-        .collect()
 }
 
 /// The pieces of a [`CreaseSheet`] in the body's material ([`CreaseSheet::inside`]).
@@ -1084,15 +1177,16 @@ impl Inside {
     /// # Errors
     ///
     /// A spent budget or a stop.
-    pub(crate) fn sewn_into(
+    fn sewn_into(
         &self,
         sheet: &CreaseSheet,
         body: &Brep,
+        (share, budget): (Share, &mut Budget),
         cx: &mut Cx<'_>,
     ) -> Result<Option<Sewn>, InsertError> {
         let mut chain: Vec<EdgeId> = sheet.rounds().map(SheetFace::edge).collect();
         chain.dedup();
-        let Some(cut) = sheet.sectioned(body, cx)? else {
+        let Some(cut) = sheet.sectioned(body, (share, &mut *budget), cx)? else {
             return Ok(None);
         };
         let chain: Vec<EdgeId> = chain
@@ -1104,7 +1198,9 @@ impl Inside {
                     .map_or_else(|| vec![e], |s| s.pieces.clone())
             })
             .collect();
-        let Some(imprint) = self.imprinted(&cut, &chain, cx)? else {
+        let Some(imprint) =
+            self.imprinted(&cut, &chain, sheet.across, (share, &mut *budget), cx)?
+        else {
             return Ok(None);
         };
         let openings = match &sheet.spent {
@@ -1131,7 +1227,13 @@ impl Inside {
         }
         let mut parts: Vec<&Brep> = vec![&open, &self.body];
         parts.extend(closers.iter());
-        let done = match scx_stitch::stitch(&parts, Want::Solid, cx) {
+        let sewn = share.run(
+            budget,
+            cx,
+            |cx| scx_stitch::stitch(&parts, Want::Solid, cx),
+            |r| r.as_ref().map_or(0, |s| s.done.report.work),
+        )?;
+        let done = match sewn {
             Ok(s) => s.done,
             Err(StitchError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
             Err(StitchError::Cancelled) => return Err(InsertError::Stopped),
@@ -1140,16 +1242,16 @@ impl Inside {
         // the stitch as an edit of the imprinted body: the lamina's pieces (operand 1) made
         // along their links' edges, the rest of it new; what the take-off removed, removed
         // (a step's along its wall)
+        let mut sheet_face = BTreeMap::new();
+        for &(p, i) in &self.of {
+            sheet_face.entry(p).or_insert(i);
+        }
         let piece_of = |f: FaceId| {
-            self.of
-                .iter()
-                .find(|&&(p, _)| p == f)
-                .and_then(|&(_, i)| sheet.faces.get(i))
-                .map(|s| {
-                    s.step
-                        .as_ref()
-                        .map_or(Origin::Edge(s.edge), |t| Origin::Face(t.wall))
-                })
+            (sheet_face.get(&f).and_then(|&i| sheet.faces.get(i))).map(|s| {
+                s.step
+                    .as_ref()
+                    .map_or(Origin::Edge(s.edge), |t| Origin::Face(t.wall))
+            })
         };
         let mut stitched = done.changes;
         // each step's pieces, by the face each is now: every one of them, or no trim
@@ -1167,30 +1269,8 @@ impl Inside {
             };
             steps.push((f, step.wall));
         }
-        of_the_body(&mut stitched, piece_of);
         let result = &done.body;
-        let ib = &imprint.body;
-        let mut faces: Vec<FaceId> = ib
-            .faces()
-            .map(scx_brep::Face::id)
-            .filter(|f| result.face(*f).is_none() && !stitched.faces.removed.contains(f))
-            .collect();
-        let mut edges: Vec<EdgeId> = ib
-            .edges()
-            .map(scx_brep::Edge::id)
-            .filter(|e| result.edge(*e).is_none() && !stitched.edges.removed.contains(e))
-            .collect();
-        let mut vertices: Vec<VertexId> = ib
-            .vertices()
-            .map(scx_brep::Vertex::id)
-            .filter(|v| result.vertex(*v).is_none() && !stitched.vertices.removed.contains(v))
-            .collect();
-        stitched.faces.removed.append(&mut faces);
-        stitched.edges.removed.append(&mut edges);
-        stitched.vertices.removed.append(&mut vertices);
-        stitched.faces.removed.sort_unstable();
-        stitched.edges.removed.sort_unstable();
-        stitched.vertices.removed.sort_unstable();
+        sewn_changes(&mut stitched, piece_of, &imprint.body, result);
         let changes = imprint.changes.then(stitched, result, |o| o);
         Ok(Some(Sewn {
             body: done.body,
@@ -1209,10 +1289,17 @@ impl Inside {
         &self,
         cut: &Sectioned,
         chain: &[EdgeId],
+        across: Option<corner::Across>,
+        (share, budget): (Share, &mut Budget),
         cx: &mut Cx<'_>,
     ) -> Result<Option<Imprint>, InsertError> {
+        let mut own = cx.budget();
+        let budget = match share {
+            Share::Apart => &mut *own,
+            Share::One => budget,
+        };
         let body = &cut.body;
-        let mut by_face: Vec<(FaceId, Vec<BoolCut>)> = Vec::new();
+        let mut by_face: BTreeMap<FaceId, Vec<BoolCut>> = BTreeMap::new();
         for (e, lies) in &self.on {
             if matches!(lies, Lies::Section(_) | Lies::Along(_)) {
                 continue;
@@ -1228,10 +1315,7 @@ impl Inside {
             };
             for &f in faces {
                 let cut = BoolCut::over(curve.clone(), *interval);
-                match by_face.iter_mut().find(|(g, _)| *g == f) {
-                    Some((_, cuts)) => cuts.push(cut),
-                    None => by_face.push((f, vec![cut])),
-                }
+                by_face.entry(f).or_default().push(cut);
             }
         }
         // a planar support at a section end, cut from the vertex to the end of the lamina's
@@ -1266,16 +1350,21 @@ impl Inside {
                 return Ok(None);
             };
             let leg = BoolCut::over(Curve::Line(line), over);
-            match by_face.iter_mut().find(|(g, _)| *g == f) {
-                Some((_, cuts)) => cuts.push(leg),
-                None => by_face.push((f, vec![leg])),
-            }
+            by_face.entry(f).or_default().push(leg);
         }
-        by_face.sort_by_key(|(f, _)| *f);
+        // Imprint the rails before the groove. A cut coincident with the
+        // rim then has an edge of its own to stop the take-off at.
+        let groove = across.filter(|c| {
+            matches!(
+                body.face(c.wall).map(scx_brep::Face::surface),
+                Some(Surface::Cylinder(_))
+            )
+        });
+        let mut by_face: Vec<(FaceId, Vec<BoolCut>)> = by_face.into_iter().collect();
+        by_face.sort_by_key(|(f, _)| (groove.is_some_and(|c| c.wall == *f), *f));
         let mut out = body.clone();
         let mut changes: Option<Changes> = Some(cut.changes.clone());
         let mut edges: Vec<EdgeId> = cut.edges.clone();
-        let mut budget = cx.budget();
         let mut chain = chain.to_vec();
         // the body's edges a step's side runs along, each with the pieces it is cut into
         let mut sides: Vec<(EdgeId, Vec<EdgeId>)> = Vec::new();
@@ -1289,7 +1378,22 @@ impl Inside {
         }
         for (f, cuts) in by_face {
             cx.stop.check()?;
-            let done = match imprint_curves(&out, f, &cuts, cx) {
+            if let Some(c) = groove
+                && f == c.wall
+                && let [one] = cuts.as_slice()
+                && let Some(ch) = &changes
+                && let Some(rim) = c.on_rim(&out, ch, one, budget, cx)?
+            {
+                edges.push(rim);
+                continue;
+            }
+            let imprinted = share.run(
+                budget,
+                cx,
+                |cx| imprint_curves(&out, f, &cuts, cx),
+                |r| r.as_ref().map_or(0, |d| d.done.report.work),
+            )?;
+            let done = match imprinted {
                 Ok(d) => d.done,
                 Err(BooleanError::Exhausted { limit }) => return Err(Exhausted { limit }.into()),
                 Err(BooleanError::Cancelled) => return Err(InsertError::Stopped),
@@ -1321,7 +1425,7 @@ impl Inside {
                     .map(|(e, _)| *e),
             );
             // the stretches of the face's own edges that a cut runs along stand as its imprint
-            budget.charge(edges.len() as u64)?;
+            budget.charge(edges.len() as u64 + chain.len() as u64)?;
             let mut taken: BTreeSet<EdgeId> = edges.iter().copied().collect();
             for lp in out.face(f).into_iter().flat_map(scx_brep::Face::loops) {
                 for u in lp.uses() {
@@ -1341,7 +1445,7 @@ impl Inside {
                             continue;
                         }
                         for c in &cuts {
-                            if runs_along((curve, *interval), c, tol, &mut budget, cx)? {
+                            if runs_along((curve, *interval), c, tol, budget, cx)? {
                                 taken.insert(p);
                                 edges.push(p);
                                 break;
@@ -1501,11 +1605,28 @@ impl Inside {
     /// keeps one.
     #[must_use]
     pub fn bare_edge(&self, sheet: &CreaseSheet) -> Option<EdgeId> {
-        sheet.rounds().map(SheetFace::edge).find(|&e| {
-            !self.of.iter().any(|&(_, i)| {
-                (sheet.faces.get(i)).is_some_and(|f| f.edge == e && f.step.is_none())
-            })
-        })
+        let Ok(bare) = self.bare_edge_by(sheet, || Ok::<(), core::convert::Infallible>(()));
+        bare
+    }
+
+    /// [`Self::bare_edge`], `charge` called before each piece and each round is read.
+    fn bare_edge_by<E>(
+        &self,
+        sheet: &CreaseSheet,
+        mut charge: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<EdgeId>, E> {
+        let mut kept = BTreeSet::new();
+        for &(_, i) in &self.of {
+            charge()?;
+            kept.extend((sheet.faces.get(i).filter(|f| f.step.is_none())).map(SheetFace::edge));
+        }
+        for e in sheet.rounds().map(SheetFace::edge) {
+            charge()?;
+            if !kept.contains(&e) {
+                return Ok(Some(e));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -1572,37 +1693,29 @@ impl Imprint {
     /// `openings` go with them: the floor's pieces over a wall already taken out.
     fn taken_off(&self, openings: &[FaceId], cx: &Cx<'_>) -> Option<Brep> {
         let b = &self.body;
-        let mut gone: Vec<FaceId> = openings.to_vec();
-        gone.sort_unstable();
-        gone.dedup();
-        let mut front: Vec<FaceId> = gone.clone();
+        let imprint: BTreeSet<EdgeId> = self.edges.iter().copied().collect();
+        let mut gone: BTreeSet<FaceId> = openings.iter().copied().collect();
+        let mut front: Vec<FaceId> = gone.iter().copied().collect();
         for &e in &self.chain {
-            for fin in b.edge(e)?.fins() {
-                if !gone.contains(&fin.face) {
-                    gone.push(fin.face);
-                    front.push(fin.face);
-                }
-            }
+            let beside = b.edge(e)?.fins().map(|fin| fin.face);
+            front.extend(beside.filter(|&f| gone.insert(f)));
         }
         while let Some(f) = front.pop() {
             for lp in b.face(f)?.loops() {
                 for u in lp.uses() {
                     let e = u.record().edge;
-                    if self.edges.contains(&e) {
+                    if imprint.contains(&e) {
                         continue;
                     }
-                    for fin in b.edge(e)?.fins() {
-                        if !gone.contains(&fin.face) {
-                            gone.push(fin.face);
-                            front.push(fin.face);
-                        }
-                    }
+                    let beside = b.edge(e)?.fins().map(|fin| fin.face);
+                    front.extend(beside.filter(|&f| gone.insert(f)));
                 }
             }
         }
         if gone.is_empty() || gone.len() >= b.faces().count() {
             return None;
         }
+        let gone: Vec<FaceId> = gone.into_iter().collect();
         b.without_faces(&gone, cx.doc).ok()
     }
 }
@@ -1625,7 +1738,7 @@ pub(crate) fn sheet_trim(
 ) -> Result<Option<Creased>, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     match crease_sheet(body, asks, reads, tolerance, budget, cx)? {
-        Some(sheet) => trimmed_in(body, &sheet, cx),
+        Some(sheet) => trimmed_in(body, &sheet, (Share::Apart, budget), cx),
         None => Ok(None),
     }
 }
@@ -1704,46 +1817,50 @@ pub(crate) fn wall_taken_whole(
             onto: Some(floor),
         },
     };
-    trimmed_in(body, &sheet, cx)?.map(Some).ok_or(refused)
+    trimmed_in(body, &sheet, (Share::Apart, budget), cx)?
+        .map(Some)
+        .ok_or(refused)
 }
 
 /// `body` with `sheet`'s pieces in its material sewn in, a ring's steps merged into their walls
-/// ([`steps_merged`]); `None` where a step is refused.
+/// ([`steps_merged`]); `None` where a step is refused. The split, the readings, the imprints and the
+/// stitch are by `share` of `budget`; what only a sheet with a step or a spent wall does is not.
 fn trimmed_in(
     body: &Brep,
     sheet: &CreaseSheet,
+    (share, budget): (Share, &mut Budget),
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
-    let Some(inside) = sheet.inside(body, cx)? else {
+    let mut own = cx.budget();
+    let own = &mut *own;
+    let Some(inside) = sheet.inside_on(body, (share, &mut *budget), cx)? else {
         return Ok(None);
     };
-    if inside.bare_edge(sheet).is_some() {
+    let stop = cx.stop;
+    let paid = match share {
+        Share::Apart => &mut *own,
+        Share::One => &mut *budget,
+    };
+    if (inside.bare_edge_by(sheet, || step(paid, stop))?).is_some() {
         return Ok(None);
     }
-    let Some(sewn) = inside.sewn_into(sheet, body, cx)? else {
+    let Some(sewn) = inside.sewn_into(sheet, body, (share, &mut *budget), cx)? else {
         return Ok(None);
     };
     let Some((done, changes)) = steps_merged(sewn, sheet, cx)? else {
         return Ok(None);
     };
+    let paid = match share {
+        Share::Apart => own,
+        Share::One => budget,
+    };
     let mut made = Vec::new();
-    for (f, os) in &changes.faces.created {
-        let Some(edge) = os.iter().find_map(|o| match *o {
-            Origin::Edge(e) => Some(e),
-            _ => None,
-        }) else {
-            continue;
-        };
-        // the piece's blend: the first sheet face of that edge whose piece it is
-        let of = |s: &SheetFace| s.edge == edge && s.step.is_none();
-        let Some((i, s)) = sheet.faces.iter().enumerate().find(|(_, s)| of(s)) else {
-            continue;
-        };
-        let Some(blend) = sheet.blends.get(i) else {
+    for (f, edge, i) in made_of(&sheet.faces, &changes.faces.created, paid, stop)? {
+        let (Some(s), Some(blend)) = (sheet.faces.get(i), sheet.blends.get(i)) else {
             return Ok(None);
         };
         made.push(MadeFace {
-            face: *f,
+            face: f,
             edge,
             chain: s.chain,
             ask: s.ask,
@@ -1765,6 +1882,39 @@ fn trimmed_in(
         return Ok(None);
     };
     Ok(Some((done, changes, made, Vec::new())))
+}
+
+/// Each of the faces `created` along an edge a round of `faces` is of, with that edge and the place of the
+/// first such round: whose piece it is. A step a sheet face, a face made and an origin of it.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn made_of(
+    faces: &[SheetFace],
+    created: &[(FaceId, Origins)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(FaceId, EdgeId, usize)>, InsertError> {
+    let mut first: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for (i, s) in faces.iter().enumerate() {
+        step(budget, stop)?;
+        if s.step.is_none() {
+            first.entry(s.edge).or_insert(i);
+        }
+    }
+    let mut made = Vec::new();
+    for (f, origins) in created {
+        step(budget, stop)?;
+        for o in origins {
+            step(budget, stop)?;
+            if let Origin::Edge(e) = *o {
+                made.extend(first.get(&e).map(|&i| (*f, e, i)));
+                break;
+            }
+        }
+    }
+    Ok(made)
 }
 
 /// Whether the sampled held chamfer of `body`'s face `f` turns back somewhere over the part of
@@ -2005,10 +2155,9 @@ fn recorded_sampled(
 ) -> Result<Option<Brep>, InsertError> {
     let mut rests = None;
     let mut far = 0.0_f64;
-    for s in sheet
-        .rounds()
-        .filter(|s| made.iter().any(|m| m.edge == s.edge))
-    {
+    let along: BTreeSet<EdgeId> = made.iter().map(|m| m.edge).collect();
+    for s in sheet.rounds().filter(|s| along.contains(&s.edge)) {
+        cx.stop.check()?;
         if let Some(b) = s.basis {
             rests = Some(b);
             far = far.max(s.bound + gap);
@@ -2074,6 +2223,7 @@ pub fn crease_sheet(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<CreaseSheet>, InsertError> {
+    let asks = &*crate::touching::as_balls(asks, budget, cx.stop)?;
     let end_at = crate::ends::in_order(reads.end_at, budget, cx.stop)?;
     let reads = crate::Reads {
         end_at: &end_at,
@@ -2350,6 +2500,21 @@ fn reach_of_feet(
     Ok(reach.is_finite().then(|| Length::from_mm(reach)))
 }
 
+/// Whether the refused rail crosses the corner this trim takes (#2399).
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub(crate) fn crosses_corner(
+    body: &Brep,
+    edge: EdgeId,
+    leave: &crate::Leave,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    Ok(corner::across(body, edge, leave, budget, stop)?.is_some())
+}
+
 /// The sheet of `plan`'s one chain (the module docs).
 pub(crate) fn sheet_of(
     body: &Brep,
@@ -2370,6 +2535,7 @@ pub(crate) fn sheet_of(
     }
     // each run's pieces, in chain order
     let mut placed: Vec<Placed> = Vec::new();
+    let mut across = None;
     for link in planned.chain().links() {
         let Some(run) = trace.runs().iter().find(|r| link.pieces().same(r.pieces())) else {
             return Ok(None);
@@ -2384,12 +2550,22 @@ pub(crate) fn sheet_of(
         let ts: Vec<f64> = (0..=START)
             .map(|i| lo + (hi - lo) * (i as f64) / (START as f64))
             .collect();
-        let pieces = match crate::trace::pieces(body, run, &ts, tol, budget, cx.stop) {
+        let mut pieces = match crate::trace::pieces(body, run, &ts, tol, budget, cx.stop) {
             Ok(Some(p)) => p,
             Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
             Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
             Ok(None) | Err(_) => return Ok(None),
         };
+        let extended = if let [piece] = pieces.as_mut_slice()
+            && piece.own
+            && let Some((c, end, cut)) = corner::at_end(body, plan, run, budget, cx.stop)?
+        {
+            across = Some(c);
+            corner::run_on(body, run, (c, end, cut), piece, tol, budget, cx.stop)?
+        } else {
+            None
+        };
+        let run = extended.as_ref().unwrap_or(run);
         let mut these = Vec::with_capacity(pieces.len());
         let zone = cx.doc.resolution().zone().mm();
         let Some(EdgeShape::Curve { curve: spine, .. }) =
@@ -2534,6 +2710,11 @@ pub(crate) fn sheet_of(
             sheet.curved.push(end);
         }
     }
+    sheet.across = across.filter(|c| {
+        sheet.ends.iter().any(|(by, _)| *by == EndBy::Face(c.plane))
+            && c.opposite
+                .is_none_or(|g| sheet.curved.iter().any(|end| end.face == g))
+    });
     Ok(Some(sheet))
 }
 
@@ -2948,6 +3129,7 @@ fn written(
         faces,
         bend,
         ends: Vec::new(),
+        across: None,
         curved: Vec::new(),
         middle: None,
         blends,
@@ -3025,11 +3207,63 @@ fn of_the_body(stitched: &mut Changes, piece_of: impl Fn(FaceId) -> Option<Origi
     });
 }
 
+/// Stitching a sheet into an opening also removes the entities taken off to make it.
+pub(crate) fn sewn_changes(
+    stitched: &mut Changes,
+    piece_of: impl Fn(FaceId) -> Option<Origin>,
+    ib: &Brep,
+    result: &Brep,
+) {
+    of_the_body(stitched, piece_of);
+    let known: BTreeSet<FaceId> = stitched.faces.removed.iter().copied().collect();
+    let mut faces: Vec<FaceId> = ib
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| result.face(*f).is_none() && !known.contains(f))
+        .collect();
+    let known: BTreeSet<EdgeId> = stitched.edges.removed.iter().copied().collect();
+    let mut edges: Vec<EdgeId> = ib
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|e| result.edge(*e).is_none() && !known.contains(e))
+        .collect();
+    let known: BTreeSet<VertexId> = stitched.vertices.removed.iter().copied().collect();
+    let mut vertices: Vec<VertexId> = ib
+        .vertices()
+        .map(scx_brep::Vertex::id)
+        .filter(|v| result.vertex(*v).is_none() && !known.contains(v))
+        .collect();
+    stitched.faces.removed.append(&mut faces);
+    stitched.edges.removed.append(&mut edges);
+    stitched.vertices.removed.append(&mut vertices);
+    stitched.faces.removed.sort_unstable();
+    stitched.edges.removed.sort_unstable();
+    stitched.vertices.removed.sort_unstable();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::touching_rims::tests::paid_and_polled;
     use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
+
+    /// A foot is searched for with the reads that are charged for it, each once, and is the nearest
+    /// place of a distance with one least place, at an end or between.
+    #[test]
+    fn a_searched_foot_reads_what_is_charged() {
+        let over = Extent1d::new(-1.0, 3.0).unwrap();
+        for at in [-2.0, -1.0, 0.3, 1.0, 2.99, 3.0, 5.0] {
+            let mut reads = 0;
+            let far = |t: f64| {
+                reads += 1;
+                (t - at).abs()
+            };
+            let foot = searched_foot(far, over);
+            assert!((foot - at.clamp(-1.0, 3.0)).abs() < 1e-9, "{at}: {foot}");
+            assert_eq!(reads, SEARCH_READS);
+        }
+    }
 
     /// Row `PF8924`: an edge runs along a cut only where all of it lies on the cut's own part. The
     /// stretch next to the cut's end, on the same line, does not, nor one that leaves the cut
@@ -3199,18 +3433,10 @@ mod tests {
         assert_eq!(faces.iter().filter(|&&g| in_plane(g)).count(), 1);
     }
 
-    /// Step 3 (the pin's "a blended edge whose blend keeps no face in the body"): a link
-    /// whose sheet faces keep no piece is named, the first in chain order; one piece of
-    /// any of its faces is enough.
-    #[test]
-    fn a_link_with_no_piece_kept_is_named_bare() {
-        let empty = scx_brep::Draft::new()
-            .finish(&scx_brep::Document::default())
-            .unwrap_or_else(|_| unreachable!("an empty body finishes"))
-            .0;
-        let (e0, e1) = (EdgeId::from_raw(3), EdgeId::from_raw(7));
-        let face = |k: u32, edge: EdgeId| SheetFace {
-            face: FaceId::from_raw(k),
+    /// A convex sheet of no geometry: a round of each of `edges`, in turn.
+    fn rounds_of(edges: &[EdgeId]) -> CreaseSheet {
+        let face = |(k, &edge): (usize, &EdgeId)| SheetFace {
+            face: FaceId::from_raw(k as u32),
             edge,
             faces: [FaceId::from_raw(20), FaceId::from_raw(21)],
             over: [0.0, 1.0],
@@ -3220,23 +3446,116 @@ mod tests {
             ask: 0,
             step: None,
         };
-        let sheet = CreaseSheet {
-            body: empty.clone(),
-            faces: vec![face(0, e0), face(1, e1), face(2, e1)],
+        CreaseSheet {
+            body: nothing(),
+            faces: edges.iter().enumerate().map(face).collect(),
             bend: Bend::Convex,
             ends: Vec::new(),
+            across: None,
             curved: Vec::new(),
             middle: None,
             blends: Vec::new(),
             spent: None,
             filled: None,
             stops: false,
-        };
-        let inside = |of: Vec<(FaceId, usize)>| Inside {
-            body: empty.clone(),
+        }
+    }
+
+    fn nothing() -> Brep {
+        let made = scx_brep::Draft::new().finish(&scx_brep::Document::default());
+        made.unwrap_or_else(|_| unreachable!("an empty body finishes"))
+            .0
+    }
+
+    fn inside(of: Vec<(FaceId, usize)>) -> Inside {
+        Inside {
+            body: nothing(),
             of,
             on: Vec::new(),
-        };
+        }
+    }
+
+    /// Whether every edge keeps a piece is told in a step a piece and a round, however many: the last
+    /// round's missing piece too, twice as many at twice the cost.
+    #[test]
+    fn a_bare_edge_is_looked_for_in_one_pass() {
+        for n in [500, 1_000] {
+            let edges: Vec<EdgeId> = (0..n as u32).map(EdgeId::from_raw).collect();
+            let sheet = rounds_of(&edges);
+            // the pieces of the last rounds first
+            let all: Vec<(FaceId, usize)> = (0..n)
+                .rev()
+                .map(|i| (FaceId::from_raw(i as u32), i))
+                .collect();
+            for (of, bare) in [(&all[..], None), (&all[1..], edges.last().copied())] {
+                let inside = inside(of.to_vec());
+                let cost = paid_and_polled(&|budget, stop| {
+                    let told = inside.bare_edge_by(&sheet, || step(budget, stop));
+                    assert_eq!(told.map_err(|e| e.kind())?, bare);
+                    Ok(())
+                });
+                assert_eq!(cost, (of.len() + n) as u64);
+                assert_eq!(inside.bare_edge(&sheet), bare);
+            }
+        }
+    }
+
+    /// The faces made are matched with their rounds in a step a round, a face and an origin read, the last
+    /// with no round of its own or not: twice as many at twice the cost. Of two rounds of one edge the
+    /// first is taken, and the first of a face's edges alone counts.
+    #[test]
+    fn the_faces_made_are_matched_in_one_pass() {
+        let (e, f) = (EdgeId::from_raw, FaceId::from_raw);
+        for n in [500_u32, 1_000] {
+            let edges: Vec<EdgeId> = (0..n).map(e).collect();
+            let of = |k: u32| Origins::new(vec![Origin::Face(f(k)), Origin::Edge(e(k))]);
+            for last in [0, n] {
+                // the last round's face first; the last face is of the first round, or of none
+                let mut created: Vec<_> = (1..n).rev().map(|k| (f(k), of(k))).collect();
+                created.push((f(n), of(last)));
+                let read: usize = (created.iter())
+                    .map(|(_, os)| {
+                        1 + os
+                            .iter()
+                            .take_while(|o| !matches!(o, Origin::Edge(_)))
+                            .count()
+                    })
+                    .sum();
+                let sheet = rounds_of(&edges);
+                let cost = paid_and_polled(&|budget, stop| {
+                    let made = made_of(&sheet.faces, &created, budget, stop);
+                    let made = made.map_err(|e| e.kind())?;
+                    assert_eq!(made.len(), n as usize - usize::from(last == n));
+                    assert_eq!(made[0], (f(n - 1), e(n - 1), n as usize - 1));
+                    Ok(())
+                });
+                assert_eq!(cost, u64::from(n) * 2 + read as u64);
+            }
+        }
+        let sheet = rounds_of(&[e(3), e(7), e(7)]);
+        let created = [
+            (f(4), Origins::new(vec![Origin::Edge(e(7))])),
+            (
+                f(5),
+                Origins::new(vec![Origin::Edge(e(5)), Origin::Edge(e(7))]),
+            ),
+        ];
+        let made = made_of(
+            &sheet.faces,
+            &created,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(made.unwrap(), vec![(f(4), e(7), 1)]);
+    }
+
+    /// Step 3 (the pin's "a blended edge whose blend keeps no face in the body"): a link
+    /// whose sheet faces keep no piece is named, the first in chain order; one piece of
+    /// any of its faces is enough.
+    #[test]
+    fn a_link_with_no_piece_kept_is_named_bare() {
+        let (e0, e1) = (EdgeId::from_raw(3), EdgeId::from_raw(7));
+        let sheet = rounds_of(&[e0, e1, e1]);
         let f = FaceId::from_raw;
         assert_eq!(inside(vec![]).bare_edge(&sheet), Some(e0));
         assert_eq!(inside(vec![(f(0), 0)]).bare_edge(&sheet), Some(e1));
@@ -3291,6 +3610,7 @@ mod tests {
             faces: Vec::new(),
             bend: Bend::Convex,
             ends: Vec::new(),
+            across: None,
             curved: vec![CurvedEnd {
                 face: FaceId::from_raw(900),
                 surface: wall.clone(),

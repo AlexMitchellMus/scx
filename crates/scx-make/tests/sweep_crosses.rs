@@ -12,13 +12,14 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use core::f64::consts::{FRAC_PI_2, PI};
+use core::f64::consts::{FRAC_PI_2, PI, SQRT_2};
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, Located, Locus};
 use scx_make::{
-    Made, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, Wall, sweep,
+    Made, MakeError, Path, PathFrame, Piece, Refusal, Rotation, Shape, SweepFaces, Unsupported,
+    Wall, sweep,
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -964,5 +965,343 @@ fn tight_bends_build() {
             area * (20.0 + 20.0 + PI * r + 15.0),
             &format!("{name}, a U-turn"),
         );
+    }
+}
+
+/// A leg that comes back flush on the cap the path starts with, no corner between the two: its
+/// wall and the cap lie on one another, and the pieces are refused as for a leg a thousandth into
+/// the cap; a thousandth clear of it the sweep builds. The path goes on past a corner far off, into
+/// a line or an arc, and is asked the other way round too, its last leg ending flush on an
+/// earlier one's wall. (Once built, a body with the cap and the wall face to face in it.)
+#[test]
+fn a_leg_flush_on_the_paths_own_end_is_refused() {
+    let [_, (_, square, area)] = sections();
+    for placed in &placements() {
+        // the leg back stands `x` along the first, its near wall 1 on
+        let back = |x: f64, on: Piece| {
+            let far = 10.0 + x;
+            let [out, home] = [
+                [[0.0; 3], [far, 0.0, 0.0]],
+                [[x, 10.0, 0.0], [x, -20.0, 0.0]],
+            ]
+            .map(|ends| legs(&ends, placed)[0]);
+            let turn = bend([far, 10.0, 0.0], [far, 0.0, 0.0], 1.5 * PI, true, placed);
+            vec![out, turn, home, on]
+        };
+        let into_a_line = |x: f64| legs(&[[x, -20.0, 0.0], [x - 10.0, -20.0, 0.0]], placed)[0];
+        let into_an_arc = |x: f64| Piece::Arc {
+            centre: placed.point([x, -20.0, 5.0]),
+            axis: placed.axes[1].normalized().unwrap(),
+            start: placed.point([x, -20.0, 0.0]),
+            angle: 1.0,
+        };
+        // the volume past the corner. The mitre gives the arc a wedge of volume 1 on its outer side
+        // and takes `r asin(u / r)` of it on the inner one, `u` to 1 and the radius `r` 4 to 6
+        for (on, past) in [
+            (&into_a_line as &dyn Fn(f64) -> Piece, area * 10.0),
+            (&into_an_arc, area * 5.0 + 1.0 - 1.003_519),
+        ] {
+            for (x, meets) in [(-1.0, true), (-0.999, true), (-1.001, false)] {
+                let there = back(x, on(x));
+                let home: Vec<Piece> = there.iter().rev().map(reversed).collect();
+                for (path, pieces) in [(&there, (0, 2)), (&home, (1, 3))] {
+                    let what = format!("{}, {past}, {x}, {pieces:?}", placed.name);
+                    let got = swept(&square, path, placed);
+                    if meets {
+                        let (first, second, at) = meeting(got, placed, &what);
+                        assert_eq!((first, second), pieces, "{what}");
+                        // on the cap, in the plane the path ends in
+                        let [along, y, z] = at;
+                        assert!(along.abs() < 1.1e-3, "{what}: {at:?}");
+                        assert!(
+                            y.abs() < 1.0 + 1e-6 && z.abs() < 1.0 + 1e-6,
+                            "{what}: {at:?}"
+                        );
+                    } else {
+                        let v = measured(&got.unwrap_or_else(|e| panic!("{what}: {e:?}")));
+                        let want = area * (10.0 + x + 15.0 * PI + 30.0) + past;
+                        assert!((v - want).abs() <= 1e-7 * v, "{what}: {v} {want}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How near a leg may come to the face its path starts with, a corner farther on: nearer than the
+/// resolution, or into the face, it is refused by the two pieces; past it the two are apart, and the
+/// body is clean. (Once built at every gap to `1e-5`, the full check finding the faces in one
+/// another.)
+#[test]
+fn a_leg_nearer_the_paths_own_end_than_the_resolution_is_refused() {
+    let [_, (_, square, area)] = sections();
+    for placed in &placements() {
+        for (gap, meets) in [
+            (-1.1e-5, true),
+            (-5e-6, true),
+            (0.0, true),
+            (5e-6, true),
+            (1.1e-5, false),
+            (1e-4, false),
+        ] {
+            let there = past_the_end(-1.0 - gap, placed);
+            let home: Vec<Piece> = there.iter().rev().map(reversed).collect();
+            for (path, pieces) in [(&there, (0, 2)), (&home, (1, 3))] {
+                let what = format!("{}, {gap}, {pieces:?}", placed.name);
+                if meets {
+                    let got = swept(&square, path, placed);
+                    let (first, second, _) = meeting(got, placed, &what);
+                    assert_eq!((first, second), pieces, "{what}");
+                } else {
+                    let want = area * (9.0 - gap + 15.0 * PI + 30.0 + 10.0);
+                    assert_builds(&square, path, placed, want, &what);
+                }
+            }
+        }
+    }
+}
+
+/// A round bar's leg that touches the face its path starts with along a line builds: the two share
+/// no area.
+#[test]
+fn a_round_leg_that_touches_the_paths_own_end_builds() {
+    let [(_, disc, area), _] = sections();
+    for placed in &placements() {
+        let there = past_the_end(-1.0, placed);
+        let home: Vec<Piece> = there.iter().rev().map(reversed).collect();
+        for (path, way) in [(&there, "there"), (&home, "home")] {
+            let what = format!("{}, {way}", placed.name);
+            let want = area * (9.0 + 15.0 * PI + 30.0 + 10.0);
+            assert_builds(&disc, path, placed, want, &what);
+        }
+    }
+}
+
+/// Out along `x`, three quarters round and back across the start, `x` along it, then a corner and
+/// a line away.
+fn past_the_end(x: f64, placed: &Placed) -> Vec<Piece> {
+    let far = 10.0 + x;
+    let out = legs(&[[0.0; 3], [far, 0.0, 0.0]], placed)[0];
+    let turn = bend([far, 10.0, 0.0], [far, 0.0, 0.0], 1.5 * PI, true, placed);
+    let home = [[x, 10.0, 0.0], [x, -20.0, 0.0], [x - 10.0, -20.0, 0.0]];
+    [vec![out, turn], legs(&home, placed)].concat()
+}
+
+/// A channel, its web to the inner side of a corner that stands nearer the start than the web
+/// reaches: the corner's plane takes the web from the first leg, and the face the path starts with
+/// is left in two, the ends of the flanges. Both are named, from either end of the path.
+#[test]
+fn an_end_face_a_corner_leaves_in_two_is_named_by_both() {
+    let corners = [
+        [-2.0, -2.0],
+        [2.0, -2.0],
+        [2.0, -1.0],
+        [-1.0, -1.0],
+        [-1.0, 1.0],
+        [2.0, 1.0],
+        [2.0, 2.0],
+        [-2.0, 2.0],
+    ]
+    .map(Point2::from);
+    let side = |i: usize| Segment::line(corners[i], corners[(i + 1) % 8]);
+    let channel = Region::new((0..8).map(side).collect(), vec![], doc().resolution()).unwrap();
+    // of the area 10 the centroid lies 0.3 to the web's side, so the leg after the corner holds
+    // `10 (10 - 0.3)`; the leg before it the flanges, 1 thick, `1 + u` long at `u` from -1 to 2
+    let want = 97.0 + 2.0 * 4.5;
+    for placed in &placements() {
+        // up `z`, then to `-x`: the section's `x` is the drawing's, and its `z` past the corner
+        let at = [[0.0; 3], [0.0, 0.0, 1.0], [-10.0, 0.0, 1.0]];
+        let there = legs(&at, placed);
+        let home: Vec<Piece> = there.iter().rev().map(reversed).collect();
+        let [x, _, z] = placed.axes;
+        let ways = [
+            (there, Frame::new(placed.point(at[0]), z, x).unwrap()),
+            (home, Frame::new(placed.point(at[2]), x, z).unwrap()),
+        ];
+        for (k, (pieces, plane)) in ways.iter().enumerate() {
+            let what = format!("{}, {k}", placed.name);
+            let path = Path::new(pieces, doc().resolution()).unwrap();
+            let made = under(Proofs::Sample, |cx| {
+                sweep(&channel, plane, &path, &PLAIN, cx).unwrap()
+            });
+            let v = measured(&made.body);
+            assert!((v - want).abs() <= 1e-8 * want, "{what}: {v} for {want}");
+            assert_named(&made, &what);
+            let ends = [made.faces.start.len(), made.faces.end.len()];
+            assert_eq!(ends, if k == 0 { [2, 1] } else { [1, 2] }, "{what}");
+        }
+    }
+}
+
+/// A closed path folded out of its plane, so far that two of its corners' turns point away from each
+/// other and less, swept from each corner. A bar that reaches past where the mitres of a line meet is
+/// refused from each. (The deep one was once built clean from two of the four at 4.891 mm³, where the
+/// four lines cut by their mitres hold 3.894, the shallow one from all at 4.207 for 3.534.) One the mitres leave whole builds from each, each line as long as at the
+/// bar's centroid.
+#[test]
+fn a_folded_ring_is_one_answer_from_every_corner() {
+    for (placed, high) in placements().iter().flat_map(|p| [(p, 1.5), (p, 0.3)]) {
+        let corners = [
+            [-3.0, 0.0, high],
+            [0.0, -1.0, 0.0],
+            [3.0, 0.0, high],
+            [0.0, 1.0, 0.0],
+        ];
+        let at = |k: usize| placed.point(corners[k % 4]);
+        let way = |k: usize| (at(k + 1) - at(k)).normalized().unwrap().as_vec();
+        // the plane that halves the corner `k`, by its normal
+        let mitre = |k: usize| way(k + 3) + way(k);
+        for (lo, hi, builds) in [(-1.0, 0.2, false), (-0.2, 1.0, true)] {
+            let c = [[lo, -0.2], [hi, -0.2], [hi, 0.2], [lo, 0.2]].map(Point2::from);
+            let side = |i: usize| Segment::line(c[i], c[(i + 1) % 4]);
+            let bar = Region::new((0..4).map(side).collect(), vec![], doc().resolution()).unwrap();
+            let middle = 0.5 * (lo + hi);
+            // the section's `x` along each line, carried round the corners
+            let mut across = vec![way(0).cross(placed.axes[2]).normalized().unwrap().as_vec()];
+            for k in 1..4 {
+                let turn = way(k - 1).cross(way(k));
+                let angle = fmath::atan2(turn.length(), way(k - 1).dot(way(k)));
+                let about = Rotation::about(turn.normalized().unwrap(), angle);
+                across.push(about.apply(across[k - 1]));
+            }
+            let length = |k: usize| {
+                let from = at(k) + across[k] * middle;
+                let to = |j: usize| (at(j) - from).dot(mitre(j)) / way(k).dot(mitre(j));
+                to(k + 1) - to(k)
+            };
+            let want: f64 = (0..4).map(|k| 0.4 * (hi - lo) * length(k)).sum();
+            for (start, &x) in across.iter().enumerate() {
+                let what = format!("{}, {high} high, {lo}..{hi}, from {start}", placed.name);
+                let lines: Vec<Piece> = (start..start + 4)
+                    .map(|k| Piece::Line {
+                        from: at(k),
+                        to: at(k + 1),
+                    })
+                    .collect();
+                let path = Path::new(&lines, doc().resolution()).unwrap();
+                let plane = Frame::new(at(start), way(start), x).unwrap();
+                let made = under(Proofs::Sample, |cx| sweep(&bar, &plane, &path, &PLAIN, cx));
+                match made {
+                    Ok(made) if builds => {
+                        let v = measured(&made.body);
+                        assert!((v - want).abs() <= 1e-8 * want, "{what}: {v} for {want}");
+                    }
+                    Err(MakeError::Refused(Refusal::MitresMeet { .. })) if !builds => {}
+                    Ok(made) => panic!("{what}: built, {}", measured(&made.body)),
+                    Err(e) => panic!("{what}: {e:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// A ring's corners by how high it is folded, a bar's sides, and the volume swept flat.
+type Folding<'a> = (&'a dyn Fn(f64) -> Vec<[f64; 3]>, [f64; 4], f64);
+
+/// A ring of lines all but in one plane, swept from each corner and both ways round by bars that reach
+/// past where the mitres of a line meet: one answer from all eight. Folded by less than the resolution
+/// it holds what the flat one does; folded by more it is refused. (Asked of the plane of its first
+/// corner alone, the first ring built from some of its corners and was refused from others at the
+/// heights between; the second, whose bar is as wide on both sides, was so at 5e-6.)
+///
+/// The flat first ring is a kite, its sides tangent to one circle of radius `r`: pushed out by `d`
+/// they enclose `(1 + d / r)^2` of it, and the bar's inner side leaves no hole. The second is the
+/// rectangle of 6 by 4.6 with a corner cut off at 45 degrees.
+#[test]
+fn a_ring_all_but_flat_is_one_answer_from_every_corner_and_both_ways_round() {
+    let kite = |h: f64| {
+        vec![
+            [-0.3, 0.0, h],
+            [0.0, -0.075, 0.0],
+            [0.3, 0.0, h],
+            [0.0, 0.1, 0.0],
+        ]
+    };
+    let cut_off = |h: f64| {
+        vec![
+            [0.0, 0.0, 0.0],
+            [6.0, 0.0, h],
+            [6.0, 4.0, 0.0],
+            [5.4, 4.6, 0.0],
+            [0.0, 4.6, h],
+        ]
+    };
+    let area = 0.5 * 0.6 * 0.175;
+    let half_round = fmath::hypot(0.3, 0.075) + fmath::hypot(0.3, 0.1);
+    let grown = area * fmath::powi(1.0 + 0.02 * half_round / area, 2);
+    // pushed out by `d` a corner that turns by `e` adds `d^2 tan(e / 2)`; pushed in, the short side
+    // is gone, `0.6 sqrt 2` long and shorter by `2 d tan(pi / 8)`, once `d` is past 1.0243
+    let round = 6.0 + 4.0 + 0.6 * SQRT_2 + 5.4 + 4.6;
+    let out = 6.0 * 4.6 - 0.18 + 1.2 * round + 1.44 * (3.0 + 2.0 * fmath::tan(PI / 8.0));
+    let within = (6.0 - 2.4) * (4.6 - 2.4);
+    let rings: [Folding<'_>; 2] = [
+        (&kite, [-0.1, 0.02, -0.2, 0.2], 0.4 * grown),
+        (&cut_off, [-1.2, 1.2, -0.3, 0.3], 0.6 * (out - within)),
+    ];
+    for (ring, [x0, x1, y0, y1], want) in rings {
+        for h in [0.0, 2e-6, 4.8e-6, 5.3e-6, 5.6e-6, 6e-6, 3e-5, 1e-3] {
+            for back in [false, true] {
+                let mut at: Vec<Point3> = ring(h).into_iter().map(Point3::from).collect();
+                // (a bar mirrored about `y` is the same walked back)
+                if back {
+                    at.reverse();
+                }
+                let n = at.len();
+                let way = |k: usize| (at[(k + 1) % n] - at[k % n]).normalized().unwrap();
+                let side = if back { -Vec3::Z } else { Vec3::Z };
+                let mut across = way(0).as_vec().cross(side).normalized().unwrap().as_vec();
+                for start in 0..n {
+                    let what = format!("{n} corners, {h} high, back {back}, from {start}");
+                    let c = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(Point2::from);
+                    let lines = (0..4)
+                        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+                        .collect();
+                    let bar = Region::new(lines, vec![], doc().resolution()).unwrap();
+                    let round: Vec<Piece> = (start..start + n)
+                        .map(|k| Piece::Line {
+                            from: at[k % n],
+                            to: at[(k + 1) % n],
+                        })
+                        .collect();
+                    let path = Path::new(&round, doc().resolution()).unwrap();
+                    let plane = Frame::new(at[start], way(start).as_vec(), across).unwrap();
+                    let made = under(Proofs::Sample, |cx| sweep(&bar, &plane, &path, &PLAIN, cx));
+                    match made {
+                        Ok(made) if h < 1e-5 => {
+                            let v = measured(&made.body);
+                            assert!((v - want).abs() <= 2e-5 * want, "{what}: {v} for {want}");
+                        }
+                        Err(MakeError::Refused(
+                            Refusal::MitresMeet { .. } | Refusal::ClosedTurned { .. },
+                        )) if h > 1e-5 => {}
+                        Ok(made) => panic!("{what}: built, {}", measured(&made.body)),
+                        Err(e) => panic!("{what}: {e:?}"),
+                    }
+                    let (from, to) = (way(start).as_vec(), way(start + 1).as_vec());
+                    let turn = from.cross(to);
+                    let angle = fmath::atan2(turn.length(), from.dot(to));
+                    across = Rotation::about(turn.normalized().unwrap(), angle).apply(across);
+                }
+            }
+        }
+    }
+}
+
+/// The piece walked the other way.
+fn reversed(piece: &Piece) -> Piece {
+    match *piece {
+        Piece::Line { from, to } => Piece::Line { from: to, to: from },
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => Piece::Arc {
+            centre,
+            axis: -axis,
+            start: centre + Rotation::about(axis, angle).apply(start - centre),
+            angle,
+        },
+        Piece::Helix { .. } => panic!("a line or an arc"),
     }
 }

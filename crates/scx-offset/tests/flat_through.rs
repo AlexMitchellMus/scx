@@ -448,15 +448,47 @@ fn no_offset_reports_more_work_than_its_limit() {
     // Both read what the move closes on the way: 85, and 53 for a pocket.
     // And it reads the walls beside the floor for one passed whole (row PF11257), each up to its first edge
     // that is not: 17 to 67 units.
+    // A wall whose box the way meets is asked by its own edges (row PF12182): 8 to 18 units, but for the
+    // offset of the slot alone, which asks none.
+    // Both read what lies past the floor's walls (row PF9399): the faces beside each face once, a
+    // unit for a face, for a side of an edge and for each neighbour looked at. That is 90 for the
+    // floor's own level, 29 for picks that go along and 34 for rounds past the walls, 153, and
+    // 66, 21 and 22 for a pocket, 109.
+    // An offset looks its picks over first, a unit for each: 1.
+    // Offset over a bore, the faces of two loops are read for loops that touch or cross: 126 (PF10293).
+    // And the gates pay for the steps by which each face's loops are read as a region (PF11531): 64 to
+    // 176 units, more for a face with holes.
+    // An offset reads the floor's outline for a wall lost beside it (row PF12109): 4 units, one an edge.
+    // Each pays for what the move closes: the ask, the floor's outline and that of each face beside it, once for each
+    // search (PF12118).
+    // The offset of the slot alone looks for the next level beside a shelf (PF11159), an edge by its two sides
+    // and its walls once each.
+    // Each looks for a notched bevel beside the floor (row PF11454): 9 units, the pick and the two faces at
+    // each of its four edges.
+    // Each looks for a net in the floor's outline and those of the four walls beside it (issue #1252): 85 units, or 61
+    // in a pocket, and a move twice, for one past others and for one whose walls close.
     let pinned = [
-        ("slot past a bore", "offset", 860, 0),
-        ("slot past a bore", "move", 1199, 0),
-        ("pocket past a bore", "offset", 609, 2),
-        ("pocket past a bore", "move", 905, 0),
-        ("slot over a bore", "offset", 562, 0),
-        ("slot over a bore", "move", 730, 0),
-        ("slot", "offset", 643, 0),
-        ("slot", "move", 426, 0),
+        ("slot past a bore", "offset", 1369, 0),
+        ("slot past a bore", "move", 1760, 0),
+        ("pocket past a bore", "offset", 1065, 12),
+        ("pocket past a bore", "move", 1350, 0),
+        ("slot over a bore", "offset", 1180, 0),
+        ("slot over a bore", "move", 1207, 0),
+        ("slot", "offset", 1030, 0),
+        ("slot", "move", 901, 0),
     ];
+    // Add the shelf searches to the pinned construction costs.
+    // The slot has 24 wall uses and the pocket 16, plus four rim
+    // uses each. Every inward offset and move checks for an existing split,
+    // and reads the rim once before for what counts as one wall.
+    // A bore excludes the planar join.
+    let pinned = pinned.map(|(name, entry, work, extra)| {
+        let shelf = match (name, entry) {
+            ("pocket past a bore", "move") => 8 + 16 + 4,
+            ("slot", "offset") | (_, "move") => 8 + 24 + 4,
+            _ => 8,
+        };
+        (name, entry, work + shelf, extra)
+    });
     assert_eq!(costs, pinned);
 }
