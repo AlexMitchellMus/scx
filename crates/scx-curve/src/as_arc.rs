@@ -55,9 +55,21 @@ impl Curve {
     /// is a circle).
     #[must_use]
     pub fn as_arc_within(&self, over: Extent1d, tol: f64) -> Option<(Circle, Extent1d, f64)> {
+        self.as_arc_paid(over, tol, &mut |_| Some(()))
+    }
+
+    /// [`Curve::as_arc_within`] for a caller that pays: `pay` is told 1 before each piece of the
+    /// curve that is measured, halved ones among them, and ends the reading by `None`. The
+    /// answer is then `None` too: the caller knows that it ended it.
+    pub fn as_arc_paid(
+        &self,
+        over: Extent1d,
+        tol: f64,
+        pay: &mut impl FnMut(usize) -> Option<()>,
+    ) -> Option<(Circle, Extent1d, f64)> {
         match self {
             Self::Nurbs(n) if n.degree() == 2 && n.weights().is_some() => {
-                self.runs_along_arc(over, tol)
+                self.along_arc(over, tol, pay)
             }
             _ => None,
         }
@@ -69,6 +81,16 @@ impl Curve {
     /// which is not asked, so nothing is said of its length.
     #[must_use]
     pub fn runs_along_arc(&self, over: Extent1d, tol: f64) -> Option<(Circle, Extent1d, f64)> {
+        self.along_arc(over, tol, &mut |_| Some(()))
+    }
+
+    /// [`Curve::runs_along_arc`], paid as [`Curve::as_arc_paid`] is.
+    fn along_arc(
+        &self,
+        over: Extent1d,
+        tol: f64,
+        pay: &mut impl FnMut(usize) -> Option<()>,
+    ) -> Option<(Circle, Extent1d, f64)> {
         let Self::Nurbs(n) = self else { return None };
         let domain = n.domain();
         if !(tol.is_finite()
@@ -85,7 +107,7 @@ impl Curve {
         let frame = Frame::new(center, z, a - center)?;
         let radius = a.distance(center);
         let circle = Circle::new(frame, Length::from_mm(radius), Sense::Forward).ok()?;
-        let (turned, within) = self.stays_on_circle(over, &circle, tol)?;
+        let (turned, within) = self.stays_on_circle_paid(over, &circle, tol, pay)?;
         Some((circle, Extent1d::new(0.0, turned)?, within))
     }
 
@@ -94,6 +116,17 @@ impl Curve {
     /// of its pieces'), at most `tol`. `None` as for [`Curve::runs_along_arc`].
     #[must_use]
     pub fn stays_on_circle(&self, over: Extent1d, circle: &Circle, tol: f64) -> Option<(f64, f64)> {
+        self.stays_on_circle_paid(over, circle, tol, &mut |_| Some(()))
+    }
+
+    /// [`Curve::stays_on_circle`], paid as [`Curve::as_arc_paid`] is.
+    pub fn stays_on_circle_paid(
+        &self,
+        over: Extent1d,
+        circle: &Circle,
+        tol: f64,
+        pay: &mut impl FnMut(usize) -> Option<()>,
+    ) -> Option<(f64, f64)> {
         let Self::Nurbs(n) = self else { return None };
         let frame = circle.frame();
         let reference = RefCircle {
@@ -104,7 +137,7 @@ impl Curve {
         };
         let (mut turned, mut within) = (0.0, 0.0_f64);
         for piece in pieces(n, over) {
-            let (turn, h) = proved_piece(self, n, piece, &reference, tol)?;
+            let (turn, h) = proved_piece(self, n, piece, (&reference, tol), pay)?;
             turned += turn;
             within = within.max(h);
         }
@@ -147,13 +180,13 @@ fn pieces(n: &NurbsCurve<3>, over: Extent1d) -> Vec<Extent1d> {
 /// The turn of the piece `over` of `n` (`curve`'s form), when it runs along `reference`
 /// within `tol` both ways and turns forward, and the largest bound proved of its parts; it is
 /// halved while its ends' turn is not under a quarter, which ends: a piece too short to halve
-/// turns back or is refused.
+/// turns back or is refused. `pay` is told 1 before each part.
 fn proved_piece(
     curve: &Curve,
     n: &NurbsCurve<3>,
     over: Extent1d,
-    reference: &RefCircle,
-    tol: f64,
+    (reference, tol): (&RefCircle, f64),
+    pay: &mut impl FnMut(usize) -> Option<()>,
 ) -> Option<(f64, f64)> {
     let turn_of = |piece: Extent1d| {
         turn(
@@ -165,6 +198,7 @@ fn proved_piece(
     let mut stack = vec![over];
     let (mut total, mut within) = (0.0, 0.0_f64);
     while let Some(piece) = stack.pop() {
+        pay(1)?;
         let turn = turn_of(piece);
         if turn >= PI {
             // a turn back: no arc the way the curve started

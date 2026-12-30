@@ -150145,7 +150145,7 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
 - A torus about the support's normal, or nearly, is lowest along a whole circle or nearly. The lowest point is built from the normal's components in the torus's frame, so it is on the tube at any tilt; a height
   is linear in the angle's unit vector, so with components read `e` off the point is at most `2 e (R + 2 r)` above the least there is, and a floor nearer to its height than that is not told. A lowest point in the face with the read one outside it has the face's boundary between them within that rise, and the edges are
   read as well (`lowest_point`). R 10000, r 2.5, 1e-7 off the normal, 60 degrees each way: the middle dips 0.00025 under the plane with every edge above it, and is found.
-- Limits, refused by name: sides are carried 9/8 of the depth, so sides that meet between the blend and that depth are refused unless the meeting is read in closed form; a turned spline side (a procedural surface) has no continuation.
+- Limits, refused by name: sides are carried 9/8 of the depth, so sides that meet between the blend and that depth are refused unless the meeting is read in closed form. (A turned spline side was refused too, until PF12664.)
 - A limit of the Boolean, refused by name (`KeepError::Boolean`), found on a boss with a closed spline outline: a chamfer whose own line runs through the outline's joints, with
   upright sides too (row PF7358).
 - That limit takes no right body away. On 48 calls (that boss, lean -0.05 to 0.15, drawn or cut, chamfer 4 and 5, round 5 and 9, three modes each) main leaves nothing under the boss at 4 and 5, in silence and Full clean, where 0.76 to 8.17
@@ -180259,3 +180259,22 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## PF12664 as built (2026-12-30): the flat end of a barrel is moved (issue #3375)
+
+- **Was:** the flat end of a body turned from an arc that bulges, moved out, was refused `offset_defect`. A face beside the moved one is put on its net, and the net has to be carried on past its end to meet the moved plane. The nets of a plane, cylinder, cone, sphere and torus went on as themselves; any other went on straight. A barrel's arc has its centre past the axis, so no torus is that surface: its wall went on straight, and the new rim stood off the arc (4.6e-3 for a move of 0.6 on a wall 9 high).
+- **Now:** a net that is proved to be an arc turned about an axis goes on round that arc's circle (`scx_surface::extend_turned_arc`). The net goes on by its end span's polynomial. For the circle's exact rational quadratic that is the same circle; a last span that is short beside what it is grown by, or a rounding off the circle, leaves it. So the whole grown net is read as a revolution again and held against the same circle about the same axis, with the turn's error counted, and how far the old reading's centre is from the new axis and the angle between the two axes, all within the accuracy. A net not proved so is not continued as the arc, and goes on straight as before. It is stopped short of the axis as a cone is short of its apex, so a move past where the arc meets the axis is refused.
+- **A second cause behind the first:** after the edit such a face was put back on the surface it had, whose arc ends where it was drawn, and the finish found the new rim outside it. A face that now runs past what its own surface is defined over keeps the net (`read_nets::runs_past`), which is the same surface to its rounding. Every other face is put back as before.
+- **The same at a turned spline:** it goes on straight along its end tangent, and now keeps that net too. So a boss whose side is a turned spline has its side carried on under a blend that stops on it (`boss_sides.rs`), where it was refused by name. The volume is the integral of the cone its end tangent makes (PF7036's rule for a net).
+- **A wall moved in one call with its end** follows its arc too since PF12894, below; until then it went straight on past the end of its own offset (PF9013).
+- **The pin:** `arc_carried_on` in `offset_executive/reach.rs`, which takes steps along the arc and holds them to it on a grid of points. Here it is one continuation, proved over all it covers.
+- sampled: none. retries: none. slow-downs: a kept net beside a moved face that is none of the five kinds is read as a revolution, and the grown one again; both are paid for (a unit for 64 controls and one a piece of the arc) and end at a stop, as does the reading of how far the faces to be put back reach.
+- Tests: `barrel_end_moved.rs`, volumes worked by hand from the arc; `extend.rs`, nets whose last span leaves the circle.
+
+## PF12894 as built (2026-12-30): a barrel's wall moved with its end follows its arc
+
+- **Was:** one `offset_faces` call that moves a barrel's wall and its end took the wall straight on from the end of its own offset (row PF9013: a neighbour that moves too parts there), where the end moved alone followed the arc (PF12664). The issue's barrel, wall out 0.17 and top up 0.6: 3674.4509 mm^3 for 3674.4035, the new rim 4.1e-3 off, clean under the full check.
+- **Now:** PF9013 leaves out nets that are proved a cylinder, cone, sphere or torus; a net proved an arc turned about an axis is left out too. It is continued along its meridian on every side by its own polynomial (`scx_surface::turned_arc_along_meridian`), all of the continued net is proved on the arc's own circle as in PF12664, and its offset is fitted over that. Not proved, it goes straight on as before. `PartedSampled` is not owed for it: nothing depends on whether the neighbour parts.
+- Walls turned from any other curve keep PF9013's rule.
+- sampled: none. retries: none. slow-downs: a turned wall beside a neighbour that moves too is read once more, and grown once more where it is an arc.
+- Tests: `barrel_end_moved.rs`, volumes worked by hand.
