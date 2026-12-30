@@ -29,11 +29,11 @@
 
 use std::sync::Arc;
 
-use core::f64::consts::{FRAC_PI_2, PI};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_algo::bernstein::{Bernstein2, RootLimits, bernstein_roots};
 use scx_curve::arcs::Arcs;
-use scx_curve::{Curve, CurveError};
+use scx_curve::{Curve, CurveError, HeightReach, enclosure_units};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -83,13 +83,14 @@ pub enum SweepRefusal {
     /// An end of an open chain has a tangent along the sweep (or none), so it cannot run on
     /// across it: `0` for the start, `1` for the end.
     EndAlongSweep(usize),
-    /// The chain given to [`sweep_between`] does not close ([`closes`]).
-    Open,
+    /// A piece (by index) of the chain given to [`sweep_between`] ends further than the
+    /// resolution from the start of the next, or the last piece from the start of the first.
+    Open(usize),
     /// The heights given to [`sweep_between`]: one is negative or not finite, or the two
     /// together are less than the resolution.
     Heights,
-    /// The whole chain given to [`sweep_between`] lies in one plane that holds the sweep, within
-    /// the resolution: its strips would lie on each other in that plane and enclose nothing.
+    /// The whole chain given to [`sweep_between`] lies within the resolution of one plane that
+    /// holds the sweep: its strips would lie on each other in that plane and enclose nothing.
     OwnPlane,
     /// A flat strip of [`sweep_between`] (by its piece's index) is thinner than the resolution
     /// somewhere (its piece runs along the sweep there, or nearly, for the heights asked), or a
@@ -313,19 +314,22 @@ enum Run<'a> {
 /// - an arc about an axis exactly along `dir` a cylinder's box, any other piece its extrusion's
 ///   box: every point of the curve runs the same two heights.
 ///
-/// At a corner of the chain the two strips end on one and the same line, from `below` under the
-/// corner to `above` over it: the heights are the curve's own, so neither strip runs past the
-/// other and no gap is left between them.
+/// At a corner of the chain the two strips end on one line, from `below` under the corner to
+/// `above` over it, or on two as far apart as the two pieces' ends are there, which is at most the
+/// resolution: the heights are the curve's own, so neither strip runs past the other.
 ///
-/// `res` is the document's resolution. The work, paid from `budget`, grows with the pieces, their
-/// control points and the pairs of a flat strip's sides that may touch.
+/// `res` is the document's resolution. The work is paid from `budget` before it is done, and `stop`
+/// is asked each time: every strip and every part of a curved flat piece, each reading of a
+/// spline's control points (one for each part it is cut into), and the pairs of a flat strip's
+/// sides that may touch.
 ///
 /// # Errors
 ///
 /// [`HeightError::Exhausted`] and [`HeightError::Stopped`]; else [`HeightError::Sweep`] of a
 /// [`SweepRefusal`] (`Refused`): no pieces, numbers not finite; [`SweepRefusal::Open`] for a
-/// chain that does not close; [`SweepRefusal::Heights`]; [`SweepRefusal::OwnPlane`] where `dir`
-/// lies in the plane of the whole chain; [`SweepRefusal::AlongSweep`] for a piece of no length
+/// chain with a gap wider than `res` at any join, the last to the first included;
+/// [`SweepRefusal::Heights`]; [`SweepRefusal::OwnPlane`] where `dir` lies in the plane of the whole
+/// chain (one thicker than twice `res` is never refused so); [`SweepRefusal::AlongSweep`] for a piece of no length
 /// or a line along `dir`; [`SweepRefusal::ThinStrip`] where a flat strip narrows below the
 /// resolution; [`SweepUnsupported::FlatForm`] and [`SweepUnsupported::Folds`].
 pub fn sweep_between(
@@ -336,34 +340,40 @@ pub fn sweep_between(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<HeightStrip>, HeightError> {
-    let mut pay = |units: u64| -> Result<(), HeightError> {
-        stop.check().map_err(HeightError::Stopped)?;
-        budget.charge(units).map_err(HeightError::Exhausted)
-    };
+    let zone = res.zone().mm();
     for p in pieces {
-        pay(match &p.curve {
-            // Each control point is read once a degree where the net is cut into its spans.
-            Curve::Nurbs(n) => (n.points().len() as u64).saturating_mul(n.degree() as u64 + 1),
-            _ => 1,
-        })?;
+        charged(budget, stop, enclosure_units(&p.curve))?;
     }
-    let (first, last) = chain_ends(pieces)?;
-    if !closes(first.start(), last.end()) {
-        return Err(SweepRefusal::Open.into());
+    chain_ends(pieces)?;
+    let next = pieces.iter().skip(1).chain(pieces.first());
+    for (i, (p, next)) in pieces.iter().zip(next).enumerate() {
+        if p.end().distance(next.start()) > zone {
+            return Err(SweepRefusal::Open(i).into());
+        }
     }
     let (below, above) = (heights.below.mm(), heights.above.mm());
     let tall = below + above;
-    if !(below >= 0.0 && above >= 0.0 && tall.is_finite() && tall >= res.zone().mm()) {
+    if !(below >= 0.0 && above >= 0.0 && tall.is_finite() && tall >= zone) {
         return Err(SweepRefusal::Heights.into());
     }
-    if in_own_plane(pieces, dir.as_vec(), res.zone().mm()) {
+    if in_own_plane(pieces, dir.as_vec(), zone, budget, stop)? {
         return Err(SweepRefusal::OwnPlane.into());
     }
+    let mut pay = |units: u64| charged(budget, stop, units);
     let run = Run::Between { below, above };
     let mut out = Vec::with_capacity(pieces.len());
     let mut strips = Vec::new();
     for (i, p) in pieces.iter().enumerate() {
-        piece_strips(p, (p.start(), p.end()), dir, run, res, i, &mut strips)?;
+        piece_strips(
+            p,
+            (p.start(), p.end()),
+            dir,
+            run,
+            res,
+            i,
+            &mut pay,
+            &mut strips,
+        )?;
         for Strip { swept, flat } in strips.drain(..) {
             out.push(match flat {
                 Some(piece) => flat_between(&piece, swept, [below, above], res, i, &mut pay)?,
@@ -375,6 +385,12 @@ pub fn sweep_between(
         }
     }
     Ok(out)
+}
+
+/// `units` of work about to be done, paid from `budget` where `stop` is not set.
+fn charged(budget: &mut Budget, stop: &Stop, units: u64) -> Result<(), HeightError> {
+    stop.check().map_err(HeightError::Stopped)?;
+    budget.charge(units).map_err(HeightError::Exhausted)
 }
 
 /// The first and the last piece of a chain whose pieces' spans and ends are finite.
@@ -394,37 +410,89 @@ fn chain_ends(pieces: &[Piece]) -> Result<(&Piece, &Piece), SweepRefusal> {
     Ok((first, last))
 }
 
-/// Whether every point of `pieces` lies within `zone` of one plane that holds the unit `dir`:
-/// asked of points whose hull holds each piece (a line's ends, a conic's centre and axis ends, a
-/// NURBS curve's control points), so a flat piece's own plane is told exactly and any other
-/// piece never lies closer than its hull.
-fn in_own_plane(pieces: &[Piece], dir: Vec3, zone: f64) -> bool {
+/// How many steps [`in_own_plane`] reads a curved piece at, to choose its plane.
+const PLANE_STEPS: u32 = 16;
+
+/// Whether every point of `pieces` lies within `zone` of one plane that holds the unit `dir`.
+///
+/// The plane's direction across `dir` is that from the point farthest from the chain's start to
+/// the point farthest from that one, of the points read (the ends, and [`PLANE_STEPS`] steps of a
+/// curved piece). Square to it the whole of each piece is read, over its span
+/// ([`Curve::heights_over`]). So the chain is said to lie in a plane only where it does. The two far
+/// points give the direction of the best plane to within its thickness over their distance: a chain
+/// up to half as thick is always found, and a thicker one may be missed.
+fn in_own_plane(
+    pieces: &[Piece],
+    dir: Vec3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, HeightError> {
     let mut points: Vec<Point3> = Vec::new();
     for p in pieces {
         points.extend([p.start(), p.end()]);
-        if let Some((o, a, b)) = conic_axes(&p.curve) {
-            points.extend([o + a, o - a, o + b, o - b]);
-        } else if let Curve::Nurbs(n) = &p.curve {
-            points.extend(n.points().iter().map(|q| Point3::from(*q)));
+        if matches!(p.curve, Curve::Line(_)) {
+            continue;
         }
+        charged(
+            budget,
+            stop,
+            enclosure_units(&p.curve).saturating_mul(PLANE_STEPS.into()),
+        )?;
+        // A conic is read over one turn at most: over more its steps could fall on one point.
+        let long = p.span.max() - p.span.min();
+        let long = if conic_axes(&p.curve).is_some() {
+            long.min(TAU)
+        } else {
+            long
+        };
+        points.extend((1..PLANE_STEPS).map(|k| {
+            let t = p.span.min() + long * f64::from(k) / f64::from(PLANE_STEPS);
+            p.curve.point(t.min(p.span.max()))
+        }));
     }
     let Some(&first) = points.first() else {
-        return true;
+        return Ok(true);
     };
-    let across = |q: &Point3| {
-        let r = *q - first;
-        r - dir * r.dot(dir)
+    let farthest = |from: Point3| {
+        points
+            .iter()
+            .map(|q| (*q, (*q - from).cross(dir).length()))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(from, |(q, _)| q)
     };
-    let widest = points
+    let one = farthest(first);
+    // Square to `dir` and to the way across it from one far point to the other.
+    let Some(n) = (farthest(one) - one).cross(dir).normalized() else {
+        // No point across the sweep: the chain runs along it.
+        return Ok(true);
+    };
+    let (lo, hi) = points
         .iter()
-        .map(across)
-        .max_by(|a, b| a.length().total_cmp(&b.length()))
-        .and_then(Vec3::normalized);
-    // No point across the sweep: the chain runs along it.
-    widest.is_none_or(|w| {
-        let n = w.as_vec().cross(dir);
-        points.iter().all(|q| (*q - first).dot(n).abs() <= zone)
-    })
+        .map(|q| (*q - first).dot(n.as_vec()))
+        .fold((0.0_f64, 0.0_f64), |(l, h), x| (l.min(x), h.max(x)));
+    // perf: the points read are the chain's own, so most chains are told here.
+    if hi - lo > 2.0 * zone {
+        return Ok(false);
+    }
+    let mut held: Option<HeightReach> = None;
+    for (i, p) in pieces.iter().enumerate() {
+        charged(budget, stop, 1)?;
+        let reach = p
+            .curve
+            .heights_over(p.span, first, n, 1e-3 * zone, budget, stop)
+            .map_err(|e| match e {
+                CurveError::Exhausted(e) => HeightError::Exhausted(e),
+                CurveError::Stopped => HeightError::Stopped(Stopped),
+                _ => SweepRefusal::NotFinite(i).into(),
+            })?;
+        // A spline with a weight that is not positive has no such bounds: no plane is told.
+        let Some(reach) = reach else {
+            return Ok(false);
+        };
+        held = Some(held.map_or(reach, |h| h.hull(reach)));
+    }
+    Ok(held.is_some_and(|h| h.span().hi <= 2.0 * zone))
 }
 
 /// The chain `pieces` (each piece's end the next one's start) swept along the unit `dir`
@@ -480,7 +548,9 @@ pub fn sweep(
         let a = if i == 0 { ends[0] } else { None };
         let b = if i + 1 == n { ends[1] } else { None };
         let line = (a.unwrap_or_else(|| p.start()), b.unwrap_or_else(|| p.end()));
-        piece_strips(p, line, dir, Run::Past(reach), res, i, &mut out)?;
+        // `sweep` is not given a budget: nothing is paid.
+        let mut free = |_: u64| Ok::<(), SweepError>(());
+        piece_strips(p, line, dir, Run::Past(reach), res, i, &mut free, &mut out)?;
     }
     let tail = ends[1].filter(|_| !matches!(last.curve, Curve::Line(_)));
     if let Some(b) = tail {
@@ -496,18 +566,36 @@ const fn whole(swept: Swept) -> Strip {
     Strip { swept, flat: None }
 }
 
-/// The piece `p` (index `i`) swept along `dir` as far as `run` says, its strips added to `out`.
+/// Why a piece's strips are not made: [`SweepError`], or for a caller that pays for them
+/// [`HeightError`].
+trait Halts: From<SweepError> + From<SweepRefusal> {}
+
+impl<E: From<SweepError> + From<SweepRefusal>> Halts for E {}
+
+/// The work of one pass over the control points of `net`.
+fn net_units(net: &NurbsCurve<3>) -> u64 {
+    (net.points().len() as u64).saturating_mul(net.degree() as u64 + 1)
+}
+
+/// The piece `p` (index `i`) swept along `dir` as far as `run` says, its strips added to `out`,
+/// each paid by `pay` before it is made.
 /// `line` is the ends a line piece is swept between: its own, or longer at an open chain's end.
-fn piece_strips(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one piece's sweep, named at two calls"
+)]
+fn piece_strips<E: Halts>(
     p: &Piece,
     line: (Point3, Point3),
     dir: UnitVec3,
     run: Run<'_>,
     res: Resolution,
     i: usize,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
     out: &mut Vec<Strip>,
-) -> Result<(), SweepError> {
+) -> Result<(), E> {
     let d = dir.as_vec();
+    pay(1)?;
     match &p.curve {
         Curve::Line(_) => {
             let strip = line_strip(line.0, line.1, d).ok_or(SweepRefusal::AlongSweep(i))?;
@@ -535,21 +623,21 @@ fn piece_strips(
     if let Some((_, a, b)) = conic_axes(&p.curve)
         && Extrusion::conic_runs_flat(a, b, d)
     {
-        let parts = conic_parts(p, (a, b), d, i)?;
+        let parts = conic_parts(p, (a, b), d, i, pay)?;
         return match run {
-            Run::Past(_) => flat_strips(p, parts, d, res, i, out),
+            Run::Past(_) => Ok(flat_strips(p, parts, d, res, i, out)?),
             Run::Between { .. } => {
                 let parts: Vec<_> = parts.iter().map(|(from, to, _)| (*from, *to)).collect();
-                flat_curved(p, &parts, d, i, out)
+                flat_curved(p, &parts, d, i, pay, out)
             }
         };
     }
     match &p.curve {
         Curve::Parabola(_) | Curve::Hyperbola(_) => {
-            nurbs_piece(&open_conic_form(p, i)?, d, run, res, i, out)
+            nurbs_piece(&open_conic_form(p, i)?, d, run, res, i, pay, out)
         }
-        Curve::Nurbs(_) => nurbs_piece(p, d, run, res, i, out),
-        _ => extruded(p, d, run, i, out),
+        Curve::Nurbs(_) => nurbs_piece(p, d, run, res, i, pay, out),
+        _ => extruded(p, d, run, i, pay, out),
     }
 }
 
@@ -557,13 +645,14 @@ fn piece_strips(
 /// `parts`, the stretches of it on which it runs across the unit `dir` one way. Refused where
 /// they leave a stretch out, one that runs across by no more than rounding: the strips would
 /// not meet there.
-fn flat_curved(
+fn flat_curved<E: Halts>(
     p: &Piece,
     parts: &[(f64, f64)],
     dir: Vec3,
     i: usize,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
     out: &mut Vec<Strip>,
-) -> Result<(), SweepError> {
+) -> Result<(), E> {
     let mut at = p.span.min();
     for (from, to) in parts {
         if *from != at {
@@ -572,10 +661,13 @@ fn flat_curved(
         at = *to;
         let span = Extent1d::new(*from, *to).ok_or(SweepRefusal::NotFinite(i))?;
         let curve = match &p.curve {
-            Curve::Nurbs(_) if span != p.span => p
-                .curve
-                .restrict(span)
-                .map_err(|_| SweepRefusal::ThinStrip(i))?,
+            Curve::Nurbs(n) if span != p.span => {
+                // The whole net is copied and cut for each part.
+                pay(net_units(n))?;
+                p.curve
+                    .restrict(span)
+                    .map_err(|_| SweepRefusal::ThinStrip(i))?
+            }
             curve => curve.clone(),
         };
         let part = Piece { curve, span };
@@ -605,6 +697,10 @@ fn flat_between(
     let Surface::Plane(plane) = &chord.surface else {
         return Err(SweepRefusal::AlongSweep(i).into());
     };
+    if let Curve::Nurbs(n) = &p.curve {
+        // Its net in the plane, and that cut into its spans.
+        pay(net_units(n).saturating_mul(n.degree() as u64 + 1))?;
+    }
     let along = flat_segments(p, plane.frame(), i)?;
     let at = |s: &Segment, h: f64| s.translated(Vec2::new(h, 0.0));
     let (Some(first), Some(last)) = (along.first(), along.last()) else {
@@ -809,8 +905,8 @@ fn conic_axes(curve: &Curve) -> Option<(Point3, Vec3, Vec3)> {
 /// # Errors
 ///
 /// [`SweepRefusal::AlongSweep`] when no part has area, or a part with area has a chord
-/// within 1e-9 radians of `dir` ([`line_strip`]); [`SweepRefusal::NotFinite`] for more than
-/// a billion folds.
+/// within 1e-9 radians of `dir` ([`line_strip`]); [`SweepRefusal::NotFinite`] for a span that
+/// reaches a billion folds from the angle 0, where an angle is no longer known well enough.
 fn flat_strips(
     p: &Piece,
     mut parts: Vec<(f64, f64, f64)>,
@@ -853,13 +949,15 @@ fn flat_strips(
 }
 
 /// The parts of the conic piece `p` (index `i`) between its folds, each with its run across the
-/// unit `dir`, those with no area left out ([`flat_strips`]; `a` and `b` its axes).
-fn conic_parts(
+/// unit `dir`, those with no area left out ([`flat_strips`]; `a` and `b` its axes). One unit is
+/// paid for each before it is read.
+fn conic_parts<E: Halts>(
     p: &Piece,
     (a, b): (Vec3, Vec3),
     dir: Vec3,
     i: usize,
-) -> Result<Vec<(f64, f64, f64)>, SweepError> {
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<(f64, f64, f64)>, E> {
     let w = a
         .cross(b)
         .cross(dir)
@@ -874,7 +972,8 @@ fn conic_parts(
         ((t0 - fold) / PI).floor() + 1.0,
         ((t1 - fold) / PI).ceil() - 1.0,
     );
-    if !(r.is_finite() && k0.is_finite() && k1.is_finite() && k1 - k0 < 1e9) {
+    // Both counts are bounded, not only how many lie between: from 2^53 on, `k + 1` is `k`.
+    if !(r.is_finite() && k0.abs() < 1e9 && k1.abs() < 1e9) {
         return Err(SweepRefusal::NotFinite(i).into());
     }
     // g(to) - g(from) = -2 r sin(mid - fold) sin(half), exact near a fold.
@@ -886,6 +985,7 @@ fn conic_parts(
     let (mut from, mut k) = (t0, k0);
     let mut parts: Vec<(f64, f64, f64)> = Vec::new();
     loop {
+        pay(1)?;
         let to = if k <= k1 { fold + k * PI } else { t1 };
         // A turn computed past the span's end, by rounding, is no turn inside it.
         if to > from && to <= t1 {
@@ -930,44 +1030,47 @@ fn open_conic_form(p: &Piece, i: usize) -> Result<Piece, SweepRefusal> {
 /// translated along the sweep, so an in-plane piece's patch is folded where its tangent runs
 /// along the sweep (PF2792). The strips are the same point set, unfolded, as a flat conic's
 /// (PF2694).
-fn nurbs_piece(
+fn nurbs_piece<E: Halts>(
     p: &Piece,
     dir: Vec3,
     run: Run<'_>,
     res: Resolution,
     i: usize,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
     out: &mut Vec<Strip>,
-) -> Result<(), SweepError> {
+) -> Result<(), E> {
     let Curve::Nurbs(whole) = &p.curve else {
-        return extruded(p, dir, run, i, out);
+        return extruded(p, dir, run, i, pay, out);
     };
+    pay(net_units(whole))?;
     // The net over the span: the whole curve's where the span is its domain.
     let form = if whole.domain() == p.span {
         Arc::clone(whole)
     } else {
         match p.curve.restrict(p.span) {
             Ok(Curve::Nurbs(n)) => n,
-            Ok(_) => return extruded(p, dir, run, i, out),
+            Ok(_) => return extruded(p, dir, run, i, pay, out),
             Err(CurveError::Degenerate(_)) => return Err(SweepRefusal::AlongSweep(i).into()),
             Err(_) => return Err(SweepRefusal::NotFinite(i).into()),
         }
     };
+    pay(net_units(&form))?;
     match flat_across(&form, dir, i)? {
         Some(w) => {
-            let parts = net_parts(&form, w, i)?;
+            let parts = net_parts(&form, w, i, pay)?;
             match run {
-                Run::Past(_) => fold_strips(&form, w, &parts, dir, res, i, out),
+                Run::Past(_) => Ok(fold_strips(&form, w, &parts, dir, res, i, out)?),
                 Run::Between { .. } => {
                     let parts: Vec<_> = parts.iter().map(|(from, to, _)| (*from, *to)).collect();
                     let flat = Piece {
                         span: form.domain(),
                         curve: Curve::Nurbs(form),
                     };
-                    flat_curved(&flat, &parts, dir, i, out)
+                    flat_curved(&flat, &parts, dir, i, pay, out)
                 }
             }
         }
-        None => extruded(p, dir, run, i, out),
+        None => extruded(p, dir, run, i, pay, out),
     }
 }
 
@@ -1084,8 +1187,16 @@ fn fold_strips(
 
 /// The parts of the NURBS piece `net` (index `i`), flat in the plane of the sweep and the unit
 /// `w`, on each of which it runs across the sweep one way, with that way ([`fold_strips`]).
-fn net_parts(net: &NurbsCurve<3>, w: Vec3, i: usize) -> Result<Vec<(f64, f64, bool)>, SweepError> {
+/// Paid for: the net cut into its spans, each span's turns, and each stretch between two.
+fn net_parts<E: Halts>(
+    net: &NurbsCurve<3>,
+    w: Vec3,
+    i: usize,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<(f64, f64, bool)>, E> {
     let unsupported = || SweepError::Unsupported(SweepUnsupported::Folds(i));
+    let order = net.degree() as u64 + 1;
+    pay(net_units(net).saturating_mul(order))?;
     let spans = bezier_spans(net).ok_or(SweepRefusal::NotFinite(i))?;
     let knots: Vec<f64> = net.knot_vector().breakpoints().map(|(k, _)| k).collect();
     if knots.len() != spans.len() + 1 {
@@ -1096,6 +1207,7 @@ fn net_parts(net: &NurbsCurve<3>, w: Vec3, i: usize) -> Result<Vec<(f64, f64, bo
         let [a, b] = ends else {
             return Err(SweepRefusal::NotFinite(i).into());
         };
+        pay(order.saturating_mul(order))?;
         let degree = span.len().saturating_sub(1);
         let run: Vec<f64> = span
             .iter()
@@ -1116,7 +1228,7 @@ fn net_parts(net: &NurbsCurve<3>, w: Vec3, i: usize) -> Result<Vec<(f64, f64, bo
         if c.iter().any(|x| *x != 0.0) {
             let found = bernstein_roots(c, 0.0, 1.0, RootLimits::DEFAULT);
             if !found.isolated {
-                return Err(unsupported());
+                return Err(unsupported().into());
             }
             cuts.extend(
                 found
@@ -1135,6 +1247,7 @@ fn net_parts(net: &NurbsCurve<3>, w: Vec3, i: usize) -> Result<Vec<(f64, f64, bo
         if to <= from {
             continue;
         }
+        pay(order.saturating_mul(order))?;
         let (s, e) = (net_point(net, from, i)?, net_point(net, to, i)?);
         let across = (e - s).dot(w);
         if across.abs() <= 1e-9 * (1.0 + s.distance(e)) {
@@ -1163,7 +1276,7 @@ fn net_point(net: &NurbsCurve<3>, t: f64, i: usize) -> Result<Point3, SweepError
 }
 
 /// A turn and the rounding the pin allows past it.
-const TURN: f64 = core::f64::consts::TAU + 1e-12;
+const TURN: f64 = TAU + 1e-12;
 
 /// The piece `p` (index `i`) extruded along `-dir` over the heights of `run`: those given, or for
 /// a box `reach` heights that pass it, so
@@ -1172,14 +1285,15 @@ const TURN: f64 = core::f64::consts::TAU + 1e-12;
 /// hull passes a corner of the box. A NURBS piece is one extrusion over its span. A circle's or
 /// ellipse's extrusion runs over whole quarter arcs, at most a turn, in the quarter-arc
 /// parameter (a turn over `[0, 1]`), so the span is covered by the quarter arcs holding it, a
-/// turn at a time, each trimmed in `u` to the span's angles there.
-fn extruded(
+/// turn at a time, each trimmed in `u` to the span's angles there and paid before it is made.
+fn extruded<E: Halts>(
     p: &Piece,
     dir: Vec3,
     run: Run<'_>,
     i: usize,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
     out: &mut Vec<Strip>,
-) -> Result<(), SweepError> {
+) -> Result<(), E> {
     let v = match run {
         // Moved by `h` along `dir`, the curve is at `v = -h`.
         Run::Between { below, above } => Extent1d::new(-above, below),
@@ -1208,6 +1322,9 @@ fn extruded(
         Ok(Surface::Procedural(Arc::new(surface)))
     };
     if !matches!(p.curve, Curve::Circle(_) | Curve::Ellipse(_)) {
+        if let Curve::Nurbs(n) = &p.curve {
+            pay(net_units(n))?;
+        }
         out.push(whole(Swept {
             surface: build(p.span)?,
             u: Some(p.span),
@@ -1225,6 +1342,7 @@ fn extruded(
     let arcs = Arcs::turn(1.0);
     let mut k = k0;
     while k < k1 {
+        pay(1)?;
         let next = (k + 4.0).min(k1);
         let range =
             Extent1d::new(k * FRAC_PI_2, next * FRAC_PI_2).ok_or(SweepRefusal::NotFinite(i))?;

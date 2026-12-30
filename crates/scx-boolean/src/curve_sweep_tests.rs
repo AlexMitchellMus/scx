@@ -3,7 +3,7 @@
 //! forms, plus each piece's surface read back against the curve it sweeps.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use scx_curve::arcs::Arcs;
 use scx_curve::{Circle, Curve, Ellipse, Hyperbola, Line, Parabola};
@@ -1357,7 +1357,7 @@ fn what_has_no_strip_between_heights_is_refused_by_name() {
     );
     assert_eq!(
         refused(between(&rod[..3], Vec3::X, 1.0, 1.0)),
-        SweepRefusal::Open.into()
+        SweepRefusal::Open(2).into()
     );
     for (below, above) in [
         (-1.0, 3.0),
@@ -1503,4 +1503,215 @@ fn flat_splines_are_strips_with_their_own_sides() {
     ];
     let strips = between(&chain, Vec3::X, 1.0, 3.0).unwrap();
     assert!((strips[0].region.as_ref().unwrap().area() - 36.0).abs() < 1e-11);
+}
+
+/// A join holds where the ends are no further apart than the resolution, wherever the curve lies,
+/// and every join is asked, not only the last piece's end against the first one's start.
+#[test]
+fn a_gap_wider_than_the_resolution_is_open_at_every_join() {
+    // A square of side 10 whose corner `k` is drawn twice, `gap` apart.
+    let square = |x: f64, k: usize, gap: f64| -> Vec<Piece> {
+        let c = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        (0..4)
+            .map(|i| {
+                let (a, b) = (c[i], c[(i + 1) % 4]);
+                let late = if (i + 1) % 4 == k { gap } else { 0.0 };
+                line(p(x + a[0], a[1], 0.0), p(x + b[0], b[1] + late, 0.0))
+            })
+            .collect()
+    };
+    for x in [0.0, 1e6] {
+        for k in 0..4 {
+            for (gap, open) in [(0.0, false), (9e-6, false), (1.1e-5, true), (2e-4, true)] {
+                let got = between(&square(x, k, gap), Vec3::Z, 1.0, 2.0).map(|s| s.len());
+                let want = if open {
+                    Err(SweepRefusal::Open((k + 3) % 4).into())
+                } else {
+                    Ok(4)
+                };
+                assert_eq!(got, want, "at {x}, corner {k}, gap {gap}");
+            }
+        }
+    }
+    // The rod's curve without its second piece still ends where it starts.
+    let mut rod = on_rod();
+    rod.remove(1);
+    assert_eq!(
+        between(&rod, Vec3::X, 1.0, 1.0).map(|s| s.len()),
+        Err(SweepRefusal::Open(0).into())
+    );
+}
+
+/// The strips of `pieces` between 1 below and 2 above, on `limit` units: how many, and the work.
+fn paid(pieces: &[Piece], dir: Vec3, limit: u64) -> (Result<usize, HeightError>, u64) {
+    let heights = Heights {
+        below: Length::from_mm(1.0),
+        above: Length::from_mm(2.0),
+    };
+    let dir = UnitVec3::checked(dir).unwrap();
+    let mut budget = Budget::new(limit);
+    let got = sweep_between(pieces, dir, heights, RES, &mut budget, &Stop::new());
+    (got.map(|s| s.len()), budget.used())
+}
+
+/// A circle over many turns is many strips: each is paid before it is made, and a start angle too
+/// large to count turns from is refused, not run through without end.
+#[test]
+fn every_turn_of_a_circle_is_paid() {
+    let round = |z: Vec3, from: f64, to: f64| {
+        arc(Point3::ORIGIN, z, Vec3::X, 5.0, Sense::Forward, from, to)
+    };
+    let tilted = Vec3::new(0.6, 0.0, 0.8);
+    // Swept in its own plane the circle turns back twice a turn; two lines off the plane go with it.
+    let flat = |from: f64, to: f64| {
+        let (s, out) = (p(5.0, 0.0, 0.0), p(5.0, 0.0, 4.0));
+        vec![round(Vec3::Z, from, to), line(s, out), line(out, s)]
+    };
+    let steep = |from: f64, to: f64| vec![round(Vec3::Z, from, to)];
+    let free = u64::MAX;
+    let one = [
+        paid(&steep(0.0, TAU), tilted, free),
+        paid(&flat(0.0, TAU), Vec3::Y, free),
+    ];
+    assert_eq!(one[0].0, Ok(1));
+    assert_eq!(one[1].0, Ok(4));
+    for n in [8_u32, 128, 512] {
+        let to = TAU * f64::from(n);
+        let n = u64::from(n);
+        let (got, used) = paid(&steep(0.0, to), tilted, free);
+        assert_eq!(got, Ok(n as usize));
+        assert!(used >= one[0].1 + n - 1, "{n} turns for {used}");
+        let (got, used) = paid(&flat(0.0, to), Vec3::Y, free);
+        assert_eq!(got, Ok(2 * n as usize + 2));
+        assert!(used >= one[1].1 + 2 * (n - 1), "{n} turns for {used}");
+    }
+    // A budget that one turn fits ends the many at the first unit past it.
+    let many = TAU * 16_777_216.0;
+    for (pieces, dir, limit) in [
+        (steep(0.0, many), tilted, one[0].1),
+        (flat(0.0, many), Vec3::Y, one[1].1),
+    ] {
+        let (got, used) = paid(&pieces, dir, limit);
+        assert_eq!(got, Err(HeightError::Exhausted(Exhausted { limit })));
+        assert_eq!(used, limit + 1);
+    }
+    // From 2^53 quarter or half turns on, one more is the same number.
+    let far = 9_007_199_254_740_992.0 * PI;
+    for (z, dir) in [(Vec3::Z, tilted), (Vec3::Z, Vec3::Y)] {
+        let chain = [round(z, far, far + 64.0)];
+        let chain = if dir == Vec3::Y {
+            let at = chain[0].start();
+            let out = at + Vec3::Z * 4.0;
+            let end = chain[0].end();
+            vec![chain[0].clone(), line(end, out), line(out, at)]
+        } else {
+            let (a, b) = (chain[0].start(), chain[0].end());
+            vec![chain[0].clone(), line(b, a)]
+        };
+        assert_eq!(
+            paid(&chain, dir, free).0,
+            Err(HeightError::Sweep(SweepRefusal::NotFinite(0).into()))
+        );
+    }
+}
+
+/// A flat spline is cut out of its whole net once for each part between two turns: that is what is
+/// paid for.
+#[test]
+fn a_spline_s_cuts_are_paid_by_its_size() {
+    let wave = |n: usize| {
+        let points: Vec<[f64; 3]> = (0..n)
+            .map(|i| [i as f64, if i % 2 == 0 { 0.0 } else { 3.0 }, 0.0])
+            .collect();
+        let (first, last) = (Point3::from(points[0]), Point3::from(points[n - 1]));
+        let mut knots = vec![0.0; 4];
+        knots.extend((1..n - 3).map(|k| k as f64));
+        knots.extend([(n - 3) as f64; 4]);
+        let knots = KnotVector::new(3, knots).unwrap();
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let out = p(0.0, 0.0, 9.0);
+        vec![
+            Piece {
+                curve,
+                span: span(0.0, (n - 3) as f64),
+            },
+            line(last, out),
+            line(out, first),
+        ]
+    };
+    for n in [40, 80] {
+        let (got, used) = paid(&wave(n), Vec3::X, u64::MAX);
+        let parts = got.unwrap() - 2;
+        assert!(parts > n / 2, "{parts} parts of {n} points");
+        assert!(used >= (4 * n * parts) as u64, "{used} for {parts} parts");
+        assert!(matches!(
+            paid(&wave(n), Vec3::X, used / 2).0,
+            Err(HeightError::Exhausted(_))
+        ));
+    }
+}
+
+/// A chain is in one plane with the sweep where all of it is within the resolution of one, wherever
+/// it is cut: a circle leaning so that it is 1.2 resolutions off either way is not, one 0.9 off is.
+#[test]
+fn a_leaning_circle_is_in_the_sweep_s_plane_by_its_real_thickness() {
+    for (off, own) in [(9e-6, true), (1.2e-5, false), (1.01e-5, false)] {
+        let t = off / 5.0;
+        let leaning = |from: f64, to: f64| {
+            arc(
+                Point3::ORIGIN,
+                Vec3::new(t, 0.0, 1.0),
+                Vec3::new(1.0, 1.0, -t),
+                5.0,
+                Sense::Forward,
+                from,
+                to,
+            )
+        };
+        for start in [0.0, 0.6131, FRAC_PI_4, 1.226, FRAC_PI_2, 1.9, 3.0] {
+            for cuts in [
+                vec![start, start + TAU],
+                vec![start, start + PI, start + TAU],
+                vec![start, start + 0.7, start + 2.9, start + TAU],
+            ] {
+                let chain: Vec<Piece> = cuts.windows(2).map(|w| leaning(w[0], w[1])).collect();
+                let got = between(&chain, Vec3::X, 1.0, 1.0).map(|s| s.len());
+                if own {
+                    assert_eq!(got, Err(SweepRefusal::OwnPlane.into()), "{off} {cuts:?}");
+                } else {
+                    assert!(got.is_ok(), "{off} {cuts:?}: {got:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Only the part of a spline that the piece runs over counts for the chain's plane.
+#[test]
+fn the_rest_of_a_spline_does_not_count_for_its_plane() {
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+    let net = vec![
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 5.0],
+        [4.0, 0.0, 0.0],
+        [6.0, 7.0, 0.0],
+        [8.0, 9.0, 0.0],
+    ];
+    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, net, None).unwrap()));
+    let over = |hi: f64| {
+        let first = Piece {
+            curve: curve.clone(),
+            span: span(0.0, hi),
+        };
+        let (a, b) = (first.end(), first.start());
+        vec![first, line(a, b)]
+    };
+    assert_eq!(
+        between(&over(1.0), Vec3::X, 1.0, 1.0).map(|s| s.len()),
+        Err(SweepRefusal::OwnPlane.into())
+    );
+    assert_eq!(
+        between(&over(2.0), Vec3::X, 1.0, 1.0).map(|s| s.len()),
+        Ok(2)
+    );
 }
