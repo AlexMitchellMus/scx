@@ -360,6 +360,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`distance-along-a-leaning-cope-reads-far`](#distance-along-a-leaning-cope-reads-far): the distance from a tube to a cope whose gap changes by 1e-3 along its end is read 4.7e-5 too far.
 - [`distance-along-a-close-cope-undecided`](#distance-along-a-close-cope-undecided): the certified distance from a tube to one coped round it is given up undecided.
+- [`wire-one-flat-arc-puts-every-fix-back`](#wire-one-flat-arc-puts-every-fix-back): in a sketch in space one arc that a fix flattens takes every other fix of the sketch back, and none is named.
+- [`wire-constraints-answer-by-their-order`](#wire-constraints-answer-by-their-order): in a sketch in space what goes back when something fails, and what is named, hangs on the order of the curves and constraints.
 - [`global-solver-reads-wrong-objects`](#global-solver-reads-wrong-objects): the global solver's maximum, ray and parameter answers are wrong for some set-ups.
 - [`nodes-only-solutions-all-the-same`](#nodes-only-solutions-all-the-same): any two solutions that only name tree nodes count as the same one.
 - [`point-before-voxel-grid-goes-to-last-cell`](#point-before-voxel-grid-goes-to-last-cell): a point just before a voxel grid is put in its last cell, not its first.
@@ -412,7 +414,11 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Differences by choice**
 
 - [`round-hole-moved-to-its-axis-refused`](#round-hole-moved-to-its-axis-refused): a round hole's or boss's wall moved to its axis or past it is refused; scx takes the hole or the boss away and says so.
+
 - [`slim-ellipse-called-too-sharp`](#slim-ellipse-called-too-sharp): an exact ellipse a hundred times longer than wide fails the curve check; scx reads its radius against the resolution.
+
+- [`wire-point-that-never-moved-fails-what-is-measured-from-it`](#wire-point-that-never-moved-fails-what-is-measured-from-it): in a sketch in space, a wrong length between two points fixed where they stand also fails everything measured from them.
+
 - [`no-round-join`](#no-round-join): offset walls come back sharp.
 - [`mitred-round-turn`](#mitred-round-turn): a round turning a sharp corner is mitred by default.
 - [`closing-round-to-tolerance`](#closing-round-to-tolerance): a round that closes to a point at its end is good to the tolerance, not to rounding.
@@ -3474,6 +3480,28 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 
 ## Solver, boxes and queries
 
+### `wire-one-flat-arc-puts-every-fix-back`
+
+**In a sketch in space, one arc that a fix flattens takes every other fix of the sketch back, and no constraint is named.**
+
+- Input: an arc through (-5,0,0), (0,5,0), (5,0,0) whose middle point is fixed at the origin, where no circle runs through the three; beside it a line whose end is fixed 6 mm on. Nothing else.
+- Truth: only the arc can't be built. The line's end belongs where it was fixed.
+- solidcore (pin 6589c047a1, `Sketch::solve_wires`, run): not `ok`, `failing` empty, and the line's end stays where it was. With one more line that has a length, the end goes where it was fixed: the solve looks for broken curves once more than there are groups to solve. `failing` is empty there too.
+- scx: the arc's points go back, its fix is named, the line's end is placed.
+- Row: PF12188 (PR #2580). Evidence: scx-sketch `wire/tests.rs`, `a_fix_that_flattens_an_arc_holds_back_that_arc_alone`.
+
+### `wire-constraints-answer-by-their-order`
+
+**In a sketch in space, what goes back when something fails, and what is named, hangs on the order in which the curves and constraints are listed.**
+
+- Input 1: two arcs with their middle points joined. A constraint puts that point on the line between the first arc's ends, and a fix of the second arc's end makes that arc flat too, as long as the joined point stays there.
+- Truth 1: the joined point has to go back. The second arc then stands with its end where it was fixed.
+- Input 2: three points fixed 1 mm from where they are, 10 mm apart, with the lengths 10 and 12 between them.
+- Truth 2: only 12 is wrong. Its two points go back, so 10 is not met either, whichever is listed first.
+- solidcore (pin 6589c047a1, run): 1, the second arc keeps its fix if it is listed after the first and loses it if before, and the fix that went is not named. 2, with 10 listed first `failing` holds 12 alone, though 10 is not met either; with 12 first it holds both.
+- scx: for these inputs one answer in every order, as in the truths, and both lengths named. Where a group has to be solved, the order can still choose between its solutions (research 88, PF12188).
+- Row: PF12188 (PR #2580). Evidence: scx-sketch `wire/tests.rs`, `only_what_has_to_goes_back_in_any_order_of_the_curves`, `constraints_between_fixed_points_fail_alike_in_any_order`.
+
 ### `global-solver-reads-wrong-objects`
 
 **The global solver's maximum, ray and parameter answers are wrong for some set-ups.**
@@ -3977,6 +4005,16 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 ## Differences by choice
 
 Neither answer is wrong, or the two were not asked the same thing.
+
+### `wire-point-that-never-moved-fails-what-is-measured-from-it`
+
+**In a sketch in space, a wrong length between two points that are fixed where they stand also fails everything measured from them.**
+
+- Input: a line of 5 mm with both ends fixed where they are and the length 7 asked between them; a free point that is to be 4 mm from the first end.
+- Truth: the 7 can't be met. The 4 can: nothing it is measured from moves.
+- solidcore (pin 6589c047a1, run): both lengths fail and the free point stays where it was.
+- scx: the 7 is named and the report is not `ok`, as in solidcore; the free point is placed at 4. From a point that was fixed elsewhere, and so goes back, the 4 fails in both. The other side of it: what stays placed that way can close up a curve together with another fix, and then both go back, where solidcore leaves that fix in place (points at 0, 1, 3 and 4, the last two a line, fixed at 0, 1, 2 and 2, with the lengths 5 between the first two and 1 between the next two).
+- Row: PF12188 (PR #2580). Evidence: scx-sketch `wire/tests.rs`, `what_is_measured_from_a_point_that_never_moved_still_holds`, `a_point_fixed_where_it_stands_stays_in_any_order_of_its_fixes`.
 
 ### `shell-thin-lip-under-an-opening-refused`
 
