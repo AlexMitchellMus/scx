@@ -1446,6 +1446,7 @@ fn common_cap(
     let eps = 128. * f64::EPSILON;
     let mut lid = None;
     'candidate: for id in [first, second].into_iter().chain(caps) {
+        tick()?;
         let Some((top, up)) = flat(body.face(id)?, tick) else {
             continue;
         };

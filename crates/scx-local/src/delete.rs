@@ -1953,7 +1953,7 @@ fn plan(
         // (filled_clear, #19692). For planar strips, try pairing the
         // ridges only if a face survived both coarse tests.
         let strip = std::cell::OnceCell::new();
-        let mut normals = BTreeMap::new();
+        let (mut normals, mut hulls) = (BTreeMap::new(), Vec::new());
         let mut apart = BTreeSet::new();
         for &f in &near {
             if filled_clear(work, f, &faces, zone)? {
@@ -1968,11 +1968,13 @@ fn plan(
                 work.budget
                     .charge(gone.len() as u64)
                     .map_err(CurveError::Exhausted)?;
-                normals = strip_normals(body, gone, &mut Meter::new(work.budget, work.stop))?;
+                let mut meter = Meter::new(work.budget, work.stop);
+                normals = strip_normals(body, gone, &mut meter)?;
+                hulls = ridge_hulls(&plan, &mut meter)?;
             }
             if let Some(parts) = strip.get_or_init(|| {
                 if faces.len() == gone.len() {
-                    return strip_boxes(body, gone, &plan, &normals);
+                    return strip_boxes(body, gone, &plan, &normals, &hulls);
                 }
                 // The plan accumulates pieces in key order. Prove the
                 // entire prefix, including any earlier disjoint spans.
@@ -1980,7 +1982,7 @@ fn plan(
                     .iter()
                     .filter_map(|(&id, k)| (k <= p).then_some(id))
                     .collect();
-                strip_boxes(body, &covered, &plan, &normals)
+                strip_boxes(body, &covered, &plan, &normals, &hulls)
             }) {
                 let face = body.face(f).ok_or_else(|| absent(f.into()))?;
                 let mut clear = true;
@@ -2163,15 +2165,21 @@ fn plan(
 
 /// A normal of each of `gone` and of the faces beside them that is flat, stored as a plane or as a net that
 /// [`Face::outward_flat_by`](scx_brep::Face::outward_flat_by) reads.
-// perf: a net's control points, read once for each of these faces.
+// perf: a unit for each side of `gone` and each face across it, and a net's control points, read once for each of
+// these faces.
 fn strip_normals(
     body: &Brep,
     gone: &BTreeSet<FaceId>,
     meter: &mut Meter<'_>,
 ) -> Result<BTreeMap<FaceId, Vec3>, LocalError> {
-    let own = gone.iter().filter_map(|&g| body.face(g));
-    let beside = own.flat_map(|f| f.uses().flat_map(|u| u.edge().fins()));
-    let of: BTreeSet<FaceId> = beside.map(|fin| fin.face).collect();
+    let mut of = BTreeSet::new();
+    for u in (gone.iter().filter_map(|&g| body.face(g))).flat_map(scx_brep::Face::uses) {
+        meter.spend(1)?;
+        for fin in u.edge().fins() {
+            meter.spend(1)?;
+            of.insert(fin.face);
+        }
+    }
     let mut normals = BTreeMap::new();
     for f in of.into_iter().filter_map(|id| body.face(id)) {
         let normal = match f.surface() {
@@ -2183,7 +2191,33 @@ fn strip_normals(
     Ok(normals)
 }
 
-/// A flat strip can turn around an unrelated wall. `normals` are [`strip_normals`]. Pair each deleted
+/// The points whose hull holds a new edge, and how far each may be off.
+type RidgeHull = Option<(Vec<Point3>, f64)>;
+
+/// What holds each new edge of `plan` beside its ends: nothing for a line; for a net curve, which the ridge is on
+/// flat nets, its hull points; `None` where it is another curve or has no hull.
+// perf: each net curve's knots and the points of its pieces, paid for as they are walked.
+fn ridge_hulls(plan: &Plan, meter: &mut Meter<'_>) -> Result<Vec<RidgeHull>, LocalError> {
+    let hull = |(curve, over, _): &(Curve, Extent1d, [VertexId; 2])| match curve {
+        Curve::Line(_) => Ok(Some((Vec::new(), 0.0))),
+        Curve::Nurbs(_) => {
+            let (mut points, mut off) = (Vec::new(), 0.0_f64);
+            let whole = meter.walk(|budget, stop| {
+                curve.walk_hull(over.min(), over.max(), budget, stop, |piece, by| {
+                    points.extend_from_slice(piece);
+                    off = off.max(by);
+                    true
+                })
+            })?;
+            Ok((whole == Some(true)).then_some((points, off)))
+        }
+        _ => Ok(None),
+    };
+    plan.edges.iter().map(hull).collect()
+}
+
+/// A flat strip can turn around an unrelated wall. `normals` are [`strip_normals`] and `hulls`
+/// [`ridge_hulls`]. Pair each deleted
 /// quadrilateral with its own new ridge. Each transverse edge must
 /// collapse to a single junction, and the two rails must be replaced
 /// on their original supports.
@@ -2196,6 +2230,7 @@ fn strip_boxes(
     gone: &BTreeSet<FaceId>,
     plan: &Plan,
     normals: &BTreeMap<FaceId, Vec3>,
+    hulls: &[RidgeHull],
 ) -> Option<Vec<(Held, Extent3d)>> {
     if plan.edges.len() != gone.len()
         || !plan.fresh.is_empty()
@@ -2247,14 +2282,9 @@ fn strip_boxes(
         }
     }
     let mut ridges = BTreeMap::new();
-    for ((curve, over, [a, b]), [l, r]) in plan.edges.iter().zip(sides) {
+    for (((_, _, [a, b]), [l, r]), hull) in plan.edges.iter().zip(sides).zip(hulls) {
         let mut pair = [l?, r?];
-        // On flat nets the ridge is a net curve: the points that hold it join the hull.
-        let hull = match curve {
-            Curve::Line(_) => (Vec::new(), 0.0),
-            Curve::Nurbs(_) => curve.hull_points(over.min(), over.max())?,
-            _ => return None,
-        };
+        let hull = hull.clone()?;
         if a == b {
             return None;
         }

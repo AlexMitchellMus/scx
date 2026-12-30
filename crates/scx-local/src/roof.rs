@@ -72,7 +72,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Ended, Mm, Proofs, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, Ended, Event, Mm, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Origin, RegionId, VertexId,
     VertexRecord, flat_surface_by,
@@ -168,12 +168,15 @@ impl From<LocalError> for Halt {
     }
 }
 
+/// The reading of the front of one lump's walls ([`roof_draft`]).
+const FRONT: &str = "draft: roof";
+
 /// What the roof route has for a draft.
 pub(crate) enum Roof {
     /// The top is consumed: the roof.
     Built(Box<Done<Drafted>>),
-    /// Not this route's case, after `work`.
-    No { work: u64 },
+    /// Not this route's case.
+    No,
 }
 
 fn sub(a: P2, b: P2) -> P2 {
@@ -234,8 +237,13 @@ fn area2(pts: &[P2]) -> f64 {
 }
 
 /// Whether the ring over `pts` runs across itself: two of its sides cross, the ends of each more
-/// than `tol` off the other's line, on both sides of it.
-fn crosses_itself(pts: &[P2], tol: f64) -> bool {
+/// than `tol` off the other's line, on both sides of it. A ring that only touches itself or runs
+/// back along itself is not found.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`], asked for at each side.
+fn crosses_itself(pts: &[P2], tol: f64, stop: &Stop) -> Result<bool, LocalError> {
     let sides: Vec<[P2; 2]> = (pts.iter().copied())
         .zip(pts.iter().copied().cycle().skip(1))
         .map(|(a, b)| [a, b])
@@ -246,10 +254,14 @@ fn crosses_itself(pts: &[P2], tol: f64) -> bool {
         let [p, q] = of.map(|p| cross(along, sub(p, a)));
         (p > far && q < -far) || (p < -far && q > far)
     };
-    sides.iter().enumerate().any(|(i, &a)| {
-        let later = sides.iter().skip(i + 2);
-        later.into_iter().any(|&b| parts(a, b) && parts(b, a))
-    })
+    for (i, &a) in sides.iter().enumerate() {
+        stop.check().map_err(|_| LocalError::Stopped)?;
+        let mut later = sides.iter().skip(i + 2);
+        if later.any(|&b| parts(a, b) && parts(b, a)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl Skel {
@@ -979,7 +991,7 @@ pub(crate) fn solid_behind(body: &Brep, face: FaceId) -> Option<RegionId> {
 
 /// The drafted prism's roof (module docs), or [`Roof::No`] when the body or the draft is not one
 /// this route takes, or the ridges pass the top. Decided from the drafted planes, before
-/// anything is built.
+/// anything is built. All it reads and makes is on `budget`, and the roof's report says none of it.
 ///
 /// # Errors
 ///
@@ -990,48 +1002,21 @@ pub(crate) fn roof_draft(
     with: &[(FaceId, Surface)],
     neutral: &Plane,
     pull: UnitVec3,
-    cx: &mut Cx<'_>,
-) -> Result<Roof, LocalError> {
-    // What the nets cost, to read and to fit on, is on this one balance.
-    let mut budget = cx.budget();
-    let made = roof(body, with, neutral, pull, &mut budget, cx);
-    let spent = budget.used();
-    cx.scratch.note_charged(spent);
-    Ok(match made {
-        Ok(Roof::No { work }) => Roof::No {
-            work: work.saturating_add(spent),
-        },
-        Ok(Roof::Built(mut done)) => {
-            done.report.work = done.report.work.saturating_add(spent);
-            Roof::Built(done)
-        }
-        Err(e) => {
-            cx.scratch.note_unreported(spent);
-            return Err(e);
-        }
-    })
-}
-
-/// [`roof_draft`], the nets paid for from `budget`.
-fn roof(
-    body: &Brep,
-    with: &[(FaceId, Surface)],
-    neutral: &Plane,
-    pull: UnitVec3,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Roof, LocalError> {
+    cx.trace.event(Event::Phase(FRONT));
     let stop = cx.stop;
     let tol = body.resolution().zone().mm();
     let z = pull.as_vec();
     let nn = neutral.frame().z().as_vec();
     if (z.dot(nn).abs() - 1.0).abs() > 1e-12 {
-        return Ok(Roof::No { work: 0 });
+        return Ok(Roof::No);
     }
     let x = neutral.frame().x().as_vec();
     let x = x - z * x.dot(z);
     let Some(x) = x.normalized() else {
-        return Ok(Roof::No { work: 0 });
+        return Ok(Roof::No);
     };
     let x = x.as_vec();
     let fl = Floor {
@@ -1043,20 +1028,20 @@ fn roof(
     let drafted: BTreeMap<FaceId, Surface> = with.iter().cloned().collect();
     // The prism is the lump the drafted faces bound: any other the body has decides nothing.
     let Some(own) = drafted.keys().next().and_then(|&f| own_shell(body, f)) else {
-        return Ok(Roof::No { work: 0 });
+        return Ok(Roof::No);
     };
     if drafted.len() != with.len()
         || own.len() != with.len() + 2
         || !drafted.keys().all(|f| own.contains(f))
     {
-        return Ok(Roof::No { work: 0 });
+        return Ok(Roof::No);
     }
     // Every face one loop; the edges' faces.
     let mut edge_faces: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
     let mut others = Vec::new();
     for f in own.iter().filter_map(|&f| body.face(f)) {
         if f.loops().len() != 1 {
-            return Ok(Roof::No { work: 0 });
+            return Ok(Roof::No);
         }
         for u in f.uses() {
             edge_faces.entry(u.edge().id()).or_default().push(f.id());
@@ -1066,7 +1051,7 @@ fn roof(
         }
     }
     let (Some(&a), Some(&b)) = (others.first(), others.get(1)) else {
-        return Ok(Roof::No { work: 0 });
+        return Ok(Roof::No);
     };
     let heights = |f: scx_brep::Face<'_>| -> Vec<f64> {
         f.uses().map(|u| fl.local(u.start().point())[2]).collect()
@@ -1077,23 +1062,23 @@ fn roof(
     } else if on(&heights(b), 0.0) {
         (b, a)
     } else {
-        return Ok(Roof::No { work: 0 });
+        return Ok(Roof::No);
     };
     let top_h = heights(top);
     let Some(&big_h) = top_h.first() else {
-        return Ok(Roof::No { work: 0 });
+        return Ok(Roof::No);
     };
     if big_h <= tol || !on(&top_h, big_h) {
-        return Ok(Roof::No { work: 0 });
+        return Ok(Roof::No);
     }
     for (f, want) in [(floor, -1.0), (top, 1.0)] {
         // perf: an end's control points read once, and so are a side's below.
         let mut meter = Meter::new(budget, stop);
         let Some((_, out, _)) = f.outward_flat_by(|n| meter.pay(n))? else {
-            return Ok(Roof::No { work: 0 });
+            return Ok(Roof::No);
         };
         if (out.dot(z) - want).abs() > 1e-9 {
-            return Ok(Roof::No { work: 0 });
+            return Ok(Roof::No);
         }
     }
     // The floor polygon, counter-clockwise seen along the pull.
@@ -1107,7 +1092,7 @@ fn roof(
                 ..
             }
         ) {
-            return Ok(Roof::No { work: 0 });
+            return Ok(Roof::No);
         }
         corners.push(u.start().id());
         floor_edges.push(u.edge().id());
@@ -1126,7 +1111,7 @@ fn roof(
     }
     let poly: Vec<P2> = corners.iter().map(|&v| at2(v)).collect::<Result<_, _>>()?;
     if area2(&poly) <= 0.0 || n < 3 {
-        return Ok(Roof::No { work: 0 });
+        return Ok(Roof::No);
     }
     // Each floor edge's side, drafted plane and line; each corner's vertical edge.
     let mut sides = Vec::with_capacity(n);
@@ -1135,14 +1120,14 @@ fn roof(
         let e = *floor_edges.get(i).ok_or_else(defect)?;
         let fs = edge_faces.get(&e).ok_or_else(defect)?;
         let Some(&side) = fs.iter().find(|&&f| f != floor.id()) else {
-            return Ok(Roof::No { work: 0 });
+            return Ok(Roof::No);
         };
         let Some(to) = drafted.get(&side) else {
-            return Ok(Roof::No { work: 0 });
+            return Ok(Roof::No);
         };
         let mut meter = Meter::new(budget, stop);
         let Some((o, m)) = flat_surface_by(to, body.resolution(), |n| meter.pay(n))? else {
-            return Ok(Roof::No { work: 0 });
+            return Ok(Roof::No);
         };
         let (p0, p1) = (
             *poly.get(i).ok_or_else(defect)?,
@@ -1151,14 +1136,14 @@ fn roof(
         let t = sub(p1, p0);
         let len = fmath::hypot(t[0], t[1]);
         if len <= tol {
-            return Ok(Roof::No { work: 0 });
+            return Ok(Roof::No);
         }
         let inward = [-t[1] / len, t[0] / len];
         let (pa, pb, pc) = (m.dot(fl.x), m.dot(fl.y), m.dot(fl.z));
         let pd = m.dot(o - fl.o);
         let g = fmath::hypot(pa, pb);
         if g <= 1e-9 {
-            return Ok(Roof::No { work: 0 });
+            return Ok(Roof::No);
         }
         let sg = if pa * inward[0] + pb * inward[1] > 0.0 {
             1.0
@@ -1166,7 +1151,7 @@ fn roof(
             -1.0
         };
         if cross([pa / g, pb / g], inward).abs() > 1e-9 {
-            return Ok(Roof::No { work: 0 });
+            return Ok(Roof::No);
         }
         let ln = Ln {
             n: inward,
@@ -1174,13 +1159,13 @@ fn roof(
             s: -sg * pc / g,
         };
         if ln.s <= 0.0 || (dot(inward, p0) - ln.c).abs() > tol {
-            return Ok(Roof::No { work: 0 });
+            return Ok(Roof::No);
         }
         sides.push(side);
         lines.push(ln);
     }
     if sides.iter().collect::<BTreeSet<_>>().len() != n {
-        return Ok(Roof::No { work: 0 });
+        return Ok(Roof::No);
     }
     let floor_set: BTreeSet<EdgeId> = floor_edges.iter().copied().collect();
     let mut verticals = Vec::with_capacity(n);
@@ -1192,7 +1177,7 @@ fn roof(
             .filter(|e| !floor_set.contains(&e.id()))
             .collect();
         let [e] = up.as_slice() else {
-            return Ok(Roof::No { work: 0 });
+            return Ok(Roof::No);
         };
         verticals.push(e.id());
     }
@@ -1200,7 +1185,7 @@ fn roof(
     let top_vertices: Vec<VertexId> = top.uses().map(|u| u.start().id()).collect();
     let ends: BTreeSet<VertexId> = corners.iter().chain(&top_vertices).copied().collect();
     if top_edges.len() != n || ends.len() != 2 * n || edge_faces.len() != 3 * n {
-        return Ok(Roof::No { work: 0 });
+        return Ok(Roof::No);
     }
     // Nothing of another lump hangs on its edges and vertices: they move or go with the top.
     let shared = |v: VertexId| body.vertex(v).is_none_or(|v| v.edges().count() != 3);
@@ -1209,7 +1194,7 @@ fn roof(
         .any(|&e| body.edge(e).is_none_or(|e| e.fins().len() != 2))
         || ends.iter().any(|&v| shared(v))
     {
-        return Ok(Roof::No { work: 0 });
+        return Ok(Roof::No);
     }
     // The wavefront, run event by event.
     let mut sk = Skel {
@@ -1231,9 +1216,11 @@ fn roof(
         .fold(0.0, |m: f64, x| m.max(x.abs()));
     let reach = body.resolution().contact().mm() + rounding_of_copies(size).mm();
     let near = body.resolution().approx().mm();
-    match sk.closes(big_h, reach, near, cx.stop) {
+    let closes = sk.closes(big_h, reach, near, stop);
+    Meter::new(budget, stop).pay(sk.work)?;
+    match closes {
         Ok(true) => {}
-        Ok(false) | Err(Halt::Unread) => return Ok(Roof::No { work: sk.work }),
+        Ok(false) | Err(Halt::Unread) => return Ok(Roof::No),
         Err(Halt::Failed(e)) => return Err(e),
     }
     // Each side's ring, and the checks.
@@ -1267,7 +1254,7 @@ fn roof(
         // perf: each two sides of a ring once, those next to each other apart, paid for before.
         let pairs = (flat.len() as u64).pow(2) / 2;
         Meter::new(budget, stop).pay(pairs)?;
-        if a2 <= 0.0 || crosses_itself(&flat, tol) {
+        if a2 <= 0.0 || crosses_itself(&flat, tol, stop)? {
             return Err(refuse(top.id()));
         }
         total += a2;
@@ -1389,7 +1376,7 @@ fn roof(
                     Ok(()) => LocalDefect::Pcurves(e).into(),
                 })?;
             if fits.iter().any(|u| !u.proved || u.raise.is_some()) {
-                return Ok(Roof::No { work: sk.work });
+                return Ok(Roof::No);
             }
             loops
         };
@@ -1407,7 +1394,7 @@ fn roof(
     }
     let warning = lost_top((&sk, n, &vid), (top.id(), big_h), |q| fl.world(q));
     let (made, changes) = d.finish(cx.doc).map_err(|u| LocalDefect::Finish(u.cause))?;
-    let mut report = Report::empty(sk.work);
+    let mut report = Report::empty(0);
     report.warnings.extend(warning);
     Ok(Roof::Built(Box::new(Done::new(made, changes, report))))
 }
@@ -1573,6 +1560,35 @@ mod tests {
     }
 
     /// A square top narrower than the resolution is a point at its middle; a wider one stays.
+    /// A strict crossing is found from every start; a ring that touches itself or runs back along itself is
+    /// none, and the search asks for the stop.
+    #[test]
+    fn a_ring_across_itself_is_found_and_a_touch_is_none() {
+        let clear = Stop::new();
+        let tip = |h: f64| vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [2.0, h], [0.0, 4.0]];
+        let back = vec![[0.0, 0.0], [4.0, 0.0], [2.0, 0.0], [2.0, 3.0], [0.0, 3.0]];
+        let rings = [
+            (tip(-0.5), true),
+            (tip(0.0), false),
+            (tip(0.5), false),
+            (back, false),
+        ];
+        for (mut ring, crosses) in rings {
+            for _ in 0..ring.len() {
+                ring.rotate_left(1);
+                assert_eq!(
+                    crosses_itself(&ring, 1e-5, &clear).unwrap(),
+                    crosses,
+                    "{ring:?}"
+                );
+            }
+        }
+        let stop = Stop::new();
+        stop.set();
+        let stopped = crosses_itself(&tip(-0.5), 1e-5, &stop);
+        assert!(matches!(stopped, Err(LocalError::Stopped)));
+    }
+
     #[test]
     fn a_square_top_is_a_point_only_within_the_resolution() {
         assert_ends(&rectangle(0.99, 0.99), &[[0.0, 0.0]]);

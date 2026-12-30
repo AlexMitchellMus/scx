@@ -12,10 +12,13 @@
 use crate::common;
 
 use core::f64::consts::PI;
+use core::sync::atomic::{AtomicU32, Ordering};
 use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, plain, total_area, with_cx};
-use scx_brep::op::{Cx, Done, Ended, Mm, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
+use scx_brep::op::{
+    Cx, Done, Ended, Event, Mm, NoTrace, Proofs, Scratch, Settings, Trace, Warning, WarningKind,
+};
 use scx_brep::{Brep, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::{DraftAngle, Drafted, LocalError, LocalRefusal, ReplaceRefusal, draft_faces};
@@ -552,41 +555,42 @@ fn a_top_the_resolution_under_the_meeting_stays() {
     }
 }
 
+/// The prism `b`, 10 by 10 about `by` along x and 50 high, its top on a flat net of `n` by `n` points.
+fn with_lid(b: &Brep, n: u32, by: f64) -> Brep {
+    let top = b.faces().find(|f| {
+        f.outward_flat()
+            .is_some_and(|(o, n)| n.z > 0.5 && o.z > 1.0)
+    });
+    let top = top.unwrap().id();
+    let along = |i: u32| -5.0 + 10.0 * f64::from(i) / f64::from(n - 1);
+    let points = (0..n * n).map(|k| [along(k / n) + by, along(k % n), 50.0]);
+    let knots = || {
+        let last = f64::from(n - 1);
+        let inner = (0..n).map(f64::from);
+        let all = [0.0].into_iter().chain(inner).chain([last]).collect();
+        scx_nurbs::KnotVector::new(1, all).unwrap()
+    };
+    let points = Net::new(n as usize, n as usize, points.collect()).unwrap();
+    let net = NurbsSurface::new(knots(), knots(), points, None).unwrap();
+    let net = Surface::Nurbs(std::sync::Arc::new(net));
+    let doc = doc();
+    let mut d = b.edit();
+    let round = d.face(top).unwrap().record().loops[0].uses.iter();
+    let round: Vec<_> = round.map(|u| (u.edge, u.sense)).collect();
+    let loops = d.exact_loops(&net, &[round], &doc).unwrap();
+    d.edit_face(top, |f| {
+        f.surface = net;
+        f.loops = loops;
+    });
+    d.finish(&doc).unwrap().0
+}
+
 /// The draft pays for the points of the nets it reads before it reads them: a top written on many more
 /// points costs more work by those points, and a budget short of them ends the draft as spent.
 #[test]
 fn a_draft_to_a_point_pays_for_the_nets_it_reads() {
     let square = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
     let (b, sides) = prism(&square, 50.0);
-    let top = b.faces().find(|f| {
-        f.outward_flat()
-            .is_some_and(|(o, n)| n.z > 0.5 && o.z > 1.0)
-    });
-    let top = top.unwrap().id();
-    // the top on a flat net of n by n points
-    let net = |n: u32| {
-        let along = |i: u32| -5.0 + 10.0 * f64::from(i) / f64::from(n - 1);
-        let points = (0..n * n).map(|k| [along(k / n), along(k % n), 50.0]);
-        let knots = || {
-            let last = f64::from(n - 1);
-            let inner = (0..n).map(f64::from);
-            let all = [0.0].into_iter().chain(inner).chain([last]).collect();
-            scx_nurbs::KnotVector::new(1, all).unwrap()
-        };
-        let points = Net::new(n as usize, n as usize, points.collect()).unwrap();
-        let net = NurbsSurface::new(knots(), knots(), points, None).unwrap();
-        let net = Surface::Nurbs(std::sync::Arc::new(net));
-        let doc = doc();
-        let mut d = b.edit();
-        let round = d.face(top).unwrap().record().loops[0].uses.iter();
-        let round: Vec<_> = round.map(|u| (u.edge, u.sense)).collect();
-        let loops = d.exact_loops(&net, &[round], &doc).unwrap();
-        d.edit_face(top, |f| {
-            f.surface = net;
-            f.loops = loops;
-        });
-        d.finish(&doc).unwrap().0
-    };
     let run = |b: &Brep, budget: Option<u64>| {
         let mut settings = Settings::new();
         if let Some(units) = budget {
@@ -604,13 +608,81 @@ fn a_draft_to_a_point_pays_for_the_nets_it_reads() {
             &mut cx,
         )
     };
-    let (few, many) = (net(2), net(200));
+    let (few, many) = (with_lid(&b, 2, 0.0), with_lid(&b, 200, 0.0));
     let work = |b: &Brep| run(b, None).unwrap().report.work;
     let (less, more) = (work(&few), work(&many));
     assert!(more >= less + 200 * 200 - 2 * 2, "{less} {more}");
     let e = run(&many, Some(20_000)).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
     assert!(run(&few, Some(20_000)).is_ok());
+}
+
+/// Two blocks whose tops are written on 200 by 200 points each, all their sides drafted at once: every roof
+/// is read on what the one before it left. A budget that pays for one top does not pay for two, one a unit
+/// short of the work reported ends the draft as spent, and just that work is enough. A stop as the second roof
+/// begins ends it with no more than the first one's cost.
+#[test]
+fn the_roofs_of_two_blocks_are_on_one_budget() {
+    let lid = |by: f64| {
+        let square = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
+        let square = square.map(|[x, y]| [x + by, y]);
+        let (b, _) = prism(&square, 50.0);
+        with_lid(&b, 200, by)
+    };
+    let doc = doc();
+    let (one, other) = (lid(0.0), lid(30.0));
+    let two = scx_brep::compound(&[&one, &other], &doc).unwrap().0;
+    let run = |b: &Brep, grant: u64, stop: &Stop, trace: &dyn Trace| {
+        let upright = |f: &scx_brep::Face<'_>| {
+            let at = f.uses().map(|u| u.start().point().z);
+            at.clone().any(|z| z < 1.0) && at.clone().any(|z| z > 1.0)
+        };
+        let sides: Vec<FaceId> = b.faces().filter(upright).map(scx_brep::Face::id).collect();
+        let settings = Settings::new().with_budget(grant);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, trace);
+        let angle = DraftAngle::FromPull(20.0 * DEG);
+        let made = draft_faces(b, &sides, &floor(), UnitVec3::Z, angle, &mut cx);
+        (made, scratch.charged(), scratch.unreported())
+    };
+    let free = |b: &Brep| {
+        let (made, charged, _) = run(b, u64::MAX, &Stop::new(), &NoTrace);
+        let made = made.unwrap();
+        assert_eq!(made.report.work, charged);
+        (made.report.work, made.body.faces().len())
+    };
+    let ((single, five), (both, ten)) = (free(&one), free(&two));
+    assert_eq!((five, ten), (5, 10));
+    assert!(single > 40_000 && both > 80_000, "{single} {both}");
+    for grant in [single, both - 1] {
+        let (made, charged, told) = run(&two, grant, &Stop::new(), &NoTrace);
+        assert_eq!(made.unwrap_err().kind(), ErrorKind::Exhausted, "{grant}");
+        assert!(charged > grant && told > grant, "{grant}: {charged} {told}");
+    }
+    assert_eq!(
+        run(&two, both, &Stop::new(), &NoTrace)
+            .0
+            .unwrap()
+            .report
+            .work,
+        both
+    );
+    let stop = Stop::new();
+    let second = StopAt(&stop, AtomicU32::new(2));
+    let (made, charged, told) = run(&two, u64::MAX, &stop, &second);
+    assert_eq!(made.unwrap_err().kind(), ErrorKind::Cancelled);
+    assert_eq!((charged, told), (single, single));
+}
+
+/// Sets the stop when the front of that many lumps has begun.
+struct StopAt<'a>(&'a Stop, AtomicU32);
+
+impl Trace for StopAt<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase("draft: roof") && self.1.fetch_sub(1, Ordering::Relaxed) == 1 {
+            self.0.set();
+        }
+    }
 }
 
 /// A block with an arm, two of its walls in one plane either side of the arm, a long way out on nets: once
