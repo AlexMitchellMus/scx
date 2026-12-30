@@ -319,6 +319,7 @@ mod tilted_hole_boundary_ends;
 mod tilted_sweep_ball;
 mod torus_profiles;
 mod touch_not_joined;
+mod touching_outlines;
 mod tp_kernel_d;
 mod tube_ball;
 mod tube_caps_union;

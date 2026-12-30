@@ -10900,3 +10900,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Siblings, run: the touch of a cone's rim, a boss's foot and a leaning hole's rim is refused at every seam tried.
 - scx (PF10293): one answer for every seam where the side is drafted: a touch within the resolution, a wall from 1e-5, a cut where the walls cut each other as deep as the resolution.
 - Evidence: crates/scx-offset/tests/walls_touch_hole.rs.
+
+### `outlines-that-touch-extruded-with-no-edge-there`
+
+**An extrusion of outlines that touch part way along a side has the right volume, but its walls run on past the touch with no edge there, and solidcore's own full check does not pass it. Where a hole's corner lies on the side of another hole, the second can be left standing as material.**
+
+- Input: a plate 80 x 50 with a slot (straight sides from x = 24 to 46 at y = 16 and 24, round ends) and a circle of radius 5 about (33, 29), extruded 6; two circles of radius 6 and 5 side by side; a circle of radius 7 at the plate's side; with gaps and overlaps from 1e-12 to 1e-4 too. And a square hole (30, 10) to (40, 20) with the triangle (40, 14), (50, 8), (50, 22), its corner on the square's side.
+- Truth: the walls meet along a line, which is an edge with four faces. The square and the triangle leave 6 x (4000 - 100 - 70) = 22980.
+- solidcore (pin 6589c047a1, `solidcore_ops::sweep::extrude`, every fix on, run): 22171.168207, 22850.177089 and 23076.371760, all right, and `CheckLevel::All` not valid on any of them; valid where the circle's own start is at the touch. The square and the triangle: 23820, the triangle added instead of cut, and valid.
+- scx: the right volume in each, one edge with four walls at the touch, the full check clean. An overlap of more than the resolution is refused as a crossing.
+- Row: PF10442. Evidence: scx-make `tests/touching_outlines.rs`, scx-planar `tests/touching_loops.rs`.
