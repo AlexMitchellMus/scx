@@ -4084,10 +4084,9 @@ fn post_on(
     w: f64,
 ) -> Option<RodCavity> {
     use core::cmp::Ordering;
-    use scx_num::interval::Ivl;
     use scx_num::predicates::{cross_is_zero, dot_sign};
     let a = c.frame().z().as_vec();
-    let along = |v: scx_num::vector3d::Vec3| Point3::new(v.x, v.y, v.z);
+    let along = |v: Vec3| Point3::new(v.x, v.y, v.z);
     let walls: Vec<FaceId> = body
         .faces()
         .filter(|g| matches!(g.surface(), Surface::Cylinder(d) if one_cylinder(c, d)))
@@ -5054,7 +5053,6 @@ mod tests {
     /// A face with a point of the floor inside it is not shown to be the outside, whatever its id; what is left of the open side is.
     #[test]
     fn a_floor_level_with_a_ledge_is_not_taken_for_the_outside() {
-        use scx_num::vector3d::Vec3;
         let doc = Document::default();
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
@@ -5100,7 +5098,6 @@ mod tests {
 
     /// A block of `n` posts on a plate and the plate's shell with nothing open, 2 thick.
     fn posts(n: u32, cx: &mut Cx<'_>) -> (Brep, Brep) {
-        use scx_num::vector3d::Vec3;
         let mut block = |x: f64, y: f64, z: f64, size: [f64; 3]| {
             let at = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
             scx_make::block(&at, size.map(Length::from_mm), cx)
@@ -5233,7 +5230,6 @@ mod tests {
     #[test]
     fn a_floor_that_all_but_touches_the_underside_is_a_wall() {
         use scx_num::math::Affine;
-        use scx_num::vector3d::Vec3;
         let doc = Document::default();
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
@@ -5290,8 +5286,8 @@ mod tests {
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
         let cut = |r: f64, cx: &mut Cx<'_>| {
-            let z = scx_num::vector3d::Vec3::Z;
-            let at = Frame::new(Point3::ORIGIN, z, scx_num::vector3d::Vec3::X).unwrap();
+            let z = Vec3::Z;
+            let at = Frame::new(Point3::ORIGIN, z, Vec3::X).unwrap();
             let ball = scx_make::sphere(&at, Length::from_mm(r), cx).unwrap().body;
             let above = boxed([-9.0, -9.0, 3.0], [9.0, 9.0, 12.0], cx);
             boolean(&ball, &above, BooleanOp::Subtract, cx)
@@ -5325,7 +5321,6 @@ mod tests {
     /// shorter than a quarter of the way there, and never as more than it is; and a stretch by the touch itself runs on the line.
     #[test]
     fn a_circle_that_touches_a_line_is_told_from_it_near_the_touch() {
-        use scx_num::vector3d::Vec3;
         let z = Vec3::new(1.0, 2.0, 3.0).normalized().unwrap().as_vec();
         let x = z.cross(Vec3::X).normalized().unwrap().as_vec();
         let at = Frame::new(Point3::new(3.0, -7.0, 11.0), z, x).unwrap();
@@ -5473,14 +5468,10 @@ mod tests {
         let mut plain = PlainCx::new();
         let cx = &mut plain.cx(&doc);
         let mm = Length::from_mm;
-        let at = |o: [f64; 3], z: scx_num::vector3d::Vec3, x: scx_num::vector3d::Vec3| {
+        let at = |o: [f64; 3], z: Vec3, x: Vec3| {
             Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap()
         };
-        let (x, y, z) = (
-            scx_num::vector3d::Vec3::X,
-            scx_num::vector3d::Vec3::Y,
-            scx_num::vector3d::Vec3::Z,
-        );
+        let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
         // the ball of radius 5 between z = 1 and z = 3, its round side in three by x = -1.5 and 1.5
         let ball = scx_make::sphere(&at([0.0; 3], z, x), mm(5.0), cx).unwrap();
         let slab = scx_make::block(&at([-9.0, -9.0, 1.0], z, x), [18.0, 18.0, 2.0].map(mm), cx);
@@ -6014,12 +6005,7 @@ mod tests {
         let cx = &mut plain.cx(&doc);
         let mm = Length::from_mm;
         let ball = scx_make::sphere(&Frame::WORLD, mm(5.0), cx).unwrap().body;
-        let low = Frame::new(
-            Point3::new(-6.0, -6.0, -6.0),
-            scx_num::vector3d::Vec3::Z,
-            scx_num::vector3d::Vec3::X,
-        )
-        .unwrap();
+        let low = Frame::new(Point3::new(-6.0, -6.0, -6.0), Vec3::Z, Vec3::X).unwrap();
         let below = scx_make::block(&low, [12.0, 12.0, 6.0].map(mm), cx)
             .unwrap()
             .body;
@@ -6064,8 +6050,8 @@ mod tests {
         let mm = Length::from_mm;
         let frame = Frame::new(
             Point3::ORIGIN,
-            scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
-            scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap();
         let body = scx_make::cylinder(&frame, mm(5.0), mm(10.0), cx)
@@ -6111,19 +6097,13 @@ mod tests {
 
     /// The box from `low` to `high`.
     fn boxed(low: [f64; 3], high: [f64; 3], cx: &mut Cx<'_>) -> Brep {
-        let at = Frame::new(
-            Point3::new(low[0], low[1], low[2]),
-            scx_num::vector3d::Vec3::Z,
-            scx_num::vector3d::Vec3::X,
-        )
-        .unwrap();
+        let at = Frame::new(Point3::new(low[0], low[1], low[2]), Vec3::Z, Vec3::X).unwrap();
         let size = [0, 1, 2].map(|i| Length::from_mm(high[i] - low[i]));
         scx_make::block(&at, size, cx).unwrap().body
     }
 
     /// `body`, a block with its top at 10, with that split along each `x = a` and each `y = b`.
     fn tiled(body: &Brep, x: &[f64], y: &[f64], cx: &mut Cx<'_>) -> Brep {
-        use scx_num::vector3d::Vec3;
         let cuts = x
             .iter()
             .map(|&a| (Point3::new(a, 0.0, 0.0), Vec3::X, Vec3::Y))
@@ -6320,7 +6300,7 @@ mod tests {
         let cx = &mut plain.cx(&doc);
         let mm = Length::from_mm;
         let frame = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
-            let v = |a: [f64; 3]| scx_num::vector3d::Vec3::new(a[0], a[1], a[2]);
+            let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
             Frame::new(Point3::new(o[0], o[1], o[2]), v(z), v(x)).unwrap()
         };
         let body = scx_make::block(
