@@ -172723,8 +172723,12 @@ Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It rea
   least distance from the face to the cavity's walls, which `faces_contact` proves, no estimate by rays. Refused as before: where no pick opens, where the cavity touches the face, and where whether it does is not told. A
   budget spent on the second shell is said as that. The bound speaks of the wall behind that face only.
 - **What is a wall** for that bound: every face of the shell but those shown to lie on the body's outside (`on_outside`): what an opening left of its face may meet the pick at a corner and is no wall. An id is no
-  proof, as a cavity floor level with a ledge may be one face with it. A face not shown so counts as a wall, which can only make the bound smaller.
-  The body's faces are put together by surface once (`by_surface`), and every look is paid. Where the work ends on the way the faces left count as walls, so a bound found then is still one.
+  proof, as a cavity floor level with a ledge may be one face with it. Shown is: the two are one surface but for rounding (1e-9 mm, a ten thousandth of the resolution), the material is on the same side, a point of the face is on
+  the outside there, and no edge that bounds the outside there comes inside the face. The part of such an edge that runs on the face's own edge, or ends at its corner, is passed over only where the two are one but
+  for rounding. A floor that looks the other way, 1e-5 or less over the old underside, is so a wall. A face not shown so counts as a wall, which can only make the bound smaller.
+- **One balance**: every look at a shell once it is made (`on_balance`: what is still there of the picks, the pieces of a face, the end of a wall, the walls and the distance to them, the thin lips beside an opening) is paid
+  from what the shell's own work leaves of the grant, and told in the report. Where it runs out the answer is `Exhausted`, also with a bound in hand. A search that ends for its own limits is another matter: its
+  bound stands, and where it can't tell, the warning says so. No shell is given that tells more work than its grant.
 - **A barrel** moved in by 12 with its floor picked is the closed shell now, whose cavity wall keeps a piece past the axis (`InternalPole`, row PF12326).
 - **The end of a wall** (`ends_a_wall`; Brett, D126, row PF7214): a curved pick that runs on smoothly from a closed face of another surface, whose own wall is there in the cavity, is that wall's end. The rest of
   a dome cut off flat, picked with the flat, stays as it was: the rod's wall runs up to the outside. A closed round smaller than the wall has no wall there, and a flat pick is never such an end: a ledge

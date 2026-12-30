@@ -5,10 +5,11 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -261,11 +262,8 @@ fn a_covered_ledge_smooth_with_a_closed_face_keeps_a_whole_wall() {
     covers(&b, &ledge, &ledge, 5., 3900. - off);
 }
 
-/// A rod of radius 5 with a ball end cut off flat at 3.1 over the ball's middle, the flat and what is left of the ball asked open
-/// at a wall of 2. The rod's wall runs up to the outside (`capsule_wall.rs`; Brett, D126, D202), so the ring stays closed, and it is said how thick the wall
-/// behind it is at least. By hand: from the ring's rim to the cavity's, level with it at the flat.
-#[test]
-fn the_ring_of_a_cut_ball_end_says_how_thick_its_wall_is_at_least() {
+/// A rod of radius 5 along z with a ball end round (0, 0, 10), cut off flat at 13.1, and its flat and what is left of the ball.
+fn cut_ball_end() -> (Brep, Vec<FaceId>) {
     let ball = run(Proofs::Prove, |cx| {
         let at = Frame::new(Point3::new(0., 0., 10.), Vec3::Z, Vec3::X).unwrap();
         scx_make::sphere(&at, Length::from_mm(5.), cx).unwrap().body
@@ -280,6 +278,15 @@ fn the_ring_of_a_cut_ball_end_says_how_thick_its_wall_is_at_least() {
     });
     let high = |f: &scx_brep::Face<'_>| f.bounding_box().unwrap().max().z > 13.;
     let open: Vec<FaceId> = (b.faces().filter(high)).map(scx_brep::Face::id).collect();
+    (b, open)
+}
+
+/// A rod of radius 5 with a ball end cut off flat at 3.1 over the ball's middle, the flat and what is left of the ball asked open
+/// at a wall of 2. The rod's wall runs up to the outside (`capsule_wall.rs`; Brett, D126, D202), so the ring stays closed, and it is said how thick the wall
+/// behind it is at least. By hand: from the ring's rim to the cavity's, level with it at the flat.
+#[test]
+fn the_ring_of_a_cut_ball_end_says_how_thick_its_wall_is_at_least() {
+    let (b, open) = cut_ball_end();
     let made = run(Proofs::Prove, |cx| {
         shell(&b, &open, Length::from_mm(-2.), Join::Extend, cx).unwrap()
     });
@@ -306,6 +313,55 @@ fn the_ring_of_a_cut_ball_end_says_how_thick_its_wall_is_at_least() {
             "{least} for {want}"
         );
     }
+}
+
+/// `b` walled 2 inward with `open` open, on just the work it takes and on less: the very shell within its grant, or the budget is spent, and
+/// never a shell that tells more than it was given, also where a bound was reached by then. The same for a caller with
+/// a balance of its own, which has it all taken from there.
+pub(crate) fn only_paid_in_full(b: &Brep, open: &[FaceId]) {
+    let doc = Document::default();
+    let walled = |cx: &mut Cx<'_>| shell(b, open, Length::from_mm(-2.), Join::Extend, cx);
+    let alone = |limit: u64| {
+        let mut p = PlainCx::with_budget(limit);
+        let made = walled(&mut p.cx(&doc));
+        (made, p.cx(&doc).scratch.overruns())
+    };
+    let metered = |limit: u64| {
+        let (mut p, mut budget) = (PlainCx::new(), Budget::new(limit));
+        let made = p.cx(&doc).metered(&mut budget, walled);
+        (made, p.cx(&doc).scratch.overruns(), budget.used())
+    };
+    let full = alone(u64::MAX).0.unwrap();
+    let whole = full.report.work;
+    let (made, overruns) = alone(whole);
+    let made = made.unwrap();
+    assert_eq!((made.report.work, overruns), (whole, 0));
+    assert_eq!(made.report.warnings, full.report.warnings);
+    let (made, overruns, used) = metered(whole);
+    assert_eq!(made.unwrap().report.warnings, full.report.warnings);
+    assert_eq!((overruns, used), (0, whole));
+    let less = [1, 2, 10, 74, 250].into_iter();
+    let less = less.chain((1..=8).map(|k| whole * k / 8));
+    for less in less.filter(|&l| l <= whole) {
+        let limit = whole - less;
+        for (made, overruns) in [alone(limit), {
+            let (made, overruns, _) = metered(limit);
+            (made, overruns)
+        }] {
+            let Err(e) = made else {
+                panic!("{limit} of {whole}: {:?}", made.map(|d| d.report));
+            };
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {whole}: {e:?}");
+            assert!(overruns > 0, "{limit} of {whole}");
+        }
+    }
+}
+
+/// The ring of a cut ball end.
+#[test]
+fn a_ring_s_thin_wall_is_said_only_where_the_look_is_paid_in_full() {
+    let (b, open) = cut_ball_end();
+    only_paid_in_full(&b, &open);
 }
 
 /// Where the shell with a whole wall behind a covered pick can't be built, the thin one is given only with a wall proved there. A

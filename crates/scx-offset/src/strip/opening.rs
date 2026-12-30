@@ -25,11 +25,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Mm, StepBudget, Warning, WarningKind};
+use scx_brep::op::{Mm, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, Entity, FaceId};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal};
-use scx_num::budget::Stop;
-use scx_num::error::ErrorKind;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::sin;
 use scx_num::interval::Ivl;
 use scx_num::predicates::orient3d;
@@ -37,6 +36,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{TANGENT_ANGLE, neighbour, one_sided, rails};
+use crate::between::read as pay;
 use crate::error::OffsetError;
 use crate::extinct::{Halfspace, plane_of};
 
@@ -169,36 +169,39 @@ fn clear_of(body: &Brep, strip: FaceId, closes: &Closes, struck: FaceId) -> bool
 /// names no lip. The shell of such a lip is refused then.
 ///
 /// The strip's edges and the third plane may part by a zone over their length ([`Lines`]). The figures are
-/// those of the end where the wall is thinnest. Where the work runs out before the lip is found in
-/// `made`, the plan speaks for it ([`Read::strip`]), and the thickness is left open.
+/// those of the end where the wall is thinnest. Where no search tells whether the lip is in
+/// `made`, the plan speaks for it ([`Read::strip`]), and the thickness is left open. That is for a search that can't
+/// tell: one that `budget` ends is no answer, and every look at a face is paid out of it.
 ///
 /// # Errors
 ///
-/// [`OffsetError::Stopped`], asked at every face.
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`], asked at every face.
 pub(crate) fn thin_lips(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
     d: f64,
     made: &Brep,
-    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<Warning>, OffsetError> {
     let mut said = Vec::new();
     if opened.is_empty() {
         return Ok(said);
     }
+    pay(budget, body.faces().len(), stop)?;
     let read = Read::new(body, opened, d);
-    // one list and one budget for all the lips of the shell
+    // one list for all the lips of the shell
     let mut on = Flats {
         faces: None,
-        budget: cx.budget(),
+        budget,
     };
     // perf: one more pass over the faces of an open shell; the closest points only at a thin lip, one
     // of the shell made (three where its cavity does not come to the first) and one or two of the wall; up to eight more
     // for each flat of the shell in the open plane there
     for &p in &read.moved {
-        cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+        pay(on.budget, 1, stop)?;
         for section in read.sections(p) {
-            if let Some((thinnest, largest)) = read.thin(p, &section, made, &mut on, cx.stop)? {
+            if let Some((thinnest, largest)) = read.thin(p, &section, made, &mut on, stop)? {
                 said.push(Warning {
                     entity: Entity::Face(p),
                     kind: WarningKind::ThinBesideOpening {
@@ -384,11 +387,11 @@ struct Section {
     lines: Lines,
 }
 
-/// The flat faces of a shell with their planes, listed once asked for, and the work left for every
-/// closest point.
-struct Flats {
+/// The flat faces of a shell with their planes, listed once asked for, and the shell's balance, which every look
+/// is paid from.
+struct Flats<'b> {
     faces: Option<Vec<(FaceId, Halfspace)>>,
-    budget: StepBudget,
+    budget: &'b mut Budget,
 }
 
 /// The open plane carried down from the lip.
@@ -442,7 +445,7 @@ impl<'a> Read<'a> {
         p: FaceId,
         section: &Section,
         made: &Brep,
-        on: &mut Flats,
+        on: &mut Flats<'_>,
         stop: &Stop,
     ) -> Result<Option<(Option<f64>, f64)>, OffsetError> {
         let lines = &section.lines;
@@ -467,11 +470,11 @@ impl<'a> Read<'a> {
         if slope <= self.tol {
             return Ok(None);
         }
-        let Some(range) = self
-            .body
-            .face(section.wall)
-            .and_then(|f| scx_bodyq::face_range_along(f, along).ok())
-        else {
+        let Some(wall) = self.body.face(section.wall) else {
+            return Ok(None);
+        };
+        pay(on.budget, wall.uses().count(), stop)?;
+        let Ok(range) = scx_bodyq::face_range_along(wall, along) else {
             return Ok(None);
         };
         let figures = |t: f64| {
@@ -514,6 +517,9 @@ impl<'a> Read<'a> {
             return Ok(None);
         };
         let largest = all.iter().map(|x| x.largest).fold(f64::INFINITY, f64::min);
+        if on.faces.is_none() {
+            pay(on.budget, made.faces().len(), stop)?;
+        }
         let flats = on.faces.get_or_insert_with(|| {
             let flat = |f: scx_brep::Face<'_>| Some((f.id(), plane_of(made, f.id())?));
             made.faces().filter_map(flat).collect()
@@ -521,6 +527,7 @@ impl<'a> Read<'a> {
         // the middle first: an end may lie in the material of a wall across the strip
         let mut kept = Some(false);
         for x in &all {
+            pay(on.budget, flats.len(), stop)?;
             // no other flat along the strip comes that near; one across it does at an end of the strip,
             // whether the lip was kept or not
             let by: Vec<FaceId> = flats
@@ -534,7 +541,7 @@ impl<'a> Read<'a> {
             if by.is_empty() {
                 continue;
             }
-            match self.reaches(made, &by, x.low, &mut on.budget, stop)? {
+            match self.reaches(made, &by, x.low, on.budget, stop)? {
                 Some(true) => {
                     kept = Some(true);
                     break;
@@ -559,8 +566,7 @@ impl<'a> Read<'a> {
         // the thin end, or the middle, no more than a zone thicker, where that end is past the face
         let mut over = false;
         for x in [Some(least), all.first()].into_iter().flatten() {
-            over = self.reaches(self.body, &[section.wall], x.foot, &mut on.budget, stop)?
-                == Some(true);
+            over = self.reaches(self.body, &[section.wall], x.foot, on.budget, stop)? == Some(true);
             if over {
                 break;
             }
@@ -581,7 +587,7 @@ impl<'a> Read<'a> {
         range: Ivl,
         largest: f64,
         made: &Brep,
-        on: &mut Flats,
+        on: &mut Flats<'_>,
         stop: &Stop,
     ) -> Result<Option<(Option<f64>, f64)>, OffsetError> {
         let lines = &section.lines;
@@ -597,6 +603,7 @@ impl<'a> Read<'a> {
                 && h.outward.dot(rail - h.origin).abs() <= self.tol
                 && h.outward.dot(rail + down.way * down.reach - h.origin).abs() <= self.tol
         };
+        pay(on.budget, on.faces.as_ref().map_or(0, Vec::len), stop)?;
         let ends_there: Vec<FaceId> = (on.faces.iter().flatten())
             .filter(|(_, h)| in_open(h))
             .map(|&(f, _)| f)
@@ -604,6 +611,7 @@ impl<'a> Read<'a> {
         if ends_there.is_empty() {
             return Ok(None);
         }
+        pay(on.budget, self.body.faces().len(), stop)?;
         let own: Vec<FaceId> = (self.body.faces())
             .map(scx_brep::Face::id)
             .filter(|&f| plane_of(self.body, f).is_some_and(|h| in_open(&h)))
@@ -612,8 +620,12 @@ impl<'a> Read<'a> {
         let origin = |way: Vec3| (rail - Point3::ORIGIN).dot(way);
         let mid = f64::midpoint(first, last);
         for f in ends_there {
+            let Some(flat) = made.face(f) else {
+                continue;
+            };
+            pay(on.budget, 2 * flat.uses().count(), stop)?;
             let over = |way: Vec3| {
-                let r = scx_bodyq::face_range_along(made.face(f)?, way).ok()?;
+                let r = scx_bodyq::face_range_along(flat, way).ok()?;
                 Some([r.lo - origin(way), r.hi - origin(way)])
             };
             let (Some(deep), Some(long)) = (over(down.way), over(lines.along)) else {
@@ -629,25 +641,19 @@ impl<'a> Read<'a> {
                 f64::midpoint(long[0], long[1]),
                 f64::midpoint(deep[0], deep[1]),
             );
-            let near = match scx_bodyq::closest_to_point(
-                made,
-                &[f],
-                &[],
-                at(t, s),
-                &mut on.budget,
-                stop,
-            ) {
-                Ok(Some(near)) => near.point,
-                Err(e) if e.kind() == ErrorKind::Cancelled => return Err(OffsetError::Stopped),
-                _ => continue,
+            let near = scx_bodyq::closest_to_point(made, &[f], &[], at(t, s), on.budget, stop);
+            pay(on.budget, 0, stop)?;
+            let Ok(Some(near)) = near else {
+                continue;
             };
+            let near = near.point;
             let [t, s] = [lines.along, down.way].map(|way| way.dot(near - rail));
             if s <= self.tol
                 || s > down.reach
                 || t < first - mid
                 || t > last - mid
                 || !own.is_empty()
-                    && self.reaches(self.body, &own, near, &mut on.budget, stop)? != Some(false)
+                    && self.reaches(self.body, &own, near, on.budget, stop)? != Some(false)
             {
                 continue;
             }
@@ -667,8 +673,8 @@ impl<'a> Read<'a> {
                     continue;
                 }
                 let foot = at(t, s) + n1.outward * thick(s);
-                if self.reaches(made, &[f], at(t, s), &mut on.budget, stop)? == Some(true)
-                    && self.reaches(self.body, &[section.wall], foot, &mut on.budget, stop)?
+                if self.reaches(made, &[f], at(t, s), on.budget, stop)? == Some(true)
+                    && self.reaches(self.body, &[section.wall], foot, on.budget, stop)?
                         == Some(true)
                 {
                     least = Some(thick(s));
@@ -681,20 +687,18 @@ impl<'a> Read<'a> {
         Ok(None)
     }
 
-    /// Whether `p` lies on one of `faces`, to the zone; `None` where that is not told.
+    /// Whether `p` lies on one of `faces`, to the zone; `None` where that is not told. A spent `budget` is an error.
     fn reaches(
         &self,
         body: &Brep,
         faces: &[FaceId],
         p: Point3,
-        budget: &mut StepBudget,
+        budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<bool>, OffsetError> {
-        match scx_bodyq::closest_to_point(body, faces, &[], p, budget, stop) {
-            Ok(near) => Ok(near.map(|n| n.distance.mm() <= self.tol)),
-            Err(e) if e.kind() == ErrorKind::Cancelled => Err(OffsetError::Stopped),
-            Err(_) => Ok(None),
-        }
+        let near = scx_bodyq::closest_to_point(body, faces, &[], p, budget, stop);
+        pay(budget, 0, stop)?;
+        Ok(near.ok().flatten().map(|n| n.distance.mm() <= self.tol))
     }
 
     /// The four edges round face `f` of one loop, in order.
@@ -1019,7 +1023,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use scx_brep::Document;
-    use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
+    use scx_brep::op::PlainCx;
     use scx_local::{LocalDefect, NoClosure};
     use scx_num::frame::Frame;
     use scx_num::vector2d::Point2;
@@ -1230,10 +1234,10 @@ mod tests {
         assert!((steep - 3.997_002_098_645).abs() < 1e-10, "{steep}");
     }
 
-    /// Where the work runs out before the lip is looked for, the plan speaks for it: a lip that stands is
-    /// said with its thickness open, and one that was left out is not said.
+    /// A lip that stands is said with its thickness, one that was left out is not said, and both only by a look that was paid
+    /// for in full: with one unit less, or none, there is no answer.
     #[test]
-    fn a_lip_is_said_where_the_work_runs_out() {
+    fn a_lip_is_said_only_by_a_look_paid_in_full() {
         for (s, stands) in [(0.05, true), (0.2, false)] {
             let doc = Document::default();
             let mut plain = PlainCx::new();
@@ -1277,29 +1281,28 @@ mod tests {
             .unwrap()
             .body;
             let opened = BTreeSet::from([open]);
-            let (mut scratch, stop) = (Scratch::new(), Stop::new());
-            for (settings, told) in [
-                (Settings::new(), Some(0.25 - 0.4 * s)),
-                (Settings::new().with_budget(0), None),
-            ] {
-                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                let said = thin_lips(&body, &opened, 0.4, &made, &mut cx).unwrap();
-                assert_eq!(said.len(), usize::from(stands), "{s} {told:?}: {said:?}");
-                for w in said {
-                    let WarningKind::ThinBesideOpening { thinnest, largest } = w.kind else {
-                        panic!("{w:?}");
-                    };
-                    assert_eq!(w.entity, Entity::Face(lip));
-                    assert!(
-                        (largest.mm() - 0.25 / (1.0 + s)).abs() < 1e-9,
-                        "{largest:?}"
-                    );
-                    match (thinnest, told) {
-                        (Some(a), Some(b)) => assert!((a.mm() - b).abs() < 1e-9, "{a:?}"),
-                        (None, None) => {}
-                        other => panic!("{other:?}"),
-                    }
-                }
+            let look = |limit: u64| {
+                let budget = &mut Budget::new(limit);
+                let said = thin_lips(&body, &opened, 0.4, &made, budget, &Stop::new());
+                (said, budget.used())
+            };
+            let (_, whole) = look(u64::MAX);
+            let (said, used) = look(whole);
+            assert_eq!(used, whole);
+            let said = said.unwrap();
+            assert_eq!(said.len(), usize::from(stands), "{s}: {said:?}");
+            for w in said {
+                let WarningKind::ThinBesideOpening { thinnest, largest } = w.kind else {
+                    panic!("{w:?}");
+                };
+                assert_eq!(w.entity, Entity::Face(lip));
+                let [thinnest, largest] = [thinnest.unwrap(), largest].map(Mm::mm);
+                assert!((largest - 0.25 / (1.0 + s)).abs() < 1e-9, "{largest}");
+                assert!((thinnest - (0.25 - 0.4 * s)).abs() < 1e-9, "{thinnest}");
+            }
+            for limit in 0..whole {
+                let (said, _) = look(limit);
+                assert!(matches!(said, Err(OffsetError::Exhausted)), "{s} {limit}");
             }
         }
     }

@@ -1764,6 +1764,16 @@ fn overlapping_bars_say_how_thick_the_wall_is_behind_a_segment_at_least() {
     }
 }
 
+/// The same bars on just the work they take, and on less, down to one unit: at both angles the search for the wall behind the second segment
+/// has a bound in hand before it ends.
+#[test]
+fn overlapping_bars_say_how_thick_the_wall_is_only_where_the_look_is_paid_in_full() {
+    for deg in [17.0, 17.25] {
+        let (body, far, _) = with_cx(|cx| overlapping_bars(deg, [0.0; 2], [80.0; 2], 2.0, cx));
+        crate::shell_covered_pick::only_paid_in_full(&body, &far);
+    }
+}
+
 /// A shell only the last route builds, with less and less work allowed: it is built, or it says that
 /// its budget is spent, and never that the shape is refused.
 #[test]
@@ -1775,13 +1785,15 @@ fn overlapping_bars_out_of_budget_say_so() {
     let mut p = PlainCx::new();
     let whole = shell(&body, &far, mm(-2.0), Join::Extend, &mut p.cx(&doc())).unwrap();
     let whole = whole.report.work;
-    let near = [0, 1, 10, 100, 1000, 3000, 6000, 9000, 11_000].map(|less| whole - less);
+    let near = [0, 1, 10, 100, 250, 1000, 3000, 6000, 9000, 11_000].map(|less| whole - less);
     for limit in (0..28).map(|power| 1_u64 << power).chain(near) {
         let mut p = PlainCx::with_budget(limit);
         match shell(&body, &far, mm(-2.0), Join::Extend, &mut p.cx(&doc())) {
             Ok(done) => {
                 let got = vol(&done.body);
                 assert!((got - want).abs() < 1e-8 * want, "{limit}: {got} vs {want}");
+                assert!(limit >= whole && done.report.work <= limit, "{limit}");
+                assert_eq!(p.cx(&doc()).scratch.overruns(), 0, "{limit}");
                 built += 1;
             }
             Err(e) => {
