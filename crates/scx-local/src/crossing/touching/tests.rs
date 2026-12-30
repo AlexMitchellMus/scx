@@ -63,8 +63,15 @@ fn drafted(b: &Brep, after: usize, limit: u64) -> (Result<Brep, LocalError>, [u6
     paid::with(&stop, after, || {
         let cx = &mut own.cx_stopping(&doc, &stop);
         let up = Vec3::Z.normalized().unwrap();
-        crate::draft::draft_faces(b, &[side], &Plane::new(Frame::WORLD), up, atan(0.5), cx)
-            .map(|d| d.body)
+        crate::draft::draft_faces(
+            b,
+            &[side],
+            &Plane::new(Frame::WORLD),
+            up,
+            crate::DraftAngle::FromPull(atan(0.5)),
+            cx,
+        )
+        .map(|d| d.body)
     })
 }
 

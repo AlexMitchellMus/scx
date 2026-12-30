@@ -77,9 +77,16 @@ type Built = Result<Brep, String>;
 fn drafted(b: &Brep) -> Built {
     let floor = Plane::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap());
     with_cx(|cx| {
-        scx_offset::draft_faces(b, &[side(b)], &floor, UnitVec3::Z, atan(LEAN), cx)
-            .map(|d| d.body)
-            .map_err(|e| e.to_string())
+        scx_offset::draft_faces(
+            b,
+            &[side(b)],
+            &floor,
+            UnitVec3::Z,
+            scx_local::DraftAngle::FromPull(atan(LEAN)),
+            cx,
+        )
+        .map(|d| d.body)
+        .map_err(|e| e.to_string())
     })
 }
 
