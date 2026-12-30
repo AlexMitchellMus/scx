@@ -807,6 +807,34 @@ fn neighbours_of(body: &Brep, group: &[FaceId]) -> Vec<FaceId> {
     out
 }
 
+/// Whether `face` meets one of the faces `on` across its border. Each loop and each face met there is paid
+/// for before it is looked at, and the first of them met ends it.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn borders_on(
+    body: &Brep,
+    face: FaceId,
+    on: &BTreeSet<FaceId>,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(face) = body.face(face) else {
+        return Ok(false);
+    };
+    for l in face.loops() {
+        m.pay(1, cx)?;
+        for fin in l.uses().flat_map(|u| u.edge().uses()) {
+            m.pay(1, cx)?;
+            if on.contains(&fin.face().id()) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// The floor and the faces of its surface joined to it across edges (the pin's
 /// `floor_faces`): one floor to the opening.
 fn floor_faces(body: &Brep, floor: FaceId, tol: f64, size: f64) -> Vec<FaceId> {
@@ -972,6 +1000,7 @@ fn plan_at(
     tol: f64,
     near: f64,
     size: f64,
+    m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Step<PastOpening> {
     let [s0, s1] = faces_of(body, e)[..] else {
@@ -1051,13 +1080,15 @@ fn plan_at(
         };
         let (mut floor_lo, mut floor_hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for &f in &floors {
-            let Some([lo, hi]) = face_levels(body, f, end, d, cx)? else {
+            let levels = m.run(cx, |cx| face_levels(body, f, end, d, cx), |_| 0)??;
+            let Some([lo, hi]) = levels else {
                 return Ok(None);
             };
             floor_lo = floor_lo.min(lo);
             floor_hi = floor_hi.max(hi);
         }
-        let Some([_, wall_hi]) = face_levels(body, wall, end, d, cx)? else {
+        let levels = m.run(cx, |cx| face_levels(body, wall, end, d, cx), |_| 0)??;
+        let Some([_, wall_hi]) = levels else {
             return Ok(None);
         };
         // the end stands above the floor
@@ -1096,6 +1127,10 @@ fn plan_at(
         // middle, seen along the direction, lies on the outline, and neither the floor, a
         // wall, nor on the surface of one of the round's two faces
         let walls = neighbours_of(body, &floors);
+        m.pay(walls.len() as u64, cx)?;
+        let flat_walls: BTreeSet<FaceId> = (walls.iter().copied())
+            .filter(|g| matches!(Quadric::of(body, *g), Some(Quadric::Plane { .. })))
+            .collect();
         let own: Vec<Quadric> = [s0, s1]
             .into_iter()
             .filter_map(|f| Quadric::of(body, f))
@@ -1144,11 +1179,7 @@ fn plan_at(
                     // the round, however little the hole nicks the face (#38102)
                     let ceiling = crate::cliff::outward_at(body, h, mid)
                         .is_some_and(|out| out.dot(d) < -SQUARE);
-                    let flat = ceiling
-                        && neighbours_of(body, &[h]).iter().any(|g| {
-                            walls.contains(g)
-                                && matches!(Quadric::of(body, *g), Some(Quadric::Plane { .. }))
-                        });
+                    let flat = ceiling && borders_on(body, h, &flat_walls, m, cx)?;
                     match (ceiling, flat) {
                         (true, true) => stands.push(sp.turned_over()),
                         (true, false) => lids.push(sp.turned_over()),
@@ -1265,27 +1296,26 @@ fn profile_box(profile: &Region) -> Option<[[f64; 2]; 2]> {
 
 /// Where a concave round of `radius` along the chain `edges` ends on an opening's wall and
 /// is carried on across the opening, one plan per such end (the pin's `plan`); `None` where
-/// no end does, or the chain is not a run of concave edges.
+/// no end does, or the chain is not a run of concave edges. All it reads is on `m`, the balance the
+/// columns go on with.
 #[allow(clippy::type_complexity)]
 fn plan(
     body: &Brep,
     edges: &[EdgeId],
     radius: f64,
+    m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Step<(Vec<VertexId>, Vec<PastOpening>)> {
-    let mut budget = cx.budget();
     let mut seen_at: Vec<(VertexId, usize, EdgeId)> = Vec::new();
     for &e in edges {
-        match character(body, e, radius, &mut budget, cx.stop) {
+        let before = m.budget.used();
+        let read = character(body, e, radius, &mut m.budget, cx.stop);
+        cx.scratch
+            .note_charged(m.budget.used().saturating_sub(before));
+        match read {
             Ok(Character::Sharp(Bend::Concave)) => {}
-            Err(cause) if stops(cause.kind()) => {
-                cx.scratch.note_charged(budget.used());
-                return Err(InsertError::Plan(cause));
-            }
-            Ok(_) | Err(_) => {
-                cx.scratch.note_charged(budget.used());
-                return Ok(None);
-            }
+            Err(cause) if stops(cause.kind()) => return Err(InsertError::Plan(cause)),
+            Ok(_) | Err(_) => return Ok(None),
         }
         let Some(edge) = body.edge(e) else {
             return Ok(None);
@@ -1297,7 +1327,6 @@ fn plan(
             }
         }
     }
-    cx.scratch.note_charged(budget.used());
     let (mut at, mut plans) = (Vec::new(), Vec::new());
     for (v, n, e) in seen_at {
         if n != 1 {
@@ -1313,7 +1342,7 @@ fn plan(
         let size = ext.min().distance(ext.max()) + radius;
         let near = lone_piece::allowance(body, end, size, cx);
         let tol = (size * SQUARE).max(1e-9);
-        if let Some(p) = plan_at(body, e, v, radius, tol, near, size, cx)? {
+        if let Some(p) = plan_at(body, e, v, radius, tol, near, size, m, cx)? {
             at.push(v);
             plans.push(p);
         }
@@ -2759,7 +2788,8 @@ pub(crate) fn cusps_healed(body: &Brep, whole: bool, cx: &mut Cx<'_>) -> Result<
 /// wall, built as the module says (the pin's `round_past_opening`). `None`, the refusal
 /// standing, where no end is planned, a step gives nothing, the edges are not found again on
 /// the filled part, or the round there is refused. So it is where an opening of `high`, which the
-/// blend is higher than, is not among those planned: the round would end on its walls.
+/// blend is higher than, is not among those planned: the round would end on its walls. `spent` is what
+/// the call has spent before; the plan, the columns and the blend go on with that one balance.
 ///
 /// # Errors
 ///
@@ -2769,9 +2799,11 @@ pub(crate) fn round_past_opening(
     asks: &[BlendAsk],
     opts: &BlendOptions,
     high: &[slot::High],
+    spent: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
     let mark = cx.scratch.owed_mark();
+    let mut meter = Meter::new(cx, spent, false, None)?;
     let Some(radius) = one_radius(asks, opts) else {
         return Ok(None);
     };
@@ -2779,14 +2811,15 @@ pub(crate) fn round_past_opening(
     if picked.is_empty() {
         return Ok(None);
     }
-    let Some((at, plans)) = plan(body, &picked, radius, cx)? else {
+    let Some((at, plans)) = plan(body, &picked, radius, &mut meter, cx)? else {
         return Ok(None);
     };
     // by the ends, as two openings may have their walls on the same faces
-    if !high.iter().all(|h| at.iter().any(|v| h.ends.contains(v))) {
+    meter.pay((at.len() + high.len()) as u64, cx)?;
+    let at: BTreeSet<VertexId> = at.into_iter().collect();
+    if !high.iter().all(|h| h.ends.iter().any(|v| at.contains(v))) {
         return Ok(None);
     }
-    let mut meter = Meter::new(cx, 0, false, None)?;
     let Columns::Made(columns) = columns(body, &plans, false, &mut meter, cx)? else {
         return Ok(None);
     };
@@ -2794,7 +2827,7 @@ pub(crate) fn round_past_opening(
     // (row PF9243)
     let boxes: Vec<_> = columns.iter().map(|c| c.col.bounding_box()).collect();
     let set_aside = crate::set_aside::around(body, &picked, &boxes, true, cx, |part, cx| {
-        round_past_opening(part, asks, opts, high, cx)
+        round_past_opening(part, asks, opts, high, meter.used(), cx)
     })?;
     if let Some(made) = set_aside {
         return Ok(made);
@@ -4244,13 +4277,14 @@ pub(crate) mod tests {
                     .unwrap()
             };
             let (left, right) = (piece(&body, 12.5), piece(&body, 47.5));
+            let mut m = Meter::new(cx, 0, false, None).unwrap();
             assert!(
-                plan(&square, &[piece(&square, 12.5)], 2.0, cx)
+                plan(&square, &[piece(&square, 12.5)], 2.0, &mut m, cx)
                     .unwrap()
                     .is_none()
             );
             for (picked, other) in [(left, right), (right, left)] {
-                let (_, plans) = plan(&body, &[picked], 2.0, cx).unwrap().unwrap();
+                let (_, plans) = plan(&body, &[picked], 2.0, &mut m, cx).unwrap().unwrap();
                 assert_eq!(plans.len(), 1);
                 let ends = |e: EdgeId| body.edge(e).unwrap().ends();
                 assert!(
@@ -4695,6 +4729,67 @@ pub(crate) mod tests {
                 false
             }
         }
+    }
+
+    /// A lid with many holes: each of its loops and each face met across them is paid for before it is
+    /// looked at. The first one looked for ends the walk, one unit too few exhausts it, and a stop during
+    /// it is heard at once.
+    #[test]
+    fn what_a_lid_borders_on_is_paid_for_as_it_is_read() {
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let mm = Length::from_mm;
+        let mut prices = Vec::new();
+        for n in [3_u32, 24] {
+            let (doc, stop) = (Document::default(), Stop::new());
+            let settings = Settings::new();
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let f = Frame::new(Point3::ORIGIN, z, x).unwrap();
+            let long = 4.0 * f64::from(n) + 4.0;
+            let mut body = scx_make::block(&f, [mm(long), mm(4.0), mm(2.0)], &mut cx)
+                .unwrap()
+                .body;
+            for i in 1..=n {
+                let f = Frame::new(Point3::new(4.0 * f64::from(i), 2.0, -1.0), z, x).unwrap();
+                let hole = scx_make::cylinder(&f, mm(1.0), mm(4.0), &mut cx)
+                    .unwrap()
+                    .body;
+                body = boolean(&body, &hole, BooleanOp::Subtract, &mut cx)
+                    .unwrap()
+                    .body;
+            }
+            let lid = (body.faces().max_by_key(|f| f.loops().len())).unwrap();
+            let loops = lid.loops().len() as u64;
+            assert_eq!(loops, u64::from(n) + 1);
+            let fins: u64 = (lid.uses().map(|u| u.edge().uses().len() as u64)).sum();
+            let (lid, none) = (lid.id(), BTreeSet::new());
+            // the answer and what it took, on a grant
+            let asked = |on: &BTreeSet<FaceId>, grant: u64| {
+                let settings = Settings::new().with_budget(grant);
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let mut m = Meter::new(&cx, 0, false, None).unwrap();
+                let found = borders_on(&body, lid, on, &mut m, &mut cx);
+                (found, m.used())
+            };
+            let whole = loops + fins;
+            assert!(matches!(asked(&none, whole), (Ok(false), w) if w == whole));
+            assert!(matches!(
+                asked(&none, whole - 1).0,
+                Err(InsertError::Exhausted(_))
+            ));
+            let first = BTreeSet::from([neighbours_of(&body, &[lid])[0]]);
+            assert!(matches!(asked(&first, 4), (Ok(true), w) if w < 4));
+            let half = fail_after(&stop, ("pay", (whole / 2) as usize));
+            let (stopped, paid) = asked(&none, whole);
+            assert!(!half.waits());
+            assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
+            assert!(paid <= whole / 2, "{paid} of {whole}");
+            prices.push(whole);
+        }
+        // three units a hole, its loop and the two faces at its rim
+        assert_eq!(prices[1] - prices[0], 3 * 21, "{prices:?}");
     }
 
     /// Two calls that count and fail the same kind of step at once each see their own, whichever comes

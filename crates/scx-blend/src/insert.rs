@@ -8593,9 +8593,10 @@ fn blend_ends_read(
         Err(refused) if !high.is_empty() => {
             // what the refused blend noted is not said of a body another route makes
             drop(cx.scratch.take_owed(mark));
+            let spent = cx.scratch.charged().saturating_sub(charged);
             if crate::past_opening::answers(&refused)
                 && let Some(made) =
-                    crate::past_opening::round_past_opening(body, asks, opts, high, cx)?
+                    crate::past_opening::round_past_opening(body, asks, opts, high, spent, cx)?
             {
                 return Ok(made);
             }
@@ -8756,7 +8757,7 @@ fn blend_ends_read(
             // end is planned, the fill's Booleans, the round on the filled part and the cut
             if crate::past_opening::answers(&refused)
                 && let Some(made) =
-                    crate::past_opening::round_past_opening(body, asks, opts, high, cx)?
+                    crate::past_opening::round_past_opening(body, asks, opts, high, 0, cx)?
             {
                 return Ok(made);
             }

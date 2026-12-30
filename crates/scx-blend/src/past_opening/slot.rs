@@ -1512,7 +1512,10 @@ impl Reader<'_> {
     }
 
     /// How far the border `e` leads on past the end from `here` to `there`: along the edge's line, or
-    /// round its circle's axis, the way round that it takes.
+    /// round its circle's axis, the way round that it takes. Round a circle the turn is summed over eighths
+    /// of the border's parameter, each taken as less than half a turn. That holds where the parameter runs
+    /// about as the arc does; a spline may run through more than half a turn in one eighth, and is
+    /// misread then.
     fn leads_on(
         &mut self,
         end: &End<'_>,
@@ -1528,7 +1531,8 @@ impl Reader<'_> {
         if let Some(EdgeShape::Curve { curve, interval }) =
             self.body.edge(e).map(scx_brep::Edge::shape)
         {
-            // eighths of a border no longer than a turn stay under a half turn each
+            // eighths of a border no longer than a turn stay under a half turn each, where its parameter
+            // runs evenly
             let at = |t: f64| curve.point(interval.evaluate(t));
             let back = at(1.0).distance(here) < at(0.0).distance(here);
             way.extend((1..8).map(|i| {
