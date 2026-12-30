@@ -216,6 +216,21 @@ pub enum BridgeError {
         /// How far apart their nearest ends are.
         gap: Length,
     },
+    /// The drawing of a network of two curves each way doesn't say which side the sheet faces,
+    /// and only the order of the lists could choose. Either both curves of one direction are
+    /// points and the two curves between them are drawn the same way (the pin refuses any two
+    /// points in one direction: `PointMisplaced`); drawn one each way they give the side, and given
+    /// alone, without the points, they are a loft, which faces by the order they are listed in.
+    /// Or ends lie so close together that it can't be told which curve meets which: a curve's
+    /// two ends both meet one end of a curve beside it, or a curve could run from either curve of
+    /// the other direction to the other (all four between the same two points, say). Drawing a
+    /// curve the other way need not help there; the ends have to lie further apart.
+    NoSide {
+        /// The one curve (the u-curves counted first, then the v-curves).
+        a: usize,
+        /// The other.
+        b: usize,
+    },
     /// A curve of a loft or of a network of two curves each way turns at a joint of its pieces
     /// by more than [`CORNER_TURN`]: no smooth surface runs through it (the pin's `NotFitted`
     /// naming the curve's sharpest joint, its fit refusing a corner that is not at a
@@ -418,6 +433,12 @@ impl fmt::Display for BridgeError {
                 f,
                 "two curves of the network don't meet: their ends are {} mm apart",
                 gap.mm()
+            ),
+            Self::NoSide { .. } => f.write_str(
+                "the curves don't say which side the surface faces; if two curves run the same \
+                 way between two points, draw one of them the other way or leave out the points; \
+                 otherwise curve ends lie too close together to tell which curves meet, so move \
+                 them further apart",
             ),
             Self::Corner { at, turn, .. } => write!(
                 f,
@@ -1987,6 +2008,18 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// the face is closed round them, on one seam edge along the first curve across.
 /// A sheet; its face and edges are new.
 ///
+/// **Its side** follows the drawing (the pin's rule, solidcore 0.77.0): the face's normal is
+/// `u x v`, with `v` the way the first of the curves `v` is drawn and `u` the way the curve of
+/// `u` it starts on is drawn. With one curve in a direction, the other direction counts as U,
+/// whichever way round they are given; so does the one direction that is closed, or the one
+/// that is held G1 or G2. Curves in one direction only face the way the first is drawn, times the way
+/// from the first to the next. An edge is drawn the way its curve runs, a chain from its first
+/// edge into its second. The rest changes nothing: the order `u` is listed in, how the other
+/// curves are drawn, and the order of `v` after its first curve. Another first curve of `v` can
+/// turn the face over, where it is drawn the other way. A point runs no way: the other curve of
+/// its direction stands for it. With two points in one direction, the two curves between them
+/// have to be drawn one each way, and the normal is the right-hand rule round their loop.
+///
 /// # Errors
 ///
 /// [`BridgeError::ClosedBothWays`], [`BridgeError::ClosedAndOpen`] and
@@ -1996,6 +2029,9 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// [`BridgeError::NoFace`] for a held curve that is not an edge or a chain;
 /// [`BridgeError::InnerHeld`] for a held curve that is neither first nor last;
 /// [`BridgeError::StrengthUnheld`] for a strength other than 1 on a curve not held;
+/// [`BridgeError::NoSide`] where the drawing gives no side: two points in one direction and the
+/// other two curves drawn the same way, or ends so close together that it can't be told which
+/// curves meet (four curves between the same two points, say);
 /// the patch's refusals ([`BridgeError::Patch`]).
 pub fn boundary_surface(
     u: &[BoundaryCurve],
@@ -2110,7 +2146,10 @@ pub fn boundary_surface(
     // The pin builds the network (refusing curves that miss) before it looks for a flat
     // corner: a network of two each way whose loop does not close is the patch's to refuse.
     let closes = match (us.as_slice(), vs.as_slice()) {
-        ([u0, u1], [v0, v1]) => loop_runs(&[u0, v1, u1, v0], zone).is_some(),
+        ([u0, u1], [v0, v1]) => {
+            let sides = [u0, v1, u1, v0];
+            loop_runs(&sides, zone).is_some() || can_close(&sides, reach_of(&sides, zone))
+        }
         _ => true,
     };
     if closes && us.len() == 2 && vs.len() == 2 {
@@ -2119,16 +2158,35 @@ pub fn boundary_surface(
         refuse_corners(&us, 0)?;
         refuse_corners(&vs, u.len())?;
     }
-    if closes && let Some(corner) = flat_corner(&us, &vs, zone) {
-        return flat_loop(&us, &vs, corner, cx);
-    }
+    let corner = if closes {
+        flat_corner(&us, &vs, zone)
+    } else {
+        None
+    };
     if let ([u0, u1], [v0, v1]) = (us.as_slice(), vs.as_slice()) {
-        let sides = [u0.clone(), v1.clone(), u1.clone(), v0.clone()];
-        let m = scx_make::coons(&sides, cx).map_err(|e| missed(e, u.len()))?;
+        // The patch runs from the first side towards the second: the sides are placed so its
+        // normal is the drawing's. A loop that does not close keeps the order given, for its
+        // refusal.
+        let ([a, b], [c, d]) = if closes {
+            placed_four([u0, u1], [v0, v1], zone)?
+        } else {
+            ([0, 1], [0, 1])
+        };
+        let of = |cs: &[PatchSide], k: usize| cs.get(k).cloned().ok_or_else(|| count.clone());
+        let sides = [of(&us, a)?, of(&vs, d)?, of(&us, b)?, of(&vs, c)?];
+        if let Some(corner) = corner {
+            return flat_loop(&sides, corner, cx);
+        }
+        // the curve each side is, the u-curves counted first
+        let ids = [a, 2 + d, b, 2 + c];
+        let m = scx_make::coons(&sides, cx).map_err(|e| missed(e, ids))?;
         return Ok(Made {
             body: m.body,
             faces: plain(m.faces.face),
         });
+    }
+    if let Some((u, v, at)) = corner {
+        return Err(BridgeError::FlatCorner { u, v, at });
     }
     let m = scx_make::gordon(&us, &vs, cx).map_err(BridgeError::Patch)?;
     Ok(Made {
@@ -2254,21 +2312,165 @@ fn refuse_corners(sides: &[PatchSide], at: usize) -> Result<(), BridgeError> {
     Ok(())
 }
 
-/// The Coons patch's refusal of a network of two curves each way (`us` u-curves): a loop that
-/// does not close at a join ([`scx_make::PatchRefusal::Gap`]) is the two curves either side
-/// of it not meeting ([`BridgeError::Miss`]); the loop runs `u0, v1, u1, v0`.
-fn missed(e: PatchError, us: usize) -> BridgeError {
-    match e {
-        PatchError::Refused(scx_make::PatchRefusal::Gap { join, gap }) => {
-            let ids = [0, us + 1, 1, us];
-            let id = |k: usize| ids.get(k % ids.len()).copied().unwrap_or(0);
-            BridgeError::Miss {
-                a: id(join),
-                b: id(join + 1),
-                gap,
+/// The order the curves of a network of two each way are placed in (indices into `us` and `vs`),
+/// so that the patch of the loop `u0, v1, u1, v0` has the normal `u x v` of the drawing: `v` the
+/// way the first of `vs` runs, `u` the way the u-curve it starts on runs (the pin's `build`;
+/// `scx_make::gordon`'s rule). A side collapsed to a point runs no way: the other curve of its
+/// direction stands for it. Whether the loop can close at all is asked first (`can_close`).
+///
+/// Where both curves of one direction are points no curve runs that way (the pin refuses it:
+/// `PointMisplaced`). The other two then join the same two points. Drawn one each way they run
+/// round the loop, and the normal is the right-hand rule about it. Drawn the same way they give
+/// no side ([`BridgeError::NoSide`]): half a turn about the line through the points exchanges
+/// them and turns the normal over, so only the order of the list could choose.
+///
+/// Each decision is read from which ends meet (within the `zone`, and the rounding of the ends),
+/// never from which is nearer, and one that could go either way is refused as `NoSide` too: a
+/// curve both of whose ends meet one end of a curve beside it (they lie at most two zones apart),
+/// and a curve that could run from either curve of the other direction to the other. That is
+/// asked of every curve of both directions, before the first ones stand for the rest, so the
+/// list never decides. A network that can't close keeps the order given, for the patch's refusal.
+fn placed_four(
+    us: [&PatchSide; 2],
+    vs: [&PatchSide; 2],
+    zone: f64,
+) -> Result<([usize; 2], [usize; 2]), BridgeError> {
+    let ends = |s: &PatchSide| [s.interval.min(), s.interval.max()].map(|t| s.curve.point(t));
+    let ([u0, u1], [v0, v1]) = (us, vs);
+    let as_given = ([0, 1], [0, 1]);
+    let reach = reach_of(&[u0, v1, u1, v0], zone);
+    if !can_close(&[u0, v1, u1, v0], reach) {
+        return Ok(as_given);
+    }
+    let points = |[a, b]: [&PatchSide; 2]| [is_point(a, zone), is_point(b, zone)];
+    let (pus, pvs) = (points(us), points(vs));
+    let first = |[p, _]: [bool; 2]| usize::from(p);
+    let no_side = match (pus, pvs) {
+        ([true, true], _) => BridgeError::NoSide { a: 2, b: 3 },
+        (_, [true, true]) => BridgeError::NoSide { a: 0, b: 1 },
+        _ => BridgeError::NoSide {
+            a: first(pus),
+            b: 2 + first(pvs),
+        },
+    };
+    // whether an end of `s` meets `p`
+    let meets = |s: &PatchSide, p: Point3| ends(s).iter().any(|q| q.distance(p) <= reach);
+    // whether `c`'s two ends can't be told apart by what they meet of `s`
+    let unclear = |c: &PatchSide, s: &PatchSide| {
+        let [p, q] = ends(c);
+        if is_point(s, zone) {
+            meets(s, p) && meets(s, q)
+        } else {
+            ends(s)
+                .iter()
+                .any(|e| e.distance(p) <= reach && e.distance(q) <= reach)
+        }
+    };
+    for (u, pu) in us.into_iter().zip(pus) {
+        for (v, pv) in vs.into_iter().zip(pvs) {
+            if (!pu && unclear(u, v)) || (!pv && unclear(v, u)) {
+                return Err(no_side);
             }
         }
-        other => BridgeError::Patch(other),
+    }
+    // the order in which `along` runs from the one of `cs` to the other, read at both its ends:
+    // where one of them is a point, the other can end there too. `None`: it runs to neither
+    let order = |[a, b]: [&PatchSide; 2], along: &PatchSide| {
+        let [from, to] = ends(along);
+        match (
+            meets(a, from) && meets(b, to),
+            meets(b, from) && meets(a, to),
+        ) {
+            (true, true) => Err(no_side.clone()),
+            (true, false) => Ok(Some([0, 1])),
+            (false, true) => Ok(Some([1, 0])),
+            (false, false) => Ok(None),
+        }
+    };
+    // every curve that runs, not only those the side is read from below
+    for (cs, along, points) in [(us, vs, pvs), (vs, us, pus)] {
+        for (c, point) in along.into_iter().zip(points) {
+            if !point {
+                order(cs, c)?;
+            }
+        }
+    }
+    match (pus, pvs) {
+        ([true, true], [false, false]) => match (order(us, v0)?, order(us, v1)?) {
+            (Some(x), Some(y)) if x == y => Err(no_side),
+            // the loop runs along `v0` as it is drawn, so `v0` is its second side
+            (Some(x), Some(_)) => Ok((x, [1, 0])),
+            _ => Ok(as_given),
+        },
+        ([false, false], [true, true]) => match (order(vs, u0)?, order(vs, u1)?) {
+            (Some(x), Some(y)) if x == y => Err(no_side),
+            (Some(x), Some(_)) => Ok(([0, 1], x)),
+            _ => Ok(as_given),
+        },
+        // no two curves are left to run anywhere: the patch refuses it
+        ([true, true], _) | (_, [true, true]) => Ok(as_given),
+        ([pu0, pu1], [pv0, _]) => {
+            let Some(u_order) = order(us, if pv0 { v1 } else { v0 })? else {
+                return Ok(as_given);
+            };
+            let first = match u_order {
+                [0, _] if pu0 => u1,
+                [0, _] => u0,
+                _ if pu1 => u0,
+                _ => u1,
+            };
+            Ok(order(vs, first)?.map_or(as_given, |v_order| (u_order, v_order)))
+        }
+    }
+}
+
+/// How far apart two ends of `sides` can be read and still lie within the `zone`: the zone and
+/// the rounding of a distance between two points this far from the origin.
+fn reach_of(sides: &[&PatchSide; 4], zone: f64) -> f64 {
+    let far = sides
+        .iter()
+        .flat_map(|s| [s.interval.min(), s.interval.max()].map(|t| s.curve.point(t)))
+        .flat_map(|p| [p.x.abs(), p.y.abs(), p.z.abs()])
+        .fold(0.0, f64::max);
+    zone + 8.0 * f64::EPSILON * far
+}
+
+/// Whether the loop's `sides` can close: some choice of the way each is run brings their ends
+/// together in turn within `reach`. The answer is the same whichever of a network's curves are
+/// listed first. It doesn't say that the run a given traversal takes ([`loop_runs`], the patch
+/// maker's) closes.
+fn can_close(sides: &[&PatchSide; 4], reach: f64) -> bool {
+    let ends = sides.map(|s| [s.interval.min(), s.interval.max()].map(|t| s.curve.point(t)));
+    (0..16_u32).any(|turns| {
+        let mut run = ends;
+        for (k, r) in run.iter_mut().enumerate() {
+            if turns >> k & 1 == 1 {
+                r.reverse();
+            }
+        }
+        let next = run.iter().cycle().skip(1);
+        run.iter()
+            .zip(next)
+            .all(|([_, to], [from, _])| to.distance(*from) <= reach)
+    })
+}
+
+/// The Coons patch's refusal of a network of two curves each way, its sides the curves `ids`
+/// (the u-curves counted first): a loop that does not close at a join
+/// ([`scx_make::PatchRefusal::Gap`]) is the two curves either side of it not meeting
+/// ([`BridgeError::Miss`]). A refusal of one side counts the sides as the curves are given,
+/// round the loop `u0, v1, u1, v0`.
+fn missed(e: PatchError, ids: [usize; 4]) -> BridgeError {
+    use scx_make::PatchRefusal as R;
+    let id = |k: usize| ids.get(k % ids.len()).copied().unwrap_or(0);
+    let side = |k: usize| [0, 2, 3, 1].get(id(k)).copied().unwrap_or(k);
+    match e {
+        PatchError::Refused(R::Gap { join, gap }) => BridgeError::Miss {
+            a: id(join),
+            b: id(join + 1),
+            gap,
+        },
+        other => BridgeError::Patch(other.with_sides(side)),
     }
 }
 
@@ -2324,22 +2526,18 @@ fn flat_corner<'s>(
 /// corner has no surface here: no four-sided surface through those sides has a corner the check
 /// accepts.
 ///
-/// The face's normal is the one the patch route gives the same sides: the right-hand rule about
-/// the loop `u0, v1, u1, v0` run from `u0` towards `v1`, as the patch maker orders it
+/// The face's normal is the one the patch route gives the same `sides`: the right-hand rule about
+/// the loop run from the first towards the second, as the patch maker orders it
 /// ([`loop_runs`]), so a network's normal does not turn over with whether a corner is tangent.
 fn flat_loop(
-    us: &[PatchSide],
-    vs: &[PatchSide],
+    sides: &[PatchSide; 4],
     (u, v, at): (usize, usize, Point3),
     cx: &mut Cx<'_>,
 ) -> Result<Made<BoundaryFace>, BridgeError> {
     let refused = BridgeError::FlatCorner { u, v, at };
-    let ([u0, u1], [v0, v1]) = (us, vs) else {
-        return Err(refused);
-    };
     let doc = *cx.doc;
     let zone = doc.resolution().zone().mm();
-    let sides = [u0, v1, u1, v0];
+    let sides = sides.each_ref();
     let runs = loop_runs(&sides, zone).ok_or_else(|| refused.clone())?;
     // a side collapsed to a point (the apex of a three-sided loop) is no piece: the sides
     // beside it meet there. The first piece is run the way the loop runs: the region's frame
@@ -2401,23 +2599,33 @@ fn loop_runs(sides: &[&PatchSide; 4], zone: f64) -> Option<[bool; 4]> {
     let [first, second, ..] = *sides;
     let ([a0, a1], [b0, b1]) = (ends(first), ends(second));
     let near = |q: Point3| q.distance(b0).min(q.distance(b1));
-    let first_runs = near(a1) <= zone;
-    if !first_runs && near(a0) > zone {
-        return None;
-    }
-    let mut prev = if first_runs { a1 } else { a0 };
-    let mut runs = [first_runs; 4];
-    for (s, run) in sides.iter().zip(runs.iter_mut()).skip(1) {
-        let [p, q] = ends(s);
-        if p.distance(prev) <= zone {
-            (*run, prev) = (true, q);
-        } else if q.distance(prev) <= zone {
-            (*run, prev) = (false, p);
-        } else {
-            return None;
+    // the runs with the first as told, and whether the last ends where the first starts
+    let chain = |first_runs: bool| {
+        let (start, mut prev) = if first_runs { (a0, a1) } else { (a1, a0) };
+        let mut runs = [first_runs; 4];
+        for (s, run) in sides.iter().zip(runs.iter_mut()).skip(1) {
+            let [p, q] = ends(s);
+            if p.distance(prev) <= zone {
+                (*run, prev) = (true, q);
+            } else if q.distance(prev) <= zone {
+                (*run, prev) = (false, p);
+            } else {
+                return None;
+            }
         }
-    }
-    Some(runs)
+        Some((runs, prev.distance(start) <= zone))
+    };
+    let found = match (near(a0) <= zone, near(a1) <= zone) {
+        (false, false) => None,
+        (true, false) => chain(false),
+        (false, true) => chain(true),
+        // both its ends lie on the second's: the other way where only that closes
+        (true, true) => match chain(true) {
+            Some((runs, true)) => Some((runs, true)),
+            as_given => chain(false).filter(|(_, closes)| *closes).or(as_given),
+        },
+    };
+    found.map(|(runs, _)| runs)
 }
 
 /// A network with a first or last curve held G1 or G2 (`scx_make::gordon_across`, row
@@ -2553,6 +2761,7 @@ impl scx_brep::Located for BridgeError {
             | Self::PointInside { .. }
             | Self::StrengthUnheld { .. }
             | Self::Miss { .. }
+            | Self::NoSide { .. }
             | Self::Exhausted(..)
             | Self::Stopped(..)
             | Self::Region(..)
