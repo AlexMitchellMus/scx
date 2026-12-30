@@ -159,6 +159,18 @@ fn walls_drafted_at_one_angle() {
     for n in [z, -z] {
         assert_eq!(draft(&flat, facing(&flat, n)).unwrap(), Draft::Other);
     }
+    for (off, drafted) in [(-1e-6, true), (1e-6, false)] {
+        let wide = 2.0 + 2.0 * fmath::tan(MOST_DRAFT + off);
+        let steep = frustum([2.0, 2.0, 0.0], [wide, wide, 0.0]);
+        for n in [z, -z] {
+            let read = draft(&steep, facing(&steep, n)).unwrap();
+            assert_eq!(
+                read != Draft::Other,
+                drafted,
+                "{off:e} from the most: {read:?}"
+            );
+        }
+    }
 }
 
 // Any other wall (a sphere beside the disc of a cut sphere) is `Other`; a face that is not a
@@ -178,7 +190,7 @@ fn other_walls_and_faces_that_are_not_planes() {
 }
 
 // A wall's normal at the face's edge does not tell how it goes on: these stand square to the ends
-// there and bow out between them.
+// there and bow between them.
 #[test]
 fn a_wall_that_bows_is_not_square_though_it_meets_the_face_squarely() {
     let d = Document::default();

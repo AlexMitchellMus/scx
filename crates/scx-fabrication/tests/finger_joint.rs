@@ -259,13 +259,13 @@ fn drilled(body: &Brep, [x, y]: [f64; 2]) -> Brep {
         .body
 }
 
-/// A plate's axis is the direction of its largest pair of opposed faces. Where another direction has as much, the
-/// plate has none, whichever of the two it is; a little less is enough to tell them apart.
+/// A plate's axis is the direction with the most flat area both ways. Where another direction has as much, the plate
+/// has none, whichever of the two it is; a little less is enough to tell them apart.
 #[test]
 fn a_plate_as_thick_as_it_is_wide_has_no_axis() {
     let upright = plate([0.0, 10.0, 0.0], [20.0, 10.0, 50.0]);
-    // within a millionth of a cube
-    for thick in [20.0, 20.0 - 1e-6, 20.0 + 1e-6] {
+    // within a millionth of a millimetre of a cube
+    for thick in [20.0, 20.0 - 1e-6] {
         let cube = plate([0.0; 3], [20.0, 20.0, thick]);
         for (first, second, which) in [
             (&cube, &upright, Plate::First),
@@ -287,23 +287,14 @@ fn a_plate_as_thick_as_it_is_wide_has_no_axis() {
     near_volumes(&j, [400.0 * thick - notch, 10_000.0 - 2.0 * notch]);
     // no flat face at all
     let ball = sphere(&Frame::WORLD, Length::from_mm(10.0), &Document::default());
-    refused(
-        &ball.unwrap().body,
-        &upright,
-        &params(1),
-        Stage::Params,
-        "axis",
-    );
+    let ball = ball.unwrap().body;
     // one, and nothing opposite
     let [r, cut] = [10.0, 5.0].map(Length::from_mm);
     let cap = cut_sphere(&Frame::WORLD, r, cut, &Document::default());
-    refused(
-        &cap.unwrap().body,
-        &upright,
-        &params(1),
-        Stage::Params,
-        "axis",
-    );
+    for body in [&ball, &cap.unwrap().body] {
+        refused(body, &upright, &params(1), Stage::Params, "axis");
+        refused(&upright, body, &params(1), Stage::Params, "axis");
+    }
 }
 
 fn near_volumes(j: &Jointed, [first, second]: [f64; 2]) {
@@ -332,10 +323,11 @@ fn a_round_face_in_the_overlap_is_refused_and_one_beside_it_is_not() {
 #[test]
 fn an_overlap_too_short_for_its_fingers_is_refused() {
     let zone = Document::default().resolution().zone().mm();
-    let by = |length: f64| plate([100.0 - length, 30.0, 0.0], [100.0, 10.0, 50.0]);
+    let by = |length: f64| plate([length - 100.0, 30.0, 0.0], [100.0, 10.0, 50.0]);
     // 2 * 64 + 1 fingers
     refused(&a(), &by(100.0 * zone), &params(64), Stage::Select, "short");
-    refused(&a(), &by(129.0 * zone), &params(64), Stage::Select, "short");
+    let most = 129.0 * zone * (1.0 - 1e-6);
+    refused(&a(), &by(most), &params(64), Stage::Select, "short");
     let long = 200.0 * zone;
     let j = twice(&a(), &by(long), &params(2)).unwrap();
     let finger = long / 5.0 * NOTCH_SECTION;

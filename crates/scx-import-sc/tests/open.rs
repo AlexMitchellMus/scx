@@ -294,6 +294,18 @@ fn an_apex_the_record_passes_with_no_edge_is_a_collapsed_edge() {
     near(v, std::f64::consts::PI / 3.0, 1e-9, "volume");
 }
 
+/// [`cone`] without its seam, its wall's one loop the circle: no loop passes the apex.
+fn bare_cone() -> record::Brep {
+    let mut b = cone();
+    if let Loop::Edges { edges } = &mut b.faces[0].loops[0] {
+        edges.truncate(1);
+    }
+    b.vertices.truncate(1);
+    b.edges.truncate(1);
+    list_uses(&mut b);
+    b
+}
+
 /// The record of the upper half of the unit ball about the origin on its disc: the cylinder record less its seam
 /// and its top, its wall's one loop the circle, so that no loop passes the ball's pole.
 fn half_ball() -> record::Brep {
@@ -357,38 +369,50 @@ fn a_vertex_loop_at_the_apex_its_edges_pass_is_not_added_again() {
 /// zone, or its own accuracy. Off the pole it is a loop of its own.
 #[test]
 fn a_vertex_loop_at_a_pole_no_loop_passes_is_refused() {
-    // `s` down the wall from the cone's apex, where a second vertex stands, and from the ball's pole
+    // `s` down from the cone's apex and from the ball's pole
     let half = std::f64::consts::FRAC_1_SQRT_2;
     let on_cone = |s: f64| [s * half, 0.0, 1.0 - s * half];
-    let zone = Document::default().resolution().zone().mm();
-    let [inside, far] = [0.9, 1.1].map(|k| k * zone);
-    // a tolerance is the width of the band, so the vertex reaches twice the zone
-    let wide = 4.0 * zone;
+    let on_ball = |s: f64| [fmath::sin(s), 0.0, fmath::cos(s)];
     let shapes = |s: f64, tolerance: f64| {
         [
-            with_vertex_loop(cone(), on_cone(s), tolerance),
-            with_vertex_loop(half_ball(), [fmath::sin(s), 0.0, fmath::cos(s)], tolerance),
+            with_vertex_loop(bare_cone(), on_cone(s), tolerance),
+            with_vertex_loop(half_ball(), on_ball(s), tolerance),
         ]
     };
-    for (s, tolerance) in [(0.0, TOL), (inside, TOL), (far, wide), (0.0, wide)] {
-        for (k, r) in shapes(s, tolerance).iter().enumerate() {
+    let zone = Document::default().resolution().zone().mm();
+    // a vertex reaches half its tolerance: twice the zone
+    let wide = 4.0 * zone;
+    for (zones, tolerance, at_pole) in [
+        (0.0, TOL, true),
+        (0.9, TOL, true),
+        (1.1, TOL, false),
+        (0.0, wide, true),
+        (1.8, wide, true),
+        (2.2, wide, false),
+        (5e4, TOL, false),
+    ] {
+        for (k, r) in shapes(zones * zone, tolerance).iter().enumerate() {
+            let what = format!("shape {k}, {zones} zones off, {tolerance:e}");
             let e = opened(r, Trust::Exact).unwrap_err();
-            let refused = matches!(e.cause, OpenCause::Build(BuildCause::PoleVertexLoop));
-            assert!(refused, "shape {k}, {s:e} off: {e}");
-            assert_eq!(e.site, Some(Site::Face(0)));
-            assert_eq!(e.kind(), ErrorKind::Unsupported);
+            assert_eq!(e.site, Some(Site::Face(0)), "{what}");
+            // a circle round either wall needs a seam, which is asked after the poles
+            match e.cause {
+                OpenCause::Build(BuildCause::PoleVertexLoop) if at_pole => {}
+                OpenCause::Build(BuildCause::Pcurve(_)) if !at_pole => {}
+                _ => panic!("{what}: {e}"),
+            }
+            if at_pole {
+                assert_eq!(e.kind(), ErrorKind::Unsupported, "{what}");
+            }
         }
     }
-    for s in [far, 0.5] {
-        let [cone, ball] = shapes(s, TOL).map(|r| opened(&r, Trust::Exact));
-        let cone = cone.unwrap();
-        assert_eq!(cone.body.edges().len(), 4, "{s:e} off");
-        let (v, _) = measures(&cone.body);
+    // off the pole of a cone that has its seam
+    for s in [1.1 * zone, 0.5] {
+        let r = with_vertex_loop(cone(), on_cone(s), TOL);
+        let o = opened(&r, Trust::Exact).unwrap();
+        assert_eq!(o.body.edges().len(), 4, "{s:e} off");
+        let (v, _) = measures(&o.body);
         near(v, std::f64::consts::PI / 3.0, 1e-9, "volume");
-        // the half ball lacks the seam its circle needs, which is asked after the poles
-        let ball = ball.unwrap_err().cause;
-        let seam = matches!(ball, OpenCause::Build(BuildCause::Pcurve(_)));
-        assert!(seam, "{s:e} off: {ball:?}");
     }
 }
 

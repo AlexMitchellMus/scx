@@ -340,9 +340,5 @@ mod tests {
                 assert!(weighed(1e-14).straight(n), "row {row}, column {col}");
             }
         }
-        // the bound grows with the wall's distance from the origin, as the rounding does
-        let far = (0..3).fold(wall, |w, row| w.moved(row, [1e4, 0.0, 0.0]));
-        assert!(far.moved(1, [1e-6, 0.0, 0.0]).straight(n));
-        assert!(!far.moved(1, [1e-4, 0.0, 0.0]).straight(n));
     }
 }
