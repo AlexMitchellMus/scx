@@ -226,6 +226,22 @@ pub fn beyond_shell(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RegionId>, BodyqError> {
+    beyond_with(body, shell, budget, stop, |b, faces, share| {
+        planar_aim(body, shell, b, faces, share, stop)
+    })
+}
+
+fn beyond_with(
+    body: &Brep,
+    shell: ShellId,
+    budget: &mut Budget,
+    stop: &Stop,
+    probe: impl FnOnce(
+        Extent3d,
+        &[scx_brep::Face<'_>],
+        &mut Budget,
+    ) -> Result<Option<RegionId>, BodyqError>,
+) -> Result<Option<RegionId>, BodyqError> {
     stop.check()?;
     let Some(b) = shell_box(body, shell)? else {
         return Ok(None);
@@ -236,8 +252,19 @@ pub fn beyond_shell(
     let mut faces: Vec<_> = s.faces().map(|(f, _)| f).collect();
     faces.sort_unstable_by_key(|f| f.id());
     faces.dedup_by_key(|f| f.id());
-    if let Some(region) = planar_aim(body, shell, b, &faces, budget, stop)? {
-        return Ok(Some(region));
+    // The optional direction may encounter a face that no ordinary ray
+    // needs to read. Its errors cannot answer the ordinary query. Keep
+    // cancellation and the work spent, and reserve every ordinary share.
+    if budget.remaining() >= RAY_WORK * (1 + 2 * AIMS as u64) {
+        let mut share = Budget::new(RAY_WORK);
+        let result = probe(b, &faces, &mut share);
+        budget.charge(share.used())?;
+        stop.check()?;
+        match result {
+            Ok(Some(region)) => return Ok(Some(region)),
+            Err(BodyqError::Cancelled) => return Err(BodyqError::Cancelled),
+            Ok(None) | Err(_) => {}
+        }
     }
     let aims = faces.into_iter().filter_map(|f| {
         let uv = f.inner_uv()?;
@@ -298,13 +325,10 @@ fn planar_aim(
 ) -> Result<Option<RegionId>, BodyqError> {
     use scx_curve::Curve;
     use scx_surface::Surface;
-    // Reserve every ordinary ray's share even if the probe fails.
-    if budget.remaining() < RAY_WORK * (1 + 2 * AIMS as u64)
-        || !faces.first().is_some_and(|f| {
-            matches!(f.surface(), Surface::Nurbs(n)
+    if !faces.first().is_some_and(|f| {
+        matches!(f.surface(), Surface::Nurbs(n)
             if n.points().points().len() <= crate::rays::PROBE_LIMIT)
-        })
-    {
+    }) {
         return Ok(None);
     }
     let target = faces
@@ -342,13 +366,64 @@ fn planar_aim(
     if !start.is_finite() || !(reach * 2.).is_finite() || bounds.contains_point(start, 0.0) {
         return Ok(None);
     }
-    let mut share = Budget::new(RAY_WORK);
-    let result = crate::rays::cast_aim(body, shell, f.id(), start, d, 2. * reach, &mut share, stop);
-    budget.charge(share.used())?;
-    stop.check()?;
-    match result {
-        Ok(Cast::Clean(Some(region))) => Ok(Some(region)),
-        Ok(_) | Err(BodyqError::Exhausted { .. }) => Ok(None),
-        Err(e) => Err(e),
+    match crate::rays::cast_aim(body, shell, f.id(), start, d, 2. * reach, budget, stop)? {
+        Cast::Clean(region) => Ok(region),
+        Cast::Unclean => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_testkit::bodies::spline_block;
+
+    #[test]
+    fn only_a_cancelled_probe_can_prevent_the_ordinary_ray() {
+        let doc = Document::default();
+        let block = spline_block(
+            (2, &[0., 0., 0., 1., 1., 1.]),
+            &[[0., 0.], [0.5, 0.1], [1., 0.]],
+            1.,
+            [0., 1.],
+            &doc,
+        )
+        .unwrap();
+        let (body, _) = block.draft.finish(&doc).unwrap();
+        let shell = body.shells().next().unwrap().id();
+        let stop = Stop::new();
+        // One unit below the threshold forces the original ray order.
+        let mut ordinary = Budget::new(RAY_WORK * (1 + 2 * AIMS as u64) - 1);
+        let expected = beyond_shell(&body, shell, &mut ordinary, &stop).unwrap();
+        assert!(expected.is_some());
+        // Inject a failure on the back plane. The first ordinary ray
+        // is on the other side of the block and still decides.
+        let back = body
+            .faces()
+            .find(|f| f.bounding_box().is_some_and(|b| b.min().y > 0.9))
+            .unwrap()
+            .id();
+        for error in [
+            BodyqDefect::NoUvBox { face: back },
+            BodyqDefect::Surface { face: back },
+        ] {
+            let mut work = Budget::unlimited();
+            let found = beyond_with(&body, shell, &mut work, &stop, |_, _, share| {
+                share.charge(7)?;
+                Err(BodyqError::Defect(error))
+            })
+            .unwrap();
+            assert_eq!(found, expected);
+            assert_eq!(work.used(), ordinary.used() + 7);
+        }
+        let cancelled = beyond_with(&body, shell, &mut Budget::unlimited(), &stop, |_, _, _| {
+            Err(BodyqError::Cancelled)
+        });
+        assert!(matches!(cancelled, Err(BodyqError::Cancelled)));
+        let stopped = beyond_with(&body, shell, &mut Budget::unlimited(), &stop, |_, _, _| {
+            stop.set();
+            Ok(expected)
+        });
+        assert!(matches!(stopped, Err(BodyqError::Cancelled)));
     }
 }
