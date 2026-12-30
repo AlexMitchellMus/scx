@@ -27,10 +27,10 @@ use scx_local::blend::Recognised;
 use scx_num::budget::Budget;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Plane, Surface};
 
-use super::{Carried, Route, feet, identified};
+use super::{Carried, Route, identified};
 use crate::error::OffsetError;
 
 /// A turn's patch and the two rounds it lies between.
@@ -62,9 +62,40 @@ impl Turn {
 ///
 /// A stop or a spent budget.
 pub(super) fn pay(balance: &mut Budget, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    feet::pay((balance, cx.stop))?;
-    cx.scratch.note_charged(1);
+    pay_for(1, balance, cx)
+}
+
+/// [`pay`] for the next `n` units.
+fn pay_for(n: u64, balance: &mut Budget, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+    cx.stop.check().map_err(|_| OffsetError::Stopped)?;
+    balance.charge(n).map_err(|_| OffsetError::Exhausted)?;
+    cx.scratch.note_charged(n);
     Ok(())
+}
+
+/// Whether the edges at the body's vertices have been read. The first [`scx_brep::Vertex::edges`] of a body
+/// finds them for all its vertices, so that is paid whole before it, once for all the patches read.
+#[derive(Debug, Default)]
+pub(super) struct Stars(bool);
+
+impl Stars {
+    /// Reads them unless they are read: `pay` is told a unit for each slot of the body's tables, a block
+    /// at a time, before any is found.
+    ///
+    /// # Errors
+    ///
+    /// Those of `pay`; nothing is found then.
+    fn read(
+        &mut self,
+        body: &Brep,
+        pay: impl FnMut(usize) -> Result<(), OffsetError>,
+    ) -> Result<(), OffsetError> {
+        if !self.0 {
+            body.read_stars_by(pay)?;
+            self.0 = true;
+        }
+        Ok(())
+    }
 }
 
 /// An edge of the patch: the face across it, its ends and its circle's place.
@@ -102,10 +133,12 @@ struct Horn {
 ///
 /// # Errors
 ///
-/// A stop or a spent budget: a unit for each use, fin and edge read.
+/// A stop or a spent budget: a unit for each use, fin and edge read, the parts of the patch's box
+/// ([`scx_brep::Face::uv_box_by`]), and what `stars` has still to read.
 pub(super) fn read(
     body: &Brep,
     f: FaceId,
+    stars: &mut Stars,
     balance: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Turn>, OffsetError> {
@@ -150,13 +183,15 @@ pub(super) fn read(
         return Ok(None);
     };
     // the small side of the three edges, not the rest of the torus
-    let uv = face.uv_box().is_some_and(|b| b.max().y - b.min().y < 0.5);
-    if !uv {
+    let uv = face.uv_box_by(|parts| pay_for(parts, balance, cx))?;
+    if !uv.is_some_and(|b| b.max().y - b.min().y < 0.5) {
         return Ok(None);
     }
     let mut found = None;
     for [on, p, q] in [[a, b, c], [b, c, a], [c, a, b]] {
-        if !horn.turns(body, on, [p, q]) || !supported(body, &horn, f, on, [p, q], balance, cx)? {
+        if !horn.turns(body, on, [p, q])
+            || !supported((body, stars), &horn, f, on, [p, q], balance, cx)?
+        {
             continue;
         }
         let turn = Turn {
@@ -211,14 +246,14 @@ impl Horn {
         (r - self.r).abs() <= self.tol
     }
 
-    /// The way from the pole to `on`'s plane, along the axis.
-    fn up(&self, body: &Brep, on: &Side) -> Option<Vec3> {
-        let Surface::Plane(plane) = body.face(on.across)?.surface() else {
-            return None;
-        };
-        let off = (plane.frame().origin() - self.pole).dot(self.axis);
-        let level = self.along(plane.frame().z().as_vec(), self.axis) && self.sized(off.abs());
-        level.then(|| self.axis * off.signum())
+    /// The way from the pole along the axis to `plane`, on the side of `centre`, the middle of the edge
+    /// there. The plane is read at the place that edge must turn about: a plane tilted within the tolerance
+    /// is as far off at its own origin as that lies away.
+    fn up(&self, plane: &Plane, centre: Point3) -> Option<Vec3> {
+        let up = self.axis * (centre - self.pole).dot(self.axis).signum();
+        let normal = plane.frame().z().as_vec();
+        let off = (self.pole + up * self.r - plane.frame().origin()).dot(normal);
+        (self.along(normal, self.axis) && off.abs() <= self.tol).then_some(up)
     }
 
     /// The way from the pole to the middle of the tube at the round's edge `p`.
@@ -228,7 +263,10 @@ impl Horn {
 
     /// The patch's own part of [`read`]: the plane, the three edges, and the rounds' cylinders.
     fn turns(&self, body: &Brep, on: &Side, rounds: [&Side; 2]) -> bool {
-        let Some(up) = self.up(body, on) else {
+        let Some(Surface::Plane(end)) = body.face(on.across).map(scx_brep::Face::surface) else {
+            return false;
+        };
+        let Some(up) = self.up(end, on.centre) else {
             return false;
         };
         let far = self.pole + up * self.r;
@@ -297,7 +335,7 @@ impl Horn {
 ///
 /// A stop or a spent budget.
 fn supported(
-    body: &Brep,
+    (body, stars): (&Brep, &mut Stars),
     horn: &Horn,
     f: FaceId,
     on: &Side,
@@ -350,6 +388,7 @@ fn supported(
     if a == b {
         return Ok(false);
     }
+    stars.read(body, |slots| pay_for(slots as u64, balance, cx))?;
     let mut sharp = 0;
     for edge in body
         .vertex(pole)
@@ -366,6 +405,8 @@ fn supported(
 /// What [`reached`] has read, kept from one ask to the next.
 #[derive(Debug, Default)]
 pub(super) struct Reach {
+    /// The edges at the vertices, for the patches of a body offset whole too.
+    pub(super) stars: Stars,
     /// The turns, by their patch.
     pub(super) turns: BTreeMap<FaceId, Turn>,
     /// The faces read as one, a turn or not.
@@ -409,7 +450,7 @@ pub(super) fn reached(
             {
                 continue;
             }
-            let Some(turn) = read(body, g, balance, cx)? else {
+            let Some(turn) = read(body, g, &mut reach.stars, balance, cx)? else {
                 continue;
             };
             reach.turns.insert(g, turn);
@@ -500,6 +541,26 @@ mod tests {
             .collect()
     }
 
+    /// [`read`] with nothing of the body read before.
+    fn alone(
+        b: &Brep,
+        f: FaceId,
+        m: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Turn>, OffsetError> {
+        read(b, f, &mut Stars::default(), m, cx)
+    }
+
+    /// [`read`] with the edges at the vertices read before.
+    fn after(
+        b: &Brep,
+        f: FaceId,
+        m: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Turn>, OffsetError> {
+        read(b, f, &mut Stars(true), m, cx)
+    }
+
     /// `ask` on `limit`, and what it charged.
     fn on<T>(
         limit: u64,
@@ -541,7 +602,7 @@ mod tests {
         let found = tori(&b);
         assert_eq!(found.len(), 4);
         for f in found {
-            let turn = on(u64::MAX, false, |m, cx| read(&b, f, m, cx)).0.unwrap();
+            let turn = on(u64::MAX, false, |m, cx| alone(&b, f, m, cx)).0.unwrap();
             let turn = turn.unwrap();
             assert_eq!(turn.face, f);
             for r in turn.rounds {
@@ -549,7 +610,89 @@ mod tests {
                 assert!(matches!(round.surface(), Surface::Cylinder(_)));
                 assert!(round.uses().any(|u| u.edge().fins().any(|n| n.face == f)));
             }
-            metered(|m, cx| read(&b, f, m, cx));
+            metered(|m, cx| alone(&b, f, m, cx));
+        }
+    }
+
+    /// A body with 65,536 empty vertex slots, nothing of it read before. The edges at a vertex are found
+    /// for the whole body at the first ask, so that is paid by the slot before it: a grant short of it ends
+    /// there, and so does a stop set on the way. Further patches don't pay for it again.
+    #[test]
+    fn the_edges_at_the_vertices_are_paid_before_they_are_found() {
+        const EMPTY: usize = 65_536;
+        let cold = || {
+            let b = with_cx(&Stop::new(), |cx| slots(1, cx));
+            let mut draft = b.edit();
+            let one = b.vertices().next().unwrap().record().clone();
+            let made: Vec<_> = (0..EMPTY)
+                .map(|_| draft.add_vertex(one.clone()).unwrap())
+                .collect();
+            for v in made {
+                draft.remove_vertex(v).unwrap();
+            }
+            let doc = Document::default();
+            draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+        };
+        let b = cold();
+        let found = tori(&b);
+        let f = found[0];
+        let walk = on(u64::MAX, false, |m, cx| after(&cold(), f, m, cx)).1;
+        let setup = EMPTY as u64;
+        for limit in [walk - 2, walk, walk + 1024, setup / 2, setup] {
+            let b = cold();
+            let (made, used) = on(limit, false, |m, cx| alone(&b, f, m, cx));
+            assert!(
+                matches!(made, Err(OffsetError::Exhausted)),
+                "{limit}: {used}"
+            );
+        }
+        // a stop on the way: no more is asked for, and the stars are not taken as read
+        let (mut stars, mut blocks) = (Stars::default(), 0);
+        let made = stars.read(&b, |_| {
+            blocks += 1;
+            if blocks > 3 {
+                Err(OffsetError::Stopped)
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(made, Err(OffsetError::Stopped)));
+        assert_eq!((blocks, stars.0), (4, false));
+        let (all, used) = on(u64::MAX, false, |m, cx| {
+            let mut stars = Stars::default();
+            let mut turns = 0;
+            for &f in &found {
+                turns += usize::from(read(&b, f, &mut stars, m, cx)?.is_some());
+            }
+            Ok(turns)
+        });
+        assert_eq!(all.unwrap(), 4);
+        assert!(used > setup && used < setup + 1000, "{used}");
+    }
+
+    /// The end's plane is read where the turn is: tilted by a millionth, with its origin 1000 away, it
+    /// still goes through the end of the turn. One that is off there by 1e-3 is not the end, though its
+    /// origin is level with it.
+    #[test]
+    fn the_end_is_read_at_the_turn() {
+        let horn = Horn {
+            pole: Point3::ORIGIN,
+            axis: Vec3::Z,
+            r: 0.5,
+            tol: 2e-5,
+        };
+        let tilt = 1e-6;
+        let normal = Vec3::new(tilt, 0., 1.);
+        for side in [1., -1.] {
+            let centre = Point3::new(0., 0., 0.5 * side);
+            let plane = |z: f64| {
+                let at = Point3::new(1000., 0., z);
+                Plane::new(Frame::new(at, normal, Vec3::Y).unwrap())
+            };
+            let through = plane(0.5 * side - 1000. * tilt);
+            let up = horn.up(&through, centre).unwrap();
+            assert!((up - Vec3::Z * side).length() < 1e-15);
+            assert!(horn.up(&plane(0.5 * side), centre).is_none());
         }
     }
 
@@ -559,7 +702,7 @@ mod tests {
     fn a_long_divided_rail_is_walked_once() {
         let b = with_cx(&Stop::new(), |cx| slots(1, cx));
         let f = tori(&b)[0];
-        let plain = on(u64::MAX, false, |m, cx| read(&b, f, m, cx));
+        let plain = on(u64::MAX, false, |m, cx| after(&b, f, m, cx));
         let turn = plain.0.unwrap().unwrap();
         // the round's first rail
         let rail = b
@@ -599,7 +742,7 @@ mod tests {
         };
         let long = cut(&b, rail, 200);
         let used = metered(|m, cx| {
-            assert!(read(&long, f, m, cx)?.is_some());
+            assert!(after(&long, f, m, cx)?.is_some());
             Ok(())
         });
         assert!(used >= plain.1 + 199 && used <= plain.1 + 2 * 200, "{used}");
@@ -607,7 +750,7 @@ mod tests {
         let own = own.filter(|e| matches!(e.shape(), EdgeShape::Curve { .. }));
         for e in own.map(Edge::id).collect::<Vec<_>>() {
             let many = cut(&b, e, 200);
-            let (made, used) = on(u64::MAX, false, |m, cx| read(&many, f, m, cx));
+            let (made, used) = on(u64::MAX, false, |m, cx| after(&many, f, m, cx));
             assert!(made.unwrap().is_none());
             assert!(used <= 8, "{used}");
         }
@@ -625,14 +768,15 @@ mod tests {
             let asked: BTreeMap<FaceId, Length> = b.faces().map(|f| (f.id(), mm(-1.))).collect();
             let own = OwnSurfaces::new();
             let ask = |m: &mut Budget, cx: &mut Cx<'_>| {
-                super::super::mitred::groups(b, &own, &asked, m, cx).map(|g| g.len())
+                super::super::mitred::groups(b, &own, &asked, &mut Stars::default(), m, cx)
+                    .map(|g| g.len())
             };
             // a slot's eight rounds and four turns
             assert_eq!(on(u64::MAX, false, ask).0.unwrap(), 12 * n);
             whole.push(metered(ask));
             let turns: Vec<Carried> = tori(b)
                 .into_iter()
-                .filter_map(|f| on(u64::MAX, false, |m, cx| read(b, f, m, cx)).0.unwrap())
+                .filter_map(|f| on(u64::MAX, false, |m, cx| alone(b, f, m, cx)).0.unwrap())
                 .map(|t| Carried {
                     face: t.rounds[0],
                     supports: [t.rounds[0]; 2],

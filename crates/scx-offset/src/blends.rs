@@ -227,6 +227,13 @@ impl Links {
             self.insert(f);
         }
     }
+
+    /// Takes off what was added since `fresh` was `mark` long.
+    fn back_to(&mut self, mark: usize) {
+        for f in self.fresh.split_off(mark.min(self.fresh.len())) {
+            self.all.remove(&f);
+        }
+    }
 }
 
 /// [`found`], each face read by itself.
@@ -277,13 +284,13 @@ fn found_each(
     // follow them (the pin's mitred groups, row `PF1381`): read again once linked.
     let mut todo: Vec<FaceId> = near.into_iter().collect();
     let mut again: BTreeSet<FaceId> = BTreeSet::new();
+    let mut reach = corner_turns::Reach::default();
     // A body offset whole: rounds that meet in mitres on a curved wall come off together.
     let mut mitred = if moves == Moves::Offset && picks == Picks::Not {
-        mitred::groups(body, own, &asked, &mut balance, cx)?
+        mitred::groups(body, own, &asked, &mut reach.stars, &mut balance, cx)?
     } else {
         BTreeMap::new()
     };
-    let mut reach = corner_turns::Reach::default();
     // The faces of `out`, the last place of each face in `todo`, and those whose place in `todo` may
     // have to be told anew: linked, or taken from it, since the last look.
     let mut has: BTreeSet<FaceId> = BTreeSet::new();
@@ -944,7 +951,27 @@ fn sides(c: &Carried) -> [FaceId; 2] {
 /// asks before any read. (A stored blend so asked is read here and again by the routes: its
 /// supports are known only from the read, which compares surfaces and proves nothing.) All of it
 /// is charged to `balance`, the walk along the sides and the read of the chain alike.
+///
+/// `linked` takes the faces of the round's chain where it is a pick, and is left as it was otherwise.
 fn picked(
+    body: &Brep,
+    own: &OwnSurfaces,
+    f: FaceId,
+    asked: &BTreeMap<FaceId, Length>,
+    linked: &mut Links,
+    balance: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Carried>, OffsetError> {
+    let mark = linked.fresh.len();
+    let made = picked_with(body, own, f, asked, linked, balance, cx);
+    if !matches!(made, Ok(Some(_))) {
+        linked.back_to(mark);
+    }
+    made
+}
+
+/// [`picked`], the chain's faces added to `linked` whatever the answer.
+fn picked_with(
     body: &Brep,
     own: &OwnSurfaces,
     f: FaceId,
@@ -972,25 +999,20 @@ fn picked(
     {
         return Ok(None);
     }
-    // the chain read with this round, kept only where it is a pick
-    let mut chain = Links {
-        all: linked.all.clone(),
-        fresh: Vec::new(),
-    };
     // `s`: the sign of the new radius's change against the distance along the surface's
     // normal (`r' = r + s along` for a cylinder's or torus's offset, `r - t along` for a
     // stored round's, `Left::of_round`; the pick goes the other way)
     let (read, s) = match face.surface() {
         Surface::Cylinder(c) => (
             cx.metered(balance, |cx| {
-                let with = (asked, Moves::Offset, &mut chain, (true, true));
+                let with = (asked, Moves::Offset, &mut *linked, (true, true));
                 analytic(body, f, c.radius(), with, cx)
             }),
             Some(-c.sense().sign()),
         ),
         Surface::Torus(t) => (
             cx.metered(balance, |cx| {
-                let with = (asked, Moves::Offset, &mut chain, (true, true));
+                let with = (asked, Moves::Offset, &mut *linked, (true, true));
                 analytic(body, f, t.minor(), with, cx)
             }),
             Some(-t.sense().sign()),
@@ -1046,7 +1068,6 @@ fn picked(
     let radius = left
         .radius(body.resolution().zone().mm())
         .ok_or_else(|| unsupported(f, BlendWhy::NotExact))?;
-    linked.extend(chain.fresh);
     Ok(Some(Carried {
         face: f,
         supports,
@@ -5108,6 +5129,38 @@ fn own_piece(
         .iter()
         .all(|&r| left(r).is_some_and(|i| (i == mine) == (r == c.face)));
     paired.then(|| pieces.swap_remove(mine).0)
+}
+
+#[cfg(test)]
+mod links {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+
+    use super::*;
+
+    /// Faces added and taken off again: those there before stay, one of them added once more too.
+    #[test]
+    fn links_go_back_to_a_mark() {
+        let doc = Document::default();
+        let at = Frame::WORLD;
+        let size = [1.0, 2.0, 3.0].map(Length::from_mm);
+        let b = scx_make::block(&at, size, &mut PlainCx::new().cx(&doc));
+        let f: Vec<FaceId> = b.unwrap().body.faces().map(scx_brep::Face::id).collect();
+        let [a, b, c, d] = [0, 1, 2, 3].map(|i| f.get(i).copied().unwrap());
+        let mut links = Links::default();
+        links.extend([a, b]);
+        links.fresh.clear();
+        links.insert(c);
+        let mark = links.fresh.len();
+        links.extend([a, c, d]);
+        assert_eq!((links.len(), links.fresh.len()), (4, 2));
+        links.back_to(mark);
+        assert_eq!(links.all, [a, b, c].into());
+        assert_eq!(links.fresh, [c]);
+    }
 }
 
 #[cfg(test)]

@@ -39,7 +39,7 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{Section, Size};
 use scx_surface::{Definition, Surface};
 
-use super::corner_turns::{self, Turn};
+use super::corner_turns::{self, Stars, Turn};
 use super::{
     Carried, On, PIN_TANGENCY_DEG, Route, at_an_angle, creased_along, exact_radius, matched,
     normal_at_middle, rules, stored_on, unsupported,
@@ -71,6 +71,7 @@ pub(super) fn groups(
     body: &Brep,
     own: &OwnSurfaces,
     asked: &BTreeMap<FaceId, Length>,
+    stars: &mut Stars,
     balance: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<BTreeMap<FaceId, Carried>, OffsetError> {
@@ -82,7 +83,7 @@ pub(super) fn groups(
         corner_turns::pay(balance, cx)?;
         let torus = is_torus(body, f);
         any |= torus || is_stored(body, f);
-        if torus && let Some(t) = corner_turns::read(body, f, balance, cx)? {
+        if torus && let Some(t) = corner_turns::read(body, f, stars, balance, cx)? {
             turns.insert(f, t);
         }
     }
@@ -596,7 +597,8 @@ mod tests {
     /// made again at.
     fn taken(b: &Brep, d: f64, cx: &mut Cx<'_>) -> Vec<Option<f64>> {
         let asked = b.faces().map(|f| (f.id(), Length::from_mm(d))).collect();
-        let made = groups(b, &OwnSurfaces::new(), &asked, &mut Budget::unlimited(), cx).unwrap();
+        let (own, mut balance) = (OwnSurfaces::new(), Budget::unlimited());
+        let made = groups(b, &own, &asked, &mut Stars::default(), &mut balance, cx).unwrap();
         made.values()
             .map(|c| match c.route {
                 Route::Exact(r) => r.map(Length::mm),
