@@ -1829,3 +1829,62 @@ fn a_part_left_open_is_named_where_nothing_is_found() {
     // far from the stop there is none for certain
     assert_eq!(near(pt(1.0, 1.0), 0.5), NoTouch::NeverTurns);
 }
+
+/// Places taken as one are said to turn once only where that is proved of all of them: three turns
+/// within the tolerance are no single one, though the gap has turned after them.
+#[test]
+fn turns_taken_as_one_place_are_not_said_to_be_one_turn() {
+    // x = s u, y = s (u^4 - u^2 / 8) for u = 2 t - 1: the gap turns at u = -1/4, 0 and 1/4
+    let tiny = 3.0 * 2.0_f64.powi(-21);
+    let quartic = |s: f64| {
+        let points = [
+            [-1.0, 0.875],
+            [-0.5, -1.0],
+            [0.0, 25.0 / 24.0],
+            [0.5, -1.0],
+            [1.0, 0.875],
+        ];
+        points.map(|[x, y]| [s * x, s * y])
+    };
+    let axis = line(0.0, 0.0, 0.0);
+    for s in [tiny, -tiny] {
+        let found = all(&bezier(&quartic(s)), ext(0.0, 1.0), axis);
+        assert!(found.len() == 1 && !found[0].turns, "{s}: {found:?}");
+        let [from, to] = found[0].within;
+        assert!(from <= 0.375 && 0.625 <= to, "{s}: {found:?}");
+    }
+    // twice as large the last stands alone, and is one
+    let found = all(&bezier(&quartic(2.0 * tiny)), ext(0.0, 1.0), axis);
+    let turns: Vec<_> = found.iter().map(|t| t.turns).collect();
+    assert_eq!(turns, [false, true], "{found:?}");
+
+    // closed by a wide loop, its seam at the middle turn
+    let mut halves = [vec![], vec![]];
+    let mut row = quartic(tiny).to_vec();
+    while let (Some(&a), Some(&b)) = (row.first(), row.last()) {
+        halves[0].push(a);
+        halves[1].insert(0, b);
+        let mid = |w: &[[f64; 2]]| [0.5 * (w[0][0] + w[1][0]), 0.5 * (w[0][1] + w[1][1])];
+        row = row.windows(2).map(mid).collect();
+    }
+    let [before, after] = halves;
+    let mut points = after;
+    points.extend([[5.0, 5.0], [0.0, 9.0], [-5.0, 5.0]]);
+    points.extend(before);
+    let knots = [[0.0; 5].as_slice(), &[1.0; 4], &[2.0; 4], &[3.0; 5]].concat();
+    let found = all(&spline(4, &knots, &points, None), ext(0.0, 3.0), axis);
+    let at_seam: Vec<_> = found.iter().filter(|t| t.gap.abs() < 1e-3).collect();
+    assert_eq!(at_seam.len(), 1, "{found:?}");
+    let [from, to] = at_seam[0].within;
+    assert!(from > 2.0 && to < 1.0 && !at_seam[0].turns, "{found:?}");
+
+    // a single turn is one, inside a piece and at a smooth joint of two
+    let arch = bezier(&[[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]]);
+    let points = [[0.0, 0.0], [0.5, 0.5], [1.0, 0.5], [1.5, 0.5], [2.0, 0.0]];
+    let two = spline(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0], &points, None);
+    for (c, end) in [(arch, 1.0), (two, 2.0)] {
+        let found = all(&c, ext(0.0, end), axis);
+        assert!(found.len() == 1 && found[0].turns, "{found:?}");
+        assert_eq!(found[0].at, 0.5 * end);
+    }
+}

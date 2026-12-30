@@ -138,9 +138,10 @@ pub struct Touch {
     pub gap: f64,
     /// Whether the two are tangent there as they stand: the gap no larger than the tolerance.
     pub tangent: bool,
-    /// Whether the gap is proved to turn there once. Where it is not, the curve runs the partner's
-    /// way there to within the tolerance, and the gap may only pause (an inflection), or stay as it
-    /// is along a stretch.
+    /// Whether the gap is proved to turn once in all of [`Touch::within`]. Where it is not, the curve
+    /// runs the partner's way there to within the tolerance, and the gap may only pause (an
+    /// inflection), or stay as it is along a stretch. False also includes a genuine flat turn, or
+    /// several turns that the search cannot certify as a single one.
     pub turns: bool,
 }
 
@@ -1104,10 +1105,11 @@ impl Search<'_> {
             match (a.is_stretch(), b.is_stretch()) {
                 (false, false) => {
                     if self.about_seam(a.over[1], b.over[0], budget, stop)? {
-                        let (turns, from) = (b.touch.turns, b.over[0]);
+                        let from = b.over[0];
                         runs.pop();
                         if let Some(a) = runs.first_mut() {
-                            a.touch.turns |= turns;
+                            // what is proved of either side is not proved over the seam
+                            a.touch.turns = false;
                             a.over[0] = from;
                         }
                     }
@@ -1240,8 +1242,12 @@ impl Search<'_> {
             } else {
                 o.touch.at
             };
-            // two turns are two: they may take each other back
-            o.touch = self.touch(at, [at, at], o.touch.turns != t.touch.turns);
+            // one turn is proved for one of the two alone: it is that of both only where the other
+            // lies in the piece of that proof
+            let holds = |p: &Run, q: &Run| {
+                p.touch.turns && p.over[0] <= q.over[0] && q.over[1] <= p.over[1]
+            };
+            o.touch = self.touch(at, [at, at], holds(o, t) || holds(t, o));
         }
         o.over = over;
         Ok(true)
