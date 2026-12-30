@@ -394,6 +394,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`rotated-search-drops-turned-pairs`](#rotated-search-drops-turned-pairs): a search on curves turned into one plane drops boxes that only a turn of about half a circle brings together.
 - [`perspective-search-drops-near-boxes`](#perspective-search-drops-near-boxes): a search for points that one eye sees as one drops boxes near the eye that hold such points.
 - [`unit-of-extreme-vector`](#unit-of-extreme-vector): the unit vector of a very long or non-finite vector is zero or NaN, with no error.
+- [`angle-of-extreme-vector`](#angle-of-extreme-vector): the angle between two long vectors is 90 degrees where it is 45, and 0 between opposite ones, with no error.
+- [`line-clip-in-direction-units`](#line-clip-in-direction-units): a line that runs through a box is told to touch it, by the length of its direction, and one that meets a point box is told to miss it.
 - [`utilities-overflow-silently`](#utilities-overflow-silently): distances, feet and intersections of points, lines and planes overflow silently.
 - [`axis-lengths-leave-the-range`](#axis-lengths-leave-the-range): the length of a very long or very short axis of a transform is infinite or zero.
 - [`band-loses-an-entry`](#band-loses-an-entry): a banded system loses an entry outside its band and is solved as if it were not there.
@@ -3827,6 +3829,28 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: scales first, and refuses non-finite input.
 - Evidence: `pin_defects::v3_normalized`, `v2_normalized`, `v3_make_unit_ortho_vectors`, `tr_reflection`, `tr_rotation`, `tr_into_plane_frame`, `tr_orthonormal_frame`, `tr_axis_squared_frame`, `axis_along_own_axes`, `box_extent_along`, `plane_offset_square_to`, `offset_quad`, `tf_mirror_simple`, `frame_new`.
 - Seen: current pin.
+
+### `angle-of-extreme-vector`
+
+**The angle between two long vectors is wrong, with no error, and so is every test that reads it.**
+
+- Input: `Vec3::angle_between` of (L, 0, 0) and (L, L, 0) with L = 1e80 or 1e100; of (1e200, 0, 0) and (1, 1, 0); of (1e200, 0, 0) and (-1e200, 0, 0). Also vectors with a component that is not finite.
+- Truth: 45 degrees for the first two, 180 for the last: only the directions count. A vector that is not finite has none.
+- solidcore (`cad_geom::vector::angle_between`, read, and a transcription of its formula run on these): 90, 0 and 0 degrees. The square of the dot product and of the cross product leave the range from a length of about 1e77 on, the squared length from 1e154. `ccw_angle_between`, `is_parallel_to`, `is_perpendicular_to`, `parallel_sense` and `is_inside_sector` read this angle. `square_turn` scales its two vectors but not its axis.
+- scx: the angle of the directions, whatever the lengths, and an error for a vector that is not finite.
+- Evidence: `pin_defects::v3_angle_between`, `v2_angle_between`, `v2_ccw_angle_between`, `v3_ccw_angle_between`, `v3_square_turn`, `v3_is_parallel_to`, `v3_is_perpendicular_to`, `v3_alignment`, `v3_is_inside_sector`, `are_parallel_perpendicular`, which judge scx's answers against the angle of the directions where the recorded pin answers differ.
+- Row: PF11241. Seen: pin 6589c047a1.
+
+### `line-clip-in-direction-units`
+
+**What a line does with a box hangs on the length of the line's direction and on how far away its point is.**
+
+- Input: the box from 0 to 10 on each axis and the line through (5, 5, -5) along (0, 0, 1e14). The point box at 0 and the line through -30000 d along d = (0.7, -1, 1/7).
+- Truth: the first line runs through 10 of the box, for any length of its direction. The second goes through the point, to within the rounding of its own coordinates (4e-12).
+- solidcore (`Extent3d::intersect_line`, read, and a transcription of its steps run on these): a touch, because the two parameters are less than 1e-12 apart, and a miss, because the parameters where it enters and leaves are 4e-12 the wrong way round. `meets_ray` and `ray_entry` round their crossings to nearest and subtract coordinates that may overflow.
+- scx: through, and a touch. A passage is measured as a length, and an entry past the exit by no more than the rounding of the crossings is a touch. The ray tests round outwards.
+- Evidence: `pin_defects::e3_intersect_line`, `e3_line_hit_count` and `e3_line_tol`, which clip the line in exact fractions; scx-num `extent3d::tests::a_far_point_on_a_line_is_met`.
+- Row: PF11241. Seen: pin 6589c047a1.
 
 ### `utilities-overflow-silently`
 
