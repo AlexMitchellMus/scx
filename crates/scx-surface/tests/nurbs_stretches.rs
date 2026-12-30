@@ -16,7 +16,7 @@
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 use std::sync::Arc;
 
-use scx_curve::{Circle, Curve};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -26,7 +26,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{CurveSurfaceHit, Surface, intersect_curve_ranged};
+use scx_surface::{Contact, CurveSurfaceHit, Surface, intersect_curve_ranged};
 
 const TOL: f64 = 1e-6;
 
@@ -464,4 +464,115 @@ fn a_circle_along_the_seam_side_of_a_closed_net_lies_on_it() {
     };
     assert!((t.min() - (TAU - a)).abs() < 1e-4, "{t:?}");
     assert!((t.max() - (TAU + PI + a)).abs() < 1e-4, "{t:?}");
+}
+
+/// A line that touches a patch bulging towards it midway along both, where the search cuts the line
+/// into halves, or beside there: one touch, at the line's nearest point to the patch, not midway
+/// along the half it was read on (row PF12600: a bar's edge at a barrel's widest circle).
+#[test]
+fn a_touch_where_two_halves_of_the_line_meet_is_at_its_nearest_point() {
+    let (wide, long, bend) = (5.0, 10.0, 26.0);
+    // Height -v^2 / (2 bend) over v in [-long, long], along y; the middle row's height is its tangents' meeting.
+    let h = long * long / (2.0 * bend);
+    for f in frames() {
+        let rows = [-wide, 0.0, wide].map(|x| [[x, -long, -h], [x, 0.0, h], [x, long, -h]]);
+        let patch = net(&f, 3, 3, &rows.concat());
+        let patch = NurbsSurface::new(span(-wide, wide), span(-long, long), patch, None).unwrap();
+        let s = Surface::Nurbs(Arc::new(patch));
+        let over = Extent2d::from_bounds(-wide, -long, wide, long).unwrap();
+        for off in [0.0, 1e-12, 1e-9, 0.5 * TOL, -1e-12] {
+            for (from, to) in [
+                (-15.0, 15.0),
+                (-10.0, 10.0),
+                (-15.0, 11.0),
+                (0.0, 15.0),
+                (-15.0, 0.0),
+            ] {
+                let line = Line::new(at(&f, [0.3, 0.0, off]), f.y().as_vec()).unwrap();
+                let ce = Extent1d::new(from, to).unwrap();
+                let (hits, _) = intersect_curve_ranged(
+                    &Curve::Line(line),
+                    &ce,
+                    &s,
+                    &over,
+                    Resolution::new(Length::from_mm(TOL)).unwrap(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                let [CurveSurfaceHit::Point { t, contact, .. }] = hits[..] else {
+                    panic!("{off} {from} {to}: {hits:?}");
+                };
+                assert_eq!(contact, Contact::Tangent, "{off} {from} {to}");
+                assert!(t.abs() < 1e-6, "{off} {from} {to}: {t}");
+            }
+        }
+    }
+}
+
+/// A line that touches a round wall on the line where two of its quarters meet, a double knot, is told
+/// one touch there, as beside it: not a stretch along the wall as long as the tolerance allows (row
+/// PF12600: a bar's edge at the joint of a barrel's quarters). The wall is a barrel of radius 18 about
+/// `y` whose side bends at 26, two of its quarters.
+#[test]
+fn a_touch_on_the_joint_of_two_smooth_quarters_is_one_point() {
+    let (long, bend) = (10.0, 26.0);
+    let half = FRAC_1_SQRT_2;
+    let c = f64::sqrt(bend * bend - long * long) / bend;
+    // the side's arc over y in [-10, 10]: its end radius, its poles' and the middle one's weight
+    let end = 18.0 - bend + bend * c;
+    let mid = 18.0 - bend + bend / c;
+    let side = [(end, -long, 1.0), (mid, 0.0, c), (end, long, 1.0)];
+    // half a turn from x round by z to -x, the joint at z
+    let turn = [
+        (1.0, 0.0, 1.0),
+        (1.0, 1.0, half),
+        (0.0, 1.0, 1.0),
+        (-1.0, 1.0, half),
+        (-1.0, 0.0, 1.0),
+    ];
+    for f in frames() {
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (x, z, w) in turn {
+            for (r, y, q) in side {
+                points.push([r * x, y, r * z]);
+                weights.push(w * q);
+            }
+        }
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap();
+        let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let wall = NurbsSurface::new(
+            u,
+            v,
+            net(&f, 5, 3, &points),
+            Some(Net::new(5, 3, weights).unwrap()),
+        )
+        .unwrap();
+        let s = Surface::Nurbs(Arc::new(wall));
+        let over = Extent2d::from_bounds(0.0, 0.0, 2.0, 1.0).unwrap();
+        for off in [0.0, 1e-9, -1e-12, 0.5 * TOL, 0.9 * TOL] {
+            for turned in [0.0, 1e-9, 0.1] {
+                let (sin, cos) = (fmath::sin(turned), fmath::cos(turned));
+                let r = 18.0 + off;
+                let line = Line::new(at(&f, [r * sin, 0.0, r * cos]), f.y().as_vec()).unwrap();
+                let ce = Extent1d::new(-10.0, 10.0).unwrap();
+                let (hits, _) = intersect_curve_ranged(
+                    &Curve::Line(line),
+                    &ce,
+                    &s,
+                    &over,
+                    Resolution::new(Length::from_mm(TOL)).unwrap(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                let [CurveSurfaceHit::Point { t, contact, .. }] = hits[..] else {
+                    panic!("{off} {turned}: {hits:?}");
+                };
+                assert_eq!(contact, Contact::Tangent, "{off} {turned}");
+                assert!(t.abs() < 1e-6, "{off} {turned}: {t}");
+            }
+        }
+    }
 }

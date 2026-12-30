@@ -4,6 +4,7 @@
 
 mod axes_spindles;
 mod band_cross;
+mod barrel_touch;
 mod bead_on_bead;
 mod bend_drill;
 mod bent_plate_holes;
