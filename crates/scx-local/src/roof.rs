@@ -1559,7 +1559,6 @@ mod tests {
         }
     }
 
-    /// A square top narrower than the resolution is a point at its middle; a wider one stays.
     /// A strict crossing is found from every start; a ring that touches itself or runs back along itself is
     /// none, and the search asks for the stop.
     #[test]
@@ -1589,6 +1588,7 @@ mod tests {
         assert!(matches!(stopped, Err(LocalError::Stopped)));
     }
 
+    /// A square top narrower than the resolution is a point at its middle; a wider one stays.
     #[test]
     fn a_square_top_is_a_point_only_within_the_resolution() {
         assert_ends(&rectangle(0.99, 0.99), &[[0.0, 0.0]]);
