@@ -3055,6 +3055,7 @@ fn across_of(draft: &Draft, t: &Turned, res: Resolution) -> Result<Option<across
         draft,
         of,
         (&seams, speeds),
+        None,
         &skip,
         res,
         (&mut budget, &stop, false),
@@ -3363,11 +3364,36 @@ pub fn cut_across_holes_with(
     stop: &Stop,
     speeds: &mut SeamSpeeds,
 ) -> Result<SeamCut, SeamError> {
+    cut_across_holes_cached(draft, face, doc, budget, stop, speeds, None)
+}
+
+/// [`cut_across_holes_with`] also retaining proved cylinder strips in the
+/// caller's scratch. No crossing or decision is reused.
+///
+/// # Errors
+///
+/// As [`cut_across_holes`].
+pub fn cut_across_holes_cached(
+    draft: &mut Draft,
+    face: FaceId,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+    speeds: &mut SeamSpeeds,
+    scratch: Option<&mut crate::op::Scratch>,
+) -> Result<SeamCut, SeamError> {
     // perf: the reading of the seams, the plan's walks and the first writing of the draft are not paid
     // for ([`cut_across_holes_paid`])
     let read =
         |draft: &Draft, _: &mut Budget| seam_edges(draft, face, doc.resolution().zone().mm());
-    cut_holes(draft, face, *doc, (budget, stop, false), speeds, read)
+    cut_holes(
+        draft,
+        face,
+        *doc,
+        (budget, stop, false),
+        (speeds, scratch),
+        read,
+    )
 }
 
 /// [`cut_across_holes`] for a caller that pays for the whole of it: also for the reading of the face's
@@ -3391,7 +3417,7 @@ pub fn cut_across_holes_paid(
         face,
         *doc,
         (budget, stop, true),
-        &mut SeamSpeeds::default(),
+        (&mut SeamSpeeds::default(), None),
         read,
     )
 }
@@ -3430,10 +3456,17 @@ fn cut_holes(
     face: FaceId,
     doc: Document,
     (budget, stop, pays): (&mut Budget, &Stop, bool),
-    speeds: &mut SeamSpeeds,
+    (speeds, scratch): (&mut SeamSpeeds, Option<&mut crate::op::Scratch>),
     read: impl FnOnce(&Draft, &mut Budget) -> Result<Vec<SeamEdge>, SeamError>,
 ) -> Result<SeamCut, SeamError> {
-    let (a, owed) = read_across(draft, face, doc, (&mut *budget, stop, pays), speeds, read)?;
+    let (a, owed) = read_across(
+        draft,
+        face,
+        doc,
+        (&mut *budget, stop, pays),
+        (speeds, scratch),
+        read,
+    )?;
     let Some(a) = a else {
         return Ok(SeamCut { cut: false, owed });
     };
@@ -3471,7 +3504,7 @@ pub fn crossed_by_holes(
         face,
         *doc,
         (budget, stop, true),
-        &mut SeamSpeeds::default(),
+        (&mut SeamSpeeds::default(), None),
         read,
     )?;
     Ok((a.is_some(), owed))
@@ -3484,7 +3517,7 @@ fn read_across(
     face: FaceId,
     doc: Document,
     (budget, stop, pays): (&mut Budget, &Stop, bool),
-    speeds: &mut SeamSpeeds,
+    (speeds, scratch): (&mut SeamSpeeds, Option<&mut crate::op::Scratch>),
     read: impl FnOnce(&Draft, &mut Budget) -> Result<Vec<SeamEdge>, SeamError>,
 ) -> Result<(Option<across::Across>, Vec<Owed>), SeamError> {
     let Some(f) = draft.face(face) else {
@@ -3502,6 +3535,7 @@ fn read_across(
         draft,
         (face, None),
         (&seams, speeds),
+        scratch,
         &[],
         doc.resolution(),
         (budget, stop, pays),
