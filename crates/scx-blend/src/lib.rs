@@ -278,6 +278,7 @@ mod touching_faces;
 mod touching_rims;
 mod trace;
 mod turn;
+mod turn_first;
 mod turned_back;
 mod turned_wall;
 mod turns_passed;

@@ -180144,3 +180144,77 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 - **Against 0.6.0** (0.5.0 gives the same), 4,309 bodies (3,162 as before, the rest cuts at 0.1 to 3,000 times the size and a second part): 310 that were refused are built with the right volume. 265 of them pass the full check, 45 it leaves undecided and none has a definite fault. Of the 3,162 it is 172 and 9. The 2,939 bodies that 0.6.0 builds keep their volume at the logged precision and the kind of their findings, the 317 faulty ones too. No wrong volume. 26 cuts at 100 times the size and more, refused before, are refused by the new name.
 - **Cost.** `perf:` in a difference with edges that lie on faces, a unit for up to 64 looks at a section, a piece or an index entry, paid before they are taken, the stop asked before each payment. Ways are followed by an index of the points, so a side of 4,096 pieces costs by its pieces, not by their pairs. For an oblique cut at a corner whose meetings are not proved, one foot. Where a crossing was left out, a unit for up to 64 edges of the result; for each edge recorded past the resolution, a unit for up to 64 uses of its faces, four feet for each edge there, three to six more where a run joins two ends, and up to 24 where one edge turns back; a foot on a spline, or on the cut-away side of a parabola or hyperbola near the edge, costs its search. Time not measured.
 - Tests: `scx-make/tests/leg_beside_box.rs`, `scx-boolean/tests/corner_strip.rs`, unit tests beside `corner_strip` and `passed_by`. sampled: `PassedCorner`. retries: none.
+
+## PF12540 as built (12-30, issue #3226): a round where an arm runs into a slightly lower round hub
+
+- Case: an arm 10 high joined to an upright cylinder 9.2 high about the arm's end. A round of the arm's top edge deeper
+  than 0.8 reaches below the hub's top. Refused `TooLarge`, a chamfer `IntoMaterial`; a square block in the hub's place built.
+- What fits: the round takes from the arm alone. Where its section reaches under the hub's top the hub stands there, so it
+  ends on the hub's side and top, both carried on through the arm. That is the arm blended first and joined to the hub after.
+- Cause: `round_into_wall` carried on the walls ruled along the face's normal, and flat walls at any slope. The hub's side is
+  a cylinder about an axis along the arm's side: its foot there is straight, but it was no wall the route knew, so the run of
+  the hub's top and side was not planned, and the refusal stood.
+- Rule: a cylinder about an axis along the face joins the runs of flat walls and is carried on as itself, on its own frame
+  (`RoundWall`, `carried_run`); inside or outside it is read by the distance from the axis. The column is what lies in every wall
+  of the run, or in any of them where their feet lie outside each other, as for flat walls. The pin's newest does so too (#39200).
+- A flat wall the blend does not come near, and that every other foot lies outside of, only adds to the material: the floor under
+  a hub. It takes no part in a run with a round wall, whose feet would else lie on both sides.
+- The arm's far end: it ends over the hub, and with the box below gone the hub is flush with the arm's side past it, so the
+  blend ran on along the hub to where the cylinder turns away and found no end. What the hub's column holds past the end face's
+  plane is taken away for the blend too; it is given back with the rest of the column (`walls_past_ends`).
+- Whether the contact runs past the part (`past_part`): a cylinder along the strip's plane is known there by its two lines, as a flat
+  face by one (`Strip::cut_by_cylinder`), and a circle that passes through the plane by its two points there. Both counted as unread,
+  and under Prove the route was declined.
+- Still refused: the hub's rim picked in the same call as the arm's edges, once the arm's blend reaches under the hub's top. Rounded
+  after the arm's edges it builds; a chamfer is refused in either order.
+- A hub exactly as high as the arm is another case, unchanged: the edge ends at the hub's side, and the caller's
+  `SurfaceExtension` says how the round ends there (D120): under `Tangent`, the default, on the plane that touches the hub at that
+  vertex, 9.9e-4 more than on the cylinder at size 1. Beside a lower hub `Tangent` and `Follow` give one body: a wall that covers part of the
+  edge's side is no end of the edge.
+- Work: every foot, pair of feet, edge at a pick's end and edge round an end face is charged as it is looked at, with the poles
+  of a foot's net, and a stop ends the read there. The walls of a run are read once, an end face once for all picks.
+- `cut_by_cylinder`'s two lines are places to look at, not proved crossings: beside a cylinder that all but touches the plane one
+  may end within the strip.
+- Truth: at each height a rectangle and a disc, less what they share, summed over the height; equal to the body joined after the blend.
+- Tests: scx-blend `arm_into_hub`. sampled: none new. retries: none new, `Route::PinRetry` is the pin's own and owes `PinRetry` as before.
+  slow-downs: on that route only, with a round wall: the distance of each foot from the picks, and per end over the hub two Booleans.
+
+## PF12542 as built (12-30, issue #3227): a recess's rim rounded beside a rounded wall foot
+
+- Case: a plate with a wall, its foot rounded, and a recess in the plate's top, the near side `g` from the end of the
+  foot's round. The four edges of the rim are rounded by `r` in one call. Refused `blend_overflow` for every `g` under
+  about five radii, though the near round takes only `r` of the strip.
+- Cause: the trace runs each rail on past its edge's end until it leaves the face, about four to five radii at most. The
+  rails of the two edges square to the wall leave the plate's top over the smooth edge where the foot's round begins.
+  A rail crosses a smooth edge at a double root, so no clean crossing is read (`Overflow::Unsettled`). But the
+  corner ends both rails where they cross each other, short of that edge: what the trace meets behind it is none of the blend's.
+- Rule (`turn_first`): at a turn of two asked edges and one more, a leave of one rail comes after the turn exactly where the
+  other round's contact line stands between the rail's foot beside the corner and the leave. On the shared plane that line is
+  the other edge's line or circle moved by its setback, so it is one signed distance read at two points. That says the rail
+  crosses that line or circle in between, not that it does so once, or on the other rail as trimmed at its far end; where the crossing
+  would lie past the other edge's far end the leave stays. The leave read is the first place the trace, marching out, finds the
+  rail off its face, and one before the rail's own foot stays. No length of the run-on and no size is compared. A leave within the zone of the contact line, where the round takes the whole strip,
+  counts as after the turn.
+- Where the shared face turns in at the corner, as a recess's does, and both walls stand square on it, one ball that rounds both
+  edges turns about their common upright: its contact is a circle about the corner, and each rail ends at its own foot beside it. A leave
+  behind that foot comes after the turn if the edge crossed keeps the resolution or more clear of that circle. So a recess turned
+  with its corner to the wall needs its radius there, not the reach of the mitre, which a chamfer does need.
+- That is so only if the ball's turn is what is made. Equal setbacks are not one ball: radii 1/√3 and 1 where the material holds 60
+  and 90 degrees both have 1. And a round's corner can be the mitre, asked for or where the ball's is not built. The plan leaves such a
+  crossing unsettled and says where it hangs on the ball (`BallTurn`); only the main route, `balls_made`, which knows the corner made
+  there, settles it, and every other user of a plan sees it unsettled as before. A plan settled so (`rests_on_ball`) is not for the
+  crease trim, which takes the chains away in turn and so makes mitres. Without that a mitre of 0.8 beside a strip of 0.82 to
+  1.13 was built with its tip past the foot's edge, and passed the full check.
+- Two asked edges that run on smoothly into each other (`continues_at`) are one rail and no turn: what it leaves over there the blend
+  does roll onto.
+- Read for a plane face with the other edge a line between planes or a circle of a cylinder square to it, and a constant
+  size. At any other turn the leave stays as it was, refused.
+- A round wider than the strip stays refused, by the new reason `RollWhy::PastFoot`, which names the edge
+  where the foot's round begins; it was `Crowded` at the corner's vertex.
+- Truth: the section times the rim's length of 90, and at each corner the section turned a quarter about the upright
+  (`pi / 2 r^3 (5/6 - pi/4)`), for a chamfer the mitre's `4/3 d^3`. It equals the body whose recess is rounded before the
+  foot. The pin mitres round corners: 4.2e-2 less at `r` = 0.8.
+- Tests: scx-blend `rim_beside_foot`. sampled: none new. retries: none. slow-downs: on a run whose leaves are not
+  settled, its leaves are read once more at the open ends.
+- Work: the picks at a corner come from the plan's own index, a corner of more than three edges is left at once, and the poles of a
+  net read for a line are charged. A spent budget or a stop is an error, never "no turn".
