@@ -148,6 +148,24 @@ impl FaceRecord {
             .map(|m| m.uv)
     }
 
+    /// Where a piece of this face was made: the box this face keeps ([`FaceRecord::made_box`]), else its own
+    /// region. `None` on a surface that is not analytic, whose extension grows from no box.
+    #[must_use]
+    pub fn made_for_pieces(&self) -> Option<Extent2d> {
+        if !self.surface.is_analytic() {
+            return None;
+        }
+        self.made_box().or_else(|| self.uv_extent())
+    }
+
+    /// This record as a piece of a face made over `uv` on this record's surface: what an edit
+    /// writes that builds the piece anew, in a draft that does not start with the face it is of.
+    #[must_use]
+    pub fn made_on(mut self, uv: Option<Extent2d>) -> Self {
+        self.made_over = uv.map(|uv| Arc::new(MadeOver::new(self.surface.clone(), uv)));
+        self
+    }
+
     /// The shell on `side`.
     #[must_use]
     pub const fn side(&self, side: FaceSide) -> ShellId {
@@ -163,9 +181,10 @@ impl FaceRecord {
 /// rounded), which its extension grows from (`SmFeatureExecutive::ExtSurfaceRebuild`'s
 /// `extended_sides` over every side). A draft's finish keeps it on a face written while it
 /// stays on the same surface, and on each piece of its split ([`Draft::finish`]): the face's
-/// region before that first write, or the box it already kept. A transform maps it. It is
-/// the face's history, not its shape: no check, compare, cell or record file reads it; only a
-/// deletion's extended closure grows its rings from it (row PF4971).
+/// region before that first write, or the box it already kept. A transform maps it, a turned seam
+/// turns it, and a Boolean gives it to the pieces of its second operand's faces ([`FaceRecord::made_on`]). It is
+/// the face's history, not its shape: no check, compare, cell or record file reads it; the
+/// operations that run a face on past its end do (row PF4971).
 ///
 /// [`Draft::finish`]: crate::Draft::finish
 #[derive(Debug, Clone, PartialEq)]

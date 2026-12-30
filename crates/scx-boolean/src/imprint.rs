@@ -3568,6 +3568,13 @@ impl Build<'_> {
             carry_debts(&was, made);
         }
         let surface = view.surface().clone();
+        // A piece of `b`'s face keeps where that face was made, as the draft's finish keeps it for
+        // `a`'s (row PF12617): a pipe's bend united into a plate keeps its whole tube.
+        // perf: the region of each face of `b` that is cut, once.
+        let made = match side {
+            Side::A => None,
+            Side::B => view.record().made_for_pieces(),
+        };
         let mut ids = Vec::with_capacity(written.len());
         for (lr, keeps) in written {
             let id = if side == Side::A && keeps {
@@ -3578,7 +3585,7 @@ impl Build<'_> {
             } else {
                 let id = self
                     .draft
-                    .add_face(FaceRecord::new(surface.clone(), sides, lr))
+                    .add_face(FaceRecord::new(surface.clone(), sides, lr).made_on(made))
                     .map_err(draft_defect)?;
                 let from = match side {
                     Side::A => Origin::Face(f),

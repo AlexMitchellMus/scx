@@ -49,6 +49,8 @@
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::sync::Arc;
+
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use core::fmt;
 
@@ -57,6 +59,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::{Ivl, norm3_upper};
@@ -73,7 +76,7 @@ use crate::draft::{Draft, EdgeJoin, Refusal, SplitError};
 use crate::id::{EdgeId, FaceId, VertexId};
 use crate::op::{Event, Trace};
 use crate::pcurve::PcurveWriteError;
-use crate::record::{EdgeShape, FaceRecord};
+use crate::record::{EdgeShape, FaceRecord, MadeOver};
 
 mod across;
 mod chain;
@@ -432,7 +435,7 @@ pub fn or_left<T>(turn: Result<T, SeamError>, trace: &dyn Trace) -> Result<T, Se
 #[must_use]
 pub fn closed_spline(
     surface: &Surface,
-) -> Option<(std::sync::Arc<scx_nurbs_surface::NurbsSurface<3>>, Extent1d)> {
+) -> Option<(Arc<scx_nurbs_surface::NurbsSurface<3>>, Extent1d)> {
     let c = spline::closed(surface)?;
     Some((c.net(), c.period_range()?))
 }
@@ -2290,6 +2293,8 @@ fn write_all_fitting(
         }
     }
     let (face, s) = surface;
+    // Where the face was made, read before its surface turns (row PF12617).
+    let was = (saved.faces.first()).and_then(|(_, r)| Some((r.made_for_pieces()?, r.uv_extent()?)));
     draft.edit_face(face, |r| r.surface = s);
     for &f in core::iter::once(&face).chain(neighbours) {
         let fit = fit.as_mut().map(|(budget, stop)| (&mut **budget, *stop));
@@ -2298,7 +2303,30 @@ fn write_all_fitting(
             return Err(SeamError::Pcurves { face: f, cause });
         }
     }
+    if let Some((made, from)) = was {
+        draft.edit_face(face, |r| {
+            let turned = r.uv_extent().and_then(|to| turned_box(made, from, to));
+            r.made_over = turned.map(|uv| Arc::new(MadeOver::new(r.surface.clone(), uv)));
+        });
+    }
     Ok(())
+}
+
+/// The box `made` a face was made over, on the surface its seam's turn left it on: the same points. A
+/// turn moves `u` alone. A box all round the axis is all round it from the new seam too; any other
+/// moves as the face's own region did, from `from` to `to`, so it lies where the face's pcurves do.
+/// Along the axis or the tube it is kept to the bit: a tube made whole stays whole.
+fn turned_box(made: Extent2d, from: Extent2d, to: Extent2d) -> Option<Extent2d> {
+    if made.x_max() - made.x_min() >= 1.0 {
+        return Some(made);
+    }
+    let by = to.x_min() - from.x_min();
+    Extent2d::from_bounds(
+        made.x_min() + by,
+        made.y_min(),
+        made.x_max() + by,
+        made.y_max(),
+    )
 }
 
 /// The pcurves of face `f` written exactly, or, where the exact writer asks for a fit and `fit`
@@ -3850,7 +3878,7 @@ mod tests {
         let mut h = Hull::new();
         h.add_curve(
             &frame(),
-            &Curve::Nurbs(std::sync::Arc::new(n)),
+            &Curve::Nurbs(Arc::new(n)),
             Extent1d::new(0.0, 1.0).unwrap(),
             1e-6,
         );
@@ -3872,7 +3900,7 @@ mod tests {
             .unwrap();
         n.add_curve(
             &frame(),
-            &Curve::Nurbs(std::sync::Arc::new(c)),
+            &Curve::Nurbs(Arc::new(c)),
             Extent1d::new(0.0, 1.0).unwrap(),
             1e-6,
         );

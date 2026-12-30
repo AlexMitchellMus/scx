@@ -5552,6 +5552,7 @@ fn one_loop(
                 edges_of(l).intersection(&edges_of(k)).copied().collect()
             };
             let surface = view.surface().clone();
+            let made = view.record().made_box();
             let domain = surface.domain();
             let periods = [domain.u.period(), domain.v.period()];
             let (p, q) = along_shared(&view, l, k, periods).unwrap_or((p, q));
@@ -5639,7 +5640,7 @@ fn one_loop(
                 let k = *kept.get(&f).ok_or_else(defect)?;
                 let new = m
                     .draft
-                    .add_face(FaceRecord::new(surface, sides, loops))
+                    .add_face(FaceRecord::new(surface, sides, loops).made_on(made))
                     .map_err(|_| defect())?;
                 // A piece of `b`'s takes the lineage of the piece it is split from, which is
                 // `b`'s face and, where it stands for a strip, `a`'s face too (PF3958).

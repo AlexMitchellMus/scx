@@ -625,3 +625,98 @@ fn a_torus_and_ball_opened_at_its_cap_and_tube_keeps_the_top_caps_wall() {
     close(vol(&s), 174.903_182_641, "cap and tube open");
     assert_eq!(s.faces().count(), 3);
 }
+
+/// Row PF12617: the closed shell of the ring and the ball is one body whichever of the two is
+/// named first in the union. With the ball first, the ring is the second operand, and its face had
+/// lost the whole tube it was made over: the hollow's tube ran on straight past its face's end, and
+/// each ridge took 2.0300 too much.
+#[test]
+fn a_ball_and_torus_united_the_other_way_round_shell_the_same() {
+    let b = union(&sphere([0.0; 3], 10.0), &torus([0.0; 3], 10.0, 9.0));
+    let tube = (b.faces())
+        .find(|f| matches!(f.surface(), Surface::Torus(_)))
+        .unwrap();
+    let made = tube.record().made_box().unwrap();
+    assert!(made.y_max() - made.y_min() >= 1.0, "{made:?}");
+    let s = shelled(&b, &[], 2.0).unwrap();
+    sound("closed shell", &s);
+    close(vol(&s), 16_603.948_787 - 10_474.825_208, "closed shell");
+}
+
+/// Row PF12617 (issue #3301): a pipe bend of radius 20 and tube radius 7 about z, from -85 to 85
+/// degrees, runs through a plate 10 x 50 x 50 that stands at x 12 to 22.
+mod bend_through_a_plate {
+    use super::*;
+    use crate::sc_b11::{extrude_xy, frame, mm, polygon};
+
+    /// The bend, its ring's seam `turn` degrees round from +x.
+    fn bend(turn: f64) -> Brep {
+        let (t, a) = (turn.to_radians(), 85f64.to_radians());
+        let at = frame([0.0; 3], [0.0, 0.0, 1.0], [cos(t), sin(t), 0.0]);
+        let ring = with_cx(|cx| scx_make::torus(&at, mm(20.0), mm(7.0), cx).unwrap().body);
+        let (x, y) = (60.0 * cos(a), 60.0 * sin(a));
+        let beyond = [[0.0, 0.0], [x, y], [-60.0, 60.0], [-60.0, -60.0], [x, -y]];
+        cut(&ring, &extrude_xy(polygon(&beyond), -12.0, 12.0))
+    }
+
+    fn plate() -> Brep {
+        block([12.0, -25.0, -25.0], [10.0, 50.0, 50.0])
+    }
+
+    /// The bend's end at 85 degrees, where it is open.
+    fn end() -> [f64; 3] {
+        let a = 85f64.to_radians();
+        [20.0 * cos(a), 20.0 * sin(a), 1.0]
+    }
+
+    /// Shelled `wall` (below 0: outward) and checked: every wall of the bend, the hollow's too, is on
+    /// its ring's own torus, and the volume is `want`.
+    fn shell_is(b: &Brep, wall: f64, want: f64, what: &str) {
+        let s = shelled(b, &[end()], wall).unwrap();
+        sound(what, &s);
+        assert_eq!(s.faces().count(), 21, "{what}");
+        let tubes = |r: f64| {
+            (s.faces())
+                .filter(|f| {
+                    matches!(f.surface(), Surface::Torus(t) if (t.minor().mm() - r).abs() < 1e-12)
+                })
+                .count()
+        };
+        assert_eq!((tubes(7.0), tubes(7.0 - wall)), (3, 3), "{what}");
+        close(vol(&s), want, what);
+    }
+
+    /// The body less the plate and the tube each moved 1.2 in, worked out by slices square to z (each a
+    /// ring's sector cut by the plate's planes): `8793.003226`, wherever the ring's seam lies and
+    /// whichever of the two is named first. The hollow's middle piece of the bend had run on straight
+    /// past its face's ends (0.2202 too much taken), and where the seam lay at or near the closed end the
+    /// shell was not decided in minutes.
+    #[test]
+    fn its_shell_is_one_body_wherever_the_seam_lies() {
+        for turn in [0.0, 35.128, 90.0, 120.0, -45.0, -85.0, -150.0] {
+            let b = union(&plate(), &bend(turn));
+            close(vol(&b), 29_417.985_746_893, "the part");
+            shell_is(&b, 1.2, INWARD, &format!("seam at {turn}"));
+        }
+    }
+
+    #[test]
+    fn its_shell_is_the_same_with_the_bend_named_first() {
+        for turn in [0.0, -85.0] {
+            let b = union(&bend(turn), &plate());
+            shell_is(&b, 1.2, INWARD, &format!("bend first, seam at {turn}"));
+        }
+    }
+
+    /// Grown 1.2 outward, the open end in its plane.
+    #[test]
+    fn its_outward_shell_keeps_the_tube_too() {
+        for turn in [0.0, -85.0] {
+            let b = union(&plate(), &bend(turn));
+            shell_is(&b, -1.2, OUTWARD, &format!("outward, seam at {turn}"));
+        }
+    }
+
+    const INWARD: f64 = 8_793.003_225_717;
+    const OUTWARD: f64 = 10_089.365_940_976;
+}
