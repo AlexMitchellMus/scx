@@ -1047,6 +1047,10 @@ impl Vec3 {
     /// True when `self` lies in the sector swept from `bound1` towards `binormal1` up
     /// to `bound2`, or on either bound (`IsInsideSector`). All vectors are assumed
     /// coplanar; three vectors in essentially the same direction count as inside.
+    ///
+    /// The sector's normal is the cross product of `bound1` and `binormal1`. One shorter than 1e-12
+    /// counts as none, and the Z axis is used in its place, so the answer can then differ from the
+    /// mathematical sector's.
     #[must_use]
     pub fn is_inside_sector(self, bound1: Self, binormal1: Self, bound2: Self) -> bool {
         // A zero projection short-circuits the turn before it sees the other vector.

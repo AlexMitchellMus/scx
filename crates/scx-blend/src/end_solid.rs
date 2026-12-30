@@ -10,7 +10,7 @@
 //! | end | the sweep need go no farther than | a box is past the end where |
 //! |---|---|---|
 //! | rounded | the solid's tangent plane at the end, which has the whole solid behind it | a tangent plane of the solid has the box on its far side |
-//! | hollow | the farthest first crossing of the section's corners, as the solid is convex; where one misses it, or may, the farthest of their places nearest the axis | the box's corners are all in the solid |
+//! | hollow | the farthest first crossing of the section's corners, as the solid is convex; where one misses it, or may, the farthest of the vertices of their forms | the box's corners are all in the solid |
 //!
 //! Neither answer is an estimate; a box neither line tells is not past the end. Any other surface (a
 //! torus, a net that is none of these over its face) tells nothing: the sweep runs on as far as the
@@ -22,8 +22,10 @@
 //! a reach its upper end, and an answer that its rounding leaves open is the longer reach or "not past".
 //!
 //! **One nappe.** A line may cross the other nappe of a cone, which is no part of the solid. A corner whose
-//! crossing is not shown to be at a positive radius counts as a miss. The place nearest the axis bounds the corners
-//! and all between them whatever they hit: a crossing never comes after it, and it changes evenly over the section.
+//! crossing is not shown to be at a positive radius counts as a miss. The vertex of the line's form, its squared
+//! distance from the axis less the squared radius, bounds the corners and all between them whatever they hit: a
+//! crossing never comes after it, and it changes evenly over the section. On a cone it need not be the place
+//! nearest the axis.
 
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -110,7 +112,7 @@ impl PastEnd {
     /// any point between them, places in the section at the end; `None` where it has no such bound.
     pub(crate) fn reach(&self, corners: &[Point3]) -> Option<f64> {
         let way = self.solid.along(self.out);
-        let (mut far, mut nearest, mut misses) = (0.0_f64, 0.0_f64, false);
+        let (mut far, mut vertex, mut misses) = (0.0_f64, 0.0_f64, false);
         for x in corners {
             if self.within {
                 let n = self.solid.normal(self.at);
@@ -118,13 +120,13 @@ impl PastEnd {
                 far = far.max(-up.lo);
             } else {
                 let (first, middle) = self.solid.first(*x, way)?;
-                nearest = nearest.max(middle);
+                vertex = vertex.max(middle);
                 misses |= first.is_none();
                 far = far.max(first.unwrap_or(0.0));
             }
         }
         // a line between one that hits and one that misses may come to the solid later than either
-        let far = if misses { nearest } else { far };
+        let far = if misses { vertex } else { far };
         far.is_finite().then_some(far)
     }
 
@@ -227,7 +229,7 @@ impl Solid {
 
     /// How far along the direction `way` from `x` the line comes to the solid first, at most, below nothing where `x`
     /// is in it or past it, `None` where it misses or may; and how far to the middle of its run in the solid, or to its
-    /// place nearest it by the solid's own form, at most. `None` for a line that may stay in the solid without end.
+    /// vertex of the solid's own form along it, at most. `None` for a line that may stay in the solid without end.
     fn first(&self, x: Point3, way: Read) -> Option<(Option<f64>, f64)> {
         if matches!(self, Self::Half(..)) {
             return None;

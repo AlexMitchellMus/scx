@@ -16,7 +16,7 @@
 //!
 //! `s` and `t` are the numbers themselves, their sines and cosines enclosed at any size
 //! ([`scx_num::trig`]) and `t - s` enclosed with its last digit, so neither the sweep nor the
-//! ends lose anything far along a turn. An ellipse is cut into spans of a quarter turn or less, at
+//! ends lose anything far along a turn. An ellipse is cut into spans of nominally a quarter turn or less, at
 //! numbers between the edge's ends. A break is a point of the curve whatever number it is: it
 //! needn't be the quarter's own.
 

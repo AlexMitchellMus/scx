@@ -124,11 +124,14 @@ pub(crate) const NAME_HELD: usize = 128;
 
 pub(crate) fn wrong(e: &Instance, id: u64, expected: &'static str) -> P21Error {
     let name = e.name();
-    let mut found = name.to_owned();
-    if name.len() > NAME_HELD {
-        found = name.chars().take(NAME_HELD / 4).collect();
-        found.push_str("...");
-    }
+    // a long name is cut before it is copied
+    let found = if name.len() > NAME_HELD {
+        let mut cut: String = name.chars().take(NAME_HELD / 4).collect();
+        cut.push_str("...");
+        cut
+    } else {
+        name.to_owned()
+    };
     fail(id, EntityCause::WrongType { expected, found })
 }
 

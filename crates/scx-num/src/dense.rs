@@ -223,7 +223,9 @@ trait Reduced: Number + From<f64> {
 ///   ([`Reduced::squares_hold`]). A sum of products is then below `2^(2 R + 33)`, and the factor
 ///   of a reflection below `2^(2 R + 17)`.
 /// - **Sums.** `2^27` products below the range are off by `2^-1048` together: `2^-148` of a sum
-///   from `2^-900` on. For a smaller one each product is asked.
+///   from `2^-900` on. For a smaller one each product is asked. So a product can still round to
+///   zero in a sum: the loss to the range is bounded, and no identity to the bit with [`Wide`] is
+///   claimed where a sum cancels.
 /// - **Updates.** [`Reduction::least`] is a size that no value other than 0 is below. Where the
 ///   factor times it may leave the range ([`Reduced::enough`]), each product is asked. The difference of two doubles from `l` on is 0 or at
 ///   least `2^-53 l`, which gives the next `least` with no look at the values. Where that has
