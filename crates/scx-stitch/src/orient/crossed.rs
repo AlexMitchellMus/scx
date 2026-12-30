@@ -30,24 +30,26 @@
 //! faces that cross too, two that lie on each other. What tells the two is whether the insides
 //! overlap, each set taken as a solid of its own ([`scx_bodyq::contact`]). Two that overlap are
 //! one in the other or through each other, and through each other is told by a face of one that
-//! goes through a face of the other, or by a vertex on the wrong side. Where nothing of that is
-//! found and the search settles nothing, two curved bodies that touch, the sets are taken as they
-//! were given.
+//! goes through a face of the other, or by a point on the wrong side, a vertex or one inside a face
+//! that meets the other's. Where nothing of that is found and the search settles nothing, two curved
+//! bodies that touch, the sets are taken as they were given ([`Lies::open`]).
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_bodyq::{BodyqError, ContactError, Interiors, contact};
+use scx_algo::box_tree::BoxTree;
+use scx_bodyq::{BodyqError, ContactError, Interiors, PointClass, classify_point, contact};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Entity, Face, FaceId, RegionId, VertexId};
 use scx_check::{CheckError, Finding, Undecided};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::units::{Length, Resolution};
 use scx_surface::{Aim, Short, same_surface};
 
 use super::loose::side_of;
 use super::standing::Lumps;
-use super::{Plan, Unit, is_sheet, lost, not_solid, unit_alone};
+use super::{Plan, Unit, is_sheet, lost, not_solid, pay, pay_face, unit_alone};
 use crate::error::{NestingPending, SolidFault, StitchError, StitchUnsupported};
 use crate::stitch::Build;
 
@@ -137,11 +139,11 @@ impl Build<'_> {
     // perf: the full check's crossing test on each pair of faces of two closed sets whose boxes
     // meet, before the result is given; and where one pair meets, one contact search of the two
     // sets (issue 1059)
-    /// The pairs of `units` proved to stand against each other at most, neither in the other:
-    /// lesser first. `body` is the trial body the units are of, `plan` tells their sides.
+    /// How the `units` that meet lie against each other, lesser first. `body` is the trial body the
+    /// units are of, `plan` tells their sides, and `boxes` hold them.
     ///
-    /// Two sets whose faces meet nowhere, and two that meet where the search settles nothing,
-    /// are in no pair: which lies in which is still to be told, by one point of each.
+    /// Two sets whose faces meet nowhere are in neither list: which lies in which is still to be
+    /// told, by one point of each.
     ///
     /// # Errors
     ///
@@ -150,21 +152,27 @@ impl Build<'_> {
     pub(super) fn kept_apart(
         &self,
         body: &Brep,
-        units: &[Unit],
+        (units, boxes): (&[Unit], &[Extent3d]),
         plan: &Plan,
         cx: &Cx<'_>,
         budget: &mut Budget,
-    ) -> Result<BTreeSet<(usize, usize)>, StitchError> {
-        let mut apart = BTreeSet::new();
-        if units.len() < 2 {
-            return Ok(apart);
+    ) -> Result<Lies, StitchError> {
+        let mut lies = Lies::default();
+        // Only the faces of sets whose boxes meet are looked at.
+        let mut near: BTreeSet<usize> = BTreeSet::new();
+        for (i, j) in BoxTree::new(boxes).self_pairs(0.0) {
+            pay(1, budget, cx.stop)?;
+            near.extend([i, j]);
         }
         let mut of: BTreeMap<FaceId, usize> = BTreeMap::new();
-        for (k, u) in units.iter().enumerate() {
+        for &k in &near {
+            let u = units.get(k).ok_or_else(lost)?;
+            pay(u.faces.len(), budget, cx.stop)?;
             of.extend(u.faces.iter().map(|&(f, _)| (f, k)));
         }
         let mut pairs = Vec::new();
         for (&a, &i) in &of {
+            pay(1, budget, cx.stop)?;
             let f = body.face(a).ok_or_else(lost)?;
             let bx = f.bounding_box().ok_or_else(|| self.face_query(a))?;
             for b in body.faces_meeting(bx).map(Face::id) {
@@ -184,8 +192,15 @@ impl Build<'_> {
             };
             sets.entry((i.min(j), i.max(j))).or_default().push(m);
         }
+        // The last set each is asked with: its copy goes there, so that no more are held than meet
+        // sets still to ask.
+        let mut last: BTreeMap<usize, usize> = BTreeMap::new();
+        for (at, &(i, j)) in sets.keys().enumerate() {
+            pay(1, budget, cx.stop)?;
+            last.extend([(i, at), (j, at)]);
+        }
         let mut alone: BTreeMap<usize, (Brep, RegionId)> = BTreeMap::new();
-        for (&(i, j), met) in &sets {
+        for (at, (&(i, j), met)) in sets.iter().enumerate() {
             cx.stop.check()?;
             for k in [i, j] {
                 if let Entry::Vacant(at) = alone.entry(k) {
@@ -199,47 +214,100 @@ impl Build<'_> {
             let Insides { clear, told } = insides(&one.0, &other.0, zone, budget, cx.stop)?;
             if clear {
                 // which lies in which is still to be told
-                continue;
+            } else if told == Interiors::Disjoint {
+                lies.apart.insert((i, j));
+            } else if self.one_in_other(
+                body,
+                units,
+                [(i, one), (j, other)],
+                (met, told),
+                cx,
+                budget,
+            )? {
+                lies.nested.insert((i, j));
+            } else {
+                lies.open.insert((i, j));
             }
-            if told == Interiors::Disjoint {
-                apart.insert((i, j));
-                continue;
-            }
-            // One in the other, or through it. A face that lies on the other's, from inside, is
-            // one surface with it; any other that goes into both goes through.
-            let mut through = None;
-            let mut open = None;
-            for m in met {
-                let known = match m.how {
-                    How::Cross => &mut through,
-                    How::Open => &mut open,
-                    How::Touch => continue,
-                };
-                if known.is_none() && !m.on_one_surface(body)? {
-                    *known = Some(m);
+            for k in [i, j] {
+                if last.get(&k) == Some(&at) {
+                    alone.remove(&k);
                 }
-            }
-            // Through each other along edges alone, no two faces cross: the insides overlap, and
-            // neither set is all in the other.
-            if through.is_none() && told == Interiors::Overlap {
-                let (Some(u), Some(v)) = (units.get(i), units.get(j)) else {
-                    return Err(lost());
-                };
-                let [u_in, u_past] = sides(other, body, u, budget, cx.stop)?;
-                let [v_in, v_past] = sides(one, body, v, budget, cx.stop)?;
-                if (u_past || v_in) && (v_past || u_in) {
-                    through = met.first();
-                }
-            }
-            if let Some(m) = through {
-                return Err(self.at_fault(m.a, How::Cross));
-            }
-            if let Some(m) = open {
-                return Err(self.at_fault(m.a, How::Open));
             }
         }
-        Ok(apart)
+        Ok(lies)
     }
+
+    /// Whether, of two sets that meet and are not proved to stand apart, the insides overlap, so that
+    /// one has to be in the other; else nothing tells. `met` are their faces that meet, `told` what
+    /// the search found of their insides.
+    ///
+    /// # Errors
+    ///
+    /// As [`Build::kept_apart`].
+    fn one_in_other(
+        &self,
+        body: &Brep,
+        units: &[Unit],
+        [(i, one), (j, other)]: [(usize, &(Brep, RegionId)); 2],
+        (met, told): (&[Met], Interiors),
+        cx: &Cx<'_>,
+        budget: &mut Budget,
+    ) -> Result<bool, StitchError> {
+        // A face that lies on the other's, from inside, is one surface with it; any other that goes
+        // into both goes through.
+        let mut through = None;
+        let mut open = None;
+        for m in met {
+            pay(1, budget, cx.stop)?;
+            let known = match m.how {
+                How::Cross => &mut through,
+                How::Open => &mut open,
+                How::Touch => continue,
+            };
+            if known.is_none() && !m.on_one_surface(body)? {
+                *known = Some(m);
+            }
+        }
+        let mut overlap = told == Interiors::Overlap;
+        // Through each other along edges alone, no two faces cross. A set with a point in the other
+        // and one past it goes through it, and so do two that each have a point in the other; and
+        // where the insides overlap, two that each have a point past the other.
+        if through.is_none() {
+            let (Some(u), Some(v)) = (units.get(i), units.get(j)) else {
+                return Err(lost());
+            };
+            let at = |of: &Unit| -> BTreeSet<FaceId> {
+                let own = |f: &FaceId| of.faces.binary_search_by_key(f, |s| s.0).is_ok();
+                met.iter().flat_map(|m| [m.a, m.b]).filter(own).collect()
+            };
+            pay(met.len(), budget, cx.stop)?;
+            let [u_in, u_past] = sides(other, body, (u, &at(u)), budget, cx.stop)?;
+            let [v_in, v_past] = sides(one, body, (v, &at(v)), budget, cx.stop)?;
+            overlap |= u_in || v_in;
+            if (u_in && (u_past || v_in)) || (v_in && v_past) || (overlap && u_past && v_past) {
+                through = met.first();
+            }
+        }
+        if let Some(m) = through {
+            return Err(self.at_fault(m.a, How::Cross));
+        }
+        if let Some(m) = open {
+            return Err(self.at_fault(m.a, How::Open));
+        }
+        Ok(overlap)
+    }
+}
+
+/// How the closed sets that meet lie against each other, each two with the lesser first.
+#[derive(Default)]
+pub(super) struct Lies {
+    /// Proved to stand against each other at most, neither in the other.
+    pub(super) apart: BTreeSet<(usize, usize)>,
+    /// Their insides overlap and nothing shows them to run through each other: one has to be in the
+    /// other.
+    pub(super) nested: BTreeSet<(usize, usize)>,
+    /// Neither: they touch, and nothing found of either is in the other.
+    pub(super) open: BTreeSet<(usize, usize)>,
 }
 
 /// How two solids lie against each other.
@@ -290,38 +358,53 @@ pub(super) fn insides(
     }
 }
 
-/// Whether a vertex of `u` is proved in the solid `alone`, and whether one is proved past it. One
-/// on its faces, or not told, says neither.
+/// Whether a point of `u` is proved in the solid `alone`, and whether one is proved past it: of its
+/// vertices, and one inside each of its faces `at` that meet the other's. A round set has few
+/// vertices, and may have them all on one side of a solid it goes through. One on the solid's faces,
+/// or not told, says neither.
 fn sides(
     (alone, region): &(Brep, RegionId),
     body: &Brep,
-    u: &Unit,
+    (u, at): (&Unit, &BTreeSet<FaceId>),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[bool; 2], StitchError> {
-    let mut seen: BTreeSet<VertexId> = BTreeSet::new();
     let [mut within, mut past] = [false; 2];
+    let mut tell = |side: Result<Option<bool>, BodyqError>| match side {
+        Ok(Some(is)) => {
+            within |= is;
+            past |= !is;
+            Ok(within && past)
+        }
+        Err(BodyqError::Exhausted { limit }) => Err(StitchError::Exhausted { limit }),
+        Err(BodyqError::Cancelled) => Err(StitchError::Cancelled),
+        Ok(None) | Err(_) => Ok(false),
+    };
+    let mut seen: BTreeSet<VertexId> = BTreeSet::new();
     for &(f, _) in &u.faces {
         for use_ in body.face(f).ok_or_else(lost)?.uses() {
             for v in use_.edge().ends() {
-                if !seen.insert(v) {
-                    continue;
-                }
-                match side_of(alone, *region, body, v, budget, stop) {
-                    Ok(Some(is)) => {
-                        within |= is;
-                        past |= !is;
-                    }
-                    Err(BodyqError::Exhausted { limit }) => {
-                        return Err(StitchError::Exhausted { limit });
-                    }
-                    Err(BodyqError::Cancelled) => return Err(StitchError::Cancelled),
-                    Ok(None) | Err(_) => {}
-                }
-                if within && past {
+                pay(1, budget, stop)?;
+                if seen.insert(v) && tell(side_of(alone, *region, body, v, budget, stop))? {
                     return Ok([true; 2]);
                 }
             }
+        }
+    }
+    for &f in at {
+        let face = body.face(f).ok_or_else(lost)?;
+        // the scan reads the outline at every line of its grid
+        pay_face(face.record(), budget, stop)?;
+        let Some(p) = face.inner_point() else {
+            continue;
+        };
+        let side = match classify_point(alone, p, budget, stop) {
+            Ok(PointClass::In(r)) => Ok(Some(r == *region)),
+            Ok(_) => Ok(None),
+            Err(e) => Err(e),
+        };
+        if tell(side)? {
+            return Ok([true; 2]);
         }
     }
     Ok([within, past])

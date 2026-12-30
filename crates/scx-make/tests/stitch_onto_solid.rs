@@ -25,10 +25,11 @@ use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Proofs, Recorded};
+use scx_num::cert::{Basis, Owed, Proofs, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -2474,5 +2475,216 @@ fn a_block_just_under_the_roof_leaves_the_space_unfilled() {
                 }
             }
         }
+    }
+}
+
+/// The six sides of the cube, a circle of radius `r` printed round the middle of its top.
+fn round_printed(at: &At, r: f64) -> Vec<Brep> {
+    let mut out = at.six([0.0; 3], [10.0; 3]);
+    // the top: the last of the hood's five, before the bottom
+    out.remove(4);
+    out.extend(ends_printed(at, 10.0, r));
+    out
+}
+
+/// The cube's end at `z` in two sheets, a disc of radius `r` in its middle and the rest round it.
+fn ends_printed(at: &At, z: f64, r: f64) -> Vec<Brep> {
+    let c = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]].map(Point2::from);
+    let square = (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect();
+    let (centre, seam) = (Point2::new(5.0, 5.0), Point2::new(5.0, 6.0));
+    let ring = || vec![Segment::circle_seamed_at(centre, r, seam, Sense::Forward).unwrap()];
+    let f = at.frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    [(square, vec![ring()]), (ring(), vec![])]
+        .into_iter()
+        .map(|(outer, holes)| {
+            let r = Region::new(outer, holes, doc().resolution()).unwrap();
+            let sheet = scx_make::sheet(&[r], &f, &mut PlainCx::new().cx(&doc()));
+            sheet.unwrap().body
+        })
+        .collect()
+}
+
+/// A loose ball through a circle printed on the loose cube, its poles upright, level and between:
+/// no two faces go through each other, and where the poles are level no vertex of either is in the
+/// other. Only the printed disc tells that the two overlap.
+#[test]
+fn a_closed_ball_through_a_printed_circle_is_refused() {
+    for at in At::all() {
+        // the centre's height over the top, and the radius
+        for (h, r) in [(1.0, 3.0), (-1.0, 3.0), (2.0, 2.5), (0.02, 2.0)] {
+            let cube = round_printed(&at, f64::sqrt(r * r - h * h));
+            for (z, x) in [
+                ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+                ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+                ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                ([0.8, 0.0, 0.6], [0.0, 1.0, 0.0]),
+            ] {
+                let f = at.frame([5.0, 5.0, 10.0 + h], z, x);
+                let ball = scx_make::sphere(&f, Length::from_mm(r), &mut PlainCx::new().cx(&doc()));
+                let mut sheets = cube.clone();
+                sheets.push(emptied(&ball.unwrap().body));
+                each_way(&sheets, |got| refused_crossing(&got));
+            }
+        }
+    }
+}
+
+/// A loose ball in a loose block with a socket of its size, and a ball that lies on a loose cube:
+/// two solids each. Whether the insides overlap is settled for the second, not for the first, which
+/// says so (row PF12319).
+#[test]
+fn a_ball_in_its_own_socket_owes_the_proof_that_it_only_touches() {
+    let pi = core::f64::consts::PI;
+    for at in At::all() {
+        // the socket's seam and the ball's on different sides, or the two would be joined there
+        let ball = |z: f64, x: [f64; 3]| {
+            let f = at.frame([5.0, 5.0, z], [0.0, 0.0, 1.0], x);
+            let made = scx_make::sphere(&f, Length::from_mm(3.0), &mut PlainCx::new().cx(&doc()));
+            made.unwrap().body
+        };
+        let cap = pi * 4.0 * (9.0 - 2.0) / 3.0;
+        for (block, ball, want, owes) in [
+            (
+                cut(&at.cube(), &ball(11.0, [1.0, 0.0, 0.0])),
+                ball(11.0, [0.0, 1.0, 0.0]),
+                1000.0 - cap,
+                true,
+            ),
+            (at.cube(), ball(13.0, [1.0, 0.0, 0.0]), 1000.0, false),
+        ] {
+            each_way(&[emptied(&block), emptied(&ball)], |got| {
+                let got = got.unwrap().done;
+                assert_eq!(solids(&got.body), 2);
+                let (v, want) = (vol(&got.body), want + 36.0 * pi);
+                assert!((v - want).abs() < 1e-6, "{v} vs {want}");
+                let owed = Basis::Sampled {
+                    owed: Owed::SetsTouch,
+                };
+                assert_eq!(got.body.noted().contains(&owed), owes);
+            });
+        }
+    }
+}
+
+/// A search of the two insides that runs out of budget says so, and is not taken for one that settles
+/// nothing, which would name the body beside the space: a rod on the roof of a filled hood, on every
+/// 400th of what the whole takes.
+#[test]
+fn a_search_of_the_insides_out_of_budget_is_not_a_touch() {
+    let at = At::all()[1];
+    let (cube, cap) = (at.cube(), at.cap(10.0));
+    let standing = rod(&at, [5.0, 5.0, 15.0], 2.0, 3.0, [1.0, 0.0, 0.0]);
+    let mut sheets = refs(&cube, &cap);
+    sheets.push(&standing);
+    let whole = sewn_on(&sheets, Want::Solid, u64::MAX, &Stop::new()).unwrap();
+    let work = whole.done.report.work;
+    for k in 0..400 {
+        let got = sewn_on(&sheets, Want::Solid, work * k / 400, &Stop::new());
+        assert!(
+            matches!(got, Err(StitchError::Exhausted { .. })),
+            "{k}: {got:?}"
+        );
+    }
+}
+
+/// `body` in a mirror at an angle.
+fn mirrored(body: &Brep) -> Brep {
+    let a = Affine::reflection(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 1.0, 2.0)).unwrap();
+    let mut d = body.edit();
+    d.transform(&a, &doc()).unwrap();
+    d.finish(&doc()).unwrap().0
+}
+
+/// A loose cone down through circles printed on both ends of the loose cube, its point past the lower
+/// one, as made and in a mirror: 55.7 of it is in the cube. A mirrored cone's heights run against its
+/// frame, and read along the frame they put its point above the cube, so that the search called the
+/// two apart.
+#[test]
+fn a_mirrored_cones_point_through_the_cube_is_not_called_apart() {
+    for at in At::all() {
+        let mut sheets = at.six([0.0; 3], [10.0; 3]);
+        sheets.truncate(4);
+        for (z, r) in [(0.0, 0.2), (10.0, 2.2)] {
+            sheets.extend(ends_printed(&at, z, r));
+        }
+        let (r, h) = ([3.0, 0.0].map(Length::from_mm), Length::from_mm(15.0));
+        let f = at.frame([5.0, 5.0, 14.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]);
+        let cone = scx_make::cone(&f, r, h, &mut PlainCx::new().cx(&doc()));
+        let cone = cone.unwrap().body;
+        let cube = sewn(&sheets.iter().collect::<Vec<_>>(), Want::Solid);
+        let cube = cube.unwrap().done.body;
+        for [a, b] in [
+            [cube.clone(), cone.clone()],
+            [mirrored(&cube), mirrored(&cone)],
+        ] {
+            let (aim, stop) = (scx_surface::Aim::near(1e-5), Stop::new());
+            let met = scx_bodyq::contact(&a, &b, aim, &mut Budget::new(50_000_000), &stop);
+            assert_ne!(met.unwrap().interiors, scx_bodyq::Interiors::Disjoint);
+            each_way(&[emptied(&a), emptied(&b)], |got| refused_crossing(&got));
+        }
+    }
+}
+
+/// A mirrored rod keeps its frame and runs the other way along it: standing on the roof of a filled
+/// hood, mirrored with it, it stays beside the solid; from the roof down into the filled space it is
+/// refused, where its frame's own way would have it above the roof.
+#[test]
+fn a_mirrored_rod_on_the_roof_stays_and_one_through_it_does_not() {
+    let pi = core::f64::consts::PI;
+    for at in At::all() {
+        let (cube, cap) = (mirrored(&at.cube()), at.cap(10.0));
+        let cap: Vec<Brep> = cap.iter().map(mirrored).collect();
+        for (up, stands) in [(1.0, true), (-1.0, false)] {
+            let f = at.frame([5.0, 5.0, 15.0], [0.0, 0.0, up], [1.0, 0.0, 0.0]);
+            let (r, h) = (Length::from_mm(2.0), Length::from_mm(3.0));
+            let rod = scx_make::cylinder(&f, r, h, &mut PlainCx::new().cx(&doc()));
+            let rod = mirrored(&rod.unwrap().body);
+            let mut sheets = refs(&cube, &cap);
+            sheets.push(&rod);
+            if stands {
+                filled_beside(&sheets, 1500.0 + 12.0 * pi, 2);
+            } else {
+                assert!(sewn(&sheets, Want::Solid).is_err());
+            }
+        }
+    }
+}
+
+/// Two closed sets that touch and two that cross, on every budget from none up to what they take: out
+/// of budget is said as such, and so is a stop.
+#[test]
+fn the_comparison_of_closed_sets_is_paid_for() {
+    let at = At::all()[1];
+    for (x, crosses) in [(10.0, false), (5.0, true)] {
+        let mut sheets = at.six([0.0; 3], [10.0; 3]);
+        sheets.extend(at.six([x, 2.0, 2.0], [10.0, 6.0, 6.0]));
+        let sheets: Vec<&Brep> = sheets.iter().collect();
+        let mut enough = 1;
+        while matches!(
+            sewn_on(&sheets, Want::Solid, enough, &Stop::new()),
+            Err(StitchError::Exhausted { .. })
+        ) {
+            enough *= 2;
+            assert!(enough < 1 << 30);
+        }
+        let got = sewn_on(&sheets, Want::Solid, enough, &Stop::new());
+        if crosses {
+            refused_crossing(&got);
+        } else {
+            assert_eq!(solids(&got.unwrap().done.body), 2);
+        }
+        for k in 0..64 {
+            let got = sewn_on(&sheets, Want::Solid, enough / 128 * k, &Stop::new());
+            assert!(
+                matches!(got, Err(StitchError::Exhausted { .. })),
+                "{k}: {got:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = sewn_on(&sheets, Want::Solid, enough, &stop);
+        assert!(matches!(got, Err(StitchError::Cancelled)), "{got:?}");
     }
 }

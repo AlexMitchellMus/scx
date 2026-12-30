@@ -254,4 +254,5 @@ owed_kinds! {
     RimsApart = 128, "rims_apart", "none", pending;
     ChamferWall = 138, "chamfer_wall", "none", pending;
     FeetOnRim = 149, "feet_on_rim", "none", decision;
+    SetsTouch = 235, "sets_touch", "none", pending;
 }
