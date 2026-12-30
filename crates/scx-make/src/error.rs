@@ -236,6 +236,22 @@ pub enum Refusal {
         /// The path piece.
         piece: usize,
     },
+    /// The coils of a sweep along a helix piece of more than one turn run into each other: the
+    /// outer wall of one was found to cross the next one's, or the helix rises no more than the
+    /// resolution in a turn, so that each coil lies on the one before. Only the profile's outer
+    /// outline is read, so a hollow profile is refused as the solid one is, though its walls may
+    /// share no more than thin rims. Helix pieces that run on as one are named by the first.
+    CoilsMeet {
+        /// The path piece.
+        piece: usize,
+        /// The helix's pitch: how far it rises along its axis in a whole turn (mm).
+        pitch: f64,
+        /// A larger pitch to try (mm): the same search finds the coils apart there, with the same
+        /// radius, turns and laws. It is no limit: a lower pitch may do, the coils may meet again
+        /// at a higher one where the profile turns, the search reads places of the profile and not
+        /// all of it, and the sweep may still be refused for another reason, as at its end faces.
+        clear_at: f64,
+    },
     /// A sweep's line piece is too short for the mitres at its ends: some profile point's
     /// two mitres are not more than the resolution apart along it, so the walls would fold.
     MitresMeet {
@@ -832,6 +848,7 @@ impl MakeError {
             Self::Refused(Refusal::Placement { .. }) => "placement",
             Self::Refused(Refusal::MitreCrossing { .. }) => "mitre_crossing",
             Self::Refused(Refusal::TightArc { .. }) => "tight_arc",
+            Self::Refused(Refusal::CoilsMeet { .. }) => "coils_meet",
             Self::Refused(Refusal::MitresMeet { .. }) => "mitres_meet",
             Self::Refused(Refusal::HelixStations { .. }) => "helix_stations",
             Self::Refused(Refusal::HelixPrecision { .. }) => "helix_precision",
@@ -1056,6 +1073,14 @@ impl fmt::Display for MakeError {
             Self::Refused(Refusal::HelixPrecision { piece }) => write!(
                 f,
                 "path piece {piece}'s helix is too small a part of the path for its skin stations to be told apart"
+            ),
+            Self::Refused(Refusal::CoilsMeet {
+                piece,
+                pitch,
+                clear_at,
+            }) => write!(
+                f,
+                "path piece {piece}'s helix rises {pitch} mm a turn, and the outer walls of neighbouring coils cross or lie on each other: try a pitch of {clear_at} mm"
             ),
             Self::Refused(Refusal::MitresMeet { piece }) => write!(
                 f,

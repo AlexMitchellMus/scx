@@ -273,6 +273,7 @@ mod sweep_any_curve;
 mod sweep_axis_corner;
 mod sweep_back_to_back;
 mod sweep_bridges;
+mod sweep_coils;
 mod sweep_collinear_upright;
 mod sweep_corner_beside_arc;
 mod sweep_corner_faces;
