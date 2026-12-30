@@ -168,16 +168,30 @@ impl Passed {
         self.whole.get(&onto).map_or(&[], Vec::as_slice)
     }
 
-    /// The edges that links of `got` are over whole, each once.
-    pub(super) fn whole_by(&self, got: &[BlendFace]) -> BTreeSet<EdgeId> {
+    /// The edges that links of `got` are over whole, each once: a unit for each edge of theirs, and for
+    /// each edge one is over.
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's.
+    pub(super) fn whole_by(
+        &self,
+        got: &[BlendFace],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BTreeSet<EdgeId>, InsertError> {
+        let mut out = BTreeSet::new();
         if self.whole_over.is_empty() {
-            return BTreeSet::new();
+            return Ok(out);
         }
-        (got.iter().flat_map(|f| f.edges().iter()))
-            .filter_map(|e| self.whole_over.get(&e))
-            .flatten()
-            .copied()
-            .collect()
+        for e in got.iter().flat_map(|f| f.edges().iter()) {
+            spend(budget, stop)?;
+            for far in self.whole_over.get(&e).into_iter().flatten() {
+                spend(budget, stop)?;
+                out.insert(*far);
+            }
+        }
+        Ok(out)
     }
 
     /// The edges a round goes over off `face`, and back or whole.

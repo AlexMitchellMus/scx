@@ -23938,7 +23938,8 @@ fn once_routed(
     cx.stop.check()?;
     let parted = supports_parted(body, &mut draft, plan, &mut lobes, budget, cx)?;
     // a face a seam went from as a whole (row PF12387) has loops once round it, which no face may
-    // end with: its other seams are cut across the band here, not in the body ([`seams_across`])
+    // end with: its other seams are cut across the band here, not in the body ([`seams_across`]).
+    // A part split off such a face just above is not asked: only the face by its first name is
     for f in parted_seams {
         let done = scx_brep::seam::cut_across_holes_paid(&mut draft, f, cx.doc, budget, cx.stop);
         cut_noted(done, f, budget, cx)?;
@@ -24164,7 +24165,7 @@ fn creased(
 /// faces it is in by then ([`parted::Parted::parts`], `parted` every split so far in turn), and each split counts
 /// for the vertices after it.
 ///
-/// A support's own seam that its rails cross is cut there first ([`scx_brep::seam::cut_across_holes`]): parted before,
+/// A support's own seam that its rails cross is cut there first ([`scx_brep::seam::cut_across_holes_paid`]): parted before,
 /// the seam would be an edge between the two faces and run on through the round.
 ///
 /// **Cost.** One walk of the supports' loops, not charged; one of the draft where a loop passes a new vertex
@@ -24217,7 +24218,7 @@ fn supports_parted(
         .map(|&(_, f)| f)
         .collect();
     for f in closing {
-        let done = scx_brep::seam::cut_across_holes(draft, f, cx.doc, budget, cx.stop);
+        let done = scx_brep::seam::cut_across_holes_paid(draft, f, cx.doc, budget, cx.stop);
         cut_noted(done, f, budget, cx)?;
     }
     for (v, f) in found {
@@ -29088,8 +29089,8 @@ impl Insert<'_> {
                         || creased
                         || self.meets_piece(f)
                     {
-                        if (creased || back || self.over_whole(r.face()).next().is_some())
-                            && let Some(runs_back) = self.loop_runs_back(f, r.face())
+                        if (creased || back || self.is_over_whole(r.face(), budget)?)
+                            && let Some(runs_back) = self.loop_runs_back(f, r.face(), budget)?
                         {
                             self.ways.extend(news.iter().map(|u| (u.edge, runs_back)));
                         }
@@ -31395,9 +31396,12 @@ impl Insert<'_> {
         mut off: Vec<(FaceId, Vec<EdgeId>)>,
         budget: &mut Budget,
     ) -> Result<Vec<FreePiece>, InsertError> {
-        let backs = self.passed.backs.clone();
-        for b in &backs {
+        // each read by its place: the list stays for the seams read later
+        for k in 0..self.passed.backs.len() {
             ring::pay(1 + free.len() + off.len(), budget, self.stop)?;
+            let Some(b) = self.passed.backs.get(k).copied() else {
+                break;
+            };
             let mut ends: Vec<VertexId> = free
                 .iter()
                 .filter(|p| p.0 == b.onto)
@@ -31440,13 +31444,17 @@ impl Insert<'_> {
         carried.sort_unstable();
         carried.dedup();
         // the face kept only where a seam of its own leaves the round across a piece
-        for b in &backs {
+        for k in 0..self.passed.backs.len() {
             ring::pay(1 + free.len() + off.len(), budget, self.stop)?;
+            let Some(b) = self.passed.backs.get(k).copied() else {
+                break;
+            };
             let Some(kept) = b.kept.filter(|k| off.iter().all(|f| f.0 != *k)) else {
                 continue;
             };
             let mut parted = false;
             for p in free.iter().filter(|p| p.0 == kept) {
+                ring::pay(p.1.len(), budget, self.stop)?;
                 parted |= self.parted_at(p.clone(), &carried, budget)?.len() > 1;
             }
             if parted {
@@ -31454,6 +31462,7 @@ impl Insert<'_> {
             }
         }
         for (face, edges) in off {
+            ring::pay(free.len(), budget, self.stop)?;
             let (mine, others): (Vec<_>, Vec<_>) = free.into_iter().partition(|p| p.0 == face);
             free = others;
             let mut pieces: Vec<FacePiece> = Vec::with_capacity(mine.len());
@@ -31461,6 +31470,7 @@ impl Insert<'_> {
             let mut told = true;
             for piece in mine {
                 for (_, mut news, mut ends, _) in self.parted_at(piece, &carried, budget)? {
+                    ring::pay(news.len(), budget, self.stop)?;
                     let way = news
                         .first()
                         .and_then(|u| Some((u.sense, *self.ways.get(&u.edge)?)));
@@ -31505,26 +31515,52 @@ impl Insert<'_> {
         }
     }
 
-    /// The links that roll over a closed edge onto `face` whole, the links beside them crossing that
-    /// edge ([`crate::overflow::OverflowPlan::notched`]).
-    fn over_whole(&self, face: FaceId) -> impl Iterator<Item = &crate::overflow::Notched> {
-        let on = self.passed.whole_on(face).iter();
-        on.filter(|n| self.closes(n.far))
+    /// Whether a link rolls over a closed edge onto `face` whole, the links beside it crossing that edge
+    /// ([`crate::overflow::OverflowPlan::notched`]).
+    fn is_over_whole(&self, face: FaceId, budget: &mut Budget) -> Result<bool, InsertError> {
+        for n in self.passed.whole_on(face) {
+            spend(budget, self.stop)?;
+            if self.closes(n.far) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Drops the pieces of each seam that is in the round whole ([`seam_exit::SeamExits::over`]) and
     /// ends at `foot`, the vertex of an edge the round rolls over.
     fn drop_whole(&mut self, foot: VertexId, budget: &mut Budget) -> Result<(), InsertError> {
-        ring::pay(self.exits.over().len(), budget, self.stop)?;
-        let ends_at = |p: &&Vec<(EdgeId, VertexId)>| p.last().is_some_and(|l| l.1 == foot);
-        for run in (self.exits.over().iter().filter(ends_at).cloned()).collect::<Vec<_>>() {
-            for (x, far) in run {
+        for k in 0..self.exits.over().len() {
+            spend(budget, self.stop)?;
+            let ends = |r: &Vec<(EdgeId, VertexId)>| r.last().is_some_and(|l| l.1 == foot);
+            let pieces = (self.exits.over().get(k).filter(|r| ends(r))).map_or(0, Vec::len);
+            // each piece read by its place, once it is paid for
+            for i in 0..pieces {
                 spend(budget, self.stop)?;
+                let of = self.exits.over().get(k).and_then(|r| r.get(i));
+                let Some(&(x, far)) = of else {
+                    break;
+                };
+                self.pay_drop(x, budget)?;
                 self.drop_edge(x)?;
                 if far != foot {
                     self.draft.remove_vertex(far);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Pays for [`Self::drop_edge`]: a unit for each use of the faces of edge `x`.
+    fn pay_drop(&self, x: EdgeId, budget: &mut Budget) -> Result<(), InsertError> {
+        for fin in self.draft.edge(x).iter().flat_map(|e| e.fins()) {
+            let Some(f) = self.draft.face(fin.face) else {
+                continue;
+            };
+            let loops = &f.record().loops;
+            ring::pay(1 + loops.len(), budget, self.stop)?;
+            let uses = loops.iter().map(|l| l.uses.len()).sum();
+            ring::pay(uses, budget, self.stop)?;
         }
         Ok(())
     }

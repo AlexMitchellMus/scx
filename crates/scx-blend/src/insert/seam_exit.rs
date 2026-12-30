@@ -981,7 +981,8 @@ impl Insert<'_> {
     ) -> Result<(), InsertError> {
         let mut creases = self.passed.crossed_by(got);
         // of an open one gone over whole, the overflow's own plan re-ends what ends there
-        creases.extend((self.passed.whole_by(got).into_iter()).filter(|e| self.closes(*e)));
+        let whole = self.passed.whole_by(got, budget, self.stop)?;
+        creases.extend(whole.into_iter().filter(|e| self.closes(*e)));
         let mut ends: BTreeSet<VertexId> = BTreeSet::new();
         for crease in &creases {
             spend(budget, self.stop)?;
@@ -1211,8 +1212,11 @@ impl Insert<'_> {
                 Left::At(exit) => return Ok(Some(Way::Out(exit))),
                 Left::OffFace => return Ok(None),
                 // proved piece by piece, those the reading from the foot can't tell too
-                Left::Nowhere(None) if self.runs_over(&Run::new(run, at.1), face) => {
-                    return Ok(Some(Way::Over(Run::new(run, at.1).ends())));
+                Left::Nowhere(None) => {
+                    ring::pay(run.len(), budget, self.stop)?;
+                    if let Some(over) = self.way_over(&Run::new(run, at.1), face, budget)? {
+                        return Ok(Some(over));
+                    }
                 }
                 Left::Nowhere(_) | Left::Untold(_) => {}
             }
@@ -1227,7 +1231,7 @@ impl Insert<'_> {
     ///
     /// [`InsertError::SeamUndecided`] where that is not told: also of a seam that is found to cross
     /// nothing and may not go whole ([`Self::goes_whole`]), nor runs to an edge the round rolls over
-    /// ([`Self::runs_over`]).
+    /// ([`Self::way_over`]).
     fn seam_exit(
         &self,
         strip: &[(usize, &[BlendFace])],
@@ -1282,8 +1286,8 @@ impl Insert<'_> {
             return Ok(None);
         }
         if foot == Foot::Taken && border.stays_clear(owed) {
-            if self.runs_over(&run, face) {
-                return Ok(Some(Way::Over(run.ends())));
+            if let Some(over) = self.way_over(&run, face, budget)? {
+                return Ok(Some(over));
             }
             if let Some(far) = run.far()
                 && self.goes_whole(strip, face, far, seams, budget)?
@@ -1407,16 +1411,27 @@ impl Insert<'_> {
         Ok(true)
     }
 
-    /// Whether the seam `run` ends at the one vertex of a closed edge the round rolls over, off `face`
-    /// and back.
-    fn runs_over(&self, run: &Run<'_>, face: FaceId) -> bool {
+    /// The way of the seam `run`, proved to stay in the strip, where it ends at the one vertex of a
+    /// closed edge the round rolls over, off `face` and back; `None` where it does not. A unit for each
+    /// such edge, and for each piece where it goes.
+    fn way_over(
+        &self,
+        run: &Run<'_>,
+        face: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Option<Way>, InsertError> {
         let Some(far) = run.far() else {
-            return false;
+            return Ok(None);
         };
-        self.passed.over_from(face).any(|boundary| {
-            self.closes(boundary)
-                && (self.draft.edge(boundary)).is_some_and(|e| e.ends().contains(&far))
-        })
+        for boundary in self.passed.over_from(face) {
+            spend(budget, self.stop)?;
+            let ends = self.draft.edge(boundary).map(scx_brep::Edge::ends);
+            if ends == Some([far, far]) {
+                ring::pay(run.0.len(), budget, self.stop)?;
+                return Ok(Some(Way::Over(run.ends())));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether edge `e` is closed: it has one vertex.
@@ -1658,7 +1673,7 @@ impl Insert<'_> {
         if !along.is_empty() {
             return Ok(None);
         }
-        let Some(back) = self.loop_runs_back(f, r.face()) else {
+        let Some(back) = self.loop_runs_back(f, r.face(), budget)? else {
             return Ok(None);
         };
         let ends = [over.min(), over.max()].map(|t| r.curve().point(t));
