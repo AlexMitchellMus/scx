@@ -564,7 +564,7 @@ fn join(
         };
         if keep != gone {
             pay(budget, stop, size)?;
-            merge_into(draft, gone, keep)?;
+            merge_into(draft, [gone, keep], budget, stop)?;
         }
         if !touch.places.iter().any(stood) {
             let v = draft.vertex_mut(keep).ok_or_else(|| absent(keep.into()))?;

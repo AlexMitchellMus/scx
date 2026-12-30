@@ -2375,7 +2375,7 @@ fn plane_holds(
     meter: &mut Meter<'_>,
 ) -> Result<bool, LocalError> {
     let f = face.id();
-    let (Surface::Plane(plane), Some(loops)) = (face.surface(), plane_held_loops(face)) else {
+    let (Surface::Plane(_), Some(mut loops)) = (face.surface(), plane_held_loops(face)) else {
         return Ok(false);
     };
     let pad = LOOP_BOX_PAD * res.zone().mm();

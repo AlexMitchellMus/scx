@@ -659,7 +659,7 @@ fn resolve_face(
     }
 
     let mut draft = body.edit();
-    let Some(crossing_vertices) = cut_at(&mut draft, &found, &mut budget, stop)? else {
+    let Some(crossing_vertices) = cut_at(&mut draft, &found, budget, stop)? else {
         return Ok(None);
     };
 

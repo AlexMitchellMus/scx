@@ -210,7 +210,7 @@ pub(crate) fn flat_net(s: &Surface, tol: f64) -> Option<Frame> {
 /// rounding of a net made flat, which one offset far from the origin and run on may pass.
 #[must_use]
 pub fn flat_face(f: Face<'_>, tol: f64) -> Option<(Point3, Vec3)> {
-    let Ok(flat) = flat_face_by(f, tol, |_| Ok::<(), std::convert::Infallible>(()));
+    let Ok(flat) = flat_face_by(f, tol, |_| Ok::<(), Infallible>(()));
     flat
 }
 
@@ -1128,7 +1128,7 @@ pub fn loops_bound(
     fr: &Frame,
     res: Resolution,
 ) -> Result<(), PlanarError> {
-    let free = |_| Ok::<(), core::convert::Infallible>(());
+    let free = |_| Ok::<(), Infallible>(());
     match loops_bound_until(loops, fr, res, free) {
         Ok(verdict) => verdict,
         Err(never) => match never {},
