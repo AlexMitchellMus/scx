@@ -5808,8 +5808,9 @@ struct Tracer<'a> {
     /// Per support, how a foot is moved in its face's parameters before the face's region is
     /// asked for its side: nothing, but for a rail read to be on a face the round takes whole
     /// ([`rest::Rest::inward`], row PF6353), whose feet lie on the face's far edge or a
-    /// rounding either side of it. Moved in by more than that rounding they are on the face, as
-    /// that reading has it, at every station.
+    /// rounding either side of it. For a constant section on extruded nets, the foot
+    /// within the zone of a smooth ruling is read in the interior transversely
+    /// ([`crate::prismatic`]). In both cases each rim can still end the rail.
     inward: [Vec2; 2],
 }
 
@@ -8945,6 +8946,38 @@ fn run<R: Reach>(
                         [lims, caps]: [[f64; 2]; 2],
                         reach: f64,
                         budget: &mut Budget| {
+        // #2401: classify a foot on a smooth ruling from the proved section, before
+        // asking the region. Only the transverse coordinate changes for that query.
+        // The rail still leaves across each rim, unlike a joined chamfer below.
+        let resting;
+        let tracer = if joins == [None; 2]
+            && tracer.edge.single().is_ok()
+            && tracer.past == [false; 2]
+            && let Some(walls) = crate::prismatic::sections(&tracer.blend, tracer.ruled)
+        {
+            let mut inward = tracer.inward;
+            for (k, (face, by)) in tracer.faces.into_iter().zip(&mut inward).enumerate() {
+                let divisions =
+                    crate::prismatic::divisions(body, face, &walls, k, &first, budget, stop)?;
+                if let Some(step) = divisions
+                    .iter()
+                    .filter(|x| !rims.is_asked(x.edge))
+                    .find_map(|x| x.inward)
+                {
+                    *by = step;
+                }
+            }
+            resting = Tracer {
+                inward,
+                blend: tracer.blend.clone(),
+                sides: tracer.sides.clone(),
+                held: Arc::clone(&tracer.held),
+                ..*tracer
+            };
+            &resting
+        } else {
+            tracer
+        };
         // row PF1992: a rail along its face's far edge is on the face, decided once
         let along_far;
         let tracer = if keeps_beside_edge(&tracer.blend) && joins.iter().all(Option::is_some) {
