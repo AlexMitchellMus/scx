@@ -282,10 +282,15 @@ pub fn shell(
         && !matches!(&made, Err(e) if e.kind() == ErrorKind::Cancelled)
     {
         // some step had not the work it asked for: neither a body nor a refusal stands on that
-        if let Ok((Done { report, .. }, ())) = made {
-            cx.scratch.note_unreported(report.work);
-        }
-        return Err(OffsetError::Exhausted);
+        return Err(match made {
+            // the step's own word for it, which names the step
+            Err(e) if e.kind() == ErrorKind::Exhausted => e,
+            Err(_) => OffsetError::Exhausted,
+            Ok((Done { report, .. }, ())) => {
+                cx.scratch.note_unreported(report.work);
+                OffsetError::Exhausted
+            }
+        });
     }
     let (done, ()) = made?;
     // a caller that keeps its own balance reads it from the scratch
