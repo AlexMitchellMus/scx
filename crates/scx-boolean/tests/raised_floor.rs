@@ -13,7 +13,7 @@
 use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Removal, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_num::budget::{Budget, Stop};
@@ -493,5 +493,104 @@ fn a_hair_at_the_end_of_a_partial_wall_is_said_and_no_other() {
                 }
             }
         }
+    }
+}
+
+/// What a cut and a join of a pocket and a tool a hair off it leave out, either way round.
+fn left_out(pocket: &Brep, tool: &Brep, said: [usize; 2], what: &str) {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for (a, b) in [(pocket, tool), (tool, pocket)] {
+            for (op, said) in [BooleanOp::Subtract, BooleanOp::Union]
+                .into_iter()
+                .zip(said)
+            {
+                let what = format!("{proofs:?}, {op:?}, {what}");
+                let made = run(a, b, op, proofs, &what);
+                let hows: Vec<Removal> = made.removed().iter().map(|x| x.how).collect();
+                assert_eq!(hows, vec![Removal::Closed; said], "{what}");
+            }
+        }
+    }
+}
+
+/// PF12137 (review 1403C): a ball's, a ring's and a cone's pocket in a block, and a tool a hair off it.
+/// One that is the same or stands past the pocket's wall all round leaves nothing beside a join. One that
+/// stands clear inside leaves a gap there, closed, and nothing beside a cut. One that crosses the wall
+/// leaves something beside both. So for a cone on the pocket's own foot circle, which stands past it or
+/// clear of it by its top alone.
+#[test]
+fn a_ball_a_ring_or_a_cone_a_hair_off_its_pocket_is_said_by_the_side_it_stands_on() {
+    let doc = Document::default();
+    let on = |y: f64, z: f64| Frame::new(Point3::new(0.0, y, z), Vec3::Z, Vec3::X).unwrap();
+    let corner = Frame::new(Point3::new(-20.0, -20.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+    let whole = block(&corner, [40.0, 40.0, 10.0].map(mm), &doc)
+        .unwrap()
+        .body;
+    let cone = |y: f64, r: [f64; 2]| {
+        let made = cone(&on(y, -5.0), r.map(mm), mm(8.0), &doc);
+        made.unwrap().body
+    };
+    let tools = |y: f64, dr: f64| {
+        let ring = torus(&on(y, 0.0), mm(10.0), mm(3.0 + dr), &doc);
+        [
+            sphere(&on(y, 0.0), mm(5.0 + dr), &doc).unwrap().body,
+            ring.unwrap().body,
+            cone(y, [3.0 + dr, 9.0 + dr]),
+        ]
+    };
+    let names = ["a ball", "a ring", "a cone"];
+    for (i, (name, tool)) in names.iter().zip(&tools(0.0, 0.0)).enumerate() {
+        let pocket = run(&whole, tool, BooleanOp::Subtract, Proofs::Prove, name);
+        for (y, dr, said) in [
+            (0.0, 0.0, [0, 0]),
+            (2e-6, 3e-6, [0, 0]),
+            (2e-6, -3e-6, [0, 1]),
+            (3e-6, -1e-6, [1, 1]),
+        ] {
+            let what = format!("{name}, {y:e} aside, {dr:e} wider");
+            left_out(&pocket, &tools(y, dr)[i], said, &what);
+        }
+    }
+    let tool = cone(0.0, [3.0, 9.0]);
+    let pocket = run(&whole, &tool, BooleanOp::Subtract, Proofs::Prove, "a cone");
+    for (dr, join) in [(3e-6, 0), (-3e-6, 1)] {
+        let what = format!("a cone on one foot, {dr:e} wider at its top");
+        left_out(&pocket, &cone(0.0, [3.0, 9.0 + dr]), [0, join], &what);
+    }
+}
+
+/// PF12137 (review 1403C): a slim cone through a plate, its frame 1e9 below, and the same leaning by 1e-15.
+/// That is 1e-6 at the plate, as real as a move: what crosses, stands clear or stands past is said as at
+/// home.
+#[test]
+fn a_cone_whose_frame_is_far_off_is_said_by_the_side_it_stands_on() {
+    let doc = Document::default();
+    let (far, high) = (1e9, 1e9 + 4.0);
+    let tool = |lean: f64, r: f64| {
+        let on = Point3::new(0.0, 0.0, -far);
+        let on = Frame::new(on, Vec3::new(lean, 0.0, 1.0), Vec3::X).unwrap();
+        let made = cone(&on, [r, r + 10.0 * (high / far)].map(mm), mm(high), &doc);
+        made.unwrap().body
+    };
+    let corner = Frame::new(Point3::new(-20.0, -20.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let plate = block(&corner, [40.0, 40.0, 2.0].map(mm), &doc)
+        .unwrap()
+        .body;
+    let straight = tool(0.0, 2.0);
+    let plate = run(
+        &plate,
+        &straight,
+        BooleanOp::Subtract,
+        Proofs::Prove,
+        "plate",
+    );
+    for (lean, dr, said) in [
+        (0.0, 0.0, [0, 0]),
+        (1e-15, 0.0, [1, 1]),
+        (1e-15, 2e-6, [0, 0]),
+        (1e-15, -2e-6, [0, 1]),
+    ] {
+        let what = format!("leaning {lean:e}, {dr:e} wider");
+        left_out(&plate, &tool(lean, 2.0 + dr), said, &what);
     }
 }

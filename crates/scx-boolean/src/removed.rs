@@ -357,8 +357,9 @@ struct Apart {
 /// The bounds of [`Apart`] hold over the whole box, in closed form: no place between two others is left
 /// unasked. A side they do not prove clear is taken: something may be left out there (PF12137).
 ///
-/// The shared outline is the faces' own to within `reach`, so the box is taken wider by that, but for a
-/// cone's heights: two cones on one base circle touch at the outline's end and cross nowhere on it.
+/// The shared outline is the faces' own to within `reach`, so the box is taken wider by that. A cone's
+/// heights end where `a`'s own face does, if that is nearer: two cones on one base circle touch there and
+/// cross nowhere on it.
 fn rods_of(ops: Operands<'_>, faces: [Face<'_>; 2], shared: &Shared) -> Option<Rods> {
     let reach = crate::footprint::reach(ops, faces);
     let over = || Extent2d::hull(shared.corners.iter().copied()).or_else(|| faces[0].uv_cover());
@@ -367,7 +368,11 @@ fn rods_of(ops: Operands<'_>, faces: [Face<'_>; 2], shared: &Shared) -> Option<R
             (rods_apart([c, w], over()?, reach)?, [c.sense(), w.sense()])
         }
         [Surface::Cone(c), Surface::Cone(w)] => {
-            (cones_apart([c, w], over()?, reach)?, [c.sense(), w.sense()])
+            let whole = faces[0].uv_cover();
+            (
+                cones_apart([c, w], over()?, whole, reach)?,
+                [c.sense(), w.sense()],
+            )
         }
         [Surface::Sphere(c), Surface::Sphere(w)] => {
             (balls_apart([c, w], over()?, reach)?, [c.sense(), w.sense()])
@@ -486,12 +491,22 @@ fn off_line(across: Vec3<Ivl>, frame: &Frame, sense: Sense) -> [Ivl; 2] {
 /// farther out than `a`'s by `(e + m r sin k) . d + s - r`, but for `|m e| sin` either way, `(r + |e|)
 /// sin^2` out and that square in. The first is straight in `h`, so largest at an end of the heights,
 /// and so are the rest.
-fn cones_apart([c, w]: [&Cone; 2], over: Extent2d, reach: f64) -> Option<Apart> {
+///
+/// The heights are `over`'s, wider at both ends by `reach` but not past the box `whole` of `a`'s face,
+/// where that is known. The axes are taken as stored: a lean of a last place is a real distance far
+/// from the frames.
+fn cones_apart(
+    [c, w]: [&Cone; 2],
+    over: Extent2d,
+    whole: Option<Extent2d>,
+    reach: f64,
+) -> Option<Apart> {
     let z = c.frame().z().as_vec() * c.sense().sign();
     let own = w.frame().z().as_vec() * w.sense().sign();
     let turned = own.dot(z).signum();
     let (k, m) = (c.slope(), w.slope() * turned);
-    let (lean, own) = tilt(z, own * turned);
+    let own = own * turned;
+    let lean = tilt(z, own);
     if lean > 0.5 {
         return None;
     }
@@ -505,12 +520,23 @@ fn cones_apart([c, w]: [&Cone; 2], over: Extent2d, reach: f64) -> Option<Apart> 
     };
     let (on, of) = ((Point3::ORIGIN, z), (Point3::ORIGIN + from, own));
     let up = from.map(Ivl::from).dot(z.map(Ivl::from));
-    let along = Ivl::from(own.dot(z));
+    let along = if lean > 0.0 {
+        own.map(Ivl::from).dot(z.map(Ivl::from))
+    } else {
+        Ivl::from(1.0)
+    };
     let axes = [c.frame().x().as_vec(), c.frame().y().as_vec()];
     let tip = parts(own.map(Ivl::from), axes);
     let v = over.y_interval();
-    let radii =
-        [v.min(), v.max()].map(|h| Ivl::from(c.radius().mm()) + Ivl::from(k) * Ivl::from(h));
+    let ends = whole.map_or([f64::NEG_INFINITY, f64::INFINITY], |b| {
+        let b = b.y_interval();
+        [b.min().min(v.min()), b.max().max(v.max())]
+    });
+    let heights = [
+        (v.min() - reach).max(ends[0]),
+        (v.max() + reach).min(ends[1]),
+    ];
+    let radii = heights.map(|h| Ivl::from(c.radius().mm()) + Ivl::from(k) * Ivl::from(h));
     let narrow = radii[0].lo.min(radii[1].lo);
     if radii.iter().any(|r| r.hi < 0.0) {
         return None;
@@ -518,7 +544,7 @@ fn cones_apart([c, w]: [&Cone; 2], over: Extent2d, reach: f64) -> Option<Apart> 
     let sector = angles(Arcs::turn(1.0), over.x_interval(), swing(reach, narrow));
     let (mut out, mut inward) = (f64::NEG_INFINITY, f64::INFINITY);
     let (mut far, mut over_out, mut size) = (0.0_f64, 0.0_f64, 0.0_f64);
-    for (h, r) in [v.min(), v.max()].into_iter().zip(radii) {
+    for (h, r) in heights.into_iter().zip(radii) {
         let t = (Ivl::from(h) - up) / along;
         let across = scx_ssi::analytic::axis_across(on, of, t);
         let off = across.norm().hi;
@@ -607,7 +633,8 @@ fn rings_apart([c, w]: [&Torus; 2], over: Extent2d, reach: f64) -> Option<Apart>
     let (big, small) = (c.major().mm(), c.minor().mm());
     let z = c.frame().z().as_vec() * c.sense().sign();
     let own = w.frame().z().as_vec();
-    let (lean, own) = tilt(z, own * own.dot(z).signum());
+    let own = own * own.dot(z).signum();
+    let lean = tilt(z, own);
     let from = moved_from(
         [c.frame().origin(), w.frame().origin()],
         &[Vec3::splat(0.0)],
@@ -655,20 +682,21 @@ fn rings_apart([c, w]: [&Torus; 2], over: Extent2d, reach: f64) -> Option<Apart>
     })
 }
 
-/// The sine of the angle of the unit directions `z` and `own`, rounded up, and `own`; none, and `z`,
-/// where that is a rounding.
-fn tilt(z: Vec3, own: Vec3) -> (f64, Vec3) {
-    let sin = z.cross(own).length();
-    if sin <= gamma(16) {
-        (0.0, z)
+/// The sine of the angle of the unit directions `z` and `own` as stored, rounded up; none only where
+/// they are one to the bit.
+fn tilt(z: Vec3, own: Vec3) -> f64 {
+    if z == own {
+        0.0
     } else {
-        (sin + gamma(8), own)
+        z.cross(own).length() + gamma(8)
     }
 }
 
-/// How far the second of two origins stands from the first. Where one of `same`, at which the two walls
-/// would be one, is as near as a few of the last places of the coordinates stored and `spare` say, it is
-/// that: only there does what the coordinates round count as nothing.
+/// How far the second of two origins stands from the first, or one of `same`, at which the two walls
+/// would be one, where that is within a few of the last places of the coordinates stored and `spare`.
+///
+/// This is a convention and proves nothing: a difference really stored that is no larger is left out of
+/// the reading, 1.8e-10 at a coordinate of 1e5. Any larger is read whole.
 fn moved_from([a, b]: [Point3; 2], same: &[Vec3], spare: Vec3) -> Vec3 {
     let from = b - a;
     let is = |at: Vec3| {
@@ -3092,7 +3120,7 @@ mod tests {
     fn apart(a: &Surface, b: &Surface, over: Extent2d) -> Option<Apart> {
         match (a, b) {
             (Surface::Cylinder(c), Surface::Cylinder(w)) => rods_apart([c, w], over, 1e-5),
-            (Surface::Cone(c), Surface::Cone(w)) => cones_apart([c, w], over, 1e-5),
+            (Surface::Cone(c), Surface::Cone(w)) => cones_apart([c, w], over, Some(over), 1e-5),
             (Surface::Sphere(c), Surface::Sphere(w)) => balls_apart([c, w], over, 1e-5),
             (Surface::Torus(c), Surface::Torus(w)) => rings_apart([c, w], over, 1e-5),
             _ => None,
@@ -3292,6 +3320,74 @@ mod tests {
         let up = window([0.0, 1.0], [0.0, 2.0]);
         assert_eq!(sides(&cone(-0.4), &cone(-0.4 + 1e-6), up), [true, false]);
         assert_eq!(sides(&cone(-0.4 + 1e-6), &cone(-0.4), up), [false, true]);
+    }
+
+    /// Review 1403C: two slim cones whose frames stand `far` below the patch, one leaning by a last place
+    /// or two. That is 1e-6 at 1e9, one way at one side and the other at the other: both sides are told,
+    /// whichever comes first, and neither for cones that are the same.
+    #[test]
+    fn a_lean_of_a_last_place_counts_over_all_of_its_lever() {
+        let cone = |far: f64, d: f64| {
+            let f = on([0.0, 0.0, -far], [d, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            Surface::Cone(Cone::new(f, Length::from_mm(2.0), 1e-8, Sense::Forward).unwrap())
+        };
+        for (far, d) in [(1e9, 0.0), (1e5, 1e-15), (1e9, 1e-15), (1e9, 2e-15)] {
+            let (a, b) = (cone(far, 0.0), cone(far, d));
+            for (a, b) in [(&a, &b), (&b, &a)] {
+                let read = apart(a, b, window([0.0, 1.0], [far, far + 2.0])).unwrap();
+                let what = format!("{far} {d}: {} {}", read.least, read.out);
+                let sides = Rods::of(&read, [Sense::Forward; 2]).sides;
+                assert_eq!(sides, [d > 0.0; 2], "{what}");
+                let off = far * d;
+                assert!(off <= read.out && off <= -read.least, "{what}");
+                assert!(
+                    read.out.max(-read.least) <= 1.01 * off + read.within,
+                    "{what}"
+                );
+            }
+        }
+        // A ring has no lever but its own size.
+        let ring = |d: f64| {
+            let f = on([0.0; 3], [d, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let mm = Length::from_mm;
+            Surface::Torus(Torus::new(f, mm(1000.0), mm(1.0), Sense::Forward).unwrap())
+        };
+        let round = window([0.0, 1.0], [0.0, 1.0]);
+        for (d, told) in [(0.0, false), (4e-15, true)] {
+            for (a, b) in [(ring(0.0), ring(d)), (ring(d), ring(0.0))] {
+                let read = apart(&a, &b, round).unwrap();
+                assert_eq!(Rods::of(&read, [Sense::Forward; 2]).sides, [told; 2], "{d}");
+                assert!(1000.0 * d <= read.out, "{d}: {}", read.out);
+            }
+        }
+    }
+
+    /// Review 1403C: two cones through one circle, of slopes a hair apart. Where the first face ends at the
+    /// circle one side is told; where it runs on, or that is not known, the shared outline may fall short
+    /// of the trim by the reach, and past the circle the other side is.
+    #[test]
+    fn a_cones_heights_run_on_to_where_its_face_ends() {
+        let cone = |half: f64| {
+            let f = on([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            Cone::new(f, Length::from_mm(2.0), half, Sense::Forward).unwrap()
+        };
+        let (a, b) = (cone(0.4), cone(0.4 + 1e-6));
+        let up = window([0.0, 1.0], [0.0, 2.0]);
+        let below = window([0.0, 1.0], [-5e-6, 2.0]);
+        let whole = window([0.0, 1.0], [-1.0, 2.0]);
+        for (face, behind) in [
+            (Some(up), false),
+            (Some(below), true),
+            (Some(whole), true),
+            (None, true),
+        ] {
+            let read = cones_apart([&a, &b], up, face, 1e-5).unwrap();
+            assert_eq!(
+                Rods::of(&read, [Sense::Forward; 2]).sides,
+                [true, behind],
+                "{face:?}"
+            );
+        }
     }
 
     /// Review 1401Y: two balls whose shared patch has no corners are read over the whole face.
