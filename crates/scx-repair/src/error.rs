@@ -215,7 +215,8 @@ pub enum PatchCause {
         points: usize,
     },
     /// The patch over the outline of a flat sheet would run through `face`, which the body keeps, or
-    /// touch what it covers anew: another sheet or a solid stands in a hole of the sheet, or through it.
+    /// touch what it covers anew: another sheet or a solid stands in a hole of the sheet, on the rim of
+    /// one, or through the sheet, or has a vertex in common with it off its outline.
     Obstructed {
         /// The outline's edges.
         edges: Vec<EdgeId>,

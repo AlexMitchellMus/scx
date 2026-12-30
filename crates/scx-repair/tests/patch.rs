@@ -1285,3 +1285,59 @@ fn a_sheet_standing_on_the_flat_one_stays_only_where_it_stood() {
         }
     }
 }
+
+/// A sheet that stands on the flat one and has a hole's corner as its own vertex: the patch goes over that
+/// corner without the vertex, so it is refused, whether the sheet also stands on the flat one elsewhere or
+/// not. The same with a vertex of its own at that place.
+#[test]
+fn a_sheet_held_at_a_corner_of_a_hole_is_in_the_way() {
+    let d = Document::default();
+    let two = square_sheet(&d, vec![square(4., 8.), square(12., 16.)]);
+    let up = Frame::new(Point3::new(0., 12., 0.), -Vec3::Y, Vec3::X).unwrap();
+    let corner = Point3::new(12., 12., 0.);
+    for a in [0., 1.] {
+        let at = [
+            [1., a],
+            [2., a],
+            [2., 3.],
+            [11., 3.],
+            [12., 0.],
+            [13., 5.],
+            [1., 5.],
+        ];
+        let at = at.map(|[x, z]| Point2::new(x, z));
+        let ends = at.iter().zip(at.iter().cycle().skip(1));
+        let sides = ends.map(|(a, b)| Segment::line(*a, *b)).collect();
+        let stand = Region::new(sides, vec![], d.resolution()).unwrap();
+        let stand = with_cx(&d, |cx| scx_make::sheet(&[stand], &up, cx)).unwrap();
+        let apart = scx_brep::compound(&[&two, &stand.body], &d).unwrap().0;
+        let there = apart
+            .vertices()
+            .filter(|v| (v.point() - corner).length() < 1e-9);
+        let there: Vec<VertexId> = there.map(|v| v.id()).collect();
+        let [keep, gone] = there[..] else {
+            panic!("{there:?}")
+        };
+        let mut held = apart.edit();
+        for e in apart.edges().filter(|e| e.ends().contains(&gone)) {
+            let ends = e.ends().map(|v| if v == gone { keep } else { v });
+            held.edge_mut(e.id()).unwrap().ends = ends;
+        }
+        held.merge_vertex(gone, keep).unwrap();
+        let held = held.finish(&d).map_err(|u| u.cause).unwrap().0;
+        assert_eq!(held.vertices().len() + 1, apart.vertices().len());
+        for both in [&held, &apart] {
+            let rim = rim_of(both, &Frame::WORLD, 0., 20.);
+            assert_eq!(rim.len(), 4);
+            for c in [Continuity::G0, Continuity::G1, Continuity::G2] {
+                let e = picked(both, &rim, c).unwrap_err();
+                let RepairError::Cause(RepairCause::Patch(PatchCause::Obstructed { at, .. })) = &e
+                else {
+                    panic!("{c:?} {a}: {e:?}")
+                };
+                let off = (at.unwrap() - corner).length();
+                assert!(off < 1e-4, "{c:?} {a}: {off}");
+            }
+        }
+    }
+}

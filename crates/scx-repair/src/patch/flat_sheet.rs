@@ -11,7 +11,8 @@
 //! stand in one: another sheet, a post, the end of a solid in the same plane. The patch is held against
 //! every kept face its box meets, and where one crosses or touches it, or that is not decided, the
 //! patch is refused ([`PatchCause::Obstructed`]). Only a face that touched the sheet before may go on
-//! touching it there, where it is proved clear of every hole that the patch fills.
+//! touching it there, where it is proved clear of every hole that the patch fills, the hole's rim included,
+//! and shares no vertex with the sheet inside its outline: the patch has none there.
 //!
 //! **Outline or hole.** The one rim of a flat sheet is its outline. Of several the loop's area tells, by
 //! its proved sign: about the face it is a loop of, or else about the sheet's plane. Where neither can
@@ -252,6 +253,24 @@ fn met(
     Ok(met)
 }
 
+/// Where `face` has one of the vertices `of`.
+fn shared(
+    body: &Brep,
+    face: FaceId,
+    of: Option<&BTreeSet<VertexId>>,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Point3>, RepairError> {
+    let bug = || RepairError::Defect(RepairDefect::Draft);
+    for u in body.face(face).ok_or_else(bug)?.uses() {
+        meter.pay(1)?;
+        let v = u.start();
+        if of.is_some_and(|of| of.contains(&v.id())) {
+            return Ok(Some(v.point()));
+        }
+    }
+    Ok(None)
+}
+
 /// How far a face of a flat sheet may stand off its plane: less than the resolution. One that stands off by
 /// exactly that is a shape of its own and stays (D190), also where it is drawn a rounding under it
 /// ([`least_apart_along`], the way that rounds most from the places the loop reaches).
@@ -430,7 +449,8 @@ impl Sheet {
     ///
     /// A face that crosses or touches the patch stands in its way. One that touched the sheet before, as a
     /// sheet laid against its outline does, may go on touching it there: it is clear of all that the patch
-    /// covers anew, the holes with their rims.
+    /// covers anew, the holes with their rims. It holds no vertex of the sheet inside the outline either:
+    /// the patch would touch that point without it.
     ///
     /// # Errors
     ///
@@ -467,8 +487,20 @@ impl Sheet {
         beside.retain(|&g| g != fill);
         // The holes filled, made once a face asks for them.
         let mut filled = None;
+        let mut inside = None;
         for (face, mut at, crosses) in asked(made, fill, beside, budget)? {
+            let mut held = None;
             if !crosses && at.is_some() {
+                let meter = &mut Meter { budget, stop };
+                if inside.is_none() {
+                    inside = Some(self.vertices_inside(body, meter)?);
+                }
+                // Contact that a shared vertex holds is no finding of the pair.
+                held = shared(body, face, inside.as_ref(), meter)?;
+            }
+            if held.is_some() {
+                at = held;
+            } else if !crosses && at.is_some() {
                 let mut before = pairs(body, face, &mut Meter { budget, stop })?;
                 before.retain(|g| self.faces.contains(g));
                 let before = asked(body, face, before, budget)?;
@@ -490,6 +522,22 @@ impl Sheet {
             return Err(RepairError::Cause(RepairCause::Patch(cause)));
         }
         Ok(())
+    }
+
+    /// The vertices of the sheet's edges that are not on its outline: the patch has none of them.
+    fn vertices_inside(
+        &self,
+        body: &Brep,
+        meter: &mut Meter<'_>,
+    ) -> Result<BTreeSet<VertexId>, RepairError> {
+        let bug = || RepairError::Defect(RepairDefect::Draft);
+        meter.pay(self.outline.len() as u64 + self.edges.len() as u64)?;
+        let on: BTreeSet<VertexId> = self.outline.iter().flat_map(|r| [r.start, r.end]).collect();
+        let mut inside = BTreeSet::new();
+        for &e in &self.edges {
+            inside.extend(body.edge(e).ok_or_else(bug)?.ends());
+        }
+        Ok(&inside - &on)
     }
 
     /// `body` with a face on the sheet's plane in each hole of the sheet, and those faces: what the patch

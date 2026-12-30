@@ -450,8 +450,11 @@ pub fn patch_holes(
 /// way, and keeps the outline's edges. It fills the whole outline: a hole in the sheet that was not
 /// picked goes. The sheet is flat where every one of its faces is proved less than the resolution off one
 /// plane. What else the body holds stays, and where some of it stands in the way of the patch, a sheet or
-/// a solid in a hole that was open, it is [`PatchCause::Obstructed`]. Through points, or crowned at G1 or
-/// G2, such a loop is still taken as a hole. So is one of several rims whose side is not proved, and the
+/// a solid in a hole that was open, it is [`PatchCause::Obstructed`]. A face that stood on the sheet
+/// without being joined to it may go on standing there. It is refused where it also meets a hole, the rim
+/// of the hole included, or has a vertex in common with the sheet that is not on the outline.
+///
+/// Through points, or crowned at G1 or G2, such a loop is still taken as a hole. So is one of several rims whose side is not proved, and the
 /// patch can then cover the sheet a second time.
 ///
 /// **A rim** (row PF2701, the pin's `patch_edges`, which fills any closed loop of a body's
