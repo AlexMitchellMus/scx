@@ -105,6 +105,7 @@ use super::grid::Flat;
 use super::passes::passes;
 use super::rolled::Corner;
 use super::section::Section;
+use super::slab::chord_lengths;
 use crate::Made;
 use crate::error::MakeError;
 
@@ -1781,6 +1782,7 @@ pub(super) fn guided(
         }
         plan.skin(wires, v, corners)
     };
+    let spacing = |wires: &CompatibleCurves<3>| chord_lengths(wires, true, plan.rules);
     let done = rounds(
         start,
         plan.walls() as f64,
@@ -1790,6 +1792,7 @@ pub(super) fn guided(
         Around::Closed {
             creases: plan.ends.iter().all(LoftEnd::is_free),
         },
+        plan.rules.weighted_spacing.then_some(&spacing),
         budget,
         stop,
     )?;
@@ -1870,8 +1873,12 @@ pub(super) type SkinOf<'a> = dyn Fn(
     ) -> Result<Skinned<3>, LoftError>
     + 'a;
 
+/// The parameters of the wires given, in order.
+pub(super) type Spacing<'a> = dyn Fn(&CompatibleCurves<3>) -> Result<Vec<f64>, LoftError> + 'a;
+
 /// The [module](self)'s loop from the wires `start` (on `u` in `[0, n]`), each round's skin
-/// made by `skin`, on sections that run `around`.
+/// made by `skin`, on sections that run `around`. After the first round the wires are where they are
+/// along the rails ([`Ways`]), or, with a `spacing`, where it puts all of a round's.
 #[allow(clippy::too_many_arguments)] // the wires, what they are held to and the run's
 pub(super) fn rounds(
     start: Vec<Start>,
@@ -1880,6 +1887,7 @@ pub(super) fn rounds(
     tolerance: Accuracy,
     skin: &SkinOf<'_>,
     around: Around,
+    spacing: Option<&Spacing<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Rounds, LoftError> {
@@ -1986,7 +1994,7 @@ pub(super) fn rounds(
         }
         failing.truncate(MAX_WIRES - wires.len());
         let first = wires.iter().all(|w| w.place.1 == 0.0 || w.place.1 == 1.0);
-        if first {
+        if first && spacing.is_none() {
             ways = Ways::new(rails, &wires)?;
         }
         let mut added = Vec::with_capacity(failing.len());
@@ -2027,6 +2035,17 @@ pub(super) fn rounds(
         wires.extend(added);
         let place = |w: &Held| w.place;
         wires.sort_by(|x, y| (place(x).0.cmp(&place(y).0)).then(place(x).1.total_cmp(&place(y).1)));
+        if let Some(spacing) = spacing {
+            let curves: Vec<NurbsCurve<3>> = wires.iter().map(|w| w.curve.clone()).collect();
+            let all = spacing(&CompatibleCurves::from_curves(&curves)?)?;
+            for (w, v) in wires.iter_mut().zip(all) {
+                w.v = v;
+            }
+            // Stations that come together without coming to their section: no more of them help.
+            if !wires.windows(2).all(|w| matches!(w, [a, b] if a.v < b.v)) {
+                return Err(past_cap(&spans, wide, tol, wires.len()));
+            }
+        }
         // A station no way past the wire before it along the rails (they run back between two
         // sections, or stand still).
         if let Some(k) = wires

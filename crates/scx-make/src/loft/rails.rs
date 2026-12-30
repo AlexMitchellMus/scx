@@ -85,6 +85,7 @@ use super::guide::{
 };
 use super::held::{HeldSections, LAID};
 use super::rolled::{Corner, Rolled};
+use super::rules::LoftRules;
 use super::section::{Holds, Piece, Placed, Section};
 use super::slab::At;
 use super::space::nearest;
@@ -161,6 +162,7 @@ pub(super) fn loft_rails_within(
         corners: &how.corners,
         rails: &crossed,
         within: tolerance.length().mm(),
+        rules: how.rules,
         ..Holds::default()
     };
     let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
@@ -199,9 +201,36 @@ pub fn loft_rails_to_point(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    loft_rails_to_point_by(sections, apex, rails, fit, tolerance, LoftRules::new(), cx)
+}
+
+/// [`loft_rails_to_point`] by `rules`, as [`loft_rails`] takes them in its [`Loft`].
+///
+/// # Errors
+///
+/// As [`loft_rails_to_point`].
+#[allow(clippy::too_many_arguments)] // the loft's inputs, the rails' and the run's
+pub fn loft_rails_to_point_by(
+    sections: &[Section],
+    apex: Point3,
+    rails: &[NurbsCurve<3>],
+    fit: RailFit,
+    tolerance: Accuracy,
+    rules: LoftRules,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftFaces>, MakeError> {
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let made = loft_rails_to_point_within(sections, apex, rails, fit, tolerance, cx, &mut budget);
+    let made = loft_rails_to_point_within(
+        sections,
+        apex,
+        rails,
+        fit,
+        tolerance,
+        rules,
+        cx,
+        &mut budget,
+    );
     cx.scratch.note_charged(budget.used());
     crate::owing(made, cx, mark)
 }
@@ -214,6 +243,7 @@ fn loft_rails_to_point_within(
     rails: &[NurbsCurve<3>],
     fit: RailFit,
     tolerance: Accuracy,
+    rules: LoftRules,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
@@ -231,6 +261,7 @@ fn loft_rails_to_point_within(
             apex: Some(apex),
             rails: &crossed,
             within: tolerance.length().mm(),
+            rules,
             ..Holds::default()
         },
         *doc,
@@ -303,7 +334,7 @@ fn ready(
         plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
     }
     // Equal neighbours keep their shape between them, corners or not ([`held`](super::held)).
-    if plan.ends.iter().all(LoftEnd::is_free) {
+    if plan.ends.iter().all(LoftEnd::is_free) && !plan.rules.weighted_spacing {
         plan.held = HeldSections::of(&plan.curves, &plan.v, &shares, budget, stop)?;
     }
     if let Some(held) = &plan.held {
@@ -769,6 +800,8 @@ pub(super) struct Anchor {
 /// The rails and the plain loft: [`Guides`] for [`loft_rails`] and
 /// [`loft_rails_space`](super::loft_rails_space).
 pub(super) struct Railed<'a> {
+    /// The rules the loft is made by.
+    rules: LoftRules,
     rails: &'a [NurbsCurve<3>],
     crossed: Vec<Rail>,
     /// The spans of each of `crossed`, made once: every station's plane is met with them.
@@ -847,6 +880,8 @@ pub(super) struct Parts<'a> {
     /// Whether nothing is asked of the loft at its ends. Else the plain rows are the loft's with those
     /// ends, laid out as `lay` makes it, and equal neighbours are not held ([`ready`]).
     pub(super) free: bool,
+    /// The rules the loft is made by.
+    pub(super) rules: LoftRules,
 }
 
 /// What a span's stations turn about.
@@ -1069,6 +1104,7 @@ impl<'a> Railed<'a> {
                 within: reach.within,
                 held,
                 free: plan.ends.iter().all(LoftEnd::is_free),
+                rules: plan.rules,
             },
             &plan.curves,
             &lay,
@@ -1103,6 +1139,7 @@ impl<'a> Railed<'a> {
             drawn,
             corners,
             free,
+            rules,
         } = parts;
         for (r, a) in anchors.iter().enumerate() {
             for b in anchors.iter().skip(r + 1) {
@@ -1182,6 +1219,7 @@ impl<'a> Railed<'a> {
             });
         }
         let mut railed = Self {
+            rules,
             spans,
             rolled,
             laid,
@@ -1700,7 +1738,15 @@ impl<'a> Railed<'a> {
         if p.targets.len() >= 3 {
             let size = self.size;
             return Ok((
-                warp_station(&p.row, &p.us, &p.targets, p.normal, size, (span, f))?,
+                warp_station(
+                    &p.row,
+                    &p.us,
+                    &p.targets,
+                    p.normal,
+                    size,
+                    (span, f),
+                    self.rules,
+                )?,
                 false,
             ));
         }

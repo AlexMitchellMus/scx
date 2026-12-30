@@ -688,6 +688,7 @@ fn uncapped_within(
         corners: &how.corners,
         motions: &how.motions,
         uncapped: true,
+        rules: how.rules,
         ..Holds::default()
     };
     let mut plan = Plan::build(sections, how.ends, to, *cx.doc, budget, cx.stop)?;
@@ -770,6 +771,7 @@ fn loft_searched(
         motions: &how.motions,
         way,
         piecewise,
+        rules: how.rules,
         ..Holds::default()
     };
     let planned = |way: Way, cx: &mut Cx<'_>, budget: &mut Budget| -> Result<Plan, MakeError> {
@@ -1332,6 +1334,8 @@ pub(super) struct Plan {
     uncapped: bool,
     /// Uncapped, and the last section is the first again: the walls close on themselves.
     across: bool,
+    /// The rules the loft is made by.
+    pub(super) rules: LoftRules,
     res: f64,
 }
 
@@ -1457,6 +1461,7 @@ impl Plan {
             connectors: &how.connectors,
             corners: &how.corners,
             motions: &how.motions,
+            rules: how.rules,
             ..Holds::default()
         };
         Self::build(sections, how.ends, to, doc, budget, stop)
@@ -1552,7 +1557,7 @@ impl Plan {
         let sources = super::section::sources(sections, &placed, joins.as_deref())?;
         let (v, plain, by_height) = if to.motions.is_empty() {
             plain_loft(
-                &curves, &placed, apex, ends, &drafts, to.corners, across, res, stop,
+                &curves, &placed, apex, ends, &drafts, to.corners, across, to.rules, res, stop,
             )?
         } else if apex.is_none() && !across && ends.iter().all(LoftEnd::is_free) {
             skin_moving(&curves, to.motions, to.corners, budget, stop)?
@@ -1581,6 +1586,7 @@ impl Plan {
             necks: Vec::new(),
             uncapped: to.uncapped,
             across,
+            rules: to.rules,
             res,
         })
     }
@@ -1611,6 +1617,7 @@ impl Plan {
             wires,
             v,
             corners,
+            self.rules,
             self.res,
         )
     }
@@ -1657,6 +1664,7 @@ impl Plan {
             &drafts,
             &[],
             false,
+            self.rules,
             self.res,
             stop,
         )
@@ -2142,6 +2150,7 @@ fn plain_loft(
     drafts: &[Option<DraftEnd>; 2],
     corners: &[usize],
     across: bool,
+    rules: LoftRules,
     res: f64,
     stop: &Stop,
 ) -> Result<At, LoftError> {
@@ -2158,6 +2167,7 @@ fn plain_loft(
         curves,
         Some(&planes),
         true,
+        rules,
         res,
         |v| {
             skin_between(
@@ -2167,6 +2177,7 @@ fn plain_loft(
                 curves,
                 v,
                 corners,
+                rules,
                 res,
             )
         },
@@ -2191,12 +2202,23 @@ pub(super) fn skin_between(
     wires: &CompatibleCurves<3>,
     v: &[f64],
     corners: &[usize],
+    rules: LoftRules,
     res: f64,
 ) -> Result<Skinned<3>, LoftError> {
     let count = wires.count();
     let orders = ends.map(|e| e.conditioned().map_or(0, |(_, order, _)| order));
     let last = count.saturating_sub(1);
-    let start = held(End::Start, normals, ends, drafts, wires, v, [0, 1], res)?;
+    let start = held(
+        End::Start,
+        normals,
+        ends,
+        drafts,
+        wires,
+        v,
+        [0, 1],
+        rules,
+        res,
+    )?;
     let end = held(
         End::End,
         normals,
@@ -2205,6 +2227,7 @@ pub(super) fn skin_between(
         wires,
         v,
         [last, last.saturating_sub(1)],
+        rules,
         res,
     )?;
     // A tangent alone at each end is the skin as it always was; a higher order fixes the
@@ -2358,6 +2381,7 @@ fn held(
     wires: &CompatibleCurves<3>,
     v: &[f64],
     rows: [usize; 2],
+    rules: LoftRules,
     res: f64,
 ) -> Result<Edge<3>, LoftError> {
     let i = match end {
@@ -2410,8 +2434,18 @@ fn held(
             value: weight,
         }));
     }
-    let held = (0..p.len())
-        .map(|k| {
+    let held = p
+        .iter()
+        .zip(q)
+        .enumerate()
+        .map(|(k, (p, q))| {
+            // By [`LoftRules::own_end_speeds`] a square end's points each leave at their own.
+            let length = if rules.own_end_speeds && units.is_none() {
+                let way = Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
+                weight * way.length() / dv
+            } else {
+                length
+            };
             let along = match &units {
                 Some(unit) => *unit.get(k).ok_or_else(bad)?,
                 None => dir,

@@ -235,6 +235,7 @@ pub fn loft_paired_points(
             within: 0.0,
             piecewise: false,
             uncapped: false,
+            rules: how.rules,
         };
         let mut budget = cx.budget();
         let made = matched(sections, to, res, &mut budget, cx.stop);

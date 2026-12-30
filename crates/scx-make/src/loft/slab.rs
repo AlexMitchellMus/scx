@@ -79,6 +79,7 @@ use scx_surface::Surface;
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::leave::sound;
+use super::rules::LoftRules;
 use super::scale::{Scale, scale};
 use super::slices::{Fault, apart, faulty, sinks};
 
@@ -105,27 +106,13 @@ pub(super) fn skinned(
     wires: &CompatibleCurves<3>,
     planes: Option<&[SectionPlane]>,
     closed: bool,
+    rules: LoftRules,
     zone: f64,
     mut skin: impl FnMut(&[f64]) -> Result<Skinned<3>, LoftError>,
     chord_ends: Option<&mut ChordEnds<'_>>,
     stop: &Stop,
 ) -> Result<At, LoftError> {
-    let columns = wires.knot_vector().point_count();
-    let mut points = wires.points().to_vec();
-    if closed {
-        let twice = last_start(wires.knot_vector());
-        for row in points.chunks_exact_mut(columns) {
-            if let Some(&p) = row.get(twice)
-                && let Some(end) = row.last_mut()
-            {
-                *end = p;
-            }
-        }
-    }
-    let net = Net::new(wires.count(), columns, points)?;
-    let v = grid_parameters(&net, Param::ChordLength)
-        .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
-        .0;
+    let v = chord_lengths(wires, closed, rules)?;
     let chords = skin(&v)?;
     // Whether the first section and the last are points.
     let tips = planes.map_or([false; 2], |p| {
@@ -195,6 +182,47 @@ pub(super) fn skinned(
         return Err(LoftError::Refused(LoftRefusal::BackThroughEnd));
     }
     Ok((v, chords, None))
+}
+
+/// The chord lengths of the [module](self) through `wires`: between their control points, or by
+/// [`LoftRules::weighted_spacing`] between their homogeneous ones, `(w x, w y, w z, w)`.
+pub(super) fn chord_lengths(
+    wires: &CompatibleCurves<3>,
+    closed: bool,
+    rules: LoftRules,
+) -> Result<Vec<f64>, LoftError> {
+    let weights = wires.weights().filter(|_| rules.weighted_spacing);
+    if let Some((points, weights)) = wires.weighted_points().zip(weights) {
+        let homogeneous = points.iter().zip(weights).map(|(p, &w)| {
+            let [x, y, z] = *p;
+            [x, y, z, w]
+        });
+        return spaced(wires, homogeneous.collect(), closed);
+    }
+    spaced(wires, wires.points().to_vec(), closed)
+}
+
+/// The chord lengths of the rows `points`, one point for each of `wires`' control points.
+fn spaced<const D: usize>(
+    wires: &CompatibleCurves<3>,
+    mut points: Vec<[f64; D]>,
+    closed: bool,
+) -> Result<Vec<f64>, LoftError> {
+    let columns = wires.knot_vector().point_count();
+    if closed {
+        let twice = last_start(wires.knot_vector());
+        for row in points.chunks_exact_mut(columns) {
+            if let Some(&p) = row.get(twice)
+                && let Some(end) = row.last_mut()
+            {
+                *end = p;
+            }
+        }
+    }
+    let net = Net::new(wires.count(), columns, points)?;
+    Ok(grid_parameters(&net, Param::ChordLength)
+        .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
+        .0)
 }
 
 /// The skin at the given parameters whose first and last ends, as asked, leave toward their
@@ -650,6 +678,7 @@ mod tests {
             &wires,
             planes,
             false,
+            LoftRules::new(),
             ZONE,
             |_| {
                 count += 1;

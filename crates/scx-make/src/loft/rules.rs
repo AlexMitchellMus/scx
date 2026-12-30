@@ -15,6 +15,7 @@ const SAME_LENGTH: f64 = 1e-9;
 /// A design that keeps its shape stores the ones it was made with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
+#[allow(clippy::struct_excessive_bools)] // each a rule of its own, asked for alone
 pub struct LoftRules {
     /// Where an open section has fewer curves than another its longest one is cut in half. Whether
     /// two whose lengths differ by less than one part in 1e9 count as equally long, the last of them
@@ -28,6 +29,29 @@ pub struct LoftRules {
     ///
     /// Closed sections are never cut in half: it changes nothing there.
     pub steady_halves: bool,
+    /// Whether the sections are spaced along the loft by the distances between their weighted
+    /// control points, `(w x, w y, w z, w)`, in place of the points themselves.
+    ///
+    /// The two differ where the control points' weights change from one section to the next, as those
+    /// of an arc do that turns by another angle there; sections all of lines, or all of whole circles,
+    /// are spaced the same either way. Where they differ the weighted distances depend on where the
+    /// origin is: the same sections moved give another surface between them. For designs saved with a
+    /// loft spaced so; a new loft has no use for it. Along rails every wire of the loft is
+    /// spaced so, in place of by its way along the rails.
+    pub weighted_spacing: bool,
+    /// Whether each control point of a square end ([`LoftEnd::Square`](super::LoftEnd::Square))
+    /// leaves by its own distance to the next section, in place of all by their mean.
+    ///
+    /// A circle's control points lie off it by different amounts, so between two circles that are not
+    /// alike the walls then bulge unevenly round them. For designs saved with a loft left so. It
+    /// changes nothing at a free end, a leave, or an end with a draft.
+    pub own_end_speeds: bool,
+    /// Whether a station of a loft along three rails or more may lean: moved to its rails it
+    /// keeps what their points stand off its plane, in place of being fitted within its plane and
+    /// carried to them.
+    ///
+    /// For designs saved with a loft fitted so. It changes nothing along one or two rails.
+    pub leaning_stations: bool,
 }
 
 impl LoftRules {
@@ -36,13 +60,46 @@ impl LoftRules {
     pub const fn new() -> Self {
         Self {
             steady_halves: false,
+            weighted_spacing: false,
+            own_end_speeds: false,
+            leaning_stations: false,
         }
     }
 
     /// With [`Self::steady_halves`] as given.
     #[must_use]
     pub const fn with_steady_halves(self, steady_halves: bool) -> Self {
-        Self { steady_halves }
+        Self {
+            steady_halves,
+            ..self
+        }
+    }
+
+    /// With [`Self::weighted_spacing`] as given.
+    #[must_use]
+    pub const fn with_weighted_spacing(self, weighted_spacing: bool) -> Self {
+        Self {
+            weighted_spacing,
+            ..self
+        }
+    }
+
+    /// With [`Self::own_end_speeds`] as given.
+    #[must_use]
+    pub const fn with_own_end_speeds(self, own_end_speeds: bool) -> Self {
+        Self {
+            own_end_speeds,
+            ..self
+        }
+    }
+
+    /// With [`Self::leaning_stations`] as given.
+    #[must_use]
+    pub const fn with_leaning_stations(self, leaning_stations: bool) -> Self {
+        Self {
+            leaning_stations,
+            ..self
+        }
     }
 
     /// Which of `lengths` is the longest one, the last of equal ones, equal as

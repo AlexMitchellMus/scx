@@ -100,6 +100,7 @@ mod loft_piecewise;
 mod loft_rails;
 mod loft_rails_space;
 mod loft_ring_stations;
+mod loft_rules;
 mod loft_runs;
 mod loft_section_crosses;
 mod loft_sheet;
