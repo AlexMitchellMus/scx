@@ -8315,7 +8315,7 @@ fn blend_beside_openings(
     let slots = crate::past_opening::slot::slots(body, asks, &mut forms, spent, cx)?;
     // an end on a step's face that an earlier blend's edge crosses within the section (row PF12383)
     // perf: PF12383: `level_ends`'s own; where the route is taken, a prism and four Booleans an end; after
-    // an ordinary blend whose end was near another edge and not read, that end face's loops
+    // an ordinary blend whose end was near another edge and not read, the history and that end face's loops
     let (level, unread) = crate::past_opening::lone_piece::level::level_ends(
         body, asks, &ends, before, &mut forms, cx,
     )?;

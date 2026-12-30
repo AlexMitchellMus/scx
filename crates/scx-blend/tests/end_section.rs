@@ -223,8 +223,19 @@ fn crossed(face: Face<'_>) -> bool {
 
 /// A valid solid of volume `want` with no face whose edges cross.
 fn assert_solid(b: &Brep, want: f64, what: &str) {
-    let class = with_cx(|cx| scx_check::check(b, cx, Scope::Import).unwrap().class);
-    assert_eq!(class, Class::Solid, "{what}");
+    assert_solid_in(b, want, what, Scope::Import);
+}
+
+/// [`assert_solid`] by the full check: no two faces cross either, and nothing is left undecided.
+fn assert_whole(b: &Brep, want: f64, what: &str) {
+    assert_solid_in(b, want, what, Scope::Full);
+}
+
+fn assert_solid_in(b: &Brep, want: f64, what: &str, scope: Scope) {
+    let full = matches!(scope, Scope::Full);
+    let found = with_cx(|cx| scx_check::check(b, cx, scope).unwrap());
+    assert_eq!(found.class, Class::Solid, "{what}");
+    assert!(!full || found.undecided.is_empty(), "{what}");
     let v = vol(b);
     assert!(
         (v - want).abs() <= 1e-8 * want,
@@ -594,10 +605,10 @@ fn a_concave_edge_over_a_pocket_is_filled_across_it() {
     let body = cut(&room, &at.slab([1.0, 1.0], [6.0, 6.0], [-2.0, 1.0]));
     let e = at.edge(&body, [0.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
     let out = chamfer(&body, e, 5.0).unwrap();
-    assert_solid(&out, vol(&body) + 10.0 * 12.5, "across the pocket");
+    assert_whole(&out, vol(&body) + 10.0 * 12.5, "across the pocket");
     // clear of the pocket it is made
     let out = chamfer(&body, e, 1.5).unwrap();
-    assert_solid(&out, vol(&body) + 10.0 * 1.125, "before the pocket");
+    assert_whole(&out, vol(&body) + 10.0 * 1.125, "before the pocket");
 }
 
 /// The same edge asked with one across the room (row PF10754): each filled as alone, in either order.
@@ -618,7 +629,7 @@ fn a_concave_edge_over_a_pocket_is_filled_beside_another() {
             section: Section::Chord,
         };
         let out = with_cx(|cx| blend(&body, &[ask], cx)).unwrap().done.body;
-        assert_solid(&out, vol(&body) + 2.0 * 10.0 * 12.5, "both");
+        assert_whole(&out, vol(&body) + 2.0 * 10.0 * 12.5, "both");
     }
 }
 

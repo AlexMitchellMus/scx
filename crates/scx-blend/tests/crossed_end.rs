@@ -10,8 +10,8 @@ use core::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, InsertError, Size, blend_with};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, VertexId};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, Warning, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, Entity, VertexId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
@@ -120,15 +120,30 @@ fn the_end_on_a_step_pays_for_its_work() {
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let asks = [chamfer_ask(vec![edge], 5.0)];
-        blend_with(&one, &asks, &BlendOptions::default(), &mut cx).map(|b| b.done.report.work)
+        blend_with(&one, &asks, &BlendOptions::default(), &mut cx).map(|b| b.done.report)
     };
-    let work = on(None).unwrap();
-    assert_eq!(on(Some(work)).unwrap(), work);
-    // a rail's reading that ends past its grant counts the grant, so a few units less may do
+    let unread = |warnings: &[Warning]| -> Vec<Entity> {
+        let of = |w: &&Warning| w.kind == WarningKind::BlendContactsUnread;
+        warnings.iter().filter(of).map(|w| w.entity).collect()
+    };
+    let whole = on(None).unwrap();
+    let work = whole.work;
+    assert!(unread(&whole.warnings).is_empty());
+    let enough = on(Some(work)).unwrap();
+    assert_eq!(enough.work, work);
+    assert!(unread(&enough.warnings).is_empty());
+    // last the lines the ends meet are read, for a warning only: a grant that ends there gives the body,
+    // is spent, and the warning says of the edge that they were not
     for grant in work - 5..work {
         match on(Some(grant)) {
-            Ok(said) => assert!(said <= grant, "{said} on {grant}"),
-            Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}"),
+            Ok(said) => {
+                let want = (grant, vec![Entity::Edge(edge)]);
+                assert_eq!((said.work, unread(&said.warnings)), want);
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}");
+                assert!(grant < work - 1);
+            }
         }
     }
     for grant in [work - work / 10, work / 2, 10] {

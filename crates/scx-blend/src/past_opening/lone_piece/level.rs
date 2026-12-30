@@ -19,15 +19,28 @@
 //! **How it is built** ([`super::beside_openings`]): a block standing on the plane is joined to the part,
 //! which makes the end face whole about the section; the blend ends on it; what the block gave is cut away.
 //!
-//! An end that is not read so (a convex edge, a law, two lengths, a conic) is left to the ordinary blend, and
-//! where one was made whose end face crosses itself or the blend, the call is refused ([`held`]). So is a part
-//! whose earlier blend rolled on spline faces: the end face is not read as a plane there.
+//! **What is looked at after.** Every other end is left to the ordinary blend. Of those, an end that lies
+//! on one plane, near an edge of its end face with another bend than its own, and is not told to be crossed
+//! or cannot be told (a convex edge, a law, two lengths, a conic, sides that are no planes or cylinders
+//! along the edge, an edge of the end face that runs along the section) is [`Unread`]: once the blend is
+//! made, its end face is asked whether its loops cross themselves, and only where the end lies on several
+//! faces of that plane also whether the faces about it cross ([`held`]). A proved crossing refuses the call.
+//!
+//! **What is not.** An end where several picks meet, one at an opening another rule ends, and one read as no
+//! end on a step at all: a pick whose curve is no straight line, an end face that is no plane (as beside an
+//! earlier blend that rolled on spline faces) or runs along the edge, faces on two planes, no edge of the end
+//! face near the section, or only edges with the pick's own bend. Nor a curved edge at the pick's own vertex
+//! that comes back across the section: the edges there give the feet and are not asked. And a wall whose
+//! loops crossed already in the part given is excused, whatever crosses on it after: what is said of an end
+//! face holds for one that came clean.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, KeptIndex, Vertex, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
@@ -36,14 +49,15 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{CurveSurfaceHit, Cylinder, Plane, Surface, intersect_curve};
 
-use super::super::{FIND, Quadric, constant, end_onward, faces_at, faces_of, pay};
+use super::super::{FIND, Quadric, constant, end_onward, pay};
 use super::{Feet, Forms, LoneEnd, Side, about, allowance, resolved, stands_off};
 use crate::carry_on::{stopped, stops};
 use crate::insert::{Blended, InsertError};
 use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, Size};
 
-/// An end the blend is made at as it is, and its end face looked at after ([`held`]).
+/// An end on one plane near an edge of its end face, not told to be crossed: the blend is made there as it
+/// is, and the end face looked at after ([`held`]; the [module docs](self) say which ends are none of these).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Unread {
     edge: EdgeId,
@@ -54,12 +68,103 @@ pub(crate) struct Unread {
 
 /// What [`end`] reads.
 enum Read {
-    /// The end face holds the section, or another rule ends the blend.
+    /// Nothing near the section crosses it, or the end is not one on a step's plane: not looked at after.
     Whole,
     /// An edge of the end face crosses it.
     Crossed(Box<LoneEnd>),
-    /// Not told.
+    /// On a plane with an edge near the section, and not told to be crossed.
     Unread,
+}
+
+/// How many edges, poles or slots of a table a unit pays for where they are only passed over.
+const PASSED: usize = 16;
+
+/// How many pairs of faces are listed on one payment.
+const PAIRS: usize = 1024;
+
+/// What a read has passed over, [`PASSED`] items a unit.
+#[derive(Default)]
+struct Passed(usize);
+
+impl Passed {
+    /// Pays for `n` items more, before they are read: a unit and a poll of the stop as each block of
+    /// [`PASSED`] begins.
+    fn by(&mut self, n: usize, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
+        let paid = self.0.div_ceil(PASSED);
+        self.0 += n;
+        match self.0.div_ceil(PASSED) - paid {
+            0 => Ok(()),
+            due => pay(due as u64, budget, cx),
+        }
+    }
+}
+
+/// What a box of the edge's curve reads: a spline's poles.
+fn box_reads(x: Edge<'_>) -> usize {
+    match x.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            ..
+        } => n.points().len(),
+        _ => 1,
+    }
+}
+
+/// The faces around `v` but `sides`, in the order of its edges and their fins, each once, each edge
+/// and each fin paid for before it is read.
+fn walls_at(
+    body: &Brep,
+    v: VertexId,
+    sides: [FaceId; 2],
+    passed: &mut Passed,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<FaceId>, InsertError> {
+    let (mut out, mut seen) = (Vec::new(), BTreeSet::from(sides));
+    for x in body.vertex(v).into_iter().flat_map(Vertex::edges) {
+        passed.by(1, budget, cx)?;
+        for fin in x.fins() {
+            passed.by(1, budget, cx)?;
+            if seen.insert(fin.face) {
+                out.push(fin.face);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The two faces of `x`, in the order of its fins; `None` where it has more or fewer.
+fn sides_of(
+    x: Edge<'_>,
+    passed: &mut Passed,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<[FaceId; 2]>, InsertError> {
+    let mut out: [Option<FaceId>; 2] = [None; 2];
+    for fin in x.fins() {
+        passed.by(1, budget, cx)?;
+        match out {
+            [None, _] => out[0] = Some(fin.face),
+            [Some(a), None] if a != fin.face => out[1] = Some(fin.face),
+            [Some(a), Some(b)] if a != fin.face && b != fin.face => return Ok(None),
+            _ => {}
+        }
+    }
+    Ok(match out {
+        [Some(a), Some(b)] => Some([a, b]),
+        _ => None,
+    })
+}
+
+/// The start and direction of the line an edge's curve lies on, each pole paid for before it is read.
+fn line_of(
+    curve: &Curve,
+    interval: Extent1d,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(Point3, Vec3)>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    curve.line_within_paid(interval, tol, || pay(1, budget, cx))
 }
 
 /// The ends of the picked edges of `asks` whose end face an edge crosses within the section
@@ -69,9 +174,10 @@ enum Read {
 /// # Errors
 ///
 /// A spent budget and a stop.
-// perf: PF12383: at each free end of a pick, the forms of three faces and the boxes of its end face's edges
-// held against the section's, 16 of them a unit; past that only where one comes as near: the edge's bend and
-// that of each such edge, and an intersection with it
+// perf: PF12383: the picks and, where one ends alone, the tables its faces are found from; at each such end
+// the edges and faces about it, 16 of all of these a unit, the forms of three faces and the boxes of its end
+// face's edges held against the section's; past that only where one comes as near: the edge's bend and that of
+// each such edge, and an intersection with it
 pub(crate) fn level_ends(
     body: &Brep,
     asks: &[BlendAsk],
@@ -97,35 +203,52 @@ fn read(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(Vec<LoneEnd>, Vec<Unread>), InsertError> {
-    let ask_of: BTreeMap<EdgeId, &BlendAsk> = asks
-        .iter()
-        .flat_map(|a| a.edges.iter().map(move |e| (*e, a)))
-        .collect();
-    let picked: Vec<EdgeId> = ask_of.keys().copied().collect();
-    // the vertices more than one pick ends at: two blends meet at a corner there
-    let (mut once, mut met) = (BTreeSet::new(), BTreeSet::new());
-    for v in picked
-        .iter()
-        .filter_map(|e| body.edge(*e))
-        .flat_map(scx_brep::Edge::ends)
-    {
-        if !once.insert(v) {
-            met.insert(v);
+    let mut passed = Passed::default();
+    let mut ask_of: BTreeMap<EdgeId, &BlendAsk> = BTreeMap::new();
+    for ask in asks {
+        for &e in &ask.edges {
+            passed.by(1, budget, cx)?;
+            ask_of.insert(e, ask);
         }
     }
+    // the vertices more than one pick ends at: two blends meet at a corner there
+    let (mut once, mut met) = (BTreeSet::new(), BTreeSet::new());
+    for &e in ask_of.keys() {
+        passed.by(1, budget, cx)?;
+        for v in body.edge(e).into_iter().flat_map(Edge::ends) {
+            if !once.insert(v) {
+                met.insert(v);
+            }
+        }
+    }
+    let mut taken = BTreeSet::new();
+    for l in known {
+        passed.by(1, budget, cx)?;
+        taken.insert((l.edge, l.v));
+    }
+    let mut stars = false;
     let (mut out, mut unread) = (Vec::new(), Vec::new());
     for (&e, ask) in &ask_of {
-        let (Some(edge), &[s0, s1]) = (body.edge(e), &faces_of(body, e)[..]) else {
+        let Some(edge) = body.edge(e) else {
             continue;
         };
-        for v in edge.ends() {
-            if met.contains(&v) || known.iter().any(|l| (l.edge, l.v) == (e, v)) {
-                continue;
-            }
+        let alone = |v: &VertexId| !met.contains(v) && !taken.contains(&(e, *v));
+        let mut ends = edge.ends().into_iter().filter(alone).peekable();
+        if ends.peek().is_none() {
+            continue;
+        }
+        let Some(sides) = sides_of(edge, &mut passed, budget, cx)? else {
+            continue;
+        };
+        if !stars {
+            body.read_stars_by(|n| passed.by(n, budget, cx))?;
+            stars = true;
+        }
+        for v in ends {
             pay(1, budget, cx)?;
-            let mut walls = faces_at(body, v);
-            walls.retain(|f| *f != s0 && *f != s1);
-            match end(body, ask, (e, v, [s0, s1], &walls), forms, budget, cx)? {
+            let walls = walls_at(body, v, sides, &mut passed, budget, cx)?;
+            let at = (e, v, sides, &walls[..]);
+            match end(body, ask, at, (forms, &mut passed), budget, cx)? {
                 Read::Whole => {}
                 Read::Crossed(l) => out.push(*l),
                 Read::Unread => {
@@ -167,7 +290,7 @@ fn end(
     body: &Brep,
     ask: &BlendAsk,
     (e, v, faces, walls): (EdgeId, VertexId, [FaceId; 2], &[FaceId]),
-    forms: &mut Forms,
+    (forms, passed): (&mut Forms, &mut Passed),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Read, InsertError> {
@@ -179,8 +302,7 @@ fn end(
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(Read::Whole);
     };
-    let tol = cx.doc.resolution().approx().mm();
-    let Some((_, line)) = crate::flat::line_of(curve, *interval, tol) else {
+    let Some((_, line)) = line_of(curve, *interval, budget, cx)? else {
         return Ok(Read::Whole);
     };
     let onward = if line.dot(chord) < 0.0 { -line } else { line };
@@ -193,7 +315,7 @@ fn end(
         .flat_map(scx_brep::Loop::uses)
         .enumerate()
     {
-        if i.is_multiple_of(16) {
+        if i.is_multiple_of(PASSED) {
             pay(1, budget, cx)?;
         }
         if !u.edge().ends().contains(&v) {
@@ -212,6 +334,7 @@ fn end(
     }
     let zone = body.resolution().zone().mm();
     for f in walls.iter().skip(1) {
+        pay(1, budget, cx)?;
         let on = matches!(forms.quadric(body, *f, budget, cx)?, Some(Quadric::Plane { origin, normal: n })
             if n.cross(normal).length() <= FIND && (origin - at).dot(n).abs() <= zone);
         // two end faces on two planes
@@ -247,10 +370,15 @@ fn end(
     };
     let reach = both.iter().map(|c| c.length()).fold(0.0, f64::max);
     let fine = resolved(body, at, reach, cx);
-    rim.retain(|x| {
-        x.curve_box()
-            .is_none_or(|b| b.min_distance_squared(&hull) <= fine * fine)
-    });
+    let mut near = Vec::new();
+    for x in rim {
+        passed.by(box_reads(x), budget, cx)?;
+        let bx = x.curve_box();
+        if bx.is_none_or(|b| b.min_distance_squared(&hull) <= fine * fine) {
+            near.push(x);
+        }
+    }
+    let rim = near;
     if rim.is_empty() {
         return Ok(Read::Whole);
     }
@@ -350,18 +478,21 @@ fn passes(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let tol = cx.doc.resolution().approx().mm();
+    let mut end_faces = BTreeSet::new();
+    for f in walls {
+        pay(1, budget, cx)?;
+        end_faces.insert(*f);
+    }
     for (side, foot) in faces.into_iter().zip(cut.feet) {
         let on = cut.at + foot - cut.onward * (foot.dot(normal) / across);
-        for x in body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges) {
-            pay(1, budget, cx)?;
-            let along = |f: FaceId| x.fins().any(|u| u.face == f);
+        for x in body.vertex(v).into_iter().flat_map(Vertex::edges) {
+            pay(1 + x.fins().len() as u64, budget, cx)?;
             let EdgeShape::Curve { curve, interval } = x.shape() else {
                 continue;
             };
-            if !along(side)
-                || !walls.iter().any(|f| along(*f))
-                || crate::flat::line_of(curve, *interval, tol).is_none()
+            if !x.fins().any(|u| u.face == side)
+                || !x.fins().any(|u| end_faces.contains(&u.face))
+                || line_of(curve, *interval, budget, cx)?.is_none()
             {
                 continue;
             }
@@ -372,7 +503,7 @@ fn passes(
             if on.distance(cut.at) <= far.point().distance(cut.at) + fine {
                 continue;
             }
-            match scx_bodyq::face_contains(body, side, on, budget, cx.stop) {
+            match scx_bodyq::face_contains_paid(body, side, on, budget, cx.stop) {
                 Ok(true) => return Ok(true),
                 Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
                 Ok(false) | Err(_) => {}
@@ -456,8 +587,9 @@ impl Cut {
     }
 }
 
-/// `made`, the blend of `body`, refused where the end face of an end of `unread` crosses itself and did not
-/// in `body`. `before` is the scratch's count from which this call is charged.
+/// `made`, the blend of `body`, refused where the end face of an end of `unread` crosses itself, or, where
+/// that end lies on several faces of one plane, two faces about it cross. A wall whose loops crossed in `body`
+/// already is excused, whatever crosses on it now. `before` is the scratch's count from which this call is charged.
 ///
 /// # Errors
 ///
@@ -489,6 +621,8 @@ pub(crate) fn held(
 
 /// The first end of `unread` whose end face, as `made` left it, is proved to cross itself, or, where a
 /// blend made before ends there too, about whose blend two faces are proved to cross.
+///
+/// The history and the faces made are read once, each end face once, and each pair of faces asked once.
 fn first_crossed(
     made: &Blended,
     body: &Brep,
@@ -496,43 +630,113 @@ fn first_crossed(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Unread>, InsertError> {
+    let kept = made
+        .done
+        .changes
+        .faces
+        .kept_index(|n| pay(n as u64, budget, cx))?;
+    // the faces made for each edge
+    let mut made_for: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
+    if unread.iter().any(|u| u.parted) {
+        for m in &made.made {
+            pay(1, budget, cx)?;
+            made_for.entry(m.edge).or_default().push(m.face);
+        }
+    }
+    // the end faces found whole, and the pairs asked
+    let (mut whole, mut asked) = (BTreeSet::new(), BTreeSet::new());
     for end in unread {
-        let mut crossed = |of: &Brep, f: FaceId| {
-            of.face(f).map_or(Ok(false), |face| {
-                scx_check::loops_crossed(of, face, budget, cx.stop)
-                    .map(|found| found.is_some())
-                    .map_err(|e| stopped(e.kind(), cx))
-            })
-        };
-        for f in made.done.changes.faces.kept(end.wall) {
-            // a face that came crossed is not the blend's doing
-            if crossed(&made.done.body, f)? && !crossed(body, end.wall)? {
+        pay(1, budget, cx)?;
+        if !whole.contains(&end.wall) {
+            if wall_crossed(&made.done.body, body, (end.wall, &kept), budget, cx)? {
                 return Ok(Some(*end));
             }
+            whole.insert(end.wall);
         }
         if !end.parted {
             continue;
         }
         // the faces made for the edge and those beside them, the new ends on the plane among them, and
         // what is left of the end face, which may lie over a new end without an edge of the blend
-        let mut near: BTreeSet<FaceId> =
-            made.done.changes.faces.kept(end.wall).into_iter().collect();
-        for m in made.made.iter().filter(|m| m.edge == end.edge) {
-            near.insert(m.face);
-            for u in made.done.body.face(m.face).into_iter().flat_map(Face::uses) {
-                pay(1, budget, cx)?;
-                near.extend(u.edge().fins().map(|x| x.face));
+        let mut near: BTreeSet<FaceId> = BTreeSet::new();
+        for f in kept.of(end.wall) {
+            pay(1, budget, cx)?;
+            near.insert(f);
+        }
+        for &f in made_for.get(&end.edge).into_iter().flatten() {
+            pay(1, budget, cx)?;
+            near.insert(f);
+            for u in made.done.body.face(f).into_iter().flat_map(Face::uses) {
+                let fins = u.edge().fins();
+                pay(1 + fins.len() as u64, budget, cx)?;
+                near.extend(fins.map(|x| x.face));
             }
         }
-        let pairs: Vec<(FaceId, FaceId)> = near
-            .iter()
-            .flat_map(|a| near.range(a..).skip(1).map(move |b| (*a, *b)))
-            .collect();
-        match scx_check::faces_cross_pairs(&made.done.body, &pairs, budget, cx.stop) {
-            Ok((found, _)) if found.is_empty() => {}
-            Ok(_) => return Ok(Some(*end)),
-            Err(e) => return Err(stopped(e.kind(), cx)),
+        if faces_crossed(&made.done.body, &near, &mut asked, budget, cx)? {
+            return Ok(Some(*end));
         }
     }
     Ok(None)
 }
+
+/// Whether the loops of a face `wall` of `body` went to in `now` cross, and `wall`'s own did not: a face that
+/// came crossed is not the blend's doing.
+fn wall_crossed(
+    now: &Brep,
+    body: &Brep,
+    (wall, kept): (FaceId, &KeptIndex<FaceId>),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let mut crossed = |of: &Brep, f: FaceId| {
+        pay(1, budget, cx)?;
+        of.face(f).map_or(Ok(false), |face| {
+            scx_check::loops_crossed(of, face, budget, cx.stop)
+                .map(|found| found.is_some())
+                .map_err(|e| stopped(e.kind(), cx))
+        })
+    };
+    for f in kept.of(wall) {
+        if crossed(now, f)? {
+            return Ok(!crossed(body, wall)?);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether two of the faces `near` of `body` are proved to cross, but for the pairs `asked` before. The pairs
+/// are paid for before they are listed, [`PAIRS`] at a time.
+fn faces_crossed(
+    body: &Brep,
+    near: &BTreeSet<FaceId>,
+    asked: &mut BTreeSet<(FaceId, FaceId)>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let mut pairs = near
+        .iter()
+        .flat_map(|a| near.range(a..).skip(1).map(move |b| (*a, *b)));
+    let mut left = near.len() * near.len().saturating_sub(1) / 2;
+    while left > 0 {
+        let n = left.min(PAIRS);
+        left -= n;
+        pay(n as u64, budget, cx)?;
+        let block: Vec<_> = pairs
+            .by_ref()
+            .take(n)
+            .filter(|p| asked.insert(*p))
+            .collect();
+        if block.is_empty() {
+            continue;
+        }
+        match scx_check::faces_cross_pairs(body, &block, budget, cx.stop) {
+            Ok((found, _)) if found.is_empty() => {}
+            Ok(_) => return Ok(true),
+            Err(e) => return Err(stopped(e.kind(), cx)),
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests;
