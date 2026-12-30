@@ -53,6 +53,8 @@ use crate::unroll;
 
 mod ball_regular;
 mod centre;
+#[cfg(test)]
+pub(crate) use centre::{sets_the_stop, stopped_at};
 mod dips;
 mod end_ball;
 mod joined_run;
@@ -4796,12 +4798,12 @@ fn side_told_within(
         return Ok(None);
     };
     #[cfg(test)]
-    centre::sets_the_stop(stop, budget.used());
+    sets_the_stop(stop, budget.used());
     crate::graze::region(face, budget, stop)?;
     face.contains_uv_by(wrapped(face, cell, None).mid(), |units| {
         budget.charge(units)?;
         #[cfg(test)]
-        centre::sets_the_stop(stop, budget.used());
+        sets_the_stop(stop, budget.used());
         Ok(stop.check()?)
     })
 }
@@ -18408,7 +18410,7 @@ impl<'a> Tracer<'a> {
         // row PF12016: the search's cells step over a dip shorter than one of them, so a foot
         // proved off the face between two of its edges ends a search of its own
         let whole = [cur.t(), knot.t()];
-        for at in self.dips(j, [a, b], whole, span, budget, stop)? {
+        for at in self.dips(j, [a, b], whole, &end_station, span, budget, stop)? {
             let over = [cur.t(), at.t()];
             let x = self.exit_search(j, [a, b], over, at, &mut track, budget, stop)?;
             if x.is_some() {
@@ -18419,17 +18421,25 @@ impl<'a> Tracer<'a> {
         Ok((x, track))
     }
 
-    /// Row `PF12016`: the stations of `span` (between the knots `ends`, the march's way `over`)
-    /// with rail `j` off its plane face between two meetings with the face's edges
-    /// ([`dips::passages`]), in the march's order. A rail that dips over an edge by little is there
-    /// for less than a cell of the exits' search ([`Self::first_exit`]). A place held at an edge is
-    /// none; a dip away from it is left to the search. On a face that is no plane the search alone
-    /// reads the span.
+    /// Row `PF12016`: the stations of `span` (between the knots `ends`, the march's way `over`, which
+    /// ends at the station `last`) with rail `j` off its plane face between two of the face's edges, or
+    /// between one and an end of the span ([`dips::passages`]), in the march's order. A rail that dips
+    /// over an edge by little is there for less than a cell of the exits' search ([`Self::first_exit`]).
+    /// A place held at an edge is none, so every one of [`dips::PLACES`] is looked at before a stretch
+    /// is let be; a stretch that runs off the face to `last` is left to the search, which asks that end.
+    /// On a face that is no plane the search alone reads the span.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::RegionUnproved`] where an edge or a side is not told; a station's, the budget's
+    /// and the stop's.
+    #[allow(clippy::too_many_arguments)]
     fn dips(
         &self,
         j: usize,
         [a, b]: [&RailKnot; 2],
         [from, to]: [f64; 2],
+        last: &Station,
         span: &RailSpan,
         budget: &mut Budget,
         stop: &Stop,
@@ -18446,23 +18456,54 @@ impl<'a> Tracer<'a> {
         let own = |e: EdgeId| self.edge.covers(e);
         let at = controls.map(|c| c + inward);
         let [lo, hi] = span.t();
-        for share in dips::passages(face, own, at, self.tol, budget, stop)? {
-            let t = lo + (hi - lo) * share;
-            if !(from.min(to) < t && t < from.max(to)) {
+        for [p, q] in dips::passages(face, own, at, (self.tol, dips::MOST), budget, stop)? {
+            let end = if to < from { p <= 0.0 } else { q >= 1.0 };
+            if end && self.place_at(j, face, last, budget, stop)? == dips::Place::Off {
                 continue;
             }
-            let at = self.station_at(a, b, t, budget)?;
-            let Some(&uv) = at.uv().get(j) else { continue };
-            if side_told_within(face, uv + inward, budget, stop)? == Some(UvSide::Outside)
-                && !self.held_on_face(j, &at, budget, stop)?
-            {
-                out.push(at);
+            let looks = dips::PLACES.into_iter().filter_map(|share| {
+                let t = lo + (hi - lo) * (p + (q - p) * share);
+                (from.min(to) < t && t < from.max(to)).then_some(t)
+            });
+            let read = dips::first_off(looks, |t| {
+                let at = self.station_at(a, b, t, budget)?;
+                let place = self.place_at(j, face, &at, budget, stop)?;
+                Ok::<_, TraceError>((at, place))
+            })?;
+            match read {
+                dips::Stretch::On => {}
+                dips::Stretch::Off(at) => out.push(at),
+                dips::Stretch::Untold => {
+                    return Err(TraceError::RegionUnproved { face: face.id() });
+                }
             }
         }
         if to < from {
             out.reverse();
         }
         Ok(out)
+    }
+
+    /// Where the foot on rail `j` of the station `at` is against `face`, the rail's own.
+    fn place_at(
+        &self,
+        j: usize,
+        face: scx_brep::Face<'_>,
+        at: &Station,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<dips::Place, TraceError> {
+        let inward = self.inward.get(j).copied().unwrap_or_default();
+        let side = match at.uv().get(j) {
+            Some(&uv) => side_told_within(face, uv + inward, budget, stop)?,
+            None => None,
+        };
+        Ok(match side {
+            Some(UvSide::Inside) => dips::Place::On,
+            _ if self.held_on_face(j, at, budget, stop)? => dips::Place::Held,
+            Some(UvSide::Outside) => dips::Place::Off,
+            _ => dips::Place::Untold,
+        })
     }
 
     /// [`Self::first_exit`] from the span's whole cell, or, where the decision site

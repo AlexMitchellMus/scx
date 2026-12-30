@@ -474,7 +474,7 @@ impl Insert<'_> {
             spend(budget, self.stop)?;
             ends.extend(self.draft.edge(*crease).iter().flat_map(|e| e.ends()));
         }
-        let at = super::passed::edges_at(self.draft, &ends, budget, self.stop)?;
+        let at = super::passed::edges_at(self.draft, Some(&ends), budget, self.stop)?;
         for crease in creases {
             let Some(ends) = self.draft.edge(crease).map(|e| BTreeSet::from(e.ends())) else {
                 continue;

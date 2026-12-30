@@ -10,8 +10,8 @@ use scx_num::budget::{Budget, Stop};
 use super::{BlendFace, InsertError, Plan, spend};
 use crate::plan::Back;
 
-/// How many of the draft's edge slots one charge and one look at the stop are for.
-const BLOCK: usize = 256;
+/// How many of the draft's edge slots are read for one charge and one look at the stop.
+const BLOCK: usize = 64;
 
 /// The plan's roll-ons off a run's face and back onto it.
 #[derive(Debug, Default)]
@@ -126,8 +126,8 @@ impl Passed {
     }
 }
 
-/// The draft's edges at each of `at`, in one pass over all its edge slots, the freed ones too,
-/// paid for in blocks before they are walked ([`scx_brep::Vertex::edges`] over a draft walks them
+/// The draft's edges at each of `at`, or at every vertex, in one pass over all its edge slots, the
+/// freed ones too: each block of them is paid for, and the stop asked, before it is read ([`scx_brep::Vertex::edges`] over a draft walks them
 /// for every vertex asked, and tells no one).
 ///
 /// # Errors
@@ -135,26 +135,31 @@ impl Passed {
 /// The budget's and the stop's.
 pub(super) fn edges_at(
     draft: &Draft,
-    at: &BTreeSet<VertexId>,
+    at: Option<&BTreeSet<VertexId>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<BTreeMap<VertexId, Vec<EdgeId>>, InsertError> {
     let mut out: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
-    if at.is_empty() {
+    if at.is_some_and(BTreeSet::is_empty) {
         return Ok(out);
     }
-    let mut left = draft.edge_slots();
-    while left > 0 {
-        let n = left.min(BLOCK);
+    let slots = draft.edge_slots();
+    for first in (0..slots).step_by(BLOCK) {
+        #[cfg(test)]
+        crate::trace::sets_the_stop(stop, budget.used());
         stop.check()?;
-        budget.charge(n as u64)?;
-        left -= n;
-    }
-    for e in draft.edges() {
-        let [a, b] = e.ends();
-        for v in [Some(a), (a != b).then_some(b)].into_iter().flatten() {
-            if at.contains(&v) {
-                out.entry(v).or_default().push(e.id());
+        let block = first..slots.min(first + BLOCK);
+        budget.charge(block.len() as u64)?;
+        for slot in block {
+            let id = u32::try_from(slot).ok().map(EdgeId::from_raw);
+            let Some(e) = id.and_then(|id| draft.edge(id)) else {
+                continue;
+            };
+            let [a, b] = e.ends();
+            for v in [Some(a), (a != b).then_some(b)].into_iter().flatten() {
+                if at.is_none_or(|at| at.contains(&v)) {
+                    out.entry(v).or_default().push(e.id());
+                }
             }
         }
     }
@@ -261,10 +266,10 @@ mod tests {
             let (mut draft, _, seam) = post(more);
             let ends = draft.edge(seam).unwrap().ends();
             let at = BTreeSet::from(ends);
-            let whole = paid(|budget, stop| edges_at(&draft, &at, budget, stop));
+            let whole = paid(|budget, stop| edges_at(&draft, Some(&at), budget, stop));
             assert_eq!(whole, draft.edge_slots() as u64);
             assert!(whole >= 2 * more as u64);
-            let got = edges_at(&draft, &at, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let got = edges_at(&draft, Some(&at), &mut Budget::unlimited(), &Stop::new()).unwrap();
             for v in ends {
                 let want: Vec<EdgeId> = (draft.vertex(v).unwrap().edges())
                     .map(scx_brep::Edge::id)
@@ -276,9 +281,27 @@ mod tests {
             let alone = (draft.add_vertex(scx_brep::VertexRecord::new(like))).unwrap();
             let at = BTreeSet::from([alone]);
             let mut budget = Budget::unlimited();
-            let got = edges_at(&draft, &at, &mut budget, &Stop::new()).unwrap();
+            let got = edges_at(&draft, Some(&at), &mut budget, &Stop::new()).unwrap();
             assert!(got.is_empty());
             assert_eq!(budget.used(), whole);
+        }
+    }
+
+    /// A stop set while the slots are read ends the pass at the next block, among the freed ones too,
+    /// and nothing past that block is paid for.
+    #[test]
+    fn a_late_stop_ends_the_pass_at_the_next_block() {
+        let (draft, _, seam) = post(600);
+        let at = BTreeSet::from(draft.edge(seam).unwrap().ends());
+        let whole = draft.edge_slots() as u64;
+        let block = BLOCK as u64;
+        for k in 1..whole / block {
+            let mut budget = Budget::unlimited();
+            let got = crate::trace::stopped_at(k * block, |stop| {
+                edges_at(&draft, Some(&at), &mut budget, stop)
+            });
+            assert!(matches!(got, Err(InsertError::Stopped)), "{k}");
+            assert_eq!(budget.used(), k * block);
         }
     }
 

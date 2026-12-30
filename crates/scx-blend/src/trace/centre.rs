@@ -647,4 +647,4 @@ pub(super) fn joined(
 #[path = "centre_tests.rs"]
 mod tests;
 #[cfg(test)]
-pub(super) use tests::{sets_the_stop, stopped_at};
+pub(crate) use tests::{sets_the_stop, stopped_at};

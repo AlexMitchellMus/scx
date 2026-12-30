@@ -30541,19 +30541,19 @@ impl Insert<'_> {
         self.merge_vertex(cut_hi, w_hi)?;
         self.drop_edge(crease)?;
         self.drop_edge(tail)?;
-        self.leave_foot(foot, w_lo, v, budget)
+        self.leave_feet(&BTreeSet::from([foot]), w_lo, v, budget)
     }
 
-    /// Takes out the vertex `foot` of an edge the round rolled over, the pieces of that edge there
-    /// gone: each seam that ended at it ends from then on where it leaves the round's strip
-    /// ([`Self::crossed`]), and what it owes passes to `w`.
+    /// Takes out the vertices `feet` of the edges the round rolled over, the pieces of those edges
+    /// there gone: each seam that ended at one ends from then on where it leaves the round's strip
+    /// ([`Self::crossed`]), and what they owe passes to `w_lo`.
     ///
     /// # Errors
     ///
-    /// [`InsertError::Trim`] where an edge at `foot` is no such seam.
-    fn leave_foot(
+    /// [`InsertError::Trim`] where an edge at one of `feet` is no such seam.
+    fn leave_feet(
         &mut self,
-        foot: VertexId,
+        feet: &BTreeSet<VertexId>,
         w_lo: VertexId,
         v: VertexId,
         budget: &mut Budget,
@@ -30561,7 +30561,8 @@ impl Insert<'_> {
         let trim = |edge: EdgeId| InsertError::Trim { edge, vertex: v };
         for k in 0..self.crossed.len() {
             spend(budget, self.stop)?;
-            let Some((exit, w)) = self.crossed.get(k).filter(|c| c.0.foot.1 == foot) else {
+            let Some((exit, w)) = (self.crossed.get(k)).filter(|c| feet.contains(&c.0.foot.1))
+            else {
                 continue;
             };
             // its tail is paid for before it is copied
@@ -30569,6 +30570,7 @@ impl Insert<'_> {
                 spend(budget, self.stop)?;
             }
             let (exit, w) = (exit.clone(), *w);
+            let foot = exit.foot.1;
             for &(x, far) in &exit.gone {
                 spend(budget, self.stop)?;
                 self.drop_edge(x)?;
@@ -30588,12 +30590,14 @@ impl Insert<'_> {
             }
         }
         // an edge between two other faces that ends there would need the round to go over it too
-        let left = passed::edges_at(self.draft, &BTreeSet::from([foot]), budget, self.stop)?;
-        if let Some(&edge) = left.get(&foot).and_then(|l| l.first()) {
+        let left = passed::edges_at(self.draft, Some(feet), budget, self.stop)?;
+        if let Some(&edge) = left.values().flatten().next() {
             return Err(trim(edge));
         }
-        self.pass_on(foot, w_lo);
-        self.draft.remove_vertex(foot);
+        for &foot in feet {
+            self.pass_on(foot, w_lo);
+            self.draft.remove_vertex(foot);
+        }
         Ok(())
     }
 
@@ -30601,7 +30605,7 @@ impl Insert<'_> {
     /// there: from its crossing of `off`, over which it leaves the face, to that of `on`, over which
     /// it comes back, with every edge between. Which way that is, the rails' `pieces` tell, as
     /// [`Self::taken_vertex`] has it. A seam that ended at a vertex between ends where it leaves the
-    /// round's strip ([`Self::leave_foot`]).
+    /// round's strip ([`Self::leave_feet`]).
     ///
     /// # Errors
     ///
@@ -30638,11 +30642,16 @@ impl Insert<'_> {
             return Err(trim(off));
         };
         // the edges between, one after the other: at each vertex the only one left that is no seam
-        // of a face
-        let mut passed: Vec<VertexId> = Vec::new();
+        // of a face. Read once: the walk below only takes edges out
+        let around = passed::edges_at(self.draft, None, budget, self.stop)?;
+        let mut passed: BTreeSet<VertexId> = BTreeSet::new();
         while at != last {
-            let here = passed::edges_at(self.draft, &BTreeSet::from([at]), budget, self.stop)?;
-            let mut on = (here.values().flatten().copied()).filter(|e| {
+            let here = around.get(&at).map_or(&[][..], Vec::as_slice);
+            for _ in here {
+                spend(budget, self.stop)?;
+            }
+            let mut on = here.iter().copied().filter(|e| {
+                // one taken out already is no edge of the draft
                 (self.draft.edge(*e)).is_some_and(|e| {
                     let faces: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
                     faces.len() == 2
@@ -30655,14 +30664,11 @@ impl Insert<'_> {
                 .and_then(|e| e.into_iter().find(|u| *u != at))
                 .ok_or_else(|| trim(next))?;
             self.drop_edge(next)?;
-            passed.push(at);
+            passed.insert(at);
             at = far;
         }
-        passed.push(last);
-        for foot in passed {
-            self.leave_foot(foot, w, v, budget)?;
-        }
-        Ok(())
+        passed.insert(last);
+        self.leave_feet(&passed, w, v, budget)
     }
 
     /// Whether what is left of the edge `x`, which the rails cross at their vertex `w`, lies past
