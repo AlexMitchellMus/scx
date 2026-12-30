@@ -11,7 +11,8 @@
 //!
 //! 1. **Candidates.** Each edge of exactly two fins whose faces are both asked for, are two
 //!    different faces, lie on the same shells and are used in opposite senses, and whose
-//!    surfaces are not `==`: one test of the pair, near-linear in the edges.
+//!    surfaces are not `==`: one test of the pair, near-linear in the edges. A pair whose
+//!    surfaces are `==` needs no proof.
 //! 2. **Proof (planes).** Face `a` lies on face `b`'s plane when their normals agree in
 //!    sense and `|f(q)| + sin(angle) * R` is at most `Resolution::approx` (half the
 //!    zone): `q` the face's box centre moved onto its own plane, `f` its signed distance
@@ -29,9 +30,9 @@
 //!    surface between them is not. A pair whose middle already misses (a crease) is not
 //!    reported, as for planes. A face whose drops land past the other's reach is left
 //!    ([`NotOneSurface::Outside`]).
-//! 3. **Groups.** Pairs that pass are joined in a union-find, and the lowest face of each
-//!    group is its root. Each member is then proved against the root alone, so a chain of
-//!    small differences never adds up. A member that passes gets the root's surface and
+//! 3. **Groups.** Pairs that pass, and those that need no proof, are joined in a union-find,
+//!    and the lowest face of each group is its root. Each member is then proved against the
+//!    root alone, so a chain of small differences never adds up. A member that passes gets the root's surface and
 //!    its pcurves written afresh (all or nothing; a face the writer refuses keeps its
 //!    surface and is left). A group of planes takes its least plane by geometry; a group
 //!    with no plane takes its first analytic surface, else its first face's, by face id,
@@ -260,6 +261,7 @@ fn merged_on(
     }
     // 1. Candidates.
     let mut pairs: BTreeMap<(FaceId, FaceId), EdgeId> = BTreeMap::new();
+    let mut equal: BTreeMap<(FaceId, FaceId), EdgeId> = BTreeMap::new();
     for e in body.edges() {
         budget.charge(UNIT)?;
         if !matches!(e.shape(), EdgeShape::Curve { .. }) || protected.contains(&e.id()) {
@@ -276,15 +278,26 @@ fn merged_on(
         let (Some(fa), Some(fb)) = (body.face(a), body.face(b)) else {
             continue;
         };
-        if fa.record().sides != fb.record().sides || fa.surface() == fb.surface() {
+        if fa.record().sides != fb.record().sides {
             continue;
         }
         let id = e.id();
-        pairs.entry((a, b)).or_insert(id);
+        if fa.surface() == fb.surface() {
+            equal.entry((a, b)).or_insert(id);
+        } else {
+            pairs.entry((a, b)).or_insert(id);
+        }
     }
     // 2. Proof, pair by pair, then 3. groups by union-find on the proved pairs.
     let mut boxes: BTreeMap<FaceId, Option<Extent3d>> = BTreeMap::new();
     let mut sets: Sets<FaceId> = Sets::default();
+    // each face's edge of the first pair that put it in its group
+    let mut beside: BTreeMap<FaceId, EdgeId> = BTreeMap::new();
+    let mut one = |(a, b): (FaceId, FaceId), edge: EdgeId| {
+        sets.join(a, b);
+        beside.entry(a).or_insert(edge);
+        beside.entry(b).or_insert(edge);
+    };
     for (&(a, b), &edge) in &pairs {
         budget.charge(UNIT)?;
         cx.stop.check()?;
@@ -295,22 +308,18 @@ fn merged_on(
             r => r,
         };
         match proved {
-            Ok(()) => {
-                sets.join(a, b);
-            }
+            Ok(()) => one((a, b), edge),
             Err(NotOneSurface::Kind) => {}
             Err(why) => report.left.push(MergeLeft::Surfaces { edge, why }),
         }
     }
+    // A face on the very surface of a member goes where that goes, or the two would come apart.
+    for (&pair, &edge) in &equal {
+        one(pair, edge);
+    }
     let mut groups: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
     for f in sets.keys() {
         groups.entry(sets.root(f)).or_default().push(f);
-    }
-    // each face's edge of its first pair
-    let mut beside: BTreeMap<FaceId, EdgeId> = BTreeMap::new();
-    for (&(a, b), &e) in &pairs {
-        beside.entry(a).or_insert(e);
-        beside.entry(b).or_insert(e);
     }
     // Snap each member onto its group's plane: the group's least by geometry (not by id,
     // so the result does not depend on the order the body was built in).
@@ -326,7 +335,7 @@ fn merged_on(
                 &mut draft,
                 body,
                 members,
-                &pairs,
+                &beside,
                 approx,
                 doc,
                 budget,
@@ -568,7 +577,7 @@ fn cover_group(
     draft: &mut Draft,
     body: &Brep,
     members: &[FaceId],
-    pairs: &BTreeMap<(FaceId, FaceId), EdgeId>,
+    beside: &BTreeMap<FaceId, EdgeId>,
     approx: f64,
     doc: Document,
     budget: &mut Budget,
@@ -599,7 +608,7 @@ fn cover_group(
         if m == rep_id || surface(m).as_ref() == Some(&rep_surface) {
             continue;
         }
-        let edge = edge_of(pairs, m);
+        let edge = beside.get(&m).copied().unwrap_or(EdgeId::from_raw(0));
         match cover_against(body, m, &rep_surface, approx, budget, stop)? {
             Ok((max, reached)) => {
                 feet = Some(feet.map_or(reached, |f| f.union(reached)));
@@ -668,14 +677,6 @@ fn cover_group(
         }
     }
     Ok(())
-}
-
-/// The edge a member's pair was proved across (the first, for the report).
-fn edge_of(pairs: &BTreeMap<(FaceId, FaceId), EdgeId>, m: FaceId) -> EdgeId {
-    pairs
-        .iter()
-        .find(|((a, b), _)| *a == m || *b == m)
-        .map_or(EdgeId::from_raw(0), |(_, &e)| e)
 }
 
 /// A key that orders planes by their frame.
