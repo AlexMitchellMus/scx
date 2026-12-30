@@ -1670,6 +1670,10 @@ fn plain_end(body: &Brep, e: EdgeId, others: &[EdgeId]) -> Option<(FaceId, [Face
 /// The largest sine between two faces' normals where one may touch the other ([`gap_at`]).
 pub(crate) const TOUCH: f64 = 5e-3;
 
+/// How much of the resolution may lie between two faces that touch ([`gap_at`]). From about 4e-6 on
+/// at the default resolution the check doesn't settle whether a round and the nose cross.
+const NEAR: f64 = 0.2;
+
 /// The cap at the tip of a gap that closes to nothing ([`gap_cap`]) where the blend of `e` ends
 /// alone at `v` on the one end face of a plain end, for the ends that aren't [`free_cap`]'s: one a
 /// rail runs out at ([`corner::missed_side_cap`]).
@@ -1696,13 +1700,19 @@ pub(crate) fn in_gap(
 /// Whether the end face `end` and the support across the side edge `side` close a gap to nothing at
 /// the end `v` of `e`: they touch there, one facing the other, and air lies between them.
 ///
-/// They touch where the tilt between them along `e` changes its sign within the resolution of the
-/// vertex, and where they come nearest there is nothing between them. A nose set a little into its wall
-/// crosses it instead, some way along `e`, and one set a little off it leaves a slot: a plane square to
-/// `e` at `v` would cut into the nose there. Nothing is what the two draw apart by over half the
-/// resolution from where they are nearest, as they bend: set that far in, a nose crosses its wall within
-/// the resolution of there, whatever its radius. Air lies between them where `side` is a concave edge, read to
-/// second order ([`crate::chain::sides`]); it is convex where the material closes to nothing instead
+/// They touch where at most [`NEAR`] of the resolution lies between them at the vertex, and as little
+/// where they come nearest: a nose set that far off its wall, or into it, leaves no slot and no wall
+/// of its own (solidcore ends the blend flat there too, up to 1e-6). A round's side runs out along the
+/// wall, so that beside a nose set into the wall it crosses the nose at a graze, some way short of the
+/// vertex: there the nose may stand in the wall by no more than the two draw apart over half the
+/// resolution, as they bend, and any farther in the end is read as before.
+///
+/// The gap is read as a parabola along `e` about the vertex, from its width and its slope a
+/// resolution to either side, and it must open both ways from where it is narrowest: two walls that
+/// lean to each other do not. These reads are samples and choose the end alone: the cap is still
+/// proved. A nose set farther in crosses its wall, and one farther off leaves a slot, and both end as
+/// before. Air lies between the two where `side` is a concave edge, read to second order
+/// ([`crate::chain::sides`]); it is convex where the material closes to nothing instead
 /// (a knife edge). `false` where any of this does not read.
 ///
 /// # Errors
@@ -1710,6 +1720,7 @@ pub(crate) fn in_gap(
 /// [`Halt`] where the budget runs out or the call is stopped.
 fn gap_at(
     body: &Brep,
+    plan: &Plan,
     (v, e): (VertexId, EdgeId),
     (end, side): (FaceId, EdgeId),
     meter: &mut Meter<'_>,
@@ -1725,8 +1736,9 @@ fn gap_at(
         return Ok(false);
     };
     let zone = body.resolution().zone().mm();
-    let (mut tilts, mut gaps) = ([0.0; 2], [0.0; 2]);
-    for ((tilt, gap), by) in tilts.iter_mut().zip(&mut gaps).zip([-zone, zone]) {
+    // the gap's slope along `e` and its width, a resolution to either side of the vertex
+    let (mut slopes, mut gaps) = ([0.0; 2], [0.0; 2]);
+    for ((slope, gap), by) in slopes.iter_mut().zip(&mut gaps).zip([-zone, zone]) {
         let q = vertex.point() + out * by;
         let (Some((n, a)), Some((m, b))) = (
             outward_near(body, end, q, meter)?,
@@ -1737,16 +1749,22 @@ fn gap_at(
         if n.dot(m) >= 0.0 || n.cross(m).length() > TOUCH {
             return Ok(false);
         }
-        *tilt = (n + m).dot(out);
+        *slope = (n + m).dot(out);
         *gap = (b - a).dot(n);
     }
-    let turned = tilts[0].abs() + tilts[1].abs();
-    if tilts[0] * tilts[1] > 0.0 || turned <= 0.0 {
+    let bend = (slopes[1] - slopes[0]) / (2.0 * zone);
+    if !(bend > 0.0) {
         return Ok(false);
     }
-    // the gap falls by the tilt, which runs evenly to nothing, from the first place to the nearest one
-    let nearest = gaps[0] - tilts[0].abs() * zone * tilts[0].abs() / turned;
-    if nearest.abs() > 0.0625 * turned * zone {
+    let (slope, here) = (0.5 * (slopes[0] + slopes[1]), 0.5 * (gaps[0] + gaps[1]));
+    let nearest = here - slope * slope / (2.0 * bend);
+    let near = NEAR * zone;
+    let into = if plan.chamfered(e) {
+        near
+    } else {
+        0.125 * bend * zone * zone
+    };
+    if !(here.abs() <= near && nearest <= near && nearest >= -into) {
         return Ok(false);
     }
     let size = (edge.end().point() - edge.start().point()).length();
@@ -1822,7 +1840,7 @@ fn gap_cap(
     });
     let mut gap = false;
     for side in sides {
-        gap |= gap_at(body, (v, e), (end, side), meter)?;
+        gap |= gap_at(body, plan, (v, e), (end, side), meter)?;
     }
     if !gap {
         return Ok(None);
@@ -2621,12 +2639,17 @@ fn class_along(
     let n = n.as_vec();
     // a plane along the edge closes nothing: `F` touches a support there ([`gap_cap`])
     if n.dot(out).abs() <= TOUCH
-        && gap_at(body, (v, e), (end, junction), &mut Meter { budget, stop }).map_err(
-            |h| match h {
-                Halt::Exhausted(x) => SurfaceError::Exhausted(x),
-                Halt::Stopped => SurfaceError::Stopped,
-            },
-        )?
+        && gap_at(
+            body,
+            plan,
+            (v, e),
+            (end, junction),
+            &mut Meter { budget, stop },
+        )
+        .map_err(|h| match h {
+            Halt::Exhausted(x) => SurfaceError::Exhausted(x),
+            Halt::Stopped => SurfaceError::Stopped,
+        })?
     {
         return Ok((Ledge::Not, None));
     }

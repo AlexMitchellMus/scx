@@ -194,8 +194,8 @@ fn a_chamfer_of_two_lengths_ends_flat_where_a_nose_touches_its_wall() {
     }
 }
 
-/// A nose set a hair off its wall or into it does not touch it: the wall's edge ends beside a slot,
-/// or where the two cross. The blend is refused by name there, or right and clean.
+/// A nose set a hair off its wall or into it: at the resolution and past it the wall's edge ends
+/// beside a slot, or where the two cross. The blend is refused by name there, or right and clean.
 #[test]
 fn a_blend_beside_a_nose_a_hair_off_its_wall_is_right_or_refused() {
     let r = 6.0;
@@ -286,6 +286,60 @@ fn a_blend_on_a_rim_ends_flat_where_another_disc_touches_it() {
             let centre = d * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
             let want = body - round(d) * way(centre);
             right(&fillet(&b, &at, d).unwrap(), &b, want, &what);
+        }
+    }
+}
+
+/// A nose set a fifth of the resolution off its wall touches it, and one as far into it does for a
+/// chamfer: the blend ends flat there as at the tip itself. A round beside a nose set in is refused.
+#[test]
+fn a_blend_ends_flat_where_a_nose_stands_a_hair_from_its_wall() {
+    for r in [1.0, 6.0, 25.0] {
+        for off in [1e-10, 1e-9, 1e-6, 1.9e-6] {
+            for off in [off, -off] {
+                let b = nose_off(r, 0.0, off);
+                let at = [p3(20.0, 57.0, H)];
+                // the edge starts where the two cross, within this of the tip
+                let short = (2.0 * r * f64::abs(off)).sqrt() + 1e-5;
+                for (what, made, area) in [
+                    ("chamfer", chamfer(&b, &at, 0.5), flat(0.5)),
+                    ("round", fillet(&b, &at, 0.5), round(0.5)),
+                ] {
+                    let what = format!("nose {r} off by {off}, {what}");
+                    if off < 0.0 && area != flat(0.5) {
+                        assert!(made.is_err(), "{what}");
+                        continue;
+                    }
+                    let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    full_clean(&made, &what);
+                    let want = vol(&b) - (40.0 - r) * area;
+                    close(vol(&made), want, short * area / want + 1e-12, &what);
+                }
+            }
+        }
+    }
+}
+
+/// An edge between two such tips, and two walls whose edges end at one nose.
+#[test]
+fn a_blend_ends_flat_at_both_ends_and_at_both_walls_of_a_nose() {
+    let r = 6.0;
+    let b = nose(r, 30.0);
+    let both = [p3(20.0, 43.0, H), p3(43.0, 20.0, H)];
+    let far = union(&b, &block([0.0, 60.0, 0.0], [60.0, 80.0, H]));
+    let far = union(&far, &block([20.0, 54.0, 0.0], [26.0, 60.0, H]));
+    let slot = union(&far, &disc([26.0, 54.0], r, 200.0));
+    for d in [0.5, 5.0] {
+        for (what, b, at, length, new) in [
+            ("both walls", &b, &both[..], 68.0, 4),
+            ("both ends", &slot, &[p3(20.0, 40.0, H)][..], 28.0, 3),
+        ] {
+            for (made, area) in [(chamfer(b, at, d), flat(d)), (fillet(b, at, d), round(d))] {
+                let made = made.unwrap();
+                full_clean(&made, what);
+                assert_eq!(faces(&made), faces(b) + new, "{what}");
+                close(vol(&made), vol(b) - length * area, 1e-9, what);
+            }
         }
     }
 }
