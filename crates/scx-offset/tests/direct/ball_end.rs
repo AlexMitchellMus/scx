@@ -6,7 +6,7 @@
 
 use super::*;
 use core::f64::consts::PI;
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Tool, boolean};
 use scx_make::Turn;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
@@ -337,6 +337,52 @@ fn a_pin_almost_as_wide_as_its_ball_keeps_its_circle() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The straight pin with wall and ball split by a plane through its axis: four faces meet at each end
+/// of the split and of the old seam. Their corner takes the upper circle too, past the height where the lower one is the
+/// nearer (8 and on).
+#[test]
+fn a_pin_split_along_its_axis_keeps_its_upper_end() {
+    let mut px = PlainCx::new();
+    let doc = Document::default();
+    let cx = &mut px.cx(&doc);
+    let p = STRAIGHT;
+    let pin = p.turned(cx);
+    let round: Vec<FaceId> = pin
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let across = Frame::new(Point3::ORIGIN, Vec3::new(3.0, 4.0, 0.0), Vec3::Z).unwrap();
+    let plane = Surface::Plane(scx_surface::Plane::new(across));
+    let whole = scx_boolean::split_faces(&pin, &round, &[Tool::Surface(&plane)], cx)
+        .unwrap()
+        .body;
+    let balls: Vec<FaceId> = whole
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let faces = |v: &scx_brep::Vertex<'_>| {
+        let on = v
+            .edges()
+            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>());
+        on.collect::<std::collections::BTreeSet<_>>().len()
+    };
+    let four = whole.vertices().filter(|v| faces(v) == 4).count();
+    // The old seam parts one of the two halves again.
+    assert_eq!((balls.len(), four), (3, 3));
+    for d in [2.0, 7.9, 8.0, 9.0, 20.0, -2.0] {
+        let want = p.volume(d, 0.0);
+        let plain = scx_local::move_faces(&whole, &balls, up(d), cx);
+        let edit = direct::move_faces(&whole, &balls, up(d), cx);
+        for made in [plain.unwrap().body, edit.unwrap().body] {
+            assert_eq!(made.faces().len(), whole.faces().len());
+            let v = valid(&made, cx);
+            assert!((v - want).abs() < 1e-7 * want, "{d}: {v}, not {want}");
         }
     }
 }

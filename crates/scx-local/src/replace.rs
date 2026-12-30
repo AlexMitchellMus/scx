@@ -1645,6 +1645,7 @@ fn replace_once(
         rounds: BTreeMap::new(),
         noded: Vec::new(),
         unplaced: None,
+        doubted: BTreeSet::new(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
         cone_pairs: cone_pair::ConePairs::default(),
@@ -2905,6 +2906,9 @@ pub(crate) struct Work<'a, 'b> {
     /// Why a curve at the corner being placed gives no place, though it meets the corner's other
     /// face ([`same_sense`]).
     pub(crate) unplaced: Option<GapCause>,
+    /// The edges at the corner being placed whose section was taken beside another without being
+    /// told from it ([`same_sense`]).
+    pub(crate) doubted: BTreeSet<EdgeId>,
     /// The edges between a round and a wall turned against each other ([`turned`], row `PF9517`).
     pub(crate) turns: BTreeMap<EdgeId, turned::Turn>,
     /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
@@ -6111,6 +6115,7 @@ impl Work<'_, '_> {
         let body = self.body;
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let old = vx.point();
+        self.doubted.clear();
         let mut faces: BTreeSet<FaceId> = BTreeSet::new();
         // a seam laid again on its ball places nothing
         let round: Vec<scx_brep::Edge<'_>> = vx.edges().filter(|e| !self.lifts(e.id())).collect();
@@ -6824,7 +6829,7 @@ impl Work<'_, '_> {
     /// hits where the faces' moves take it are the only ones left, where that is told
     /// ([`moved_corner`]).
     ///
-    /// With `keep`, every hit is given beside the chosen one, for a corner of four or more faces
+    /// With `keep`, every hit that may be the corner ([`same_sense`]) is given beside the chosen one, for a corner of four or more faces
     /// ([`shared_corner`]).
     fn hit_contact(
         &mut self,
@@ -6834,14 +6839,34 @@ impl Work<'_, '_> {
         by: Told<'_>,
         (corners, keep): (&[Point3; 8], bool),
     ) -> Result<Option<(Crossing, Vec<Crossing>)>, LocalError> {
-        let Some(hits) = self.crossings(c, s, from.0, corners)? else {
+        let Some(mut hits) = self.crossings(c, s, from.0, corners)? else {
             return Ok(None);
         };
+        // Of the places the curve passes the surface at the way it did at the old corner: another is
+        // where it comes out of the surface again ([`same_sense`]).
+        let mut crossed = false;
+        if let Some(corner) = from.2
+            && let Some(alike) = self.passed_alike(c, &hits, from.0, corner)?
+        {
+            let met = !hits.is_empty();
+            let mut keep = alike.keep.into_iter();
+            hits.retain(|_| keep.next().unwrap_or(true));
+            if met && hits.is_empty() {
+                let edge = corner.2;
+                self.unplaced
+                    .get_or_insert(GapCause::OtherCrossing { edge });
+            }
+            crossed = alike.crossed;
+        }
         let all = if keep {
             shared_corner::copied(&hits, self.budget, self.stop)?
         } else {
             Vec::new()
         };
+        // A touch is not the corner where a crossing is. A corner of many faces asks it after them.
+        if crossed {
+            hits.retain(|hit| hit.2 == HitContact::Crossing);
+        }
         Ok(self.chosen(c, hits, from, by)?.map(|first| (first, all)))
     }
 
@@ -6853,20 +6878,6 @@ impl Work<'_, '_> {
         (old, run, corner): Sought<'_>,
         (prefer, touching, into): Told<'_>,
     ) -> Result<Option<Crossing>, LocalError> {
-        // Of the places the curve passes the surface at the way it did at the old corner: another is
-        // where it comes out of the surface again ([`same_sense`]).
-        if let Some(corner) = corner
-            && let Some(kept) = self.passed_alike(c, &hits, old, corner)?
-        {
-            let met = !hits.is_empty();
-            let mut kept = kept.into_iter();
-            hits.retain(|_| kept.next().unwrap_or(true));
-            if met && hits.is_empty() {
-                let edge = corner.2;
-                self.unplaced
-                    .get_or_insert(GapCause::OtherCrossing { edge });
-            }
-        }
         let run = match run {
             Some(OnRun::Never(run)) => {
                 hits.retain(|&(t, _, _)| !self.on_run(c, run, t));
@@ -9438,6 +9449,7 @@ pub(crate) mod reach_extent_tests {
             rounds: BTreeMap::new(),
             noded: Vec::new(),
             unplaced: None,
+            doubted: BTreeSet::new(),
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
             cone_pairs: cone_pair::ConePairs::default(),
@@ -10190,6 +10202,7 @@ pub(crate) mod reach_extent_tests {
             rounds: BTreeMap::new(),
             noded: Vec::new(),
             unplaced: None,
+            doubted: BTreeSet::new(),
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
             cone_pairs: cone_pair::ConePairs::default(),
