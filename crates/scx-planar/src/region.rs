@@ -1481,32 +1481,6 @@ pub fn loops_hold<E>(
     loops: Vec<Vec<Segment>>,
     res: Resolution,
     error: impl Fn(Point2, Vec2) -> f64,
-    go_on: impl FnMut(u64) -> Result<(), E>,
-) -> Result<Result<(), PlanarError>, E> {
-    verdict(loops, res, (error, true), go_on)
-}
-
-/// [`loops_hold`], but the end of a strip between two straight sides is as long as it is stored: the check of a
-/// body reads the width of such a strip from the stored places alone, and finds one that falls short of the
-/// resolution by a rounding.
-///
-/// # Errors
-///
-/// As [`loops_hold`].
-pub fn loops_hold_as_stored<E>(
-    loops: Vec<Vec<Segment>>,
-    res: Resolution,
-    error: impl Fn(Point2, Vec2) -> f64,
-    go_on: impl FnMut(u64) -> Result<(), E>,
-) -> Result<Result<(), PlanarError>, E> {
-    verdict(loops, res, (error, false), go_on)
-}
-
-/// [`loops_hold`], with `strips` or without.
-fn verdict<E>(
-    loops: Vec<Vec<Segment>>,
-    res: Resolution,
-    (error, strips): (impl Fn(Point2, Vec2) -> f64, bool),
     mut go_on: impl FnMut(u64) -> Result<(), E>,
 ) -> Result<Result<(), PlanarError>, E> {
     let mut loops: Vec<Pending> = loops
@@ -1524,13 +1498,7 @@ fn verdict<E>(
         }));
     }
     let mut from = Vec::with_capacity(loops.len());
-    match held(
-        &mut loops,
-        &mut from,
-        res.zone().mm(),
-        (error, strips),
-        &mut go_on,
-    ) {
+    match held(&mut loops, &mut from, res.zone().mm(), error, &mut go_on) {
         Ok(()) => Ok(Ok(())),
         Err(Halt::Refused(e)) => Ok(Err(as_given(e, &loops, &from))),
         Err(Halt::Ended(e)) => Err(e),
@@ -1542,7 +1510,7 @@ fn held<E>(
     loops: &mut [Pending],
     from: &mut Vec<Option<Vec<usize>>>,
     r: f64,
-    (error, strips): (impl Fn(Point2, Vec2) -> f64, bool),
+    error: impl Fn(Point2, Vec2) -> f64,
     go_on: &mut impl FnMut(u64) -> Result<(), E>,
 ) -> Result<(), Halt<E>> {
     for l in loops.iter() {
@@ -1557,8 +1525,6 @@ fn held<E>(
     for l in loops.iter() {
         go_on(count(&l.segments)).map_err(Halt::Ended)?;
         for (i, s) in l.segments.iter().enumerate() {
-            let by_error = strips || !ends_strip(l, i, r);
-            let error = |p: Point2, n: Vec2| if by_error { error(p, n) } else { 0.0 };
             if let Some(why) = degenerate(s, r, &error) {
                 return Err(is_degenerate(l, i, why).into());
             }
@@ -1625,24 +1591,23 @@ fn apart_at_equality(
         && !(a.in_loop == b.in_loop && sliver(la, less))
 }
 
-/// Whether segment `i` of `l`, straight and shorter than `r`, is the end of a strip: the straight sides before
-/// and after it run back along each other, within `r` for longer than `r`.
-fn ends_strip(l: &Pending, i: usize, r: f64) -> bool {
-    let n = l.segments.len();
-    let line = |k: usize| match l.segments.get(k % n.max(1)) {
-        Some(&Segment::Line { start, end }) => Some((start, end)),
-        _ => None,
-    };
-    let (Some((a, b)), Some((from, _)), Some((_, to))) = (line(i), line(i + n - 1), line(i + 1))
-    else {
+/// Whether two straight segments run along each other within `r` for longer than `r`, by their stored places:
+/// what is between them is a strip no wider than `r`. `false` for a segment of any other kind.
+#[must_use]
+pub fn runs_along(a: &Segment, b: &Segment, r: f64) -> bool {
+    let (&Segment::Line { start, end }, &Segment::Line { start: p, end: q }) = (a, b) else {
         return false;
     };
-    if n < 4 || a.distance(b) >= r {
+    let (length, way) = (start.distance(end), end - start);
+    if length <= r {
         return false;
     }
-    let (back, on) = (from - a, to - b);
-    let run = back.length().min(on.length());
-    run > r && (back * (run / back.length()) - on * (run / on.length()) + (a - b)).length() <= r
+    let u = way * (1.0 / length);
+    let [(s0, h0), (s1, h1)] = [p, q].map(|x| ((x - start).dot(u), u.cross(x - start)));
+    // the run they share along `a`, and how far `b` stands off at its ends
+    let (lo, hi) = (s0.min(s1).max(0.0), s0.max(s1).min(length));
+    let off = |at: f64| (h0 + (h1 - h0) * ((at - s0) / (s1 - s0))).abs();
+    hi - lo > r && off(lo) <= r && off(hi) <= r
 }
 
 /// The error of the separation of `a` and `b` where they stand within `2 r` of each other: both

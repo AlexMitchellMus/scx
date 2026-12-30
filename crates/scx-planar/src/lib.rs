@@ -177,7 +177,7 @@ pub use recognition::{
     DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,
 };
 pub use region::{
-    InnerLine, Loop, Place, Polycurve, Region, bounds_region, loops_hold, loops_hold_as_stored,
+    InnerLine, Loop, Place, Polycurve, Region, bounds_region, loops_hold, runs_along,
     separation_error, touching_pairs,
 };
 pub use scx_num::frame::Sense;

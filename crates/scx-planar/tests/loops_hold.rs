@@ -8,7 +8,7 @@ use core::convert::Infallible;
 
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_planar::{PlanarError, Segment, loops_hold, loops_hold_as_stored};
+use scx_planar::{PlanarError, Segment, loops_hold, runs_along};
 
 fn ring(at: [[f64; 2]; 4], turned: bool) -> Vec<Segment> {
     let at = at.map(|[x, y]| {
@@ -59,25 +59,6 @@ fn a_remote_edge_does_not_let_a_thin_wall_through() {
                 }
             }
         }
-    }
-}
-
-/// A strip between two sides that is a rounding short of the resolution holds by the error of its places, and
-/// not where the stored places alone decide, as the check of a body reads it. One a rounding wider holds in both.
-#[test]
-fn a_strip_a_rounding_short_is_told_by_the_stored_places() {
-    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
-    for (g, stored) in [
-        (1e-5_f64.next_down().next_down(), false),
-        (1.000_001e-5, true),
-    ] {
-        let strip = || ring([[0.0, 0.0], [10.0, 0.0], [10.0, g], [0.0, g]], false);
-        let error = |_: Point2, _: Vec2| 1e-14;
-        let free = |_| Ok::<(), Infallible>(());
-        let by_error = loops_hold(vec![strip()], res, error, free);
-        let as_stored = loops_hold_as_stored(vec![strip()], res, error, free);
-        assert!(matches!(by_error, Ok(Ok(()))), "{g:e}");
-        assert_eq!(matches!(as_stored, Ok(Ok(()))), stored, "{g:e}");
     }
 }
 
@@ -148,4 +129,25 @@ fn many_walls_at_the_resolution_stay_for_linear_work() {
     }
     assert!(units[1] * 10 < units[0] * 23, "{units:?}");
     assert!(units[2] * 10 < units[1] * 23, "{units:?}");
+}
+
+/// A strip is told by its stored places, one rounding short of the resolution as well as any narrower, and
+/// only where the sides run beside each other: not end to end, and not where they part.
+#[test]
+fn a_strip_is_told_by_its_stored_places() {
+    let r = 1e-5;
+    let side =
+        |x: [f64; 2], y: [f64; 2]| Segment::line(Point2::new(x[0], y[0]), Point2::new(x[1], y[1]));
+    let a = side([0.0, 10.0], [0.0, 0.0]);
+    for (b, strip) in [
+        (side([10.0, 0.0], [9.999_999_999_621_423e-6; 2]), true),
+        (side([12.0, 4.0], [4e-6; 2]), true),
+        (side([10.0, 0.0], [1.000_001e-5; 2]), false),
+        (side([10.0, 0.0], [4e-6, 1.0]), false),
+        (side([10.0, 20.0], [0.0; 2]), false),
+        (side([10.0, 10.0], [0.0, 5.0]), false),
+    ] {
+        assert_eq!(runs_along(&a, &b, r), strip, "{b:?}");
+        assert_eq!(runs_along(&b, &a, r), strip, "{b:?}");
+    }
 }

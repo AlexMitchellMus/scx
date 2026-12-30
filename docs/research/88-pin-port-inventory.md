@@ -179242,7 +179242,7 @@ A closed shell of 1.2 round an M6x1 thread of 15 turns whose grown turns meet co
 1.53e7. Its CPU time went from 219 s to 80 s, and the instructions of the whole run, the body made and measured too, from
 1,698 G to 1,163 G; the result has the same bits and the same work units. A box, a filleted plate and a net part make no such cut and count the same.
 Pinned: `a_box_is_cut_as_the_whole_net_is` (both kinds of factor), `a_small_box_of_a_long_net_is_cut_from_the_points_it_meets`.
-- **A strip between two straight sides is read as it is stored** (`scx_planar::loops_hold_as_stored`, join 1315): a side turned until a wall 1e-5 high by the numbers and 4e-16 less by rounding is left was built, and the full check found `EdgesOverlap` on it. It is refused, as in 0.4.0. Everything else exactly the resolution apart still holds by the error of its places.
+- **A strip between two straight sides is read as it is stored** (`LeastGap::bounds`, join 1315): a side turned until a wall 1e-5 high by the numbers and 4e-16 less by rounding is left was built, and the full check found `EdgesOverlap` on it. It is refused, as in 0.4.0. Everything else exactly the resolution apart still holds by the error of its places.
 
 ## PF12152 and PF12078 as built (12-29, area-lab-notch-rim-3): a chain of rounds that ends on a face lower than the rounds are deep
 
