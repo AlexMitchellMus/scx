@@ -17,7 +17,6 @@ doubt concave_square_loft seams_from_y_cw
 doubt concave_square_loft seams_from_y_cw_nurbs
 doubt concave_square_loft seams_unsplit
 doubt concave_square_loft seams_unsplit_nurbs
-doubt groove_tip_in_sphere chamfer_runs_round_nurbs
 doubt ramp_pinched_round design
 doubt ramp_pinched_round design_nurbs
 doubt ramp_pinched_round r2
@@ -257,6 +256,7 @@ scx foot_over_split_lines square_over_outer
 scx foot_over_split_lines triangle_over_inner
 scx foot_over_split_lines triangle_past_the_top
 scx groove_tip_in_sphere chamfer_runs_round
+scx groove_tip_in_sphere chamfer_runs_round_nurbs
 scx groove_tip_in_sphere cyl_above_sstar
 scx groove_tip_in_sphere cyl_above_sstar_nurbs
 scx groove_tip_in_sphere cyl_below_sstar

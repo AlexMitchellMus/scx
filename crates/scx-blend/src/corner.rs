@@ -721,6 +721,34 @@ pub struct BlendOptions {
     /// The style at single ends, over [`BlendOptions::ends`]. Each is a pick: one that can't be
     /// taken is refused before anything is built ([`crate::InsertError::EndStyle`]).
     pub end_at: Vec<crate::EndAt>,
+    /// How near the net of a blend's face is fitted to the blend. The blend sets it; not for
+    /// callers.
+    #[doc(hidden)]
+    pub net_goal: NetGoal,
+}
+
+/// How near the net of a blend's face is fitted to the blend ([`BlendOptions`], issue 1087). The
+/// blend sets it; not for callers.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NetGoal {
+    /// Within the approximation tolerance.
+    #[default]
+    Approx,
+    /// Within a tenth of it: a face another blend's face is cut with where the two cross at a
+    /// small angle, which moves the crossing by many times what the nets are off.
+    Tenth,
+}
+
+impl NetGoal {
+    /// The goal where the approximation tolerance is `approx`.
+    pub(crate) fn within(self, approx: Length) -> Length {
+        match self {
+            Self::Approx => approx,
+            Self::Tenth => approx * 0.1,
+        }
+    }
 }
 
 impl BlendOptions {
