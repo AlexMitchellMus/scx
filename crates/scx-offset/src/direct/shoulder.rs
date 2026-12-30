@@ -69,6 +69,15 @@ fn rounding_at(p: Point3) -> f64 {
     2. * rounding_of_copies(p.x.abs().max(p.y.abs()).max(p.z.abs())).mm()
 }
 
+/// What storing two places in doubles can add to their distance along `n`:
+/// half a last digit of each coordinate, by its share of `n`. A coordinate
+/// across `n` adds nothing. This is far below [`rounding_at`], which also
+/// covers what was computed on the way to a place.
+fn stored_along(n: Vec3, places: [Point3; 2]) -> f64 {
+    let one = |p: Point3| n.x.abs() * p.x.abs() + n.y.abs() * p.y.abs() + n.z.abs() * p.z.abs();
+    0.5 * f64::EPSILON * places.map(one).iter().sum::<f64>()
+}
+
 /// The end that reaches a shelf ([`at_shelf`]).
 #[derive(Clone, Copy)]
 pub(crate) struct Reached {
@@ -94,9 +103,13 @@ pub(crate) struct Reached {
 /// `at` is too small for the Boolean. `legs` are the wall's two edges
 /// there and `past` is how far the end goes past the tip. The new rim runs
 /// across the corner from the one leg to the other, and is told in or out
-/// of the body by its middle, the place on it farthest from both. Within
-/// the resolution of a leg that lies on the body's own edge and says
-/// neither, and no other place on the rim does.
+/// of the body by its middle. Within the resolution of a leg that lies on
+/// the body's own edge and says neither. This asks what the Boolean asks:
+/// another place on the rim may well clear both legs.
+///
+/// Where a leg ends before the rim reaches it, the wall has another
+/// corner in the way and the rim is not this one: the answer is no, and
+/// the move is left to the plain sweep.
 ///
 /// At a square corner whose shelf rises at an angle `t`, that is where
 /// `past` is no more than twice the resolution times the greater of
@@ -104,9 +117,9 @@ pub(crate) struct Reached {
 fn corner_too_small(at: Point3, legs: [Vec3; 2], out: Vec3, past: f64, zone: f64) -> bool {
     let cut = legs.map(|leg| {
         let rise = -leg.dot(out);
-        (rise > 0.).then(|| leg * (past.max(0.) / rise))
+        (rise > 0. && past <= rise).then(|| leg * (past.max(0.) / rise))
     });
-    // An edge that doesn't lead ahead isn't cut.
+    // An edge that doesn't lead ahead, or not far enough, isn't cut.
     let [Some(p), Some(q)] = cut else {
         return false;
     };
@@ -129,7 +142,8 @@ fn reached(
     {
         return None;
     }
-    let reaches = |&(id, d): &(FaceId, Length)| -> Option<Reached> {
+    let mut boxed = false;
+    let mut reaches = |&(id, d): &(FaceId, Length)| -> Option<Reached> {
         let end = b.face(id)?;
         let (_, out) = outward_plane(end)?;
         if end.loops().nth(1).is_some() {
@@ -217,7 +231,10 @@ fn reached(
                 if side.lp().record().is_outer(wall.surface()) == Some(true) {
                     met = true;
                     crossed |= -d.mm() - ends >= zone - rounding;
-                    clear |= past <= rounding || past > zone + rounding;
+                    // How far the end goes past the tip is how high the
+                    // strip beside the shelf stands on it: more than the
+                    // resolution is kept, wherever the body lies.
+                    clear |= past <= rounding || past > zone + stored_along(out, [a, near]);
                     // A tip just the resolution ahead of where the end
                     // starts is one place with the tool's rim there.
                     near_tip |= first <= zone + rounding;
@@ -239,19 +256,24 @@ fn reached(
                     near_tip |=
                         corner_too_small(near, [tip - near, beyond(on, near)], out, past, zone);
                     // Where the wall leads back from the far tip to the
-                    // end, no more of it is left past that tip. Past it
-                    // by the resolution whole the join can't tell what
-                    // is left from nothing, and the sweep's own refusal
-                    // stands.
+                    // end, no more of it is left past that tip. At the
+                    // resolution whole, past the tip or short of it, the
+                    // join can't tell what is left from nothing and could
+                    // leave out a strip that has to stay: there the
+                    // sweep's own refusal stands.
                     if beyond(foot, tip).dot(out) > 0. {
-                        // The body's box is read for it.
-                        for _ in b.faces() {
-                            tick()?;
+                        // The body's box is read for it, paid by what a
+                        // first read of it reads, once for all corners.
+                        if !boxed {
+                            b.read_boxes_by(|n| (0..n).try_for_each(|_| tick().ok_or(())))
+                                .ok()?;
+                            boxed = true;
                         }
                         let reach = scx_local::resolution_along(b, out);
                         let left = h.max(k) + d.mm();
                         let more = rounding_at(a).max(rounding_at(tip));
                         near_tip |= left > more - zone
+                            && (left - zone).abs() > more
                             && scx_local::leaves_a_stub([left - more, left + more], reach);
                     }
                     if clear && near_tip && (crossed || asks.len() == 1) {
@@ -267,7 +289,7 @@ fn reached(
             crossed,
         })
     };
-    let mut ends = asks.iter().filter_map(reaches);
+    let mut ends = asks.iter().filter_map(&mut reaches);
     let one = ends.next()?;
     (ends.next().is_none() && crate::planar::takes_counted(b, asks, tick)).then_some(one)
 }
@@ -1253,9 +1275,13 @@ pub(super) fn move_end(
 /// cannot put the split back together as the end moves.
 ///
 /// How far the normals of two walls beside `end` may turn and the walls
-/// still be one plane. A Boolean writes a new piece of a wall through its
-/// own corners, so its normal is off by what rounding moves these over the
-/// end's longest side.
+/// be taken for one plane. A Boolean writes a new piece of a wall through
+/// its own corners, so its normal is off by what rounding moves these over
+/// the piece's length. This allows that over the end's longest side only:
+/// a short piece far from the origin can turn by more, and such a split
+/// stays unrecognised and goes to the other routes. A wider angle would
+/// not tell it from a wall that leans, which over a long side is no
+/// rounding.
 fn one_wall(end: Face<'_>, tick: &mut dyn FnMut() -> Option<()>) -> Option<f64> {
     let (mut long, mut rounding) = (0_f64, 0_f64);
     for rim in end.uses() {
@@ -1802,6 +1828,9 @@ fn a_shelf_says_where_the_plain_sweep_cannot_be_read() {
         (3. + (near + 0.01) * zone, false),
         (far - 2.01 * zone, false),
         (far - 1.99 * zone, true),
+        (far - 1.01 * zone, true),
+        (far - zone, false),
+        (far - 0.99 * zone, true),
         (far + 0.99 * zone, true),
         (far + zone, false),
         (far + 1.01 * zone, false),
@@ -1809,10 +1838,106 @@ fn a_shelf_says_where_the_plain_sweep_cannot_be_read() {
         let one = read(d, false);
         assert_eq!((one.clear, one.near_tip), (true, near_tip), "{d}");
     }
+    for (past, clear) in [(0.99999, false), (1.00001, true)] {
+        assert_eq!(read(3. + past * zone, false).clear, clear, "{past}");
+    }
     // The wall goes on with the end, so the end gains on the slope faster.
     for (past, crossed) in [(0.99, false), (1.01, true)] {
         let d = moved + past * zone / (1. + slope);
         assert_eq!(read(d, true).crossed, crossed, "{d}");
+    }
+}
+
+/// Two square edges at a tip, the one with a slope of 1 in 2, cut 1.5 times
+/// the resolution past it. The middle of the cut is 0.84 of the resolution
+/// off the shallow edge. Where that edge is 3 times the resolution long it
+/// ends short of the cut, and there is no such corner.
+#[test]
+fn a_corner_is_only_cut_where_both_its_edges_reach() {
+    let zone = 1e-5;
+    let small = |long: f64, past: f64| {
+        let shallow = Vec3::new(2., 0., 1.) * (long / 5_f64.sqrt());
+        let steep = Vec3::new(-10., 0., 20.);
+        corner_too_small(
+            Point3::ORIGIN,
+            [shallow, steep],
+            -Vec3::Z,
+            past * zone,
+            zone,
+        )
+    };
+    assert!(small(10., 1.5));
+    assert!(!small(3. * zone, 1.5));
+    // The cut meets the shallow edge 3.3541 times the resolution along it.
+    assert!(!small(3.354 * zone, 1.5));
+    assert!(small(3.355 * zone, 1.5));
+    // Twice the resolution times the cosine is where the middle clears.
+    assert!(small(10., 1.788));
+    assert!(!small(10., 1.79));
+}
+
+/// The box of the whole body is paid for before a first read of it, once for
+/// two shelves. A bore elsewhere ends the search only after that.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_shelf_search_that_misses_late_has_paid_for_the_body() {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::{Document, op::PlainCx};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (sn, cs) = scx_num::fmath::sin_cos(0.45);
+    let (along, up) = (Vec3::new(cs, 0., sn), Vec3::new(-sn, 0., cs));
+    let mut block = |at: Point3, z: Vec3, x: Vec3, size: [f64; 3]| {
+        let frame = Frame::new(at, z, x).unwrap();
+        scx_make::block(&frame, size.map(Length::from_mm), cx)
+            .unwrap()
+            .body
+    };
+    let stock = block(Point3::ORIGIN, Vec3::Z, Vec3::X, [60.; 3]);
+    // Through both side walls, so there is a shelf on each.
+    let bar = block(Point3::new(27., -5., 3.), up, along, [42., 70., 9.]);
+    let axis = Frame::new(Point3::new(10., 30., 40.), Vec3::Z, Vec3::X).unwrap();
+    let bore = scx_make::cylinder(&axis, Length::from_mm(3.), Length::from_mm(30.), cx)
+        .unwrap()
+        .body;
+    let plain = boolean(&stock, &bar, BooleanOp::Union, cx).unwrap().body;
+    let bored = boolean(&plain, &bore, BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let far = 3. + 33. * sn / cs;
+    for (body, found) in [(&plain, true), (&bored, false)] {
+        let mut box_cost = 0;
+        body.compact()
+            .0
+            .read_boxes_by(|n| {
+                box_cost += n as u64;
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        // Asked of a copy that has read none of its boxes.
+        let mut ask = |past: f64, budget: &mut Budget| {
+            let cold = body.compact().0;
+            let floor = cold
+                .faces()
+                .find(|&f| outward_plane(f).is_some_and(|(_, m)| m.dot(-Vec3::Z) > 1. - 1e-9))
+                .unwrap()
+                .id();
+            let asks = [(floor, Length::from_mm(-(far + past)))];
+            at_shelf(&cold, &asks, cx, budget).map(|s| s.is_some())
+        };
+        let mut all = Budget::unlimited();
+        assert_eq!(ask(0., &mut all).unwrap(), found);
+        let used = all.used();
+        assert!(used > box_cost, "{used} {box_cost}");
+        assert!(used < 2 * box_cost, "{used} {box_cost}: read twice");
+        for less in [1, used - box_cost, used / 2] {
+            assert!(matches!(
+                ask(0., &mut Budget::new(used - less)),
+                Err(OffsetError::Exhausted)
+            ));
+        }
+        assert_eq!(ask(0., &mut Budget::new(used)).unwrap(), found);
     }
 }
 

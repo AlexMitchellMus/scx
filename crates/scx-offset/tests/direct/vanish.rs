@@ -5441,7 +5441,8 @@ fn small_steps_from_beside_a_shelfs_far_end_stay_right() {
 }
 
 /// Row PF11159: far from the origin the sweep leaves the wall under the shelf in two pieces whose
-/// normals differ in the last bits. They are still one wall, and the floor goes on past the shelf and back.
+/// normals differ in the last bits. Both are long, so they are read as one wall, and the floor goes on past
+/// the shelf and back.
 #[test]
 fn a_distant_floor_goes_on_from_beside_a_shelfs_tip() {
     let doc = Document::default();
@@ -5459,5 +5460,94 @@ fn a_distant_floor_goes_on_from_beside_a_shelfs_tip() {
             panic!("{d}: the floor is one face")
         };
         (on, floor) = (made.body, next);
+    }
+}
+
+/// Row PF11159: what stands under the bar's end once the floor has passed the shelf's near tip is a
+/// triangle as high as the floor went past it. Up to the resolution it is left out and named, above it
+/// it stays, beside the origin and 1.5e5 mm away alike. The film's height is told from the input.
+#[test]
+fn a_strip_above_the_resolution_stays_wherever_the_body_lies() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    for at in [Vec3::new(3., -7., 2.), Vec3::new(1e5, -3.5e4, 1.1e5)] {
+        for slope in [0.2, 0.45] {
+            let (b, [floor, _], _, volume) = turned_shelf_along(1., slope, [4., 24.], at, cx);
+            for (past, faces) in [
+                (0.5, 13),
+                (0.999, 13),
+                (0.99999, 13),
+                (1.00001, 14),
+                (1.0001, 14),
+                (1.01, 14),
+            ] {
+                let d = 1. + past * 1e-5;
+                let made = direct::move_faces(&b, &[floor], Motion::Offset(mm(-d)), cx).unwrap();
+                let left_out = made
+                    .report
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }));
+                assert_eq!(made.body.faces().count(), faces, "{at:?} {slope} {past}");
+                assert!(left_out || faces == 14, "{at:?} {slope} {past}");
+                let off = valid(&made.body, cx) - volume(d, 0.);
+                assert!(off.abs() < 1e-7 * 400., "{at:?} {slope} {past}: {off:e}");
+            }
+        }
+    }
+}
+
+/// Row PF11159: the same wall with a groove close by the shelf's tip, so the piece of it that is left
+/// there is 0.001 to 1 long and its normal far from the origin may be off by more than is allowed for one wall.
+/// Such a wall need not be recognised: the next step is right or refused by name.
+#[test]
+fn a_short_piece_of_wall_beside_a_shelfs_tip_is_never_built_wrong() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let turn = |a: f64| scx_num::fmath::sin_cos(a);
+    let ((sa, ca), (sb, cb), (sc, cc)) = (turn(0.7), turn(-0.4), turn(1.1));
+    let x = Vec3::new(ca * cb, sa * cb, -sb);
+    let y = Vec3::new(ca * sb * sc - sa * cc, sa * sb * sc + ca * cc, cb * sc);
+    let z = x.cross(y);
+    for (at, near) in [
+        (Vec3::new(3., -7., 2.), true),
+        (Vec3::new(1e5, -3.5e4, 1.1e5), false),
+    ] {
+        for wide in [1e-3, 1e-2, 1e-1, 1.] {
+            let (b, _, _, volume) = turned_shelf(1., 0.2, at, cx);
+            let from = Point3::ORIGIN + at + x * (9. - wide - 0.01) + y * 19. - z;
+            let groove = scx_make::block(
+                &Frame::new(from, z, x).unwrap(),
+                [mm(0.01), mm(2.), mm(2.003)],
+                cx,
+            )
+            .unwrap()
+            .body;
+            let b = scx_boolean::boolean(&b, &groove, scx_boolean::BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            let floor = b
+                .faces()
+                .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(-z) > 0.99999999))
+                .unwrap()
+                .id();
+            let grooved = |d: f64| volume(d, 0.) - 0.01 * (1.003 - d);
+            assert!((valid(&b, cx) - grooved(0.)).abs() < 4e-5);
+            let made = direct::move_faces(&b, &[floor], Motion::Offset(mm(-1.001)), cx).unwrap();
+            assert!((valid(&made.body, cx) - grooved(1.001)).abs() < 4e-5);
+            let [on] = made.changes.faces.kept(floor)[..] else {
+                panic!("{wide}: the floor is one face")
+            };
+            let next = direct::move_faces(&made.body, &[on], Motion::Offset(mm(-2e-4)), cx);
+            let next = next.map(|m| m.body);
+            let want = (grooved(1.0012), 400.);
+            if near {
+                assert!((valid(&next.unwrap(), cx) - want.0).abs() < 4e-5);
+            } else {
+                refused_by_name_or_right(next, ["PassesEnd", "Move"], want, cx);
+            }
+        }
     }
 }
