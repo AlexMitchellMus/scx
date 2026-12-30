@@ -322,6 +322,8 @@ fn a_search_out_of_budget_names_nothing() {
     let c = case(40.0, false);
     for (asked, blend, limits) in [
         (2.5, ErrorKind::Exhausted, &[2_250, 4_000, 16_000][..]),
+        // 1,502 at least: the look for an ask with no edge takes one an ask, the look for a ledge the rest of
+        // the five that this took less before
         (2.3, ErrorKind::Refused, &[1_600, 3_000]),
         (2.2, ErrorKind::Refused, &[4_000, 80_000]),
     ] {
