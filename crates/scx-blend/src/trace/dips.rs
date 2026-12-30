@@ -189,6 +189,11 @@ impl Whole {
         off.is_finite().then_some(Self { rail, off })
     }
 
+    /// Whether every exact foot stands less from the stored rail than it is held at any of `rims`.
+    pub(super) fn is_near(&self, rims: &[Rim<'_>]) -> bool {
+        rims.iter().all(|r| self.off < r.allowed)
+    }
+
     /// Whether the rail over `piece` is proved within `reach` of its middle.
     pub(super) fn is_place(&self, [a, b]: [f64; 2], reach: f64) -> bool {
         self.rail
@@ -242,8 +247,8 @@ impl Whole {
 
 /// What a stretch none of whose places says ([`first_off`]) is, all of it: pieces that `held` proves at
 /// the face's edges are let be, and any other is halved, `look`ed at in its middle, the longest first.
-/// A middle on the face speaks for the stretch, and one off it is its station. Not told in `most`
-/// pieces, it is a doubt.
+/// A middle read [`Place::On`] speaks for the stretch, and one off it is its station. Not told in
+/// `most` pieces, it is a doubt.
 ///
 /// # Errors
 ///
@@ -281,9 +286,10 @@ pub(super) fn bounded<T, E, W>(
 /// Where a rail's foot is against its face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
-    /// Inside its region.
+    /// Inside its region, and the stored rail there too ([`spoken`]).
     On,
-    /// At an edge of it, within the tolerance.
+    /// Not off it: at an edge of it, within the tolerance, or inside its region where the stored rail is
+    /// not told to be.
     Held,
     /// Off it by more than that.
     Off,
@@ -305,9 +311,29 @@ pub(super) enum Stretch<T> {
     Untold,
 }
 
+/// `place`, where an exact foot is, as it speaks for a stretch of [`passages`]. That the foot is inside
+/// the face's region says nothing of the feet beside it: what passes no edge over a stretch is the stored
+/// rail, and that may be outside there. Where `stored`, the side of the stored rail's own point, is
+/// inside too, the stored rail is so all along the stretch, and each exact foot is on the face or, as
+/// `near` tells, no farther from an edge than one is held at it. Elsewhere such a foot is one held.
+///
+/// # Errors
+///
+/// Those `stored` gives.
+pub(super) fn spoken<E>(
+    place: Place,
+    near: bool,
+    stored: impl FnOnce() -> Result<Option<UvSide>, E>,
+) -> Result<Place, E> {
+    Ok(match place {
+        Place::On if !near || stored()? != Some(UvSide::Inside) => Place::Held,
+        told => told,
+    })
+}
+
 /// The first of the places `at` of one stretch of [`passages`] that `look` reads as off the face, with
-/// what it read there. A stretch passes no edge, so one place on the face speaks for all of it; places held
-/// say nothing of those between them.
+/// what it read there. One read [`Place::On`] speaks for all of the stretch ([`spoken`]); places held say
+/// nothing of those between them.
 ///
 /// # Errors
 ///
@@ -334,7 +360,7 @@ pub(super) fn first_off<T, E>(
 }
 
 /// The cubic with the control points `c` at `s` of its range.
-fn cubic_at(c: [Point2; 4], s: f64) -> Point2 {
+pub(super) fn cubic_at(c: [Point2; 4], s: f64) -> Point2 {
     let [a, b, c, d] = c;
     let mix = |p: Point2, q: Point2| p + (q - p) * s;
     let [p, q, r] = [mix(a, b), mix(b, c), mix(c, d)];
@@ -647,6 +673,44 @@ mod tests {
         assert_eq!(got, Stretch::On);
     }
 
+    /// An exact foot inside the face speaks for its stretch only where the stored rail is told to be
+    /// inside there too, and near enough to its feet. Else a stretch with such a foot in its middle, and
+    /// one farther off than an edge holds elsewhere, was taken for one on the face.
+    #[test]
+    fn a_foot_on_the_face_speaks_only_with_the_stored_rail() {
+        use Place::{Held, Off, On};
+        for (near, stored, says) in [
+            (true, Some(UvSide::Inside), On),
+            (false, Some(UvSide::Inside), Held),
+            (true, Some(UvSide::Outside), Held),
+            (true, Some(UvSide::Near), Held),
+            (true, None, Held),
+        ] {
+            let got = spoken(On, near, || Ok::<_, ()>(stored));
+            assert_eq!(got, Ok(says), "{near} {stored:?}");
+            // nor is the stored rail asked of any other place
+            for place in [Held, Off, Place::Untold] {
+                assert_eq!(spoken(place, near, || Err(())), Ok(place));
+            }
+        }
+        // the exact feet are off the face near a sixteenth past the middle, where they are inside it
+        let stretch = |stored: UvSide| {
+            let look = |t: f64| {
+                let far = (t - 0.5625).abs() < 0.03;
+                let foot = if far { Off } else { On };
+                Ok::<_, ()>((t, spoken(foot, true, || Ok(Some(stored)))?))
+            };
+            let held = |[a, b]: [f64; 2], (): &mut ()| Ok(b < 0.53 || a > 0.6);
+            let places = first_off(PLACES.into_iter(), look).unwrap();
+            let all = bounded([0.0, 1.0], PIECES, &mut (), held, |t, ()| look(t));
+            (places, all.unwrap())
+        };
+        let (places, all) = stretch(UvSide::Outside);
+        assert_eq!(places, Stretch::Held);
+        assert!(matches!(all, Stretch::Off(t) if (t - 0.5625).abs() < 0.03));
+        assert_eq!(stretch(UvSide::Inside).0, Stretch::On);
+    }
+
     /// What the stored rail may stand from its exact feet is taken off an edge's allowance, and a
     /// bracket at the allowance's end leaves none.
     #[test]
@@ -702,6 +766,50 @@ mod tests {
             .unwrap()
             .id();
         (b, edge)
+    }
+
+    /// What a plan's runs owe is read in one paid pass: a chain of a thousand runs that owe nothing costs
+    /// a unit each and leaves nothing to look a face up in; the runs that owe pay for their edges
+    /// too. A short grant ends it, and a stop set at any unit before the next one is paid.
+    #[test]
+    fn a_long_chain_is_read_once_for_what_it_owes() {
+        use crate::insert::places_index;
+        use scx_num::cert::{Owed, Proofs};
+        let (b, edge) = notched(49.2, 2.16e-5, [5.625e-4, 4.375e-4], true);
+        let runs = |proofs: Proofs| {
+            let ask = crate::BlendAsk {
+                edges: vec![edge],
+                size: crate::Size::Radius(Length::from_mm(5.0)),
+                section: scx_surface::blend::Section::Circle,
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let reads = crate::plan::Reads::from(proofs);
+            let tol = Length::from_mm(TOL);
+            let p = crate::plan::plan_under(&b, &[ask], tol, &mut budget, &stop, reads).unwrap();
+            vec![p.chains()[0].trace().unwrap().runs()[0].clone(); 1024]
+        };
+        for (proofs, units) in [(Proofs::Prove, 1024), (Proofs::Sample, 2048)] {
+            let runs = runs(proofs);
+            let read = |budget: &mut Budget, stop: &Stop| {
+                places_index(runs.iter().map(|r| (0, r)), budget, stop)
+            };
+            let mut budget = Budget::unlimited();
+            let got = read(&mut budget, &Stop::new()).unwrap();
+            assert_eq!(budget.used(), units);
+            let want = (proofs == Proofs::Sample).then_some(((0, edge), Owed::ExitSamples));
+            assert!(got.into_iter().eq(want));
+            for at in [0, 1, units / 2, units - 1] {
+                let short = read(&mut Budget::new(at), &Stop::new());
+                assert!(
+                    matches!(short, Err(crate::InsertError::Exhausted(_))),
+                    "{at}"
+                );
+                let mut budget = Budget::unlimited();
+                let stopped = stopped_at(at, |stop| read(&mut budget, stop));
+                assert!(matches!(stopped, Err(crate::InsertError::Stopped)), "{at}");
+                assert_eq!(budget.used(), at);
+            }
+        }
     }
 
     /// The places along x where a rail of `t`'s one run ends at a boundary.
@@ -767,7 +875,10 @@ mod tests {
                 let made = crate::blend(&b, &asks, &mut cx).unwrap();
                 let mut body = made.done.body;
                 assert!(decided(&body).iter().all(|(_, o)| *o != Owed::ExitSamples));
-                crate::insert::places_owed(&mut body, &p, &made.made, &mut cx);
+                let mut paid = Budget::unlimited();
+                crate::insert::places_owed(&mut body, &p, &made.made, &mut paid, &mut cx).unwrap();
+                // the plan's one run, and only where that owes its edge and the one face
+                assert_eq!(paid.used(), if places { 3 } else { 1 }, "{what}");
                 let owed = decided(&body).iter().any(|(_, o)| *o == Owed::ExitSamples);
                 assert_eq!(owed, places, "{what}");
             }

@@ -18475,9 +18475,9 @@ impl<'a> Tracer<'a> {
         }
         let inward = self.inward.get(j).copied().unwrap_or_default();
         let own = |e: EdgeId| self.edge.covers(e);
-        let at = controls.map(|c| c + inward);
+        let stored = controls.map(|c| c + inward);
         let [lo, hi] = span.t();
-        let stretches = dips::passages(face, own, at, (self.tol, dips::MOST), budget, stop)?;
+        let stretches = dips::passages(face, own, stored, (self.tol, dips::MOST), budget, stop)?;
         if stretches.is_empty() {
             return Ok(out);
         }
@@ -18502,6 +18502,7 @@ impl<'a> Tracer<'a> {
                 allowed: self.tol + c.accuracy,
             });
         }
+        let near = whole.is_near(&rims);
         let chord = self.blend.section() == Section::Chord;
         // whether a piece is held whole. A chamfer's is then subject to the test of the finished body,
         // as a foot of one is
@@ -18536,6 +18537,9 @@ impl<'a> Tracer<'a> {
             let look = |s: f64, budget: &mut Budget| {
                 let at = self.station_at(a, b, lo + (hi - lo) * s, budget)?;
                 let place = self.place_at(j, face, &at, budget, stop)?;
+                let place = dips::spoken(place, near, || {
+                    side_told_within(face, dips::cubic_at(stored, s), budget, stop)
+                })?;
                 Ok::<_, TraceError>((at, place))
             };
             let places = dips::PLACES.into_iter().map(|share| p + (q - p) * share);
