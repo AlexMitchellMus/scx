@@ -49,7 +49,7 @@ use scx_surface::{Aim, Short, same_surface};
 
 use super::loose::side_of;
 use super::standing::Lumps;
-use super::{Plan, Unit, is_sheet, lost, not_solid, pay, pay_face, unit_alone};
+use super::{Plan, Unit, is_sheet, lost, not_solid, paid_box, pay, pay_face, poles, unit_alone};
 use crate::error::{NestingPending, SolidFault, StitchError, StitchUnsupported};
 use crate::stitch::Build;
 
@@ -109,7 +109,7 @@ impl Build<'_> {
         // a crossing first, then what touches, then what is not settled
         met.sort_by_key(|m| (m.how, m.a, m.b));
         for m in &met {
-            if lumps.stand_apart(m.a, m.b, cx, budget)? || lumps.ends_on(m)? {
+            if lumps.stand_apart(m.a, m.b, cx, budget)? || lumps.ends_on(m, budget, cx.stop)? {
                 continue;
             }
             // the sheet's face of the two, for the solid's stood before it
@@ -171,11 +171,18 @@ impl Build<'_> {
             pay(u.faces.len(), budget, cx.stop)?;
             of.extend(u.faces.iter().map(|&(f, _)| (f, k)));
         }
+        // The first question of the faces that meet a box reads the boxes of the whole body.
+        let mut read = FaceBoxes::default();
+        if !of.is_empty() {
+            for f in body.faces() {
+                read.of(f, budget, cx.stop)?;
+            }
+        }
         let mut pairs = Vec::new();
         for (&a, &i) in &of {
-            pay(1, budget, cx.stop)?;
             let f = body.face(a).ok_or_else(lost)?;
-            let bx = f.bounding_box().ok_or_else(|| self.face_query(a))?;
+            let bx = read.of(f, budget, cx.stop)?;
+            let bx = bx.ok_or_else(|| self.face_query(a))?;
             for b in body.faces_meeting(bx).map(Face::id) {
                 budget.charge(1)?;
                 if a < b && of.get(&b).is_some_and(|&j| i != j) {
@@ -221,7 +228,7 @@ impl Build<'_> {
                 body,
                 units,
                 [(i, one), (j, other)],
-                (met, told),
+                (met, told, &mut read),
                 cx,
                 budget,
             )? {
@@ -250,7 +257,7 @@ impl Build<'_> {
         body: &Brep,
         units: &[Unit],
         [(i, one), (j, other)]: [(usize, &(Brep, RegionId)); 2],
-        (met, told): (&[Met], Interiors),
+        (met, told, read): (&[Met], Interiors, &mut FaceBoxes),
         cx: &Cx<'_>,
         budget: &mut Budget,
     ) -> Result<bool, StitchError> {
@@ -265,7 +272,7 @@ impl Build<'_> {
                 How::Open => &mut open,
                 How::Touch => continue,
             };
-            if known.is_none() && !m.on_one_surface(body)? {
+            if known.is_none() && !m.on_one_surface(body, read, budget, cx.stop)? {
                 *known = Some(m);
             }
         }
@@ -411,6 +418,29 @@ fn sides(
     Ok([within, past])
 }
 
+/// The boxes of a body's faces, each paid for and read once: a face's box is grown by the records of
+/// its whole outline, which is read again whenever it is asked.
+#[derive(Default)]
+pub(super) struct FaceBoxes(BTreeMap<FaceId, Option<Extent3d>>);
+
+impl FaceBoxes {
+    /// The box of `f`, always of one body.
+    pub(super) fn of(
+        &mut self,
+        f: Face<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Extent3d>, StitchError> {
+        pay(1, budget, stop)?;
+        if let Some(&bx) = self.0.get(&f.id()) {
+            return Ok(bx);
+        }
+        let bx = paid_box(f, budget, stop)?;
+        self.0.insert(f.id(), bx);
+        Ok(bx)
+    }
+}
+
 /// How two faces meet.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum How {
@@ -432,13 +462,22 @@ pub(super) struct Met {
 
 impl Met {
     /// Whether the two lie on one surface where both are, within the allowance.
-    pub(super) fn on_one_surface(&self, body: &Brep) -> Result<bool, StitchError> {
+    pub(super) fn on_one_surface(
+        &self,
+        body: &Brep,
+        read: &mut FaceBoxes,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, StitchError> {
         let [Some(a), Some(b)] = [self.a, self.b].map(|f| body.face(f)) else {
             return Err(lost());
         };
-        let (Some(at), Some(bt)) = (a.bounding_box(), b.bounding_box()) else {
+        let [at, bt] = [read.of(a, budget, stop)?, read.of(b, budget, stop)?];
+        let (Some(at), Some(bt)) = (at, bt) else {
             return Err(lost());
         };
+        // two nets are compared point by point
+        pay(poles(a.surface()).min(poles(b.surface())), budget, stop)?;
         let within = Resolution::new(self.allowed).unwrap_or_else(|| body.resolution());
         let over = at.intersect(bt).unwrap_or(at);
         Ok(same_surface(a.surface(), b.surface(), &over, within))

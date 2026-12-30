@@ -688,15 +688,19 @@ fn pay_face(rec: &FaceRecord, budget: &mut Budget, stop: &Stop) -> Result<(), St
     ask_face(rec, &mut |n| pay(n, budget, stop))
 }
 
+/// The points of a surface's own net; none of any other surface.
+fn poles(s: &Surface) -> usize {
+    match s {
+        Surface::Nurbs(n) => n.points().points().len(),
+        _ => 0,
+    }
+}
+
 fn ask_face(
     rec: &FaceRecord,
     ask: &mut dyn FnMut(usize) -> Result<(), StitchError>,
 ) -> Result<(), StitchError> {
-    let net = match &rec.surface {
-        Surface::Nurbs(n) => n.points().points().len(),
-        _ => 0,
-    };
-    ask(net.saturating_add(1))?;
+    ask(poles(&rec.surface).saturating_add(1))?;
     for l in &rec.loops {
         ask(l.uses.len().saturating_add(1))?;
         for u in &l.uses {
