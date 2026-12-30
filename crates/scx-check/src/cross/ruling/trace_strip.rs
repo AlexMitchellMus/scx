@@ -246,9 +246,6 @@ pub(super) fn prove(
         return None;
     }
     let edge = f.uses().find(|t| t.edge().id() == id)?;
-    if edge.edge().fins().len() != 2 {
-        return None;
-    }
     let EdgeShape::Curve {
         curve: Curve::Nurbs(q),
         interval,
