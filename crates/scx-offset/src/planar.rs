@@ -3620,30 +3620,31 @@ mod tests {
         // gets its turn, it falls inside the pairs nearly always.
         let before = 4 * k as u64;
         let inside = (0..20_000_u32).any(|i| {
-            let (stop, begun) = (Stop::new(), std::sync::atomic::AtomicBool::new(false));
+            let stop = Stop::new();
             let (got, spent) = std::thread::scope(|s| {
-                s.spawn(|| {
-                    // not before one whole search: a stop set at once would only be heard at the start
-                    // and not waited for without end, where that one fails
-                    for _ in 0..1_000_000 {
-                        if begun.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        std::thread::yield_now();
+                // told once of a whole answer (a stop set at once would only be heard at the start), and let go
+                // where there is none
+                let (tell, told) = std::sync::mpsc::channel();
+                let halt = &stop;
+                s.spawn(move || {
+                    if told.recv().is_ok() {
+                        (0..i).for_each(|_| core::hint::spin_loop());
+                        halt.set();
                     }
-                    (0..i).for_each(|_| core::hint::spin_loop());
-                    stop.set();
                 });
+                let mut tell = Some(tell);
                 loop {
                     let late = stop.is_set();
                     let (mut budget, mut at) = (Budget::unlimited(), verts.clone());
                     let got = settled(&mut at, &mut budget, &stop);
                     if got.is_err() {
-                        assert!(begun.load(Ordering::Relaxed), "failed with no stop set");
+                        assert!(tell.is_none(), "failed with no stop set");
                         break (got, budget.used());
                     }
                     assert!(!late, "a stop set before the search was not heard");
-                    begun.store(true, Ordering::Relaxed);
+                    if let Some(tell) = tell.take() {
+                        tell.send(()).unwrap();
+                    }
                 }
             });
             matches!(got, Err(OffsetError::Stopped)) && spent > before && spent < before + pairs

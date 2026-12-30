@@ -6813,33 +6813,31 @@ mod tests {
         // set by another thread while the walk is made again and again: whenever that thread gets its
         // turn, it falls inside one nearly always
         let inside = (0..20_000_u32).any(|k| {
-            let (stop, begun) = (Stop::new(), std::sync::atomic::AtomicBool::new(false));
+            let stop = Stop::new();
             let (said, used) = std::thread::scope(|s| {
-                s.spawn(|| {
-                    // not before one whole walk: a stop set at once would only be heard at the start
-                    // and not waited for without end, where that one fails
-                    for _ in 0..1_000_000 {
-                        if begun.load(std::sync::atomic::Ordering::Relaxed) {
-                            break;
-                        }
-                        std::thread::yield_now();
+                // told once of a whole answer (a stop set at once would only be heard at the start), and let go
+                // where there is none
+                let (tell, told) = std::sync::mpsc::channel();
+                let halt = &stop;
+                s.spawn(move || {
+                    if told.recv().is_ok() {
+                        (0..k % 2_000).for_each(|_| core::hint::spin_loop());
+                        halt.set();
                     }
-                    (0..k % 2_000).for_each(|_| core::hint::spin_loop());
-                    stop.set();
                 });
+                let mut tell = Some(tell);
                 loop {
                     let late = stop.is_set();
                     let mut budget = Budget::unlimited();
                     let said = walk(&mut budget, &stop);
                     if said.is_err() {
-                        assert!(
-                            begun.load(std::sync::atomic::Ordering::Relaxed),
-                            "failed with no stop set"
-                        );
+                        assert!(tell.is_none(), "failed with no stop set");
                         break (said, budget.used());
                     }
                     assert!(!late, "a stop set before the walk was not heard");
-                    begun.store(true, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(tell) = tell.take() {
+                        tell.send(()).unwrap();
+                    }
                 }
             });
             matches!(said, Err(InsertError::Stopped)) && used > 0 && used < cost
