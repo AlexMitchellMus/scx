@@ -37,14 +37,14 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::{Memo, Proofs, Scratch, Weigh, bits_key};
 use scx_brep::{Brep, Edge, EdgeShape, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId};
-use scx_curve::CurveError;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_record::{Record, Sink, WriteError, Writer};
@@ -53,10 +53,11 @@ use scx_surface::{
     flat_corner_params, nurbs_health, partials_flat, pcurve_edge_gap, procedural_health,
 };
 
-use crate::cross::speeds;
+use crate::cross::{box_lower, boxed, speeds};
 use crate::error::CheckError;
 use crate::findings::Finding;
-use crate::gaps::reach_mm;
+use crate::gaps::{allowance, reach_mm};
+use crate::trims::{BLOCK, pay};
 
 /// A kept verdict.
 #[derive(Clone)]
@@ -383,7 +384,8 @@ fn side_slack(u: &Use<'_>, axis: ParamAxis, side: f64, ends: [f64; 2]) -> Option
 
 /// The first flat corner a NURBS sheet uses (#2995). The net's health names only
 /// the first one, which can be outside while a later one is on the face. The trim
-/// must prove a corner outside to discard it. A corner on the rim still counts.
+/// must prove a corner outside to discard it, and the rim must be proved to pass it by
+/// ([`rim_clears`]). A corner on the rim still counts.
 /// A solid's surface check and a procedural surface's base tests stay as they are.
 fn kept_corner(
     body: &Brep,
@@ -420,8 +422,10 @@ fn kept_corner(
         Err(_) => return Ok(Some(first)),
     }
     for uv in corners {
-        let side = face.contains_uv_by(uv, |work| crate::trims::pay(work, budget, stop))?;
-        if side != Some(UvSide::Outside) {
+        let side = face.contains_uv_by(uv, |work| pay(work, budget, stop))?;
+        let off = side == Some(UvSide::Outside)
+            && rim_clears(body, face, face.surface().point(uv), budget, stop)?;
+        if !off {
             return Ok(Some(Flaw::FlatCorner {
                 u_max: uv.x == net.knot_vector(u).ends().1,
                 v_max: uv.y == net.knot_vector(v).ends().1,
@@ -429,6 +433,55 @@ fn kept_corner(
         }
     }
     Ok(None)
+}
+
+/// The most halvings of an edge in [`rim_clears`]: past them its parameters no longer part.
+const HALVINGS: u32 = 48;
+
+/// Whether every edge of `face` is proved to pass `at` by more than its records leave open: the
+/// trim's distance from the edge and the edge's own, each at least the zone, and its ends by theirs.
+/// The pcurves alone don't tell: a face cut short of a flat corner by less than that ends in it as
+/// far as the body states, however clearly the corner lies outside them.
+fn rim_clears(
+    body: &Brep,
+    face: Face<'_>,
+    at: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CheckError> {
+    let zone = body.resolution().zone().mm();
+    for u in face.uses() {
+        let edge = u.edge();
+        let reach = allowance(u, zone) + reach_mm(edge.accuracy(), zone);
+        let near = |v| {
+            body.vertex(v)
+                .is_none_or(|x| x.point().distance(at) <= reach_mm(x.accuracy(), zone).max(reach))
+        };
+        if edge.ends().into_iter().any(near) {
+            return Ok(false);
+        }
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        let poles = match curve {
+            Curve::Nurbs(n) => n.knots().len(),
+            _ => 0,
+        };
+        let reading = 1 + (poles / BLOCK) as u64;
+        let mut open = vec![(interval.min(), interval.max(), HALVINGS)];
+        while let Some((a, b, left)) = open.pop() {
+            pay(reading, budget, stop)?;
+            if box_lower(at, &boxed(curve.enclose_over(a, b))) > reach {
+                continue;
+            }
+            let mid = f64::midpoint(a, b);
+            if left == 0 || !(a < mid && mid < b) || curve.point(mid).distance(at) <= reach {
+                return Ok(false);
+            }
+            open.extend([(a, mid, left - 1), (mid, b, left - 1)]);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether every flat corner of `face`'s surface is where a sharp edge fades out into the face

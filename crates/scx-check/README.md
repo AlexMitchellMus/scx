@@ -28,10 +28,11 @@ crate.
 
 The surface test finds natural corners where both partial derivatives exceed
 the section tolerance in length and are parallel within half a degree. For a
-NURBS sheet the body check reports the first such corner the trim does not
-prove outside. This includes a corner on the boundary, since the sheet still
-lacks a regular normal there. The exception for a sharp edge fading into a
-setback corner (PF5177) still applies.
+NURBS sheet the body check reports the first such corner that isn't proved
+outside the face: the trim shows it outside, and every edge passes it by more
+than its records leave open. This includes a corner on the boundary, since the
+sheet still lacks a regular normal there. The exception for a sharp edge fading
+into a setback corner (PF5177) still applies.
 
 Splitting a sheet can therefore give different findings on two faces that share
 the same surface. Only the surface test is cached. The check against each face's

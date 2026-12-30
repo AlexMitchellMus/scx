@@ -299,6 +299,56 @@ fn a_lofted_sheet_only_reports_the_flat_corner_on_the_piece_that_keeps_it() {
     }
 }
 
+/// The same net cut short of its flat corner by a box in its parameters. The sides run the same way
+/// there, so a cut of 0.001 along one of them still passes the corner by 0.00002 mm: as far as the
+/// body states it the face ends in the corner, though its trim runs clear of it.
+#[test]
+fn a_sheet_that_ends_within_the_resolution_of_a_flat_corner_reports_it() {
+    use scx_num::extent2d::Extent2d;
+    use scx_surface::Flaw;
+
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let mut cx = plain.cx(&doc);
+    let sheet = arc_sheet(FRAC_PI_2, &mut cx);
+    let surface = sheet.faces().next().unwrap().surface().clone();
+    let [corner] = scx_surface::flat_corner_params(&surface)[..] else {
+        panic!("one flat corner");
+    };
+    let Surface::Nurbs(net) = &surface else {
+        panic!("a net");
+    };
+    let (low, high) = (net.domain().min(), net.domain().max());
+    assert_eq!(corner, high);
+    for (short, kept) in [
+        ([0.0, 0.0], true),
+        ([0.0, 1e-9], true),
+        ([1e-7, 1e-7], true),
+        ([1e-4, 1e-4], true),
+        ([0.0, 1e-3], true),
+        ([3e-3, 0.0], false),
+        ([0.0, 1e-2], false),
+        ([1e-2, 1e-2], false),
+    ] {
+        let over =
+            Extent2d::from_bounds(low.x, low.y, high.x - short[0], high.y - short[1]).unwrap();
+        let cut = scx_make::face(&surface, &scx_make::Bound::Box(over), &mut cx).unwrap();
+        for scope in [Scope::Import, Scope::Full] {
+            let found = scx_check::check(&cut.body, &mut cx, scope).unwrap();
+            let flat = found.list.iter().any(|f| {
+                matches!(
+                    f,
+                    Finding::SurfaceFlaw {
+                        flaw: Flaw::FlatCorner { .. },
+                        ..
+                    }
+                )
+            });
+            assert_eq!(flat, kept, "{short:?} short, {scope:?}: {found:?}");
+        }
+    }
+}
+
 /// The pin's `a_loft_sheet_s_columns_share_their_seams`.
 #[test]
 fn a_sheet_s_columns_share_their_seams() {
