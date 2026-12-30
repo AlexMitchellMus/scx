@@ -751,6 +751,8 @@ undecided slanted_cylinder by_radius_3
 undecided slanted_cylinder by_radius_3_nurbs
 undecided slanted_cylinder by_radius_3_on_a_45_degree_cut
 undecided slanted_cylinder by_radius_3_on_a_45_degree_cut_nurbs
+undecided sphere_box slab_top_half
+undecided sphere_box slab_top_half_nurbs
 undecided sphere_box small_square_corner_nurbs
 undecided tapered_stadium fillet1_raised_3e_4_nurbs
 undecided three_cylinders all_linear_1_2
