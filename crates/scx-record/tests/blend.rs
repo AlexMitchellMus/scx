@@ -3513,3 +3513,59 @@ fn rounds_written_before_the_contact_normals_read_back_the_same() {
         "another body"
     );
 }
+
+/// Chamfers each on the one before, over a plane, as scx 0.1.0 wrote them (format 37), in both
+/// encodings: 32 surfaces read with the values they had, and 33, which 0.1.0 still wrote, are
+/// refused by name. That is the one published record the reader's depth turns away
+/// (`scx_record`'s docs).
+#[test]
+fn a_published_face_reads_32_surfaces_deep_and_33_are_refused() {
+    let magic = scx_record::Magic::new(*b"TEST").unwrap();
+    let from_bin = |bytes: &[u8]| {
+        let mut r = Reader::new(bytes);
+        assert_eq!(r.header(magic).unwrap(), 37);
+        let face = Surface::take(&mut r)?;
+        r.finish().map(|()| face)
+    };
+    let from_txt = |text: &str| {
+        let mut r = TextReader::new(text);
+        assert_eq!(r.header(magic).unwrap(), 37);
+        let face = Surface::take(&mut r)?;
+        r.finish().map(|()| face)
+    };
+    let o = Point3::ORIGIN;
+    let [flat, wall] = [Vec3::Z, Vec3::Y].map(|n| plane(o, n));
+    for face in [
+        from_bin(include_bytes!("data/face_v37_deep_32.bin")).unwrap(),
+        from_txt(include_str!("data/face_v37_deep_32.txt")).unwrap(),
+    ] {
+        let mut at = &face;
+        for deep in 1..32 {
+            let Surface::Procedural(p) = at else {
+                panic!("{deep}: {at:?}");
+            };
+            let Definition::Blend(b) = p.definition() else {
+                panic!("{deep}");
+            };
+            let b = b.base().blend();
+            assert_eq!(b.size(), &Size::Chords([mm(1.0), mm(1.0)]), "{deep}");
+            assert_eq!(b.section(), Section::Chord, "{deep}");
+            assert_eq!(
+                b.spine(),
+                &scx_surface::blend::Spine::from(x_line(o)),
+                "{deep}"
+            );
+            let [on, beside] = b.supports();
+            assert!(beside.surface() == &wall, "{deep}");
+            at = on.surface();
+        }
+        assert!(at == &flat, "{at:?}");
+    }
+    for e in [
+        from_bin(include_bytes!("data/face_v37_deep_33.bin")).unwrap_err(),
+        from_txt(include_str!("data/face_v37_deep_33.txt")).unwrap_err(),
+    ] {
+        assert_eq!(e.cause, ReadCause::TooDeep { limit: 32 });
+        assert_eq!(e.cause.name(), "too_deep");
+    }
+}
