@@ -3947,7 +3947,8 @@ mod tests {
                 start: corner(i),
                 end: corner((i + 1) % 40),
             });
-            let region = Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
+            let region =
+                scx_planar::Region::new(sides.collect(), vec![], doc.resolution()).unwrap();
             let span = scx_make::Span::new(Length::from_mm(0.), Length::from_mm(3.));
             let world = scx_num::frame::Frame::WORLD;
             let prism = scx_make::extrude(&region, &world, span, &mut cx).unwrap();

@@ -10843,3 +10843,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6589c047a1, its own test `a_ring_groove_grows_beside_a_wall_and_stays_refused_where_it_would_break_through`): `ReachUncertified`, since "no edge's bound sees" the crossing. A limit of its proof, not a rule: the same move of a ball pocket opens the wall there (#32412).
 - scx: opens the wall, the body the wider groove's cut gives.
 - Row: PF11925 (PR #2519). Evidence: scx-offset `tests/offset_ring_reach.rs`, `a_ring_groove_grows_beside_a_wall_and_opens_it_at_breakthrough`.
+
+### `touch-at-a-hole-s-seam-refused`
+
+**A side drafted until it touches a hole's rim builds or not by where the hole's seam lies; a wall exactly the resolution thick is refused at every seam.**
+
+- Input: a block 60 x 40 x 25 with a hole of radius 5 through its top, the side at x = 60 drafted in by 1 in 5 (to x = 55 at the top), the hole's rim `g` short of that. The hole's seam at the touch, 2e-6 to 5e-5 beside it, and 0.6131 rad, 90 and 180 degrees from it. The same scaled by 0.01 and 1000.
+- Truth: 57500 - 625 pi mm3 at scale 1. The walls touch at one point where the rim meets the edge. At `g` = 1e-5, exactly the resolution, a wall stands; at -1e-5 the draft opens the hole.
+- solidcore (pin 97225bb2a3, fixes on and off, run, 108 rows): right at `g` = 0 with the seam well away from the touch. With the seam at the touch or beside it, `WallsTouch` (`LoopsCross` at scale 1000), and `Unsound` at -1e-6 and -1e-5. At 1e-5 `WallsTouch` at every seam. At scale 1000 with the seam well away, `LoopsCross` from -1e-6 to -1e-4. SolidCraft's own drill puts the seam at 0.6131 rad, so its users do not see the first.
+- Siblings, run: the touch of a cone's rim, a boss's foot and a leaning hole's rim is refused at every seam tried.
+- scx (PF10293): one answer for every seam where the side is drafted: a touch within the resolution, a wall from 1e-5, a cut where the walls cut each other as deep as the resolution.
+- Evidence: crates/scx-offset/tests/walls_touch_hole.rs.

@@ -126,6 +126,7 @@ use scx_surface::{
     SurfaceError, intersect_curve,
 };
 
+use crate::crossing::AtTouch;
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::motion::TANGENT_ANGLE;
 use crate::motion::{AtPlate, Tilt, Tilted, closing_end, stop_named, tilted};
@@ -889,17 +890,9 @@ fn draft_open(
     // A face whose loops now cross is rebuilt from the stretches that bound it, the pin's
     // `resolve_crossing_loops` on its offset faces (`crossing` module docs), before the
     // checks read the body.
-    let crossed: Vec<FaceId> = touched
-        .iter()
-        .copied()
-        .filter(|&f| crate::crossing::loops_cross(&replaced.body, f))
-        .collect();
-    let (replaced, caps) = match crate::crossing::resolve_crossing_loops(
-        &replaced.body,
-        &touched,
-        &BTreeSet::new(),
-        cx,
-    )? {
+    let (rebuilt, crossed) =
+        crate::crossing::resolved(&replaced.body, &touched, &BTreeSet::new(), cx)?;
+    let (replaced, caps) = match rebuilt {
         Some(r) => {
             // The faces rebuilt: their surfaces cap the band the drafted faces sweep.
             let caps: Vec<Surface> = crossed
@@ -1831,25 +1824,16 @@ pub fn missed_wall(
     Ok(None)
 }
 
-/// The break-through check on the replaced body `new` (module docs): the work done. `met` is a
-/// face the drafted ones meet in a point no vertex of it stands at: a closed hole's cap.
-fn break_through(
-    old: &Brep,
-    new: &Brep,
-    moves: &[(FaceId, Move)],
-    angle: f64,
-    (caps, met): (&[Surface], Option<FaceId>),
-    cx: &mut Cx<'_>,
-) -> Result<u64, LocalError> {
-    let res = new.resolution();
-    let mut budget = cx.budget();
-    let mut work = Work {
-        body: new,
+/// What the break-through check reads the sections of `body` with.
+fn reading<'a, 'b>(body: &'a Brep, budget: &'b mut Budget, stop: &'b Stop) -> Work<'a, 'b> {
+    let res = body.resolution();
+    Work {
+        body,
         new: BTreeMap::new(),
         res,
         tol: res.xsect().mm(),
-        budget: &mut budget,
-        stop: cx.stop,
+        budget,
+        stop,
         calls: 0,
         balls: BTreeMap::new(),
         largest: None,
@@ -1883,7 +1867,37 @@ fn break_through(
         stage: crate::replace::Stage::Final,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
-    };
+    }
+}
+
+/// Whether the two faces `walls` of `body` meet anywhere but at the touch `at`.
+pub(crate) fn walls_meet(
+    body: &Brep,
+    walls: [FaceId; 2],
+    at: &AtTouch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, LocalError> {
+    sections_meet(
+        &mut reading(body, budget, stop),
+        walls[0],
+        walls[1],
+        Some(at),
+    )
+}
+
+/// The break-through check on the replaced body `new` (module docs): the work done. `met` is a
+/// face the drafted ones meet in a point no vertex of it stands at: a closed hole's cap.
+fn break_through(
+    old: &Brep,
+    new: &Brep,
+    moves: &[(FaceId, Move)],
+    angle: f64,
+    (caps, met): (&[Surface], Option<FaceId>),
+    cx: &mut Cx<'_>,
+) -> Result<u64, LocalError> {
+    let mut budget = cx.budget();
+    let mut work = reading(new, &mut budget, cx.stop);
     let drafted: BTreeSet<FaceId> = moves.iter().map(|(f, _)| *f).collect();
     // Each face of the replaced body keeps the same vertices and grown
     // box throughout. Read each once, on first use, in the body's order.
@@ -1926,7 +1940,7 @@ fn break_through(
                 (Some(a), Some(b)) => a.intersect(b).is_some(),
                 _ => true,
             };
-            if (meet && sections_meet(&mut work, d, gid)?)
+            if (meet && sections_meet(&mut work, d, gid, None)?)
                 || in_band(&mut work, d, &old_surface, signs, (gid, verts), caps, seen)?
             {
                 // the refusal's point, read only once it is certain (no work on a draft that
@@ -2023,8 +2037,13 @@ fn on_face(work: &mut Work<'_, '_>, f: FaceId, p: Point3) -> Result<bool, LocalE
     ))
 }
 
-/// Whether the surfaces of `d` and `g` meet inside both faces.
-fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, LocalError> {
+/// Whether the surfaces of `d` and `g` meet inside both faces, away from their touch `at`.
+fn sections_meet(
+    work: &mut Work<'_, '_>,
+    d: FaceId,
+    g: FaceId,
+    at: Option<&AtTouch>,
+) -> Result<bool, LocalError> {
     let body = work.body;
     let (df, gf) = (
         body.face(d).ok_or(LocalRefusal::NoFace(d))?,
@@ -2081,36 +2100,63 @@ fn sections_meet(work: &mut Work<'_, '_>, d: FaceId, g: FaceId) -> Result<bool, 
         },
     };
     let on_both = |work: &mut Work<'_, '_>, p: Point3| -> Result<bool, LocalError> {
+        if at.is_some() {
+            pay_walk(work, d)?;
+            pay_walk(work, g)?;
+        }
         Ok(on_face(work, d, p)? && on_face(work, g, p)?)
     };
     for &p in &points {
-        if on_both(work, p)? {
+        if !at.is_some_and(|touch| touch.holds(p)) && on_both(work, p)? {
             return Ok(true);
         }
     }
     for piece in &curves {
         let mut cuts = Vec::new();
         for (f, pair) in [(d, g), (g, d)] {
+            if at.is_some() {
+                pay_walk(work, f)?;
+            }
             cuts.extend(edge_cuts(work, (d, g), f, pair, piece)?);
         }
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
+        // Between two cuts the meet is all on a face or all off it, so one place of a part tells
+        // for the whole. At a touch a part is let off only where all of it is within the touch: a
+        // part that leaves it anywhere, or may, is asked for as any other.
         let (t0, t1) = (piece.span.min(), piece.span.max());
-        let mut at = t0;
-        let mut tests = Vec::with_capacity(2 * cuts.len() + 1);
-        for &t in cuts.iter().filter(|&&t| t > t0 && t < t1) {
-            tests.push(0.5 * (at + t));
-            tests.push(t);
-            at = t;
-        }
-        tests.push(0.5 * (at + t1));
-        for t in tests {
-            if on_both(work, piece.curve.point(t))? {
+        cuts.retain(|&t| t > t0 && t < t1);
+        let mut from = t0;
+        for to in cuts.into_iter().map(Some).chain([None]) {
+            let end = to.unwrap_or(t1);
+            let within = match at {
+                Some(touch) => {
+                    touch.holds_all(&piece.curve, (from, end), work.budget, work.stop)?
+                }
+                None => false,
+            };
+            if !within && on_both(work, piece.curve.point(0.5 * (from + end)))? {
                 return Ok(true);
             }
+            if let Some(t) = to {
+                let within = match at {
+                    Some(touch) => touch.holds_all(&piece.curve, (t, t), work.budget, work.stop)?,
+                    None => false,
+                };
+                if !within && on_both(work, piece.curve.point(t))? {
+                    return Ok(true);
+                }
+            }
+            from = end;
         }
     }
     Ok(false)
+}
+
+/// Pays for one walk over the uses of face `f`.
+fn pay_walk(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
+    let face = work.body.face(f).ok_or(LocalRefusal::NoFace(f))?;
+    crate::crossing::pay_uses(face, work.budget, work.stop)
 }
 
 /// The parameters over `piece`'s span where it (on face `f`'s surface and `pair`'s) crosses

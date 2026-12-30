@@ -16,7 +16,7 @@ use scx_num::vector3d::Vec3;
 use scx_planar::{PlanarError, Segment, bounds_region};
 
 use crate::error::LocalError;
-use crate::loops::plane_frame;
+use crate::loops::{loops_bound_until, plane_frame};
 use crate::runs_on::Meter;
 
 /// How many slots of the vertex table are read between two looks at the stop.
@@ -71,7 +71,8 @@ impl<'b> LeastGap<'b> {
     /// ([`bounds_region`]). Where one corner is near another loop's side, the least gap that stays is
     /// the resolution less the rounding of the body's places along it ([`least_apart_along`]), and the
     /// resolution itself where that is not told. The body's vertices are read for the first such corner of
-    /// any of its faces, a unit a slot, and not again. The region's own steps are paid as it counts them.
+    /// any of its faces, a unit a slot, and not again. Loops found to touch are read once more by the error of
+    /// each separation alone ([`loops_bound_until`]). The steps of both are paid as they are counted.
     ///
     /// # Errors
     ///
@@ -91,6 +92,7 @@ impl<'b> LeastGap<'b> {
             let units = usize::try_from(units).unwrap_or(usize::MAX);
             meter.borrow_mut().spend(units).map_err(Unread::Halted)
         };
+        let again: Vec<Vec<Segment>> = core::iter::once(&outer).chain(&holes).cloned().collect();
         let read = bounds_region(outer, holes, res, pay, |n: Vec2| {
             asked = true;
             let Some(frame) = frame else {
@@ -104,6 +106,17 @@ impl<'b> LeastGap<'b> {
             Ok(()) => {
                 self.kept += u64::from(asked);
                 Ok(Ok(()))
+            }
+            // Any other two segments exactly the resolution apart hold by the error of their own places.
+            Err(Unread::Loops(e @ PlanarError::Touching { .. })) => {
+                let Some(frame) = frame else {
+                    return Ok(Err(e));
+                };
+                let mut meter = meter.borrow_mut();
+                let pay = |units: u64| meter.spend(usize::try_from(units).unwrap_or(usize::MAX));
+                let read = loops_bound_until(again, frame, res, pay)?;
+                self.kept += u64::from(read.is_ok());
+                Ok(read)
             }
             Err(Unread::Loops(e)) => Ok(Err(e)),
             Err(Unread::Halted(e)) => Err(e),

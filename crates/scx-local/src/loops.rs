@@ -20,11 +20,13 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{InnerLine, MAX_BEZIER_DEGREE, STRAIGHT_ULPS, Segment};
+use scx_planar::{InnerLine, PlanarError, Segment};
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
 /// Asked before each step of a reading, with the step's units: the caller's budget and stop.
@@ -1002,6 +1004,7 @@ impl Lobes {
         let mut ends: BTreeMap<VertexId, Vec<[Point2; 2]>> = BTreeMap::new();
         let mut out = Vec::new();
         for lobe in &self.lobes {
+            let lobe = whole_arcs(lobe);
             let n = lobe.len();
             let mut segs = Vec::new();
             for (i, &(seg, at)) in lobe.iter().enumerate() {
@@ -1033,6 +1036,130 @@ impl Lobes {
         };
         let apart = ends.values().map(nearest).fold(0.0, f64::max);
         Some((out, apart))
+    }
+}
+
+/// `lobe` with the arcs of one circle or one ellipse that run on through a vertex no other
+/// corner shares read as one: a hole's seam just beside the shared vertex leaves a piece shorter
+/// than the cut. An ellipse once round, which one segment does not hold, is two halves.
+fn whole_arcs(lobe: &[(Segment, Option<VertexId>)]) -> Vec<(Segment, Option<VertexId>)> {
+    let mut out: Vec<(Segment, Option<VertexId>)> = Vec::with_capacity(lobe.len());
+    let first = lobe.iter().position(|l| l.1.is_some()).unwrap_or(0);
+    let (before, from) = lobe.split_at(first);
+    for &(seg, at) in from.iter().chain(before) {
+        if at.is_none()
+            && let Some((last, _)) = out.last_mut()
+            && let Some(one) = run_on(last, &seg)
+        {
+            *last = one;
+        } else {
+            out.push((seg, at));
+        }
+    }
+    let halves = |(seg, at): (Segment, Option<VertexId>)| match seg {
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start,
+            end,
+            sense,
+        } if start == end => {
+            let far = centre + (centre - start);
+            let half = |a, b| Segment::ellipse(centre, major, ratio, [a, b], sense);
+            vec![(half(start, far), at), (half(far, end), None)]
+        }
+        _ => vec![(seg, at)],
+    };
+    out.into_iter().flat_map(halves).collect()
+}
+
+/// `a` and `b` as one segment, where they are arcs of one circle or one ellipse run the same way.
+fn run_on(a: &Segment, b: &Segment) -> Option<Segment> {
+    match (*a, *b) {
+        (
+            Segment::Arc {
+                centre,
+                start,
+                sense,
+                ..
+            },
+            Segment::Arc {
+                centre: c,
+                end,
+                sense: s,
+                ..
+            },
+        ) if c == centre && s == sense => Some(Segment::arc(centre, start, end, sense)),
+        (
+            Segment::Ellipse {
+                centre,
+                major,
+                ratio,
+                start,
+                sense,
+                ..
+            },
+            Segment::Ellipse {
+                centre: c,
+                major: m,
+                ratio: r,
+                end,
+                sense: s,
+                ..
+            },
+        ) if c == centre && m == major && r.to_bits() == ratio.to_bits() && s == sense => {
+            Some(Segment::ellipse(centre, major, ratio, [start, end], sense))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `loops`, the outer first, bound a region of the plane of `fr`, whose coordinates they
+/// are in: a verdict only. What is exactly the resolution stays: a wall that thick is one. Every
+/// comparison is at `res`, and two segments exactly that far apart hold by the error of their own
+/// separation ([`scx_planar::loops_hold`], [`place_error`]).
+///
+/// # Errors
+///
+/// As [`Region::new`](scx_planar::Region::new).
+pub fn loops_bound(
+    loops: Vec<Vec<Segment>>,
+    fr: &Frame,
+    res: Resolution,
+) -> Result<(), PlanarError> {
+    let free = |_| Ok::<(), core::convert::Infallible>(());
+    match loops_bound_until(loops, fr, res, free) {
+        Ok(verdict) => verdict,
+        Err(never) => match never {},
+    }
+}
+
+/// [`loops_bound`], given up where `go_on` fails: it is asked before each step, with its work.
+pub(crate) fn loops_bound_until<E>(
+    loops: Vec<Vec<Segment>>,
+    fr: &Frame,
+    res: Resolution,
+    go_on: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Result<(), PlanarError>, E> {
+    scx_planar::loops_hold(loops, res, place_error(fr), go_on)
+}
+
+/// How far a place in the coordinates of `fr` may stand off along a direction there by rounding.
+///
+/// A place is stored in space to half an ulp of each coordinate, and its plane coordinates are
+/// sums of three products of the difference from the frame's origin, each step rounded once more:
+/// under four `EPSILON` of what each space coordinate is summed from. Only the coordinates the
+/// direction runs along count, by how much it runs along them.
+pub(crate) fn place_error(fr: &Frame) -> impl Fn(Point2, Vec2) -> f64 {
+    let (o, x, y) = (fr.origin(), fr.x().as_vec(), fr.y().as_vec());
+    move |p, n| {
+        let across = x * n.x + y * n.y;
+        let size = |o: f64, x: f64, y: f64| o.abs() + (x * p.x).abs() + (y * p.y).abs();
+        4.0 * f64::EPSILON
+            * (across.x.abs() * size(o.x, x.x, y.x)
+                + across.y.abs() * size(o.y, x.y, y.y)
+                + across.z.abs() * size(o.z, x.z, y.z))
     }
 }
 
@@ -1605,7 +1732,7 @@ fn hulls_apart(a: &[Point2], b: &[Point2], pad: f64) -> bool {
 /// A box `[x_lo, x_hi, y_lo, y_hi]` holding segment `seg`, grown by `pad`: a line's ends,
 /// an arc's [`hull`] (its whole circle if it has none), a circle's circle, an ellipse's
 /// circle on its longer semi-axis, a cubic's control points.
-fn seg_box(seg: &Segment, pad: f64) -> [f64; 4] {
+pub(crate) fn seg_box(seg: &Segment, pad: f64) -> [f64; 4] {
     let round = |c: Point2, r: f64| [c.x - r, c.x + r, c.y - r, c.y + r];
     let pts = |p: &[Point2]| {
         p.iter().fold(
