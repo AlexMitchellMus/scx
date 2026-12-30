@@ -1440,6 +1440,15 @@ fn net_strip(
 /// How many items of a walk are looked at between two looks at the stop.
 const BLOCK: usize = 64;
 
+/// The price of looking at the item `i` of a walk: a unit of work, and a look at the stop once a block.
+fn pay(i: usize, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+    if i.is_multiple_of(BLOCK) {
+        stop.check()?;
+    }
+    budget.charge(1)?;
+    Ok(())
+}
+
 /// Whether `found` holds for one of `items`, looked at in order up to the first: a unit of work each, paid
 /// before the look, and the stop looked at in blocks.
 fn looked<T>(
@@ -1449,10 +1458,7 @@ fn looked<T>(
     mut found: impl FnMut(T) -> bool,
 ) -> Result<bool, BooleanError> {
     for (i, x) in items.into_iter().enumerate() {
-        if i.is_multiple_of(BLOCK) {
-            stop.check()?;
-        }
-        budget.charge(1)?;
+        pay(i, budget, stop)?;
         if found(x) {
             return Ok(true);
         }
@@ -1490,17 +1496,27 @@ fn seam_line(
 }
 
 /// The copy of `x` nearest `to` in a direction that repeats, `x` itself in any other. `None` half a period
-/// off, to rounding: both copies are as near there, and which one is taken would hang on the use of the
-/// seam that is listed first.
+/// off, to rounding: both copies are as near there.
+///
+/// The two uses of a seam lie a period apart, and either may be the one listed first. So the copy is
+/// chosen for the place of `to` in the period from the domain's base, one value for both, and then moved to
+/// `to`'s own copy: both uses decline together, or give copies a period apart.
 fn nearest_copy(d: ParamDomain, x: f64, to: f64) -> Option<f64> {
     /// How near half a turn is a tie, in turns.
     const TIE: f64 = 1e-9;
-    let ParamDomain::Periodic { period, .. } = d else {
+    let ParamDomain::Periodic { period, base, .. } = d else {
         return Some(x);
     };
-    let turns = (x - to) / period;
+    // `to` in turns from the base: its copy, and its place there, the base's own where it is at either end
+    let round = (to - base) / period;
+    let (copy, place) = if (round - round.round()).abs() < TIE {
+        (round.round(), 0.0)
+    } else {
+        (round.floor(), round - round.floor())
+    };
+    let turns = (x - base) / period - place;
     let whole = turns.round();
-    ((turns - whole).abs() < 0.5 - TIE).then_some(x - period * whole)
+    ((turns - whole).abs() < 0.5 - TIE).then_some(x - period * (whole - copy))
 }
 
 /// Whether the rim of the stretch `run` lies on the same face past the stretch's end `end` too: the stretch is then a
@@ -1751,10 +1767,9 @@ fn covered_paid(
         let body = ops.of(side);
         let ends = |e: EdgeId, v| body.edge(e).is_some_and(|ed| ed.ends().contains(&v));
         for m in mine {
-            stop.check()?;
             let mut held = false;
-            for t in theirs {
-                budget.charge(1)?;
+            for (i, t) in theirs.iter().enumerate() {
+                pay(i, budget, stop)?;
                 held = match (*m, *t) {
                     (On::Vertex(v), On::Vertex(w)) => v == w,
                     (On::Edge { edge: e, .. }, On::Edge { edge: g, .. }) => e == g,
@@ -2289,6 +2304,75 @@ mod tests {
         }
         for x in [0.5, 0.5_f64.next_up(), 0.5_f64.next_down()] {
             assert_eq!([0.0, 1.0].map(|to| nearest_copy(d, x, to)), [None, None]);
+        }
+    }
+
+    /// Both uses of the seam are answered alike at the edge of the tie too, on both of its sides and
+    /// to the last bit, with a period and a base that round.
+    #[test]
+    fn a_foot_at_the_edge_of_the_tie_is_answered_alike_from_either_use() {
+        for (period, base) in [(1.0, 0.0), (0.7, 0.1), (core::f64::consts::TAU, -3.0)] {
+            let d = ParamDomain::periodic(period, base).unwrap();
+            // `true` for the edges, where a step may fall either way
+            for (turn, near, edge) in [
+                (0.499_999_998, Some(0.0), false),
+                (0.499_999_999, Some(0.0), true),
+                (0.499_999_999_5, None, false),
+                (0.500_000_000_5, None, false),
+                (0.500_000_001, Some(1.0), true),
+                (0.500_000_002, Some(1.0), false),
+            ] {
+                let mut x: f64 = base + turn * period;
+                for _ in 0..40 {
+                    x = x.next_down();
+                }
+                for _ in 0..80 {
+                    let [a, b] = [base, base + period].map(|to| nearest_copy(d, x, to));
+                    assert_eq!(a.is_some(), b.is_some(), "{period} {x:e}");
+                    if !edge {
+                        assert_eq!(a.is_some(), near.is_some(), "{period} {x:e}");
+                    }
+                    if let (Some(a), Some(b), Some(near)) = (a, b, near) {
+                        assert!((a - (x - near * period)).abs() < 1e-14, "{period} {x:e}");
+                        assert!((b - a - period).abs() < 1e-14, "{period} {x:e}");
+                    }
+                    x = x.next_up();
+                }
+            }
+        }
+    }
+
+    /// The stop is looked at in blocks along a long list of plain comparisons too, each one paid for.
+    #[test]
+    fn a_long_list_at_a_point_is_paid_for_and_stopped_in_blocks() {
+        let point = |on: Vec<On>| Point {
+            at: Point3::ORIGIN,
+            anchor: None,
+            gap: 0.0,
+            on: [on, Vec::new()],
+            tangent: false,
+            banded: false,
+            crossed: 0.0,
+            inside: Vec::new(),
+        };
+        let body = holed();
+        let ops = Operands { a: &body, b: &body };
+        let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+        let (last, rest) = ids.split_last().unwrap();
+        assert!(rest.len() > 2 * BLOCK);
+        let on = |e: &EdgeId| On::Edge { edge: *e, t: 0.0 };
+        let from = point(vec![on(last)]);
+        for (list, want) in [(&ids[..], true), (rest, false)] {
+            let into = point(list.iter().map(on).collect());
+            let ask = |b: &mut Budget, s: &Stop| covered_paid(ops, &from, &into, b, s);
+            assert_eq!(costs(ask, &want), list.len() as u64);
+        }
+        let stop = Stop::new();
+        stop.set();
+        for i in 0..=2 * BLOCK {
+            let mut budget = Budget::unlimited();
+            let out = pay(i, &mut budget, &stop);
+            assert_eq!(out.is_err(), i.is_multiple_of(BLOCK), "{i}");
         }
     }
 

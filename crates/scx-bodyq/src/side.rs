@@ -249,20 +249,12 @@ impl<'a> Sheet<'a> {
 
 /// Whether a knot line of `net` across `axis` lies strictly between `lo` and `hi`, or none can be told
 /// ([`Surface::piece_breaks`] lists them).
-// perf: a binary search on the net's own copy; past it, on another copy of a closed net, a walk to the first
-// line.
+// perf: a binary search of the knots, on whichever copy of a closed net the way lies.
 fn breaks_between(net: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> bool {
     if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
         return true;
     }
-    let own = net.knot_vector(axis).ends();
-    if net.period(axis).is_none() || (own.0 <= lo && hi <= own.1) {
-        let knots = net.knots(axis);
-        let next = knots.get(knots.partition_point(|&k| k <= lo));
-        return next.is_some_and(|&k| k < hi);
-    }
-    net.knot_lines(axis, lo, hi)
-        .is_none_or(|mut lines| lines.next().is_some())
+    net.knot_line_between(axis, lo, hi).unwrap_or(true)
 }
 
 /// A surface's normal and second fundamental form at a point.
