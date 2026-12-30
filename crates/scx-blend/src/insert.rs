@@ -7875,7 +7875,23 @@ fn blend_unstepped(
     // one balance for this read and what is blended after it, as for the reads below
     let mut left = cx.budget();
     let mut earlier = earlier;
-    let bands = bands_before(body, asks, opts, &mut left, Fits::Own, cx);
+    // a hole's rim and the straight edge beside it, their bands crossing, go to the crease trim
+    // together, whichever was picked first (issue 3356): read before the band check, which refuses
+    // two such chamfers
+    // perf: issue 3356: on two asked edges, a circle and a line on one flat with their bands crossing,
+    // one paid read of the edges of the three faces
+    if clean.is_none() && opts.taken_whole == TakenWhole::Carry {
+        let beside = crate::rim_beside_edge::read(body, asks, &mut left, cx);
+        if beside.is_err() {
+            cx.scratch.note_charged(left.used());
+        }
+        earlier.beside = beside?;
+    }
+    let bands = if earlier.beside.is_some() {
+        Ok(Before::Clear)
+    } else {
+        bands_before(body, asks, opts, &mut left, Fits::Own, cx)
+    };
     match bands_noted(bands, left.used(), cx)? {
         Before::Clear => {}
         Before::Rims(pair) => earlier.rims = Some(pair),
@@ -11119,6 +11135,7 @@ fn blend_meeting(
         stops,
         cut,
         rims: None,
+        beside: None,
     };
     blend_turned(body, asks, opts, earlier, cx)
 }
@@ -16456,6 +16473,59 @@ pub(crate) fn plan_owes(plan: &Plan, cx: &mut Cx<'_>) {
     }
 }
 
+/// The part less the regions of a hole's rim and of the straight edge beside it, their bands crossing
+/// (issue 3356, [`crate::rim_beside_edge`]).
+///
+/// # Errors
+///
+/// A stop, a spent budget or a fault as it is; [`InsertError::BandsCross`] where the trim refuses, the
+/// rim named first whichever was picked first.
+fn rim_beside_edge(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    pair: &crate::rim_beside_edge::RimBesideEdge,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let of = |e: EdgeId| {
+        let mut chains = plan.chains().iter();
+        chains.position(|c| {
+            let mut links = c.chain().links().iter();
+            links.any(|l| l.pieces().iter().any(|x| x == e))
+        })
+    };
+    let (Some(chain), Some(other)) = (of(pair.rim), of(pair.edge)) else {
+        return Err(InsertError::Full);
+    };
+    let overflow = Overflow::Crosses {
+        chain,
+        other,
+        face: pair.face,
+        at: pair.at,
+    };
+    let mark = cx.scratch.owed_mark();
+    let made = crate::crease::crease(body, plan, asks, overflow, budget, cx).and_then(|made| {
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        Ok(made)
+    });
+    match made {
+        Ok((mut out, changes, made, corners)) => {
+            let _ = record_owed(&mut out, cx.scratch, mark);
+            let report = reported(&out, budget.used());
+            Ok(Blended::new(Done::new(out, changes, report), made, corners))
+        }
+        Err(e) if !of_the_ask(&e) => Err(e),
+        Err(_) => Err(InsertError::BandsCross {
+            edges: [pair.rim, pair.edge],
+            face: pair.face,
+            at: pair.at,
+            past_ends: Vec::new(),
+            near_ends: Vec::new(),
+        }),
+    }
+}
+
 /// [`blend_once`] on `budget`; `in_scratch` is what of it a step has noted in the scratch
 /// itself (row `PF7084`), not to be noted again; `angle` is set where the chamfer asked keeps a
 /// typed angle past a face's far edge ([`crate::outline::angle_past`]).
@@ -16491,6 +16561,9 @@ fn blend_metered(
     // asked is built at other sizes, named on its edge (row PF4823)
     for w in plan.straight() {
         cx.scratch.note_warning(w);
+    }
+    if let Some(pair) = plan.beside().filter(|p| p.asked(asks)) {
+        return rim_beside_edge(body, &plan, asks, pair, budget, cx);
     }
     // the round of a ball in a groove meeting the round of the groove's own rim (row PF6364):
     // the junction first, the rim's round rolling on it, decided from the plan
@@ -17150,6 +17223,7 @@ pub(crate) fn after_lead(
                     stops: opts.ends.stops(),
                     cut,
                     rims: None,
+                    beside: None,
                 };
                 match onward {
                     Onward::Together => blend_after(at, &second, &opts, earlier, cx),
