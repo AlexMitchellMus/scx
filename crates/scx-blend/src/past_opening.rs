@@ -3108,6 +3108,27 @@ fn straight_across(body: &Brep, e: EdgeId) -> bool {
     })
 }
 
+/// Pays for reading the border of `face`, one unit, one for each loop and one for each of its uses, each
+/// loop's by its length before it is walked; and how many that is.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn border_paid(
+    face: scx_brep::Face<'_>,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<u64, InsertError> {
+    m.pay(1, cx)?;
+    let mut all = 1;
+    for l in face.loops() {
+        let long = 1 + l.len() as u64;
+        m.pay(long, cx)?;
+        all += long;
+    }
+    Ok(all)
+}
+
 /// The faces of the blends `made` on `filled`, and of their `corners`. A convex edge's blend only takes
 /// material away, and so does a corner where every edge is convex; an edge that is not read may add
 /// some.
@@ -3124,7 +3145,7 @@ fn new_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<NewFace>, InsertError> {
     let mut read: BTreeMap<EdgeId, bool> = BTreeMap::new();
-    let mut convex = |e: EdgeId| -> Result<bool, InsertError> {
+    let mut convex = |e: EdgeId, m: &mut Meter, cx: &mut Cx<'_>| -> Result<bool, InsertError> {
         if let Some(&c) = read.get(&e) {
             return Ok(c);
         }
@@ -3139,7 +3160,7 @@ fn new_faces(
         read.insert(e, c);
         Ok(c)
     };
-    let mut faces = Vec::new();
+    let mut faces = Vec::with_capacity(made.len());
     let mut push = |edge, adds, f, on: Option<Extent3d>| {
         let face = out.face(f).and_then(scx_brep::Face::bounding_box);
         let bounds = face.zip(on).and_then(|(f, on)| {
@@ -3150,23 +3171,31 @@ fn new_faces(
         });
         faces.push(NewFace { edge, adds, bounds });
     };
+    // a face's box reads its border
+    let border = |f: FaceId, m: &mut Meter, cx: &mut Cx<'_>| match out.face(f) {
+        Some(f) => border_paid(f, m, cx).map(|_| ()),
+        None => Ok(()),
+    };
     for f in made {
+        border(f.face, m, cx)?;
         let on = filled
             .edge(f.edge)
             .filter(|e| straight_across(filled, e.id()))
             .and_then(scx_brep::Edge::bounding_box);
-        push(Some(f.edge), !convex(f.edge)?, f.face, on);
+        push(Some(f.edge), !convex(f.edge, m, cx)?, f.face, on);
     }
     for c in corners {
         let (mut adds, mut on) = (true, None);
         if let Some(v) = filled.vertex(c.vertex()) {
             (adds, on) = (false, v.bounding_box());
             for e in v.edges() {
-                adds |= !convex(e.id())?;
+                m.pay(1, cx)?;
+                adds |= !convex(e.id(), m, cx)?;
                 on = on.filter(|_| straight_across(filled, e.id()));
             }
         }
         for &f in &c.faces {
+            border(f, m, cx)?;
             push(None, adds, f, on);
         }
     }
@@ -3210,6 +3239,9 @@ fn alone(body: &Brep, faces: &[NewFace], tool: &Brep) -> bool {
 /// No cut at all where nothing of the filling is left, a convex edge's blend having taken it. `None`
 /// where a step gives nothing, or it is not told whose a piece is: the refusal stands.
 ///
+/// perf: PF12216: for each piece of what the cut would take, all of that body's faces, borders, edges and
+/// vertices.
+///
 /// perf: PF8894: one Boolean per opening, asked only where another blend may add material near the cut
 /// ([`alone`]); where the cut would take one, one more per fill and piece, and one to leave each such
 /// piece out.
@@ -3236,8 +3268,15 @@ fn short_of_others(
     if pieces.len() == 1 && inside(&taken, plan.beyond, m, cx)? == Some(true) {
         return Ok(Some(vec![tool]));
     }
+    // taking one piece out goes over all of the body: each time that is paid first, and the stop looked at
+    let mut whole = 0;
+    for f in taken.faces() {
+        whole += border_paid(f, m, cx)?;
+    }
+    whole += (taken.edges().count() + taken.vertices().count()) as u64;
     let (mut cuts, mut others, mut any) = (Vec::new(), Vec::new(), false);
     for r in pieces {
+        m.pay(whole, cx)?;
         let Ok((piece, _)) = taken.part(&[r], cx.doc) else {
             return Ok(None);
         };
@@ -3997,6 +4036,8 @@ fn built(
     // no longer hangs together with the filling
     let mut own_tools = Vec::with_capacity(tools.len());
     for (i, tool) in tools.into_iter().enumerate() {
+        // each opening against every new face
+        m.pay(faces.len() as u64, cx)?;
         if alone(&filled, &faces, &tool) {
             own_tools.push(tool);
             continue;
@@ -5010,6 +5051,101 @@ pub(crate) mod tests {
             }
             assert!(refused > 0);
         });
+    }
+
+    /// A cut that would take many pieces: taking each out goes over the whole of them, which is paid for
+    /// first. The work that is granted is enough, one unit less is not, and a stop between two pieces is
+    /// heard before the next one is taken out.
+    #[test]
+    fn taking_the_pieces_of_a_cut_apart_is_paid_for() {
+        let block = |at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+            let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            let f = Frame::new(Point3::new(at[0], at[1], at[2]), z, x).unwrap();
+            scx_make::block(&f, size.map(Length::from_mm), cx)
+                .unwrap()
+                .body
+        };
+        for n in [4_u32, 16] {
+            let (doc, stop) = (Document::default(), Stop::new());
+            let settings = Settings::new();
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            // a row of posts, the first one the opening's own
+            let first = block([0.0; 3], [2.0; 3], &mut cx);
+            let mut out = first.clone();
+            for i in 1..n {
+                let post = block([4.0 * f64::from(i), 0.0, 0.0], [2.0; 3], &mut cx);
+                out = boolean(&out, &post, BooleanOp::Union, &mut cx)
+                    .unwrap()
+                    .body;
+            }
+            let tool = block([-1.0; 3], [4.0 * f64::from(n) + 2.0, 4.0, 4.0], &mut cx);
+            let side = |a: [f64; 2], b: [f64; 2]| {
+                Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+            };
+            let c = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+            let ring = (0..4).map(|i| side(c[i], c[(i + 1) % 4])).collect();
+            let behind = || Support::Behind {
+                origin: Point3::ORIGIN,
+                x: Vec3::new(1.0, 0.0, 0.0),
+                y: Vec3::new(0.0, 1.0, 0.0),
+                half: 1.0,
+                from: 0.0,
+                to: 1.0,
+            };
+            let plans = [PastOpening {
+                frame: Frame::WORLD,
+                profile: Region::new(ring, Vec::new(), doc.resolution()).unwrap(),
+                levels: [0.0, 1.0],
+                stands: Vec::new(),
+                supports: [behind(), behind()],
+                lids: Vec::new(),
+                beyond: Point3::new(1.0, 1.0, 1.0),
+                tolerance: 1e-6,
+                walls: vec![first.faces().next().unwrap().id()],
+                both: false,
+                caps: Vec::new(),
+                rest: Vec::new(),
+                gives: Vec::new(),
+            }];
+            let fills = [vec![first]];
+            let judged = |grant: u64, stop: &Stop| {
+                let settings = Settings::new().with_budget(grant);
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                let mut m = Meter::new(&cx, 0, false, None).unwrap();
+                let cuts =
+                    short_of_others(&out, tool.clone(), &fills, (&plans, 0), &mut m, &mut cx);
+                (cuts, m.used())
+            };
+            let mut free = (Ok(None), 0);
+            let paid = steps(&stop, "pay", || free = judged(u64::MAX, &stop));
+            let (cuts, work) = free;
+            assert_eq!(cuts.unwrap().unwrap().len(), 1);
+            // a post has 6 faces of one loop and 4 uses, 12 edges and 8 vertices: all of them for each
+            let whole = u64::from(n) * (6 * 6 + 12 + 8);
+            assert!(work > u64::from(n) * whole, "{n} posts: {work}");
+            assert!(judged(work, &stop).0.is_ok(), "{n} posts: {work}");
+            for less in [1, work / 4, work / 2, work - 10] {
+                let (cuts, _) = judged(work - less, &stop);
+                assert!(
+                    matches!(cuts, Err(ref e) if stops(e.kind())),
+                    "{n} posts, {less} less"
+                );
+            }
+            // the last payments are the extractions, one a piece: stopped at each in turn
+            let mut before = 0;
+            for i in paid - n as usize..paid {
+                let stop = Stop::new();
+                let fails = fail_after(&stop, ("pay", i));
+                let (cuts, used) = judged(u64::MAX, &stop);
+                assert!(!fails.waits(), "payment {i} of {paid}");
+                assert!(matches!(cuts, Err(InsertError::Stopped)), "{cuts:?}");
+                assert!(before == 0 || used >= before + whole, "payment {i}: {used}");
+                assert!(used < work);
+                before = used;
+            }
+        }
     }
 
     /// Which walls are straight in a section square to the edge: flat ones, and a cylinder round its
