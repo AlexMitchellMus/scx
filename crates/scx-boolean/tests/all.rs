@@ -125,6 +125,7 @@ mod merge_reach;
 mod mouth_at_walls_end;
 mod narrow_kerf;
 mod near_axes;
+mod near_knots;
 mod near_records;
 mod near_touch_tilt;
 mod net_cubes_near_miss;
