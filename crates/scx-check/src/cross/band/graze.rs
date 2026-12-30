@@ -268,7 +268,8 @@ fn middle(v: Vec3<Ivl>) -> Vec3 {
 
 /// The parameters inside the edge at which the faces are read as tangent (module doc).
 fn places(j: &Joint<'_>, sides: [Side<'_>; 2], pay: &mut Pay<'_>) -> Option<Vec<f64>> {
-    pay.take(u64::from(READINGS))?;
+    // one a reading, both ends among them
+    pay.take(u64::from(READINGS) + 1)?;
     let (t0, t1) = j.span;
     let at = |i: u32| t0 + (t1 - t0) * f64::from(i) / f64::from(READINGS);
     let read = |t: f64| sine(j, sides, t);
