@@ -400,6 +400,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`axis-lengths-leave-the-range`](#axis-lengths-leave-the-range): the length of a very long or very short axis of a transform is infinite or zero.
 - [`band-loses-an-entry`](#band-loses-an-entry): a banded system loses an entry outside its band and is solved as if it were not there.
 - [`infinite-pivot-solved-as-zero`](#infinite-pivot-solved-as-zero): a banded system with an infinite pivot gets the solution zero.
+- [`least-squares-leave-the-range`](#least-squares-leave-the-range): a small least squares system with very long or very short columns is refused, or solved with the wrong sign.
 - [`non-finite-input-answered`](#non-finite-input-answered): NaN and infinite inputs get an ordinary-looking answer.
 - [`integral-to-infinity-read-as-zero`](#integral-to-infinity-read-as-zero): an integral with one infinite end, or from minus to plus infinity, is 0, with no error.
 - [`nan-depends-on-argument-order`](#nan-depends-on-argument-order): whether a NaN survives a maximum, a minimum or a box depends on the order of the arguments.
@@ -3895,6 +3896,17 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - scx: `FitSingular`.
 - Evidence: `an_infinite_pivot_is_an_error_in_each_form` in scx-num.
 - Seen: pin 58b1877ee3, from its source.
+
+### `least-squares-leave-the-range`
+
+**A small least squares system with very long or very short columns is refused, or solved with the wrong sign.**
+
+- Input: one equation in one unknown, `2^-64 x = 2^-1013`, for one. No caller found makes such a system.
+- Truth: `2^-949`.
+- solidcore (`blend_setback.rs`, `least_squares`): `-2^-949`. The product of the reflection's vector with the right-hand side is below the range of the doubles and counts as 0. Where the squares of a column are below the range the columns are called dependent, and where they are above it the answer is not finite.
+- scx (`dense::least_squares`, `dense::triangular_factor`): no product is lost to the range, so the answer has the errors of a Householder QR and no others. They are small against the columns and the right-hand side, not against each unknown: where the columns are near to dependent, or an unknown is small beside the others, it can still be without a right digit. Version 0.3.0 and those before answered as solidcore does.
+- Evidence: `least_squares_holds_at_any_size`, `entries_far_apart_are_all_kept` and `a_small_projection_is_not_lost` in scx-num.
+- Seen: pin 6589c047a1, from its source.
 
 ### `non-finite-input-answered`
 
