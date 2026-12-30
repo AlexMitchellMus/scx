@@ -325,9 +325,12 @@ impl WriteOptions {
     /// is written and [`Omitted::Sweep`] says why, even under [`OnUnwritable::Refuse`].
     ///
     /// The profile is written with its points in space, so where its plane is turned against the
-    /// part's axes they are rounded. Then the boundary agrees where all of it has the same topology
-    /// and is no farther off than the last digits of the written numbers can move it, and never by
-    /// more than the document's resolution.
+    /// part's axes they are rounded. Then the boundary agrees where all of it has the same topology and
+    /// each of the points that fix its curves and surfaces (the ends of a line, the corners of the square
+    /// about a circle, the poles of a spline) is no farther off than the last digits of the written
+    /// numbers can move that point. Between them it is off by no more than the greatest of these, which
+    /// can be more than the digits of a point there are worth. Nowhere is it off by more than the
+    /// document's resolution.
     ///
     /// Use only with readers known to take swept faces.
     #[must_use]

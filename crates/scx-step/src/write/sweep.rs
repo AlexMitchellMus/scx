@@ -41,8 +41,9 @@ pub enum SweepCause {
     BoundaryNeeded,
     /// The profile or the proposed records could not be verified.
     Unverified,
-    /// Rebuilding the records gave a different body, for example after an edit: one that differs by more
-    /// than the last digits of the written numbers can account for, or by more than the resolution.
+    /// Rebuilding the records gave a different body, for example after an edit: one with a point that fixes
+    /// a curve or a surface farther off than the last digits of the written numbers can move it, or
+    /// farther than the resolution ([`WriteOptions::with_sweep`](super::WriteOptions::with_sweep)).
     Mismatch,
 }
 
