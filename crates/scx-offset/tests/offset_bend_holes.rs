@@ -615,8 +615,8 @@ fn ramp_over_the_hole(slope: f64, t: f64) -> Brep {
 /// and the hole named. A bridge from the sheet's side, over the hole or under it, is told by its
 /// faces, none of them beside the hole's mouths, and by its walls being a second piece; a ramp out of
 /// the top, on faces beside a mouth, by its walls alone; and the top of a low flange, which the
-/// bore breaks out of as the flange's inside moves back, by that face alone: the walls are one
-/// piece.
+/// bore breaks out of as the flange's inside moves out over the hole, by that face alone: the walls
+/// are one piece.
 #[test]
 fn a_second_wall_in_the_drills_way_refuses_the_move() {
     let drilled = cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 0.8));
@@ -668,8 +668,8 @@ fn a_second_wall_in_the_drills_way_refuses_the_move() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A bridge and a ramp a little out of the drill's reach, which ends 4.75 up: the hole is drilled in
-/// the sheet alone.
+/// A bridge and a ramp out of the drill's reach, which ends 4.75 up: the hole is drilled in the sheet
+/// alone.
 #[test]
 fn a_second_wall_past_the_drills_reach_stays_whole() {
     let drilled = cut(&bent(3.0, 3.0), &bore([54.6, 20.0], 0.8));
