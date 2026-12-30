@@ -468,8 +468,8 @@ fn cube_with_a_round() -> Brep {
 }
 
 /// The second round, and two more rims after it in one blend, stay within what they are granted: what
-/// they report is enough and never more than the grant, the body is the same on any grant that is
-/// enough, and any less ends as out of budget, wherever it runs out.
+/// they report is enough and never more than the grant, and on every grant tried the body is the same
+/// or the blend ends as out of budget.
 #[test]
 fn the_rounds_after_another_stay_within_their_grant() {
     let part = Part::touching([Vec3::X, -Vec3::Z]);
@@ -507,6 +507,8 @@ fn the_rounds_after_another_stay_within_their_grant() {
                 }
             };
             assert!(run(work), "{what}, {proofs:?}: not on the {work} it took");
+            // halving ends at a grant that is short beside one that is enough: not the least of all, as
+            // more than one may stand so
             let (mut short, mut enough) = (0, work);
             while enough - short > 1 {
                 let grant = short.midpoint(enough);
@@ -516,6 +518,10 @@ fn the_rounds_after_another_stay_within_their_grant() {
                     short = grant;
                 }
             }
+            // the report less one, and what the second round was once built on while it told of one more:
+            // built within the grant, or out of budget
+            run(work - 1);
+            run(18_654);
             for grant in (0..6).map(|k| short * k / 6).chain([1, 2, 10]) {
                 assert!(!run(grant), "{what}, {proofs:?}: built on {grant}");
             }

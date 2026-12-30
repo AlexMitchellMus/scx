@@ -313,3 +313,70 @@ fn a_torus_that_touches_the_ball_is_not_enough() {
     assert!(on(0.0, 0.0) && on(off, 0.0) && on(0.0, off));
     assert!(!on(off, off));
 }
+
+/// The circle a far plane gives is not taken for the ball's: with its origin 1e8 mm along it, the height
+/// is 4.5e-9 mm short, and that near the pole the circle by three zones. Measured against what is
+/// computed the same way it would be off by nothing. The same plane told from near by is sure.
+#[test]
+fn a_plane_told_from_far_away_leaves_its_circle_unsure() {
+    let r = 1000.0;
+    let at = Frame::new(ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ball = Sphere::new(at, mm(r), Sense::Forward).unwrap();
+    let zone = scx_num::units::Resolution::default().zone().mm();
+    let frame = |at: Point3| Frame::new(at, Vec3::new(0.6, 0.0, 0.8), Vec3::Y).unwrap();
+    // the rim made of the numbers as they come: its height, foot and radius
+    let rim = |at: Point3| {
+        let out = Vec3::from(frame(at).z());
+        let h = (at - ORIGIN).dot(out);
+        let foot = frame(ORIGIN + out * h);
+        (
+            h,
+            Circle::new(foot, mm(((r - h) * (r + h)).sqrt()), Sense::Forward).unwrap(),
+        )
+    };
+    let far = Point3::new(80_000_599.999_994, 0.0, -59_999_200.000_008);
+    let (h, c) = rim(far);
+    let out = Vec3::from(frame(ORIGIN).z());
+    let radius = ((r - h) * (r + h)).sqrt();
+    assert!(off_circle(&c, ball.frame().origin() + out * h, out, radius) > zone);
+}
+
+/// A second rim in many arcs, in a part with many pockets clear of it: what is done after the cut is
+/// paid for by the arc, a stop set there is heard, and so is the end of the grant.
+#[test]
+fn a_rim_in_many_arcs_is_paid_for_after_its_cut() {
+    let mut b = rounded(&part(&[Vec3::Z, Vec3::Y]), Vec3::Z);
+    for k in 0..9_u8 {
+        let at = [f64::from(k % 3) - 4.0, 9.0, f64::from(k / 3) - 4.0];
+        b = cut(&b, &block(at, [0.5, 2.0, 0.5]), BooleanOp::Subtract);
+    }
+    let mut spent = Vec::new();
+    for _ in 0..6 {
+        for e in rim(&b, Vec3::Y) {
+            let EdgeShape::Curve { interval, .. } = b.edge(e).unwrap().shape() else {
+                panic!("{e:?}")
+            };
+            let middle = interval.mid();
+            b = with_cx(|cx, _| scx_local::split_edge(&b, e, middle, cx))
+                .unwrap()
+                .done
+                .body;
+        }
+        let asks = [round(rim(&b, Vec3::Y), 1.0)];
+        let arcs = asks[0].edges.len() as u64;
+        let (got, all) = built(&b, &asks, u64::MAX, 0);
+        assert_eq!(got, Ok(true), "{arcs} arcs");
+        let (got, cut) = built(&b, &asks, u64::MAX, 1);
+        assert_eq!(got, Err(ErrorKind::Cancelled), "{arcs} arcs");
+        assert!(cut < all);
+        spent.push((arcs, all - cut));
+        let (got, used) = built(&b, &asks, cut, 0);
+        assert!(
+            got == Err(ErrorKind::Exhausted) || used <= cut,
+            "{arcs} arcs"
+        );
+    }
+    let ((few, less), (many, more)) = (spent[0], spent[5]);
+    assert!(many >= 16 * few, "{spent:?}");
+    assert!(more - less >= 4 * (many - few), "{spent:?}");
+}
