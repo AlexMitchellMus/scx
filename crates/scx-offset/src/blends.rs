@@ -200,6 +200,35 @@ fn found(
     Ok(out)
 }
 
+/// The faces that come off together with others, and those of them added since the last look.
+#[derive(Debug, Default, Clone)]
+struct Links {
+    all: BTreeSet<FaceId>,
+    fresh: Vec<FaceId>,
+}
+
+impl core::ops::Deref for Links {
+    type Target = BTreeSet<FaceId>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
+
+impl Links {
+    fn insert(&mut self, f: FaceId) {
+        if self.all.insert(f) {
+            self.fresh.push(f);
+        }
+    }
+
+    fn extend(&mut self, faces: impl IntoIterator<Item = FaceId>) {
+        for f in faces {
+            self.insert(f);
+        }
+    }
+}
+
 /// [`found`], each face read by itself.
 fn found_each(
     body: &Brep,
@@ -226,7 +255,7 @@ fn found_each(
     // The one balance of the reading of picked rounds and chains, and of the walks over them.
     let mut balance = cx.budget();
     // The rounds of chains, carried together.
-    let mut linked: BTreeSet<FaceId> = BTreeSet::new();
+    let mut linked = Links::default();
     // Rounds stored as nets and asked themselves, with the rounds they end on (row PF9872).
     if picks == Picks::Read && moves == Moves::Offset {
         let before = cx.scratch.overruns();
@@ -250,17 +279,30 @@ fn found_each(
     let mut again: BTreeSet<FaceId> = BTreeSet::new();
     // A body offset whole: rounds that meet in mitres on a curved wall come off together.
     let mut mitred = if moves == Moves::Offset && picks == Picks::Not {
-        mitred::groups(body, own, &asked, cx)?
+        mitred::groups(body, own, &asked, &mut balance, cx)?
     } else {
         BTreeMap::new()
     };
-    let mut turns: BTreeMap<FaceId, corner_turns::Turn> = BTreeMap::new();
+    let mut reach = corner_turns::Reach::default();
+    // The faces of `out`, the last place of each face in `todo`, and those whose place in `todo` may
+    // have to be told anew: linked, or taken from it, since the last look.
+    let mut has: BTreeSet<FaceId> = BTreeSet::new();
+    let mut place: BTreeMap<FaceId, usize> = todo.iter().copied().zip(0..).collect();
+    let mut look: BTreeSet<FaceId> = BTreeSet::new();
+    let mut counted = 0;
     let mut next = 0;
     loop {
-        for &g in &linked {
-            let waiting = todo.get(next..).is_some_and(|t| t.contains(&g));
-            let read = out.iter().any(|c| c.face == g);
-            if !waiting && !read && (!todo.contains(&g) || again.insert(g)) {
+        has.extend(out.iter().skip(counted).map(|c| c.face));
+        counted = out.len();
+        look.extend(linked.fresh.drain(..));
+        for g in core::mem::take(&mut look) {
+            let at = place.get(&g).copied();
+            if linked.contains(&g)
+                && at.is_none_or(|i| i < next)
+                && !has.contains(&g)
+                && (at.is_none() || again.insert(g))
+            {
+                place.insert(g, todo.len());
                 todo.push(g);
             }
         }
@@ -269,7 +311,8 @@ fn found_each(
             if moves != Moves::Offset {
                 break;
             }
-            let more = corner_turns::reached(body, &asked, &out, &mut turns, &mut balance, cx)?;
+            let read = (&out[..], &has);
+            let more = corner_turns::reached(body, &asked, read, &mut reach, &mut balance, cx)?;
             if more.is_empty() {
                 break;
             }
@@ -277,6 +320,7 @@ fn found_each(
             continue;
         };
         next += 1;
+        look.insert(f);
         if open.contains(&f) {
             continue;
         }
@@ -531,13 +575,22 @@ fn found_each(
             stretches: None,
         });
     }
-    if let Some(&left) = linked.iter().find(|l| out.iter().all(|c| c.face != **l)) {
+    if let Some(&left) = linked.iter().find(|l| !has.contains(l)) {
         return Err(unsupported(left, BlendWhy::Chain));
     }
     // Both rounds of a corner's patch go back in one ask where they are of one size, and it goes with them.
-    for turn in turns.into_values() {
+    let mut round_of: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
+    if !reach.turns.is_empty() {
+        for (i, c) in out.iter().enumerate() {
+            corner_turns::pay(&mut balance, cx)?;
+            round_of.entry(c.face).or_default().push(i);
+        }
+    }
+    for turn in reach.turns.into_values() {
         let mut size = None;
-        for c in out.iter_mut().filter(|c| turn.rounds.contains(&c.face)) {
+        for &i in turn.rounds.iter().filter_map(|r| round_of.get(r)).flatten() {
+            corner_turns::pay(&mut balance, cx)?;
+            let Some(c) = out.get_mut(i) else { continue };
             c.linked = true;
             linked.insert(c.face);
             size = Some(c.size.clone());
@@ -896,7 +949,7 @@ fn picked(
     own: &OwnSurfaces,
     f: FaceId,
     asked: &BTreeMap<FaceId, Length>,
-    linked: &mut BTreeSet<FaceId>,
+    linked: &mut Links,
     balance: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Carried>, OffsetError> {
@@ -920,7 +973,10 @@ fn picked(
         return Ok(None);
     }
     // the chain read with this round, kept only where it is a pick
-    let mut chain = linked.clone();
+    let mut chain = Links {
+        all: linked.all.clone(),
+        fresh: Vec::new(),
+    };
     // `s`: the sign of the new radius's change against the distance along the surface's
     // normal (`r' = r + s along` for a cylinder's or torus's offset, `r - t along` for a
     // stored round's, `Left::of_round`; the pick goes the other way)
@@ -990,7 +1046,7 @@ fn picked(
     let radius = left
         .radius(body.resolution().zone().mm())
         .ok_or_else(|| unsupported(f, BlendWhy::NotExact))?;
-    *linked = chain;
+    linked.extend(chain.fresh);
     Ok(Some(Carried {
         face: f,
         supports,
@@ -1163,6 +1219,15 @@ fn crosses_crease(body: &Brep, f: FaceId, g: FaceId) -> bool {
     let Some(wall) = body.face(g) else {
         return false;
     };
+    let beside = |u: &scx_brep::Use<'_>| u.edge().fins().any(|n| n.face == f);
+    matches!(wall.surface(), Surface::Nurbs(_)) && creased_along(wall, wall.uses().filter(beside))
+}
+
+/// [`crosses_crease`] of the round whose rails on `wall` are `rails`.
+fn creased_along<'b>(
+    wall: scx_brep::Face<'b>,
+    rails: impl Iterator<Item = scx_brep::Use<'b>>,
+) -> bool {
     let Surface::Nurbs(n) = wall.surface() else {
         return false;
     };
@@ -1170,9 +1235,7 @@ fn crosses_crease(body: &Brep, f: FaceId, g: FaceId) -> bool {
     // instructions under Sample and 206G under Prove (solidcore 134G), much of it enclosures of
     // the nets. At wall 2.5, which built with the round made again too, it is 181G for 84G then
     // under Sample (solidcore 122G).
-    let creased = wall
-        .uses()
-        .filter(|u| u.edge().fins().any(|n| n.face == f))
+    let creased = rails
         .filter_map(|u| match u.geom() {
             UseGeom::Pcurve { curve, interval } => {
                 let p = curve.enclose_boxed_over(interval.min(), interval.max());
@@ -2248,7 +2311,7 @@ fn analytic(
     (asked, moves, linked, (picked, each)): (
         &BTreeMap<FaceId, Length>,
         Moves,
-        &mut BTreeSet<FaceId>,
+        &mut Links,
         (bool, bool),
     ),
     cx: &mut Cx<'_>,
@@ -5728,7 +5791,7 @@ mod pf9762 {
                     &own,
                     round(4.0),
                     &alone,
-                    &mut BTreeSet::new(),
+                    &mut Links::default(),
                     &mut balance,
                     cx,
                 )
@@ -6064,7 +6127,7 @@ mod pf9762 {
                 &own,
                 round,
                 &asked,
-                &mut BTreeSet::new(),
+                &mut Links::default(),
                 &mut balance,
                 cx,
             )

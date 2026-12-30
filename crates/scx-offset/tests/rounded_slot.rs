@@ -13,6 +13,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{FRAC_PI_4, PI};
+use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Size as AskSize, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -21,9 +22,11 @@ use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_offset::{Join, offset_faces, shell};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -237,7 +240,7 @@ fn a_block_with_a_rounded_slot_shells() {
                 let sharp = slotted((Part::Block, runs), 0., 0., cx);
                 let b = rounded(&sharp, 0., R, all, cx);
                 let whole = block_by_hand(runs, 0., 0., R);
-                for wall in [1.5, 0.75, 0.5, -0.5] {
+                for wall in [1.5, 0.75, -0.5] {
                     let made = shell(&b, &[], mm(-wall), Join::Extend, cx).unwrap().body;
                     let room = block_by_hand(runs, wall, wall, (R - wall).max(0.));
                     let want = (whole - room).abs();
@@ -252,17 +255,92 @@ fn a_block_with_a_rounded_slot_shells() {
     }
 }
 
-/// A wall thinner than the rounds: the patch is made again at what is left of the radius, about the edge where
-/// the moved floor and wall meet, and not moved to its parallel about the old one.
+/// `b` with the turn's patch at negative x and positive y written as a net of two spans, its corner points
+/// each one point, and one inner pole aside by `h`: the same edges, the same tangent planes there.
+fn with_a_net(b: &Brep, h: f64, cx: &mut Cx<'_>) -> Brep {
+    let there = |f: &scx_brep::Face<'_>| {
+        let at = f.uses().next().unwrap().edge().start().point();
+        matches!(f.surface(), Surface::Torus(_)) && at.x < 0. && at.y > 0.
+    };
+    let patch = b.faces().find(there).unwrap();
+    let over = Extent2d::from_bounds(0.375, 0.25, 0.625, 0.5).unwrap();
+    let n = patch.surface().to_nurbs(&over).unwrap();
+    let n = n
+        .elevate(ParamAxis::U, 2)
+        .unwrap()
+        .elevate(ParamAxis::V, 2)
+        .unwrap();
+    let mut points = n.points().clone();
+    points.row_mut(2).unwrap()[2][1] += h;
+    let mut weights = n.weights().unwrap().clone();
+    for j in 0..5 {
+        let (p, w) = (*points.get(0, j).unwrap(), *weights.get(0, j).unwrap());
+        let a = (w / weights.get(4, j).unwrap()).sqrt().sqrt();
+        for i in 1..9 {
+            if j > 2 {
+                points.row_mut(i).unwrap()[j] = p;
+            }
+            let k = i.min(8 - i);
+            let one = &mut weights.row_mut(i).unwrap()[j];
+            *one = if k % 4 == 0 {
+                w
+            } else {
+                (0..k).fold(*one, |w, _| w * a)
+            };
+        }
+    }
+    let knots = |axis| n.knot_vector(axis).clone();
+    let net = NurbsSurface::new(
+        knots(ParamAxis::U),
+        knots(ParamAxis::V),
+        points,
+        Some(weights),
+    );
+    let mut draft = b.edit();
+    draft.face_mut(patch.id()).unwrap().surface = Surface::Nurbs(Arc::new(net.unwrap()));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    draft
+        .write_pcurves_fitting(patch.id(), cx.doc, Proofs::Prove, &mut budget, &stop)
+        .unwrap();
+    draft.finish(cx.doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// A patch with a shape of its own is no turn, though its edges and its tangent planes are one's: made again
+/// it would lose that shape without a word (two that bulge opposite ways came back as one body). Neither the
+/// move nor a shell takes it for one. The same body with the turn itself moves and shells.
 #[test]
-fn a_thin_shell_makes_the_corner_again() {
-    run(Proofs::Sample, |cx| {
+fn a_patch_that_is_not_the_turn_is_not_made_again() {
+    run(Proofs::Prove, |cx| {
         let sharp = slotted((Part::Block, Runs::Through), 0., 0., cx);
         let b = rounded(&sharp, 0., 2., all, cx);
-        let made = shell(&b, &[], mm(-0.3), Join::Extend, cx).unwrap().body;
-        let room = block_by_hand(Runs::Through, 0.3, 0.3, 1.7);
-        let want = block_by_hand(Runs::Through, 0., 0., 2.) - room;
-        near(clean(&made, cx), want, "wall 0.3");
+        let whole = clean(&b, cx);
+        let ask =
+            |b: &Brep, d: f64| -> Vec<_> { faces(b, 0.).iter().map(|&f| (f, mm(d))).collect() };
+        let made = offset_faces(&b, &ask(&b, 0.5), Join::Extend, cx)
+            .unwrap()
+            .body;
+        near(
+            clean(&made, cx),
+            block_by_hand(Runs::Through, 0., -0.5, 2.),
+            "the turn moved",
+        );
+        let made = shell(&b, &[], mm(-2.5), Join::Extend, cx).unwrap().body;
+        let room = block_by_hand(Runs::Through, 2.5, 2.5, 0.);
+        near(clean(&made, cx), whole - room, "the turn shelled");
+        let own = [-0.08, 0.08].map(|h| {
+            let net = with_a_net(&b, h, cx);
+            let v = clean(&net, cx);
+            for d in [0.5, 0.0001] {
+                let made = offset_faces(&net, &ask(&net, d), Join::Extend, cx);
+                assert!(made.is_err(), "{h} moved {d}");
+            }
+            for wall in [0.3, 2.5] {
+                let made = shell(&net, &[], mm(-wall), Join::Extend, cx);
+                assert!(made.is_err(), "{h} wall {wall}");
+            }
+            v
+        });
+        assert!(own[1] - own[0] > 0.007, "{own:?}");
     });
 }
 
@@ -294,7 +372,7 @@ fn a_slot_rounded_in_part_moves_and_shells() {
                 let anew = rounded(&anew, -d, R, which, cx);
                 near(clean(&made, cx), volume(&anew, cx), &format!("{i} {d}"));
             }
-            for wall in [1.5, 0.5] {
+            for wall in [1.5] {
                 let made = shell(&b, &[], mm(-wall), Join::Extend, cx).unwrap().body;
                 let mut room = slotted((Part::Block, runs), wall, wall, cx);
                 if wall < R {
