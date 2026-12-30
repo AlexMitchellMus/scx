@@ -878,6 +878,7 @@ use crate::{Fold, fold};
 use self::band::crease::halves::{self, HalvesEnd, halves_clean};
 use self::conic_at::ConicAt;
 use self::corner::Local;
+use self::edge_hulls::EdgeHulls;
 
 mod asks;
 mod balls;
@@ -888,6 +889,7 @@ mod corner;
 #[cfg(test)]
 mod crease_end;
 mod cusp;
+mod edge_hulls;
 mod fan;
 mod fitted;
 mod flank;
@@ -7313,7 +7315,7 @@ struct Pair<'a> {
     flat: [Option<FlatRead>; 2],
 }
 
-impl Pair<'_> {
+impl<'a> Pair<'a> {
     /// For two faces of one surface with the same edges round both: a point of the lower face
     /// inside the higher one, and its depth, where that is past the allowance. The two are then
     /// one region, laid on each other (row PF9165); `None` where they are its two sides, or no
@@ -8111,6 +8113,7 @@ impl Pair<'_> {
         (s0, s1): (f64, f64),
         p: Point3,
         bx: &[Ivl; 3],
+        edges: &mut EdgeHulls<'a>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<f64>, Halt> {
@@ -8176,7 +8179,7 @@ impl Pair<'_> {
             let mut least = f64::INFINITY;
             for b in bounds.iter() {
                 spend(budget, stop)?;
-                let l = piece_apart(it.curve, (s0, s1), b, bx, need, &hull, budget, stop)?;
+                let l = piece_apart(it.curve, (s0, s1), b, bx, need, &hull, edges, budget, stop)?;
                 least = least.min(l);
                 if least <= need {
                     break;
@@ -8228,6 +8231,7 @@ impl Pair<'_> {
         m: f64,
         bx: &[Ivl; 3],
         sd: [Option<Ivl>; 2],
+        edges: &mut EdgeHulls<'a>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<f64>, Halt> {
@@ -8266,7 +8270,7 @@ impl Pair<'_> {
             }
             let mut least = f64::INFINITY;
             for b in bounds.iter() {
-                let l = piece_apart(it.curve, (s0, s1), b, bx, need, &hull, budget, stop)?;
+                let l = piece_apart(it.curve, (s0, s1), b, bx, need, &hull, edges, budget, stop)?;
                 least = least.min(l);
                 if least <= need {
                     break;
@@ -8511,6 +8515,7 @@ impl Pair<'_> {
         i: usize,
         s0: f64,
         s1: f64,
+        edge_hulls: &mut EdgeHulls<'a>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(f64, Point3, Piece), Halt> {
@@ -8705,7 +8710,7 @@ impl Pair<'_> {
         if self.offset == 0.0
             && upper > self.allowed
             && lower <= self.allowed
-            && let Some(off) = self.outside_trim(it, (s0, s1), p, &bx, budget, stop)?
+            && let Some(off) = self.outside_trim(it, (s0, s1), p, &bx, edge_hulls, budget, stop)?
         {
             upper = upper.min(off + claim);
         }
@@ -8714,7 +8719,8 @@ impl Pair<'_> {
         if self.offset == 0.0
             && upper > self.allowed
             && lower <= self.allowed
-            && let Some(off) = self.outside_by_pcurve(it, (s0, s1), m, &bx, sd, budget, stop)?
+            && let Some(off) =
+                self.outside_by_pcurve(it, (s0, s1), m, &bx, sd, edge_hulls, budget, stop)?
         {
             upper = upper.min((Ivl::from(off) + Ivl::from(claim)).hi);
         }
@@ -9092,6 +9098,9 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Outcome, CheckError> {
+        // The pieces of this pair ask about the same whole edges (#2385). Its faces'
+        // Bounds can outlive the search and serve other pairs, so keep the hulls here.
+        let mut edge_hulls = EdgeHulls::default();
         let mut heap = BinaryHeap::new();
         // The highest lower bound found, and its point.
         let mut best: Option<(f64, Point3)> = None;
@@ -9120,7 +9129,7 @@ impl Pair<'_> {
             }),
         };
         for (i, it) in items.iter().enumerate() {
-            match self.piece(items, i, it.s0, it.s1, budget, stop) {
+            match self.piece(items, i, it.s0, it.s1, &mut edge_hulls, budget, stop) {
                 Ok((lo, p, pc)) => {
                     if lo > floor(best) {
                         best = Some((lo, p));
@@ -9221,7 +9230,7 @@ impl Pair<'_> {
                 });
             }
             for (s0, s1) in [(pc.s0, m), (m, pc.s1)] {
-                match self.piece(items, pc.item, s0, s1, budget, stop) {
+                match self.piece(items, pc.item, s0, s1, &mut edge_hulls, budget, stop) {
                     Ok((v, p, next)) => {
                         if v > floor(best) {
                             best = Some((v, p));
@@ -9289,13 +9298,14 @@ fn boxes_lower(a: &[Ivl; 3], b: &[Ivl; 3]) -> f64 {
 /// circle where it is the farther bound (row PF2921: a shank's section 1e-5 inside its hole's
 /// rim, whose pieces' boxes reach across the rim all along it); else [`edge_apart`].
 #[allow(clippy::too_many_arguments)]
-fn piece_apart(
+fn piece_apart<'a>(
     curve: &Curve,
     (s0, s1): (f64, f64),
-    b: &Bound<'_>,
+    b: &Bound<'a>,
     bx: &[Ivl; 3],
     need: f64,
     hull: &OnceCell<Option<(Vec<Point3>, f64)>>,
+    edge_hulls: &mut EdgeHulls<'a>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, Halt> {
@@ -9318,7 +9328,7 @@ fn piece_apart(
                 _ => boxed,
             }
         }
-        _ => edge_apart(b, h(), bx, need, budget, stop)?,
+        _ => edge_apart(b, h(), bx, need, edge_hulls, budget, stop)?,
     })
 }
 
@@ -9332,11 +9342,12 @@ fn piece_apart(
 /// the piece narrows the gap. Both hulls flatten quadratically in their lengths, so a piece
 /// at `d` from an edge of radius `R` is proved apart in pieces about `sqrt(8 d R)` long. At
 /// or under `need` where no bound past it is found. One unit a stretch.
-fn edge_apart(
-    b: &Bound<'_>,
+fn edge_apart<'a>(
+    b: &Bound<'a>,
     hull: Option<&(Vec<Point3>, f64)>,
     bx: &[Ivl; 3],
     need: f64,
+    edge_hulls: &mut EdgeHulls<'a>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, Halt> {
@@ -9362,10 +9373,10 @@ fn edge_apart(
             least = least.min(g);
             continue;
         }
-        let Some(Apart { gap, thick }) = b
-            .curve
-            .hull_points(t0, t1)
-            .and_then(|(eh, ee)| hulls_apart(pts, *err, &eh, ee))
+        let Some(Apart { gap, thick }) = edge_hulls
+            .stretch(b, t0, t1)
+            .as_deref()
+            .and_then(|(eh, ee)| hulls_apart(pts, *err, eh, *ee))
         else {
             return Ok(0.0);
         };
@@ -11043,7 +11054,9 @@ mod tests {
         };
         let upper = |p: &Pair<'_>, s0: f64| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let got = p.piece(std::slice::from_ref(&item), 0, s0, 1.0, &mut budget, &stop);
+            let mut hulls = EdgeHulls::default();
+            let items = std::slice::from_ref(&item);
+            let got = p.piece(items, 0, s0, 1.0, &mut hulls, &mut budget, &stop);
             let Ok((_, _, pc)) = got else {
                 panic!("the piece is scored")
             };
@@ -11209,7 +11222,9 @@ mod tests {
         };
         let piece = |p: &Pair<'_>, s0: f64, s1: f64| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let got = p.piece(std::slice::from_ref(&item), 0, s0, s1, &mut budget, &stop);
+            let mut hulls = EdgeHulls::default();
+            let items = std::slice::from_ref(&item);
+            let got = p.piece(items, 0, s0, s1, &mut hulls, &mut budget, &stop);
             let Ok((_, _, pc)) = got else {
                 panic!("the piece is scored")
             };
@@ -11605,7 +11620,7 @@ mod tests {
     }
 
     /// A cubic through `pts` (clamped, one span per three controls past the first).
-    fn cubic(pts: Vec<[f64; 3]>) -> Curve {
+    pub(super) fn cubic(pts: Vec<[f64; 3]>) -> Curve {
         let spans = pts.len() - 3;
         let mut knots = vec![0.0; 4];
         knots.extend((1..spans).map(|i| i as f64 / spans as f64));
@@ -11711,10 +11726,11 @@ mod tests {
         let stop = Stop::new();
         for (len, apart) in [((d * big).sqrt(), true), (0.5 * PI * big, false)] {
             let t1 = t0 + len / (big + d);
-            let (pts, err) = arc.hull_points(t0, t1).unwrap();
+            let hull = arc.hull_points(t0, t1).unwrap();
             let bx = boxed(arc.enclose_over(t0, t1));
             let mut budget = Budget::unlimited();
-            let got = edge_apart(b, Some(&(pts, err)), &bx, need, &mut budget, &stop);
+            let mut hulls = EdgeHulls::default();
+            let got = edge_apart(b, Some(&hull), &bx, need, &mut hulls, &mut budget, &stop);
             let Ok(l) = got else { panic!("{len}: {got:?}") };
             if apart {
                 assert!(l > need && l <= d * (1.0 + 1e-9), "{len}: {l:e}");
@@ -11783,6 +11799,7 @@ mod tests {
                 (a, b),
                 m,
                 &[q.x, q.y, q.z],
+                &mut EdgeHulls::default(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )
@@ -11862,7 +11879,10 @@ mod tests {
             let bx = [q.x, q.y, q.z];
             let m = c.point(0.5);
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let Ok(got) = pair.outside_trim(&it, (0.0, 1.0), m, &bx, &mut budget, &stop) else {
+            let mut hulls = EdgeHulls::default();
+            let Ok(got) =
+                pair.outside_trim(&it, (0.0, 1.0), m, &bx, &mut hulls, &mut budget, &stop)
+            else {
                 panic!("the bound is asked")
             };
             got
@@ -11936,10 +11956,11 @@ mod tests {
                         claim,
                         ..Item::on(c, a, b)
                     };
-                    let q = c.enclose_over(a, b);
+                    let bx = boxed(c.enclose_over(a, b));
                     let mut budget = Budget::unlimited();
                     let m = c.point(0.5 * (a + b));
-                    pair.outside_trim(&it, (a, b), m, &[q.x, q.y, q.z], &mut budget, &Stop::new())
+                    let mut hulls = EdgeHulls::default();
+                    pair.outside_trim(&it, (a, b), m, &bx, &mut hulls, &mut budget, &Stop::new())
                         .unwrap()
                 };
                 let ask = |c: &Curve, span| of([wall, cap], c, Target::Against(1), 0.0, span);
@@ -12230,10 +12251,12 @@ mod tests {
         // The hold's premise: no cut of the loose arc scores at or under the allowance, to
         // a sixty-fourth of its span; the tight arc's pieces do at once.
         let (lo, hi) = (a + quarter, a + 2.0 * quarter);
+        let mut hulls = EdgeHulls::default();
         for k in 0..64 {
             let w = (hi - lo) / 64.0;
             let (s0, s1) = (lo + w * f64::from(k), lo + w * f64::from(k + 1));
-            let Ok((_, _, pc)) = pair.piece(&items, 1, s0, s1, &mut budget, &stop) else {
+            let Ok((_, _, pc)) = pair.piece(&items, 1, s0, s1, &mut hulls, &mut budget, &stop)
+            else {
                 panic!("a piece is scored")
             };
             assert!(pc.upper > allowed, "{} at {s0}..{s1}", pc.upper);
@@ -12244,7 +12267,8 @@ mod tests {
                 pc.upper
             );
         }
-        let Ok((_, _, pc)) = pair.piece(&items, 0, a, a + quarter, &mut budget, &stop) else {
+        let Ok((_, _, pc)) = pair.piece(&items, 0, a, a + quarter, &mut hulls, &mut budget, &stop)
+        else {
             panic!("a piece is scored")
         };
         assert!(pc.upper <= allowed, "{}", pc.upper);
@@ -13216,7 +13240,8 @@ mod tests {
             },
         ];
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let Ok((_, _, pp)) = pair.piece(&items, 1, tp, tp1, &mut budget, &stop) else {
+        let mut hulls = EdgeHulls::default();
+        let Ok((_, _, pp)) = pair.piece(&items, 1, tp, tp1, &mut hulls, &mut budget, &stop) else {
             panic!("P's piece")
         };
         assert!(
@@ -13332,7 +13357,10 @@ mod tests {
                 if reach < 0.0 {
                     let piece = |s0, s1| {
                         let mut b = Budget::unlimited();
-                        let Ok((_, _, pc)) = pair.piece(&items, 0, s0, s1, &mut b, &stop) else {
+                        let mut hulls = EdgeHulls::default();
+                        let Ok((_, _, pc)) =
+                            pair.piece(&items, 0, s0, s1, &mut hulls, &mut b, &stop)
+                        else {
                             panic!("a scored piece")
                         };
                         pc
@@ -13651,7 +13679,10 @@ mod tests {
                     ..Item::on(&curve, t, end)
                 }];
                 let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
-                let Ok((_, _, whole)) = pair.piece(&items, 0, t, end, &mut budget, &stop) else {
+                let mut hulls = EdgeHulls::default();
+                let Ok((_, _, whole)) =
+                    pair.piece(&items, 0, t, end, &mut hulls, &mut budget, &stop)
+                else {
                     panic!("a scored piece")
                 };
                 assert!(whole.upper > a && pair.held(&whole, whole.claim));
@@ -13760,7 +13791,8 @@ mod tests {
                 ..Item::on(&curve, 0.0, 1.0)
             }];
             let (mut budget, stop) = (Budget::new(1 << 20), Stop::new());
-            let whole = pair.piece(&items, 0, 0.0, 1.0, &mut budget, &stop);
+            let mut hulls = EdgeHulls::default();
+            let whole = pair.piece(&items, 0, 0.0, 1.0, &mut hulls, &mut budget, &stop);
             let Ok((_, _, whole)) = whole else {
                 panic!("the whole is scored")
             };
@@ -13811,7 +13843,9 @@ mod tests {
                     ..Item::on(&p_arc, tp, tp1)
                 }];
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-                let Ok((_, _, pp)) = pair.piece(&items, 0, tp, tp1, &mut budget, &stop) else {
+                let mut hulls = EdgeHulls::default();
+                let Ok((_, _, pp)) = pair.piece(&items, 0, tp, tp1, &mut hulls, &mut budget, &stop)
+                else {
                     panic!("the arc's piece")
                 };
                 // Its distance from the rim plus the curve's bound, a hair over for the rounding.
@@ -14247,7 +14281,8 @@ mod tests {
         let piece = |pair: &Pair<'_>, d0: f64, d1: f64| {
             let (s0, s1) = (at(d0).min(at(d1)), at(d0).max(at(d1)));
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            pair.piece(&items, 0, s0, s1, &mut budget, &stop)
+            let mut hulls = EdgeHulls::default();
+            pair.piece(&items, 0, s0, s1, &mut hulls, &mut budget, &stop)
                 .map(|(_, _, pc)| pc.upper)
                 .ok()
         };
