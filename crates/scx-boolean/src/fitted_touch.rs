@@ -37,7 +37,7 @@ use scx_surface::{
     Closed, Contact as HitContact, CurveSurfaceHit, Surface, SurfaceError, intersect_curve,
 };
 
-use crate::contact::{Parts, Scanned, Touched, pair_accuracy};
+use crate::contact::{Parts, Scanned, Touched, on_the_face, pair_accuracy};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::top_speed;
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot_by_span, pay, recorded, surface_foot};
@@ -303,13 +303,18 @@ pub(crate) fn one_patch(
 
 /// The touches of the fitted edge `ed` of `side` with the face `other` that `hits`, read at `reach`, leave
 /// out: the two walls touch, and the edge, held up to its recorded accuracy off its own wall, passes
-/// the other one farther off than `reach`. `surface` over `over` is the face as it is read.
+/// the other one farther off than `reach`. `surface` over `over` is the face as it is read. Each is where
+/// the surfaces and the face's trim place it ([`on_the_face`]), in the order of the edge's parameter,
+/// and two at one place are one: the place in space, as in
+/// [`placed_by_surfaces`](crate::contact::placed_by_surfaces).
 ///
 /// # Errors
 ///
-/// As [`placed`], and the intersector's by `failed`.
+/// As [`placed`], and the intersector's by `failed`; every search is on `budget`.
 // perf: per fitted edge and face whose boxes meet, the closed form of the face with each of the edge's
-// walls; the edge is read against the face once more only where one of them touches it.
+// walls but for leaning cylinders; the edge is read against the face once more only where one of them
+// touches it. A touch found is held against the hit on either side of it, not against each. Not measured: many
+// fitted rims whose boxes overlap those of dense nets, where each pair is paid the product of the poles.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 pub(crate) fn missed(
     (ops, side, touched): (Operands<'_>, Side, &Touched),
@@ -332,7 +337,10 @@ pub(crate) fn missed(
     }
     let mut walls = Vec::new();
     for own in ed.fins().filter_map(|fin| ops.of(side).face(fin.face)) {
-        if !touches_of((ops, side, touched), own, other, budget, stop)?.is_empty() {
+        pay(1, budget, stop)?;
+        if !leaning(own.surface(), other.surface())
+            && !touches_of((ops, side, touched), own, other, budget, stop)?.is_empty()
+        {
             walls.push(own);
         }
     }
@@ -342,7 +350,9 @@ pub(crate) fn missed(
     };
     let found =
         intersect_curve(curve, interval, surface, over, res, budget, stop).map_err(failed)?;
-    'found: for h in found {
+    pay((hits.len() + found.len()) as u64 / 64, budget, stop)?;
+    let had = runs(hits);
+    for h in found {
         let CurveSurfaceHit::Point {
             t,
             contact: HitContact::Tangent,
@@ -351,26 +361,14 @@ pub(crate) fn missed(
         else {
             continue;
         };
-        // One the hits have: the edge stays by the face from there to here.
-        for h in hits {
-            let (from, to) = match *h {
-                CurveSurfaceHit::Point { t: s, .. } => (s.min(t), s.max(t)),
-                CurveSurfaceHit::Overlap { t: s } => (s.min().min(t), s.max().max(t)),
-            };
-            let run = Extent1d::new(from, to);
-            if run.is_none_or(|r| r.length() == 0.0)
-                || proved(
-                    curve,
-                    run.unwrap_or(*interval),
-                    other.surface(),
-                    wide,
-                    budget,
-                    stop,
-                )?
-            {
-                continue 'found;
-            }
+        // One the hits have: the edge stays by the face from there to here. Any way to a farther hit on a
+        // side holds the way to the nearest, so that one is asked alone. That is the geometry: an enclosure that
+        // fails need not be monotone under restriction, so the proof over the shorter way can be left open where one
+        // over the longer closes. The touch is then read as one more.
+        if had_at(&had, (curve, t), other.surface(), wide, budget, stop)? {
+            continue;
         }
+        // A tie at either wall places none, so it adds none ([`Among::Open`]).
         let at = placed(
             (ops, side, touched),
             ed,
@@ -380,6 +378,13 @@ pub(crate) fn missed(
             budget,
             stop,
         )?;
+        let at = match at {
+            Some(at) => {
+                let read = (recorded(ed.accuracy()), wide);
+                on_the_face(ops, touched, (side, ed), other, at, read, budget, stop)?
+            }
+            None => None,
+        };
         let Some(x) = at else {
             continue;
         };
@@ -396,7 +401,67 @@ pub(crate) fn missed(
             }
         }
     }
+    out.sort_by(|a, b| a.foot.t.total_cmp(&b.foot.t));
+    out.dedup_by(|x, kept| x.at.distance(kept.at) <= wide * NEAR);
     Ok(out)
+}
+
+/// Where the edge has `hits`: each a run of its parameter, in the order of their starts, with the farthest
+/// end of it and of those before it.
+fn runs(hits: &[CurveSurfaceHit]) -> Vec<[f64; 2]> {
+    let mut runs: Vec<[f64; 2]> = hits
+        .iter()
+        .map(|h| match *h {
+            CurveSurfaceHit::Point { t, .. } => [t, t],
+            CurveSurfaceHit::Overlap { t } => [t.min(), t.max()],
+        })
+        .collect();
+    runs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut end = f64::NEG_INFINITY;
+    for [_, to] in &mut runs {
+        end = end.max(*to);
+        *to = end;
+    }
+    runs
+}
+
+/// Whether one of `runs` ([`runs`]) holds the place `t` of `curve`, or the curve is proved within `wide` of
+/// `surface` from the nearest on either side to there.
+fn had_at(
+    runs: &[[f64; 2]],
+    (curve, t): (&Curve, f64),
+    surface: &Surface,
+    wide: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    pay(1, budget, stop)?;
+    let (before, after) = runs.split_at(runs.partition_point(|r| r[0] <= t));
+    let before = before.last().map(|r| r[1]);
+    if before.is_some_and(|to| to >= t) {
+        return Ok(true);
+    }
+    let sides = [
+        before.and_then(|to| Extent1d::new(to, t)),
+        after.first().and_then(|r| Extent1d::new(t, r[0])),
+    ];
+    for run in sides.into_iter().flatten() {
+        if proved(curve, run, surface, wide, budget, stop)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `a` and `b` are cylinders whose axes lean from each other by 30 degrees and more: along a line of
+/// touch both walls have one normal, square to both axes, so these touch at a point at most. Their closed
+/// form is the dearest of all, and most holes through a round wall cross it so.
+fn leaning(a: &Surface, b: &Surface) -> bool {
+    let (Surface::Cylinder(a), Surface::Cylinder(b)) = (a, b) else {
+        return false;
+    };
+    let [m, n] = [a, b].map(|k| k.frame().z().as_vec());
+    m.cross(n).length() >= 0.5
 }
 
 /// The curves the faces `own` of `side` and `other` touch along, as stage 4 reads the pair.

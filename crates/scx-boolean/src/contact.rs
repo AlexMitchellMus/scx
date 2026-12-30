@@ -5852,19 +5852,22 @@ fn on_face(
         budget,
         stop,
     )?;
-    for at in missed {
-        let at = on_the_face(ops, touched, (side, ed), fc, at, (acc, reach), budget, stop)?;
-        if let Some(x) = at
-            && let Err(i) = by_surfaces.binary_search_by(|t| t.total_cmp(&x.foot.t))
-        {
-            by_surfaces.insert(i, x.foot.t);
-            hits.push(CurveSurfaceHit::Point {
-                t: x.foot.t,
-                uv: x.uv,
-                point: x.foot.point,
-                contact: HitContact::Tangent,
-            });
-        }
+    if !missed.is_empty() {
+        let new = |x: &Placed| {
+            by_surfaces
+                .binary_search_by(|t| t.total_cmp(&x.foot.t))
+                .is_err()
+        };
+        let missed: Vec<Placed> = missed.into_iter().filter(new).collect();
+        by_surfaces.extend(missed.iter().map(|x| x.foot.t));
+        by_surfaces.sort_by(f64::total_cmp);
+        hits.extend(missed.into_iter().map(|x| CurveSurfaceHit::Point {
+            t: x.foot.t,
+            uv: x.uv,
+            point: x.foot.point,
+            contact: HitContact::Tangent,
+        }));
+        in_order(&mut hits);
     }
     // PF9899: which crossings of a run that ends in a touch are places of their own on this face.
     let hits = crate::returning::one_touch(ops, ed, (fside, fc), hits, reach, budget, stop)?;

@@ -151,6 +151,14 @@ impl Pair {
 /// The seams, in degrees: on every wall some were refused, and some built with the corner off.
 const SEAMS: [f64; 5] = [25.1, 40.1, 130.1, 235.1, 325.1];
 
+/// `body` is a solid the Full check finds nothing in.
+fn full_clean(body: &Brep, name: &str) {
+    let r = under(Proofs::Sample, |cx| scx_check::check(body, cx, Scope::Full));
+    let r = r.unwrap();
+    assert_eq!(r.class, Class::Solid, "{name}: {r:?}");
+    assert!(r.list.is_empty(), "{name}: {r:?}");
+}
+
 /// Every pair of holes in `wall`, the second as far past touching the first as each of `gaps`: a solid
 /// that has lost what each hole takes alone, its corner at the touch; the first of them Full clean.
 fn holes(wall: Wall, at: &Frame, seams: &[f64], gaps: &[f64]) {
@@ -183,10 +191,7 @@ fn holes(wall: Wall, at: &Frame, seams: &[f64], gaps: &[f64]) {
                 if seams.first() != Some(&seam) || gaps.first() != Some(&gap) {
                     continue;
                 }
-                let r = under(Proofs::Sample, |cx| scx_check::check(&out, cx, Scope::Full));
-                let r = r.unwrap();
-                assert_eq!(r.class, Class::Solid, "{name}: {r:?}");
-                assert!(r.list.is_empty(), "{name}: {r:?}");
+                full_clean(&out, &name);
             }
         }
     }
@@ -371,10 +376,19 @@ fn two_holes_nearly_the_resolution_apart_touch_at_a_proved_rim() {
             };
             let name = format!("{wall:?}, beside {beside}, seam {seam}");
             let first = less(&whole, &pair.rod(0.0), Proofs::Prove).unwrap();
-            let out = less(&first, &pair.rod(2.0 * R + 9e-6), Proofs::Sample);
+            let second = pair.rod(2.0 * R + 9e-6);
+            let out = less(&first, &second, Proofs::Sample);
             let out = out.unwrap_or_else(|e| panic!("{name}: {e}"));
             let corner = pair.corner(&out);
             assert!(corner <= 9e-6 + 1e-9, "{name}: {corner:e} off");
+            let alone = less(&whole, &second, Proofs::Sample).unwrap();
+            let (now, was) = (volume(&out), volume(&whole));
+            let want = volume(&first) + volume(&alone) - was;
+            assert!(
+                (now - want).abs() <= 1e-8 * was,
+                "{name}: {now}, not {want}"
+            );
+            full_clean(&out, &name);
         }
     }
 }

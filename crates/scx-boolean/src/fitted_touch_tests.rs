@@ -16,6 +16,7 @@ use scx_testkit::bodies::made::{self, Region, Segment, Span};
 use super::*;
 use crate::BooleanOp;
 use crate::contact::{on_the_face, placed_by_surfaces};
+use crate::error::NurbsSite;
 
 /// The radius of both holes.
 const R: f64 = 1.2;
@@ -591,4 +592,142 @@ fn a_tie_at_one_wall_is_not_settled_by_the_other() {
         );
         assert_eq!(at(&ys), [None; 2], "{ys:?}");
     }
+}
+
+/// The touches of the rims in `post` with the wall of `tool` that the reach leaves out, none read before.
+fn missed_by(
+    post: &Brep,
+    tool: &Brep,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Placed>, BooleanError> {
+    let ops = Operands { a: post, b: tool };
+    let wall = wall(tool);
+    let pairs: Vec<_> = post.faces().map(|f| (f.id(), wall.id())).collect();
+    let touched = Touched::of(ops, &pairs);
+    let over = wall.uv_box().unwrap();
+    let failed = |e| {
+        let site = NurbsSite::EdgeSurface;
+        BooleanError::of_surface(e, Side::B.operand(), wall.id(), site)
+    };
+    let mut all = Vec::new();
+    for ed in post.edges() {
+        let EdgeShape::Curve { curve, interval } = ed.shape() else {
+            continue;
+        };
+        all.extend(missed(
+            (ops, Side::A, &touched),
+            ed,
+            wall,
+            (curve, interval),
+            (wall.surface(), &over),
+            &[],
+            1e-5,
+            failed,
+            budget,
+            stop,
+        )?);
+    }
+    Ok(all)
+}
+
+/// Two walls a hair under the resolution apart: the reading of a touch the reach leaves out is paid for and
+/// stopped, and the walls that cross at an angle are not asked.
+#[test]
+fn a_missed_touch_is_paid_for_and_stopped() {
+    let post = holed();
+    let ask = |gap: f64, budget: &mut Budget, stop: &Stop| {
+        let tool = rod(10.0 + 2.0 * R + gap);
+        missed_by(&post, &tool, budget, stop).map(|x| x.len())
+    };
+    let mut all = Budget::unlimited();
+    assert!(ask(9e-6, &mut all, &Stop::new()).unwrap() >= 1);
+    for gap in [1e-5, 1.0001e-5] {
+        let free = &mut Budget::unlimited();
+        assert_eq!(ask(gap, free, &Stop::new()).unwrap(), 0, "{gap}");
+    }
+    let step = usize::try_from(all.used() / 200 + 1).unwrap();
+    for limit in (0..all.used()).step_by(step).chain([all.used() - 1]) {
+        let got = ask(9e-6, &mut Budget::new(limit), &Stop::new());
+        assert!(
+            matches!(got, Err(BooleanError::Exhausted { .. })),
+            "{limit} of {}: {got:?}",
+            all.used()
+        );
+    }
+    let stop = Stop::new();
+    stop.set();
+    let got = ask(9e-6, &mut Budget::unlimited(), &stop);
+    assert!(matches!(got, Err(BooleanError::Cancelled)), "{got:?}");
+    let turned = |z: Vec3| {
+        let frame = Frame::new(Point3::ORIGIN, z, Vec3::X).unwrap();
+        let round =
+            scx_surface::Cylinder::new(frame, Length::from_mm(R), scx_num::frame::Sense::Forward)
+                .unwrap();
+        Surface::Cylinder(round)
+    };
+    assert!(leaning(&turned(Vec3::Z), &turned(Vec3::Y)));
+    assert!(!leaning(
+        &turned(Vec3::Z),
+        &turned(Vec3::new(0.0, 0.1, -1.0))
+    ));
+}
+
+/// The same guard as for a touch that was found: none is read into a window in the wall, or past one.
+#[test]
+fn a_missed_touch_is_not_read_past_a_window_in_the_wall() {
+    let post = holed();
+    let height = 10.0 + 2.0 * R + 9e-6;
+    let count = |tool: &Brep| {
+        let free = &mut Budget::unlimited();
+        missed_by(&post, tool, free, &Stop::new()).unwrap().len()
+    };
+    let whole = count(&rod(height));
+    assert!(whole >= 1);
+    assert_eq!(count(&windowed(height, 1e-2)), whole);
+    for x in [1e-5, -4.1e-4] {
+        assert_eq!(count(&windowed(height, x)), 0, "{x}");
+    }
+}
+
+/// A touch found is held against the hit on either side of it, however many there are, and one between two
+/// overlaps against both of their ends.
+#[test]
+fn a_touch_is_held_against_the_hits_beside_it() {
+    let line = scx_curve::Line::through(Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0));
+    let line = Curve::Line(line.unwrap());
+    let floor = |z: f64| {
+        let at = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        Surface::Plane(scx_surface::Plane::new(at))
+    };
+    let point = |t: f64| CurveSurfaceHit::Point {
+        t,
+        uv: Point2::new(t, 0.0),
+        point: line.point(t),
+        contact: HitContact::Tangent,
+    };
+    let over = |a, b| CurveSurfaceHit::Overlap {
+        t: Extent1d::new(a, b).unwrap(),
+    };
+    let had = |hits: &[CurveSurfaceHit], t: f64, z: f64| {
+        let all = &mut Budget::unlimited();
+        let got = had_at(&runs(hits), (&line, t), &floor(z), 1e-5, all, &Stop::new());
+        (got.unwrap(), all.used())
+    };
+    let near = 1e-6;
+    let away = 1.0;
+    assert!(!had(&[], 2.0, near).0);
+    assert!(had(&[point(9.0)], 2.0, near).0);
+    assert!(had(&[point(1.0)], 2.0, near).0);
+    assert!(!had(&[point(9.0), point(1.0)], 2.0, away).0);
+    assert!(had(&[point(2.0)], 2.0, away).0);
+    let two = [over(5.0, 6.0), over(0.0, 4.0), over(1.0, 1.5)];
+    assert!(had(&two, 3.0, away).0);
+    assert!(!had(&two, 4.5, away).0);
+    assert_eq!(runs(&two), [[0.0, 4.0], [1.0, 4.0], [5.0, 6.0]]);
+    let cost = |n: i32| {
+        let many: Vec<_> = (0..n).rev().map(|i| point(f64::from(i))).collect();
+        had(&many, f64::from(n / 2) + 0.5, away).1
+    };
+    assert_eq!(cost(8), cost(4096));
 }
