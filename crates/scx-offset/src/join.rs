@@ -1397,7 +1397,7 @@ fn gated(
             faces: vec![shelf.end],
             cause: None,
         });
-        return resolve(body, asks, changes, &mut budget, cx).map(Gated::unpassed);
+        return resolve(body, asks, changes, false, &mut budget, cx).map(Gated::unpassed);
     }
     let out = matches!(offsetting, Offsetting::Body { inset: false, .. });
     let done = match extended(body, asks, offsetting, RunOn::Kept, &mut budget, cx) {
