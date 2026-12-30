@@ -428,16 +428,30 @@ fn a_half_ball_grown_runs_its_wall_on() {
 }
 
 /// A dome on a rod of radius `rod`, its ball's middle `under` over the rim, the wall made or a net. With
-/// it the height of the ball's middle and its radius.
-fn domed((rod, under): (f64, f64), net: bool, cx: &mut Cx<'_>) -> (Brep, f64, f64) {
+/// it the height of the ball's middle and its radius. `down`: all of it upside down, so that the wall's
+/// seam starts at the rim and does not end there.
+fn domed((rod, under): (f64, f64), down: bool, net: bool, cx: &mut Cx<'_>) -> (Brep, f64, f64) {
     let line = Segment::line;
     let (r, long) = ((rod * rod + under * under).sqrt(), 3.0 * rod);
     let centre = long + under;
-    let [low, foot, rim] = [(0.0, 0.0), (rod, 0.0), (rod, long)].map(at);
-    let high = at((0.0, centre + r));
-    let arc = Segment::arc(at((0.0, centre)), rim, high, Sense::Forward);
-    let sides = vec![line(low, foot), line(foot, rim), arc, line(high, low)];
+    let lie = |(x, y): (f64, f64)| at((x, if down { -y } else { y }));
+    let [low, foot, rim] = [(0.0, 0.0), (rod, 0.0), (rod, long)].map(lie);
+    let [high, middle] = [(0.0, centre + r), (0.0, centre)].map(lie);
+    let sides = if down {
+        let arc = Segment::arc(middle, high, rim, Sense::Forward);
+        vec![arc, line(rim, foot), line(foot, low), line(low, high)]
+    } else {
+        let arc = Segment::arc(middle, rim, high, Sense::Forward);
+        vec![line(low, foot), line(foot, rim), arc, line(high, low)]
+    };
     let made = turn(sides, cx);
+    let wall = |f: FaceId| matches!(made.face(f).unwrap().surface(), Surface::Cylinder(_));
+    let from = made
+        .edges()
+        .find(|x| x.fins().all(|f| wall(f.face)))
+        .map(|x| x.start().point().z)
+        .unwrap();
+    assert!((from - if down { -long } else { 0.0 }).abs() < 1e-9 * long);
     if !net {
         return (made, centre, r);
     }
@@ -470,10 +484,13 @@ fn a_dome_higher_than_half_a_ball_keeps_the_circle_under_its_middle() {
         (0.0125, false),
         (4.0, false),
     ];
-    let mut cases: Vec<_> = far.map(|x| (5.0, x)).to_vec();
-    cases.extend([0.7, 5.0, 250.0].iter().flat_map(|r| turn.map(|x| (*r, x))));
-    for (rod, (under, upper)) in cases {
-        let walls = [false, true].map(|net| domed((rod, under), net, cx));
+    let mut cases: Vec<_> = far.map(|x| (5.0, x, false)).to_vec();
+    for (rod, down) in [(0.7, false), (5.0, false), (250.0, false), (5.0, true)] {
+        cases.extend(turn.map(|x| (rod, x, down)));
+    }
+    cases.extend([far[0], far[2], far[6]].map(|x| (5.0, x, true)));
+    for (rod, (under, upper), down) in cases {
+        let walls = [false, true].map(|net| domed((rod, under), down, net, cx));
         for g in [0.002 * rod, 1.6 * rod] {
             let [made, net] = walls.each_ref().map(|(b, centre, r)| {
                 let pick = [(ball(b), mm(g))];
@@ -484,13 +501,16 @@ fn a_dome_higher_than_half_a_ball_keeps_the_circle_under_its_middle() {
                 let ends = rim(&grown.body);
                 assert!(!ends.is_empty());
                 for z in ends {
-                    let off = (z - want).abs();
-                    assert!(off < 1e-5, "{rod}, {under}, {g}: {z}, not {want}");
+                    let off = (z.abs() - want).abs();
+                    assert!(off < 1e-5, "{rod}, {under}, {down}, {g}: {z}, not {want}");
                 }
                 valid(&grown.body, cx)
             });
             let off = (made - net).abs();
-            assert!(off < 1e-7 * made, "{rod}, {under}: {made}, net {net}");
+            assert!(
+                off < 1e-7 * made,
+                "{rod}, {under}, {down}: {made}, net {net}"
+            );
         }
     }
 }

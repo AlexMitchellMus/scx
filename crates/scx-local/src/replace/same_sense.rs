@@ -1003,7 +1003,7 @@ mod tests {
 
     /// A dome on a rod, its ball's middle `under` over the rim (#1561): the circles are twice that apart.
     /// Nearer than the resolution they are one, a half ball's; from exactly 1e-5 on they are two. However
-    /// the rod lies.
+    /// the rod lies, and whether its edge ends at the rim or starts there.
     #[test]
     fn a_dome_hardly_taller_than_half_a_ball_is_half_a_ball() {
         let lies = [
@@ -1017,25 +1017,29 @@ mod tests {
                 let lie = Frame::new(Point3::new(12.3, 4.5, -6.7), up, out).unwrap();
                 let (up, out) = (lie.z().as_vec(), lie.x().as_vec());
                 let at = lie.origin() + out * rod + up * z;
-                let line = Curve::Line(scx_curve::Line::new(at, up).unwrap());
-                let met = |under: f64| {
+                let met = |under: f64, starts: bool| {
+                    let along = if starts { -up } else { up };
+                    let line = Curve::Line(scx_curve::Line::new(at, along).unwrap());
                     let centre = Frame::new(lie.origin() + up * (z + under), up, out).unwrap();
                     let r = Length::from_mm((rod * rod + under * under).sqrt());
                     let ball = Surface::Sphere(Sphere::new(centre, r, Sense::Forward).unwrap());
                     let on = Formed::of(&ball, at, (out, 0.0)).unwrap();
-                    at_joint(&on, (&line, 0.0), (true, 2e-5), |_| Ok(())).unwrap()
+                    at_joint(&on, (&line, 0.0), (!starts, 2e-5), |_| Ok(())).unwrap()
                 };
-                for under in [-4.99e-6, 0.0, 1e-9, 1e-7, 1e-6, 4.99e-6] {
-                    let told = met(under);
-                    assert_eq!(told, Some(Joint::Touch(true)), "{up:?}, {rod}, {under}");
-                }
-                for under in [5e-6, 5.01e-6, 9e-6, 1e-4, 0.4 * rod] {
-                    let told = met(under);
-                    assert_eq!(told, Some(Joint::Past(false)), "{up:?}, {rod}, {under}");
-                }
-                for under in [-5e-6, -5.01e-6, -0.4 * rod] {
-                    let told = met(under);
-                    assert_eq!(told, Some(Joint::Past(true)), "{up:?}, {rod}, {under}");
+                for starts in [false, true] {
+                    let told = |under: f64, want: Joint| {
+                        let got = met(under, starts);
+                        assert_eq!(got, Some(want), "{up:?}, {rod}, {under}, {starts}");
+                    };
+                    for under in [-4.99e-6, 0.0, 1e-9, 1e-7, 1e-6, 4.99e-6] {
+                        told(under, Joint::Touch(!starts));
+                    }
+                    for under in [5e-6, 5.01e-6, 9e-6, 1e-4, 0.4 * rod] {
+                        told(under, Joint::Past(starts));
+                    }
+                    for under in [-5e-6, -5.01e-6, -0.4 * rod] {
+                        told(under, Joint::Past(!starts));
+                    }
                 }
             }
         }
