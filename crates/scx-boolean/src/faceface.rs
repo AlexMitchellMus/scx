@@ -52,7 +52,7 @@ use scx_brep::{
     Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId,
 };
 use scx_curve::circle_gap::{arc_gap, circle_on_arc, ellipse_on_arc};
-use scx_curve::{Circle, Curve, Curve2, CurveError, Meeting};
+use scx_curve::{Curve, Curve2, CurveError, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
@@ -1721,7 +1721,10 @@ fn bulge_candidate(
 /// plane, and how far a point of it stands off `other` there: the gap runs steadily from the one to the
 /// other, so an arc is farthest off at one of them or at an end. `None` for circles whose planes are not
 /// parallel, and for two on one axis.
-fn circle_bulge(piece: &Circle, other: &Circle) -> Option<([Point3; 2], impl Fn(Point3) -> f64)> {
+fn circle_bulge(
+    piece: &scx_curve::Circle,
+    other: &scx_curve::Circle,
+) -> Option<([Point3; 2], impl Fn(Point3) -> f64)> {
     let (c, z) = (piece.frame().origin(), piece.frame().z().as_vec());
     if z.cross(other.frame().z().as_vec()).length() > PARALLEL_ANGLE_RAD {
         return None;
@@ -1731,6 +1734,26 @@ fn circle_bulge(piece: &Circle, other: &Circle) -> Option<([Point3; 2], impl Fn(
     let (o, r) = (other.frame().origin(), other.radius().mm());
     let off = move |p: Point3| ((p - o).cross(z).length() - r).abs();
     Some(([c + out, c - out], off))
+}
+
+/// How far off the circle `other` the arc `piece` over `t` stands where it is farthest off between its ends
+/// ([`circle_bulge`]); `None` where that is at an end, or the circles have no such place.
+///
+/// # Errors
+///
+/// The drops' ([`Curve::invert_within`]).
+pub(crate) fn widest_bulge(
+    piece: &scx_curve::Circle,
+    other: &scx_curve::Circle,
+    (curve, t): (&Curve, Extent1d),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, CurveError> {
+    let Some((candidates, off)) = circle_bulge(piece, other) else {
+        return Ok(None);
+    };
+    let far = farthest_inside(curve, t, candidates.map(Some), &off, budget, stop)?;
+    Ok(far.map(off))
 }
 
 /// The one of `candidates` farthest `off` whose foot on `curve` is inside `t`, as that foot.
