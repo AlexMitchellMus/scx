@@ -1498,7 +1498,8 @@ pub enum SizeError {
         by: f64,
     },
     /// A round of equal area ([`Fullness::EqualArea`]) beside a face that bends towards the ball takes
-    /// an area more than 5 % off the circular round's (`crate::section_out`).
+    /// an area more than 5 % off the circular round's, as estimated at the sections checked
+    /// (`crate::section_out`).
     AreaNotEqual {
         /// The edge.
         edge: EdgeId,
@@ -1791,7 +1792,7 @@ impl fmt::Display for SizeError {
             ),
             Self::AreaNotEqual { more, .. } => write!(
                 f,
-                "a round of equal area of this size would take {:.0} % {} than the circular one beside a \
+                "a round of equal area of this size would take about {:.0} % {} than the circular one beside a \
                  face that bends, more than the 5 % allowed; a smaller or a circular one may fit",
                 100.0 * more.abs(),
                 if *more < 0.0 { "less" } else { "more" }

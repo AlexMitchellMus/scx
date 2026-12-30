@@ -32,7 +32,9 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, InsertError, Overflow, RollWhy, Size, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -283,13 +285,19 @@ fn unequal_g2_rounds_past_the_full_round_are_refused_where_the_circles_go_one_af
         "{after_first}"
     );
     let after = pair_on(&first.done.body, 0.0, small, G2).map(|b| sound_volume(&b));
-    assert!(
-        matches!(after, Err(InsertError::Unrolled { .. })),
-        "{after:?}"
-    );
+    // the area's own name is lost on the way: in two operations what is reported is the smooth edge not
+    // rolled over, in one the two bands that cross
+    let Err(InsertError::Unrolled { overflow, why }) = &after else {
+        panic!("{after:?}");
+    };
+    assert!(matches!(**overflow, Overflow::Off { .. }), "{overflow:?}");
+    assert!(matches!(why, RollWhy::Rollover { .. }), "{why:?}");
     for (front, back) in [(big, small), (small, big)] {
         let got = pair(front, back, G2).map(|b| sound_volume(&b));
-        assert!(got.is_err(), "{front} {back}: {got:?}");
+        assert!(
+            matches!(got, Err(InsertError::BandsCross { .. })),
+            "{front} {back}: {got:?}"
+        );
     }
 }
 

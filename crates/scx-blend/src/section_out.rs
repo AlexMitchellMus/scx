@@ -16,7 +16,8 @@
 //! bend it does not take just what the circle takes. Beside a wall that bends towards the ball it takes
 //! ever more, past the size where the walls close in on the ball. At the same sections the area is
 //! compared with the circle's, and one more than [`OFF`] of that away is refused
-//! ([`SizeError::AreaNotEqual`]). [`OFF`] is a chosen share, to go when the weight is solved for the
+//! ([`SizeError::AreaNotEqual`]). That is an estimate at the sections checked, from points on the section
+//! and the walls, with no bound proved. [`OFF`] is a chosen share, to go when the weight is solved for the
 //! section as it is. Where a wall bends away from the ball the area is not held to it: those sections
 //! stay between the walls. Where the edge does not lie on both surfaces (a round that rolled on past
 //! a face) what the circle takes is read between the tangent planes at its feet, which is no less than

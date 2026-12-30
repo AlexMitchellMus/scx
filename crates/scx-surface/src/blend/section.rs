@@ -27,7 +27,9 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
-use super::{Blend, FeetNear, Fullness, Section, SectionError, SmoothOrder, Station};
+use super::{
+    Blend, FeetNear, Fullness, SavedFullness, Section, SectionError, SmoothOrder, Station,
+};
 
 mod area;
 mod cells;
@@ -113,9 +115,11 @@ impl SectionMemo {
         x: [Ivl; cells::SERIES],
     ) -> Option<[Ivl; cells::SERIES]> {
         match fullness {
-            Fullness::Unimodal => return unimodal::weight_series(n, x),
+            Fullness::Unimodal | Fullness::Saved(SavedFullness::Unimodal) => {
+                return unimodal::weight_series(n, x);
+            }
             Fullness::LeadIn(l) => return lead_in::weight_series(l.get(), x),
-            Fullness::EqualArea => {}
+            Fullness::EqualArea | Fullness::Saved(SavedFullness::EqualArea) => {}
             Fullness::MiddleRadius(_) => return None,
         }
         let u = tay::half_angle(&tay::Tay { c: x });
@@ -168,9 +172,10 @@ impl SectionMemo {
 pub(crate) fn crossing_of(fullness: Fullness) -> form::Crossing {
     match fullness {
         Fullness::LeadIn(l) => lead_in::crossing(l.get()),
-        Fullness::EqualArea | Fullness::Unimodal | Fullness::MiddleRadius(_) => {
-            form::Crossing::Plain
-        }
+        Fullness::EqualArea
+        | Fullness::Unimodal
+        | Fullness::MiddleRadius(_)
+        | Fullness::Saved(_) => form::Crossing::Plain,
     }
 }
 
@@ -395,8 +400,10 @@ const MIDDLE_STEPS: usize = 200;
 /// foot, only how fast the section leaves it, and is kept by [`share`]: where a wall bends towards the
 /// ball it slows the section down on its way to the corner, and without it the section runs out
 /// through the walls; where the walls bend away it would speed the section up, and is dropped. The
-/// pin drops it everywhere. Between straight walls `c_n` is zero for `n >= 2`, so nothing changes there.
-pub(super) fn held_in(n: usize, jets: &mut [[Vec3; feet::JETS]; 2], normals: [Vec3; 2]) {
+/// pin drops it everywhere, as scx did up to 0.6.0: a section of such a record (`Fullness::Saved`) and a
+/// lead-in do (`holds` is `false`). Between straight walls `c_n` is zero for `n >= 2`, so nothing
+/// changes there.
+fn held_in(n: usize, holds: bool, jets: &mut [[Vec3; feet::JETS]; 2], normals: [Vec3; 2]) {
     let across = normals[0].cross(normals[1]);
     for (c, m) in jets.iter_mut().zip(normals) {
         // along the support in the section's plane, as long as `across`
@@ -404,13 +411,24 @@ pub(super) fn held_in(n: usize, jets: &mut [[Vec3; feet::JETS]; 2], normals: [Ve
         let first = c.get(1).map_or(0.0, |c| along.dot(*c));
         if let Some(top) = c.get_mut(n) {
             let own = along.dot(*top);
-            let kept = share(slowing(n, own / first));
+            let kept = if holds {
+                share(slowing(n, own / first))
+            } else {
+                0.0
+            };
             *top = m * m.dot(*top);
             if kept > 0.0 {
                 *top += along * (kept * own / along.dot(along));
             }
         }
     }
+}
+
+/// Whether the section of `fullness` of `blend` keeps what of the feet's jets along the supports slows
+/// it down ([`held_in`]). Not where both supports are straight across it: there is none, and an
+/// enclosure of it is only as narrow as its span, which a certificate would halve for nothing.
+pub(super) fn holds(blend: &Blend, fullness: Fullness) -> bool {
+    fullness.held_in() && !super::exact::straight_across(blend)
 }
 
 /// `ratio`, the order-`n` jet's part along the support over the first's, signed so that it is above
@@ -466,10 +484,10 @@ fn smooth(
     }
     let (mut jets, normals) = feet::feet_jets(blend, station)
         .map_err(|feet::NoJets(s)| SectionError::NoJet { support: s })?;
-    held_in(n, &mut jets, normals);
+    held_in(n, holds(blend, fullness), &mut jets, normals);
     let crossing = crossing_of(fullness);
     match fullness {
-        Fullness::EqualArea => {
+        Fullness::EqualArea | Fullness::Saved(SavedFullness::EqualArea) => {
             let u = 0.5 * acos_clamped(x);
             let (w, proved) = memo.weight(n, u).map_err(|f| match f {
                 area::WeightFailure::NoWedge => SectionError::NoWedge { cos: x },
@@ -484,7 +502,7 @@ fn smooth(
                 proved: Some(proved),
             })
         }
-        Fullness::Unimodal => {
+        Fullness::Unimodal | Fullness::Saved(SavedFullness::Unimodal) => {
             let (w, proved) = unimodal::unimodal_weight(n, x).map_err(|f| match f {
                 area::WeightFailure::NoWedge => SectionError::NoWedge { cos: x },
                 area::WeightFailure::Undecided => SectionError::WeightUndecided {
