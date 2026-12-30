@@ -582,10 +582,10 @@ fn a_boss_left_on_a_vertex_or_an_edge_is_refused() {
     }
 }
 
-/// A concave corner edge whose floor end stands over a pocket in the floor: the crease trim
-/// takes material away only, so the chamfer is refused, not made with loops that cross.
+/// A concave corner edge whose floor end stands over a pocket in the floor: the chamfer ends on the
+/// floor's plane and stands across the pocket, its whole section over the room's height (row `PF12383`).
 #[test]
-fn a_concave_edge_over_a_pocket_is_refused() {
+fn a_concave_edge_over_a_pocket_is_filled_across_it() {
     let at = At::world();
     let room = cut(
         &at.slab([-2.0, -2.0], [20.0, 20.0], [-5.0, 10.0]),
@@ -593,43 +593,32 @@ fn a_concave_edge_over_a_pocket_is_refused() {
     );
     let body = cut(&room, &at.slab([1.0, 1.0], [6.0, 6.0], [-2.0, 1.0]));
     let e = at.edge(&body, [0.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
-    assert!(matches!(why(chamfer(&body, e, 5.0)), RollWhy::Concave));
+    let out = chamfer(&body, e, 5.0).unwrap();
+    assert_solid(&out, vol(&body) + 10.0 * 12.5, "across the pocket");
     // clear of the pocket it is made
     let out = chamfer(&body, e, 1.5).unwrap();
     assert_solid(&out, vol(&body) + 10.0 * 1.125, "before the pocket");
 }
 
-/// The same edge asked with one across the room, whose chamfer builds without it (row PF10754).
-/// Refused in either order, and the end named is the edge over the pocket's.
+/// The same edge asked with one across the room (row PF10754): each filled as alone, in either order.
 #[test]
-fn a_concave_edge_over_a_pocket_is_refused_beside_good_ones() {
+fn a_concave_edge_over_a_pocket_is_filled_beside_another() {
     let at = At::world();
     let room = cut(
         &at.slab([-2.0, -2.0], [20.0, 20.0], [-5.0, 10.0]),
         &at.slab([0.0, 0.0], [18.0, 18.0], [0.0, 12.0]),
     );
     let body = cut(&room, &at.slab([1.0, 1.0], [6.0, 6.0], [-2.0, 1.0]));
-    let bad = at.edge(&body, [0.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
+    let over = at.edge(&body, [0.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
     let across = at.edge(&body, [18.0, 0.0, 0.0], [18.0, 0.0, 10.0]);
-    assert!(chamfer(&body, across, 5.0).is_ok());
-    for edges in [vec![bad, across], vec![across, bad]] {
+    for edges in [vec![over, across], vec![across, over]] {
         let ask = BlendAsk {
             edges,
             size: Size::Chamfer(Chamfer::Equal(mm(5.0))),
             section: Section::Chord,
         };
-        match with_cx(|cx| blend(&body, &[ask], cx)).map(|m| m.done.body) {
-            Err(InsertError::Unrolled { why, overflow }) => {
-                assert!(matches!(why, RollWhy::Concave), "{why:?}");
-                let scx_blend::Overflow::End { vertex, .. } = *overflow else {
-                    panic!("{overflow:?}");
-                };
-                let ends = body.edge(bad).unwrap().ends();
-                assert!(ends.contains(&vertex), "{vertex:?} of {ends:?}");
-            }
-            Err(e) => panic!("refused otherwise: {e:?}"),
-            Ok(b) => panic!("built: volume {}", vol(&b)),
-        }
+        let out = with_cx(|cx| blend(&body, &[ask], cx)).unwrap().done.body;
+        assert_solid(&out, vol(&body) + 2.0 * 10.0 * 12.5, "both");
     }
 }
 

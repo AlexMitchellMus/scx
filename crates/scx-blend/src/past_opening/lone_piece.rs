@@ -53,14 +53,16 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::{
-    Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike, built,
-    columns, constant, end_onward, faces_at, faces_of, free_ends, opened_at, pay, plan_over_at,
-    slot::Slot, support,
+    Column, Columns, FIND, MARGIN, Made, Meter, Opened, PastOpening, Quadric, Support, alike,
+    built, columns, constant, end_onward, faces_at, faces_of, free_ends, opened_at, pay,
+    plan_over_at, slot::Slot, support,
 };
 use crate::carry_on::{failed, stopped, stops};
 use crate::insert::{Blended, InsertError, NoItems};
 use crate::plan::{Character, character};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, Size};
+
+pub(crate) mod level;
 
 /// Why the end beside an opening is not built ([`InsertError::BesideOpening`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -132,8 +134,8 @@ impl std::fmt::Display for BesideWhy {
 /// beside the opening.
 #[derive(Debug, Clone)]
 pub(crate) struct LoneEnd {
-    /// The piece of the edge past the opening.
-    next: EdgeId,
+    /// The piece of the edge past the opening; `None` at an end on a step ([`level`]).
+    next: Option<EdgeId>,
     /// The picked edge.
     pub(crate) edge: EdgeId,
     /// Its end at the opening.
@@ -161,6 +163,8 @@ pub(crate) struct LoneEnd {
     size: (Feet, f64),
     /// Whether the opening is filled first: a flat wall carried on needs none.
     fill: bool,
+    /// Whether the end is on a step's face that is made whole first ([`level`]).
+    level: bool,
     /// How near two places about this opening are one ([`allowance`]).
     near: f64,
     /// What of a distance is seen there ([`resolved`]).
@@ -1098,7 +1102,7 @@ fn read_ends(
             if carry != Carry::Faces {
                 out.push(LoneEnd {
                     edge: e,
-                    next,
+                    next: Some(next),
                     v,
                     wall,
                     gap,
@@ -1112,6 +1116,7 @@ fn read_ends(
                     bend,
                     size,
                     fill: false,
+                    level: false,
                     near,
                     fine,
                 });
@@ -1178,7 +1183,7 @@ fn read_ends(
         }
         out.push(LoneEnd {
             edge: e,
-            next,
+            next: Some(next),
             v,
             wall,
             gap,
@@ -1192,6 +1197,7 @@ fn read_ends(
             bend,
             size,
             fill: true,
+            level: false,
             near,
             fine,
         });
@@ -2370,8 +2376,20 @@ pub(crate) fn beside_openings(
         return made_beside(body, asks, opts, at, spent, cx);
     };
     let why = BesideWhy::Folds;
+    let level: BTreeSet<(EdgeId, FaceId)> =
+        at.0.iter()
+            .filter(|l| l.level)
+            .map(|l| (l.edge, l.wall))
+            .collect();
     cx.once(|cx| made_beside(body, asks, opts, at, spent, cx))
         .unwrap_or(Err(InsertError::BesideOpening { edge, wall, why }))
+        .map_err(|e| match e {
+            // an end on a step is at no opening
+            InsertError::BesideOpening { edge, wall, .. } if level.contains(&(edge, wall)) => {
+                InsertError::EndFaceCrossed { edge, wall }
+            }
+            e => e,
+        })
 }
 
 /// [`beside_openings`], not inside another flat end.
@@ -2511,7 +2529,10 @@ impl Places {
         };
         for l in ends {
             pay(1, budget, cx)?;
-            let Some(e) = body.edge(l.next) else { continue };
+            // an end on a step has no piece past it
+            let Some((next, e)) = l.next.and_then(|n| Some((n, body.edge(n)?))) else {
+                continue;
+            };
             let [Some(a), Some(b)] = e
                 .ends()
                 .map(|v| body.vertex(v).map(scx_brep::Vertex::point))
@@ -2524,7 +2545,7 @@ impl Places {
                 run: b - a,
                 near: l.near,
             });
-            places.of.entry(l.next).or_default().push((i, true));
+            places.of.entry(next).or_default().push((i, true));
             places.of.entry(l.edge).or_default().push((i, false));
         }
         Ok(places)
@@ -2922,7 +2943,7 @@ fn on_quadrics(
     // the slots both of whose pieces are picked, but one in which something stands: there each
     // piece ends on its wall
     // perf: PF7443: per such slot, a prism, its cuts and two Booleans before the blend
-    let mut run_on: Vec<(PastOpening, super::Column)> = Vec::with_capacity(slots.len());
+    let mut run_on: Vec<(PastOpening, Column)> = Vec::with_capacity(slots.len());
     for s in slots {
         let Some(plan) = s.plan(body) else {
             return Ok(Err((s.edge, s.wall, BesideWhy::NotBuilt)));
@@ -2955,6 +2976,8 @@ fn on_quadrics(
     // the walls whose openings they fill
     let mut filled: BTreeSet<FaceId> = BTreeSet::new();
     let mut notches = Vec::with_capacity(ends.len());
+    // the blocks joined to the part for a while, over an end on a step
+    let mut blocks = Vec::new();
     // one filling serves every end on its opening: they bend one way
     let mut bends: BTreeMap<FaceId, Bend> = BTreeMap::new();
     let mut boxed = false;
@@ -2967,6 +2990,10 @@ fn on_quadrics(
         let Some(notch) = l.notch(length) else {
             return Ok(Err((l.edge, l.wall, BesideWhy::PastThePart)));
         };
+        if l.level {
+            blocks.push(notch);
+            continue;
+        }
         notches.push(notch);
         if l.fill && !bends_one_way(&mut bends, l.wall, l.bend) {
             return Ok(Err((l.edge, l.wall, BesideWhy::MixedBends)));
@@ -3048,6 +3075,21 @@ fn on_quadrics(
         }
         Columns::Failed => return Ok(Err((edge, wall, BesideWhy::NotBuilt))),
     };
+    // perf: PF12383: per end on a step, a prism, a cut and the two Booleans of a filling
+    for block in &blocks {
+        let not_built = Ok(Err((block.edge, block.wall, BesideWhy::NotBuilt)));
+        let Some(col) = block.solid(meter, cx)? else {
+            return not_built;
+        };
+        let Some(tool) = meter.op(&col, body, scx_boolean::BooleanOp::Subtract, cx)? else {
+            return not_built;
+        };
+        columns.push(Column {
+            fills: vec![col.clone()],
+            col,
+            tool: tool.body,
+        });
+    }
     for (plan, column) in run_on {
         near = near.max(plan.tolerance);
         plans.push(plan);
@@ -3792,7 +3834,7 @@ mod tests {
             })
             .unwrap();
             let [left, right] = [asks[0].edges[0], asks[0].edges[1]];
-            let middle = ends[0].next;
+            let middle = ends[0].next.unwrap();
             // the part 40 on: the first pick's name lies on the middle, and the middle's on the last
             let moved = in_cx(|cx| {
                 let mut draft = body.edit();
@@ -4057,7 +4099,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(ends.len(), 2);
-        let (left, middle, right) = (asks[0].edges[0], ends[0].next, asks[0].edges[1]);
+        let (left, middle, right) = (asks[0].edges[0], ends[0].next.unwrap(), asks[0].edges[1]);
         let (out, moved) = in_cx(|cx| {
             let free = &mut Budget::unlimited();
             let (out, _) = named_anew(&body, &[middle, right], free, cx)
