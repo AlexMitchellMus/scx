@@ -164,6 +164,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::sync::Arc;
 
 use scx_boolean::{BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given};
@@ -3244,6 +3245,7 @@ fn cut_rounds(
     // so the regions are proved apart below
     let mut near = None;
     let mut links = Links::of(body, plan, &named, &mut paced, budget, cx.stop)?;
+    let mut trims = over_round::Trims::new(body, &rounds, tol);
     // the flat last asked whether its crossing rims return to it, and the answer
     let mut returning: Option<(FaceId, bool)> = None;
     for o in plan.overflows() {
@@ -3264,30 +3266,16 @@ fn cut_rounds(
             continue;
         }
         // two that leave some of the face are trimmed where they cross (row PF12262)
-        let mut trimmed: Vec<usize> = Vec::new();
+        let mut after = None;
         near = loop {
-            let found = links.near(
-                plan,
-                (*chain, *edge, *face),
-                (fill, tol, &trimmed),
-                &mut paced,
-                budget,
-                cx.stop,
-            )?;
+            let at = (*chain, *edge, *face);
+            let found = links.near(plan, at, (fill, tol, after), &mut paced, budget, cx.stop)?;
             match found {
                 Some(c)
                     if !fill
-                        && over_round::part_left(
-                            body,
-                            &rounds,
-                            [*chain, c],
-                            *face,
-                            tol,
-                            budget,
-                            cx.stop,
-                        )? =>
+                        && trims.part_left([*chain, c], *face, &mut paced, budget, cx.stop)? =>
                 {
-                    trimmed.push(c);
+                    after = found;
                 }
                 found => break found,
             }
@@ -13210,12 +13198,13 @@ impl<'a> Links<'a> {
 
     /// The first chain that rounds another edge of `face`, which the round of `edge` in `chain` is off, by a
     /// link that does not hold `edge`; not one of two feet known to meet, or to lie apart on their
-    /// floor, where the regions are added (`fill`, row `PF10873`), nor one of the chains `trimmed`.
+    /// floor, where the regions are added (`fill`, row `PF10873`). Only chains past `after` are asked: a
+    /// search goes on from the last one found.
     pub(crate) fn near(
         &mut self,
         plan: &Plan,
         (chain, edge, face): (usize, EdgeId, FaceId),
-        (fill, tol, trimmed): (bool, f64, &[usize]),
+        (fill, tol, after): (bool, f64, Option<usize>),
         paced: &mut Paced,
         budget: &mut Budget,
         stop: &Stop,
@@ -13231,9 +13220,11 @@ impl<'a> Links<'a> {
             self.on.insert(face, links);
         }
         let own = self.of.get(&edge);
-        for (c, links) in self.on.get(&face).into_iter().flatten() {
+        let from = after.map_or(Bound::Unbounded, Bound::Excluded);
+        let on = self.on.get(&face).into_iter();
+        for (c, links) in on.flat_map(|on| on.range((from, Bound::Unbounded))) {
             paced.pay::<InsertError>(1, budget, stop)?;
-            if *c == chain || trimmed.contains(c) {
+            if *c == chain {
                 continue;
             }
             if fill

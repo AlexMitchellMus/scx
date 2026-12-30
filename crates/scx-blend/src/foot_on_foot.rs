@@ -896,7 +896,7 @@ mod tests {
                 if let crate::Overflow::Off { chain, edge, face } = o {
                     let at = (*chain, *edge, *face);
                     let near =
-                        links.near(plan, at, (true, TOL, &[]), &mut paced, &mut budget, stop)?;
+                        links.near(plan, at, (true, TOL, None), &mut paced, &mut budget, stop)?;
                     found.push(near);
                 }
             }

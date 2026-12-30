@@ -9,28 +9,30 @@
 //! second round's region, that round and the first one trimmed at the crease where they cross.
 //!
 //! [`read`] tells this from the geometry before anything is built: the wall is a plane, the edge
-//! over which it runs on is straight, the face beyond a cylinder tangent to the wall there, its
-//! axis on the ball's side, its radius no more than the ball's. The region is
-//! cut on the end face's plane ([`super::line_cap`]): the wall's own edge with the end face stops at the
+//! over which it runs on is straight, the face beyond a cylinder tangent to the wall at both ends of
+//! that edge, its axis on the ball's side, its radius no more than the ball's by more than the
+//! approximation resolution. The region is cut on the end face's plane ([`super::line_cap`]): the wall's own edge with the end face stops at the
 //! first round, short of where the rail comes to that plane.
 //!
 //! **Left refused.** A wall the round takes whole: no contact line is left on it, and the size is
 //! too large for it ([`wall_gone`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId};
-use scx_curve::AxialRange;
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::{AxialRange, Curve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Cylinder, Surface};
 
 use super::{Round, passed, section, unit};
 use crate::crease::Nets;
-use crate::flat::{Flats, line_of};
+use crate::flat::Flats;
+use crate::foot_on_foot::Paced;
 use crate::{Bend, BlendAsk, InsertError, Overflow, Plan};
 
 /// A smooth edge of a round's support the crease trim has an answer for.
@@ -83,7 +85,7 @@ pub(super) fn read(
     };
     let tol = cx.doc.resolution().approx().mm();
     let length = (e.end().point() - e.start().point()).length();
-    let (mut out, mut gone) = (Vec::new(), None);
+    let (mut out, mut gone, mut paced) = (Vec::new(), None, Paced::default());
     for (k, (&face, foot)) in r.faces.iter().zip(r.feet).enumerate() {
         let (Some(across), Some(plane)) =
             (unit(foot), flats.plane(body, face, r.chain, budget, cx)?)
@@ -105,7 +107,7 @@ pub(super) fn read(
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
                 continue;
             };
-            if line_of(curve, *interval, tol).is_none() {
+            if !straight(curve, *interval, tol, &mut paced, budget, cx.stop)? {
                 continue;
             }
             let ends = [edge.start().point(), edge.end().point()];
@@ -122,7 +124,7 @@ pub(super) fn read(
             let beyond = body
                 .edge_face_pair(x)
                 .and_then(|p| p.into_iter().find(|g| *g != face));
-            let Some(radius) = beyond_radius(body, beyond, ends[0], up, tol, budget, cx)? else {
+            let Some(radius) = beyond_radius(body, beyond, ends, up, tol, budget, cx)? else {
                 continue;
             };
             if radius > ball + tol {
@@ -156,70 +158,149 @@ pub(super) fn read(
     Ok((out, gone))
 }
 
-/// Whether the constant rounds of the two `chains`, each along one straight edge of the plane
-/// `face` and at no corner, leave part of the face past both contact lines. The body is then the
-/// part less both regions, the two rounds trimmed where they cross. Where nothing is left the two
-/// meet over the face, which their regions do not build.
-///
-/// What two half planes leave of a face reaches its boundary, so its straight edges are asked; a
-/// part that reaches only a curved edge is not found.
-pub(super) fn part_left(
-    body: &Brep,
-    rounds: &[Round],
-    chains: [usize; 2],
-    face: FaceId,
+/// Whether `curve` is a straight line over `interval`, within `tol`, each stored pole paid for as it
+/// is read.
+fn straight(
+    curve: &Curve,
+    interval: Extent1d,
     tol: f64,
+    paced: &mut Paced,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
-    let mut sides = Vec::new();
-    for chain in chains {
-        budget.charge(1)?;
-        let mut own = rounds.iter().filter(|r| r.chain == chain);
-        let (Some(r), None) = (own.next(), own.next()) else {
-            return Ok(false);
-        };
-        let cornered = rounds
-            .iter()
-            .any(|o| o.edge != r.edge && o.ends.iter().any(|v| r.ends.contains(v)));
-        let plain = r.circle.is_some() && r.turned.is_none() && r.taper.is_none() && !r.walled();
-        let foot = r.faces.iter().position(|f| *f == face);
-        let foot = foot.and_then(|k| r.feet.get(k)).copied();
-        let (false, true, Some(foot)) = (cornered, plain, foot) else {
-            return Ok(false);
-        };
-        let Some(across) = unit(foot) else {
-            return Ok(false);
-        };
-        sides.push((r.start, across, foot.length() + tol));
-    }
-    for x in edges_of(body, face, budget, stop)? {
-        let Some(e) = body.edge(x) else { continue };
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
-            continue;
-        };
-        if line_of(curve, *interval, tol).is_none() {
-            continue;
-        }
-        let (a, b) = (e.start().point(), e.end().point());
-        let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-        for &(at, across, reach) in &sides {
-            // past the contact line where `past + s * step >= 0`
-            let past = (a - at).dot(across) - reach;
-            let step = (b - a).dot(across);
-            if step > 0.0 {
-                lo = lo.max(-past / step);
-            } else if step < 0.0 {
-                hi = hi.min(-past / step);
-            } else if past < 0.0 {
-                hi = -1.0;
+    let line =
+        curve.line_within_paid(interval, tol, || paced.pay::<InsertError>(1, budget, stop))?;
+    Ok(line.is_some())
+}
+
+/// The rounds of a plan as [`Trims::part_left`] asks for them.
+struct Index {
+    /// The round of each chain, by its place; `None` for a chain of several.
+    of: BTreeMap<usize, Option<usize>>,
+    /// The rounded edge at each vertex; `None` where several end.
+    at: BTreeMap<VertexId, Option<EdgeId>>,
+}
+
+impl Index {
+    /// Reads `rounds` once, each paid for.
+    fn read(
+        rounds: &[Round],
+        paced: &mut Paced,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, InsertError> {
+        let (mut of, mut at) = (BTreeMap::new(), BTreeMap::new());
+        for (i, r) in rounds.iter().enumerate() {
+            paced.pay::<InsertError>(1, budget, stop)?;
+            of.entry(r.chain)
+                .and_modify(|one| *one = None)
+                .or_insert(Some(i));
+            for v in r.ends {
+                at.entry(v)
+                    .and_modify(|one| {
+                        if *one != Some(r.edge) {
+                            *one = None;
+                        }
+                    })
+                    .or_insert(Some(r.edge));
             }
         }
-        if (hi - lo) * (b - a).length() > tol {
-            return Ok(true);
+        Ok(Self { of, at })
+    }
+}
+
+/// Which pairs of a plan's rounds are trimmed where they cross. The rounds are read once, when the
+/// first pair is asked for.
+pub(super) struct Trims<'a> {
+    body: &'a Brep,
+    rounds: &'a [Round],
+    tol: f64,
+    index: Option<Index>,
+}
+
+impl<'a> Trims<'a> {
+    pub(super) const fn new(body: &'a Brep, rounds: &'a [Round], tol: f64) -> Self {
+        Self {
+            body,
+            rounds,
+            tol,
+            index: None,
         }
     }
-    Ok(false)
+
+    /// Whether the constant rounds of the two `chains`, each along one straight edge of the plane
+    /// `face` and at no corner, leave part of the face past both contact lines. The body is then the
+    /// part less both regions, the two rounds trimmed where they cross. Where nothing is left the two
+    /// meet over the face, which their regions do not build.
+    ///
+    /// What two half planes leave of a face reaches its boundary, so its straight edges are asked; a
+    /// part that reaches only a curved edge is not found.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    pub(super) fn part_left(
+        &mut self,
+        chains: [usize; 2],
+        face: FaceId,
+        paced: &mut Paced,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        let (body, rounds, tol) = (self.body, self.rounds, self.tol);
+        let index = match self.index.take() {
+            Some(index) => index,
+            None => Index::read(rounds, paced, budget, stop)?,
+        };
+        let index = self.index.insert(index);
+        let mut sides = Vec::new();
+        for chain in chains {
+            paced.pay::<InsertError>(1, budget, stop)?;
+            let own = index.of.get(&chain).copied().flatten();
+            let Some(r) = own.and_then(|i| rounds.get(i)) else {
+                return Ok(false);
+            };
+            let alone = (r.ends.iter()).all(|v| index.at.get(v) == Some(&Some(r.edge)));
+            let plain =
+                r.circle.is_some() && r.turned.is_none() && r.taper.is_none() && !r.walled();
+            let foot = r.faces.iter().position(|f| *f == face);
+            let foot = foot.and_then(|k| r.feet.get(k)).copied();
+            let (true, true, Some(foot)) = (alone, plain, foot) else {
+                return Ok(false);
+            };
+            let Some(across) = unit(foot) else {
+                return Ok(false);
+            };
+            sides.push((r.start, across, foot.length() + tol));
+        }
+        for x in edges_of(body, face, budget, stop)? {
+            let Some(e) = body.edge(x) else { continue };
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            if !straight(curve, *interval, tol, paced, budget, stop)? {
+                continue;
+            }
+            let (a, b) = (e.start().point(), e.end().point());
+            let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+            for &(at, across, reach) in &sides {
+                // past the contact line where `past + s * step >= 0`
+                let past = (a - at).dot(across) - reach;
+                let step = (b - a).dot(across);
+                if step > 0.0 {
+                    lo = lo.max(-past / step);
+                } else if step < 0.0 {
+                    hi = hi.min(-past / step);
+                } else if past < 0.0 {
+                    hi = -1.0;
+                }
+            }
+            if (hi - lo) * (b - a).length() > tol {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 /// The edges of `face`, each once and paid for.
@@ -238,12 +319,13 @@ fn edges_of(
     Ok(out)
 }
 
-/// The radius of the cylinder `beyond` lies on (a net proved one over its face too), tangent at `at`
-/// to the plane whose normal there is `up`, its axis on that side; `None` for any other face.
+/// The radius of the cylinder `beyond` lies on (a net proved one over its face too), tangent along the
+/// straight edge between `ends` to the plane whose normal is `up`, its axis on that side
+/// ([`tangent_along`]); `None` for any other face.
 fn beyond_radius(
     body: &Brep,
     beyond: Option<FaceId>,
-    at: Point3,
+    ends: [Point3; 2],
     up: Vec3,
     tol: f64,
     budget: &mut Budget,
@@ -252,21 +334,36 @@ fn beyond_radius(
     let Some(f) = beyond.and_then(|g| body.face(g)) else {
         return Ok(None);
     };
-    let wall = match f.surface() {
-        s @ Surface::Cylinder(_) => Some(s.clone()),
+    // a net may stand off the cylinder it is proved to be by as much again
+    let (wall, allowed) = match f.surface() {
+        s @ Surface::Cylinder(_) => (Some(s.clone()), tol),
         Surface::Nurbs(_) if cx.promotes() => match Accuracy::new(Length::from_mm(tol)) {
-            Some(acc) => crate::flat::whole_wall(f, acc, budget, cx.stop)?,
-            None => None,
+            Some(acc) => {
+                crate::flat::pay_wall(f, budget, cx.stop)?;
+                (crate::flat::whole_wall(f, acc, budget, cx.stop)?, 2.0 * tol)
+            }
+            None => return Ok(None),
         },
-        _ => None,
+        _ => return Ok(None),
     };
     let Some(Surface::Cylinder(cy)) = wall else {
         return Ok(None);
     };
+    Ok(tangent_along(&cy, ends, up, allowed).then(|| cy.radius().mm()))
+}
+
+/// Whether `cy` is tangent to the plane whose unit normal is `up` along the whole segment between
+/// `ends` in that plane, its axis on that side: at both ends the way square from the axis to the
+/// segment is the radius along `up`, within `allowed`. It changes linearly between them, so it is
+/// so all along, and the axis runs along the segment. How the faces meet at the edge's middle
+/// ([`passed::runs_on`]) does not say it: an axis turned about `up` there meets the same.
+fn tangent_along(cy: &Cylinder, ends: [Point3; 2], up: Vec3, allowed: f64) -> bool {
     let axis = Vec3::from(cy.frame().z());
-    let from = cy.frame().origin() - at;
-    let off = from - axis * from.dot(axis);
-    Ok((off.dot(up) > 0.0).then(|| cy.radius().mm()))
+    ends.into_iter().all(|at| {
+        let from = cy.frame().origin() - at;
+        let off = from - axis * from.dot(axis);
+        (off - up * cy.radius().mm()).length() <= allowed
+    })
 }
 
 /// The direction on the support out over its straight edge between `ends`, away from the face:
@@ -406,8 +503,9 @@ fn passes(
 ) -> Result<Found, InsertError> {
     let mut found = Found::default();
     let tol = cx.doc.resolution().approx().mm();
-    let mut flats = Flats::default();
+    let (mut flats, mut paced) = (Flats::default(), Paced::default());
     for (chain, planned) in plan.chains().iter().enumerate() {
+        paced.pay::<InsertError>(1, budget, cx.stop)?;
         let (Some(ask), [link]) = (asks.get(planned.ask()), planned.chain().links()) else {
             return Ok(Found::default());
         };
@@ -417,10 +515,16 @@ fn passes(
         if planned.bend() != Bend::Convex || ask.section != Section::Circle {
             return Ok(Found::default());
         }
-        let shape = body.edge(edge).map(scx_brep::Edge::shape);
-        let straight = matches!(shape, Some(EdgeShape::Curve { curve, interval })
-            if line_of(curve, *interval, tol).is_some());
-        if found.over.is_some() || !straight || !beside_round(body, edge, budget, cx.stop)? {
+        if found.over.is_some() {
+            continue;
+        }
+        let Some(EdgeShape::Curve { curve, interval }) = body.edge(edge).map(scx_brep::Edge::shape)
+        else {
+            continue;
+        };
+        if !straight(curve, *interval, tol, &mut paced, budget, cx.stop)?
+            || !beside_round(body, edge, budget, cx.stop)?
+        {
             continue;
         }
         let nets = Nets::default();
@@ -451,7 +555,7 @@ fn passes(
     // passes onto another
     if found.over.is_some() || found.gone.is_some() {
         for c in plan.corners() {
-            pay_walk(body, budget, cx.stop)?;
+            pay_walk(body, &mut paced, budget, cx.stop)?;
             if c.blended().len() != 1
                 || super::corner_edges(body, c.vertex()).is_none_or(|es| es.len() != 3)
             {
@@ -462,11 +566,15 @@ fn passes(
     Ok(found)
 }
 
-/// The stop asked, and a walk of the edges of `body` paid.
-fn pay_walk(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<(), InsertError> {
-    stop.check()?;
+/// A walk of the edges of `body` paid for, the stop asked on the way.
+fn pay_walk(
+    body: &Brep,
+    paced: &mut Paced,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
     for _ in body.edges() {
-        budget.charge(1)?;
+        paced.pay::<InsertError>(1, budget, stop)?;
     }
     Ok(())
 }
@@ -501,3 +609,6 @@ fn beside_round(
     }
     Ok(false)
 }
+
+#[cfg(test)]
+mod tests;
