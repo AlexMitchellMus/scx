@@ -203,7 +203,11 @@ fn turned(draft: &mut Draft, part: &Part, cx: &Cx<'_>) -> Result<(), OffsetError
         part.bend
             .map_or_else(defect, |faces| sheet(SheetWhy::FacingApart { faces }))
     };
-    draft.turn_over(cx.doc, &part.turned).map_err(|_| apart())
+    // its warning is for a caller who asked for the turn; here it only makes the part's faces agree
+    draft
+        .turn_over(cx.doc, &part.turned)
+        .map(|_| ())
+        .map_err(|_| apart())
 }
 
 /// The first part: the sheet itself without its other faces, with that edit.

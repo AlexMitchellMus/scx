@@ -1046,7 +1046,7 @@ fn left_of(
 fn rims<'a>(
     uses: impl Iterator<Item = scx_brep::Use<'a>>,
     budget: &mut Budget,
-    stop: &scx_num::budget::Stop,
+    stop: &Stop,
 ) -> Result<Vec<&'a EdgeShape>, OffsetError> {
     let mut found = Vec::new();
     for u in uses {
