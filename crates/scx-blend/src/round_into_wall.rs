@@ -64,6 +64,15 @@
 //! only where such a wall's foot leaves the picked edge at that corner (the pin's `leaning_only`,
 //! its refusal for no room there).
 //!
+//! **Round walls along the face** (row `PF12540`, the pin's #39200): an arm that runs into a round
+//! upright hub meets it in a straight foot along the hub's axis, and where the hub is a little
+//! lower than the arm the hub's top runs on from there under the arm's edge. A round that
+//! reaches below that top runs into the hub. The hub's side is a cylinder about an axis along the
+//! face, so it is no wall ruled along the face's normal; it joins the runs of planes and is carried on
+//! as its own cylinder ([`RoundWall`]), and the column is what lies in all of them: the hub as
+//! it would stand there without the arm. The floor under the hub, which the blend does not come near,
+//! takes no part ([`carried_run`]).
+//!
 //! The pin's third wall kind, a surface of extrusion along the face's normal: scx holds no
 //! `SurfOfExtrusion` kind, so it is a NURBS wall whose net is one (`net_is_extrusion`), its foot
 //! cut into the segments of its spans.
@@ -185,12 +194,16 @@ pub(crate) struct WallColumn {
     standing: Vec<EdgeId>,
 }
 
-/// The walls of a run of planar feet with one that leans over the face (row PF6516, the pin's
-/// `WallColumn::half_spaces`).
+/// The walls of a run of straight feet with one that leans over the face or is round along it
+/// (rows PF6516 and PF12540, the pin's `WallColumn::half_spaces`).
 #[derive(Debug, Clone)]
 struct Leaning {
-    /// Each wall's plane, by a point of its foot and its unit normal into its material.
+    /// Each wall's plane, by a point of its foot and its unit normal into its material there: a
+    /// round wall's is the plane that touches it along its foot, and it stands in [`Self::round`]
+    /// too.
     walls: Vec<(Point3, Vec3)>,
+    /// The round walls, each with its place in `walls`.
+    round: Vec<(usize, RoundWall)>,
     /// Whether the walls' material is their half-spaces' common part, not their union (the
     /// pin's `convex`).
     convex: bool,
@@ -198,6 +211,82 @@ struct Leaning {
     /// beside them ([`crate::side_trim`], row PF8917): a point, the unit direction along the edge,
     /// and how far along it from the point the walls' feet run. Past that the walls keep nothing.
     until: Option<(Point3, Vec3, f64)>,
+}
+
+/// A cylinder about an axis along the face (an upright round hub, seen from the side of an arm that
+/// runs into it): it meets the face in straight feet, and is carried on through it as itself.
+#[derive(Debug, Clone, Copy)]
+struct RoundWall {
+    /// The cylinder's own frame, so what is carried on lies on the wall as it is held.
+    frame: Frame,
+    radius: Length,
+    /// Whether the material lies inside it.
+    inside: bool,
+}
+
+impl RoundWall {
+    /// The cylinder wall `w` where its axis lies along the face of outward normal `up`.
+    fn of(body: &Brep, w: FaceId, up: Vec3) -> Option<Self> {
+        let Surface::Cylinder(c) = body.face(w)?.surface() else {
+            return None;
+        };
+        let along = c.frame().z().as_vec().dot(up).abs() <= SQUARE;
+        let read = scx_bodyq::cylinder_face(body, w).ok()?;
+        along.then_some(Self {
+            frame: *c.frame(),
+            radius: read.radius,
+            inside: read.material_toward_axis,
+        })
+    }
+
+    /// From the axis to `p`, square to the axis.
+    fn off_axis(&self, p: Point3) -> Vec3 {
+        let (o, a) = (self.frame.origin(), self.frame.z().as_vec());
+        (p - o) - a * (p - o).dot(a)
+    }
+
+    /// How far `p` lies within the wall's material; negative outside it.
+    fn depth(&self, p: Point3) -> f64 {
+        let deep = self.radius.mm() - self.off_axis(p).length();
+        if self.inside { deep } else { -deep }
+    }
+
+    /// The unit normal into the wall's material at `p` on it.
+    fn inward(&self, p: Point3) -> Option<Vec3> {
+        let out = Vec3::from(self.off_axis(p).normalized()?);
+        Some(if self.inside { -out } else { out })
+    }
+
+    /// The wall's material within `slab`. `None` where the cylinder is not made or a Boolean gives
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
+    fn cut(&self, slab: &Brep, cx: &mut Cx<'_>) -> Result<Option<Brep>, InsertError> {
+        let Some(b) = slab.bounding_box() else {
+            return Ok(None);
+        };
+        let (o, a) = (self.frame.origin(), self.frame.z().as_vec());
+        let along = b.corners().map(|p| (p - o).dot(a));
+        let lo = along.into_iter().fold(f64::INFINITY, f64::min) - self.radius.mm();
+        let hi = along.into_iter().fold(f64::NEG_INFINITY, f64::max) + self.radius.mm();
+        let Ok(base) = Frame::from_axes(o + a * lo, self.frame.x().into(), a) else {
+            return Ok(None);
+        };
+        let made = scx_make::cylinder(&base, self.radius, Length::from_mm(hi - lo), cx);
+        let whole = match made {
+            Ok(made) => made.body,
+            Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+            Err(_) => return Ok(None),
+        };
+        let how = if self.inside {
+            BooleanOp::Intersect
+        } else {
+            BooleanOp::Subtract
+        };
+        Ok(op(slab, &whole, how, cx)?.map(|d| d.body))
+    }
 }
 
 /// A wall whose foot ends a picked edge. It ends the blend in either wall-foot setting: past the
@@ -381,6 +470,7 @@ impl EndWall {
         let others = self.others.iter().copied().filter(|_| past);
         let walls = Leaning {
             walls: self.plane.into_iter().chain(beyond).chain(others).collect(),
+            round: Vec::new(),
             convex: true,
             until: None,
         };
@@ -1599,7 +1689,7 @@ fn run_on(
     ]
 }
 
-/// A wall's foot on the face and the planar wall standing on it.
+/// A wall's foot on the face and the wall standing on it, a plane or a [`RoundWall`].
 type Foot = (EdgeId, FaceId);
 
 /// The least part of a leaning wall's slope that runs through the face (the pin's `1e-3`): a
@@ -1631,10 +1721,10 @@ fn runs(body: &Brep, feet: &[Foot]) -> Vec<Vec<Foot>> {
     groups.into_iter().map(|(_, es)| es).collect()
 }
 
-/// The walls of `run` on the face of outward normal `up`, each carried on along its own plane,
-/// and their feet seen in `frame` (the pin's `half_space_column`). `None` where a foot is not
-/// straight, a wall lies along the face ([`THROUGH`]), or the feet lie on both sides of the
-/// others' walls.
+/// The walls of `run` on the face of outward normal `up`, each carried on as itself, along its own
+/// plane or about its own axis, and their feet seen in `frame` (the pin's `half_space_column`).
+/// `None` where a foot is not straight, a wall lies along the face ([`THROUGH`]), or the feet lie
+/// on both sides of the others' walls.
 fn leaning_walls(
     body: &Brep,
     run: &[Foot],
@@ -1645,9 +1735,15 @@ fn leaning_walls(
     let tol = body.resolution().approx().mm();
     // each wall: a foot's ends and the unit normal into its material
     let mut walls: Vec<([Point3; 2], Vec3)> = Vec::with_capacity(run.len());
+    let mut round: Vec<(usize, RoundWall)> = Vec::new();
     let mut outline = Vec::with_capacity(run.len());
-    for &(g, w) in run {
-        let out = scx_bodyq::outward_plane(body, w).ok()?.outward;
+    for (i, &(g, w)) in run.iter().enumerate() {
+        let out = if let Some(wall) = RoundWall::of(body, w, up) {
+            round.push((i, wall));
+            -wall.inward(edge_point(body, g, 0.5)?)?
+        } else {
+            scx_bodyq::outward_plane(body, w).ok()?.outward
+        };
         if out.cross(up).length() < THROUGH {
             return None;
         }
@@ -1661,13 +1757,14 @@ fn leaning_walls(
     }
     let (mut inside, mut outside) = (false, false);
     for (i, &([a, z], into)) in walls.iter().enumerate() {
+        let wall = round.iter().find(|(at, _)| *at == i).map(|(_, wall)| wall);
         for (j, &([b0, b1], _)) in walls.iter().enumerate() {
             if i == j {
                 continue;
             }
             let scale = (z - a).length().max((b1 - b0).length()).max(size);
             for b in [b0, b1] {
-                let side = (b - a).dot(into);
+                let side = wall.map_or_else(|| (b - a).dot(into), |wall| wall.depth(b));
                 inside |= side > ASIDE * scale;
                 outside |= side < -ASIDE * scale;
             }
@@ -1680,11 +1777,75 @@ fn leaning_walls(
     Some((
         Leaning {
             walls,
+            round,
             convex: !outside,
             until: None,
         },
         outline,
     ))
+}
+
+/// `run`, whose walls stand on the flat face `f` of outward normal `up`, as it is carried on through it (row
+/// PF12540): `on_face` are the picks there, each with how deep its blend is on `f`.
+///
+/// A run with no round wall is itself. With one, a wall that no blend comes near, and that every other
+/// foot lies outside of, only adds to the others' material (the floor a hub stands on): it is left out,
+/// so that the rest is one solid's. Where the feet still lie on both sides of the walls, or a foot ends
+/// a pick, the round walls are not read, as before that row, and what stays is the runs of planes.
+///
+/// # Errors
+///
+/// A spent budget, a stop or a defect.
+fn carried_run(
+    body: &Brep,
+    run: Vec<Foot>,
+    (up, frame, size): (Vec3, &Frame, f64),
+    on_face: &[(EdgeId, f64)],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Vec<Foot>>, InsertError> {
+    let round = |w: FaceId| RoundWall::of(body, w, up);
+    if !run.iter().any(|&(_, w)| round(w).is_some()) {
+        return Ok(vec![run]);
+    }
+    let touches = |g: EdgeId| {
+        let Some(at) = ends(body, g) else {
+            return false;
+        };
+        let mut picks = on_face.iter().filter_map(|&(q, _)| ends(body, q));
+        picks.any(|q| q.iter().any(|v| at.contains(v)))
+    };
+    if !run.iter().any(|&(g, _)| touches(g)) {
+        let mut kept = Vec::with_capacity(run.len());
+        for (i, &(g, w)) in run.iter().enumerate() {
+            let mut near = false;
+            for &(q, deep) in on_face {
+                near |= near_run(body, &[g], &[q], cx)? <= deep.max(size);
+            }
+            let adds = |&(h, _): &Foot| {
+                let out = scx_bodyq::outward_plane(body, w).ok().map(|p| p.outward);
+                let from = edge_point(body, g, 0.0);
+                let ends = [0.0, 1.0].map(|s| edge_point(body, h, s));
+                let (Some(out), Some(from), [Some(a), Some(z)]) = (out, from, ends) else {
+                    return false;
+                };
+                [a, z].iter().all(|p| (*p - from).dot(out) > -ASIDE * size)
+            };
+            let others = run.iter().enumerate().filter(|&(j, _)| j != i);
+            if near || !others.map(|(_, foot)| foot).all(adds) {
+                kept.push((g, w));
+            }
+        }
+        if kept.iter().any(|&(_, w)| round(w).is_some())
+            && leaning_walls(body, &kept, up, frame, size).is_some()
+        {
+            return Ok(vec![kept]);
+        }
+    }
+    let flat: Vec<Foot> = run
+        .into_iter()
+        .filter(|&(_, w)| round(w).is_none())
+        .collect();
+    Ok(runs(body, &flat))
 }
 
 /// The direction `way` in the plane of `frame`, by its own parts along the axes: no point far out is
@@ -1795,7 +1956,26 @@ fn leaning_solid(
         return Ok(None);
     };
     let mut kept = leaning.convex.then_some(slab.clone());
-    for &(at, into) in &leaning.walls {
+    for (i, &(at, into)) in leaning.walls.iter().enumerate() {
+        if let Some((_, wall)) = leaning.round.iter().find(|(j, _)| *j == i) {
+            let held = match &kept {
+                Some(so_far) if leaning.convex => wall.cut(so_far, cx)?,
+                _ => wall.cut(&slab, cx)?,
+            };
+            let Some(held) = held else {
+                return Ok(None);
+            };
+            kept = Some(match kept {
+                Some(so_far) if !leaning.convex => {
+                    match op(&so_far, &held, BooleanOp::Union, cx)? {
+                        Some(done) => done.body,
+                        None => return Ok(None),
+                    }
+                }
+                _ => held,
+            });
+            continue;
+        }
         // the half-space's block: past every corner of the box, so the wall's plane alone cuts
         let wide = 2.0
             * corners
@@ -2062,7 +2242,9 @@ fn plan(
                     if !stand || !blended(body, *w, g, picked, size, cx)? {
                         cones.push((g, c));
                     }
-                } else if scx_bodyq::outward_plane(body, *w).is_ok() {
+                } else if scx_bodyq::outward_plane(body, *w).is_ok()
+                    || RoundWall::of(body, *w, up).is_some()
+                {
                     slanted.push((g, *w));
                 }
             }
@@ -2171,7 +2353,20 @@ fn plan(
             };
             cx.scratch.note_charged(budget.used());
             let beside_feet = beside_feet?;
+            let mut deep = Vec::with_capacity(on_face.len());
+            if slanted
+                .iter()
+                .any(|&(_, w)| RoundWall::of(body, w, up).is_some())
+            {
+                for &q in &on_face {
+                    deep.push((q, reach(q, f, cx)?.most()));
+                }
+            }
+            let mut carried = Vec::new();
             for run in runs(body, &open) {
+                carried.extend(carried_run(body, run, (up, &frame, size), &deep, cx)?);
+            }
+            for run in carried {
                 if !run.iter().any(|foot| slanted.contains(foot)) {
                     continue;
                 }
@@ -4171,6 +4366,78 @@ fn gave_nothing(
     }
 }
 
+/// The room past each end of a pick on `column`'s face whose end face stands on a wall of the column
+/// (an arm that ends over the lower hub it runs into), where the column has a round wall: the
+/// half-space on the end face's outer side (row PF12540).
+///
+/// There the wall runs on under the end and past it, flush with the face once the box below is
+/// gone, and a blend deeper than the end is high would run on along it to where the round wall
+/// turns away, no end of its own. A flat wall's far end is one, and the blend runs out there.
+///
+/// # Errors
+///
+/// A spent budget, a stop or a defect.
+fn walls_past_ends(
+    body: &Brep,
+    column: &WallColumn,
+    picked: &[EdgeId],
+    tolerance: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Leaning>, InsertError> {
+    if column.leaning.as_ref().is_none_or(|l| l.round.is_empty()) {
+        return Ok(Vec::new());
+    }
+    let walls = walls_of(body, column);
+    let mut out: Vec<Leaning> = Vec::new();
+    for &q in picked {
+        let sides = faces_of(body, q);
+        if !sides.contains(&column.face) {
+            continue;
+        }
+        for v in ends(body, q).into_iter().flatten() {
+            let Some(at) = body.vertex(v) else {
+                continue;
+            };
+            let mut there: Vec<FaceId> = at.edges().flat_map(|e| faces_of(body, e.id())).collect();
+            there.sort_unstable();
+            there.dedup();
+            there.retain(|f| !sides.contains(f));
+            // one flat end face, and no foot of the column's at the vertex
+            let ([end], false) = (
+                there.as_slice(),
+                at.edges().any(|e| column.feet.contains(&e.id())),
+            ) else {
+                continue;
+            };
+            let Ok(plane) = scx_bodyq::outward_plane(body, *end) else {
+                continue;
+            };
+            let shared: Vec<EdgeId> = body
+                .face(*end)
+                .into_iter()
+                .flat_map(|f| f.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+                .filter(|&g| faces_of(body, g).iter().any(|w| walls.contains(w)))
+                .collect();
+            let mut stands = false;
+            for g in shared {
+                let mut budget = cx.budget();
+                let concave = concave_edge(body, g, tolerance, &mut budget, cx);
+                cx.scratch.note_charged(budget.used());
+                stands |= concave? == Some(true);
+            }
+            if stands {
+                out.push(Leaning {
+                    walls: vec![(at.point(), plane.outward)],
+                    round: Vec::new(),
+                    convex: true,
+                    until: None,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The picks into the walls of one plan. `stand`: only where picks stand low on a wall's side,
 /// over the box below and too near the face to leave a box under them (a low step, its top edge
 /// picked too, row PF6819): those are blended first on the part as drawn, each pick cut as it is
@@ -4623,6 +4890,29 @@ fn all_into_walls(
         let Some(above) = above else {
             return Ok(None);
         };
+        // what a round wall holds past a pick's end (row PF12540): taken away too, for it is given
+        // back with the rest of the column, and the blend ends on the edge's own end face
+        if opts.wall_foot == WallFoot::Stop {
+            for past in walls_past_ends(body, column, &picked, tolerance, cx)? {
+                let Some(solid) = leaning_solid(column, &column.outer, &past, cx)? else {
+                    return Ok(None);
+                };
+                let Some(held) = op(&above, &solid, BooleanOp::Intersect, cx)? else {
+                    return Ok(None);
+                };
+                work += held.report.work;
+                if held.body.faces().len() == 0 {
+                    continue;
+                }
+                let Some(cut) = op(&without, &held.body, BooleanOp::Subtract, cx)? else {
+                    return Ok(None);
+                };
+                work += cut.report.work;
+                out_faces = followed(&out_faces, &cut.changes, &cut.body);
+                cuts = Some(then(cuts, cut.changes, &cut.body));
+                without = cut.body;
+            }
+        }
         // under [`WallFoot::CutUnder`] the part's material within the column below the face
         // is not given back: the blend cuts under the wall's foot, the wall standing whole
         // over it (row PF5612, Brett D69; PF5590's prototype), but that of a wall that ends a

@@ -16,6 +16,7 @@ mod arc_upright_turn;
 mod arched_top_taken;
 mod arcs_used_up;
 mod arm_foot_corner;
+mod arm_into_hub;
 mod ball_ends;
 mod ball_filled;
 mod ball_regular;

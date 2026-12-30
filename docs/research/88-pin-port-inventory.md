@@ -179729,3 +179729,32 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Its work.** Each use of an edge or a face, each edge at a corner and each pole of the pick or a side stored as a spline is paid for before it is read, and the stop asked; both go on to the caller.
 - sampled: none. retries: none. slow-downs: at an end on a square wall, the wall's edges read once more. splits: none.
 - Tests: `run_on_past_a_step.rs`, `end_rule_run_on.rs`, `insert/ends_widening.rs` (a side of 32,769 poles).
+
+## PF12540 as built (12-30, issue #3226): a round where an arm runs into a slightly lower round hub
+
+- Case: an arm 10 high joined to an upright cylinder 9.2 high about the arm's end. A round of the arm's top edge deeper
+  than 0.8 reaches below the hub's top. Refused `TooLarge`, a chamfer `IntoMaterial`; a square block in the hub's place built.
+- What fits: the round takes from the arm alone. Where its section reaches under the hub's top the hub stands there, so it
+  ends on the hub's side and top, both carried on through the arm. That is the arm blended first and joined to the hub after.
+- Cause: `round_into_wall` carried on the walls ruled along the face's normal, and flat walls at any slope. The hub's side is
+  a cylinder about an axis along the arm's side: its foot there is straight, but it was no wall the route knew, so the run of
+  the hub's top and side was not planned, and the refusal stood.
+- Rule: a cylinder about an axis along the face joins the runs of flat walls and is carried on as itself, on its own frame
+  (`RoundWall`, `carried_run`); inside or outside it is read by the distance from the axis. The column is what lies in every wall
+  of the run, or in any of them where their feet lie outside each other, as for flat walls. The pin's newest does so too (#39200).
+- A flat wall the blend does not come near, and that every other foot lies outside of, only adds to the material: the floor under
+  a hub. It takes no part in a run with a round wall, whose feet would else lie on both sides.
+- The arm's far end: it ends over the hub, and with the box below gone the hub is flush with the arm's side past it, so the
+  blend ran on along the hub to where the cylinder turns away and found no end. What the hub's column holds past the end face's
+  plane is taken away for the blend too; it is given back with the rest of the column (`walls_past_ends`).
+- Whether the contact runs past the part (`past_part`): a cylinder along the strip's plane is known there by its two lines, as a flat
+  face by one (`Strip::cut_by_cylinder`), and a circle that passes through the plane by its two points there. Both counted as unread,
+  and under Prove the route was declined.
+- Still refused: the hub's rim picked in the same call as the arm's edges, once the arm's blend reaches under the hub's top. Rounded
+  after the arm's edges it builds; a chamfer is refused in either order.
+- A hub exactly as high as the arm is another case, unchanged: the edge ends at the hub's side, and by the rule of t2 1301U
+  the round ends on the plane that touches it at that vertex, 9.9e-4 more than on the cylinder at size 1. `SurfaceExtension` follows
+  the wall itself.
+- Truth: at each height a rectangle and a disc, less what they share, summed over the height; equal to the body joined after the blend.
+- Tests: scx-blend `arm_into_hub`. sampled: none new. retries: none new, `Route::PinRetry` is the pin's own and owes `PinRetry` as before.
+  slow-downs: on that route only, with a round wall: the distance of each foot from the picks, and per end over the hub two Booleans.
