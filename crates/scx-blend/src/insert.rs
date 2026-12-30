@@ -21427,6 +21427,45 @@ fn once(
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
+) -> Result<Made, InsertError> {
+    let mut made = once_made(body, plan, asks, routes, opts, budget, cx)?;
+    places_owed(&mut made.0, plan, &made.2, cx);
+    Ok(made)
+}
+
+/// Notes at each face made what it owes for a stretch of a rail read at places alone
+/// ([`crate::trace::Run::places`], row `PF12016`), whatever built the face: one of a closed form has no
+/// record of its own for it. Recorded on `out` at once, as [`held_owed`]'s are.
+pub(crate) fn places_owed(out: &mut Brep, plan: &Plan, made: &[MadeFace], cx: &mut Cx<'_>) {
+    let mark = cx.scratch.owed_mark();
+    let owing: Vec<_> = (made.iter())
+        .filter_map(|m| {
+            let runs = plan.chains().get(m.chain)?.trace()?.runs();
+            let mut own = runs.iter().filter(|r| r.covers(m.edge));
+            Some((own.find_map(crate::trace::Run::places)?, m.face))
+        })
+        .collect();
+    if owing.is_empty() {
+        return;
+    }
+    for (owed, face) in owing {
+        cx.scratch.rest_on_at(owed, Some(Entity::Face(face)));
+    }
+    // every body with such a face has an edge to hold its note
+    for w in record_owed(out, cx.scratch, mark).unwrap_or_default() {
+        cx.scratch.note_warning(w);
+    }
+}
+
+/// [`once`], before what its rails' places owe is noted.
+fn once_made(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
     // a chain on nets read off its face, though its width is read short of that face's end (row PF9280)
     if let Some(refused) = crate::flat_corner::off_untold(body, plan, asks, budget, cx)? {

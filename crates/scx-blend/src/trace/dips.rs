@@ -9,6 +9,7 @@
 //! proved within the tolerance of it all along ([`beside`]): nothing is searched for there, so nothing
 //! is missed. An edge that [`MOST`] pieces do not tell is a doubt, and the round is refused.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use scx_brep::{EdgeId, EdgeShape, Face, UvSide};
@@ -32,17 +33,18 @@ pub(super) const MOST: usize = 4096;
 /// nought at its ends, and a corner of the face may lie anywhere between.
 pub(super) const PLACES: [f64; 7] = [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875];
 
+/// The most pieces of one stretch that are bounded against the face's edges, each looked at in its
+/// middle where it is not ([`bounded`]).
+pub(super) const PIECES: usize = 256;
+
 /// The stretches of the rail's span, in its order, that run past no edge of the plane face `face` and
-/// are not read on the face at their middle: off it, or not told. One whose
-/// whole curve, not its chord, is proved within a tenth of the tolerance of its middle is one place of
-/// an edge read twice, as where the rail goes over a corner of two edges: it is no stretch, since no
-/// point of it is further than a fifth of the tolerance from where the rail is at an edge. The rail is the cubic with the control
-/// points `controls` in the face's parameters, `own` tells the edge it is the rail of. The span's two
-/// ends bound stretches as the edges do. None where the rail comes to no edge: it is then on one side
-/// all along, which its ends tell.
-/// perf: a unit an edge of the face before its box is read; the meetings of each edge whose box the rail
-/// comes to, and where they are not proved a unit a piece and what the proofs ask; the region and the look at the middle of each
-/// stretch, on the face or off it
+/// are not read on the face at their middle: off it, or not told, however short they are. The rail is
+/// the cubic with the control points `controls` in the face's parameters, `own` tells the edge it is
+/// the rail of. The span's two ends bound stretches as the edges do. None where the rail comes to no
+/// edge: it is then on one side all along, which its ends tell; nor where it is one point, its end.
+/// perf: a unit an edge of the face before its box is read; the meetings of each edge whose box the
+/// rail comes to, and where they are not proved a unit a piece and what the proofs ask; the region and
+/// the look at the middle of each stretch, on the face or off it
 ///
 /// # Errors
 ///
@@ -61,12 +63,12 @@ pub(super) fn passages(
     // a plane's points are affine in its parameters: these are the stored rail's own
     let points = controls.map(|c| face.surface().point(c));
     let hull = Extent3d::hull(points).ok_or_else(untold)?;
-    // the whole span, not its chord, is within a tenth of the tolerance of its ends, which the march reads
-    if hull.min().distance(hull.max()) <= 0.1 * tol {
+    // one point, to the bit: the rail's end is all of it, and the search asks that
+    if hull.min() == hull.max() {
         return Ok(out);
     }
     let near = hull.expanded(tol).ok_or_else(untold)?;
-    let rail = stored_rail(points, 0.1 * tol).ok_or_else(untold)?;
+    let rail = stored_rail(points, STRAIGHT * tol).ok_or_else(untold)?;
     let whole = Extent1d::new(0.0, 1.0).ok_or_else(untold)?;
     let mut held: Vec<[f64; 2]> = Vec::new();
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
@@ -107,7 +109,7 @@ pub(super) fn passages(
     for [lo, hi] in held.into_iter().chain([[1.0, 1.0]]) {
         budget.charge(1)?;
         let mid = 0.5 * (from + lo);
-        if from < lo && !rail.stays_within(from, lo, rail.point(mid), 0.1 * tol) {
+        if from < lo {
             let side = side_told_within(face, cubic_at(controls, mid), budget, stop)?;
             if side != Some(UvSide::Inside) {
                 out.push([from, lo]);
@@ -156,6 +158,126 @@ fn beside(
     Ok(Some(out))
 }
 
+/// How near its line a rail's control points stand, as a share of the tolerance, to be read as the
+/// line ([`stored_rail`]).
+const STRAIGHT: f64 = 1e-3;
+
+/// An edge of the face, and how far from it a rail's foot is held at it.
+pub(super) struct Rim<'a> {
+    pub(super) curve: &'a Curve,
+    pub(super) over: Extent1d,
+    /// A box that holds it, where it has one.
+    pub(super) boxed: Option<Extent3d>,
+    /// The tolerance and the edge's accuracy.
+    pub(super) allowed: f64,
+}
+
+/// The stored rail as a whole, to be bounded against the face's edges.
+pub(super) struct Whole {
+    rail: Curve,
+    /// What is taken off an edge's allowance: how far the exact foot may stand from the stored rail
+    /// ([`scx_surface::blend::RailSpan::bound`]), and that rail from its line.
+    off: f64,
+}
+
+impl Whole {
+    /// The rail with the control points `points`, whose exact feet are within `bound` of it. `None`
+    /// where it has no curve.
+    pub(super) fn new(points: [Point3; 4], bound: f64, tol: f64) -> Option<Self> {
+        let rail = stored_rail(points, STRAIGHT * tol)?;
+        let off = bound + STRAIGHT * tol;
+        off.is_finite().then_some(Self { rail, off })
+    }
+
+    /// Whether the rail over `piece` is proved within `reach` of its middle.
+    pub(super) fn is_place(&self, [a, b]: [f64; 2], reach: f64) -> bool {
+        self.rail
+            .stays_within(a, b, self.rail.point(0.5 * (a + b)), reach)
+    }
+
+    /// The first of `rims` that every exact foot over `piece` is proved held at: the whole piece of the
+    /// stored rail is within what is left of that edge's allowance. `None` where none is.
+    /// perf: a unit an edge and one for the piece's box, and the proof for those whose box is near
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's.
+    pub(super) fn held_at(
+        &self,
+        [a, b]: [f64; 2],
+        rims: &[Rim<'_>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<usize>, TraceError> {
+        stop.check()?;
+        budget.charge(1)?;
+        let (Some(piece), Some((points, rounding))) =
+            (Extent1d::new(a, b), self.rail.hull_points(a, b))
+        else {
+            return Ok(None);
+        };
+        let Some(hull) = Extent3d::hull(points).and_then(|h| h.expanded(rounding)) else {
+            return Ok(None);
+        };
+        for (k, rim) in rims.iter().enumerate() {
+            #[cfg(test)]
+            super::sets_the_stop(stop, budget.used());
+            stop.check()?;
+            budget.charge(1)?;
+            let left = rim.allowed - self.off;
+            let far = rim.boxed.is_some_and(|b| b.are_disjoint(&hull, left));
+            if left <= 0.0 || far {
+                continue;
+            }
+            match (self.rail).proved_near(&piece, rim.curve, &rim.over, left, &[], budget, stop) {
+                Ok(true) => return Ok(Some(k)),
+                Err(CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(TraceError::Stopped),
+                Ok(false) | Err(_) => {}
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// What a stretch none of whose places says ([`first_off`]) is, all of it: pieces that `held` proves at
+/// the face's edges are let be, and any other is halved, `look`ed at in its middle, the longest first.
+/// A middle on the face speaks for the stretch, and one off it is its station. Not told in `most`
+/// pieces, it is a doubt.
+///
+/// # Errors
+///
+/// Those `held` and `look` give, each paid from `work`.
+pub(super) fn bounded<T, E, W>(
+    stretch: [f64; 2],
+    most: usize,
+    work: &mut W,
+    held: impl Fn([f64; 2], &mut W) -> Result<bool, E>,
+    look: impl Fn(f64, &mut W) -> Result<(T, Place), E>,
+) -> Result<Stretch<T>, E> {
+    let mut left = VecDeque::from([stretch]);
+    let mut read = 0;
+    while let Some([a, b]) = left.pop_front() {
+        read += 1;
+        if read > most {
+            return Ok(Stretch::Untold);
+        }
+        if held([a, b], work)? {
+            continue;
+        }
+        let mid = 0.5 * (a + b);
+        if !(a < mid && mid < b) {
+            return Ok(Stretch::Untold);
+        }
+        match look(mid, work)? {
+            (_, Place::On) => return Ok(Stretch::On),
+            (read, Place::Off) => return Ok(Stretch::Off(read)),
+            (_, Place::Held | Place::Untold) => left.extend([[a, mid], [mid, b]]),
+        }
+    }
+    Ok(Stretch::Held)
+}
+
 /// Where a rail's foot is against its face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
@@ -172,17 +294,20 @@ pub(super) enum Place {
 /// What the places of a stretch say of it ([`first_off`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stretch<T> {
-    /// It is on the face, or held at its edges.
+    /// It is on the face.
     On,
     /// It is off the face, with what was read at the first place that is.
     Off(T),
-    /// A place is not told and no other speaks for it.
+    /// Every place is held at the face's edges: of [`first_off`], those looked at and no more; of
+    /// [`bounded`], all of it.
+    Held,
+    /// A place is not told, or none was looked at, and no other speaks for it.
     Untold,
 }
 
 /// The first of the places `at` of one stretch of [`passages`] that `look` reads as off the face, with
-/// what it read there. A stretch passes no edge, so one place on the face speaks for all of it; one held says nothing of the
-/// others.
+/// what it read there. A stretch passes no edge, so one place on the face speaks for all of it; places held
+/// say nothing of those between them.
 ///
 /// # Errors
 ///
@@ -191,8 +316,9 @@ pub(super) fn first_off<T, E>(
     at: impl Iterator<Item = f64>,
     mut look: impl FnMut(f64) -> Result<(T, Place), E>,
 ) -> Result<Stretch<T>, E> {
-    let mut told = true;
+    let (mut any, mut told) = (false, true);
     for t in at {
+        any = true;
         match look(t)? {
             (_, Place::On) => return Ok(Stretch::On),
             (read, Place::Off) => return Ok(Stretch::Off(read)),
@@ -200,7 +326,11 @@ pub(super) fn first_off<T, E>(
             (_, Place::Untold) => told = false,
         }
     }
-    Ok(if told { Stretch::On } else { Stretch::Untold })
+    Ok(if any && told {
+        Stretch::Held
+    } else {
+        Stretch::Untold
+    })
 }
 
 /// The cubic with the control points `c` at `s` of its range.
@@ -259,10 +389,21 @@ mod tests {
 
     /// A plate of 100 by 60 by 10 with the openings `inner`.
     fn plate(inner: Vec<Vec<Segment>>) -> Brep {
+        let outer = around(&[q(0.0, 0.0), q(100.0, 0.0), q(100.0, 60.0), q(0.0, 60.0)]);
+        prism(outer, inner)
+    }
+
+    /// The lines from each of `corners` to the next.
+    fn around(corners: &[Point2]) -> Vec<Segment> {
+        let next = corners.iter().cycle().skip(1);
+        (corners.iter().zip(next))
+            .map(|(&a, &b)| Segment::line(a, b))
+            .collect()
+    }
+
+    fn prism(outer: Vec<Segment>, inner: Vec<Vec<Segment>>) -> Brep {
         let doc = Document::default();
-        let corners = [q(0.0, 0.0), q(100.0, 0.0), q(100.0, 60.0), q(0.0, 60.0)];
-        let outer = (0..4).map(|k| Segment::line(corners[k], corners[(k + 1) % 4]));
-        let region = Region::new(outer.collect(), inner, doc.resolution()).unwrap();
+        let region = Region::new(outer, inner, doc.resolution()).unwrap();
         let span = Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
         made::extrude(&region, &Frame::WORLD, span, &doc)
             .unwrap()
@@ -443,29 +584,6 @@ mod tests {
         }
     }
 
-    /// A rail over the end that two edges of the face's rim share is met there by each of them, a rounding
-    /// apart or none: one place, not a stretch with a side to be read.
-    #[test]
-    fn a_corner_of_two_edges_is_one_place() {
-        for x in [44.0, 43.999_999_999, 47.123_456_789] {
-            for tip in [1.0, 1.7] {
-                let c = [[x, 5.0], [52.0, tip], [52.0, 9.0]].map(|[x, y]| q(x, y));
-                let b = plate(vec![
-                    (0..3)
-                        .map(|k| Segment::line(c[k], c[(k + 1) % 3]))
-                        .collect(),
-                ]);
-                // in over the corner, out over the far side
-                let got = free(&b, 5.0);
-                assert_eq!(got.len(), 1, "{x} {tip}: {got:?}");
-                assert!(
-                    (got[0] - (0.5 * (x + 52.0) - 40.0) / 20.0).abs() < 1e-5,
-                    "{got:?}"
-                );
-            }
-        }
-    }
-
     /// One place on the face speaks for a stretch and one off it is its station; places held at an
     /// edge leave it, and one not told is a doubt unless another speaks.
     #[test]
@@ -481,11 +599,179 @@ mod tests {
         assert_eq!(read(&[On]), Stretch::On);
         assert_eq!(read(&[Off]), Stretch::Off(0.5));
         assert_eq!(read(&[Held, Held, Off]), Stretch::Off(0.75));
-        assert_eq!(read(&[Held; 7]), Stretch::On);
+        assert_eq!(read(&[Held; 7]), Stretch::Held);
+        assert_eq!(read(&[]), Stretch::Untold);
         assert_eq!(read(&[Untold, Off]), Stretch::Off(0.25));
         assert_eq!(read(&[Untold, Held, On]), Stretch::On);
         assert_eq!(read(&[Untold; 7]), Stretch::Untold);
         assert_eq!(read(&[Held, Untold, Held]), Stretch::Untold);
+    }
+
+    /// A stretch is held only where every piece of it is proved so. One deeper than the places show is
+    /// found by its halves, on the side it is on; a depth no piece tells is a doubt, not a pass.
+    #[test]
+    fn places_held_are_no_bound_on_what_is_between() {
+        use Place::{Held, Off, On};
+        // a wedge of depth 1.05 at `x`, held up to 1
+        let ask = |x: f64, top: f64, most: usize| {
+            let depth = |t: f64| top * (t / x).min((1.0 - t) / (1.0 - x));
+            let held = |[a, b]: [f64; 2], (): &mut ()| {
+                let peak = if a <= x && x <= b {
+                    top
+                } else {
+                    depth(a).max(depth(b))
+                };
+                Ok::<_, ()>(peak <= 1.0)
+            };
+            let look = |t: f64| Ok::<_, ()>((t, if depth(t) <= 1.0 { Held } else { Off }));
+            let places = first_off(PLACES.into_iter(), look).unwrap();
+            (
+                places,
+                bounded([0.0, 1.0], most, &mut (), held, |t, ()| look(t)).unwrap(),
+            )
+        };
+        for x in [0.5625, 0.4375, 0.6875] {
+            let (places, all) = ask(x, 1.05, PIECES);
+            assert_eq!(places, Stretch::Held, "{x}");
+            assert!(
+                matches!(all, Stretch::Off(t) if (t - x).abs() < 0.03),
+                "{x}: {all:?}"
+            );
+            assert_eq!(ask(x, 0.99, PIECES).1, Stretch::Held);
+            assert_eq!(ask(x, 1.05, 3).1, Stretch::Untold);
+        }
+        let never = |_: [f64; 2], (): &mut ()| Ok::<_, ()>(false);
+        let got = bounded([0.0, 1.0], 9, &mut (), never, |t, ()| Ok((t, Held))).unwrap();
+        assert_eq!(got, Stretch::Untold);
+        let got = bounded([0.0, 1.0], 9, &mut (), never, |t, ()| Ok((t, On))).unwrap();
+        assert_eq!(got, Stretch::On);
+    }
+
+    /// What the stored rail may stand from its exact feet is taken off an edge's allowance, and a
+    /// bracket at the allowance's end leaves none.
+    #[test]
+    fn a_piece_is_bounded_by_the_allowance_that_is_left() {
+        let line = |y: f64| [0.0, 1.0, 2.0, 3.0].map(|x| Point3::new(x, y, 0.0));
+        let edge = Curve::Line(Line::through(line(0.0)[0], line(0.0)[3]).unwrap());
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let rims = [Rim {
+            curve: &edge,
+            over,
+            boxed: None,
+            allowed: 2.0 * TOL,
+        }];
+        for (y, bound, held) in [
+            (1.9 * TOL, 0.0, true),
+            (1.9 * TOL, 0.2 * TOL, false),
+            (1.2 * TOL, 0.7 * TOL, true),
+            (1.2 * TOL, 0.9 * TOL, false),
+            (2.1 * TOL, 0.0, false),
+            (0.0, 2.0 * TOL, false),
+        ] {
+            let whole = Whole::new(line(y), bound, TOL).unwrap();
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let got = whole
+                .held_at([0.0, 1.0], &rims, &mut budget, &stop)
+                .unwrap();
+            assert_eq!(got.is_some(), held, "{y} {bound}");
+            let used = budget.used();
+            for grant in 0..used {
+                let got = whole.held_at([0.0, 1.0], &rims, &mut Budget::new(grant), &stop);
+                assert!(matches!(got, Err(TraceError::Exhausted(_))), "{grant}");
+            }
+        }
+    }
+
+    /// A plate whose top has a sharp corner, of a hole or else of its back, `h` before the line `y = 5`
+    /// at `x`, its sides `half` along that line from there; and its front top edge.
+    fn notched(x: f64, h: f64, half: [f64; 2], hole: bool) -> (Brep, EdgeId) {
+        let side = |d: f64, half: f64| q(x + d, 5.0 - h + d.abs() * h / half);
+        let tip = q(x, 5.0 - h);
+        let b = if hole {
+            let [l, r] = [side(-1e3 * half[0], half[0]), side(1e3 * half[1], half[1])];
+            plate(vec![around(&[tip, l, r])])
+        } else {
+            let [l, r] = [side(-x, half[0]), side(100.0 - x, half[1])];
+            prism(around(&[q(0.0, 0.0), q(100.0, 0.0), r, tip, l]), Vec::new())
+        };
+        let edge = (b.edges())
+            .find(|e| {
+                let on = |p: Point3| p.y == 0.0 && p.z == 10.0;
+                on(e.start().point()) && on(e.end().point())
+            })
+            .unwrap()
+            .id();
+        (b, edge)
+    }
+
+    /// The places along x where a rail of `t`'s one run ends at a boundary.
+    fn boundaries(t: &crate::Trace, b: &Brep, edge: EdgeId) -> Vec<f64> {
+        let EdgeShape::Curve { curve, .. } = b.edge(edge).unwrap().shape() else {
+            panic!("a curve")
+        };
+        let [run] = t.runs() else { panic!("one run") };
+        (run.ends().iter().flatten())
+            .filter_map(|e| match e {
+                crate::TraceEnd::Boundary { bracket } => Some(curve.point(bracket[1]).x),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A round of 5 along the plate's edge, its rail over a corner of the top by a little more than an
+    /// edge holds, a sixteenth of the passage off its middle: no place that is looked at shows it, and
+    /// the certified trace stops there all the same, from either side. A little less, and it is held
+    /// all along. Under Sample the places are taken for the stretch, and the run and its faces owe that.
+    #[test]
+    fn a_corner_between_the_places_ends_the_certified_trace() {
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings, decided};
+        use scx_num::cert::{Owed, Proofs};
+        let section = scx_surface::blend::Section::Circle;
+        let cases = [
+            ([0.5625, 0.4375], 2.16e-5, true, true),
+            ([0.4375, 0.5625], 2.16e-5, true, true),
+            ([0.5, 0.5], 2.16e-5, true, false),
+            ([0.625, 0.375], 2.16e-5, true, false),
+            ([0.5625, 0.4375], 1.8e-5, false, true),
+        ];
+        for (x, hole) in [(49.2, true), (50.8, true), (49.2, false), (50.8, false)] {
+            for (half, h, stops, places) in cases {
+                let what = format!("{x} {hole} {half:?} {h}");
+                let (b, edge) = notched(x, h, half.map(|w: f64| w * 1e-3), hole);
+                let ask = crate::BlendAsk {
+                    edges: vec![edge],
+                    size: crate::Size::Radius(Length::from_mm(5.0)),
+                    section,
+                };
+                let chain = crate::Chain::new(&b, &[edge]).unwrap();
+                let (tol, stop) = (Length::from_mm(TOL), Stop::new());
+                let mut budget = Budget::unlimited();
+                let t = crate::trace(&b, &chain, &ask.size, section, tol, &mut budget, &stop)
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let run = &t.runs()[0];
+                let owes = (run.exits(), run.sampled(), run.places());
+                assert_eq!(owes, (None, None, None), "{what}");
+                let at = boundaries(&t, &b, edge);
+                let near = at.iter().any(|p| (p - x).abs() < 1e-3);
+                assert_eq!(near, stops, "{what}: {at:?}");
+                // the middle and the eighths are among the places: they see those corners
+                let reads = crate::plan::Reads::from(Proofs::Sample);
+                let asks = [ask];
+                let p = crate::plan::plan_under(&b, &asks, tol, &mut budget, &stop, reads).unwrap();
+                let run = &p.chains()[0].trace().unwrap().runs()[0];
+                assert_eq!(run.places(), places.then_some(Owed::ExitSamples), "{what}");
+                // whatever builds the face from that run, a closed form's has it noted
+                let (doc, mut scratch) = (Document::default(), Scratch::new());
+                let settings = Settings::new().with_proofs(Proofs::Sample);
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let made = crate::blend(&b, &asks, &mut cx).unwrap();
+                let mut body = made.done.body;
+                assert!(decided(&body).iter().all(|(_, o)| *o != Owed::ExitSamples));
+                crate::insert::places_owed(&mut body, &p, &made.made, &mut cx);
+                let owed = decided(&body).iter().any(|(_, o)| *o == Owed::ExitSamples);
+                assert_eq!(owed, places, "{what}");
+            }
+        }
     }
 
     /// A rail that starts at an edge, within the tolerance, and one that ends there: the span's end

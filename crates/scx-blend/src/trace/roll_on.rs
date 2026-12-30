@@ -1407,7 +1407,7 @@ fn march_piece(
             closes: [None, None],
             past: [false; 2],
             sampled: tracer.sampled,
-            held: tracer.held_walls(&run.held),
+            held: tracer.held_feet(&run.held),
             exits: tracer.exits,
             exit_past_end: None,
             joined: run.joined,

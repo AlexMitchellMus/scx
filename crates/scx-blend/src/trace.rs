@@ -303,8 +303,8 @@ pub struct Run {
     /// Per support, the axis and length of the seam it is unrolled across ([`crate::unroll`]):
     /// a group joined on from the run goes on along those copies (row `PF9123`).
     unrolled: [Option<(ParamAxis, f64)>; 2],
-    /// [`Run::held`].
-    held: Vec<FaceId>,
+    /// [`Run::held`] and [`Run::places`].
+    held: HeldFeet,
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
     /// [`Run::stops`].
@@ -776,8 +776,16 @@ impl Run {
     /// The faces across the edges a chamfer's rails were held at within the tolerance (the
     /// grazing rule). The feet between the places read are not told to clear those walls, so
     /// the finished body is asked (row PF11295).
-    pub(crate) fn held(&self) -> &[FaceId] {
-        &self.held
+    pub(crate) const fn held(&self) -> &BTreeSet<FaceId> {
+        &self.held.walls
+    }
+
+    /// [`Owed::ExitSamples`], where a stretch of a rail past the face's edges was let be on places
+    /// that are all held at one, not bounded between them ([`Tracer::dips`], row `PF12016`): what the
+    /// faces built from the run record, those of a closed form too. `None` where every such stretch
+    /// was bounded.
+    pub(crate) const fn places(&self) -> Option<Owed> {
+        self.held.places
     }
 
     /// Everything its trace owes: what it is sampled for, its exits, its spine, and what it was
@@ -5561,6 +5569,15 @@ enum AfterExit {
     ByEdge,
 }
 
+/// Where the feet of a run's rails were held at an edge of their face.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct HeldFeet {
+    /// [`Run::held`].
+    walls: BTreeSet<FaceId>,
+    /// [`Run::places`].
+    places: Option<Owed>,
+}
+
 struct Tracer<'a> {
     body: &'a Brep,
     edge: LinkEdge<'a>,
@@ -5568,9 +5585,8 @@ struct Tracer<'a> {
     blend: Blend,
     edge_t: [f64; 2],
     tol: f64,
-    /// The walls a chamfer's feet were held at ([`Run::held`]), one list for the tracers made
-    /// of one another.
-    held: Arc<Mutex<BTreeSet<FaceId>>>,
+    /// Where feet were held, one list for the tracers made of one another.
+    held: Arc<Mutex<HeldFeet>>,
     /// The asked size's scale, for the knife-edge rule on a boundary edge at a join.
     scale: f64,
     /// The joint a span with an end at its parameter owes (a [`RailJoint`]'s side of it),
@@ -8543,7 +8559,10 @@ fn run<R: Reach>(
                 rails: m.rails,
                 ends: m.ends,
                 exact: m.exact,
-                held: m.closed.held.clone(),
+                held: HeldFeet {
+                    walls: m.closed.held.iter().copied().collect(),
+                    places: None,
+                },
                 closed: Some(m.closed),
                 joints: Vec::new(),
                 closes,
@@ -11874,7 +11893,7 @@ fn march_run<R: Reach>(
         sampled: tracer.sampled.or_else(|| {
             (tracer.far_edge.contains(&Some(FarEdge::Sampled))).then_some(Owed::ChamferAlong)
         }),
-        held: tracer.held_walls(&[]),
+        held: tracer.held_feet(&HeldFeet::default()),
         exits: tracer.exits,
         exit_past_end: tracer
             .exit_past_end
@@ -18425,8 +18444,10 @@ impl<'a> Tracer<'a> {
     /// ends at the station `last`) with rail `j` off its plane face between two of the face's edges, or
     /// between one and an end of the span ([`dips::passages`]), in the march's order. A rail that dips
     /// over an edge by little is there for less than a cell of the exits' search ([`Self::first_exit`]).
-    /// A place held at an edge is none, so every one of [`dips::PLACES`] is looked at before a stretch
-    /// is let be; a stretch that runs off the face to `last` is left to the search, which asks that end.
+    /// A place held at an edge is none, so every one of [`dips::PLACES`] is looked at. Where all are held,
+    /// the whole stretch is bounded against what is left of the edges' allowance ([`dips::bounded`]);
+    /// the decision site `ExitSamples`'s Sample arm ([`Tracer::exits`]) takes the places for it.
+    /// A stretch that runs off the face to `last` is left to the search, which asks that end.
     /// On a face that is no plane the search alone reads the span.
     ///
     /// # Errors
@@ -18456,26 +18477,84 @@ impl<'a> Tracer<'a> {
         let own = |e: EdgeId| self.edge.covers(e);
         let at = controls.map(|c| c + inward);
         let [lo, hi] = span.t();
-        for [p, q] in dips::passages(face, own, at, (self.tol, dips::MOST), budget, stop)? {
+        let stretches = dips::passages(face, own, at, (self.tol, dips::MOST), budget, stop)?;
+        if stretches.is_empty() {
+            return Ok(out);
+        }
+        let untold = || TraceError::RegionUnproved { face: face.id() };
+        // the rail as its feet are, and the edges they are held at ([`Self::held_by`])
+        let bound = span.bound().get(j).copied().unwrap_or(f64::INFINITY);
+        let points = controls.map(|c| face.surface().point(c));
+        let whole = dips::Whole::new(points, bound, self.tol).ok_or_else(untold)?;
+        let cands = match crate::leave::candidates_within(self.body, face.id(), budget, stop) {
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            list => list.unwrap_or_default(),
+        };
+        let mut rims = Vec::with_capacity(cands.len());
+        for c in &cands {
+            rims.push(dips::Rim {
+                curve: c.curve,
+                over: Extent1d::new(c.interval[0], c.interval[1]).ok_or_else(untold)?,
+                boxed: self
+                    .body
+                    .edge(c.edge)
+                    .and_then(scx_brep::Edge::bounding_box),
+                allowed: self.tol + c.accuracy,
+            });
+        }
+        let chord = self.blend.section() == Section::Chord;
+        // whether a piece is held whole. A chamfer's is then subject to the test of the finished body,
+        // as a foot of one is
+        let held = |piece: [f64; 2], budget: &mut Budget| {
+            let Some(k) = whole.held_at(piece, &rims, budget, stop)? else {
+                return Ok(false);
+            };
+            if let Some(c) = cands.get(k).filter(|c| chord && !self.edge.covers(c.edge)) {
+                (self.held.lock())
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .walls
+                    .insert(c.onto);
+            }
+            Ok::<_, TraceError>(true)
+        };
+        let share = |t: f64| (t - lo) / (hi - lo);
+        let over = [share(from.min(to)).max(0.0), share(from.max(to)).min(1.0)];
+        for [p, q] in stretches {
             let end = if to < from { p <= 0.0 } else { q >= 1.0 };
             if end && self.place_at(j, face, last, budget, stop)? == dips::Place::Off {
                 continue;
             }
-            let looks = dips::PLACES.into_iter().filter_map(|share| {
-                let t = lo + (hi - lo) * (p + (q - p) * share);
-                (from.min(to) < t && t < from.max(to)).then_some(t)
-            });
-            let read = dips::first_off(looks, |t| {
-                let at = self.station_at(a, b, t, budget)?;
+            let [p, q] = [p.max(over[0]), q.min(over[1])];
+            if p >= q {
+                continue;
+            }
+            // a corner of two edges, met by each a rounding apart, or a graze. A chamfer's wall is asked
+            // at its feet first, but where all of the stretch is one place
+            if (!chord || whole.is_place([p, q], 0.1 * self.tol)) && held([p, q], budget)? {
+                continue;
+            }
+            let look = |s: f64, budget: &mut Budget| {
+                let at = self.station_at(a, b, lo + (hi - lo) * s, budget)?;
                 let place = self.place_at(j, face, &at, budget, stop)?;
                 Ok::<_, TraceError>((at, place))
-            })?;
+            };
+            let places = dips::PLACES.into_iter().map(|share| p + (q - p) * share);
+            let mut read = dips::first_off(places, |s| look(s, budget))?;
+            // Places held say nothing of what is between them. The Sample arm of the decision site
+            // ExitSamples takes them for all of it, and the run and its faces owe that ([`Run::places`])
+            if let (dips::Stretch::Held, Some(owed)) = (&read, self.exits) {
+                (self.held.lock())
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .places = Some(owed);
+                continue;
+            }
+            if matches!(read, dips::Stretch::Held | dips::Stretch::Untold) {
+                read = dips::bounded([p, q], dips::PIECES, budget, held, look)?;
+            }
             match read {
-                dips::Stretch::On => {}
+                dips::Stretch::On | dips::Stretch::Held => {}
                 dips::Stretch::Off(at) => out.push(at),
-                dips::Stretch::Untold => {
-                    return Err(TraceError::RegionUnproved { face: face.id() });
-                }
+                dips::Stretch::Untold => return Err(untold()),
             }
         }
         if to < from {
@@ -18780,13 +18859,14 @@ impl<'a> Tracer<'a> {
         self.held_by(j, end, &mut None, budget, stop)
     }
 
-    /// The walls feet were held at ([`Run::held`]), with those `before` it: each once, in order.
-    fn held_walls(&self, before: &[FaceId]) -> Vec<FaceId> {
+    /// Where feet were held, with what the run `before` it has.
+    fn held_feet(&self, before: &HeldFeet) -> HeldFeet {
         let mut all = (self.held.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        all.extend(before);
-        all.into_iter().collect()
+        all.walls.extend(&before.walls);
+        all.places = all.places.or(before.places);
+        all
     }
 
     /// [`Tracer::held_on_face`] with the face's boundary edges read once into `cands` (left
@@ -18831,6 +18911,7 @@ impl<'a> Tracer<'a> {
                 }
                 (self.held.lock())
                     .unwrap_or_else(PoisonError::into_inner)
+                    .walls
                     .insert(c.onto);
             }
             held = true;
