@@ -2424,7 +2424,7 @@ fn plane_holds(
 fn has_strip(face: Face<'_>, res: Resolution, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
     let r = res.zone().mm();
     for lp in face.loops() {
-        let sides: Vec<[Point3; 2]> = (lp.uses().map(|u| u.edge()))
+        let sides: Vec<[Point3; 2]> = (lp.uses().map(scx_brep::Use::edge))
             .filter(|e| {
                 matches!(
                     e.shape(),
