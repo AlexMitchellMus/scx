@@ -9728,6 +9728,9 @@ fn pairs<'o>(
         {
             out.ring_rod.insert([fa, fb]);
         }
+        // PF12536: a joint of a wall that crosses the plane beside it is no line of the two.
+        closed =
+            crate::flat_dip::off_the_seams(ops, touched, [face_a, face_b], closed, budget, stop)?;
         // PF6944: the pieces of the section beside a generator the faces leave out are the touch
         // of an edge in contact beside them, where one is shown to run all along each.
         if let Some(SharedCrescent::Beside(line)) = &crescent {
@@ -12691,6 +12694,22 @@ fn sections(
             *verdict = Verdict::Keep;
         }
     }
+    // PF12536: nor does a piece run along a rim that stands past the plane between the two places it
+    // crosses it ([`crate::flat_dip`]): it is the chord between them, where the rim's flat end meets
+    // the plane.
+    for (t, verdict) in &mut judged {
+        if let Verdict::Along(s, e) = *verdict
+            && let Some(o) = of.iter().find(|o| o.side == s.other())
+            && matches!(o.face.surface(), Surface::Plane(_))
+            && let Some(ed) = ops.of(s).edge(e)
+            && crate::flat_dip::may_dip(ops, (s, ed))
+            && let Some(foot) = edge_foot(ed, s, curve.point(t.mid()), reach, budget, stop)?
+            && let Some(at) = Extent1d::new(foot.t, foot.t)
+            && crate::flat_dip::between_crossings(ops, (s, ed), at, o.face, reach, budget, stop)?
+        {
+            *verdict = Verdict::Keep;
+        }
+    }
     // PF6397: a piece kept inside a cap, though all of it lies in the lens of the cap's own wall
     // and the other body's wall, which those two read as one touch, runs along the rim
     // ([`along_a_touch`]).
@@ -14756,6 +14775,7 @@ fn off_the_seam(faces: [Face<'_>; 2], ops: Operands<'_>, p: Point3, reach: f64) 
 /// against another ball `s`, where the two balls cross in a circle: the stretch `t` lies between
 /// the seam's two crossings ([`seam_dip`]), each end of `t` between them or within `reach` of one.
 /// PF8530, PF8672: the same for a seam of a ball or a ring against a plane `s` ([`seam_at_plane`]).
+/// PF12536: the same for a rim against a plane its wall crosses in lines ([`crate::flat_dip`]).
 /// #698: the same for a cylinder's seam against another cylinder ([`crate::own_crossing::OwnCrossings::seam_past`]),
 /// and `true` too where the seam is outside it and clears the section.
 /// `false` for any other edge or surface: an edge that bounds its faces is read as before.
@@ -14794,6 +14814,12 @@ fn seam_inside(
                     a - slack <= t.min() && t.max() <= b + slack
                 }),
         });
+    }
+    // PF12536: so is a rim of a wall that crosses the plane in lines, between them.
+    if matches!(s, Surface::Plane(_))
+        && crate::flat_dip::between_crossings(ops, (side, ed), t, face, reach, budget, stop)?
+    {
+        return Ok(true);
     }
     let Curve::Circle(c) = e else {
         return Ok(false);

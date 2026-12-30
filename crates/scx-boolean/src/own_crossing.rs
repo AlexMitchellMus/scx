@@ -105,6 +105,8 @@ pub(crate) struct OwnCrossings {
     /// Each seam, and each end of one, with the pairs of `asked` whose other wall it is apart from.
     edges: BTreeMap<(Side, EdgeId), Vec<usize>>,
     vertices: BTreeMap<(Side, VertexId), Vec<usize>>,
+    /// The edges held apart from the other side's face of a pair of faces, of `a` and of `b` ([`Self::hold`]).
+    held: BTreeMap<[FaceId; 2], Vec<(Side, EdgeId)>>,
     /// A wall's rim, with the faces past the other wall's rim at its level ([`Past`]).
     rims: BTreeMap<(Side, EdgeId), Vec<FaceId>>,
     /// A corner on such a rim, off the lines, with the same faces; and one where a net ring's seams
@@ -286,10 +288,16 @@ struct Asked {
 impl Asked {
     /// Adds the pair of the walls of `faces`, and gives its index.
     fn add(&mut self, faces: &[Vec<Face<'_>>; 2]) -> usize {
+        self.put(
+            faces
+                .each_ref()
+                .map(|w| w.iter().map(|f| f.id()).collect::<BTreeSet<_>>()),
+        )
+    }
+
+    /// Adds the pair of the walls of the faces `walls`, and gives its index.
+    fn put(&mut self, walls: [BTreeSet<FaceId>; 2]) -> usize {
         let i = self.walls.len();
-        let walls = faces
-            .each_ref()
-            .map(|w| w.iter().map(|f| f.id()).collect::<BTreeSet<_>>());
         for (of, wall) in self.of.iter_mut().zip(&walls) {
             for &f in wall {
                 of.entry(f).or_default().push(i);
@@ -887,6 +895,29 @@ impl OwnCrossings {
         faces: impl IntoIterator<Item = FaceId>,
     ) -> bool {
         self.meets(side, self.edges.get(&(side, e)), faces)
+    }
+
+    /// Holds the edge `e` of `side`, and its ends, apart from the other side's face of the pair `faces`
+    /// ([`crate::flat_dip::seams`]).
+    pub(crate) fn hold(
+        &mut self,
+        (side, e, ends): (Side, EdgeId, [VertexId; 2]),
+        [fa, fb]: [FaceId; 2],
+    ) {
+        let i = self.asked.find(fa, fb).unwrap_or_else(|| {
+            let [a, b] = [fa, fb].map(|f| BTreeSet::from([f]));
+            self.asked.put([a, b])
+        });
+        self.edges.entry((side, e)).or_default().push(i);
+        self.held.entry([fa, fb]).or_default().push((side, e));
+        for v in ends {
+            self.vertices.entry((side, v)).or_default().push(i);
+        }
+    }
+
+    /// The edges of the faces `faces`, of `a` and of `b`, held apart from the other of them ([`Self::hold`]).
+    pub(crate) fn held(&self, faces: [FaceId; 2]) -> &[(Side, EdgeId)] {
+        self.held.get(&faces).map_or(&[], Vec::as_slice)
     }
 
     /// Holds the vertex `v` of `side` apart from the face `f` of the other side.

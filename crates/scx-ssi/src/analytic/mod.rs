@@ -276,6 +276,16 @@ pub fn near_rulings(wall: &Surface, se: &Extent2d, plane: &Plane, tol: f64) -> V
     extruded::near::near_rulings(wall, se, plane, tol)
 }
 
+/// The direction of the rulings of `wall` over `se` where it is a net within `tol` mm of an extrusion along
+/// `plane`: the two meet in rulings, or over stretches of them, if at all.
+#[must_use]
+pub fn ruling_along(wall: &Surface, se: &Extent2d, plane: &Plane, tol: f64) -> Option<Vec3> {
+    match wall {
+        Surface::Nurbs(n) => extruded::ruling_along(n, se, plane, tol),
+        _ => None,
+    }
+}
+
 /// How the surfaces meet along a piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Contact {

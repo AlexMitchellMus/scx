@@ -632,3 +632,69 @@ fn a_line_on_a_flat_way_along_a_joint_overlaps_it_there() {
         }
     }
 }
+
+/// A line across the joint of a wall's two smooth halves, along its crest. Within the tolerance of a round wall
+/// over less than the tolerance it is one touch, at the crest (row PF12536); on a flat way it overlaps the wall,
+/// as nothing shows the wall to bend away there.
+#[test]
+fn a_line_across_a_joint_is_one_touch_only_where_the_wall_bends_away_in_one_place() {
+    for f in frames() {
+        // z = -max(0, |x| - a)^2 / 2, joined at x = 0
+        let hits = |a: f64, off: f64, way: f64| {
+            let long = 1.0;
+            let inner = 0.5 * (long + a);
+            let drop = -0.5 * (long - a) * (long - a);
+            let (xs, ku) = if a > 0.0 {
+                (
+                    vec![(-long, drop), (-inner, 0.0), (-0.5 * a, 0.0), (0.0, 0.0)],
+                    vec![-long, -long, -long, -a, 0.0, 0.0, a, long, long, long],
+                )
+            } else {
+                (
+                    vec![(-long, drop), (-0.5 * long, 0.0), (0.0, 0.0)],
+                    vec![-long, -long, -long, 0.0, 0.0, long, long, long],
+                )
+            };
+            let right = xs.iter().rev().skip(1).map(|&(x, z)| (-x, z));
+            let row: Vec<(f64, f64)> = xs.iter().copied().chain(right).collect();
+            let points: Vec<[f64; 3]> = row
+                .iter()
+                .flat_map(|&(x, z)| [-1.0, 1.0].map(|y| [x, y, z]))
+                .collect();
+            let u = KnotVector::new(2, ku).unwrap();
+            let v = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+            let wall = NurbsSurface::new(u, v, net(&f, row.len(), 2, &points), None).unwrap();
+            let line = Line::new(at(&f, [0.0, 0.1, off]), f.x().as_vec() * way).unwrap();
+            intersect_curve_ranged(
+                &Curve::Line(line),
+                &Extent1d::new(-0.9, 0.8).unwrap(),
+                &Surface::Nurbs(Arc::new(wall)),
+                &Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap(),
+                Resolution::new(Length::from_mm(TOL)).unwrap(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .0
+        };
+        for way in [1.0, -1.0] {
+            // within the tolerance for 4e-7 either side
+            let got = hits(0.0, TOL - 8e-14, way);
+            let [CurveSurfaceHit::Point { t, contact, .. }] = got[..] else {
+                panic!("round, {way}: {got:?}");
+            };
+            assert_eq!(contact, Contact::Tangent, "{way}");
+            assert!(t.abs() < TOL, "{way}: {t}");
+            // The same with 2e-9 of it flat under the line: nothing shows that to be one touch. Only in the frame
+            // whose axes are the coordinates': turned, the points' rounding bends so short a span.
+            if f.origin() != Point3::ORIGIN {
+                continue;
+            }
+            let got = hits(1e-9, TOL - 8e-14, way);
+            let [CurveSurfaceHit::Overlap { t }] = got[..] else {
+                panic!("flat, {way}: {got:?}");
+            };
+            assert!(t.min() <= -1e-9 && 1e-9 <= t.max(), "{way}: {t:?}");
+        }
+    }
+}

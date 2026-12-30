@@ -10966,3 +10966,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 42939542c5, run with every fix on): the moves are refused `BlendsNotFollowed` ("mitred blends on a moved face could not be taken off together"), the wall of 1.5 `Collapses`, a wall of 0.5 on the ball `NotManifoldSolid`. The same slot through a block of 36 builds in all of them.
 - scx (PF12378): builds the ball and the post as the block, Full clean.
 - Row: none. Evidence: scx-offset `tests/rounded_slot.rs`.
+
+### `a-bar-a-hair-over-a-grooved-top`
+
+**A bar whose top stands the resolution over the grooved top it is laid in loses half of what stands out, and cut the other way it is refused.**
+
+- Input: a block 40 x 12 x 10 with a groove of radius 1.4 across its top at x = 20; an elliptic bar along x from 3 to 36, half axes 1.2 and 0.65, its top 1e-5 over the block's.
+- Truth: by hand, the block less the groove, the bar in the groove and the cap over the top: 4768.836030341.
+- solidcore (pin 42939542c5, run in the case lab): the join is 1.38e-6 mm3 short, half of the cap's two parts; the bar less the block is refused, `ResultBoundsNoMaterial`, and so is the block less the bar at 5e-6. The block less the bar and the common part are right at 1e-5.
+- scx (PF12536): right at 1e-5 and under it, in every order.
+- Row: PF12536. Evidence: scx-make `tests/bar_on_groove.rs`.

@@ -67,6 +67,7 @@ mod faceface;
 mod filled;
 mod film;
 mod fitted_touch;
+mod flat_dip;
 mod foot_along;
 mod footprint;
 mod geom;
