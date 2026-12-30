@@ -139,3 +139,20 @@ fn a_round_under_a_standing_box_ends_on_the_bars_top() {
         }
     }
 }
+
+/// The same bar with its faces and edges written as splines: the bowed end edge is a spline then, met
+/// on itself as the arc is, and each round takes the same section.
+#[test]
+fn a_round_under_a_standing_box_ends_on_a_bow_written_as_a_spline() {
+    let body = scx_bodyq::nurbs_twin(&bar(), &[]).unwrap().body;
+    let edge = edge_at(&body, [CORNER, SIDE, 0.5 * HIGH]);
+    for r in [1.2, 1.691] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("{proofs:?} {r}");
+            let out = rounded(&body, &[edge], r, proofs);
+            sound(&case, &out);
+            let (took, want) = (vol(&body) - vol(&out), section(r) * HIGH);
+            assert!((took - want).abs() < 1e-6, "{case}: {took}, not {want}");
+        }
+    }
+}

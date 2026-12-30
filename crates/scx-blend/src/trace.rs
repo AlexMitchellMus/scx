@@ -53,6 +53,8 @@ use crate::unroll;
 
 mod ball_regular;
 mod centre;
+#[cfg(test)]
+pub(crate) use centre::{sets_the_stop, stops_after};
 mod end_ball;
 mod joined_run;
 mod neighbour;
@@ -4793,12 +4795,12 @@ fn side_told_within(
         return Ok(None);
     };
     #[cfg(test)]
-    centre::sets_the_stop(stop, budget.used());
+    sets_the_stop(stop, budget.used());
     crate::graze::region(face, budget, stop)?;
     face.contains_uv_by(wrapped(face, cell, None).mid(), |units| {
         budget.charge(units)?;
         #[cfg(test)]
-        centre::sets_the_stop(stop, budget.used());
+        sets_the_stop(stop, budget.used());
         Ok(stop.check()?)
     })
 }
