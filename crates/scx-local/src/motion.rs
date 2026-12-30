@@ -82,6 +82,7 @@ mod at_plate;
 mod cap;
 mod ends;
 mod foot;
+mod steps_off;
 #[cfg(test)]
 mod tests;
 mod unread;
@@ -352,7 +353,10 @@ pub enum MoveUnsupported {
 }
 
 /// `body` with each of `faces` moved by `by` and the body closed around them (module docs). A
-/// motion that leaves every surface as it was returns the body as it was.
+/// motion that leaves every surface as it was returns the body as it was. So does a translation, or a
+/// turn, that moves a plane or an analytic surface by less than the resolution: nothing is said of it.
+/// A translation by exactly the resolution is made ([`Motion::steps_off`]); an [`Motion::Offset`] is
+/// made at any distance.
 ///
 /// One end of a right prism turned until it reaches the other end, or past it, is made as the
 /// prism clipped by the turned plane (#741): the walls it runs out on go, each run of them with a
@@ -1017,27 +1021,21 @@ fn moved_as_given(
     // an invariant support).
     let over = body.bounding_box();
     let res = cx.doc.resolution();
-    let changed: BTreeSet<FaceId> = with
-        .iter()
-        .filter(|(f, s)| {
-            body.face(*f).is_some_and(|face| {
-                let old = face.surface();
-                if old == s {
-                    return false;
-                }
-                // A step of one resolution counts (#2653). Read the normal travel from
-                // the translation itself. Subtracting the two rounded plane origins can
-                // put that step below the resolution. A slide in the plane adds nothing.
-                if let (Surface::Plane(p), Some(t)) = (old, by.translation())
-                    && t.dot(*p.frame().z()).abs() >= res.zone().mm()
-                {
-                    return true;
-                }
-                map.is_none() || !over.is_some_and(|o| same_surface(old, s, &o, res))
-            })
-        })
-        .map(|(f, _)| *f)
-        .collect();
+    let mut changed: BTreeSet<FaceId> = BTreeSet::new();
+    for (f, s) in &with {
+        let Some(old) = body.face(*f).map(scx_brep::Face::surface) else {
+            continue;
+        };
+        if old == s {
+            continue;
+        }
+        // A step of one resolution counts (#2653). Under it, a move straight on is judged by where
+        // the two surfaces are stored, as a turn is.
+        let steps = by.steps_off(old, body, |n| unread::pay_for(&mut budget, n, cx.stop))?;
+        if steps || map.is_none() || !over.is_some_and(|o| same_surface(old, s, &o, res)) {
+            changed.insert(*f);
+        }
+    }
     if changed.is_empty() {
         return Ok(Some(Done::new(
             body.clone(),

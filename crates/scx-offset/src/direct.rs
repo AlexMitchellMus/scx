@@ -611,9 +611,10 @@ fn stands(
 }
 
 /// Whether `request` leaves the plane face `id` on its plane: every point of it within the
-/// resolution's zone of where the plane goes. How far the plane moves is linear over the face, its
-/// gradient the change of the normal, so it is most at the boundary, all of which is read: a disc
-/// tilted about a diameter stays at the ends of that diameter alone.
+/// resolution's zone of where the plane goes, and not moved straight on by the resolution itself,
+/// which is a step ([`Motion::steps_off`], the rule the move goes by). How far the plane moves is
+/// linear over the face, its gradient the change of the normal, so it is most at the boundary, all
+/// of which is read: a disc tilted about a diameter stays at the ends of that diameter alone.
 fn stays(
     body: &Brep,
     id: FaceId,
@@ -633,6 +634,14 @@ fn stays(
     let (Surface::Plane(from), Some(Surface::Plane(to))) = (face.surface(), target) else {
         return Ok(false);
     };
+    if let Request::Motion(by) = request
+        && by.steps_off(face.surface(), body, |n| {
+            stop.check().map_err(|_| OffsetError::Stopped)?;
+            budget.charge(n).map_err(|_| OffsetError::Exhausted)
+        })?
+    {
+        return Ok(false);
+    }
     let Some(at) = face.uses().next().map(|u| u.start().point()) else {
         return Ok(false);
     };

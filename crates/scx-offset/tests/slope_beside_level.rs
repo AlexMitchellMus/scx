@@ -223,3 +223,60 @@ fn a_flat_face_moves_by_exactly_the_resolution() {
         }
     }
 }
+
+/// A 20 by 20 by 12 block with one top edge rounded by 3, its top pushed by exactly the resolution: the
+/// round goes with it at its size, so the volume changes by the step times 20 by 20. The edit that takes
+/// the round off asks the same question as the move, whether the top moves at all, and the two agree
+/// also on a block that leans, where the step rounds to a last digit under the resolution.
+#[test]
+fn a_round_goes_with_a_face_moved_by_exactly_the_resolution() {
+    use scx_blend::{BlendAsk, Size, blend};
+    use scx_num::fmath::{cos, sin};
+    use scx_surface::blend::Section;
+
+    let zone = Document::default().resolution().zone().mm();
+    let mut under = 0;
+    for i in 0..12 {
+        let i = f64::from(i);
+        let z = Vec3::new(sin(7.0 * i), cos(11.0 * i) - 1.0, 1.2 + cos(i));
+        let at = Frame::new(Point3::new(3.0 * i, -i, 2.0), z, Vec3::new(0.9, 0.3, -0.2)).unwrap();
+        let on = |x: f64, y: f64, z: f64| {
+            at.origin() + at.x().as_vec() * x + at.y().as_vec() * y + at.z().as_vec() * z
+        };
+        let body = with_cx(Proofs::Prove, |cx| {
+            let block = scx_make::block(&at, [20.0, 20.0, 12.0].map(mm), cx).unwrap();
+            let middle = on(20.0, 10.0, 12.0);
+            let mid = |e: &scx_brep::Edge<'_>| {
+                let [p, q] = e.ends().map(|v| block.body.vertex(v).unwrap().point());
+                (p + (q - p) * 0.5 - middle).length() < 1e-9
+            };
+            let ask = BlendAsk {
+                edges: vec![block.body.edges().find(mid).unwrap().id()],
+                size: Size::Radius(mm(3.0)),
+                section: Section::Circle,
+            };
+            blend(&block.body, &[ask], cx).unwrap().done.body
+        });
+        let before = clean_volume(&body, "before");
+        let up = at.z().as_vec();
+        let is_top = |f: &scx_brep::Face<'_>| {
+            f.outward_flat()
+                .is_some_and(|(_, n)| (n - up).length() < 1e-9)
+        };
+        let top = body.faces().find(is_top).unwrap();
+        let n = top.outward_flat().unwrap().1;
+        under += usize::from((n * zone).dot(n) < zone);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for step in [zone, -zone] {
+                let by = Motion::Translate(n * step);
+                let made = with_cx(proofs, |cx| {
+                    direct::move_faces(&body, &[top.id()], by, cx).unwrap().body
+                });
+                let what = format!("block {i}, step {step}, {proofs:?}");
+                let got = clean_volume(&made, &what) - before;
+                assert!((got - 400.0 * step).abs() < 1e-6, "{what}: {got}");
+            }
+        }
+    }
+    assert!(under > 0, "no step rounds to under the resolution");
+}

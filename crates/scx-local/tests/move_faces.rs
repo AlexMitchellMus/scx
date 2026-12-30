@@ -144,13 +144,15 @@ fn a_box_face_translated() {
 fn only_the_normal_step_counts_at_the_resolution() {
     let m = cube();
     let zone = m.body.resolution().zone().mm();
-    // At z = 10 all three heights round to the same coordinate. The translation
-    // along the face is much larger and cannot decide whether the plane moves.
-    for (dz, rise) in [
-        (zone.next_down(), 0.0),
-        (zone, zone),
-        (zone.next_up(), zone.next_up()),
+    // At z = 10 the heights just round the resolution round to the same coordinate. The
+    // translation along the face is much larger and cannot decide whether the plane moves.
+    for (dz, moves) in [
+        (0.99 * zone, false),
+        (zone.next_down(), true),
+        (zone, true),
+        (zone.next_up(), true),
     ] {
+        let rise = if moves { dz } else { 0.0 };
         let shift = Vec3::new(1.0, 0.0, dz);
         let by = Motion::TurnThenShift {
             point: Point3::ORIGIN,
@@ -161,6 +163,62 @@ fn only_the_normal_step_counts_at_the_resolution() {
         for motion in [Motion::Translate(shift), by] {
             moved(&m.body, &[m.faces.top], motion, 1000.0 + 100.0 * rise);
         }
+    }
+}
+
+/// A step of exactly the resolution along a leaning normal comes to a last digit under or over it, as
+/// the numbers round. It is the same step on every one of these blocks; 0.99 of it is none.
+#[test]
+fn a_step_of_the_resolution_is_made_however_the_face_leans() {
+    use scx_num::fmath::{cos, sin};
+    let cx = &mut PlainCx::new();
+    let d = doc();
+    let zone = d.resolution().zone().mm();
+    let mut under = 0;
+    for i in 1..=40 {
+        let i = f64::from(i);
+        let z = Vec3::new(sin(7.0 * i), cos(11.0 * i), 0.3 + sin(3.0 * i));
+        let at = Point3::new(17.0 * sin(i), -23.0 * cos(i), 3.0 * i);
+        let frame = Frame::new(at, z, Vec3::new(0.3, 0.9, -0.2)).unwrap();
+        let m = scx_make::block(&frame, [mm(10.0); 3], &mut cx.cx(&d)).unwrap();
+        let n = m.body.face(m.faces.top).unwrap().outward_flat().unwrap().1;
+        under += usize::from((n * zone).dot(n) < zone);
+        for (step, rise) in [(zone, zone), (-zone, -zone), (0.99 * zone, 0.0)] {
+            let by = Motion::Translate(n * step);
+            moved(&m.body, &[m.faces.top], by, 1000.0 + 100.0 * rise);
+        }
+    }
+    assert!(under > 0, "no step rounds to under the resolution");
+}
+
+/// The wall of a drilled hole goes by the resolution square to its axis, and not by less, nor by a
+/// slide along it: the same limit as a flat face's.
+#[test]
+fn a_hole_moves_by_exactly_the_resolution() {
+    let d = doc();
+    let zone = d.resolution().zone().mm();
+    let block = cube();
+    let at = Frame::new(Point3::new(4.0, 5.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let cx = &mut PlainCx::new();
+    let rod = scx_make::cylinder(&at, mm(2.0), mm(12.0), &mut cx.cx(&d)).unwrap();
+    let body = boolean(&block.body, &rod.body, BooleanOp::Subtract, &mut cx.cx(&d))
+        .unwrap()
+        .body;
+    let axis = |b: &Brep| {
+        let on = b.faces().find_map(|f| match f.surface() {
+            Surface::Cylinder(c) => Some((f.id(), c.frame().origin())),
+            _ => None,
+        });
+        on.unwrap()
+    };
+    let (wall, from) = axis(&body);
+    let across = Vec3::new(0.6, 0.8, 0.0);
+    for (step, goes) in [(zone, true), (0.99 * zone, false)] {
+        let by = Motion::Translate(across * step + Vec3::Z * 0.5);
+        let made = mv(&body, &[wall], by).unwrap().body;
+        let went = (axis(&made).1 - from).dot(across);
+        let want = if goes { step } else { 0.0 };
+        assert!((went - want).abs() < 1e-12, "{step}: {went}");
     }
 }
 
