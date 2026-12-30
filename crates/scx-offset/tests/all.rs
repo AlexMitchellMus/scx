@@ -281,6 +281,7 @@ mod screw_flank;
 mod seamed_circle_bodies;
 mod shallow_hole_wall;
 mod shell_barrel_open_rim;
+mod shell_block_and_loft;
 mod shell_bores_meet;
 mod shell_by_shell;
 mod shell_cavity_certs;

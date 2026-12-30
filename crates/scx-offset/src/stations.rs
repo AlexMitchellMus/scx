@@ -99,8 +99,12 @@ fn station(
     let mut last = f64::INFINITY;
     // each pass shrinks the step or ends the solve; a double has no more bits to settle
     for _ in 0..f64::MANTISSA_DIGITS {
-        let ja = sa.jet::<1>(Point2::new(x[0], x[1]), side);
-        let jb = sb.jet::<1>(Point2::new(x[2], x[3]), side);
+        // read to second order though only the first is used: an offset's first partials alone come from its
+        // base's second ones ([`scx_surface::Offset`], row PF12031), rounded another way. Where the offsets
+        // all but touch, this solve is almost singular and rounding decides whether it finds the station:
+        // with those, four of twenty shells that built are refused and three others build (row PF12506)
+        let ja = sa.jet::<2>(Point2::new(x[0], x[1]), side);
+        let jb = sb.jet::<2>(Point2::new(x[2], x[3]), side);
         let (pa, pb) = (ja.point(), jb.point());
         let (au, av) = (ja.get(1, 0)?, ja.get(0, 1)?);
         let (bu, bv) = (jb.get(1, 0)?, jb.get(0, 1)?);
