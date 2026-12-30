@@ -3676,14 +3676,29 @@ impl Plan {
 
     /// Issue 1087: this plan with the poles `gone` in a chain's band. The seams that go with them
     /// are no side edges of the corners they end at.
-    #[must_use]
-    pub(crate) fn with_poles_gone(mut self, gone: Vec<crate::pole_in_band::PolesGone>) -> Self {
-        for c in &mut self.corners {
-            c.others
-                .retain(|x| !gone.iter().any(|g| g.edges.contains(x)));
+    ///
+    /// # Errors
+    ///
+    /// `walk`'s.
+    pub(crate) fn with_poles_gone(
+        &self,
+        gone: Vec<crate::pole_in_band::PolesGone>,
+        walk: &mut crate::room::Meter<'_>,
+    ) -> Result<Self, crate::InsertError> {
+        walk.walk(gone.iter().map(|g| g.edges.len()).sum())?;
+        let edges: BTreeSet<EdgeId> = gone.iter().flat_map(|g| &g.edges).copied().collect();
+        for c in &self.corners {
+            walk.walk(1 + c.others.len())?;
         }
-        self.poles_gone = gone;
-        self
+        for c in &self.chains {
+            walk.walk(1 + c.chain.links().len())?;
+        }
+        let mut plan = self.clone();
+        for c in &mut plan.corners {
+            c.others.retain(|x| !edges.contains(x));
+        }
+        plan.poles_gone = gone;
+        Ok(plan)
     }
 
     /// The poles in a chain's band ([`Self::with_poles_gone`]).

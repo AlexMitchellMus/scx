@@ -124,7 +124,8 @@ use crate::{InsertError, MadeBlend, MadeCorner, MadeFace, PlanError, TraceError}
 
 mod rings;
 mod wall;
-use rings::{Meter, Passed, inside_out};
+pub(crate) use rings::Meter;
+use rings::{Passed, inside_out};
 use wall::Wall;
 
 /// The new face that breaks through.

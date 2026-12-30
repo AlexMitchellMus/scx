@@ -23283,8 +23283,13 @@ fn once_routed(
     crate::turn::hold_end_joints(plan, &mut all, res, budget, cx.stop)
         .map_err(|_| InsertError::Stopped)?;
     // a support whose poles all lie in a closed chain's band keeps no seam (issue 1087)
-    let gone = crate::pole_in_band::gone(body, plan, &all, budget, cx.stop)?;
-    let without = (!gone.is_empty()).then(|| plan.clone().with_poles_gone(gone));
+    let mut walk = crate::room::Meter::new(budget, cx.stop);
+    let gone = crate::pole_in_band::gone(body, plan, &all, &mut walk)?;
+    let without = if gone.is_empty() {
+        None
+    } else {
+        Some(plan.with_poles_gone(gone, &mut walk)?)
+    };
     let plan = without.as_ref().unwrap_or(plan);
     let mut setbacks = Vec::with_capacity(fills.len());
     for (v, fill) in fills {
@@ -26035,7 +26040,7 @@ impl Insert<'_> {
         // the old edges' ends, before anything is written but the faces rolls consume
         self.cleared = self.rolls.clear(self.draft, budget, self.stop)?;
         self.drop_short_seams()?;
-        self.drop_poles_gone()?;
+        self.drop_poles_gone(budget)?;
         self.lift_own_seams()?;
         self.exits = self.seam_exits(all, budget)?;
         let mut corners = Vec::new();
@@ -31797,16 +31802,22 @@ impl Insert<'_> {
     /// Takes out the seams and the poles of each support whose poles all lie in a closed chain's
     /// band, before the rails are written (issue 1087, [`crate::pole_in_band`]): the edges the
     /// rails take the place of are then the support's one loop.
-    fn drop_poles_gone(&mut self) -> Result<(), InsertError> {
+    fn drop_poles_gone(&mut self, budget: &mut Budget) -> Result<(), InsertError> {
+        let mut walk = crate::room::Meter::new(budget, self.stop);
         for g in self.plan.poles_gone() {
             let lost = || InsertError::Loop { face: g.face };
+            let on = self.draft.face(g.face).ok_or_else(lost)?;
+            let uses: usize = on.record().loops.iter().map(|l| l.uses.len()).sum();
+            walk.walk(uses + g.edges.len() + g.vertices.len())?;
             self.draft
                 .edit_face(g.face, |rec| {
                     let uses = rec
                         .loops
                         .iter_mut()
                         .flat_map(|l| core::mem::take(&mut l.uses));
-                    let kept: Vec<EdgeUse> = uses.filter(|u| !g.edges.contains(&u.edge)).collect();
+                    let kept: Vec<EdgeUse> = uses
+                        .filter(|u| g.edges.binary_search(&u.edge).is_err())
+                        .collect();
                     rec.loops = vec![LoopRecord::new(kept)];
                 })
                 .ok_or_else(lost)?;
