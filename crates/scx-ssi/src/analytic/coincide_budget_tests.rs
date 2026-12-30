@@ -16,8 +16,8 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Closed, Surface};
 
 use super::{
-    Beyond, Contact, Intersection, Rims, ThinLens, intersect, intersect_lens_under,
-    intersect_unless_one,
+    Beyond, Contact, Intersection, Places, Rims, ThinLens, intersect, intersect_lens_under,
+    intersect_unless_one, lens_by,
 };
 
 const SPANS: u32 = 75;
@@ -96,7 +96,7 @@ fn under(proofs: Proofs) -> (bool, bool) {
         res,
         Rims::default(),
         ThinLens::Touch,
-        super::Places::AsStored,
+        Places::AsStored,
         Beyond::default(),
     )
     .settle_with(|_| marked = true);
@@ -141,10 +141,10 @@ fn cone(gauge: f64) -> NurbsSurface<3> {
     .unwrap()
 }
 
-/// Two nets certified one surface touch along no line where the certificate is not asked: what is asked
-/// after it tells none, over the whole of both, over parts that overlap, and for one part in the other.
+/// Two nets certified one surface are told no line of touch: over the whole of both, over parts that overlap,
+/// and for one part in the other.
 #[test]
-fn one_surface_has_no_line_of_touch_where_it_is_not_certified() {
+fn one_surface_has_no_line_of_touch() {
     let nets = [
         // an arch, one with an inflection, one with a corner, one that crosses itself, and a conic whose
         // weights stay exact at the knot put in
@@ -209,5 +209,76 @@ fn one_surface_has_no_line_of_touch_where_it_is_not_certified() {
                 assert!(!touches, "net {i}: {told:?}");
             }
         }
+    }
+}
+
+/// One arch over a strip at its end and over all of it: the shared strip is wider than the resolution at the
+/// first width, and either way what is asked after the certificate finds a line of touch at the strip's end.
+/// The certificate is asked before that line is given.
+#[test]
+fn a_strip_at_the_end_of_one_surface_is_no_line_of_touch() {
+    let arch = extruded(2, &[], &[[0.0, 0.0], [4.0, 6.0], [8.0, 0.0]], &[1.0; 3]);
+    let fine = arch.insert_knot(ParamAxis::V, 0.375, 1).unwrap();
+    let [arch, fine] = [arch, fine].map(|n| Surface::Nurbs(Arc::new(n)));
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for (wide, acc) in [(1e-5, 1e-3), (1e-7, 0.0)] {
+        let acc = [Accuracy::new(Length::from_mm(acc)).unwrap(); 2];
+        let strip = (&arch, Extent2d::from_bounds(0.0, 0.0, 1.0, wide).unwrap());
+        let whole = (&fine, Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap());
+        for ((a, ae), (b, be)) in [(strip, whole), (whole, strip)] {
+            let after = lens_by(
+                a,
+                &ae,
+                b,
+                &be,
+                acc,
+                res,
+                Rims::default(),
+                ThinLens::Touch,
+                Places::AsStored,
+                Beyond::default(),
+                &mut |_, _, _, _| None,
+            );
+            assert!(
+                matches!(&after, Closed::Solved(Intersection::Pieces { curves, .. })
+                    if matches!(curves.as_slice(), [c] if c.contact == Contact::Tangent)),
+                "{wide}: {after:?}"
+            );
+            for told in [
+                intersect(a, &ae, b, &be, acc, res),
+                intersect_unless_one(a, &ae, b, &be, acc, res),
+            ] {
+                assert!(
+                    matches!(told, Closed::Solved(Intersection::Coincident(_))),
+                    "{wide}: {told:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Two arches back to back touch along a line, and it is given: they are not one surface.
+#[test]
+fn a_line_of_touch_of_two_surfaces_is_given() {
+    let arch = |up: f64| {
+        let poles = [
+            [0.0, 3.0 - 3.0 * up],
+            [4.0, 3.0 + 3.0 * up],
+            [8.0, 3.0 - 3.0 * up],
+        ];
+        Surface::Nurbs(Arc::new(extruded(2, &[], &poles, &[1.0; 3])))
+    };
+    let (a, b) = (arch(1.0), arch(-1.0));
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let acc = [Accuracy::new(Length::from_mm(0.0)).unwrap(); 2];
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for (a, b) in [(&a, &b), (&b, &a)] {
+        let told = intersect_unless_one(a, &whole, b, &whole, acc, res);
+        assert_eq!(told, intersect(a, &whole, b, &whole, acc, res));
+        assert!(
+            matches!(&told, Closed::Solved(Intersection::Pieces { curves, .. })
+                if matches!(curves.as_slice(), [c] if c.contact == Contact::Tangent)),
+            "{told:?}"
+        );
     }
 }

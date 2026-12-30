@@ -202,7 +202,7 @@ impl<'a> Operands<'a> {
         )
     }
 
-    /// [`Self::closed_form`] for a caller that takes one surface as it takes no answer
+    /// [`Self::closed_form`] for a caller that wants its curves of touch alone, and takes one surface as no answer
     /// ([`analytic::intersect_unless_one`]).
     ///
     /// # Errors

@@ -1055,11 +1055,12 @@ pub fn intersect_lens(
     )
 }
 
-/// [`intersect`], but two NURBS nets are not asked to be certified one surface: for a caller that takes one
-/// surface as it takes [`Closed::General`]. Such a pair is told by the arms after the certificate, each by its own
-/// proof, or not at all.
+/// [`intersect`] for a caller that wants its curves of touch alone, and takes one surface as it takes
+/// [`Closed::General`]. Any curve of touch it gives is [`intersect`]'s: the certificate that two NURBS nets are one
+/// surface is left out, and asked only where an arm after it found such a curve. Two nets of one surface over
+/// windows that share a strip hardly wider than the tolerance are read by those arms as touching along its end.
 // perf: the certificate reads dense nets against each other piece by piece, minutes for two of 412,000 and
-// 172,000 points (row PF12845).
+// 172,000 points (row PF12845), and most pairs beside a rim touch nowhere.
 #[must_use]
 pub fn intersect_unless_one(
     a: &Surface,
@@ -1069,7 +1070,8 @@ pub fn intersect_unless_one(
     acc: [Accuracy; 2],
     res: Resolution,
 ) -> Closed<Intersection> {
-    lens_by(
+    let mut left = false;
+    let closed = lens_by(
         a,
         ae,
         b,
@@ -1080,8 +1082,22 @@ pub fn intersect_unless_one(
         ThinLens::Touch,
         Places::AsStored,
         Beyond::default(),
-        &mut |_, _, _, _| None,
-    )
+        &mut |_, _, _, _| {
+            left = true;
+            None
+        },
+    );
+    let touches = |x: &Intersection| match x {
+        Intersection::Pieces { curves, .. } => curves.iter().any(|c| c.contact == Contact::Tangent),
+        _ => false,
+    };
+    match (&closed, a, b) {
+        (Closed::Solved(x), Surface::Nurbs(n), Surface::Nurbs(m)) if left && touches(x) => {
+            overlap::certified(n, ae, m, be)
+                .map_or(closed, |o| Closed::Solved(Intersection::Coincident(o)))
+        }
+        _ => closed,
+    }
 }
 
 /// [`intersect_lens`] under `proofs`: two NURBS nets are certified one surface at the
