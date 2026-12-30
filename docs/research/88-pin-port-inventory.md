@@ -179729,3 +179729,12 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Its work.** Each use of an edge or a face, each edge at a corner and each pole of the pick or a side stored as a spline is paid for before it is read, and the stop asked; both go on to the caller.
 - sampled: none. retries: none. slow-downs: at an end on a square wall, the wall's edges read once more. splits: none.
 - Tests: `run_on_past_a_step.rs`, `end_rule_run_on.rs`, `insert/ends_widening.rs` (a side of 32,769 poles).
+
+## #932 as built (2026-12-30): a scan of several devices and clouds is written as one
+
+- `write::Scan` has `more_scanners` and `more_clouds` beside its own cloud and its `scanner`. A `write::Cloud` has a name, points and the three optional channels. All go, in the order given, into the two sets of one `SCAN_3D_MODEL`. With both lists empty the file is as before.
+- A scan of several clouds needs a device, since the schema wants one in `scanner_info`. Without, it is refused (`ScanCause::NoScanner`) and not written as several scans.
+- Both limits, the reader's on points and the caller's on entries, count every cloud. A fault in one of the other clouds is `WriteError::ScanCloud`, with the scan's index and the cloud's. The uncertainty of any device is the scan's fault, as before.
+- A write to several files copies all of it. The stop is heard before each dataset and in each block of samples of every cloud.
+- **Left:** a `POINT_CLOUD_SUPERDATASET` is read as its parts, so a caller writes these as clouds of the scan.
+- Tests: scx-step `tests/write/scans.rs`, `write/scan.rs`. sampled: none. retries: none. slow-downs: none.
