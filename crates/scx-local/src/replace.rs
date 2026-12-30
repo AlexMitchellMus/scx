@@ -2415,7 +2415,7 @@ fn plane_holds(
 }
 
 /// Whether two straight edges of one loop of `face` run along each other for longer than the resolution and
-/// stand no farther apart than it, by their vertices' places in space. The check of a body reads the width of
+/// stand no farther apart than it, as their own lines run in space. The check of a body reads the width of
 /// such a strip there, with no error for the places: one that is the resolution wide in the plane's own
 /// coordinates and a rounding less in space is a finding of its. Each edge beside the later ones of its loop
 /// is paid before they are gone through.
@@ -2424,17 +2424,15 @@ fn plane_holds(
 fn has_strip(face: Face<'_>, res: Resolution, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
     let r = res.zone().mm();
     for lp in face.loops() {
-        let sides: Vec<[Point3; 2]> = (lp.uses().map(scx_brep::Use::edge))
-            .filter(|e| {
-                matches!(
-                    e.shape(),
-                    EdgeShape::Curve {
-                        curve: Curve::Line(_),
-                        ..
-                    }
-                )
+        // each as its own line runs, which is what the check reads: a vertex may be a rounding off it
+        let sides: Vec<[Point3; 2]> = (lp.uses())
+            .filter_map(|u| match u.edge().shape() {
+                EdgeShape::Curve {
+                    curve: curve @ Curve::Line(_),
+                    interval,
+                } => Some([interval.min(), interval.max()].map(|t| curve.point(t))),
+                _ => None,
             })
-            .map(|e| [e.start().point(), e.end().point()])
             .collect();
         for (i, &[p, q]) in sides.iter().enumerate() {
             let rest = sides.get(i + 1..).unwrap_or_default();
