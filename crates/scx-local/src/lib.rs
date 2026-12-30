@@ -166,6 +166,8 @@ pub use swept::{
     leaves_a_stub, moved_through, none_left_behind, none_lost_beside, resolution_along,
     walls_turned,
 };
-pub use touch_edges::{TouchSide, TouchSplit, join_touching_edges, split_touching_edge};
+pub use touch_edges::{
+    TouchSide, TouchSplit, join_touching_edges, split_touching_edge, split_touching_edge_keeping,
+};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
 pub use web_tip::without_web_tips;

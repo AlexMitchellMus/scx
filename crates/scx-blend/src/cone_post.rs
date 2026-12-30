@@ -548,6 +548,7 @@ impl Pin {
             };
             origins.insert(id, Origin::Edge(self.edge));
             made.push(MadeFace {
+                wedge: None,
                 face,
                 edge: self.edge,
                 chain: 0,

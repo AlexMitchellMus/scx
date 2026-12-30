@@ -3750,6 +3750,7 @@ fn built(
         for f in cuts.faces.kept(mf.face) {
             if out.face(f).is_some() {
                 faces.push(MadeFace {
+                    wedge: None,
                     face: f,
                     edge: original,
                     chain: mf.chain,

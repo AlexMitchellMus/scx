@@ -137,8 +137,36 @@ pub fn split_touching_edge(
     side: TouchSide,
     cx: &mut Cx<'_>,
 ) -> Result<Option<TouchSplit>, LocalError> {
+    split_for(body, edge, (side, None), cx)
+}
+
+/// [`split_touching_edge`], where the pair of uses that holds `kept` keeps `edge` and every other
+/// pair gets an edge made from it. Which pair keeps it otherwise hangs on the order the uses are held in.
+///
+/// A face that holds the sides together at an end of the edge (the plate two posts stand on) has its loop
+/// cut in two there, as [`crate::split_vertex_fans`] cuts it, so that each side has a corner of its own.
+///
+/// # Errors
+///
+/// As [`split_touching_edge`].
+pub fn split_touching_edge_keeping(
+    body: &Brep,
+    edge: EdgeId,
+    side: TouchSide,
+    kept: Fin,
+    cx: &mut Cx<'_>,
+) -> Result<Option<TouchSplit>, LocalError> {
+    split_for(body, edge, (side, Some(kept)), cx)
+}
+
+fn split_for(
+    body: &Brep,
+    edge: EdgeId,
+    how: (TouchSide, Option<Fin>),
+    cx: &mut Cx<'_>,
+) -> Result<Option<TouchSplit>, LocalError> {
     let doc = *cx.doc;
-    let (made, work) = paid(cx, |pay| parted(body, edge, side, doc, pay))?;
+    let (made, work) = paid(cx, |pay| parted(body, edge, how, doc, pay))?;
     Ok(made.map(|p| TouchSplit {
         done: Done::new(p.body, p.changes, Report::empty(work)),
         edges: p.edges,
@@ -155,11 +183,11 @@ struct Parted {
     made: Vec<VertexId>,
 }
 
-/// [`split_touching_edge`] on the caller's `pay`.
+/// [`split_touching_edge`] on the caller's `pay`, the pair of the use given keeping `edge`.
 fn parted(
     body: &Brep,
     edge: EdgeId,
-    side: TouchSide,
+    (side, kept): (TouchSide, Option<Fin>),
     doc: Document,
     pay: &mut Pay<'_>,
 ) -> Result<Option<Parted>, LocalError> {
@@ -174,9 +202,11 @@ fn parted(
     // read below: their sectors, the shells beside a pair, and their ways off the edge
     pay(3 * e.fins().len())?;
     let fins: Vec<Fin> = e.fins().collect();
-    let Some(pairs) = body.fins_across(&fins, side == TouchSide::Material) else {
+    let Some(mut pairs) = body.fins_across(&fins, side == TouchSide::Material) else {
         return Ok(None);
     };
+    let first = kept.and_then(|kept| pairs.iter().position(|p| p.contains(&kept)));
+    pairs.rotate_left(first.unwrap_or(0));
     if !pairs.iter().all(|&[a, b]| closes(body, a, b)) || !opens(body, e, &pairs, pay)? {
         return Ok(None);
     }
@@ -231,7 +261,7 @@ fn parted(
         // the ends there, which fans join two at a time, and every ring read for its corners
         let there = ends.values().flatten().filter(|&&w| w == v).count();
         pay(ends.len() + turned + corners + there.saturating_mul(there))?;
-        let Some(fans) = fans(body, v, &ends, &mut rings, false) else {
+        let Some(fans) = fans(body, v, &ends, &mut rings, kept.is_some()) else {
             return Ok(None);
         };
         made.extend(split_ends(body, &mut draft, v, &fans, &mut ends)?);
@@ -1125,7 +1155,8 @@ mod tests {
         let (dense, line) = two_blocks();
         let body = sparse(&dense, 8192);
         let doc = Document::default();
-        let split = stopped_everywhere(|pay| parted(&body, line, TouchSide::Material, doc, pay));
+        let split =
+            stopped_everywhere(|pay| parted(&body, line, (TouchSide::Material, None), doc, pay));
         let (back, _) = stopped_everywhere(|pay| joined(&split.body, &split.edges, doc, pay));
         assert_eq!(back.edges().len(), dense.edges().len());
         assert_eq!(back.vertices().len(), dense.vertices().len());
@@ -1135,7 +1166,8 @@ mod tests {
     fn a_stop_at_any_payment_ends_the_split_and_the_join() {
         let (body, line) = two_blocks();
         let doc = Document::default();
-        let split = stopped_everywhere(|pay| parted(&body, line, TouchSide::Material, doc, pay));
+        let split =
+            stopped_everywhere(|pay| parted(&body, line, (TouchSide::Material, None), doc, pay));
         let (back, _) = stopped_everywhere(|pay| joined(&split.body, &split.edges, doc, pay));
         assert_eq!(back.edges().len(), body.edges().len());
     }

@@ -159,6 +159,11 @@ the piece of material each bounds. Where nothing tells, the answer says why and 
 `Uncertain`, `Tied` or `Mixed`; more answers may come, so a match needs a wildcard arm. An edge of one or two uses is answered too, so a program that wants two
 faces an edge can ask for every edge the same way.
 
+A round or chamfer of such an edge needs the wedge it means, of material or of empty space:
+`BlendOptions::wedges` names it by the two uses that bound it. Without one the blend is refused
+(`InsertError::Wedge`), and the refusal lists the edge's wedges, so that a program can offer them.
+A blend covers the edges listed: where the edge goes on past the touch, the refusal names the piece to add.
+
 **Ids.** `RegionId`, `ShellId`, `FaceId`, `EdgeId` and `VertexId` are typed `u32` newtypes. They are
 dense within one body's line of descent and never reused. Saving keeps them, and only
 `Brep::compact` renumbers, returning an `IdMap`. An id is not a name across edits: follow
@@ -299,7 +304,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-sheetmetal`](api/scx-sheetmetal.md) | 11 | solidcorex layer 4: flat pattern and fold of sheet metal parts, from a stated `Sheet` (research 78 §4, tasks SH1-SH7). | 385 |
 | [`scx-taper`](api/scx-taper.md) | 11 | solidcorex layer 9: tapered extrusion (research 78 §5, tasks TA1-TA5). | 17 |
 | [`scx-weld`](api/scx-weld.md) | 11 | solidcorex layer 9: weld beads and weld symbol marks (research 86 §5, tasks WE1 to WE3). | 99 |
-| [`scx-blend`](api/scx-blend.md) | 12 | solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27). | 606 |
+| [`scx-blend`](api/scx-blend.md) | 12 | solidcorex layer 10: fillet and chamfer (research 80, tasks BL1-BL27). | 612 |
 | [`scx-hybrid`](api/scx-hybrid.md) | 12 | Revisioned solid adapters for external field nodes. | 106 |
 | [`scx-paths`](api/scx-paths.md) | 12 | Path features: space paths, sweeps along points or a helix, lofts to a point and projection onto a face (research 88 PT41; research 89). | 122 |
 | [`scx-step`](api/scx-step.md) | 12 | STEP import and export of solids and sheets, on `scx_p21`. | 885 |

@@ -4916,6 +4916,7 @@ fn made_faces(
                 .cloned();
             if let Some(blend) = blend {
                 made.push(MadeFace {
+                    wedge: None,
                     face: *face,
                     edge,
                     chain,
