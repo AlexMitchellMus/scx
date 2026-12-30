@@ -50,7 +50,6 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::{Expansion, difference3, dot3, vec3};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
