@@ -467,9 +467,9 @@ fn crossings_of<'a, 'd: 'a>(
     let mut edges: Vec<Held<'_>> = Vec::new();
     let mut held: BTreeMap<EdgeId, usize> = BTreeMap::new();
     for (l, lp) in loops.enumerate() {
-        pay(1, budget, stop)?;
+        pay(budget, stop, 1)?;
         for u in lp.uses() {
-            pay(1, budget, stop)?;
+            pay(budget, stop, 1)?;
             let Some(e) = u.edge() else {
                 unread = true;
                 continue;
@@ -486,7 +486,7 @@ fn crossings_of<'a, 'd: 'a>(
                     continue;
                 }
             };
-            pay(2, budget, stop)?;
+            pay(budget, stop, 2)?;
             // A vertex's recorded accuracy says where the body's point there lies: within that
             // of the vertex, as at a crossing node of a traced section, where two surfaces are
             // tangent and the section is bounded only by its reach from the node (`NodeRun`,
@@ -520,7 +520,7 @@ fn crossings_of<'a, 'd: 'a>(
     let sine = fmath::sin(PARALLEL_ANGLE_RAD);
     for (i, a) in edges.iter().enumerate() {
         for b in edges.iter().skip(i + 1) {
-            pay(1, budget, stop)?;
+            pay(budget, stop, 1)?;
             let met = a
                 .curve
                 .meetings(a.interval, b.curve, b.interval, tol, budget, stop);
@@ -570,14 +570,6 @@ fn crossings_of<'a, 'd: 'a>(
         one_loop,
         unread,
     })
-}
-
-/// Charges `units`, `stop` asked first.
-fn pay(units: u64, budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
-    stop.check().map_err(|_| LocalError::Stopped)?;
-    budget
-        .charge(units)
-        .map_err(|spent| CurveError::Exhausted(spent).into())
 }
 
 /// Whether a face's loops, as plane segments outer first, are proved to cross one another.
