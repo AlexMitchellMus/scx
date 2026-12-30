@@ -159,7 +159,9 @@ pub enum Left {
     /// one edge of all their faces: a pair of them is undecided or apart, two of the faces
     /// leave the edge alike (sheets lying on each other), or one is a solid's. None of them
     /// is joined to it, since a choice would be a guess. Sheets that meet along one line at
-    /// different angles are joined there, however many ([`Joined`]).
+    /// different angles are joined there, however many ([`Joined`]). Within a caller's gap also
+    /// an edge that pieces of two or more others could join once it or they are cut, their
+    /// corners as near as each other: none is cut for it.
     Ambiguous {
         /// The result's edge.
         edge: EdgeId,

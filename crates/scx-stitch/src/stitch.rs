@@ -116,7 +116,12 @@ pub fn stitch(sheets: &[&Brep], want: Want, cx: &mut Cx<'_>) -> Result<Stitched,
 
 /// [`stitch`] within `gap`: every open edge of a sheet and every vertex on one reach at least
 /// `gap`, so ends and open edges of different sheets that far apart are one, as
-/// [`sew_within`](crate::sew_within) sews one body's pieces. The pin's stitch at a caller's
+/// [`sew_within`](crate::sew_within) sews one body's pieces. A vertex that far from the inside of
+/// another sheet's open edge cuts it, one edge of each sheet, where the two sheets' edges can then
+/// join. It does not where another sheet's edge joins either whole, or may
+/// ([`Left::Undecided`](crate::Left)), nor where an end of the edge is within `gap` of its foot. Of
+/// two whose feet are within `gap` of each other the nearer cuts, and neither where they are as near
+/// to within coincidence ([`Left::Ambiguous`](crate::Left)). The pin's stitch at a caller's
 /// tolerance (`solidcore-ops::stitch::stitch`, `StitchFaces` at that tolerance), for sheets
 /// given apart. A `gap` that is not finite and above zero is [`stitch`]'s coincidence.
 ///
