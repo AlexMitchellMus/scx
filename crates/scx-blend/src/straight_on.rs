@@ -735,7 +735,9 @@ pub(crate) fn far_rim(
     let along = out.x.cross(out.y);
     for f in out.faces {
         let Some(face) = body.face(f) else { continue };
-        for x in face.uses().map(scx_brep::Use::edge) {
+        for u in face.uses() {
+            crate::opening::pay(budget, cx.stop)?;
+            let x = u.edge();
             let EdgeShape::Curve {
                 curve: Curve::Line(_),
                 ..
@@ -754,6 +756,7 @@ pub(crate) fn far_rim(
             if x.id() == out.edge || !level || !spans || near >= out.reach - tol {
                 continue;
             }
+            crate::on_edge::walk(x.fins().len() as u64, budget, cx.stop)?;
             let bend = crate::plan::character(body, x.id(), size, budget, cx.stop)
                 .map_err(InsertError::Plan)?;
             if bend == crate::plan::Character::Sharp(crate::plan::Bend::Convex) {

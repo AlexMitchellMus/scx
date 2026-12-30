@@ -15,13 +15,13 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Vertex, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
 use scx_surface::blend::Section;
+use scx_surface::{Plane, Surface};
 
 use super::InsertError;
 use crate::carry_on::{Cut, Kind, RunOut, one, one_apart, wedge_on_planes};
 use crate::error::{PlanError, TraceError};
-use crate::flat::{Flats, Halt};
+use crate::flat::{Flats, Halt, pay_boundary};
 use crate::on_edge::edges_paid;
 use crate::opening::pay;
 use crate::outline::line_edge_paid;
@@ -116,7 +116,7 @@ fn told(
     };
     let mut with = Vec::new();
     for f in [face, other] {
-        let Some(p) = flats.plane(body, f, 0, budget, cx)? else {
+        let Some(p) = plane_of(body, f, flats, budget, cx)? else {
             return Ok(false);
         };
         with.push((f, Surface::Plane(p)));
@@ -244,6 +244,22 @@ fn face_on(
     Ok(None)
 }
 
+/// The plane the face `f` is ([`Flats::plane`]), a net's boundary paid for before its box is made of it.
+fn plane_of(
+    body: &Brep,
+    f: FaceId,
+    flats: &mut Flats,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Plane>, InsertError> {
+    if let Some(face) = body.face(f)
+        && matches!(face.surface(), Surface::Nurbs(_))
+    {
+        pay_boundary(face, budget, cx.stop)?;
+    }
+    flats.plane(body, f, 0, budget, cx)
+}
+
 /// The ends of the edge `x` where it is a straight one, a spline's poles paid for as they are read.
 fn straight(
     body: &Brep,
@@ -276,7 +292,7 @@ impl Walk<'_> {
         cx: &Cx<'_>,
     ) -> Result<bool, InsertError> {
         let past = self.past;
-        let Some(plane) = flats.plane(self.body, self.wall, 0, budget, cx)? else {
+        let Some(plane) = plane_of(self.body, self.wall, flats, budget, cx)? else {
             return Ok(false);
         };
         if straight(self.body, foot, budget, cx.stop)?.is_none() {
@@ -453,13 +469,16 @@ impl Walk<'_> {
         }
     }
 
-    /// How the edge `x` bends; `None` where that is not read.
+    /// How the edge `x` bends; `None` where that is not read, or it has not two faces.
     fn bend(
         &self,
         x: EdgeId,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Option<Character>, InsertError> {
+        if self.body.edge(x).is_none_or(|e| e.fins().len() != 2) {
+            return Ok(None);
+        }
         match crate::plan::character(self.body, x, self.size, budget, cx.stop) {
             Ok(bend) => Ok(Some(bend)),
             Err(e) => not_read(InsertError::Plan(e)).map(|()| None),
