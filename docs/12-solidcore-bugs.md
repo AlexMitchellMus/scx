@@ -105,6 +105,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`convex-nxn-patch-creased-at-its-rounds`](#convex-nxn-patch-creased-at-its-rounds): six rounds at one vertex, three convex and three concave, meet a corner patch that leaves every round at up to 6.5 degrees, not tangent.
 - [`pin-step-edge-on-a-curved-wall-not-rolled`](#pin-step-edge-on-a-curved-wall-not-rolled): a step's concave edge rounded with its neighbours gets a patch that is no ball's where it ends on a sphere, a torus or a twisted wall.
 - [`corner-ball-left-out-beside-a-post`](#corner-ball-left-out-beside-a-post): a room's feet and upright corners rounded together leave out the balls in the floor's corners, in this case when the feet reach a post.
+- [`mouth-chamfer-past-the-slot-s-depth-refused`](#mouth-chamfer-past-the-slot-s-depth-refused): the whole mouth of a slot in a post chamfered about as wide as the slot is deep, or wider, is refused, though every such chamfer has one clear body.
 - [`corner-round-past-a-post-refused`](#corner-round-past-a-post-refused): the upright inside edge of two walls is not rounded or chamfered where the fill runs into a post on the floor.
 - [`pin-tight-corner-not-a-ball`](#pin-tight-corner-not-a-ball): a round past a corner that is rounded smaller gets a patch there that is no ball's and cuts up to 0.13 mm too deep.
 - [`unequal-corner-on-nets-filled`](#unequal-corner-on-nets-filled): rounds of 2, 2 and 3 (or 1) at a cube's corner whose faces are stored as nets are closed by a setback fill, another solid than on planes, with nothing said.
@@ -1181,6 +1182,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: 6475.337514 mm3, the integral over the height of the plan the balls leave, less what lies in the post. By one corner: the ball fills `r^3 (1 - pi/6)`, three cylinders carried on to their common point only `r^3 (sqrt 2 - 1)`, so a mitred corner is `r^3 (2 - sqrt 2 - pi/6)` = 0.497501 short.
 - solidcore (58b1877ee3): 6473.347509, 1.990005 short, four times that figure; its own check passes the body. Without the post in the way (rounds of 0.8) it builds the balls, 6412.204990. With only the edges of one corner picked, on a 20 x 20 floor, it is one mitre short: 8599.908653 where 8600.406155 is right. With all eight edges picked there it refuses `TooLarge`.
 - scx: 6475.337514 (row PF10804).
+
+### `mouth-chamfer-past-the-slot-s-depth-refused`
+
+**The whole mouth of a slot in a post, chamfered about as wide as the slot is deep or wider, is refused.**
+
+- Input: the case lab's `post_slot_mouth`: a post of radius 10 and height 20 on z, a slot 6 wide from its axis outwards, its floor at 14. The slot's six edges on the post chamfered 5.9, 6, 6.5, 7 and 8 in one call.
+- Truth, by the sections across the height, each foot along its face (D59): 5096.2508, 5066.8609, 4914.2916, 4752.7380 and 4408.2206. Past 6 the chamfers over the walls reach past the walls' feet, which are not picked. The walls keep their slope down to the chamfered floor, so nothing jumps at 6 (Brett D134 to D136, a face used up is rolled past, with a warning).
+- solidcore (pin 6589c047a1, run; the size 7 again at 42939542c5): `BlendFailed` at each of the five, at seams 45 and 180; it builds 5 (5336.1014, its feet by the chord).
+- scx: refused all five up to PF12247, and builds them since, with the warning `EdgeRolledPast` on the three edges over the walls past 6.
+- Evidence: `crates/scx-blend/tests/slot_mouth_chamfer.rs` (`the_mouth_chamfers_past_the_depth_of_the_slot`, `widened`). Row: PF12247.
 
 ### `corner-round-past-a-post-refused`
 

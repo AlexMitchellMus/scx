@@ -3555,21 +3555,31 @@ fn chord_corner(
             && !(matches!(event, CornerEvent::Facet | CornerEvent::Apex)
                 && corner.others().len() == 1
                 && !curved()))
-        || (if curved() {
-            sharp != 1
-                || !(crate::turn::chord_turn(body, plan, corner)
-                    || crate::turn::chamfer_side_turn(body, plan, corner)
-                    || crate::turn::nets_side_turn(body, plan, corner)
-                    || crate::turn::chamfer_net_side_turn(body, plan, corner))
+        || (if sharp == 1 {
+            !turn_closes(body, plan, asks, corner)
         } else {
-            sharp == 1 && !chord_turn_reaches(body, plan, asks, corner)
+            curved()
         })
         // a chamfer as deep as its neighbours together (the facet lies along it, or beyond),
         // or four whose crossings lie on no one plane
         || (event == CornerEvent::Facet && facet_crossings(body, plan, asks, corner).is_none())
         || (event == CornerEvent::Apex && apex_route(body, plan, asks, corner).is_none())
     {
-        later
+        // a turn of two straight chamfers, one of them off its face past the vertex (row PF12247:
+        // the mouth of a slot in a post, its top's chamfer wider there than the top is): it has no
+        // trace to mitre. The crease trim takes both regions away, each run on past the vertex to
+        // where it leaves the part; nothing else builds it ([`trimmed_turns`])
+        // perf: only at a turn refused till now: its two edges' faces read, and the overflows
+        if corner.kind() == CornerKind::Turn
+            && !law
+            && corner.others().len() == 1
+            && crate::crease::runs_on_at_turn(body, blended, v, budget)?
+            && any_crease_takes(body, plan, blended, budget, stop)?
+        {
+            CornerRoute::Built(event)
+        } else {
+            later
+        }
     } else {
         CornerRoute::Built(event)
     })
@@ -3693,6 +3703,64 @@ pub(crate) fn too_large(
         }
     }
     best.map(|(_, e, fit)| (e, fit))
+}
+
+/// Whether the turn `corner` of two chords or chamfers has a closed form: between planes their rails
+/// reach the sharp edge ([`chord_turn_reaches`]), beside a curved support one of [`crate::turn`]'s
+/// takes it.
+fn turn_closes(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+    if corner.blended().iter().all(|&e| plane_round(body, e)) {
+        return chord_turn_reaches(body, plan, asks, corner);
+    }
+    crate::turn::chord_turn(body, plan, corner)
+        || crate::turn::chamfer_side_turn(body, plan, corner)
+        || crate::turn::nets_side_turn(body, plan, corner)
+        || crate::turn::chamfer_net_side_turn(body, plan, corner)
+}
+
+/// `routes` with the turns of two straight chamfers that only the crease trim builds (row `PF12247`,
+/// [`crate::crease::runs_on_at_turn`]) refused as before that row: what is left of the build where the
+/// trim did not take them, as no closed form does. `None` where there is none.
+///
+/// # Errors
+///
+/// A spent budget.
+pub(crate) fn trimmed_turns(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+    budget: &mut Budget,
+) -> Result<Option<Vec<(VertexId, CornerRoute)>>, Halt> {
+    let event = CornerEvent::Turn(TurnKind::Mitre);
+    let mut refused: Option<Vec<(VertexId, CornerRoute)>> = None;
+    for (i, (corner, (v, route))) in plan.corners().iter().zip(routes).enumerate() {
+        // two corners an asked edge at most, each read by the plan already: a turn is paid for
+        if corner.kind() != CornerKind::Turn || *route != CornerRoute::Built(event) {
+            continue;
+        }
+        budget.charge(1).map_err(Halt::Exhausted)?;
+        let straight = |&e: &EdgeId| {
+            ask_of(plan, asks, e)
+                .is_some_and(|a| a.section == Section::Chord && matches!(a.size, Size::Chamfer(_)))
+        };
+        if corner.others().len() != 1
+            || !corner.blended().iter().all(straight)
+            || !crate::crease::runs_on_at_turn(body, corner.blended(), *v, budget)?
+            || turn_closes(body, plan, asks, corner)
+            || crate::turn::stepped(body, plan, corner)
+        {
+            continue;
+        }
+        let list = refused.get_or_insert_with(|| routes.to_vec());
+        if let Some((_, r)) = list.get_mut(i) {
+            *r = CornerRoute::Unsupported {
+                event,
+                row: "BL22b",
+            };
+        }
+    }
+    Ok(refused)
 }
 
 /// Whether two chords at a turn mitre: on each face beside the sharp edge, the chord's rail

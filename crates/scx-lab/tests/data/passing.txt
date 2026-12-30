@@ -429,6 +429,7 @@ scx post_pushed_back under_27_offset
 scx post_pushed_back under_27_offset_nurbs
 scx post_side_bores bore_seam_split_nurbs
 scx post_slot_mouth slot_mouth_chamfer
+scx post_slot_mouth slot_mouth_chamfer_7
 scx post_slot_mouth slot_mouth_chamfer_nurbs
 scx post_slot_mouth slot_mouth_chamfer_nurbs_seam_beside_corner
 scx ramp_foot_edges both_2

@@ -2976,14 +2976,16 @@ fn build(
     )))
 }
 
-/// The composed Booleans' changes as the blend's own: each made face is made from its edge,
-/// what came of the prisms and pieces is new, and their coincidences are dropped (the blend
-/// has no other operand).
+/// The composed Booleans' changes as the blend's own: each made face is made from its edge (from
+/// each of them, where it is recorded with several), what came of the prisms and pieces is new,
+/// and their coincidences are dropped (the blend has no other operand).
 pub(crate) fn own(mut c: Changes, made: &[MadeFace]) -> Changes {
     c.map_operand_origins(|_, _| Vec::new());
     for (f, os) in &mut c.faces.created {
-        if let Some(m) = made.iter().find(|m| m.face == *f) {
-            *os = Origins::new(vec![Origin::Edge(m.edge)]);
+        let from = made.iter().filter(|m| m.face == *f);
+        let from: Vec<Origin> = from.map(|m| Origin::Edge(m.edge)).collect();
+        if !from.is_empty() {
+            *os = Origins::new(from);
         }
     }
     c

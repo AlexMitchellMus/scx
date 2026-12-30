@@ -8533,20 +8533,32 @@ fn blend_beside_openings(
             return held(made, cx);
         }
     }
-    // what the reading above charged, in the scratch already: the blend has the rest of the
-    // operation's budget, and its report counts both
-    let read = cx.scratch.charged().saturating_sub(before);
+    // equal chamfers round the whole mouth of a slot, as wide as it is deep or wider (row PF12247):
+    // chosen from the geometry before the blend; where a step gives nothing the blend answers. What
+    // the readings above charged, in the scratch already, this one, its steps and the blend after
+    // them are on one allowance, and the report counts all of it
+    // perf: PF12247: on three equal chamfers of one size or more, a walk round the faces beside them; at
+    // a floor with a picked rim, its bends and a few points told against the faces over its walls;
+    // where the mouth is one, three Booleans and two blends
+    let mut left = cx.budget();
+    left.charge(cx.scratch.charged().saturating_sub(before))?;
+    if let Some(made) = crate::used_foot::blend(body, asks, opts, &mut left, cx)? {
+        left.charge(0)?;
+        return Ok(made);
+    }
+    let read = left.used();
     let charged = charged + read;
-    let made = if read == 0 {
-        blend_ends_read(body, asks, opts, earlier, charged, cx)?
-    } else {
-        let mut left = Budget::new(cx.settings.budget.saturating_sub(read));
-        let mut made = cx.metered(&mut left, |cx| {
+    if read == 0 {
+        let made = blend_ends_read(body, asks, opts, earlier, charged, cx)?;
+        return held(made, cx);
+    }
+    left.charge(0)?;
+    let mut made = cx
+        .metered(&mut left, |cx| {
             blend_ends_read(body, asks, opts, earlier, charged, cx)
-        })?;
-        made.done.report.work += read;
-        made
-    };
+        })
+        .map_err(|e| of_the_whole(e, read))?;
+    made.done.report.work += read;
     held(made, cx)
 }
 
@@ -22806,6 +22818,30 @@ fn once_made(
                 return Ok(made);
             }
         }
+    }
+    // two straight chamfers whose rails meet off the face they share (row PF12247): the crease trim
+    // cuts them where that face ends. A part it does not take ([`InsertError::Unrolled`]) goes to the
+    // routes below, which refuse the rail that leaves the face, by the size that keeps to it where one
+    // does; there a turn the corner's own tests take is built or refused as ever, and one only the trim
+    // builds is refused as a corner no closed form takes
+    // perf: PF12247: at a turn of two straight chamfers only: their two sections and one point told
+    // against the face; where the rails meet off it, the trim's Booleans
+    if built
+        && two.is_none()
+        && let Some(o) = crate::crease::mitre_off(body, plan, asks, budget, cx)?
+    {
+        let mark = cx.scratch.owed_mark();
+        match crate::crease::crease(body, plan, asks, o, budget, cx) {
+            Err(InsertError::Unrolled { .. }) => drop(cx.scratch.take_owed(mark)),
+            made => {
+                let made = made?;
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+                return Ok(made);
+            }
+        }
+    }
+    if let Some(refused) = corner::trimmed_turns(body, plan, asks, routes, budget)? {
+        refuse_corners(body, plan, asks, opts, &refused, budget, cx.stop)?;
     }
     // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
     // finish elsewhere answers the refusal the corner had before the row
