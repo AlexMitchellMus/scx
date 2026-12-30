@@ -420,14 +420,13 @@ fn a_flat_body_reaches_its_cut_beside_the_axis() {
     }
 }
 
-/// The sheet with these corners, in the plane through the first square to `normal`; the record of an edge
-/// and of its use in the face is `acc` where `wide` names it, by its place in the ring.
+/// The sheet with these corners, in the plane through the first square to `normal`, with the records of its
+/// edges and of their uses in the face, by their place in the ring.
 fn sheet_with_records(
-    corners: &[[f64; 3]],
+    corners: &[[f64; 3]; 3],
     normal: [f64; 3],
-    wide: &[usize],
-    acc: Option<f64>,
-    on_use: Option<f64>,
+    on_edges: [Option<f64>; 3],
+    on_uses: [Option<f64>; 3],
 ) -> Brep {
     let mut draft = Draft::new();
     let doc = Document::default();
@@ -453,7 +452,7 @@ fn sheet_with_records(
                 },
                 [v[i], v[k]],
             );
-            geom.accuracy = acc.filter(|_| wide.contains(&i)).map(record);
+            geom.accuracy = on_edges[i].map(record);
             (draft.add_edge(geom).unwrap(), Sense::Forward)
         })
         .collect();
@@ -461,8 +460,8 @@ fn sheet_with_records(
     let plane = Plane::new(Frame::new(at[0], Vec3::new(x, y, z), at[1] - at[0]).unwrap());
     let surface = Surface::Plane(plane);
     let mut loops = draft.exact_loops(&surface, &[ring], &doc).unwrap();
-    for &i in wide {
-        loops[0].uses[i].bound = on_use.map(record);
+    for (u, bound) in loops[0].uses.iter_mut().zip(on_uses) {
+        u.bound = bound.map(record);
     }
     draft
         .add_face(FaceRecord::new(surface, [outside, outside], loops))
@@ -477,47 +476,190 @@ fn record(mm: f64) -> Arc<Recorded> {
     })
 }
 
-/// An edge of a poor record leaves out more beside the axis and behind the start than its face does. The
-/// face's points there count all the same: the sheet reaches as far as with no record.
-#[test]
-fn a_poorly_known_edge_hides_no_point_of_its_face() {
-    let h = 9e-6;
-    // Beside the axis, on a slanted plane, from -y.
-    let slanted = [[0.0, h, 0.0], [2.0, h, 400.0], [1.0, h + 0.2, 0.0]];
-    let from_below = TurnFrom {
-        origin: Point3::new(0.0, 0.0, 0.0),
-        axis: Vec3::new(0.0, 0.0, 1.0),
+/// From -y about z.
+fn from_below() -> TurnFrom {
+    TurnFrom {
         towards: Point3::new(0.0, -1.0, 0.0),
-    };
-    // Just behind the start, from x.
-    let corner = [[h, -h, 0.0], [-5.0, -3.0, 0.0], [h, -3.0, 0.0]];
-    let from_x = HERE.turn();
-    // The point 1.25e-6 along the first side and 1.5e-6 along the last.
-    let inside = FRAC_PI_2 + fmath::atan2(h + 0.3e-6, 4e-6);
-    for (corners, normal, wide, turn, least) in [
-        (slanted, [-200.0, 1000.0, 1.0], &[2][..], from_below, inside),
+        ..HERE.turn()
+    }
+}
+
+/// An edge of a poor record leaves out more beside the axis and behind the start than its face does, and one
+/// of a good record less than a face of a poor one. What either keeps counts: the sheet reaches as far
+/// as with no record.
+#[test]
+fn no_record_hides_what_another_keeps() {
+    let h = 9e-6;
+    let on_a_side = |x: f64, y: f64| FRAC_PI_2 + fmath::atan2(y, x);
+    // Beside the axis, on slanted planes: a point inside the one, and one on the last side of the other.
+    let slanted = [[0.0, h, 0.0], [2.0, h, 400.0], [1.0, h + 0.2, 0.0]];
+    let steep = [[0.0, h, 0.0], [2.0, h, 400.0], [1.0, h + 0.2, 100.0]];
+    let (n_slanted, n_steep) = ([-200.0, 1000.0, 1.0], [-200.0, 500.0, 1.0]);
+    let (no, fine, poor) = (None, Some(1e-6), Some(1e-3));
+    for (corners, normal, on_edge, on_next, reached, want) in [
         (
-            corner,
-            [0.0, 0.0, 1.0],
-            &[0, 2][..],
-            from_x,
-            TAU - fmath::atan2(1e-5, h),
+            slanted,
+            n_slanted,
+            Some(1e-4),
+            no,
+            on_a_side(4e-6, h + 0.3e-6),
+            2.849_397_139_5,
+        ),
+        (
+            steep,
+            n_steep,
+            fine,
+            poor,
+            on_a_side(3e-6, 9.6e-6),
+            2.849_397_139_5,
+        ),
+        (
+            steep,
+            n_steep,
+            fine,
+            no,
+            on_a_side(3e-6, 9.6e-6),
+            2.849_397_139_5,
+        ),
+        (
+            steep,
+            n_steep,
+            no,
+            poor,
+            on_a_side(3e-6, 9.6e-6),
+            2.849_397_139_5,
         ),
     ] {
-        let sheet = |acc, on_use| sheet_with_records(&corners, normal, wide, acc, on_use);
-        let (known, _) = read(&sheet(None, None), &turn);
-        let (loose, _) = read(&sheet(Some(1e-4), None), &turn);
-        assert!(loose.at_most > least - 1e-9, "{loose:?} for {least}");
-        // No less, and more by no more than what the edge itself may be off, 1e-4 at 2e-4 from the axis.
-        assert!(
-            loose.at_most >= known.at_most - 1e-9
-                && loose.at_most < known.at_most + 0.6
-                && (loose.at_least - known.at_least).abs() < 1e-9,
-            "{loose:?} for {known:?}"
+        let body = sheet_with_records(&corners, normal, [no, no, on_edge], [no, on_next, no]);
+        let (a, _) = read(&body, &from_below());
+        assert!(a.at_most > reached, "{a:?} for {reached}");
+        assert!((a.at_most - want).abs() < 1e-6, "{a:?} for {want}");
+    }
+}
+
+/// The greatest angle of the points of a sheet of straight sides that count, read close together near its first
+/// corner: each side's by the side's own record, and the face's by the face's.
+fn sampled_by_records(body: &Brep, corners: &[[f64; 3]; 3], turn: &TurnFrom) -> f64 {
+    const ZONE: f64 = 1e-5;
+    let kept = |p: Point3, from: f64| {
+        let (x, y) = across(turn, p);
+        if fmath::hypot(x, y) <= from * (1.0 + 1e-9) {
+            None
+        } else if x > 0.0 && y < 0.0 && -y <= from * (1.0 + 1e-9) {
+            Some(0.0)
+        } else {
+            Some(fmath::atan2(y, x).rem_euclid(TAU))
+        }
+    };
+    let own = |a: Option<&Recorded>| a.map_or(ZONE, |r| r.acc.length().mm().max(ZONE));
+    let steps: Vec<f64> = (0..=4800)
+        .map(|i| fmath::powf(10.0, -7.0 + f64::from(i) * 7.0 / 4800.0))
+        .chain([0.0])
+        .collect();
+    let mut best = 0.0_f64;
+    for e in body.edges() {
+        let EdgeShape::Curve { curve, .. } = e.shape() else {
+            continue;
+        };
+        for t in steps.iter().flat_map(|t| [*t, 1.0 - t]) {
+            best = best.max(kept(curve.point(t), own(e.accuracy())).unwrap_or(0.0));
+        }
+    }
+    let [a, b, c] = corners.map(|[x, y, z]| Point3::new(x, y, z));
+    let from = body
+        .faces()
+        .map(|f| f.accuracy().map_or(ZONE, |a| a.length().mm().max(ZONE)));
+    let from = from.fold(0.0, f64::max);
+    for s in steps.iter().step_by(40) {
+        for t in steps.iter().step_by(40).filter(|t| s + *t <= 1.0) {
+            best = best.max(kept(a + (b - a) * *s + (c - a) * *t, from).unwrap_or(0.0));
+        }
+    }
+    best
+}
+
+/// Every way to record an edge, its use and its neighbour's: no point that the edges or the face keep is past the
+/// bound, beside the axis and just behind the start, and what is shown to be reached is not past the bound.
+#[test]
+fn no_kept_point_is_past_the_bound_for_any_records() {
+    let h = 9e-6;
+    let edge = [None, Some(1e-6), Some(1e-4)];
+    let on_use = [None, Some(1e-6), Some(1e-3)];
+    let mut wrong = Vec::new();
+    let mut whole = 0;
+    for (corners, normal, turn) in [
+        (
+            [[0.0, h, 0.0], [2.0, h, 400.0], [1.0, h + 0.2, 100.0]],
+            [-200.0, 500.0, 1.0],
+            from_below(),
+        ),
+        (
+            [[h, -h, 0.0], [-5.0, -3.0, 0.0], [h, -3.0, 0.0]],
+            [0.0, 0.0, 1.0],
+            HERE.turn(),
+        ),
+    ] {
+        for acc in edge {
+            for own in on_use {
+                for next in on_use {
+                    // The last side is the one asked about; its neighbour comes to the same corner or not.
+                    for uses in [[next, None, own], [None, next, own]] {
+                        let body = sheet_with_records(&corners, normal, [None, None, acc], uses);
+                        let (a, used) = read(&body, &turn);
+                        let sampled = sampled_by_records(&body, &corners, &turn);
+                        whole += u32::from(a.is_whole_turn());
+                        // With no record the samples must come up to the bound, or they test nothing.
+                        let short =
+                            (acc, own, next) == (None, None, None) && sampled < a.at_most - 5e-3;
+                        if a.at_most < sampled - 1e-12
+                            || a.at_least > a.at_most
+                            || used > 1000
+                            || short
+                        {
+                            wrong.push(format!("{acc:?} {uses:?}: {a:?} for {sampled}, {used}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    // Only where a use at the corner is known to no more than 1e-3.
+    println!("{whole} whole turns");
+    assert!(whole <= 48, "{whole}");
+}
+
+/// The same for an arc on no face, which passes the axis at 9e-6 and is there nearer than a record of its own
+/// lets it count: it is furthest round where it leaves what is left out.
+#[test]
+fn an_arc_beside_the_axis_counts_from_its_own_coincidence() {
+    let h = 9e-6;
+    let frame = HERE.frame([0.0, 5.0 + h, 0.0], Z, [0.0, -1.0, 0.0]);
+    let circle = Curve::Circle(Circle::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap());
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let wire = made::wire(&circle, over, &Document::default()).unwrap();
+    for acc in [None, Some(1e-6), Some(1e-4)] {
+        let mut draft = wire.edit();
+        for e in wire.edges() {
+            draft.edge_mut(e.id()).unwrap().accuracy = acc.map(record);
+        }
+        let (body, _) = draft
+            .finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap();
+        let from = acc.map_or(1e-5, |a: f64| a.max(1e-5));
+        let sampled = (0..=20_000)
+            .map(|i| circle.point(1e-7 * fmath::powf(10.0, f64::from(i) * 7.0 / 20_000.0)))
+            .filter(|p| fmath::hypot(p.x, p.y) > from * (1.0 + 1e-9))
+            .map(|p| FRAC_PI_2 + fmath::atan2(p.y, p.x))
+            .fold(0.0, f64::max);
+        let (a, used) = read(&body, &from_below());
+        println!(
+            "arc of {acc:?}: {:.7} at most, {sampled:.7} sampled",
+            a.at_most
         );
-        // Where the face's own side is as poorly known, it may lie anywhere about the axis.
-        let (lost, _) = read(&sheet(Some(1e-4), Some(1e-4)), &turn);
-        assert!(lost.is_whole_turn(), "{lost:?}");
+        assert!(a.at_most >= sampled - 1e-12, "{acc:?}: {a:?} for {sampled}");
+        assert!(used < 2000, "{used}");
     }
 }
 
@@ -643,15 +785,19 @@ fn an_arc_about_the_axis_reaches_its_end() {
     }
 }
 
-/// The angle of `p`, `None` for one near the axis or near the start.
-fn angle(turn: &TurnFrom, p: Point3) -> Option<f64> {
+/// How far `p` is from the axis towards the start, and square to that.
+fn across(turn: &TurnFrom, p: Point3) -> (f64, f64) {
     let z = turn.axis / turn.axis.length();
     let arm = turn.towards - turn.origin;
     let x = arm - z * arm.dot(z);
     let x = x / x.length();
-    let y = z.cross(x);
     let v = p - turn.origin;
-    let (a, b) = (v.dot(x), v.dot(y));
+    (v.dot(x), v.dot(z.cross(x)))
+}
+
+/// The angle of `p`, `None` for one near the axis or near the start.
+fn angle(turn: &TurnFrom, p: Point3) -> Option<f64> {
+    let (a, b) = across(turn, p);
     if fmath::hypot(a, b) < 2e-5 || (a > 0.0 && b.abs() < 2e-5) {
         return None;
     }

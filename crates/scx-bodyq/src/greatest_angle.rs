@@ -37,10 +37,11 @@
 //! **Where the kept part of the body ends.** What lies within coincidence of the axis, or behind the start by no
 //! more than coincidence, is left out, so the rest also ends at a cylinder about the axis and at a
 //! plane just behind the start, and may reach furthest there. A part that may meet either is not dropped
-//! by its slope. A straight edge is read at its cuts with both. Coincidence is each entity's own: a face keeps
-//! points that an edge of a poorer record leaves out, so an edge is read by its own record and once more by
-//! the least of its faces' ([`Kept`]). Where the edge's place is not known well enough for that, it may have
-//! any angle there.
+//! by its slope. A straight edge is read at its cuts with both. Coincidence is each entity's own, and what it is
+//! read by may be off, so there are two readings of an edge or a vertex ([`Kept`]). What the body reaches at
+//! most is read from the least distance at which the entity itself or a face at it keeps a point, less what the
+//! reading may be off; where that is not known well enough, everything counts. What it reaches at
+//! least is read further off than coincidence by as much.
 //!
 //! **At the start** the angle falls from a whole turn to 0. A face that comes up to the start from behind
 //! has points in the sector of `d` before the start, further behind it than coincidence. The edges are read
@@ -57,7 +58,7 @@ use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::{BTreeMap, BinaryHeap};
 
-use scx_brep::{Brep, CellSides, Edge, EdgeShape, Face, FaceId, UvSide, Vertex};
+use scx_brep::{Brep, CellSides, Edge, EdgeShape, Face, FaceId, UseGeom, UvSide, Vertex};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::{Expansion, cross3, difference3, dot3, vec3};
@@ -416,9 +417,9 @@ impl About {
         }))
     }
 
-    /// How the end of a face is read whose points count from `least` on, by a curve it is within `off` of. A point
-    /// of the face further than `least` from the axis is read further than `least - off`.
-    fn of_faces(&self, least: f64, off: f64) -> Kept {
+    /// The reading that bounds an entity whose points count from `least` on, by a curve or a point it is within
+    /// `off` of: a point further than `least` from the axis is read further than `least - off`.
+    fn bounding(&self, least: f64, off: f64) -> Kept {
         let near = least - off;
         Kept {
             near: if near > off + 2.0 * CUT_ROUNDS * self.round {
@@ -427,7 +428,7 @@ impl About {
                 0.0
             },
             off,
-            shows: off <= self.round,
+            shows: false,
         }
     }
 
@@ -683,10 +684,12 @@ struct Arc<'a> {
     kept: Kept,
 }
 
-/// Which points of an edge or a vertex count. An edge is read twice where its record is not its faces': once
-/// by its own, and once as the end of its faces, which keep their points nearer to the axis and
-/// to the start than an edge of a poorer record does.
-#[derive(Clone, Copy, PartialEq)]
+/// One reading of an edge or a vertex: which of its points count. There are two of each entity. The bounding one
+/// ([`About::bounding`]) starts at the least distance from the axis at which the entity or one of its faces keeps a
+/// point, so that none is missed. The showing one ([`Kept::showing`]) starts so far off that
+/// every point read is one the body reaches; what the entity may be off by its own record it adds to the
+/// bound.
+#[derive(Clone, Copy)]
 struct Kept {
     /// Points this near to the axis, or behind the start, are left out. 0 where the reading cannot tell which
     /// are: then all count.
@@ -698,12 +701,22 @@ struct Kept {
 }
 
 impl Kept {
-    const fn own(near: f64, off: f64) -> Self {
+    /// Of an entity that keeps its points from `from` on.
+    const fn showing(from: f64, off: f64) -> Self {
         Self {
-            near,
+            near: from + off,
             off,
             shows: true,
         }
+    }
+
+    /// This one and the bounding one, or this one alone where they are the same.
+    fn with(self, bounding: Self) -> impl Iterator<Item = Self> {
+        let same = self.near.to_bits() == bounding.near.to_bits()
+            && self.off.to_bits() == bounding.off.to_bits();
+        [Some(self), (!same).then_some(bounding)]
+            .into_iter()
+            .flatten()
     }
 }
 
@@ -778,9 +791,12 @@ impl<'a> Search<'a> {
                 continue;
             };
             let acc = recorded(v.accuracy());
-            let off = acc.map_or(0.0, mm);
-            let near = coincidence(self.body, acc) + off;
-            self.reached(v.point().map(Ivl::from), near, off);
+            let from = coincidence(self.body, acc);
+            let at = v.point().map(Ivl::from);
+            let showing = Kept::showing(from, acc.map_or(0.0, mm));
+            for kept in showing.with(self.about.bounding(from, 0.0)) {
+                self.reached(at, kept);
+            }
         }
         let arcs = self.edges()?;
         self.search(&arcs, &mut [])?;
@@ -820,11 +836,7 @@ impl<'a> Search<'a> {
     }
 
     /// Counts a point of the body.
-    fn reached(&mut self, at: Point3<Ivl>, near: f64, off: f64) -> Option<Place> {
-        self.counted(at, Kept::own(near, off))
-    }
-
-    fn counted(&mut self, at: Point3<Ivl>, kept: Kept) -> Option<Place> {
+    fn reached(&mut self, at: Point3<Ivl>, kept: Kept) -> Option<Place> {
         let Kept { near, off, shows } = kept;
         let p = self.about.point(at, near, off)?;
         if p.from_axis != FromAxis::On {
@@ -861,47 +873,50 @@ impl<'a> Search<'a> {
         let mut arcs = Vec::new();
         for e in core::mem::take(&mut self.parts.edges) {
             self.pay(1)?;
-            // The face's own image of the edge is its true side, so an edge stands off by both records; and
-            // each face keeps its points up to its own record, however poor the edge's is.
+            let acc = recorded(e.accuracy());
+            let from = coincidence(self.body, acc);
+            // The face's own image of the edge is its true side, so an edge stands off by both records.
             let mut on_faces = 0.0_f64;
-            let mut least = f64::INFINITY;
+            let mut least = from;
             for (i, u) in e.uses().enumerate() {
                 if i % READ_PER_UNIT == 0 {
                     self.pay(1)?;
                 }
-                on_faces = recorded(u.bound()).map_or(on_faces, |a| on_faces.max(mm(a)));
+                let bound = recorded(u.bound()).map_or(0.0, mm);
+                on_faces = on_faces.max(bound);
                 // A face not listed has no known record: nothing is left out.
-                least = least.min(self.parts.near.get(&u.face().id()).copied().unwrap_or(0.0));
-            }
-            let acc = recorded(e.accuracy());
-            let EdgeShape::Curve { curve, interval } = e.shape() else {
-                // A collapsed edge is its vertex, which was read by its own record.
-                let v = e.start();
-                let off = recorded(v.accuracy()).map_or(0.0, mm) + acc.map_or(0.0, mm);
-                if least.is_finite() {
-                    let kept = self.about.of_faces(least, off + on_faces);
-                    self.counted(v.point().map(Ivl::from), kept);
+                let of_face = self.parts.near.get(&u.face().id()).copied();
+                least = least.min(of_face.unwrap_or(0.0));
+                if let UseGeom::Point(uv) = u.geom() {
+                    // A pole or the tip of a cone: where the face's surface has it.
+                    let s = u.face().surface();
+                    let Some(off) = carried_off(s) else {
+                        self.settled = TAU;
+                        continue;
+                    };
+                    let from = from.min(of_face.unwrap_or(0.0));
+                    let kept = self
+                        .about
+                        .bounding(from, bound + 2.0 * off + self.about.round);
+                    self.reached(s.point(*uv).map(Ivl::from), kept);
                 }
+            }
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                // The edge itself is its vertex.
                 continue;
             };
             self.pay(curve.spans_over(interval.min(), interval.max()))?;
             let stored = stored_off(curve, *interval);
             let off = acc.map_or(0.0, mm).max(on_faces) + stored;
-            let own = Kept::own(coincidence(self.body, acc).max(on_faces) + off, off);
-            let mut reads = vec![own];
-            if least.is_finite() {
-                let kept = self.about.of_faces(least, on_faces + stored);
-                if kept != own {
-                    reads.push(kept);
-                }
-            }
+            let showing = Kept::showing(from.max(on_faces), off);
+            let bounding = self.about.bounding(least, on_faces + stored);
             let ends = [interval.min(), interval.max()];
             let round = self.about.round;
             let line = curve.line_within_paid(*interval, round, || self.pay(1))?;
-            for kept in reads {
+            for kept in showing.with(bounding) {
                 for t in ends {
                     self.pay(1)?;
-                    self.counted(curve.point_over(Ivl::from(t)), kept);
+                    self.reached(curve.point_over(Ivl::from(t)), kept);
                 }
                 if line.is_some() {
                     self.straight(e, ends.map(|t| curve.point(t)), kept)?;
@@ -1056,7 +1071,7 @@ impl<'a> Search<'a> {
         if (0.0..=1.0).contains(&f) {
             self.pay(1)?;
             let off = leg.kept.off + self.about.round;
-            self.counted(leg.at(f).map(Ivl::from), Kept { off, ..leg.kept });
+            self.reached(leg.at(f).map(Ivl::from), Kept { off, ..leg.kept });
         }
         Ok(())
     }
@@ -1129,10 +1144,11 @@ impl<'a> Search<'a> {
                 continue;
             };
             self.hold(top, 0, Piece::Face(patches.len(), None));
+            let off = 2.0 * off;
             patches.push(Patch {
                 face,
-                near,
-                off: 2.0 * off,
+                near: self.about.bounding(near, off).near,
+                off,
                 open: None,
             });
         }
@@ -1226,7 +1242,7 @@ impl<'a> Search<'a> {
         if top <= self.floor {
             return Ok(());
         }
-        self.counted(c.point_over(Ivl::from(mid)), arc.kept);
+        self.reached(c.point_over(Ivl::from(mid)), arc.kept);
         if h.depth >= MAX_DEPTH || mid <= a || mid >= b {
             self.settled = self.settled.max(top);
             return Ok(());
@@ -1275,6 +1291,7 @@ impl<'a> Search<'a> {
         before: f64,
     ) -> Result<(), BodyqError> {
         let (near, off, face) = (patch.near, patch.off, patch.face);
+        let showing = Kept::showing(near + off, off);
         let open = match patch.open.as_mut() {
             Some(o) => o,
             None => patch.open.insert(self.open(face, near, before)?),
@@ -1393,9 +1410,9 @@ impl<'a> Search<'a> {
                     .map(|w| f.range_along(w));
                     Some(Point3::new(x?, y?, z?))
                 });
-            if let Some(p) = at.and_then(|at| self.reached(at, near, off))
+            if let Some(p) = at.and_then(|at| self.reached(at, showing))
                 && p.from_axis == FromAxis::Clear
-                && !p.at_slab(near)
+                && !p.at_slab(showing.near)
                 && p.low >= TAU - open.before
             {
                 // A point in the sector no edge comes into.

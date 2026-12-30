@@ -1059,8 +1059,6 @@ impl Brep {
     }
 }
 
-/// The same iterator drives both the id map and the corresponding
-/// table writes (in particular, edges and their radial adjacency).
 /// The live records of `table` as `look` shows them, [`READ_PER_UNIT`] slots paid for before they are gone through.
 fn live_by<I: Id, T, V, E>(
     table: &Table<I, T>,
@@ -1077,6 +1075,8 @@ fn live_by<I: Id, T, V, E>(
     Ok(live)
 }
 
+/// The same iterator drives both the id map and the corresponding
+/// table writes (in particular, edges and their radial adjacency).
 fn dense_order<I: Id, T>(preserve: bool, table: &Table<I, T>) -> impl Iterator<Item = (I, &T)> {
     let n = table.live();
     let mut live = table.iter();
