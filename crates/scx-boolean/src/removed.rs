@@ -21,6 +21,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
+use scx_num::math::Affine;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -32,8 +34,8 @@ use crate::classify::{Class, Classes, Contrary, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::{Coincidence, FaceFace, Section};
 use crate::footprint::{Amount, Shared, film_volume};
-use crate::geom::{Operands, Side, surface_foot};
-use crate::guard::{Seat, feet_rounding, slab};
+use crate::geom::{Operands, Side, moved_foot};
+use crate::guard::{Seat, closed_form_origin, coords_rounding, feet_rounding, inf_norm, slab};
 
 /// A coincident pair whose film the selection leaves out.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,7 +62,7 @@ pub(crate) struct Film {
 /// surfaces cross under the patch (the offset reads both signs), so the lump is a wedge, no
 /// face moved as a whole; where the surfaces stay on one side the film is a face that moved
 /// within the resolution, which is not a feature and is not read here, but for round walls that face
-/// each other and lean by a hair ([`leaning_rods`]): a post cut from a plate whose hole it fills with a
+/// each other and lean by a hair ([`rods_of`]): a post cut from a plate whose hole it fills with a
 /// hair over leaves the hole as it was, all round or on one side by the height, and that is said
 /// (PF12137). Walls on one axis are not read so yet.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,8 +79,9 @@ pub(crate) struct Dent {
     /// Where `a`'s face is planar, its normal: the direction from `a`'s surface toward `b`'s
     /// where `s >= 0`.
     pub(crate) normal: Option<Vec3>,
-    /// The most the two stand apart where they are read as one place, for leaning round walls.
-    pub(crate) deep: Option<f64>,
+    /// Whether the two are round walls of one kind, read over all they share ([`rods_of`],
+    /// [`near_round`]).
+    pub(crate) rods: bool,
 }
 
 /// A pair stage 4 did not find coincident whose faces classification still read as one
@@ -201,16 +204,33 @@ pub(crate) fn films(
         let mut ways: [Option<Removal>; 2] = [None, None];
         let mut owner: [Option<Side>; 2] = [None, None];
         let mut crossing = [false; 2];
-        for (uv, p) in ask.at {
-            let p = match (uv, p) {
-                (_, Some(p)) => p,
-                (Some(uv), None) => face_a.surface().point(uv),
-                (None, None) => continue,
-            };
-            let Some((s, toward)) = offset(face_a, face_b, uv, p, budget, stop)? else {
+        let shared = match &ask.area {
+            Area::Shared(c) => shared_by(c, face_a, Side::A),
+            Area::Bound(s) => s.clone(),
+        };
+        let area = shared.area;
+        let pair = Pair::new([face_a, face_b]);
+        // PF12137: two round walls of one kind are read over all they share, not at places in it alone.
+        let rods = match rods_of(ops, [face_a, face_b], &shared) {
+            None => near_round(ops, &pair, &shared, budget, stop)?,
+            some => some,
+        };
+        if let Some(rods) = &rods {
+            let toward = ask.same.unwrap_or(rods.toward);
+            let slots = ways.iter_mut().zip(&mut owner).zip(&mut crossing);
+            for ((((way, slot), c), s), on) in slots.zip([1.0, -1.0]).zip(rods.sides) {
+                if on {
+                    *way = how(s, toward);
+                    *slot = dent(s, toward);
+                    *c = true;
+                }
+            }
+        }
+        for (uv, p) in ask.at.into_iter().filter(|_| rods.is_none()) {
+            let Some((s, toward, rounding)) = offset(&pair, uv, p, budget, stop)? else {
                 continue;
             };
-            if s.abs() <= ask.film + feet_rounding([face_a, face_b], p) {
+            if s.abs() <= ask.film + rounding {
                 continue;
             }
             let i = usize::from(s < 0.0);
@@ -222,76 +242,42 @@ pub(crate) fn films(
                 *slot = slot.or(dent(s, toward));
             }
         }
-        let shared = match &ask.area {
-            Area::Shared(c) => shared_by(c, face_a, Side::A),
-            Area::Bound(s) => s.clone(),
-        };
-        let area = shared.area;
         let normal = match face_a.surface() {
             Surface::Plane(pl) => Some(pl.frame().z().as_vec()),
             _ => None,
         };
-        // PF12137: two walls that lean part most, either way, at the ends of the heights they share,
-        // toward and away from the other's axis.
-        // (they face each other where the material of the two is on opposite sides in space)
+        // PF12137: walls that face each other, the material of the two on opposite sides in space, and
+        // lean.
         let facing = match ask.same {
             Some(same) => same == (material_back(ops.a, fa)? != b_back),
             None => false,
         };
-        let rods = facing
-            .then(|| leaning_rods(ops, [face_a, face_b], &shared))
-            .flatten();
-        // Round the turn what is between them averages to the radii's difference, so there is some of it on
-        // that side for sure, however small beside the rounding of a foot.
-        if let (Some(rods), Some(same)) = (&rods, ask.same) {
-            for (i, s) in [1.0, -1.0].into_iter().enumerate() {
-                if rods.wider * s >= 0.0
-                    && let (Some(slot), Some(c)) = (owner.get_mut(i), crossing.get_mut(i))
-                {
-                    *c = true;
-                    *slot = slot.or(dent(s, same));
-                }
-            }
-        }
-        // perf: at most four more feet on `b`'s face, for leaning walls the selection may leave a dent on.
-        for uv in rods.iter().flat_map(|r| &r.at) {
-            let p = face_a.surface().point(*uv);
-            let Some((s, toward)) = offset(face_a, face_b, Some(*uv), p, budget, stop)? else {
-                continue;
+        let lean = rods.as_ref().is_some_and(|r| r.lean);
+        // What nothing bounds from the one wall may be bounded from the other: a plate's flats are
+        // square to its hole and lean to the post.
+        // perf: the film's volume a second time, for leaning walls whose first is an estimate.
+        let amount = |toward: Option<Vec3>| {
+            let one = film_volume(ops, ask.faces, &shared, toward);
+            let (Some(_), true, Area::Shared(c)) = (one.owed, lean, &ask.area) else {
+                return one;
             };
-            if s.abs() <= ask.film + feet_rounding([face_a, face_b], p) {
-                continue;
-            }
-            let i = usize::from(s < 0.0);
-            if let (Some(slot), Some(c)) = (owner.get_mut(i), crossing.get_mut(i)) {
-                *c = true;
-                *slot = slot.or(dent(s, toward));
-            }
-        }
+            let on_b = Shared {
+                on_b: true,
+                ..shared_by(c, face_b, Side::B)
+            };
+            let other = film_volume(ops, ask.faces, &on_b, toward);
+            if other.owed.is_none() { other } else { one }
+        };
         // PF3875: read where the surfaces cross under the patch (the offset is read on both
         // sides of `a`'s surface).
-        if (crossing == [true; 2] || rods.is_some()) && owner.iter().any(Option::is_some) {
-            let mut volume = film_volume(ops, ask.faces, &shared, None);
-            // What nothing bounds from the one wall may be bounded from the other: a plate's flats are
-            // square to its hole and lean to the post.
-            // perf: the film's volume a second time, for leaning walls whose first is an estimate.
-            if let (Some(_), Some(_), Area::Shared(c)) = (volume.owed, &rods, &ask.area) {
-                let on_b = Shared {
-                    on_b: true,
-                    ..shared_by(c, face_b, Side::B)
-                };
-                let other = film_volume(ops, ask.faces, &on_b, None);
-                if other.owed.is_none() {
-                    volume = other;
-                }
-            }
+        if (crossing == [true; 2] || (facing && lean)) && owner.iter().any(Option::is_some) {
             dents.push(Dent {
                 faces: ask.faces,
-                volume,
+                volume: amount(None),
                 area,
                 owner,
                 normal,
-                deep: rods.map(|r| r.deep),
+                rods: rods.is_some(),
             });
         }
         let mut found = ways.into_iter().flatten().peekable();
@@ -311,7 +297,7 @@ pub(crate) fn films(
                 out.push(Film {
                     faces: ask.faces,
                     how,
-                    volume: film_volume(ops, ask.faces, &shared, toward),
+                    volume: amount(toward),
                     area,
                     toward,
                 });
@@ -321,52 +307,213 @@ pub(crate) fn films(
     Ok((out, dents))
 }
 
-/// Two round walls whose axes lean, over the heights they share.
-struct LeaningRods {
-    /// Where they part most, in `a`'s uv, as far as it is on what they share.
-    at: Vec<Point2>,
-    /// An upper bound on how far they part there, no more than the reach they were read as one at.
-    deep: f64,
-    /// How much farther out `b`'s radius is than `a`'s, along `a`'s normal.
-    wider: f64,
+/// Two round walls near each other, and on which sides of the first the second may stand.
+struct Rods {
+    /// Whether `b`'s wall may stand past `a`'s along `a`'s normal somewhere on what they share, then
+    /// behind it. `false` is proved, but for what the numbers stored round square to the axes.
+    sides: [bool; 2],
+    /// Whether they are cylinders whose axes lean, by more than a rounding.
+    lean: bool,
+    /// Whether their normals run one way.
+    toward: bool,
 }
 
-/// `faces` (`a`'s, then `b`'s) as [`LeaningRods`]; `None` for any other pair, for axes that run one way
-/// to a rounding, and where the shared outline is not known.
-fn leaning_rods(ops: Operands<'_>, faces: [Face<'_>; 2], shared: &Shared) -> Option<LeaningRods> {
+/// `faces` (`a`'s, then `b`'s) as [`Rods`], over all of the heights and the angles of what they
+/// `shared`, or of `a`'s face where that has no corners; `None` for any other pair, and for walls whose
+/// axes stand farther apart there than twice what two walls read as one do.
+///
+/// Proof. In the plane square to `a`'s axis at a height, `b`'s axis stands at `e` from it and `b`'s
+/// section is an ellipse that holds the disc of its radius `s` about `e` and lies in the one of
+/// `s / cos`, `cos` of the axes' angle. So in the direction `d` from `a`'s axis `b`'s wall stands no
+/// farther out than `e . d + s / cos` and no nearer than `e . d + s - |e|^2 / s`. `e` runs straight along
+/// the axis, so the first is largest and the second least at an end of the heights. No place between
+/// them is asked, and the ends are not left out: a wall may come past the other in the last
+/// thousandth of the height alone (PF12137).
+///
+/// What the numbers round is read square to the axes only. An origin far out along its axis moves no
+/// wall.
+fn rods_of(ops: Operands<'_>, faces: [Face<'_>; 2], shared: &Shared) -> Option<Rods> {
     let [Surface::Cylinder(c), Surface::Cylinder(w)] = faces.map(Face::surface) else {
         return None;
     };
-    let (z, y) = (c.frame().z().as_vec(), w.frame().z().as_vec());
-    if z.cross(y).length() <= gamma(8) {
+    let on = (c.frame().origin(), c.frame().z().as_vec());
+    let of = (w.frame().origin(), w.frame().z().as_vec());
+    let (r, s) = (c.radius().mm(), w.radius().mm());
+    let reach = crate::footprint::reach(ops, faces);
+    let over = Extent2d::hull(shared.corners.iter().copied()).or_else(|| faces[0].uv_cover())?;
+    let (u, v) = (over.x_interval(), over.y_interval());
+    // The outline's sides are the faces' own to within what they were read as one at.
+    let (from, to) = ((u.min() - reach) / r, (u.max() + reach) / r);
+    let along = of.1.dot(on.1);
+    let sin = on.1.cross(of.1).length();
+    if sin > 0.5 {
         return None;
     }
-    let over = Extent2d::hull(shared.corners.iter().copied())?;
-    let (u, v) = (over.x_interval(), over.y_interval());
-    let deep = crate::footprint::rods_part([c, w], [v.min(), v.max()])
-        .min(crate::footprint::reach(ops, faces));
-    // A hair inside the outline, where its corners may be cut.
-    let inside = 1e-3 * v.length();
-    let mut at = Vec::new();
-    for h in [v.min() + inside, v.max() - inside] {
-        // `b`'s axis from `a`'s at that height.
-        let from = w.frame().origin() - (c.frame().origin() + z * h);
-        let off = from - y * (from.dot(z) / y.dot(z));
-        let r = c.radius().mm();
-        let turn = core::f64::consts::TAU * r;
-        let ahead = r * scx_num::fmath::atan2(
-            off.dot(c.frame().y().as_vec()),
-            off.dot(c.frame().x().as_vec()),
-        );
-        for u0 in [ahead, ahead + 0.5 * turn] {
-            let on = u0 + ((u.min() - u0) / turn).ceil() * turn;
-            if on <= u.max() {
-                at.push(Point2::new(on, h));
-            }
+    let z = on.1.map(Ivl::from);
+    let up = (of.0 - on.0).map(Ivl::from).dot(z);
+    let (mut out, mut inward) = (f64::NEG_INFINITY, f64::INFINITY);
+    let mut lever = 0.0_f64;
+    for h in [v.min() - reach, v.max() + reach] {
+        // `b`'s axis at that height of `a`'s, turned a quarter turn.
+        let t = (Ivl::from(h) - up) / Ivl::from(along);
+        let e = scx_ssi::analytic::axis_across(on, of, t);
+        let far = e.norm().hi;
+        if far.is_nan() || far > 2.0 * reach || far > 0.25 * s {
+            return None;
+        }
+        let part = |d: Vec3| e.dot(d.map(Ivl::from));
+        let (ex, ey) = (-part(c.frame().y().as_vec()), part(c.frame().x().as_vec()));
+        out = out.max(most_toward([ex, ey], far, [from, to]));
+        inward = inward.min(-most_toward([-ex, -ey], far, [from, to]) - far * far / s);
+        lever = lever.max(h.abs() + t.mag());
+    }
+    let wide = sin + gamma(8);
+    let cos = (1.0 - wide * wide).sqrt();
+    let steep = s * (wide * wide / (cos * (1.0 + cos))) * (1.0 + gamma(16));
+    // Each origin's coordinates as far as they move its wall, a few of their last places, and the
+    // radii's own; a lean that is a rounding itself moves a wall by that over the lever.
+    let stored = |(o, z): (Point3, Vec3)| {
+        let square = z.map(|x| (1.0 - x * x).max(0.0).sqrt());
+        Vec3::new(o.x.abs(), o.y.abs(), o.z.abs()).dot(square)
+    };
+    let noise = if sin <= gamma(16) { sin * lever } else { 0.0 };
+    let within =
+        STORED_ROUNDINGS * f64::EPSILON * (stored(on) + stored(of)) + gamma(16) * (r + s) + noise;
+    let wider = Ivl::difference(s, r);
+    let past = out + wider.hi + steep > within;
+    let behind = inward + wider.lo < -within;
+    Some(Rods {
+        sides: if c.sense().sign() > 0.0 {
+            [past, behind]
+        } else {
+            [behind, past]
+        },
+        lean: sin > gamma(8),
+        toward: c.sense() == w.sense(),
+    })
+}
+
+/// Two cones, balls or rings of one kind, near each other all over what they `shared`, as [`Rods`];
+/// `None` for any other pair, and where that has no corners.
+///
+/// `b`'s offset from `a` is read on a grid of the shared box, its ends in it. That proves nothing for the
+/// places between, so each reading stands for what lies up to half a step round it: along `a`'s normal
+/// the offset is what one surface is moved by to be the other. It is a sum of the origins' difference, the
+/// axes' lean by the lever and the radii's difference, of which only the last is the same all round. The
+/// others together, `moved`, turn with the normal, so they change by no more than `moved` times the angle.
+/// Up a cone the offset runs straight, but for the square of the lean, and is read at the outline's own
+/// ends: two cones on one base circle touch there and cross nowhere. A side such a cell may reach is
+/// taken: something may be left out there.
+///
+/// perf: at most 17 by 9 feet, for a pair of these the selection may leave something out of.
+///
+/// # Errors
+///
+/// The feet's errors.
+fn near_round(
+    ops: Operands<'_>,
+    pair: &Pair<'_>,
+    shared: &Shared,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Rods>, BooleanError> {
+    let turn = core::f64::consts::TAU;
+    let Some(over) = Extent2d::hull(shared.corners.iter().copied()) else {
+        return Ok(None);
+    };
+    let lean = |a: Vec3, b: Vec3| a.cross(b).length();
+    let reach = crate::footprint::reach(ops, pair.faces);
+    // How far `b` is moved off `a`, but for a difference that is the same all round, the angle a step
+    // of `v` turns the normal by (none up a cone), and the narrowest the wall bends.
+    let (moved, up, small) = match pair.surfaces() {
+        [Surface::Cone(c), Surface::Cone(w)] => {
+            let [on, of] = [c, w].map(|x| (x.frame().origin(), x.frame().z().as_vec()));
+            let off = |v: f64| scx_ssi::analytic::axis_off(of, on, Ivl::from(v)).hi;
+            let (lo, hi) = (over.min().y, over.max().y);
+            let radii = [lo, hi].map(|v| (c.radius().mm() + c.slope() * v).abs());
+            let lean = lean(on.1, of.1);
+            let wide = radii[0].max(radii[1]) * (1.0 + c.slope().abs());
+            (
+                off(lo).max(off(hi)) + lean * wide,
+                0.0,
+                radii[0].min(radii[1]),
+            )
+        }
+        [Surface::Sphere(c), Surface::Sphere(w)] => {
+            let from = w.frame().origin() - c.frame().origin();
+            (from.length(), 0.5 * turn, c.radius().mm())
+        }
+        [Surface::Torus(c), Surface::Torus(w)] => {
+            let from = w.frame().origin() - c.frame().origin();
+            let (big, small) = (c.major().mm(), c.minor().mm());
+            let wide = (w.major().mm() - big).abs()
+                + lean(c.frame().z().as_vec(), w.frame().z().as_vec()) * (big + small);
+            (from.length() + wide, turn, small)
+        }
+        _ => return Ok(None),
+    };
+    if moved.is_nan() || moved > 2.0 * reach {
+        return Ok(None);
+    }
+    let steps = |angle: f64, most: u32| {
+        let part = f64::from(most) * (angle / turn);
+        (1..most).find(|&n| f64::from(n) >= part).unwrap_or(most)
+    };
+    let (wide, high) = (over.x_interval(), over.y_interval());
+    let cells = [
+        steps(wide.length() * turn, 16),
+        steps(high.length() * up, 16),
+    ];
+    let angle = |e: Extent1d, whole: f64, n: u32| 0.5 * e.length() * whole / f64::from(n);
+    let round = angle(wide, turn, cells[0]) + angle(high, up, cells[1]);
+    let between = moved * (round + (reach / small).min(turn));
+    let at = |e: Extent1d, i: u32, n: u32| {
+        if i == n {
+            e.max()
+        } else {
+            e.min() + e.length() * (f64::from(i) / f64::from(n))
+        }
+    };
+    let mut sides = [false; 2];
+    let mut with = None;
+    for i in 0..=cells[0] {
+        for j in 0..=cells[1] {
+            let uv = Point2::new(at(wide, i, cells[0]), at(high, j, cells[1]));
+            let Some((s, toward, rounding)) = offset(pair, Some(uv), None, budget, stop)? else {
+                continue;
+            };
+            let between = if between > rounding { between } else { 0.0 };
+            sides[0] |= s + between > rounding;
+            sides[1] |= s - between < -rounding;
+            with = with.or(Some(toward));
         }
     }
-    let wider = (w.radius().mm() - c.radius().mm()) * c.sense().sign();
-    Some(LeaningRods { at, deep, wider })
+    Ok(with.map(|toward| Rods {
+        sides,
+        lean: false,
+        toward,
+    }))
+}
+
+/// How many of the last places of a coordinate a wall placed by a few steps may stand off by.
+const STORED_ROUNDINGS: f64 = 4.0;
+
+/// The most `e . d` is, rounded up, `d` the unit directions at the angles `[from, to]` and `e` a vector
+/// no longer than `far`.
+fn most_toward(e: [Ivl; 2], far: f64, [from, to]: [f64; 2]) -> f64 {
+    let turn = core::f64::consts::TAU;
+    let at = scx_num::fmath::atan2(e[1].mid(), e[0].mid());
+    // Where the angle is not well known the length is near nothing, or the ends say as much.
+    let wide = |x: Ivl| x.hi - x.lo;
+    let known = far > 4.0 * (wide(e[0]) + wide(e[1]));
+    if !known || at + ((from - at) / turn).ceil() * turn <= to {
+        return far;
+    }
+    let end = |a: f64| {
+        let d = [scx_num::fmath::cos(a), scx_num::fmath::sin(a)].map(Ivl::from);
+        (e[0] * d[0] + e[1] * d[1]).hi + gamma(8) * (1.0 + a.abs()) * far
+    };
+    end(from).max(end(to)).min(far)
 }
 
 /// The pairs of `lone` pieces not among the coincident pairs `paired`, each asked once: at all
@@ -446,45 +593,121 @@ fn asked(c: &Coincidence) -> Vec<Point2> {
     at
 }
 
-/// `b`'s surface's offset from `a`'s near `p`, along `a`'s normal at its foot there, and
-/// whether `b`'s normal at its foot is with `a`'s. `uv` is `p`'s on `a`'s surface where `p`
-/// lies on it (else `a`'s foot is taken). A plane's foot is read exactly (a projection);
+/// Two faces' surfaces, read near `a`'s origin where both are closed forms: moved there together, by
+/// one difference of the origins, how far they part is rounded as the parts' own sizes and not as how far
+/// out they stand (PF12137).
+struct Pair<'f> {
+    faces: [Face<'f>; 2],
+    /// Both moved, and the place `a`'s origin was at.
+    near: Option<([Surface; 2], Vec3)>,
+}
+
+impl<'f> Pair<'f> {
+    fn new(faces: [Face<'f>; 2]) -> Self {
+        let near = || {
+            let [a, b] = faces.map(Face::surface);
+            closed_form_origin(b)?;
+            let home = closed_form_origin(a)? - Point3::ORIGIN;
+            let back = Affine::translation(-home);
+            let moved = |s: &Surface| s.transformed(&back).ok().map(|(s, _)| s);
+            Some(([moved(a)?, moved(b)?], home))
+        };
+        let near = near();
+        Self { faces, near }
+    }
+
+    /// The surfaces as read here.
+    fn surfaces(&self) -> [&Surface; 2] {
+        match &self.near {
+            Some(([a, b], _)) => [a, b],
+            None => self.faces.map(Face::surface),
+        }
+    }
+
+    /// The place `p` as read here.
+    fn here(&self, p: Point3) -> Point3 {
+        self.near.as_ref().map_or(p, |(_, home)| p - *home)
+    }
+
+    /// The foot of `p`, a place as read here, on the surface of `side`.
+    fn foot(
+        &self,
+        side: Side,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Point2, Point3), BooleanError> {
+        let ([a, b], [face_a, face_b]) = (self.surfaces(), self.faces);
+        let (surface, face) = match side {
+            Side::A => (a, face_a),
+            Side::B => (b, face_b),
+        };
+        let (uv, at, _) = moved_foot(surface, face, side, p, budget, stop)?;
+        Ok((uv, at))
+    }
+
+    /// Below this an offset read here along `n` at `at` is a rounding: of the figures near `a`'s
+    /// origin, and of the stored coordinates as far as they move a wall along `n`. For a net,
+    /// [`feet_rounding`].
+    fn rounding(&self, n: Vec3, at: Point3) -> f64 {
+        let Some(([_, b], home)) = &self.near else {
+            return feet_rounding(self.faces, at);
+        };
+        let from = closed_form_origin(b).unwrap_or(at);
+        let along = |o: Vec3| (o.x * n.x).abs() + (o.y * n.y).abs() + (o.z * n.z).abs();
+        let stored = along(*home)
+            + along(from - Point3::ORIGIN + *home)
+            + along(at - Point3::ORIGIN + *home);
+        coords_rounding(inf_norm(at), inf_norm(from)) + STORED_ROUNDINGS * f64::EPSILON * stored
+    }
+}
+
+/// `b`'s surface's offset from `a`'s near `p`, along `a`'s normal at its foot there,
+/// whether `b`'s normal at its foot is with `a`'s, and what of the offset is rounding
+/// ([`Pair::rounding`]). `uv` is the place on `a`'s surface where it is known by that
+/// (else `a`'s foot is taken). A plane's foot is read exactly (a projection);
 /// any other surface's through its foot. `None` where a normal is not defined (a cone's
-/// apex).
+/// apex), and with neither place.
 fn offset(
-    face_a: Face<'_>,
-    face_b: Face<'_>,
+    pair: &Pair<'_>,
     uv: Option<Point2>,
-    p: Point3,
+    p: Option<Point3>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(f64, bool)>, BooleanError> {
-    let foot = |face: Face<'_>,
+) -> Result<Option<(f64, bool, f64)>, BooleanError> {
+    let [a, b] = pair.surfaces();
+    let (uv, p) = match (uv, p) {
+        (_, Some(p)) => (None, pair.here(p)),
+        (Some(uv), None) => (Some(uv), a.point(uv)),
+        (None, None) => return Ok(None),
+    };
+    let foot = |surface: &Surface,
                 side: Side,
                 budget: &mut Budget|
      -> Result<Option<(Point3, Vec3)>, BooleanError> {
-        if let Surface::Plane(pl) = face.surface() {
+        if let Surface::Plane(pl) = surface {
             let n = pl.frame().z().as_vec();
             return Ok(Some((p - n * (p - pl.frame().origin()).dot(n), n)));
         }
         let (uv, at) = if let (Side::A, Some(uv)) = (side, uv) {
             (uv, p)
         } else {
-            let (uv, at, _) = surface_foot(face, side, p, budget, stop)?;
-            (uv, at)
+            pair.foot(side, p, budget, stop)?
         };
-        Ok(face
-            .surface()
+        Ok(surface
             .normal(uv, [Approach::Above; 2])
             .map(|n| (at, n.as_vec())))
     };
-    let (Some((at_a, na)), Some((at_b, nb))) = (
-        foot(face_a, Side::A, budget)?,
-        foot(face_b, Side::B, budget)?,
-    ) else {
+    let (Some((at_a, na)), Some((at_b, nb))) =
+        (foot(a, Side::A, budget)?, foot(b, Side::B, budget)?)
+    else {
         return Ok(None);
     };
-    Ok(Some(((at_b - at_a).dot(na), na.dot(nb) > 0.0)))
+    Ok(Some((
+        (at_b - at_a).dot(na),
+        na.dot(nb) > 0.0,
+        pair.rounding(na, p),
+    )))
 }
 
 /// An upper bound on the area of what the pair shares, on the surface of `face`, its face of `side`: each polygon's
@@ -765,9 +988,9 @@ fn smaller_area(pieces: [crate::film::Piece<'_>; 2]) -> [f64; 2] {
 /// Read at one point inside `a`'s piece (its draft face's inner point): the strip lies on one
 /// side of the crossing that bounds it, so `b`'s surface stands on one side of `a`'s across
 /// the piece. Two planes may cross inside the strip instead (two blocks hinged at an edge,
-/// #640): their corners told ([`Classes::crossed`]), and both sides are read. An
-/// offset there within the feet's rounding, where they do not, is one place: `a`'s copy stands
-/// and nothing is left out.
+/// #640): their corners told ([`Classes::crossed`]), and both sides are read, as they are where the offset
+/// there is a rounding: the strip parts elsewhere, by its gap. One whose gap is a rounding too is one
+/// place: `a`'s copy stands and nothing is left out.
 ///
 /// Its work is nothing where no strip bounds a solid; else one foot on `b`'s face per strip
 /// and a reading of the cells of the two faces' other pieces.
@@ -811,15 +1034,17 @@ pub(crate) fn strip_copies(
         let Some(uv) = piece_a.inner_uv() else {
             continue;
         };
-        let p = face_a.surface().point(uv);
-        let Some((s, toward)) = offset(face_a, face_b, Some(uv), p, budget, stop)? else {
+        let pair = Pair::new([face_a, face_b]);
+        let Some((s, toward, rounding)) = offset(&pair, Some(uv), None, budget, stop)? else {
             continue;
         };
-        let crosses = crossed.contains(&[pa, pb]);
-        if !crosses && s.abs() <= feet_rounding([face_a, face_b], p) {
+        let gap = *gaps.get(&[pa, pb]).ok_or_else(defect)?;
+        // One place where they do not part says nothing for the rest of the strip: it lies on either
+        // side then, as thick as the strip is.
+        let crosses = crossed.contains(&[pa, pb]) || s.abs() <= rounding;
+        if crosses && gap <= rounding {
             continue;
         }
-        let gap = *gaps.get(&[pa, pb]).ok_or_else(defect)?;
         // The point may lie on the crossing itself: either side of it is as good.
         let s = if crosses { gap } else { s };
         let cells = labels.face_cells(ops.a, fa)?;
@@ -1252,7 +1477,8 @@ pub(crate) fn lenses(
         // perf: two feet per contact and six normal curvatures, only where the selection would
         // leave a lens out one way or the other and the closed forms do not rule a lens out
         // (PF2819).
-        let Some(read) = read_at(face_a, face_b, at, budget, stop)? else {
+        let pair = Pair::new([face_a, face_b]);
+        let Some(read) = read_at(&pair, at, budget, stop)? else {
             continue;
         };
         // PF7624: along a line the walls may stand clear at its middle and overlap at one end.
@@ -1262,14 +1488,15 @@ pub(crate) fn lenses(
                 if rods(face_a.surface(), face_b.surface())
                     && !ff.dips.iter().any(|d| d.faces == faces) =>
             {
-                overlap_at_ends([face_a, face_b], sec, &read, budget, stop)?.unwrap_or(read.s)
+                overlap_at_ends(&pair, sec, &read, budget, stop)?.unwrap_or(read.s)
             }
             _ => read.s,
         };
-        let rounding = feet_rounding([face_a, face_b], at);
-        if s.abs() <= rounding {
+        if s.abs() <= read.rounding {
             continue;
         }
+        // What the bounds below read is read where the contact stands.
+        let rounding = feet_rounding([face_a, face_b], at);
         let Some(how) = how(s, read.na.dot(read.nb) > 0.0) else {
             continue;
         };
@@ -1286,7 +1513,7 @@ pub(crate) fn lenses(
                 near += own_near(ops.a, face_a, &piece, budget, stop)?;
                 near += own_near(ops.b, face_b, &piece, budget, stop)?;
             }
-            if s.abs() <= rounding + near {
+            if s.abs() <= read.rounding + near {
                 continue;
             }
         }
@@ -1379,17 +1606,18 @@ pub(crate) fn lenses(
     Ok(out)
 }
 
-/// `b`'s offset from `a` at the end of the straight contact `sec` where the walls overlap most,
-/// where they stand clear of each other at its middle (`mid`, read there); `None` where they
-/// overlap at the middle or at neither end. They bend away from each other across the line the same
-/// way all along, as at the middle. A rod or a cone and a plane part along it by an offset that is
-/// linear, so an overlap clear of the middle is greatest at an end. Two skew rods' offset need not
-/// run one way: an end that overlaps shows that there is a lens, not how deep it is, and one that
-/// lies between the three places read is not found here.
+/// `b`'s offset from `a` where the walls overlap most along the straight contact `sec`, of its two ends
+/// and, for skew rods, the place where their axes are nearest, where they stand clear of each other at
+/// its middle (`mid`, read there); `None` where they overlap at the middle or at none of these. They
+/// bend away from each other across the line the same way all along, as at the middle. A rod or a cone
+/// and a plane part along it by an offset that is linear, so an overlap clear of the middle is greatest
+/// at an end. How far two straight axes stand apart falls to its least and rises from there, so rods
+/// beside each other overlap most at that place or, where it is past the contact, at an end, and a rod
+/// in a wider one at an end.
 ///
 /// perf: two normal curvatures per lens along a line, and four feet where its middle is clear.
 fn overlap_at_ends(
-    [face_a, face_b]: [Face<'_>; 2],
+    pair: &Pair<'_>,
     sec: &Along<'_>,
     mid: &Read,
     budget: &mut Budget,
@@ -1401,6 +1629,7 @@ fn overlap_at_ends(
     ) else {
         return Ok(None);
     };
+    let [face_a, face_b] = pair.faces;
     let across = mid.na.cross(tangent.as_vec());
     let bend = |face: Face<'_>, uv: Point2| match face.surface() {
         Surface::Plane(_) => Some(0.0),
@@ -1415,9 +1644,25 @@ fn overlap_at_ends(
     if mid.s * k < 0.0 {
         return Ok(None);
     }
+    // Two skew rods lie deepest in each other where their axes are nearest.
+    let nearest = match pair.surfaces() {
+        [Surface::Cylinder(c), Surface::Cylinder(w)] => {
+            let (z, y) = (c.frame().z().as_vec(), w.frame().z().as_vec());
+            let from = pair.here(sec.curve.point(sec.t.min())) - w.frame().origin();
+            let off = c.frame().origin() - w.frame().origin();
+            let n = z.cross(y);
+            let on = c.frame().origin() + z * (y.cross(off).dot(n) / n.dot(n));
+            let (span, way) = (sec.t.length(), tangent.as_vec());
+            let along = (on - w.frame().origin() - from).dot(way);
+            let whole = (sec.curve.point(sec.t.max()) - sec.curve.point(sec.t.min())).length();
+            let t = sec.t.min() + span * along / whole;
+            (t > sec.t.min() && t < sec.t.max()).then_some(t)
+        }
+        _ => None,
+    };
     let mut most: Option<f64> = None;
-    for t in [sec.t.min(), sec.t.max()] {
-        let Some(end) = read_at(face_a, face_b, sec.curve.point(t), budget, stop)? else {
+    for t in [sec.t.min(), sec.t.max()].into_iter().chain(nearest) {
+        let Some(end) = read_at(pair, sec.curve.point(t), budget, stop)? else {
             continue;
         };
         if end.s * k < 0.0 && most.is_none_or(|s| end.s.abs() > s.abs()) {
@@ -2050,7 +2295,13 @@ fn crescent_lens(
     stop: &Stop,
 ) -> Result<Option<([Point2; 2], Removal, f64)>, BooleanError> {
     let mid = sec.t.mid();
-    let Some(read) = read_at(face_a, face_b, sec.curve.point(mid), budget, stop)? else {
+    let Some(read) = read_at(
+        &Pair::new([face_a, face_b]),
+        sec.curve.point(mid),
+        budget,
+        stop,
+    )?
+    else {
         return Ok(None);
     };
     let Some(tangent) = sec.curve.tangent_dir(mid, Approach::Above) else {
@@ -2107,24 +2358,27 @@ struct Read {
     na: Vec3,
     nb: Vec3,
     s: f64,
+    /// What of `s` is rounding ([`Pair::rounding`]).
+    rounding: f64,
 }
 
 /// [`Read`] at `p`; `None` where a normal is not defined (a cone's apex).
 fn read_at(
-    face_a: Face<'_>,
-    face_b: Face<'_>,
+    pair: &Pair<'_>,
     p: Point3,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Read>, BooleanError> {
-    let (uv_a, at_a, _) = surface_foot(face_a, Side::A, p, budget, stop)?;
-    let (uv_b, at_b, _) = surface_foot(face_b, Side::B, p, budget, stop)?;
-    let normal = |face: Face<'_>, uv| {
-        face.surface()
+    let p = pair.here(p);
+    let (uv_a, at_a) = pair.foot(Side::A, p, budget, stop)?;
+    let (uv_b, at_b) = pair.foot(Side::B, p, budget, stop)?;
+    let [a, b] = pair.surfaces();
+    let normal = |surface: &Surface, uv| {
+        surface
             .normal(uv, [Approach::Above; 2])
             .map(scx_num::math::UnitVec3::as_vec)
     };
-    let (Some(na), Some(nb)) = (normal(face_a, uv_a), normal(face_b, uv_b)) else {
+    let (Some(na), Some(nb)) = (normal(a, uv_a), normal(b, uv_b)) else {
         return Ok(None);
     };
     Ok(Some(Read {
@@ -2132,6 +2386,7 @@ fn read_at(
         na,
         nb,
         s: (at_b - at_a).dot(na),
+        rounding: pair.rounding(na, p),
     }))
 }
 

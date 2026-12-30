@@ -1472,11 +1472,19 @@ impl OnAxis {
 /// difference and `w` are each crossed with `z` by themselves, in exact products: what is lost is a
 /// rounding of how far the lines part at the origins, never of how far away those are (PF12136).
 #[must_use]
-pub fn axis_off((o, z): (Point3, Vec3), (c, w): (Point3, Vec3), v: Ivl) -> Ivl {
+pub fn axis_off(line: (Point3, Vec3), other: (Point3, Vec3), v: Ivl) -> Ivl {
+    axis_across(line, other, v).norm()
+}
+
+/// Where the place `c + w v` stands off the line through `o` along `z`, a unit direction, turned a
+/// quarter turn about it: `d x z`, `d` the place from the line, enclosed as [`axis_off`] says.
+#[must_use]
+pub fn axis_across((o, z): (Point3, Vec3), (c, w): (Point3, Vec3), v: Ivl) -> Vec3<Ivl> {
     let [x, y, h] = [(c.x, o.x), (c.y, o.y), (c.z, o.z)].map(|(c, o)| two_sum(c, -o));
     let lost = Vec3::new(x.1, y.1, h.1).map(Ivl::from);
     let (from, z_ivl) = (crossed(Vec3::new(x.0, y.0, h.0), z), z.map(Ivl::from));
-    (from + lost.cross(z_ivl) + crossed(w, z) * v).norm() / z_ivl.norm()
+    let long = z_ivl.norm();
+    (from + lost.cross(z_ivl) + crossed(w, z) * v).map(|x| x / long)
 }
 
 /// `a x b` of the numbers as stored, enclosed: each part the difference of two exact products.

@@ -596,6 +596,18 @@ pub(crate) fn surface_foot(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Point2, Point3, f64), BooleanError> {
+    moved_foot(face.surface(), face, side, p, budget, stop)
+}
+
+/// [`surface_foot`] on `surface`, the surface of `face` or that moved with `p`, its uv the same.
+pub(crate) fn moved_foot(
+    surface: &Surface,
+    face: Face<'_>,
+    side: Side,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Point2, Point3, f64), BooleanError> {
     budget.charge(1)?;
     let operand = side.operand();
     let uv_box = face.uv_box().ok_or_else(|| {
@@ -604,8 +616,7 @@ pub(crate) fn surface_foot(
             face: face.id(),
         })
     })?;
-    let foot = face
-        .surface()
+    let foot = surface
         .invert(p, None, Some(&uv_box), budget, stop)
         .map_err(|e| BooleanError::of_surface(e, operand, face.id(), NurbsSite::SurfaceFoot))?
         .into_foot();

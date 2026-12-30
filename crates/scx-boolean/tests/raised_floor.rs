@@ -20,7 +20,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cone, cylinder, sphere, torus};
 
 /// A square plate and the round pocket in the middle of it, in mm.
 #[derive(Clone, Copy, Debug)]
@@ -270,6 +270,174 @@ fn a_cut_that_leaves_a_hair_between_leaning_walls_says_so() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// A plate `side` across and `high` thick, its foot at `home`, with a round hole of `r` through its
+/// middle, and a pin whose axis passes the middle of the foot leaning by `lean` along y, thinner than the
+/// hole by `f` times what it leans over the plate. It starts `below` under the foot and is `long`.
+fn pinned(home: f64, s: Sizes, [lean, f, below, long]: [f64; 4], proofs: Proofs) -> [Brep; 2] {
+    let mid = Point3::new(0.5 * s.side, 0.5 * s.side, home);
+    let rod = |z: Vec3, r: f64| {
+        let on = Frame::new(mid - z * below, z, Vec3::X).unwrap();
+        cylinder(&on, mm(r), mm(long), &Document::default())
+            .unwrap()
+            .body
+    };
+    let hole = rod(Vec3::Z, s.r);
+    let plate = run(
+        &s.slab(home, s.high),
+        &hole,
+        BooleanOp::Subtract,
+        proofs,
+        "plate",
+    );
+    let lean = Vec3::new(0.0, lean, 1.0);
+    [plate, rod(lean, s.r - f * lean.y * s.high)]
+}
+
+/// PF12137 (review 1398Q): the pin reaches past the hole on one side near the top of the plate only, in
+/// the last thousandth of its height at `f` 0.9995, and the cut leaves that. The result says so wherever
+/// along its axis the part stands: with the plate at 2^27 the same reach is as real as at home. A pin that
+/// stays clear of the hole all the way (`f` 1.005) leaves nothing and has no record.
+#[test]
+fn a_hair_past_the_hole_at_one_end_alone_is_said_wherever_the_part_stands() {
+    let s = Sizes {
+        side: 12.0,
+        high: 1.5,
+        deep: 1.5,
+        r: 2.0,
+    };
+    // What of the pin stands past the hole, `(lean z cos t - by)` where that is over nothing, summed by
+    // the height: `2 (sin a - a cos a)` of the turn at `cos a = by / (lean z)`.
+    let past = |s: Sizes, lean: f64, f: f64| {
+        let steps = 4000_u32;
+        let one = |i: u32| {
+            let z = s.high * (f64::from(i) + 0.5) / f64::from(steps);
+            let cos = f * s.high / z;
+            if cos >= 1.0 {
+                return 0.0;
+            }
+            let a = scx_num::fmath::acos(cos);
+            2.0 * s.r * lean * z * (scx_num::fmath::sin(a) - a * cos)
+        };
+        (0..steps).map(one).sum::<f64>() * s.high / f64::from(steps)
+    };
+    let far = 134_217_728.0;
+    let wide = Sizes {
+        side: 240.0,
+        high: 1500.0,
+        deep: 1500.0,
+        r: 100.0,
+    };
+    let mut cases = Vec::new();
+    for home in [0.0, far] {
+        for lean in [2e-6, 3e-6] {
+            for f in [0.1, 0.6, 0.9, 0.997, 0.9995, 1.005] {
+                cases.push((home, s, [lean, f, 50.0, 100.0]));
+            }
+        }
+        cases.push((home, wide, [2e-9, 0.6, 100.0, 1800.0]));
+    }
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for &(home, s, ask) in &cases {
+            let [lean, f, ..] = ask;
+            let [plate, pin] = pinned(home, s, ask, proofs);
+            for (a, b) in [(&plate, &pin), (&pin, &plate)] {
+                let what = format!("{proofs:?}, at {home}, r {}, lean {lean:e}, {f}", s.r);
+                let made = run(a, b, BooleanOp::Subtract, proofs, &what);
+                let said: f64 = made.removed().iter().map(|x| x.bound).sum();
+                if f > 1.0 {
+                    assert!(made.removed().is_empty(), "{what}: {:?}", made.removed());
+                    continue;
+                }
+                assert!(!made.removed().is_empty(), "{what}: nothing said");
+                let off = past(s, lean, f);
+                assert!(said >= off, "{what}: {said:e} said for {off:e}");
+                // Joined, the gap beside the pin is filled, with a proved bound in either order.
+                let joined = run(a, b, BooleanOp::Union, proofs, &what);
+                assert!(!joined.removed().is_empty(), "{what}: nothing said");
+                let owed = joined.removed().iter().any(|x| x.owed.is_some());
+                assert!(!owed, "{what}: {:?}", joined.removed());
+            }
+        }
+    }
+}
+
+/// PF12137 (review 1398Q): a gap, a ring and a neck thinner than the resolution are said 2^27 out along
+/// the way they do not depend on, or by their own coordinates' last places there, as they are at home.
+#[test]
+fn a_hair_closed_far_out_is_said_as_at_home() {
+    let s = Sizes {
+        side: 12.0,
+        high: 1.5,
+        deep: 1.5,
+        r: 2.0,
+    };
+    // 2^-21, whole at 2^27.
+    let hair = 1.0 / 2_097_152.0;
+    for home in [0.0, 134_217_728.0] {
+        let above = s.slab(home + s.high + hair, s.high);
+        let rod = |x: f64, r: f64, high: f64| {
+            let on = Frame::new(Point3::new(x, 6.0, home), Vec3::Z, Vec3::X).unwrap();
+            cylinder(&on, mm(r), mm(high), &Document::default())
+                .unwrap()
+                .body
+        };
+        let proofs = Proofs::Sample;
+        let plate = run(
+            &s.slab(home, s.high),
+            &rod(6.0, s.r, 1.5),
+            BooleanOp::Subtract,
+            proofs,
+            "plate",
+        );
+        let pairs = [
+            ("a gap", s.slab(home, s.high), above),
+            ("a ring", plate, rod(6.0, s.r - hair, 1.5)),
+            ("a neck", rod(0.0, 2.0, 1.5), rod(4.0 - hair, 2.0, 1.5)),
+        ];
+        for (name, one, two) in &pairs {
+            for (a, b) in [(one, two), (two, one)] {
+                let what = format!("{name} at {home}");
+                let made = run(a, b, BooleanOp::Union, proofs, &what);
+                assert!(!made.removed().is_empty(), "{what}: nothing said");
+            }
+        }
+    }
+}
+
+/// PF12137 (review 1398Q): a ball, a ring and a cone cut from a block, and the same cut again 3e-6 to
+/// the side. What the second would take is a crescent thinner than the resolution, beside the way it is
+/// moved only: at the seam, opposite it and at the ends' own corners there the walls do not part. It
+/// stays, and the result says so.
+#[test]
+fn a_tool_moved_by_a_hair_leaves_a_crescent_that_is_said() {
+    let doc = Document::default();
+    let on = |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    let block = block(&on(-20.0, -20.0, -10.0), [40.0, 40.0, 10.0].map(mm), &doc);
+    let block = block.unwrap().body;
+    let tools = |y: f64| {
+        let at = on(0.0, y, 0.0);
+        [
+            ("a ball", sphere(&at, mm(5.0), &doc).unwrap().body),
+            ("a ring", torus(&at, mm(10.0), mm(3.0), &doc).unwrap().body),
+            (
+                "a cone",
+                cone(&on(0.0, y, -5.0), [3.0, 9.0].map(mm), mm(8.0), &doc)
+                    .unwrap()
+                    .body,
+            ),
+        ]
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for ((name, tool), (_, moved)) in tools(0.0).iter().zip(&tools(3e-6)) {
+            let what = format!("{proofs:?}, {name}");
+            let once = run(&block, tool, BooleanOp::Subtract, proofs, &what);
+            let twice = run(&once, moved, BooleanOp::Subtract, proofs, &what);
+            assert_eq!(once.faces().count(), twice.faces().count(), "{what}: faces");
+            assert!(!twice.removed().is_empty(), "{what}: nothing said");
         }
     }
 }
