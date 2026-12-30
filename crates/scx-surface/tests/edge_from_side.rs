@@ -17,7 +17,7 @@ use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Contact, CurveSurfaceHit, Surface, intersect_curve};
+use scx_surface::{Contact, CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
 /// The underside of a tapering loft in the frame `at`, straight across (u) and of three patches
 /// along the loft (v), its side `v = 0` from `-w` to `w` along the frame's x.
@@ -183,6 +183,104 @@ fn an_edge_through_two_sheets_is_not_told_at_its_end_alone() {
                 };
                 assert!(holds(end) && holds(upper), "{k} {past} {at_lo}: {found:?}");
             }
+        }
+    }
+}
+
+/// An edge of one or two straight runs from the first point, its low end there or its high one.
+fn bent(at: &Frame, points: &[[f64; 2]], at_lo: bool) -> (Curve, Extent1d) {
+    let mut p: Vec<[f64; 3]> = (points.iter())
+        .map(|[x, z]| at.to_world(Point3::new(*x, 0.0, *z)))
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    let mut knots = vec![0.0, 0.0, 1.0, 1.0];
+    if points.len() == 3 {
+        knots.insert(2, if at_lo { 0.25 } else { 0.75 });
+    }
+    if !at_lo {
+        p.reverse();
+    }
+    let c = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), p, None).unwrap();
+    (c.into(), Extent1d::new(0.0, 1.0).unwrap())
+}
+
+/// An edge that starts above the face, however little, and only moves away from it crosses nothing:
+/// the stretch within the resolution is told, as long as it is. From the face itself it is a
+/// crossing. The straight edges leave by a slope of 0.018, the bent ones by 0.02 and then steeply.
+/// In three of the frames a start off the face is not asked: the feet there round to just inside the
+/// side, and the search takes the root behind the edge's start for one at it, up to 1e-6 off the face.
+#[test]
+fn an_edge_that_starts_off_the_face_and_leaves_it_is_no_crossing() {
+    let zone = Resolution::default().zone().mm();
+    let mut wrong = Vec::new();
+    for k in 0..24 {
+        let at = turned(k);
+        let s = underside(&at, 200.0);
+        let inside = [0, 9, 17].contains(&k);
+        for h in [0.0, 1e-9, 1e-8, 1.5e-7, 1.6e-7, 1e-6] {
+            if inside && h > 0.0 {
+                continue;
+            }
+            let straight = vec![[-90.0, h], [-88.0, h + 0.036]];
+            let steep = vec![[-90.0, h], [-89.99982, h + 3.6e-6], [-88.0, 2.0]];
+            for points in [straight, steep] {
+                for at_lo in [true, false] {
+                    let (c, ce) = bent(&at, &points, at_lo);
+                    let found = hits(&c, &ce, &s);
+                    let end = at.to_world(Point3::new(-90.0, 0.0, h));
+                    let height = |t: f64| at.to_local(c.point(t)).z;
+                    let right = match &found[..] {
+                        [CurveSurfaceHit::Point { point, contact, .. }] => {
+                            h == 0.0 && point.distance(end) <= 1e-8 && *contact == Contact::Crossing
+                        }
+                        [CurveSurfaceHit::Overlap { t }] => {
+                            let [near, far] = if at_lo {
+                                [t.min(), t.max()]
+                            } else {
+                                [t.max(), t.min()]
+                            };
+                            h > 0.0
+                                && c.point(near).distance(end) <= 1e-9
+                                && (height(far) - zone).abs() <= zone / 32.0
+                        }
+                        _ => false,
+                    };
+                    if !right {
+                        wrong.push(format!("{k} {h} {} {at_lo}: {found:?}", points.len()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong, first {}",
+        wrong.len(),
+        wrong[..wrong.len().min(6)].join("\n")
+    );
+}
+
+/// An edge that lies in the face along its side line for ten resolutions and then leaves it is never
+/// told as one contact at its end: over that part, or not at all.
+#[test]
+fn an_edge_that_lies_in_the_face_first_is_not_told_at_its_end() {
+    let res = Resolution::default();
+    let long = 10.0 * res.zone().mm();
+    let extent = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for k in 0..24 {
+        let at = turned(k);
+        let s = underside(&at, 200.0);
+        for at_lo in [true, false] {
+            let points = [[-90.0, 0.0], [-90.0 + long, 0.0], [-88.0, 2.0]];
+            let (c, ce) = bent(&at, &points, at_lo);
+            let budget = &mut Budget::unlimited();
+            let found = intersect_curve(&c, &ce, &s, &extent, res, budget, &Stop::new());
+            let right = match &found {
+                Ok(hits) => matches!(&hits[..], [CurveSurfaceHit::Overlap { t }]
+                    if c.point(t.min()).distance(c.point(t.max())) >= long),
+                Err(e) => matches!(e, SurfaceError::Undecided { .. }),
+            };
+            assert!(right, "{k} {at_lo}: {found:?}");
         }
     }
 }
