@@ -54,8 +54,10 @@ them.
 - Assemblies: each part is built once, and the product tree places it. Parts in external files are
   joined from text the caller has read.
 - Part 21 references. Give `external::points::Delivery::new` the root key and a map of
-  parsed exchanges. Use `bind_points` for Cartesian points alone or `bind_points_and_directions`
-  when the delivery can also supply directions. Both take a budget and a stop. Keep the
+  parsed exchanges. Use `bind_points` for Cartesian points alone, `bind_points_and_directions`
+  when the delivery can also supply directions, or `bind_placements` when it can also supply an
+  `AXIS2_PLACEMENT_3D` or an `AXIS1_PLACEMENT`, which come with the point and the directions they
+  name in their own file. Each takes a budget and a stop. Keep the
   findings and pass the working exchange to `read` or `import`, which checks each use.
   Points take their units from the representation using them. Direction ratios have no units.
   The application chooses and limits the files. `write::Written::into_point_files` splits
