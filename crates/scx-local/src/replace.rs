@@ -1608,6 +1608,7 @@ fn replace_once(
         budget,
         stop: cx.stop,
         calls: 0,
+        off_trims: BTreeSet::new(),
         balls: BTreeMap::new(),
         carry: known.carry.take(),
         given: std::mem::take(&mut known.given),
@@ -1987,6 +1988,25 @@ fn replace_once(
                 {
                     return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
                 }
+            }
+        }
+    }
+    // So too, with its loops against one another, a plane face at a corner a fitted trim was not
+    // followed to: moved on to where another wall opens it (a bore coming out of a side), its
+    // edges cross there. The judgement after the finish reads no loop with a spline in it.
+    // perf: the meetings of each pair of edges of each such face, once, only at those corners.
+    let mut asked = BTreeSet::new();
+    for &v in &plan.off_trims {
+        let at = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        for f in at.edges().flat_map(|e| e.fins().map(|u| u.face)) {
+            let plane = |face: &Face<'_, _>| matches!(face.surface(), Surface::Plane(_));
+            if !asked.insert(f) {
+                continue;
+            }
+            if let Some(face) = draft.face(f).filter(plane)
+                && let Some(why) = crate::crossing::draft_loops_cross(face, res, budget, cx.stop)?
+            {
+                return Err(why.into());
             }
         }
     }
@@ -2858,6 +2878,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) stop: &'b Stop,
     /// The intersections made.
     pub(crate) calls: u64,
+    /// The corners where a fitted trim met the moved face past its run, off the walls.
+    pub(crate) off_trims: BTreeSet<VertexId>,
     /// The kept balls whose seam is laid again on their moved rims ([`crate::seams::ball`]).
     pub(crate) balls: BTreeMap<FaceId, Lifted>,
     /// The faces moved by one rigid map, if any.
@@ -3319,6 +3341,8 @@ struct Plan {
     steps: Vec<step::Step>,
     /// The open rounds that go all the way across ([`across`]).
     opened_across: BTreeSet<FaceId>,
+    /// [`Work::off_trims`].
+    off_trims: BTreeSet<VertexId>,
 }
 
 /// How a moved vertex is placed.
@@ -4474,6 +4498,7 @@ impl Work<'_, '_> {
             reshape,
             seam_ends,
             opened_across: self.opened_across(&steps),
+            off_trims: std::mem::take(&mut self.off_trims),
             steps,
         })
     }
@@ -6380,6 +6405,7 @@ impl Work<'_, '_> {
                             if past.is_none() && self.on_all(&faces, p)? {
                                 past = Some(p);
                             }
+                            self.off_trims.insert(v);
                             continue;
                         }
                         found = Some(p);
@@ -9424,6 +9450,7 @@ pub(crate) mod reach_extent_tests {
             budget,
             stop,
             calls: 0,
+            off_trims: BTreeSet::new(),
             balls: BTreeMap::new(),
             carry: None,
             given: BTreeMap::new(),
@@ -10175,6 +10202,7 @@ pub(crate) mod reach_extent_tests {
             budget: &mut budget,
             stop: &stop,
             calls: 0,
+            off_trims: BTreeSet::new(),
             balls: BTreeMap::new(),
             carry: None,
             given: BTreeMap::new(),

@@ -99,7 +99,7 @@ use scx_surface::{Plane, Surface};
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
 use crate::loops::{draft_plane_loops, plane_point, plane_use_pieces, use_segment};
-use crate::replace::{NewCurve, Work};
+use crate::replace::{NewCurve, ReplaceRefusal, Work};
 
 mod chain;
 mod itself;
@@ -260,6 +260,37 @@ pub(crate) fn draft_loop_crosses(
     Ok(!self_crossings(face, at, res, budget, stop, true)?.is_empty())
 }
 
+/// What `face` is refused for where any two edges of its loops cross, found as
+/// [`draft_loop_crosses_itself`] does: one loop crossing itself, or two each other. `None` where
+/// none do, and for a face with an edge whose curve is not yet written.
+///
+/// # Errors
+///
+/// As [`draft_loop_crosses_itself`].
+pub(crate) fn draft_loops_cross(
+    face: Face<'_, Drafting<'_>>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<ReplaceRefusal>, LocalError> {
+    let uses = face.loops().flat_map(scx_brep::Loop::uses);
+    let found = crossings_of(uses, res, budget, stop, true)?;
+    let Some(crossing) = found.first() else {
+        return Ok(None);
+    };
+    let [a, b] = crossing.cuts.map(|(e, _)| e);
+    let holds = |lp: &scx_brep::Loop<'_, Drafting<'_>>, e: EdgeId| {
+        lp.uses().any(|u| u.edge().is_some_and(|x| x.id() == e))
+    };
+    let own = face.loops().any(|lp| holds(&lp, a) && holds(&lp, b));
+    let face = face.id();
+    Ok(Some(if own {
+        ReplaceRefusal::LoopCrossesItself { face }
+    } else {
+        ReplaceRefusal::LoopsCross { face }
+    }))
+}
+
 /// How many times two edges of curved face `face`'s first loop cross, as
 /// [`draft_loop_crosses_itself`] finds them, every crossing counted.
 ///
@@ -298,13 +329,28 @@ fn self_crossings(
     stop: &Stop,
     first: bool,
 ) -> Result<Vec<Crossing>, LocalError> {
-    let mut out = Vec::new();
     let Some(lp) = face.loops().nth(at) else {
-        return Ok(out);
+        return Ok(Vec::new());
     };
+    crossings_of(lp.uses(), res, budget, stop, first)
+}
+
+/// [`self_crossings`] of the edges `uses` run on.
+///
+/// # Errors
+///
+/// As [`draft_loop_crosses_itself`].
+fn crossings_of<'a, 'd: 'a>(
+    uses: impl Iterator<Item = scx_brep::Use<'a, Drafting<'d>>>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+    first: bool,
+) -> Result<Vec<Crossing>, LocalError> {
+    let mut out = Vec::new();
     let tol = res.approx().mm();
     let mut edges: Vec<Held<'_>> = Vec::new();
-    for u in lp.uses() {
+    for u in uses {
         let Some(e) = u.edge() else {
             return Ok(out);
         };
@@ -755,6 +801,7 @@ fn resolve_face(
                     budget: &mut budget,
                     stop,
                     calls: 0,
+                    off_trims: BTreeSet::new(),
                     balls: BTreeMap::new(),
                     carry: None,
                     given: BTreeMap::new(),
