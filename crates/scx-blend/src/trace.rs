@@ -5605,8 +5605,9 @@ struct Way {
 impl Way {
     /// Rail `j` of `span` on `support` over `over` (either order). A plane takes the cubic's Bezier points to
     /// the cubic's in space, whose hull holds it. On any other surface the way's velocity is
-    /// enclosed over those points' box: it leaves the chord by half the velocity's spread at most,
-    /// for it is on it at both ends. `None` where the surface is not enclosed there.
+    /// enclosed over those points' box. The way less its chord at `s` is `(1 - s)` of the velocity's
+    /// integral before `s` less `s` of the one after it, so within `s (1 - s)` of the velocity's
+    /// spread: a quarter of it at most. `None` where the surface is not enclosed there.
     ///
     /// Paid before it is read, `stop` polled: its points, and the patches the enclosure walks.
     fn of(
@@ -5673,7 +5674,7 @@ impl Way {
                 v.hi - v.lo
             };
             let spread = Vec3::new(wide(su.x, sv.x), wide(su.y, sv.y), wide(su.z, sv.z));
-            (0.5 * spread.length(), None)
+            (0.25 * spread.length(), None)
         };
         if !(bow + off).is_finite() {
             return Ok(None);
@@ -19101,10 +19102,26 @@ impl<'a> Tracer<'a> {
         let mut walls = Vec::new();
         let mut held = Vec::new();
         for c in cands.iter().filter(|c| !self.edge.covers(c.edge)) {
-            if way.clears(c, self.tol, budget, stop)? {
+            // no box near it: apart, and no curve is read
+            pay_one(budget, stop)?;
+            let reached = near.and_then(|n| n.expanded(c.accuracy));
+            let boxed = self
+                .body
+                .edge(c.edge)
+                .and_then(scx_brep::Edge::bounding_box);
+            if (reached.zip(boxed)).is_some_and(|(n, b)| b.are_disjoint(&n, 0.0)) {
                 continue;
             }
-            if let Some(on) = self.told_of(c, &way, every, budget, stop)? {
+            // an edge that a foot is on is not apart from the rail: the proof that it is would read
+            // both curves down to its last piece and fail
+            let feet = [
+                self.edge_foot(c, p, budget, stop)?,
+                self.edge_foot(c, q, budget, stop)?,
+            ];
+            if feet.iter().all(Option::is_none) && way.clears(c, self.tol, budget, stop)? {
+                continue;
+            }
+            if let Some(on) = self.told_of(c, (&way, feet), every, budget, stop)? {
                 held.push((on, c.onto));
                 continue;
             }
@@ -19184,9 +19201,9 @@ impl<'a> Tracer<'a> {
     /// place to another, and is apart from it before and after. `None` where that is not shown.
     ///
     /// Two feet on an edge do not show it: a chord of a hole has both on the rim. Its places on the
-    /// edge are the two feet's and the edge's own ends'. Between the first and the last the stored
-    /// rail and the edge are proved to run paired within that reach ([`Curve::proved_along`]), or all
-    /// of a short stretch to be that near one point of the edge; what
+    /// edge are the two `feet`'s ([`Self::edge_foot`] of each end) and the edge's own ends'. Between
+    /// the first and the last the stored rail and the edge are proved to run paired within that reach
+    /// ([`Curve::proved_along`]), or all of a short stretch to be that near one point of the edge; what
     /// is proved to stay within it of such a place is held there; the rest is proved apart from all
     /// of the edge, the exact rail too. The sampled search ([`Self::sampled_exit`], Owed 225) takes
     /// three feet more on the edge between the two for the first of these: a line and a circle share
@@ -19197,15 +19214,11 @@ impl<'a> Tracer<'a> {
     fn told_of(
         &self,
         c: &crate::leave::Candidate<'_>,
-        way: &Way,
+        (way, feet): (&Way, [Option<f64>; 2]),
         last: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<[f64; 2]>, TraceError> {
-        let feet = [
-            self.edge_foot(c, way.ends[0], budget, stop)?,
-            self.edge_foot(c, way.ends[1], budget, stop)?,
-        ];
         if self.exits.is_some() && feet.iter().all(Option::is_some) {
             let mut on = true;
             for at in way.between {
@@ -23394,6 +23407,65 @@ mod tests {
             // the far foot off the face past the slot
             assert!(read(&slot, [0.5, 0.7], exits));
         }
+    }
+
+    /// How far a way on a round wall is said to bow from its chord (row `PF12558`): never less than
+    /// it does, and less than 4 times that: a quarter of the velocity's spread is twice the bow of an
+    /// arc, and the spread is read from an enclosure half as wide again. The wall has radius 1 and the
+    /// way lies square to its axis.
+    #[test]
+    fn a_way_round_a_wall_is_held_near_what_it_bows() {
+        let (blend, seed) = cornered(true);
+        let (body, face) = floor_from(&[[-1.0, 0.0], [1.0, 0.0], [1.0, 0.9], [-1.0, 0.9]], -1.0);
+        let t = bare(&body, face, blend.clone());
+        let wall = blend.supports().get(1).unwrap().surface();
+        for h in [0.002, 0.02] {
+            let over = [1.0 - h, 1.0 + h];
+            let station = |at: f64| blend.station_from(at, seed(at)).unwrap();
+            let [a, b] = [(over[0], Approach::Above), (over[1], Approach::Below)]
+                .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
+            let span = t.span(&a, &b).unwrap();
+            let way = Way::of(wall, &span, 1, over, &mut Budget::unlimited(), &Stop::new());
+            let way = way.unwrap().unwrap();
+            let [p, q] = way.ends;
+            let bows = (1..64)
+                .map(|i| f64::from(i) / 64.0)
+                .map(|s| wall.point(way.foot(s)).distance(p + (q - p) * s))
+                .fold(0.0, f64::max);
+            // the chord of an arc of half angle h
+            assert!(
+                (bows - (1.0 - fmath::cos(h))).abs() < 1e-3 * bows,
+                "{h}: {bows}"
+            );
+            let [said, _] = way.off;
+            assert!(bows <= said && said < 4.0 * bows, "{h}: {said} for {bows}");
+        }
+    }
+
+    /// A rail that lies on an edge is told at the price of the proof that it does (row `PF12558`):
+    /// that it is apart from the edge, which reads both curves to their last pieces before it fails,
+    /// is not tried where a foot is on the edge.
+    #[test]
+    fn a_rail_on_an_edge_is_not_first_proved_apart_from_it() {
+        let (blend, seed) = cornered(false);
+        let y = 0.9;
+        let (body, face) = floor_from(&[[0.0, 0.0], [2.0, 0.0], [2.0, y], [0.0, y]], -1.0);
+        let mut t = bare(&body, face, blend.clone());
+        let y0 = |p: Point3| p.z == 0.0 && p.y == 0.0;
+        t.edge = body
+            .edges()
+            .find(|e| y0(e.start().point()) && y0(e.end().point()))
+            .unwrap()
+            .id()
+            .into();
+        let station = |at: f64| blend.station_from(at, seed(at)).unwrap();
+        let [a, b] = [(0.1, Approach::Above), (1.7, Approach::Below)]
+            .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
+        let span = t.span(&a, &b).unwrap();
+        let mut paid = Budget::unlimited();
+        let got = t.rim_unseen(0, &span, ([0.5, 0.9], false), &mut paid, &Stop::new());
+        assert_eq!(got.unwrap(), None);
+        assert!(paid.used() < 60, "{}", paid.used());
     }
 
     /// A round rail with both feet of a span on a straight edge and its middle past it (row
