@@ -195,3 +195,28 @@ fn the_two_orders_build_where_proofs_are_asked_for() {
         both_orders(wall, Chamfer(0.5), Chamfer(0.5), 0.0, Proofs::Prove);
     }
 }
+
+/// A pocket cut from below, from y = 0.15 to 0.4, its roof higher than the edge's chamfer goes down: the
+/// chamfer cuts into it, and neither the flat nor the two walls have an edge there. The part less both
+/// blends and the pocket, what the chamfer and the pocket share counted once.
+#[test]
+fn a_pocket_from_below_that_enters_the_chamfer_is_cut_like_any_face() {
+    let (wall, rim, edge) = (0.63, Chamfer(0.52), Chamfer(0.71));
+    let plain = part(wall, 53.413);
+    for roof in [4.6, 4.9, 4.99] {
+        let b = cut(&plain, &block([2.0, 0.15, -1.0], [8.0, 0.4, roof]));
+        let [r, e] = picks(&b);
+        // over the pocket the chamfer's floor stands at 5 - 0.71 + y, under the roof up to `far`
+        let far = (roof - HIGH + 0.71_f64).min(0.4);
+        let top = roof - HIGH + 0.71;
+        let shared = 6.0 * (top * (far - 0.15) - 0.5 * (far * far - 0.15 * 0.15));
+        let want = want(wall, rim, edge) - 6.0 * 0.25 * roof + shared;
+        for asks in [[rim.ask(r), edge.ask(e)], [edge.ask(e), rim.ask(r)]] {
+            let made = blended(&b, &asks, Proofs::Sample).unwrap();
+            let got = vol(&made);
+            assert!((got - want).abs() < 1e-5, "roof {roof}: {got} for {want}");
+            let checked = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+            assert!(checked.is_clean(), "roof {roof}");
+        }
+    }
+}

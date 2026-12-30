@@ -18,8 +18,12 @@
 //! - the hole stands clear of the edge (more than the zone), and their bands overlap;
 //! - the edge's band ends short of the hole's axis, and the rim's band ends short of both ends of the
 //!   edge: past the thin place there is flat between the two again;
-//! - no other edge of the flat is in either band, and both walls go down past the larger size, so
-//!   neither region cuts anything but the flat and the two walls.
+//! - no other edge of the flat is in either band, and both walls go down past the larger size, so the
+//!   flat and the two walls have no other edge that either region reaches.
+//!
+//! That says nothing of the part's other faces. A pocket from below whose roof stands higher than a blend
+//! goes down enters its region without an edge on any of the three; the Boolean cuts it as it cuts any
+//! face.
 //!
 //! Anything else is planned as any blend is.
 
@@ -27,11 +31,14 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use crate::flat::Halt;
+use crate::on_edge::walk;
 use crate::{BlendAsk, Chamfer, InsertError, PlanError, Size};
 
 /// A hole's rim and the straight edge beside it whose blends cross ([`read`]).
@@ -65,8 +72,9 @@ struct Pick {
     size: f64,
 }
 
-/// The hole's circle.
+/// The hole's circle, and which of the two picks it is.
 struct Hole {
+    pick: usize,
     centre: Point3,
     radius: f64,
 }
@@ -87,7 +95,8 @@ fn size(ask: &BlendAsk) -> Option<f64> {
     }
 }
 
-/// The pair `asks` are, or `None` ([the module](self)). Every edge looked at is charged.
+/// The pair `asks` are, or `None` ([the module](self)). Every edge looked at is charged, and
+/// every pole of a spline among them.
 ///
 /// # Errors
 ///
@@ -106,12 +115,11 @@ pub(crate) fn read(
     };
     let zone = cx.doc.resolution().zone().mm();
     let tol = cx.doc.resolution().approx().mm();
-    let Some((hole, side)) = shapes(body, [a.0, b.0], tol) else {
+    let Some((hole, side)) = shapes(body, [a.0, b.0], tol, budget, cx.stop)? else {
         return Ok(None);
     };
     // the rim first, however the two were picked
-    let [rim, line] = if hole.0 == 0 { [a, b] } else { [b, a] };
-    let (hole, side) = (hole.1, side);
+    let [rim, line] = if hole.pick == 0 { [a, b] } else { [b, a] };
     let (Some(f), Some(g)) = (body.edge_face_pair(rim.0), body.edge_face_pair(line.0)) else {
         return Ok(None);
     };
@@ -191,40 +199,65 @@ pub(crate) fn read(
     }))
 }
 
+/// Whether `curve` over `interval` is straight within `tol`, each pole of a spline paid for before it is
+/// read ([`Curve::line_within_paid`]).
+fn straight(
+    curve: &Curve,
+    interval: Extent1d,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let line = curve.line_within_paid(interval, tol, || walk(1, budget, stop))?;
+    Ok(line.is_some())
+}
+
 /// The whole circle among `picked`, with its place, and the line that is the other.
-fn shapes(body: &Brep, picked: [EdgeId; 2], tol: f64) -> Option<((usize, Hole), Side)> {
-    let circle = |e: EdgeId| {
+fn shapes(
+    body: &Brep,
+    picked: [EdgeId; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Hole, Side)>, Halt> {
+    let circle = |pick: usize, e: EdgeId| {
         let e = body.edge(e)?;
         match e.shape() {
             EdgeShape::Curve {
                 curve: Curve::Circle(c),
                 ..
             } if e.start().id() == e.end().id() => Some(Hole {
+                pick,
                 centre: c.frame().origin(),
                 radius: c.radius().mm(),
             }),
             _ => None,
         }
     };
-    let line = |e: EdgeId| {
-        let e = body.edge(e)?;
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
-            return None;
-        };
-        crate::flat::line_of(curve, *interval, tol)?;
-        let (p, q) = (e.start().point(), e.end().point());
-        Some(Side {
-            start: p,
-            dir: (q - p).normalized()?.into(),
-            len: (q - p).length(),
-        })
-    };
     let [a, b] = picked;
-    match (circle(a), circle(b)) {
-        (Some(hole), None) => Some(((0, hole), line(b)?)),
-        (None, Some(hole)) => Some(((1, hole), line(a)?)),
-        _ => None,
+    let (hole, other) = match (circle(0, a), circle(1, b)) {
+        (Some(hole), None) => (hole, b),
+        (None, Some(hole)) => (hole, a),
+        _ => return Ok(None),
+    };
+    let Some(e) = body.edge(other) else {
+        return Ok(None);
+    };
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Ok(None);
+    };
+    if !straight(curve, *interval, tol, budget, stop)? {
+        return Ok(None);
     }
+    let (p, q) = (e.start().point(), e.end().point());
+    Ok((q - p).normalized().map(|dir| {
+        let side = Side {
+            start: p,
+            dir: dir.into(),
+            len: (q - p).length(),
+        };
+        (hole, side)
+    }))
 }
 
 /// What the two regions must not meet.
@@ -266,7 +299,7 @@ impl Clear<'_> {
                 return Ok(false);
             };
             // the nearest of a line or a circle to the hole's axis; no other curve is read
-            let near = if crate::flat::line_of(curve, *interval, self.zone).is_some() {
+            let near = if straight(curve, *interval, self.zone, budget, stop)? {
                 let (p, q) = (e.start().point(), e.end().point());
                 let v = q - p;
                 let t = ((hole.centre - p).dot(v) / v.dot(v)).clamp(0.0, 1.0);
@@ -317,7 +350,7 @@ impl Clear<'_> {
                 };
                 // an edge down from the pick's own end: how far it goes is what the wall is deep there
                 let past = if e.ends().iter().any(|v| ends.contains(v)) {
-                    crate::flat::line_of(curve, *interval, self.zone).is_some()
+                    straight(curve, *interval, self.zone, budget, stop)?
                         && least.abs().max(most.abs()) > deep + self.zone
                 } else {
                     least > deep + self.zone || most < -deep - self.zone
@@ -361,5 +394,135 @@ fn heights(
         Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(CurveError::Stopped) => Err(InsertError::Stopped),
         Ok(None) | Err(_) => Ok(None),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+    use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::blend::Section;
+
+    use super::{RimBesideEdge, read};
+    use crate::{BlendAsk, InsertError, Size};
+
+    const POLES: usize = 5000;
+
+    /// The block 40 x 30 x 5 with a hole of radius 5 a wall of 0.5 from its front.
+    fn part(doc: Document) -> Brep {
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mm = Length::from_mm;
+        let at = |x, y, z| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let size = [mm(40.0), mm(30.0), mm(5.0)];
+        let block = scx_make::block(&at(0.0, 0.0, 0.0), size, &mut cx)
+            .unwrap()
+            .body;
+        let post = scx_make::cylinder(&at(20.0, 5.5, -1.0), mm(5.0), mm(7.0), &mut cx);
+        let op = scx_boolean::BooleanOp::Subtract;
+        scx_boolean::boolean(&block, &post.unwrap().body, op, &mut cx)
+            .unwrap()
+            .body
+    }
+
+    /// The edge with its middle at `p`.
+    fn edge_at(body: &Brep, p: [f64; 3]) -> EdgeId {
+        let p = Point3::new(p[0], p[1], p[2]);
+        let at = |e: &scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve { curve, interval } => curve.point(interval.mid()).distance(p) < 1e-9,
+            EdgeShape::Collapsed => false,
+        };
+        body.edges().find(at).unwrap().id()
+    }
+
+    /// `body` with the straight `edge` written as a chain of [`POLES`] poles, the last before its end
+    /// `off` out of line.
+    fn chained(body: &Brep, edge: EdgeId, off: f64, doc: Document) -> Brep {
+        let e = body.edge(edge).unwrap();
+        let (p, q) = (e.start().point(), e.end().point());
+        let EdgeShape::Curve { interval, .. } = *e.shape() else {
+            unreachable!("a straight edge");
+        };
+        let last = (POLES - 1) as f64;
+        let mut points: Vec<[f64; 3]> = (0..POLES)
+            .map(|i| p + (q - p) * (i as f64 / last))
+            .map(|p| [p.x, p.y, p.z])
+            .collect();
+        points[POLES - 2] = points[POLES - 2].map(|x| x + off);
+        let at = |i: usize| match i {
+            0 => interval.min(),
+            _ if i == POLES - 1 => interval.max(),
+            _ => interval.min() + interval.length() * (i as f64 / last),
+        };
+        let mut knots = vec![interval.min()];
+        knots.extend((0..POLES).map(at));
+        knots.push(interval.max());
+        let line = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap();
+        // over the line's own parameters, so the faces' curves stand as they are
+        let mut draft = body.edit();
+        draft.edge_mut(edge).unwrap().shape = EdgeShape::Curve {
+            interval,
+            curve: Curve::Nurbs(Arc::new(line)),
+        };
+        draft.finish(&doc).unwrap().0
+    }
+
+    /// The pick, a further edge of the flat and one down the wall, each a long spline that leaves its line
+    /// at the last pole before its end: every pole is paid for before it is read, so a short grant ends
+    /// the read inside it, and a stop at its first pole.
+    #[test]
+    fn a_long_spline_is_paid_for_pole_by_pole() {
+        let doc = Document::default();
+        let plain = part(doc);
+        let front = edge_at(&plain, [20.0, 0.0, 5.0]);
+        let rim = plain
+            .edges()
+            .find(|e| e.start().id() == e.end().id() && e.start().point().z > 4.0);
+        let rim = rim.unwrap().id();
+        let asked = |body: &Brep, limit: u64, stopped: bool| {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let ask = |e| BlendAsk {
+                edges: vec![e],
+                size: Size::Radius(Length::from_mm(0.5)),
+                section: Section::Circle,
+            };
+            let mut budget = Budget::new(limit);
+            let got = read(body, &[ask(rim), ask(front)], &mut budget, &cx);
+            (got, budget.used())
+        };
+        let (got, once) = asked(&plain, u64::MAX, false);
+        assert!(matches!(got, Ok(Some(RimBesideEdge { edge, .. })) if edge == front));
+        let poles = POLES as u64;
+        for at in [[20.0, 0.0, 5.0], [20.0, 30.0, 5.0], [0.0, 0.0, 2.5]] {
+            let edge = edge_at(&plain, at);
+            let bent = chained(&plain, edge, 1e-3, doc);
+            let (got, used) = asked(&bent, u64::MAX, false);
+            assert!(matches!(got, Ok(None)), "{at:?}: {got:?}");
+            assert!(used >= poles - 1, "{at:?}: {used}");
+            // half the spline short: its poles are the last thing read before the pair is declined
+            let short = used - poles / 2;
+            let (got, used) = asked(&bent, short, false);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{at:?}: {got:?}"
+            );
+            assert_eq!(used, short + 1, "{at:?}");
+            let (got, used) = asked(&bent, u64::MAX, true);
+            assert!(matches!(got, Err(InsertError::Stopped)), "{at:?}: {got:?}");
+            assert!(used <= once + 2, "{at:?}: {used}");
+        }
     }
 }
