@@ -3192,6 +3192,7 @@ fn cut_rounds(
     };
     let mut rounds = Vec::new();
     let mut flats = Flats::default();
+    let mut smooth = over_round::Smooth::default();
     // every chain concave (row `BL36d`): the regions are added. Only an overflow's own
     // chains, every one concave, are taken so; a mix of bends is refused as before.
     let fill = entry == Entry::Overflow
@@ -3347,7 +3348,7 @@ fn cut_rounds(
             }
             walls_of.push(walls);
             if !fill {
-                r.beside = over_round::read(body, &r, &mut flats, budget, cx)?.0;
+                r.beside = over_round::read(body, &r, (&mut flats, &mut smooth), budget, cx)?.0;
             }
             rounds.push(r);
         }

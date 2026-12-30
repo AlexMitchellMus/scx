@@ -56,7 +56,7 @@ s7-all-union-chain-5-boxes 1996
 # 100 before PF11676: 7 more to look for a touch along an edge at the pick's ends, one for the pick and one for
 # each edge there
 # 109 before PF12262: 9 more to look for an earlier round beside the edge, one for the chain and one for each of the
-# eight edge uses of the edge's two faces
+# eight edge uses of the edge's two faces, a face read once for all the picks on it
 s7-blend-box-edge 118
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
 s7-blend-cylinder-rim 82

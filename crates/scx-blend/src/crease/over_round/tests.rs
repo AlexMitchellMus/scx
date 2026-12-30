@@ -208,6 +208,47 @@ fn many_neighbours_are_each_asked_once() {
     assert_eq!(work[2] - work[1], 2 * (work[1] - work[0]), "{work:?}");
 }
 
+/// Rounds on one face with many edges: its edges are read once for all of them, so the work grows with
+/// the rounds and the edges, not with their product. Both of the look before the trim and in it.
+#[test]
+fn a_face_is_read_once_for_all_the_rounds_on_it() {
+    let (doc, settings) = (Document::default(), Settings::new());
+    let work = [16_u32, 32, 64].map(|n| {
+        let (body, cap, tips) = comb(n);
+        let asks = [BlendAsk {
+            edges: tips.clone(),
+            size: Size::Radius(Length::from_mm(0.5)),
+            section: Section::Circle,
+        }];
+        let (mut free, go) = (Budget::unlimited(), Stop::new());
+        let plan = crate::plan::plan(&body, &asks, Length::from_mm(TOL), &mut free, &go).unwrap();
+        assert_eq!(plan.chains().len(), tips.len());
+        let before = |b: &mut Budget, s: &Stop| {
+            let mut scratch = Scratch::new();
+            let cx = Cx::new(&doc, &settings, &mut scratch, s, &NoTrace);
+            Ok(over_round(&body, &plan, &asks, b, &cx)?.is_some())
+        };
+        let within = |b: &mut Budget, s: &Stop| {
+            let mut scratch = Scratch::new();
+            let cx = Cx::new(&doc, &settings, &mut scratch, s, &NoTrace);
+            let (mut flats, mut smooth) = (Flats::default(), Smooth::default());
+            for at in tips.iter().copied().enumerate() {
+                let r = tip_round(&body, cap, at, 0.5);
+                let (beside, gone) = read(&body, &r, (&mut flats, &mut smooth), b, &cx)?;
+                assert!(beside.is_empty() && gone.is_none());
+            }
+            Ok(())
+        };
+        let (onto, looked) = halts(0..200, before);
+        assert!(!onto);
+        [looked, halts(0..200, within).1]
+    });
+    for k in 0..2 {
+        let [a, b, c] = work.map(|w| w[k]);
+        assert_eq!(c - b, 2 * (b - a), "{work:?}");
+    }
+}
+
 /// The rounds of a plan are read once for all its pairs, and paid for: a second pair costs less than
 /// the first by one unit a round. Two that share a corner, or a chain of two rounds, are none.
 #[test]

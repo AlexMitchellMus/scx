@@ -17,6 +17,7 @@
 //! **Left refused.** A wall the round takes whole: no contact line is left on it, and the size is
 //! too large for it ([`wall_gone`]).
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
@@ -57,6 +58,70 @@ impl Beside {
     }
 }
 
+/// The smooth edges of the faces asked for, each face read once however many rounds stand on it.
+#[derive(Default)]
+pub(super) struct Smooth {
+    /// Every edge of a face over which it runs on smoothly ([`passed::runs_on`]).
+    any: BTreeMap<FaceId, Vec<EdgeId>>,
+    /// The first two of those onto a cylinder or a net: enough to tell one other than a given edge.
+    onto: BTreeMap<FaceId, Vec<EdgeId>>,
+}
+
+impl Smooth {
+    /// The edges over which `face` runs on smoothly.
+    fn any(
+        &mut self,
+        body: &Brep,
+        face: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<&[EdgeId], InsertError> {
+        if let Entry::Vacant(at) = self.any.entry(face) {
+            let mut found = Vec::new();
+            for x in edges_of(body, face, budget, stop)? {
+                if passed::runs_on(body, x, budget, stop)? {
+                    found.push(x);
+                }
+            }
+            at.insert(found);
+        }
+        Ok(self.any.get(&face).map_or(&[], Vec::as_slice))
+    }
+
+    /// Whether `face` runs on smoothly into a cylinder or a net over an edge other than `edge`.
+    fn onto_round(
+        &mut self,
+        body: &Brep,
+        (face, edge): (FaceId, EdgeId),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        if let Entry::Vacant(at) = self.onto.entry(face) {
+            let round = |g: &FaceId| {
+                *g != face
+                    && matches!(
+                        body.face(*g).map(scx_brep::Face::surface),
+                        Some(Surface::Cylinder(_) | Surface::Nurbs(_))
+                    )
+            };
+            let mut found = Vec::new();
+            for x in edges_of(body, face, budget, stop)? {
+                if body.edge_face_pair(x).is_some_and(|p| p.iter().any(round))
+                    && passed::runs_on(body, x, budget, stop)?
+                {
+                    found.push(x);
+                    if found.len() == 2 {
+                        break;
+                    }
+                }
+            }
+            at.insert(found);
+        }
+        let found = self.onto.get(&face);
+        Ok(found.is_some_and(|xs| xs.iter().any(|x| *x != edge)))
+    }
+}
+
 /// The smooth edges of the supports of `r` the trim has an answer for ([`Beside`]): of a constant
 /// round along a straight edge between two planes, the straight ones its band stays clear of, and those onto a
 /// round its ball does not fit in. None of a support the round takes whole; then the second is the
@@ -69,7 +134,7 @@ impl Beside {
 pub(super) fn read(
     body: &Brep,
     r: &Round,
-    flats: &mut Flats,
+    (flats, smooth): (&mut Flats, &mut Smooth),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(Vec<Beside>, Option<[f64; 2]>), InsertError> {
@@ -99,8 +164,9 @@ pub(super) fn read(
         let up = if rise < 0.0 { -up } else { up };
         let ball = rise.abs();
         let (mut here, mut widest, mut slants) = (Vec::new(), 0.0_f64, false);
-        for x in edges_of(body, face, budget, cx.stop)? {
-            if x == r.edge || !passed::runs_on(body, x, budget, cx.stop)? {
+        for &x in smooth.any(body, face, budget, cx.stop)? {
+            paced.pay::<InsertError>(1, budget, cx.stop)?;
+            if x == r.edge {
                 continue;
             }
             let Some(edge) = body.edge(x) else { continue };
@@ -464,7 +530,8 @@ struct Found {
 ///
 /// A spent budget or a stop.
 // perf: PF12262: on a plan of single convex rounds between planes, the joins of the edges of their
-// supports whose face beyond is a cylinder or a net; where one is smooth, the round's section
+// supports whose face beyond is a cylinder or a net, each support read once for all the rounds on it
+// ([`Smooth`]); where one is smooth, the round's section
 pub(crate) fn over_round(
     body: &Brep,
     plan: &Plan,
@@ -504,6 +571,7 @@ fn passes(
     let mut found = Found::default();
     let tol = cx.doc.resolution().approx().mm();
     let (mut flats, mut paced) = (Flats::default(), Paced::default());
+    let mut smooth = Smooth::default();
     for (chain, planned) in plan.chains().iter().enumerate() {
         paced.pay::<InsertError>(1, budget, cx.stop)?;
         let (Some(ask), [link]) = (asks.get(planned.ask()), planned.chain().links()) else {
@@ -523,7 +591,7 @@ fn passes(
             continue;
         };
         if !straight(curve, *interval, tol, &mut paced, budget, cx.stop)?
-            || !beside_round(body, edge, budget, cx.stop)?
+            || !beside_round(body, edge, &mut smooth, budget, cx.stop)?
         {
             continue;
         }
@@ -535,7 +603,7 @@ fn passes(
         else {
             return Ok(Found::default());
         };
-        let (beside, gone) = read(body, &r, &mut flats, budget, cx)?;
+        let (beside, gone) = read(body, &r, (&mut flats, &mut smooth), budget, cx)?;
         found.over = beside
             .iter()
             .find(|b| b.over.is_some() && b.within)
@@ -584,6 +652,7 @@ fn pay_walk(
 fn beside_round(
     body: &Brep,
     edge: EdgeId,
+    smooth: &mut Smooth,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
@@ -591,20 +660,8 @@ fn beside_round(
         return Ok(false);
     };
     for face in e.fins().map(|f| f.face) {
-        for x in edges_of(body, face, budget, stop)? {
-            let round = |g: &FaceId| {
-                *g != face
-                    && matches!(
-                        body.face(*g).map(scx_brep::Face::surface),
-                        Some(Surface::Cylinder(_) | Surface::Nurbs(_))
-                    )
-            };
-            if x != edge
-                && body.edge_face_pair(x).is_some_and(|p| p.iter().any(round))
-                && passed::runs_on(body, x, budget, stop)?
-            {
-                return Ok(true);
-            }
+        if smooth.onto_round(body, (face, edge), budget, stop)? {
+            return Ok(true);
         }
     }
     Ok(false)
