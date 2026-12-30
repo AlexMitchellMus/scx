@@ -253,6 +253,7 @@ mod section_nurbs;
 mod sew;
 mod shallow_dip;
 mod sheet_joined;
+mod sheet_lines;
 mod sheet_side;
 mod slot_ends_on_spline_wall;
 mod sphere_parts_contact;

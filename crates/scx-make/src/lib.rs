@@ -140,7 +140,7 @@ pub use sewn::{
     FACES as SEW_FACES, MAX_CHAIN_DEGREE, MAX_CHAIN_POINTS, MAX_EDGE_USES, SewEdge, SewFace,
     SewFault, SewSurface, SewUnsupported, SewnFaces, sew, sew_touching,
 };
-pub use sheet::{SheetFaces, sheet, sheet_joined};
+pub use sheet::{SheetFaces, sheet, sheet_joined, sheet_with_lines};
 pub use sheet_blend::{
     BlendSide, ChainLine, ChainPoint, ChainWay, Contact, CornerLeave, EdgeBlend, Fillet,
     FilletCrossing, FilletSheets, Leave, Round, Seam, SeamGap, SectionBlendDefinition,

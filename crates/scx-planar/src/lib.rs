@@ -73,6 +73,7 @@ pub mod control_spline;
 mod cross;
 mod curve_regions;
 mod drawn;
+mod drawn_lines;
 mod drawn_touches;
 mod ellipse_arc;
 mod erode;
@@ -144,6 +145,7 @@ pub use curve_regions::{
     regions_in_frame_paid,
 };
 pub use drawn::{Drawn, LobeJoint, LobeRay};
+pub use drawn_lines::{LineEnd, LinedStep, LinedWalks, LinesFault, MAX_LINE_PAIRS, outline_region};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use erode::{ErodeError, Eroded, eroded, eroding_copies};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};

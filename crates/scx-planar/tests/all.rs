@@ -23,6 +23,7 @@ mod cubic_pairs;
 mod curve_pinches;
 mod curve_regions;
 mod cut_touching_at_a_point;
+mod drawn_lines;
 mod drawn_loops;
 mod edge_projection;
 mod edge_segment;
