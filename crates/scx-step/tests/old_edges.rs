@@ -18,7 +18,7 @@ use core::f64::consts::PI;
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document, Edge, EdgeId, Face, FaceId, Loop};
+use scx_brep::{Brep, Document, Edge, Face, FaceId, Loop};
 use scx_check::{Finding, Findings, Scope};
 use scx_make::{Span, cylinder, extrude, sphere};
 use scx_mass::{RelAccuracy, volume};
@@ -218,35 +218,45 @@ fn a_piece_that_lies_nearer_its_faces_loses_the_old_figure() {
     }
 }
 
-/// A round of an edge that ends on the loose one, and a round far from it.
+/// A round far from the loose edge is warned of. One of an edge that ends on it builds as well, and the step's
+/// check names the loose edge as the step's own finding, past the ratio limit or not: the corner there is the
+/// round's, and only the edge's record reaches it.
 #[test]
-fn a_round_that_trims_an_old_loose_edge_builds_with_a_warning() {
-    let part = bowed(0.015);
+fn a_round_at_an_old_loose_edge_builds_and_its_new_corner_is_a_finding() {
     let near = |e: &Edge<'_>, q: Point3| {
         let (s, t) = (e.start().point(), e.end().point());
         (s + (t - s) * 0.5).distance(q)
     };
-    for (what, mid, len) in [
-        ("far", Point3::new(40.0, 30.0, 10.0), 20.0),
-        ("beside", Point3::new(0.0, 15.0, 20.0), 30.0),
-    ] {
-        let edge: EdgeId = part
-            .edges()
-            .find(|e| near(e, mid) < 1e-9)
-            .map(Edge::id)
-            .unwrap();
-        for proofs in [Proofs::Prove, Proofs::Sample] {
-            let ask = BlendAsk {
-                edges: vec![edge],
-                size: Size::Radius(mm(2.0)),
-                section: Section::Circle,
+    let round = |part: &Brep, mid: Point3, proofs: Proofs| {
+        let edge = part.edges().find(|e| near(e, mid) < 1e-9).unwrap();
+        let ask = BlendAsk {
+            edges: vec![edge.id()],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        };
+        let made = run(proofs, |cx| {
+            blend_with(part, &[ask], &BlendOptions::default(), cx)
+        });
+        made.unwrap().done.body
+    };
+    let takes = |len: f64| WHOLE - (1.0 - PI / 4.0) * 4.0 * len;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let part = bowed(0.015);
+        let far = round(&part, Point3::new(40.0, 30.0, 10.0), proofs);
+        warned(proofs, &far, &part, takes(20.0), "far");
+        for off in [0.0005, 0.005, 0.015] {
+            let part = bowed(off);
+            let top = Point3::new(20.0, 0.0, 20.0);
+            let loose = part.edges().find(|e| near(e, top) < 1e-9).map(Edge::id);
+            let beside = round(&part, Point3::new(0.0, 15.0, 20.0), proofs);
+            holds(&beside, takes(30.0), "beside");
+            let found = edit(proofs, &beside, &part);
+            let [Finding::LooseEdge { edge, .. } | Finding::WideEdge { edge, .. }] = found.list[..]
+            else {
+                panic!("{off}: {:?}", found.list)
             };
-            let made = run(proofs, |cx| {
-                blend_with(&part, &[ask], &BlendOptions::default(), cx)
-            })
-            .unwrap();
-            let want = WHOLE - (1.0 - PI / 4.0) * 4.0 * len;
-            warned(proofs, &made.done.body, &part, want, what);
+            assert_eq!(Some(edge), loose, "{off}");
+            assert!(found.carried.is_empty(), "{off}: {:?}", found.carried);
         }
     }
 }
