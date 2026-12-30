@@ -24,8 +24,9 @@
 //! ([`Meet::off`]). An edit changes the two corners of its edge, and those of the face that goes with it or of the edge
 //! beside it that is taken whole. Edges with none of those come out the same whichever goes first: a corner beside
 //! them that is changed about then stands where it stood. One with such a corner does not, and where the
-//! bounds of the two overlap the order is not told. The three edges of a face of three corners close as one, where its plane and the three
-//! round it have a point in common, and so do two edges of a face of four whose other two run level.
+//! bounds of the two overlap the order is not told. The three edges of a face of three corners close as one, where
+//! its plane and the three round it have a point in common. So do two edges of a face of four whose other two run
+//! level: that is asked at both, over the length there is.
 //!
 //! **It ends.** An edge closes where four planes have a point in common, which planes that keep their directions have
 //! once at most. So no four are gone through twice, and where rounding asks for it nothing is told.
@@ -307,7 +308,7 @@ impl Net<'_> {
                 left.insert(pair);
                 continue;
             };
-            let gone = self.shuts(&it, &edges, budget, stop)?;
+            let gone = self.shuts(&it, when.at, &edges, budget, stop)?;
             let fits = self.fits(&it, &edges);
             // What closes about then at a corner that changes: with the face, before, or in no order that is told.
             read(budget, closes.len(), stop)?;
@@ -354,7 +355,7 @@ impl Net<'_> {
                 Some(gone) => self.shut(&it, &gone),
                 None => match fits {
                     Some(fits) => fits && self.turn(&it),
-                    None => self.sweeps(&it, &edges),
+                    None => self.sweeps(&it, when.at, &edges),
                 },
             };
             if went {
@@ -610,7 +611,7 @@ impl Net<'_> {
     /// Gives the raw offset the edge that comes in place of `it` where that runs level with one of its sides, as with
     /// a wall: then it does not end there. One of the two faces has gone past the whole edge of the other with that
     /// side, up to the face that ends it, and stands in its place. Whether it did.
-    fn sweeps(&mut self, it: &Closing, edges: &Edges) -> bool {
+    fn sweeps(&mut self, it: &Closing, part: f64, edges: &Edges) -> bool {
         let Some(round) = self.round(it, edges) else {
             return false;
         };
@@ -652,6 +653,11 @@ impl Net<'_> {
                 let Some(e) = ending else {
                     return false;
                 };
+                // The new edge runs from the one to the other.
+                let run = self.meet([x, c, d]).zip(self.meet([c, d, e]));
+                if !run.is_some_and(|(a, b)| self.level(y, a, b, part)) {
+                    return false;
+                }
                 let (Some(a), Some(b), Some(f)) = (
                     self.corner([x, c, d]),
                     self.corner([c, d, e]),
@@ -698,10 +704,11 @@ impl Net<'_> {
     }
 
     /// The face that closes with `it`: one of three corners, all in one place then, or one of four whose edge across
-    /// is as long as this one all the way, as the two between them run level.
+    /// closes with this one ([`Self::closes_with`]) as the two between them run level.
     fn shuts(
         &self,
         it: &Closing,
+        part: f64,
         edges: &Edges,
         budget: &mut Budget,
         stop: &Stop,
@@ -713,7 +720,8 @@ impl Net<'_> {
             };
             let across = if p.to == q.to {
                 Some(over)
-            } else if self.meet([gone, c, d]).is_none() {
+            } else if self.meet([gone, c, d]).is_none() && self.closes_with(it, (p.to, q.to), part)
+            {
                 self.across(gone, (p.to, q.to), edges)
             } else {
                 None
@@ -744,6 +752,33 @@ impl Net<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether two corners stay equally far from the plane `on`, but for the resolution, from the part `part` of the
+    /// move to its end. That three planes meet in no corner that can be worked out does not say so: they may meet
+    /// far off, and the edge of two still run away from the third along a long face.
+    fn level(&self, on: Key, a: Way, b: Way, part: f64) -> bool {
+        let n = get(&self.planes.planes, on, Pl { n: ZERO, c: 0.0 }).n;
+        let off = a.off + b.off;
+        [part, 1.0]
+            .iter()
+            .all(|&t| (b.at(t) - a.at(t)).dot(n).abs() + off <= self.tol)
+    }
+
+    /// Whether the edge from the corner `p` to `q` closes with `it` at the part `part` of the move: it is no longer than
+    /// the resolution then, and has not grown the way `it` ran by the end.
+    fn closes_with(&self, it: &Closing, (p, q): Pair, part: f64) -> bool {
+        let ends = self.way(it.pair.0).zip(self.way(it.pair.1));
+        let (Some((u, v)), Some((p, q))) = (ends, self.way(p).zip(self.way(q))) else {
+            return false;
+        };
+        let off = p.off + q.off;
+        // At the end `it` runs against the way it ran.
+        let Some(back) = (v.to - u.to).normalized() else {
+            return false;
+        };
+        (q.at(part) - p.at(part)).length() + off <= self.tol
+            && (q.to - p.to).dot(back.as_vec()) + self.tol >= off
     }
 
     /// Takes out the face that closes with `it`; whether it did.
@@ -780,7 +815,7 @@ impl Net<'_> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 
@@ -844,5 +879,76 @@ mod tests {
         assert!(it.may_precede(half) && half.may_precede(it));
         let late = When { at: 0.9, off: 1e-9 };
         assert!(it.may_precede(late) && !late.may_precede(it));
+    }
+
+    /// A block 0 to 10 by 0 to 1,000,000 along z, under y = 1 + x + `slope` z, its wall x = 0 moved to -1.0002: the roof
+    /// comes down to the floor there at z = 0, just before the end. What is left of the wall, by its corners, and
+    /// whether the floor and the roof run level with it.
+    fn long_wall(slope: f64) -> (Option<usize>, bool) {
+        let roof = Vec3::new(-1.0, 1.0, -slope);
+        let long = roof.length();
+        // The wall, the end, the floor, the roof, the two sides: the way each looks, where it was and is.
+        let faces = [
+            (-Vec3::X, 0.0, 1.0002),
+            (Vec3::X, 10.0, 10.0),
+            (-Vec3::Y, 0.0, 0.0),
+            (roof / long, 1.0 / long, 1.0 / long),
+            (-Vec3::Z, 0.0, 0.0),
+            (Vec3::Z, 1e6, 1e6),
+        ];
+        let mut planes = Builder {
+            planes: Vec::new(),
+            points: Vec::new(),
+            corners: BTreeMap::new(),
+            tol: 1e-5,
+            joined: BTreeMap::new(),
+        };
+        let on = faces.map(|(n, _, c)| planes.plane(Pl { n, c }));
+        let from = faces.map(|(n, c, _)| super::super::canonical(Pl { n, c }).1);
+        let [w, e, s, r, b, t] = [0, 1, 2, 3, 4, 5];
+        let loops = [
+            [[w, s, b], [w, s, t], [w, r, t], [w, r, b]],
+            [[e, s, b], [e, r, b], [e, r, t], [e, s, t]],
+            [[w, s, b], [e, s, b], [e, s, t], [w, s, t]],
+            [[w, r, b], [w, r, t], [e, r, t], [e, r, b]],
+            [[w, s, b], [w, r, b], [e, r, b], [e, s, b]],
+            [[w, s, t], [e, s, t], [e, r, t], [w, r, t]],
+        ];
+        let mut polys = loops.map(|l| Poly {
+            pts: l
+                .map(|k| planes.corner(on[k[0]], on[k[1]], on[k[2]]).unwrap())
+                .to_vec(),
+            src: super::super::Src::Face(scx_brep::FaceId::from_raw(0)),
+            of: scx_brep::RegionId::OUTSIDE,
+        });
+        let out = faces.map(|f| Some(f.0));
+        let corners = planes.corners.iter();
+        let corners = corners.filter_map(|(k, p)| p.map(|p| (p, *k))).collect();
+        let wrong = BTreeSet::from([key(polys[0].pts[0], polys[0].pts[3])]);
+        let net = Net {
+            polys: &mut polys,
+            on: &on,
+            out: &out,
+            planes: &mut planes,
+            from: &from,
+            wrong: &wrong,
+            corners,
+            tol: 1e-5,
+        };
+        let end = |z: usize| net.meet([on[s], on[r], on[z]]).unwrap();
+        let level = net.level(on[w], end(b), end(t), 1.0 / 1.0002);
+        let done = net.follow(&mut Budget::unlimited(), &Stop::new());
+        (done.unwrap().map(|_| polys[0].pts.len()), level)
+    }
+
+    /// With a slope of 5e-10 the wall is still .0003 wide at the far end as the move ends, though its plane, the floor and
+    /// the roof meet in no corner that can be worked out. The refusal stays.
+    #[test]
+    fn a_wall_that_is_wide_at_its_far_end_is_not_taken_out() {
+        assert_eq!(long_wall(0.0), (Some(0), true));
+        assert_eq!(long_wall(5e-10), (None, false));
+        assert!(!long_wall(-5e-10).1);
+        // The floor and the roof meet on the wall at z = 100,000: three corners are left.
+        assert_eq!(long_wall(2e-9), (Some(3), false));
     }
 }
