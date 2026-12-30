@@ -43,9 +43,9 @@
 //!    proved ([`Surface::grown_over`], the pin's `adjust_step_uv_domain` to the union), and
 //!    the faces on it as it was take the grown one with their pcurves as they are; where the
 //!    growth over them all folds, the members that needed it are left
-//!    ([`NotOneSurface::Folds`]). The members left, and those behind them, are grouped again among themselves, over
-//!    the same pairs, until none is left; a pair of which one was left and the other not is
-//!    reported.
+//!    ([`NotOneSurface::Folds`]). The members left, and those behind them, are grouped again
+//!    among themselves, over the same pairs, until none is left; a pair of which one has the
+//!    group's surface and the other not is reported.
 //! 4. **Merge.** The draft merges every pair of `==` faces whose edges are not protected;
 //!    an edge with a fin on a face that was not asked for is protected, so such a face is
 //!    never touched.
@@ -558,7 +558,7 @@ struct Round {
 
 impl Round {
     /// The faces `take` takes, from `start` on: each is asked for once, beside one that is
-    /// taken. So no face is taken away from between two that are not.
+    /// taken. So each face taken has a way to `start` over faces that are taken.
     fn spread(
         near: &BTreeMap<FaceId, Vec<FaceId>>,
         start: FaceId,
