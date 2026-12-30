@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4).
 
-**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1787 (1787 with a doc comment)
+**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1789 (1789 with a doc comment)
 
 ### Entry-point functions
 
@@ -1545,6 +1545,8 @@
 | `Path::joints` | `fn joints(&self) -> impl Iterator<Item = (&Piece, f64, Option<&Corner>)> + '_` | [frames.rs](../../crates/scx-surface/src/frames.rs) | Each piece with the fraction of the path's length at which it starts and the corner before it (none for the first): what a sweep builds its walls from. |
 | `scx_surface::frames::Piece` | `enum Piece` | [frames.rs](../../crates/scx-surface/src/frames.rs) | One piece of a path. |
 | `Piece::length` | `fn length(&self) -> f64` | [frames.rs](../../crates/scx-surface/src/frames.rs) | The piece's arc length (mm). |
+| `Piece::start` | `const fn start(&self) -> Point3` | [frames.rs](../../crates/scx-surface/src/frames.rs) | Where the piece starts, as it is stated. |
+| `Piece::end` | `fn end(&self) -> Point3` | [frames.rs](../../crates/scx-surface/src/frames.rs) | Where the piece ends: a line's end as it is stated, a curved piece's start turned about its centre and risen along its axis. |
 | `Piece::tangents` | `fn tangents(&self) -> Option<(UnitVec3, UnitVec3)>` | [frames.rs](../../crates/scx-surface/src/frames.rs) | The unit tangents at the piece's start and end; `None` for a piece with no length or radius. |
 | `scx_surface::frames::PieceFault` | `enum PieceFault` | [frames.rs](../../crates/scx-surface/src/frames.rs) | What is wrong with one piece. |
 | `scx_surface::frames::Rotation` | `struct Rotation` | [frames.rs](../../crates/scx-surface/src/frames.rs) | A rotation, by its columns (the images of the axes). |
