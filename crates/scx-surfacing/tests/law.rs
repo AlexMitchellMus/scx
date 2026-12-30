@@ -1047,6 +1047,11 @@ fn an_extension_ends_at_the_first_sheet_edge_across_it() {
         &with_far(&narrow(20.0, -5.0, 25.0)),
         1100.0,
     );
+    // Not joined to the wall, a sheet in the plane that ends exactly in it: its edge and the
+    // wall's section are one line. The whole width ends the extension, a part of it doesn't.
+    ends("ends in the wall", &with_far(&floor(45.0, 55.0)), 900.0);
+    let part = flat(Point3::ORIGIN, z, x, &rect(45.0, 55.0, -5.0, 10.0));
+    ends("part ends in the wall", &with_far(&part), 1100.0);
     let side = flat(
         p(0.0, 20.0, 0.0),
         y,
