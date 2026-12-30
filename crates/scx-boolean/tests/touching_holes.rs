@@ -13,6 +13,7 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath::{cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -277,5 +278,70 @@ fn two_holes_touch_beside_the_second_ones_seam() {
             (now - want).abs() <= 1e-8 * was,
             "{name}: {now}, not {want}"
         );
+    }
+}
+
+/// The second hole of a pair on every part of its budget: what the whole cut takes is enough, and any
+/// grant short of it ends the cut as out of budget, never as a body with its corner elsewhere.
+#[test]
+fn a_cut_short_of_budget_is_no_body() {
+    let hole = Pair {
+        wall: Wall::Cylinder,
+        at: upright(),
+        beside: false,
+        seam: 130.1,
+    };
+    let whole = Wall::Cylinder.body(&upright());
+    let first = less(&whole, &hole.rod(0.0), Proofs::Sample).unwrap();
+    let second = hole.rod(2.0 * R);
+    let doc = Document::default();
+    let cut = |limit: u64| {
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        boolean(&first, &second, BooleanOp::Subtract, cx)
+    };
+    let work = cut(u64::MAX).unwrap().report.work;
+    let exact = cut(work).unwrap();
+    assert!(hole.corner(&exact.body) <= 1e-9);
+    let step = usize::try_from(work / 60 + 1).unwrap();
+    for limit in (0..work).step_by(step).chain([work - 1]) {
+        let e = cut(limit).unwrap_err();
+        assert!(
+            matches!(e, scx_boolean::BooleanError::Exhausted { .. }),
+            "{limit} of {work}: {e:?}"
+        );
+    }
+}
+
+/// The place of the touch on the fitted rim is owed as a proof by the rim's pieces that end there, with
+/// what they owed before, whichever way the second hole is cut.
+#[test]
+fn the_rim_owes_the_proof_of_the_touch() {
+    let pair = Pair {
+        wall: Wall::Cylinder,
+        at: upright(),
+        beside: true,
+        seam: 40.1,
+    };
+    let whole = Wall::Cylinder.body(&upright());
+    let first = less(&whole, &pair.rod(0.0), Proofs::Sample).unwrap();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let out = less(&first, &pair.rod(2.0 * R), proofs).unwrap();
+        let (out_of, way, foot) = pair.place();
+        let on = |p: Point3| {
+            let w = p - (foot + way * R);
+            (w - out_of * w.dot(out_of)).length() < 1e-6
+        };
+        let owing = out.edges().filter(|e| {
+            let owes = |r: &scx_num::cert::Recorded| {
+                let mut debts = r.basis.debts().sampled();
+                debts.any(|d| d == Owed::NurbsEdgeFoot)
+            };
+            [e.start(), e.end()].iter().any(|v| on(v.point())) && e.accuracy().is_some_and(owes)
+        });
+        assert_eq!(owing.count(), 2, "{proofs:?}");
     }
 }

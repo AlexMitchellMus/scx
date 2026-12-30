@@ -11,20 +11,23 @@
 //!
 //! The three surfaces meet in one place, where the walls' line crosses the edge's other wall. That place is
 //! the touch, and the edge's is its foot there.
+//!
+//! Walls with no such line in closed form are left as they are read: of two holes, a cylinder beside one
+//! stored as a net is such a pair.
 
 use scx_brep::{Edge, Face};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection, IntersectionCurve, Rims};
-use scx_surface::Closed;
+use scx_surface::{Closed, Surface};
 
-use crate::contact::{Touched, pair_accuracy};
-use crate::error::BooleanError;
-use crate::geom::{EdgeFoot, Operands, Side, edge_foot, recorded, surface_foot};
+use crate::contact::{Parts, Touched, pair_accuracy};
+use crate::error::{BooleanDefect, BooleanError};
+use crate::geom::{EdgeFoot, Operands, Side, edge_foot_by_span, pay, recorded, surface_foot};
 use crate::returning::proved;
 
 /// The most steps the line's crossing with the other wall is solved in: from a start beside it each
@@ -33,6 +36,11 @@ const STEPS: usize = 8;
 
 /// The share of the reach a step is the last one within: the error it leaves is of its square.
 const NEAR: f64 = 1e-4;
+
+/// The least cosine between the normals of two walls beside a line they touch along. Beside it they
+/// turn by some `sqrt(2 e k)`, so walls 60 degrees apart there touch along no line this near unless the
+/// hole is of the reach's own size.
+const LEVEL: f64 = 0.5;
 
 /// A touch placed by the three surfaces: the place, and its foot on the edge.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,11 +58,15 @@ pub(crate) struct Placed {
 /// curve in closed form, and where that place is none of this touch's: off the edge, or with a place
 /// between the two farther than `reach` from `other`. The touch then stays where it was found.
 ///
+/// Placed here or left, under either proof mode, the touch is a contact on a curved NURBS edge and the pieces
+/// of that edge owe [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot): a touch left where it was
+/// found is a debt on the body, never a silent answer.
+///
 /// # Errors
 ///
-/// [`pair_accuracy`]'s and the feet's.
-// perf: per tangent hit of a fitted edge, the closed form of `other` with each of the edge's two walls,
-// and a few feet where one of them touches it.
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`]; [`pair_accuracy`]'s and the feet's.
+// perf: per tangent hit of a fitted edge up to four feet; the closed form of `other` with each of the edge's
+// two walls that is level with it there, and a few feet more where they touch.
 pub(crate) fn placed(
     (ops, side, touched): (Operands<'_>, Side, &Touched),
     ed: Edge<'_>,
@@ -84,7 +96,7 @@ pub(crate) fn placed(
         let Some(at) = crossing((&line, from), (third, side), reach, budget, stop)? else {
             continue;
         };
-        let Some(foot) = edge_foot(ed, side, at, reach, budget, stop)? else {
+        let Some(foot) = edge_foot_by_span(ed, side, at, reach, budget, stop)? else {
             continue;
         };
         // One touch: the edge stays by the wall from the one place to the other.
@@ -125,7 +137,11 @@ fn touch_of(
     let (Some(ae), Some(be)) = (a.uv_box(), b.uv_box()) else {
         return Ok(None);
     };
-    budget.charge(1)?;
+    if !level([(own, side), (other, side.other())], from, budget, stop)? {
+        return Ok(None);
+    }
+    pay(price([a.surface(), b.surface()]), budget, stop)?;
+    pay(records([mine, theirs]), budget, stop)?;
     let [pa, pb] = pair_accuracy(ops, faces, budget, stop)?;
     let met = ops.closed_form(
         [a.surface(), b.surface()],
@@ -142,7 +158,7 @@ fn touch_of(
         if contact != analytic::Contact::Tangent {
             continue;
         }
-        let Some(s) = nearest(&curve, from, budget, stop) else {
+        let Some(s) = nearest(&curve, from, budget, stop)? else {
             continue;
         };
         let d = curve.point(s).distance(from);
@@ -153,9 +169,60 @@ fn touch_of(
     Ok(best.map(|(_, c)| c))
 }
 
-/// The parameter of the foot of `p` on the whole of `c`.
-fn nearest(c: &Curve, p: Point3, budget: &mut Budget, stop: &Stop) -> Option<f64> {
-    Some(c.invert_within(p, None, budget, stop).ok()?.foot().at)
+/// Whether two walls stand level at `p`, nearly enough to touch beside it ([`LEVEL`]). Where one has no
+/// normal the walls themselves are asked.
+fn level(
+    walls: [(Face<'_>, Side); 2],
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let mut normals = [None; 2];
+    for (n, (face, side)) in normals.iter_mut().zip(walls) {
+        stop.check()?;
+        let (uv, ..) = surface_foot(face, side, p, budget, stop)?;
+        *n = face.surface().normal(uv, [Approach::Above; 2]);
+    }
+    let [Some(m), Some(n)] = normals else {
+        return Ok(true);
+    };
+    Ok(m.as_vec().dot(n.as_vec()).abs() >= LEVEL)
+}
+
+/// What the closed form of two walls is paid: a unit, one a pole of a wall stored as a net, and for two
+/// nets one a pair of poles, as their profiles are crossed piece by piece.
+fn price(walls: [&Surface; 2]) -> u64 {
+    let [a, b] = walls.map(|s| s.net().map_or(0, |n| n.points().points().len() as u64));
+    (1 + a).saturating_mul(1 + b)
+}
+
+/// What [`pair_accuracy`] reads of two faces: each wide vertex of one beside each wide edge of the
+/// other, 64 a unit.
+fn records([a, b]: [&Parts; 2]) -> u64 {
+    let read = |x: &Parts, y: &Parts| {
+        x.wide_edges.len() as u64 + x.wide.len() as u64 * (1 + y.wide_edges.len() as u64)
+    };
+    (read(a, b) + read(b, a)) / 64
+}
+
+/// The parameter of the foot of `p` on the whole of `c`; `None` where the curve gives none.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`] and [`BooleanError::Cancelled`].
+fn nearest(
+    c: &Curve,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BooleanError> {
+    pay(1, budget, stop)?;
+    match c.invert_within(p, None, budget, stop) {
+        Ok(inv) => Ok(Some(inv.foot().at)),
+        Err(CurveError::Exhausted(x)) => Err(BooleanError::of_budget(x)),
+        Err(CurveError::Stopped) => Err(BooleanError::Cancelled),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Where `line` crosses the wall of `third`, beside `from`.
@@ -166,10 +233,20 @@ fn crossing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Point3>, BooleanError> {
-    let Some(mut s) = nearest(line, from, budget, stop) else {
+    let Some(mut s) = nearest(line, from, budget, stop)? else {
         return Ok(None);
     };
+    // The one wall here no earlier step need have read: paid for alike, read before or not.
+    (third.read_region_within(budget, stop)).map_err(|e| match e {
+        CurveError::Exhausted(x) => BooleanError::of_budget(x),
+        CurveError::Stopped => BooleanError::Cancelled,
+        _ => BooleanError::Defect(BooleanDefect::NoUvBox {
+            operand: side.operand(),
+            face: third.id(),
+        }),
+    })?;
     for _ in 0..STEPS {
+        pay(1, budget, stop)?;
         let j = line.jet::<1>(s, Approach::Above);
         let (uv, foot, off) = surface_foot(third, side, j.point, budget, stop)?;
         let Some(n) = third.surface().normal(uv, [Approach::Above; 2]) else {
@@ -187,3 +264,7 @@ fn crossing(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+#[path = "fitted_touch_tests.rs"]
+mod tests;
