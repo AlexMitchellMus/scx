@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use scx_bodyq::{PointClass, classify_point_under, closest_to_point, face_contains, tight_box};
 use scx_boolean::{BooleanOp, NoItems, Tool, boolean, split};
 use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, settle};
-use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, RegionId, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, Origin, RegionId, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_make::{Span, Turn};
 use scx_num::budget::{Budget, Stop};
@@ -421,6 +421,16 @@ impl Meter {
         cx.scratch.note_charged(work);
         self.budget.charge(work)?;
         Ok(())
+    }
+
+    /// [`Self::charge`] for work about to be done, the stop looked at first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::charge`], and a stop.
+    fn pay(&mut self, work: u64, cx: &mut Cx<'_>) -> Result<(), InsertError> {
+        cx.stop.check()?;
+        self.charge(work, cx)
     }
 
     /// `f` run on what is left, charged once: the scratch's charges inside, and the rest of
@@ -2100,46 +2110,85 @@ fn splits_merged(
     Ok(draft.finish(cx.doc).ok())
 }
 
-/// `body` with the faces either side of each edge on one of the planes `caps` (a point and the
-/// normal) merged where they lie on one surface, and the curves parted at such a plane joined.
-/// `None` where nothing merges or the draft does not finish.
+/// `body` with the ends of the fills within their openings taken out again: for each of `caps`, planes (a
+/// point and the normal) and the column the fill was of, the faces either side of each edge that lies on such
+/// a plane and on or in that column merged where they lie on one surface, and the curves parted there
+/// joined. Only what is not the part's own by `changes`, all that was done to the part so far: a line drawn on
+/// it stays, level with a fill's end or on it (row `PF12375`). `None` where nothing merges or the draft does
+/// not finish.
+///
+/// # Errors
+///
+/// A spent balance or a stop, looked at before each merge and each join.
+// perf: PF12375: a point of each new edge and vertex on such a plane is classified against the column; a
+// merge or a join passes over the tables, which is paid before it is made
 fn caps_merged(
     body: &Brep,
-    caps: &[(Point3, Vec3)],
+    caps: &[(&[(Point3, Vec3)], &Brep)],
+    changes: &Changes,
     near: f64,
-    cx: &Cx<'_>,
-) -> Option<(Brep, Changes)> {
-    let on = |p: Point3| caps.iter().any(|(o, n)| (p - *o).dot(*n).abs() <= near);
-    let along: Vec<EdgeId> = body
-        .edges()
-        .filter(|e| {
-            e.ends()
-                .into_iter()
-                .all(|v| body.vertex(v).is_some_and(|v| on(v.point())))
-                && edge_middle(body, e.id()).is_some_and(on)
-        })
-        .map(scx_brep::Edge::id)
-        .collect();
-    let at: Vec<VertexId> = body
-        .vertices()
-        .filter(|v| on(v.point()))
-        .map(scx_brep::Vertex::id)
-        .collect();
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Step<(Brep, Changes)> {
+    let pass = (body.face_slots() + body.edge_slots() + body.vertex_slots()) as u64;
+    let created = &changes.edges.created;
+    let new_edge = |e: EdgeId| {
+        (created.binary_search_by(|(x, _)| x.cmp(&e)).ok())
+            .and_then(|k| created.get(k))
+            .is_some_and(|(_, os)| !os.iter().any(|o| matches!(o, Origin::Edge(_))))
+    };
+    let made = &changes.vertices.created;
+    let new_vertex = |v: VertexId| {
+        (made.binary_search_by(|(x, _)| x.cmp(&v)).ok())
+            .and_then(|k| made.get(k))
+            .is_some_and(|(_, os)| !os.iter().any(|o| matches!(o, Origin::Vertex(_))))
+    };
+    let (mut along, mut at) = (Vec::new(), Vec::new());
+    for (planes, column) in caps {
+        m.pay(pass, cx)?;
+        let on = |p: Point3| {
+            let level = |(o, n): &(Point3, Vec3)| (p - *o).dot(*n).abs() <= near;
+            planes.iter().any(level)
+        };
+        for e in body.edges().filter(|e| new_edge(e.id())) {
+            if along.contains(&e.id()) || !(on(e.start().point()) && on(e.end().point())) {
+                continue;
+            }
+            let Some(mid) = edge_middle(body, e.id()).filter(|p| on(*p)) else {
+                continue;
+            };
+            if m.class(column, mid, cx)?.is_some_and(|c| c != OUTSIDE) {
+                along.push(e.id());
+            }
+        }
+        for v in body.vertices().filter(|v| new_vertex(v.id())) {
+            if !at.contains(&v.id())
+                && on(v.point())
+                && m.class(column, v.point(), cx)?
+                    .is_some_and(|c| c != OUTSIDE)
+            {
+                at.push(v.id());
+            }
+        }
+    }
     let mut draft = body.edit();
     let none = std::collections::BTreeSet::new();
     let mut any = false;
     for e in along {
+        m.pay(pass, cx)?;
         any |= draft.merge_faces_across(e, &none, cx.doc).is_ok();
     }
     if !any {
-        return None;
+        return Ok(None);
     }
     for v in at {
+        m.pay(2 * pass, cx)?;
         // a vertex the merge took away, or one that joins anything else, stays as it is
         let _joined = draft.join_edges_at(v, &none, cx.doc).is_ok()
             || draft.join_curves_at(v, cx.doc).is_ok();
     }
-    draft.finish(cx.doc).ok()
+    m.pay(pass, cx)?;
+    Ok(draft.finish(cx.doc).ok())
 }
 
 /// `body` with the faces `made` merged across each edge between two of them where they lie
@@ -3427,12 +3476,19 @@ fn built(
     }
     // (row PF7443) the wall either side of a column's end within the opening, one face again, and
     // its seam and rims whole
-    let caps: Vec<(Point3, Vec3)> = plans.iter().flat_map(|p| p.caps.clone()).collect();
-    if !caps.is_empty()
-        && let Some((merged, merge_changes)) = caps_merged(&out, &caps, near, cx)
-    {
-        cuts = Some(then(cuts, merge_changes, &merged));
-        out = merged;
+    let caps: Vec<(&[(Point3, Vec3)], &Brep)> = (plans.iter().zip(&columns))
+        .filter(|(p, _)| !p.caps.is_empty())
+        .map(|(p, column)| (&p.caps[..], column))
+        .collect();
+    if !caps.is_empty() {
+        let so_far = match &cuts {
+            Some(c) => changes.clone().then(c.clone(), &out, |o| o),
+            None => changes.clone(),
+        };
+        if let Some((merged, merge_changes)) = caps_merged(&out, &caps, &so_far, near, m, cx)? {
+            cuts = Some(then(cuts, merge_changes, &merged));
+            out = merged;
+        }
     }
     // (the pin's T-7369, #34594) where an opening's rim touches the chain, its wall and the
     // round both run tangent to the round's other face there and the curve they meet in turns
