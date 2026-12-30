@@ -13,7 +13,10 @@
 //! along it, asked one constant size, ends alone on one plane the part's pocket goes on past, and an edge of
 //! that face where it goes on, not one at the vertex, crosses the section strictly between its feet; or a
 //! foot passes the end of the end face along its side and the side goes on: there the other piece was
-//! blended first and wider, and the ordinary end has no face to stop that foot on. A convex edge's end is
+//! blended first and wider, and the ordinary end has no face to stop that foot on. The face past that edge
+//! then runs along the pick, as the other piece's blend does, or lies on the plane ([`runs_along`]). One that stands across it is
+//! the end wall going on past a bend, on which the blend ends too, and not on the plane carried on: such an
+//! end is the ordinary blend's (row `PF12871`). A convex edge's end is
 //! the ordinary blend's, which runs past such a face by the end's plane.
 //!
 //! **How it is built** ([`super::beside_openings`]): a block standing on the plane is joined to the part,
@@ -431,14 +434,32 @@ fn end(
             Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
             Err(_) => return Ok(Read::Unread),
         };
-        crossed |= hits.iter().any(|h| match h {
-            CurveSurfaceHit::Point { point, .. } => cut.between_feet(*point, fine),
-            CurveSurfaceHit::Overlap { .. } => false,
+        let within = hits.iter().find_map(|h| match h {
+            CurveSurfaceHit::Point { point, .. } => {
+                cut.between_feet(*point, fine).then_some(*point)
+            }
+            CurveSurfaceHit::Overlap { .. } => None,
         });
+        let Some(within) = within else {
+            continue;
+        };
+        for u in x.fins().filter(|u| !walls.contains(&u.face)) {
+            if !runs_along(
+                body,
+                u.face,
+                (within, onward, normal),
+                (reach, fine),
+                budget,
+                cx,
+            )? {
+                return Ok(Read::Unread);
+            }
+        }
+        crossed = true;
     }
     if !crossed {
         let at = (v, faces, walls);
-        crossed = passes(body, at, &cut, across, (normal, fine), budget, cx)?;
+        crossed = passes(body, at, &cut, across, (normal, reach, fine), budget, cx)?;
     }
     if !crossed {
         return Ok(Read::Unread);
@@ -471,15 +492,33 @@ fn end(
     })))
 }
 
+/// Whether the face `f` leaves the plane carried on as the blend's end, at `at`: over the section's `reach`
+/// it keeps to the picked edge's direction `onward` to within `fine`, as the blend of the other piece of a
+/// stepped corner does, or to that plane, of `normal`, as another piece of the step does. A wall that
+/// goes on past a bend does neither. One not read does not.
+fn runs_along(
+    body: &Brep,
+    f: FaceId,
+    (at, onward, normal): (Point3, Vec3, Vec3),
+    (reach, fine): (f64, f64),
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    pay(1, budget, cx)?;
+    let out = outward(body, f, at, budget, cx)?;
+    Ok(out.is_some_and(|n| n.dot(onward).abs().min(n.cross(normal).length()) * reach <= fine))
+}
+
 /// Whether a foot of the section on the end face's plane lies past the end of the end face's own straight
 /// edge along that side, and on the side still: it goes on past the plane there, where the piece of the
-/// corner over the step was blended wider than this one is.
+/// corner over the step was blended wider than this one is. Every face past that end runs along the pick
+/// or lies on the plane ([`runs_along`]).
 fn passes(
     body: &Brep,
     (v, faces, walls): (VertexId, [FaceId; 2], &[FaceId]),
     cut: &Cut,
     across: f64,
-    (normal, fine): (Vec3, f64),
+    (normal, reach, fine): (Vec3, f64, f64),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
@@ -509,7 +548,18 @@ fn passes(
                 continue;
             }
             match scx_bodyq::face_contains_paid(body, side, on, budget, cx.stop) {
-                Ok(true) => return Ok(true),
+                Ok(true) => {
+                    let on = (far.point(), cut.onward, normal);
+                    for f in far.edges().flat_map(Edge::fins).map(|u| u.face) {
+                        if f != side
+                            && !end_faces.contains(&f)
+                            && !runs_along(body, f, on, (reach, fine), budget, cx)?
+                        {
+                            return Ok(false);
+                        }
+                    }
+                    return Ok(true);
+                }
                 Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
                 Ok(false) | Err(_) => {}
             }

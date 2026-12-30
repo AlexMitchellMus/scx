@@ -179729,3 +179729,10 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Its work.** Each use of an edge or a face, each edge at a corner and each pole of the pick or a side stored as a spline is paid for before it is read, and the stop asked; both go on to the caller.
 - sampled: none. retries: none. slow-downs: at an end on a square wall, the wall's edges read once more. splits: none.
 - Tests: `run_on_past_a_step.rs`, `end_rule_run_on.rs`, `insert/ends_widening.rs` (a side of 32,769 poles).
+
+## PF12871 as built (12-30): a blend between end walls that bend is not stopped on a wall's plane carried on
+
+- **What was wrong** (0.6.0, since PF12383). An edge of the end face that crosses the blend's section, or a foot past the end face's own edge, was read as a step an earlier blend had cut back, whatever lay past that edge. A pocket's end wall that bends below the blend's top has such an edge, and past it the wall goes on. The blend was stopped on the plane of the wall's lower part and stood off the upper part, or ran into it, and the body passed its check.
+- **The rule** (scx-blend `past_opening/lone_piece/level.rs`, `runs_along`). The end is a step's only where every face past the edge runs along the pick there: over the section's reach it leaves the pick's direction by no more than the resolution. The blend of a stepped corner's other piece does. A further piece of the step, in the end's own plane, counts as the end. Any other end goes to the ordinary blend, as before PF12383, and its end face is looked at after it is made.
+- **Given up:** a face past the end that leans by more than that, such as a round of varying radius on the other piece of a stepped corner or a drawn bevel at a slight angle, is no longer stopped beside; it goes the ordinary way, which refuses most of them by name, as on 0.5.0.
+- Tests: `end_wall_bends.rs`.

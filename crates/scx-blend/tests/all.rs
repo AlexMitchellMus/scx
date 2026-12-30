@@ -200,6 +200,7 @@ mod end_rule_run_on;
 mod end_seam;
 mod end_section;
 mod end_short_of_face;
+mod end_wall_bends;
 mod ends_as_before;
 mod ends_meet;
 mod ends_whole_request;
