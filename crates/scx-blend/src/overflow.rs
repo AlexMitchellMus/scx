@@ -41,7 +41,7 @@
 //! whose offset by the ball is not proved unfolded over the whole face (a convex ball larger
 //! than the cylinder it would roll inside) is not rolled onto, and the ball off its strip is
 //! refused as [`RollWhy::Folds`] (the pin refuses the size as without the roll-over). One larger
-//! than any that touches both faces is refused as [`RollWhy::Outgrown`], with that size.
+//! than any that touches both faces is refused as [`RollWhy::Outgrown`], with an upper bound of the radius.
 //!
 //! **Checks.** Every refusal is decided before the draft is written, by name
 //! ([`RollWhy`]): each region the roll changes (on the kept face, the face across and each
@@ -471,7 +471,8 @@ pub enum RollWhy {
         vertex: VertexId,
     },
     /// Whether a rail of a round ends on the end face at the vertex is not read: the nearest point
-    /// of an edge there is not found, and no other edge holds the rail's end.
+    /// of an edge there is not found, no other edge holds the rail's end, and nothing else shows where
+    /// the rail goes. An edge not read is by itself no ground to run the round on.
     EndUnread {
         /// The vertex.
         vertex: VertexId,
@@ -498,13 +499,13 @@ pub enum RollWhy {
         face: FaceId,
     },
     /// The ball, off its face past a smooth edge, is larger than any that touches both `face`
-    /// beyond and the flat face its other side stays on. `most` is the radius of the largest that
-    /// does, in mm: half the depth between the two where they are level with each other. It bounds
-    /// the size and is not shown to build. A refusal of the asked size, not a step to come.
+    /// beyond and the flat face its other side stays on. `most` is an upper bound for this pair, in
+    /// mm: half the depth between the two where they are level with each other. That a ball of that
+    /// size touches both, or builds, is not shown. A refusal of the asked size, not a step to come.
     Outgrown {
         /// The face beyond.
         face: FaceId,
-        /// The largest radius, in mm.
+        /// The upper bound of the radius, in mm.
         most: f64,
     },
     /// Taking the blend's region away leaves more separate solids than the body had: what
@@ -633,6 +634,17 @@ impl RollWhy {
     }
 }
 
+/// `x` with six decimals, rounded up, so that what is read is an upper bound where `x` is one. A number
+/// that is six decimals to its own rounding (`1e-12` of it) is written as those.
+fn rounded_up(x: f64) -> String {
+    let near = format!("{x:.6}");
+    if near.parse::<f64>().is_ok_and(|n| n < x * (1.0 - 1e-12)) {
+        // below by less than half a step, so this is the next one
+        return format!("{:.6}", x + 1e-6);
+    }
+    near
+}
+
 impl fmt::Display for RollWhy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -756,8 +768,9 @@ impl fmt::Display for RollWhy {
             Self::Outgrown { most, .. } => write!(
                 f,
                 "the round is too large for the part: a ball that touches both of its faces there \
-                 has a radius no larger than {most:.6} mm, an upper bound and not a size that is \
-                 known to build"
+                 has a radius no larger than {} mm, an upper bound for this pair of faces and not a \
+                 size that is known to build",
+                rounded_up(*most)
             ),
             Self::Rollover { .. } => {
                 write!(

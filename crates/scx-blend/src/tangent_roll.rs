@@ -1090,7 +1090,8 @@ fn end_caps(
 /// `r <= (D + R) / 2`. That is half the depth of the round's far point, `D + R` under the flat,
 /// where its surface is level with the flat again.
 ///
-/// It is an upper bound: that a ball of that size builds is not shown.
+/// It is an upper bound for this pair of surfaces and this side of the round: cutting them to their
+/// faces only takes balls away. That a ball of that size touches both faces, or builds, is not shown.
 ///
 /// `None`, and no size is told, where the asked ball is within it, or these two faces are not shown
 /// to limit the ball so:
@@ -1256,24 +1257,15 @@ fn meets_an_edge(
             }
             Err(cause) => return Err(PlanError::Read { edge: x, cause }),
         };
-        let domain = Extent1d::new(a, z);
-        match curve.invert_within(foot, domain.as_ref(), budget, stop) {
-            Ok(inv) => {
-                let d = match domain {
-                    Some(d) => curve.foot_within(&d, foot, inv).distance,
-                    None => inv.foot().distance,
-                };
-                if d <= grow {
-                    return Ok(Lies::On);
-                }
-                if d.is_nan() {
-                    told = Lies::Unread;
-                }
-            }
-            Err(CurveError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
-            Err(CurveError::Stopped) => return Err(PlanError::Stopped),
+        let near = match Extent1d::new(a, z) {
+            Some(over) => crate::foot::near_edge(curve, over, foot, grow, budget, stop)?,
+            None => None,
+        };
+        match near {
+            Some(true) => return Ok(Lies::On),
+            Some(false) => {}
             // another edge holding the point still decides it on
-            Err(_) => told = Lies::Unread,
+            None => told = Lies::Unread,
         }
     }
     Ok(told)

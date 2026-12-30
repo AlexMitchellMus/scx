@@ -205,6 +205,7 @@ use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
 use crate::flat::{Flats, Halt, line_of};
 use crate::floor_section::CarriedOn;
+use crate::foot::near_edge;
 use crate::foot_on_foot::{Beside, Paced};
 use crate::outline::{DIR_TOL, arc_about, arc_covers};
 use crate::overflow::past_cap;
@@ -7661,14 +7662,19 @@ fn line_cap(
     for k in 0..2 {
         let (o, rd) = r.rail(k);
         let q = o + rd * (n.dot(at - o) / n.dot(rd));
-        let ends = on_end(body, r, es, q, tol, budget, stop)?;
-        if (ends == Some(true) && !across(q))
+        let ends = if across(q) {
+            Some(false)
+        } else {
+            on_end(body, r, es, q, tol, budget, stop)?
+        };
+        if ends == Some(true)
             || left(plan, r, k, o, at, d, tol)
             || (into && runs_into(body, r, k, es, at, (g, n), tol))
         {
             continue;
         }
-        // not known to end there nor to miss: neither a cliff nor a run-on may be made of it
+        // not known to end there nor to miss, and nothing else tells where it goes: an edge not read is
+        // no ground for a cliff or a run-on
         if ends.is_none() {
             return Err(RollWhy::EndUnread { vertex: v }.into());
         }
@@ -9113,43 +9119,18 @@ fn on_end(
         else {
             continue;
         };
-        match near_edge(curve, interval, q, tol, budget, stop)? {
+        #[cfg(test)]
+        if tests::is_unread(stop, *e) {
+            found = None;
+            continue;
+        }
+        match near_edge(curve, *interval, q, tol, budget, stop)? {
             Some(true) => return Ok(Some(true)),
             Some(false) => {}
             None => found = None,
         }
     }
     Ok(found)
-}
-
-/// Whether the edge along `curve` over `interval` passes within `tol` of `q`, by its own nearest
-/// point, never its chord's: every kind of curve is searched ([`Curve::invert_within`]). `None` where
-/// that point is not read.
-///
-/// # Errors
-///
-/// [`Halt`] where the budget runs out or the call is stopped.
-fn near_edge(
-    curve: &Curve,
-    interval: &Extent1d,
-    q: Point3,
-    tol: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<bool>, Halt> {
-    let foot = curve
-        .invert_within(q, Some(interval), budget, stop)
-        .and_then(|inv| curve.foot_within_metered(interval, q, inv, budget, stop));
-    match foot {
-        Ok(foot) => {
-            let off = q - foot.point;
-            let d2 = off.dot(off);
-            Ok((!d2.is_nan()).then_some(d2 <= tol * tol))
-        }
-        Err(CurveError::Exhausted(x)) => Err(Halt::Exhausted(x)),
-        Err(CurveError::Stopped) => Err(Halt::Stopped),
-        Err(_) => Ok(None),
-    }
 }
 
 /// The end face's plane (normal `n`) as the cap of the turned round `r` at `v` (module
@@ -14547,6 +14528,29 @@ mod tests {
     mod over_supports;
     mod touching_end;
 
+    /// The edges that count as not read on a stop (by its address).
+    static UNREAD: std::sync::Mutex<BTreeMap<usize, Vec<EdgeId>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+
+    pub(super) fn is_unread(stop: &Stop, e: EdgeId) -> bool {
+        let at = core::ptr::from_ref(stop).addr();
+        UNREAD
+            .lock()
+            .unwrap()
+            .get(&at)
+            .is_some_and(|es| es.contains(&e))
+    }
+
+    /// What `run` gives where `edges` are not read.
+    fn with_unread<T>(edges: &[EdgeId], run: impl FnOnce(&Stop) -> T) -> T {
+        let stop = Stop::new();
+        let at = core::ptr::from_ref(&stop).addr();
+        UNREAD.lock().unwrap().insert(at, edges.to_vec());
+        let got = run(&stop);
+        UNREAD.lock().unwrap().remove(&at);
+        got
+    }
+
     /// A slab under a ball pocket: its lower circle is in two arcs, and one once the rim's chamfer
     /// has moved the ball's seam. Each edge read is paid for first, whether the circle is the same
     /// or not.
@@ -16415,7 +16419,7 @@ mod tests {
         let near = |c: &Curve, over: &Extent1d, q: [f64; 3]| {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let q = Point3::new(q[0], q[1], q[2]);
-            near_edge(c, over, q, 1e-5, &mut budget, &stop).unwrap()
+            near_edge(c, *over, q, 1e-5, &mut budget, &stop).unwrap()
         };
         let (a, m, b) = ([0.0; 3], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]);
         for c in [spline(1, vec![a, b], None), spline(2, vec![a, m, b], None)] {
@@ -16455,7 +16459,7 @@ mod tests {
         for (x, y, found) in [(1.0, 0.5, true), (last, 0.5, true), (last, 0.9, false)] {
             let q = Point3::new(x, y, 0.0);
             let ask =
-                |budget: &mut Budget, stop: &Stop| near_edge(&long, &unit, q, 1e-5, budget, stop);
+                |budget: &mut Budget, stop: &Stop| near_edge(&long, unit, q, 1e-5, budget, stop);
             let mut all = Budget::unlimited();
             assert_eq!(ask(&mut all, &Stop::new()), Ok(Some(found)), "{x}");
             assert!(all.used() > 0, "{x}");
@@ -16509,6 +16513,226 @@ mod tests {
             let got = crate::trace::stops_after(units - 1, |stop| ask(q, &mut budget, stop));
             assert_eq!((got, budget.used()), (Err(Halt::Stopped), units - 1));
         }
+    }
+
+    /// An edge not read stays unknown through the misses after it, and an edge further on that holds the
+    /// point still decides it.
+    #[test]
+    fn an_edge_not_read_is_forgotten_only_where_another_holds_the_rails_end() {
+        let body = slab([10.0; 3]);
+        let (r, _) = round_through(&body, Point3::new(5.0, 0.0, 0.0), [Vec3::Z, Vec3::Y]);
+        let es: Vec<EdgeId> = (body.edges().map(scx_brep::Edge::id))
+            .filter(|e| *e != r.edge)
+            .take(4)
+            .collect();
+        let [a, b, c, d] = es[..] else { panic!() };
+        let middle = |e: EdgeId| {
+            let e = body.edge(e).unwrap();
+            e.start().point().midpoint(e.end().point())
+        };
+        let ask = |unread: &[EdgeId], q: Point3| {
+            with_unread(unread, |stop| {
+                on_end(&body, &r, &es, q, 1e-5, &mut Budget::unlimited(), stop).unwrap()
+            })
+        };
+        let away = Point3::new(50.0, 50.0, 50.0);
+        assert_eq!(ask(&[], away), Some(false));
+        for one in [a, b, c, d] {
+            assert_eq!(ask(&[one], away), None);
+            assert_eq!(ask(&[one], middle(one)), None);
+        }
+        assert_eq!(ask(&[a], middle(d)), Some(true));
+        assert_eq!(ask(&[a, c], middle(d)), Some(true));
+        assert_eq!(ask(&[c, d], middle(a)), Some(true));
+    }
+
+    /// The block from the origin of these sizes.
+    fn slab(size: [f64; 3]) -> Brep {
+        let doc = Document::default();
+        scx_testkit::bodies::made::block(&Frame::WORLD, size.map(Length::from_mm), &doc)
+            .unwrap()
+            .body
+    }
+
+    /// [`round_through`] with its direction the edge's and its foot on the face of outward normal `up`
+    /// `feet[0]`, on the other `feet[1]`.
+    fn round_with_feet(body: &Brep, p: Point3, up: Vec3, feet: [Vec3; 2]) -> (Round, Plan) {
+        let (mut r, plan) = round_through(body, p, feet);
+        let first = crate::runout::outward(body, r.faces[0]).is_some_and(|n| n.dot(up) > 0.9);
+        let edge = body.edge(r.edge).unwrap();
+        r.dir = unit(edge.end().point() - edge.start().point()).unwrap();
+        r.feet = if first { feet } else { [feet[1], feet[0]] };
+        (r, plan)
+    }
+
+    /// The other edges at `v`, and the face there that is none of `r`'s.
+    fn end_at(body: &Brep, r: &Round, v: VertexId) -> (Vec<EdgeId>, FaceId) {
+        let es = corner_edges(body, v).unwrap();
+        let faces = es.iter().flat_map(|e| body.edge(*e).unwrap().fins());
+        let mut ends = faces.map(|f| f.face).filter(|f| !r.faces.contains(f));
+        (es.clone(), ends.next().unwrap())
+    }
+
+    fn edge_through(body: &Brep, es: &[EdgeId], q: Point3) -> EdgeId {
+        let holds = |e: &&EdgeId| {
+            let e = body.edge(**e).unwrap();
+            near_segment(q, e.start().point(), e.end().point(), 1e-6)
+        };
+        *es.iter().find(holds).unwrap()
+    }
+
+    /// A straight round's cap on the end `x = 0` of a block. Both rails end on that face's edges, and an
+    /// edge of them not read refuses the cap by name. A rail that ends nowhere there runs on, but
+    /// not where an edge was not read; one that runs into the face past the corner, or that the plan
+    /// shows off its own face, needs no edge.
+    #[test]
+    fn a_straight_rounds_end_on_an_edge_not_read_is_refused_unless_told_otherwise() {
+        let cap = |body: &Brep, feet: [Vec3; 2], into: bool, unread: Option<Point3>| {
+            let top = Point3::new(5.0, 0.0, 10.0);
+            let (r, plan) = round_with_feet(body, top, Vec3::Z, feet);
+            let near = |v: &VertexId| body.vertex(*v).unwrap().point().x.abs() < 1e-9;
+            let v = r.ends.into_iter().find(near).unwrap();
+            let (es, g) = end_at(body, &r, v);
+            let lost: Vec<EdgeId> = unread
+                .map(|q| edge_through(body, &es, q))
+                .into_iter()
+                .collect();
+            let at = body.vertex(v).unwrap().point();
+            let n = Vec3::new(1.0, 0.0, 0.0);
+            let tol = body.resolution().approx().mm();
+            with_unread(&lost, |stop| {
+                let (flats, paid) = ((&Flats::default(), false), (&mut Budget::unlimited(), stop));
+                line_cap(
+                    &plan,
+                    &r,
+                    &es,
+                    body,
+                    (v, into),
+                    at,
+                    (g, n),
+                    flats,
+                    tol,
+                    paid,
+                )
+            })
+        };
+        let body = slab([10.0; 3]);
+        let (over_top, down) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, -1.0));
+        let (on_top, on_side) = (Point3::new(0.0, 1.0, 10.0), Point3::new(0.0, 0.0, 9.0));
+        let unread =
+            |c: Result<Cut, NoCut>| matches!(c, Err(NoCut::Why(RollWhy::EndUnread { .. })));
+        let capped = |c: Result<Cut, NoCut>| c.is_ok_and(|c| c.past.is_none() && c.cliff.is_none());
+        let runs_on = |c: Result<Cut, NoCut>| c.is_ok_and(|c| c.past.is_some());
+        assert!(capped(cap(&body, [over_top, down], false, None)));
+        for q in [on_top, on_side] {
+            assert!(unread(cap(&body, [over_top, down], false, Some(q))));
+        }
+        // the foot outside the block: past the corner on the line of the end's own edge
+        let outside = -over_top;
+        assert!(runs_on(cap(&body, [outside, down], false, None)));
+        assert!(unread(cap(&body, [outside, down], false, Some(on_top))));
+        for lost in [None, Some(on_top)] {
+            assert!(capped(cap(&body, [outside, down], true, lost)));
+        }
+        // a side 0.6 high: the plan of the round of 1 has its foot off it
+        let at = Frame::new(Point3::new(0.0, 0.0, 9.4), Vec3::Z, Vec3::X).unwrap();
+        let low = scx_testkit::bodies::made::block(
+            &at,
+            [10.0, 10.0, 0.6].map(Length::from_mm),
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        for lost in [None, Some(Point3::new(0.0, 0.0, 9.7))] {
+            assert!(capped(cap(&low, [over_top, down], false, lost)));
+        }
+    }
+
+    /// A turned round's cap on the end `y = 0` of a quarter disc, as the straight one's: an edge not read
+    /// refuses it by name, where the rail was a miss it is refused as one, and a rail that is past
+    /// the far end of its face's side along a wall, or that the plan shows leaving its face before
+    /// the end, needs no edge.
+    #[test]
+    fn a_turned_rounds_end_on_an_edge_not_read_is_refused_unless_told_otherwise() {
+        use scx_testkit::bodies::made::{self, Region, Segment, Span};
+        let (p, mm, doc) = (Point2::new, Length::from_mm, Document::default());
+        // the outline from the arc's end (0, 10) back to its start
+        let disc = |back: &[[f64; 2]]| {
+            let (from, to) = (p(10.0, 0.0), p(0.0, 10.0));
+            let mut outline = vec![Segment::arc(p(0.0, 0.0), from, to, Sense::Forward)];
+            let mut last = to;
+            for next in back.iter().map(|q| p(q[0], q[1])).chain([from]) {
+                outline.push(Segment::line(last, next));
+                last = next;
+            }
+            let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+            let span = Span::new(mm(0.0), mm(5.0));
+            made::extrude(&region, &Frame::WORLD, span, &doc)
+                .unwrap()
+                .body
+        };
+        let half = core::f64::consts::FRAC_1_SQRT_2 * 10.0;
+        let cap = |body: &Brep, over: f64, unread: Option<Point3>| {
+            let top = Point3::new(half, half, 5.0);
+            let (mut r, plan) = round_with_feet(body, top, Vec3::Z, [Vec3::Z; 2]);
+            let near = |v: &VertexId| body.vertex(*v).unwrap().point().y.abs() < 1e-9;
+            let v = r.ends.into_iter().find(near).unwrap();
+            let axis = if r.ends[0] == v { Vec3::Z } else { -Vec3::Z };
+            let t = Turned {
+                centre: Point3::new(0.0, 0.0, 5.0),
+                axis,
+                radius: 10.0,
+                sweep: 0.5 * PI,
+                whole: false,
+            };
+            let out = unit(r.start - t.centre).unwrap();
+            r.dir = axis.cross(out);
+            let flat = crate::runout::outward(body, r.faces[0]).is_some_and(|n| n.z > 0.9);
+            let feet = [out * -over, -Vec3::Z];
+            r.feet = if flat { feet } else { [feet[1], feet[0]] };
+            r.turned = Some(t);
+            let es = corner_edges(body, v).unwrap();
+            let (_, g) = end_at(body, &r, v);
+            let lost: Vec<EdgeId> = unread
+                .map(|q| edge_through(body, &es, q))
+                .into_iter()
+                .collect();
+            let at = body.vertex(v).unwrap().point();
+            let tol = body.resolution().approx().mm();
+            with_unread(&lost, |stop| {
+                let paid = (&mut Budget::unlimited(), stop);
+                turned_cap(&plan, &r, &t, &es, body, (v, g), at, Vec3::Y, tol, paid)
+            })
+        };
+        let unread =
+            |c: Result<Cut, NoCut>| matches!(c, Err(NoCut::Why(RollWhy::EndUnread { .. })));
+        let missed = |c: Result<Cut, NoCut>| matches!(c, Err(NoCut::Why(RollWhy::Cap { .. })));
+        let (on_top, on_side) = (Point3::new(9.9, 0.0, 5.0), Point3::new(10.0, 0.0, 4.0));
+        let quarter = disc(&[[0.0, 0.0]]);
+        assert!(cap(&quarter, 1.0, None).is_ok());
+        for q in [on_top, on_side] {
+            assert!(unread(cap(&quarter, 1.0, Some(q))));
+        }
+        // the end 0.5 wide and the top wider from there on: the rail leaves the top before the end
+        let wedge = disc(&[[0.0, 5.0], [9.5, 0.0]]);
+        for lost in [None, Some(on_top)] {
+            assert!(cap(&wedge, 1.0, lost).is_ok());
+        }
+        // against a wall at the end, higher than the top: the rail 3 in passes the ring 2 wide
+        let ring = disc(&[[0.0, 8.0], [8.0, 0.0]]);
+        let at = Frame::new(Point3::new(0.0, -5.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let wall = made::block(&at, [15.0, 5.0, 11.0].map(mm), &doc)
+            .unwrap()
+            .body;
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let walled = boolean(&ring, &wall, BooleanOp::Union, cx).unwrap().body;
+        for lost in [None, Some(on_top)] {
+            assert!(cap(&walled, 3.0, lost).is_ok());
+        }
+        // on the bare ring the same rail is a miss, and unknown where the edge is not read
+        assert!(missed(cap(&ring, 3.0, None)));
+        assert!(unread(cap(&ring, 3.0, Some(on_top))));
     }
 
     /// Row PF6346 (t2 1222bA): the rims of the top `z = 0` do not say how the walls under them
