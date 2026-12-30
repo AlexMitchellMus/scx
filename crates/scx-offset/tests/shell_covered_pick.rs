@@ -1,0 +1,262 @@
+// Written for solidcorex. Apache-2.0.
+//! A face asked open that the walls beside it cover completely (row PF11994). It can't be opened: the shell is the one
+//! without that pick, the full wall behind the face too, and says which face stayed closed. A face that opens at
+//! all is open.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, Entity, FaceId};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::frame::Frame;
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, shell};
+
+/// A box, low and high along each axis.
+type Bx = [[f64; 2]; 3];
+
+fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// The union of cylinders round lines through the origin, each given by its direction, radius and ends, and of blocks.
+fn joined(bars: &[(Vec3, f64, [f64; 2])], blocks: &[Bx]) -> Brep {
+    run(Proofs::Prove, |cx| {
+        let mut parts = Vec::new();
+        for &(way, r, [lo, hi]) in bars {
+            let side = if way == Vec3::X { Vec3::Y } else { Vec3::X };
+            let at = Frame::new(Point3::ORIGIN + way * lo, way, side.cross(way)).unwrap();
+            let [r, long] = [r, hi - lo].map(Length::from_mm);
+            parts.push(scx_make::cylinder(&at, r, long, cx).unwrap().body);
+        }
+        for b in blocks {
+            let at = Frame::new(Point3::new(b[0][0], b[1][0], b[2][0]), Vec3::Z, Vec3::X).unwrap();
+            let size = b.map(|s| Length::from_mm(s[1] - s[0]));
+            parts.push(scx_make::block(&at, size, cx).unwrap().body);
+        }
+        let whole = parts
+            .into_iter()
+            .reduce(|a, b| boolean(&a, &b, BooleanOp::Union, cx).unwrap().body);
+        whole.unwrap()
+    })
+}
+
+fn turned(b: &Brep) -> Brep {
+    let doc = Document::default();
+    let turn = Affine::rotation(Point3::new(3., -7., 11.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    let mut draft = b.edit();
+    draft.transform(&turn, &doc).unwrap();
+    draft.finish(&doc).unwrap().0
+}
+
+/// The faces of `b` all of whose corners have coordinate `k` at `at`.
+fn on(b: &Brep, k: usize, at: f64) -> Vec<FaceId> {
+    let lies = |p: Point3| ([p.x, p.y, p.z][k] - at).abs() < 1e-9;
+    let faces = b
+        .faces()
+        .filter(|f| f.uses().all(|u| lies(u.start().point())));
+    let found: Vec<FaceId> = faces.map(scx_brep::Face::id).collect();
+    assert!(!found.is_empty());
+    found
+}
+
+fn volume(b: &Brep) -> f64 {
+    let acc = scx_mass::RelAccuracy::new(1e-10).unwrap();
+    let budget = &mut Budget::unlimited();
+    let v = scx_mass::volume(b, acc, &mut Scratch::new(), budget, &Stop::new());
+    v.unwrap().value
+}
+
+/// `b` walled `t` inward with `open` asked open, of which exactly `covered` stay closed: the very body of the
+/// shell without them, of volume `want`, as it stands and turned, under both proof modes, the picks in either order.
+fn covers(b: &Brep, open: &[FaceId], covered: &[FaceId], t: f64, want: f64) {
+    let rest: Vec<FaceId> = (open.iter().copied())
+        .filter(|f| !covered.contains(f))
+        .collect();
+    let back: Vec<FaceId> = open.iter().rev().copied().collect();
+    let mut named: Vec<Entity> = covered.iter().map(|&f| Entity::Face(f)).collect();
+    named.sort();
+    for b in [b.clone(), turned(b)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let walled = |open: &[FaceId]| {
+                run(proofs, |cx| {
+                    let made = shell(&b, open, Length::from_mm(-t), Join::Extend, cx).unwrap();
+                    let check = scx_check::check(&made.body, cx, scx_check::Scope::Full).unwrap();
+                    assert!(check.is_clean(), "{open:?} {t}: {check:?}");
+                    made
+                })
+            };
+            let unpicked = walled(&rest);
+            for open in [open, &back] {
+                let made = walled(open);
+                let same = format!("{:?}", made.body) == format!("{:?}", unpicked.body);
+                assert!(same, "{open:?} {t}: not the shell without {covered:?}");
+                let got = volume(&made.body);
+                assert!((got - want).abs() < 1e-6, "{open:?} {t}: {got} for {want}");
+                // sealed by the walls beside it, or not opened where another face's wall may stand behind it
+                let said = (made.report.warnings.iter())
+                    .filter(|w| matches!(w.kind, WarningKind::PickNotHonoured { .. }));
+                let mut said: Vec<Entity> = said.map(|w| w.entity).collect();
+                said.sort();
+                assert_eq!(said, named, "{t}");
+            }
+        }
+    }
+}
+
+/// A step `w` deep beside a block 8 higher, its top asked open at a wall of 2. The step's outer wall leaves `w - 2` of it
+/// to open. Up to the resolution, 1e-5, nothing is left: covered, 2 of stock over the cavity under it. At 2e-5 it opens, and
+/// the cavity goes up to its plane. By hand.
+#[test]
+fn a_step_is_covered_up_to_the_resolution_and_open_from_there() {
+    for (w, shut) in [
+        (1.5, true),
+        (2., true),
+        (2. + 5e-6, true),
+        (2. + 2e-5, false),
+        (3., false),
+    ] {
+        let b = joined(
+            &[],
+            &[
+                [[0., 30.], [0., 20.], [0., 20.]],
+                [[30., 30. + w], [0., 20.], [0., 12.]],
+            ],
+        );
+        let step = on(&b, 2, 12.);
+        let side = on(&b, 0, 0.);
+        let high = if shut { 8. } else { 10. };
+        let left = 30. * 400. + w * 240. - 26. * 256. - w * 16. * high;
+        let covered: &[FaceId] = if shut { &step } else { &[] };
+        covers(&b, &step, covered, 2., left);
+        // and with the block's far side open, which stays so
+        let both = [step.clone(), side].concat();
+        covers(&b, &both, covered, 2., left - 2. * 256.);
+    }
+}
+
+/// Two steps, one as deep as the wall and one deeper: the first is covered, the second opens. Where neither is deeper
+/// the shell is a closed hollow, and names both.
+#[test]
+fn of_two_steps_only_the_covered_one_stays_closed() {
+    let (body, cavity) = (30. * 400. + 2. * 240., 26. * 256. + 2. * 128.);
+    let steps = |deep: f64| {
+        let b = joined(
+            &[],
+            &[
+                [[0., 30.], [0., 20.], [0., 20.]],
+                [[30., 32.], [0., 20.], [0., 12.]],
+                [[-deep, 0.], [0., 20.], [0., 12.]],
+            ],
+        );
+        let tops = on(&b, 2, 12.);
+        assert_eq!(tops.len(), 2);
+        let near: Vec<FaceId> = (tops.iter().copied())
+            .filter(|&f| b.face(f).unwrap().bounding_box().unwrap().min().x > 29.)
+            .collect();
+        (b, tops, near)
+    };
+    let (b, tops, near) = steps(5.);
+    covers(&b, &tops, &near, 2., body + 5. * 240. - cavity - 5. * 160.);
+    let (b, tops, _) = steps(1.);
+    covers(&b, &tops, &tops, 2., body + 240. - cavity - 128.);
+    let made = run(Proofs::Prove, |cx| {
+        shell(&b, &tops, Length::from_mm(-2.), Join::Extend, cx)
+    });
+    // the outside, the stock and the hollow
+    assert_eq!(made.unwrap().body.regions().len(), 3);
+}
+
+/// A bar of radius 6 along x through one side of a block, wall 1.5, open where the block ends beside the bar, and at the
+/// bar's ends too or not. The bar's wall covers the first. The volumes are integrals over slices of the bar and
+/// the block, each moved in.
+#[test]
+fn a_flat_beside_a_bar_that_its_wall_covers_keeps_a_whole_wall() {
+    let b = joined(
+        &[(Vec3::X, 6., [0., 14.])],
+        &[[[-3., 7.], [-3., 1.], [-3., 7.]]],
+    );
+    let [near, step, far] = [0., 7., 14.].map(|x| on(&b, 0, x));
+    covers(
+        &b,
+        &[&near[..], &step, &far].concat(),
+        &step,
+        1.5,
+        829.7094678,
+    );
+    covers(&b, &step, &step, 1.5, 1011.7450203);
+}
+
+/// A block 5 high on a wider one, the ledge 4 wide beside it asked open at a wall of 5: 3900 by hand. The cavity went up to the
+/// ledge's plane, 4 from its edge (3780).
+#[test]
+fn a_ledge_under_a_wall_wider_than_it_keeps_that_wall() {
+    let ledge = [[0., 16.], [0., 16.], [0., 12.]];
+    let b = joined(&[], &[ledge, [[0., 16.], [0., 12.], [12., 17.]]]);
+    let top = on(&b, 2, 12.);
+    covers(&b, &top, &top, 5., 3900.);
+}
+
+/// How a ledge is split decides nothing. 8 wide, it opens next to the higher block, and the piece past that, under the outer
+/// wall, is the rim of that opening, no covered face of its own: the volume of the ledge in one piece. 4 wide, both its halves are
+/// covered.
+#[test]
+fn a_piece_of_a_ledge_that_opens_is_not_covered() {
+    let step = |y: f64, at: [f64; 3], across: Vec3| {
+        let low = [[0., 16.], [0., y], [0., 12.]];
+        let b = joined(&[], &[low, [[0., 16.], [0., 12.], [12., 17.]]]);
+        let b = crate::past_an_end::split(&b, ([8., 12.5, 12.], Vec3::Z), (at, across));
+        let tops = on(&b, 2, 12.);
+        assert_eq!(tops.len(), 2);
+        (b, tops)
+    };
+    let (b, tops) = step(20., [8., 15.5, 12.], Vec3::Y);
+    for open in [[tops[0], tops[1]], [tops[1], tops[0]]] {
+        let made = run(Proofs::Prove, |cx| {
+            shell(&b, &open, Length::from_mm(-5.), Join::Extend, cx).unwrap()
+        });
+        let got = volume(&made.body);
+        assert!((got - 4380.).abs() < 1e-6, "{got}");
+    }
+    let (b, tops) = step(16., [8., 14., 12.], Vec3::X);
+    covers(&b, &tops, &tops, 5., 3900.);
+}
+
+/// The rule of a dome cut off flat (`capsule_wall.rs`), whose picked rest runs on smoothly from the closed wall that covers it, is no
+/// way round this one. A ledge smooth with a small closed round on its outer edge, and the picked half of a ledge whose other half is
+/// closed, are flat: they get their whole wall.
+#[test]
+fn a_covered_ledge_smooth_with_a_closed_face_keeps_a_whole_wall() {
+    let low = [[0., 16.], [0., 16.], [0., 12.]];
+    let b = joined(&[], &[low, [[0., 16.], [0., 12.], [12., 17.]]]);
+    let halved =
+        crate::past_an_end::split(&b, ([8., 12.5, 12.], Vec3::Z), ([8., 14., 12.], Vec3::X));
+    let half = on(&halved, 2, 12.)[0];
+    covers(&halved, &[half], &[half], 5., 3900.);
+    let edge = (b.edges())
+        .find(|e| {
+            let ends = [e.start().point(), e.end().point()];
+            ends.iter()
+                .all(|p| (p.y - 16.).abs() < 1e-9 && (p.z - 12.).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    let round = scx_blend::BlendAsk {
+        edges: vec![edge],
+        size: scx_blend::Size::Radius(Length::from_mm(1.)),
+        section: scx_surface::blend::Section::Circle,
+    };
+    let b = run(Proofs::Prove, |cx| {
+        scx_blend::blend(&b, &[round], cx).unwrap().done.body
+    });
+    let ledge = on(&b, 2, 12.);
+    // the round takes a square of 1 less a quarter disc off, 16 long, and has gone under a wall of 5
+    let off = 16. * (1. - core::f64::consts::FRAC_PI_4);
+    covers(&b, &ledge, &ledge, 5., 3900. - off);
+}

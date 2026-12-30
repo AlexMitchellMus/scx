@@ -90,8 +90,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_boolean::{
-    BooleanError, BooleanOp, Fact, Incidences, NoItems, ReadRepaired, Repair, analytic_reading,
-    boolean, boolean_given, uncontacted, with_analytics_repaired,
+    BooleanError, BooleanOp, BooleanRefusal, Fact, Incidences, NoItems, ReadRepaired, Repair,
+    analytic_reading, boolean, boolean_given, uncontacted, with_analytics_repaired,
 };
 use scx_brep::op::{Cx, Done, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
@@ -109,7 +109,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
@@ -203,8 +203,10 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// (row PF6299, `crate::terms::plane_pieces`): gone only where an upper bound on its largest
 /// ball, the elbows between its pieces included, is under half the zone (zzRN).
 ///
-/// An open face the cavity does not reach, the other walls closing it on the way, is named by a
-/// [`NotHonoured::ShellSealed`] warning, and a result walled where it was asked open is refused
+/// An open face that the walls beside it cover completely can't be opened. The shell is then the one without that
+/// pick, with the full wall behind the face too, and names the face by a [`NotHonoured::ShellSealed`]
+/// warning (row `PF11994`, [`as_unpicked`]). Where all picks are covered it is a closed hollow, each pick named. A face that
+/// opens at all, however little, is open. A result walled where it was asked open is refused
 /// ([`ShellWhy::OpeningLost`]; row `PF7356`, [`declared_openings`]).
 ///
 /// The shell may be heavier than its wall asks for beside a pocket that is undercut at its mouth, where a wall of the
@@ -278,6 +280,7 @@ pub fn shell(
     }
     // Before any join: a joined body has not all the faces asked for.
     asked_open(body, open)?;
+    let (given, tried) = (body, Tried::new(cx));
     // The solid's NURBS faces that are a plane, cone, cylinder or sphere are read as that surface,
     // every id kept, as the thicken's are (row `PF7975`): what is decided from the faces' closed
     // forms (a wall that closes, a round that is gone) is then decided for them too, on the body
@@ -340,7 +343,46 @@ pub fn shell(
         }
     }
     .and_then(|done| crate::skins::with_lost_pieces(body, open, thickness, join, done, cx))
-    .and_then(|done| declared_openings(body, open, t, done, cx))
+    .and_then(|done| declared_openings(body, open, t, done, cx));
+    let made = match made {
+        Ok((first, covered)) if !covered.is_empty() => {
+            // Its body is not the one given back, so only what it says of the covered picks stays.
+            let mut said = first.report;
+            let spent = tried.work(cx).max(said.work);
+            said.warnings.retain(|w| {
+                matches!(w.entity, Entity::Face(f) if covered.contains(&f))
+                    && matches!(w.kind, WarningKind::PickNotHonoured { .. })
+            });
+            said.skipped.clear();
+            said.raised.clear();
+            said.closed.clear();
+            return as_unpicked(given, open, (thickness, join), said, spent, cx);
+        }
+        Err(e) if let Some(face) = covered_pick(&e, open) => {
+            let mut said = Report::empty(0);
+            said.warnings.push(Warning {
+                entity: Entity::Face(face),
+                kind: WarningKind::PickNotHonoured {
+                    why: NotHonoured::ShellSealed,
+                },
+            });
+            let done = as_unpicked(given, open, (thickness, join), said, tried.work(cx), cx)?;
+            // the other pieces of that face have to be covered too
+            let shut = |f: &FaceId| {
+                let named = |w: &Warning| {
+                    w.entity == Entity::Face(*f)
+                        && matches!(w.kind, WarningKind::PickNotHonoured { .. })
+                };
+                done.report.warnings.iter().any(named)
+            };
+            return if pieces_of(body, open, face).iter().all(shut) {
+                Ok(done)
+            } else {
+                Err(e)
+            };
+        }
+        made => made.map(|(done, _)| done),
+    }
     .and_then(|done| said_thin(body, open, t, done, cx))
     .map(|mut done| {
         let said = repairs.iter().map(|&(f, r)| r.warning(f));
@@ -399,13 +441,13 @@ pub fn shell(
 }
 
 /// `done`, the shell of `body` by `t` open at `open`, with every asked face it did not open
-/// declared: no route gives back a body as if a face it left whole had been opened (row
+/// declared, and those of them that it is known to have left whole: no route gives back a body as if a face it left whole had been opened (row
 /// `PF7356`). A face the report names already is left to it.
 ///
 /// What stands behind the asked face decides ([`behind`]). A wall of its own: the opening was
 /// lost, a wall made that nobody asked for, and the shell is refused
 /// ([`ShellWhy::OpeningLost`]). No wall of its own: the other faces' walls closed the cavity
-/// before the face, the body is the right one, and the face is named
+/// before the face, and the face is named
 /// ([`NotHonoured::ShellSealed`]). Where that cannot be told, or not whether all of the face is
 /// still there, the face is named as not opened and no cause is claimed ([`NotHonoured::ShellNotOpened`]).
 ///
@@ -418,7 +460,8 @@ fn declared_openings(
     t: f64,
     mut done: Done<Shelled>,
     cx: &Cx<'_>,
-) -> Result<Done<Shelled>, OffsetError> {
+) -> Result<(Done<Shelled>, Vec<FaceId>), OffsetError> {
+    let mut covered = Vec::new();
     for (face, left) in unopened(body, open, &done, cx) {
         let behind = match left {
             Left::Whole => behind(body, open, face, t, &done.body, cx),
@@ -433,13 +476,143 @@ fn declared_openings(
             Behind::Nothing => NotHonoured::ShellSealed,
             Behind::Unknown => NotHonoured::ShellNotOpened,
         };
+        if left == Left::Whole {
+            covered.push(face);
+        }
         done.report.warnings.push(Warning {
             entity: Entity::Face(face),
             kind: WarningKind::PickNotHonoured { why },
         });
     }
     done.report.warnings.sort();
-    Ok(done)
+    let mut own = Vec::new();
+    for &f in &covered {
+        let pieces = pieces_of(body, open, f);
+        // a piece of a face that opens beside it is part of that opening
+        if pieces.iter().all(|p| covered.contains(p))
+            && !ends_a_wall(body, open, &pieces, t, &done.body, cx)?
+        {
+            own.push(f);
+        }
+    }
+    Ok((done, own))
+}
+
+/// Whether the picked face in `pieces`, left whole by `made`, the shell of `body` by `t`, is the end of the wall beside it:
+/// it is curved, and runs on smoothly from a closed face of another surface whose own wall is there in the cavity. That wall runs on under it and out, as under
+/// a dome that is cut off flat, the dome and the flat both open (Brett, D126, row `PF7214`); the shell changes smoothly with the height of
+/// the cut. A closed round smaller than the wall has no wall of its own, and what lies beside it is covered by another. No
+/// wall runs on out through a flat it is smooth with, or through the rest of its own face.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`], [`OffsetError::Exhausted`].
+fn ends_a_wall(
+    body: &Brep,
+    open: &[FaceId],
+    pieces: &BTreeSet<FaceId>,
+    t: f64,
+    made: &Brep,
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
+    let Some(over) = body.bounding_box() else {
+        return Ok(false);
+    };
+    let res = body.resolution();
+    let mut budget = cx.budget();
+    let picked = pieces.iter().filter_map(|&f| body.face(f));
+    let curved = picked.filter(|f| !matches!(f.surface(), Surface::Plane(_)));
+    for (surface, e) in curved.flat_map(|f| f.uses().map(move |u| (f.surface(), u.edge()))) {
+        let closed = e.fins().map(|x| x.face).find(|f| !open.contains(f));
+        let Some(beside) = closed.and_then(|f| body.face(f)) else {
+            continue;
+        };
+        let Some(wall) = wall_of(beside, t, res, &mut budget, cx) else {
+            continue;
+        };
+        let there =
+            |f: scx_brep::Face<'_>| scx_surface::same_surface(f.surface(), &wall, &over, res);
+        if scx_surface::same_surface(beside.surface(), surface, &over, res) {
+            continue;
+        }
+        if made.faces().any(there)
+            && crate::standing::tangent_within(body, e.id(), &mut budget, cx.stop)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The picks of `open` that are pieces of one face with `face`, itself among them: those reached from it across
+/// edges on its surface. How a face is split decides nothing: where one piece opens, the others are what is
+/// left of an open face, not faces of their own that the walls cover.
+fn pieces_of(body: &Brep, open: &[FaceId], face: FaceId) -> BTreeSet<FaceId> {
+    let (mut pieces, mut next) = (BTreeSet::new(), vec![face]);
+    let (Some(first), Some(over)) = (body.face(face), body.bounding_box()) else {
+        return BTreeSet::from([face]);
+    };
+    let same = |f: FaceId| {
+        body.face(f).is_some_and(|f| {
+            scx_surface::same_surface(f.surface(), first.surface(), &over, body.resolution())
+        })
+    };
+    while let Some(f) = next.pop() {
+        if pieces.insert(f) {
+            next.extend(beside(body, f).filter(|n| open.contains(n) && same(*n)));
+        }
+    }
+    pieces
+}
+
+/// The pick of `open` that the refusal `e` of a shell shows to be covered. Every route that cuts the cavity from the
+/// body states of a pick the offset kept that the cavity ends on it ([`cut_by`], the only place that states it), and
+/// the Boolean finds that false where the two share no area: the walls beside the pick close the cavity before it.
+fn covered_pick(e: &OffsetError, open: &[FaceId]) -> Option<FaceId> {
+    let OffsetError::Boolean(BooleanError::Refused(BooleanRefusal::FalseFact {
+        fact: Fact::FaceOnFace { a, .. },
+    })) = e
+    else {
+        return None;
+    };
+    open.contains(a).then_some(*a)
+}
+
+/// The shell of `body` without those picks of `open` that `said` names: the walls beside such a face cover it, so it
+/// can't open and gets its own wall as any closed face does (row `PF11994`). A shell made with the pick would have
+/// its cavity end in the face's plane, as if it were open. `said` is said of the result too. `spent` is what finding
+/// that out took: both shells are on one budget.
+///
+/// With fewer faces open the cavity is no larger, so a covered face stays covered, in whatever order the picks are given. A
+/// further pick that is found covered only now is left out in the same way.
+///
+/// perf: a second shell, only where a pick is covered; one more for each pick told only by a refusal ([`covered_pick`]).
+///
+/// # Errors
+///
+/// [`shell`]'s, for the picks left.
+fn as_unpicked(
+    body: &Brep,
+    open: &[FaceId],
+    (thickness, join): (Length, Join),
+    said: Report<Shelled>,
+    spent: u64,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
+    let covered = |f: FaceId| said.warnings.iter().any(|w| w.entity == Entity::Face(f));
+    let picks: Vec<FaceId> = open.iter().copied().filter(|&f| !covered(f)).collect();
+    let mut budget = cx.budget();
+    budget.record(spent);
+    match cx.metered(&mut budget, |cx| shell(body, &picks, thickness, join, cx)) {
+        Ok(mut done) => {
+            done.report.extend(said);
+            Ok(done)
+        }
+        Err(e) => {
+            cx.scratch.note_unreported(said.work);
+            Err(e)
+        }
+    }
 }
 
 /// `done`, the shell of `body` by `t` open at `open`, with every lip said beside which an inward wall
@@ -515,7 +688,8 @@ fn unopened(
 /// point inside it says which: a face gone along its own edges leaves its neighbours' edges just
 /// where they would be had it stayed. The point is read against the faces' trims ([`on_faces`]),
 /// not within coincidence of their edges: every point of an opening narrower than two of those is
-/// that near its rim.
+/// that near its rim. Where a wall of the cavity lies in the same plane beside the asked face, that face is told by itself: by a
+/// face of the result with its edges and no other.
 fn left_of(body: &Brep, asked: scx_brep::Face<'_>, made: &Brep, cx: &Cx<'_>) -> Option<Left> {
     let over = body.bounding_box()?;
     let res = body.resolution();
@@ -533,11 +707,23 @@ fn left_of(body: &Brep, asked: scx_brep::Face<'_>, made: &Brep, cx: &Cx<'_>) -> 
     if on == Some(false) {
         return None;
     }
-    let edges: Vec<EdgeShape> = body
-        .faces()
-        .filter(same)
-        .flat_map(|f| f.uses().map(|u| u.edge().shape().clone()))
-        .collect();
+    let shapes = |f: scx_brep::Face<'_>| -> Vec<EdgeShape> {
+        f.uses().map(|u| u.edge().shape().clone()).collect()
+    };
+    // one of them bounded by the asked face's own edges alone, with a point inside that face on it, is that face: the
+    // others may be walls of the cavity in its plane, beside it, whose rims need no look
+    let (own, zone) = (shapes(asked), res.zone().mm());
+    let itself = |f: &scx_brep::Face<'_>| {
+        f.uses().all(|u| runs_on(u.edge().shape(), &own, zone))
+            && settled(asked, |uv| {
+                let at = asked.surface().point(uv);
+                on_faces(made, core::slice::from_ref(f), at, &mut budget, cx)
+            }) == Some(true)
+    };
+    if on == Some(true) && left.iter().any(itself) {
+        return Some(Left::Whole);
+    }
+    let edges: Vec<EdgeShape> = body.faces().filter(same).flat_map(shapes).collect();
     // An edge with these faces on all its sides (a seam, a line between two pieces) bounds
     // nothing of them.
     let bounds = |e: &scx_brep::Edge<'_>| {
@@ -711,6 +897,24 @@ enum Behind {
     Unknown,
 }
 
+/// The surface the wall `t` of `f` lies on; `None` for a net, whose offset is fitted afresh by each call, and for a
+/// face thinner than its wall (a round smaller than it).
+fn wall_of(
+    f: scx_brep::Face<'_>,
+    t: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Option<Surface> {
+    if matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return None;
+    }
+    let along = Length::from_mm(t * crate::margin::outward_sign(f));
+    let aim = res.approx().mm();
+    let made = crate::surface::offset_over(f.surface(), along, || f.uv_box(), aim, budget, cx.stop);
+    made.ok().map(|o| o.surface)
+}
+
 /// What `made`, the shell of `body` by `t`, holds on the offset of its open face `face`. Read
 /// for a plane, cylinder, cone, sphere or torus; a net's offset is fitted afresh by each call,
 /// so none is known again. A wall there may be another's where a face of the body lies there.
@@ -722,22 +926,7 @@ fn behind(body: &Brep, open: &[FaceId], face: FaceId, t: f64, made: &Brep, cx: &
     };
     let res = body.resolution();
     let mut budget = cx.budget();
-    let mut offset = |f: scx_brep::Face<'_>| {
-        if matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
-            return None;
-        }
-        let along = Length::from_mm(t * crate::margin::outward_sign(f));
-        crate::surface::offset_over(
-            f.surface(),
-            along,
-            || f.uv_box(),
-            res.approx().mm(),
-            &mut budget,
-            cx.stop,
-        )
-        .ok()
-        .map(|o| o.surface)
-    };
+    let mut offset = |f: scx_brep::Face<'_>| wall_of(f, t, res, &mut budget, cx);
     let Some(wall) = body.face(face).and_then(&mut offset) else {
         return Behind::Unknown;
     };
@@ -5162,7 +5351,8 @@ mod tests {
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let closed = shell(&on_net, &[], mm(-1.0), Join::Extend, cx).unwrap();
-        let done = declared_openings(&on_net, &[top], -1.0, closed, cx).unwrap();
+        let (done, covered) = declared_openings(&on_net, &[top], -1.0, closed, cx).unwrap();
+        assert_eq!(covered, [top]);
         assert!(done.report.warnings.contains(&Warning {
             entity: Entity::Face(top),
             kind: WarningKind::PickNotHonoured {

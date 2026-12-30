@@ -172707,6 +172707,25 @@ Not a port: scx's own, by maxwxyz. The pin's reader knows no point cloud. It rea
 - **Moves that `grows` takes** keep their stages (PF8509). The stages split at 0.31, 0.5 and 0.618, and this in place of the stages, give the same volumes in 6153 rows.
 - **Tests**: `scx-offset/tests/gone_by_its_own_walls.rs`, and three in `reach.rs`.
 
+### PF11994 as built (2026-12-30): a pick its neighbours' walls cover is shelled as if not picked
+
+- **The rule** (D200, a chosen difference from solidcore, docs/12 `covered-pick-cavity-ends-in-its-plane`): a face asked open that the walls beside it cover to within the resolution can't open. The
+  shell is the very body made without that pick, with the full wall behind the face too, and names the face (`PickNotHonoured`). Before, the cavity went up to the face's plane as if it were open, so
+  the wall next to it came out thinner than asked. A face of which more than the resolution opens is open, as before.
+- **What tells**: the shell made with the pick still has all of the face (`left_of`), or the Boolean that cuts the cavity off refuses the stated `FaceOnFace` between the cavity and the pick because the two
+  share no area (`covered_pick`). That refusal was the answer to the plainest covered step before (PF12011).
+- **Beside a round rim in the face's own plane** the look at the rim's edges gave up. The face is now told by itself: a face of the result with its edges and no other, with a point of the pick on it.
+- **Pieces of one face** (`pieces_of`): a piece beside one that opens is the rim of that opening, not covered. How a face is split decides nothing.
+- **Refused by it**: where the shell without the pick can't be built. Two bars 15.7 to 18.4 degrees apart, all ends open (#905), whose walls were 0.008 to 1.92 thick for 2 beside the covered end pieces, and 20 of 55 hard bodies, all
+  thin on main.
+- **A barrel** moved in by 12 with its floor picked is the closed shell now, whose cavity wall keeps a piece past the axis (`InternalPole`, row PF12326).
+- **The end of a wall** (`ends_a_wall`; Brett, D126, row PF7214): a curved pick that runs on smoothly from a closed face of another surface, whose own wall is there in the cavity, is that wall's end. The rest of
+  a dome cut off flat, picked with the flat, stays as it was: the rod's wall runs up to the outside. A closed round smaller than the wall has no wall there, and a flat pick is never such an end: a ledge
+  smooth with a small round, or half of a split ledge, gets its whole wall.
+- **Not told** (`Left::Unknown`): the pick is not dropped, and the shell is as before with `ShellNotOpened`.
+- Tests: `scx-offset/tests/shell_covered_pick.rs`; volumes by hand in `offset_shell.rs`, `pad_cut_by_hole.rs`, `acid_tower_shells.rs`.
+- retries: none that change an answer's kind. slow-downs: a second whole shell where a pick is covered, one more for each further pick found so by a refusal, all on one budget.
+
 ### PF11527 as built (2026-12-30): a tunnel the wall fills is gone in a shell with an open face too
 
 - **What was wrong.** A 12 mm cube with a tunnel 4 x 4 through it, one side open, walled out by 3: 3252 mm3 for 3324, clean and without a word. The tunnel's walls had passed each other both ways across,

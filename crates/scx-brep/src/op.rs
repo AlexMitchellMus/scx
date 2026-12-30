@@ -1903,13 +1903,14 @@ pub enum NotHonoured {
     /// `PF3129`, research 74 §93).
     ShellWallsMeet,
     /// A shell's open face the cavity does not reach: the other faces' walls close it on the
-    /// way (a ball's round a flat cut near its pole, a rib as thin as two walls). The body is the
-    /// right one, a cavity sealed inside it, and the face is as it was (row `PF7356`).
+    /// way (a ball's round a flat cut near its pole, a rib as thin as two walls). The face is as it was (row `PF7356`),
+    /// and the body is the shell without this pick, with a full wall behind the face (row `PF11994`).
     ShellSealed,
     /// A shell's open face is as it was, and why is not known: the other faces' walls may have
     /// closed the cavity on the way ([`Self::ShellSealed`]), or the face may have been given a
     /// wall nobody asked for. Said where that wall cannot be told: a face on a net, whose offset
-    /// is fitted afresh each time, or a wall that another face's may be (row `PF7356`).
+    /// is fitted afresh each time, or a wall that another face's may be (row `PF7356`). Where all of the face is known to
+    /// be left, the body is the shell without this pick (row `PF11994`).
     ShellNotOpened,
     /// The pick (a face asked open) is not opened: the shell's whole cavity lies within the
     /// resolution of the axis of `face`, a wall whose size the wall leaves at most the
