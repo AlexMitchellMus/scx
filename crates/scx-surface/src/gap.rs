@@ -1882,8 +1882,10 @@ impl Kind {
             Self::Plane => Dist::Exact(l.z),
             Self::Sphere { r } | Self::Cylinder { r } => Dist::Exact(l.rr.sqrt() - Jet2::lift(r)),
             Self::Torus { major, minor } => {
-                let rho = l.rr.sqrt();
-                let tube = l.q - rho.scale(2.0 * major) + Jet2::lift(major * major);
+                // `(rho - R)^2 + z^2`, not `q - 2 R rho + R^2`: that takes near `R^2` from near
+                // `R^2`, and over a piece is as wide as `R` times the piece, not `r` times.
+                let across = l.rr.sqrt() - Jet2::lift(major);
+                let tube = across * across + l.z * l.z;
                 Dist::Exact(tube.sqrt() - Jet2::lift(minor))
             }
             Self::Cone { r, k } => {

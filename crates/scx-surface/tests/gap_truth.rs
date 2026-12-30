@@ -30,8 +30,8 @@ use scx_nurbs::KnotVector;
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Aim, Bracket, GapError, Plane, Short, Surface, curve_surface_gap, curve_surface_gap_then,
-    pcurve_edge_gap, pcurve_of,
+    Aim, Bracket, GapError, Plane, Short, Surface, Torus, curve_surface_gap,
+    curve_surface_gap_then, pcurve_edge_gap, pcurve_of,
 };
 
 const W: f64 = 1e-9;
@@ -1000,4 +1000,75 @@ fn an_answer_uses_no_more_work_than_granted() {
         "{got:?}"
     );
     assert!(used > no);
+}
+
+/// The arc of a radius `r` about the axis of `f`, `z` up it and `off` along its x, over three
+/// radians, as a spline.
+fn spline_ring(f: &Frame, r: f64, z: f64, off: f64) -> (Curve, Extent1d) {
+    let f = Frame::new(at(f, off, 0.0, z), *f.z(), *f.x()).unwrap();
+    let ring = Curve::from(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+    let n = ring.nurbs_over(over(0.0, 3.0)).unwrap();
+    let o = n.domain();
+    (Curve::from(n), o)
+}
+
+/// The ring `major` about the axis of `f`, its tube `minor`.
+fn thin_ring(f: &Frame, major: f64, minor: f64) -> Surface {
+    let [major, minor] = [major, minor].map(Length::from_mm);
+    Surface::from(Torus::new(*f, major, minor, Sense::Forward).unwrap())
+}
+
+/// A spline arc that lies on a thin tube, along its inner, outer and top lines and between them, is
+/// decided within the zone for little work, however thin the tube: a wall of 0.002 on a STEP
+/// body's edge took over 400,000 units for each of its two sides. So is one 3e-6 off it.
+#[test]
+fn a_spline_arc_on_a_thin_tube_is_soon_told_to_lie_on_it() {
+    let f = tilted();
+    let aim = Aim::Decide {
+        allowance: 1e-5,
+        width: 5e-6,
+    };
+    for minor in [2.0, 0.2, 0.02, 0.002, 0.0002] {
+        for (x, z) in [(-1.0, 0.0), (1.0, 0.0), (0.0, 1.0), (-0.6, 0.8)] {
+            for (out, truth) in [(0.0, 0.0), (3e-6, 3e-6)] {
+                let by = minor + out;
+                let (c, o) = spline_ring(&f, 3.0 + x * by, z * by, 0.0);
+                let mut budget = Budget::new(50_000);
+                let s = thin_ring(&f, 3.0, minor);
+                let at = format!("tube {minor}, side ({x}, {z}), {out} off");
+                let b = curve_surface_gap(&c, &o, &s, aim, &mut budget, &Stop::new())
+                    .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                encloses(b, truth, &at);
+                assert_eq!(b.exceeds(1e-5), Some(false), "{at}: {b:?}");
+            }
+        }
+    }
+}
+
+/// A spline arc off a thin tube, all along it or at one end of a shifted ring alone, is as far off as
+/// the closed form says.
+#[test]
+fn a_spline_arc_off_a_thin_tube_is_its_distance() {
+    let f = tilted();
+    for minor in [0.2, 0.02, 0.002] {
+        let s = thin_ring(&f, 3.0 + minor, minor);
+        let far = |r: f64, z: f64| (fmath::hypot(r - 3.0 - minor, z) - minor).abs();
+        // shifted by e along x, `rho` runs from 3 + e at the arc's start to about 3 - e at its end:
+        // rho^2 = 9 + e^2 + 6 e cos t
+        let e = 0.25 * minor;
+        let end = (9.0 + e * e + 6.0 * e * fmath::cos(3.0)).sqrt();
+        for (r, z, off, truth) in [
+            (3.0 - 3e-5, 0.0, 0.0, far(3.0 - 3e-5, 0.0)),
+            (3.0, 0.5 * minor, 0.0, far(3.0, 0.5 * minor)),
+            (3.0, 0.0, e, far(3.0 + e, 0.0).max(far(end, 0.0))),
+        ] {
+            let (c, o) = spline_ring(&f, r, z, off);
+            let mut budget = Budget::new(50_000);
+            let at = format!("tube {minor}, ring {r} at {z}, shifted {off}");
+            let b = curve_surface_gap(&c, &o, &s, Aim::Width(5e-6), &mut budget, &Stop::new())
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            encloses(b, truth, &at);
+            assert!(b.width() <= 5e-6, "{at}: {b:?}");
+        }
+    }
 }
