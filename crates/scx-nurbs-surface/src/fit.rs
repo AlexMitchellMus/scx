@@ -388,7 +388,9 @@ pub fn interpolate_on<const D: usize>(
 /// nothing of how far the net lies from that surface, which is for the caller's certificate to
 /// bound, and promises no continuity past the first partial.
 ///
-/// A knot that is not taken so, and a degree under 3, are left as [`interpolate_on`] fits them.
+/// A knot that is not taken so is left as [`interpolate_on`] fits it, and so is a direction whose
+/// degree is under 3, whose knots are not clamped or whose parameters stop short of its ends.
+/// The order of `level` does not matter, nor a knot given twice.
 ///
 /// # Errors
 ///
@@ -402,8 +404,9 @@ pub fn interpolate_level<const D: usize>(
     if lu.is_empty() && lv.is_empty() {
         return interpolate_on(grid, ku, kv, u, v);
     }
-    let rows = fit_rows(grid, ku, u, |data| level_line(ku, data, u, lu))?;
-    let solve = |_: usize, data: &[[f64; D]]| level_line(kv, data, v, lv);
+    let (cu, cv) = (level_cuts(ku, u, lu), level_cuts(kv, v, lv));
+    let rows = fit_rows(grid, ku, u, |data| level_line(ku, data, u, &cu))?;
+    let solve = |_: usize, data: &[[f64; D]]| level_line(kv, data, v, &cv);
     let count = rows.count();
     assemble(&rows, kv, count, count, solve, None, |_, _| {
         Err(FitError::Defect {
@@ -412,12 +415,36 @@ pub fn interpolate_level<const D: usize>(
     })
 }
 
-/// The control points of one line of [`interpolate_level`].
+/// The points that the net of `knots` through the parameters `t` passes at the knots of `level`
+/// ([`interpolate_level`]): inner ones, in increasing order, each once.
+fn level_cuts(knots: &KnotVector, t: &[f64], level: &[f64]) -> Vec<usize> {
+    let (k, p) = (knots.knots(), knots.degree());
+    let ends = t.first().zip(t.last());
+    let whole = ends.is_some_and(|(&a, &b)| (a, b) == knots.ends());
+    if p < 3 || !knots.is_clamped() || !whole {
+        return Vec::new();
+    }
+    let last = knots.point_count().saturating_sub(1);
+    let mut cuts: Vec<usize> = level
+        .iter()
+        .filter_map(|&knot| {
+            let from = k.partition_point(|&x| x < knot);
+            let to = k.partition_point(|&x| x <= knot);
+            let i = from.checked_sub(1)?;
+            (to - from == p && 0 < i && i < last && t.get(i) == Some(&knot)).then_some(i)
+        })
+        .collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts
+}
+
+/// The control points of one line of [`interpolate_level`], `level` its [`level_cuts`].
 fn level_line<const D: usize>(
     knots: &KnotVector,
     data: &[[f64; D]],
     t: &[f64],
-    level: &[f64],
+    level: &[usize],
 ) -> core::result::Result<Vec<[f64; D]>, FitError> {
     let fitted = fit::interpolate_on(knots, data, t, &End::Point, &End::Point)?;
     let mut points = fitted.points().to_vec();
@@ -425,16 +452,13 @@ fn level_line<const D: usize>(
     let last = points.len().saturating_sub(1);
     // the point each such knot is passed at, and the mean of the derivatives beside it
     let mut cuts: Vec<(usize, End<D>)> = vec![(0, End::Point)];
-    for &knot in level {
-        let from = k.partition_point(|&x| x < knot);
-        let to = k.partition_point(|&x| x <= knot);
-        let i = from.saturating_sub(1);
-        if p < 3 || to - from != p || t.get(i) != Some(&knot) {
-            continue;
-        }
-        let (Some([below, here, above]), Some(&lo), Some(&hi)) =
-            (points.get(i.saturating_sub(1)..=i + 1), k.get(i), k.get(to))
-        else {
+    for &i in level {
+        let (Some([below, here, above]), Some(&lo), Some(&knot), Some(&hi)) = (
+            points.get(i.saturating_sub(1)..=i + 1),
+            k.get(i),
+            k.get(i + 1),
+            k.get(i + 1 + p),
+        ) else {
             continue;
         };
         #[allow(clippy::cast_precision_loss)] // a degree

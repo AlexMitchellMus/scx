@@ -129,7 +129,8 @@ impl NurbsSurface<3> {
     /// A surface run on ruled ([`Self::extended_over`]) is read on the one it runs on from; a
     /// line at its old ends or beyond them is not given. Nor is one that cannot be read.
     ///
-    /// `spend` is asked before each read: the net's size once, then two a place.
+    /// `spend` is asked before each look: one for each of `lines`, the net's size once, at the
+    /// first of them inside it, then two a place.
     ///
     /// # Errors
     ///
@@ -142,34 +143,45 @@ impl NurbsSurface<3> {
     ) -> core::result::Result<Vec<f64>, E> {
         let net = self.ruled_from().map_or(self, |from| &*from.own);
         let (lo, hi) = net.knot_vector(axis).ends();
-        if !lines.iter().any(|&t| lo < t && t < hi) {
-            return Ok(Vec::new());
-        }
-        spend(net.points().points().len() as u64)?;
-        let along = net.knot_vector(other(axis));
-        let sizes = Sizes {
-            held: (0..along.point_count())
-                .map(|j| along.held(j))
-                .reduce(Held::wider),
-            points: largest(
-                net.weighted_points()
-                    .unwrap_or_else(|| net.points())
-                    .points()
-                    .iter()
-                    .flatten(),
-            ),
-            weights: net.weights().map(|w| {
-                let least = w.points().iter().fold(f64::INFINITY, |m, &x| m.min(x));
-                (least, largest(w.points()))
-            }),
-        };
+        let mut sizes = None;
         let mut level = Vec::new();
         for &t in lines {
-            if lo < t && t < hi && !net.normal_part_steps(axis, t, &sizes, spend)? {
+            spend(1)?;
+            if !(lo < t && t < hi) {
+                continue;
+            }
+            let sizes = if let Some(read) = &sizes {
+                read
+            } else {
+                spend(net.points().points().len() as u64)?;
+                sizes.insert(net.sizes(other(axis)))
+            };
+            if !net.normal_part_steps(axis, t, sizes, spend)? {
                 level.push(t);
             }
         }
         Ok(level)
+    }
+
+    /// What [`Self::level_lines`] reads of the whole net, `along` the direction of its lines.
+    fn sizes(&self, along: ParamAxis) -> Sizes {
+        let knots = self.knot_vector(along);
+        Sizes {
+            held: (0..knots.point_count())
+                .map(|j| knots.held(j))
+                .reduce(Held::wider),
+            points: largest(
+                self.weighted_points()
+                    .unwrap_or_else(|| self.points())
+                    .points()
+                    .iter()
+                    .flatten(),
+            ),
+            weights: self.weights().map(|w| {
+                let least = w.points().iter().fold(f64::INFINITY, |m, &x| m.min(x));
+                (least, largest(w.points()))
+            }),
+        }
     }
 
     /// Whether a step is seen on the line `axis = t` of the net's own
@@ -617,15 +629,27 @@ mod tests {
             for t in axes {
                 assert!(post.steps::<2>(axis, t).unwrap(), "{axis:?} {t}");
             }
-            // the net's 18 points once, and 3 places of the one span of each line from both sides
+            // each line, the net's 18 points once, and 3 places of the one span of each line from
+            // both sides
             let mut spent = 0;
             let mut spend = |n| {
                 spent += n;
                 Ok::<_, ()>(())
             };
             assert_eq!(post.level_lines(axis, &axes, &mut spend).unwrap(), axes);
-            assert_eq!(spent, 18 + 3 * 3 * 2);
+            assert_eq!(spent, 3 + 18 + 3 * 3 * 2);
             assert!(post.level_lines(axis, &axes, &mut |_| Err(())).is_err());
+            // a line outside the net, or on none of its knots, is asked for before it is looked at
+            for (stray, net) in [(9.0, 0), (0.3, 18)] {
+                let mut left = 100 + net;
+                let mut short = |n| {
+                    left = u64::checked_sub(left, n).ok_or(())?;
+                    Ok::<_, ()>(())
+                };
+                let many = post.level_lines(axis, &[stray; 101], &mut short);
+                assert!(many.is_err(), "{stray}");
+                assert_eq!(left, 0, "{stray}");
+            }
             let knots = vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
             let bend = wall(axis, knots, &run);
             assert!(bend.steps::<2>(axis, 0.5).unwrap(), "{axis:?}");
