@@ -1528,6 +1528,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_trim_on_a_knot_and_one_float_to_either_side() {
+        for k in [1.25_f64, -3.5] {
+            for x in [k.next_down(), k, k.next_up()] {
+                for weights in [None, Some(vec![1.; 3])] {
+                    for axis in [ParamAxis::U, ParamAxis::V] {
+                        let points = [0., 0.5, 1.].map(|y| match axis {
+                            ParamAxis::U => [x, y],
+                            ParamAxis::V => [y, x],
+                        });
+                        let c = scx_nurbs::NurbsCurve::new(
+                            KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+                            points.to_vec(),
+                            weights.clone(),
+                        )
+                        .unwrap();
+                        let geom = UseGeom::Pcurve {
+                            curve: Curve2::Nurbs(std::sync::Arc::new(c)),
+                            interval: Extent1d::new(0., 1.).unwrap(),
+                        };
+                        assert_eq!(geom.stays(axis, k, true), x >= k);
+                        assert_eq!(geom.stays(axis, k, false), x <= k);
+                    }
+                }
+            }
+        }
+    }
+
     /// A pcurve run on past its spline is read by its enclosure, some hundreds of spans at once,
     /// each charged before it: one span past the knot is seen, wherever it is.
     #[test]

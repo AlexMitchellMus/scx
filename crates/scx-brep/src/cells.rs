@@ -753,6 +753,36 @@ mod knot_tests {
         .unwrap()
     }
     #[test]
+    fn the_edge_box_holds_the_span_and_its_middle_with_or_without_a_turn() {
+        for arch in [false, true] {
+            let (middle, end) = if arch { (2., 0.) } else { (-1., -2.) };
+            let spline = NurbsCurve::new(
+                KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap(),
+                vec![[0., 0., 3.], [1., middle, 3.], [2., end, 3.]],
+                None,
+            )
+            .unwrap();
+            let curve = Curve::Nurbs(std::sync::Arc::new(spline));
+            for (a, b) in [(0., 1.), (0.25, 0.75)] {
+                let bounds = enclose_curve(&curve, Extent1d::new(a, b).unwrap()).unwrap();
+                let lo = bounds.min().to_array();
+                let hi = bounds.max().to_array();
+                // Dyadic arguments keep the independent quadratic formula exact.
+                for i in 0..=128 {
+                    let t = a + (b - a) * f64::from(i) / 128.;
+                    let y = if arch { 4. * t * (1. - t) } else { -2. * t };
+                    for ((lower, upper), value) in lo.into_iter().zip(hi).zip([2. * t, y, 3.]) {
+                        assert!(
+                            lower <= value && value <= upper,
+                            "{arch} {a} {b} {t} {value}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn only_a_proved_polynomial_span_uses_the_endpoint_box() {
         let full = Extent1d::new(0., 1.).unwrap();
         let arch = quadratic(vec![[0., 0.], [1., 2.], [2., 0.]], None);
