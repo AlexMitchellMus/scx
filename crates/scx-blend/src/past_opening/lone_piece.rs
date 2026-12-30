@@ -1139,7 +1139,7 @@ fn read_ends(
         let Some((plane, touching)) = halved(&q, onward) else {
             // a cone every line of the blend meets once: the ordinary blend ends on it
             if !crate::plan::runs_on_beside(body, e, v) {
-                match opening.ends_on_cone(body, &q, size, bend) {
+                match opening.ends_on_cone(body, &q, (size, bend), budget, cx)? {
                     Some(fits) if fits >= reach => continue,
                     Some(fits) if fits > 0.0 => {
                         let fits = Length::from_mm(fits);
@@ -1694,9 +1694,10 @@ impl Beyond {
         &self,
         body: &Brep,
         q: &Quadric,
-        (feet, reach): (Feet, f64),
-        bend: Bend,
-    ) -> Option<f64> {
+        ((feet, reach), bend): ((Feet, f64), Bend),
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<f64>, InsertError> {
         let Quadric::Cone {
             origin,
             axis,
@@ -1704,7 +1705,7 @@ impl Beyond {
             tan,
         } = *q
         else {
-            return None;
+            return Ok(None);
         };
         // from the apex to the wall
         let (apex, way) = (origin - axis * (radius / tan), axis * tan.signum());
@@ -1712,7 +1713,7 @@ impl Beyond {
         let cos2 = 1.0 / (1.0 + tan * tan);
         let once = along * along - cos2;
         if tan == 0.0 || along <= 0.0 || once <= FIND {
-            return None;
+            return Ok(None);
         }
         // where the line `c` from the edge meets the cone, from the apex
         let meet = |c: Vec3| {
@@ -1734,8 +1735,13 @@ impl Beyond {
         let here = end.dot(way);
         let (mut narrow, mut wide) = (0.0_f64, f64::INFINITY);
         let mut ahead: Vec<(Vec3, f64)> = Vec::new();
-        for u in body.face(self.wall)?.uses() {
+        let Some(wall) = body.face(self.wall) else {
+            return Ok(None);
+        };
+        // perf: at a cone along the edge only: each edge of the wall once, its poles for its box
+        for u in wall.uses() {
             let rim = u.edge();
+            pay(1, budget, cx)?;
             for f in faces_of(body, rim.id()) {
                 let side = |s: &FaceId| *s == f || one_surface(body, *s, f);
                 if f == self.wall || self.sides.iter().any(side) {
@@ -1753,7 +1759,16 @@ impl Beyond {
                             continue;
                         }
                     }
-                    let ext = rim.bounding_box()?;
+                    if let scx_brep::EdgeShape::Curve {
+                        curve: Curve::Nurbs(n),
+                        ..
+                    } = rim.shape()
+                    {
+                        pay(n.points().len() as u64, budget, cx)?;
+                    }
+                    let Some(ext) = rim.bounding_box() else {
+                        return Ok(None);
+                    };
                     let hs = ext.corners().map(|p| (p - apex).dot(way));
                     [
                         hs.iter().copied().fold(f64::INFINITY, f64::min),
@@ -1765,25 +1780,35 @@ impl Beyond {
                 } else if high < here {
                     narrow = narrow.max(high);
                 } else {
-                    return None;
+                    return Ok(None);
                 }
             }
         }
         // the narrow end's middle, square to the edge
         let inner = way * narrow - end;
         let inner = inner - self.onward * inner.dot(self.onward);
-        let toward = Vec3::from(inner.normalized()?);
+        let Some(toward) = inner.normalized().map(Vec3::from) else {
+            return Ok(None);
+        };
         let clear = inner.length() - narrow * tan.abs() - self.near;
-        Some(largest(reach, |reach| {
+        // each corner against the planes ahead, at the size asked for and at every halving
+        pay((HALVINGS + 1) * (1 + ahead.len() as u64), budget, cx)?;
+        let size = largest(reach, |reach| {
             about(&self.section, self.onward, (feet, reach), bend).is_some_and(|corners| {
                 corners.iter().all(|c| {
                     let p = meet(*c);
+                    // a stop ends a long list; it is the answer below
+                    let mut planes = ahead.chunks(256);
                     p.dot(way) < wide - self.near
-                        && ahead.iter().all(|(n, d)| p.dot(*n) < d - self.near)
+                        && planes.all(|some| {
+                            !cx.stop.is_set() && some.iter().all(|(n, d)| p.dot(*n) < d - self.near)
+                        })
                         && c.dot(toward) < clear
                 })
             })
-        }))
+        });
+        pay(0, budget, cx)?;
+        Ok(Some(size))
     }
 
     /// How the line along the edge through `on` meets `face` within the run.
@@ -2438,6 +2463,9 @@ impl LoneEnd {
     }
 }
 
+/// The halvings of [`largest`].
+const HALVINGS: u64 = 40;
+
 /// The largest size up to `reach` for which `fits` holds, as it does below each size it holds for:
 /// `reach` itself where it does there, zero where it holds for none.
 fn largest(reach: f64, fits: impl Fn(f64) -> bool) -> f64 {
@@ -2445,7 +2473,7 @@ fn largest(reach: f64, fits: impl Fn(f64) -> bool) -> f64 {
         return reach;
     }
     let (mut lo, mut hi) = (0.0, reach);
-    for _ in 0..40 {
+    for _ in 0..HALVINGS {
         let mid = 0.5 * (lo + hi);
         if fits(mid) {
             lo = mid;
