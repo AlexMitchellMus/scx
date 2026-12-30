@@ -18,7 +18,8 @@
 
 use std::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_base::error::ErrorKind;
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, PlanError, Size, blend};
 use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -427,4 +428,154 @@ fn what_the_second_round_would_cut_into_is_refused_by_name() {
     let one = first(chamfer(part.rims(&b)[0].clone()));
     let after = part.rims(&one)[1].clone();
     assert!(blended(&one, &[round(after, 1.0)], Proofs::Sample).is_err());
+}
+
+/// `b` blended by `asks` on a grant of `limit` units.
+fn granted(
+    b: &Brep,
+    asks: &[BlendAsk],
+    proofs: Proofs,
+    limit: u64,
+) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs).with_budget(limit);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    blend(
+        b,
+        asks,
+        &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace),
+    )
+}
+
+/// The cube with the ball whose six rims all touch, the rim on `z` rounded.
+fn cube_with_a_round() -> Brep {
+    let b = under(Proofs::Sample, |cx| {
+        let at = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Z, Vec3::X).unwrap();
+        let cube = scx_make::block(&at, [mm(20.0); 3], cx).unwrap().body;
+        let at = Frame::new(ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let ball = scx_make::sphere(&at, mm(200.0_f64.sqrt()), cx)
+            .unwrap()
+            .body;
+        boolean(&cube, &ball, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body
+    });
+    let on_z = rim(&b, 200.0_f64.sqrt(), Vec3::Z, 10.0);
+    blended(&b, &[round(on_z, 1.0)], Proofs::Sample)
+        .unwrap()
+        .done
+        .body
+}
+
+/// The second round, and two more rims after it in one blend, stay within what they are granted: what
+/// they report is enough and never more than the grant, the body is the same on any grant that is
+/// enough, and any less ends as out of budget, wherever it runs out.
+#[test]
+fn the_rounds_after_another_stay_within_their_grant() {
+    let part = Part::touching([Vec3::X, -Vec3::Z]);
+    let b = part.body();
+    let one = blended(&b, &[round(part.rims(&b)[0].clone(), 1.0)], Proofs::Sample)
+        .unwrap()
+        .done
+        .body;
+    let second = vec![round(part.rims(&one)[1].clone(), 1.0)];
+    let cube = cube_with_a_round();
+    let two = [Vec3::Y, Vec3::X].map(|n| round(rim(&cube, 200.0_f64.sqrt(), n, 10.0), 1.0));
+    let sample = [Proofs::Sample];
+    for (what, b, asks, modes) in [
+        ("one", &one, second, &[Proofs::Sample, Proofs::Prove][..]),
+        ("two", &cube, two.to_vec(), &sample[..]),
+    ] {
+        for &proofs in modes {
+            let whole = blended(b, &asks, proofs).unwrap();
+            let work = whole.done.report.work;
+            let truth = vol(&whole.done.body);
+            // a step of the cuts may take a share of what is left, so less is done on less
+            let run = |grant: u64| {
+                let got = granted(b, &asks, proofs, grant);
+                match got {
+                    Ok(got) => {
+                        let said = got.done.report.work;
+                        assert!(said <= grant, "{what}, {proofs:?}: {said} on {grant}");
+                        assert!((vol(&got.done.body) - truth).abs() < 1e-9, "{grant}");
+                        true
+                    }
+                    Err(e) => {
+                        assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant} of {work}: {e}");
+                        false
+                    }
+                }
+            };
+            assert!(run(work), "{what}, {proofs:?}: not on the {work} it took");
+            let (mut short, mut enough) = (0, work);
+            while enough - short > 1 {
+                let grant = short.midpoint(enough);
+                if run(grant) {
+                    enough = grant;
+                } else {
+                    short = grant;
+                }
+            }
+            for grant in (0..6).map(|k| short * k / 6).chain([1, 2, 10]) {
+                assert!(!run(grant), "{what}, {proofs:?}: built on {grant}");
+            }
+        }
+    }
+}
+
+/// An ask that names no edge is refused beside one that is good, before or after it.
+#[test]
+fn an_ask_with_no_edge_beside_the_second_round_is_refused() {
+    let part = Part::touching([Vec3::X, -Vec3::Z]);
+    let b = part.body();
+    let one = blended(&b, &[round(part.rims(&b)[0].clone(), 1.0)], Proofs::Sample)
+        .unwrap()
+        .done
+        .body;
+    let good = round(part.rims(&one)[1].clone(), 1.0);
+    let none = round(Vec::new(), 0.6);
+    for (ask, asks) in [[none.clone(), good.clone()], [good, none]]
+        .iter()
+        .enumerate()
+    {
+        let got = blended(&one, asks, Proofs::Sample);
+        assert!(
+            matches!(got, Err(InsertError::Plan(PlanError::NoEdges { ask: a })) if a == ask),
+            "{ask}: {:?}",
+            got.map(|b| b.made.len())
+        );
+    }
+}
+
+/// A second rim in many short arcs is the same body, and each arc is paid for.
+#[test]
+fn a_second_rim_in_many_arcs_is_rounded_the_same() {
+    let part = Part::touching([Vec3::X, -Vec3::Z]);
+    let b = part.body();
+    let mut one = blended(&b, &[round(part.rims(&b)[0].clone(), 1.0)], Proofs::Sample)
+        .unwrap()
+        .done
+        .body;
+    let whole = part.rims(&one)[1].clone();
+    let before = blended(&one, &[round(whole, 1.0)], Proofs::Sample).unwrap();
+    for _ in 0..5 {
+        for e in part.rims(&one)[1].clone() {
+            let EdgeShape::Curve { interval, .. } = one.edge(e).unwrap().shape() else {
+                panic!("{e:?}")
+            };
+            let middle = interval.mid();
+            one = under(Proofs::Sample, |cx| {
+                scx_local::split_edge(&one, e, middle, cx)
+            })
+            .unwrap()
+            .done
+            .body;
+        }
+    }
+    let arcs = part.rims(&one)[1].clone();
+    assert!(arcs.len() >= 32, "{}", arcs.len());
+    let got = blended(&one, &[round(arcs.clone(), 1.0)], Proofs::Sample);
+    let spent = got.as_ref().map_or(0, |g| g.done.report.work);
+    assert!(spent > before.done.report.work + 3 * arcs.len() as u64);
+    holds(got, ROUNDS[0].1, 5, &arcs, Proofs::Sample, "many arcs");
 }
