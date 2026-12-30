@@ -74,7 +74,7 @@ use crate::breaks::{
 use crate::closure::{self, EdgeRail, FaceRail, Strip};
 use crate::enclose::{BLOCK, Toll, numbers, span_area, walked};
 use crate::error::{MassDefect, MassError, MassUnsupported};
-use crate::hidden::{At, Least, Over, hidden, range};
+use crate::hidden::{At, Least, Over, search};
 use crate::integrand::{Set, monomial};
 use crate::kronrod::{
     self, Fail, G3, K3, K5, K7, K15, MAX_COMPONENTS, Meter, Nodes, Rule, Tol, Travel,
@@ -1798,9 +1798,12 @@ struct Passed {
     /// The ranges the lines are looked for in: the trims' at [`SAMPLES`] of each, and as far as they
     /// are searched where they pass a knot line of a net beyond that.
     reach: [(f64, f64); 2],
-    /// At most the area between the trims and the lines they pass unseen, in `u v`; that of the
-    /// ranges where it is not known.
+    /// At most the area between the trims and the lines they pass unseen, in `u v`, as far as they
+    /// were enclosed.
     unseen: f64,
+    /// The area of `seen` for each trim that was not enclosed all along. It is an allowance and bounds
+    /// nothing: such a trim may leave the ranges its samples have.
+    unknown: f64,
     /// Whether a search ended with a place that can hide more than asked, or that has no finite
     /// enclosure.
     open: bool,
@@ -1840,6 +1843,7 @@ fn passed(
             pieces: Vec::new(),
             reach: seen,
             unseen: 0.0,
+            unknown: 0.0,
             open: false,
         });
     }
@@ -1849,7 +1853,7 @@ fn passed(
         far: seen.map(|(lo, hi)| gamma(PCURVE_ROUNDINGS) * larger(lo.abs(), hi.abs())),
         area: most / pieces.len().max(1) as f64,
     };
-    let (mut unseen, mut open) = (0.0, false);
+    let (mut unseen, mut unknown, mut open) = (0.0, 0.0, false);
     let mut all = Vec::with_capacity(pieces.len());
     for p in pieces {
         let point = |t| {
@@ -1866,17 +1870,21 @@ fn passed(
                     slope: [d.x, d.y],
                 }
             };
-            let mut pay = |n: usize| meter.charge_aside(1 + n as u64 / 64);
-            let ([u, v], known) = range(&samples, over, &mut pay)?;
-            let mut lines = |dir: Dir, x: Ivl| {
-                cell_lines_paid(surface, dir, (x.lo, x.hi), &mut |n| meter.charge_aside(n))
-            };
-            let lines = [lines(Dir::U, u)?, lines(Dir::V, v)?];
-            let found = hidden(&samples, [&lines[0], &lines[1]], least, over, point, |n| {
-                meter.charge_aside(1 + n as u64 / 64)
-            })?;
-            open |= found.open || !known;
-            unseen += found.left;
+            let mut pay = |work: u64| meter.charge_aside(work);
+            let found = search(
+                &samples,
+                |d, x, pay| {
+                    let dir = if d == 0 { Dir::U } else { Dir::V };
+                    cell_lines_paid(surface, dir, (x.lo, x.hi), pay)
+                },
+                (least, wide[0] * wide[1]),
+                over,
+                point,
+                &mut pay,
+            )?;
+            open |= found.open;
+            unseen += found.unseen;
+            unknown += found.unknown;
             if !found.at.is_empty() {
                 samples.extend(found.at);
                 samples.sort_by(|x, y| x.0.total_cmp(&y.0));
@@ -1915,13 +1923,11 @@ fn passed(
             own.1 = to.1;
         }
     }
-    if open && !unseen.is_finite() {
-        unseen = wide[0] * wide[1];
-    }
     Ok(Passed {
         pieces: all,
         reach,
         unseen,
+        unknown,
         open,
     })
 }
@@ -4155,7 +4161,7 @@ fn attempt(
         walls_off(surface, trims, set, (wall_place, size), &mut error);
     }
     for (e, d) in error.iter_mut().zip(&density) {
-        *e += STEEP * d * passed.unseen;
+        *e += STEEP * d * (passed.unseen + passed.unknown);
     }
     if passed.open {
         meter.miss();
@@ -5307,7 +5313,10 @@ mod tests {
             let mut budget = Budget::new(grant);
             let mut meter = Meter::new(&mut budget, stop);
             let found = passed(&dense, seen, 1e-9, &[piece], &mut meter);
-            (found.map(|p| (p.unseen.to_bits(), p.open)), budget.used())
+            (
+                found.map(|p| ((p.unseen + p.unknown).to_bits(), p.open)),
+                budget.used(),
+            )
         };
         let free = scx_num::budget::Stop::new();
         let (found, cost) = run(u64::MAX, &free);
@@ -5318,6 +5327,63 @@ mod tests {
         }
         assert!(matches!(run(cost, &free).0, Ok((_, false))));
         assert!(matches!(run(u64::MAX, &stop).0, Err(Fail::Cancelled)));
+    }
+
+    /// A trim read on a cylinder's chart from a line through the axis: it turns half round at the axis,
+    /// and no stretch that holds the axis has a finite slope. The allowance for a trim not enclosed is
+    /// told, though no line of the net lies beside the part that is; a face of the same net whose trim
+    /// is enclosed tells nothing.
+    #[test]
+    fn a_trim_not_enclosed_all_along_is_told() {
+        let line = |a: [f64; 2]| {
+            let points = [0.0, 1.0].map(|t| [a[0] + t * (a[1] - a[0]), 0.0, t]);
+            let curve = NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                points.to_vec(),
+                None,
+            );
+            let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+            let axis = Frame::from_axes(Point3::from_array([0.0; 3]), x, z).unwrap();
+            let radius = Length::from_mm(1.0);
+            let kind = scx_curve::ChartKind::Cylinder { radius };
+            let chart = Chart::new(axis, Sense::Forward, kind).unwrap();
+            let end = |x: f64| if x < 0.0 { std::f64::consts::PI } else { 0.0 };
+            let ends = [Point2::new(end(a[0]), 0.0), Point2::new(end(a[1]), 1.0)];
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            OnChart::new(Curve::Nurbs(Arc::new(curve.unwrap())), chart, over, ends)
+        };
+        let through = Curve2::OnChart(Arc::new(line([-1.0, 1.0]).unwrap()));
+        let beside = Curve2::OnChart(Arc::new(line([1.0, 2.0]).unwrap()));
+        // its knots lie far from the trim
+        let knots = vec![0.0, 0.0, 90.0, 100.0, 100.0];
+        let points = [0.0, 90.0, 100.0].map(|x| [0.0, 1.0].map(|y| [x, y, 0.0]));
+        let net = NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, points.concat()).unwrap(),
+            None,
+        );
+        let net = Surface::Nurbs(Arc::new(net.unwrap()));
+        let stop = scx_num::budget::Stop::new();
+        for (trim, open) in [(&through, true), (&beside, false)] {
+            let mut budget = Budget::unlimited();
+            let mut meter = Meter::new(&mut budget, &stop);
+            let piece = Piece {
+                path: Path::Curve {
+                    curve: trim,
+                    sign: 1.0,
+                    original: None,
+                },
+                lo: 0.0,
+                hi: 1.0,
+                strip: None,
+            };
+            let seen = [(0.0, 4.0), (0.0, 1.0)];
+            let found = passed(&net, seen, 1e-9, &[piece], &mut meter);
+            let found = found.map_err(|_| "it was paid").unwrap();
+            let want = if open { 4.0 } else { 0.0 };
+            assert_eq!((found.open, found.unknown), (open, want));
+        }
     }
 
     /// PF2692: a face that starts on a crease knot (a thread groove's flank, on the radial

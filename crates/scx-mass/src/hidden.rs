@@ -10,6 +10,8 @@
 //! every line it crosses. Any other stretch is halved, until the area it can hide is too small to
 //! matter; that area is told, for the stated error.
 
+use std::collections::VecDeque;
+
 use scx_num::interval::Ivl;
 
 /// The range of each coordinate of a trim over a stretch, and of its derivative there.
@@ -45,7 +47,9 @@ pub(crate) struct Hidden {
 }
 
 /// The most places one trim is halved at between its samples. A trim turns past a line a few times;
-/// one that wanders over a line by more than the area asked allows is told instead.
+/// one that wanders over a line by more than the area asked allows is told instead. The pairs of
+/// samples share them in order, so an early pair can spend what a later one would need: the later one
+/// is still enclosed, and what it may hide is told too. So with [`MOST_UNKNOWN`].
 pub(crate) const MOST_CUTS: usize = 1 << 14;
 /// The most stretches of one trim with no finite enclosure that are halved. Halving gets away from a
 /// single place with none, as deep as a parameter has bits, in fewer.
@@ -139,7 +143,7 @@ fn unseen(o: &Over, long: f64, lines: [&[f64]; 2], seen: [[f64; 2]; 2], far: [f6
 
 /// The range of the trim through the `samples`, found from shorter stretches where the whole has no
 /// finite enclosure, and whether it is all of it: not where [`MOST_UNKNOWN`] of them have none, or one
-/// that cannot be halved.
+/// that cannot be halved. It is then that of the samples and the stretches read, the long ones first.
 ///
 /// # Errors
 ///
@@ -156,8 +160,8 @@ pub(crate) fn range<E>(
     let mut known = true;
     let mut unknown = 0;
     let ends = samples.first().zip(samples.last());
-    let mut left: Vec<(f64, f64)> = ends.map(|(a, b)| (a.0, b.0)).into_iter().collect();
-    while let Some((s, t)) = left.pop() {
+    let mut left: VecDeque<(f64, f64)> = ends.map(|(a, b)| (a.0, b.0)).into_iter().collect();
+    while let Some((s, t)) = left.pop_front() {
         pay(samples.len())?;
         let at = over(s, t).at;
         if at.iter().all(|x| x.is_finite()) {
@@ -169,7 +173,7 @@ pub(crate) fn range<E>(
         unknown += 1;
         let m = 0.5 * (s + t);
         if s < m && m < t && unknown < MOST_UNKNOWN {
-            left.extend([(m, t), (s, m)]);
+            left.extend([(s, m), (m, t)]);
         } else {
             known = false;
         }
@@ -178,6 +182,52 @@ pub(crate) fn range<E>(
         }
     }
     Ok((all, known))
+}
+
+/// What [`search`] finds of one trim.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Found {
+    /// The places that show it, in order.
+    pub(crate) at: Vec<At>,
+    /// At most the area between the trim and the lines it passes unseen, as far as it was enclosed.
+    pub(crate) unseen: f64,
+    /// `whole` where a part of the trim was not enclosed, so that what it passes there is not known,
+    /// nor bounded by this; else zero.
+    pub(crate) unknown: f64,
+    /// Whether anything is left that can hide more than asked.
+    pub(crate) open: bool,
+}
+
+/// Where a trim passes the lines that `lines` gives for its range along each coordinate, with no
+/// sample to show it: [`range`], then [`hidden`] on those lines.
+///
+/// Where the range is not all known the lines are those of the part that is, which can be none. They
+/// serve to find places to cut at. That nothing more is found among them says nothing of the rest, so
+/// `whole` is told beside it.
+///
+/// # Errors
+///
+/// `pay`'s, given the units before each part of the work: one for an enclosure and one for 64 samples
+/// it runs over, and what `lines` asks.
+pub(crate) fn search<E, P: FnMut(u64) -> Result<(), E>>(
+    samples: &[At],
+    mut lines: impl FnMut(usize, Ivl, &mut P) -> Result<Vec<f64>, E>,
+    (least, whole): (Least, f64),
+    mut over: impl FnMut(f64, f64) -> Over,
+    point: impl FnMut(f64) -> [f64; 2],
+    pay: &mut P,
+) -> Result<Found, E> {
+    let units = |n: usize| 1 + n as u64 / 64;
+    let ([u, v], known) = range(samples, &mut over, |n| pay(units(n)))?;
+    let (u, v) = (lines(0, u, pay)?, lines(1, v, pay)?);
+    let found = hidden(samples, [&u, &v], least, over, point, |n| pay(units(n)))?;
+    let told = found.left.is_finite();
+    Ok(Found {
+        at: found.at,
+        unseen: if told { found.left } else { 0.0 },
+        unknown: if known && told { 0.0 } else { whole },
+        open: found.open || !known,
+    })
 }
 
 /// The parameters between the `samples` of a trim (in order) that show, with them, where it passes
@@ -328,7 +378,7 @@ fn more_changes(a: At, cuts: &[At], b: At, d: usize, lines: &[f64]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{At, Hidden, Least, MOST_CUTS, MOST_UNKNOWN, Over, hidden, range};
+    use super::{At, Found, Hidden, Least, MOST_CUTS, MOST_UNKNOWN, Over, hidden, range, search};
     use scx_num::interval::Ivl;
 
     /// `way (1 - (t - top)^2)` along both coordinates, as [`hidden`] reads it, `samples` even steps
@@ -536,6 +586,63 @@ mod tests {
         let (open, left) = run(Ivl::new(1.0, 1.0 + 1e-12));
         assert!(!open && 0.0 < left && left < 1e-12);
         assert!(run(Ivl::whole()).0);
+    }
+
+    /// `(8 t (1 - t) - 1, t)` seen at its ends, both at -1: a lobe of area `sqrt(2) / 3` past the line
+    /// at 0, which is one of its lines where its range holds it. The range, the choice of the line and
+    /// what is told go together: where a part of the trim is not enclosed the whole is told, though the
+    /// lines of the part that is hide nothing, or there are none.
+    #[test]
+    fn a_range_known_in_part_tells_the_whole() {
+        let u = |t: f64| 8.0 * t * (1.0 - t) - 1.0;
+        let run = |finite: &dyn Fn(f64, f64) -> bool| {
+            let over = |a: f64, b: f64| {
+                let ends = Ivl::from(u(a)).hull(Ivl::from(u(b)));
+                let top = if a <= 0.5 && 0.5 <= b {
+                    ends.hull(Ivl::from(1.0))
+                } else {
+                    ends
+                };
+                Over {
+                    at: [
+                        if finite(a, b) { top } else { Ivl::whole() },
+                        Ivl::new(a, b),
+                    ],
+                    slope: [Ivl::new(8.0 - 16.0 * b, 8.0 - 16.0 * a), Ivl::from(1.0)],
+                }
+            };
+            let mut chosen = 0;
+            let lines = |d: usize, x: Ivl, _: &mut _| {
+                let on = d == 0 && x.lo <= 0.0 && 0.0 <= x.hi;
+                chosen += usize::from(on);
+                Ok(if on { vec![0.0] } else { Vec::new() })
+            };
+            let samples = [0.0, 1.0].map(|t| (t, [u(t), t]));
+            let least = Least {
+                far: [0.0; 2],
+                area: 1e-10,
+            };
+            let point = |t| [u(t), t];
+            let mut pay = |_| Ok::<_, ()>(());
+            let found = search(&samples, lines, (least, 2.0), over, point, &mut pay).unwrap();
+            (found, chosen)
+        };
+        let past = |found: &Found| found.at.iter().any(|(_, [u, _])| *u > 0.5);
+        let (found, chosen) = run(&|_, _| true);
+        assert!(chosen == 1 && past(&found) && !found.open, "{found:?}");
+        assert!(found.unknown == 0.0 && found.unseen <= 1e-10);
+        // no enclosure at the left end alone: the line is chosen and the lobe found
+        let (found, chosen) = run(&|a, _| a > 0.0);
+        assert!(chosen == 1 && past(&found) && found.open, "{found:?}");
+        assert_eq!(found.unknown, 2.0);
+        // none but for stretches shorter than are looked at: no line, and a finite nothing beside it
+        let (found, chosen) = run(&|a, b| b - a < 1e-6);
+        let nothing = Found {
+            unknown: 2.0,
+            open: true,
+            ..Found::default()
+        };
+        assert_eq!((found, chosen), (nothing, 0));
     }
 
     /// The range is read from the stretches that have one, and says where that is not all.

@@ -234,8 +234,11 @@ fn net_lines_paid<E>(
             Lines::Breaks | Lines::Cells => from < x && x < to,
         };
         let moved = between(moved, at, (lo, hi));
-        pay(moved.len() as u64 / 256)?;
-        for x in places(moved, |&k| k + at) {
+        // Knots on one float are one place, wherever a block ends, and passed by a search.
+        for (i, x) in places(moved, |&k| k + at).enumerate() {
+            if i % POLL == 0 {
+                pay((moved.len() - i).min(POLL) as u64 / 256)?;
+            }
             if on_copy(x) && which.holds((lo, hi), x) {
                 out.push(x);
                 if out.len() > most {
@@ -1634,6 +1637,35 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The knots of a copy are gone over in blocks, each paid for before it, and knots that are one
+    /// float there are one line, those at a block's edge too.
+    #[test]
+    fn a_copys_knots_are_gone_over_in_blocks() {
+        let step = scx_num::fmath::powi(2.0, -33);
+        let inner: Vec<f64> = (1..=20_000).map(|i| f64::from(i) * step).collect();
+        let s = closed(0.0, &inner, 1.0);
+        // near and with two knots on each float
+        for at in [1.0, scx_num::fmath::powi(2.0, 20)] {
+            let over = (at + 0.5 * step, at + 0.5);
+            let mut want: Vec<f64> = inner.iter().map(|k| k + at).collect();
+            want.retain(|&x| over.0 <= x);
+            want.dedup();
+            let run = |last: usize| {
+                let mut calls = 0;
+                let lines = cell_lines_paid(&s, Dir::U, over, &mut |_| {
+                    calls += 1;
+                    if calls == last { Err(()) } else { Ok(()) }
+                });
+                (lines, calls)
+            };
+            let (lines, calls) = run(usize::MAX);
+            assert_eq!(lines.unwrap(), want);
+            assert!(want.len() > 2 * POLL && calls >= want.len().div_ceil(POLL));
+            assert_eq!(run(calls), (Err(()), calls));
+            assert_eq!(run(calls - 1), (Err(()), calls - 1));
         }
     }
 

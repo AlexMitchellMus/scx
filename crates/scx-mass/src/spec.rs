@@ -62,7 +62,8 @@ pub struct Estimate {
     /// part of this.
     pub error: f64,
     /// Whether `error` is at most the accuracy asked times the value: that comparison and no
-    /// more. The error is an estimate, so true is no certificate that the value is that near. False
+    /// more, but for a value that owes [`Owed::MissedRun`]. There a part of the error has nothing
+    /// measured behind it, and this is false however small it is. The error is an estimate, so true is no certificate that the value is that near. False
     /// is no ordinary success: the value may hold no digit asked for.
     pub reached: bool,
     /// Of an area, [`Mass::area_edges`]: an estimate, not a bound, and no part of `error`, of
@@ -282,12 +283,14 @@ impl Mass {
     /// each entry of [`MassErrors::first`] (the raw moment `∫ p dV` about [`Mass::about`], not the
     /// centroid) with the volume times [`Mass::reach`], and each of [`MassErrors::second`] with the
     /// volume times the reach squared. Nothing is said of the centroid's own error, nor of the
-    /// inertia's about it, nor of [`Mass::area_first`]. False where the reach is not known.
+    /// inertia's about it, nor of [`Mass::area_first`]. False where the reach is not known, and where
+    /// [`Mass::owed`] is [`Owed::MissedRun`], whatever the figures.
     #[must_use]
     pub fn reached(&self, accuracy: RelAccuracy) -> bool {
         let (held, e) = (accuracy.get() * self.volume.abs(), &self.error);
         let (f, s) = (&e.first, &e.second);
-        self.reach.is_finite()
+        self.owed != Some(Owed::MissedRun)
+            && self.reach.is_finite()
             && e.volume <= held
             && e.area <= accuracy.get() * self.area.abs()
             && [f.x, f.y, f.z].iter().all(|&x| x <= held * self.reach)
