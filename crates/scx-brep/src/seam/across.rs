@@ -16,6 +16,8 @@
 //! may be in any number of pieces, split by features, and a hole may take the vertex between
 //! two of them, or a torus's corner, with it.
 
+use std::collections::BTreeMap;
+
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -289,8 +291,10 @@ impl Across {
     /// These cuts without the `j`th stretch of the `i`th piece, which goes as those in the holes do,
     /// and without the crossings at its ends: past each the piece is out of the face already, so the
     /// edge there is not split. At a touch the seam ends on the loop from its other side, as at a
-    /// crossing. `None` where an end of it is a touch on the vertex between two pieces, or a vertex the
-    /// seam runs on from.
+    /// crossing. Where the stretch ends at a vertex three or more of the seams' ends meet at (a
+    /// torus's corner, row `PF12387`: both its seams run through one hole beside it), the others stay
+    /// joined there. `None` where an end of it is a touch on the vertex between two pieces, or a
+    /// vertex one other piece alone runs on from.
     fn without(&self, draft: &Draft, face: FaceId, i: usize, j: usize) -> Option<Self> {
         let mut out = self.clone();
         let p = out.pieces.get_mut(i)?;
@@ -308,17 +312,24 @@ impl Across {
                 continue;
             }
             let v = *p.ends.get(k)?;
-            out.left.push(v);
             let seam = |e: EdgeId| self.pieces.iter().any(|p| p.seam == e);
-            draft
-                .face(face)?
-                .record()
-                .loops
-                .iter()
-                .flat_map(|l| &l.uses)
-                .find(|u| {
-                    !seam(u.edge) && draft.edge(u.edge).is_some_and(|e| e.ends().contains(&v))
-                })?;
+            let mut uses = (draft.face(face)?.record().loops.iter()).flat_map(|l| &l.uses);
+            if uses
+                .any(|u| !seam(u.edge) && draft.edge(u.edge).is_some_and(|e| e.ends().contains(&v)))
+            {
+                out.left.push(v);
+            } else {
+                // its own end among them, and none that went already
+                let ends = (self.pieces.iter()).flat_map(|p| p.states().into_iter().zip(p.ends));
+                if ends
+                    .filter(|&(state, x)| x == v && state == Some(true))
+                    .count()
+                    >= 3
+                {
+                    continue;
+                }
+                return None;
+            }
         }
         for at in past.into_iter().rev() {
             p.cuts.remove(at);
@@ -1250,6 +1261,12 @@ fn joined(
     let mut out: Vec<LoopRecord> = Vec::with_capacity(rec.loops.len());
     let mut place = None;
     let mut uses: Vec<Walked<'_>> = Vec::new();
+    // its two uses may stand in two loops (row PF12387: a ring's loops once round its tube, where a
+    // blend took a piece of its other seam)
+    let mut times: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for u in rec.loops.iter().flat_map(|l| &l.uses) {
+        *times.entry(u.edge).or_default() += 1;
+    }
     for l in &rec.loops {
         let ends: Vec<[VertexId; 2]> = l
             .uses
@@ -1268,7 +1285,7 @@ fn joined(
                 uses.push(Walked {
                     edge_use: u,
                     ends,
-                    seam: l.uses.iter().filter(|x| x.edge == u.edge).count() == 2,
+                    seam: times.get(&u.edge) == Some(&2),
                     dropped: dropped.contains(&u.edge),
                     next: first + if i + 1 == l.uses.len() { 0 } else { i + 1 },
                 });

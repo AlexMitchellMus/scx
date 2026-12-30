@@ -12,17 +12,29 @@
 //!
 //! It ends at a rail's own end only where that end stands on the seam, within the zone of it, and
 //! the rail between the crossing and the end is proved to stay so. A crossing farther from an
-//! end than that is a vertex of its own, however short the edge between them. None, several, or
-//! a touch of what is kept of the seam refuses by name.
+//! end than that is a vertex of its own, however short the edge between them. A touch of what is
+//! kept of the seam refuses by name.
+//!
+//! A seam may come back into the strip, where its other end is in it too (row `PF12387`: a pin on
+//! a ring where the ring's two seams cross, whose foot both seams end on at both ends). It ends
+//! where it first leaves, and its other end is read from there; what the strip still crosses of it
+//! after that is cut once the blend is in ([`scx_brep::seam::cut_across_holes`]).
+//!
+//! A seam that does not leave the strip at all ends at a vertex in it where the face's other seams
+//! go on (the point where a ring's two seams cross, beside the foot and inside the strip). It goes
+//! as a whole ([`Insert::drop_inside`]), and the other seams, which run into the strip there, are
+//! cut across it by the same cut, before the body is finished.
 
 use super::clear::pay;
 use super::seam_foot::FootCut;
 use super::{
-    CornerKind, EdgeId, FaceId, FaceRail, Insert, InsertError, JoinKind, Point3, VertexId, spend,
+    CornerKind, EdgeId, FaceId, FaceRail, Insert, InsertError, JoinKind, Point3, VertexId, ring,
+    spend,
 };
 use crate::geom::BlendFace;
 use core::cell::OnceCell;
 use core::cmp::Ordering;
+use scx_brep::record::LoopRecord;
 use scx_brep::seam::{
     Bound, Contacts, Found, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges_paid,
 };
@@ -106,9 +118,55 @@ pub(super) struct SeamExits {
     /// Those of the seams that end on an edge the strip crosses, at a vertex it takes
     /// ([`Insert::crossed_exits`]): written with that edge.
     crossed: Vec<SeamExit>,
+    /// The seams that do not leave the strip.
+    inside: Vec<Inside>,
+}
+
+/// A seam wholly in the strip, from its foot to a vertex other seams of the face go on from.
+#[derive(Debug, Clone)]
+struct Inside {
+    face: FaceId,
+    /// Its pieces.
+    pieces: Vec<EdgeId>,
+    /// The vertices between them.
+    between: Vec<VertexId>,
+}
+
+/// What a seam that starts in the strip does.
+enum Way {
+    Out(SeamExit),
+    Stays(Inside),
 }
 
 impl SeamExits {
+    /// The face the seam piece `x` goes from as a whole ([`Insert::drop_inside`]); `None` for any
+    /// other.
+    pub(super) fn inside_on(&self, x: EdgeId) -> Option<FaceId> {
+        let of = self.inside.iter().find(|i| i.pieces.contains(&x));
+        of.map(|i| i.face)
+    }
+
+    /// The faces a seam went from as a whole, each once.
+    pub(super) fn faces_inside(&self) -> Vec<FaceId> {
+        let mut on: Vec<FaceId> = self.inside.iter().map(|i| i.face).collect();
+        on.sort_unstable();
+        on.dedup();
+        on
+    }
+
+    /// Notes the `way` of the seam from edge `x` at its vertex `v`.
+    fn take(&mut self, at: (EdgeId, VertexId), way: Way) {
+        self.read.push(at);
+        match way {
+            Way::Out(exit) => self.exits.push(exit),
+            // one whose both ends are feet in the strip is read from each
+            Way::Stays(i) if !i.pieces.iter().any(|&x| self.inside_on(x).is_some()) => {
+                self.inside.push(i);
+            }
+            Way::Stays(_) => {}
+        }
+    }
+
     /// Whether the seam `x` ending at `v` was read here.
     pub(super) fn holds(&self, x: EdgeId, v: VertexId) -> bool {
         self.read.contains(&(x, v))
@@ -209,13 +267,13 @@ struct Border {
 }
 
 impl Border {
-    /// The one passage out of the strip, points within `reach` being one. `None` where there is
-    /// none, or several, or the border touches what is kept of the seam past it, a point neither
-    /// would have a vertex at. (What it touches nearer the foot goes.)
-    fn one_exit(mut self, reach: f64) -> Option<Passage> {
-        self.at_ends(reach)?;
+    /// The first passage out of the strip, points within `reach` being one. `None` where there is
+    /// none, or the passages after it do not go in and out by turns, each farther than `reach` from
+    /// the next, or the border touches what is kept of the seam, a point neither would have a
+    /// vertex at. (What it touches inside the strip goes.) And whether the seam comes back after it.
+    fn first_exit(&self, reach: f64) -> Option<(Passage, bool)> {
         let mut places: Vec<Passage> = Vec::new();
-        for p in self.passed {
+        for &p in &self.passed {
             // one passage read on both pieces at the vertex they share
             if !places.iter().any(|q| {
                 q.place.joint.is_some()
@@ -226,14 +284,34 @@ impl Border {
                 places.push(p);
             }
         }
-        let [p] = places[..] else {
+        let along = |p: &Passage| p.place.along;
+        places.sort_by(|a, b| along(a).partial_cmp(&along(b)).unwrap_or(Ordering::Equal));
+        let by_turns = places.iter().zip([true, false].into_iter().cycle());
+        if by_turns.into_iter().any(|(p, out)| p.out != out)
+            || places
+                .iter()
+                .zip(places.iter().skip(1))
+                .any(|(a, b)| !(along(a) < along(b)) || a.point.distance(b.point) <= reach)
+        {
             return None;
-        };
+        }
         let touches_kept = self.touched.iter().any(|t| {
-            !(t.key.is_some() && t.key == p.key)
-                && (t.along >= p.place.along || t.point.distance(p.point) <= reach)
+            // kept past an odd number of passages: out of the strip and not back in it
+            let kept = places.iter().filter(|p| t.along >= along(p)).count() % 2 == 1;
+            let at = |p: &Passage| {
+                !(t.key.is_some() && t.key == p.key) && t.point.distance(p.point) <= reach
+            };
+            let own = places.iter().any(|p| t.key.is_some() && t.key == p.key);
+            (kept && !own) || places.iter().any(at)
         });
-        (p.out && !touches_kept).then_some(p)
+        let first = places.first().filter(|_| !touches_kept)?;
+        Some((*first, places.len() > 1))
+    }
+
+    /// Whether the border neither passes over the seam nor touches it: from its foot in the strip
+    /// the seam stays there.
+    fn is_clear(&self) -> bool {
+        self.passed.is_empty() && self.touched.is_empty()
     }
 
     /// Whether the seam's foot is outside the strip: the border's first passage over the seam goes
@@ -341,13 +419,42 @@ impl Run<'_> {
     }
 }
 
+/// The loops `all` of a face without its seam `x`: the uses between the seam's two are a loop each, or the two loops
+/// it stood in are one from the seam's one side to the other. `None` where it has not two uses.
+fn without_seam(all: &mut Vec<LoopRecord>, x: EdgeId) -> Option<()> {
+    let mut at = (all.iter().enumerate())
+        .flat_map(|(i, l)| l.uses.iter().enumerate().map(move |(k, u)| (i, k, u.edge)))
+        .filter(|&(.., e)| e == x);
+    let (Some((i, a, _)), Some((j, b, _)), None) = (at.next(), at.next(), at.next()) else {
+        return None;
+    };
+    // the uses after the first round to it again
+    let mut round = core::mem::take(&mut all.get_mut(i)?.uses);
+    round.rotate_left(a);
+    round.remove(0);
+    if i == j {
+        let mut on = round.split_off(b - a - 1);
+        on.remove(0);
+        all.push(LoopRecord::new(on));
+    } else {
+        let mut on = core::mem::take(&mut all.get_mut(j)?.uses);
+        on.rotate_left(b);
+        on.remove(0);
+        round.append(&mut on);
+    }
+    all.get_mut(i)?.uses = round;
+    all.retain(|l| !l.uses.is_empty());
+    Some(())
+}
+
 impl Insert<'_> {
     /// Each seam's exit from its chain's strip, over every chain of `all`.
     ///
     /// # Errors
     ///
     /// [`InsertError::SeamUndecided`] where a rail's crossings with a seam are not decided, the
-    /// seam does not leave the strip exactly once, or the kept seam touches the strip's border.
+    /// seam neither leaves the strip nor goes with it whole, or the kept seam touches the strip's
+    /// border.
     pub(super) fn seam_exits(
         &self,
         all: &[Vec<BlendFace>],
@@ -392,9 +499,8 @@ impl Insert<'_> {
                     let strip = strip.get_or_init(|| {
                         self.strip(all, chain, turns.get_or_init(|| self.turns(all)))
                     });
-                    if let Some(exit) = self.seam_exit(strip, (x, v), face, &run, budget)? {
-                        out.read.push((x, v));
-                        out.exits.push(exit);
+                    if let Some(way) = self.seam_exit(strip, (x, v), face, &run, budget)? {
+                        out.take((x, v), way);
                     }
                 }
             }
@@ -408,9 +514,8 @@ impl Insert<'_> {
                 spend(budget, self.stop)?;
                 let strip = strip
                     .get_or_init(|| self.strip(all, chain, turns.get_or_init(|| self.turns(all))));
-                if let Some(exit) = self.seam_exit(strip, (x, w), face, &run, budget)? {
-                    out.read.push((x, w));
-                    out.exits.push(exit);
+                if let Some(way) = self.seam_exit(strip, (x, w), face, &run, budget)? {
+                    out.take((x, w), way);
                 }
             }
             self.crossed_exits((chain, got), &mut out, &mut seams, budget)?;
@@ -491,13 +596,16 @@ impl Insert<'_> {
                     let Some((face, run)) = self.seam_run(x, v, seams, budget)? else {
                         continue;
                     };
-                    out.crossed.extend(self.seam_exit_of(
+                    let way = self.seam_exit_of(
                         &[(chain, got)],
                         (x, v),
                         face,
                         (&run, Foot::Either),
                         budget,
-                    )?);
+                    )?;
+                    if let Some(Way::Out(exit)) = way {
+                        out.crossed.push(exit);
+                    }
                 }
             }
         }
@@ -682,13 +790,13 @@ impl Insert<'_> {
         }
     }
 
-    /// The one exit of the seam `run` of `face` from the `strip` of its chains. `None` where no
-    /// rail of the strip lies on `face`: the seam is not this reading's.
+    /// Where the seam `run` of `face` first leaves the `strip` of its chains, or that it stays in it.
+    /// `None` where no rail of the strip lies on `face`: the seam is not this reading's.
     ///
     /// # Errors
     ///
-    /// [`InsertError::SeamUndecided`] where it has none or several: a seam that starts inside the
-    /// strip and is found to cross nothing has no place to end.
+    /// [`InsertError::SeamUndecided`] where that is not told: also of a seam that is found to cross
+    /// nothing and may not go whole ([`Self::goes_whole`]).
     fn seam_exit(
         &self,
         strip: &[(usize, &[BlendFace])],
@@ -696,7 +804,7 @@ impl Insert<'_> {
         face: FaceId,
         run: &[SeamEdge],
         budget: &mut Budget,
-    ) -> Result<Option<SeamExit>, InsertError> {
+    ) -> Result<Option<Way>, InsertError> {
         self.seam_exit_of(strip, at, face, (run, Foot::Taken), budget)
     }
 
@@ -709,7 +817,7 @@ impl Insert<'_> {
         face: FaceId,
         (run, foot): (&[SeamEdge], Foot),
         budget: &mut Budget,
-    ) -> Result<Option<SeamExit>, InsertError> {
+    ) -> Result<Option<Way>, InsertError> {
         let undecided = |edge: EdgeId| InsertError::SeamUndecided {
             face,
             seam: x,
@@ -749,13 +857,22 @@ impl Insert<'_> {
         if !any {
             return Ok(None);
         }
-        if foot == Foot::Either {
-            border.at_ends(self.reach).ok_or_else(|| undecided(x))?;
-            if border.starts_outside().ok_or_else(|| undecided(x))? {
-                return Ok(None);
-            }
+        border.at_ends(self.reach).ok_or_else(|| undecided(x))?;
+        if foot == Foot::Either && border.starts_outside().ok_or_else(|| undecided(x))? {
+            return Ok(None);
         }
-        let p = border.one_exit(self.reach).ok_or_else(|| undecided(x))?;
+        let whole = foot == Foot::Taken && border.is_clear() && self.goes_whole(strip, face, at);
+        if whole && !self.closed_seam_at(v, face) {
+            return Ok(Some(Way::Stays(Inside {
+                face,
+                pieces: run.0.iter().map(|s| s.edge).collect(),
+                between: run.1.iter().skip(1).copied().collect(),
+            })));
+        }
+        let (p, back) = (border.first_exit(self.reach)).ok_or_else(|| undecided(x))?;
+        if back && self.closed_seam_at(v, face) {
+            return Err(undecided(x));
+        }
         let piece = p.place.along.0;
         let (Some(last), Some(&start)) = (run.0.get(piece), run.1.get(piece)) else {
             return Err(undecided(x));
@@ -767,14 +884,105 @@ impl Insert<'_> {
             .take(piece)
             .map(|(s, &far)| (s.edge, far))
             .collect();
-        Ok(Some(SeamExit {
+        Ok(Some(Way::Out(SeamExit {
             foot: (x, v),
             rail: p.rail,
             at: p.at,
             leaves: (last.edge, start),
             gone,
             owed,
-        }))
+        })))
+    }
+
+    /// Whether another seam of `face` starts and ends at `v`: a ring's, where the point its two seams
+    /// cross at lies on the edge itself. Its two ends have one name here, and are not told apart.
+    fn closed_seam_at(&self, v: VertexId, face: FaceId) -> bool {
+        (self.draft.vertex(v)).is_some_and(|w| {
+            w.edges()
+                .any(|e| e.ends() == [v, v] && e.fins().filter(|f| f.face == face).count() == 2)
+        })
+    }
+
+    /// Whether a seam of `face` that starts in the `strip` and does not cross its border may go as a
+    /// whole, up to the vertex `far` it runs to: the strip is one chain all round, with no end the
+    /// seam could leave it by, and at `far` stand only the chain's own edges and seams of `face`.
+    // perf: one look over the chain and the edges at `far`, only for such a seam
+    fn goes_whole(&self, strip: &[(usize, &[BlendFace])], face: FaceId, far: VertexId) -> bool {
+        let &[(_, got)] = strip else {
+            return false;
+        };
+        let plain = |v: VertexId| {
+            (self.plan.corner(v)).is_some_and(|c| c.kind() == CornerKind::Join(JoinKind::Plain))
+        };
+        let own = |e: EdgeId| got.iter().any(|f| f.covers(e));
+        let is_seam = |e: &scx_brep::Edge<'_, scx_brep::Drafting<'_>>| {
+            let mut on = e.fins().map(|f| f.face);
+            (on.next(), on.next(), on.next()) == (Some(face), Some(face), None)
+        };
+        got.iter()
+            .all(|f| (f.edges().ends(self.body)).is_some_and(|e| e.into_iter().all(plain)))
+            && (self.draft.vertex(far))
+                .is_some_and(|w| w.edges().all(|e| own(e.id()) || is_seam(&e)))
+    }
+
+    /// Lets the seam piece `x` in the strip end where the rail on `face` now has the foot `v`, until
+    /// it goes ([`Self::drop_inside`]): another rail that crosses the face's seams has its pieces
+    /// put in order in the one loop this seam still holds together. Its curve is not asked again.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Trim`] where the rail has no vertex there, or `x` no end.
+    pub(super) fn hold_inside(
+        &mut self,
+        x: EdgeId,
+        v: VertexId,
+        face: FaceId,
+    ) -> Result<(), InsertError> {
+        let trim = InsertError::Trim { edge: x, vertex: v };
+        let to = (self.verts.iter()).find(|n| n.at == v && n.faces.contains(&face));
+        let to = to.ok_or_else(|| trim.clone())?.id;
+        let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
+        *g.ends.iter_mut().find(|e| **e == v).ok_or(trim)? = to;
+        Ok(())
+    }
+
+    /// Takes the seams that do not leave the strip out of their faces, once the rails are in.
+    /// A seam's two uses are one line of the face, a period apart: without it the loop it stood in
+    /// twice is two, and two loops it joined are one.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Loop`] where a face does not use such a seam twice.
+    pub(super) fn drop_inside(&mut self, budget: &mut Budget) -> Result<(), InsertError> {
+        for i in 0..self.exits.inside.len() {
+            let Some(Inside {
+                face,
+                pieces,
+                between,
+            }) = self.exits.inside.get(i).cloned()
+            else {
+                continue;
+            };
+            let bad = InsertError::Loop { face };
+            for x in pieces {
+                let uses: usize = (self.draft.face(face).ok_or_else(|| bad.clone())?.record())
+                    .loops
+                    .iter()
+                    .map(|l| l.uses.len())
+                    .sum();
+                ring::pay(uses, budget, self.stop)?;
+                (self
+                    .draft
+                    .edit_face(face, |rec| without_seam(&mut rec.loops, x)))
+                .flatten()
+                .ok_or_else(|| bad.clone())?;
+                self.draft.remove_edge(x);
+            }
+            for w in between {
+                self.draft.remove_vertex(w);
+            }
+        }
+        Ok(())
     }
 
     /// Whether rail `r` between its parameters `a` and `b` stays within the zone of the piece `s`
@@ -967,9 +1175,14 @@ impl Insert<'_> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::{Along, At, Border, Passage, Place, Point3, Standing, Touched, VertexId};
+    use super::{
+        Along, At, Border, EdgeId, LoopRecord, Passage, Place, Point3, Standing, Touched, VertexId,
+        without_seam,
+    };
     use scx_brep::Draft;
-    use scx_brep::record::VertexRecord;
+    use scx_brep::record::{EdgeGeom, EdgeShape, EdgeUse, UseGeom, VertexRecord};
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
 
     const REACH: f64 = 4e-5;
 
@@ -1029,46 +1242,106 @@ mod tests {
         }
     }
 
+    fn way_out(mut b: Border) -> Option<Passage> {
+        b.at_ends(REACH)?;
+        b.first_exit(REACH).map(|(p, _)| p)
+    }
+
+    #[test]
+    fn a_seam_that_comes_back_ends_where_it_first_leaves() {
+        // read in any order, and on into a later piece
+        let out = passage(0, (0, 2.0), None, true);
+        let back = passage(1, (0, 6.0), None, false);
+        let again = passage(2, (1, 1.0), None, true);
+        assert_eq!(way_out(border(&[back, out], &[])).unwrap().rail, [0, 0, 0]);
+        assert!(way_out(border(&[again, back, out], &[])).is_some());
+        // two ways out with none back in between, or in first
+        assert!(way_out(border(&[out, again], &[])).is_none());
+        assert!(way_out(border(&[back, again], &[])).is_none());
+        // out and back within the reach are not told apart
+        let near = passage(1, (0, 2.0 + 0.5 * REACH), None, false);
+        assert!(way_out(border(&[out, near], &[])).is_none());
+        // a touch counts only on what is kept
+        let touched = |x: f64| {
+            let mut b = border(&[out, back], &[]);
+            b.touched.push(Touched {
+                point: at(x),
+                along: Along(0, x),
+                key: None,
+            });
+            way_out(b)
+        };
+        assert!(touched(1.0).is_some());
+        assert!(touched(4.0).is_none());
+        assert!(touched(8.0).is_some());
+    }
+
+    #[test]
+    fn a_loop_without_its_seam_is_two_and_two_loops_are_one() {
+        let mut d = Draft::new();
+        let [v] = [d.add_vertex(VertexRecord::new(at(0.0))).unwrap()];
+        let mut edge = || {
+            let e = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
+            d.add_edge(e).unwrap()
+        };
+        let [x, a, b, c] = [edge(), edge(), edge(), edge()];
+        let uses = |on: &[EdgeId]| {
+            let of = |&e: &EdgeId| EdgeUse::new(e, Sense::Forward, UseGeom::Point(Point2::ORIGIN));
+            LoopRecord::new(on.iter().map(of).collect())
+        };
+        let without = |loops: &[&[EdgeId]]| {
+            let mut all: Vec<LoopRecord> = loops.iter().map(|l| uses(l)).collect();
+            without_seam(&mut all, x)?;
+            let left = |l: &LoopRecord| l.uses.iter().map(|u| u.edge).collect::<Vec<_>>();
+            Some(all.iter().map(left).collect::<Vec<_>>())
+        };
+        let one = without(&[&[a, x, b, x, c]]).unwrap();
+        assert_eq!(one, [vec![b], vec![c, a]]);
+        assert_eq!(without(&[&[a, x, b], &[c, x]]).unwrap(), [vec![b, a, c]]);
+        assert_eq!(without(&[&[x, x, a]]).unwrap(), [vec![a]]);
+        assert!(without(&[&[a, x, b]]).is_none());
+    }
+
     #[test]
     fn two_rails_ends_at_one_vertex_are_an_exit_only_where_the_side_changes() {
         let [v, w] = vertices();
         let pair = |a: f64, b: f64| [end(0, v, 1.0, true, a), end(1, v, 1.0, false, b)];
-        let p = border(&[], &pair(-1.0, 1.0)).one_exit(REACH).unwrap();
+        let p = way_out(border(&[], &pair(-1.0, 1.0))).unwrap();
         assert_eq!((p.rail, p.at, p.key), ([0, 0, 0], At::End(1), Some(v)));
         // the same read in the other order
         let [a, b] = pair(-1.0, 1.0);
-        assert!(border(&[], &[b, a]).one_exit(REACH).is_some());
+        assert!(way_out(border(&[], &[b, a])).is_some());
         // into the strip; a touch; one end along the seam; one rail's end alone
-        assert!(border(&[], &pair(1.0, -1.0)).one_exit(REACH).is_none());
-        assert!(border(&[], &pair(1.0, 1.0)).one_exit(REACH).is_none());
-        assert!(border(&[], &pair(0.0, 1.0)).one_exit(REACH).is_none());
-        assert!(border(&[], &[a]).one_exit(REACH).is_none());
+        assert!(way_out(border(&[], &pair(1.0, -1.0))).is_none());
+        assert!(way_out(border(&[], &pair(1.0, 1.0))).is_none());
+        assert!(way_out(border(&[], &pair(0.0, 1.0))).is_none());
+        assert!(way_out(border(&[], &[a])).is_none());
         // two ends that are near but made at two vertices of the chain are not one place
         let other = end(1, w, 1.0, false, 1.0);
-        assert!(border(&[], &[a, other]).one_exit(REACH).is_none());
+        assert!(way_out(border(&[], &[a, other])).is_none());
         // nor two at one vertex that stand apart
         let far = end(1, v, 1.0 + 2.0 * REACH, false, 1.0);
-        assert!(border(&[], &[a, far]).one_exit(REACH).is_none());
+        assert!(way_out(border(&[], &[a, far])).is_none());
     }
 
     #[test]
     fn no_passage_is_no_exit() {
-        assert!(Border::default().one_exit(REACH).is_none());
+        assert!(way_out(Border::default()).is_none());
     }
 
     #[test]
     fn a_passage_at_the_vertex_between_two_pieces_is_one_only_in_one_direction() {
         let [j, k] = vertices();
         let here = passage(0, (1, 0.0), Some(j), true);
-        assert!(border(&[here, here], &[]).one_exit(REACH).is_some());
+        assert!(way_out(border(&[here, here], &[])).is_some());
         // out and back in, however near, are two; so are two rails', and two with no shared vertex
         let back = Passage { out: false, ..here };
-        assert!(border(&[here, back], &[]).one_exit(REACH).is_none());
+        assert!(way_out(border(&[here, back], &[])).is_none());
         let next = Passage {
             rail: [0, 1, 0],
             ..here
         };
-        assert!(border(&[here, next], &[]).one_exit(REACH).is_none());
+        assert!(way_out(border(&[here, next], &[])).is_none());
         let elsewhere = Passage {
             place: Place {
                 joint: Some(k),
@@ -1076,9 +1349,9 @@ mod tests {
             },
             ..here
         };
-        assert!(border(&[here, elsewhere], &[]).one_exit(REACH).is_none());
+        assert!(way_out(border(&[here, elsewhere], &[])).is_none());
         let inside = passage(0, (0, 10.0), None, true);
-        assert!(border(&[inside, inside], &[]).one_exit(REACH).is_none());
+        assert!(way_out(border(&[inside, inside], &[])).is_none());
     }
 
     #[test]
@@ -1091,7 +1364,7 @@ mod tests {
                 along: Along(0, x),
                 key: None,
             });
-            b.one_exit(REACH)
+            way_out(b)
         };
         assert!(with(3.0).is_some());
         assert!(with(7.0).is_none());
@@ -1109,12 +1382,9 @@ mod tests {
             ..passage(0, (0, 1.0), None, true)
         };
         let ends = [end(0, v, 1.0, true, 1.0), end(1, v, 1.0, false, 1.0)];
-        assert_eq!(
-            border(&[near], &ends).one_exit(REACH).unwrap().at,
-            At::End(1)
-        );
+        assert_eq!(way_out(border(&[near], &ends)).unwrap().at, At::End(1));
         // the same ends beside an exit that is not taken to them
         let inside = passage(0, (0, 1.0), None, true);
-        assert!(border(&[inside], &ends).one_exit(REACH).is_none());
+        assert!(way_out(border(&[inside], &ends)).is_none());
     }
 }
