@@ -1948,19 +1948,36 @@ pub(crate) mod tests {
             assert_eq!(e.unwrap_err(), OffsetError::Exhausted, "{limit} of {work}");
             assert!(short.used() <= limit + most as u64, "{limit} of {work}");
         }
+        // set by another thread while it is asked again and again: whenever that thread gets its turn,
+        // it falls inside one nearly always
         let heard = (0..20_000_u32).any(|i| {
-            let (stop, start) = (Stop::new(), std::sync::Barrier::new(2));
-            let mut budget = Budget::unlimited();
-            let got = std::thread::scope(|s| {
-                s.spawn(|| {
-                    start.wait();
-                    (0..i).for_each(|_| core::hint::spin_loop());
-                    stop.set();
+            let stop = Stop::new();
+            let (got, spent) = std::thread::scope(|s| {
+                // told once of a whole answer (a stop set at once would only be heard at the start), and let go
+                // where there is none
+                let (tell, told) = std::sync::mpsc::channel();
+                let halt = &stop;
+                s.spawn(move || {
+                    if told.recv().is_ok() {
+                        (0..i).for_each(|_| core::hint::spin_loop());
+                        halt.set();
+                    }
                 });
-                start.wait();
-                f(&mut budget, &stop)
+                let mut tell = Some(tell);
+                loop {
+                    let late = stop.is_set();
+                    let mut budget = Budget::unlimited();
+                    let got = f(&mut budget, &stop);
+                    if got.is_err() {
+                        assert!(tell.is_none(), "failed with no stop set");
+                        break (got, budget.used());
+                    }
+                    assert!(!late, "a stop set before the answer was not heard");
+                    if let Some(tell) = tell.take() {
+                        tell.send(()).unwrap();
+                    }
+                }
             });
-            let spent = budget.used();
             matches!(got, Err(OffsetError::Stopped)) && spent > work / 8 && spent < work
         });
         assert!(heard, "no stop was heard while {work} were read");

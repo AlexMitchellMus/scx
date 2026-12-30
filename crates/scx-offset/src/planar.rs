@@ -3937,21 +3937,37 @@ mod tests {
             assert!(matches!(got, Err(OffsetError::Exhausted)), "{limit}");
             assert!(short.used() <= limit + (k + verts.len()) as u64);
         }
-        // A stop set while it goes on: later and later, until one falls inside the pairs.
+        // A stop set by another thread while the search is made again and again: whenever that thread
+        // gets its turn, it falls inside the pairs nearly always.
         let before = 4 * k as u64;
         let inside = (0..20_000_u32).any(|i| {
-            let (stop, start) = (Stop::new(), std::sync::Barrier::new(2));
-            let (mut budget, mut at) = (Budget::unlimited(), verts.clone());
-            let got = std::thread::scope(|s| {
-                s.spawn(|| {
-                    start.wait();
-                    (0..i).for_each(|_| core::hint::spin_loop());
-                    stop.set();
+            let stop = Stop::new();
+            let (got, spent) = std::thread::scope(|s| {
+                // told once of a whole answer (a stop set at once would only be heard at the start), and let go
+                // where there is none
+                let (tell, told) = std::sync::mpsc::channel();
+                let halt = &stop;
+                s.spawn(move || {
+                    if told.recv().is_ok() {
+                        (0..i).for_each(|_| core::hint::spin_loop());
+                        halt.set();
+                    }
                 });
-                start.wait();
-                settled(&mut at, &mut budget, &stop)
+                let mut tell = Some(tell);
+                loop {
+                    let late = stop.is_set();
+                    let (mut budget, mut at) = (Budget::unlimited(), verts.clone());
+                    let got = settled(&mut at, &mut budget, &stop);
+                    if got.is_err() {
+                        assert!(tell.is_none(), "failed with no stop set");
+                        break (got, budget.used());
+                    }
+                    assert!(!late, "a stop set before the search was not heard");
+                    if let Some(tell) = tell.take() {
+                        tell.send(()).unwrap();
+                    }
+                }
             });
-            let spent = budget.used();
             matches!(got, Err(OffsetError::Stopped)) && spent > before && spent < before + pairs
         });
         assert!(inside, "no stop was heard inside the pairs");
