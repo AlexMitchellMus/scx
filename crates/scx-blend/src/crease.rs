@@ -7017,14 +7017,18 @@ pub(crate) fn runs_on_at_turn(
         }
         // the direction away from the vertex, and the other face's normal out of the part
         let mut side = |e: EdgeId, fs: [FaceId; 2]| {
+            let edge = body.edge(e)?;
             let EdgeShape::Curve {
-                curve: curve @ Curve::Line(_),
-                interval,
-            } = body.edge(e)?.shape()
+                curve: Curve::Line(line),
+                ..
+            } = edge.shape()
             else {
                 return None;
             };
-            let d = unit(curve.point(interval.mid()) - at)?;
+            // the line's own, from the end the vertex is: a chord to the vertex turns on a short edge by
+            // what the vertex is off the line
+            let d = unit(line.direction())?;
+            let d = if edge.start().id() == v { d } else { -d };
             let g = fs.into_iter().find(|f| *f != shared)?;
             let n = crate::cliff::outward_at(body, g, at)?;
             let bulges = match body.face(g)?.surface() {

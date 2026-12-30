@@ -332,11 +332,11 @@ fn a_mouth_is_built_on_one_allowance_and_stopped_in_any_step() {
         assert_eq!(began, STEPS, "{case}");
         assert_eq!(made.done.report.work + unsaid, all, "{case}");
         let mut ended = [0; STEPS + 1];
-        for k in 0..=64 {
-            let grant = if k == 64 {
+        for k in 0..=136 {
+            let grant = if k == 136 {
                 all - 1
             } else {
-                all * (72 - k) / 64
+                all * (136 - k) / 128
             };
             let (got, began, used) = granted(b, &a, grant, None);
             match got {
@@ -363,6 +363,90 @@ fn a_mouth_is_built_on_one_allowance_and_stopped_in_any_step() {
                 "{case}: {halt}"
             );
             assert_eq!(began, halt + 1, "{case}");
+        }
+    }
+}
+
+/// Cavities that no pick names cost the joining of the histories, and that is on the allowance too: the
+/// grant that is one or a few hundred units short ends in the last step, and with the exact one every cavity
+/// keeps its faces.
+#[test]
+fn a_mouth_over_many_cavities_pays_for_their_histories() {
+    let plain = slotted(Maker::Make);
+    let with = |n: u32| {
+        (0..n).fold(plain.clone(), |b, k| {
+            let (x, y) = (f64::from(k % 6), f64::from(k / 6));
+            let at = [
+                -17.0 + 6.0 * x,
+                -14.3 + 5.0 * y,
+                0.5 + 1.5 * f64::from(k % 3),
+            ];
+            less(&b, &block(at, [1.0; 3], Maker::Make))
+        })
+    };
+    let work = [0, 6, 30].map(|n| {
+        let b = with(n);
+        let a = ask(slot_mouth(&b), 7.0);
+        let (made, _, all) = granted(&b, &a, u64::MAX, None);
+        let made = made.unwrap();
+        let v = vol(&b) - vol(&made.done.body);
+        assert!((v - (vol(&plain) - (SLOT_7))).abs() < 1e-5, "{n}: {v}");
+        for f in b
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|&f| plain.face(f).is_none())
+        {
+            assert_eq!(made.done.changes.faces.kept(f).len(), 1, "{n}: {f:?}");
+        }
+        assert!(granted(&b, &a, all, None).0.is_ok(), "{n}");
+        for short in [1, 10, 50, 200] {
+            let (got, began, used) = granted(&b, &a, all - short, None);
+            assert_eq!(
+                got.unwrap_err().kind(),
+                ErrorKind::Exhausted,
+                "{n}: {short}"
+            );
+            assert!(
+                began == 5 && used <= all - short + 1024,
+                "{n}: {short}, {used}"
+            );
+        }
+        all
+    });
+    // six faces, twelve edges and eight vertices of each, at least
+    assert!(
+        work[1] - work[0] >= 6 * 26 && work[2] - work[1] >= 24 * 26,
+        "{work:?}"
+    );
+}
+
+/// A line drawn on the block's far side, level with the slot's floor, is the part's own and stays.
+#[test]
+fn a_line_drawn_level_with_the_floor_stays() {
+    for by in MAKERS {
+        let plain = slotted(by);
+        let far = |b: &Brep| {
+            let on =
+                |f: &scx_brep::Face<'_>| f.uses().all(|u| near(u.edge().start().point().x, -OUT));
+            b.faces()
+                .filter(on)
+                .map(scx_brep::Face::id)
+                .collect::<Vec<_>>()
+        };
+        let level = Frame::new(Point3::new(0.0, 0.0, 14.0), Vec3::Z, Vec3::X).unwrap();
+        let level = scx_surface::Surface::Plane(scx_surface::Plane::new(level));
+        let tool = [scx_boolean::Tool::Surface(&level)];
+        let split = with(Proofs::Prove, |cx| {
+            scx_boolean::split_faces(&plain, &far(&plain), &tool, cx).unwrap()
+        });
+        let body = split.body;
+        assert_eq!(far(&body).len(), 2, "{by:?}");
+        for proofs in PROOFS {
+            let done = chamfered(&body, &ask(slot_mouth(&body), 7.0), proofs).unwrap();
+            let v = vol(&done.done.body);
+            assert!((v - (SLOT_7)).abs() < 1e-6, "{by:?}: {v}");
+            assert_eq!(far(&done.done.body).len(), 2, "{by:?} {proofs:?}");
+            full_clean(&done.done.body, proofs, &format!("{by:?}"));
         }
     }
 }

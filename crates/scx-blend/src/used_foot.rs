@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, Event, Report, settle};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, VertexId};
 use scx_curve::Curve;
 use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
@@ -47,14 +47,14 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::balance::{noted, on_balance};
-use crate::carry_on::{concave_edge, failed, own};
+use crate::carry_on::{concave_edge, failed, own_by};
 use crate::flat::Halt;
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::opposite::pay;
 use crate::past_opening::{
-    caps_merged, edge_middle, edge_middle_along, edges_through, faces_of, then,
+    Beside, Gone, Meter, caps_merged, edge_middle, edge_middle_along, edges_beside, edges_through,
+    faces_of,
 };
-use crate::round_into_wall::{followed, joined_on};
 use crate::{BlendAsk, BlendOptions, Chamfer, CornerChoice, EdgeOverflow, Size};
 
 /// How far the floor is sunk, in sizes: a chamfer reaches one size down the walls, with one to spare.
@@ -95,6 +95,8 @@ pub(crate) struct Mouth {
     named: EdgeId,
     /// The other picks: the uprights at the floor's corners and the edges over the walls.
     others: Vec<EdgeId>,
+    /// The floor's own edges and vertices.
+    bounds: Gone,
     /// Of all picks, the ones over a wall lower than the chamfer is wide.
     past: Vec<EdgeId>,
     /// The least height of a picked edge over the floor.
@@ -274,8 +276,10 @@ fn mouth(
     // how far from the floor's frame the reading looks: over the picks and the floor
     let on_floor: BTreeSet<EdgeId> = edges.iter().copied().collect();
     let mut within = picks.within;
+    let mut ends = BTreeSet::new();
     for edge in edges.iter().filter_map(|e| body.edge(*e)) {
         pay(budget, cx.stop, 1)?;
+        ends.extend(edge.ends());
         within.add(edge.start().point());
         within.add(edge.end().point());
     }
@@ -349,6 +353,7 @@ fn mouth(
         rim,
         past: past.map(|o| o.edge).collect(),
         others,
+        bounds: (on_floor, ends),
         height,
         reach,
     }))
@@ -623,20 +628,20 @@ impl Mouth {
     }
 }
 
-/// The edges of `body` through the middle of the pick `e` of `from` ([`edges_through`]), on what is
-/// `left`; `None` where the pick has no middle.
+/// The edges of `body`, `edges` with their faces, through the middle of the pick `e` of `from`
+/// ([`edges_through`]), on what is `left`; `None` where the pick has no middle.
 fn through(
-    body: &Brep,
+    (body, edges): (&Brep, &Beside),
     from: &Brep,
     e: EdgeId,
     left: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<EdgeId>>, InsertError> {
-    let Some((mid, along)) = edge_middle_along(from, e) else {
+    let Some(mid) = edge_middle_along(from, e) else {
         return Ok(None);
     };
     let tol = cx.doc.resolution().approx().mm();
-    let read = |cx: &mut Cx<'_>| edges_through(body, mid, along, tol, None, cx);
+    let read = |cx: &mut Cx<'_>| edges_through(body, edges, mid, tol, None, cx);
     on_balance(left, cx, read, |_| 0)?
 }
 
@@ -700,39 +705,91 @@ pub(crate) fn blend(
 }
 
 /// The faces `made` on the pieces `by`, each named by the picks it runs on, their chains counted
-/// from `chains`.
-fn named(
+/// from `chains`. Each piece, face and name is paid for before it is read.
+///
+/// # Errors
+///
+/// The one `pay` gives.
+fn named<E>(
     made: &[MadeFace],
     by: &[Piece],
     ask_of: &BTreeMap<EdgeId, usize>,
     chains: usize,
-) -> Vec<MadeFace> {
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<MadeFace>, E> {
     let mut picks: BTreeMap<EdgeId, Vec<EdgeId>> = BTreeMap::new();
     for &(now, pick) in by {
+        pay(1)?;
         picks.entry(now).or_default().push(pick);
     }
-    let of = |f: &MadeFace| {
-        let named = picks
-            .get(&f.edge)
-            .into_iter()
-            .flatten()
-            .filter_map(|&edge| {
-                Some(MadeFace {
+    let mut out = Vec::new();
+    for f in made {
+        pay(1)?;
+        for &edge in picks.get(&f.edge).into_iter().flatten() {
+            pay(1)?;
+            if let Some(&ask) = ask_of.get(&edge) {
+                out.push(MadeFace {
                     edge,
                     chain: f.chain + chains,
-                    ask: *ask_of.get(&edge)?,
+                    ask,
                     ..f.clone()
-                })
-            });
-        named.collect::<Vec<_>>()
-    };
-    made.iter().flat_map(of).collect()
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
-/// The records of a history: what a search through it reads.
-fn records(c: &Changes) -> usize {
-    let f = &c.faces;
-    f.created.len() + f.merged.len() + f.removed.len() + f.split.len()
+/// The made faces of both operands of the join as they are in its result `body` after `changes`: those of the
+/// first, `walls`, and of the second, `under`, each face with each pick once. The records are read once, each
+/// entry and each origin of it paid for before.
+///
+/// # Errors
+///
+/// The one `pay` gives.
+fn joined<E>(
+    [walls, under]: [&[MadeFace]; 2],
+    changes: &Changes,
+    body: &Brep,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Vec<MadeFace>, E> {
+    let kept = changes.faces.kept_index(&mut pay)?;
+    let mut of_tool: BTreeMap<Entity, Vec<FaceId>> = BTreeMap::new();
+    let tool = Operand::from_raw(1);
+    let created = (changes.faces.created.iter()).map(|(f, os)| (*f, os.as_slice()));
+    let merged = (changes.faces.merged.iter()).map(|m| (m.survivor, m.taken.as_slice()));
+    for (f, from) in created.chain(merged) {
+        pay(1)?;
+        for o in from {
+            pay(1)?;
+            if let Origin::Operand(k, e @ Entity::Face(_)) = *o
+                && k == tool
+            {
+                of_tool.entry(e).or_default().push(f);
+            }
+        }
+    }
+    let (mut out, mut known) = (Vec::new(), BTreeSet::new());
+    let mut add = |m: &MadeFace, face: FaceId| {
+        if body.face(face).is_some() && known.insert((face, m.edge)) {
+            out.push(MadeFace { face, ..m.clone() });
+        }
+    };
+    for m in walls {
+        pay(1)?;
+        for face in kept.of(m.face) {
+            pay(1)?;
+            add(m, face);
+        }
+    }
+    for m in under {
+        pay(1)?;
+        for &face in of_tool.get(&Entity::Face(m.face)).into_iter().flatten() {
+            pay(1)?;
+            add(m, face);
+        }
+    }
+    Ok(out)
 }
 
 /// The steps of [`blend`]: the body, its changes and the faces made.
@@ -753,7 +810,7 @@ fn steps(
         return Ok(None);
     };
     // the boxes of a body never asked for one are all read at once
-    paid(body.faces().len() + body.edges().len(), left, cx)?;
+    paid(body.face_slots() + body.edge_slots(), left, cx)?;
     let Some(bb) = body.bounding_box() else {
         return Ok(None);
     };
@@ -774,23 +831,37 @@ fn steps(
     let Some(sunk) = m.booled(body, &slot, BooleanOp::Subtract, left, cx)? else {
         return Ok(None);
     };
+    // the walls' feet and what else bounded the floor there go with it; a line drawn beside the slot stays
     let level = [(m.floor.origin(), m.floor.z().as_vec())];
-    paid(
-        sunk.body.edges().len() + sunk.body.vertices().len(),
-        left,
-        cx,
-    )?;
-    let (sunk, changes) = match caps_merged(&sunk.body, &level, zone, cx) {
+    let merge = |cx: &mut Cx<'_>| {
+        let mut meter = Meter::new(cx, 0, false, None)?;
+        let within = [(&level[..], &slot)];
+        caps_merged(
+            &sunk.body,
+            &within,
+            &sunk.changes,
+            &m.bounds,
+            zone,
+            &mut meter,
+            cx,
+        )
+    };
+    let merged = on_balance(left, cx, merge, |_| 0)??;
+    let (sunk, changes) = match merged {
         Some((merged, c)) => {
-            let c = then(Some(sunk.changes), c, &merged);
+            let c = noted(left, cx, |left, cx| {
+                (sunk.changes).then_by(c, &merged, |o| o, |n| pay(left, cx.stop, n))
+            })?;
             (merged, c)
         }
         None => (sunk.body, sunk.changes),
     };
     cx.trace.event(Event::Phase("mouth.walls"));
     let mut picks: Vec<Piece> = Vec::with_capacity(m.others.len());
+    let beside = on_balance(left, cx, |cx| edges_beside(&sunk, cx), |_| 0)??;
     for &e in &m.others {
-        let Some(through) = through(&sunk, body, e, left, cx)?.filter(|t| !t.is_empty()) else {
+        let Some(through) = through((&sunk, &beside), body, e, left, cx)?.filter(|t| !t.is_empty())
+        else {
             return Ok(None);
         };
         picks.extend(through.into_iter().map(|now| (now, e)));
@@ -836,12 +907,18 @@ fn steps(
     cx.trace.event(Event::Phase("mouth.rim"));
     // each piece named by the picks that lie in it: the wall's seam may part the picks' rim and not
     // this one, or this one and not the picks'
+    // (every pick has one on the side it is on: one with none is not all chamfered here)
     let mut by: Vec<Piece> = Vec::new();
+    let beside = on_balance(left, cx, |cx| edges_beside(&slab.body, cx), |_| 0)??;
     for &(e, _) in &m.rim {
-        let Some(through) = through(&slab.body, body, e, left, cx)? else {
+        let through = through((&slab.body, &beside), body, e, left, cx)?;
+        let mut on_rim = (through.into_iter().flatten())
+            .filter(|now| rims.contains_key(now))
+            .peekable();
+        if on_rim.peek().is_none() {
             return Ok(None);
-        };
-        by.extend(through.into_iter().map(|now| (now, e)));
+        }
+        by.extend(on_rim.map(|now| (now, e)));
     }
     // and what they run on into behind the walls: a piece of the rim that something else parts from
     // them is not the mouth's
@@ -870,9 +947,6 @@ fn steps(
             }
         }
     }
-    if edges.is_empty() {
-        return Ok(None);
-    }
     edges.sort_unstable();
     let Some(under) = step(&slab.body, &ask(edges), opts, left, cx)? else {
         return Ok(None);
@@ -890,25 +964,23 @@ fn steps(
             ask_of.entry(e).or_insert(i);
         }
     }
-    let walls_made = named(&walls.made, &picks, &ask_of, 0);
-    let chains = walls_made.iter().map(|f| f.chain + 1).max().unwrap_or(0);
-    let under_made = named(&under.made, &by, &ask_of, chains);
-    // each made face searches the joined body's records, and its name every made face
-    let made = walls_made.len() + under_made.len();
-    paid(made * (records(&joined.changes) + made), left, cx)?;
-    let mut faces = followed(&walls_made, &joined.changes, &joined.body);
-    let mut known: BTreeSet<(FaceId, EdgeId)> = faces.iter().map(|m| (m.face, m.edge)).collect();
-    for f in joined_on(&under_made, &joined.changes, &joined.body) {
-        if known.insert((f.face, f.edge)) {
-            faces.push(f);
-        }
-    }
     // both parts are the one body's, so what either kept of it is its own: a hole that lies in the
     // sunk space comes back with the part under the floor
-    let above = then(Some(changes), walls.done.changes, &walls.done.body);
-    let below = then(Some(slab.changes), under.done.changes, &under.done.body);
-    let changes = above.reunite(&below, joined.changes, &joined.body);
-    Ok(Some((joined.body, own(changes, &faces), faces)))
+    let (out, joined) = (joined.body, joined.changes);
+    let (faces, changes) = noted(left, cx, |left, cx| {
+        let mut pay = |n: usize| pay(left, cx.stop, n);
+        let walls_made = named(&walls.made, &picks, &ask_of, 0, &mut pay)?;
+        let chains = walls_made.iter().map(|f| f.chain + 1).max().unwrap_or(0);
+        let under_made = named(&under.made, &by, &ask_of, chains, &mut pay)?;
+        let faces = self::joined([&walls_made, &under_made], &joined, &out, &mut pay)?;
+        let (above, below) = (walls.done, under.done);
+        let above = changes.then_by(above.changes, &above.body, |o| o, &mut pay)?;
+        let below = (slab.changes).then_by(below.changes, &below.body, |o| o, &mut pay)?;
+        let changes = above.reunite_by(&below, joined, &out, &mut pay)?;
+        let changes = own_by(changes, &faces, &mut pay)?;
+        Ok::<_, InsertError>((faces, changes))
+    })?;
+    Ok(Some((out, changes, faces)))
 }
 
 #[cfg(test)]
@@ -969,5 +1041,98 @@ mod tests {
                 assert!(used <= grant + 1, "{open}: {used} of {grant}");
             }
         }
+    }
+
+    /// A block with `n` blocks beside it that were appended and taken away again: their slots stay.
+    fn with_empty_slots(n: u32) -> Brep {
+        let doc = Document::default();
+        let made = |x: f64| {
+            let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, [Length::from_mm(1.0); 3], cx)
+                .unwrap()
+                .body
+        };
+        let one = made(0.0);
+        let mut draft = one.edit();
+        for i in 0..n {
+            draft.append(&made(f64::from(i + 1) * 3.0)).unwrap();
+        }
+        let faces: Vec<_> = draft.faces().map(scx_brep::Face::id).collect();
+        for f in faces.into_iter().filter(|&f| one.face(f).is_none()) {
+            draft.remove_face(f).unwrap();
+        }
+        let edges: Vec<_> = draft.edges().map(scx_brep::Edge::id).collect();
+        for e in edges.into_iter().filter(|&e| one.edge(e).is_none()) {
+            draft.remove_edge(e).unwrap();
+        }
+        let vertices: Vec<_> = draft.vertices().map(scx_brep::Vertex::id).collect();
+        for v in vertices.into_iter().filter(|&v| one.vertex(v).is_none()) {
+            draft.remove_vertex(v).unwrap();
+        }
+        let shells: Vec<_> = draft.shells().map(scx_brep::Shell::id).collect();
+        for s in shells.into_iter().filter(|&s| one.shell(s).is_none()) {
+            draft.remove_shell(s).unwrap();
+        }
+        let regions: Vec<_> = draft.regions().map(scx_brep::Region::id).collect();
+        for r in regions.into_iter().filter(|&r| one.region(r).is_none()) {
+            draft.remove_region(r).unwrap();
+        }
+        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// The edges of a body are gathered once for all its picks, every slot paid for, an empty one too; each
+    /// pick then pays for each edge it is told against, one it misses too. A short grant and a stop end
+    /// either before it reads on.
+    #[test]
+    fn the_walks_for_the_picks_are_paid_for() {
+        let doc = Document::default();
+        // the pieces found by `picks` reads, the units of the gathering and of all
+        let run = |b: &Brep, picks: usize, grant: u64, halt: bool| {
+            let settings = Settings::new().with_budget(grant);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            if halt {
+                stop.set();
+            }
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut left = cx.budget();
+            let read = (|| {
+                let beside = on_balance(&mut left, cx, |cx| edges_beside(b, cx), |_| 0)??;
+                let gathered = left.used();
+                let e = b.edges().next().unwrap().id();
+                let mut found = 0;
+                for _ in 0..picks {
+                    let got = through((b, &beside), b, e, &mut left, cx)?;
+                    found += got.unwrap().len();
+                }
+                Ok::<_, InsertError>((found, gathered))
+            })();
+            (read.map_err(|e| e.kind()), left.used())
+        };
+        let free = u64::MAX;
+        let [none, some, many] = [0, 40, 400].map(with_empty_slots);
+        let (few, bare) = run(&none, 3, free, false);
+        let (found, first) = few.unwrap();
+        assert_eq!(found, 3);
+        for b in [&some, &many] {
+            assert_eq!(b.edges().len(), 12);
+            let empty = (b.edge_slots() - none.edge_slots()) as u64;
+            assert!(empty >= 480, "{empty}");
+            let (got, all) = run(b, 3, free, false);
+            // once for the body, whatever the picks
+            assert_eq!(got, Ok((3, first + empty)));
+            assert_eq!(all, bare + empty);
+            assert!(run(b, 3, all, false).0.is_ok());
+            for grant in [0, first, empty / 2, all - 1] {
+                let (got, used) = run(b, 3, grant, false);
+                assert_eq!(got, Err(ErrorKind::Exhausted), "{grant} of {all}");
+                assert!(used <= grant + 256, "{used} of {grant}");
+            }
+            assert_eq!(run(b, 3, free, true), (Err(ErrorKind::Cancelled), 0));
+        }
+        let (_, twice) = run(&none, 6, free, false);
+        assert_eq!(twice - first, 2 * (bare - first));
+        assert!(bare - first >= 3 * 12, "each edge, met or missed");
     }
 }
