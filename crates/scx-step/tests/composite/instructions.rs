@@ -145,7 +145,7 @@ fn every_kind_is_read_on_its_ply_with_what_locates_it() {
             let [id, _, rep] = f.on_q(kind, complex);
             let c = f.read();
             let i = only(&c);
-            assert_eq!((i.entity, i.kind), (id, kind));
+            assert_eq!((i.entity, i.kind, &*i.id), (id, kind, "i"));
             assert_eq!(i.targets, [f.of_q]);
             assert_eq!(i.definitions, [f.q]);
             assert_eq!(c.plies[i.ply.unwrap()].definition, f.q);
@@ -217,6 +217,12 @@ fn a_general_kind_and_two_kinds_at_once_are_named() {
         ("AREA_BASED_LLAI", "AREA_BASED_LLAI()"),
         ("LINE_BASED_LLAI", "LINE_BASED_LLAI()"),
         ("GUIDE_CURVE", "GUIDE_CURVE()STRATEGY_POINT()"),
+        // Of one kind and the group of another.
+        ("GUIDE_CURVE", "AREA_BASED_LLAI()GUIDE_CURVE()"),
+        (
+            "STRATEGY_POINT",
+            "LINE_BASED_LLAI()POINT_BASED_LLAI()STRATEGY_POINT()",
+        ),
     ] {
         let mut f = File::new();
         let (formation, _) = f.product("rules", "");

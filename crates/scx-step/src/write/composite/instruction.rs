@@ -67,7 +67,8 @@ impl<'a> Instruction<'a> {
 }
 
 /// A document by its product's id and name and the id of its version. Only these are written:
-/// no file is looked up, read or stored. Instructions with the same three share one product.
+/// no file is looked up, read or stored. Instructions with the same three share one version, and
+/// two versions with the same id and name are versions of one product.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Document<'a> {
     /// Its id.
@@ -134,9 +135,11 @@ fn has_place(p: P3) -> bool {
     reads(|w| p42::point(w, p), |r, id| r.point(id).is_ok())
 }
 
-/// The versions and definitions of the documents written so far.
+/// The products, versions and definitions of the documents written so far.
 #[derive(Default)]
 struct Documents<'a> {
+    /// By the id and the name.
+    products: BTreeMap<(&'a str, &'a str), u64>,
     versions: BTreeMap<Document<'a>, u64>,
     definitions: BTreeMap<(Document<'a>, InstructionKind), u64>,
 }
@@ -204,7 +207,14 @@ impl<'a> Writing<'a, '_> {
         let version = if let Some(&v) = known.versions.get(&document) {
             v
         } else {
-            let product = self.of_category(document.id, document.name, "document")?;
+            let own = (document.id, document.name);
+            let product = if let Some(&p) = known.products.get(&own) {
+                p
+            } else {
+                let p = self.of_category(document.id, document.name, "document")?;
+                known.products.insert(own, p);
+                p
+            };
             let v = self.version(document.version, product)?;
             known.versions.insert(document, v);
             v

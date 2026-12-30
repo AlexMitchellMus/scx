@@ -31,6 +31,8 @@ pub struct Instruction {
     pub entity: u64,
     /// Which one it is, and so what it is to be located by ([`InstructionKind::region`]).
     pub kind: InstructionKind,
+    /// The id of its definition, empty where the file leaves it blank.
+    pub id: String,
     /// Its distinct target representations (entity ids), including broken links.
     pub targets: Vec<u64>,
     /// The definitions (entity ids) giving the same shape, even if a definition is missing.
@@ -150,6 +152,8 @@ impl Reading<'_> {
             let mut of = Instruction {
                 entity,
                 kind,
+                id: (self.ex.get(entity))
+                    .map_or_else(String::new, |e| text(definition(e), 0).to_owned()),
                 targets: Vec::new(),
                 definitions: Vec::new(),
                 ply: None,

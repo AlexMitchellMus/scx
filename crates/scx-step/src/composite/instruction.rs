@@ -18,6 +18,17 @@ pub enum Region {
     Point,
 }
 
+impl Region {
+    /// The general kind of the group.
+    const fn group(self) -> &'static str {
+        match self {
+            Self::Area => "AREA_BASED_LLAI",
+            Self::Line => "LINE_BASED_LLAI",
+            Self::Point => "POINT_BASED_LLAI",
+        }
+    }
+}
+
 /// Which instruction an [`Instruction`](super::Instruction) is. The splice areas with a gap or an
 /// overlap of their own, and what a user defines, are none of these: they are read as
 /// [`UnreadKind::Instruction`](super::UnreadKind::Instruction).
@@ -118,9 +129,9 @@ pub(crate) const SPECIFICATION: &str = "_LLAI_SPECIFICATION";
 const ANY: &str = "LIMITED_LENGTH_AREA_INDICATOR";
 const GENERAL: [&str; 4] = [
     ANY,
-    "AREA_BASED_LLAI",
-    "LINE_BASED_LLAI",
-    "POINT_BASED_LLAI",
+    Region::Area.group(),
+    Region::Line.group(),
+    Region::Point.group(),
 ];
 
 /// What a record of [`PLY_RULES`] is.
@@ -145,8 +156,8 @@ pub(super) fn is_rule(e: &Instance) -> bool {
     e.records().iter().any(|r| listed(&r.name).is_some())
 }
 
-/// What `e` is of these; `None` for anything else. One of two kinds at once, which the schema
-/// rules out, is not read as either.
+/// What `e` is of these; `None` for anything else. One of two kinds at once, or of a kind and
+/// another group than its own, which the schema rules out, is not read as either.
 pub(super) fn rule(e: &Instance) -> Option<Rule> {
     let mut names = e.records().iter().filter_map(|r| listed(&r.name));
     let mut name = names.next()?;
@@ -163,7 +174,11 @@ pub(super) fn rule(e: &Instance) -> Option<Rule> {
         return Some(Rule::Specification(name));
     }
     let mut all = InstructionKind::ALL.iter();
-    let kind = all.find(|k| k.entity() == name).filter(|_| !several);
+    let kind = all.find(|k| k.entity() == name).filter(|k| {
+        let own = k.region().group();
+        let known = [name, ANY, own];
+        !several && (e.records().iter()).all(|r| listed(&r.name).is_none_or(|n| known.contains(&n)))
+    });
     Some(kind.map_or(Rule::Named(name), |&k| Rule::Read(k)))
 }
 

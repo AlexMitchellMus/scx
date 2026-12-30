@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! No-splice areas written, read and written again (issue 936): the areas are the same, and so is the
-//! file from then on, from millimetres and from inches, for a plate and for two plates in an assembly. Then the plies an
+//! Instructions for a region of a ply written, read and written again (issue 936), the no-splice
+//! areas first: they are the same, and so is the file from then on, from millimetres and from inches, for a plate and for two plates in an assembly. Then the plies an
 //! area can be on, and the outlines it can have.
 
 use std::sync::Arc;
@@ -11,13 +11,15 @@ use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::exchange::Exchange;
 use scx_p21::part42::geom::{Curve, Placement, Trim, TrimPreference};
-use scx_step::composite::{Composites, Outline, PlyKind, Segment, Shape, TableKind, read};
+use scx_step::composite::{
+    Composites, InstructionKind, Outline, PlyKind, Region, Segment, Shape, TableKind, read,
+};
 use scx_step::write::composite::{
     Angle, Composite, Instruction, Ply, PlyShape, PlyShapeId, Record, Rosette, Sequence, Stock,
     Table,
 };
 use scx_step::write::{Body, Child, CompositeCause, Omitted, Part, WriteOptions, write_composite};
-use scx_step::{ReadOptions, build_body, import};
+use scx_step::{ReadOptions, build_body, import, write};
 
 use super::write::{UP, parts, sheet, strict};
 use super::write_no_splice::{FRAME, Q, RECTANGLE, plate};
@@ -32,12 +34,6 @@ fn parsed(text: &str) -> (Exchange, Composites) {
     let ex = scx_p21::parse(text).unwrap().exchange;
     let c = read(&ex, &ReadOptions::default());
     (ex, c)
-}
-
-/// The id of the area `entity`: the reader gives the entity, and the file has the id.
-fn id_of(ex: &Exchange, entity: u64) -> &str {
-    let e = ex.get(entity).unwrap();
-    e.record("NO_SPLICE_AREA").unwrap()[0].as_str().unwrap()
 }
 
 /// All that `text` says of the layers, read, and written again beside the same parts.
@@ -143,30 +139,40 @@ fn again(parts: &[Part<'_>], root: usize, text: &str) -> String {
                 target: Some(PlyShapeId(a.targets[0])),
                 outline: a.outline.as_deref().cloned(),
                 frame: a.frame.map(|f| f.1),
-                ..Instruction::new(a.kind, id_of(&ex, a.entity))
+                point: a.point.map(|p| p.1),
+                document: a.documents.first().map(|l| {
+                    let d = l.document.as_ref().unwrap();
+                    let (id, name, version) = (&*d.id, &*d.name, &*d.version);
+                    write::composite::Document { id, name, version }
+                }),
+                ..Instruction::new(a.kind, &a.id)
             })
             .collect(),
     };
     file(parts, root, &made)
 }
 
-/// `text` written again has the same areas on the same plies, to the bit, and written once more it
+/// `text` written again has the same instructions on the same plies, to the bit, and written once more it
 /// is the same file. The first two files differ in the bodies alone: the edges of the test's sheets
 /// are lines with a vector of their own length, and read back they have one of length 1.
 fn comes_back(parts: &[Part<'_>], root: usize, text: &str) {
     let second = again(parts, root, text);
     let areas = |text: &str| -> Vec<_> {
-        let (ex, c) = parsed(text);
+        let (_, c) = parsed(text);
         c.instructions
             .iter()
             .map(|a| {
                 let ply = c.plies[a.ply.unwrap()].name.clone();
-                let outline = a.outline.as_ref().unwrap().segments.clone();
+                let documents = a.documents.iter().map(|l| {
+                    let d = l.document.as_ref().unwrap();
+                    [d.id.clone(), d.name.clone(), d.version.clone()]
+                });
                 (
-                    id_of(&ex, a.entity).to_owned(),
-                    ply,
-                    outline,
-                    a.frame.unwrap().1,
+                    (a.id.clone(), a.kind, ply),
+                    a.outline.as_ref().map(|o| o.segments.clone()),
+                    a.frame.map(|f| f.1),
+                    a.point.map(|p| p.1),
+                    documents.collect::<Vec<_>>(),
                 )
             })
             .collect()
@@ -238,10 +244,10 @@ fn in_inches(text: &str) -> String {
 }
 
 /// The same area on Q, 4 × 3 = 12 mm² with its frame at x = 80, within an ulp or two.
-fn assert_area(ex: &Exchange, c: &Composites, a: usize, ply: &str) {
+fn assert_area(c: &Composites, a: usize, ply: &str) {
     let a = &c.instructions[a];
     assert_eq!(c.plies[a.ply.unwrap()].name, ply);
-    assert_eq!(id_of(ex, a.entity), "keep whole");
+    assert_eq!(a.id, "keep whole");
     assert!((size(a.outline.as_ref().unwrap()) - 12.).abs() < 1e-12);
     assert!((a.frame.unwrap().1.origin[0] - 80.).abs() < 1e-12);
 }
@@ -250,8 +256,8 @@ fn assert_area(ex: &Exchange, c: &Composites, a: usize, ply: &str) {
 fn an_area_read_and_written_again_is_the_same() {
     let b = [sheet(0.), sheet(0.125)];
     let first = file(&parts(&b[0]), 0, &plate(&b));
-    let (ex, c) = parsed(&first);
-    assert_area(&ex, &c, 0, "Q");
+    let (_, c) = parsed(&first);
+    assert_area(&c, 0, "Q");
     comes_back(&parts(&b[0]), 0, &first);
 }
 
@@ -260,14 +266,138 @@ fn a_file_in_inches_is_read_and_written_with_the_same_area() {
     let b = [sheet(0.), sheet(0.125)];
     let parts = parts(&b[0]);
     let inches = in_inches(&file(&parts, 0, &plate(&b)));
-    let (ex, c) = parsed(&inches);
-    assert_area(&ex, &c, 0, "Q");
+    let (_, c) = parsed(&inches);
+    assert_area(&c, 0, "Q");
     assert!((c.tables[0].thickness.unwrap() - 0.25).abs() < 1e-15);
     // Written in millimetres now, and from then on the same.
     let second = again(&parts, 0, &inches);
-    let (ex, c) = parsed(&second);
-    assert_area(&ex, &c, 0, "Q");
+    let (_, c) = parsed(&second);
+    assert_area(&c, 0, "Q");
     assert_eq!(again(&parts, 0, &second), second);
+}
+
+/// Every kind on Q, each with what its region needs, and two versions of one document on most.
+fn all_kinds(b: &[Brep]) -> Composite<'_> {
+    let mut c = plate(b);
+    let of = |(i, &kind): (usize, &InstructionKind)| {
+        let version = ["", "C", "D"][i % 3];
+        let (id, name) = ("PS-17", "Layup rules");
+        let document = write::composite::Document { id, name, version };
+        let of = Instruction {
+            target: Some(Q),
+            document: (i % 3 > 0).then_some(document),
+            ..Instruction::new(kind, kind.entity())
+        };
+        match kind.region() {
+            Region::Area => Instruction {
+                outline: Some(polyline(&RECTANGLE)),
+                frame: Some(FRAME),
+                ..of
+            },
+            Region::Line => Instruction {
+                outline: Some(polyline(&[[1., 1., 0.], [5., 2., 0.3], [9., 4., 0.]])),
+                ..of
+            },
+            Region::Point => Instruction {
+                point: Some([4., 2., 0.1]),
+                ..of
+            },
+        }
+    };
+    c.instructions = InstructionKind::ALL.iter().enumerate().map(of).collect();
+    c
+}
+
+/// All kinds from millimetres and from inches, and where the part goes that is turned and far out in
+/// an assembly: the numbers of an instruction are the part's.
+#[test]
+fn every_kind_read_and_written_again_is_the_same() {
+    let b = [sheet(0.), sheet(0.125)];
+    let c = all_kinds(&b);
+    let place = Frame::new(
+        Point3::new(2e5, -3e4, 7e3),
+        Vec3::new(1., 2., 2.),
+        Vec3::new(2., 1., -2.),
+    )
+    .unwrap();
+    let mut parts = parts(&b[0]);
+    parts.push(Part {
+        name: "both",
+        children: vec![Child::new(0, Frame::WORLD), Child::new(0, place)],
+        ..Part::default()
+    });
+    let first = file(&parts, 1, &c);
+    comes_back(&parts, 1, &first);
+    let inches = in_inches(&first);
+    let second = again(&parts, 1, &inches);
+    assert_eq!(again(&parts, 1, &second), second);
+    for text in [&first, &inches, &second] {
+        let (ex, back) = parsed(text);
+        assert_eq!((&back.unread[..], &back.faults[..]), (&[][..], &[][..]));
+        assert_eq!(back.instructions.len(), InstructionKind::ALL.len());
+        let tree = scx_step::read(&ex, &ReadOptions::default())
+            .unwrap()
+            .products;
+        for (i, given) in back.instructions.iter().zip(&c.instructions) {
+            assert_eq!((i.kind, &*i.id), (given.kind, given.id));
+            assert_eq!(back.plies[i.ply.unwrap()].name, "Q");
+            let Some((_, [x, y, z])) = i.point else {
+                continue;
+            };
+            // Up 0.1 along (1, 2, 2) / 3, 4 along (2, 1, -2) / 3 and 2 along (-2, 2, -1) / 3.
+            let far = [2e5 + 4.1 / 3., -3e4 + 8.2 / 3., 7e3 - 9.8 / 3.];
+            for want in [[4., 2., 0.1], far] {
+                let at =
+                    |i: &scx_step::Instance| i.world.placed().unwrap().apply(Point3::new(x, y, z));
+                let want = Point3::from_array(want);
+                assert!(tree.instances.iter().any(|i| at(i).distance(want) < 1e-9));
+            }
+        }
+    }
+}
+
+/// A frame with its axis the other way comes back so. It moves no outline, curve or point, and gives
+/// the instruction no other ply.
+#[test]
+fn a_reversed_frame_moves_nothing() {
+    let b = [sheet(0.), sheet(0.125)];
+    let plain = all_kinds(&b);
+    let mut c = plain.clone();
+    let reversed = Placement {
+        axis: Some([0., 0., -1.]),
+        ..FRAME
+    };
+    for i in &mut c.instructions {
+        i.frame = Some(reversed);
+    }
+    let [(_, plain), (_, back)] = [plain, c].map(|c| parsed(&file(&parts(&b[0]), 0, &c)));
+    assert_eq!(back.instructions.len(), InstructionKind::ALL.len());
+    for (i, was) in back.instructions.iter().zip(&plain.instructions) {
+        assert_eq!(i.frame.unwrap().1, reversed);
+        assert_eq!(back.plies[i.ply.unwrap()].name, "Q");
+        assert_eq!(i.point.map(|p| p.1), was.point.map(|p| p.1));
+        let segments = |o: &Option<Arc<Outline>>| o.as_ref().map(|o| o.segments.clone());
+        assert_eq!(segments(&i.outline), segments(&was.outline));
+    }
+}
+
+/// Two versions of a document are versions of one product, each with its instructions.
+#[test]
+fn two_versions_of_a_document_are_of_one_product() {
+    let b = [sheet(0.), sheet(0.125)];
+    let text = file(&parts(&b[0]), 0, &all_kinds(&b));
+    assert_eq!(text.matches("PRODUCT('PS-17'").count(), 1);
+    assert_eq!(text.matches("PRODUCT_DEFINITION_FORMATION('C'").count(), 1);
+    assert_eq!(text.matches("PRODUCT_DEFINITION_FORMATION('D'").count(), 1);
+    let (_, c) = parsed(&text);
+    for (i, of) in c.instructions.iter().enumerate() {
+        let versions = of
+            .documents
+            .iter()
+            .map(|l| &*l.document.as_ref().unwrap().version);
+        let want: &[&str] = [&[][..], &["C"], &["D"]][i % 3];
+        assert_eq!(versions.collect::<Vec<_>>(), want);
+    }
 }
 
 /// Two plates with a laminate each, one of them placed twice. Each area belongs to its own plate.
@@ -326,7 +456,7 @@ fn two_plates_in_an_assembly_keep_their_own_areas() {
             .into_iter()
             .enumerate()
         {
-            assert_area(&ex, &back, i, ply);
+            assert_area(&back, i, ply);
             // The area is a definition of the same version of the plate as its table.
             let area = ex.get(back.instructions[i].entity).unwrap();
             let of = back.tables.iter().find(|t| t.name == table).unwrap();
@@ -378,10 +508,10 @@ fn a_ply_of_pieces_and_a_piece_can_each_have_an_area() {
         });
     }
     let first = file(&parts(&b[0]), 0, &c);
-    let (ex, back) = parsed(&first);
+    let (_, back) = parsed(&first);
     assert_eq!(back.instructions.len(), 3);
     for (i, ply) in ["Q", "Q2", "Q1"].into_iter().enumerate() {
-        assert_area(&ex, &back, i, ply);
+        assert_area(&back, i, ply);
     }
     comes_back(&parts(&b[0]), 0, &first);
 }
