@@ -4742,7 +4742,7 @@ pub(crate) mod tests {
 
     /// [`net_height`] along z, with nothing charged.
     fn unpaid(net: &NurbsSurface<3>, trim: Extent2d, o: Point3) -> Option<f64> {
-        let mut free = |_| Ok::<(), std::convert::Infallible>(());
+        let mut free = |_| Ok::<(), Infallible>(());
         let Ok(height) = net_height(net, trim, o, Vec3::Z, &mut free);
         height
     }
