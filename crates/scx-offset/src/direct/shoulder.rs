@@ -2247,7 +2247,7 @@ fn the_search_for_a_level_is_paid_for_and_obeys_a_stop() {
         let stop = Stop::new();
         let (mut pc, mut budget, mut read) = (PlainCx::new(), Budget::unlimited(), 0);
         let halted = super::end::scan(&mut pc.cx_stopping(&doc, &stop), &mut budget, |tick| {
-            level(end, &body, -1., &mut Beside::default(), &mut || {
+            self::level(end, &body, -1., &mut Beside::default(), &mut || {
                 read += 1;
                 if read == level / 2 {
                     stop.set();
