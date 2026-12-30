@@ -283,3 +283,20 @@ fn two_turns_between_two_samples_are_both_found() {
         holds(&format!("{mid} {half} {past:e}"), &twice(mid, half, past));
     }
 }
+
+/// The samples on either side of the turn stop just short of the line, by nothing or by a
+/// billionth of what the trim passes it by, at the twelve steps a parabola is read at and at the
+/// sixteen of the face's extent: what no sample shows is the other side.
+#[test]
+fn a_turn_between_two_samples_on_the_line_is_found() {
+    for n in [12.0, 16.0] {
+        for short in [0.0, 1e-9, 1e-12] {
+            let turn = (f64::floor(0.55 * n) + 0.5) / n;
+            let past = 0.125 / (n * n) * (1.0 - short);
+            for way in [1.0, -1.0] {
+                let what = format!("{n} samples, short by {short:e}, {way}");
+                holds(&what, &parabola(turn, past, way));
+            }
+        }
+    }
+}

@@ -8,6 +8,7 @@
 use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, Curve2, ParamShift};
 use std::cmp::Ordering;
+use std::convert::Infallible;
 use std::ops::RangeInclusive;
 
 use scx_num::domain::ParamDomain;
@@ -70,8 +71,31 @@ pub(crate) fn cell_lines(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
     if s.net().is_none() {
         return surface_breaks(s, dir, lo, hi);
     }
-    net_lines(s, dir, (lo, hi), Lines::Cells, usize::MAX)
-        .unwrap_or_else(|| own_lines(s, dir, (lo, hi), Lines::Cells))
+    let Ok(lines) = cell_lines_paid(s, dir, (lo, hi), &mut |_| Ok::<_, Infallible>(()));
+    lines
+}
+
+/// [`cell_lines`], with `pay` before each [`POLL`] of the knots gone over and before each copy of a
+/// closed net's, given the units they cost: one for every 256, so none for a net of a few. The walk is
+/// of the knots in the range, all of them, whether or not anything is found on one.
+///
+/// # Errors
+///
+/// `pay`'s, which ends the walk.
+pub(crate) fn cell_lines_paid<E>(
+    s: &Surface,
+    dir: Dir,
+    (lo, hi): (f64, f64),
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<f64>, E> {
+    if s.net().is_none() {
+        return Ok(surface_breaks(s, dir, lo, hi));
+    }
+    let (over, which) = ((lo, hi), Lines::Cells);
+    match net_lines_paid(s, dir, over, which, usize::MAX, pay)? {
+        Some(lines) => Ok(lines),
+        None => lines_up_to(s, dir, over, which, usize::MAX, pay),
+    }
 }
 
 /// Read a quadrature sample on the span picked by the cell's written lines (#2217).
@@ -145,20 +169,35 @@ pub(crate) enum Lines {
 pub(crate) fn net_lines(
     s: &Surface,
     dir: Dir,
-    (lo, hi): (f64, f64),
+    over: (f64, f64),
     which: Lines,
     most: usize,
 ) -> Option<Vec<f64>> {
+    let Ok(lines) = net_lines_paid(s, dir, over, which, most, &mut |_| Ok::<_, Infallible>(()));
+    lines
+}
+
+/// [`net_lines`], paid as [`cell_lines_paid`] is.
+fn net_lines_paid<E>(
+    s: &Surface,
+    dir: Dir,
+    (lo, hi): (f64, f64),
+    which: Lines,
+    most: usize,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Option<Vec<f64>>, E> {
     let axis = axis_of(dir);
     let ParamDomain::Periodic { period, base, .. } = patch::copies(s, axis) else {
-        return Some(lines_up_to(s, dir, (lo, hi), which, most));
+        return lines_up_to(s, dir, (lo, hi), which, most, pay).map(Some);
     };
     let knots = s.net().map_or(&[][..], |n| n.knots(axis));
     let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
-        return Some(Vec::new());
+        return Ok(Some(Vec::new()));
     };
-    let copies = copies_over(period, [base, last], (lo, hi))?;
-    let mut out = lines_up_to(s, dir, (lo, hi), which, most);
+    let Some(copies) = copies_over(period, [base, last], (lo, hi)) else {
+        return Ok(None);
+    };
+    let mut out = lines_up_to(s, dir, (lo, hi), which, most, pay)?;
     let own = out.len();
     let moved = match which {
         Lines::Inner => knots,
@@ -194,7 +233,9 @@ pub(crate) fn net_lines(
             Lines::Inner => from.min(first + at) < x && x < to.max(last + at),
             Lines::Breaks | Lines::Cells => from < x && x < to,
         };
-        for x in places(between(moved, at, (lo, hi)), |&k| k + at) {
+        let moved = between(moved, at, (lo, hi));
+        pay(moved.len() as u64 / 256)?;
+        for x in places(moved, |&k| k + at) {
             if on_copy(x) && which.holds((lo, hi), x) {
                 out.push(x);
                 if out.len() > most {
@@ -206,7 +247,10 @@ pub(crate) fn net_lines(
     // A list that stopped keeps the lines that two copies share, so that it has more than `most`.
     let stopped = out.len() > most;
     if which == Lines::Inner {
-        out.extend(cuts_within(period, [base, last], (lo, hi))?);
+        let Some(cuts) = cuts_within(period, [base, last], (lo, hi)) else {
+            return Ok(None);
+        };
+        out.extend(cuts);
     }
     if out.len() > own {
         out.sort_by(f64::total_cmp);
@@ -214,7 +258,7 @@ pub(crate) fn net_lines(
             out.dedup();
         }
     }
-    Some(out)
+    Ok(Some(out))
 }
 
 pub(crate) fn axis_of(dir: Dir) -> ParamAxis {
@@ -266,26 +310,39 @@ pub(crate) fn places<T>(sorted: &[T], at: impl Fn(&T) -> f64) -> impl Iterator<I
 
 /// [`net_lines`] on the net's own knots alone.
 fn own_lines(s: &Surface, dir: Dir, over: (f64, f64), which: Lines) -> Vec<f64> {
-    lines_up_to(s, dir, over, which, usize::MAX)
+    let Ok(lines) = lines_up_to(s, dir, over, which, usize::MAX, &mut |_| {
+        Ok::<_, Infallible>(())
+    });
+    lines
 }
 
-/// [`own_lines`], ended with more than `most`.
-fn lines_up_to(s: &Surface, dir: Dir, over: (f64, f64), which: Lines, most: usize) -> Vec<f64> {
+/// [`own_lines`], ended with more than `most`, and paid as [`cell_lines_paid`] is.
+fn lines_up_to<E>(
+    s: &Surface,
+    dir: Dir,
+    over: (f64, f64),
+    which: Lines,
+    most: usize,
+    pay: &mut impl FnMut(u64) -> Result<(), E>,
+) -> Result<Vec<f64>, E> {
     let mut out: Vec<f64> = Vec::new();
     let knots = s.net().map_or(&[][..], |n| n.knots(axis_of(dir)));
     let (Some(&first), Some(&last)) = (knots.first(), knots.last()) else {
-        return out;
+        return Ok(out);
     };
-    for &k in between(knots, 0.0, over) {
-        if out.len() > most {
-            break;
-        }
-        let kept = which != Lines::Inner || (first < k && k < last);
-        if kept && which.holds(over, k) && out.last().is_none_or(|&l| l < k) {
-            out.push(k);
+    for block in between(knots, 0.0, over).chunks(POLL) {
+        pay(block.len() as u64 / 256)?;
+        for &k in block {
+            if out.len() > most {
+                return Ok(out);
+            }
+            let kept = which != Lines::Inner || (first < k && k < last);
+            if kept && which.holds(over, k) && out.last().is_none_or(|&l| l < k) {
+                out.push(k);
+            }
         }
     }
-    out
+    Ok(out)
 }
 
 /// The distinct knots of the surface's net from `lo` to `hi`, both included, that a strip beside a
@@ -521,9 +578,7 @@ pub(crate) fn lost_spans_within<E>(
 /// [`lost_spans_within`] with room for all; none where the lines are not all told.
 #[cfg(test)]
 pub(crate) fn lost_spans(s: &Surface, dir: Dir, over: (f64, f64), short: f64) -> Vec<SpanAt> {
-    let all = lost_spans_within(s, dir, over, short, usize::MAX, || {
-        Ok::<_, std::convert::Infallible>(())
-    });
+    let all = lost_spans_within(s, dir, over, short, usize::MAX, || Ok::<_, Infallible>(()));
     let Ok(all) = all;
     all.unwrap_or_default()
 }
@@ -1059,8 +1114,14 @@ pub(crate) fn crossings(
         let [(t0, c0), (t, c), (t1, c1)] = w else {
             continue;
         };
-        for &b in lines {
-            if *c == b && ((c0 - b) * (c1 - b)).partial_cmp(&0.0) == Some(Ordering::Less) {
+        let on = lines.partition_point(|&x| x < *c);
+        for &b in lines
+            .get(on..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|&b| b == c)
+        {
+            if ((c0 - b) * (c1 - b)).partial_cmp(&0.0) == Some(Ordering::Less) {
                 out.push(Crossing {
                     at: *t,
                     line: b,

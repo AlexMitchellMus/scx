@@ -50,7 +50,9 @@ impl RelAccuracy {
 /// wall between two knots a few floats apart, where a body's stored gaps or its coordinates' own
 /// rounding are what limits it, or where a trim's turn was not found. [`Estimate::reached`]
 /// compares the two; a caller that decides by the value reads it first, or [`Estimate::error`]. A
-/// miss that no sample shows is in neither.
+/// miss that no sample shows is in neither. What a trim may hide by passing a knot line of a net
+/// between two samples is counted in the error as so much area at sixteen times the face's mean: also
+/// an estimate, and too little where the net is far steeper just there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Estimate {
     /// The value.
@@ -76,7 +78,8 @@ pub struct Estimate {
     /// [`Owed::ScxRetry`] where scx's own integration retry made part of the value (PF1222:
     /// a face's or edge's first attempt gave up and it was integrated again on looser terms);
     /// before it [`Owed::MissedRun`], where the stated error holds a trim's turn the integration
-    /// did not find by an estimate (PF8596); `None` otherwise. A caller holding an operation's
+    /// did not find by an estimate (PF8596), or a trim's pass over a knot line that was not found or
+    /// ruled out (PF12234); `None` otherwise. A caller holding an operation's
     /// scratch owes it on the result.
     pub owed: Option<Owed>,
 }
