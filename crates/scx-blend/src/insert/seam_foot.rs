@@ -333,6 +333,18 @@ impl Insert<'_> {
     /// no one use of the edge the rail replaces says so. A rail on a face its run rolled onto
     /// ([`crate::plan::Seam`]) goes on the way it came: the face its own run's rail is on says so.
     pub(super) fn loop_runs_back(&self, f: &BlendFace, face: FaceId) -> Option<bool> {
+        // round a closed chain, where the draft's use of the edge may be a rail's by now
+        if let Some(b) = (self.passed.back_of(f, face)).filter(|b| b.kept.is_some()) {
+            return self.edge_runs_back(f, if face == b.onto { b.off } else { face });
+        }
+        // of several, the one off a face of the rail's own edge
+        let whole = self.over_whole(face);
+        if let Some(back) = whole
+            .into_iter()
+            .find_map(|n| self.edge_runs_back(f, n.off))
+        {
+            return Some(back);
+        }
         let face = self.rolled_from(f, face).unwrap_or(face);
         let (old, against) = self.rolls.replaced(face, f.lead(), &self.cleared).ok()?;
         let against = against != f.against;
@@ -355,6 +367,18 @@ impl Insert<'_> {
             return None;
         };
         Some((one.sense == Sense::Reversed) != against)
+    }
+
+    /// Whether the loop of `face`, one of `f`'s own edge's, runs along the rail of `f` against its
+    /// parameter, as the edge's one use in the body says. The draft may have another rail of the edge
+    /// in that use's place by then. `None` where the edge has no one use on the face.
+    fn edge_runs_back(&self, f: &BlendFace, face: FaceId) -> Option<bool> {
+        let loops = &self.body.face(face)?.record().loops;
+        let mut uses = (loops.iter().flat_map(|l| &l.uses)).filter(|u| u.edge == f.lead());
+        let (one, None) = (uses.next()?, uses.next()) else {
+            return None;
+        };
+        Some((one.sense == Sense::Reversed) != f.against)
     }
 
     /// The face of `f`'s own edge that the rail on `face` rolled off, where the closed round `f`

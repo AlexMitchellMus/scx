@@ -174,6 +174,20 @@ pub(super) struct SeamExits {
     /// by the rim's vertex, one reason for each seam that owes one ([`owes`]): the crossings the
     /// rail's own reading finds at that vertex rest on them.
     past: BTreeMap<VertexId, BTreeSet<Owed>>,
+    /// Those that lie in the strip whole, up to the vertex of a closed edge the round rolls over and
+    /// back ([`Insert::back_on`]): each one's pieces, from the chain's vertex on, with their far
+    /// vertices.
+    whole: Vec<Vec<(EdgeId, VertexId)>>,
+    /// The pieces of [`Self::whole`].
+    gone: BTreeSet<EdgeId>,
+}
+
+/// What the strip's border does with a seam that ends on the chain.
+enum Leaves {
+    /// It crosses it once, on its way out.
+    Across(SeamExit),
+    /// Nothing: the seam is in the strip up to its far end, on an edge the round rolls over.
+    Nowhere,
 }
 
 impl SeamExits {
@@ -193,6 +207,29 @@ impl SeamExits {
     /// Whether the seam `x` ending at `v` was read here.
     pub(super) fn holds(&self, x: EdgeId, v: VertexId) -> bool {
         self.read.contains(&(x, v))
+    }
+
+    /// Takes what was read of the seam `run` from its edge and vertex `at` on the chain.
+    fn take(&mut self, at: (EdgeId, VertexId), run: &[SeamEdge], leaves: Leaves) {
+        self.read.push(at);
+        match leaves {
+            Leaves::Across(exit) => self.exits.push(exit),
+            Leaves::Nowhere => {
+                let run = run_on(run, at.1);
+                self.gone.extend(run.iter().map(|p| p.0));
+                self.whole.push(run);
+            }
+        }
+    }
+
+    /// The seams that are in the strip whole.
+    pub(super) fn whole(&self) -> &[Vec<(EdgeId, VertexId)>] {
+        &self.whole
+    }
+
+    /// Whether the seam `x` is in the strip whole.
+    pub(super) fn goes_whole(&self, x: EdgeId) -> bool {
+        self.gone.contains(&x)
     }
 
     /// The exits across one rail.
@@ -230,6 +267,16 @@ fn owes(a: Option<Owed>, b: Option<Owed>) -> Option<Owed> {
 /// One rail read against one piece of a seam: what it owes, `None` where it is proved.
 struct Reading {
     owed: Option<Owed>,
+}
+
+/// What the reading `met` gives, and what it owes, `None` where it is proved: a reading that is not is
+/// taken in either mode, and owed. `None` where it gives nothing.
+fn given(met: Met) -> Option<(Found, Option<Owed>)> {
+    match met {
+        Met::Miss => Some((Found::Miss, None)),
+        Met::Contacts(c) => Some((Found::Contacts(c), None)),
+        Met::Undecided(u) => (u.unproved).map(|u| (u.found, Some(u.owed.unwrap_or(Owed::RailEnd)))),
+    }
 }
 
 /// A place on the seam, going from its foot: the piece of its run, and how far along that piece in
@@ -364,6 +411,16 @@ impl Border {
         } else {
             Last::Undecided
         }
+    }
+
+    /// Whether a seam from the strip to a vertex the round takes lies in the strip whole: the border
+    /// comes to it nowhere, and that is proved. Such a seam goes with all it has, so nothing is left
+    /// that could owe what the readings do (`owed`): `None` where they owe.
+    const fn holds_whole(&self, owed: Option<Owed>) -> Option<bool> {
+        if !self.passed.is_empty() || !self.touched.is_empty() {
+            return Some(false);
+        }
+        if owed.is_some() { None } else { Some(true) }
     }
 
     /// Whether the seam's foot is outside the strip: the border's first passage over the seam goes
@@ -558,6 +615,21 @@ fn stand_apart(
     Ok(places.is_some_and(|p| p.is_empty()))
 }
 
+/// The pieces of the seam `run` from its foot `v` on, each with its far vertex.
+fn run_on(run: &[SeamEdge], v: VertexId) -> Vec<(EdgeId, VertexId)> {
+    let mut at = v;
+    let mut out = Vec::with_capacity(run.len());
+    for s in run {
+        at = if s.ends[0] == at {
+            s.ends[1]
+        } else {
+            s.ends[0]
+        };
+        out.push((s.edge, at));
+    }
+    out
+}
+
 impl Insert<'_> {
     /// Each seam's exit from its chain's strip, over every chain of `all`.
     ///
@@ -612,25 +684,31 @@ impl Insert<'_> {
                     let strip = strip.get_or_init(|| {
                         self.strip(all, chain, turns.get_or_init(|| self.turns(all)))
                     });
-                    let exit = if run.len() > 1 {
+                    let leaves = if run.len() > 1 {
                         match self.last_exit(strip, (x, v), face, (&run, 0), budget)? {
-                            Left::At(exit) => Some(exit),
+                            Left::At(exit) => Some(Leaves::Across(exit)),
                             Left::OffFace => None,
-                            // it starts in the strip, and nothing it crosses lets it out
-                            Left::Nowhere(_) => {
-                                return Err(InsertError::SeamUndecided {
-                                    face,
-                                    seam: x,
-                                    edge: x,
-                                });
+                            // it starts in the strip, and nothing it crosses lets it out: it goes
+                            // with the vertex the round takes at its far end, or has no end
+                            Left::Nowhere(owed) => {
+                                let far = run_on(&run, v).last().map(|p| p.1);
+                                let whole = far.is_some_and(|w| self.rolled_over_at(face, w))
+                                    && Border::default().holds_whole(owed) == Some(true);
+                                if !whole {
+                                    return Err(InsertError::SeamUndecided {
+                                        face,
+                                        seam: x,
+                                        edge: x,
+                                    });
+                                }
+                                Some(Leaves::Nowhere)
                             }
                         }
                     } else {
                         self.seam_exit(strip, (x, v), face, &run, budget)?
                     };
-                    if let Some(exit) = exit {
-                        out.read.push((x, v));
-                        out.exits.push(exit);
+                    if let Some(leaves) = leaves {
+                        out.take((x, v), &run, leaves);
                     }
                 }
             }
@@ -670,9 +748,8 @@ impl Insert<'_> {
                 spend(budget, self.stop)?;
                 let strip = strip
                     .get_or_init(|| self.strip(all, chain, turns.get_or_init(|| self.turns(all))));
-                if let Some(exit) = self.seam_exit(strip, (x, w), face, &run, budget)? {
-                    out.read.push((x, w));
-                    out.exits.push(exit);
+                if let Some(leaves) = self.seam_exit(strip, (x, w), face, &run, budget)? {
+                    out.take((x, w), &run, leaves);
                 }
             }
             self.crossed_exits((chain, got), &mut out, &mut seams, budget)?;
@@ -765,7 +842,9 @@ impl Insert<'_> {
         seams: &mut SeamsOf,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        let creases = self.passed.crossed_by(got);
+        let mut creases = self.passed.crossed_by(got);
+        // of an open one gone over whole, the overflow's own plan re-ends what ends there
+        creases.extend((self.passed.whole_by(got).into_iter()).filter(|e| self.closes(*e)));
         let mut ends: BTreeSet<VertexId> = BTreeSet::new();
         for crease in &creases {
             spend(budget, self.stop)?;
@@ -782,13 +861,16 @@ impl Insert<'_> {
                     let Some((face, run)) = self.seam_run(x, v, seams, budget)? else {
                         continue;
                     };
-                    out.crossed.extend(self.seam_exit_of(
+                    let exit = self.seam_exit_of(
                         &[(chain, got)],
                         (x, v),
                         face,
                         (&run, Foot::Either),
                         budget,
-                    )?);
+                    )?;
+                    if let Some(Leaves::Across(exit)) = exit {
+                        out.crossed.push(exit);
+                    }
                 }
             }
         }
@@ -979,7 +1061,7 @@ impl Insert<'_> {
     /// # Errors
     ///
     /// [`InsertError::SeamUndecided`] where it has none or several: a seam that starts inside the
-    /// strip and is found to cross nothing has no place to end.
+    /// strip and is found to cross nothing has no place to end, but on an edge the round rolls over.
     fn seam_exit(
         &self,
         strip: &[(usize, &[BlendFace])],
@@ -987,7 +1069,7 @@ impl Insert<'_> {
         face: FaceId,
         run: &[SeamEdge],
         budget: &mut Budget,
-    ) -> Result<Option<SeamExit>, InsertError> {
+    ) -> Result<Option<Leaves>, InsertError> {
         self.seam_exit_of(strip, at, face, (run, Foot::Taken), budget)
     }
 
@@ -1000,12 +1082,13 @@ impl Insert<'_> {
         face: FaceId,
         (run, foot): (&[SeamEdge], Foot),
         budget: &mut Budget,
-    ) -> Result<Option<SeamExit>, InsertError> {
+    ) -> Result<Option<Leaves>, InsertError> {
         let undecided = |edge: EdgeId| InsertError::SeamUndecided {
             face,
             seam: x,
             edge,
         };
+        let far = run_on(run, v).last().map(|p| p.1);
         let run = Run::new(run, v);
         let mut border = Border::default();
         let (mut owed, mut any) = (None, false);
@@ -1030,12 +1113,19 @@ impl Insert<'_> {
             return Ok(None);
         }
         (border.at_ends(self.reach, budget, self.stop)?).ok_or_else(|| undecided(x))?;
-        if foot == Foot::Either && border.starts_outside().ok_or_else(|| undecided(x))? {
-            return Ok(None);
+        if foot == Foot::Either {
+            if border.starts_outside().ok_or_else(|| undecided(x))? {
+                return Ok(None);
+            }
+        } else if far.is_some_and(|w| self.rolled_over_at(face, w))
+            && border.holds_whole(owed).ok_or_else(|| undecided(x))?
+        {
+            return Ok(Some(Leaves::Nowhere));
         }
         let p = border.one_exit(self.reach).ok_or_else(|| undecided(x))?;
         let exit = run.exit((x, v), &p, owed);
-        exit.map(Some).ok_or_else(|| undecided(x))
+        exit.map(|e| Some(Leaves::Across(e)))
+            .ok_or_else(|| undecided(x))
     }
 
     /// Where the seam `run` of `face`, whose foot is in the `strip`, leaves the strip for the last
@@ -1140,6 +1230,21 @@ impl Insert<'_> {
         Ok(true)
     }
 
+    /// Whether `v` is the one vertex of a closed edge the round rolls over, off `face` and back.
+    fn rolled_over_at(&self, face: FaceId, v: VertexId) -> bool {
+        self.passed.over_from(face).any(|boundary| {
+            self.closes(boundary)
+                && (self.draft.edge(boundary)).is_some_and(|e| e.ends().contains(&v))
+        })
+    }
+
+    /// Whether edge `e` is closed: it has one vertex.
+    pub(super) fn closes(&self, e: EdgeId) -> bool {
+        self.draft
+            .edge(e)
+            .is_some_and(|x| x.ends()[0] == x.ends()[1])
+    }
+
     /// Whether rail `r` between its parameters `a` and `b` stays within the zone of the piece `s`
     /// of the seam, proved either way; `None` where neither is.
     // perf: one gap search, only for a crossing beside an end that stands on the seam
@@ -1225,19 +1330,11 @@ impl Insert<'_> {
             Err(e) => Err(e),
         };
         let (found, owed) = match read {
-            Ok(Met::Miss) => return Ok(Some(Reading { owed: None })),
-            Ok(Met::Contacts(c)) => (c, None),
-            // taken in either mode, and owed: no proof stands beside it yet
-            Ok(Met::Undecided(u)) => {
-                let Some(u) = u.unproved else {
-                    return Ok(None);
-                };
-                let owed = Some(u.owed.unwrap_or(Owed::RailEnd));
-                match u.found {
-                    Found::Miss => return Ok(Some(Reading { owed })),
-                    Found::Contacts(c) => (c, owed),
-                }
-            }
+            Ok(met) => match given(met) {
+                None => return Ok(None),
+                Some((Found::Miss, owed)) => return Ok(Some(Reading { owed })),
+                Some((Found::Contacts(c), owed)) => (c, owed),
+            },
             Err(Unread::Stopped) => return Err(InsertError::Stopped),
             Err(Unread::Exhausted) => {
                 // the budget's own refusal
@@ -1331,14 +1428,15 @@ impl Insert<'_> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::{
-        Along, At, BTreeSet, Border, Budget, Curve, EdgeId, Extent1d, InsertError, Last, Owed,
-        PAIRS, Passage, Place, Point3, SPANS, SeamExit, SeamExits, Standing, Stars, Stop, Touched,
-        VertexId, stand_apart,
+        Along, At, BTreeSet, Border, Budget, Curve, EdgeId, Extent1d, Found, InsertError, Last,
+        Met, Owed, PAIRS, Passage, Place, Point3, SPANS, SeamExit, SeamExits, Standing, Stars,
+        Stop, Touched, VertexId, given, owes, stand_apart,
     };
     use crate::insert::owe_vertex;
     use crate::insert::ring::tests::stopped_after;
     use scx_brep::op::PlainCx;
     use scx_brep::record::VertexRecord;
+    use scx_brep::seam::{Undecided, Unproved};
     use scx_brep::{Document, Draft, EntityKind};
     use scx_curve::Line;
     use scx_make::torus;
@@ -1439,6 +1537,53 @@ mod tests {
         // nor two at one vertex that stand apart
         let far = end(1, v, 1.0 + 2.0 * REACH, false, 1.0);
         assert!(one_of(border(&[], &[a, far])).is_none());
+    }
+
+    /// A seam up to a vertex the round takes goes whole only where every rail is proved to miss it: a
+    /// miss that owes leaves nothing to owe it on, and a rail not read says nothing.
+    #[test]
+    fn a_seam_goes_whole_only_on_a_proved_miss() {
+        let missed = |owed| {
+            Met::Undecided(Undecided {
+                at: at(0.0),
+                unproved: Some(Unproved {
+                    found: Found::Miss,
+                    owed,
+                    as_pcurve: false,
+                }),
+            })
+        };
+        let unread = Met::Undecided(Undecided {
+            at: at(0.0),
+            unproved: None,
+        });
+        // the rails one after another, as they are read
+        let whole = |rails: &[Met]| {
+            let mut owed = None;
+            for met in rails {
+                let (found, more) = given(met.clone())?;
+                assert_eq!(found, Found::Miss);
+                owed = owes(owed, more);
+            }
+            Border::default().holds_whole(owed)
+        };
+        assert_eq!(whole(&[Met::Miss]), Some(true));
+        assert_eq!(whole(&[Met::Miss, Met::Miss]), Some(true));
+        // a rail's own gap not proved is named for it
+        for owed in [Some(Owed::RailMeetings), Some(Owed::SeamWallSpeed), None] {
+            let named = Some(owed.unwrap_or(Owed::RailEnd));
+            assert_eq!(given(missed(owed)), Some((Found::Miss, named)));
+            assert_eq!(whole(&[missed(owed)]), None);
+            assert_eq!(whole(&[Met::Miss, missed(owed)]), None);
+            assert_eq!(whole(&[missed(owed), Met::Miss]), None);
+        }
+        assert_eq!(whole(core::slice::from_ref(&unread)), None);
+        assert_eq!(whole(&[Met::Miss, unread]), None);
+        // a seam the border passes has an exit to look for, which owes for itself
+        let passed = border(&[passage(0, (0, 5.0), None, true)], &[]);
+        for owed in [None, Some(Owed::RailMeetings)] {
+            assert_eq!(passed.holds_whole(owed), Some(false));
+        }
     }
 
     #[test]
