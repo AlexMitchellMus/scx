@@ -4572,12 +4572,6 @@ mod tests {
         }
     }
 
-    /// Where the piece `k` is read, on no budget.
-    fn read_at(pieces: &[[Point2; 2]], k: usize, above: &[Cover]) -> (Point2, Point2) {
-        let (mut all, stop) = (Budget::unlimited(), Stop::new());
-        sampled(pieces, k, pieces[k], above, &mut all, &stop).unwrap()
-    }
-
     /// A grid of `n` horizontal and `n` vertical unit-spaced segments across `[0, n]^2`.
     fn grid(n: usize) -> Vec<[Point2; 2]> {
         let m = n as f64;

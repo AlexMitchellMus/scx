@@ -1198,7 +1198,9 @@ impl Inside {
                     .map_or_else(|| vec![e], |s| s.pieces.clone())
             })
             .collect();
-        let Some(imprint) = self.imprinted(&cut, &chain, sheet.across, (share, &mut *budget), cx)? else {
+        let Some(imprint) =
+            self.imprinted(&cut, &chain, sheet.across, (share, &mut *budget), cx)?
+        else {
             return Ok(None);
         };
         let openings = match &sheet.spent {
