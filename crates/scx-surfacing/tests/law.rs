@@ -1989,6 +1989,59 @@ fn a_grown_offset_s_net_is_proved_in_either_mode() {
     }
 }
 
+/// An earlier cut that a later look leaves standing keeps what it owes, and all the looks are in its work
+/// (review 1411B). The sheet is run on to x = 60 as a law strip; the body is a wall across it at 57 and a
+/// sheet in its plane from 57 to 64, so that the third look has nothing left to cut. With a direction the
+/// side of the cut is proved; without one it is sampled, and the body says so.
+#[test]
+fn an_earlier_cut_keeps_its_debt_past_a_look_that_finds_nothing() {
+    use scx_boolean::stop::{Stop as Stopped, StopError, stop_extension};
+
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let y = Vec3::new(0.0, 1.0, 0.0);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let rect = |a, b, c, d| [(a, c), (b, c), (b, d), (a, d)];
+    let s = flat(Point3::ORIGIN, z, x, &rect(0.0, 40.0, 0.0, 20.0));
+    let long = law(&s, &[edge_at(&s, p(40.0, 10.0, 0.0))], 0.0, 20.0).unwrap();
+    let seeds: Vec<_> = long
+        .faces()
+        .filter(|f| {
+            f.loops()
+                .flat_map(|l| l.uses().map(|u| u.start().point().x).collect::<Vec<_>>())
+                .all(|x| x < 41.0)
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(seeds.len(), 1);
+    let far = [edge_at(&long, p(60.0, 10.0, 0.0))];
+    let wall = flat(p(57.0, 0.0, 0.0), x, y, &rect(-5.0, 25.0, -10.0, 10.0));
+    let tool = beside(
+        &wall,
+        &flat(Point3::ORIGIN, z, x, &rect(57.0, 64.0, -5.0, 25.0)),
+    );
+    let sampled = scx_brep::op::WarningKind::Sampled {
+        owed: Owed::ExtensionSide,
+    };
+    for along in [Some(x), None] {
+        let run = |cx: &mut Cx<'_>| match stop_extension(&long, &s, &seeds, &far, along, &tool, cx)?
+        {
+            Stopped::Stopped(done) => Ok::<_, StopError>(done),
+            Stopped::Clear { .. } => panic!("missed the wall"),
+        };
+        let made = with_cx(run).unwrap();
+        assert!(rel(area_of(&made.body), 1140.0) < 1e-9);
+        let told = made.report.warnings.iter().any(|w| w.kind == sampled);
+        assert_eq!(told, along.is_none(), "{:?}", made.report.warnings);
+        assert_eq!(owes(&made.body, Owed::ExtensionSide), along.is_none());
+        let work = made.report.work;
+        for limit in [work / 2, work - 1] {
+            let e = limited(limit, run).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e}");
+        }
+        assert_eq!(limited(work, run).unwrap().report.work, work);
+    }
+}
+
 /// The looks an extension takes at a body spend one budget, reported whole, and one that runs
 /// out or is stopped ends the search, whichever look it is in: never another refusal in its
 /// place, also where the imprint ran out (review 1410H). A wall crossed at 57 and, with it in one
