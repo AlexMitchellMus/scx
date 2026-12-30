@@ -5044,6 +5044,29 @@ fn end_exact(
     Ok(())
 }
 
+/// The conic two chamfer cones of one form share between `ends` (the side point and the shared
+/// rails' crossing), with its run: the common curve [`crate::cone_join`] gives a Join of two such
+/// (row `PF1982`), at a turn (row `PF12270`). `None` where the faces are not such cones.
+fn cones_conic(
+    [a, b]: [&BlendFace; 2],
+    ends: [Point3; 2],
+    res: Resolution,
+) -> Option<(Curve, Extent1d)> {
+    let (Some(ExactRound::Cone(ka)), Some(ExactRound::Cone(kb))) = (&a.exact, &b.exact) else {
+        return None;
+    };
+    // the ball over the chord, which the curve bows out of by no more than its control point says
+    let ball = (
+        ends[0].midpoint(ends[1]),
+        0.5 * (ends[1] - ends[0]).length(),
+    );
+    // as near as two places are one section's (`crate::trace`)
+    let fine = res.zone().mm() / 1024.0;
+    let conic = crate::cone_join::meet([ka, kb], ball, res)?.conic(ends, fine, res)?;
+    let curve = Curve::Nurbs(Arc::new(conic.curve(ends[0])?));
+    Some((curve, Extent1d::new(0.0, 1.0)?))
+}
+
 /// The closed-form section of chamfer faces `f` between `ends` (the side point and the shared
 /// rails' crossing), and its run between them. `None` where the two surfaces have none.
 ///
@@ -5372,6 +5395,7 @@ pub(crate) fn exact_mitre(
         match on_generator([fa, fb], [a0, b0], [x, c], reach, res, budget, stop)? {
             Some((curve, over, stands)) => Some((curve, over, Some(stands))),
             None => section([fa, fb], [x, c], reach, res, budget, stop)?
+                .or_else(|| cones_conic([fa, fb], [x, c], res))
                 .map(|(curve, over)| (curve, over, None)),
         }
     } else {

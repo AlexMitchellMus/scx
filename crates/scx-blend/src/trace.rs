@@ -28,13 +28,13 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Definition;
+use scx_surface::Surface;
 use scx_surface::blend::{
     Blend, BlendError, ChordError, EndTurn, ExactRound, ExtensionClip, ExtensionLimit, FeetNear,
     Folding, JointEnd, Law, Measure, Narrowing, NetJoint, RailError, RailJoint, RailKnot, RailSpan,
     Section, Side, Size as DefSize, Spine, Station, StationError, Support, TangentClose,
     ValleyLune, rail_curve_closed,
 };
-use scx_surface::{Cone, Surface};
 
 use crate::TraceError;
 use crate::ball_crease;
@@ -42,7 +42,7 @@ use crate::chain::{
     Chain, ROUNDING, accuracy, curve_of, decide_sides, proved_by, read, read_units,
 };
 use crate::closed::{self, Closed};
-use crate::cone_join::{Conic, conic_between};
+use crate::cone_join::Conic;
 use crate::end_sheet::SheetExit;
 use crate::flat::{Flatness, Halt};
 use crate::graze::{Wall, breaks_wall};
@@ -2844,7 +2844,8 @@ fn trace_links<'a>(
             continue;
         };
         if !size_of(b.lead()).held_law(section)
-            || cones_plane(body, runs.get(first), fe, runs.get(second), se, v).is_some()
+            || (!chain.behind_at(v)
+                && cones_meet(body, runs.get(first), fe, runs.get(second), se).is_some())
         {
             continue;
         }
@@ -2970,12 +2971,16 @@ fn trace_links<'a>(
     }
     for (cut, ((first, fe, second, se, v), at)) in cuts.into_iter().zip(owned).enumerate() {
         // two cones of one quadratic form (equal chamfers on walls of one axis direction, row
-        // PF1982) meet on a plane: both links end on it, their rib the common conic
-        if let Some((frame, cone)) = cones_plane(body, runs.get(first), fe, runs.get(second), se, v)
+        // PF1982) meet on a plane: both links end on it, their rib the common conic. Not at a joint
+        // by the first-order bound: there the rails of both end before that plane, and the
+        // section of one is the other's within the tolerance (row PF12270)
+        if !chain.behind_at(v)
+            && let Some(met) = cones_meet(body, runs.get(first), fe, runs.get(second), se)
         {
             let (Some(a), Some(b)) = (runs.get(first), runs.get(second)) else {
                 continue;
             };
+            let frame = met.frame;
             let at = cones_ends([(a, fe), (b, se)], frame, v, budget)?;
             // the conic is made once, from the first link's ends, and both faces take it
             let ends = a
@@ -2990,12 +2995,12 @@ fn trace_links<'a>(
                     vertex: v,
                 }
             })?;
-            let conic = conic_between(&cone, &frame, [p, q], one_place).ok_or_else(|| {
-                TraceError::JoinUncrossed {
+            let conic = met
+                .conic([p, q], one_place, body.resolution())
+                .ok_or_else(|| TraceError::JoinUncrossed {
                     edge: a.lead(),
                     vertex: v,
-                }
-            })?;
+                })?;
             for ((k, end), at) in [(first, fe), (second, se)].into_iter().zip(at) {
                 if let Some(r) = runs.get_mut(k) {
                     r.end_on(end, at, (frame, Some(conic)), v);
@@ -3197,35 +3202,40 @@ fn leans_toward(body: &Brep, x: EdgeId, b: EdgeId, v: VertexId, size: f64) -> bo
 ///
 /// [`TraceError::NoEdge`], [`TraceError::NoVertex`]-like refusals as [`curve_of`] reads, and
 /// [`TraceError::JoinUncrossed`] where the edge's tangent there gives no plane.
-/// The plane the cones of two links joined across a sharp side edge at `v` meet on, where
-/// both runs are exact cones of one quadratic form there ([`crate::cone_join::common_plane`],
-/// row `PF1982`): over the ball about `v` that holds both runs' feet at their ends there,
-/// taken twice (the rails' crossing lies between them).
-fn cones_plane(
+/// Where the cones of two links joined across a sharp side edge meet on a plane, where both runs are
+/// exact cones of one quadratic form there ([`crate::cone_join::meet`], row `PF1982`): over the ball
+/// about both runs' feet at their ends there (`ea`, `eb`).
+fn cones_meet(
     body: &Brep,
     a: Option<&Run>,
     ea: usize,
     b: Option<&Run>,
     eb: usize,
-    v: VertexId,
-) -> Option<(Frame, Cone)> {
+) -> Option<crate::cone_join::Meet> {
     let (a, b) = (a?, b?);
     let (Some(ExactRound::Cone(ka)), Some(ExactRound::Cone(kb))) = (a.exact(), b.exact()) else {
         return None;
     };
-    let c = body.vertex(v)?.point();
-    let mut reach: f64 = 0.0;
-    for (r, end) in [(a, ea), (b, eb)] {
-        for (s, run) in r.blend.supports().iter().zip(r.rails) {
+    // the rails' ends on their supports, the first link's then the second's
+    let mut ends = [[Point3::ORIGIN; 2]; 2];
+    for ((r, end), at) in [(a, ea), (b, eb)].into_iter().zip(&mut ends) {
+        for ((s, run), p) in r.blend.supports().iter().zip(r.rails).zip(at) {
             let t = if end == 0 { run[0] } else { run[1] };
-            reach = reach.max((s.surface().point(s.rail().point(t)) - c).length());
+            *p = s.surface().point(s.rail().point(t));
         }
     }
-    crate::cone_join::common_plane(&ka, &kb, c, 2.0 * reach, body.resolution()).map(|f| (f, ka))
+    // the rails in one order on both: that of the face they share, then the walls'
+    let shared = |r: &Run, o: &Run| r.faces().first().is_some_and(|f| o.faces().contains(f));
+    for (at, first) in ends.iter_mut().zip([shared(a, b), shared(b, a)]) {
+        if !first {
+            at.reverse();
+        }
+    }
+    crate::cone_join::meet([&ka, &kb], crate::cone_join::ball(ends), body.resolution())
 }
 
 /// Where the rails of two links whose cones meet on the plane `frame` at `v` end (row
-/// `PF1982`, [`cones_plane`]), per link its rails' parameters. The links share one support
+/// `PF1982`, [`cones_meet`]), per link its rails' parameters. The links share one support
 /// (the plate's top): its two rails end where they cross, the crossing nearest their ends at
 /// the joint, found by Newton's method on the two rails in that support's uv from those ends
 /// (the rails meet at the link's angle `k` there, their other crossing as far off as their
