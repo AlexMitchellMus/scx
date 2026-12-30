@@ -104,6 +104,19 @@ fn a_wall_moved_in_past_several_folds_leaves_no_lip() {
     }
 }
 
+/// The wall ends past the last of several folds by 1.5 to 10 times the resolution. In one go the lip stayed there too:
+/// pockets came out up to 1.8 mm3 too small with no warning, and bars were refused.
+#[test]
+fn a_wall_that_ends_just_past_the_last_of_several_folds_leaves_no_lip() {
+    for past in [1.5e-5, 2.1e-5, 1e-4] {
+        for (roof, last) in [(RISING, 3.0), (STAIRS, 5.5), (SAW, 7.5)] {
+            for pocket in [false, true] {
+                right((pocket, -12.0, 0.3, roof, -(0.3 * last + past)));
+            }
+        }
+    }
+}
+
 /// A pocket under a ceiling that falls less and less and rises again came out too small, with no warning.
 #[test]
 fn a_wall_moved_in_past_several_folds_of_a_valley_is_right() {

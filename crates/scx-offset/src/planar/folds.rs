@@ -14,7 +14,9 @@
 //! **The places** are read off the body as given: the corners the wall's plane comes to as it climbs the
 //! edges that start at it. Corners at one height are one place, as where a fold runs along the wall.
 //! Where two places lie less than [`APART`] zones apart no stage can end between them, and the whole move is left to one
-//! go. So is one that ends as close past a place.
+//! go. How close past the last place the move ends is no matter: the last stage starts well before it.
+//!
+//! **Bodies of planes alone.** A round hole anywhere in the body, and the move is left to one go, folds or not.
 //!
 //! **Treads.** A face that looks the way the wall does, behind a corner that goes in, is no fold: a top that rises past
 //! the one beside it, or sinks past it, leaves it standing. Such a move is left to one go, folds or not.
@@ -137,8 +139,7 @@ pub(crate) fn first(
         [a, b] => !(a.along && b.along) && b.at - a.at < APART * tol,
         _ => false,
     };
-    let end = places.last().map_or(far, |p| far - p.at);
-    if end < APART * tol || places.windows(2).any(close) {
+    if places.windows(2).any(close) {
         return Ok(None);
     }
     let two = places.windows(2).find_map(|w| match w {
