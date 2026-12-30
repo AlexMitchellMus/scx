@@ -1084,6 +1084,12 @@ fn bent_prism(
 /// The profiles wrapped round the cylindrical wall the sketch plane touches, raised or sunk
 /// by `depth` with an exact radial depth, joined to or cut from `body` in one Boolean.
 ///
+/// Where the plane touches one cylinder only, a profile's distance from the line of contact is a length
+/// round the wall, however far beside the cylinder it is drawn: 100 mm at a radius of 10 mm is 10 radians,
+/// which is the same place as 10 radians less one whole turn. Between several walls, and where the wall is
+/// found by the sketch alone ([`infer_cylinder_emboss`]), only a wall the profiles come near as they are
+/// drawn counts, within half a turn of its line of contact.
+///
 /// A window of a partial wall that a profile is drawn round stays open (Brett, D105), and each face at its
 /// sides is named by a [`WarningKind::ProfileClipped`]. Raised, the opening goes on through the added height
 /// square to the wall. Sunk, the window's own sides go on down to the floor.
