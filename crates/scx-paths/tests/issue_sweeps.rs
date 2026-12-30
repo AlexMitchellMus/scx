@@ -361,8 +361,8 @@ fn a_bar_is_swept_almost_to_the_bend_s_centre() {
                 }
             }
         }
-        // where a line runs into the bend: 5.5 and 5.7 of 5.9523 towards it
-        for w in [10.5, 11.0, 11.4] {
+        // where a line runs into the bend: 5.25 to 5.9 of 5.9523 towards it
+        for w in [10.5, 11.0, 11.4, 11.8] {
             for h in [1.0, 20.0] {
                 let c = polygon(&tall([-0.5 * w, 0.5 * w], h));
                 let r = swept(k, &frame([0.0; 3], X, Y), c, hairpin());

@@ -275,33 +275,47 @@ impl Motion {
     }
 }
 
-/// The skin through `wires` that comes into and leaves each end by its `motions`, in one piece
-/// between two sections whose two sides differ or that are `corners`: there each piece takes its
-/// own side's rates, so a jump of the rate on one side of a section does not bend the skin on
-/// the other.
+/// The skin through `wires` held to its `motions` at three kinds of place and nowhere else: it starts
+/// at the rates the first section leaves by, ends at those the last comes in by, and at an inner
+/// section whose two sides differ, or that is one of `corners`, the piece before comes in and the
+/// piece after leaves by its own side's. There a jump of the rate on one side of a section does not
+/// bend the skin on the other. At every other section the skin only passes through the points and
+/// finds its own rate.
+///
+/// Each section is paid for by its points, the stop looked at, before its rates are read.
 fn skin_moving(
     wires: &CompatibleCurves<3>,
     motions: &[Motion],
     corners: &[usize],
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<At, LoftError> {
     let bad = LoftError::Defect(LoftDefect::Matching);
     let last = wires.count().checked_sub(1).filter(|&k| k > 0).ok_or(bad)?;
-    let rising = motions
-        .windows(2)
-        .all(|w| matches!(w, [a, b] if a.at < b.at && a.at.is_finite() && b.at.is_finite()));
-    if motions.len() != last + 1 || !rising {
+    if motions.len() != last + 1 {
         return Err(bad);
     }
-    let side = |k: usize, side: usize| motions.get(k).and_then(|m| m.across(wires, k, side));
+    let width = 1 + wires.knot_vector().point_count() as u64;
+    let mut v: Vec<f64> = Vec::with_capacity(motions.len());
     let mut joints = Vec::new();
-    for (k, m) in motions.iter().enumerate().take(last).skip(1) {
+    let mut ends = [None, None];
+    for (k, m) in motions.iter().enumerate() {
+        stop.check().map_err(LoftError::Stopped)?;
+        budget.charge(width).map_err(LoftError::Exhausted)?;
+        if !m.at.is_finite() || v.last().is_some_and(|&before| before >= m.at) {
+            return Err(bad);
+        }
+        v.push(m.at);
+        let side = |side: usize| m.across(wires, k, side);
         let [into, on] = &m.sides;
-        if into != on || corners.binary_search(&k).is_ok() {
-            joints.push((k, Joint::Corner([side(k, 0), side(k, 1)])));
+        if k == 0 {
+            ends[0] = side(1);
+        } else if k == last {
+            ends[1] = side(0);
+        } else if into != on || corners.binary_search(&k).is_ok() {
+            joints.push((k, Joint::Corner([side(0), side(1)])));
         }
     }
-    let v: Vec<f64> = motions.iter().map(|m| m.at).collect();
-    let ends = [side(0, 1), side(last, 0)];
     let made = skin_joined(wires, &v, MAX_DEGREE, &joints, &ends)?;
     Ok((v, made, None))
 }
@@ -401,10 +415,11 @@ impl Loft {
     }
 
     /// With sections that are one rigid shape carried along a path, each moving as `motions`
-    /// says, one for each section. The skin has the motions' parameters for its own, starts and
-    /// ends at their rates, and is of one smooth piece only between two sections whose two sides
-    /// differ (the path's curvature jumps there): it still runs on smoothly over such a section,
-    /// every point moving the same way on both sides, and is not cut into faces there. For a plain
+    /// says, one for each section. The skin has the motions' parameters for its own. Their rates hold
+    /// it at its start, at its end, on each side of a section whose two sides differ (the path's
+    /// curvature jumps there), and at a corner ([`Self::with_corners`]); at any other section it
+    /// passes through the points at a rate of its own. Over a section whose sides differ it still runs
+    /// on smoothly, every point moving the same way on both, and is not cut into faces. For a plain
     /// loft with free ends ([`loft`]); any other refuses it as a defect.
     #[must_use]
     pub fn with_motions(self, motions: Vec<Motion>) -> Self {
@@ -1530,7 +1545,7 @@ impl Plan {
                 &curves, &placed, apex, ends, &drafts, to.corners, across, res, stop,
             )?
         } else if apex.is_none() && !across && ends.iter().all(LoftEnd::is_free) {
-            skin_moving(&curves, to.motions, to.corners)?
+            skin_moving(&curves, to.motions, to.corners, budget, stop)?
         } else {
             return Err(LoftError::Defect(LoftDefect::Matching));
         };

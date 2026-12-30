@@ -212,7 +212,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{PlanarError, Polycurve, Region, Segment};
 use scx_stitch::{StitchError, Want, stitch};
 use scx_surface::Surface;
@@ -813,10 +813,7 @@ fn swept(
             // the path's points are gone over for its plane, the profile's sides for how far they
             // reach each way: a unit each, before they are
             let sides: usize = profile.loops().iter().map(|l| l.len()).sum();
-            budget
-                .charge(1 + (segs.len() + sides) as u64)
-                .map_err(|e| MakeError::Loft(LoftError::Exhausted(e)))?;
-            cx.stop.check().map_err(MakeError::from)?;
+            paid(1 + segs.len() + sides, budget, cx.stop)?;
             across_one_plane(&segs, profile, plane, start)
         }
         _ => None,
@@ -1218,7 +1215,7 @@ fn swept(
                 // a plain profile's motion along a smooth path in one plane is known at every
                 // station, on both sides of a joint (PF11780)
                 let motions = match across {
-                    Some(a) if walk.corners.is_empty() => walk.motions(run, &a)?,
+                    Some(a) if walk.corners.is_empty() => walk.motions(run, &a, budget, cx.stop)?,
                     _ => Vec::new(),
                 };
                 lofted(region, run, &kept, (cut, &folding, &motions), cx, budget)?
@@ -1298,6 +1295,9 @@ const FIT_READ: f64 = 0.75;
 /// shape check, and no wall turns back along the path, read across it at each knot span's ends
 /// and quarters and along it at each span's ends and middle (a cubic's rate between them is a
 /// parabola). A wall that turns back is a witness: nothing sound is refused.
+///
+/// Each edge and face is a unit, read or not; an edge's points and knots are paid for before the
+/// part it uses is cut out of its curve, and each knot span of a wall each time it is gone over.
 fn fit_holds(
     body: &Brep,
     res: Resolution,
@@ -1305,6 +1305,7 @@ fn fit_holds(
     stop: &scx_num::budget::Stop,
 ) -> Result<bool, PathSweepCause> {
     for e in body.edges() {
+        paid(1, budget, stop)?;
         let EdgeShape::Curve {
             curve: Curve::Nurbs(c),
             interval,
@@ -1313,7 +1314,7 @@ fn fit_holds(
             continue;
         };
         // an end section's edges are parts of its one outline, whose corners are not theirs
-        let Ok(used) = c.trimmed(*interval) else {
+        let Some(used) = used_part(c, *interval, budget, stop)? else {
             continue;
         };
         let check = ShapeCheck {
@@ -1326,52 +1327,101 @@ fn fit_holds(
             return Ok(false);
         }
     }
-    let spent = |e| MakeError::Loft(LoftError::Exhausted(e));
     for f in body.faces() {
+        paid(1, budget, stop)?;
         let Surface::Nurbs(s) = f.surface() else {
             continue;
         };
-        let spans = |axis| {
-            let mut k = s.knots(axis).to_vec();
-            k.dedup();
-            k
-        };
-        let (us, vs) = (spans(ParamAxis::U), spans(ParamAxis::V));
-        let across = us.windows(2).flat_map(|w| match *w {
-            [a, b] => [
+        // read where they are, a knot that repeats passed over: nothing is copied
+        let (us, vs) = (s.knots(ParamAxis::U), s.knots(ParamAxis::V));
+        for w in us.windows(2) {
+            paid(1, budget, stop)?;
+            let &[a, b] = w else { continue };
+            if a == b {
+                continue;
+            }
+            for (u, from) in [
                 (a, Approach::Above),
                 (0.75 * a + 0.25 * b, Approach::Above),
                 (0.5 * (a + b), Approach::Above),
                 (0.25 * a + 0.75 * b, Approach::Above),
                 (b, Approach::Below),
-            ],
-            _ => [(0.0, Approach::Above); 5],
-        });
-        for (u, from) in across {
-            // the rate the wall came in at, from place to place
-            let mut last: Option<Vec3> = None;
-            for w in vs.windows(2) {
-                budget.charge(1).map_err(spent)?;
-                stop.check().map_err(MakeError::from)?;
-                let &[a, b] = w else { continue };
-                for (v, side) in [
-                    (a, Approach::Above),
-                    (a + 0.5 * (b - a), Approach::Above),
-                    (b, Approach::Below),
-                ] {
-                    let jet = s
-                        .jet::<1>([u, v], [from, side])
-                        .map_err(|_| PathSweepCause::Station)?;
-                    let rate = Vec3::from_array(jet.get(0, 1).ok_or(PathSweepCause::Station)?);
-                    if last.is_some_and(|l| l.dot(rate) < 0.0) {
-                        return Ok(false);
-                    }
-                    last = Some(rate);
+            ] {
+                if !runs_on(s, (u, from), vs, budget, stop)? {
+                    return Ok(false);
                 }
             }
         }
     }
     Ok(true)
+}
+
+/// The part of `c` over `interval`, `None` where it has none: its points and knots are gone over and
+/// copied, and paid for before.
+fn used_part(
+    c: &NurbsCurve<3>,
+    interval: Extent1d,
+    budget: &mut Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<Option<NurbsCurve<3>>, PathSweepCause> {
+    paid(c.points().len() + c.knots().len(), budget, stop)?;
+    Ok(c.trimmed(interval).ok())
+}
+
+/// Whether the wall `s` turns back nowhere along the path at `u`, read from the side `from`: its
+/// rate at the ends and middle of each span of the knots `vs`, from place to place.
+fn runs_on(
+    s: &NurbsSurface<3>,
+    (u, from): (f64, Approach),
+    vs: &[f64],
+    budget: &mut Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<bool, PathSweepCause> {
+    // the rate the wall came in at
+    let mut last: Option<Vec3> = None;
+    for w in vs.windows(2) {
+        paid(1, budget, stop)?;
+        let &[a, b] = w else { continue };
+        if a == b {
+            continue;
+        }
+        for (v, side) in [
+            (a, Approach::Above),
+            (a + 0.5 * (b - a), Approach::Above),
+            (b, Approach::Below),
+        ] {
+            let jet = s
+                .jet::<1>([u, v], [from, side])
+                .map_err(|_| PathSweepCause::Station)?;
+            let rate = Vec3::from_array(jet.get(0, 1).ok_or(PathSweepCause::Station)?);
+            if last.is_some_and(|l| l.dot(rate) < 0.0) {
+                return Ok(false);
+            }
+            last = Some(rate);
+        }
+    }
+    Ok(true)
+}
+
+/// The most units [`paid`] charges between two looks at the stop.
+const PAID_AT_ONCE: usize = 256;
+
+/// Charges `units` for work that is begun after it, in blocks, the stop looked at before each.
+fn paid(
+    units: usize,
+    budget: &mut Budget,
+    stop: &scx_num::budget::Stop,
+) -> Result<(), PathSweepCause> {
+    let mut left = units;
+    while left > 0 {
+        let block = left.min(PAID_AT_ONCE);
+        stop.check().map_err(MakeError::from)?;
+        budget
+            .charge(block as u64)
+            .map_err(|e| MakeError::Loft(LoftError::Exhausted(e)))?;
+        left -= block;
+    }
+    Ok(())
 }
 
 /// An open path with no corner: each loop's tube the loft through the sections, cut at the
@@ -1402,6 +1452,8 @@ fn lofted(
                 })
             })
             .collect::<Result<Vec<_>, PathSweepCause>>()?;
+        // each loop's loft has the motions for its own
+        paid(motions.len(), budget, cx.stop)?;
         Ok(cx
             .metered(budget, |cx| {
                 let how = Loft::new()
@@ -2089,6 +2141,44 @@ struct Walk<'a> {
     /// closing join (the last segment to the first) last, as `segs.len() - 1`.
     corners: Vec<usize>,
     closed: bool,
+}
+
+/// A place that only goes on along a path's segments.
+#[derive(Debug, Clone, Copy, Default)]
+struct Along {
+    /// The segment.
+    piece: usize,
+    /// The length of the path before it.
+    before: f64,
+}
+
+impl Along {
+    /// Goes on to the first segment whose end, by the path's length up to it, `holds`, or to the last:
+    /// a unit for each gone past.
+    fn on(
+        &mut self,
+        lengths: &[f64],
+        holds: impl Fn(f64) -> bool,
+        budget: &mut Budget,
+        stop: &scx_num::budget::Stop,
+    ) -> Result<(), PathSweepCause> {
+        while let (Some(&l), true) = (lengths.get(self.piece), self.piece + 1 < lengths.len()) {
+            if holds(self.before + l) {
+                break;
+            }
+            paid(1, budget, stop)?;
+            self.before += l;
+            self.piece += 1;
+        }
+        Ok(())
+    }
+
+    /// Whether the path goes on after this segment and its end, by the path's length up to it, `is` the
+    /// one asked for.
+    fn ends_at(&self, lengths: &[f64], is: impl Fn(f64) -> bool) -> bool {
+        let end = lengths.get(self.piece).map(|l| self.before + l);
+        self.piece + 1 < lengths.len() && end.is_some_and(is)
+    }
 }
 
 impl<'a> Walk<'a> {
@@ -2819,13 +2909,9 @@ impl<'a> Walk<'a> {
     /// The path's unit tangent and curvature vector just before and just on from the fraction
     /// `u`: a joint's are its two segments' own, elsewhere they are one.
     fn sides_at(&self, u: f64, joints: &[f64]) -> Result<[(Vec3, Bend); 2], PathSweepCause> {
-        let unit = |t: Vec3| t.normalized().map(UnitVec3::as_vec);
         let sides = || -> Option<[(Vec3, Bend); 2]> {
             if let Some(j) = joints.iter().position(|&x| x == u) {
-                let (a, b) = (self.segs.get(j)?, self.segs.get(j + 1)?);
-                let before = (unit(a.tangents()?.1)?, a.bends()?[1]);
-                let after = (unit(b.tangents()?.0)?, b.bends()?[0]);
-                return Some([before, after]);
+                return self.sides_of_joint(j);
             }
             let (i, x, _) = self.span_of(u, u).ok()?;
             let table = self.tables.get(i).and_then(Option::as_ref);
@@ -2840,13 +2926,33 @@ impl<'a> Walk<'a> {
     /// there: along the path's tangent, turning about the plane's normal at its curvature, on both
     /// sides of a joint. A joint where the profile's own rates jump by less than a thousandth
     /// ([`RATE_STEP`]) of the least of them is taken as one, their mean.
-    fn motions(&self, run: &[Placed], across: &Across) -> Result<Vec<Motion>, PathSweepCause> {
-        let joints = self.joints();
+    ///
+    /// The sections go along the path, and so do the segments they lie on ([`Along`]): a unit for
+    /// each section and for each segment gone past.
+    fn motions(
+        &self,
+        run: &[Placed],
+        across: &Across,
+        budget: &mut Budget,
+        stop: &scx_num::budget::Stop,
+    ) -> Result<Vec<Motion>, PathSweepCause> {
         let far = across.sides[0].max(across.sides[1]);
+        let (mut joint, mut span) = (Along::default(), Along::default());
         run.iter()
             .map(|p| {
-                let (about, _) = self.at(p.u)?;
-                let sides = self.sides_at(p.u, &joints)?;
+                paid(1, budget, stop)?;
+                // [`Self::span_of`]'s segment, and [`Self::sides_at`]'s joint: its rules at a
+                // boundary, each kept by its own sum
+                let at = p.u * self.total;
+                span.on(&self.lengths, |end| at <= end, budget, stop)?;
+                joint.on(&self.lengths, |end| p.u <= end / self.total, budget, stop)?;
+                let (about, one) = self.in_segment(&span, at)?;
+                let sides = if joint.ends_at(&self.lengths, |end| end / self.total == p.u) {
+                    self.sides_of_joint(joint.piece)
+                        .ok_or(PathCause::Interval)?
+                } else {
+                    [one, one]
+                };
                 let turn = sides.map(|(t, bend)| t.cross(bend.k));
                 let least = turn
                     .iter()
@@ -2867,6 +2973,32 @@ impl<'a> Walk<'a> {
                 })
             })
             .collect()
+    }
+
+    /// The path's point `at` of its length along, in the segment `on` that holds it, and its
+    /// tangent and bend there.
+    fn in_segment(&self, on: &Along, at: f64) -> Result<(Point3, (Vec3, Bend)), PathSweepCause> {
+        let read = || {
+            let (seg, &l) = (self.segs.get(on.piece)?, self.lengths.get(on.piece)?);
+            let x = if l > 0.0 {
+                ((at - on.before) / l).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let table = self.tables.get(on.piece).and_then(Option::as_ref);
+            let (point, tangent) = seg.along_in(table, x)?;
+            Some((point, (tangent, seg.bend_in(table, x)?)))
+        };
+        read().ok_or_else(|| PathCause::Interval.into())
+    }
+
+    /// The path's tangent and bend into and out of joint `j`, each segment's own.
+    fn sides_of_joint(&self, j: usize) -> Option<[(Vec3, Bend); 2]> {
+        let unit = |t: Vec3| t.normalized().map(UnitVec3::as_vec);
+        let (a, b) = (self.segs.get(j)?, self.segs.get(j + 1)?);
+        let before = (unit(a.tangents()?.1)?, a.bends()?[1]);
+        let after = (unit(b.tangents()?.0)?, b.bends()?[0]);
+        Some([before, after])
     }
 
     /// The fractions among `joints` (the path's own, the start of a path that closes smoothly
