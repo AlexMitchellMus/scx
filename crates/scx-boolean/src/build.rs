@@ -2221,8 +2221,13 @@ fn selected(
         recorded.push((faces, Place::Pieces(goes)));
         lump_volume(ops, faces, areas, depth).note(&mut m.draft, how, areas.iter().sum());
     }
-    // PF12231: read before a contact line is cut into a face, which makes an edge like it.
-    let pinched = slit::pinched(&m, &kept);
+    // PF12231: asked here, before contact lines are cut into the faces, and again before the shells.
+    // A cellular build keeps its walls.
+    let pinched = if kept.values().any(|k| k.both.is_some()) {
+        slit::Pinched::new()
+    } else {
+        slit::pinched(ops, &m, &kept, None, budget, stop)?
+    };
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
             .into_iter()
@@ -2457,7 +2462,12 @@ fn selected(
         cells::shells(&mut m, &solid, doc, budget, stop)?;
     } else {
         // PF12231: after the wafers, lenses and crumbs, which close most strips this thin.
-        slit::refuse_pinched(ops, &m, &kept, &pinched, budget, stop)?;
+        let still = slit::pinched(ops, &m, &kept, Some(&pinched), budget, stop)?;
+        if let Some(&faces) = still.values().next() {
+            return Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { faces },
+            ));
+        }
         shells(ops, &mut m, &kept, &absorbed, doc, budget, stop)?;
     }
     // The result's faces from an operand face with no contact stage 4 found (CO8's guard
