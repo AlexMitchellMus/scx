@@ -2456,7 +2456,8 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     let mut alone = PlainCx::with_budget(only);
     let mut local = scx_local::move_faces_unread(&cut, &[id], small, &mut alone.cx(&doc)).unwrap();
     // What the edit read of the gaps between its loops is charged, and is not in its own report.
-    let read = alone.charged() - local.report.work;
+    let own = &local.report;
+    let read = alone.charged() - own.work;
     // The gate on what the edit touched is charged after it (row PF6377).
     let mut gate = PlainCx::new();
     let pairs = scx_check::pairs_since(&local.body, &cut);
