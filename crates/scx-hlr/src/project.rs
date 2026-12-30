@@ -755,7 +755,8 @@ pub(crate) fn flush(p: Point2) -> Point2 {
     Point2::new(f(p.x), f(p.y))
 }
 
-/// The box `[x0, y0, x1, y1]` of `points`; of none it is inside out, and meets nothing.
+/// The box `[x0, y0, x1, y1]` of `points`; of none it is inside out, and meets no
+/// finite box.
 pub(crate) fn hull(points: impl IntoIterator<Item = Point2>) -> [f64; 4] {
     let mut b = [
         f64::INFINITY,
@@ -950,5 +951,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_box_of_points_holds_them_and_one_of_none_meets_no_finite_box() {
+        let points = [[1.0, 5.0], [-2.0, 3.0], [0.5, 7.0]].map(Point2::from_array);
+        assert_eq!(hull(points), [-2.0, 3.0, 1.0, 7.0]);
+        let none = hull([]);
+        assert!(!meet(&none, &[-1e300, -1e300, 1e300, 1e300], 1.0));
     }
 }

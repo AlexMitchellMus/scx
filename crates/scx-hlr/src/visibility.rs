@@ -2638,24 +2638,11 @@ fn joined(item: &mut Item, at: [f64; 2], ends: [Point3; 2], lens: &Lens) {
 
 /// The image box of a box under `lens`, and its nearest depth.
 fn box_image(lens: &Lens, b: &scx_num::extent3d::Extent3d) -> ([f64; 4], f64, f64) {
-    let mut bounds = [
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    ];
-    let mut near = f64::INFINITY;
-    let mut far = f64::NEG_INFINITY;
-    for c in b.corners() {
-        let (p, d) = lens.image(c);
-        bounds[0] = bounds[0].min(p.x);
-        bounds[1] = bounds[1].min(p.y);
-        bounds[2] = bounds[2].max(p.x);
-        bounds[3] = bounds[3].max(p.y);
-        near = near.min(d);
-        far = far.max(d);
-    }
-    (bounds, near, far)
+    let seen = b.corners().map(|c| lens.image(c));
+    let (near, far) = (seen.iter()).fold((f64::INFINITY, f64::NEG_INFINITY), |(near, far), s| {
+        (near.min(s.1), far.max(s.1))
+    });
+    (hull(seen.map(|(p, _)| p)), near, far)
 }
 
 /// How far a NURBS surface lies from an extrusion along `dir`, when its net is one: in one
