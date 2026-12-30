@@ -1250,8 +1250,13 @@ pub fn import(
 
 /// As [`import`], with independent bodies built by the caller's executor.
 /// Each gets its own scratch space and the same settings, budget per body,
-/// document and cancellation token. The results and charges are collected
-/// in file order. Already running builds poll the stop independently.
+/// document and cancellation token. The results are collected in file order, and
+/// what each scratch counted is added to the caller's: the work charged, the work
+/// no report carries and the step budgets that ran out.
+///
+/// Already running builds poll the stop independently, so a stop on the way can
+/// leave a later body built beside an earlier one that is
+/// [`BuildError::Cancelled`].
 ///
 /// # Errors
 ///
@@ -1306,7 +1311,12 @@ fn import_on(
                 let mut scratch = scx_brep::op::Scratch::with_limits(limits);
                 let mut local = Cx::new(cx.doc, cx.settings, &mut scratch, cx.stop, cx.trace);
                 let made = build_one(body, &mut local);
-                (made, scratch.charged(), scratch.unreported())
+                (
+                    made,
+                    scratch.charged(),
+                    scratch.unreported(),
+                    scratch.overruns(),
+                )
             };
             let slots: Vec<_> = bodies.iter().map(|_| std::sync::OnceLock::new()).collect();
             pool.scope(bodies.len(), &|i| {
@@ -1315,9 +1325,11 @@ fn import_on(
                 }
             });
             for (slot, body) in slots.into_iter().zip(bodies) {
-                let (made, charged, unreported) = slot.into_inner().unwrap_or_else(|| make(body));
+                let (made, charged, unreported, overruns) =
+                    slot.into_inner().unwrap_or_else(|| make(body));
                 cx.scratch.note_charged(charged);
                 cx.scratch.note_unreported(unreported);
+                cx.scratch.note_overruns(overruns);
                 collect(body, made);
             }
         } else {
