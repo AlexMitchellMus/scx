@@ -8,14 +8,18 @@ use std::sync::Arc;
 
 use scx_bodyq::{AngleReached, BodyqError, BodyqRefusal, TurnFrom, greatest_angle};
 use scx_brep::iso_face::{box_loops, iso_sheet};
-use scx_brep::{Brep, Document, EdgeGeom, EdgeShape, UvSide};
-use scx_curve::{Circle, Curve};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeShape, FaceRecord, RegionId, ShellRecord, UvSide,
+    VertexRecord,
+};
+use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -416,29 +420,146 @@ fn a_flat_body_reaches_its_cut_beside_the_axis() {
     }
 }
 
+/// The sheet with these corners, in the plane through the first square to `normal`; the record of an edge
+/// and of its use in the face is `acc` where `wide` names it, by its place in the ring.
+fn sheet_with_records(
+    corners: &[[f64; 3]],
+    normal: [f64; 3],
+    wide: &[usize],
+    acc: Option<f64>,
+    on_use: Option<f64>,
+) -> Brep {
+    let mut draft = Draft::new();
+    let doc = Document::default();
+    let outside = draft
+        .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+        .unwrap();
+    let at: Vec<_> = corners
+        .iter()
+        .map(|&[x, y, z]| Point3::new(x, y, z))
+        .collect();
+    let v: Vec<_> = at
+        .iter()
+        .map(|&p| draft.add_vertex(VertexRecord::new(p)).unwrap())
+        .collect();
+    let n = at.len();
+    let ring: Vec<_> = (0..n)
+        .map(|i| {
+            let k = (i + 1) % n;
+            let mut geom = EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: Curve::Line(Line::new(at[i], at[k] - at[i]).unwrap()),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                },
+                [v[i], v[k]],
+            );
+            geom.accuracy = acc.filter(|_| wide.contains(&i)).map(record);
+            (draft.add_edge(geom).unwrap(), Sense::Forward)
+        })
+        .collect();
+    let [x, y, z] = normal;
+    let plane = Plane::new(Frame::new(at[0], Vec3::new(x, y, z), at[1] - at[0]).unwrap());
+    let surface = Surface::Plane(plane);
+    let mut loops = draft.exact_loops(&surface, &[ring], &doc).unwrap();
+    for &i in wide {
+        loops[0].uses[i].bound = on_use.map(record);
+    }
+    draft
+        .add_face(FaceRecord::new(surface, [outside, outside], loops))
+        .unwrap();
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+fn record(mm: f64) -> Arc<Recorded> {
+    Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+        basis: Basis::Stated,
+    })
+}
+
+/// An edge of a poor record leaves out more beside the axis and behind the start than its face does. The
+/// face's points there count all the same: the sheet reaches as far as with no record.
+#[test]
+fn a_poorly_known_edge_hides_no_point_of_its_face() {
+    let h = 9e-6;
+    // Beside the axis, on a slanted plane, from -y.
+    let slanted = [[0.0, h, 0.0], [2.0, h, 400.0], [1.0, h + 0.2, 0.0]];
+    let from_below = TurnFrom {
+        origin: Point3::new(0.0, 0.0, 0.0),
+        axis: Vec3::new(0.0, 0.0, 1.0),
+        towards: Point3::new(0.0, -1.0, 0.0),
+    };
+    // Just behind the start, from x.
+    let corner = [[h, -h, 0.0], [-5.0, -3.0, 0.0], [h, -3.0, 0.0]];
+    let from_x = HERE.turn();
+    // The point 1.25e-6 along the first side and 1.5e-6 along the last.
+    let inside = FRAC_PI_2 + fmath::atan2(h + 0.3e-6, 4e-6);
+    for (corners, normal, wide, turn, least) in [
+        (slanted, [-200.0, 1000.0, 1.0], &[2][..], from_below, inside),
+        (
+            corner,
+            [0.0, 0.0, 1.0],
+            &[0, 2][..],
+            from_x,
+            TAU - fmath::atan2(1e-5, h),
+        ),
+    ] {
+        let sheet = |acc, on_use| sheet_with_records(&corners, normal, wide, acc, on_use);
+        let (known, _) = read(&sheet(None, None), &turn);
+        let (loose, _) = read(&sheet(Some(1e-4), None), &turn);
+        assert!(loose.at_most > least - 1e-9, "{loose:?} for {least}");
+        // No less, and more by no more than what the edge itself may be off, 1e-4 at 2e-4 from the axis.
+        assert!(
+            loose.at_most >= known.at_most - 1e-9
+                && loose.at_most < known.at_most + 0.6
+                && (loose.at_least - known.at_least).abs() < 1e-9,
+            "{loose:?} for {known:?}"
+        );
+        // Where the face's own side is as poorly known, it may lie anywhere about the axis.
+        let (lost, _) = read(&sheet(Some(1e-4), Some(1e-4)), &turn);
+        assert!(lost.is_whole_turn(), "{lost:?}");
+    }
+}
+
+/// The same beside a curved face: a ball cut 1e-4 behind the start, its rim known to 1e-4. The rim counts as
+/// on the start, but the ball comes up from behind.
+#[test]
+fn a_poorly_known_rim_hides_no_point_of_a_curved_face() {
+    let cap = HERE.half_ball([10.0, -1e-4, 0.0], 5.0, Y);
+    let mut draft = cap.edit();
+    for e in cap.edges() {
+        draft.edge_mut(e.id()).unwrap().accuracy = Some(record(1e-4));
+    }
+    let (loose, _) = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap();
+    for body in [&cap, &loose] {
+        let (a, _) = read(body, &HERE.turn());
+        assert!(a.is_whole_turn(), "{a:?}");
+    }
+}
+
 /// The start is a half plane: a point of it far along the axis, and near to it, gives the same angle.
 #[test]
 fn a_start_given_far_along_the_axis_is_the_same() {
-    let body = HERE.block([3.0, 6.0, 1.0], [5.0, 7.0, 2.0]);
-    let axis = Vec3::new(2.0, 1.0, 2.0);
-    // The angle from the part of x across the axis, by the corner furthest round.
-    let want = [3.0, 5.0]
+    let body = HERE.block([4.0, 8.0, 1.0], [5.0, 9.0, 2.0]);
+    let n = Vec3::new(1.0, 2.0, 3.0);
+    // From the part of y across the axis, by the corner furthest round.
+    let want = [4.0, 5.0]
         .into_iter()
-        .flat_map(|x| [6.0, 7.0].map(|y| (x, y)))
+        .flat_map(|x| [8.0, 9.0].map(|y| (x, y)))
         .flat_map(|(x, y)| [1.0, 2.0].map(|z| Vec3::new(x, y, z)))
         .map(|p| {
-            // 9 times the parts of p along x's part across the axis and a quarter turn on.
-            let along = 9.0 * p.x - 2.0 * p.dot(axis);
-            let on = 3.0 * (2.0 * p.y - p.z);
-            fmath::atan2(on, along).rem_euclid(TAU)
+            let on = 14.0_f64.sqrt() * (p.z - 3.0 * p.x);
+            fmath::atan2(on, 14.0 * p.y - 2.0 * p.dot(n)).rem_euclid(TAU)
         })
         .fold(0.0, f64::max);
-    for shift in [0.0, 32.0, 1024.0, 4_194_304.0] {
-        let arm = 1.0 / 16384.0;
+    for shift in [0.0, 32.0, 8_388_608.0] {
         let turn = TurnFrom {
             origin: Point3::new(0.0, 0.0, 0.0),
-            axis,
-            towards: Point3::new(2.0 * shift + arm, shift, 2.0 * shift),
+            axis: n,
+            towards: Point3::new(shift, 2.0 * shift + 1.0 / 32768.0, 3.0 * shift),
         };
         let (a, _) = read(&body, &turn);
         assert!(
@@ -450,6 +571,44 @@ fn a_start_given_far_along_the_axis_is_the_same() {
             "{shift}: {a:?} for {want}"
         );
     }
+}
+
+/// `towards` is off the axis by the numbers given, not by a rounded distance; and slots a body has freed are
+/// paid for.
+#[test]
+fn the_axis_is_told_exactly_and_freed_slots_are_paid_for() {
+    let block = HERE.block([5.0, 1.0, 0.0], [6.0, 2.0, 1.0]);
+    let from = |x, y| TurnFrom {
+        towards: Point3::new(x, y, 0.0),
+        ..HERE.turn()
+    };
+    let ask = |t: TurnFrom| greatest_angle(&block, &t, &mut Budget::unlimited(), &Stop::new());
+    let on_axis = Err(BodyqError::Refused(BodyqRefusal::OnAxis));
+    assert_eq!(ask(from(1e-5, 0.0)), on_axis);
+    let off = ask(from(1e-5, 1e-14)).unwrap();
+    assert!(
+        (off.at_most - fmath::atan2(2.0, 5.0)).abs() < 1e-8,
+        "{off:?}"
+    );
+
+    let mut draft = block.edit();
+    let free: Vec<_> = (0..16_000)
+        .map(|_| {
+            let p = Point3::new(1.0, 1.0, 1.0);
+            draft.add_vertex(VertexRecord::new(p)).unwrap()
+        })
+        .collect();
+    for v in free {
+        draft.remove_vertex(v).unwrap();
+    }
+    let (sparse, _) = draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap();
+    let ((a, used), (b, more)) = (read(&block, &HERE.turn()), read(&sparse, &HERE.turn()));
+    assert_eq!(a, b);
+    assert!(sparse.vertex_slots() >= 16_000);
+    assert!(more >= used + 1000, "{used} {more}");
 }
 
 /// A wire: an arc about the axis reaches its later end, and the whole turn where it crosses the start or

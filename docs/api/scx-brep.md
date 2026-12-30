@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 824 (824 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 827 (827 with a doc comment)
 
 ### Entry-point functions
 
@@ -122,6 +122,9 @@
 | `Brep::faces_meeting` | `fn faces_meeting(&self, b: Extent3d) -> impl ExactSizeIterator<Item = Face<'_>>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The faces whose box (`Face::bounding_box`) meets `b`, and every face with no box, in id order: every face with a point within the resolution of `b` is among them. |
 | `Brep::walk_faces_meeting` | `fn walk_faces_meeting<E>(&self, b: Extent3d, mut pay: impl FnMut(usize) -> Result<(), E>, mut found: impl FnMut(Face<'_>)) -> Result<(), E>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | `faces_meeting` for a caller that pays: each face is given to `found` as it is come to, in no order to rely on, and no list is made. |
 | `Brep::read_boxes_by` | `fn read_boxes_by<E>(&self, mut pay: impl FnMut(usize) -> Result<(), E>) -> Result<(), E>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | Pays for the body's boxes and builds them, so that the searches after it only walk them: `pay` is told, before each is read, of every slot of a face, edge or vertex (a freed one too), every loop and use, the region and the surface of each face, the points of each edge's curve, and the tree. |
+| `Brep::faces_by` | `fn faces_by<E>(&self, pay: impl FnMut(usize) -> Result<(), E>) -> Result<Vec<Face<'_>>, E>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The live faces in id order, for a caller that pays: `pay` is told a unit before every 16 slots, freed ones too. |
+| `Brep::edges_by` | `fn edges_by<E>(&self, pay: impl FnMut(usize) -> Result<(), E>) -> Result<Vec<Edge<'_>>, E>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The live edges, as `Brep::faces_by` gives the faces. |
+| `Brep::vertices_by` | `fn vertices_by<E>(&self, pay: impl FnMut(usize) -> Result<(), E>) -> Result<Vec<Vertex<'_>>, E>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The live vertices, as `Brep::faces_by` gives the faces. |
 | `Brep::read_stars_by` | `fn read_stars_by<E>(&self, mut pay: impl FnMut(usize) -> Result<(), E>) -> Result<(), E>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | Pays for the edges at each vertex (`Vertex::edges`) and finds them, so that the reads after it are short: a unit for each slot of the tables they are found from, told before they are read and the same whether or not an earlier read has found them. |
 | `Brep::face_tree` | `fn face_tree(&self) -> FaceTree<'_>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The face box tree `faces_meeting` walks, read-only: for a query that descends two bodies' trees together (research 74 §48). Built on first read. |
 | `Brep::shed_cells` | `fn shed_cells(&mut self)` | [brep.rs](../../crates/scx-brep/src/brep.rs) | Empties every cell: the body cells, and the cells of each record this body alone holds. What is shed is filled again on the next read that needs it. |

@@ -37,7 +37,10 @@
 //! **Where the kept part of the body ends.** What lies within coincidence of the axis, or behind the start by no
 //! more than coincidence, is left out, so the rest also ends at a cylinder about the axis and at a
 //! plane just behind the start, and may reach furthest there. A part that may meet either is not dropped
-//! by its slope. A straight edge is read at its cuts with both.
+//! by its slope. A straight edge is read at its cuts with both. Coincidence is each entity's own: a face keeps
+//! points that an edge of a poorer record leaves out, so an edge is read by its own record and once more by
+//! the least of its faces' ([`Kept`]). Where the edge's place is not known well enough for that, it may have
+//! any angle there.
 //!
 //! **At the start** the angle falls from a whole turn to 0. A face that comes up to the start from behind
 //! has points in the sector of `d` before the start, further behind it than coincidence. The edges are read
@@ -52,9 +55,9 @@
 
 use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 
-use scx_brep::{Brep, CellSides, Edge, EdgeShape, Face, UvSide, Vertex};
+use scx_brep::{Brep, CellSides, Edge, EdgeShape, Face, FaceId, UvSide, Vertex};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::expansion::{Expansion, cross3, difference3, dot3, vec3};
@@ -98,9 +101,8 @@ const MAX_DEPTH: u32 = 100;
 const ROUND: f64 = 1.0 / (1_u64 << 47) as f64;
 /// How many roundings coincidence must hold for angles to be told beside the axis.
 const ROUNDS: f64 = 64.0;
-/// How many slots or uses are gone through for one unit, and how many between two looks at the stop.
+/// How many uses are gone through for one unit, paid before them.
 const READ_PER_UNIT: usize = 16;
-const BLOCK: usize = 1 << 12;
 /// The rounding of an angle put into one turn: a few ulps of a turn.
 const ANGLE_ROUND: f64 = 4e-15;
 
@@ -296,6 +298,8 @@ struct Parts<'a> {
     vertices: Vec<Vertex<'a>>,
     edges: Vec<Edge<'a>>,
     faces: Vec<Face<'a>>,
+    /// How near to the axis, or behind the start, the points of each face are left out.
+    near: BTreeMap<FaceId, f64>,
 }
 
 /// The directions of the start and of a quarter turn on, both unit and square to the axis `z` (unit)
@@ -306,8 +310,13 @@ fn start_frame(turn: &TurnFrom, z: Vec3, least: f64) -> Result<Option<[Vec3; 2]>
     let axis = vec3(turn.axis);
     let across = cross3(&axis, &difference3(turn.towards, turn.origin));
     let square = dot3(&across, &across);
-    let far = square.quotient(&dot3(&axis, &axis)).sqrt();
-    if square.sign() <= 0 || far <= least {
+    // The squares compared, not their rounded quotient.
+    let least = Expansion::of(least);
+    if square
+        .sub(&least.mul(&least).mul(&dot3(&axis, &axis)))
+        .sign()
+        <= 0
+    {
         return Ok(None);
     }
     let part = |c: &Expansion| f64::from(c.sign()) * c.mul(c).quotient(&square).sqrt();
@@ -324,16 +333,42 @@ impl<'a> Parts<'a> {
         pay: &mut impl FnMut(usize) -> Result<(), BodyqError>,
     ) -> Result<Self, BodyqError> {
         body.read_boxes_by(&mut *pay)?;
-        in_blocks(
-            body.vertex_slots() + body.edge_slots() + body.face_slots(),
-            pay,
-        )?;
+        let vertices = body.vertices_by(&mut *pay)?;
+        let edges = body.edges_by(&mut *pay)?;
+        let faces = body.faces_by(&mut *pay)?;
+        let mut near = BTreeMap::new();
+        for f in &faces {
+            pay(1)?;
+            near.insert(f.id(), coincidence(body, face_record(*f, pay)?));
+        }
         Ok(Self {
-            vertices: body.vertices().collect(),
-            edges: body.edges().collect(),
-            faces: body.faces().collect(),
+            vertices,
+            edges,
+            faces,
+            near,
         })
     }
+}
+
+/// [`Face::accuracy`], paid for as it is read.
+fn face_record(
+    face: Face<'_>,
+    pay: &mut impl FnMut(usize) -> Result<(), BodyqError>,
+) -> Result<Option<Accuracy>, BodyqError> {
+    let mut worst: Option<Accuracy> = None;
+    for (i, u) in face.uses().enumerate() {
+        if i % READ_PER_UNIT == 0 {
+            pay(1)?;
+        }
+        let Some(own) = recorded(u.bound()) else {
+            continue;
+        };
+        // What the edge's own record holds is not the face's.
+        if recorded(u.edge().accuracy()).is_none_or(|e| e < own) && worst.is_none_or(|w| w < own) {
+            worst = Some(own);
+        }
+    }
+    Ok(worst)
 }
 
 /// Pays from `budget`, with a look at `stop` first.
@@ -346,17 +381,6 @@ fn charge<'b>(
         budget.charge(n)?;
         Ok(())
     }
-}
-
-/// Pays for a pass over `n` stored things, with a look at the stop for every [`BLOCK`] of them.
-fn in_blocks(
-    n: usize,
-    pay: &mut impl FnMut(usize) -> Result<(), BodyqError>,
-) -> Result<(), BodyqError> {
-    for _ in 0..n / BLOCK {
-        pay(BLOCK / READ_PER_UNIT)?;
-    }
-    pay((n % BLOCK).div_ceil(READ_PER_UNIT))
 }
 
 impl About {
@@ -390,6 +414,21 @@ impl About {
             y,
             round,
         }))
+    }
+
+    /// How the end of a face is read whose points count from `least` on, by a curve it is within `off` of. A point
+    /// of the face further than `least` from the axis is read further than `least - off`.
+    fn of_faces(&self, least: f64, off: f64) -> Kept {
+        let near = least - off;
+        Kept {
+            near: if near > off + 2.0 * CUT_ROUNDS * self.round {
+                near
+            } else {
+                0.0
+            },
+            off,
+            shows: off <= self.round,
+        }
     }
 
     /// The direction across the axis at `(x, y)` of the turn's frame.
@@ -641,17 +680,37 @@ impl Ord for Held {
 /// An edge that is searched.
 struct Arc<'a> {
     curve: &'a Curve,
+    kept: Kept,
+}
+
+/// Which points of an edge or a vertex count. An edge is read twice where its record is not its faces': once
+/// by its own, and once as the end of its faces, which keep their points nearer to the axis and
+/// to the start than an edge of a poorer record does.
+#[derive(Clone, Copy, PartialEq)]
+struct Kept {
+    /// Points this near to the axis, or behind the start, are left out. 0 where the reading cannot tell which
+    /// are: then all count.
     near: f64,
+    /// How far the entity may be from where it is read.
     off: f64,
+    /// A point read that is clear of `near` is one the body reaches.
+    shows: bool,
+}
+
+impl Kept {
+    const fn own(near: f64, off: f64) -> Self {
+        Self {
+            near,
+            off,
+            shows: true,
+        }
+    }
 }
 
 /// A straight edge.
 struct Leg {
     ends: [Point3; 2],
-    /// Points this near to the axis, or behind the start, are left out.
-    near: f64,
-    /// How far the edge may be from the line.
-    off: f64,
+    kept: Kept,
 }
 
 impl Leg {
@@ -667,7 +726,7 @@ impl Leg {
     /// A distance from the axis, or behind the start, just past `near`, at which a point read is kept for
     /// sure.
     fn clear_of(&self, slack: f64) -> f64 {
-        self.near * (1.0 + 1e-6) + 2.0 * (slack + self.off)
+        self.kept.near * (1.0 + 1e-6) + 2.0 * (slack + self.kept.off)
     }
 }
 
@@ -762,20 +821,20 @@ impl<'a> Search<'a> {
 
     /// Counts a point of the body.
     fn reached(&mut self, at: Point3<Ivl>, near: f64, off: f64) -> Option<Place> {
+        self.counted(at, Kept::own(near, off))
+    }
+
+    fn counted(&mut self, at: Point3<Ivl>, kept: Kept) -> Option<Place> {
+        let Kept { near, off, shows } = kept;
         let p = self.about.point(at, near, off)?;
         if p.from_axis != FromAxis::On {
             self.floor = self.floor.max(p.top);
             // One that may be left out shows nothing.
-            if p.from_axis == FromAxis::Clear && !p.at_slab(near) {
+            if shows && p.from_axis == FromAxis::Clear && !p.at_slab(near) {
                 self.least = self.least.max(p.low);
             }
         }
         Some(p)
-    }
-
-    /// Pays for a pass over `n` stored things.
-    fn pass(&mut self, n: usize) -> Result<(), BodyqError> {
-        in_blocks(n, &mut |n| self.pay(n))
     }
 
     /// Keeps a piece to be looked at, or takes its bound as it is where that is close enough.
@@ -802,51 +861,66 @@ impl<'a> Search<'a> {
         let mut arcs = Vec::new();
         for e in core::mem::take(&mut self.parts.edges) {
             self.pay(1)?;
-            self.pass(e.uses().len())?;
-            // A collapsed edge is its vertex.
+            // The face's own image of the edge is its true side, so an edge stands off by both records; and
+            // each face keeps its points up to its own record, however poor the edge's is.
+            let mut on_faces = 0.0_f64;
+            let mut least = f64::INFINITY;
+            for (i, u) in e.uses().enumerate() {
+                if i % READ_PER_UNIT == 0 {
+                    self.pay(1)?;
+                }
+                on_faces = recorded(u.bound()).map_or(on_faces, |a| on_faces.max(mm(a)));
+                // A face not listed has no known record: nothing is left out.
+                least = least.min(self.parts.near.get(&u.face().id()).copied().unwrap_or(0.0));
+            }
+            let acc = recorded(e.accuracy());
             let EdgeShape::Curve { curve, interval } = e.shape() else {
+                // A collapsed edge is its vertex, which was read by its own record.
+                let v = e.start();
+                let off = recorded(v.accuracy()).map_or(0.0, mm) + acc.map_or(0.0, mm);
+                if least.is_finite() {
+                    let kept = self.about.of_faces(least, off + on_faces);
+                    self.counted(v.point().map(Ivl::from), kept);
+                }
                 continue;
             };
             self.pay(curve.spans_over(interval.min(), interval.max()))?;
-            // The face's own image of the edge is its true side, so an edge stands off by both records.
-            let on_faces = e
-                .uses()
-                .filter_map(|u| recorded(u.bound()))
-                .fold(0.0, |m: f64, a| m.max(mm(a)));
-            let acc = recorded(e.accuracy());
-            let off = acc.map_or(0.0, mm).max(on_faces) + stored_off(curve, *interval);
-            let near = coincidence(self.body, acc).max(on_faces) + off;
-            for t in [interval.min(), interval.max()] {
-                self.reached(curve.point_over(Ivl::from(t)), near, off);
+            let stored = stored_off(curve, *interval);
+            let off = acc.map_or(0.0, mm).max(on_faces) + stored;
+            let own = Kept::own(coincidence(self.body, acc).max(on_faces) + off, off);
+            let mut reads = vec![own];
+            if least.is_finite() {
+                let kept = self.about.of_faces(least, on_faces + stored);
+                if kept != own {
+                    reads.push(kept);
+                }
             }
+            let ends = [interval.min(), interval.max()];
             let round = self.about.round;
             let line = curve.line_within_paid(*interval, round, || self.pay(1))?;
-            if line.is_some() {
-                self.straight(
-                    e,
-                    [interval.min(), interval.max()].map(|t| curve.point(t)),
-                    near,
-                    off,
-                )?;
-                continue;
+            for kept in reads {
+                for t in ends {
+                    self.pay(1)?;
+                    self.counted(curve.point_over(Ivl::from(t)), kept);
+                }
+                if line.is_some() {
+                    self.straight(e, ends.map(|t| curve.point(t)), kept)?;
+                    continue;
+                }
+                let top = e.bounding_box().map_or(TAU, |b| {
+                    self.about
+                        .place(&Look {
+                            along: &|w| Some((box_along(b, w), [Ivl::whole(); 2])),
+                            middle: b.mid(),
+                            normal: None,
+                            near: kept.near,
+                            off: kept.off,
+                        })
+                        .map_or(TAU, |p| p.top)
+                });
+                self.hold(top, 0, Piece::Edge(arcs.len(), ends));
+                arcs.push(Arc { curve, kept });
             }
-            let top = e.bounding_box().map_or(TAU, |b| {
-                self.about
-                    .place(&Look {
-                        along: &|w| Some((box_along(b, w), [Ivl::whole(); 2])),
-                        middle: b.mid(),
-                        normal: None,
-                        near,
-                        off,
-                    })
-                    .map_or(TAU, |p| p.top)
-            });
-            self.hold(
-                top,
-                0,
-                Piece::Edge(arcs.len(), [interval.min(), interval.max()]),
-            );
-            arcs.push(Arc { curve, near, off });
         }
         Ok(arcs)
     }
@@ -854,14 +928,9 @@ impl<'a> Search<'a> {
     /// A straight edge from `ends[0]` to `ends[1]`: the angle runs one way along it, so what is kept of it
     /// reaches furthest at an end, at a cut with the cylinder about the axis or with the plane just
     /// behind the start, or it crosses the start.
-    fn straight(
-        &mut self,
-        e: Edge<'_>,
-        ends: [Point3; 2],
-        near: f64,
-        off: f64,
-    ) -> Result<(), BodyqError> {
-        let leg = Leg { ends, near, off };
+    fn straight(&mut self, e: Edge<'_>, ends: [Point3; 2], kept: Kept) -> Result<(), BodyqError> {
+        let near = kept.near;
+        let leg = Leg { ends, kept };
         self.cuts_at_axis(&leg)?;
         let [p, q] = ends.map(|p| self.about.plan(p));
         let (behind, front, turned) = match (p[1] < -near, q[1] < -near) {
@@ -880,8 +949,8 @@ impl<'a> Search<'a> {
             let at = behind[0] + (front[0] - behind[0]) * (-behind[1] / rise);
             // Past the axis on the far side the angle runs through half a turn.
             if at > near {
-                self.pass(e.uses().len())?;
                 for u in e.uses() {
+                    self.pay(1)?;
                     if !self.is_flat(u.face())? {
                         self.whole = true;
                         break;
@@ -903,7 +972,7 @@ impl<'a> Search<'a> {
 
     /// The cuts of a straight edge with the cylinder within which points have no angle.
     fn cuts_at_axis(&mut self, leg: &Leg) -> Result<(), BodyqError> {
-        let near = leg.near;
+        let Kept { near, off, .. } = leg.kept;
         let [p, q] = leg.ends.map(|p| self.about.plan(p));
         let slack = CUT_ROUNDS * self.about.round;
         let d = [q[0] - p[0], q[1] - p[1]];
@@ -917,6 +986,14 @@ impl<'a> Search<'a> {
         };
         let foot = -(p[0] * u[0] + p[1] * u[1]);
         let height = (p[0] * u[1] - p[1] * u[0]).abs();
+        if near <= 0.0 {
+            // What is left out here is not known: where the edge may meet the axis it may have any angle.
+            let past = foot - foot.clamp(0.0, len);
+            if fmath::hypot(height, past) <= off + slack {
+                self.settled = TAU;
+            }
+            return Ok(());
+        }
         let half = |r: f64, h: f64| ((r - h) * (r + h)).max(0.0).sqrt();
         let (least, most) = ((height - slack).max(0.0), height + slack);
         if least > near + slack {
@@ -930,6 +1007,15 @@ impl<'a> Search<'a> {
             self.cut(leg, over)?;
             if clear > height {
                 self.shown(leg, (foot + way * half(clear, height)) / len)?;
+            }
+            if least <= off {
+                // Moved by what it may be off, the line may pass the axis on either side, and the angle run
+                // either way: all of it past the cut.
+                let [from, to] = over;
+                let past = if way > 0.0 { [from, 1.0] } else { [0.0, to] };
+                if past[0] < past[1] {
+                    self.cut(leg, past)?;
+                }
             }
         }
         Ok(())
@@ -953,8 +1039,8 @@ impl<'a> Search<'a> {
             },
             middle: leg.at(0.5 * (a + b)),
             normal: None,
-            near: leg.near,
-            off: leg.off + self.about.round,
+            near: leg.kept.near,
+            off: leg.kept.off + self.about.round,
         });
         let top = match place {
             Some(p) if p.from_axis == FromAxis::On => 0.0,
@@ -969,8 +1055,8 @@ impl<'a> Search<'a> {
     fn shown(&mut self, leg: &Leg, f: f64) -> Result<(), BodyqError> {
         if (0.0..=1.0).contains(&f) {
             self.pay(1)?;
-            let off = leg.off + self.about.round;
-            self.reached(leg.at(f).map(Ivl::from), leg.near, off);
+            let off = leg.kept.off + self.about.round;
+            self.counted(leg.at(f).map(Ivl::from), Kept { off, ..leg.kept });
         }
         Ok(())
     }
@@ -1019,11 +1105,7 @@ impl<'a> Search<'a> {
             if matches!(face.surface(), Surface::Plane(_)) {
                 continue;
             }
-            // Its records are read of each use, for its accuracy and for its box.
-            for l in face.loops() {
-                self.pass(2 * l.uses().len())?;
-            }
-            let near = coincidence(self.body, face.accuracy());
+            let near = self.parts.near.get(&face.id()).copied().unwrap_or(0.0);
             let look = |b, off| {
                 self.about.place(&Look {
                     along: &|w| Some((box_along(b, w), [Ivl::whole(); 2])),
@@ -1033,8 +1115,9 @@ impl<'a> Search<'a> {
                     off,
                 })
             };
+            // Its edges are read for themselves.
             let top = face
-                .bounding_box()
+                .surface_box()
                 .and_then(|b| look(b, 0.0))
                 .map_or(TAU, |p| p.top);
             if top <= self.floor || self.is_flat(face)? {
@@ -1118,8 +1201,8 @@ impl<'a> Search<'a> {
             along: &along,
             middle: c.point(mid),
             normal: Some(self.about.across([-flat[1], flat[0]])),
-            near: arc.near,
-            off: arc.off,
+            near: arc.kept.near,
+            off: arc.kept.off,
         });
         let mut top = h.top;
         let mut close = CLOSE;
@@ -1129,21 +1212,21 @@ impl<'a> Search<'a> {
             }
             top = top.min(p.top);
             close = p.close;
-            if p.across && self.crosses(&along, arc.near, &[a, mid, b].map(|t| c.point(t))) {
+            if p.across && self.crosses(&along, arc.kept.near, &[a, mid, b].map(|t| c.point(t))) {
                 self.whole = true;
                 return Ok(());
             }
             // The ends of every piece were read where it was cut. Across the start, or where the points left
             // out behind it begin, they do not say all.
             let one_way = p.slopes.first().is_some_and(|s| excludes_zero(*s));
-            if one_way && p.from_axis == FromAxis::Clear && !p.across && !p.at_slab(arc.near) {
+            if one_way && p.from_axis == FromAxis::Clear && !p.across && !p.at_slab(arc.kept.near) {
                 return Ok(());
             }
         }
         if top <= self.floor {
             return Ok(());
         }
-        self.reached(c.point_over(Ivl::from(mid)), arc.near, arc.off);
+        self.counted(c.point_over(Ivl::from(mid)), arc.kept);
         if h.depth >= MAX_DEPTH || mid <= a || mid >= b {
             self.settled = self.settled.max(top);
             return Ok(());
