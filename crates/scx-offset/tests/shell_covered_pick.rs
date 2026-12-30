@@ -354,10 +354,15 @@ pub(crate) fn only_paid_in_full(b: &Brep, open: &[FaceId]) {
 }
 
 /// The work a shell of `b` tells, all of it charged and none of it left as in no report.
-fn told_whole(b: &Brep, open: &[FaceId]) -> u64 {
+pub(crate) fn told_whole(b: &Brep, open: &[FaceId]) -> u64 {
+    told_by(b, open, -2.)
+}
+
+/// [`told_whole`] of a wall `t`.
+pub(crate) fn told_by(b: &Brep, open: &[FaceId], t: f64) -> u64 {
     let doc = Document::default();
     let mut p = PlainCx::new();
-    let done = shell(b, open, Length::from_mm(-2.), Join::Extend, &mut p.cx(&doc)).unwrap();
+    let done = shell(b, open, Length::from_mm(t), Join::Extend, &mut p.cx(&doc)).unwrap();
     let scratch = p.cx(&doc).scratch;
     let work = done.report.work;
     assert_eq!((scratch.charged(), scratch.unreported()), (work, 0));

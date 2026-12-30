@@ -244,6 +244,24 @@ fn a_wall_past_the_flat_of_the_side_runs_on_over_the_rounds() {
     wrong.done();
 }
 
+/// The offset refused before the pipe is grown apart is paid for with the shell: the grant of what it tells
+/// builds it, and one unit less is a spent budget.
+#[test]
+fn a_shell_with_the_pipe_grown_apart_tells_the_refused_offset_too() {
+    let k = Kit(BOTH[0]);
+    let b = k.union(&disc(k, Rims::Both, 0.0), &rod(k, ISSUE));
+    let open = [face_at(&b, end(ISSUE))];
+    let whole = crate::shell_covered_pick::told_by(&b, &open, 2.1);
+    let by = |limit: u64| {
+        let doc = Document::default();
+        let mut p = scx_brep::op::PlainCx::with_budget(limit);
+        let made = shell(&b, &open, mm(2.1), Join::Extend, &mut p.cx(&doc));
+        made.map(|d| d.report).map_err(|e| e.kind())
+    };
+    assert!(by(whole).is_ok());
+    assert_eq!(by(whole - 1).unwrap_err(), ErrorKind::Exhausted);
+}
+
 /// Two pipes on one side, each over the rounds.
 #[test]
 fn two_pipes_on_one_side_both_run_on() {
