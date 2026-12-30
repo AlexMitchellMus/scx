@@ -1,0 +1,306 @@
+// Written for solidcorex. Apache-2.0.
+//! A blend whose one end face is carried on over the other end and back (issue 3094).
+//!
+//! The plate is 30 high. Its outline runs from `(0, 0)` to `(long, 0)`, `(long, 12)` and `(0, 12)`,
+//! and an arc of 6.5 about `(-2.5, 6)` closes it the long way round. The lower edge at `y = 0` is
+//! blended. The arc's cylinder is carried on into the plate and reaches `x = 4` at `y = 6`, so on a
+//! shorter plate it leaves by the far side and comes back in. A chamfer whose outer rail is past
+//! that place is in two pieces, and was built as one face that crossed itself.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, GeomError, InsertError, Size, SurfaceExtension, blend_with,
+};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_make::{Span, extrude};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+const R: f64 = 6.5;
+const BOTH: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+struct Plate {
+    long: f64,
+    body: Brep,
+    /// The lower edge at `y = 0`.
+    edge: EdgeId,
+    /// The arc's cylinder.
+    round: FaceId,
+}
+
+impl Plate {
+    fn new(long: f64) -> Self {
+        Self::turned(long, 0.0)
+    }
+
+    /// The plate turned about `z` by `degrees`, which moves the cylinder's seam along the arc.
+    fn turned(long: f64, degrees: f64) -> Self {
+        let (s, c) = (
+            fmath::sin(degrees.to_radians()),
+            fmath::cos(degrees.to_radians()),
+        );
+        let q = |x: f64, y: f64| Point2::new(x * c - y * s, x * s + y * c);
+        let corners = [q(0.0, 0.0), q(long, 0.0), q(long, 12.0), q(0.0, 12.0)];
+        let segments = vec![
+            Segment::line(corners[0], corners[1]),
+            Segment::line(corners[1], corners[2]),
+            Segment::line(corners[2], corners[3]),
+            Segment::arc(q(-2.5, 6.0), corners[3], corners[0], Sense::Forward),
+        ];
+        let doc = Document::default();
+        let region = Region::new(segments, vec![], doc.resolution()).unwrap();
+        let span = Span::new(mm(0.0), mm(30.0));
+        let body = extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let middle = q(0.5 * long, 0.0);
+        let edge = body
+            .edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let p = curve.point(interval.mid());
+                    fmath::hypot(p.x - middle.x, p.y - middle.y) < 1e-9 && p.z.abs() < 1e-9
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .unwrap()
+            .id();
+        let round = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        Self {
+            long,
+            body,
+            edge,
+            round,
+        }
+    }
+
+    /// What a chamfer of `d` takes: `(long - x) (d - y)` over `y` from 0 to `d`, with the end at
+    /// `x = sqrt(R^2 - (y - 6)^2) - 2.5`. In closed form, for a chamfer in one piece.
+    fn taken(&self, d: f64) -> f64 {
+        let e = d - 6.0;
+        let root = |u: f64| (R * R - u * u).sqrt();
+        let disc = |u: f64| 0.5 * (u * root(u) + R * R * fmath::asin(u / R));
+        let cube = |u: f64| root(u) * root(u) * root(u) / 3.0;
+        0.5 * (self.long + 2.5) * d * d - e * (disc(e) - disc(-6.0)) - (cube(e) - cube(-6.0))
+    }
+
+    /// Where the carried on cylinder first reaches the far side.
+    fn neck(&self) -> f64 {
+        let x = self.long + 2.5;
+        6.0 - (R * R - x * x).sqrt()
+    }
+
+    fn blended(
+        &self,
+        size: Size,
+        section: Section,
+        extension: SurfaceExtension,
+        proofs: Proofs,
+    ) -> Result<f64, InsertError> {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: vec![self.edge],
+            size,
+            section,
+        };
+        let opts = BlendOptions {
+            surface_extension: extension,
+            ..BlendOptions::default()
+        };
+        let out = blend_with(&self.body, &[ask], &opts, &mut cx)?.done.body;
+        let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
+        assert_eq!(report.class, Class::Solid, "{report:?}");
+        assert!(report.list.is_empty(), "{report:?}");
+        assert!(report.undecided.is_empty(), "{report:?}");
+        Ok(vol(&self.body) - vol(&out))
+    }
+
+    /// What the chamfer of `d` takes off, its body a clean solid.
+    fn chamfered(&self, d: f64, proofs: Proofs) -> Result<f64, InsertError> {
+        let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+        self.blended(size, Section::Chord, SurfaceExtension::default(), proofs)
+    }
+
+    /// What the round of `r` takes off where it ends on the end face carried on.
+    fn rounded(&self, r: f64, proofs: Proofs) -> Result<f64, InsertError> {
+        let size = Size::Radius(mm(r));
+        self.blended(size, Section::Circle, SurfaceExtension::Follow, proofs)
+    }
+
+    #[track_caller]
+    fn holds(&self, d: f64, proofs: Proofs) {
+        let (long, truth) = (self.long, self.taken(d));
+        let got = self
+            .chamfered(d, proofs)
+            .unwrap_or_else(|e| panic!("{long} long, {d} {proofs:?}: {e:?}"));
+        assert!(
+            (got - truth).abs() < 1e-6,
+            "{long} long, {d} {proofs:?}: {got}, not {truth}"
+        );
+    }
+
+    /// The size a refusal of `got` names: on the edge, for the cylinder it runs over.
+    #[track_caller]
+    fn named(&self, d: f64, got: Result<f64, InsertError>) -> f64 {
+        match got {
+            Err(InsertError::Geom {
+                cause: GeomError::PassesOverEndFace { edge, face, fits },
+                ..
+            }) => {
+                assert_eq!((edge, face), (self.edge, self.round), "{d}");
+                fits
+            }
+            other => panic!("{} long, {d}: {other:?}", self.long),
+        }
+    }
+
+    /// The chamfer of `d` is refused with a size just short of the neck, and that size is right.
+    #[track_caller]
+    fn refuses(&self, d: f64, proofs: Proofs) {
+        let fits = self.named(d, self.chamfered(d, proofs));
+        let neck = self.neck();
+        assert!(
+            fits <= neck && fits > neck - 1e-3,
+            "{} long, {d} {proofs:?}: {fits}, not {neck}",
+            self.long
+        );
+        self.holds(fits, proofs);
+    }
+}
+
+fn vol(b: &Brep) -> f64 {
+    let accuracy = RelAccuracy::new(1e-11).unwrap();
+    let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+    volume(b, accuracy, &mut scratch, &mut budget, &Stop::new())
+        .unwrap()
+        .value
+}
+
+/// The closed form against the integral by the middle of many strips.
+#[test]
+fn the_closed_form_is_the_strips_sum() {
+    for (long, d) in [(3.9, 4.0), (5.0, 4.0), (5.0, 8.0), (5.0, 11.9)] {
+        let n = 200_000;
+        let step = d / f64::from(n);
+        let sum: f64 = (0..n)
+            .map(|i| {
+                let y = (f64::from(i) + 0.5) * step;
+                let x = (R * R - (y - 6.0) * (y - 6.0)).sqrt() - 2.5;
+                (long - x) * (d - y) * step
+            })
+            .sum();
+        let got = Plate::new(long).taken(d);
+        assert!((got - sum).abs() < 1e-7, "{long} long, {d}: {got}, {sum}");
+    }
+}
+
+#[test]
+fn a_chamfer_cut_in_two_by_its_end_face_is_refused_with_the_size_that_fits() {
+    let plate = Plate::new(3.9);
+    for proofs in BOTH {
+        // the outer rail does not meet the cylinder on the plate, refused before
+        for d in [5.0, 6.0, 7.0] {
+            plate.refuses(d, proofs);
+        }
+        // it meets it beyond the neck: a faulty body before
+        for d in [7.2, 8.0, 9.0, 10.0, 11.0, 11.9] {
+            plate.refuses(d, proofs);
+        }
+        for d in [4.0, 4.8] {
+            plate.holds(d, proofs);
+        }
+    }
+}
+
+#[test]
+fn a_shorter_plate_is_refused_too() {
+    let plate = Plate::new(3.5);
+    for proofs in BOTH {
+        for d in [8.0, 10.0, 11.0, 11.9] {
+            plate.refuses(d, proofs);
+        }
+        plate.holds(3.0, proofs);
+    }
+}
+
+#[test]
+fn a_plate_longer_than_the_end_face_reaches_is_chamfered_whole() {
+    let plate = Plate::new(5.0);
+    for proofs in BOTH {
+        for d in [4.0, 6.0, 8.0, 10.0, 11.0, 11.9] {
+            plate.holds(d, proofs);
+        }
+    }
+}
+
+/// The cylinder's seam in the arc, by its ends and in what is carried on.
+#[test]
+fn the_seam_s_place_does_not_change_the_answer() {
+    for degrees in [37.0, 67.0, 90.0, 113.2, 180.0, 270.0] {
+        let plate = Plate::turned(3.9, degrees);
+        for d in [8.0, 11.9] {
+            plate.refuses(d, Proofs::Prove);
+        }
+        plate.holds(4.0, Proofs::Prove);
+        Plate::turned(5.0, degrees).holds(8.0, Proofs::Prove);
+    }
+}
+
+/// Ends that come nearer than the resolution and do not cross leave the chamfer whole.
+#[test]
+fn a_chamfer_that_narrows_and_is_not_cut_in_two_is_built() {
+    for proofs in BOTH {
+        for over in [1e-9, 1e-6, 1e-5, 1e-3] {
+            Plate::new(4.0 + over).holds(8.0, proofs);
+        }
+        for short in [1e-5, 1e-3] {
+            let got = Plate::new(4.0 - short).chamfered(8.0, proofs);
+            assert!(
+                matches!(
+                    got,
+                    Err(InsertError::Geom {
+                        cause: GeomError::EndsCross { .. } | GeomError::PassesOverEndFace { .. },
+                        ..
+                    })
+                ),
+                "{short:e} short, {proofs:?}: {got:?}"
+            );
+        }
+    }
+}
+
+/// A round that ends on the same end face carried on is cut in two by it as the chamfer is.
+#[test]
+fn a_round_cut_in_two_by_its_end_face_is_refused_too() {
+    let (short, long) = (Plate::new(3.9), Plate::new(5.0));
+    for proofs in BOTH {
+        for r in [8.0, 10.0, 11.0] {
+            let fits = short.named(r, short.rounded(r, proofs));
+            assert!(fits < short.neck() && fits > 4.8, "{r} {proofs:?}: {fits}");
+            short.rounded(fits, proofs).unwrap();
+        }
+        long.rounded(8.0, proofs).unwrap();
+    }
+}
