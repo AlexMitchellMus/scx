@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, FaceId, UseGeom, VertexId};
 use scx_num::budget::Budget;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -166,7 +166,7 @@ pub fn stranded_faces(body: &Brep, picked: &[FaceId]) -> Vec<FaceId> {
 
 /// The sine bound [`fallen_lump`] decides [`stands`] with: the pin's (`fallen_lump`,
 /// `lump::stands(&bounds, 1e-6)`).
-const LUMP_SINE: f64 = 1e-6;
+pub(crate) const LUMP_SINE: f64 = 1e-6;
 
 /// The rest of the boss or pocket `picked` is on, where what is left of it cannot stand (the
 /// pin's `fallen_lump`): its faces reached from the pick across edges, never across a
@@ -180,118 +180,169 @@ const LUMP_SINE: f64 = 1e-6;
 #[must_use]
 pub fn fallen_lump(body: &Brep, picked: &[FaceId]) -> Option<Vec<FaceId>> {
     let del: BTreeSet<FaceId> = picked.iter().copied().collect();
-    if del.iter().any(|f| body.face(*f).is_none()) {
+    let Lump { faces, bases } = Lump::of(body, &del)?;
+    if faces.len() == del.len() || faces.len() + 4 > body.faces().len() || !small(body, &faces)? {
         return None;
     }
-    let n = body.faces().len();
-    // Each face's loops, each with whether it is a hole of its face.
-    let mut loops: BTreeMap<FaceId, Vec<(bool, Vec<EdgeId>)>> = BTreeMap::new();
-    for f in body.faces() {
-        let s = f.surface();
-        let ls = f
-            .record()
-            .loops
-            .iter()
-            .map(|l| {
-                (
-                    l.is_outer(s) == Some(false),
-                    l.uses.iter().map(|u| u.edge).collect(),
-                )
-            })
-            .collect();
-        loops.insert(f.id(), ls);
-    }
-    // Who uses each edge: (face, loop).
-    let mut owners: BTreeMap<EdgeId, Vec<(FaceId, usize)>> = BTreeMap::new();
-    for (&f, ls) in &loops {
-        for (k, (_, es)) in ls.iter().enumerate() {
-            for &e in es {
-                owners.entry(e).or_default().push((f, k));
-            }
-        }
-    }
-    let hole = |g: FaceId, k: usize| loops.get(&g).and_then(|ls| ls.get(k)).is_some_and(|l| l.0);
-    let edges_of = |f: FaceId| {
-        loops
-            .get(&f)
-            .into_iter()
-            .flatten()
-            .flat_map(|l| l.1.iter().copied())
-    };
-    let mut lump: BTreeSet<FaceId> = del.clone();
-    let mut bases: BTreeSet<(FaceId, usize)> = BTreeSet::new();
-    let mut todo: Vec<FaceId> = del.iter().copied().collect();
-    while let Some(f) = todo.pop() {
-        for e in edges_of(f) {
-            for &(g, k) in owners.get(&e).into_iter().flatten() {
-                if g == f || lump.contains(&g) {
-                    continue;
-                }
-                if hole(g, k) {
-                    bases.insert((g, k));
-                } else if lump.insert(g) {
-                    if lump.len() + 4 > n {
-                        return None;
-                    }
-                    todo.push(g);
-                }
-            }
-        }
-    }
-    let foot_free = bases.iter().all(|&(g, k)| {
-        !lump.contains(&g)
-            && loops
-                .get(&g)
-                .and_then(|ls| ls.get(k))
-                .into_iter()
-                .flat_map(|l| &l.1)
-                .all(|e| {
-                    owners
-                        .get(e)
-                        .is_some_and(|os| os.iter().any(|(h, _)| lump.contains(h)))
-                })
-    });
-    if bases.is_empty() || !foot_free || lump.len() == del.len() {
-        return None;
-    }
-    // By the edges' curves, not their ends: a circle edge has one vertex.
-    let mut span: Option<scx_num::extent3d::Extent3d> = None;
-    for e in lump.iter().flat_map(|&f| edges_of(f)) {
-        let b = body.edge(e)?.curve_box()?;
-        span = Some(span.map_or(b, |s| s.union(b)));
-    }
-    let span = span?;
-    if (span.max() - span.min()).length() > 0.5 * body.span() {
-        return None;
-    }
-    let bound = |f: FaceId, base: bool| -> Option<LumpBound> {
-        let face = body.face(f)?;
-        Some(match face.surface() {
-            Surface::Plane(_) => {
-                let (_, n) = crate::outward_normal(body, f)?;
-                if base {
-                    LumpBound::Base { n }
-                } else {
-                    LumpBound::Plane { n }
-                }
-            }
-            Surface::Cylinder(c) if !base => LumpBound::Axis {
-                a: c.frame().z().as_vec(),
-            },
-            _ => LumpBound::Closed,
-        })
-    };
     let mut bounds = Vec::new();
-    for &f in lump.iter().filter(|f| !del.contains(f)) {
-        bounds.push(bound(f, false)?);
+    for &f in faces.iter().filter(|f| !del.contains(f)) {
+        bounds.push(bound(body, f, false)?);
     }
-    for &(g, _) in &bases {
-        bounds.push(bound(g, true)?);
+    for &(g, _) in bases.keys() {
+        bounds.push(bound(body, g, true)?);
     }
     if stands(&bounds, LUMP_SINE) {
         return None;
     }
-    Some(lump.difference(&del).copied().collect())
+    Some(faces.difference(&del).copied().collect())
+}
+
+/// A boss, pocket or hole held whole inside the faces it stands on or opens into.
+pub(crate) struct Lump {
+    /// Its faces, the picked ones among them.
+    pub(crate) faces: BTreeSet<FaceId>,
+    /// The holes it is bounded by, each with its edges, by the face and the place among its
+    /// [`outlines`].
+    pub(crate) bases: BTreeMap<(FaceId, usize), Vec<EdgeId>>,
+}
+
+impl Lump {
+    /// The lump the faces `del` are on: the faces reached from them across edges, never across a
+    /// footprint (an edge of a hole loop of the face across). `None` where a face of `del` is not
+    /// in `body`, where no hole loop bounds it, or where one is not whole: the faces run out into
+    /// the rest of the body.
+    pub(crate) fn of(body: &Brep, del: &BTreeSet<FaceId>) -> Option<Self> {
+        if del.iter().any(|f| body.face(*f).is_none()) {
+            return None;
+        }
+        // Each face's loops, each with whether it is a hole of its face.
+        let loops: BTreeMap<FaceId, Vec<(bool, Vec<EdgeId>)>> =
+            body.faces().map(|f| (f.id(), outlines(f))).collect();
+        // Who uses each edge: (face, loop).
+        let mut owners: BTreeMap<EdgeId, Vec<(FaceId, usize)>> = BTreeMap::new();
+        for (&f, ls) in &loops {
+            for (k, (_, es)) in ls.iter().enumerate() {
+                for &e in es {
+                    owners.entry(e).or_default().push((f, k));
+                }
+            }
+        }
+        let the_loop = |g: FaceId, k: usize| loops.get(&g).and_then(|ls| ls.get(k));
+        let mut faces: BTreeSet<FaceId> = del.clone();
+        let mut bases = BTreeMap::new();
+        let mut todo: Vec<FaceId> = del.iter().copied().collect();
+        while let Some(f) = todo.pop() {
+            for e in loops.get(&f).into_iter().flatten().flat_map(|l| &l.1) {
+                for &(g, k) in owners.get(e).into_iter().flatten() {
+                    if g == f || faces.contains(&g) {
+                        continue;
+                    }
+                    if let Some((true, es)) = the_loop(g, k) {
+                        bases.insert((g, k), es.clone());
+                    } else if faces.insert(g) {
+                        todo.push(g);
+                    }
+                }
+            }
+        }
+        let foot_free = bases.iter().all(|(&(g, _), es)| {
+            !faces.contains(&g)
+                && es.iter().all(|e| {
+                    owners
+                        .get(e)
+                        .is_some_and(|os| os.iter().any(|(h, _)| faces.contains(h)))
+                })
+        });
+        (!bases.is_empty() && foot_free).then_some(Self { faces, bases })
+    }
+}
+
+/// The outlines of `f`, each with whether it is a hole of it, proved, and its edges: its loops, but
+/// where a round wall's loop runs along the wall's seam and back, what is left of it without the
+/// seam, ring by ring. A boss that stands on the seam has its foot in that one loop. A ring that
+/// does not go round the wall is a hole where another of the loop does: the wall between is all that
+/// loop can bound.
+fn outlines(f: scx_brep::Face<'_>) -> Vec<(bool, Vec<EdgeId>)> {
+    let s = f.surface();
+    let round = matches!(s, Surface::Cylinder(_) | Surface::Cone(_));
+    let mut out = Vec::new();
+    for (l, uses) in f.record().loops.iter().zip(f.loops()) {
+        let twice = |e: EdgeId| l.uses.iter().filter(|u| u.edge == e).count() > 1;
+        if !round || !l.uses.iter().any(|u| twice(u.edge)) {
+            let edges = l.uses.iter().map(|u| u.edge).collect();
+            out.push((l.is_outer(s) == Some(false), edges));
+            continue;
+        }
+        // each ring: its corners, its edges and how far it goes round, in uv
+        let mut rings: Vec<(BTreeSet<VertexId>, Vec<EdgeId>, [f64; 2])> = Vec::new();
+        for u in uses.uses().filter(|u| !twice(u.record().edge)) {
+            let by = match u.geom() {
+                UseGeom::Point(_) => [0.0; 2],
+                UseGeom::Pcurve { curve, interval } => {
+                    let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+                    let way = u.sense().sign();
+                    [way * (b.x - a.x), way * (b.y - a.y)]
+                }
+            };
+            let mut ring = (
+                BTreeSet::from(u.edge().geometry().ends),
+                vec![u.record().edge],
+                by,
+            );
+            rings.retain(|r| {
+                let apart = r.0.is_disjoint(&ring.0);
+                if !apart {
+                    ring.0.extend(&r.0);
+                    ring.1.extend(&r.1);
+                    ring.2 = [ring.2[0] + r.2[0], ring.2[1] + r.2[1]];
+                }
+                apart
+            });
+            rings.push(ring);
+        }
+        // a whole turn or none: anything between them parts the two
+        let goes_round = |r: &[f64; 2]| r[0].abs().max(r[1].abs()) > core::f64::consts::PI;
+        let any = rings.iter().any(|r| goes_round(&r.2));
+        out.extend(rings.into_iter().map(|r| (any && !goes_round(&r.2), r.1)));
+    }
+    out
+}
+
+/// Whether `faces` reach across at most half of the body's span ([`Brep::span`]). `None` where an
+/// edge has no box.
+pub(crate) fn small(body: &Brep, faces: &BTreeSet<FaceId>) -> Option<bool> {
+    // By the edges' curves, not their ends: a circle edge has one vertex.
+    let mut span: Option<scx_num::extent3d::Extent3d> = None;
+    for e in faces
+        .iter()
+        .filter_map(|&f| body.face(f))
+        .flat_map(|f| f.uses().collect::<Vec<_>>())
+    {
+        let b = e.edge().curve_box()?;
+        span = Some(span.map_or(b, |s| s.union(b)));
+    }
+    let span = span?;
+    Some((span.max() - span.min()).length() <= 0.5 * body.span())
+}
+
+/// How face `f` bounds a lump, as one of its own faces or as a `base`; `None` for a flat face with
+/// no outward normal.
+pub(crate) fn bound(body: &Brep, f: FaceId, base: bool) -> Option<LumpBound> {
+    let face = body.face(f)?;
+    Some(match face.surface() {
+        Surface::Plane(_) => {
+            let (_, n) = crate::outward_normal(body, f)?;
+            if base {
+                LumpBound::Base { n }
+            } else {
+                LumpBound::Plane { n }
+            }
+        }
+        Surface::Cylinder(c) if !base => LumpBound::Axis {
+            a: c.frame().z().as_vec(),
+        },
+        _ => LumpBound::Closed,
+    })
 }
 
 /// The faces the emptied rule adds to `picked`, round by round (at most 3, the pin's

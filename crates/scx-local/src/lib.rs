@@ -49,6 +49,7 @@
 
 mod beyond;
 pub mod blend;
+mod closing;
 mod corner_stop;
 mod crevice;
 mod crossing;
@@ -99,6 +100,7 @@ mod web_tip;
 mod wedge;
 
 pub use beyond::{BEYOND_PIECES, beyond_surface, covers, outward_normal};
+pub use closing::{Closing, ClosingError, WhyOpen, closing_faces};
 pub use crevice::{Halted, part_loops, split_lobes};
 pub use crossing::{
     Cavity, Resolved, cut_past_opening, resolve_crossing_loops,

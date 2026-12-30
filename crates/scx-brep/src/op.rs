@@ -1770,6 +1770,14 @@ pub enum WarningKind {
         /// Where that was, x, y and z.
         at: [Mm; 3],
     },
+    /// The face, one of the body given, was not picked but went along with the picked faces: the
+    /// gap they leave closes only with it (issue #2671). A pattern of a pocket picked by its floor
+    /// takes the pocket's walls so. One warning for each such face, `by` the first by id of the
+    /// faces that were picked.
+    TakenToClose {
+        /// The first by id of the picked faces, an id of the body given.
+        by: FaceId,
+    },
     /// The face, one of the result, stands where it did: a flat face that was moved went past
     /// it and kept to its own footprint (row `PF8520`, rulings D108 and D129). A top lowered
     /// past a shelf beside it leaves the shelf as a ledge over it. Nobody asked for the face

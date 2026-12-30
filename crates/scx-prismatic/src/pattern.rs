@@ -23,13 +23,16 @@
 //!   that repeats itself is a mistake, and two identical tools are the Boolean's costliest
 //!   case.
 //!
-//! Instance 0 is the seed where it is given; the layout's maps place the others.
+//! Instance 0 is the seed where it is given; the layout's maps place the others. A seed of the
+//! body's own faces ([`Seed::Faces`]) lies there already, so only the others are made.
 
 use scx_boolean::{BooleanError, BooleanOp, boolean, boolean_all};
-use scx_brep::op::{Cx, Done, Report, Skipped};
-use scx_brep::{Brep, TransformError};
+use scx_brep::op::{Cx, Done, Report, Skipped, Warning, WarningKind};
+use scx_brep::{Brep, Entity, FaceId, TransformError};
+use scx_local::{ClosingError, closing_faces};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -58,6 +61,11 @@ pub enum Seed<'a> {
         /// Subtracted or joined.
         op: Op,
     },
+    /// The pocket, hole or boss these faces of the body belong to ([`faces_tool`]): its space cut
+    /// again, or its material joined again, at every instance but the first, where it is. A face
+    /// that was not picked and goes along is said, one
+    /// [`WarningKind::TakenToClose`](scx_brep::op::WarningKind::TakenToClose) each.
+    Faces(&'a [FaceId]),
 }
 
 /// What a tool body does to the body.
@@ -145,6 +153,15 @@ pub enum Layout<'a> {
         /// How far apart.
         spacing: Spacing,
     },
+    /// The seed and its image in the plane through `origin` square to `normal`. Only for a seed
+    /// that is a solid or faces, or a hole; a pocket's or a cut's sketch would have to be turned
+    /// over, which is [`PatternCause::MirroredSketch`].
+    Mirror {
+        /// A point of the plane.
+        origin: Point3,
+        /// The plane's normal (any length).
+        normal: Vec3,
+    },
     /// `count` instances along a path of lines and arcs from `start`, the seed at `start`.
     Path {
         /// Where the path starts (the seed's place).
@@ -213,7 +230,8 @@ pub enum PatternCause {
     /// A linear or grid step not finite or no longer than the resolution.
     /// [`ErrorKind::Refused`].
     Step,
-    /// A circular axis of no length, or an origin or axis not finite. [`ErrorKind::Refused`].
+    /// A circular axis or a mirror's normal of no length, or an origin, axis or normal not
+    /// finite. [`ErrorKind::Refused`].
     Axis,
     /// A circular angle step not finite or zero, or a path step not finite or no longer than
     /// the resolution. [`ErrorKind::Refused`].
@@ -260,6 +278,24 @@ pub enum PatternCause {
     Boolean(BooleanError),
     /// The pattern changes nothing: every instance misses. [`ErrorKind::Refused`].
     Misses,
+    /// The picked faces do not close into a pocket, a hole or a boss, or which faces they need is
+    /// not clear.
+    Faces(ClosingError),
+    /// The picked faces hold no volume: with them gone the body is the same.
+    /// [`ErrorKind::Refused`].
+    NoVolume,
+    /// The picked faces are partly a recess and partly a raised shape, so a copy would be neither
+    /// cut nor joined. [`ErrorKind::Refused`].
+    Mixed,
+    /// A copy of a recess lies wholly inside the material and would be a closed cavity, as a hole
+    /// in a pocket's floor copied past the pocket. [`ErrorKind::Refused`].
+    Buried,
+    /// A copy of a boss does not stand on the body and would be a piece of its own.
+    /// [`ErrorKind::Refused`].
+    Apart,
+    /// A pocket or cut made from a sketch cannot be mirrored ([`Layout::Mirror`]).
+    /// [`ErrorKind::Refused`].
+    MirroredSketch,
 }
 
 impl Caused for PatternCause {
@@ -268,6 +304,7 @@ impl Caused for PatternCause {
             Self::Instance { cause, .. } => cause.kind(),
             Self::Transform { cause, .. } => cause.kind(),
             Self::Boolean(e) => e.kind(),
+            Self::Faces(e) => e.kind(),
             Self::TooMany { .. } => ErrorKind::Exhausted,
             _ => ErrorKind::Refused,
         }
@@ -289,6 +326,13 @@ impl Caused for PatternCause {
             Self::Unbounded => "unbounded",
             Self::Boolean(e) => e.name(),
             Self::Misses => "misses",
+            Self::Faces(ClosingError::Open { why, .. }) => why.name(),
+            Self::Faces(_) => "faces",
+            Self::NoVolume => "no_volume",
+            Self::Mixed => "mixed",
+            Self::Buried => "buried",
+            Self::Apart => "apart",
+            Self::MirroredSketch => "mirrored_sketch",
         }
     }
 }
@@ -374,6 +418,10 @@ impl Layout<'_> {
                     })
                     .collect::<Result<_, _>>()?
             }
+            Self::Mirror { origin, normal } => vec![
+                Affine::IDENTITY,
+                Affine::reflection(origin, normal).map_err(|_| PatternCause::Axis)?,
+            ],
             Self::Path {
                 start,
                 legs,
@@ -627,6 +675,8 @@ fn anchor(seed: &Seed<'_>) -> Result<Point3, PatternError> {
             .bounding_box()
             .ok_or_else(|| params(PatternCause::Unbounded))?
             .mid(),
+        // resolved to its solid before
+        Seed::Faces(_) => return Err(params(PatternCause::Unbounded)),
     })
 }
 
@@ -670,7 +720,7 @@ fn instance_tool(
     i: usize,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, PatternError> {
-    let moved = |f: &scx_num::frame::Frame| {
+    let moved = |f: &Frame| {
         f.transformed(m)
             .map(|(f, _)| f)
             .ok_or_else(|| params(PatternCause::Map { instance: i }))
@@ -694,8 +744,18 @@ fn instance_tool(
     };
     match seed {
         Seed::Hole(h) => {
+            // by its axis: a mirrored frame's z is turned over to keep it right-handed, and a hole
+            // is the same all round, so its x may lie either way
+            let map = || params(PatternCause::Map { instance: i });
             let h = Hole {
-                at: moved(&h.at)?,
+                at: match h.at.transformed(m) {
+                    Some((f, Sense::Forward)) => f,
+                    Some((f, Sense::Reversed)) => {
+                        Frame::new(f.origin(), m.apply_vec(h.at.z().as_vec()), f.x().as_vec())
+                            .ok_or_else(map)?
+                    }
+                    None => return Err(map()),
+                },
                 ..*h
             };
             crate::hole::tool(body, &h, cx).map_err(tool_err)
@@ -714,6 +774,8 @@ fn instance_tool(
             };
             crate::extrude_cut::tool(body, &c, cx).map_err(tool_err)
         }
+        // resolved to its solid before
+        Seed::Faces(_) => Err(fail(Stage::Make, PatternCause::Unbounded)),
         Seed::Tool { body: t, .. } => {
             if *m == Affine::IDENTITY {
                 return Ok((*t).clone());
@@ -728,6 +790,59 @@ fn instance_tool(
                 .map_err(|_| fail(Stage::Make, PatternCause::Map { instance: i }))
         }
     }
+}
+
+/// The solid a set of faces stands for ([`faces_tool`]).
+#[derive(Debug, Clone)]
+pub struct FacesTool {
+    /// The space of a pocket or hole, or the material of a boss.
+    pub tool: Brep,
+    /// What a copy of it does: a recess is cut, a boss joined.
+    pub op: Op,
+    /// The faces it has beyond the picked ones, in id order.
+    pub added: Vec<FaceId>,
+}
+
+/// The solid the picked `faces` of `body` stand for: what differs between the body and the body
+/// with them, and the faces they need to close ([`closing_faces`]), taken off. A caller with a
+/// layout of its own copies this solid itself.
+///
+/// # Errors
+///
+/// [`PatternCause::Faces`] where they do not close or the faces they need are not clear,
+/// [`PatternCause::NoVolume`], [`PatternCause::Mixed`], and a Boolean's failure, at
+/// [`Stage::Make`].
+pub fn faces_tool(
+    body: &Brep,
+    faces: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<FacesTool, PatternError> {
+    let make = |cause| fail(Stage::Make, cause);
+    let closing = closing_faces(body, faces, cx).map_err(|e| make(PatternCause::Faces(e)))?;
+    let healed = &closing.healed.body;
+    let mut less = |a: &Brep, b: &Brep| {
+        boolean(a, b, BooleanOp::Subtract, cx)
+            .map(|d| Some(d.body).filter(|b| b.faces().len() > 0))
+            .map_err(|e| make(PatternCause::Boolean(e)))
+    };
+    let (tool, op) = match (less(healed, body)?, less(body, healed)?) {
+        (Some(space), None) => (space, Op::Cut),
+        (None, Some(material)) => (material, Op::Join),
+        (None, None) => return Err(make(PatternCause::NoVolume)),
+        (Some(_), Some(_)) => return Err(make(PatternCause::Mixed)),
+    };
+    Ok(FacesTool {
+        tool,
+        op,
+        added: closing.added,
+    })
+}
+
+/// How many regions of `body` are solid (`true`) or closed cavities (`false`).
+fn regions(body: &Brep, solid: bool) -> usize {
+    body.regions()
+        .filter(|r| r.is_solid() == solid && !r.is_outside())
+        .count()
 }
 
 /// `body` with every instance of the pattern cut or joined in one n-ary Boolean, then the
@@ -749,6 +864,25 @@ pub fn pattern(
     cx: &mut Cx<'_>,
 ) -> Result<Featured<Skip>, PatternError> {
     let mark = cx.scratch.owed_mark();
+    let picked = match pattern.seed {
+        Seed::Faces(faces) => Some((faces, faces_tool(body, faces, cx)?)),
+        _ => None,
+    };
+    let pattern = &Pattern {
+        seed: match &picked {
+            Some((_, t)) => Seed::Tool {
+                body: &t.tool,
+                op: t.op,
+            },
+            None => pattern.seed,
+        },
+        layout: pattern.layout,
+    };
+    if matches!(pattern.layout, Layout::Mirror { .. })
+        && matches!(pattern.seed, Seed::Pocket(_) | Seed::ExtrudeCut(_))
+    {
+        return Err(params(PatternCause::MirroredSketch));
+    }
     let zone = cx.doc.resolution().zone().mm();
     let maps = pattern.layout.maps(zone).map_err(params)?;
     let region = body
@@ -765,7 +899,8 @@ pub fn pattern(
     };
     let mut tools = Vec::with_capacity(maps.len());
     let mut skipped = Vec::new();
-    for (i, m) in maps.iter().enumerate() {
+    // picked faces are at instance 0 already
+    for (i, m) in maps.iter().enumerate().skip(usize::from(picked.is_some())) {
         let tool = instance_tool(body, &pattern.seed, m, i, cx)?;
         let clear = op == Op::Cut && is_clear(&tool, region, zone);
         if clear {
@@ -797,6 +932,15 @@ pub fn pattern(
     if done.changes.is_empty() {
         return Err(fail(Stage::Boolean, PatternCause::Misses));
     }
+    if picked.is_some() {
+        let (solid, cause) = match op {
+            Op::Cut => (false, PatternCause::Buried),
+            Op::Join => (true, PatternCause::Apart),
+        };
+        if regions(&done.body, solid) > regions(body, solid) {
+            return Err(fail(Stage::Boolean, cause));
+        }
+    }
     // the notes made building and reading the instances' tools are the result's (PF3476)
     let mut done = done;
     done.settle(cx.scratch, mark);
@@ -805,7 +949,16 @@ pub fn pattern(
         changes,
         report,
     } = done;
-    let report = Report::new(report.warnings, skipped, report.raised, report.work);
+    let mut warnings = report.warnings;
+    if let Some((faces, t)) = &picked
+        && let Some(&by) = faces.iter().min()
+    {
+        warnings.extend(t.added.iter().map(|&f| Warning {
+            entity: Entity::Face(f),
+            kind: WarningKind::TakenToClose { by },
+        }));
+    }
+    let report = Report::new(warnings, skipped, report.raised, report.work);
     let contacts = crate::exit::contacts_of(&result);
     exit_since(
         Feature::Pattern,

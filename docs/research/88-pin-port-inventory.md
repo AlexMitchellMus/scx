@@ -180259,3 +180259,14 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## A pattern of a pocket picked by its floor as built (12-30, PF12085, area-lab-picked-floor-1)
+
+- **The pin's route.** SolidCraft's pattern of faces deletes the picks and heals (`kernel-solidcore/src/delete_face.rs` `delete_faces_grown`: the picks, then up to five rules for a larger set, each tried by a heal), takes the solid between the body and the healed body by two subtractions (`kernel/src/modelling.rs` `face_set_tool`), and cuts or joins a copy of it at each place (`doc/src/eval_pattern_faces.rs`).
+- **Here.** `scx_local::closing_faces` says which faces the picks need and gives the healed body; `scx_prismatic::faces_tool` the solid; `Seed::Faces` the pattern, with one `WarningKind::TakenToClose` for each face that went along; `Layout::Mirror` the mirrored one. The queries of PF4915 stay as they were (`fallen_lump` reads the same walk, now `Lump::of`).
+- **One reading, not five tries.** A flat face that looks as the face round the mouth does (a floor, a top) means the whole pocket or boss, settled before any deletion. Other picks are deleted as they are; refused, they mean the whole where the rest falls without them, else, on no pocket or boss, the faces left alone or shrunk to nothing go along. One larger set at most is healed.
+- **Where it differs from the pin.** Leaning walls: the pin's plain heal of the floor closes under it in a point, a deeper pocket; here the pocket is meant. Rounds between walls and floor: the pin's rule reads a round as a wall that still stands. The wide wall of a counterbore: the pin takes its ring alone, whose copy leaves a post; here the hole. An island in the pocket goes with the floor. All by reading of the pin, not run.
+- **A foot across a seam.** A round wall is one loop with its seam run both ways, and a boss on the seam has its foot in that loop. `grown::outlines` reads the loop without the seam, ring by ring: a ring that does not go round the wall is a hole of it. `fallen_lump` reads the same.
+- **Refused by name.** A pocket open at a side (`RunsOut`), picks that do not say the whole is meant (`RestStands`), a pocket or boss across more than half of the body (`TooLarge`, the pin's limit), a copy sealed inside the material (`Buried`) or standing apart (`Apart`), a post whose hole goes on into the plate (`Mixed`, as the pin).
+- sampled: none new. retries: the one larger set after refused picks, `Owed::PinRetry` (the pin's own retry). slow-downs: none on an operation that was there. splits: none.
+- Tests: `scx-prismatic/tests/faces.rs`, volumes by hand.
