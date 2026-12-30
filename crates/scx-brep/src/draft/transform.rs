@@ -1798,7 +1798,7 @@ pub(super) fn use_image(
 /// `pcurve_of`) where the map shifts the 3-D curve's parameter, the image surface has no
 /// chart, `uv` has a shear or an offset (a plane under a map that is not a similarity), or a
 /// plane's pcurve is held in another frame than the face's, as a placement before this one that
-/// kept the pcurve leaves it (row PF7850).
+/// kept the pcurve leaves it, and the map is not a similarity (rows PF7850, PF12856).
 fn on_chart_image(
     on: &OnChart,
     surface: &Surface,
@@ -1820,10 +1820,15 @@ fn on_chart_image(
     let Some((frame, handedness)) = on.chart().frame().transformed(a) else {
         return Ok(None);
     };
-    if matches!(surface, Surface::Plane(_)) && frame != *chart.frame() {
+    let even = || square_and_even(&[a.x_axis(), a.y_axis(), a.z_axis()]);
+    if matches!(surface, Surface::Plane(_)) && frame != *chart.frame() && !even() {
         // Even equal scales in the image plane say nothing about
         // a shear along its normal acting on the earlier frame.
         // Rebuild on the placed plane from the actual moved edge.
+        // A similarity scales every plane alike, so the curve and its
+        // frame go together. Rebuilt it could be refused: an arc that
+        // stands off the plane within the edge's bound, as where a hole
+        // touches a side, has no closed form there.
         return Ok(None);
     }
     let sense = match handedness {
