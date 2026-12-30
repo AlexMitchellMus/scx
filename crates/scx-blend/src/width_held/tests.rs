@@ -65,3 +65,32 @@ fn the_look_for_a_width_is_paid_and_told_on_every_way_out() {
     assert!(matches!(got, Err(InsertError::Stopped)));
     assert_eq!([charged, unreported], [0, before]);
 }
+
+/// Two walls that each stand nearer than the resolution are added up, wherever along the round each
+/// stands. It is proved only on straight edges, one behind the other, beside each other for a stretch.
+#[test]
+fn what_both_sides_take_off_a_width_is_added_up() {
+    let zone = 1e-5;
+    let foot = |by: f64, span: Option<[f64; 2]>| Foot {
+        by: Range::NONE.with(by),
+        off: by.abs(),
+        ball: Range::NONE.with(0.0),
+        line: span.map(|s| (s, 0.0)),
+    };
+    let sides = |a: &[Foot], b: &[Foot]| Sides([a.to_vec(), b.to_vec()]);
+    let [near, far] = [Some([0.0, 4.0]), Some([4.0, 9.0])];
+    let one = sides(&[foot(-7e-6, near), foot(0.0, far)], &[foot(0.0, near)]);
+    assert!(!one.lost(3.0, zone) && one.proved(3.0, zone));
+    let both = sides(&[foot(-7e-6, near), foot(0.0, far)], &[foot(-7e-6, far)]);
+    assert!(both.lost(3.0, zone));
+    assert!(sides(&[foot(0.0, near)], &[]).lost(3.0, zone));
+    let curved = sides(&[foot(0.0, near)], &[foot(0.0, None)]);
+    assert!(!curved.lost(3.0, zone) && !curved.proved(3.0, zone));
+    let apart = sides(&[foot(0.0, near)], &[foot(0.0, far)]);
+    assert!(!apart.proved(3.0, zone));
+    let gap = sides(
+        &[foot(0.0, near), foot(0.0, Some([5.0, 9.0]))],
+        &[foot(0.0, near)],
+    );
+    assert!(!gap.proved(3.0, zone));
+}

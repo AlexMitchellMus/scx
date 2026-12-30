@@ -8,21 +8,27 @@
 //! body is then the one of that radius, and nowhere on it do two feet stand the width asked apart.
 //!
 //! So the faces made are asked, in lengths ([`Reader::foot`]). An edge of a round is a foot where it lies
-//! at the place the ball touches a support, square to the edge within the resolution, and the ball's two
-//! feet there stand the width asked apart within it. That holds for a wall that stands at the foot or
-//! nearer to it than the resolution too: the round has its width there. An edge that is no foot must be an
-//! end of the round: on the face of another round or corner that meets its run at a corner, or on a face
-//! at the ends of the run that is not one of the two rounded between. Anything else cuts it short, along
-//! all of it or a part.
+//! at the place the ball touches a support, square to the edge within the resolution. That holds for a
+//! wall that stands at the foot or nearer to it than the resolution too. Both sides together may change
+//! the width by the resolution and no more ([`Sides::lost`]): two walls that each stand nearer than that
+//! are added up. An edge that is no foot must be an end of the round: on the face of another round or
+//! corner that meets its run at a corner, or on a face at the ends of the run that is not one of the two
+//! rounded between. Anything else cuts it short, along all of it or a part.
 //!
-//! Each edge is read at five places ([`READ_AT`]), its ends among them. A line on a cylinder and a circle
-//! about a torus's axis stand off the foot alike all along, so there it is no sample; a round that is a
-//! net is told by those five, under Prove as under Sample.
+//! **What is proved.** Each edge is read at five places ([`READ_AT`]), its ends among them. Of a round
+//! that is a cylinder on two planes, or on a plane and a cylinder about its own direction, the feet are
+//! lines, and a straight edge stands off one most at one of its own ends: there the reading is a proof,
+//! with the edges of each side one behind the other and a stretch where both sides stand
+//! ([`Sides::proved`]). Any other round is told by the five, which say nothing of what lies between them:
+//! its face owes [`Owed::RoundWidth`], under Prove as under Sample.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_brep::op::{Scratch, owe_on_face};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, Use, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::vector3d::{Point3, UnitVec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, Support};
@@ -41,21 +47,29 @@ const READ_AT: [f64; 5] = [0.0, 0.23, 0.52, 0.81, 1.0];
 /// The units of one station of a ball solved.
 const STATION: u64 = 16;
 
-/// The first of `widths`, the edges of `body` asked by a width in `asks` with that width, mm, whose round
-/// in `made` has it not.
+/// What the look found.
+pub(crate) enum Held {
+    /// Every round has its width; on these faces that is told by the places read alone.
+    Yes(Vec<FaceId>),
+    /// The round of this edge has it not.
+    No(EdgeId),
+}
+
+/// Whether each round in `made` of `widths`, the edges of `body` asked by a width in `asks` with that
+/// width, mm, has it.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
 // perf: on a round by a width at a corner only: at five places of each edge round it the ball's centre
 // and its two feet, and the faces and fins at the ends of the edges asked
-pub(crate) fn lost(
+pub(crate) fn held(
     body: &Brep,
     (asks, widths): (&[BlendAsk], &BTreeMap<EdgeId, f64>),
     made: &Blended,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<EdgeId>, InsertError> {
+) -> Result<Held, InsertError> {
     let mut reader = Reader { body, budget, stop };
     let runs = Runs::new(widths, &mut reader)?;
     // the edge of each round; a corner's own faces have none
@@ -74,6 +88,7 @@ pub(crate) fn lost(
         reader.pay(1 + ask.edges.len())?;
         whole.push(ask.edges.iter().find_map(|e| widths.get(e)).copied());
     }
+    let mut told = Vec::new();
     let now = made.done.changes.faces.kept_index(|n| reader.pay(n))?;
     for m in &made.made {
         reader.pay(1)?;
@@ -86,9 +101,12 @@ pub(crate) fn lost(
         let blend = match &m.blend {
             MadeBlend::Rolled(b) => b,
             // the ball touches one face and an edge
-            MadeBlend::OnEdge(_) => return Ok(Some(m.edge)),
+            MadeBlend::OnEdge(_) => return Ok(Held::No(m.edge)),
             // the largest that fits: its feet are the lines where it meets the next
-            MadeBlend::Filled { .. } => continue,
+            MadeBlend::Filled { .. } => {
+                told.push(m.face);
+                continue;
+            }
         };
         let Some(face) = made.done.body.face(m.face) else {
             continue;
@@ -111,12 +129,11 @@ pub(crate) fn lost(
             }
         }
         let zone = made.done.body.resolution().zone().mm();
-        let mut feet = [false; 2];
+        let mut sides = Sides::default();
         for u in face.uses() {
             reader.pay(1)?;
-            let at = reader.foot((face, blend), u, width, zone)?;
-            if let Some(foot) = at.and_then(|i| feet.get_mut(i)) {
-                *foot = true;
+            if let Some((of, foot)) = reader.foot((face, blend), u, width, zone)? {
+                sides.add(of, foot);
                 continue;
             }
             for fin in u.edge().fins() {
@@ -131,15 +148,183 @@ pub(crate) fn lost(
                     Some(&Some(e)) => runs.meets(m.edge, e, body),
                 };
                 if !meets {
-                    return Ok(Some(m.edge));
+                    return Ok(Held::No(m.edge));
                 }
             }
         }
-        if feet != [true; 2] {
-            return Ok(Some(m.edge));
+        reader.pay(sides.edges())?;
+        if sides.lost(width, zone) {
+            return Ok(Held::No(m.edge));
+        }
+        if !sides.proved(width, zone) {
+            told.push(m.face);
         }
     }
-    Ok(None)
+    Ok(Held::Yes(told))
+}
+
+/// Records on each of the faces `told` of `made` that its width is told by samples, and warns of it.
+///
+/// # Errors
+///
+/// A spent budget or a stop: the result is then not to be used.
+pub(crate) fn owed_on(
+    made: &mut Blended,
+    told: &[FaceId],
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), InsertError> {
+    let mut pay = |n: u64| {
+        stop.check().map_err(|_| InsertError::Stopped)?;
+        Ok::<(), InsertError>(budget.charge(n)?)
+    };
+    let done = &mut made.done;
+    for &f in told {
+        let said = owe_on_face(&mut done.body, scratch, f, Owed::RoundWidth, &mut pay)?;
+        done.report.warnings.extend(said);
+    }
+    if !told.is_empty() {
+        pay(done.report.warnings.len() as u64)?;
+        done.report.warnings.sort();
+        done.report.warnings.dedup();
+    }
+    Ok(())
+}
+
+/// The least and the most of what was read, mm.
+#[derive(Debug, Clone, Copy)]
+struct Range([f64; 2]);
+
+impl Range {
+    const NONE: Self = Self([f64::INFINITY, f64::NEG_INFINITY]);
+
+    const fn with(self, x: f64) -> Self {
+        let Self([lo, hi]) = self;
+        Self([lo.min(x), hi.max(x)])
+    }
+
+    const fn join(self, other: Self) -> Self {
+        let Self([lo, hi]) = other;
+        self.with(lo).with(hi)
+    }
+}
+
+/// An edge of a round that is a foot of it.
+#[derive(Debug, Clone, Copy)]
+struct Foot {
+    /// By how much the width differs where the edge stands and not the foot.
+    by: Range,
+    /// How far the edge stands off the foot at most, mm.
+    off: f64,
+    /// By how much the ball's own two feet are off the width.
+    ball: Range,
+    /// Of a straight edge beside a round of one section, its ends along the round's axis, mm, and what
+    /// the feet may leave their lines by.
+    line: Option<([f64; 2], f64)>,
+}
+
+/// The edges of one round that are its feet, by the support each is the foot of.
+#[derive(Default)]
+struct Sides([Vec<Foot>; 2]);
+
+impl Sides {
+    fn add(&mut self, of: usize, foot: Foot) {
+        if let Some(side) = self.0.get_mut(of) {
+            side.push(foot);
+        }
+    }
+
+    fn edges(&self) -> usize {
+        self.0.iter().map(Vec::len).sum()
+    }
+
+    /// The most the width between an edge of one side and one of the other can differ from `width`, by
+    /// what was read: the worst of each side added up, wherever along the round each of them is.
+    fn off(&self, width: f64) -> f64 {
+        let (mut less, mut more, mut across, mut ball) = (0.0, 0.0, 0.0, Range::NONE);
+        for side in &self.0 {
+            let by = side.iter().fold(Range::NONE, |all, f| all.join(f.by));
+            less += by.0[0];
+            more += by.0[1];
+            across += side.iter().map(|f| f.off).fold(0.0, f64::max);
+            ball = side.iter().fold(ball, |all, f| all.join(f.ball));
+        }
+        // what moves square to the width makes it longer only
+        let longer = across * across / (2.0 * width);
+        (more + ball.0[1] + longer).max(-(less + ball.0[0]))
+    }
+
+    /// Whether the round has not its width: a side with no foot, or the two together off by more than
+    /// `zone`.
+    fn lost(&self, width: f64, zone: f64) -> bool {
+        let off = self.off(width);
+        self.0.iter().any(Vec::is_empty) || off > zone || off.is_nan()
+    }
+
+    /// Whether the places read prove it: straight edges beside a round of one section, on each side one
+    /// behind the other, and a stretch of the round with both sides.
+    fn proved(&self, width: f64, zone: f64) -> bool {
+        let mut left = zone - self.off(width);
+        let mut both = [f64::NEG_INFINITY, f64::INFINITY];
+        for side in &self.0 {
+            let mut spans = Vec::with_capacity(side.len());
+            for foot in side {
+                let Some((span, slack)) = foot.line else {
+                    return false;
+                };
+                left -= slack;
+                spans.push(span);
+            }
+            spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+            let mut run: Option<[f64; 2]> = None;
+            for [a, b] in spans {
+                run = Some(match run {
+                    Some([_, end]) if a > end + zone => return false,
+                    Some([start, end]) => [start, end.max(b)],
+                    None => [a, b],
+                });
+            }
+            let Some([a, b]) = run else {
+                return false;
+            };
+            both = [both[0].max(a), both[1].min(b)];
+        }
+        left >= 0.0 && both[0] < both[1]
+    }
+}
+
+/// Where along the round `s` of `blend` the straight edge from `p` to `q` runs, mm along its axis, and how
+/// far the feet of a ball on that axis can leave straight lines there; `None` for a round that is no
+/// cylinder, or on a support that is neither a plane nor a cylinder.
+///
+/// The centre of the ball runs along the axis at one rate, and on a plane so does its foot. Beside a
+/// cylinder whose axis leans against the round's the centre moves sideways by that lean over the length at
+/// most, and its foot by that in proportion to the radius.
+fn line_of(s: &Surface, blend: &Blend, [p, q]: [Point3; 2]) -> Option<([f64; 2], f64)> {
+    let Surface::Cylinder(round) = s else {
+        return None;
+    };
+    let (o, z) = (round.frame().origin(), round.frame().z().as_vec());
+    let [a, b] = [p, q].map(|p| (p - o).dot(z));
+    let mut slack = 0.0;
+    for support in blend.supports() {
+        match support.surface() {
+            Surface::Plane(_) => {}
+            Surface::Cylinder(c) => {
+                let axis = c.frame().z().as_vec();
+                let from = |t: f64| (o + z * t - c.frame().origin()).cross(axis).length();
+                let moved = z.cross(axis).length() * (b - a).abs();
+                let near = from(a).min(from(b)) - moved;
+                if near.is_nan() || near <= 0.0 {
+                    return None;
+                }
+                slack += 2.0 * moved * (c.radius().mm() / near).max(1.0);
+            }
+            _ => return None,
+        }
+    }
+    Some(([a.min(b), a.max(b)], slack))
 }
 
 /// What the faces are read with.
@@ -156,39 +341,62 @@ impl Reader<'_> {
         Ok(self.budget.charge(n as u64)?)
     }
 
-    /// Which support's foot of the round `blend` on `face` the edge of `u` is, all along it: at each place
-    /// it lies within `zone` of where the ball there touches that support, and the ball's two feet are
-    /// `width` apart within `zone`. `None` for neither.
+    /// Which support's foot of the round `blend` on `face` the edge of `u` is: at each place it lies
+    /// within `zone` of where the ball there touches that support, and the ball's two feet are `width`
+    /// apart within `zone`. `None` where it is neither's.
     fn foot(
         &mut self,
         (face, blend): (Face<'_>, &Blend),
         u: Use<'_>,
         width: f64,
         zone: f64,
-    ) -> Result<Option<usize>, InsertError> {
+    ) -> Result<Option<(usize, Foot)>, InsertError> {
         let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
             return Ok(None);
         };
-        let mut is = [true; 2];
+        let mut read = [Some((Range::NONE, 0.0_f64)); 2];
+        let mut ball = Range::NONE;
         for share in READ_AT {
             let t = interval.min() + share * (interval.max() - interval.min());
             let p = curve.point(t);
-            let Some(feet) = self.feet((face.surface(), blend), u, t, p)? else {
+            let Some([a, b]) = self.feet((face.surface(), blend), u, t, p)? else {
                 return Ok(None);
             };
-            let [a, b] = feet;
-            let off = (a.distance(b) - width).abs();
-            if off > zone || off.is_nan() {
+            let wide = a.distance(b) - width;
+            if wide.abs() > zone || wide.is_nan() {
                 return Ok(None);
             }
-            for (is, foot) in is.iter_mut().zip(feet) {
-                *is &= foot.distance(p) <= zone;
+            ball = ball.with(wide);
+            let out = (b - a) / a.distance(b);
+            for (read, (foot, out)) in read.iter_mut().zip([(a, -out), (b, out)]) {
+                let moved = p - foot;
+                *read = read
+                    .filter(|_| moved.length() <= zone)
+                    .map(|(by, off)| (by.with(moved.dot(out)), off.max(moved.length())));
             }
-            if is == [false; 2] {
+            if read.iter().all(Option::is_none) {
                 return Ok(None);
             }
         }
-        Ok(is.iter().position(|&i| i))
+        let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+        let line = if matches!(curve, Curve::Line(_)) {
+            line_of(face.surface(), blend, ends)
+        } else {
+            None
+        };
+        let found = read
+            .into_iter()
+            .enumerate()
+            .find_map(|(i, r)| Some((i, r?)));
+        Ok(found.map(|(of, (by, off))| {
+            let foot = Foot {
+                by,
+                off,
+                ball,
+                line,
+            };
+            (of, foot)
+        }))
     }
 
     /// The feet of the ball whose section passes `p`, the place `t` of `u`, on the round `s` of `blend`.

@@ -3512,8 +3512,8 @@ fn as_known(
 }
 
 /// `made` of `read`, in the terms asked, where each round by a width at a corner has that width
-/// ([`crate::width_held`]), read on what the blend begun at `since` left of the budget. That work is in the
-/// report; where there is none, all of the blend's is noted as in no report.
+/// ([`crate::width_held`]), read on what the blend begun at `since` left of the budget; a face where that is
+/// told by samples owes it, and the report warns of it. That work is in the report; where there is none, all of the blend's is noted as in no report.
 ///
 /// # Errors
 ///
@@ -3525,22 +3525,25 @@ pub(crate) fn widths_held(
     since: u64,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    use crate::width_held::Held;
+
     if read.has_widths() {
         let spent = cx.scratch.charged().saturating_sub(since);
         let mut budget = cx.budget();
         budget.record(spent);
-        let lost = read.widths(&mut budget, cx.stop).and_then(|widths| {
-            crate::width_held::lost(body, (&read.asks, &widths), &made, &mut budget, cx.stop)
+        let held = read.widths(&mut budget, cx.stop).and_then(|widths| {
+            let asked = (read.asks.as_slice(), &widths);
+            match crate::width_held::held(body, asked, &made, &mut budget, cx.stop)? {
+                Held::No(edge) => Err(InsertError::too_large(edge, 0.0)),
+                Held::Yes(told) => {
+                    crate::width_held::owed_on(&mut made, &told, cx.scratch, &mut budget, cx.stop)
+                }
+            }
         });
         let work = budget.used().saturating_sub(spent);
         cx.scratch.note_charged(work);
         made.done.report.work += work;
-        let refused = match lost {
-            Ok(None) => None,
-            Ok(Some(edge)) => Some(InsertError::too_large(edge, 0.0)),
-            Err(e) => Some(e),
-        };
-        if let Some(e) = refused {
+        if let Err(e) = held {
             cx.scratch.note_unreported(made.done.report.work);
             return Err(e);
         }

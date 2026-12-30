@@ -19,16 +19,18 @@ use scx_blend::{
     two_distance_conic,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 const MODES: [Proofs; 2] = [Proofs::Prove, Proofs::Sample];
@@ -428,5 +430,95 @@ fn a_width_at_a_corner_is_looked_for_on_what_the_blend_left() {
         let (got, charged, unreported) = run(3.0004, proofs, all - 1);
         assert!(matches!(got, Err(InsertError::Exhausted(_))), "{proofs:?}");
         assert_eq!(unreported, charged, "{proofs:?}");
+    }
+}
+
+/// How many warnings of the blend, and of its body read again, say that a width is told by samples.
+fn told_by_samples(got: &Blended) -> [usize; 2] {
+    let owed = Owed::RoundWidth;
+    let kept = sampled_warnings(&got.done.body);
+    [&got.done.report.warnings, &kept].map(|all| {
+        let said = all
+            .iter()
+            .filter(|w| w.kind == WarningKind::Sampled { owed });
+        said.count()
+    })
+}
+
+/// Between two planes a width is proved, and nothing is said.
+#[test]
+fn a_width_between_planes_owes_nothing() {
+    let b = block();
+    let [x, y, ..] = tops(&b);
+    for proofs in MODES {
+        let got = built(&b, &[ask(&[x, y], Size::ChordWidth(mm(1.7)))], proofs).unwrap();
+        assert_eq!(told_by_samples(&got), [0, 0], "{proofs:?}");
+    }
+}
+
+/// A bar comes out of a cone, and the round where they meet is asked by its width. The angle changes along
+/// every edge, so the section does too: the width is there, read off both sides of the nets, and the faces
+/// say in both modes that it is not proved, in the report and on the body.
+#[test]
+fn a_width_whose_section_changes_is_said_to_be_sampled() {
+    let w = 0.9;
+    let (b, edges) = with_cx(Proofs::Prove, |cx| {
+        let frame = Frame::new(p(0., 0., 0.), Vec3::Z, Vec3::X).unwrap();
+        let cone = scx_make::cone(&frame, [mm(18.), mm(8.)], mm(32.), cx).unwrap();
+        let bar = cuboid(p(-25., -3., 4.), [50., 6., 14.], cx);
+        let b = boolean(&cone.body, &bar, BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let meets = |q: Point3| {
+            let cone = (q.x * q.x + q.y * q.y).sqrt() - (18. - 10. * q.z / 32.);
+            let side = (q.y.abs() - 3.).abs();
+            let bar = side.min((q.z - 4.).abs()).min((q.z - 18.).abs());
+            q.x < 0. && cone.abs() < 1e-5 && bar < 1e-5
+        };
+        let there = |e: &scx_brep::Edge<'_>| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            let at = |i: u32| interval.min() + interval.length() * f64::from(i) / 4.;
+            (0..=4).all(|i| meets(curve.point(at(i))))
+        };
+        let edges: Vec<EdgeId> = (b.edges().filter(there)).map(scx_brep::Edge::id).collect();
+        (b, edges)
+    });
+    assert_eq!(edges.len(), 4);
+    for proofs in MODES {
+        let opts = BlendOptions::default();
+        let asks = [ask(&edges, Size::ChordWidth(mm(w)))];
+        let got = with_cx(proofs, |cx| blend_with(&b, &asks, &opts, cx)).unwrap();
+        let mut nets = 0;
+        for m in &got.made {
+            let face = got.done.body.face(m.face()).unwrap();
+            if !matches!(face.surface(), Surface::Procedural(_)) {
+                continue;
+            }
+            nets += 1;
+            // the outline in the net's parameters: `u` along the round, `v` across it
+            let mut uv: Vec<Point2> = Vec::new();
+            for u in face.uses() {
+                if let EdgeShape::Curve { interval, .. } = u.edge().shape() {
+                    let at = |i: u32| interval.min() + interval.length() * f64::from(i) / 32.;
+                    uv.extend((0..=32).map(|i| u.uv_at(at(i))));
+                }
+            }
+            let lo = uv.iter().map(|q| q.y).fold(f64::INFINITY, f64::min);
+            let hi = uv.iter().map(|q| q.y).fold(f64::NEG_INFINITY, f64::max);
+            for side in [lo, hi] {
+                let on: Vec<_> = uv.iter().filter(|q| (q.y - side).abs() < 1e-6).collect();
+                assert!(on.len() > 20, "{proofs:?}: {} at {side}", on.len());
+                for q in on {
+                    let [a, b] = [lo, hi].map(|v| face.surface().point(Point2::new(q.x, v)));
+                    let wide = a.distance(b);
+                    assert!((wide - w).abs() < 1e-5, "{proofs:?}: {wide}");
+                }
+            }
+        }
+        assert!(nets > 0, "{proofs:?}");
+        let [said, kept] = told_by_samples(&got);
+        assert!(said > 0 && kept > 0, "{proofs:?}: {said} said, {kept} kept");
     }
 }
