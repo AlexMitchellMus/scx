@@ -2139,11 +2139,11 @@ pub(crate) fn apply(
         let j = into.get(&i).copied().unwrap_or(i);
         renumber.get(j).copied().flatten()
     };
-    let joined_pair = |a: usize, b: usize| {
-        joins
-            .iter()
-            .any(|j| (j.from == a && j.into == b) || (j.from == b && j.into == a))
-    };
+    let pairs: BTreeSet<[usize; 2]> = joins
+        .iter()
+        .map(|j| [j.from.min(j.into), j.from.max(j.into)])
+        .collect();
+    let joined_pair = |a: usize, b: usize| pairs.contains(&[a.min(b), a.max(b)]);
     let mut k = 0;
     ff.sections.retain(|_| {
         let keep = !dropped.contains(&k);

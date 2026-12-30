@@ -6212,7 +6212,7 @@ impl ChordFrame {
 }
 
 mod doubled;
-pub(crate) use doubled::{lens_reach, near};
+pub(crate) use doubled::near;
 mod ends_off;
 mod fitted_off;
 mod paired;

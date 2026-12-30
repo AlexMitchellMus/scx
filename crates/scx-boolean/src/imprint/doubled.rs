@@ -38,7 +38,7 @@ use crate::error::{BooleanDefect, BooleanError, NurbsSite};
 use crate::faceface::FaceFace;
 use crate::geom::nurbs_at;
 use crate::geom::recorded;
-use crate::passing_edge::bounds_nothing;
+use crate::passing_edge::{bounds_nothing, one_line};
 
 impl Build<'_> {
     /// Folds each section into the lying piece it doubles (module docs). A section is folded
@@ -178,18 +178,6 @@ impl Build<'_> {
                     };
                     let sa = recorded(sg.accuracy.as_deref());
                     let reach = self.ops.coincidence(ka, sa);
-                    let reach = if chain.len() == 1 && seam {
-                        lens_reach(
-                            &kc,
-                            kt,
-                            sc,
-                            *st,
-                            reach,
-                            2.0 * self.ops.coincidence(None, None),
-                        )
-                    } else {
-                        reach
-                    };
                     // The stretch ending at a vertex the section shares with the piece (coordinator
                     // ruling for PF3671, the triangle bound): the section's end lies within its
                     // own gap and the vertex's record of the vertex (stage 5's reach pass widens
@@ -202,12 +190,24 @@ impl Build<'_> {
                     // less than its own gap otherwise. The rest of the section still proves within
                     // `reach`.
                     let (balls, ends_bound) = self.end_balls(&kc, kt, kends, sg.ends, add(ka, sa));
-                    let d = near(&kc, kt, sc, *st, reach, &balls, ends_bound, budget, stop)
-                        .map_err(|e| match e {
-                            CurveError::Exhausted(x) => BooleanError::of_budget(x),
-                            CurveError::Stopped => BooleanError::Cancelled,
-                            _ => nurbs_at(l.edge, l.side, NurbsSite::CurveSearch),
-                        })?;
+                    let failed = |e| match e {
+                        CurveError::Exhausted(x) => BooleanError::of_budget(x),
+                        CurveError::Stopped => BooleanError::Cancelled,
+                        _ => nurbs_at(l.edge, l.side, NurbsSite::CurveSearch),
+                    };
+                    let mut d = near(&kc, kt, sc, *st, reach, &balls, ends_bound, budget, stop)
+                        .map_err(failed)?;
+                    // A seam that ends farther from the section than the coincidence at a vertex that
+                    // holds both: the stretch at the vertex is the vertex's (PF12710, [`one_line`]).
+                    if d.is_none() && seam && chain.len() == 1 {
+                        let [Some(x), Some(y)] = kends.map(|v| self.draft.vertex(v)) else {
+                            break;
+                        };
+                        let places = [x.point(), y.point()];
+                        let zone = self.ops.coincidence(None, None);
+                        d = one_line((&kc, kt), (sc, *st), places, [reach, zone], budget, stop)
+                            .map_err(failed)?;
+                    }
                     match d {
                         Some(d) => bounds.push(d),
                         None => break,
@@ -328,36 +328,6 @@ fn add(x: Option<Accuracy>, y: Option<Accuracy>) -> Option<Accuracy> {
     match (x, y) {
         (Some(x), Some(y)) => Accuracy::new(x.sum(y)),
         (x, y) => x.or(y),
-    }
-}
-
-/// How wide a lens of a seam and a section that join the same two merged points may be to be one edge:
-/// `reach`, or how far apart the two end where that is more, up to `spread`, the most the merge lets the
-/// places of one point part ([`crate::points`]: twice the coincidence). A point that stands for an end of
-/// each holds them that far apart; a lens nowhere wider than there has nothing the point has not
-/// (`PF12710`: a seam `1.00009e-5` beside a box's corner, the box's edge leaning, so that the two edges
-/// pass each other `8.4e-6` apart just below it). A record that is wider already (two rods' touch,
-/// `8.7e-3`) stays the limit it is.
-pub(crate) fn lens_reach(
-    keep: &Curve,
-    tk: Extent1d,
-    other: &Curve,
-    to: Extent1d,
-    reach: f64,
-    spread: f64,
-) -> f64 {
-    let ([a, b], [p, q]) = (
-        [tk.min(), tk.max()].map(|t| keep.point(t)),
-        [to.min(), to.max()].map(|t| other.point(t)),
-    );
-    let straight = a.distance(p).max(b.distance(q));
-    let ends = straight.min(a.distance(q).max(b.distance(p)));
-    // the end's own distance as the lens's bound reads it, to rounding
-    let ends = ends * (1.0 + 1e-6);
-    if ends <= spread {
-        reach.max(ends)
-    } else {
-        reach
     }
 }
 
