@@ -638,6 +638,44 @@ fn a_rim_chamfer_on_nets_is_cut_off_by_a_leaning_wall() {
     }
 }
 
+/// A round on a rim that touches a wall leaning away from it: the wall, carried on through the floor,
+/// comes back under the rim and would end on the hole's side where the round runs out tangent on it.
+/// Refused wherever the hole's seam is: built at some places of the seam, two edges of the hole's side
+/// crossed there by 4e-5. (The plain part's is built with the seam at the touch alone.) The chamfer of
+/// the same rim is built.
+#[test]
+fn a_rim_round_on_nets_over_a_wall_that_comes_back_under_it_is_refused() {
+    for (lean, size) in [(0.003, 3.0), (0.01, 1.0), (0.03, 0.5)] {
+        let side = [
+            [0.0, -10.0],
+            [40.0, -10.0],
+            [40.0, 8.0],
+            [20.0 + 8.0 * lean, 8.0],
+            [20.0, 0.0],
+            [0.0, 0.0],
+        ];
+        let across = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let with_wall = extrude_in(&across, polygon(&side), vec![], 0.0, 40.0);
+        let rim = || on_circle([20.0, 15.0], 5.0);
+        for a in [SEAM_ANGLE, 0.5 * PI, 1.9] {
+            let b = cut(
+                &with_wall,
+                &hole([20.0, 15.0], [fmath::cos(a), fmath::sin(a)]),
+            );
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let made = blended_on_nets(&b, rim(), (true, size), proofs);
+                let e = made.map(|_| ()).unwrap_err();
+                let named = matches!(
+                    e,
+                    InsertError::FaceClosesToPoint { .. } | InsertError::Unrolled { .. }
+                );
+                assert!(named, "lean {lean}, seam {a}: {e:?}");
+                blended_on_nets(&b, rim(), (false, size), proofs).unwrap();
+            }
+        }
+    }
+}
+
 /// The rim of a pocket 16 x 10 beside the wall, 1 off it, chamfered 2 all round: the ring of the
 /// chamfer, `52 t + 4 t^2` wide at the level where it is `t` past the pocket, less the strip
 /// `(t - 1) (16 + 2 t)` of it past the wall.

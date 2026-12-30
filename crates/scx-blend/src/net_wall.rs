@@ -167,10 +167,20 @@ fn blend_on(
     let faces = &cut.changes.faces;
     let kept: Vec<FaceId> = taken.floor.iter().flat_map(|f| faces.kept(*f)).collect();
     let blended: BTreeSet<EdgeId> = made.iter().map(|m| m.edge).collect();
+    // the faces a blend runs out tangent on, beside its floor
+    let smooth = |p: &&Pick| {
+        asks.get(p.ask)
+            .is_none_or(|a| !matches!(a.section, Section::Chord))
+    };
+    let smooth: BTreeSet<FaceId> = (each.iter().filter(smooth))
+        .flat_map(|p| faces_of(body, p.edge))
+        .filter(|f| !taken.floor.contains(f))
+        .flat_map(|f| faces.kept(f))
+        .collect();
     if left == 0
         || left > crate::crease::solids(body)
         || !each.iter().all(|p| blended.contains(&p.edge))
-        || !taken.holds(&cut.body, &cut.changes, &made, &kept)
+        || !taken.holds((&cut.body, &cut.changes), &made, &kept, &smooth)
         || keeps_feet(opts) && !rests_on_floor(body, each, (&cut.body, &made), &kept)
     {
         return Ok(None);
@@ -478,7 +488,18 @@ impl Taken {
     /// every edge the cut made has one of `made` beside it or such a wall and none of `floor`.
     /// (A wall that leans away from the edge comes back under it, and ends below on the edge's
     /// other face.)
-    fn holds(&self, out: &Brep, changes: &Changes, made: &[MadeFace], floor: &[FaceId]) -> bool {
+    ///
+    /// No wall may end so on a face of `smooth`, one a blend runs out tangent on: the wall, the blend
+    /// and that face then meet where the last two part by less than the blend's net is off over
+    /// microns of width, the three edges there are not told apart, and the check finds two of them
+    /// crossed at some places of the seam. A chamfer meets that face at an angle.
+    fn holds(
+        &self,
+        (out, changes): (&Brep, &Changes),
+        made: &[MadeFace],
+        floor: &[FaceId],
+        smooth: &BTreeSet<FaceId>,
+    ) -> bool {
         let tool = Operand::from_raw(1);
         let cuts: BTreeSet<FaceId> = self.cuts.iter().copied().collect();
         let cut = |o: &Origin| matches!(o, Origin::Operand(k, Entity::Face(f)) if *k == tool && cuts.contains(f));
@@ -505,7 +526,7 @@ impl Taken {
             let beside = faces_of(out, *e);
             beside.iter().any(|f| is_made(*f))
                 || beside.iter().any(|f| walls.contains(f))
-                    && !beside.iter().any(|f| floor.contains(f))
+                    && !(beside.iter()).any(|f| floor.contains(f) || smooth.contains(f))
         })
     }
 }
