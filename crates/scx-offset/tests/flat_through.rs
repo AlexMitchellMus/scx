@@ -465,15 +465,17 @@ fn no_offset_reports_more_work_than_its_limit() {
     // and its walls once each.
     // Each looks for a notched bevel beside the floor (row PF11454): 9 units, the pick and the two faces at
     // each of its four edges.
+    // Each looks for a net in the floor's outline and those of the four walls beside it (issue #1252): 85 units, or 61
+    // in a pocket, and a move twice, for one past others and for one whose walls close.
     let pinned = [
-        ("slot past a bore", "offset", 1284, 0),
-        ("slot past a bore", "move", 1590, 0),
-        ("pocket past a bore", "offset", 1004, 12),
-        ("pocket past a bore", "move", 1228, 0),
-        ("slot over a bore", "offset", 1095, 0),
-        ("slot over a bore", "move", 1037, 0),
-        ("slot", "offset", 945, 0),
-        ("slot", "move", 731, 0),
+        ("slot past a bore", "offset", 1369, 0),
+        ("slot past a bore", "move", 1760, 0),
+        ("pocket past a bore", "offset", 1065, 12),
+        ("pocket past a bore", "move", 1350, 0),
+        ("slot over a bore", "offset", 1180, 0),
+        ("slot over a bore", "move", 1207, 0),
+        ("slot", "offset", 1030, 0),
+        ("slot", "move", 901, 0),
     ];
     // Add the shelf searches to the pinned construction costs.
     // The slot has 24 wall uses and the pocket 16, plus four rim

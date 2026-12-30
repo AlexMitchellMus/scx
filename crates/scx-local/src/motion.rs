@@ -94,7 +94,6 @@ pub use unread::replace_faces_unread;
 use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
-use scx_boolean::{BooleanError, with_analytics};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_check::{CheckError, Finding, Undecided};
@@ -111,6 +110,7 @@ use crate::blend::stored_supports;
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::left_standing::{Goes, say_left_standing};
+use crate::nets_back::NetsRead;
 use crate::passes::{PassError, Squeezed};
 use crate::read_nets::{Pick, Read};
 use crate::replace::{Carry, GapCause, ReplaceRefusal, absent, replace_carrying};
@@ -269,9 +269,9 @@ pub enum MoveRefusal {
         /// The faces moved. After an end that went round two faces beside it, those two in the order come to.
         faces: Vec<FaceId>,
     },
-    /// A moved face, or one beside it, is a net, the move passes other faces, and geometry promotion is
-    /// off ([`Cx::promotes`]): the space it sweeps is made only of analytic faces, and the plain move would
-    /// leave a wrong body.
+    /// A moved face, or one beside it, is a net, the move passes other faces, and the nets the faces have to
+    /// keep (all with geometry promotion off, [`Cx::promotes`]) do not go back on the body made: the space
+    /// it sweeps is made only of analytic faces, and the plain move would leave a wrong body.
     PassesAsNet {
         /// The faces moved.
         faces: Vec<FaceId>,
@@ -997,39 +997,20 @@ fn pass_error(e: PassError) -> LocalError {
     }
 }
 
-/// `body` with every net proved to be an analytic surface over its whole domain read as that surface,
-/// every id kept ([`with_analytics`]); `None` where it has none.
-///
-/// # Errors
-///
-/// [`LocalError::Boolean`] where the reading fails, [`LocalError::Stopped`].
-pub fn nets_read(
-    body: &Brep,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<Option<Brep>, LocalError> {
-    with_analytics(body, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(|e| match e {
-        BooleanError::Cancelled => LocalError::Stopped,
-        e => LocalError::Boolean(e),
-    })
-}
-
 /// [`crate::swept::read_through`] of a move, its flat nets read as the planes they are: the sweep
 /// reads heights over planes, and a flat net moved past another face is no less wrong for being
 /// one, or for standing between walls that are nets. The body is read as a Boolean writes its
-/// result ([`with_analytics`], the pin's `CopyAndAddAnalytics`: only a net proved to be the surface
+/// result, and flat nets of any structure as planes ([`NetsRead`]: only a net proved to be the surface
 /// over its whole domain, every id kept) and that goes into the Booleans: on the nets themselves
 /// they give the same solid, but the walls' ids go. So each face of the result is on what a
 /// Boolean would leave it on; a straight edge between two faces read is a line too, where a Boolean
-/// leaves it a net curve. A net that is flat but has no plane's structure is left to the replacement,
-/// as before (row PF7893).
+/// leaves it a net curve.
 ///
 /// With promotion off ([`Cx::promotes`]) the body is swept as it stands where its space can be made
-/// so. Else no body is made of the reading: it only says that the move passes other faces, which
-/// is refused ([`MoveRefusal::PassesAsNet`]).
+/// so. Else the reading is swept, and its nets are put back. Where they do not go back the move, which
+/// passes other faces, is refused ([`MoveRefusal::PassesAsNet`]).
 ///
-/// perf: that reading, only where a moved face or one beside it is a net; with promotion off the sweep too, for its answer
-/// alone.
+/// perf: that reading, only where a moved face or one beside it is a net.
 fn swept(
     body: &Brep,
     with: &[(FaceId, Surface)],
@@ -1058,9 +1039,9 @@ fn swept(
         }
     }
     let before = search.budget.used();
-    let read = nets_read(body, &mut search.budget, cx);
+    let read = NetsRead::of(body, &mut search.budget, cx);
     cx.scratch.note_unreported(search.budget.used() - before);
-    let Some(read) = read? else {
+    let Some(nets) = read? else {
         // No net of it is another surface: it is swept as it stands, or not at all.
         return if cx.promotes() {
             crate::swept::read_through(body, with, Apart::Left, search, cx)
@@ -1068,6 +1049,7 @@ fn swept(
             Ok(Swept::Unread)
         };
     };
+    let read = &nets.body;
     let mut onto = Vec::with_capacity(with.len());
     for (f, _) in with {
         let Some(Surface::Plane(p)) = read.face(*f).map(scx_brep::Face::surface) else {
@@ -1076,7 +1058,7 @@ fn swept(
         let by = match (map, by) {
             (Some(a), _) => *a,
             (None, Motion::Offset(d)) => {
-                let out = out_side(&read, *f)?.ok_or(MoveRefusal::NoMaterialSide { face: *f })?;
+                let out = out_side(read, *f)?.ok_or(MoveRefusal::NoMaterialSide { face: *f })?;
                 Affine::translation(p.frame().z().as_vec() * (out * d.mm()))
             }
             (None, _) => return Err(MoveRefusal::NotFinite.into()),
@@ -1084,14 +1066,17 @@ fn swept(
         onto.push((*f, Surface::Plane(*p).transformed(&by)?.0));
     }
     search.forget();
-    let done = crate::swept::read_through(&read, &onto, Apart::LeftOfNets, search, cx)?;
-    if matches!(done, Swept::Made(_)) && !cx.promotes() {
-        return Err(MoveRefusal::PassesAsNet {
-            faces: with.iter().map(|w| w.0).collect(),
-        }
-        .into());
-    }
-    Ok(done)
+    let made = match crate::swept::read_through(read, &onto, Apart::LeftOfNets, search, cx)? {
+        Swept::Made(done) => *done,
+        other => return Ok(other),
+    };
+    let before = search.budget.used();
+    let back = nets.back(made, &mut search.budget, cx);
+    cx.scratch.note_unreported(search.budget.used() - before);
+    let done = back?.ok_or_else(|| MoveRefusal::PassesAsNet {
+        faces: with.iter().map(|w| w.0).collect(),
+    })?;
+    Ok(Swept::Made(Box::new(done)))
 }
 
 /// [`move_faces`] on `faces` as given, after the passes: each face's moved surface given to

@@ -854,7 +854,7 @@ fn joined(
     {
         return Ok(Gated::unpassed(done));
     }
-    // What the two looks below read is on one balance with the routes they leave the move to.
+    // What the looks below read is on one balance with the routes they leave the move to.
     let mut budget = cx.budget();
     let made = looked(body, own, asks, offsetting, join, &mut budget, cx);
     made.inspect_err(|_| cx.scratch.note_unreported(budget.used()))
@@ -890,6 +890,13 @@ fn looked(
             |d| Some(&d.report),
         )??;
         return settled(done, budget).map(Gated::unpassed);
+    }
+    // The flat of a bar alone, moved to where its round wall ends, is taken off.
+    if join == Join::Extend
+        && matches!(offsetting, Offsetting::Faces)
+        && let Some(done) = crate::direct::pull::to_tangency(body, asks, budget, cx)?
+    {
+        return Ok(Gated::unpassed(done));
     }
     // A flat face that closes between others moved with it is taken out where it does, and the
     // move made in steps (row `PF10121`, `crate::between`). Read before the lens, whose deletion on
@@ -1211,7 +1218,9 @@ fn one_go(
         }
         cx.scratch.note_unreported(budget.used());
         // The same on a body with rounds, by the direct move's rule (row PF8500).
-        if let Some(done) = crate::direct::along::along(body, asks, cx)? {
+        if let Some(done) =
+            crate::direct::along::along(body, asks, crate::direct::pull::Look::Noted, cx)?
+        {
             return Ok(Gated::passed(done.kind()));
         }
     }
@@ -1489,22 +1498,34 @@ fn swept(
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     use scx_boolean::BooleanError;
     // Flat nets are read as the planes they are, as the local move reads them (row PF11257).
-    // perf: that reading, only where an asked face is a net and geometry promotion is on.
+    // Those that are to stay nets go back on what is made.
+    // perf: that reading, only where an asked face is a net.
     let net = |f| matches!(body.face(f).map(Face::surface), Some(Surface::Nurbs(_)));
-    let read = if cx.promotes() && asks.iter().any(|a| net(a.0)) {
-        let mut budget = cx.budget();
-        let read = scx_local::nets_read(body, &mut budget, cx);
+    let mut budget = cx.budget();
+    let nets = if asks.iter().any(|a| net(a.0)) {
+        let nets = scx_local::NetsRead::of(body, &mut budget, cx);
         cx.scratch.note_unreported(budget.used());
-        read.map_err(OffsetError::of_move)?
+        nets.map_err(OffsetError::of_move)?
     } else {
         None
     };
-    let body = read.as_ref().unwrap_or(body);
+    let body = nets.as_ref().map_or(body, |n| &n.body);
     let Some(with) = moved_planes(body, asks) else {
         return Ok(None);
     };
     match scx_local::moved_through(body, &with, cx) {
-        Ok(done) => Ok(done),
+        Ok(done) => {
+            let Some(nets) = &nets else {
+                return Ok(done);
+            };
+            let Some(done) = done else {
+                return Ok(None);
+            };
+            let before = budget.used();
+            let back = nets.back(done, &mut budget, cx);
+            cx.scratch.note_unreported(budget.used() - before);
+            back.map_err(OffsetError::of_move)
+        }
         Err(LocalError::Stopped) => Err(OffsetError::Stopped),
         Err(LocalError::Boolean(BooleanError::Exhausted { .. })) => Err(OffsetError::Exhausted),
         // A body parted or left touching itself, or a face of the result whose loops touch: the

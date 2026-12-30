@@ -1727,6 +1727,12 @@ fn bare(
     }
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    // Between nets a face is seen to close on the planes they are.
+    if closes.is_none()
+        && let Some(made) = cx.metered(&mut budget, |cx| pull::closed(body, faces, request, cx))?
+    {
+        return Ok(made);
+    }
     // Only some of the selected faces may have reached their ridges.
     // Delete those first, then offset the survivors by the full request.
     // Both steps must succeed, with one history and one shared budget.
@@ -1982,6 +1988,22 @@ fn without_corners(
         .kind();
         return Ok(include(followed(made), prior));
     }
+    // A whole body whose faces are pieces of one round surface keeps the edges between them: no two of the
+    // new surfaces meet in one, and the face offset carries them.
+    if let Some(asks) = levels(body, faces, request)
+        && pull::in_pieces(body, &asks, &mut scx_local::Meter::new(remaining, cx.stop))
+            .map_err(OffsetError::of_move)?
+    {
+        let prior = remaining.used();
+        let made: Done<Moved> = stage(
+            cx,
+            remaining,
+            |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+            |d| Some(&d.report),
+        )?
+        .kind();
+        return Ok(include(followed(made), prior));
+    }
     // The end of a notch or a rib that closes on its way goes through its own space, as the face
     // offset has it (row `PF10599`).
     if let Some(asks) = levels(body, faces, request)
@@ -2039,9 +2061,11 @@ fn without_corners(
     // bevel ends here: its walls are square to it. One that passes the floor of a hole in it, or the
     // top of a boss on it, takes that along first.
     if let Some(asks) = levels(body, faces, request)
-        && let Some(made) = cx.metered(remaining, |cx| match along::along(body, &asks, cx)? {
-            None => pull::past_flush(body, &asks, cx),
-            made => Ok(made),
+        && let Some(made) = cx.metered(remaining, |cx| {
+            match along::along(body, &asks, pull::Look::Caller, cx)? {
+                None => pull::past_flush(body, &asks, cx),
+                made => Ok(made),
+            }
         })?
     {
         let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
@@ -2632,6 +2656,9 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
     assert!(closed.unwrap().is_none());
     declined_shelves(&cut, id, request, &mut scan.cx(&doc));
+    // And for a net near it that it closes at.
+    let closed = pull::closed(&cut, &[id], request, &mut scan.cx(&doc));
+    assert!(closed.unwrap().is_none());
     // And the search for what closes on the way.
     let mut walk = scx_num::budget::Budget::unlimited();
     let go = scx_num::budget::Stop::new();
@@ -2757,6 +2784,9 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     assert!(matches!(notched.unwrap(), scx_local::Notched::No));
     // And for its closing on the way, which its neighbours do not make it do.
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
+    assert!(closed.unwrap().is_none());
+    // And for a net near it that it closes at.
+    let closed = pull::closed(&cut, &[id], request, &mut scan.cx(&doc));
     assert!(closed.unwrap().is_none());
     let mut walk = scx_num::budget::Budget::unlimited();
     let go = scx_num::budget::Stop::new();
