@@ -7052,8 +7052,10 @@ impl<'a> Search<'a> {
         // the patches that read the run, each with a box about all its feet
         let mut feet: Vec<(usize, [Ivl; 2])> = Vec::new();
         for s in run {
-            let (Some((j, k)), false) = (s.foot, s.turning || s.crease || s.feet == Feet::Past)
-            else {
+            let (Some((j, k)), false) = (
+                s.foot,
+                s.turning || s.crease.is_some() || s.feet == Feet::Past,
+            ) else {
                 return Ok(None);
             };
             let ([low, high], t) = (s.left, if at_lo { s.hi } else { s.lo });
