@@ -47,6 +47,7 @@ use scx_nurbs_surface::{Boundary, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use crate::procedural::{Definition, Offset, Procedural};
 use crate::{Result, Surface, SurfaceError};
 
+mod across;
 mod hold;
 mod mirror;
 mod offset_across;
@@ -54,6 +55,7 @@ mod sides;
 mod turn;
 mod uniform;
 
+pub use across::{Carried, CarryError, NotCarried, carry_across};
 pub use hold::{Held, HoldError, Ray, extend_as_itself, extend_to_hold};
 pub use offset_across::{AcrossOffset, extend_offset_across};
 pub use sides::{ExtendedSides, SideGrown, extend_sides, extend_sides_over, extend_sides_over_by};

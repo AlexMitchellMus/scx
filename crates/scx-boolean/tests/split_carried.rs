@@ -1,0 +1,469 @@
+// Written for solidcorex. Apache-2.0.
+//! [`split_carried`]: a body split by a spline surface that ends inside it, run on straight across
+//! the body. Every volume is a closed form: the area under the curve (exact by Gauss's rule, a
+//! polynomial's) and the straight parts beside it, times the height.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use core::f64::consts::PI;
+use std::sync::Arc;
+
+use scx_boolean::{
+    BooleanError, BooleanOp, BooleanRefusal, Sides, SplitRefusal, Tool, boolean, split,
+    split_carried,
+};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, RegionId};
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::{Extrusion, NotCarried, Procedural, Revolution, Surface};
+use scx_testkit::bodies::made;
+
+/// Where a case stands: its sizes times `scale`, in `frame`.
+#[derive(Clone, Copy)]
+struct Place {
+    frame: Frame,
+    scale: f64,
+}
+
+fn at_origin() -> Place {
+    turned([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 1.0)
+}
+
+fn turned(o: [f64; 3], z: [f64; 3], x: [f64; 3], scale: f64) -> Place {
+    let [z, x] = [z, x].map(|[a, b, c]| Vec3::new(a, b, c));
+    let x = x - z * (x.dot(z) / z.dot(z));
+    let frame = Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap();
+    Place { frame, scale }
+}
+
+impl Place {
+    fn point(&self, [x, y, z]: [f64; 3]) -> Point3 {
+        let f = &self.frame;
+        let along = f.x().as_vec() * x + f.y().as_vec() * y + f.z().as_vec() * z;
+        f.origin() + along * self.scale
+    }
+
+    fn block(&self, from: [f64; 3], size: [f64; 3]) -> Brep {
+        let f = Frame::new(
+            self.point(from),
+            self.frame.z().as_vec(),
+            self.frame.x().as_vec(),
+        );
+        let size = size.map(|s| Length::from_mm(s * self.scale));
+        made::block(&f.unwrap(), size, &Document::default())
+            .unwrap()
+            .body
+    }
+
+    /// The Bézier net of `rows`, along `u`, each a list of points along `v`.
+    fn net(&self, rows: &[Vec<[f64; 3]>], weights: Option<Vec<f64>>) -> Surface {
+        let knots = |n: usize| {
+            let ends = [vec![0.0; n], vec![1.0; n]].concat();
+            KnotVector::new(n - 1, ends).unwrap()
+        };
+        let (r, c) = (rows.len(), rows[0].len());
+        let points = rows
+            .concat()
+            .iter()
+            .map(|p| self.point(*p).to_array())
+            .collect();
+        let weights = weights.map(|w| Net::new(r, c, w).unwrap());
+        let s = NurbsSurface::new(knots(r), knots(c), Net::new(r, c, points).unwrap(), weights);
+        Surface::Nurbs(Arc::new(s.unwrap()))
+    }
+
+    /// The curve of `poles` in the plane, from `z` to `z`.
+    fn wall(&self, poles: &[[f64; 2]], z: [f64; 2]) -> Surface {
+        let row = |&[x, y]: &[f64; 2]| z.map(|z| [x, y, z]).to_vec();
+        self.net(&poles.iter().map(row).collect::<Vec<_>>(), None)
+    }
+}
+
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// Both sides' volumes, `[front, back]`, in units of the case; each region, taken out
+/// as its own body, is a solid that is clean under the full check.
+fn volumes(sides: &Sides, scale: f64) -> [f64; 2] {
+    let b = &sides.done.body;
+    for &r in sides.front.iter().chain(&sides.back) {
+        let (part, _) = b.part(&[r], &Document::default()).unwrap();
+        let found = under(Proofs::Prove, |cx| {
+            scx_check::check(&part, cx, scx_check::Scope::Full).unwrap()
+        });
+        assert!(found.is_clean(), "{r:?}: {found:?}");
+        assert_eq!(found.class, scx_check::Class::Solid, "{r:?}");
+    }
+    let of = |regions: &[RegionId]| {
+        let mut v = 0.0;
+        for s in regions.iter().flat_map(|&r| b.region(r).unwrap().shells()) {
+            let (width, mut budget) = (1e-6 * (scale * scale * scale), Budget::unlimited());
+            let e = scx_mass::enclose_shell(b, s.id(), width, &mut budget, &Stop::new()).unwrap();
+            v += 0.5 * (e.lo + e.hi);
+        }
+        v / (scale * scale * scale)
+    };
+    [of(&sides.front), of(&sides.back)]
+}
+
+/// The two volumes are `want` in either order, in both modes.
+fn splits(place: Place, body: &Brep, by: &Surface, want: [f64; 2]) {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let sides = under(proofs, |cx| split_carried(body, by, cx)).unwrap();
+        let mut got = volumes(&sides, place.scale);
+        got.sort_by(f64::total_cmp);
+        let mut want = want;
+        want.sort_by(f64::total_cmp);
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                (g - w).abs() < 1e-5 * w,
+                "{proofs:?}: got {got:?}, want {want:?}"
+            );
+        }
+    }
+}
+
+fn refuses(body: &Brep, by: &Surface, why: NotCarried) {
+    let want = BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::NotCarried(why)));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let got = under(proofs, |cx| split_carried(body, by, cx)).map(|_| ());
+        assert_eq!(got, Err(want), "{proofs:?}");
+    }
+}
+
+/// `y dx` along the cubic of `poles`: a polynomial of degree 5, exact by three points.
+fn area_under(poles: [[f64; 2]; 4]) -> f64 {
+    area_to(poles, 1.0)
+}
+
+/// [`area_under`] from the start to the parameter `end`.
+fn area_to(poles: [[f64; 2]; 4], end: f64) -> f64 {
+    let g = 0.5 * 0.6_f64.sqrt();
+    [(0.5 - g, 5.0), (0.5, 8.0), (0.5 + g, 5.0)]
+        .iter()
+        .map(|&(t, w)| {
+            let (t, w) = (end * t, end * w);
+            let s = 1.0 - t;
+            let y = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+            let y: f64 = y.iter().zip(poles).map(|(b, p)| b * p[1]).sum();
+            let d = [s * s, 2.0 * s * t, t * t];
+            let dx: f64 = (0..3)
+                .map(|i| 3.0 * d[i] * (poles[i + 1][0] - poles[i][0]))
+                .sum();
+            y * dx * w / 18.0
+        })
+        .sum()
+}
+
+const STEP: [[f64; 2]; 4] = [[6.0, 8.0], [10.0, 8.0], [14.0, 11.0], [18.0, 11.0]];
+
+#[test]
+fn a_block_is_split_by_a_spline_wall_that_ends_inside_it() {
+    let places = [
+        at_origin(),
+        turned([310.0, -75.0, 42.0], [0.3, -0.5, 0.8], [1.0, 0.2, 0.1], 1.0),
+        turned([1.0, 2.0, 3.0], [1.0, 2.0, 2.0], [0.0, 1.0, 0.3], 0.01),
+        turned([1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 100.0),
+    ];
+    for place in places {
+        let block = place.block([0.0; 3], [24.0, 18.0, 10.0]);
+        // out through the top and floor; inside on all four sides; one side out, one on the top
+        for z in [[-2.0, 12.0], [3.0, 7.0], [-1.0, 10.0]] {
+            splits(place, &block, &place.wall(&STEP, z), [2280.0, 2040.0]);
+        }
+    }
+}
+
+#[test]
+fn a_slanted_end_runs_on_along_its_tangent() {
+    // The tangents: from (5, 7) with slope 0.5 back to y = 4.5 at x = 0, and from (15, 6) with
+    // slope -0.25 on to y = 4 at x = 23.
+    let poles = [[5.0, 7.0], [9.0, 9.0], [11.0, 7.0], [15.0, 6.0]];
+    let area = 5.0 * (4.5 + 7.0) / 2.0 + area_under(poles) + 8.0 * (6.0 + 4.0) / 2.0;
+    let place = at_origin();
+    let block = place.block([0.0; 3], [23.0, 14.0, 9.0]);
+    let below = 9.0 * area;
+    let want = [below, 23.0 * 14.0 * 9.0 - below];
+    splits(place, &block, &place.wall(&poles, [2.0, 5.0]), want);
+}
+
+#[test]
+fn an_arc_written_as_a_rational_net_runs_on_straight() {
+    // A quarter arc of 6 about (6, 12), from (6, 6) along x to (12, 12) along y.
+    let place = at_origin();
+    let block = place.block([0.0; 3], [24.0, 18.0, 10.0]);
+    let arc = [[6.0, 6.0], [12.0, 6.0], [12.0, 12.0]];
+    let rows = arc.map(|[x, y]| vec![[x, y, 3.0], [x, y, 7.0]]);
+    let w = 0.5_f64.sqrt();
+    let by = place.net(&rows, Some(vec![1.0, 1.0, w, w, 1.0, 1.0]));
+    let corner = 10.0 * (12.0 * 12.0 - (36.0 - 9.0 * PI));
+    splits(place, &block, &by, [corner, 4320.0 - corner]);
+}
+
+#[test]
+fn a_surface_past_the_body_gives_what_it_gives_by_itself() {
+    let place = at_origin();
+    let block = place.block([0.0; 3], [24.0, 18.0, 10.0]);
+    let poles = [[-3.0, 8.0], [8.0, 6.0], [16.0, 13.0], [27.0, 11.0]];
+    let by = place.wall(&poles, [-2.0, 12.0]);
+    let [alone, carried] = [
+        under(Proofs::Prove, |cx| split(&block, &Tool::Surface(&by), cx)).unwrap(),
+        under(Proofs::Prove, |cx| split_carried(&block, &by, cx)).unwrap(),
+    ];
+    assert_eq!((&alone.front, &alone.back), (&carried.front, &carried.back));
+    let [a, b] = [&alone, &carried].map(|s| volumes(s, 1.0).map(f64::to_bits));
+    assert_eq!(a, b);
+}
+
+/// A loop open below: its two ends run down towards each other and cross at (12, 2.4).
+const HOOK: [[f64; 2]; 4] = [[9.0, 6.0], [4.0, 12.0], [20.0, 12.0], [15.0, 6.0]];
+
+#[test]
+fn ends_that_run_into_each_other_inside_the_body_are_refused() {
+    let place = at_origin();
+    let by = place.wall(&HOOK, [-2.0, 12.0]);
+    refuses(
+        &place.block([0.0; 3], [24.0, 18.0, 10.0]),
+        &by,
+        NotCarried::RunsIntoItself,
+    );
+    // Above the crossing the same ends stay apart: at y = 3 they are at 11.5 and 12.5.
+    let below_the_curve = area_under(HOOK) - 6.0 * 3.0;
+    let ends = 3.0 * (6.0 + 1.0) / 2.0;
+    let inside = 10.0 * (below_the_curve - 6.0 * 3.0 + ends);
+    let block = place.block([0.0, 3.0, 0.0], [24.0, 15.0, 10.0]);
+    splits(place, &block, &by, [inside, 3600.0 - inside]);
+}
+
+#[test]
+fn a_flat_face_that_narrows_folds_where_its_sides_would_meet() {
+    // Its rows meet at x = 12.
+    let place = at_origin();
+    let block = place.block([0.0; 3], [24.0, 18.0, 10.0]);
+    let rows = [
+        vec![[-1.0, 9.0, -3.125], [-1.0, 9.0, 13.125]],
+        vec![[8.0, 9.0, 2.5], [8.0, 9.0, 7.5]],
+    ];
+    refuses(&block, &place.net(&rows, None), NotCarried::Folds);
+}
+
+#[test]
+fn a_side_that_is_a_point_is_refused() {
+    let place = at_origin();
+    let block = place.block([0.0; 3], [24.0, 18.0, 10.0]);
+    let rows = [
+        vec![[-1.0, 9.0, -2.0], [-1.0, 9.0, 12.0]],
+        vec![[8.0, 9.0, 5.0], [8.0, 9.0, 5.0]],
+    ];
+    refuses(
+        &block,
+        &place.net(&rows, None),
+        NotCarried::ClosesToPoint(scx_nurbs_surface::Boundary::UMax),
+    );
+}
+
+#[test]
+fn the_carry_is_paid_for_and_stops() {
+    let place = at_origin();
+    let block = place.block([0.0; 3], [24.0, 18.0, 10.0]);
+    let by = place.wall(&STEP, [3.0, 7.0]);
+    let across = block.bounding_box().unwrap();
+    let run = |limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let made = scx_surface::carry_across(
+            &by,
+            [true; 4],
+            &across,
+            1e-5,
+            Proofs::Prove,
+            &mut budget,
+            stop,
+        );
+        (made, budget.used())
+    };
+    let (made, used) = run(u64::MAX, &Stop::new());
+    assert!(made.unwrap().past.iter().all(Option::is_some));
+    assert!(run(used, &Stop::new()).0.is_ok());
+    assert!(run(used - 1, &Stop::new()).0.is_err());
+    let stop = Stop::new();
+    stop.set();
+    let (doc, settings) = (Document::default(), Settings::new());
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let stopped = split_carried(&block, &by, &mut cx).map(|_| ());
+    assert_eq!(stopped, Err(BooleanError::Cancelled));
+    assert!(matches!(
+        run(u64::MAX, &stop),
+        (
+            Err(scx_surface::CarryError::Halted(
+                scx_surface::one_to_one::Halted::Stopped
+            )),
+            0
+        )
+    ));
+}
+
+#[test]
+fn a_rational_net_with_uneven_weights_moves_no_farther_than_it_says() {
+    // The middle row's weight is 0.9 at z = 3 and 1.1 at z = 7: the ratio to the end rows changes
+    // along the side. Its rows are conics, each from (6, 6) along x to (12, 12) along y.
+    let place = at_origin();
+    let block = place.block([0.0; 3], [24.0, 18.0, 10.0]);
+    let rows = [[6.0, 6.0], [12.0, 6.0], [12.0, 12.0]].map(|[x, y]| vec![[x, y, 3.0], [x, y, 7.0]]);
+    let weighted = |low, high| place.net(&rows, Some(vec![1.0, 1.0, low, high, 1.0, 1.0]));
+    // Weights of 0.5 and 1.5 come to 0 at z = 1, where the corner between two carried sides folds.
+    refuses(&block, &weighted(0.5, 1.5), NotCarried::Folds);
+    let by = weighted(0.9, 1.1);
+    let across = block.bounding_box().unwrap();
+    let made = scx_surface::carry_across(
+        &by,
+        [true; 4],
+        &across,
+        1e-5,
+        Proofs::Prove,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(made.source <= 0.25e-5, "{}", made.source);
+    for i in 0..=8 {
+        for j in 0..=8 {
+            let at = scx_num::vector2d::Point2::new(f64::from(i) / 8.0, f64::from(j) / 8.0);
+            let moved = by.point(at).distance(made.surface.point(at));
+            assert!(
+                moved <= made.source + 1e-12,
+                "{at:?}: {moved} past {}",
+                made.source
+            );
+        }
+    }
+    let sides = under(Proofs::Prove, |cx| split_carried(&block, &by, cx)).unwrap();
+    let [front, back] = volumes(&sides, 1.0);
+    assert!(
+        (front + back - 4320.0).abs() < 1e-5 * 4320.0,
+        "{front} and {back}"
+    );
+}
+
+/// The block of 24 x 18 x 10 less the box from `from` of `size`.
+fn block_less(from: [f64; 3], size: [f64; 3]) -> Brep {
+    let place = at_origin();
+    let [block, off] = [
+        place.block([0.0; 3], [24.0, 18.0, 10.0]),
+        place.block(from, size),
+    ];
+    under(Proofs::Prove, |cx| {
+        boolean(&block, &off, BooleanOp::Subtract, cx)
+    })
+    .unwrap()
+    .body
+}
+
+#[test]
+fn a_surface_through_one_leg_of_an_l_leaves_the_other_whole() {
+    // One leg x 0 to 12 and y 0 to 18, the other x 12 to 24 and y 0 to 6: 2880. The surface leaves
+    // the first at x = 12 and ends in the empty corner, at (13, 8.5), falling by 1 in 2: carried on
+    // it would come into the other leg at x = 18.
+    let body = block_less([12.0, 6.0, -1.0], [13.0, 13.0, 12.0]);
+    let poles = [[4.0, 12.0], [7.0, 12.0], [10.0, 10.0], [13.0, 8.5]];
+    let above = 10.0 * (12.0 * 18.0 - 4.0 * 12.0 - area_to(poles, 8.0 / 9.0));
+    for z in [[-2.0, 12.0], [3.0, 7.0]] {
+        let by = at_origin().wall(&poles, z);
+        splits(at_origin(), &body, &by, [above, 2880.0 - above]);
+    }
+    // All of it in the empty corner: nothing is carried on, and nothing is cut.
+    let clear = [[14.0, 12.0], [16.0, 12.0], [18.0, 10.0], [20.0, 9.0]];
+    let by = at_origin().wall(&clear, [3.0, 7.0]);
+    let got = under(Proofs::Prove, |cx| split_carried(&body, &by, cx)).map(|_| ());
+    let want = BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::DoesNotDivide));
+    assert_eq!(got, Err(want));
+}
+
+#[test]
+fn a_side_that_ends_in_a_gap_stays_there() {
+    // A slot, x 14 to 17 and y from 4 up: 3900 in two legs. The surface ends at x = 15.
+    let body = block_less([14.0, 4.0, -1.0], [3.0, 15.0, 12.0]);
+    let poles = [[6.0, 8.0], [9.0, 8.0], [12.0, 11.0], [15.0, 11.0]];
+    let above = 10.0 * (14.0 * 18.0 - 6.0 * 8.0 - area_to(poles, 8.0 / 9.0));
+    for z in [[-2.0, 12.0], [3.0, 7.0]] {
+        let by = at_origin().wall(&poles, z);
+        splits(at_origin(), &body, &by, [above, 3900.0 - above]);
+    }
+}
+
+#[test]
+fn a_side_that_ends_before_a_gap_goes_on_through_the_material_past_it() {
+    // The same slot; the surface ends at x = 12, in the first leg, and goes on level at y = 11.
+    let body = block_less([14.0, 4.0, -1.0], [3.0, 15.0, 12.0]);
+    let poles = [[3.0, 8.0], [6.0, 8.0], [9.0, 11.0], [12.0, 11.0]];
+    let below = 10.0 * (3.0 * 8.0 + area_under(poles) + 12.0 * 11.0 - 3.0 * 7.0);
+    for z in [[-2.0, 12.0], [3.0, 7.0]] {
+        let by = at_origin().wall(&poles, z);
+        splits(at_origin(), &body, &by, [below, 3900.0 - below]);
+    }
+}
+
+#[test]
+fn a_side_in_a_pocket_is_asked_again_when_it_grows_past_the_floor() {
+    // A pocket from the top down to z = 4, x 14 to 17 and y 6 to 13: 4194. The surface ends in it at
+    // x = 15, over z 5 to 7. Its low side is carried on down through the block, and the end at x = 15,
+    // longer now, is in the material under the floor.
+    let body = block_less([14.0, 6.0, 4.0], [3.0, 7.0, 7.0]);
+    let poles = [[6.0, 8.0], [9.0, 8.0], [12.0, 11.0], [15.0, 11.0]];
+    let all = area_under(poles);
+    let in_pocket = all - area_to(poles, 8.0 / 9.0) + 2.0 * 11.0 - 3.0 * 6.0;
+    let below = 10.0 * (6.0 * 8.0 + all + 9.0 * 11.0) - 6.0 * in_pocket;
+    let by = at_origin().wall(&poles, [5.0, 7.0]);
+    splits(at_origin(), &body, &by, [below, 4194.0 - below]);
+}
+
+/// The cubic of `poles`, and its range.
+fn cubic(poles: [[f64; 3]; 4]) -> (Curve, Extent1d) {
+    let knots = KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+    let c = NurbsCurve::new(knots, poles.to_vec(), None).unwrap();
+    (Curve::Nurbs(Arc::new(c)), Extent1d::new(0.0, 1.0).unwrap())
+}
+
+#[test]
+fn an_extrusion_and_a_revolution_that_end_inside_the_block_split_it() {
+    let block = at_origin().block([0.0; 3], [24.0, 18.0, 10.0]);
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let of = |p: Result<Procedural, _>| Surface::Procedural(Arc::new(p.unwrap()));
+
+    let (c, range) = cubic(STEP.map(|[x, y]| [x, y, 0.0]));
+    let e = Extrusion::new(&c, range, up, Extent1d::new(3.0, 7.0).unwrap()).unwrap();
+    splits(
+        at_origin(),
+        &block,
+        &of(Procedural::new(e)),
+        [2280.0, 2040.0],
+    );
+
+    // Round the axis at (12, 9): radius r = 4 + 3 t^2 - 2 t^3 at z = 3 + 4 t, upright at both ends, so
+    // 4 below it and 5 above. The integral of r^2 dz is 4 (16 + 8 / 2 + 13 / 35).
+    let r = [[4.0, 3.0], [4.0, 13.0 / 3.0], [5.0, 17.0 / 3.0], [5.0, 7.0]];
+    let (c, range) = cubic(r.map(|[r, z]| [12.0 + r, 9.0, z]));
+    let r = Revolution::new(&c, range, Point3::new(12.0, 9.0, 0.0), up).unwrap();
+    let inside = PI * (3.0 * 16.0 + 4.0 * (20.0 + 13.0 / 35.0) + 3.0 * 25.0);
+    splits(
+        at_origin(),
+        &block,
+        &of(Procedural::new(r)),
+        [inside, 4320.0 - inside],
+    );
+}

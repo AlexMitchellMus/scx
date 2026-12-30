@@ -158,7 +158,7 @@ pub use planar::{PlanarFaceOn, PlanarOp, planar, planar_faces_on};
 pub use section::{
     SectionRefusal, SectionUnsupported, face_section, plane_section_regions, section,
 };
-pub use split::{Sides, SplitRefusal, SplitUnsupported, Tool, split};
+pub use split::{Sides, SplitRefusal, SplitUnsupported, Tool, split, split_carried};
 pub use split_faces::split_faces;
 pub use trim::{TrimRefusal, split_sheet, trim, trim_by, trim_to};
 pub use trim_dropped::{DroppedRefusal, DroppedUnsupported, Source, trim_by_dropped_curves};
