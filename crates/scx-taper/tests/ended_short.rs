@@ -191,6 +191,48 @@ fn walls_that_meet_at_the_end_use_it_up() {
     assert_eq!((made.faces.ends.len(), made.warnings().len()), (1, 0));
 }
 
+/// A frame 20 square round a hole 12 square, its walls 4 wide: outside and inside they meet all round at
+/// 2 / tan 20, over the square 16 across, and no end is left. Asked just there that is used up, once; asked further
+/// the frame ends short, once; under it the frame keeps its end. Its volume is the mean way round, 64, times the
+/// wall's section.
+#[test]
+fn a_frame_whose_walls_meet_all_round_at_the_end_says_so_once() {
+    let (outer, hole) = (
+        [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+        [[4.0, 4.0], [16.0, 4.0], [16.0, 16.0], [4.0, 16.0]],
+    );
+    let h = 2.0 / tan20();
+    for (end, ends) in [(h, 0), (h + 3.0, 0), (h - 0.01, 1)] {
+        let made = taper(&outer, &[&hole], [0.0, end], 20.0);
+        assert_eq!(made.faces.ends.len(), ends, "{end}");
+        let said = made.warnings();
+        assert_eq!(said.len(), 1 - ends, "{end}: {said:?}");
+        for w in said.iter() {
+            let (at, reached) = match w.kind {
+                WarningKind::FaceUsedUp { at, after, .. } if end == h => (at, after),
+                WarningKind::EndedShort { at, reached, .. } if end > h => (at, reached),
+                _ => panic!("{end}: {w:?}"),
+            };
+            assert!((reached.unwrap().mm() - h).abs() < 1e-9, "{w:?}");
+            let [x, y, z] = at.map(Mm::mm);
+            let off = (x - 10.0).abs().max((y - 10.0).abs());
+            assert!((off - 8.0).abs() < 1e-9 && (z - h).abs() < 1e-9, "{w:?}");
+            assert!(matches!(w.entity, Entity::Vertex(_)), "{w:?}");
+        }
+        let v = volume(
+            &made.body,
+            RelAccuracy::new(1e-11).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        // the wall is 4 wide at the foot and narrows to nothing at h
+        let up = end.min(h);
+        let want = 64.0 * (4.0 * up - 2.0 * up * up / h);
+        assert!((v.unwrap().value - want).abs() < 1e-8, "{end}");
+    }
+}
+
 /// Walls that end the resolution, 0.00001, under where they meet keep the cap they leave, twice that times the
 /// tangent wide: as much as the resolution stays (ruling D190). At 20 degrees that cap is 0.0000073 wide and
 /// goes, as a shorter one does at any angle.

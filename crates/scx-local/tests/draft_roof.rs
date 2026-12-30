@@ -22,10 +22,12 @@ use scx_local::{DraftAngle, Drafted, LocalError, LocalRefusal, ReplaceRefusal, d
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_planar::{Region, Segment};
 use scx_surface::{Plane, Surface};
 
@@ -548,4 +550,65 @@ fn a_top_the_resolution_under_the_meeting_stays() {
             as_on_nets(&b, &sides, angle, &done);
         }
     }
+}
+
+/// The draft pays for the points of the nets it reads before it reads them: a top written on many more
+/// points costs more work by those points, and a budget short of them ends the draft as spent.
+#[test]
+fn a_draft_to_a_point_pays_for_the_nets_it_reads() {
+    let square = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
+    let (b, sides) = prism(&square, 50.0);
+    let top = b.faces().find(|f| {
+        f.outward_flat()
+            .is_some_and(|(o, n)| n.z > 0.5 && o.z > 1.0)
+    });
+    let top = top.unwrap().id();
+    // the top on a flat net of n by n points
+    let net = |n: u32| {
+        let along = |i: u32| -5.0 + 10.0 * f64::from(i) / f64::from(n - 1);
+        let points = (0..n * n).map(|k| [along(k / n), along(k % n), 50.0]);
+        let knots = || {
+            let last = f64::from(n - 1);
+            let inner = (0..n).map(f64::from);
+            let all = [0.0].into_iter().chain(inner).chain([last]).collect();
+            scx_nurbs::KnotVector::new(1, all).unwrap()
+        };
+        let points = Net::new(n as usize, n as usize, points.collect()).unwrap();
+        let net = NurbsSurface::new(knots(), knots(), points, None).unwrap();
+        let net = Surface::Nurbs(std::sync::Arc::new(net));
+        let doc = doc();
+        let mut d = b.edit();
+        let round = d.face(top).unwrap().record().loops[0].uses.iter();
+        let round: Vec<_> = round.map(|u| (u.edge, u.sense)).collect();
+        let loops = d.exact_loops(&net, &[round], &doc).unwrap();
+        d.edit_face(top, |f| {
+            f.surface = net;
+            f.loops = loops;
+        });
+        d.finish(&doc).unwrap().0
+    };
+    let run = |b: &Brep, budget: Option<u64>| {
+        let mut settings = Settings::new();
+        if let Some(units) = budget {
+            settings = settings.with_budget(units);
+        }
+        let doc = doc();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        draft_faces(
+            b,
+            &sides,
+            &floor(),
+            UnitVec3::Z,
+            DraftAngle::FromPull(20.0 * DEG),
+            &mut cx,
+        )
+    };
+    let (few, many) = (net(2), net(200));
+    let work = |b: &Brep| run(b, None).unwrap().report.work;
+    let (less, more) = (work(&few), work(&many));
+    assert!(more >= less + 200 * 200 - 2 * 2, "{less} {more}");
+    let e = run(&many, Some(20_000)).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
+    assert!(run(&few, Some(20_000)).is_ok());
 }
