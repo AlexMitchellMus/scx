@@ -13,6 +13,11 @@
 //! its pairs. Boxes of the halves are certified as the cells' are, so what is left out is proved
 //! apart, and what is left is searched on as before.
 //!
+//! Halves need not help: where every cell of the one meets every cell of the other, each half does
+//! too. So the halves may take a unit for every four of the pairs found, and the walk that pairs them
+//! a unit for every two, no more; where they are not paired by then, the cells and their pairs stay
+//! as they were.
+//!
 //! [`Candidates::halve`]: super::Candidates::halve
 
 use scx_algo::box_tree::BoxTree;
@@ -32,8 +37,9 @@ pub(super) const CROWD: usize = 1 << 20;
 const LONG: f64 = 2.0;
 
 /// Each side's cells cut so (module docs), with the pairs of them whose boxes meet within `tol`;
-/// `None` where that does not leave fewer than `found`, or no cell is long beside the others.
-/// Charges a unit a cell and a unit a half before it is made, and `stop` polled at each.
+/// `None` where no cell is long beside the others, or where pairing the parts takes more than
+/// half of `found` steps, a pair a step at least: so no more than that are left. Charges a unit a cell, a
+/// unit a half and a unit a step of the pairing, each before it is made, and `stop` is polled at each.
 ///
 /// # Errors
 ///
@@ -59,8 +65,8 @@ pub(super) fn cut(
             // The parts still to be looked at, the next one last.
             let mut left = vec![*c];
             while let Some(p) = left.pop() {
-                // (never more cells than the pairs they are to save)
-                let room = out.len() + left.len() < found / 4;
+                // (a half a unit: a quarter of `found` for both sides)
+                let room = out.len() + left.len() < found / 16;
                 if !(room && p.bbox.max_length() > most) {
                     out.push(p);
                     continue;
@@ -81,8 +87,25 @@ pub(super) fn cut(
     }
     let reach = (out.iter().flatten()).fold(0.0_f64, |m, c| m.max(magnitude(&c.bbox)));
     let tree = |cs: &[CellBox]| BoxTree::new(&cs.iter().map(|c| c.bbox).collect::<Vec<_>>());
-    let pairs = tree(&out[0]).pairs(&tree(&out[1]), box_tolerance(tol, reach));
-    Ok((pairs.len() < found).then_some((out, pairs)))
+    let mut steps = found / 2;
+    let pairs = tree(&out[0]).pairs_until(&tree(&out[1]), box_tolerance(tol, reach), || {
+        steps = steps.checked_sub(1).ok_or(End::NoSaving)?;
+        budget.charge(1).map_err(|e| End::Failed(e.into()))?;
+        stop.check().map_err(|e| End::Failed(e.into()))
+    });
+    match pairs {
+        Ok(pairs) => Ok(Some((out, pairs))),
+        Err(End::NoSaving) => Ok(None),
+        Err(End::Failed(e)) => Err(e),
+    }
+}
+
+/// Why the parts were not all paired.
+enum End {
+    /// More steps than it may take.
+    NoSaving,
+    /// A stop, or no units left.
+    Failed(SsiError),
 }
 
 /// The two halves of `uv` on the side that leaves them the shorter boxes; `None` where neither side
@@ -188,12 +211,116 @@ mod tests {
         (boxes.collect(), budget.used())
     }
 
-    /// Two pipes one inside the other, 1.5 apart: the boxes of their cells meet in millions of pairs. None is left, for less than a look at each of those.
+    /// Two pipes one inside the other, 1.5 apart: the boxes of their cells meet in millions of
+    /// pairs. None is left, for less than a look at each of those.
     #[test]
     fn a_pipe_of_slivers_inside_another_is_apart_without_a_look_at_each_pair() {
         let (pairs, used) = left(&quarter(8.2, 0.0, 1), &quarter(6.7, 0.0, 8));
         assert!(pairs.is_empty(), "{}", pairs.len());
         assert!(used < CROWD as u64 / 8, "{used}");
+    }
+
+    /// A flat strip on z = 0, x from 0 to 4e-6 in 1,025 spans and y from 0 to `high` in one, with
+    /// its cells.
+    fn strip(high: f64) -> (Surface, Vec<CellBox>) {
+        const N: u32 = 1025;
+        let x = |k: u32| 4e-6 * f64::from(k) / f64::from(N);
+        let mut knots = vec![0.0];
+        knots.extend((0..=N).map(f64::from));
+        knots.push(f64::from(N));
+        let points = (0..=N).flat_map(|k| [[x(k), 0.0, 0.0], [x(k), high, 0.0]]);
+        let net = NurbsSurface::new(
+            KnotVector::new(1, knots).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(N as usize + 1, 2, points.collect()).unwrap(),
+            None,
+        );
+        let s = Surface::from(net.unwrap());
+        let cells = (0..N).map(|k| {
+            let uv = Extent2d::from_bounds(f64::from(k), 0.0, f64::from(k + 1), 1.0).unwrap();
+            let bbox = s.box_over(uv).unwrap();
+            CellBox {
+                uv,
+                bbox,
+                cell: None,
+            }
+        });
+        let cells = cells.collect();
+        (s, cells)
+    }
+
+    /// Two strips all within the tolerance of each other: the halves of the one all meet all of the
+    /// other, so cutting saves nothing. It is given up for three units to four pairs at the most,
+    /// with half of the pairs held at the most, and what it takes is paid.
+    #[test]
+    fn a_cut_that_saves_nothing_is_given_up() {
+        for high in [1.5e-8, 4e-6] {
+            let ((a, ca), (b, cb)) = (strip(9e-6), strip(high));
+            let found = ca.len() * cb.len();
+            assert!(found > CROWD);
+            let tried = |budget: &mut Budget| {
+                cut([&a, &b], [&ca, &cb], 1e-5, found, budget, &Stop::new()).map(|c| c.is_none())
+            };
+            let mut budget = Budget::unlimited();
+            assert!(tried(&mut budget).unwrap(), "{high}");
+            let used = budget.used();
+            // the walk was begun, and ended early
+            let most = found / 4 * 3 + 2 * 1025;
+            assert!(used > found as u64 / 2 && used <= most as u64, "{used}");
+            // the last unit is the walk's: without it the want of units is said, not no saving
+            assert!(tried(&mut Budget::new(used)).unwrap());
+            assert!(matches!(
+                tried(&mut Budget::new(used - 1)),
+                Err(SsiError::Budget(_))
+            ));
+        }
+    }
+
+    /// The pipes that cross: the parts meet in under half of the pairs, and those left out are
+    /// apart.
+    #[test]
+    fn a_cut_that_saves_leaves_a_part_of_the_pairs() {
+        let cells = |(s, e): &(Surface, Extent2d)| -> Vec<CellBox> {
+            let across = 0..e.y_interval().max() as u32;
+            let at = across.flat_map(|j| (0..SPANS).map(move |i| [i, j].map(f64::from)));
+            at.map(|[u, v]| {
+                let uv = Extent2d::from_bounds(u, v, u + 1.0, v + 1.0).unwrap();
+                let bbox = s.box_over(uv).unwrap();
+                CellBox {
+                    uv,
+                    bbox,
+                    cell: None,
+                }
+            })
+            .collect()
+        };
+        let [a, b] = [quarter(8.2, 0.0, 1), quarter(6.7, 3.0, 8)];
+        let (ca, cb) = (cells(&a), cells(&b));
+        let tree = |cs: &[CellBox]| BoxTree::new(&cs.iter().map(|c| c.bbox).collect::<Vec<_>>());
+        let found = tree(&ca).pairs(&tree(&cb), 1e-9).len();
+        assert!(found > CROWD, "{found}");
+        let mut budget = Budget::unlimited();
+        let done = cut(
+            [&a.0, &b.0],
+            [&ca, &cb],
+            1e-9,
+            found,
+            &mut budget,
+            &Stop::new(),
+        );
+        let ([pa, pb], pairs) = done.unwrap().unwrap();
+        assert!(
+            !pairs.is_empty() && pairs.len() < found / 2,
+            "{}",
+            pairs.len()
+        );
+        assert!(budget.used() <= (found / 4 * 3 + ca.len() + cb.len()) as u64);
+        let kept: std::collections::BTreeSet<_> = pairs.iter().copied().collect();
+        for (i, p) in pa.iter().enumerate().step_by(97) {
+            for (j, q) in pb.iter().enumerate().step_by(89) {
+                assert!(kept.contains(&(i, j)) || p.bbox.are_disjoint(&q.bbox, 1e-9));
+            }
+        }
     }
 
     /// The exact grant tells the two apart, a unit less or a stop does not.
