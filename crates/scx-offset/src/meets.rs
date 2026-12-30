@@ -65,7 +65,9 @@
 //!   `PF9013`; [`crate::margin`], "Where offsets part"), and as itself past a neighbour that stays
 //!   or is open. The pin offsets the meridian over the
 //!   face's own domain and continues the offset Ruled past every side (`extended_by_margin`):
-//!   different on purpose past a neighbour that stays.
+//!   different on purpose past a neighbour that stays. An offset that passes the axis at an
+//!   end of the face is cut there, and its net is not grown back to the face's box, which runs on
+//!   past the cut (row `PF12326`): the pin too continues the cut surface from its own ends.
 //!   A circle's arcs turned about the axis (a round's corner) offset to their torus, which
 //!   the face takes whole (row `PF4546`): the pin keeps the `SurfOfRevolution`, scx the exact
 //!   torus the closed-form sections read.
@@ -98,8 +100,8 @@ use scx_num::vector2d::Point2;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     ApproximateError, ContinueAs, Definition, FaceRegion, Flaw, FoldProof, MarginCut, Offset,
-    OffsetError as SurfaceOffsetError, OtherSides, Place, Procedural, ProceduralError, SideMargins,
-    Surface, SurfaceError,
+    OffsetError as SurfaceOffsetError, OtherSides, Place, Procedural, ProceduralError,
+    RevolvedError, SideMargins, Surface, SurfaceError,
 };
 
 use crate::error::{NetWhy, OffsetDefect, OffsetFacesError, OffsetSurfaceError};
@@ -925,6 +927,19 @@ pub(crate) fn meet_revolved(
         let (fb, margins, ..) = grown_by()?;
         (fb, margins)
     };
+    // An offset past the axis is cut there and ends in a pole (`scx_surface::offset_revolved`, "An
+    // end off the axis"), and the face's box runs on past it. The net is grown from what the offset
+    // holds: grown from the box it went on through the axis, its pole inside it (row PF12326).
+    let held = made.surface.domain();
+    let fb = clamped(fb, &held).ok_or_else(|| {
+        // all of the face went past the axis: the meridian runs along `v`, or `u` for a net that
+        // turns along `v`
+        let (u, v) = (fb.x_interval().mid(), fb.y_interval().mid());
+        let at = if held.v.holds(v) { u } else { v };
+        OffsetSurfaceError::Surface(SurfaceOffsetError::Revolved(RevolvedError::CrossesAxis {
+            at,
+        }))
+    })?;
     let (net, _) = scx_surface::extend_by_side_margins(&made.surface, fb, margins);
     // The replacement traces no procedural face: a screw's offset goes on its sweep's net (the
     // screw's quadratic lift on the source's stations), as the pin's face is that net, its
