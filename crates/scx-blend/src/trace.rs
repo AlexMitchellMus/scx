@@ -19,7 +19,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::jet::SurfaceJet;
 use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length};
@@ -5593,7 +5593,8 @@ struct Way {
     between: [Point3; 3],
     /// Its Bezier points in the face's parameters.
     uv: [Point2; 4],
-    /// How far any of its points lies from the ends' chord at most, the exact foot's too.
+    /// How far any of its points lies from the ends' chord at most, the exact foot's too, roundings
+    /// and all.
     reach: f64,
     /// The rail as a curve over `[0, 1]`: itself on a plane, else its chord. `None` where the two
     /// ends are one point.
@@ -5609,6 +5610,13 @@ impl Way {
     /// integral before `s` less `s` of the one after it, so within `s (1 - s)` of the velocity's
     /// spread: a quarter of it at most. `None` where the surface is not enclosed there.
     ///
+    /// That is said of the exact way and the exact chord, and the curve kept here is through stored
+    /// points: the cubic's points over the part are rounded, and so is the surface's point at each,
+    /// by a rounding of the whole coordinate far from the origin, which may pass the bow of a short
+    /// way there. So the part is cut in intervals, which hold the exact points over it, and how far a
+    /// stored point may lie from the surface's at its own ([`stored_off`]) is in the bow: a chord moved
+    /// by no more than that at either end is moved by no more between them (row `PF12558`).
+    ///
     /// Paid before it is read, `stop` polled: its points, and the patches the enclosure walks.
     fn of(
         support: &Surface,
@@ -5623,6 +5631,21 @@ impl Way {
             return Ok(None);
         };
         let [a, b] = over.map(|t| (t - t0) / (t1 - t0));
+        // the same cut in intervals: they hold the exact points of the stored cubic over the part
+        let held = {
+            let [t0, t1] = [t0, t1].map(Ivl::from);
+            let [a, b] = over.map(|t| (Ivl::from(t) - t0) / (t1 - t0));
+            let along = |of: fn(Point2) -> f64| {
+                let [c0, c1, c2, c3] = own.map(|c| Ivl::from(of(c)));
+                let mix = |p: Ivl, q: Ivl, s: Ivl| p + (q - p) * s;
+                [[a, a, a], [a, a, b], [a, b, b], [b, b, b]].map(|[x, y, z]| {
+                    let [d0, d1, d2] = [mix(c0, c1, x), mix(c1, c2, x), mix(c2, c3, x)];
+                    mix(mix(d0, d1, y), mix(d1, d2, y), z)
+                })
+            };
+            let ([u0, u1, u2, u3], [v0, v1, v2, v3]) = (along(|c| c.x), along(|c| c.y));
+            [[u0, v0], [u1, v1], [u2, v2], [u3, v3]]
+        };
         // the cubic's blossom: its points over the part, and any place on it
         let blossom = |at: [f64; 3]| {
             let mix = |p: Point2, q: Point2, s: f64| p + (q - p) * s;
@@ -5632,19 +5655,43 @@ impl Way {
             mix(mix(d0, d1, y), mix(d1, d2, y), z)
         };
         let uv = [[a, a, a], [a, a, b], [a, b, b], [b, b, b]].map(blossom);
-        let Some(near) = Extent2d::hull(uv) else {
+        let near = Extent2d::hull(
+            held.iter()
+                .flat_map(|[u, v]| [Point2::new(u.lo, v.lo), Point2::new(u.hi, v.hi)]),
+        );
+        let boxed = held
+            .map(|[u, v]| Extent2d::from_corners(Point2::new(u.lo, v.lo), Point2::new(u.hi, v.hi)));
+        let (Some(near), [Some(b0), Some(b1), Some(b2), Some(b3)]) = (near, boxed) else {
             return Ok(None);
         };
         stop.check().map_err(|_| TraceError::Stopped)?;
         budget.charge(match support {
             Surface::Plane(_) => 1,
-            _ => support.partials_units(near),
+            Surface::Nurbs(_) | Surface::Procedural(_) => {
+                support.partials_units(near)
+                    + support.partials_units(b0)
+                    + support.partials_units(b3)
+            }
+            _ => support.partials_units(near) + 2,
         })?;
         let points = uv.map(|w| support.point(w));
         let [p, c, d, q] = points;
         let between = [0.25, 0.5, 0.75].map(|s| support.point(blossom([a + (b - a) * s; 3])));
         let line = || scx_curve::Line::through(p, q).ok().map(Curve::Line);
-        let (bow, cubic) = if matches!(support, Surface::Plane(_)) {
+        // a line keeps its start and the rounded way to its end
+        let to_end = [(p.x, q.x), (p.y, q.y), (p.z, q.z)].map(|(x, y)| {
+            let exact = Ivl::from(y).sub_ulp(Ivl::from(x));
+            (exact - Ivl::from(y - x)).mag()
+        });
+        let to_end = length_up(to_end);
+        let (Some(e0), Some(e3)) = (stored_off(support, b0, p), stored_off(support, b3, q)) else {
+            return Ok(None);
+        };
+        let (bow, moved, cubic) = if matches!(support, Surface::Plane(_)) {
+            let (Some(e1), Some(e2)) = (stored_off(support, b1, c), stored_off(support, b2, d))
+            else {
+                return Ok(None);
+            };
             let bow = [c, d]
                 .map(|x| from_chord([p, q], x))
                 .into_iter()
@@ -5654,43 +5701,41 @@ impl Way {
                 let points = points.map(|x| [x.x, x.y, x.z]).to_vec();
                 scx_nurbs::NurbsCurve::new(k, points, None).ok()
             });
-            (bow, cubic.map(|n| Curve::Nurbs(Arc::new(n))))
+            let moved = e0.max(e1).max(e2).max(e3);
+            (bow, moved, cubic.map(|n| Curve::Nurbs(Arc::new(n))))
         } else {
             let Some((su, sv)) = support.partials_over(near) else {
                 return Ok(None);
             };
-            let [w0, w1, w2, w3] = uv;
-            let steps = [w1 - w0, w2 - w1, w3 - w2].map(|s| s * 3.0);
-            let range = |f: fn(Vec2) -> f64| {
-                let of = steps.map(f);
-                Ivl::new(
-                    of.into_iter().fold(f64::INFINITY, f64::min),
-                    of.into_iter().fold(f64::NEG_INFINITY, f64::max),
-                )
+            let [w0, w1, w2, w3] = held;
+            let step = |[u0, v0]: [Ivl; 2], [u1, v1]: [Ivl; 2]| {
+                [(u1 - u0) * Ivl::from(3.0), (v1 - v0) * Ivl::from(3.0)]
             };
-            let (du, dv) = (range(|s| s.x), range(|s| s.y));
+            let ([s0, t0], [s1, t1], [s2, t2]) = (step(w0, w1), step(w1, w2), step(w2, w3));
+            let (du, dv) = (s0.hull(s1).hull(s2), t0.hull(t1).hull(t2));
             let wide = |x: Ivl, y: Ivl| {
                 let v = x * du + y * dv;
-                v.hi - v.lo
+                round_up(v.hi - v.lo)
             };
-            let spread = Vec3::new(wide(su.x, sv.x), wide(su.y, sv.y), wide(su.z, sv.z));
-            (0.25 * spread.length(), None)
+            let spread = length_up([wide(su.x, sv.x), wide(su.y, sv.y), wide(su.z, sv.z)]);
+            (0.25 * spread, e0.max(e3), None)
         };
-        if !(bow + off).is_finite() {
-            return Ok(None);
-        }
         // of a rail as straight as rounding tells the chord is a curve of one piece
         let (curve, bent) = match cubic {
-            Some(c) if bow > 64.0 * f64::EPSILON * (1.0 + p.to_vec().length()) => (Some(c), 0.0),
-            _ => (line(), bow),
+            Some(c) if bow > 64.0 * f64::EPSILON * (1.0 + p.to_vec().length()) => (Some(c), moved),
+            _ => (line(), round_up(round_up(bow + moved) + to_end)),
         };
+        let reach = round_up(round_up(round_up(bow + moved) + to_end) + off);
+        if !reach.is_finite() {
+            return Ok(None);
+        }
         Ok(Some(Self {
             ends: [p, q],
             between,
             uv,
-            reach: bow + off,
+            reach,
             curve,
-            off: [bent, bent + off],
+            off: [bent, round_up(bent + off)],
         }))
     }
 
@@ -5719,9 +5764,30 @@ impl Way {
         ) else {
             return Ok(false);
         };
-        let gap = self.reach + tol + c.accuracy;
+        let gap = round_up(round_up(self.reach + tol) + c.accuracy);
         apart(&Curve::Line(chord), whole, c, (over, gap), budget, stop)
     }
+}
+
+/// How far `stored` lies at most from any point of `support` over `uv`, the box that holds the
+/// parameters it was read at: enclosed, so that the rounding of the parameters and of the point is in
+/// it. `None` where the surface is not enclosed there.
+fn stored_off(support: &Surface, uv: Extent2d, stored: Point3) -> Option<f64> {
+    let b = support.box_over_whole_arcs(uv)?;
+    let (lo, hi) = (b.min(), b.max());
+    let from = |x: f64, lo: f64, hi: f64| (Ivl::new(lo, hi) - Ivl::from(x)).mag();
+    let off = [
+        from(stored.x, lo.x, hi.x),
+        from(stored.y, lo.y, hi.y),
+        from(stored.z, lo.z, hi.z),
+    ];
+    Some(length_up(off))
+}
+
+/// The length of a vector of these sizes, rounded up.
+fn length_up(sizes: [f64; 3]) -> f64 {
+    let [x, y, z] = sizes.map(|v| Ivl::from(v).square());
+    (x + y + z).sqrt().hi
 }
 
 /// Whether `rail` over `part` is proved farther than `off` from all of candidate `c`'s edge.
@@ -5771,12 +5837,17 @@ fn pay_one(budget: &mut Budget, stop: &Stop) -> Result<(), TraceError> {
     Ok(budget.charge(1)?)
 }
 
-/// How far `x` lies from the segment between two points.
+/// How far `x` lies from the segment between two points at most: from a point of it, read from `p`, so
+/// that the place of all three does not round it.
 fn from_chord([p, q]: [Point3; 2], x: Point3) -> f64 {
     let along = q - p;
     let share = (x - p).dot(along) / along.dot(along);
     let share = if share > 0.0 { share.min(1.0) } else { 0.0 };
-    x.distance(p + along * share)
+    let off = |p: f64, q: f64, x: f64| {
+        let [p, q, x] = [p, q, x].map(Ivl::from);
+        (x.sub_ulp(p) - q.sub_ulp(p) * Ivl::from(share)).mag()
+    };
+    length_up([off(p.x, q.x, x.x), off(p.y, q.y, x.y), off(p.z, q.z, x.z)])
 }
 
 /// A rail whose march went on past a held foot ([`Track`]): the span it was held in (its
@@ -19102,14 +19173,7 @@ impl<'a> Tracer<'a> {
         let mut walls = Vec::new();
         let mut held = Vec::new();
         for c in cands.iter().filter(|c| !self.edge.covers(c.edge)) {
-            // no box near it: apart, and no curve is read
-            pay_one(budget, stop)?;
-            let reached = near.and_then(|n| n.expanded(c.accuracy));
-            let boxed = self
-                .body
-                .edge(c.edge)
-                .and_then(scx_brep::Edge::bounding_box);
-            if (reached.zip(boxed)).is_some_and(|(n, b)| b.are_disjoint(&n, 0.0)) {
+            if self.boxed_away(c, near, budget, stop)? {
                 continue;
             }
             // an edge that a foot is on is not apart from the rail: the proof that it is would read
@@ -19151,6 +19215,26 @@ impl<'a> Tracer<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the box of candidate `c`'s edge, grown by its accuracy, does not come `near`: the edge is
+    /// apart from the rail then, and its curve is not asked. `false` where either has no box.
+    ///
+    /// A box nothing read before is made of all the curve's points: the walk before this one
+    /// ([`rim_meets`]) stops at the first edge near the rail, and no body box need have been read. So
+    /// they are paid here whether or not it was, each time, and the price is the same for both.
+    fn boxed_away(
+        &self,
+        c: &crate::leave::Candidate<'_>,
+        near: Option<Extent3d>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, TraceError> {
+        stop.check().map_err(|_| TraceError::Stopped)?;
+        budget.charge(read_units(c.curve))?;
+        let reached = near.and_then(|n| n.expanded(c.accuracy));
+        let boxed = (self.body.edge(c.edge)).and_then(scx_brep::Edge::bounding_box);
+        Ok((reached.zip(boxed)).is_some_and(|(n, b)| b.are_disjoint(&n, 0.0)))
     }
 
     /// Every wall across a boundary edge of rail `j`'s face, the blended edge's apart: what is asked
@@ -23005,18 +23089,24 @@ mod tests {
 
     /// [`cornered`] with the floor as `floor`, in the world plane's own parameters.
     fn cornered_on(floor: Surface, round: bool) -> (Blend, fn(f64) -> [Point2; 2]) {
+        cornered_at(floor, 0.0, round)
+    }
+
+    /// [`cornered_on`] with the wall and the spine moved by `far` along y.
+    fn cornered_at(floor: Surface, far: f64, round: bool) -> (Blend, fn(f64) -> [Point2; 2]) {
         use scx_curve::{Circle, Line, Line2};
         use scx_num::frame::{Frame, Sense};
         use scx_num::vector2d::Vec2;
         use scx_surface::{Cylinder, Plane};
         let mm = Length::from_mm;
         let x = Vec3::new(1.0, 0.0, 0.0);
-        let at = Point3::new(0.0, 1.0, 0.0);
+        let at = Point3::new(0.0, 1.0 + far, 0.0);
+        let whole = Frame::new(Point3::new(0.0, far, 0.0), Vec3::Z, x).unwrap();
         let (wall, side, spine, seed): (_, _, _, fn(f64) -> [Point2; 2]) = if round {
             (
-                Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap()),
+                Surface::Cylinder(Cylinder::new(whole, mm(1.0), Sense::Forward).unwrap()),
                 Side::Back,
-                Curve::Circle(Circle::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap()),
+                Curve::Circle(Circle::new(whole, mm(1.0), Sense::Forward).unwrap()),
                 |t| {
                     let (s, c) = fmath::sin_cos(t);
                     [Point2::new(0.9 * c, 0.9 * s), Point2::new(t, 0.1)]
@@ -23409,37 +23499,162 @@ mod tests {
         }
     }
 
-    /// How far a way on a round wall is said to bow from its chord (row `PF12558`): never less than
-    /// it does, and less than 4 times that: a quarter of the velocity's spread is twice the bow of an
-    /// arc, and the spread is read from an enclosure half as wide again. The wall has radius 1 and the
-    /// way lies square to its axis.
+    /// What a way is said to leave its curve by (row `PF12558`, review 1407L), on the round wall and on
+    /// the floor, near the origin and with the whole of it moved along y to where the stored points are
+    /// rounded by more than a short way bows: never less than it does. The way and the exact foot are read
+    /// on the same wall about the origin, where a rounding is 1e-16, and the curve less the move, which
+    /// is exact. Near the origin the wall's is less than 5 times the bow: a quarter of the velocity's
+    /// spread is twice the bow of an arc, and the spread is read from an enclosure up to about twice as
+    /// wide (4.22 measured at the wall's top, 2.96 at 1). Half the spread would give twice that.
     #[test]
-    fn a_way_round_a_wall_is_held_near_what_it_bows() {
-        let (blend, seed) = cornered(true);
+    fn a_way_is_held_within_what_it_is_said_to_leave_its_curve_by() {
+        use scx_num::frame::Frame;
+        let plane = |y: f64| {
+            let f = Frame::new(Point3::new(0.0, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+            Surface::Plane(scx_surface::Plane::new(f))
+        };
         let (body, face) = floor_from(&[[-1.0, 0.0], [1.0, 0.0], [1.0, 0.9], [-1.0, 0.9]], -1.0);
-        let t = bare(&body, face, blend.clone());
-        let wall = blend.supports().get(1).unwrap().surface();
-        for h in [0.002, 0.02] {
-            let over = [1.0 - h, 1.0 + h];
-            let station = |at: f64| blend.station_from(at, seed(at)).unwrap();
-            let [a, b] = [(over[0], Approach::Above), (over[1], Approach::Below)]
-                .map(|(at, side)| t.rail_knot(&station(at), side).unwrap());
-            let span = t.span(&a, &b).unwrap();
-            let way = Way::of(wall, &span, 1, over, &mut Budget::unlimited(), &Stop::new());
-            let way = way.unwrap().unwrap();
-            let [p, q] = way.ends;
-            let bows = (1..64)
-                .map(|i| f64::from(i) / 64.0)
-                .map(|s| wall.point(way.foot(s)).distance(p + (q - p) * s))
-                .fold(0.0, f64::max);
-            // the chord of an arc of half angle h
-            assert!(
-                (bows - (1.0 - fmath::cos(h))).abs() < 1e-3 * bows,
-                "{h}: {bows}"
-            );
-            let [said, _] = way.off;
-            assert!(bows <= said && said < 4.0 * bows, "{h}: {said} for {bows}");
+        let (home, _) = cornered(true);
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let first = f64::from(1_u32 << 23) - 1.0 + 1.0 / f64::from(1_u32 << 30);
+        let second = 65_535.0 + 1.0 / f64::from(1_u32 << 30) / 128.0;
+        // the two of the review have to be read; a station far out may not be solved
+        let mut cases = vec![
+            (first, quarter, 1.5e-5, true),
+            (second, quarter, 1.5e-6, true),
+            (0.0, 1.0, 0.002, true),
+            (0.0, 1.0, 0.02, true),
+        ];
+        for far in [0.0, 0.1, -1234.567, second, -1e6 / 3.0, first, 1e9 / 7.0] {
+            for mid in [quarter, 1.0, -0.3, 2.7] {
+                for h in [1e-7, 1.5e-6, 1.5e-5, 1e-3, 0.02] {
+                    cases.push((far, mid, h, false));
+                }
+            }
         }
+        let mut read = 0;
+        for (far, mid, h, must) in cases {
+            let (blend, seed) = cornered_at(plane(far), far, true);
+            let t = bare(&body, face, blend.clone());
+            let over = [mid - h, mid + h];
+            let knots =
+                [(over[0], Approach::Above), (over[1], Approach::Below)].map(|(at, side)| {
+                    let s = blend.station_from(at, seed(at)).ok()?;
+                    t.rail_knot(&s, side).ok()
+                });
+            let span = match &knots {
+                [Some(a), Some(b)] => t.span(a, b).ok(),
+                _ => None,
+            };
+            let Some(span) = span else {
+                assert!(!must, "{far} {mid} {h}");
+                continue;
+            };
+            for (j, over) in [(0, over), (1, over), (1, [over[1], over[0]])] {
+                let on = |b: &Blend, w: Point2| b.supports().get(j).unwrap().surface().point(w);
+                let way = Way::of(
+                    blend.supports().get(j).unwrap().surface(),
+                    &span,
+                    j,
+                    over,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                let Some(way) = way.unwrap() else {
+                    assert!(!must, "{far} {mid} {h} {j}");
+                    continue;
+                };
+                read += 1;
+                // the kept curve's points less the move: a double less a near one is exact
+                let less = |p: Point3| Point3::new(p.x, p.y - far, p.z);
+                let points = match way.curve.as_ref().unwrap() {
+                    Curve::Line(l) => {
+                        let p = less(l.origin());
+                        (0..4)
+                            .map(|i| p + l.direction() * (f64::from(i) / 3.0))
+                            .collect()
+                    }
+                    Curve::Nurbs(n) => (n.points().iter())
+                        .map(|p| less(Point3::new(p[0], p[1], p[2])))
+                        .collect::<Vec<_>>(),
+                    _ => unreachable!(),
+                };
+                let kept = |s: f64| {
+                    let mix = |p: Point3, q: Point3| p + (q - p) * s;
+                    let [d0, d1, d2] = [0, 1, 2].map(|i| mix(points[i], points[i + 1]));
+                    mix(mix(d0, d1), mix(d1, d2))
+                };
+                let [p, q] = way.ends.map(less);
+                let (mut bent, mut off, mut reach) = (0.0_f64, 0.0_f64, 0.0_f64);
+                for s in (0..=64).map(|i| f64::from(i) / 64.0) {
+                    let stored = on(&home, way.foot(s));
+                    bent = bent.max(stored.distance(kept(s)));
+                    let at = over[0] + (over[1] - over[0]) * s;
+                    // the foot of a ball of 0.1 on the floor and inside the wall of 1, by the spine's
+                    // own circle about the origin
+                    let c = home.spine().point(at);
+                    let foot = if j == 0 {
+                        Point3::new(0.9 * c.x, 0.9 * c.y, 0.0)
+                    } else {
+                        Point3::new(c.x, c.y, 0.1)
+                    };
+                    off = off.max(foot.distance(kept(s)));
+                    reach = reach.max(foot.distance(p + (q - p) * s));
+                }
+                let case = format!("{far} {mid} {h} rail {j}: {bent:e} {off:e} {reach:e}");
+                let slack = 2e-15;
+                assert!(bent <= way.off[0] + slack, "{case} {:?}", way.off);
+                assert!(off <= way.off[1] + slack, "{case} {:?}", way.off);
+                assert!(reach <= way.reach + slack, "{case} {}", way.reach);
+                if far == 0.0 && h >= 1e-3 && j == 1 {
+                    assert!(way.off[0] < 5.0 * bent, "{case} {:?}", way.off);
+                }
+            }
+        }
+        assert!(read > 60, "{read}");
+    }
+
+    /// What an edge's box is paid with where it is asked whether it comes near the rail (row
+    /// `PF12558`, review 1407L): all of its curve's points, whether or not the box was read before.
+    #[test]
+    fn a_cold_box_of_an_edge_is_paid_as_a_read_one() {
+        let doc = scx_brep::Document::default();
+        let asked = |spans: u32| {
+            let mut knots = vec![0.0, 0.0];
+            knots.extend((0..=spans).map(|i| f64::from(i) / f64::from(spans)));
+            knots.extend([1.0, 1.0]);
+            let fall = vec![1.0; knots.len() - 3];
+            let (block, _) = scx_testkit::bodies::joined_block(1.0, &knots, &fall, &doc).unwrap();
+            let mut block = block.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            block.shed_cells();
+            let (free, go) = (&mut Budget::unlimited(), Stop::new());
+            let dense = (block.faces())
+                .find_map(|f| {
+                    let all = crate::leave::candidates_within(&block, f.id(), free, &go).unwrap();
+                    all.into_iter()
+                        .find(|c| read_units(c.curve) > u64::from(spans) / 20)
+                })
+                .unwrap();
+            let units = read_units(dense.curve);
+            let t = bare(&block, dense.onto, cornered(false).0);
+            let far = Extent3d::hull([Point3::new(900.0, 900.0, 900.0)]);
+            for near in [far, Extent3d::hull([dense.curve.point(dense.interval[0])])] {
+                for _ in 0..2 {
+                    let mut paid = Budget::unlimited();
+                    let away = t.boxed_away(&dense, near, &mut paid, &go).unwrap();
+                    assert_eq!((away, paid.used()), (near == far, units));
+                }
+            }
+            let short = t.boxed_away(&dense, far, &mut Budget::new(units - 1), &go);
+            assert!(matches!(short, Err(TraceError::Exhausted(_))));
+            go.set();
+            let mut none = Budget::unlimited();
+            let stopped = t.boxed_away(&dense, far, &mut none, &go);
+            assert!(matches!(stopped, Err(TraceError::Stopped)));
+            assert_eq!(none.used(), 0);
+            units
+        };
+        assert!(asked(4000) > asked(400) + 200);
     }
 
     /// A rail that lies on an edge is told at the price of the proof that it does (row `PF12558`):
