@@ -27490,7 +27490,7 @@ impl Insert<'_> {
                 let mut cuts = Vec::new();
                 // row PF5718: seams through this rail's own ends, by end
                 let mut seam_ends = Vec::new();
-                let mut unproved = [None; 2];
+                let mut unproved = [Vec::new(), Vec::new()];
                 let at_ends = if closed { &ends[..1] } else { &ends[..] };
                 for (k, (v, unproved)) in at_ends.iter().zip(&mut unproved).enumerate() {
                     // row PF5338 s4d: a valley's end is no old vertex's
@@ -27500,21 +27500,34 @@ impl Insert<'_> {
                     let found =
                         self.crossings(*v, r, closed, facing, (k, *ends), (got, olds), budget)?;
                     // #2623: the crossing found on a seam's first piece is the one that ends it
-                    // only where the rail crosses none of the pieces after it
-                    let past = closed.then(|| self.exits.owed_past(*v)).flatten();
-                    // no cut: the seam ends at the rail's own end, which rests on it then
-                    let at_end = past.filter(|_| found.cuts.is_empty());
-                    cuts.extend(found.cuts.into_iter().map(|mut cut| {
-                        cut.proved &= past.is_none();
-                        (cut, *v, None, past)
+                    // only where the rail crosses none of the pieces after it. With no cut the seam
+                    // ends at the rail's own end, which rests on it then
+                    let past = |proved: bool| -> Vec<Owed> {
+                        if closed {
+                            self.exits.owed_on(*v, proved)
+                        } else {
+                            (!proved).then_some(Owed::RailEnd).into_iter().collect()
+                        }
+                    };
+                    let whole = found.cuts.is_empty();
+                    cuts.extend((found.cuts.into_iter()).map(|cut| {
+                        let owed = past(cut.proved);
+                        (cut, *v, None, owed)
                     }));
                     for h in found.seams {
                         match h.cut {
-                            Some(cut) => cuts.push((cut, h.key, Some(h.seam), None)),
+                            Some(cut) => {
+                                let owed = (!cut.proved).then_some(Owed::RailEnd);
+                                cuts.push((cut, h.key, Some(h.seam), Vec::from_iter(owed)));
+                            }
                             None => seam_ends.push((k, h)),
                         }
                     }
-                    *unproved = found.unproved.then_some(Owed::RailEnd).or(at_end);
+                    if whole {
+                        *unproved = past(!found.unproved);
+                    } else if found.unproved {
+                        unproved.push(Owed::RailEnd);
+                    }
                 }
                 cuts.extend(feet.iter().filter(|c| c.rail == [chain, i, j]).map(|c| {
                     let cut = Cut {
@@ -27523,7 +27536,7 @@ impl Insert<'_> {
                         proved: c.owed.is_none(),
                         beside_end: false,
                     };
-                    (cut, c.foot, Some(c.seam), c.owed)
+                    (cut, c.foot, Some(c.seam), Vec::from_iter(c.owed))
                 }));
                 // row PF7074: a seam that leaves the strip across this rail, whichever join
                 // of the chain it ends at
@@ -27543,13 +27556,13 @@ impl Insert<'_> {
                                 cut: None,
                             };
                             seam_ends.push((k, hit));
-                            if let (Some(slot), Some(owed)) = (unproved.get_mut(k), e.owed) {
-                                *slot = Some(owed);
+                            if let Some(slot) = unproved.get_mut(k) {
+                                slot.extend(e.owed);
                             }
                             continue;
                         }
                     };
-                    cuts.push((cut, key, Some(seam), e.owed));
+                    cuts.push((cut, key, Some(seam), Vec::from_iter(e.owed)));
                 }
                 // the seams whose feet lie on an edge the round rolls over and back
                 let mut taken: Vec<(seam_exit::SeamExit, Option<VertexId>)> = Vec::new();
@@ -27583,7 +27596,7 @@ impl Insert<'_> {
                     };
                 let mut inner = Vec::with_capacity(cuts.len());
                 for (cut, v, seam, owed) in cuts {
-                    let Cut { t, gap, proved, .. } = cut;
+                    let Cut { t, gap, .. } = cut;
                     // a seam's exit inside a rail is no rail end's, however near one
                     // (row PF7074)
                     let exit = seam.is_some_and(|x| self.exits.of(x, v).is_some());
@@ -27594,8 +27607,8 @@ impl Insert<'_> {
                         self.end_reach(chain, f, (j, r), t, is_piece),
                         budget,
                     )?;
-                    if !proved {
-                        self.owe(id, gap, owed.unwrap_or(Owed::RailEnd));
+                    for owed in owed {
+                        self.owe(id, gap, owed);
                     }
                     if let Some(x) = seam {
                         self.seam_cut(x, v, id)?;
@@ -27695,7 +27708,7 @@ impl Insert<'_> {
                     self.seam_cut(h.seam, h.key, if k == 0 { first } else { last })?;
                 }
                 for (id, unproved) in [first, last].into_iter().zip(unproved) {
-                    if let Some(owed) = unproved {
+                    for owed in unproved {
                         self.owe(id, 0.0, owed);
                     }
                 }

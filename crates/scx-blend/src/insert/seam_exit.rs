@@ -26,15 +26,18 @@
 use super::clear::pay;
 use super::seam_foot::FootCut;
 use super::{
-    CornerKind, EdgeId, FaceId, FaceRail, Insert, InsertError, JoinKind, Point3, VertexId, spend,
+    CornerKind, EdgeId, FaceId, FaceRail, Insert, InsertError, JoinKind, Point3, VertexId, ring,
+    spend,
 };
 use crate::geom::BlendFace;
 use core::cell::OnceCell;
 use core::cmp::Ordering;
+use scx_brep::Draft;
 use scx_brep::seam::{
     Bound, Contacts, Found, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges_paid,
 };
-use scx_num::budget::Budget;
+use scx_curve::{Curve, enclosure_units};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};
@@ -42,8 +45,13 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most pairs of pieces one search for the places where two curves come near each other looks at
-/// ([`scx_curve::Curve::proved_places`]): what it is charged.
-const PLACES: u64 = 2048;
+/// ([`Curve::proved_places`]).
+const PAIRS: u64 = 2048;
+
+/// The most stored spans of two curves together that such a search is asked for. It makes the hulls of
+/// both whole before it first looks whether to stop, and for a pair those of what it halves: so it is
+/// kept from curves where that alone takes long.
+const SPANS: u64 = 256;
 
 /// The seams read so far, and the draft's edges by the vertices they end at.
 #[derive(Debug, Default)]
@@ -51,41 +59,11 @@ struct SeamsOf {
     /// Each face's seam pieces by their edges, read the first time one of its seams is asked for;
     /// `None` for a face whose seams are not read.
     faces: BTreeMap<FaceId, Option<BTreeMap<EdgeId, SeamEdge>>>,
-    /// Each vertex's edges in id order, a closed one once.
-    stars: Option<BTreeMap<VertexId, Vec<EdgeId>>>,
+    /// Read the first time a seam is followed.
+    stars: Option<Stars>,
 }
 
 impl SeamsOf {
-    /// The edges that end at `v`.
-    ///
-    /// # Errors
-    ///
-    /// [`InsertError::Exhausted`] and [`InsertError::Stopped`]: the table is paid for before it is
-    /// read.
-    // perf: one read of the draft's edge table for all the seams of a blend: a draft finds a
-    // vertex's edges by the whole of it. Only where a seam is followed
-    fn star(
-        &mut self,
-        v: VertexId,
-        of: &Insert<'_>,
-        budget: &mut Budget,
-    ) -> Result<&[EdgeId], InsertError> {
-        if self.stars.is_none() {
-            pay(budget, of.stop, of.draft.edge_slots() as u64)?;
-            let mut stars: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
-            for e in of.draft.edges() {
-                let [a, b] = e.ends();
-                stars.entry(a).or_default().push(e.id());
-                if b != a {
-                    stars.entry(b).or_default().push(e.id());
-                }
-            }
-            self.stars = Some(stars);
-        }
-        let star = self.stars.as_ref().and_then(|stars| stars.get(&v));
-        Ok(star.map_or(&[], Vec::as_slice))
-    }
-
     /// The seam pieces of `face`.
     ///
     /// # Errors
@@ -106,6 +84,45 @@ impl SeamsOf {
         let read = seam_edges_paid(of.draft, face, zone, &mut |n| pay(budget, of.stop, n))?.ok();
         let by_edge = |all: Vec<SeamEdge>| all.into_iter().map(|s| (s.edge, s)).collect();
         Ok(slot.insert(read.map(by_edge)).as_ref())
+    }
+
+    /// The edges at each vertex of the draft, which does not change while the exits are read.
+    fn stars(&mut self, of: &Insert<'_>, budget: &mut Budget) -> Result<&Stars, InsertError> {
+        if self.stars.is_none() {
+            self.stars = Some(Stars::read(of.draft, budget, of.stop)?);
+        }
+        Ok(self.stars.get_or_insert_default())
+    }
+}
+
+/// The edges of a draft by the vertices they end at. A draft keeps no such table: asked for one
+/// vertex's edges, it looks through all of them.
+#[derive(Debug, Default)]
+struct Stars(Vec<(VertexId, EdgeId)>);
+
+impl Stars {
+    /// A unit for each place of the edge table, a deleted edge's too, and the stop asked at each.
+    fn read(draft: &Draft, budget: &mut Budget, stop: &Stop) -> Result<Self, InsertError> {
+        let mut all = Vec::new();
+        for slot in (0_u32..).take(draft.edge_slots()) {
+            ring::pay(1, budget, stop)?;
+            let id = EdgeId::from_raw(slot);
+            if let Some([a, b]) = draft.edge(id).map(scx_brep::Edge::ends) {
+                all.push((a, id));
+                if a != b {
+                    all.push((b, id));
+                }
+            }
+        }
+        all.sort_unstable();
+        Ok(Self(all))
+    }
+
+    /// The edges that end at `v`, each once.
+    fn at(&self, v: VertexId) -> impl Iterator<Item = EdgeId> + '_ {
+        let from = self.0.partition_point(|x| x.0 < v);
+        let on = self.0.iter().skip(from).take_while(move |x| x.0 == v);
+        on.map(|x| x.1)
     }
 }
 
@@ -153,16 +170,24 @@ pub(super) struct SeamExits {
     /// Those of the seams that end on an edge the strip crosses, at a vertex it takes
     /// ([`Insert::crossed_exits`]): written with that edge.
     crossed: Vec<SeamExit>,
-    /// What the reading owes that a closed rim's seam leaves the strip in no piece but its first,
-    /// by the rim's vertex: the crossing the rail's own reading finds there rests on it.
-    past: BTreeMap<VertexId, Owed>,
+    /// What the readings owe that a closed rim's seams leave the strip in no piece but their first,
+    /// by the rim's vertex, one reason for each seam that owes one ([`owes`]): the crossings the
+    /// rail's own reading finds at that vertex rest on them.
+    past: BTreeMap<VertexId, BTreeSet<Owed>>,
 }
 
 impl SeamExits {
-    /// What is owed for the seams at a closed rim's vertex `v` not to be crossed past their first
-    /// piece. `None` where that is proved, or no seam there goes on.
-    pub(super) fn owed_past(&self, v: VertexId) -> Option<Owed> {
-        self.past.get(&v).copied()
+    /// What a cut the rail's own reading finds at a closed rim's vertex `v`, or the rail's end where
+    /// it finds none, owes: its own gap unless it is `proved`, and what is owed for the seams there
+    /// not to be crossed past their first piece. That reading does not say which seam it cut, so where
+    /// two seams end at `v` the one's debt is on the other's cut too: more is owed than need be, never
+    /// less, and no cut moves by it. A seam with an exit of its own is not among them: its debt is its
+    /// exit's.
+    pub(super) fn owed_on(&self, v: VertexId, proved: bool) -> Vec<Owed> {
+        let mut all = Vec::new();
+        all.extend((!proved).then_some(Owed::RailEnd));
+        all.extend(self.past.get(&v).into_iter().flatten());
+        all
     }
 
     /// Whether the seam `x` ending at `v` was read here.
@@ -193,8 +218,8 @@ impl SeamExits {
     }
 }
 
-/// What two readings owe together: the first's, unless only the second owes, or the first owes no
-/// more than a rail's own gap ([`Owed::RailEnd`]) and the second something else.
+/// What two readings of one seam owe together, one reason for both: the first's, unless only the second
+/// owes, or the first owes no more than a rail's own gap ([`Owed::RailEnd`]) and the second something else.
 fn owes(a: Option<Owed>, b: Option<Owed>) -> Option<Owed> {
     match (a, b) {
         (None | Some(Owed::RailEnd), Some(b)) => Some(b),
@@ -290,8 +315,8 @@ impl Border {
     /// The one passage out of the strip, points within `reach` being one. `None` where there is
     /// none, or several, or the border touches what is kept of the seam past it, a point neither
     /// would have a vertex at. (What it touches nearer the foot goes.)
-    fn one_exit(mut self, reach: f64) -> Option<Passage> {
-        self.at_ends(reach)?;
+    /// The rails' ends are told before ([`Self::at_ends`]).
+    fn one_exit(self, reach: f64) -> Option<Passage> {
         let mut places: Vec<Passage> = Vec::new();
         for p in self.passed {
             // one passage read on both pieces at the vertex they share
@@ -315,11 +340,9 @@ impl Border {
     }
 
     /// The passage farthest from the foot, where it goes out of the strip and the border does not come to
-    /// the seam again within `reach` of it or past it.
-    fn last_exit(mut self, reach: f64) -> Last {
-        if self.at_ends(reach).is_none() {
-            return Last::Undecided;
-        }
+    /// the seam again within `reach` of it or past it. The rails' ends are told before
+    /// ([`Self::at_ends`]).
+    fn last_exit(&self, reach: f64) -> Last {
         let along = |p: &&Passage| p.place.along;
         let last = (self.passed.iter())
             .max_by(|a, b| along(a).partial_cmp(&along(b)).unwrap_or(Ordering::Equal));
@@ -364,26 +387,45 @@ impl Border {
     /// The two rails' ends at one vertex of the chain are one place: a passage where the border
     /// changes sides there, else a touch, which is no exit. `None` where that is not decided:
     /// one of the two is off the seam, they stand apart or on two pieces, or one runs along it.
-    fn at_ends(&mut self, reach: f64) -> Option<()> {
+    ///
+    /// # Errors
+    ///
+    /// The budget's and the stop's: a unit for each end that stands on the seam.
+    fn at_ends(
+        &mut self,
+        reach: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<()>, InsertError> {
+        ring::pay(self.standing.len(), budget, stop)?;
+        Ok(self.join_ends(reach))
+    }
+
+    /// [`Self::at_ends`], paid for.
+    fn join_ends(&mut self, reach: f64) -> Option<()> {
         let standing = core::mem::take(&mut self.standing);
-        let mut ends: Vec<Standing> = Vec::new();
+        let mut ends: BTreeMap<([usize; 3], usize), Standing> = BTreeMap::new();
         for s in standing {
-            match ends.iter().find(|e| (e.rail, e.end) == (s.rail, s.end)) {
-                None => ends.push(s),
+            match ends.entry((s.rail, s.end)) {
+                Entry::Vacant(e) => {
+                    e.insert(s);
+                }
                 // read on both pieces at the vertex they share, the side the same
-                Some(e)
-                    if e.place.joint.is_some()
-                        && e.place.joint == s.place.joint
-                        && (e.side > 0.0, e.side < 0.0) == (s.side > 0.0, s.side < 0.0) => {}
-                Some(_) => return None,
+                Entry::Occupied(e)
+                    if e.get().place.joint.is_some()
+                        && e.get().place.joint == s.place.joint
+                        && (e.get().side > 0.0, e.get().side < 0.0)
+                            == (s.side > 0.0, s.side < 0.0) => {}
+                Entry::Occupied(_) => return None,
             }
         }
-        while let Some(one) = ends.pop() {
-            let (here, rest): (Vec<_>, Vec<_>) = ends.into_iter().partition(|e| e.key == one.key);
-            ends = rest;
+        let mut at: BTreeMap<VertexId, Vec<Standing>> = BTreeMap::new();
+        for s in ends.into_values() {
+            at.entry(s.key).or_default().push(s);
+        }
+        for here in at.into_values() {
             let (a, b) = match here.as_slice() {
-                [other] if one.arrives && !other.arrives => (one, *other),
-                [other] if other.arrives && !one.arrives => (*other, one),
+                [a, b] | [b, a] if a.arrives && !b.arrives => (*a, *b),
                 _ => return None,
             };
             if a.side == 0.0
@@ -483,6 +525,39 @@ impl<'a> Run<'a> {
     }
 }
 
+/// The spans a reading of all of `curve` passes: a spline's knots, the quarters of a turn, else one.
+fn spans(curve: &Curve) -> u64 {
+    match curve {
+        Curve::Nurbs(n) => n.knots().len() as u64,
+        Curve::Circle(_) | Curve::Ellipse(_) => 5,
+        _ => 1,
+    }
+}
+
+/// Whether two curves over their ranges are proved to stay more than `reach` apart. Not where they have
+/// more than [`SPANS`] spans together: they are not looked at then.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`]: paid for before, each pair of pieces the
+/// search may look at as a reading of all spans of both.
+fn stand_apart(
+    (a, on_a): (&Curve, Extent1d),
+    (b, on_b): (&Curve, Extent1d),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    spend(budget, stop)?;
+    if spans(a) + spans(b) > SPANS {
+        return Ok(false);
+    }
+    let one = spans(a) * enclosure_units(a) + spans(b) * enclosure_units(b);
+    pay(budget, stop, PAIRS * one)?;
+    let places = a.proved_places(on_a, b, on_b, reach, stop)?;
+    Ok(places.is_some_and(|p| p.is_empty()))
+}
+
 impl Insert<'_> {
     /// Each seam's exit from its chain's strip, over every chain of `all`.
     ///
@@ -579,8 +654,7 @@ impl Insert<'_> {
                             out.exits.push(exit);
                         }
                         Left::Nowhere(Some(owed)) => {
-                            let both = owes(out.past.get(&v).copied(), Some(owed));
-                            out.past.extend(both.map(|o| (v, o)));
+                            out.past.entry(v).or_default().insert(owed);
                         }
                         Left::Nowhere(None) | Left::OffFace => {}
                     }
@@ -886,9 +960,12 @@ impl Insert<'_> {
             run.push(s.clone());
             passed.insert(next);
             // on through a vertex only the seam's two pieces end at
-            let on = match *seams.star(far, self, budget)? {
-                [a, b] => Some([a, b]),
-                _ => None,
+            let on = {
+                let mut star = seams.stars(self, budget)?.at(far);
+                match (star.next(), star.next(), star.next()) {
+                    (Some(a), Some(b), None) => Some([a, b]),
+                    _ => None,
+                }
             };
             let Some(pieces) = seams.on(face, self, budget)? else {
                 return Ok(None);
@@ -958,11 +1035,9 @@ impl Insert<'_> {
         if !any {
             return Ok(None);
         }
-        if foot == Foot::Either {
-            border.at_ends(self.reach).ok_or_else(|| undecided(x))?;
-            if border.starts_outside().ok_or_else(|| undecided(x))? {
-                return Ok(None);
-            }
+        (border.at_ends(self.reach, budget, self.stop)?).ok_or_else(|| undecided(x))?;
+        if foot == Foot::Either && border.starts_outside().ok_or_else(|| undecided(x))? {
+            return Ok(None);
         }
         let p = border.one_exit(self.reach).ok_or_else(|| undecided(x))?;
         let exit = run.exit((x, v), &p, owed);
@@ -975,8 +1050,11 @@ impl Insert<'_> {
     /// Two walls joined end to end keep each its own seam, and what is left of the edge between them
     /// runs from the one to the other, along the rim: a rail may cross that step several times or run
     /// along it. What is kept, from the far end to the first passage met, lies in the kept face as a
-    /// whole. What lies nearer the foot goes, in the strip or not: no other edge ends on it
-    /// ([`Self::seam_run`]), so it is a cut in the face's chart alone, and the face needs one.
+    /// whole. What lies nearer the foot goes, in the strip or not. That holds only of a run as
+    /// [`Self::seam_run`] gives it, whose far end is kept: its pieces have the one face on both sides and
+    /// no other edge ends between them, so they are a cut in the face's chart, and the face keeps one from
+    /// the exit on. It is no ground to take away an edge between two faces, or a seam with both its ends
+    /// in the strip.
     ///
     /// # Errors
     ///
@@ -1021,7 +1099,9 @@ impl Insert<'_> {
                 };
                 owes_here = owes(owes_here, read.owed);
             }
-            let last = if unread.is_none() {
+            let told =
+                unread.is_none() && (border.at_ends(self.reach, budget, self.stop)?).is_some();
+            let last = if told {
                 border.last_exit(self.reach)
             } else {
                 Last::Undecided
@@ -1044,7 +1124,8 @@ impl Insert<'_> {
     }
 
     /// Whether every one of `rails` is proved to stay more than half the zone away from the piece
-    /// `s` of a seam: none crosses it, however near the zone's edge it runs.
+    /// `s` of a seam, as curves in space: none crosses it, however near the zone's edge it runs. It
+    /// says nothing of the rail's images in the faces, which stand off it by what the rail owes.
     // perf: one search a rail, only where the piece's own reading is not decided
     fn clear_of(
         &self,
@@ -1056,11 +1137,9 @@ impl Insert<'_> {
             return Ok(false);
         };
         let half = 0.5 * self.body.resolution().zone().mm();
+        let seam = (s.piece.curve(), s.piece.interval());
         for (_, _, r) in rails {
-            pay(budget, self.stop, PLACES)?;
-            let (seam, its) = (s.piece.curve(), s.piece.interval());
-            let places = (r.curve()).proved_places(r.over(), seam, its, half, self.stop)?;
-            if !places.is_some_and(|p| p.is_empty()) {
+            if !stand_apart((r.curve(), r.over()), seam, half, budget, self.stop)? {
                 return Ok(false);
             }
         }
@@ -1257,9 +1336,24 @@ impl Insert<'_> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::{Along, At, Border, Last, Passage, Place, Point3, Standing, Touched, VertexId};
-    use scx_brep::Draft;
+    use super::{
+        Along, At, BTreeSet, Border, Budget, Curve, EdgeId, Extent1d, InsertError, Last, Owed,
+        PAIRS, Passage, Place, Point3, SPANS, SeamExit, SeamExits, Standing, Stars, Stop, Touched,
+        VertexId, stand_apart,
+    };
+    use crate::insert::owe_vertex;
+    use crate::insert::ring::tests::stopped_after;
+    use scx_brep::op::PlainCx;
     use scx_brep::record::VertexRecord;
+    use scx_brep::{Document, Draft, EntityKind};
+    use scx_curve::Line;
+    use scx_make::torus;
+    use scx_num::cert::Basis;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use std::sync::Arc;
 
     const REACH: f64 = 4e-5;
 
@@ -1319,46 +1413,58 @@ mod tests {
         }
     }
 
+    fn one_of(mut b: Border) -> Option<Passage> {
+        b.at_ends(REACH, &mut Budget::unlimited(), &Stop::new())
+            .unwrap()?;
+        b.one_exit(REACH)
+    }
+
+    fn last_of(mut b: Border) -> Last {
+        let told = b.at_ends(REACH, &mut Budget::unlimited(), &Stop::new());
+        told.unwrap()
+            .map_or(Last::Undecided, |()| b.last_exit(REACH))
+    }
+
     #[test]
     fn two_rails_ends_at_one_vertex_are_an_exit_only_where_the_side_changes() {
         let [v, w] = vertices();
         let pair = |a: f64, b: f64| [end(0, v, 1.0, true, a), end(1, v, 1.0, false, b)];
-        let p = border(&[], &pair(-1.0, 1.0)).one_exit(REACH).unwrap();
+        let p = one_of(border(&[], &pair(-1.0, 1.0))).unwrap();
         assert_eq!((p.rail, p.at, p.key), ([0, 0, 0], At::End(1), Some(v)));
         // the same read in the other order
         let [a, b] = pair(-1.0, 1.0);
-        assert!(border(&[], &[b, a]).one_exit(REACH).is_some());
+        assert!(one_of(border(&[], &[b, a])).is_some());
         // into the strip; a touch; one end along the seam; one rail's end alone
-        assert!(border(&[], &pair(1.0, -1.0)).one_exit(REACH).is_none());
-        assert!(border(&[], &pair(1.0, 1.0)).one_exit(REACH).is_none());
-        assert!(border(&[], &pair(0.0, 1.0)).one_exit(REACH).is_none());
-        assert!(border(&[], &[a]).one_exit(REACH).is_none());
+        assert!(one_of(border(&[], &pair(1.0, -1.0))).is_none());
+        assert!(one_of(border(&[], &pair(1.0, 1.0))).is_none());
+        assert!(one_of(border(&[], &pair(0.0, 1.0))).is_none());
+        assert!(one_of(border(&[], &[a])).is_none());
         // two ends that are near but made at two vertices of the chain are not one place
         let other = end(1, w, 1.0, false, 1.0);
-        assert!(border(&[], &[a, other]).one_exit(REACH).is_none());
+        assert!(one_of(border(&[], &[a, other])).is_none());
         // nor two at one vertex that stand apart
         let far = end(1, v, 1.0 + 2.0 * REACH, false, 1.0);
-        assert!(border(&[], &[a, far]).one_exit(REACH).is_none());
+        assert!(one_of(border(&[], &[a, far])).is_none());
     }
 
     #[test]
     fn no_passage_is_no_exit() {
-        assert!(Border::default().one_exit(REACH).is_none());
+        assert!(one_of(Border::default()).is_none());
     }
 
     #[test]
     fn a_passage_at_the_vertex_between_two_pieces_is_one_only_in_one_direction() {
         let [j, k] = vertices();
         let here = passage(0, (1, 0.0), Some(j), true);
-        assert!(border(&[here, here], &[]).one_exit(REACH).is_some());
+        assert!(one_of(border(&[here, here], &[])).is_some());
         // out and back in, however near, are two; so are two rails', and two with no shared vertex
         let back = Passage { out: false, ..here };
-        assert!(border(&[here, back], &[]).one_exit(REACH).is_none());
+        assert!(one_of(border(&[here, back], &[])).is_none());
         let next = Passage {
             rail: [0, 1, 0],
             ..here
         };
-        assert!(border(&[here, next], &[]).one_exit(REACH).is_none());
+        assert!(one_of(border(&[here, next], &[])).is_none());
         let elsewhere = Passage {
             place: Place {
                 joint: Some(k),
@@ -1366,9 +1472,9 @@ mod tests {
             },
             ..here
         };
-        assert!(border(&[here, elsewhere], &[]).one_exit(REACH).is_none());
+        assert!(one_of(border(&[here, elsewhere], &[])).is_none());
         let inside = passage(0, (0, 10.0), None, true);
-        assert!(border(&[inside, inside], &[]).one_exit(REACH).is_none());
+        assert!(one_of(border(&[inside, inside], &[])).is_none());
     }
 
     #[test]
@@ -1380,21 +1486,15 @@ mod tests {
             passage(0, (1, 8.0), None, true),
         ];
         let all = [last, first, back];
-        assert!(border(&all, &[]).one_exit(REACH).is_none());
-        let got = border(&all, &[]).last_exit(REACH);
+        assert!(one_of(border(&all, &[])).is_none());
+        let got = last_of(border(&all, &[]));
         assert_eq!(got, Last::Out(last));
         // it ends in the strip, or goes back in at the same place: not decided
-        assert_eq!(
-            border(&[first, back], &[]).last_exit(REACH),
-            Last::Undecided
-        );
+        assert_eq!(last_of(border(&[first, back], &[])), Last::Undecided);
         let beside = passage(0, (1, 8.0 - 0.5 * REACH), None, false);
-        assert_eq!(
-            border(&[last, beside], &[]).last_exit(REACH),
-            Last::Undecided
-        );
+        assert_eq!(last_of(border(&[last, beside], &[])), Last::Undecided);
         // nothing of the border here: the piece before is asked
-        assert_eq!(Border::default().last_exit(REACH), Last::Elsewhere);
+        assert_eq!(last_of(Border::default()), Last::Elsewhere);
         // a touch goes with what is nearer the foot, and is not decided past the exit or alone
         let touched = |x: f64, passed: &[Passage]| {
             let mut b = border(passed, &[]);
@@ -1403,7 +1503,7 @@ mod tests {
                 along: Along(1, x),
                 key: None,
             });
-            b.last_exit(REACH)
+            last_of(b)
         };
         assert_eq!(touched(3.0, &[last]), Last::Out(last));
         assert_eq!(touched(9.0, &[last]), Last::Undecided);
@@ -1420,7 +1520,7 @@ mod tests {
                 along: Along(0, x),
                 key: None,
             });
-            b.one_exit(REACH)
+            one_of(b)
         };
         assert!(with(3.0).is_some());
         assert!(with(7.0).is_none());
@@ -1438,12 +1538,134 @@ mod tests {
             ..passage(0, (0, 1.0), None, true)
         };
         let ends = [end(0, v, 1.0, true, 1.0), end(1, v, 1.0, false, 1.0)];
-        assert_eq!(
-            border(&[near], &ends).one_exit(REACH).unwrap().at,
-            At::End(1)
-        );
+        assert_eq!(one_of(border(&[near], &ends)).unwrap().at, At::End(1));
         // the same ends beside an exit that is not taken to them
         let inside = passage(0, (0, 1.0), None, true);
-        assert!(border(&[inside], &ends).one_exit(REACH).is_none());
+        assert!(one_of(border(&[inside], &ends)).is_none());
+    }
+
+    /// A closed rim's vertex where one seam's pieces past its first are missed by a reading that owes a
+    /// proof, and another seam has an exit of its own.
+    #[test]
+    fn every_seam_s_debt_at_a_rim_s_vertex_is_kept() {
+        let [v, w] = vertices();
+        let [x, y] = [0, 1].map(EdgeId::from_raw);
+        let mut exits = SeamExits {
+            past: [(v, BTreeSet::from([Owed::RailMeetings]))].into(),
+            ..SeamExits::default()
+        };
+        // the cut found on the first piece is proved and still rests on the miss; the same for the
+        // rail's own end where no cut is found, whose gap doesn't take the place of that reason
+        assert_eq!(exits.owed_on(v, true), [Owed::RailMeetings]);
+        assert_eq!(exits.owed_on(v, false), [Owed::RailEnd, Owed::RailMeetings]);
+        assert_eq!(exits.owed_on(w, true), []);
+        assert_eq!(exits.owed_on(w, false), [Owed::RailEnd]);
+        // a second seam's exit at the vertex owes its own reason and leaves the first's
+        exits.read.push((y, v));
+        exits.exits.push(SeamExit {
+            foot: (y, v),
+            rail: [0; 3],
+            at: At::End(0),
+            leaves: (y, v),
+            gone: Vec::new(),
+            owed: Some(Owed::LeaveCross),
+        });
+        assert!(exits.holds(y, v) && !exits.holds(x, v));
+        assert!(exits.of(x, v).is_none());
+        assert_eq!(exits.of(y, v).unwrap().owed, Some(Owed::LeaveCross));
+        assert_eq!(exits.owed_on(v, true), [Owed::RailMeetings]);
+        // all of them on one vertex, as the insert writes them there
+        let mut d = Draft::new();
+        let at = VertexRecord::new(Point3::new(0.0, 0.0, 0.0));
+        let id = d.add_vertex(at).unwrap();
+        let mut all = exits.owed_on(v, false);
+        all.extend(exits.of(y, v).unwrap().owed);
+        for &owed in &all {
+            owe_vertex(&mut d, id, 0.0, owed);
+        }
+        let basis = (d.vertex(id).unwrap().accuracy()).unwrap().basis;
+        let want = (all.iter()).map(|&owed| Basis::Sampled { owed });
+        assert_eq!(basis, want.reduce(Basis::join).unwrap());
+        for owed in all {
+            let one = Basis::Sampled { owed };
+            assert_eq!(basis.join(one), basis, "{owed:?}");
+        }
+    }
+
+    /// A zigzag of `n` straight spans along x, and the line `y` beside it.
+    fn zigzag(n: usize, y: f64) -> [(Curve, Extent1d); 2] {
+        let knots = (0..=n).flat_map(|k| {
+            let ends = usize::from(k == 0) + usize::from(k == n);
+            core::iter::repeat_n(k as f64, 1 + ends)
+        });
+        let poles = (0..=n).map(|k| [k as f64, 0.01 * (k % 2) as f64, 0.0]);
+        let knots = KnotVector::new(1, knots.collect()).unwrap();
+        let zig = NurbsCurve::new(knots, poles.collect(), None).unwrap();
+        let line = Line::new(Point3::new(0.0, y, 0.0), Vec3::X).unwrap();
+        let over = Extent1d::new(0.0, n as f64).unwrap();
+        [
+            (Curve::Nurbs(Arc::new(zig)), over),
+            (Curve::Line(line), over),
+        ]
+    }
+
+    #[test]
+    fn a_rail_of_many_spans_is_not_searched() {
+        let asked = |n: usize, y: f64, budget: &mut Budget, stop: &Stop| {
+            let [(a, on_a), (b, on_b)] = zigzag(n, y);
+            stand_apart((&a, on_a), (&b, on_b), 5e-6, budget, stop)
+        };
+        let (go, most) = (Stop::new(), SPANS as usize - 4);
+        for n in [8, most] {
+            let mut budget = Budget::unlimited();
+            assert!(asked(n, 2.0, &mut budget, &go).unwrap());
+            let cost = budget.used();
+            assert!(cost > PAIRS * n as u64, "{n}: {cost}");
+            // it crosses the line
+            assert!(!asked(n, 0.005, &mut Budget::unlimited(), &go).unwrap());
+            let short = asked(n, 2.0, &mut Budget::new(cost - 1), &go);
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{n}");
+        }
+        for n in [most + 1, 8_192, 32_768] {
+            let mut budget = Budget::unlimited();
+            assert!(!asked(n, 2.0, &mut budget, &go).unwrap());
+            assert_eq!(budget.used(), 1, "{n}");
+        }
+        let (stopped, mut budget) = (Stop::new(), Budget::unlimited());
+        stopped.set();
+        for n in [8, 32_768] {
+            let got = asked(n, 2.0, &mut budget, &stopped);
+            assert!(matches!(got, Err(InsertError::Stopped)), "{n}");
+        }
+    }
+
+    // area-lab-ring-pin-2's test of the same table
+    #[test]
+    fn the_edges_at_the_vertices_are_read_in_one_paid_pass() {
+        const SPARE: u32 = 10_000;
+        let doc = Document::default();
+        let ring = torus(
+            &Frame::WORLD,
+            Length::from_mm(20.0),
+            Length::from_mm(6.0),
+            &mut PlainCx::new().cx(&doc),
+        );
+        let mut draft = ring.unwrap().body.edit();
+        draft.skip(EntityKind::Edge, SPARE).unwrap();
+        let slots = draft.edge_slots() as u64;
+        assert!(slots >= u64::from(SPARE));
+        let mut budget = Budget::new(slots);
+        let stars = Stars::read(&draft, &mut budget, &Stop::new()).unwrap();
+        assert_eq!(budget.used(), slots);
+        for v in draft.vertices() {
+            let scan: Vec<EdgeId> = v.edges().map(scx_brep::Edge::id).collect();
+            assert_eq!(stars.at(v.id()).collect::<Vec<_>>(), scan);
+        }
+        let short = Stars::read(&draft, &mut Budget::new(slots - 1), &Stop::new());
+        assert!(matches!(short, Err(InsertError::Exhausted(_))));
+        let (stop, mut budget) = (Stop::new(), Budget::unlimited());
+        let stopped = stopped_after(&stop, 5_000, || Stars::read(&draft, &mut budget, &stop));
+        assert!(matches!(stopped, Err(InsertError::Stopped)));
+        assert_eq!(budget.used(), 5_001);
     }
 }

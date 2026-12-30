@@ -422,11 +422,16 @@ fn both_rims_end_on_the_wall_between_two_steps() {
                 [(false, 1.0), (false, 3.0)],
             ] {
                 let what = format!("{degrees} {proofs:?} {top} {s}, {foot} {t}");
-                let made = blended(&b, &[(12.0, top, s), (0.0, foot, t)], proofs);
-                let (volume, faces, _) = made.unwrap_or_else(|e| panic!("{what}: {e}"));
                 let left = hole_left(12.0, top, s) - taken(foot, t);
-                assert!((volume - left).abs() < 1e-6, "{what}: {volume}, not {left}");
-                assert_eq!(faces, 9, "{what}");
+                // whichever rim is asked for first
+                let mut asks = [(12.0, top, s), (0.0, foot, t)];
+                for _ in 0..2 {
+                    let made = blended(&b, &asks, proofs);
+                    let (volume, faces, _) = made.unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert!((volume - left).abs() < 1e-6, "{what}: {volume}, not {left}");
+                    assert_eq!(faces, 9, "{what}");
+                    asks.reverse();
+                }
             }
         }
     }
