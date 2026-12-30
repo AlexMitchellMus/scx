@@ -91,6 +91,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{Law, Section, Size};
 use scx_surface::{BlendSurface, Definition, Surface, one_sweep, same_surface};
 
+use self::cuts::Meet;
 use crate::error::{
     BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
 };
@@ -130,6 +131,9 @@ enum Route {
     RunOn,
     /// Any other round, moved in place along its normals ([`crate::moved_round`]).
     Moved(Length),
+    /// A round beside a face in pieces, which stays on the body and goes on the round of this radius
+    /// between its supports where they come to rest ([`parted`]).
+    Stays(Length),
 }
 
 /// How the asked faces move, for the blends that follow them.
@@ -228,6 +232,8 @@ fn found_each(
     let mut balance = cx.budget();
     // The rounds of chains, carried together.
     let mut linked: BTreeSet<FaceId> = BTreeSet::new();
+    // The rounds alone beside a face in pieces.
+    let mut split: BTreeSet<FaceId> = BTreeSet::new();
     // Rounds stored as nets and asked themselves, with the rounds they end on (row PF9872).
     if picks == Picks::Read && moves == Moves::Offset {
         let before = cx.scratch.overruns();
@@ -379,14 +385,14 @@ fn found_each(
                     turn::mixed::cylinder(body, f, patch, c.radius(), cx)?
                 } else {
                     let read = (ending.contains(&f), picks == Picks::Read);
-                    let with = (&asked, moves, &mut linked, read);
+                    let with = (&asked, moves, (&mut linked, &mut split), read);
                     cx.metered(&mut balance, |cx| analytic(body, f, c.radius(), with, cx))?
                 }
             }
             // An asked torus is offset as itself (its offset is a torus), as before #22859.
             Surface::Torus(t) if !asked.contains_key(&f) || comes_off => {
                 let read = (ending.contains(&f), picks == Picks::Read);
-                let with = (&asked, moves, &mut linked, read);
+                let with = (&asked, moves, (&mut linked, &mut split), read);
                 cx.metered(&mut balance, |cx| analytic(body, f, t.minor(), with, cx))?
             }
             // the ball of a chain, gone with its rounds
@@ -449,7 +455,11 @@ fn found_each(
                         supports,
                         size,
                         section,
-                        route: Route::Exact(None),
+                        route: if split.contains(&f) {
+                            parted::route(f, supports, None, &asked)?
+                        } else {
+                            Route::Exact(None)
+                        },
                         linked: linked.contains(&f),
                         picked: false,
                         stretches: None,
@@ -476,9 +486,10 @@ fn found_each(
             }
             let d = Length::from_mm(d1);
             match (section, &size) {
-                (Section::Circle, AskSize::Radius(_)) => {
-                    Route::Exact(exact_radius(body, f, d, cx)?)
-                }
+                (Section::Circle, AskSize::Radius(_)) => match exact_radius(body, f, d, cx)? {
+                    None if split.contains(&f) => parted::route(f, supports, None, &asked)?,
+                    to => Route::Exact(to),
+                },
                 // asked itself (at `d`, the distance check above): offset on its net, as
                 // the pin's (module docs)
                 // perf: #24797 at y 45 now reaches the replacement and its later checks and is
@@ -495,6 +506,8 @@ fn found_each(
                 }
                 _ => Route::Moved(d),
             }
+        } else if let (true, AskSize::Radius(r)) = (split.contains(&f), &size) {
+            Route::Stays(*r)
         } else {
             Route::Reblend
         };
@@ -539,7 +552,7 @@ fn found_each(
     let round = |c: &Carried| {
         c.section == Section::Circle
             && matches!(c.size, AskSize::Radius(_))
-            && !matches!(c.route, Route::Moved(_))
+            && !matches!(c.route, Route::Moved(_) | Route::Stays(_))
             && matches!(
                 body.face(c.face).map(scx_brep::Face::surface),
                 Some(Surface::Cylinder(_) | Surface::Torus(_))
@@ -849,6 +862,9 @@ fn sides(c: &Carried) -> [FaceId; 2] {
 /// leaves no round: the edge is left sharp and the pick warned [`NotHonoured::RoundCollapses`] (the owner's 12-12
 /// sub-resolution ruling).
 ///
+/// One beside a face in pieces is read the same: the pieces are one support, and it stays on the
+/// body ([`parted`], issue 1402).
+///
 /// `None` (read by the routes, as before picked rounds were read) for a face that is no clean
 /// round, as the pin moves such a face as a face: one `identify` or the read refuses (the
 /// pin's `recognised(..).ok()`, a classification, not a retry), a chord or smooth section, a
@@ -859,7 +875,8 @@ fn sides(c: &Carried) -> [FaceId; 2] {
 /// A cylinder or torus between exactly two faces along its sides, their normals read and at an
 /// angle, whose chain can't come off is refused for that ([`BlendWhy::Chain`], row `PF10504`): an
 /// upright of 5 with a rim of 3 rolled round it, moved as a face by 2, came out at 7 for 3, clean
-/// and without a word.
+/// and without a word. So is a round on more than two supports ([`BlendWhy::Supports`]), and one a
+/// cut runs along ([`cuts::picked`]).
 ///
 /// **Cost.** Only an asked cylinder, torus or stored blend is read: `identify`'s tangency
 /// proofs, two rail normals and the offset's side. A cylinder or torus asked with every face
@@ -897,20 +914,21 @@ fn picked(
     }
     // the chain read with this round, kept only where it is a pick
     let mut chain = linked.clone();
+    let mut split = BTreeSet::new();
     // `s`: the sign of the new radius's change against the distance along the surface's
     // normal (`r' = r + s along` for a cylinder's or torus's offset, `r - t along` for a
     // stored round's, `Left::of_round`; the pick goes the other way)
     let (read, s) = match face.surface() {
         Surface::Cylinder(c) => (
             cx.metered(balance, |cx| {
-                let with = (asked, Moves::Offset, &mut chain, (true, true));
+                let with = (asked, Moves::Offset, (&mut chain, &mut split), (true, true));
                 analytic(body, f, c.radius(), with, cx)
             }),
             Some(-c.sense().sign()),
         ),
         Surface::Torus(t) => (
             cx.metered(balance, |cx| {
-                let with = (asked, Moves::Offset, &mut chain, (true, true));
+                let with = (asked, Moves::Offset, (&mut chain, &mut split), (true, true));
                 analytic(body, f, t.minor(), with, cx)
             }),
             Some(-t.sense().sign()),
@@ -926,27 +944,63 @@ fn picked(
     // (a face the read refuses is not proven a round: it is read by the routes)
     let (supports, r) = match read {
         Ok(Some((supports, AskSize::Radius(r), Section::Circle))) => (supports, r),
-        Err(e) if e.spent() || (is_chain(&e) && rounds_an_edge(body, f, &flanks, cx)?) => {
+        // (a round it is, of a chain or on more than two faces: never moved as a mere cylinder)
+        Err(e)
+            if e.spent()
+                || (is_blend(&e, BlendWhy::Supports)
+                    && cx.metered(balance, |cx| cuts::meet(body, f, &flanks, cx))?
+                        != Meet::Parallel)
+                || (is_blend(&e, BlendWhy::Chain)
+                    && cx.metered(balance, |cx| rounds_an_edge(body, f, &flanks, cx))?) =>
+        {
             return Err(e);
         }
-        _ => return Ok(None),
+        _ => {
+            let size = match face.surface() {
+                Surface::Cylinder(c) => c.radius(),
+                Surface::Torus(t) => t.minor(),
+                _ => return Ok(None),
+            };
+            // (a cut's wall along it, or a chain that can't come off beside a face in pieces)
+            if flanks.len() > 2 {
+                cx.metered(balance, |cx| {
+                    cuts::picked(body, f, size, (&flanks, asked), cx)
+                })?;
+            }
+            return Ok(None);
+        }
     };
     let at = |g: FaceId| asked.get(&g).map(|e| e.mm());
     let [a1, a2] = supports.map(at);
     if (a1.is_some() && a2.is_some()) || [a1, a2].iter().flatten().any(|&e| e != d.mm()) {
         return Ok(None);
     }
-    // The pin's `at_an_angle`, as `sampled` reads it.
-    let mut normals = [Vec3::ZERO; 2];
-    for (n, &g) in normals.iter_mut().zip(&supports) {
-        *n = match rail_normal(body, f, g, cx) {
-            Ok(n) => n,
-            Err(e) if e.spent() => return Err(e),
-            Err(_) => return Ok(None),
+    // The pin's `at_an_angle`: a cylinder's or a torus's in one section of it, and that is the answer. The
+    // middles of two rails lie anywhere round a torus, and half a turn apart the normals of two cones
+    // can agree.
+    if s.is_some() {
+        let on = if split.contains(&f) {
+            flanks
+        } else {
+            supports.into()
         };
-    }
-    if !at_an_angle(normals) {
-        return Ok(None);
+        match cx.metered(balance, |cx| cuts::meet(body, f, &on, cx))? {
+            Meet::AtAnAngle => {}
+            Meet::Parallel => return Ok(None),
+            Meet::Unread => return Err(unsupported(f, BlendWhy::NoSection)),
+        }
+    } else {
+        let mut normals = [Vec3::ZERO; 2];
+        for (n, &g) in normals.iter_mut().zip(&supports) {
+            *n = match rail_normal(body, f, g, cx) {
+                Ok(n) => n,
+                Err(e) if e.spent() => return Err(e),
+                Err(_) => return Ok(None),
+            };
+        }
+        if !at_an_angle(normals) {
+            return Ok(None);
+        }
     }
     let along = offsets_by(body, &[(f, d)], cx.stop, |_, along| Ok(along))
         .map_err(OffsetError::Faces)?
@@ -967,27 +1021,27 @@ fn picked(
         .radius(body.resolution().zone().mm())
         .ok_or_else(|| unsupported(f, BlendWhy::NotExact))?;
     *linked = chain;
+    let to = (radius > 0.0).then(|| Length::from_mm(radius));
+    let route = if split.contains(&f) {
+        parted::route(f, supports, to, asked)?
+    } else {
+        Route::Exact(to)
+    };
     Ok(Some(Carried {
         face: f,
         supports,
         size: AskSize::Radius(r),
         section: Section::Circle,
-        route: Route::Exact((radius > 0.0).then(|| Length::from_mm(radius))),
+        route,
         linked: linked.contains(&f),
         picked: true,
         stretches: None,
     }))
 }
 
-/// Whether `e` says that a round is one of a chain that can't come off.
-const fn is_chain(e: &OffsetError) -> bool {
-    matches!(
-        e,
-        OffsetError::Unsupported(OffsetUnsupported::Blend {
-            why: BlendWhy::Chain,
-            ..
-        })
-    )
+/// Whether `e` refuses a round for `why`.
+fn is_blend(e: &OffsetError, why: BlendWhy) -> bool {
+    matches!(e, OffsetError::Unsupported(OffsetUnsupported::Blend { why: w, .. }) if *w == why)
 }
 
 /// The faces along the sides of the cylinder or torus `face`, across its rulings, but for those on
@@ -1022,26 +1076,14 @@ fn faces_along(
 /// ([`faces_along`]) that meet at an angle ([`at_an_angle`]): it rounds their edge, and moved as a
 /// face, about its own axis, it would leave both (row `PF10504`). The end of a slot, between
 /// parallel walls, would not. No normal is read where there are not two; where one can't be read
-/// this says no.
+/// this says yes, as nothing shows that they are parallel.
 fn rounds_an_edge(
     body: &Brep,
     f: FaceId,
     along: &BTreeSet<FaceId>,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
-    let mut sides = along.iter();
-    let (Some(&a), Some(&b), None) = (sides.next(), sides.next(), sides.next()) else {
-        return Ok(false);
-    };
-    let mut normals = [Vec3::ZERO; 2];
-    for (n, g) in normals.iter_mut().zip([a, b]) {
-        *n = match rail_normal(body, f, g, cx) {
-            Ok(n) => n,
-            Err(e) if e.spent() => return Err(e),
-            Err(_) => return Ok(false),
-        };
-    }
-    Ok(at_an_angle(normals))
+    Ok(along.len() == 2 && cuts::meet(body, f, along, cx)? != Meet::Parallel)
 }
 
 /// How a round moved alike with its supports is offset in place ([`in_place`]).
@@ -2165,6 +2207,9 @@ fn apart(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> Option<f64> {
     same.then(|| a.distance(b).ok()).flatten()
 }
 
+/// Where [`analytic`] marks the rounds of a chain, and a round beside a face in pieces.
+type Marks<'a> = (&'a mut BTreeSet<FaceId>, &'a mut BTreeSet<FaceId>);
+
 /// An analytic round (`LO6`, a chain of this one cylinder or torus) when a face across one of
 /// its rulings (a cylinder's lines, a torus's circles) is asked; its supports are those
 /// faces, its size the radius of its section. The chain may be of several rounds (put in
@@ -2179,15 +2224,16 @@ fn apart(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> Option<f64> {
 /// asked too: the chain comes off whole and each asked round goes back at its own new radius,
 /// the others at theirs (the pin's `picked_rounds` and `with_rounds_at_their_ends`, row
 /// `PF9762`). Only a chain every round of which is asked with both its sides is moved round by
-/// round.
+/// round. A round alone whose supports lie in pieces is put in `split`, one piece of each its
+/// support ([`parted`]).
 fn analytic(
     body: &Brep,
     f: FaceId,
     radius: Length,
-    (asked, moves, linked, (picked, each)): (
+    (asked, moves, (linked, split), (picked, each)): (
         &BTreeMap<FaceId, Length>,
         Moves,
-        &mut BTreeSet<FaceId>,
+        Marks<'_>,
         (bool, bool),
     ),
     cx: &mut Cx<'_>,
@@ -2236,7 +2282,8 @@ fn analytic(
                     | NotAFillet::TangencyUndecided { .. }
                     | NotAFillet::RailsOffTwoSides,
             }) if !picked && !asked.contains_key(&f) => {
-                return Ok(cuts::read(body, f, radius, asked, cx)?
+                return Ok(cx
+                    .metered(&mut balance, |cx| cuts::read(body, f, radius, asked, cx))?
                     .map(|on| (on, AskSize::Radius(radius), Section::Circle)));
             }
             Ok(_) => return Ok(None),
@@ -2402,10 +2449,16 @@ fn analytic(
         }
     }
     let mut it = across.iter().copied();
-    let (Some(s1), Some(s2), None) = (it.next(), it.next(), it.next()) else {
-        return Err(unsupported(f, BlendWhy::Supports));
+    let on = match (it.next(), it.next(), it.next()) {
+        (Some(s1), Some(s2), None) => Some([s1, s2]),
+        (Some(_), Some(_), Some(_)) if each && moves == Moves::Offset && !linked.contains(&f) => {
+            split.insert(f);
+            parted::supports(body, &across, asked, cx)?
+        }
+        _ => None,
     };
-    Ok(Some(([s1, s2], AskSize::Radius(radius), Section::Circle)))
+    let on = on.ok_or_else(|| unsupported(f, BlendWhy::Supports))?;
+    Ok(Some((on, AskSize::Radius(radius), Section::Circle)))
 }
 
 /// `on`, the rounds of the chain `members` that come off, with those that come off for a ball they
@@ -2539,10 +2592,9 @@ fn nearly_round(
     across: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
-    let mut sides = across.iter().copied();
-    let (Some(s1), Some(s2), None) = (sides.next(), sides.next(), sides.next()) else {
+    if across.len() != 2 {
         return Ok(false);
-    };
+    }
     let Some(face) = body.face(f) else {
         return Ok(false);
     };
@@ -2565,10 +2617,7 @@ fn nearly_round(
             _ => return Ok(false),
         }
     }
-    Ok(at_an_angle([
-        rail_normal(body, f, s1, cx)?,
-        rail_normal(body, f, s2, cx)?,
-    ]))
+    Ok(cuts::meet(body, f, across, cx)? != Meet::Parallel)
 }
 
 /// The pin's `at_an_angle`: a round's normals at its two rails, within its 2 degree tangency
@@ -2636,8 +2685,9 @@ fn told(
 /// [`follow`]), the proof that its ribs between the samples are the round's.
 ///
 /// Every other reading leaves it an ordinary face, as before NURBS rounds were followed: a
-/// face that is no round, a chain (followed by [`nets::picked`] in an offset), a round of another section or of a varying radius, one
-/// whose supports are not two, and a half round between parallel faces (the pin's
+/// face that is no round, a chain (followed by [`nets::picked`] in an offset), a round of another
+/// section or of a varying radius, one whose supports are not two (read by [`nets::picked`] too,
+/// issue 1402), and a half round between parallel faces (the pin's
 /// `at_an_angle`, which skips it too). The pin refuses the chains and other sections
 /// (`OffsetFacesRefusal::Unsupported`); scx keeps its ordinary offset there, so no case that
 /// built before refuses. A direct move that may promote geometry refuses it instead where it is
@@ -3372,9 +3422,15 @@ fn carried_through(
 ) -> Result<Option<Gated>, OffsetError> {
     // The rounds moved in place are asked with their supports, not taken off.
     let mut rounds: Vec<(FaceId, Length)> = Vec::new();
-    carried.retain(|c| match c.route {
-        Route::Moved(d) => {
+    let mut stays: Vec<parted::Stays> = Vec::new();
+    carried.retain(|c| match (c.route, &c.size) {
+        (Route::Moved(d), _) => {
             rounds.push((c.face, d));
+            false
+        }
+        (Route::Stays(to), &AskSize::Radius(from)) => {
+            let (face, on) = (c.face, c.supports);
+            stays.push(parted::Stays { face, on, from, to });
             false
         }
         _ => true,
@@ -3398,6 +3454,18 @@ fn carried_through(
     let rounds: Vec<FaceId> = rounds.into_iter().map(|(f, _)| f).collect();
     // The move on `from`, after `prepare`; `None` where it declines.
     let mut step = |from: &Brep, cx: &mut Cx<'_>| -> Result<Option<Gated>, OffsetError> {
+        if !stays.is_empty() {
+            if prepare.is_some() {
+                return Ok(None);
+            }
+            let (mut put, left) = parted::put(from, &stays, &rest, cx)?;
+            if left.is_empty() {
+                gate_as(&mut put.body, offsetting, cx)?;
+                return Ok(Some(Gated::unpassed(put)));
+            }
+            let off = extend_resolved(&put.body, &left, &rounds, offsetting, cx)?;
+            return Ok(Some(off.after(|done| put.then(done))));
+        }
         let Some(prepare) = prepare.as_mut() else {
             return extend_resolved(from, &rest, &rounds, offsetting, cx).map(Some);
         };
@@ -3656,6 +3724,7 @@ mod mitre;
 mod mitred;
 mod nets;
 mod onward;
+mod parted;
 mod relied;
 mod resting;
 mod turn;
@@ -3851,7 +3920,7 @@ fn rebuild<K>(
             (Route::Exact(Some(r)), _) => AskSize::Radius(r),
             // The round collapses and the edge stays sharp; `extended` keeps a round that
             // moves in place out.
-            (Route::Exact(None) | Route::Moved(_), _) => continue,
+            (Route::Exact(None) | Route::Moved(_) | Route::Stays(_), _) => continue,
         };
         let mut edges = left_by(&was, &moved, &changes, c.supports).ok_or_else(no_edge)?;
         if !alike {
@@ -5478,7 +5547,7 @@ mod pf8767 {
 
 #[cfg(test)]
 mod pf9762 {
-    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
@@ -5954,6 +6023,72 @@ mod pf9762 {
             faces_along(&body, round, &mut cx.budget(), cx)
         });
         assert_eq!(read, Err(OffsetError::Stopped));
+    }
+
+    /// The rails of a round that a relief cuts, each proved tangent or not, are paid for from one budget:
+    /// on the very work it takes it finds the two faces, on any less it says so. Its rail on the top is
+    /// in many pieces, and the relief's wall lies past them.
+    #[test]
+    fn the_rails_of_a_cut_round_are_proved_on_one_budget() {
+        let body = rounded(
+            &block([0.0; 3], [40.0, 30.0, 20.0]),
+            &[([20.0, 0.0, 20.0], 3.0)],
+        );
+        let doc = Document::default();
+        let relief = block([36.0, 3.0, 15.0], [2.0, 10.0, 10.0]);
+        let mut cx = PlainCx::new();
+        let body = boolean(&body, &relief, BooleanOp::Subtract, &mut cx.cx(&doc))
+            .unwrap()
+            .body;
+        let is = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+        let round = body.faces().find(is).unwrap().id();
+        let flat = |axis: Vec3, at: f64| {
+            let on = |p: Point3| ((p - Point3::ORIGIN).dot(axis) - at).abs() < 1e-9;
+            let all = |f: &scx_brep::Face<'_>| f.uses().all(|u| on(u.start().point()));
+            body.faces().find(all).unwrap().id()
+        };
+        let (top, front) = (flat(Vec3::Z, 20.0), flat(Vec3::Y, 0.0));
+        let long = |e: &scx_brep::Edge<'_>| {
+            let on = |f| e.fins().any(|n| n.face == f);
+            on(round) && on(top) && e.start().point().x.min(e.end().point().x) < 1.0
+        };
+        let rail = body.edges().find(long).unwrap();
+        let EdgeShape::Curve { interval, .. } = rail.shape() else {
+            panic!("a rail is a line");
+        };
+        let (rail, from, to) = (rail.id(), interval.min(), interval.max());
+        let mut least = 0;
+        for n in [2_u32, 200] {
+            let mut draft = body.edit();
+            for k in (1..n).rev() {
+                let at = from + (to - from) * f64::from(k) / f64::from(n);
+                draft.split_edge(rail, at).unwrap();
+            }
+            let b = draft.finish(&doc).map_err(|e| e.cause).unwrap().0;
+            let asked = BTreeMap::from([(top, Length::from_mm(1.0))]);
+            let read = |grant: u64, stop: &Stop| {
+                let settings = Settings::new().with_budget(grant);
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                let on = cuts::read(&b, round, Length::from_mm(3.0), &asked, &mut cx);
+                (on.map(|on| on.map(BTreeSet::from)), scratch.charged())
+            };
+            let go = Stop::new();
+            let two = Ok(Some(BTreeSet::from([top, front])));
+            let (on, work) = read(u64::MAX, &go);
+            assert_eq!(on, two, "{n}");
+            // a look at each piece for its proof and one for its normal
+            assert!(work >= least + 2 * u64::from(n - 2), "{n}: {work}");
+            least = work;
+            assert_eq!(read(work, &go).0, two, "{n}");
+            for grant in [0, 1, u64::from(n), work / 2, work - 1] {
+                let short = read(grant, &go).0;
+                assert_eq!(short, Err(OffsetError::Exhausted), "{n}: {grant} of {work}");
+            }
+            let set = Stop::new();
+            set.set();
+            assert_eq!(read(work, &set).0, Err(OffsetError::Stopped));
+        }
     }
 
     /// The rail normals of a stored round are read where its rails run on it, with no search: a
