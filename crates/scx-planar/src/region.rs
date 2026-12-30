@@ -642,7 +642,7 @@ impl Region {
             Vec::new()
         };
         let mut rounded = Vec::new();
-        let zones: &mut Zones<'_, E> = &mut |reach, _| Ok(walls.zones(r, reach));
+        let zones: &mut Zones<'_, E> = &mut |pair, _| Ok(walls.zones(r, pair));
         let found =
             contacts_noting(loops, r, zones, &pinches, pay, &mut rounded).map_err(Halt::Ended)?;
         worst_contact(found)?;
@@ -1018,6 +1018,23 @@ impl Region {
             }
         }
         Ok(Ok(()))
+    }
+
+    /// The region, where its walls stand also by the rounding of coordinates no larger than `far`: for an outline drawn
+    /// in a surface's own parameters, which may start far off from where the body stands.
+    ///
+    /// # Errors
+    ///
+    /// [`PlanarError::Touching`] naming the first pair that is one place then.
+    pub fn stands_within(&self, far: f64) -> Result<&Self, PlanarError> {
+        let sharp = Zone::sharp(self.resolution.zone().mm());
+        for r in &self.rounded {
+            let [a, b] = &r.pair;
+            if !r.apart(&sharp.known_to(reach_of([a, b]).map(|x| x.min(far)))) {
+                return Err(r.touching());
+            }
+        }
+        Ok(self)
     }
 
     /// The outer loop, counter-clockwise.
@@ -1639,6 +1656,9 @@ pub fn touching_pairs(
 /// allowed: `places`, the largest `|x|`, `|y|` and `|z|` a place of the body has. Where that is no small part of the
 /// resolution, it is that of the two's own places in space. Only what is thinner than both touches.
 ///
+/// Where the plane's origin lies allows nothing: the check of a body reads its places alone. Coordinates about an
+/// origin far off are rounded by more than that, and two that this puts nearer than they stand are a touch.
+///
 /// `places` is asked where something is that near, once for each, and is given `pay` for what it reads itself. `pay`
 /// is asked for the units of each step before it is taken, as [`Region::new_until`]'s work is counted.
 ///
@@ -1659,16 +1679,10 @@ pub fn loops_hold<E>(
     let mut loops = pending(outer, loops.collect());
     let mut from = Vec::with_capacity(loops.len());
     let r = res.zone().mm();
-    let (o, axes) = (frame.origin(), [frame.x().as_vec(), frame.y().as_vec()]);
+    let axes = [frame.x().as_vec(), frame.y().as_vec()];
     let sharp = Zone::sharp(r);
-    let mut zones = |[x, y]: [f64; 2], pay: &mut dyn FnMut(u64) -> Result<(), E>| {
-        let reach = |o: f64, a: f64, b: f64| o.abs() + a.abs() * x + b.abs() * y;
-        let [a, b] = axes;
-        let own = [
-            reach(o.x, a.x, b.x),
-            reach(o.y, a.y, b.y),
-            reach(o.z, a.z, b.z),
-        ];
+    let mut zones = |pair: [&Segment; 2], pay: &mut dyn FnMut(u64) -> Result<(), E>| {
+        let own = places_in(pair, frame);
         let [x, y, z] = places(pay)?;
         let all = [own[0].max(x), own[1].max(y), own[2].max(z)];
         Ok([
@@ -1708,8 +1722,7 @@ fn held<E>(
             let Some(why) = degenerate(s, &sharp) else {
                 continue;
             };
-            let shape = Shape::new(s);
-            let known = zones(reach_of([&shape, &shape]), pay).map_err(Halt::Ended)?;
+            let known = zones([s, s], pay).map_err(Halt::Ended)?;
             if known.iter().flatten().all(|z| degenerate(s, z).is_some()) {
                 return Err(is_degenerate(l, i, why).into());
             }
@@ -1823,11 +1836,10 @@ fn place_error(s: &Segment, p: Point2, n: Vec2, error: &impl Fn(Point2, Vec2) ->
     }
 }
 
-/// What the numbers of two segments found touching are known to, for the largest coordinates the two reach in the
-/// outline: they are two places where one of these zones tells them apart. None: one place. What is read to tell it is
+/// What the numbers of two segments found touching are known to, for the two: they are two places where one of these zones tells them apart. None: one place. What is read to tell it is
 /// paid for by the caller's own payer.
-type Zones<'a, E> =
-    dyn FnMut([f64; 2], &mut dyn FnMut(u64) -> Result<(), E>) -> Result<[Option<Zone>; 2], E> + 'a;
+type Zones<'a, E> = dyn FnMut([&Segment; 2], &mut dyn FnMut(u64) -> Result<(), E>) -> Result<[Option<Zone>; 2], E>
+    + 'a;
 
 /// What two segments exactly the resolution apart are to [`contacts_until`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1861,7 +1873,7 @@ pub(crate) fn contacts_until<E>(
     pinches: &[Point2],
     mut go_on: impl FnMut() -> Result<(), E>,
 ) -> Result<Vec<(Contact, SegmentRef, SegmentRef)>, E> {
-    let zones: &mut Zones<'_, E> = &mut |reach, _| Ok(walls.zones(res, reach));
+    let zones: &mut Zones<'_, E> = &mut |pair, _| Ok(walls.zones(res, pair));
     contacts_noting(
         loops,
         res,
@@ -1874,9 +1886,9 @@ pub(crate) fn contacts_until<E>(
 
 impl Walls {
     /// The outline's own numbers, or nothing.
-    fn zones(self, res: f64, reach: [f64; 2]) -> [Option<Zone>; 2] {
+    fn zones(self, res: f64, pair: [&Segment; 2]) -> [Option<Zone>; 2] {
         // That of the two themselves: how far out the outline goes elsewhere says nothing about them.
-        let own = (self == Self::Kept).then(|| Zone::sharp(res).known_to(reach));
+        let own = (self == Self::Kept).then(|| Zone::sharp(res).known_to(reach_of(pair)));
         [own, None]
     }
 }
@@ -1942,7 +1954,7 @@ fn contacts_noting<E>(
         let mut c = decide(&sharp);
         if c == Contact::Touching {
             // The rounding tells a wall from a touch, never a touch from a crossing.
-            for zone in zones(reach_of([sa, sb]), pay)?.iter().flatten() {
+            for zone in zones([ga, gb], pay)?.iter().flatten() {
                 pay(1)?;
                 if decide(zone) == Contact::Apart {
                     c = Contact::Apart;
@@ -1974,8 +1986,8 @@ fn contacts_noting<E>(
             segment,
         };
         if let Some(pair) = sliver(l, &sharp) {
-            let shapes = pair.map(|s| Shape::new(&s));
-            let known = zones(reach_of([&shapes[0], &shapes[1]]), pay)?;
+            let [a, b] = &pair;
+            let known = zones([a, b], pay)?;
             if known.iter().flatten().any(|z| halves_apart(&pair, z)) {
                 rounded.push(Rounded {
                     pair,
@@ -2037,8 +2049,8 @@ struct Told {
 }
 
 /// The largest coordinate on each axis that the two reach.
-fn reach_of(pair: [&Shape; 2]) -> [f64; 2] {
-    pair.map(|s| s.bbox(0.0))
+fn reach_of(pair: [&Segment; 2]) -> [f64; 2] {
+    pair.map(|s| Shape::new(s).bbox(0.0))
         .iter()
         .fold([0.0; 2], |[x, y], b| {
             [
@@ -2046,6 +2058,30 @@ fn reach_of(pair: [&Shape; 2]) -> [f64; 2] {
                 y.max(b[2].abs()).max(b[3].abs()),
             ]
         })
+}
+
+/// The largest `|x|`, `|y|` and `|z|` of the places that the two take in the plane of `frame`: their ends, and three
+/// places between them where they are bent, as the check of a body reads its edges. Each place is summed first, so
+/// how far off the frame's origin lies counts for nothing.
+fn places_in(pair: [&Segment; 2], frame: &Frame) -> [f64; 3] {
+    let (o, a, b) = (frame.origin(), frame.x().as_vec(), frame.y().as_vec());
+    let mut at = [0.0_f64; 3];
+    let mut take = |p: Point2| {
+        let q = o + a * p.x + b * p.y;
+        for (m, x) in at.iter_mut().zip([q.x, q.y, q.z]) {
+            *m = m.max(x.abs());
+        }
+    };
+    for s in pair {
+        take(s.start());
+        take(s.end());
+        if !matches!(s, Segment::Line { .. }) {
+            for t in [0.25, 0.5, 0.75] {
+                take(s.point_at(t));
+            }
+        }
+    }
+    at
 }
 
 /// The worst of the contacts `found`, as the fault it is.

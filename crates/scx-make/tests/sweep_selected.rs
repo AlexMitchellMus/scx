@@ -2072,7 +2072,8 @@ fn top_circle(b: &Brep) -> EdgeId {
 
 /// The ring that an edge 0.01 long leaves 5 off its axis is `sqrt(25 + 1e-4) - 5` wide, 1e-11 less than the
 /// resolution. Owed: the full check cannot tell that width from the resolution yet. It says so, and finds nothing.
-fn assert_ring_open(b: &Brep, what: &str) {
+/// Not where the ring is `far` out: there the corners are rounded by more than that 1e-11, and it may be wider.
+fn assert_ring_open(b: &Brep, far: bool, what: &str) {
     let doc = doc();
     let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -2090,6 +2091,7 @@ fn assert_ring_open(b: &Brep, what: &str) {
         found.list.is_empty() && found.undecided.iter().all(ring),
         "{what}: {found:?}"
     );
+    assert!(far || !found.undecided.is_empty(), "{what}: {found:?}");
     assert_eq!(found.class, scx_check::Class::Mixed, "{what}");
 }
 
@@ -2791,7 +2793,7 @@ fn a_short_edge_far_out_turns_as_it_does_at_the_origin() {
                         .unwrap_or_else(|e| panic!("{what}: {e:?}"));
                     assert_eq!(out.faces().len(), b.faces().len() + 1, "{what}");
                     if len == 0.01 {
-                        assert_ring_open(&out, &what);
+                        assert_ring_open(&out, f > 0.0, &what);
                     } else {
                         assert_checked_clean(&out);
                     }

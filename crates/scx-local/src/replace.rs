@@ -103,7 +103,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurfaceError, ParamAxis};
-use scx_planar::{LoopId, PlanarError, Region};
+use scx_planar::{LoopId, PlanarError};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
@@ -202,8 +202,8 @@ use shared_corner::{Choice, CornerEdge};
 use crate::feet::Feet;
 use crate::least_gap::{LeastGap, largest_places};
 use crate::loops::{
-    BoxVerdict, Lobes, UvLoops, loops_apart, loops_apart_paid, plane_held_loops, plane_loops,
-    uv_boxes_apart, uv_loops,
+    BoxVerdict, Lobes, UvLoops, face_region, loops_apart, loops_apart_paid, plane_held_loops,
+    plane_loops, uv_boxes_apart, uv_loops,
 };
 use crate::places::Placed;
 use crate::runs_on::Meter;
@@ -2554,9 +2554,10 @@ pub(crate) fn curved_verdict(
 /// [`curved_verdict`] of face `f`, whose loops read as `read`.
 pub(crate) fn uv_verdict(f: FaceId, read: UvLoops, res: Resolution) -> Verdict {
     let UvLoops {
-        mut loops,
+        loops,
         lines,
         kept,
+        far,
     } = read;
     if kept {
         return Verdict::Refused(ReplaceRefusal::LoopCrossesItself { face: f });
@@ -2565,8 +2566,10 @@ pub(crate) fn uv_verdict(f: FaceId, read: UvLoops, res: Resolution) -> Verdict {
     if loops.is_empty() || (lines.is_empty() && loops_apart(&loops, pad)) {
         return Verdict::Holds;
     }
-    let outer = loops.remove(0);
-    match Region::new(outer, loops, res) {
+    let Some(region) = UvLoops::region(loops, far, res) else {
+        return Verdict::Holds;
+    };
+    match region {
         // A line the loop runs down and back crosses another edge or leaves the face.
         Ok(region) if !region.holds_lines(&lines) => {
             Verdict::Refused(ReplaceRefusal::LoopCrossesItself { face: f })
@@ -2652,7 +2655,7 @@ pub(crate) fn touches_hold(f: FaceId, lobes: &Lobes, res: Resolution) -> Result<
             };
             from(a) == from(b)
         };
-        why = match Region::new(outer, segs, res) {
+        why = match face_region(&lobes.frame, outer, segs, res) {
             Ok(_) => return Ok(()),
             Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
                 if one_loop(a.in_loop, b.in_loop) =>
@@ -9468,6 +9471,7 @@ pub(crate) mod reach_extent_tests {
     use scx_num::vector2d::Vec2;
     use scx_num::vector3d::Vec3;
     use scx_nurbs::KnotVector;
+    use scx_planar::Region;
 
     /// Cartesian planes can face either way and their origins need not lie
     /// inside the point box. Compare to the individual feet bit for bit.

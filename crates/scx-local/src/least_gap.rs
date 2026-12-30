@@ -134,6 +134,12 @@ mod tests {
 
     /// A flat face `z` up, bounded by the polygons `loops`.
     fn add(d: &mut Draft, z: f64, loops: &[Vec<[f64; 2]>]) {
+        add_from(d, Point3::new(0.0, 0.0, z), loops);
+    }
+
+    /// [`add`], the plane's origin at `o`.
+    fn add_from(d: &mut Draft, o: Point3, loops: &[Vec<[f64; 2]>]) {
+        let z = o.z;
         let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
         let mut records = Vec::new();
         for corners in loops {
@@ -149,7 +155,7 @@ mod tests {
                     interval: Extent1d::new(0.0, 1.0).unwrap(),
                 };
                 let e = d.add_edge(EdgeGeom::new(shape, [ids[i], ids[j]])).unwrap();
-                let flat = |p: Point3| Point2::new(p.x, p.y);
+                let flat = |p: Point3| Point2::new(p.x - o.x, p.y - o.y);
                 let image = UseGeom::Pcurve {
                     curve: Curve2::Line(Line2::through(flat(at[i]), flat(at[j])).unwrap()),
                     interval: Extent1d::new(0.0, 1.0).unwrap(),
@@ -158,7 +164,7 @@ mod tests {
             }
             records.push(LoopRecord::new(uses));
         }
-        let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let frame = Frame::new(o, Vec3::Z, Vec3::X).unwrap();
         let plane = Surface::Plane(Plane::new(frame));
         d.add_face(FaceRecord::new(plane, [shell, shell], records))
             .unwrap();
@@ -228,6 +234,36 @@ mod tests {
         let last = far.vertices().last().unwrap().point();
         assert_eq!(last.x, 1e7);
         assert_eq!(held(&far, u64::MAX, &Stop::new()).0, Ok(()));
+    }
+
+    /// A gap of `k 2^-28` under a hole, on a plane whose origin lies 2^24 off or on the face: the gap 9.0e-8 short is
+    /// refused from both, as the full check finds its edges to overlap, and one no shorter than the resolution holds.
+    /// Every coordinate is exact.
+    #[test]
+    fn how_far_the_planes_origin_lies_excuses_no_gap() {
+        for o in [0.0, f64::from(1 << 24)] {
+            for (k, stays) in [(2600, false), (2660, false), (2670, false), (2685, true)] {
+                let g = f64::from(k) / f64::from(1 << 28);
+                let square = vec![[0.0, 0.0], [32.0, 0.0], [32.0, 32.0], [0.0, 32.0]];
+                let hole = vec![[8.0, g], [8.0, 16.0], [16.0, 16.0], [16.0, g]];
+                let mut d = Draft::new();
+                add_from(&mut d, Point3::new(0.0, o, 0.0), &[square, hole]);
+                let body = d.finish_unoriented(&Document::default()).unwrap().0;
+                let read = held(&body, u64::MAX, &Stop::new()).0;
+                assert_eq!(read.is_ok(), stays, "{o} {k}: {read:?}");
+                let face = body.faces().next().unwrap();
+                let frame = plane_frame(face).unwrap();
+                let mut loops = crate::loops::plane_region_spans(face).unwrap();
+                let outer = loops.remove(0);
+                let region = crate::loops::face_region(frame, outer, loops, body.resolution());
+                assert_eq!(region.is_ok(), stays, "{o} {k}: {region:?}");
+                let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let full = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                assert_eq!(full.list.is_empty(), stays, "{o} {k}: {full:?}");
+            }
+        }
     }
 
     /// The faces of `body` that hold only by the least gap, as the check of its loops finds them, and the

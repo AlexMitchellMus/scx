@@ -101,7 +101,10 @@ use scx_surface::{Plane, Surface};
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
 use crate::least_gap::LeastGap;
-use crate::loops::{draft_plane_loops, place_error, plane_point, plane_use_pieces, use_segment};
+use crate::loops::{
+    draft_plane_loops, face_region, place_error, plane_frame, plane_point, plane_use_pieces,
+    use_segment,
+};
 use crate::replace::{NewCurve, ReplaceRefusal, Work};
 
 mod chain;
@@ -285,7 +288,11 @@ pub(crate) fn draft_loops_bound_nothing(face: Face<'_, Drafting<'_>>, res: Resol
         && draft_plane_loops(face).is_some_and(|loops| {
             let mut rest = loops.clone();
             let outer = rest.remove(0);
-            match Region::new(outer, rest, res) {
+            let region = match plane_frame(face) {
+                Some(frame) => face_region(frame, outer, rest, res),
+                None => Region::new(outer, rest, res),
+            };
+            match region {
                 Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => true,
                 Err(PlanarError::Touching { a, b }) if a.in_loop != b.in_loop => true,
                 Err(_) => match face.surface() {
@@ -908,7 +915,7 @@ fn resolve_face(
         ss.push(s);
     }
     for (ss, (_, os)) in segs_of.into_iter().zip(&outers) {
-        if Region::new(os.clone(), ss, res).is_err() {
+        if face_region(&fr, os.clone(), ss, res).is_err() {
             return Ok(None);
         }
     }

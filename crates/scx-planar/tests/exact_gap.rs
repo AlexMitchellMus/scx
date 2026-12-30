@@ -10,7 +10,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::tol::rounding_along;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{PlanarError, Region, Segment, loops_hold};
 
 /// `2^-n`.
@@ -32,8 +32,18 @@ const SQUARE: [[f64; 2]; 4] = [[0.0, 0.0], [32.0, 0.0], [32.0, 32.0], [0.0, 32.0
 
 /// What [`loops_hold`] says of the loops in the plane z = 0 of a body whose places reach `at`.
 fn read(loops: Vec<Vec<Segment>>, res: Resolution, at: [f64; 3]) -> Result<usize, PlanarError> {
+    read_in(&Frame::WORLD, loops, res, at)
+}
+
+/// [`read`] in the plane of `frame`.
+fn read_in(
+    frame: &Frame,
+    loops: Vec<Vec<Segment>>,
+    res: Resolution,
+    at: [f64; 3],
+) -> Result<usize, PlanarError> {
     let places = |_: &mut dyn FnMut(u64) -> Result<(), Infallible>| Ok(at);
-    match loops_hold(loops, res, &Frame::WORLD, places, |_| Ok(())) {
+    match loops_hold(loops, res, frame, places, |_| Ok(())) {
         Ok(told) => told,
         Err(never) => match never {},
     }
@@ -141,6 +151,41 @@ fn a_gap_short_by_the_rounding_of_the_bodys_places_stays() {
     assert!(!read(0.9 * known, [far, 0.0, far]));
     let past = f64::from(1 << 30);
     assert!(read(0.0, [0.0, past, 0.0]) && !read(0.01 * zone, [0.0, past, 0.0]));
+}
+
+/// A gap of `k 2^-28` under a hole, in a plane whose origin lies `o` off along y: every coordinate is exact about
+/// both origins. At 2660 it is 9.0e-8 short of the resolution, which the rounding of coordinates that reach 32 does
+/// not explain, and that of an origin 2^24 off added to them would, as at 2670 that of the coordinates about it. How far the origin lies changes nothing: not in
+/// [`loops_hold`], nor in a region asked whether it stands in the plane, nor in one held to how far out its body is.
+#[test]
+fn how_far_the_planes_origin_lies_excuses_no_gap() {
+    let zone = 1e-5;
+    let res = Resolution::new(Length::from_mm(zone)).unwrap();
+    for o in [0.0, f64::from(1 << 24)] {
+        let frame = Frame::new(Point3::new(0.0, o, 0.0), Vec3::Z, Vec3::X).unwrap();
+        for (k, stays) in [(2600, false), (2660, false), (2670, false), (2685, true)] {
+            let g = f64::from(k) * part(28);
+            assert_eq!((g - o) + o, g);
+            let from = |corners: [[f64; 2]; 4]| ring(corners.map(|[x, y]| [x, y - o]));
+            let hole = || from([[8.0, g], [8.0, 16.0], [16.0, 16.0], [16.0, g]]);
+            for at in [[32.0, 32.0, 0.0], [0.0; 3]] {
+                let told = read_in(&frame, vec![from(SQUARE), hole()], res, at);
+                if stays {
+                    assert_eq!(told, Ok(0), "{o} {k}");
+                } else {
+                    let touches = matches!(told, Err(PlanarError::Touching { .. }));
+                    assert!(touches, "{o} {k}: {told:?}");
+                }
+            }
+            // The outline's own coordinates are all that a region knows, until it is told of the plane.
+            let own = Region::new(from(SQUARE), vec![hole()], res);
+            assert_eq!(own.is_ok(), stays || (k == 2670 && o > 0.0), "{o} {k}");
+            if let Ok(own) = own {
+                assert_eq!(own.stands_in(&[frame], 0.0).is_ok(), stays, "{o} {k}");
+                assert_eq!(own.stands_within(32.0).is_ok(), stays, "{o} {k}");
+            }
+        }
+    }
 }
 
 /// A side exactly the resolution long and an arc of just that radius are one of a body too, and a shorter one
