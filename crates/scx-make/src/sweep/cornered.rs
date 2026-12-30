@@ -162,7 +162,8 @@ use super::locus;
 use super::started;
 use super::touch::Route;
 use super::walls::crossing::{Asked, Asks, Met, Swept};
-use super::walls::{self, CornerFaces, Profile, SweepFaces, crossing, reach, renamed};
+use super::walls::{self, CornerFaces, Profile, SweepFaces, crossing, reach};
+use super::within::{Within, led, part as part_of};
 use crate::Made;
 use crate::block::block;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
@@ -3544,7 +3545,8 @@ fn swept(
                 .ok_or(MakeError::Defect(Defect::Interval))?
                 .1;
             let (a0, b1) = (ends(head).0, ends(tail).1);
-            let core = path.alike(&given, res)?;
+            let of = |q: usize| run.pieces.get(q).copied().unwrap_or(q);
+            let core = part_of(path, &given, of, res)?;
             let end_turn = match run.exit {
                 Some(_) => {
                     frames(&core, &[Stop::At(1.0)])
@@ -3680,7 +3682,9 @@ fn swept(
         if p.exit.is_some() {
             route.push(exit_lead(b1, t1, post));
         }
-        let route = path.alike(&route, res)?;
+        let of = led(p.run.pieces.clone(), [p.entry.is_some(), p.exit.is_some()]);
+        let of = |q: usize| of.get(q).copied().unwrap_or(q);
+        let route = part_of(path, &route, of, res)?;
         let frame = if s == 0 && p.entry.is_none() {
             *plane
         } else {
@@ -3693,8 +3697,13 @@ fn swept(
         // SolidCraft's `cornered` sweeps each run by `swept_run`); its leads are lines on
         // its tangents, so the bend is smooth to them
         let by_sides = match profile {
-            Profile::Region(r) => every && bent::takes(r, &frame, &route, zone, false)?,
-            Profile::Chain(_) => false,
+            Profile::Region(r) if every => {
+                let run = p.run.pieces.iter().copied();
+                let leads = [p.entry.is_some(), p.exit.is_some()];
+                bent::takes(r, &frame, &route, zone, false)
+                    .map_err(|e| Within::new(path, &route, run).with_leads(leads).error(e))?
+            }
+            Profile::Region(_) | Profile::Chain(_) => false,
         };
         let mut boxes = Vec::with_capacity(2);
         let mut leads_past: Vec<LeadCut> = Vec::with_capacity(2);
@@ -4533,23 +4542,23 @@ fn swept(
             } else {
                 frame
             };
-            (path.alike(&pieces, res)?, frame)
+            let leads = [entry.is_some() && !alone_in, exit.is_some() && !alone_out];
+            let of = led(run.pieces.clone(), leads);
+            let of = |q: usize| of.get(q).copied().unwrap_or(q);
+            (part_of(path, &pieces, of, res)?, frame)
         } else {
             (route, frame)
         };
         let entry_led = entry.filter(|_| !alone_in);
         let exit_led = exit.filter(|_| !alone_out);
         let lead_in = usize::from(entry_led.is_some());
-        let index = |k: usize| {
-            k.checked_sub(lead_in)
-                .and_then(|k| run.pieces.get(k).copied())
-                .unwrap_or(s)
-        };
+        let leads = [entry_led.is_some(), exit_led.is_some()];
+        let route_in = Within::new(path, &route, run.pieces.iter().copied()).with_leads(leads);
         let made = match profile {
             Profile::Region(r) if by_sides => bent::plain(r, joins, &frame, &route, true, cx),
             _ => walls::built(profile, joins, &frame, &route, doc),
         }
-        .map_err(|e| renamed(e, index))?;
+        .map_err(|e| route_in.error(e))?;
         basis = basis.or(made.faces.basis);
         // the leads' walls, by the corner each runs past (module docs: a lead's walls are
         // not a piece's)
@@ -4740,13 +4749,17 @@ fn swept(
                 }
                 // the leads swept alone, each its own part: the lead cut by its cutter, its
                 // corner's outer wedge (PF3954)
-                for (alone, c, m, piece, x) in [
+                // (named by the piece it leads to, or from, and by where the two meet)
+                let last = run.pieces.last().copied().unwrap_or(s);
+                let starts = |i: usize| pieces.get(i).map_or(1.0, |p| p.1);
+                for (alone, c, m, piece, x, (beside, meets)) in [
                     (
                         alone_in,
                         leads_past.first(),
                         entry,
                         entry_lead(start.0, t0, pre),
                         start.1,
+                        (s, starts(s)),
                     ),
                     (
                         alone_out,
@@ -4754,6 +4767,7 @@ fn swept(
                         exit,
                         exit_lead(end.0, t1, post),
                         end.1,
+                        (last, starts(last + 1)),
                     ),
                 ] {
                     let (true, Some(c), Some(m), Piece::Line { from: origin, to }) =
@@ -4768,10 +4782,10 @@ fn swept(
                         profile,
                         joins,
                         &lead_frame,
-                        &path.alike(&[piece], res)?,
+                        &part_of(path, &[piece], |_| beside, res)?,
                         doc,
                     )
-                    .map_err(|e| renamed(e, index))?;
+                    .map_err(|e| e.renumbered(|_| beside, |corner| corner, |_| meets))?;
                     let span = crate::extrude::Span::new(Length::ZERO, Length::from_mm(c.height));
                     let cutters =
                         [crate::extrude::extrude(&outline_of(&c.cut)?, &c.frame, span, cx)?.body];
