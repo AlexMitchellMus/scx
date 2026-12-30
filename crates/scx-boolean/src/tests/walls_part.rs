@@ -5,8 +5,8 @@
 //! that side goes down, a foot's walls go up, a pocket's go down.
 
 use scx_brep::{
-    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId, ShellRecord,
-    UseGeom, VertexRecord,
+    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, RegionId,
+    ShellRecord, UseGeom, VertexRecord,
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::extent1d::Extent1d;
@@ -139,7 +139,7 @@ fn leaning(leans: [f64; 2]) -> (Brep, EdgeId) {
 fn stands(plate: &Brep, rim: EdgeId, other: &Brep, ed: EdgeId) -> bool {
     let ops = Operands { a: plate, b: other };
     let rim = plate.edge(rim).unwrap();
-    let up = |f: &scx_brep::FaceId| match plate.face(*f).unwrap().surface() {
+    let up = |f: &FaceId| match plate.face(*f).unwrap().surface() {
         Surface::Plane(p) => {
             p.frame().origin().z.abs() < 1e-9 && p.frame().z().as_vec().z.abs() > 0.5
         }
@@ -199,6 +199,67 @@ fn a_wall_that_leans_another_way_at_each_end_is_not() {
         let under = edge_at(&foot, Point3::new(0.5 * LONG, 0.0, 0.0));
         assert!(!stands(&tool, at, &foot, under), "{leans:?} below");
     }
+}
+
+/// The foot turned about the rim: its underside leaves the plate or goes into it by its width times
+/// the turn, where the edges agree all along. Turned back by a rounding it is still a touch.
+#[test]
+fn a_foot_turned_into_the_plate_is_not() {
+    let (plate, rim) = plate();
+    for (turn, touch) in [
+        (0.0_f64, true),
+        (-0.004, true),
+        (0.004, false),
+        (0.009, false),
+        (1e-7, false),
+        (1e-12, true),
+    ] {
+        let up = Vec3::new(0.0, -turn, 1.0);
+        let inward = Vec3::new(0.0, 1.0, turn) * (1.0 / (1.0 + turn * turn).sqrt());
+        let f = Frame::new(Point3::ORIGIN - inward * 5.0, up, Vec3::X).unwrap();
+        let foot = block(&f, [mm(LONG), mm(5.0), mm(2.0)], &Document::default());
+        let foot = foot.unwrap().body;
+        let at = edge_at(&foot, Point3::new(0.5 * LONG, 0.0, 0.0));
+        assert_eq!(stands(&plate, rim, &foot, at), touch, "{turn}");
+    }
+}
+
+/// A round hollow under the foot leaves the rim level, and bends down into the plate from there: at
+/// the edge its way is square to the plate's side, 2 further back it is 2 deep.
+#[test]
+fn a_hollow_that_leaves_the_rim_level_is_not() {
+    let (plate, rim) = plate();
+    let stock = boxed([0.0, -2.0, -2.0], [LONG, 2.0, 4.0]);
+    let f = Frame::new(Point3::new(-1.0, 0.0, -2.0), Vec3::X, Vec3::Y).unwrap();
+    let round = cylinder(&f, mm(2.0), mm(LONG + 2.0), &Document::default());
+    let (doc, settings) = (Document::default(), Settings::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let foot = boolean(&stock, &round.unwrap().body, BooleanOp::Subtract, &mut cx);
+    let foot = foot.unwrap().body;
+    let at = edge_at(&foot, Point3::new(0.5 * LONG, 0.0, 0.0));
+    assert!(!stands(&plate, rim, &foot, at));
+}
+
+/// Nothing is read before it is paid for, nor once a stop is asked, also where the answer is no.
+#[test]
+fn the_walls_are_paid_for_first() {
+    let (plate, rim) = plate();
+    let foot = boxed([0.0, -5.0, 0.0], [LONG, 5.0, 2.0]);
+    let at = edge_at(&foot, Point3::new(0.5 * LONG, 0.0, 0.0));
+    let ops = Operands {
+        a: &plate,
+        b: &foot,
+    };
+    let (rim, edge) = (plate.edge(rim).unwrap(), (Side::B, foot.edge(at).unwrap()));
+    let elsewhere = FaceId::from_raw(u32::MAX);
+    let (mut none, stop) = (Budget::new(0), Stop::new());
+    assert!(walls_part(ops, edge, rim, elsewhere, &mut none, &stop).is_err());
+    stop.set();
+    let mut all = Budget::unlimited();
+    let stopped = walls_part(ops, edge, rim, elsewhere, &mut all, &stop);
+    assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+    assert_eq!(all.used(), 0);
 }
 
 /// A sheet's rim has one face: there is no wall on the other side of it to be told.
