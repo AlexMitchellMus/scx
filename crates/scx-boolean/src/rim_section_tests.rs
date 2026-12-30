@@ -5,12 +5,14 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::Arc;
 
 use scx_curve::{Circle, Line};
 use scx_num::fmath::{asin, atan};
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Cone, Cylinder, Plane};
 
 use super::*;
@@ -142,6 +144,50 @@ fn a_long_turn_is_not_told() {
     assert!(!told((&rim, turn), [&wall, &bore]));
     let quarter = Extent1d::new(FRAC_PI_2 - 0.1, FRAC_PI_2 + 0.1).unwrap();
     assert!(!told((&rim, quarter), [&wall, &bore]));
+}
+
+/// The chord as a spline of `spans` straight spans: each span a box meets is paid for, and one of very many is
+/// declined before any is read.
+#[test]
+fn a_spline_rim_is_paid_for_by_the_span() {
+    let (_, over, [cap, wall]) = chord(0.9e-5, 0.1);
+    let rim = |spans: u32| {
+        let at = |i: u32| f64::from(i) / f64::from(spans);
+        let inner = (0..=spans).map(at);
+        let knots: Vec<f64> = [0.0].into_iter().chain(inner).chain([1.0]).collect();
+        let poles = (0..=spans).map(|i| [at(i), 0.0, 0.0]).collect();
+        let knots = KnotVector::new(1, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, poles, None).unwrap()))
+    };
+    let mut paid = Vec::new();
+    for spans in [16, 160] {
+        let mut budget = Budget::unlimited();
+        let got = asked(
+            (&rim(spans), over),
+            [&cap, &wall],
+            &mut budget,
+            &Stop::new(),
+        );
+        assert!(got.unwrap(), "{spans}");
+        paid.push(budget.used());
+        let short = asked(
+            (&rim(spans), over),
+            [&cap, &wall],
+            &mut Budget::new(u64::from(spans)),
+            &Stop::new(),
+        );
+        assert!(matches!(short, Err(BooleanError::Exhausted { .. })));
+    }
+    assert!(paid[1] >= paid[0] + 144, "{paid:?}");
+    let mut budget = Budget::unlimited();
+    let got = asked(
+        (&rim(100_000), over),
+        [&cap, &wall],
+        &mut budget,
+        &Stop::new(),
+    );
+    assert!(!got.unwrap());
+    assert_eq!(budget.used(), 0);
 }
 
 #[test]

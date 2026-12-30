@@ -93,7 +93,8 @@ use crate::coplanar_circles;
 use crate::enclosed;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
-    EdgeFoot, Operands, Side, accuracy_near, edge_foot, face_foot, recorded, surface_foot,
+    EdgeFoot, Operands, Side, accuracy_near, edge_foot, edge_foot_by_span, face_foot, recorded,
+    surface_foot,
 };
 use crate::imprint::{planes_shift, unbounded};
 use crate::one_sphere::{one_sphere, sphere_region};
@@ -1245,7 +1246,7 @@ fn stretch_between(
         .iter_mut()
         .zip([ends[0].at, ends[1].at, curve.point(t.mid())])
     {
-        match edge_foot(ed, side, p, reach, budget, stop)? {
+        match edge_foot_by_span(ed, side, p, reach, budget, stop)? {
             Some(f) if f.owed.is_none() => *slot = f.t,
             _ => return Ok(None),
         }
@@ -1286,7 +1287,7 @@ fn stretch_between(
 /// So the edge decides, which is known better, but only where the crossing itself is proved to go with it: both
 /// ends of the piece are merged points on it, the piece is proved within the reach and `off` of the stretch between them,
 /// and all of the two walls' crossing in the tube about that stretch which holds the piece is one curve within the reach of
-/// the edge ([`follows_rim`]). That the edge lies near the other wall would not do: at a shallow crossing the walls
+/// the edge ([`follows_rim`]), the edge's own distance from its face taken off ([`off_own_face`]). That the edge lies near the other wall would not do: at a shallow crossing the walls
 /// cross far from an edge both all but hold.
 ///
 /// Only where a sample of the piece does stand past the reach: a piece within it was kept for another reason
@@ -1316,9 +1317,10 @@ fn along_a_lying_edge(
             *h = HeldAt::of(q, o.side, budget, stop)?;
         }
         let mut asked = BTreeSet::new();
-        for ed in o.face.uses().map(Use::edge) {
+        for u in o.face.uses() {
             stop.check()?;
             budget.charge(1)?;
+            let ed = u.edge();
             let e = ed.id();
             if !held.iter().all(|h| h.on(ed))
                 || !asked.insert(e)
@@ -1330,7 +1332,7 @@ fn along_a_lying_edge(
             let mut past = false;
             for f in fractions() {
                 let p = curve.point(t.min() + f * t.length());
-                let foot = edge_foot(ed, o.side, p, reach + off, budget, stop)?;
+                let foot = edge_foot_by_span(ed, o.side, p, reach + off, budget, stop)?;
                 past = foot.is_some_and(|x| x.distance > reach);
                 if past {
                     break;
@@ -1363,7 +1365,9 @@ fn along_a_lying_edge(
                     continue;
                 }
             }
-            let slack = recorded(ed.accuracy()).map_or(0.0, |a| a.length().mm());
+            let Some(slack) = off_own_face(u) else {
+                continue;
+            };
             let walls = [o, other].map(|o| o.face.surface());
             if follows_rim((edge, over), walls, (reach, off, slack), budget, stop)? {
                 return Ok(Some((o.side, e)));
@@ -1371,6 +1375,26 @@ fn along_a_lying_edge(
         }
     }
     Ok(None)
+}
+
+/// How far the edge of the use `u` is proved to stand off the use's own face: the use's bound, not the edge's
+/// accuracy, which says nothing of it (review 1405T). 0 without a bound, by which the writer promises
+/// that the image lifts onto the edge to rounding ([`scx_brep::EdgeUse::bound`]). `None` for a bound that is
+/// not proved.
+fn off_own_face(u: Use<'_>) -> Option<f64> {
+    match u.bound() {
+        None => Some(0.0),
+        Some(r) => match r.basis {
+            Basis::Certified(c) => Some(r.acc.length().mm().max(c.bound.mm())),
+            Basis::Measured
+            | Basis::Unproven(_)
+            | Basis::Stated
+            | Basis::Sampled { .. }
+            | Basis::Deferred { .. }
+            | Basis::Decided { .. }
+            | Basis::Several(_) => None,
+        },
+    }
 }
 
 /// What a sub-span is, from its samples.
@@ -19407,6 +19431,10 @@ mod speck_tests {
         assert_eq!(moved.points(), &[[0.0, 1e-7, 0.0], [1.0, 0.0, 0.0]]);
     }
 }
+
+#[cfg(test)]
+#[path = "lying_edge_tests.rs"]
+mod lying_edge_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

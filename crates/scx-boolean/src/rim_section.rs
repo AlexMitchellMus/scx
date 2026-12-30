@@ -9,16 +9,23 @@
 //!
 //! The proof. `own` is the wall the rim bounds, `other` the one it crosses, `h` the signed distance to
 //! `other`: its gradient is a unit vector wherever it is defined, and `other` is `h = 0`. Take one direction
-//! `w` for the whole stretch and the lines of `own` that run along `w` laid into `own`. Over the tube
+//! `w` for the whole stretch, read at its middle, and the lines of `own` that run along `w` laid into `own`. In each
+//! box of the tube about the stretch, with that one `w`, two lower bounds are asked for:
 //!
-//! - `h` grows along each such line by at least `s > 0` a unit of length, so each meets `other` once at
-//!   most: there is no second branch in the tube;
-//! - the rim crosses the lines at more than 30 degrees, always the same way, so each meets it once at most.
+//! - of the rate `s` at which `h` grows along such a line. So a **connected** part of a line in the tube
+//!   meets `other` once at most;
+//! - of the rim's part across the lines, always the same way. So the lines through the stretch are one family,
+//!   which goes with the rim from end to end.
 //!
-//! A point of the rim stands at most `d` off `other`, so on its line the crossing is within `d / s`. These
-//! places make one curve, which goes with the rim from end to end. That is the crossing, all of it that is in
-//! the tube, and it stands within `d / s` of the rim. The tube is wide enough to hold every step made here,
-//! from a point of the traced piece too.
+//! A point of the rim stands at most `d` off `other`, so along its line, inside the tube, the crossing is
+//! within `d / s`. These places are one curve over the stretch, within `d / s` of the rim. Now the traced
+//! piece: from a point of it, its line reaches the crossing within a few `off`, and the rim within a few reaches, all in the
+//! tube. Where it meets the rim inside the stretch the two walks are on one connected part of one line, so the crossing found is
+//! the family's: the piece goes with it. Only beside an end can the line pass the stretch by. The piece is then a
+//! few reaches from that end, a merged point that the piece and the rim both end at.
+//!
+//! This is said over the stretch. The boxes are padded, and past the ends the crossing goes on in them: of that,
+//! and of any other crossing no line through the stretch meets, nothing is said.
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -36,20 +43,26 @@ use crate::faceface::stays_within;
 /// between two walls loses to that falls with its square.
 const BOXES: u32 = 16;
 
+/// The most spans of a spline rim that are read. A box reads every span it meets in one go, with no
+/// stop asked between them.
+const SPANS: usize = 256;
+
 /// What the frames' rows and the lengths of unit vectors are off by to rounding, many times over.
 const ROUNDING: f64 = 1.0e-13;
 
-/// Whether every place of the crossing of `own` and `other` beside `rim` over `over` is proved within
-/// `reach` of the rim, and the crossing proved one curve in the tube that holds a piece traced within `reach + off`
-/// of the rim and `off` of both walls. `slack`: how far the rim may stand off `own`. `false` where that is not proved;
-/// it never says the crossing leaves the rim.
+/// Whether the crossing of `own` and `other` that goes with `rim` over `over` is proved within `reach` of it all along,
+/// and proved to be the one a piece follows that is traced between the stretch's ends, within `reach + off`
+/// of the rim and `off` of both walls. `slack`: a proved bound of how far the rim stands off `own`. `false` where that
+/// is not proved; it never says the crossing leaves the rim.
 ///
-/// Proved for a plane, a cylinder, a cone and a sphere against each other: their distance has a closed form.
+/// For a plane, a cylinder, a cone and a sphere against each other: their distance has a closed form. It
+/// requires an enclosed lower bound of a half for the rate and for the rim's part across: walls that stand at 30 degrees
+/// exactly are declined, and a little over it too where the boxes are wide. A rim of more than [`SPANS`] spans is declined.
 ///
 /// # Errors
 ///
 /// The budget's, a stop, and a fault of the gap search.
-// perf: a unit a box, and one curve-surface reading where the angle is proved.
+// perf: a unit a box and a span read in it, and one curve-surface reading where the angle is proved.
 pub(crate) fn follows_rim(
     (rim, over): (&Curve, Extent1d),
     [own, other]: [&Surface; 2],
@@ -65,6 +78,9 @@ pub(crate) fn follows_rim(
     ) else {
         return Ok(false);
     };
+    if rim.spans_over(over.min(), over.max()) > SPANS {
+        return Ok(false);
+    }
     // Along a line: from the piece to `own` (`off`), to the crossing (`2 off / s`) and to the rim
     // (`2 (reach + off)`); from the rim to the crossing, `reach`. `s` is at least a half.
     let tube = 4.0 * reach + 16.0 * off + 4.0 * slack;
@@ -107,6 +123,7 @@ pub(crate) fn follows_rim(
         if hi <= lo {
             return Ok(false);
         }
+        budget.charge(u64::try_from(rim.spans_over(lo, hi)).unwrap_or(u64::MAX))?;
         let b = about(lo, hi);
         let (Some(n), Some(m)) = (own.normal(b), leans.normal(b)) else {
             return Ok(false);
@@ -179,6 +196,10 @@ impl Wall {
 
     /// The gradient of the signed distance over the box `x`: a unit vector, and the wall's normal on it.
     /// `None` where the box holds a point of the axis or the centre, where there is none.
+    ///
+    /// For a cone it is that of the distance to the ruling's whole line in the half plane through the axis, on the
+    /// cone's own nappe, where the radius is not negative. Where the foot lies past the apex, that is a
+    /// lower bound of the distance to the nappe, and this is not the gradient of the distance to the apex.
     fn normal(&self, x: Vec3<Ivl>) -> Option<Vec3<Ivl>> {
         match *self {
             Self::Plane(n) => Some(fixed(n)),
