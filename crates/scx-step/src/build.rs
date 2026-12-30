@@ -18,7 +18,7 @@ use scx_brep::{
     Brep, Document, EdgeId, Entity, FaceId, FaceSide, FinishCause, ShellId, StructureCause,
     VertexId,
 };
-use scx_check::{Finding, Scope, Undecided};
+use scx_check::{Finding, Findings, Scope, Undecided};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
@@ -748,8 +748,7 @@ fn open_closed_shells(body: &ImportedBody, built: &Brep, parts: &mut Assembled) 
 
 /// The refusal of a body whose check, its findings and open questions `found`, is not clean, by one
 /// of `kept`, the edges kept past the body's size ([`Assembled::kept_on_one`],
-/// [`Assembled::kept_wide`]); `None` where it is
-/// clean or none was kept. It is the edge the check is at, else the first, with its own gap, and
+/// [`Assembled::kept_wide`]); `None` where it is clean or none was kept. It is the edge the check is at, else the first, with its own gap, and
 /// what the check says beside it ([`Blocked`]). `named` gives an entity's key in the file and how
 /// far off it lies: it is asked in one pass over the findings with at most one extra finding (the
 /// first is read again where none is a contact beside a kept edge), and not at all for `None`.
@@ -820,6 +819,49 @@ fn blocked(
     Some(past)
 }
 
+/// [`blocked`] of the built `body` of `parts`, whose check found `findings`.
+fn blocked_in(
+    kept: Vec<BuildError>,
+    parts: &Assembled,
+    body: &Brep,
+    findings: &Findings,
+) -> Option<BuildError> {
+    // The file's key of each entity, made once, for a refusal alone.
+    let keys = LazyCell::new(|| {
+        let faces = parts.faces.iter().map(|&(k, id)| (Entity::Face(id), k));
+        let edges = parts.edges.iter().map(|&(k, id)| (Entity::Edge(id), k));
+        let vertices = parts
+            .vertices
+            .iter()
+            .map(|&(k, id)| (Entity::Vertex(id), k));
+        let mut keys: BTreeMap<Entity, u64> = BTreeMap::new();
+        for (e, k) in faces.chain(edges).chain(vertices) {
+            keys.entry(e).or_insert(k);
+        }
+        keys
+    });
+    blocked(kept, (&findings.list, &findings.undecided), |e| {
+        let acc = match e {
+            Entity::Edge(id) => body.edge(id)?.accuracy(),
+            Entity::Vertex(id) => body.vertex(id)?.accuracy(),
+            _ => None,
+        };
+        let entity = *keys.get(&e)?;
+        Some((entity, acc.map_or(0.0, |r| r.acc.length().mm())))
+    })
+}
+
+impl Assembled {
+    /// The refusal of the built `body` for an edge kept with a wide gap ([`Self::kept_wide`]), where
+    /// its check at import, `findings`, is not clean: found a fault or left a question open. `None`
+    /// where it is clean or no such edge was kept. A caller that checks the body itself asks this
+    /// before it gives the body out; [`import`](crate::import) does.
+    #[must_use]
+    pub fn wide_refusal(&self, body: &Brep, findings: &Findings) -> Option<BuildError> {
+        blocked_in(self.kept_wide.clone(), self, body, findings)
+    }
+}
+
 /// The built body of `parts`, after the import check, run on what is left of `work`.
 fn finished(
     body: &ImportedBody,
@@ -862,32 +904,7 @@ fn finished(
     // kept with a gap up to a fiftieth of the body's size (#3236).
     let mut kept = core::mem::take(&mut parts.kept_on_one);
     kept.append(&mut parts.kept_wide);
-    let refused = {
-        // The file's key of each entity, made once, for a refusal alone.
-        let keys = LazyCell::new(|| {
-            let faces = parts.faces.iter().map(|&(k, id)| (Entity::Face(id), k));
-            let edges = parts.edges.iter().map(|&(k, id)| (Entity::Edge(id), k));
-            let vertices = parts
-                .vertices
-                .iter()
-                .map(|&(k, id)| (Entity::Vertex(id), k));
-            let mut keys: BTreeMap<Entity, u64> = BTreeMap::new();
-            for (e, k) in faces.chain(edges).chain(vertices) {
-                keys.entry(e).or_insert(k);
-            }
-            keys
-        });
-        blocked(kept, (&findings.list, &findings.undecided), |e| {
-            let acc = match e {
-                Entity::Edge(id) => body_out.edge(id)?.accuracy(),
-                Entity::Vertex(id) => body_out.vertex(id)?.accuracy(),
-                _ => None,
-            };
-            let entity = *keys.get(&e)?;
-            Some((entity, acc.map_or(0.0, |r| r.acc.length().mm())))
-        })
-    };
-    if let Some(refused) = refused {
+    if let Some(refused) = blocked_in(kept, &parts, &body_out, &findings) {
         return Err(refused);
     }
     parts.raised.sort_by_key(|r| r.entity);

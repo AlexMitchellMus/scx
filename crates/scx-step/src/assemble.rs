@@ -1737,7 +1737,7 @@ impl<'a> Assembler<'a> {
                         [gap, size],
                         &mut shortest,
                         (&mut *budget, stop),
-                    )
+                    )?
                 {
                     self.kept_wide.push(past);
                     self.notes.push(Note::WideGap {

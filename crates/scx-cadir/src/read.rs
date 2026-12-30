@@ -798,6 +798,22 @@ impl<'m> Reader<'m> {
         // A region the finishing step refuses comes in, under Gaps::Closing, as an open
         // surface of the faces that build, those it cannot left out and named (the pin's
         // `without_named_faces`, row PF5012).
+        // One with an edge kept far off its faces comes in only if its check is clean, as in a STEP
+        // import (#3236): that check, kept for the body it was of.
+        let mut checked = None;
+        let made = match made {
+            Ok((body, parts, stitch)) if !parts.kept_wide.is_empty() => {
+                let findings = scx_check::check(&body, cx, Scope::Import)
+                    .map_err(|e| Cause::Build(BuildError::Check(e)))?;
+                if let Some(why) = parts.wide_refusal(&body, &findings) {
+                    Err(why)
+                } else {
+                    checked = Some(findings);
+                    Ok((body, parts, stitch))
+                }
+            }
+            made => made,
+        };
         let (body, mut parts, stitch) = match made {
             Ok(made) => made,
             Err(why) if gaps == Gaps::Closing && !cx.stop.is_set() => {
@@ -816,8 +832,11 @@ impl<'m> Reader<'m> {
             }
             Err(why) => return Err(Cause::Build(why)),
         };
-        let findings = scx_check::check(&body, cx, Scope::Import)
-            .map_err(|e| Cause::Build(BuildError::Check(e)))?;
+        let findings = match checked {
+            Some(findings) => findings,
+            None => scx_check::check(&body, cx, Scope::Import)
+                .map_err(|e| Cause::Build(BuildError::Check(e)))?,
+        };
         parts.raised.sort_by_key(|r| r.entity);
         Ok(Loaded {
             kind,

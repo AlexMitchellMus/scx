@@ -114,8 +114,9 @@ pub enum GeomCause {
     Unbounded,
 }
 
-/// Why a body whose edge is farther off its faces' one surface than the body's size allows is not
-/// built all the same ([`BuildError::GapPastBody`], PF9173). Entities are the file's.
+/// Why a body whose edge is farther off its faces than a thousandth of the body's size is not built
+/// all the same, the faces being on one surface (PF9173) or coming together there
+/// ([`BuildError::GapPastBody`], #3236). Entities are the file's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Blocked {
