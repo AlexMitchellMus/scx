@@ -435,6 +435,16 @@ pub(crate) fn point_apart(p: IP, s: &Shape, zone: &Zone) -> Verdict {
     }
 }
 
+/// As [`point_apart`], but a straight side can stand exactly one resolution
+/// from the other side. Only an undecided interval needs the exact comparison.
+pub(crate) fn point_clear(p: Point2, s: &Shape, res: f64) -> bool {
+    match (point_apart(IP::exact(p), s, &Zone::sharp(res)), s) {
+        (Verdict::Yes, _) => true,
+        (Verdict::Undecided, Shape::Line(l)) => crate::cert::clear_of_line(p, l.a, l.b, res),
+        _ => false,
+    }
+}
+
 /// `|sqrt(rho2) - r| > res` for every radius `r` in the band.
 fn radial_far(rho2: Iv, r: Iv, res: Iv) -> Verdict {
     let outside = greater(rho2, (r + res).sq());

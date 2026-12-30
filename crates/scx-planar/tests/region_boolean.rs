@@ -1108,13 +1108,54 @@ fn a_closed_loops_area_does_not_depend_on_where_it_lies() {
     }
 }
 
+/// #2753. Two rectangles of height 2 overlap from x = 0 to x = w.
+/// The two ends of the strip must survive both construction and the Boolean.
+#[test]
+fn a_strip_at_the_length_limit_keeps_both_ends() {
+    let r = Resolution::DEFAULT;
+    let limit = 0.00001_f64;
+    let rectangle =
+        |a, b| Region::new(poly(&[p(a, 0.), p(b, 0.), p(b, 2.), p(a, 2.)]), vec![], r).unwrap();
+    let right = rectangle(0., 2.);
+    let cover = rectangle(-2., 0.);
+    let run = |a: &Region, b: &Region, op| {
+        boolean(&[a], &[b], op, r, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    for w in [limit.next_down(), limit, limit.next_up()] {
+        let left = rectangle(-2., w);
+        for out in [
+            run(&left, &right, RegionOp::Intersect),
+            run(&right, &left, RegionOp::Intersect),
+            run(&left, &cover, RegionOp::Subtract),
+        ] {
+            if w < limit {
+                assert!(out.is_empty());
+                continue;
+            }
+            assert_eq!(out.len(), 1);
+            let strip = &out[0].region;
+            assert_eq!(strip.area(), 2. * w);
+            assert_eq!(strip.outer().segments().len(), 4);
+            assert_eq!(shortest(strip.outer().segments()), w);
+            let joined = run(strip, &cover, RegionOp::Union);
+            assert_eq!(joined.len(), 1);
+            assert_eq!(joined[0].region.area(), 4. + 2. * w);
+        }
+    }
+    // The public point test still includes the limit in its boundary band.
+    assert_eq!(
+        cover.classify(p(limit, 1.)).unwrap(),
+        scx_planar::Place::Boundary
+    );
+}
+
 /// The pin's `a_strip_no_wider_than_the_tolerance_reads_back_whole` (SolidCraft #24489): a
 /// 10 x 1 block with a strip `w` wide standing on one end up to y = 30, united and intersected
-/// with itself from each of its starts. `Region::new` refuses a strip no wider than the
-/// resolution (its end is a segment no longer than it); the reader of a sheet,
+/// with itself from each of its starts. `Region::new` refuses a strip narrower than the
+/// resolution (its end is a segment shorter than it); the reader of a sheet,
 /// `Region::new_collapsing`, merges that end away, so a strip of every width reads back: whole
-/// at `10 + 29 w` where it is wider than the resolution and, where it is not, as the block alone:
-/// the strip, no wider than the resolution, is a sliver within the resolution of its own side
+/// at `10 + 29 w` where it is at least the resolution wide and, where it is not, as the block alone:
+/// the strip, narrower than the resolution, is a sliver within the resolution of its own side
 /// that the reader drops (`without_short`), which moves the area by `29 w` at most and no
 /// boundary point by more than the resolution.
 #[test]
@@ -1132,6 +1173,7 @@ fn a_strip_of_any_width_reads_back() {
                 p(0.0, 30.0),
             ];
             let narrow = Region::new(poly(&corners), vec![], r).is_err();
+            assert_eq!(narrow, w < tol, "strip {w}, resolution {tol}");
             collapsed += usize::from(narrow);
             let a = Region::new_collapsing(poly(&corners), vec![], r).unwrap();
             for s in 0..corners.len() {

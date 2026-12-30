@@ -11,6 +11,7 @@ use core::ops::{Add, Mul, Neg, Sub};
 
 use scx_num::certified::Verdict;
 use scx_num::eft::{two_prod, two_sum};
+use scx_num::expansion::Expansion;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 
@@ -210,6 +211,53 @@ impl IP {
     pub(crate) fn norm2(self) -> Iv {
         self.x.sq() + self.y.sq()
     }
+}
+
+/// Whether the straight side from `a` to `b` is strictly shorter than `r`.
+/// The coordinate test dismisses distant vertices before any interval arithmetic.
+pub(crate) fn shorter(a: Point2, b: Point2, r: f64) -> bool {
+    if (a.x - b.x).abs() > r || (a.y - b.y).abs() > r {
+        return false;
+    }
+    if a == b {
+        return r > 0.0;
+    }
+    let len2 = IP::exact(b).sub(IP::exact(a)).norm2();
+    match greater(len2, Iv::exact(r).sq()) {
+        Verdict::Yes => false,
+        Verdict::No => true,
+        // The loose profile reader can ask before checking its inputs.
+        Verdict::Undecided if !len2.0.is_finite() || !r.is_finite() => a.distance(b) < r,
+        Verdict::Undecided => !at_least(a, b, r),
+    }
+}
+
+/// Whether the distance from `a` to `b` is at least `r`, when the intervals overlap.
+/// Compare the squares on the input coordinates, before even rounding the differences.
+fn at_least(a: Point2, b: Point2, r: f64) -> bool {
+    let x = Expansion::difference(b.x, a.x);
+    let y = Expansion::difference(b.y, a.y);
+    let r = Expansion::of(r);
+    x.mul(&x).add(&y.mul(&y)).sub(&r.mul(&r)).sign() >= 0
+}
+
+/// Whether `p` is at least `r` from the straight segment `ab`. At an interior
+/// foot compare the squared cross product with `r² |b - a|²`, without division.
+pub(crate) fn clear_of_line(p: Point2, a: Point2, b: Point2, r: f64) -> bool {
+    if dot_sign(a, b, p) <= 0 {
+        return at_least(p, a, r);
+    }
+    if dot_sign(b, a, p) <= 0 {
+        return at_least(p, b, r);
+    }
+    let dx = Expansion::difference(b.x, a.x);
+    let dy = Expansion::difference(b.y, a.y);
+    let x = Expansion::difference(p.x, a.x);
+    let y = Expansion::difference(p.y, a.y);
+    let cross = dx.mul(&y).sub(&dy.mul(&x));
+    let len2 = dx.mul(&dx).add(&dy.mul(&dy));
+    let r = Expansion::of(r);
+    cross.mul(&cross).sub(&len2.mul(&r.mul(&r))).sign() >= 0
 }
 
 /// The sign of `(b - a) x (c - a)`, exactly: positive when `c` is left of the line from `a`

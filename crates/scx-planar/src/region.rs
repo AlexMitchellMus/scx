@@ -13,8 +13,8 @@ use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
-use crate::cert::{IP, Iv, greater};
-use crate::contact::{Contact, Shape, Zone, contact, joint_reach, point_apart};
+use crate::cert::{IP, Iv, greater, shorter};
+use crate::contact::{Contact, Shape, Zone, contact, joint_reach, point_apart, point_clear};
 use crate::error::{Degenerate, LoopId, PlanarError, SegmentRef};
 use crate::segment::{Moved, Segment};
 use crate::sources::SourceMap;
@@ -216,7 +216,7 @@ pub struct InnerLine {
 }
 
 /// A planar region: one outer loop, counter-clockwise, and holes inside it, clockwise;
-/// no two segments cross or come within the resolution away from a shared joint, and no
+/// no two segments cross or come closer than the resolution away from a shared joint, and no
 /// hole lies in another. A region built by [`Region::with_pinches`] may have loops that
 /// meet at single points, its [`pinches`](Region::pinches); one built by [`Region::new`]
 /// has none.
@@ -463,7 +463,8 @@ impl Region {
     ///    form is split ([`Segment::moved_to`]; [`Loop::sources`] says which segment given each
     ///    piece came from, and errors name that segment). A cubic or ellipse arc proved a line or a circular arc within
     ///    `res` is then that line or arc ([`Segment::exact_form`]), its ends kept;
-    /// 3. no segment is degenerate ([`PlanarError::Degenerate`]);
+    /// 3. no segment is degenerate ([`PlanarError::Degenerate`]). A line exactly as long
+    ///    as the resolution is kept;
     /// 4. no two segments cross ([`PlanarError::Crossing`]) or touch
     ///    ([`PlanarError::Touching`]), within or between loops: a crossing anywhere is
     ///    reported before a touch, each as the least pair by loop and index. A loop of two
@@ -1263,7 +1264,8 @@ impl Region {
             }
             let mut pace = Pace::default();
             let mut poll = || pace.step(&mut |_| pay(0));
-            if self.classify_polled(line.point_at(0.5), res + off, &mut poll)? != Ok(Place::Inside)
+            if self.classify_polled(line.point_at(0.5), res + off, false, &mut poll)?
+                != Ok(Place::Inside)
             {
                 return Ok(false);
             }
@@ -1274,7 +1276,18 @@ impl Region {
     /// [`Region::classify`] with the boundary band `r` in place of the region's resolution:
     /// [`Place::Boundary`] unless `p` is proved more than `r` from every segment.
     pub(crate) fn classify_within(&self, p: Point2, r: f64) -> Result<Place, PlanarError> {
-        let Ok(place) = self.classify_polled(p, r, &mut || Ok::<(), Infallible>(()));
+        self.classify_band(p, r, false)
+    }
+
+    /// The Boolean must distinguish the two straight sides of a strip exactly
+    /// one resolution wide. Ordinary point queries keep their closed band.
+    pub(crate) fn classify_band(
+        &self,
+        p: Point2,
+        r: f64,
+        keep_limit: bool,
+    ) -> Result<Place, PlanarError> {
+        let Ok(place) = self.classify_polled(p, r, keep_limit, &mut || Ok::<(), Infallible>(()));
         place
     }
 
@@ -1287,6 +1300,7 @@ impl Region {
         &self,
         p: Point2,
         r: f64,
+        keep_limit: bool,
         poll: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<Result<Place, PlanarError>, E> {
         if !(p.x.is_finite() && p.y.is_finite()) {
@@ -1317,7 +1331,13 @@ impl Region {
                 if line_box_far(s, p, r) {
                     continue;
                 }
-                if point_apart(ip, &Shape::new(s), &Zone::sharp(r)) != Verdict::Yes {
+                let shape = Shape::new(s);
+                let clear = if keep_limit {
+                    point_clear(p, &shape, r)
+                } else {
+                    point_apart(ip, &shape, &Zone::sharp(r)) == Verdict::Yes
+                };
+                if !clear {
                     return Ok(Ok(Place::Boundary));
                 }
             }
@@ -1564,8 +1584,13 @@ fn degenerate(s: &Segment, zone: &Zone) -> Option<Degenerate> {
         return Some(why);
     }
     let (p, q) = (s.start(), s.end());
-    let len2 = IP::exact(q).sub(IP::exact(p)).norm2();
-    (greater(len2, least(p, q).sq()) != Verdict::Yes).then_some(Degenerate::Short)
+    let short = if matches!(s, Segment::Line { .. }) {
+        shorter(p, q, least(p, q).0.lo)
+    } else {
+        let len2 = IP::exact(q).sub(IP::exact(p)).norm2();
+        greater(len2, least(p, q).sq()) != Verdict::Yes
+    };
+    short.then_some(Degenerate::Short)
 }
 
 /// The pairs `i < j` of segments whose boxes (grown by the resolution's reach) overlap,

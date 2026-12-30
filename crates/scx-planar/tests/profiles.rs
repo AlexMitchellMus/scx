@@ -190,6 +190,60 @@ fn contacts_between_loops() {
 }
 
 #[test]
+fn a_straight_side_at_the_resolution_stays() {
+    // #2753. A trapezoid of height 2 with parallel sides 2 and w has area 2 + w.
+    // Test both directions and every start, including the short closing side.
+    for r in [Resolution::DEFAULT, res(0.125)] {
+        let limit = r.zone().mm();
+        let outline = |w| polygon(&[p(0., 0.), p(w, 0.), p(1., 2.), p(-1., 2.)]);
+        for w in [limit, limit.next_up()] {
+            let sides = outline(w);
+            for mut given in [sides.clone(), reversed(&sides)] {
+                for _ in 0..given.len() {
+                    let region = Region::new(given.clone(), vec![], r)
+                        .unwrap_or_else(|e| unreachable!("w={w}: {e}"));
+                    assert!(close(region.area(), 2. + w));
+                    assert_eq!(region.outer().segments().len(), 4);
+                    assert!(
+                        region
+                            .outer()
+                            .segments()
+                            .contains(&Segment::line(p(0., 0.), p(w, 0.)))
+                    );
+                    given.rotate_left(1);
+                }
+            }
+        }
+        assert!(matches!(
+            Region::new(outline(limit.next_down()), vec![], r),
+            Err(PlanarError::Degenerate { at, why: Degenerate::Short })
+                if at.in_loop == LoopId::Outer && at.segment == 0
+        ));
+    }
+}
+
+#[test]
+fn the_length_limit_uses_the_given_endpoints() {
+    // At a non-default resolution, a 3-4-5 side and its perpendicular.
+    let r = res(5.);
+    let outline = |x| polygon(&[p(x, 0.), p(3., 4.), p(-5., 10.), p(-8., 6.)]);
+    let rect = Region::new(outline(0.), vec![], r).unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(close(rect.area(), 50.));
+    // The difference 3 - 2^-54 rounds to 3, but the side is strictly shorter.
+    assert!(matches!(
+        Region::new(outline(f64::EPSILON / 4.), vec![], r),
+        Err(PlanarError::Degenerate { at, why: Degenerate::Short }) if at.segment == 0
+    ));
+    // Even with a valid first side, its start can be too close to the
+    // interior of the next side. The perpendicular foot is before its end.
+    let fold = polygon(&[p(0., 0.), p(5., 0.), p(4., 10.), p(-10., 10.)]);
+    assert!(matches!(
+        Region::new(fold, vec![], r),
+        Err(PlanarError::Touching { .. })
+    ));
+}
+
+#[test]
 fn a_vertex_at_the_resolution_from_an_edge() {
     // A notch whose bottom vertex comes `d` from the bottom edge.
     let notch = |d: f64| {
