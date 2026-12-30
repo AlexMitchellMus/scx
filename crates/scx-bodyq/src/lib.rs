@@ -123,6 +123,10 @@
 //! face (its surface's interval range met with its box), for proofs that a face, a lump or a
 //! body lies on one side of a plane.
 //!
+//! **Greatest angle about an axis** (PF12526). [`greatest_angle`] says how far round an axis a body
+//! reaches, counted from a half plane by the right-hand rule: a proved bound on the exact edges and
+//! faces, for a feature that is turned until it meets the body.
+//!
 //! **Either side of a plane.** [`meet_at_rims_on_a_plane`] proves that two curved faces lie on
 //! either side of a plane both have a rim on, or of a surface near a plane through the rim they share,
 //! so that they meet nowhere but beside those rims, and
@@ -161,6 +165,7 @@ mod face_surface;
 mod flush;
 mod form;
 mod geom;
+mod greatest_angle;
 mod hidden_join;
 mod iso_line;
 mod joint;
@@ -283,6 +288,7 @@ pub use face_pair::{
 };
 pub use face_surface::{Closest, FaceSurface, face_surface};
 pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact};
+pub use greatest_angle::{AngleReached, TurnFrom, greatest_angle};
 pub use hidden_join::{Shown, hidden_join};
 pub use iso_line::{IsoGridLine, IsoPiece, MAX_ISO_COUNT, iso_grid, iso_pieces, iso_through};
 pub use joint::{

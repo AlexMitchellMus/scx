@@ -5,7 +5,7 @@
 
 **Purpose:** Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2).
 
-**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 604 (604 with a doc comment)
+**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 608 (608 with a doc comment)
 
 ### Entry-point functions
 
@@ -130,6 +130,7 @@
 | `scx_bodyq::flush_edges` | `fn flush_edges(a: &[SideEdge], b: &[SideEdge], reach: Length, tol: Length) -> Result<Vec<FlushEdges>, BodyqError>` | [edge_contacts.rs](../../crates/scx-bodyq/src/edge_contacts.rs) | Edges of two bodies (each from `side_edges`) side by side within `reach` over the stretch they share, a face beside each facing the other within `reach`, and the other faces beside them flush: the other edge in their plane within `tol`. |
 | `scx_bodyq::frame_moved` | `fn frame_moved(before: &Affine, after: &Affine) -> FrameMoved` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | How far the frame `before` places moved to `after`'s: its origin's shift and the angle between the two Z axes, `atan2(\|a x b\|, a . |
 | `scx_bodyq::from_frame` | `fn from_frame(frame: &Frame, uv: Point2) -> Result<Point3, BodyqError>` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | The point at coordinates `uv` of `frame`. |
+| `scx_bodyq::greatest_angle` | `fn greatest_angle(body: &Brep, turn: &TurnFrom, budget: &mut Budget, stop: &Stop) -> Result<AngleReached, BodyqError>` | [greatest_angle.rs](../../crates/scx-bodyq/src/greatest_angle.rs) | The greatest angle about an axis that `body` reaches, counted from `turn.towards` by the right-hand rule: a solid or a sheet, its faces as they are trimmed. |
 | `scx_bodyq::grow_block` | `fn grow_block(seat: &SeatFrame, radius: f64, body: &Extent, by: f64, before: f64, after: f64) -> Result<GrowBlock, BodyqError>` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | The block that takes the stretch of a body a round face of radius `radius` runs along out of it, for the face to be grown by `by` there on its own: a round slab wider than the body (whose extent in the seat's frame is `body`) and than the grown face, from `before` past the free end to `after` past the far end. |
 | `scx_bodyq::height_along` | `fn height_along(p: Point3, o: Point3, axis: Vec3) -> f64` | [cylinder_wall.rs](../../crates/scx-bodyq/src/cylinder_wall.rs) | The height of `p` above the point `o` along the unit direction `axis`. |
 | `scx_bodyq::hidden_join` | `fn hidden_join(body: &Brep, edge: EdgeId, angle: f64, splits: &[EdgeId], budget: &mut Budget, stop: &Stop) -> Result<Shown, BodyqError>` | [hidden_join.rs](../../crates/scx-bodyq/src/hidden_join.rs) | Whether a blend's edge pick passes over `edge` of `body` (the module docs), at the smooth angle `angle` (radians; SolidCraft's half a degree), keeping the authored splits `splits`. |
@@ -273,6 +274,8 @@
 |---|---|---|---|
 | `scx_bodyq::Across` | `enum Across` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | What lies between a thin place's two faces, read at the witness's midpoint. |
 | `scx_bodyq::Along` | `struct Along<'a>` | [side.rs](../../crates/scx-bodyq/src/side.rs) | Where two faces of two bodies meet along a curve: a piece of their intersection, as stage 4 of the Boolean keeps it (`scx-boolean`'s `Section`). |
+| `scx_bodyq::AngleReached` | `struct AngleReached` | [greatest_angle.rs](../../crates/scx-bodyq/src/greatest_angle.rs) | How far round an axis a body reaches, in radians from 0 to a whole turn (`greatest_angle`). |
+| `AngleReached::is_whole_turn` | `fn is_whole_turn(&self) -> bool` | [greatest_angle.rs](../../crates/scx-bodyq/src/greatest_angle.rs) | Whether the body reaches the whole turn, as far as is known. |
 | `scx_bodyq::Apart` | `enum Apart` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | Why two faces are not a wall. |
 | `scx_bodyq::AtEdge` | `struct AtEdge<'a>` | [runs_on.rs](../../crates/scx-bodyq/src/runs_on.rs) | One use of an edge by a face, as `partners` reads it. |
 | `scx_bodyq::AxisSpan` | `struct AxisSpan` | [measure.rs](../../crates/scx-bodyq/src/measure.rs) | A stretch of an axis: a point of it, its direction (any length), and the span along it from the point, in either order, in units of that direction made unit (mm). |
@@ -547,6 +550,7 @@
 | `scx_bodyq::TrimmedSplineDistance` | `struct TrimmedSplineDistance` | [distance.rs](../../crates/scx-bodyq/src/stationary/distance.rs) | An enclosure of a capped distance on one trimmed spline. |
 | `scx_bodyq::TubeRegularity` | `enum TubeRegularity` | [tube.rs](../../crates/scx-bodyq/src/tube.rs) | The answer of `tube_regularity`. |
 | `scx_bodyq::Turn` | `enum Turn` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | How far two edges turn at a shared vertex. |
+| `scx_bodyq::TurnFrom` | `struct TurnFrom` | [greatest_angle.rs](../../crates/scx-bodyq/src/greatest_angle.rs) | The axis of a turn and where the turn starts (`greatest_angle`). |
 | `scx_bodyq::Twin` | `struct Twin` | [twin.rs](../../crates/scx-bodyq/src/twin.rs) | A body's NURBS twin, and what it rewrote. |
 | `scx_bodyq::Undecided` | `struct Undecided` | [face_chain.rs](../../crates/scx-bodyq/src/face_chain.rs) | An edge of the chain's faces that the walk could neither cross nor rule out. |
 | `scx_bodyq::Under` | `enum Under` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | How a thin place's gap stands against `below`. |
@@ -651,6 +655,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 |---|---|---|---|
 | `scx_bodyq::Across` | `Across` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Along` | `Along` | [side.rs](../../crates/scx-bodyq/src/side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::AngleReached` | `AngleReached` | [greatest_angle.rs](../../crates/scx-bodyq/src/greatest_angle.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Apart` | `Apart` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::AtEdge` | `AtEdge` | [runs_on.rs](../../crates/scx-bodyq/src/runs_on.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::AxisSpan` | `AxisSpan` | [measure.rs](../../crates/scx-bodyq/src/measure.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
@@ -891,6 +896,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::TrimmedSplineDistance` | `TrimmedSplineDistance` | [distance.rs](../../crates/scx-bodyq/src/stationary/distance.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::TubeRegularity` | `TubeRegularity` | [tube.rs](../../crates/scx-bodyq/src/tube.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Turn` | `Turn` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::TurnFrom` | `TurnFrom` | [greatest_angle.rs](../../crates/scx-bodyq/src/greatest_angle.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Twin` | `Twin` | [twin.rs](../../crates/scx-bodyq/src/twin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::TwinError` | `TwinError` | [twin.rs](../../crates/scx-bodyq/src/twin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::Undecided` | `Undecided` | [face_chain.rs](../../crates/scx-bodyq/src/face_chain.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
@@ -1034,6 +1040,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::flush_edges` | `flush_edges` | [edge_contacts.rs](../../crates/scx-bodyq/src/edge_contacts.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::frame_moved` | `frame_moved` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::from_frame` | `from_frame` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::greatest_angle` | `greatest_angle` | [greatest_angle.rs](../../crates/scx-bodyq/src/greatest_angle.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::grow_block` | `grow_block` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::height_along` | `height_along` | [cylinder_wall.rs](../../crates/scx-bodyq/src/cylinder_wall.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::hidden_join` | `hidden_join` | [hidden_join.rs](../../crates/scx-bodyq/src/hidden_join.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
