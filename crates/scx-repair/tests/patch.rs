@@ -36,7 +36,7 @@
 use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, Draft, EdgeId, FaceId, RegionId, ShellRecord, VertexId};
+use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, RegionId, ShellRecord, VertexId};
 use scx_check::Scope;
 use scx_make::{G1_ANGLE, Tangency};
 use scx_mass::RelAccuracy;
@@ -675,6 +675,17 @@ fn a_flat_rim_only_replaces_a_flat_net() {
         );
     });
 
+    // A bulge the resolution cannot tell from the plane is flat. One of exactly the resolution, a quarter
+    // of what the middle point is lifted by, is a shape of its own, and so is any not proved less.
+    let faces = |lift: f64| {
+        let b = raised_square(&d, lift);
+        let made = picked(&b, &open_edges(&b), Continuity::G0);
+        made.map_or(0, |p| p.done.body.faces().len())
+    };
+    assert_eq!(faces(0.99e-5), 1);
+    assert_ne!(faces(1e-5), 1);
+    assert_eq!(faces(4e-5), 2);
+
     let b = raised_square(&d, 4.);
     let patch = picked(&b, &open_edges(&b), Continuity::G0).unwrap();
     let s = &patch.done.body;
@@ -682,6 +693,213 @@ fn a_flat_rim_only_replaces_a_flat_net() {
     assert_eq!(s.faces().len(), 2);
     assert_solid(s, &d);
     assert!((volume(s) - 1600. / 9.).abs() < 1e-8);
+}
+
+/// The open edges of `s` whose ends all lie on the square `lo..hi` of the plane `f`.
+fn rim_of(s: &Brep, f: &Frame, lo: f64, hi: f64) -> Vec<EdgeId> {
+    let on = |v: VertexId| {
+        let r = s.vertex(v).unwrap().point() - f.origin();
+        let at = [f.x(), f.y()].map(|a| r.dot(a.as_vec()));
+        let near = |x: f64, to: f64| (x - to).abs() < 1e-9;
+        at.iter().any(|&x| near(x, lo) || near(x, hi))
+            && at.iter().all(|&x| x > lo - 1e-9 && x < hi + 1e-9)
+    };
+    let mut rim = open_edges(s);
+    rim.retain(|&e| s.edge(e).unwrap().ends().into_iter().all(on));
+    rim
+}
+
+/// The area of a clean sheet of flat faces, all facing `z`.
+fn flat_area(s: &Brep, z: Vec3, d: &Document) -> f64 {
+    let findings = with_cx(d, |cx| scx_check::check(s, cx, Scope::Full)).unwrap();
+    assert_eq!(findings.class, scx_check::Class::Sheet);
+    assert!(
+        findings.is_clean() && findings.undecided.is_empty(),
+        "{findings:?}"
+    );
+    for f in s.faces() {
+        let scx_surface::Surface::Plane(p) = f.surface() else {
+            panic!("expected a plane")
+        };
+        assert!((p.frame().z().as_vec() - z).length() < 1e-12);
+    }
+    let (rel, stop) = (RelAccuracy::new(1e-10).unwrap(), Stop::new());
+    let area = scx_mass::area(s, rel, &mut Scratch::new(), &mut Budget::unlimited(), &stop);
+    area.unwrap().value
+}
+
+/// A 20 by 20 sheet in the plane `f` with a square hole of 10 in its middle, in one face or cut in two
+/// along its middle, through the hole.
+fn holed(f: &Frame, halves: bool, d: &Document) -> Brep {
+    let p = Point2::new;
+    let loop_of = |at: &[[f64; 2]]| {
+        let next = at.iter().cycle().skip(1);
+        let side = |(a, b): (&[f64; 2], &[f64; 2])| Segment::line(p(a[0], a[1]), p(b[0], b[1]));
+        at.iter().zip(next).map(side).collect::<Vec<_>>()
+    };
+    let make = |region: Region| {
+        with_cx(d, |cx| scx_make::sheet(&[region], f, cx))
+            .unwrap()
+            .body
+    };
+    if !halves {
+        return make(Region::new(square(0., 20.), vec![square(5., 15.)], d.resolution()).unwrap());
+    }
+    let left = [
+        [0., 0.],
+        [10., 0.],
+        [10., 5.],
+        [5., 5.],
+        [5., 15.],
+        [10., 15.],
+        [10., 20.],
+        [0., 20.],
+    ];
+    let mut right = left.map(|[x, y]| [20. - x, y]);
+    right.reverse();
+    let [a, b] = [left, right]
+        .map(|at| make(Region::new(loop_of(&at), Vec::new(), d.resolution()).unwrap()));
+    with_cx(d, |cx| stitch(&[&a, &b], Want::Sheets, cx))
+        .unwrap()
+        .done
+        .body
+}
+
+/// The outer rim of a sheet with a hole bounds the sheet too: the patch is the whole square of 400 in
+/// one face, not a second layer of 400 on the 300 there are. The hole's own rim still is a hole. The
+/// same with the sheet in two faces, which share both rims, turned over, and on a leaning plane.
+#[test]
+fn the_outline_of_a_sheet_with_a_hole_is_no_hole() {
+    let d = Document::default();
+    let lean = Frame::new(
+        Point3::new(3., -7., 11.),
+        Vec3::new(0.3, -0.5, 0.8),
+        Vec3::new(1., 0.2, 0.1),
+    )
+    .unwrap();
+    for f in [Frame::WORLD, lean] {
+        for halves in [false, true] {
+            let sheet = holed(&f, halves, &d);
+            let mut over = sheet.edit();
+            over.reverse_sheet(&d).unwrap();
+            let over = over.finish(&d).map_err(|u| u.cause).unwrap().0;
+            for (b, z) in [(&sheet, f.z().as_vec()), (&over, f.z().as_vec() * -1.)] {
+                let (outer, inner) = (rim_of(b, &f, 0., 20.), rim_of(b, &f, 5., 15.));
+                let sides = if halves { 6 } else { 4 };
+                assert_eq!([outer.len(), inner.len()], [sides; 2]);
+                let faces = b.faces().len();
+
+                for c in [Continuity::G0, Continuity::G1, Continuity::G2] {
+                    let whole = picked(b, &outer, c).unwrap();
+                    assert_eq!(whole.holes[0].fill, Fill::Plane);
+                    assert_eq!(whole.done.body.faces().len(), 1);
+                    assert_eq!(open_edges(&whole.done.body), outer);
+                    assert_eq!(whole.done.body.edges().count(), outer.len());
+                    assert!((flat_area(&whole.done.body, z, &d) - 400.).abs() < 1e-7);
+                    assert_eq!(whole.done.changes.faces.removed.len(), faces);
+                }
+
+                let hole = picked(b, &inner, Continuity::G0).unwrap();
+                assert_eq!(hole.done.body.faces().len(), faces + 1);
+                assert_eq!(open_edges(&hole.done.body), outer);
+                assert!((flat_area(&hole.done.body, z, &d) - 400.).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+/// Only the sheet round the picked rim is replaced: another one, or a wall, beside it stays. A sheet that
+/// a wall stands on along an inner edge is no flat sheet.
+#[test]
+fn a_patch_leaves_the_sheet_beside_it() {
+    let d = Document::default();
+    let near = square_sheet(&d, vec![]);
+    let at = Frame::new(Point3::new(40., 0., 0.), Vec3::Z, Vec3::X).unwrap();
+    let far = holed(&at, false, &d);
+    let both = with_cx(&d, |cx| stitch(&[&near, &far], Want::Sheets, cx))
+        .unwrap()
+        .done
+        .body;
+    let outer = rim_of(&both, &Frame::WORLD, 0., 20.);
+    assert_eq!(outer.len(), 4);
+    let s = picked(&both, &outer, Continuity::G0).unwrap().done.body;
+    assert_eq!((s.faces().len(), open_edges(&s).len()), (2, 12));
+    assert!((flat_area(&s, Vec3::Z, &d) - 700.).abs() < 1e-7);
+}
+
+/// An edge that stands 1e-4 off its sheet and says so stays as it is: the patch lies on the sheet's own
+/// plane, and nothing is raised.
+#[test]
+fn a_flat_sheet_keeps_the_accuracy_of_its_edges() {
+    use scx_num::cert::Recorded;
+    let d = Document::default();
+    let b = square_sheet(&d, vec![]);
+    let rim = open_edges(&b);
+    let say = |mm: f64| Recorded::measured(Length::from_mm(mm)).map(std::sync::Arc::new);
+    let mut dr = b.edit();
+    for v in b.vertices() {
+        dr.vertex_mut(v.id()).unwrap().accuracy = say(1.5e-4);
+    }
+    let off = Affine::translation(Vec3::new(0., 0., 1e-4));
+    let edge = dr.edge_mut(rim[0]).unwrap();
+    let EdgeShape::Curve { curve, .. } = &mut edge.shape else {
+        panic!("a line")
+    };
+    *curve = curve.transformed(&off).unwrap().0;
+    edge.accuracy = say(1.5e-4);
+    let (face, within) = (b.faces().next().unwrap().id(), Length::from_mm(1.5e-4));
+    let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+    dr.write_pcurves_projecting(face, &d, within, budget, &stop)
+        .unwrap();
+    let b = dr.finish(&d).map_err(|u| u.cause).unwrap().0;
+    let done = picked(&b, &rim, Continuity::G0).unwrap().done;
+    assert!(done.report.raised.is_empty(), "{:?}", done.report.raised);
+    assert_eq!(open_edges(&done.body), rim);
+    let acc = done.body.edge(rim[0]).unwrap().accuracy().unwrap().acc;
+    assert_eq!(acc.length().mm(), 1.5e-4);
+    assert_eq!(
+        done.body.faces().next().unwrap().surface(),
+        b.faces().next().unwrap().surface()
+    );
+}
+
+/// The rim is paid for before it is read: the exact grant patches it, one unit less does not, and the work
+/// grows with the rim.
+#[test]
+fn a_flat_rim_is_paid_for_before_it_is_read() {
+    let d = Document::default();
+    let round = |n: usize| {
+        #[allow(clippy::cast_precision_loss)]
+        let at = |i: usize| {
+            let a = i as f64 / n as f64 * core::f64::consts::TAU;
+            Point2::new(10. * scx_num::fmath::cos(a), 10. * scx_num::fmath::sin(a))
+        };
+        let sides = (0..n).map(|i| Segment::line(at(i), at(i + 1 - n * usize::from(i + 1 == n))));
+        let region = Region::new(sides.collect(), vec![], d.resolution()).unwrap();
+        with_cx(&d, |cx| scx_make::sheet(&[region], &Frame::WORLD, cx))
+            .unwrap()
+            .body
+    };
+    let work = |b: &Brep| {
+        let rim = open_edges(b);
+        let at = |limit: u64| {
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+            patch_loop(b, &rim, Continuity::G0, &[], 0., cx)
+        };
+        let whole = at(u64::MAX).unwrap().done.report.work;
+        assert_eq!(at(whole).unwrap().done.report.work, whole);
+        for short in [0, 1, whole / 2, whole - 1] {
+            let e = at(short).unwrap_err();
+            assert!(matches!(e, RepairError::Exhausted { .. }), "{short}: {e:?}");
+        }
+        whole
+    };
+    let (few, many) = (work(&round(8)), work(&round(800)));
+    assert!(few >= 2 * 8 && many >= 2 * 800, "{few} {many}");
+    let net = work(&raised_square(&d, 0.));
+    assert!(net >= 9 + 4 * 3, "{net}");
 }
 
 /// Row PF2701 (the pin's `patch_edges` on any loop, SolidCraft's Patch dialog on a solid's
