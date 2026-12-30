@@ -991,7 +991,7 @@ fn resolve_face(
                     noded: Vec::new(),
                     unplaced: None,
                     doubted: BTreeSet::new(),
-                    passed_other: Vec::new(),
+                    barred: crate::replace::same_sense::Barred::default(),
                     turns: BTreeMap::new(),
                     node_runs: Vec::new(),
                     cone_pairs: crate::replace::cone_pair::ConePairs::default(),

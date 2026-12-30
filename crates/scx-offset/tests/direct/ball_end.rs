@@ -282,7 +282,7 @@ fn a_pin_of_two_halves_keeps_its_upper_end() {
 fn rim(b: &Brep) -> Vec<f64> {
     let on = |f: FaceId, ball: bool| match b.face(f).unwrap().surface() {
         Surface::Sphere(_) => ball,
-        Surface::Cylinder(_) => !ball,
+        Surface::Cylinder(_) | Surface::Nurbs(_) => !ball,
         _ => false,
     };
     b.edges()
@@ -427,33 +427,70 @@ fn a_half_ball_grown_runs_its_wall_on() {
     }
 }
 
-/// A dome of height `h` on a rod of radius 5, grown (#1561): up to a half ball the rim is on the
-/// ball's upper circle and stays there, over it on the lower one. The height changes the circle at 5
-/// alone, from the resolution on. The rim's height tells, by hand.
+/// A dome on a rod of radius `rod`, its ball's middle `under` over the rim, the wall made or a net. With
+/// it the height of the ball's middle and its radius.
+fn domed((rod, under): (f64, f64), net: bool, cx: &mut Cx<'_>) -> (Brep, f64, f64) {
+    let line = Segment::line;
+    let (r, long) = ((rod * rod + under * under).sqrt(), 3.0 * rod);
+    let centre = long + under;
+    let [low, foot, rim] = [(0.0, 0.0), (rod, 0.0), (rod, long)].map(at);
+    let high = at((0.0, centre + r));
+    let arc = Segment::arc(at((0.0, centre)), rim, high, Sense::Forward);
+    let sides = vec![line(low, foot), line(foot, rim), arc, line(high, low)];
+    let made = turn(sides, cx);
+    if !net {
+        return (made, centre, r);
+    }
+    let mut walls = made.faces();
+    let wall = walls.find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+    let wall = [wall.unwrap().id()];
+    let b = scx_local::convert_faces(&made, &wall, cx)
+        .unwrap()
+        .done
+        .body;
+    (b, centre, r)
+}
+
+/// Domes on rods, grown (#1561): up to a half ball the rim is on the ball's upper circle and stays there,
+/// over it on the lower one. Circles nearer each other than 1e-5 are one, and the dome is a half ball:
+/// the ball's middle less than 5e-6 over the rim. Exactly 1e-5 apart they are two. The rim's height
+/// tells, by hand, and a net for a wall gives the same body.
 #[test]
 fn a_dome_higher_than_half_a_ball_keeps_the_circle_under_its_middle() {
     let mut px = PlainCx::new();
     let doc = Document::default();
     let cx = &mut px.cx(&doc);
-    let line = Segment::line;
-    for h in [2.0, 4.9999, 5.0, 5.000005, 5.0125, 5.5, 9.0] {
-        let r = (25.0 + h * h) / (2.0 * h);
-        let [low, foot, rim] = [(0.0, 0.0), (5.0, 0.0), (5.0, 60.0)].map(at);
-        let (centre, high) = (60.0 + h - r, at((0.0, 60.0 + h)));
-        let arc = Segment::arc(at((0.0, centre)), rim, high, Sense::Forward);
-        let sides = vec![line(low, foot), line(foot, rim), arc, line(high, low)];
-        let b = turn(sides, cx);
-        for g in [0.01, 1.0, 8.0] {
-            let pick = [(ball(&b), mm(g))];
-            let grown = scx_offset::offset_faces(&b, &pick, scx_offset::Join::Extend, cx).unwrap();
-            valid(&grown.body, cx);
-            let half = ((r + g) * (r + g) - 25.0).sqrt();
-            let want = centre + if h > 5.0 { -half } else { half };
-            let at = self::rim(&grown.body);
-            assert!(!at.is_empty());
-            for z in at {
-                assert!((z - want).abs() < 1e-5, "{h}, grown {g}: {z}, not {want}");
-            }
+    let turn = [(4.99e-6, true), (5e-6, false), (5.01e-6, false)];
+    let far = [
+        (-5.25, true),
+        (-1e-4, true),
+        (0.0, true),
+        (1e-9, true),
+        (1e-6, true),
+        (0.0125, false),
+        (4.0, false),
+    ];
+    let mut cases: Vec<_> = far.map(|x| (5.0, x)).to_vec();
+    cases.extend([0.7, 5.0, 250.0].iter().flat_map(|r| turn.map(|x| (*r, x))));
+    for (rod, (under, upper)) in cases {
+        let walls = [false, true].map(|net| domed((rod, under), net, cx));
+        for g in [0.002 * rod, 1.6 * rod] {
+            let [made, net] = walls.each_ref().map(|(b, centre, r)| {
+                let pick = [(ball(b), mm(g))];
+                let grown =
+                    scx_offset::offset_faces(b, &pick, scx_offset::Join::Extend, cx).unwrap();
+                let half = ((r + g) * (r + g) - rod * rod).sqrt();
+                let want = centre + if upper { half } else { -half };
+                let ends = rim(&grown.body);
+                assert!(!ends.is_empty());
+                for z in ends {
+                    let off = (z - want).abs();
+                    assert!(off < 1e-5, "{rod}, {under}, {g}: {z}, not {want}");
+                }
+                valid(&grown.body, cx)
+            });
+            let off = (made - net).abs();
+            assert!(off < 1e-7 * made, "{rod}, {under}: {made}, net {net}");
         }
     }
 }

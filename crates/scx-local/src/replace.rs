@@ -182,7 +182,7 @@ pub(crate) mod retry_tests;
 mod returned;
 mod runs_on;
 mod saddle_end;
-mod same_sense;
+pub(crate) mod same_sense;
 mod seam_end;
 mod shared_corner;
 mod socket_corner;
@@ -1655,7 +1655,7 @@ fn replace_once(
         noded: Vec::new(),
         unplaced: None,
         doubted: BTreeSet::new(),
-        passed_other: Vec::new(),
+        barred: same_sense::Barred::default(),
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
         cone_pairs: cone_pair::ConePairs::default(),
@@ -3079,9 +3079,8 @@ pub(crate) struct Work<'a, 'b> {
     /// The edges at the corner being placed whose section was taken beside another without being
     /// told from it ([`same_sense`]).
     pub(crate) doubted: BTreeSet<EdgeId>,
-    /// The places that a curve of the vertex being placed was found to pass the crossed face at the
-    /// other way than the old corner ([`same_sense`]).
-    pub(crate) passed_other: Vec<Point3>,
+    /// Where, at the vertex being placed, a curve that tells nothing may not have it ([`same_sense`]).
+    pub(crate) barred: same_sense::Barred,
     /// The edges between a round and a wall turned against each other ([`turned`], row `PF9517`).
     pub(crate) turns: BTreeMap<EdgeId, turned::Turn>,
     /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
@@ -6499,7 +6498,7 @@ impl Work<'_, '_> {
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         self.unplaced = None;
-        self.passed_other.clear();
+        self.barred = same_sense::Barred::default();
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
         // tangent meet's are) only when no candidate crosses, since its root is as wide as
         // the square root of the zone along the curve.
@@ -6649,9 +6648,11 @@ impl Work<'_, '_> {
             // natural interval; row PF4886, a section a surface's seam starts away from the
             // old vertex). So too on a curve carried by the faces' rigid map or given by the
             // caller (row PF8422: the rim of a ball leaning in a plate, given while the plate's
-            // net goes on its plane; the ball's seam, laid again after, places nothing).
+            // net goes on its plane; the ball's seam, laid again after, places nothing). Not where a
+            // kept edge that ran into the face has no place told to be the corner ([`same_sense::Barred`]):
+            // the nearest point is no answer to that.
             None => match (all.as_slice(), cands.first()) {
-                ([_, _], Some((1 | 3, c, ..))) => {
+                ([_, _], Some((1 | 3, c, ..))) if !self.barred.all => {
                     if let Some(shut) = self.lone_closed_start(vx, c) {
                         return self.placed(v, shut, &all);
                     }
@@ -7102,8 +7103,8 @@ impl Work<'_, '_> {
             crossed = alike.crossed;
         } else if from.2.is_some() {
             // a place that another curve passes the other way is none here either
-            let (other, tol) = (&self.passed_other, self.tol);
-            hits.retain(|(_, p, _)| other.iter().all(|q| p.distance(*q) > tol));
+            let (barred, tol) = (&self.barred, self.tol);
+            hits.retain(|(_, p, _)| !barred.holds(*p, tol));
         }
         let all = if keep {
             shared_corner::copied(&hits, self.budget, self.stop)?
@@ -9746,7 +9747,7 @@ pub(crate) mod reach_extent_tests {
             noded: Vec::new(),
             unplaced: None,
             doubted: BTreeSet::new(),
-            passed_other: Vec::new(),
+            barred: same_sense::Barred::default(),
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
             cone_pairs: cone_pair::ConePairs::default(),
@@ -10502,7 +10503,7 @@ pub(crate) mod reach_extent_tests {
             noded: Vec::new(),
             unplaced: None,
             doubted: BTreeSet::new(),
-            passed_other: Vec::new(),
+            barred: same_sense::Barred::default(),
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
             cone_pairs: cone_pair::ConePairs::default(),

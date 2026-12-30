@@ -32,13 +32,22 @@
 //! one point, which does not say how near the next place is.
 //!
 //! **A smooth joint** (a half ball on a rod of its own radius, #1561, #2747). There the old corner is a
-//! touch ([`grazes`]) and tells no sense by itself. Where a kept wall's edge runs straight into a
+//! touch and tells no sense by itself. Where a kept wall's edge runs straight into a
 //! surface that is replaced, the bend of that surface does: past the corner the edge leaves it to the
 //! side it bends away from. So the ball grown takes the circle that the rod is run on to, and nothing
-//! hangs over. Touching is meant as the body records it, within what its places may be off. An edge
+//! hangs over.
+//!
+//! A dome a little taller than half a ball has its rim on the lower of two circles. Where the two are
+//! nearer each other than the resolution they are one, the dome is a half ball, and the rim goes to the
+//! upper circle, whatever the wall is made of. Exactly the resolution apart they are two, and the corner
+//! stays on its own ([`at_joint`]).
+//!
+//! An edge
 //! that bends itself, or whose faces move too, tells nothing: a round that a wall is moved into ends
 //! where it first meets the wall, not where it comes round to it again. A place that such an edge
-//! passes the other way is no corner for another curve either that tells nothing there.
+//! passes the other way is no corner for another curve either that tells nothing there. Where the edge
+//! has no place told to be the corner, such a curve gives none at all: a ball's seam goes all round it
+//! and through the wall's far side too.
 //!
 //! Between places passed alike (a line through a ring) the choice is as before. Nothing is told where
 //! the old corner was any other touch, and nothing in an inward shell, whose edges may have shrunk past
@@ -66,6 +75,23 @@ use crate::error::LocalError;
 /// The corner a curve is asked at: the vertex, the two faces of the curve's edge (one twice for a
 /// seam) and the face it crosses, and the edge.
 pub(super) type Corner = (VertexId, [FaceId; 3], EdgeId);
+
+/// What a kept edge that ran smoothly into a replaced face at the vertex being placed leaves to the other
+/// curves there that tell nothing themselves.
+#[derive(Default)]
+pub(crate) struct Barred {
+    /// The places it passes the face at the other way than the corner.
+    places: Vec<Point3>,
+    /// Whether it has no place that is told to be the corner: then no such curve gives one.
+    pub(super) all: bool,
+}
+
+impl Barred {
+    /// Whether such a curve may not have the vertex at `p`, places within `tol` being one.
+    pub(super) fn holds(&self, p: Point3, tol: f64) -> bool {
+        self.all || self.places.iter().any(|q| p.distance(*q) <= tol)
+    }
+}
 
 /// What gives the curve's direction at a place.
 #[derive(Clone, Copy)]
@@ -136,6 +162,16 @@ fn widened(x: Vec3<Ivl>, by: f64) -> Vec3<Ivl> {
     x.map(|c| c + Ivl::new(-by, by))
 }
 
+/// The ends of a curve's domain, infinite where it has none.
+fn ends(c: &Curve) -> (f64, f64) {
+    match c.domain() {
+        ParamDomain::Bounded(d) => (d.min(), d.max()),
+        ParamDomain::AtLeast { from, .. } => (from, f64::INFINITY),
+        ParamDomain::AtMost { to, .. } => (f64::NEG_INFINITY, to),
+        _ => (f64::NEG_INFINITY, f64::INFINITY),
+    }
+}
+
 /// Whether `c` passes to the normal's side of a surface at its parameter `t`, a place of both.
 ///
 /// Proved over a stretch `[t - s, t + s]` of the curve, held in its domain: the rate of the form
@@ -152,12 +188,7 @@ fn crossing(
     mut pay: impl FnMut(u64) -> Result<(), LocalError>,
 ) -> Result<Option<bool>, LocalError> {
     let speed = c.jet::<1>(t, Approach::Above).d[0].length();
-    let (first, last) = match c.domain() {
-        ParamDomain::Bounded(d) => (d.min(), d.max()),
-        ParamDomain::AtLeast { from, .. } => (from, f64::INFINITY),
-        ParamDomain::AtMost { to, .. } => (f64::NEG_INFINITY, to),
-        _ => (f64::NEG_INFINITY, f64::INFINITY),
-    };
+    let (first, last) = ends(c);
     let mut s = on.pad / speed;
     while s.is_finite() && s > 0.0 {
         let (a, b) = ((t - s).max(first), (t + s).min(last));
@@ -183,53 +214,72 @@ fn crossing(
     Ok(None)
 }
 
-/// Whether `c` only touches a surface about its parameter `t`, a place of both: it comes from one side
-/// and goes back to it, as far as the pad and `tol` tell places apart.
+/// How a straight edge met a surface that bends along it, at the end where it ran into it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Joint {
+    /// It touches it there: the two places it may meet it at are nearer each other than the resolution.
+    /// The side it goes to past that.
+    Touch(bool),
+    /// It passes it to this side, and the other place lies at least the resolution away.
+    Past(bool),
+}
+
+/// How `c` meets a surface at its parameter `t` ([`Joint`]); `side` is the side it is to go to past a
+/// touch, and `tol` twice the resolution. `None` where neither is certain.
 ///
-/// Proved over a stretch `[t - s, t + s]` of the curve inside its domain: at both ends the curve is off
-/// the surface by more than the pad, on one side, and from each end inwards it comes nearer all the
-/// way, the form's rate of one sign, until no more than the pad and `tol` is left of the way to `t`.
-fn grazes(
+/// The place nearest the surface lies halfway between the two places `c` may meet it at, and there the
+/// form's rate changes its sign. So the rate is read half the resolution before `t` and after it. Of two
+/// signs that place lies between: the two are nearer each other than the resolution. Of one sign, had
+/// all over the stretch, it lies outside, and they are at least the resolution apart. An end where the
+/// sign isn't told is that place itself, to the rounding.
+///
+/// Each reading is at one place, so that a curve that leans to the axes is read as well as one along
+/// them: over a stretch the box about it grows with the lean. The ends are drawn in by what the place may
+/// be off, times the most a lean adds (`sqrt(27)`, under 6), so that exactly the resolution counts as
+/// apart; and where the place is known worse than that, the stretch is as wide as it takes to tell.
+fn at_joint(
     on: &Formed,
     (c, t): (&Curve, f64),
-    tol: f64,
+    (side, tol): (bool, f64),
     mut pay: impl FnMut(u64) -> Result<(), LocalError>,
-) -> Result<bool, LocalError> {
-    let speed = c.jet::<1>(t, Approach::Above).d[0].length();
-    let core = (tol + on.pad) / speed;
-    if !(core.is_finite() && core > 0.0) {
-        return Ok(false);
+) -> Result<Option<Joint>, LocalError> {
+    let far = (tol / 4.0 - 6.0 * on.pad).max(8.0 * on.pad);
+    let s = far / c.jet::<1>(t, Approach::Above).d[0].length();
+    let (first, last) = ends(c);
+    let (a, b) = (t - s, t + s);
+    if !(a < b && first <= a && b <= last) {
+        return Ok(None);
     }
-    let inside = |a: f64, b: f64| match c.domain() {
-        ParamDomain::Bounded(d) => d.min() <= a && b <= d.max(),
-        ParamDomain::AtLeast { from, .. } => from <= a,
-        ParamDomain::AtMost { to, .. } => b <= to,
-        _ => true,
-    };
-    // the rate on `[t + a, t + b]`, and the side at a place
-    let rises = |a: f64, b: f64| {
-        let over = c.enclose_derivs_over::<1>(Ivl::new(t + a, t + b));
+    let mut goes = |a: f64, b: f64| -> Result<Option<bool>, LocalError> {
+        pay(1 + c.spans_over(a, b) as u64)?;
+        let over = c.enclose_derivs_over::<1>(Ivl::new(a, b));
         let grad = on.form.grad(widened(over.point.to_vec(), on.pad));
-        one_sign(grad.dot(over.d[0]))
+        Ok(one_sign(grad.dot(over.d[0])).map(|rises| rises == on.out))
     };
-    let side = |at: f64| one_sign(on.about(c.point_over(Ivl::from(at)).to_vec()));
-    let (mut s, mut off) = (core, None);
-    while s.is_finite() && t + s > t && inside(t - 2.0 * s, t + 2.0 * s) {
-        pay(4 + c.spans_over(t - 2.0 * s, t + 2.0 * s) as u64)?;
-        let (Some(before), Some(after)) = (rises(-2.0 * s, -s), rises(s, 2.0 * s)) else {
-            return Ok(false);
-        };
-        // off to the side it goes to: up after it and down before it
-        if before == after || *off.get_or_insert(after) != after {
-            return Ok(false);
+    let way = match (goes(a, a)?, goes(b, b)?) {
+        (None, None) => return Ok(None),
+        (Some(before), Some(after)) if before == after => before,
+        _ => return Ok(Some(Joint::Touch(side))),
+    };
+    // perf: all of the stretch by halves; only next to the nearest place it takes more than a few
+    let (mut left, mut reads) = (vec![(a, b)], 0);
+    while let Some((a, b)) = left.pop() {
+        if goes(a, b)? == Some(way) {
+            continue;
         }
-        s *= 2.0;
-        if side(t - s) == Some(after) && side(t + s) == Some(after) {
-            return Ok(true);
+        let mid = 0.5 * (a + b);
+        reads += 1;
+        if reads > MOST_READS || goes(mid, mid)? != Some(way) {
+            return Ok(None);
         }
+        left.extend([(a, mid), (mid, b)]);
     }
-    Ok(false)
+    Ok(Some(Joint::Past(way)))
 }
+
+/// How often [`at_joint`] halves its stretch: three times for each of the some 40 halvings from the
+/// resolution to the rounding.
+const MOST_READS: u32 = 128;
 
 /// The sign of `(a x b) . t` for the normals of two surfaces where they meet about the place `p` of
 /// both, `t` the way their section runs there.
@@ -471,8 +521,9 @@ impl<'a> Work<'a, '_> {
         corner: Corner,
     ) -> Result<Option<Alike>, LocalError> {
         let (v, _, e) = corner;
+        let read = self.told_alike(c, hits, old, corner)?;
         let doubted = self.doubted.contains(&e);
-        let (told, formed) = match self.told_alike(c, hits, old, corner)? {
+        let (told, formed) = match read {
             Some(told) => told,
             None if !doubted => return Ok(None),
             None => (vec![None; hits.len()], true),
@@ -520,11 +571,8 @@ impl<'a> Work<'a, '_> {
         ) else {
             return Ok(None);
         };
-        let grazed = if changed || !self.new.contains_key(&t) {
-            None
-        } else {
-            self.past_joint((e, v), (of_t, on_t))?
-        };
+        // whether a joint tells, and not the crossing itself
+        let mut joint = false;
         let (way, was) = if changed {
             let ran = runs(was_on, from);
             let crossed = if a == b {
@@ -545,12 +593,27 @@ impl<'a> Work<'a, '_> {
             };
             let Some(with) = with else { return Ok(None) };
             let passed = self.passes((was_on, from), (of_t, on_t))?;
+            if passed.is_some() && self.touched(v)? {
+                return Ok(None);
+            }
             (way, passed.map(|passed| passed == with))
         } else {
-            let foot = self.feet.invert(c, old, None, self.budget, self.stop)?;
-            let from = foot.foot().at;
-            let passed = self.passes((c, from), (of_t, on_t))?;
-            (Way::Own, passed.or(grazed))
+            let met = if self.new.contains_key(&t) {
+                self.past_joint((e, v), (of_t, on_t))?
+            } else {
+                None
+            };
+            let was = if let Some(Joint::Touch(side)) = met {
+                joint = true;
+                Some(side)
+            } else {
+                let foot = self.feet.invert(c, old, None, self.budget, self.stop)?;
+                let passed = self.passes((c, foot.foot().at), (of_t, on_t))?;
+                let past = met.map(|(Joint::Past(way) | Joint::Touch(way))| way);
+                joint = passed.is_none() && past.is_some();
+                passed.or(past)
+            };
+            (Way::Own, was)
         };
         let Some(was) = was else {
             return Ok(None);
@@ -590,30 +653,68 @@ impl<'a> Work<'a, '_> {
                     .map(|(with, passed)| (with == passed) == was),
             );
         }
-        if grazed.is_some() {
+        if joint {
             let other = told.iter().zip(hits).filter(|(t, _)| **t == Some(false));
-            self.passed_other.extend(other.map(|(_, (_, p, _))| *p));
+            self.barred.places.extend(other.map(|(_, (_, p, _))| *p));
+            self.barred.all |= !told.contains(&Some(true));
         }
         Ok(Some((told, formed)))
     }
 
-    /// Which side of `s` the edge `e` is to pass to, as its curve runs, where it only touched `s` at
-    /// its end `v` (module docs, **A smooth joint**): `None` where it did not, and where
-    /// [`Self::bends_off`] tells nothing.
+    /// How the edge `e`, as its curve runs, met `s` at its end `v` (module docs, **A smooth joint**):
+    /// `None` where [`at_joint`] or [`Self::bends_off`] tells nothing.
     fn past_joint(
         &mut self,
         (e, v): (EdgeId, VertexId),
         (s, at): (&Surface, On),
-    ) -> Result<Option<bool>, LocalError> {
+    ) -> Result<Option<Joint>, LocalError> {
         let (Some(side), Some((c, t))) = (self.bends_off((e, v), (s, at))?, self.old_end(e, v)?)
         else {
             return Ok(None);
         };
+        // a straight edge kept as a spline goes on past its end
+        let line = c.as_line().map(Curve::Line);
+        let c = line.as_ref().unwrap_or(c);
         let Some(on) = Formed::of(s, c.point(t), (at.normal, at.off)) else {
             return Ok(None);
         };
         let tol = self.tol;
-        Ok(grazes(&on, (c, t), tol, |n| self.spend(n))?.then_some(side))
+        at_joint(&on, (c, t), (side, tol), |n| self.spend(n))
+    }
+
+    /// Whether a kept edge at `v` touched a face there that is replaced ([`Joint::Touch`]). It alone says
+    /// where the corner goes: what the other curves crossed there was thinner than the resolution.
+    fn touched(&mut self, v: VertexId) -> Result<bool, LocalError> {
+        let body = self.body;
+        let vertex = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut moved: Vec<FaceId> = Vec::new();
+        for e in vertex.edges() {
+            shared_corner::pay(self.budget, self.stop)?;
+            moved.extend(
+                e.fins()
+                    .map(|x| x.face)
+                    .filter(|f| self.new.contains_key(f)),
+            );
+        }
+        moved.sort_unstable();
+        moved.dedup();
+        for e in vertex.edges() {
+            shared_corner::pay(self.budget, self.stop)?;
+            if e.fins().any(|x| self.new.contains_key(&x.face)) {
+                continue;
+            }
+            for &g in &moved {
+                shared_corner::pay(self.budget, self.stop)?;
+                let was = body.face(g).ok_or_else(|| absent(g.into()))?.surface();
+                let Some(place) = self.corner_on(g, v)? else {
+                    continue;
+                };
+                if let Some(Joint::Touch(_)) = self.past_joint((e.id(), v), (was, place))? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Which side of `s` the edge `e` goes to past its end `v`, as its curve runs, by the bend of `s`
@@ -757,6 +858,9 @@ impl<'a> Work<'a, '_> {
         let old_run = ran.map(Ivl::from);
         let was = self.handed([(of_a, on_a), (of_b, on_b)], (old, old_run))?;
         let Some(was) = was else { return Ok(None) };
+        if self.touched(v)? {
+            return Ok(None);
+        }
         let [new_a, new_b] = [self.surface_of(a)?, self.surface_of(b)?].map(Clone::clone);
         let formed = [&new_a, &new_b].iter().any(|s| Implicit::of(s).is_some());
         let mut kept = Vec::with_capacity(ps.len());
@@ -897,27 +1001,43 @@ mod tests {
         (kept.map(|(h, _)| h.0).collect(), alike.crossed, near)
     }
 
-    /// A line up a ball's side at its widest touches it, also where the ball's centre stands off the
-    /// place by less than is told apart; not at the ends of a chord 1.8 apart, nor where it runs through.
+    /// A dome on a rod, its ball's middle `under` over the rim (#1561): the circles are twice that apart.
+    /// Nearer than the resolution they are one, a half ball's; from exactly 1e-5 on they are two. However
+    /// the rod lies.
     #[test]
-    fn a_line_up_the_widest_of_a_ball_touches_it() {
-        let ball = Sphere::new(frame(Point3::ORIGIN), Length::from_mm(7.0), Sense::Forward);
-        let ball = Surface::Sphere(ball.unwrap());
-        let touches = |x: f64, z: f64, off: f64| {
-            let p = Point3::new(x, 0.0, z);
-            let on = Formed::of(&ball, p, (Vec3::X, off)).unwrap();
-            let line = Curve::Line(scx_curve::Line::new(p, Vec3::Z).unwrap());
-            let through = crossing(&on, (&line, 0.0), |_| Ok(())).unwrap();
-            let told = grazes(&on, (&line, 0.0), 1e-5, |_| Ok(())).unwrap();
-            assert!(through.is_none() || !told, "{x}, {z}, {off}");
-            told
-        };
-        for off in [0.0, 1e-9, 1e-7] {
-            assert!(touches(7.0, 0.0, off), "{off}");
-        }
-        assert!(touches(7.0, 1e-7, 1e-7));
-        for z in [0.9, -0.9, 6.0] {
-            assert!(!touches((49.0_f64 - z * z).sqrt(), z, 0.0), "{z}");
+    fn a_dome_hardly_taller_than_half_a_ball_is_half_a_ball() {
+        let lies = [
+            (Vec3::Z, Vec3::X),
+            (Vec3::new(0.48, 0.64, 0.6), Vec3::new(0.6, 0.0, -0.48)),
+            (Vec3::new(1.0, 1.0, 1.0), Vec3::new(1.0, -1.0, 0.0)),
+            (Vec3::new(1.0, 1.0, 1.0), Vec3::new(1.0, 0.27, -1.27)),
+        ];
+        for (up, out) in lies {
+            for (rod, z) in [(0.7, 2.1), (5.0, 60.0), (7.3, 21.9), (250.0, 750.0)] {
+                let lie = Frame::new(Point3::new(12.3, 4.5, -6.7), up, out).unwrap();
+                let (up, out) = (lie.z().as_vec(), lie.x().as_vec());
+                let at = lie.origin() + out * rod + up * z;
+                let line = Curve::Line(scx_curve::Line::new(at, up).unwrap());
+                let met = |under: f64| {
+                    let centre = Frame::new(lie.origin() + up * (z + under), up, out).unwrap();
+                    let r = Length::from_mm((rod * rod + under * under).sqrt());
+                    let ball = Surface::Sphere(Sphere::new(centre, r, Sense::Forward).unwrap());
+                    let on = Formed::of(&ball, at, (out, 0.0)).unwrap();
+                    at_joint(&on, (&line, 0.0), (true, 2e-5), |_| Ok(())).unwrap()
+                };
+                for under in [-4.99e-6, 0.0, 1e-9, 1e-7, 1e-6, 4.99e-6] {
+                    let told = met(under);
+                    assert_eq!(told, Some(Joint::Touch(true)), "{up:?}, {rod}, {under}");
+                }
+                for under in [5e-6, 5.01e-6, 9e-6, 1e-4, 0.4 * rod] {
+                    let told = met(under);
+                    assert_eq!(told, Some(Joint::Past(false)), "{up:?}, {rod}, {under}");
+                }
+                for under in [-5e-6, -5.01e-6, -0.4 * rod] {
+                    let told = met(under);
+                    assert_eq!(told, Some(Joint::Past(true)), "{up:?}, {rod}, {under}");
+                }
+            }
         }
     }
 
