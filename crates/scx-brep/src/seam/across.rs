@@ -405,7 +405,7 @@ pub(super) fn turned_edges(
 pub(super) fn plan(
     draft: &Draft,
     (face, back): (FaceId, Option<&Surface>),
-    seams: &[SeamEdge],
+    (seams, speeds): (&[SeamEdge], &mut super::SeamSpeeds),
     skip: &[EdgeId],
     res: Resolution,
     (budget, stop, pays): (&mut Budget, &Stop, bool),
@@ -421,6 +421,7 @@ pub(super) fn plan(
         seams,
         others: BTreeMap::new(),
         joints: BTreeMap::new(),
+        speeds,
         zone: res.zone().mm(),
         pays,
         owed: Vec::new(),
@@ -651,6 +652,7 @@ struct Reading<'a> {
     others: BTreeMap<VertexId, EdgeId>,
     /// How many of the pieces' ends stand at each vertex.
     joints: BTreeMap<VertexId, usize>,
+    speeds: &'a mut super::SeamSpeeds,
     zone: f64,
     /// Whether its walks are paid for.
     pays: bool,
@@ -935,16 +937,18 @@ impl Reading<'_> {
     }
 
     fn read(
-        &self,
+        &mut self,
         seam: &SeamEdge,
         rail: &OnWall<'_>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Met, SeamError> {
-        seam.piece.meets(rail, budget, stop).map_err(|e| match e {
-            Unread::Exhausted => self.unread(false),
-            Unread::Stopped => self.unread(true),
-        })
+        seam.piece
+            .meets_with(rail, budget, stop, self.speeds)
+            .map_err(|e| match e {
+                Unread::Exhausted => self.unread(false),
+                Unread::Stopped => self.unread(true),
+            })
     }
 
     /// Every place the open uses of the face's `loops` meet `seam`, the piece numbered `i`, into `out`.
@@ -1747,7 +1751,7 @@ mod tests {
         let (a, owed) = plan(
             &d,
             (face, None),
-            &seams,
+            (&seams, &mut crate::seam::SeamSpeeds::default()),
             &[],
             res,
             (&mut budget, &stop, true),
@@ -2035,7 +2039,14 @@ mod tests {
                 let key = std::ptr::from_ref(&stop) as usize;
                 LOOKS.lock().unwrap().extend(looks.map(|n| (key, n)));
                 let of = (&mut budget, &stop, true);
-                let got = plan(&d, (face, None), &seams, &[], res, of);
+                let got = plan(
+                    &d,
+                    (face, None),
+                    (&seams, &mut crate::seam::SeamSpeeds::default()),
+                    &[],
+                    res,
+                    of,
+                );
                 LOOKS.lock().unwrap().retain(|r| r.0 != key);
                 (got, budget.used())
             };
@@ -2093,7 +2104,16 @@ mod tests {
         let res = Document::default().resolution();
         let seams = seam_edges(&d, face, res.zone().mm()).unwrap();
         let of = (&mut Budget::unlimited(), &Stop::new(), true);
-        let a = plan(&d, (face, None), &seams, &[], res, of).unwrap().0;
+        let a = plan(
+            &d,
+            (face, None),
+            (&seams, &mut crate::seam::SeamSpeeds::default()),
+            &[],
+            res,
+            of,
+        )
+        .unwrap()
+        .0;
         (d, face, a.unwrap())
     }
 

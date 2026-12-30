@@ -6987,6 +6987,7 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
     let mut cut = false;
     let mut budget = cx.budget();
     let mark = cx.scratch.owed_mark();
+    let mut speeds = scx_brep::seam::SeamSpeeds::default();
     // perf: one read in the chart per edge of each such closed face and seam piece (PF7087)
     for f in faces
         .created
@@ -6994,7 +6995,14 @@ fn seams_across(mut blended: Blended, cx: &mut Cx<'_>) -> Result<Blended, Insert
         .map(|(f, _)| *f)
         .chain(faces.replaced.iter().map(|(f, _)| *f))
     {
-        let done = scx_brep::seam::cut_across_holes(&mut draft, f, cx.doc, &mut budget, cx.stop);
+        let done = scx_brep::seam::cut_across_holes_with(
+            &mut draft,
+            f,
+            cx.doc,
+            &mut budget,
+            cx.stop,
+            &mut speeds,
+        );
         cut |= cut_noted(done, f, &mut budget, cx)?;
     }
     if !cut {
