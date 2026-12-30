@@ -217,8 +217,9 @@ fn a_route_given_up_and_a_later_rim_are_on_one_balance() {
         assert_eq!(got, Ok(builds));
         let (_, read) = planned(b, asks, u64::MAX);
         assert!(all > 100 * read, "{all}, of it {read} to plan");
-        // a step of the cuts may take a share of what is left, so less is done on less: no more than
-        // the grant wherever an answer is given, and from some grant down there is none
+        // a step of the cuts may take a share of what is left, so less is done on less, and more grants
+        // than one may stand at the edge: halving ends at a grant that is short beside one that is
+        // enough, and wherever an answer is given it took no more than the grant
         let (mut short, mut enough) = (0, all);
         while enough - short > 1 {
             let grant = short.midpoint(enough);
@@ -308,7 +309,9 @@ fn a_torus_that_touches_the_ball_is_not_enough() {
         let mut rim = rims.unwrap().pop().unwrap();
         (rim.ball, rim.out) = (ball(off, more), Vec3::Y);
         rim.at = Point3::new(0.0, 10.0, 0.0);
-        on_circle(&one, &rim, zone, &mut budget, &stop).unwrap()
+        on_circle(&one, &rim, zone, &mut budget, &stop)
+            .unwrap()
+            .is_some()
     };
     assert!(on(0.0, 0.0) && on(off, 0.0) && on(0.0, off));
     assert!(!on(off, off));
@@ -336,9 +339,66 @@ fn a_plane_told_from_far_away_leaves_its_circle_unsure() {
     };
     let far = Point3::new(80_000_599.999_994, 0.0, -59_999_200.000_008);
     let (h, c) = rim(far);
+    let near = ORIGIN + Vec3::from(frame(ORIGIN).z()) * h;
     let out = Vec3::from(frame(ORIGIN).z());
-    let radius = ((r - h) * (r + h)).sqrt();
-    assert!(off_circle(&c, ball.frame().origin() + out * h, out, radius) > zone);
+    let sure = Common::of(&ball, near, out).unwrap();
+    assert!(off_circle(&rim(near).1, &sure) < 0.1 * zone);
+    // (either no circle or one too wide)
+    let unsure = Common::of(&ball, far, out).is_none_or(|on| off_circle(&c, &on) > zone);
+    assert!(unsure);
+    // at the pole, and past it
+    for h in [r, r + 1.0] {
+        assert!(Common::of(&ball, ORIGIN + out * h, out).is_none(), "{h}");
+    }
+}
+
+/// A history is paid for by all it tells, of every kind and not of the faces alone, and by each pick for
+/// each time the round is named; it ends where the grant does, and at a stop.
+#[test]
+fn a_history_is_paid_for_before_it_is_walked() {
+    let b = part(&[Vec3::Z]);
+    let (face, edge) = (
+        b.faces().next().unwrap().id(),
+        b.edges().next().unwrap().id(),
+    );
+    let made = Origin::Operand(Operand::from_raw(1), Entity::Face(face));
+    let long = |n: usize| {
+        let mut c = Changes::default();
+        c.edges.created = vec![(edge, scx_brep::Origins::new(vec![Origin::Free])); n];
+        c.faces.created = vec![(face, scx_brep::Origins::new(vec![made])); 2];
+        c
+    };
+    let all = |n: usize, picks: usize| {
+        let mut budget = Budget::unlimited();
+        let size = history(&long(n), (Some(face), picks), &mut budget, &Stop::new()).unwrap();
+        assert_eq!(budget.used(), size as u64);
+        size
+    };
+    assert!(all(5000, 1) - all(50, 1) >= 4950);
+    assert_eq!(all(50, 300) - all(50, 1), 2 * 299);
+    let whole = all(5000, 300) as u64;
+    for grant in [0, 1, whole / 2, whole - 1] {
+        let mut budget = Budget::new(grant);
+        let got = history(&long(5000), (Some(face), 300), &mut budget, &Stop::new());
+        assert!(matches!(got, Err(PlanError::Exhausted(_))), "{grant}");
+    }
+    // a face of many picks named by 40 later ones is written out for each of them
+    let picks = (b.edges().map(|e| Origin::Edge(e.id()))).cycle().take(300);
+    let origins = scx_brep::Origins::new(picks.collect());
+    let wide = origins.as_slice().len();
+    let mut before = Changes::default();
+    before.faces.created = vec![(face, origins)];
+    let mut next = Changes::default();
+    let of = scx_brep::Origins::new(vec![Origin::Face(face)]);
+    next.edges.created = vec![(edge, of); 40];
+    let mut budget = Budget::unlimited();
+    expansion(&before, &next, &mut budget, &Stop::new()).unwrap();
+    assert!(wide > 1 && budget.used() == 40 * wide as u64);
+    let stop = Stop::new();
+    stop.set();
+    let mut budget = Budget::unlimited();
+    let got = history(&long(5000), (Some(face), 300), &mut budget, &stop);
+    assert!(matches!(got, Err(PlanError::Stopped)) && budget.used() == 0);
 }
 
 /// A second rim in many arcs, in a part with many pockets clear of it: what is done after the cut is

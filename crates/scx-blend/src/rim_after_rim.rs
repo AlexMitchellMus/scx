@@ -23,8 +23,10 @@
 //! that axis. Where two picked arcs join, nothing else ends but the ball's own seam or another rim
 //! of the ball that touches there ([`rims_touch`]). The region is made on the circle the ball and
 //! the plane have in common, so every picked arc is shown to lie on that circle within the zone,
-//! all differences of the two taken together ([`off_circle`]); where that is not sure, nothing is
-//! built here.
+//! all differences of the two taken together ([`off_circle`]), and so is the circle the region was
+//! made on ([`cap`]). The circle is enclosed from the numbers the ball and the plane store
+//! ([`Section`]): a plane whose origin lies far away gives its height with the rounding of numbers
+//! that large. Where that leaves it unsure, nothing is built here.
 //!
 //! **Work.** All of it is on the caller's one balance: each edge, use and face looked at, found
 //! or not, and each step on what the ones before it left, a route given up included.
@@ -39,19 +41,24 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_base::error::ErrorKind;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Origin};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, FaceSide, Operand, Origin,
+    Tracked,
+};
 use scx_curve::{Circle, Curve};
 use scx_make::sphere;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{Sphere, Surface, Torus};
 
 use crate::balance::{Share, noted, on_balance};
-use crate::cone_flat::{Region, runs_beside, taken_off};
+use crate::cone_flat::{Region, boxes_run_beside, taken_off};
 use crate::corner::BlendOptions;
 use crate::crease::{CreaseError, Nets, half_of, rims_touch, unit};
 use crate::insert::{reported, retold};
@@ -73,6 +80,70 @@ struct Rim {
     ask: usize,
     /// The faces the region may change: those beside the picks and beside the rounds they end on.
     may: BTreeSet<FaceId>,
+    /// The circle its ball and its plane have in common, with how far a pick may be off it.
+    on: Option<(Common, f64)>,
+}
+
+/// A vector, each coordinate enclosed.
+type Enclosed = [Ivl; 3];
+
+fn stored(v: Vec3) -> Enclosed {
+    [v.x, v.y, v.z].map(Ivl::from)
+}
+
+/// `a - b`.
+fn apart(a: Point3, b: Point3) -> Enclosed {
+    [(a.x, b.x), (a.y, b.y), (a.z, b.z)].map(|(a, b)| Ivl::difference(a, b))
+}
+
+fn dot([a, b, c]: Enclosed, [x, y, z]: Enclosed) -> Ivl {
+    a * x + b * y + c * z
+}
+
+fn cross([a, b, c]: Enclosed, [x, y, z]: Enclosed) -> Enclosed {
+    [b * z - c * y, c * x - a * z, a * y - b * x]
+}
+
+fn length(v: Enclosed) -> Ivl {
+    let [x, y, z] = v.map(Ivl::square);
+    (x + y + z).sqrt()
+}
+
+/// How far `at` stands from `from` along `out`, whose length is one but for rounding.
+fn height(at: Point3, from: Point3, out: Vec3) -> Ivl {
+    let n = stored(out);
+    dot(apart(at, from), n) / length(n)
+}
+
+/// The circle a ball and a plane have in common, enclosed: its centre, its unit axis, its radius.
+#[derive(Debug, Clone, Copy)]
+struct Common {
+    foot: Enclosed,
+    axis: Enclosed,
+    radius: Ivl,
+}
+
+impl Common {
+    /// That of `ball` and the plane through `at` square to `out`; `None` where it is not sure that the
+    /// plane cuts the ball, by a height near the pole or one that rounding leaves too wide.
+    fn of(ball: &Sphere, at: Point3, out: Vec3) -> Option<Self> {
+        let centre = ball.frame().origin();
+        let n = stored(out);
+        let axis = n.map(|x| x / length(n));
+        let h = height(at, centre, out);
+        let r = Ivl::from(ball.radius().mm());
+        let square = (r - h) * (r + h);
+        if !(square.is_finite() && square.is_positive()) {
+            return None;
+        }
+        let [x, y, z] = [centre.x, centre.y, centre.z].map(Ivl::from);
+        let [a, b, c] = axis;
+        Some(Self {
+            foot: [x + a * h, y + b * h, z + c * h],
+            axis,
+            radius: square.sqrt(),
+        })
+    }
 }
 
 fn surface(body: &Brep, f: FaceId) -> Option<&Surface> {
@@ -107,14 +178,28 @@ fn one(a: &Sphere, b: &Sphere, zone: f64) -> bool {
     apart + (a.radius().mm() - b.radius().mm()).abs() <= zone
 }
 
-/// How far a point of `c` can be from the circle about `foot` square to the unit `axis` of radius
-/// `radius`, at the most: the centres' distance, the radii's difference and what the tilt between their
-/// planes moves a point at that radius.
-fn off_circle(c: &Circle, foot: Point3, axis: Vec3, radius: f64) -> f64 {
-    let n = Vec3::from(c.frame().z());
-    let tilt = (n - axis).length().min((n + axis).length());
-    let r = c.radius().mm();
-    c.frame().origin().distance(foot) + (r - radius).abs() + r * tilt
+/// No point of `c` is farther than this from the circle `on`, wherever in its enclosure that lies: the
+/// centres' distance, the radii's difference, what the axes of `c` as stored are short of square and
+/// of length one, and what they lean out of the plane of `on`. Infinite where they lean by a half or
+/// more.
+fn off_circle(c: &Circle, on: &Common) -> f64 {
+    let [x, z] = [c.frame().x(), c.frame().z()].map(|d| stored(d.into()));
+    let y = cross(z, x);
+    let (unit, r) = (Ivl::from(1.0), Ivl::from(c.radius().mm()));
+    let most = |v: Ivl| Ivl::from(v.mag());
+    let uneven = most(dot(x, x) - unit) + most(dot(y, y) - unit) + most(dot(x, y));
+    let lean = (dot(x, on.axis).square() + dot(y, on.axis).square()).sqrt();
+    if !(uneven.hi <= 0.5 && lean.hi <= 0.5) {
+        return f64::INFINITY;
+    }
+    let o = c.frame().origin();
+    let [a, b, c] = on.foot;
+    let centre = [Ivl::from(o.x) - a, Ivl::from(o.y) - b, Ivl::from(o.z) - c];
+    // a point leans out of the plane by `lean` at the most, and is by no more than twice its square
+    // nearer the axis for that
+    let lean = most(lean);
+    let turned = uneven + lean + (lean * lean + lean * lean);
+    (most(length(centre)) + most(r - on.radius) + r * turned).hi
 }
 
 /// Whether the plane through `at` with the unit normal `out` out of the part ends the part on the tube
@@ -122,8 +207,8 @@ fn off_circle(c: &Circle, foot: Point3, axis: Vec3, radius: f64) -> f64 {
 fn ends_tube(t: &Torus, (at, out): (Point3, Vec3), zone: f64) -> bool {
     let z = Vec3::from(t.frame().z());
     let tilt = (z - out).length().min((z + out).length());
-    let rise = (at - t.frame().origin()).dot(out);
-    t.major().mm() * tilt + (rise - t.minor().mm()).abs() <= zone
+    let rise = height(at, t.frame().origin(), out) - Ivl::from(t.minor().mm());
+    t.major().mm() * tilt + rise.mag() <= zone
 }
 
 /// The faces round the face `f` where it is the round of a rim of `ball`: a torus about an axis through
@@ -189,7 +274,7 @@ fn picks(
     let mut rims: Vec<Rim> = Vec::new();
     let mut by_top: BTreeMap<FaceId, usize> = BTreeMap::new();
     for (ask, a) in asks.iter().enumerate() {
-        pay(1, budget, stop)?;
+        // paid for by its edges: one that names none does not come here ([`names_none`])
         let (Size::Radius(r), Section::Circle) = (&a.size, a.section) else {
             return Ok(None);
         };
@@ -238,6 +323,7 @@ fn picks(
                     round,
                     ask,
                     may: BTreeSet::from([top, wall]),
+                    on: None,
                 });
             }
         }
@@ -347,19 +433,19 @@ fn left_of(
     Ok(Some(!rest.is_empty()))
 }
 
-/// Whether every pick of `rim` lies on the circle its ball and its plane have in common, within `zone`
-/// all along.
+/// The circle `rim`'s ball and its plane have in common and how far a pick may be off it, where every
+/// pick lies on it within `zone` all along; `None` where one does not, or where it is not sure.
 fn on_circle(
     body: &Brep,
     rim: &Rim,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, PlanError> {
-    let centre = rim.ball.frame().origin();
-    let (r, h) = (rim.ball.radius().mm(), (rim.at - centre).dot(rim.out));
-    let radius = ((r - h) * (r + h)).sqrt();
-    let foot = centre + rim.out * h;
+) -> Result<Option<(Common, f64)>, PlanError> {
+    let Some(on) = Common::of(&rim.ball, rim.at, rim.out) else {
+        return Ok(None);
+    };
+    let mut most = 0.0_f64;
     for &e in &rim.edges {
         pay(1, budget, stop)?;
         let Some(EdgeShape::Curve {
@@ -367,15 +453,16 @@ fn on_circle(
             ..
         }) = body.edge(e).map(scx_brep::Edge::shape)
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        // (a plane that misses the ball has no such circle, and no number is within the zone)
-        let near = off_circle(c, foot, rim.out, radius) <= zone;
+        let off = off_circle(c, &on);
+        let near = off <= zone;
         if !near {
-            return Ok(false);
+            return Ok(None);
         }
+        most = most.max(off);
     }
-    Ok(true)
+    Ok(Some((on, most)))
 }
 
 /// The rims `asks` picks, where the rounds of other rims have run over at least one of them
@@ -411,7 +498,8 @@ fn plan(
             return Ok(None);
         };
         (rim.out, rim.at) = (out, plane.frame().origin());
-        if !on_circle(body, rim, zone, budget, stop)? {
+        rim.on = on_circle(body, rim, zone, budget, stop)?;
+        if rim.on.is_none() {
             return Ok(None);
         }
         for &e in &rim.edges {
@@ -423,7 +511,9 @@ fn plan(
     Ok(Some(rims))
 }
 
-/// The ball cut by `rim`'s plane, its poles on the rim's axis, and the rim's edges on it.
+/// The ball cut by `rim`'s plane, its poles on the rim's axis, and the rim's edges on it. The plane
+/// it is cut by is through a rounded foot, so the circle it was given is asked as well: where that and
+/// the picks may be a zone apart, there is no round of them here ([`CreaseError::NoRound`]).
 fn cap(
     rim: &Rim,
     chain: usize,
@@ -469,6 +559,20 @@ fn cap(
         if e.fins()
             .any(|f| matches!(surface(&cut, f.face), Some(Surface::Plane(_))))
         {
+            let off = match (e.shape(), &rim.on) {
+                (
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(c),
+                        ..
+                    },
+                    Some((on, picks)),
+                ) => (Ivl::from(off_circle(c, on)) + Ivl::from(*picks)).hi,
+                _ => f64::INFINITY,
+            };
+            let near = off <= cut.resolution().zone().mm();
+            if !near {
+                return Err(crease(CreaseError::NoRound));
+            }
             edges.push(e.id());
         }
     }
@@ -518,10 +622,116 @@ fn strayed(body: &Brep, may: &BTreeSet<FaceId>, changes: &Changes) -> bool {
             .any(|f| body.face(f).is_some() && !may.contains(&f))
 }
 
-/// How many faces `changes` tells of.
-const fn told(changes: &Changes) -> usize {
-    let faces = &changes.faces;
-    faces.created.len() + faces.replaced.len() + faces.removed.len()
+/// How much `changes` tells of, paid for as it is counted: each record, each origin and piece it
+/// names, and the `picks` that stand for each time the face `round` of a region is named.
+fn history(
+    changes: &Changes,
+    (round, picks): (Option<FaceId>, usize),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<usize, PlanError> {
+    fn of<I>(
+        k: &EntityChanges<I>,
+        named: &impl Fn(&[Origin]) -> usize,
+        pay: &mut impl FnMut(usize) -> Result<(), PlanError>,
+    ) -> Result<(), PlanError> {
+        for (_, os) in &k.created {
+            pay(1 + os.as_slice().len())?;
+            pay(named(os.as_slice()))?;
+        }
+        for m in &k.merged {
+            pay(1 + m.absorbed.len() + m.taken.len())?;
+            pay(named(&m.taken))?;
+        }
+        for x in &k.split {
+            pay(1 + x.pieces.len())?;
+        }
+        pay(k.replaced.len() + k.coincident.len() + k.removed.len())
+    }
+    let round = round.map(|f| Origin::Operand(Operand::from_raw(1), Entity::Face(f)));
+    let named = |os: &[Origin]| os.iter().filter(|o| Some(**o) == round).count() * picks;
+    let mut size = 0_usize;
+    let mut told = |n: usize| {
+        size = size.saturating_add(n);
+        pay(n, budget, stop)
+    };
+    of(&changes.faces, &named, &mut told)?;
+    of(&changes.edges, &named, &mut told)?;
+    of(&changes.vertices, &named, &mut told)?;
+    Ok(size)
+}
+
+/// Pays for what each origin of `next` stands for in the terms before `before`, where that is more than
+/// itself: composing the two writes it out each time `next` names it.
+fn expansion(
+    before: &Changes,
+    next: &Changes,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PlanError> {
+    fn wide<I: Tracked>(k: &EntityChanges<I>, to: &mut BTreeMap<Entity, usize>) {
+        let made = k.created.iter().map(|(i, os)| (*i, os.as_slice().len()));
+        let took = (k.merged.iter()).map(|m| (m.survivor, 1 + m.absorbed.len() + m.taken.len()));
+        to.extend(
+            made.chain(took)
+                .filter(|x| x.1 > 1)
+                .map(|(i, n)| (i.into(), n)),
+        );
+    }
+    fn named<I>(
+        k: &EntityChanges<I>,
+        to: &BTreeMap<Entity, usize>,
+        pay: &mut impl FnMut(usize) -> Result<(), PlanError>,
+    ) -> Result<(), PlanError> {
+        let made = k.created.iter().flat_map(|(_, os)| os.as_slice());
+        for &o in made.chain(k.merged.iter().flat_map(|m| &m.taken)) {
+            let of = match o {
+                Origin::Offset(e) => Some(e),
+                o => o.part_of(),
+            };
+            if let Some(n) = of.and_then(|e| to.get(&e)) {
+                pay(*n)?;
+            }
+        }
+        Ok(())
+    }
+    let mut to = BTreeMap::new();
+    wide(&before.faces, &mut to);
+    wide(&before.edges, &mut to);
+    wide(&before.vertices, &mut to);
+    let mut told = |n: usize| pay(n, budget, stop);
+    named(&next.faces, &to, &mut told)?;
+    named(&next.edges, &to, &mut told)?;
+    named(&next.vertices, &to, &mut told)
+}
+
+/// Whether one of `asks` names no edge, each look paid for and noted in the scratch.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn names_none(asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<bool, InsertError> {
+    let mut budget = cx.budget();
+    for a in asks {
+        spend(1, &mut budget, cx)?;
+        if a.edges.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// [`history`] past the plan, noted in the scratch.
+fn told(
+    changes: &Changes,
+    round: (Option<FaceId>, usize),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<usize, InsertError> {
+    noted(budget, cx, |budget, cx| {
+        history(changes, round, budget, cx.stop)
+    })
+    .map_err(InsertError::Plan)
 }
 
 /// `asks` blended where they round rims of a ball that the rounds of other rims have run over
@@ -556,7 +766,8 @@ pub(crate) fn first(
         return Ok(None);
     };
     // the body so far with its changes from `body` and what the cuts said; none before the first
-    let mut at: Option<(Brep, Changes)> = None;
+    // (and how much those changes tell of)
+    let mut at: Option<(Brep, Changes, usize)> = None;
     let mut said = Report::empty(0);
     let mut may = BTreeSet::new();
     let mut blends = Vec::with_capacity(rims.len());
@@ -567,7 +778,7 @@ pub(crate) fn first(
         let Some(region) = region(rim, chain, budget, cx)? else {
             return Ok(None);
         };
-        let on = at.as_ref().map_or(body, |(at, _)| at);
+        let on = at.as_ref().map_or(body, |(at, ..)| at);
         let cut = on_balance(
             budget,
             cx,
@@ -586,7 +797,23 @@ pub(crate) fn first(
         };
         #[cfg(test)]
         tests::cut_made(cx.stop);
-        spend(told(&cut.changes) + rim.edges.len(), budget, cx)?;
+        // all that the passes below walk is paid for before the first of them
+        let step = told(
+            &cut.changes,
+            (Some(region.round), rim.edges.len()),
+            budget,
+            cx,
+        )?;
+        // each note is looked up in what the cut changed
+        let notes = said.warnings.len() + said.raised.len();
+        spend(notes.saturating_mul(1 + step), budget, cx)?;
+        spend(
+            cut.report.warnings.len() + cut.report.raised.len(),
+            budget,
+            cx,
+        )?;
+        let before = at.as_ref().map_or(0, |(.., size)| *size);
+        spend(before.saturating_add(step), budget, cx)?;
         let mapped = operand_origins(cut.changes, |e| match e {
             Entity::Face(f) if f == region.round => {
                 rim.edges.iter().map(|e| Origin::Edge(*e)).collect()
@@ -598,20 +825,27 @@ pub(crate) fn first(
         said.extend(cut.report.kind());
         let changes = match at.take() {
             None => mapped,
-            Some((_, before)) => before.then(mapped, &cut.body, |o| o),
+            Some((_, before, _)) => {
+                noted(budget, cx, |budget, cx| {
+                    expansion(&before, &mapped, budget, cx.stop)
+                })
+                .map_err(InsertError::Plan)?;
+                before.then(mapped, &cut.body, |o| o)
+            }
         };
-        spend(told(&changes), budget, cx)?;
+        let size = told(&changes, (None, 0), budget, cx)?;
         if strayed(body, &may, &changes) {
             return Ok(None);
         }
-        at = Some((cut.body, changes));
+        at = Some((cut.body, changes, size));
         blends.push(region.blend);
     }
-    let Some((at, changes)) = at else {
+    let Some((at, changes, _)) = at else {
         return Ok(None);
     };
-    // the faces made of each pick
+    // the faces made of each pick, and the box of each such face, read once
     let mut of: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
+    let mut boxes: BTreeMap<FaceId, Extent3d> = BTreeMap::new();
     for (f, os) in &changes.faces.created {
         spend(1 + os.as_slice().len(), budget, cx)?;
         let mut picked = false;
@@ -621,20 +855,26 @@ pub(crate) fn first(
                 picked = true;
             }
         }
-        // its box below may be read from its edges the first time
-        if picked {
-            for _ in at.face(*f).iter().flat_map(|f| f.uses()) {
+        // the box is grown by what is on record along the face's edges
+        if picked && let Some(face) = at.face(*f) {
+            for _ in face.uses() {
                 spend(1, budget, cx)?;
             }
+            boxes.extend(face.bounding_box().map(|b| (*f, b)));
         }
     }
+    let zone = body.resolution().zone().mm();
     let mut made = Vec::new();
     for (chain, (rim, blend)) in rims.iter().zip(&blends).enumerate() {
         for &edge in &rim.edges {
             let mut any = false;
+            spend(1, budget, cx)?;
+            let along = body.edge(edge).and_then(scx_brep::Edge::bounding_box);
             for &face in of.get(&edge).into_iter().flatten() {
                 spend(1, budget, cx)?;
-                if runs_beside(body, &at, edge, face) {
+                if let (Some(e), Some(f)) = (&along, boxes.get(&face))
+                    && boxes_run_beside(e, f, zone)
+                {
                     any = true;
                     made.push(MadeFace {
                         face,
@@ -655,6 +895,16 @@ pub(crate) fn first(
         crate::room::room(&at, &changes, &made, &[], budget, cx)
     })?;
     // the last body's own records say what is sampled on it; a raise is told once, on that body
+    for _ in at.faces() {
+        spend(1, budget, cx)?;
+    }
+    for _ in at.edges() {
+        spend(1, budget, cx)?;
+    }
+    for _ in at.vertices() {
+        spend(1, budget, cx)?;
+    }
+    spend(said.warnings.len() + said.raised.len(), budget, cx)?;
     said.work = 0;
     let said = retold(said, &at, &Changes::default(), &at);
     let report = reported(&at, budget.used()).then(said);

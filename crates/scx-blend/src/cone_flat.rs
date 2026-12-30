@@ -52,6 +52,7 @@ use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin
 use scx_make::cone;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
@@ -714,15 +715,19 @@ pub(crate) fn first(
 }
 
 /// Whether `face` of the result runs along `edge` of the body: their boxes meet.
-pub(crate) fn runs_beside(body: &Brep, at: &Brep, edge: EdgeId, face: FaceId) -> bool {
+fn runs_beside(body: &Brep, at: &Brep, edge: EdgeId, face: FaceId) -> bool {
     let (Some(e), Some(f)) = (
         body.edge(edge).and_then(scx_brep::Edge::bounding_box),
         at.face(face).and_then(scx_brep::Face::bounding_box),
     ) else {
         return false;
     };
-    // more than the point two pieces of one outline share
-    let zone = body.resolution().zone().mm();
+    boxes_run_beside(&e, &f, body.resolution().zone().mm())
+}
+
+/// Whether the box `e` of an edge and `f` of a face meet along the edge, by more than the point two
+/// pieces of one outline share.
+pub(crate) fn boxes_run_beside(e: &Extent3d, f: &Extent3d, zone: f64) -> bool {
     let over = |a: [f64; 2], b: [f64; 2]| a[1].min(b[1]) - a[0].max(b[0]);
     let (el, eh, fl, fh) = (e.min(), e.max(), f.min(), f.max());
     let along = [

@@ -5526,11 +5526,11 @@ fn picked_whole(
     earlier: Earlier<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    let since = cx.scratch.charged();
     // an ask that names no edge is refused before any of the asks is built
-    if asks.iter().any(|a| a.edges.is_empty()) {
+    if crate::rim_after_rim::names_none(asks, cx)? {
         return blend_rims(body, asks, opts, earlier, cx);
     }
-    let since = cx.scratch.charged();
     // rounds whose chain passes a vertex where two plane faces only touch: the round between
     // those faces cut first, then the chain on what it left (row `PF2082`, pin #26813)
     // the rounds of a cone's rim and a flat's outline on it that run into each other, touch or
