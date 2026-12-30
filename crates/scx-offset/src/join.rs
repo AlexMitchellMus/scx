@@ -1139,7 +1139,7 @@ fn gated(
     // A wall passed whole that no route here leaves out right is named (row PF11257).
     let left = match (offsetting, moved_planes(body, asks)) {
         (Offsetting::Faces, Some(with)) => {
-            let mut meter = scx_local::Meter::new(&mut budget, cx.stop);
+            let mut meter = Meter::new(&mut budget, cx.stop);
             scx_local::none_left_behind(body, &with, &mut meter)
         }
         _ => Ok(()),
@@ -3794,7 +3794,6 @@ pub(crate) fn plane_loops_reading(
 
 #[cfg(test)]
 mod tests {
-    use scx_planar::Region;
 
     use super::*;
 
