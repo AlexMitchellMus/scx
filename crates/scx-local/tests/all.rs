@@ -54,6 +54,7 @@ mod net_convert;
 mod net_edit;
 mod net_edit_plane;
 mod net_sides;
+mod nets_back;
 mod outcome;
 mod project_trim;
 mod remove;
