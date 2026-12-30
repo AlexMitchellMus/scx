@@ -73,6 +73,7 @@ use scx_surface::Surface;
 
 use crate::LocalError;
 use crate::motion::TANGENT_ANGLE;
+use crate::nets_back::NetsRead;
 use crate::runs_on::Meter;
 
 /// A moved plane: its point and outward unit normal.
@@ -116,7 +117,7 @@ pub enum PassError {
 /// plane meeting a face that stays ([`landing`]), the whole move is made here.
 ///
 /// The events are heights over planes. Where an asked face or one beside it is a net, they are read
-/// on `body` with every net proved to be a plane read as one ([`crate::motion::nets_read`]), and a
+/// on `body` with every net proved to be a plane read as one ([`NetsRead`]), and a
 /// body made here is made of that reading: the plain move would carry a facet beside the closing
 /// wall over the new strip (row PF11257).
 ///
@@ -152,10 +153,11 @@ pub(crate) fn squeezed_on<K>(
     if still || !nets_near(body, asks, &mut Meter::new(walls, cx.stop)).map_err(halted)? {
         return squeezed_as_read(body, asks, walls, cx);
     }
-    let Some(read) = crate::motion::nets_read(body, walls, cx).map_err(halted)? else {
+    let Some(nets) = NetsRead::of(body, walls, cx).map_err(halted)? else {
         return squeezed_as_read(body, asks, walls, cx);
     };
-    let made = squeezed_as_read(&read, asks, walls, cx)?;
+    let read = &nets.body;
+    let made = squeezed_as_read(read, asks, walls, cx)?;
     if made.is_none() {
         let mut with = Vec::with_capacity(asks.len());
         for &(f, by) in asks {
@@ -167,16 +169,19 @@ pub(crate) fn squeezed_on<K>(
             let to = face.surface().transformed(&by);
             with.push((f, to.map_err(|e| PassError::Local(e.into()))?.0));
         }
-        crate::swept::none_left_behind(&read, &with, &mut Meter::new(walls, cx.stop))
+        crate::swept::none_left_behind(read, &with, &mut Meter::new(walls, cx.stop))
             .map_err(halted)?;
     }
-    if made.is_some() && !cx.promotes() {
+    let mut back = |done| nets.back(done, walls, cx).map_err(halted);
+    let made = match made {
+        None => return Ok(None),
+        Some(Squeezed::Closed(done)) => back(done)?.map(Squeezed::Closed),
+        Some(Squeezed::Landed(done)) => back(done)?.map(Squeezed::Landed),
+    };
+    made.map(Some).ok_or_else(|| {
         let faces = asks.iter().map(|a| a.0).collect();
-        return Err(PassError::Local(
-            crate::MoveRefusal::PassesAsNet { faces }.into(),
-        ));
-    }
-    Ok(made)
+        PassError::Local(crate::MoveRefusal::PassesAsNet { faces }.into())
+    })
 }
 
 /// Whether an asked face, or one beside it, is a net.

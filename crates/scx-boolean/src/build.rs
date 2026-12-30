@@ -3940,7 +3940,7 @@ const PAST_FACES: f64 = 1e-6;
 /// The bilinear net of one span over the domain of `grown` and a hair past it ([`PAST_FACES`]),
 /// where `grown` continues the net `own` and that is of this form itself; `None` for any other, and
 /// where nothing grew.
-fn one_span(own: &Surface, grown: &Surface) -> Option<Surface> {
+pub(crate) fn one_span(own: &Surface, grown: &Surface) -> Option<Surface> {
     let (Surface::Nurbs(own), Surface::Nurbs(net)) = (own, grown) else {
         return None;
     };

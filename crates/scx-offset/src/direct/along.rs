@@ -44,7 +44,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, RegionOp};
 use scx_surface::Surface;
 
-use super::pull::{carried, foot, landed, past_flush, read};
+use super::pull::{carried, foot, landed, on_planes, past_flush};
 use super::shoulder::{
     Beside, Walls, advance, advance_over, heights, level, lump, neighbours, over_all, own_faces,
     passed, passes_end, pieces, profile,
@@ -148,9 +148,17 @@ pub(crate) fn along(
     if flat && d < 0. {
         return Ok(None);
     }
+    on_planes(body, asks, cx, |b, cx| past_ends(b, (id, d), flat, cx))
+}
+
+/// [`along`] of the face `id` by `d`, on `b` with its nets read, `flat` on a body of planes.
+fn past_ends(
+    b: &Brep,
+    (id, d): (FaceId, f64),
+    flat: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, OffsetError> {
     let mut budget = cx.budget();
-    let analytic = cx.metered(&mut budget, |cx| read(body, asks, cx))?;
-    let b = analytic.as_ref().unwrap_or(body);
     let mut beside = Beside::default();
     let Some(end) = b.face(id) else {
         return Ok(None);

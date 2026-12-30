@@ -44,13 +44,17 @@ use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, FitCause, Pcurv
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::frame::Sense;
 use scx_num::units::Accuracy;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::parameter_line::homogeneous_net;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    Cone, Cylinder, RecognizeKinds, Recognized, Surface, SurfaceError, recognize_kinds,
+    Cone, Cylinder, Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize_kinds,
 };
 
 use crate::error::BooleanError;
@@ -122,49 +126,71 @@ fn write(
         } else {
             continue;
         };
-        let found = read.surface;
-        let loops: Vec<Vec<(EdgeId, Sense)>> = view
-            .record()
-            .loops
-            .iter()
-            .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
-            .collect();
-        let (mut written, fitted) =
-            match draft.fitted_loops(&found, &loops, &[], &doc, proofs, budget, stop) {
-                Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => (w, fit),
-                Err(PcurveWriteError::Fit {
-                    cause: FitCause::Exhausted(x),
-                    ..
-                }) => return Err(BooleanError::of_budget(x)),
-                Err(PcurveWriteError::Fit {
-                    cause: FitCause::Stopped,
-                    ..
-                }) => return Err(BooleanError::Cancelled),
-                Ok(_) | Err(_) => continue,
-            };
-        crate::imprint::record_left_off(
-            draft,
-            written.iter().flat_map(|l| &l.uses),
-            &fitted,
-            &found,
-            doc.resolution().zone().mm(),
-            budget,
-            stop,
-        )?;
-        draft.edit_face(f, |r| {
-            let uses = r.loops.iter().flat_map(|l| &l.uses);
-            let was: Vec<_> = uses
-                .filter_map(|u| Some((u.edge, u.sense, u.bound.clone()?)))
-                .collect();
-            carry_debts(&was, &mut written);
-            r.surface = found;
-            r.loops = written;
-        });
+        if !put(draft, f, read.surface, (doc, proofs), budget, stop)? {
+            continue;
+        }
         if let (Some(repairs), Some(repair)) = (repairs.as_mut(), repair) {
             repairs.1.push((f, repair));
         }
     }
     Ok(())
+}
+
+/// The face `f` of `draft` put on `found`, its loops written again there: exactly, or by a proved fit
+/// that raises no edge. `false`, and the face as it was, where they are not.
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop.
+fn put(
+    draft: &mut Draft,
+    f: FaceId,
+    found: Surface,
+    (doc, proofs): (Document, Proofs),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let Some(view) = draft.face(f) else {
+        return Ok(false);
+    };
+    let loops: Vec<Vec<(EdgeId, Sense)>> = view
+        .record()
+        .loops
+        .iter()
+        .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+        .collect();
+    let (mut written, fitted) =
+        match draft.fitted_loops(&found, &loops, &[], &doc, proofs, budget, stop) {
+            Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => (w, fit),
+            Err(PcurveWriteError::Fit {
+                cause: FitCause::Exhausted(x),
+                ..
+            }) => return Err(BooleanError::of_budget(x)),
+            Err(PcurveWriteError::Fit {
+                cause: FitCause::Stopped,
+                ..
+            }) => return Err(BooleanError::Cancelled),
+            Ok(_) | Err(_) => return Ok(false),
+        };
+    crate::imprint::record_left_off(
+        draft,
+        written.iter().flat_map(|l| &l.uses),
+        &fitted,
+        &found,
+        doc.resolution().zone().mm(),
+        budget,
+        stop,
+    )?;
+    draft.edit_face(f, |r| {
+        let uses = r.loops.iter().flat_map(|l| &l.uses);
+        let was: Vec<_> = uses
+            .filter_map(|u| Some((u.edge, u.sense, u.bound.clone()?)))
+            .collect();
+        carry_debts(&was, &mut written);
+        r.surface = found;
+        r.loops = written;
+    });
+    Ok(true)
 }
 
 /// The repair that puts `f` on the sphere `read` though a pole it reaches is one by rounding alone
@@ -275,6 +301,13 @@ fn written(
         budget,
         stop,
     )?;
+    lined(draft, body, doc)
+}
+
+/// `draft`, some of whose faces were nets in `body` and are analytic now, finished with the straight
+/// edges between analytic faces written as lines ([`with_analytics`]); `None` where no face was written
+/// again.
+fn lined(mut draft: Draft, body: &Brep, doc: Document) -> Result<Option<Brep>, BooleanError> {
     let written: BTreeSet<FaceId> = body
         .faces()
         .filter(|f| is_nurbs(f.surface()))
@@ -310,6 +343,149 @@ fn written(
         .map_err(|_| crate::trim::defect())
 }
 
+/// `body` with each of `faces`, on nets of any degree and any number of points, written as the plane its
+/// net is proved to be over its whole domain within the approximation tolerance, every id kept; `None`
+/// where none is. [`with_analytics`] leaves a flat net without a plane's structure as it is, and a body
+/// a Boolean makes keeps it: this reading is for an operation that puts the nets back
+/// ([`with_nets`]).
+///
+/// # Errors
+///
+/// As [`with_analytics`].
+// perf: one certificate for each face, and its loops written again.
+pub fn with_flat_nets(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    doc: &Document,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Brep>, BooleanError> {
+    let Some(acc) = Accuracy::new(doc.resolution().approx()) else {
+        return Ok(None);
+    };
+    let mut draft = body.edit();
+    for &f in faces {
+        stop.check()?;
+        let Some(face) = body.face(f) else {
+            continue;
+        };
+        let surface @ Surface::Nurbs(net) = face.surface() else {
+            continue;
+        };
+        let (domain, plane) = (net.domain(), RecognizeKinds::Plane);
+        let read = match recognize_kinds(surface, &domain, acc, plane, budget, stop) {
+            Ok(Some(r)) if r.owed.is_empty() && r.deviation <= acc.length() => r,
+            Err(SurfaceError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+            Err(SurfaceError::Stopped) => return Err(BooleanError::Cancelled),
+            Ok(_) | Err(_) => continue,
+        };
+        if read.side_holds(domain, || face.uv_enclosure()) {
+            put(&mut draft, f, read.surface, (*doc, proofs), budget, stop)?;
+        }
+    }
+    lined(draft, body, *doc)
+}
+
+/// `body` with each face of `nets`, on an analytic surface, put on the net given for it, every id kept:
+/// the way back from [`with_analytics`] and [`with_flat_nets`]. A net that ends short of its face is
+/// continued by its own end pieces as far as the face goes. `None` where one does not go back: its loops
+/// are not written there by a proof, or a net continued for a plane leaves it.
+///
+/// # Errors
+///
+/// As [`with_analytics`].
+// perf: each face's loops written once, and once more where its net is continued.
+pub fn with_nets(
+    body: &Brep,
+    nets: Vec<(FaceId, Surface)>,
+    doc: &Document,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Brep>, BooleanError> {
+    let mut draft = body.edit();
+    for (f, net) in nets {
+        stop.check()?;
+        let (Some(face), Surface::Nurbs(n)) = (body.face(f), &net) else {
+            return Ok(None);
+        };
+        let own = n.domain();
+        if put(&mut draft, f, net.clone(), (*doc, proofs), budget, stop)? {
+            continue;
+        }
+        let ends = [own.min(), own.max(), Point2::new(own.min().x, own.max().y)];
+        let far = face.bounding_box().map(|b| {
+            let reach = ends.map(|uv| b.max_distance_to_point(net.point(uv)));
+            reach.into_iter().fold(0.0, f64::max)
+        });
+        let grown = far.map(|far| scx_surface::grown_by(&net, own, far));
+        let Some(Ok(long)) = grown.map(|to| scx_surface::extend(&net, to)) else {
+            return Ok(None);
+        };
+        if !put(&mut draft, f, long.surface, (*doc, proofs), budget, stop)? {
+            return Ok(None);
+        }
+        // The same parameters over no more than the face takes: its loops stand.
+        let Some(uv) = draft.face(f).and_then(scx_brep::Face::uv_box) else {
+            return Ok(None);
+        };
+        let Some(Ok(held)) = past(own, uv).map(|to| scx_surface::extend(&net, to)) else {
+            return Ok(None);
+        };
+        // A net of one bilinear span stays one, as a Boolean's merge leaves it.
+        let held = crate::build::one_span(&net, &held.surface).unwrap_or(held.surface);
+        if let Surface::Plane(p) = face.surface()
+            && !stays_on(&held, p, doc.resolution().zone().mm())
+        {
+            return Ok(None);
+        }
+        draft.edit_face(f, |r| r.surface = held);
+    }
+    draft
+        .finish_sides_carried(doc, &[body])
+        .map(|(b, _)| Some(b))
+        .map_err(|_| crate::trim::defect())
+}
+
+/// The least share of a net's length that a side of it is continued by ([`past`]): a face that ends at the
+/// net's own side comes a rounding past it, and a span as short as that is a point to the check. It places
+/// a side no face reaches, and decides nothing.
+const LEAST_SPAN: f64 = 1.0 / 64.0;
+
+/// The domain `own` of a net, continued past each side that the region `uv` passes.
+fn past(own: Extent2d, uv: Extent2d) -> Option<Extent2d> {
+    let side = |own: Extent1d, uv: Extent1d| {
+        let least = LEAST_SPAN * own.length();
+        let lo = if uv.min() < own.min() {
+            uv.min().min(own.min() - least)
+        } else {
+            own.min()
+        };
+        let hi = if uv.max() > own.max() {
+            uv.max().max(own.max() + least)
+        } else {
+            own.max()
+        };
+        Extent1d::new(lo, hi)
+    };
+    let u = side(own.x_interval(), uv.x_interval())?;
+    let v = side(own.y_interval(), uv.y_interval())?;
+    Some(Extent2d::from_intervals(u, v))
+}
+
+/// Whether `net` lies within `tol` of `plane` over its whole domain, by its control points, its weights
+/// above zero.
+fn stays_on(net: &Surface, plane: &Plane, tol: f64) -> bool {
+    let Surface::Nurbs(net) = net else {
+        return false;
+    };
+    let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    homogeneous_net(net)
+        .into_iter()
+        .all(|[x, y, z, w]| w > 0.0 && (Point3::new(x / w, y / w, z / w) - o).dot(n).abs() <= tol)
+}
+
 /// The line of a degree-1 NURBS `curve` ([`Curve::as_line`]) where it is that curve over
 /// `interval` to the rounding of the curve's own points: both are affine in the parameter, so
 /// they part most at an end, and the line's points there (with the rounding of evaluating it
@@ -317,7 +493,7 @@ fn written(
 /// `64 eps` of the largest coordinate of the curve's points from the curve's own. `None`
 /// otherwise: far from the origin (a knot of `1e12`) the line's origin, read back to the
 /// parameter's zero, loses the ends' digits, and the edge keeps its curve.
-fn same_line(curve: &Curve, interval: scx_num::extent1d::Extent1d) -> Option<scx_curve::Line> {
+fn same_line(curve: &Curve, interval: Extent1d) -> Option<scx_curve::Line> {
     let line = curve.as_line()?;
     let Curve::Nurbs(n) = curve else {
         return None;

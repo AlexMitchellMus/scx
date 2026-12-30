@@ -1615,6 +1615,12 @@ fn bare(
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    // Between nets a face is seen to close on the planes they are.
+    if closes.is_none()
+        && let Some(made) = cx.metered(&mut budget, |cx| pull::closed(body, faces, request, cx))?
+    {
+        return Ok(made);
+    }
     // Only some of the selected faces may have reached their ridges.
     // Delete those first, then offset the survivors by the full request.
     // Both steps must succeed, with one history and one shared budget.
@@ -1859,6 +1865,21 @@ fn without_corners(
     if let Some(asks) = levels(body, faces, request)
         && (walked(body, &asks, hairs, remaining, cx)?
             || crate::planar::past_ends(body, &asks, remaining, cx.stop)?.is_some())
+    {
+        let prior = remaining.used();
+        let made: Done<Moved> = stage(
+            cx,
+            remaining,
+            |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+            |d| Some(&d.report),
+        )?
+        .kind();
+        return Ok(include(followed(made), prior));
+    }
+    // A whole body whose faces are pieces of one round surface keeps the edges between them: no two of the
+    // new surfaces meet in one, and the face offset carries them.
+    if let Some(asks) = levels(body, faces, request)
+        && pull::in_pieces(body, &asks)
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(

@@ -45,9 +45,12 @@
 use std::collections::BTreeSet;
 
 use scx_bodyq::BodyqError;
-use scx_brep::op::{Cx, Done, WarningKind};
+use scx_brep::op::{Cx, Done, OwedMark, WarningKind};
 use scx_brep::{Brep, Entity, FaceId};
-use scx_local::{AtPlate, DraftAngle, DraftPicks, Drafted, LocalDefect, LocalError};
+use scx_local::{
+    AtPlate, DraftAngle, DraftPicks, DraftRefusal, Drafted, LocalDefect, LocalError, LocalRefusal,
+    NetsRead,
+};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -228,6 +231,19 @@ fn pocketed(
     });
     let first = match within(&budget, made) {
         Err(e) if !pockets.is_empty() && !ends(&e) => e,
+        Err(e) if through(&e) => {
+            let again = cx.metered(&mut budget, |cx| {
+                between_nets(body, picks, neutral, (pull, angle, at), mark, cx)
+            });
+            return match within(&budget, again) {
+                Ok(Some(done)) => Ok(done),
+                Err(again) if ends(&again) => Err(again),
+                Ok(None) | Err(_) => {
+                    drop(cx.scratch.take_owed(mark));
+                    Err(e)
+                }
+            };
+        }
         made => return made,
     };
     // The first try's notes go with it.
@@ -248,6 +264,48 @@ fn pocketed(
             Err(first)
         }
     }
+}
+
+/// Whether `e` names a hole that a drafted face breaks through.
+const fn through(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Local(LocalError::Refused(LocalRefusal::Draft(
+            DraftRefusal::BreaksThrough { .. }
+        )))
+    )
+}
+
+/// [`pocketed`] of `body` with its nets read as the surfaces they are, where the draft of the nets breaks
+/// through a hole in the face beside it: the pocket's walls are known only as planes and cylinders. The nets
+/// that are to stay nets go back on the body made ([`NetsRead`]). `None` where none is read, and where one
+/// does not go back. The first try's notes, from `mark` on, go with it.
+///
+/// # Errors
+///
+/// Those of the reading and of the draft.
+fn between_nets(
+    body: &Brep,
+    picks: &DraftPicks,
+    neutral: &Plane,
+    (pull, angle, at): (UnitVec3, DraftAngle, AtPlate),
+    mark: OwedMark,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Drafted>>, OffsetError> {
+    let mut budget = cx.budget();
+    let nets = NetsRead::of(body, &mut budget, cx);
+    cx.scratch.note_charged(budget.used());
+    let Some(nets) = nets.map_err(OffsetError::Local)? else {
+        return Ok(None);
+    };
+    drop(cx.scratch.take_owed(mark));
+    let made = cx.metered(&mut budget, |cx| {
+        pocketed(&nets.body, picks, neutral, (pull, angle, at), cx)
+    })?;
+    let before = budget.used();
+    let back = nets.back(made, &mut budget, cx);
+    cx.scratch.note_charged(budget.used() - before);
+    back.map_err(OffsetError::Local)
 }
 
 /// Whether `e` ends the draft whatever route is tried next: a stop or a spent budget at any
