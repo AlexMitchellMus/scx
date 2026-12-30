@@ -502,7 +502,10 @@ fn end(
     match character(body, e, size.1, budget, cx.stop) {
         Ok(Character::Sharp(Bend::Convex)) => {}
         Err(x) if stops(x.kind()) => return Err(InsertError::Plan(x)),
-        Ok(_) | Err(_) => return Ok(Read::Ends),
+        // no convex edge: another rule's
+        Ok(_) => return Ok(Read::Ends),
+        // not told, which is no end either
+        Err(_) => return Ok(open),
     }
     // past the end face on both sides the ordinary blend is refused and names the size that fits; a
     // blend wider than one of its sides stands on another face there; and a foot not told to stand on the

@@ -164,6 +164,98 @@ fn a_bowed_edge_with_both_ends_before_the_plane_is_held() {
     }
 }
 
+/// The front of a blend's face as [`overlong`]'s, its foot a tip `deep` past the plane, inside the lower
+/// block's side: straight down to the tip and up again.
+fn tipped(made: &Blended, deep: f64) -> Blended {
+    let down = |x: f64, z: f64| [x, -z];
+    let outline = [
+        down(7.6, 8.0),
+        down(8.0, 6.0 - deep),
+        down(8.4, 8.0),
+        down(12.0, 14.0),
+        down(4.0, 14.0),
+    ];
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let mut made = made.clone();
+    made.done.body = in_cx(|cx| prism(&outline, frame.unwrap(), 5.0, cx));
+    made.made.truncate(1);
+    made.made[0].face = face_with(&made.done.body, [8.0, 0.0, 12.0]);
+    made
+}
+
+/// A tip exactly the resolution deep stays, and is told as any deeper one; one thinner is left, and one
+/// that ends on the plane.
+#[test]
+fn a_tip_as_deep_as_the_resolution_is_held() {
+    let (made, edge) = overlong();
+    let body = stepped(3.0);
+    for (deep, under) in [
+        (-1.0, false),
+        (0.0, false),
+        (5e-6, false),
+        (9e-6, false),
+        (1e-5, true),
+        (1.1e-5, true),
+        (1.4e-5, true),
+        (1.7e-5, true),
+        (1.9e-5, true),
+        (1e-2, true),
+    ] {
+        assert_eq!(refused(&body, &tipped(&made, deep), edge), under, "{deep}");
+    }
+}
+
+/// A rail beside the lower block's end, inside it by less than the resolution, by it, and by more.
+#[test]
+fn a_rail_inside_a_side_by_the_resolution_is_held() {
+    let (made, edge) = overlong();
+    for (inside, under) in [(0.0, false), (9e-6, false), (1e-5, true), (1.5e-5, true)] {
+        let body = stepped(6.0 - inside);
+        assert_eq!(refused(&body, &made, edge), under, "{inside}");
+    }
+}
+
+/// An edge that the face shares with the blend of another pick, far off, is held as well: it is nothing to
+/// this side.
+#[test]
+fn an_edge_shared_with_another_blend_is_held() {
+    let (made, edge) = overlong();
+    let body = stepped(3.0);
+    let far = edge_near(&body, [0.0, 20.0, 10.5]);
+    assert_ne!(far, edge);
+    let mut made = tipped(&made, 0.5);
+    let front = made.made[0].face;
+    let tip = Point3::new(8.0, 0.0, 5.5);
+    let beside: Vec<FaceId> = made
+        .done
+        .body
+        .faces()
+        .filter(|f| f.id() != front)
+        .filter(|f| {
+            let mut uses = f.loops().flat_map(scx_brep::Loop::uses);
+            uses.any(|u| {
+                u.edge().fins().any(|x| x.face == front)
+                    && u.edge().ends().iter().any(|v| {
+                        let at = made.done.body.vertex(*v).map(scx_brep::Vertex::point);
+                        at.is_some_and(|p| p.distance(tip) < 1e-9)
+                    })
+            })
+        })
+        .map(Face::id)
+        .collect();
+    assert_eq!(beside.len(), 2);
+    for face in beside {
+        let mut other = made.made[0].clone();
+        (other.face, other.edge) = (face, far);
+        made.made.push(other);
+    }
+    assert!(refused(&body, &made, edge));
+}
+
 type Found = (Vec<LoneEnd>, Vec<Open>);
 
 fn ends_read(body: &Brep, asks: &[BlendAsk]) -> (Found, u64) {
