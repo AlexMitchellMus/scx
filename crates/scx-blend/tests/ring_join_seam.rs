@@ -182,7 +182,7 @@ fn rounded(body: &Brep, slope: f64, r: f64, proofs: Proofs) -> Result<Brep, Stri
 /// round on the cylinder walls under Prove) within the sampled net's reach: each net stands
 /// within the zone of its exact surface, so the volume moves at most the zone times the round's
 /// area, under the rim's length (at most the ellipse's major circle, `2 pi 30 sqrt(1 + s^2)`)
-/// times a half turn of the ball (`pi r`). Prove builds the same round to the truth.
+/// times a half turn of the ball (`pi r`). Prove's nets are held to the same zone.
 ///
 /// The reduced ring does not reproduce the design's refusal: on the NURBS image of a cylinder
 /// the certified leave reads the seam's crossing too, and main built it; on T-4812's spline
@@ -203,7 +203,7 @@ fn a_capped_drums_rim_round_meets_across_the_walls_seam_under_sample() {
         let zone = body.resolution().zone().mm();
         let length = 2.0 * PI * 30.0 * (1.0 + slope * slope).sqrt();
         let reach = zone * length * PI * r;
-        for (proofs, tol) in [(Proofs::Sample, reach), (Proofs::Prove, 1e-9 * truth)] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
             let out = rounded(&body, slope, r, proofs)
                 .unwrap_or_else(|e| panic!("slope {slope} r {r} {proofs:?}: {e}"));
             let found = under(Proofs::Prove, |cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
@@ -213,10 +213,16 @@ fn a_capped_drums_rim_round_meets_across_the_walls_seam_under_sample() {
                 "slope {slope} r {r} {proofs:?}: {:?}",
                 found.list
             );
+            // a round for each wall: the lower wall's own cut parts its round no more (row PF12844)
+            assert_eq!(
+                out.faces().count(),
+                body.faces().count() + 2,
+                "slope {slope} r {r} {proofs:?}: faces"
+            );
             let v = vol(&out);
             assert!(
-                (v - truth).abs() <= tol,
-                "slope {slope} r {r} {proofs:?}: volume {v}, truth {truth}, reach {tol:e}"
+                (v - truth).abs() <= reach,
+                "slope {slope} r {r} {proofs:?}: volume {v}, truth {truth}, reach {reach:e}"
             );
         }
     }

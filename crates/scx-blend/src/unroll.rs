@@ -16,8 +16,14 @@
 //! difference, so the middle copy is the face's own surface. The outer copies' knots `k -+ L`,
 //! their far ends too, may round; [`copy_gap`] bounds how far such a copy lies from the face
 //! moved by `L`, and a rail piece named on the face across the seam owes that gap in its
-//! pcurve's bound (research 80, `BL45g`). A surface that does not close exactly is not
-//! unrolled, and the trace's seam refusal stands.
+//! pcurve's bound (research 80, `BL45g`).
+//!
+//! A net that records no period may also close to rounding alone (row `PF12844`: every full turn
+//! stretched unevenly, its two end rows an ulp apart and its length no exact difference). It is
+//! unrolled the same way: the middle copy keeps both its end rows, so it is the face's own
+//! surface to the bit, and an outer copy has the middle one's row at their joint in place of its
+//! own. What that moves, and what the length's rounding does, is in [`copy_gap`] too. A surface
+//! that closes in neither way is not unrolled, and the trace's seam refusal stands.
 
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -32,12 +38,35 @@ use scx_surface::Definition;
 use scx_surface::Surface;
 
 use crate::flat::Halt;
-pub(crate) use scx_nurbs_surface::closure::closed_exactly;
+use scx_nurbs_surface::closure::{closed_exactly, closed_exactly_axis, closed_to_rounding};
 
-/// The axis along which a NURBS surface closes exactly across its domain's ends, with that
-/// domain's length ([`scx_nurbs_surface::closure::closed_exactly_axis`], the one test the
-/// check reads too).
-pub(crate) use scx_nurbs_surface::closure::closed_exactly_axis as closed_axis;
+/// The domain's length along `axis` where `n` closes across it: exactly ([`closed_exactly`]), or,
+/// where it records no period there, to rounding ([`closed_to_rounding`]). A net with a period
+/// that closes to rounding alone is read by its period, whose evaluation wraps.
+// perf: a net open along `axis` has its points read once for the scale of their rounding
+pub(crate) fn closes(n: &NurbsSurface<3>, axis: ParamAxis) -> Option<f64> {
+    closed_exactly(n, axis).or_else(|| {
+        n.period(axis)
+            .is_none()
+            .then(|| closed_to_rounding(n, axis))
+            .flatten()
+    })
+}
+
+/// The one axis along which a NURBS surface closes across its domain's ends, with that domain's
+/// length: the one it closes on exactly ([`closed_exactly_axis`], the test the check reads too),
+/// else the one it closes on to rounding ([`closes`]). `None` where neither or both do.
+pub(crate) fn closed_axis(n: &NurbsSurface<3>) -> Option<(ParamAxis, f64)> {
+    let exact = [ParamAxis::U, ParamAxis::V].map(|axis| closed_exactly(n, axis).is_some());
+    if exact != [false, false] {
+        return closed_exactly_axis(n);
+    }
+    match [ParamAxis::U, ParamAxis::V].map(|axis| closes(n, axis)) {
+        [Some(l), None] => Some((ParamAxis::U, l)),
+        [None, Some(l)] => Some((ParamAxis::V, l)),
+        _ => None,
+    }
+}
 
 /// The most the unit normals on the two sides of a cut may be apart for one support to run on
 /// across it: the angle in radians up to which the offset takes an edge as smooth.
@@ -88,6 +117,13 @@ impl Homing {
     pub(crate) fn of(s: &Surface, budget: &mut Budget) -> Result<Self, Exhausted> {
         if let Some(n) = s.exact_net() {
             budget.charge(walk(2 * (n.points().nrows() + n.points().ncols())))?;
+            // on an axis not closed to the bit the scale of rounding is read off every point of
+            // the net, and its reach once more where the ends are that near ([`closes`])
+            let read = [ParamAxis::U, ParamAxis::V]
+                .into_iter()
+                .filter(|&axis| n.period(axis).is_none() && closed_exactly(n, axis).is_none())
+                .count();
+            budget.charge(walk(2 * read * n.points().points().len()))?;
         }
         Ok(Self::read(s))
     }
@@ -187,7 +223,19 @@ fn laps(x: f64, l: f64, d: Extent1d) -> Option<(f64, f64)> {
         .find(|&k| past(x, k, l, d.min()) >= 0.0 && past(x, k, l, d.max()) <= 0.0)
         .map(to)
         // an offset's domain is its period rounded: a place in that rounding, between two copies
-        .or_else(|| moves.map(to).find(|(_, at)| (d.min()..=d.max()).contains(at)))
+        .or_else(|| {
+            (moves.clone().map(to)).find(|(_, at)| (d.min()..=d.max()).contains(at))
+        })
+        // so is a net's that closes to rounding: a place on a joint comes to within what the
+        // length rounded by of the end across from it, and is at that end
+        .or_else(|| {
+            let (length, lost) = two_sum(d.max(), -d.min());
+            let slack = if length == l { 2.0 * lost.abs() } else { 0.0 };
+            moves.map(to).find_map(|(k, at)| {
+                let end = at.clamp(d.min(), d.max());
+                ((at - end).abs() <= slack).then_some((k, end))
+            })
+        })
 }
 
 /// How far `x + k l` is past `end`, its sign exact for `k` of one or two lengths (and any whose
@@ -207,7 +255,7 @@ type Closings = [Option<(ParamAxis, f64, Extent1d)>; 2];
 fn closings(s: &Surface) -> Closings {
     if let Some(n) = s.exact_net() {
         return [ParamAxis::U, ParamAxis::V].map(|axis| {
-            let l = closed_exactly(n, axis)?;
+            let l = closes(n, axis)?;
             Some((axis, l, n.knot_vector(axis).domain()))
         });
     }
@@ -356,6 +404,11 @@ fn closed_on(s: &Surface) -> Option<(ParamAxis, f64, Extent1d)> {
 /// holds on either side, so it counts the same. A place past the stored copies is no copy's, and
 /// is checked apart.
 ///
+/// Where `n` closes to rounding alone ([`closed_to_rounding`]) two more things move. `l` is
+/// `b - a` rounded, so at a joint the stored knot `b` stands for `a + l`: that difference is one
+/// of the `d`. And the copy's row at the joint is the middle copy's, which moves the surface by at
+/// most [`NurbsSurface::row_swap_gap`], and once more for a move by `e` through the joint.
+///
 /// `M`, `D` and `w_min` are read from the homogeneous points scaled together by one exact power
 /// of two, the largest of their numbers near 1 ([`scx_nurbs::homogeneous_near_one`]): weights
 /// alike of `2^-600` are the same surface, and the squares of what they give are 0 (review
@@ -365,8 +418,16 @@ pub(crate) fn copy_gap(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<f
     let kv = n.knot_vector(axis);
     let d = kv.domain();
     let mut e = 0.0_f64;
+    let rows = n.row_swap_gap(axis)?;
+    let rows = 2.0 * rows * (1.0 + fmath_tiny());
+    // at the joints: what `l` lost, `0` for an exact length
+    let (whole, lost) = two_sum(d.max(), -d.min());
+    if whole != l {
+        return None;
+    }
+    e = e.max(lost.abs());
     // the far ends round as an inner knot does (row PF6007: a face on the second turn of its
-    // cylinder, `[L, 2 L]`, whose third turn's end is no double); at the joints `l` is exact
+    // cylinder, `[L, 2 L]`, whose third turn's end is no double)
     let inner = (kv.knots().iter().copied()).filter(|k| d.min() < *k && *k < d.max());
     let moved = inner.flat_map(|k| [(k, l), (k, -l)]);
     for (k, y) in moved.chain([(d.min(), -l), (d.max(), l)]) {
@@ -376,7 +437,7 @@ pub(crate) fn copy_gap(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<f
         e = e.max(err.abs());
     }
     if e == 0.0 {
-        return Some(0.0);
+        return Some(rows);
     }
     let shrink = 1.0 - fmath_tiny();
     let h = kv
@@ -418,6 +479,11 @@ pub(crate) fn copy_gap(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<f
     let homog = 8.0 * p * (e / gap) * m;
     let moved = (e / h) * p * step;
     let total = (homog + moved) * (1.0 + r) / w_min * (1.0 + fmath_tiny());
+    let total = if rows > 0.0 {
+        (total + rows) * (1.0 + fmath_tiny())
+    } else {
+        total
+    };
     (total.is_finite() && e / h >= RATIO).then_some(total)
 }
 
@@ -595,7 +661,7 @@ fn line<P: Copy>(net: &Net<P>, axis: ParamAxis, i: usize) -> Option<Vec<P>> {
     }
 }
 
-/// `n` unrolled along `axis` (which closes exactly, with domain length `l`) into three
+/// `n` unrolled along `axis` (which it [`closes`] on, with domain length `l`) into three
 /// copies over `[a - L, b + L]`, the outer ones within [`copy_gap`] of it; `None` where that
 /// gap is not bounded or the surface refuses the data.
 pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<NurbsSurface<3>> {
@@ -623,9 +689,9 @@ pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<N
     knots.extend(core::iter::repeat_n(b + l, p + 1));
     let knots = KnotVector::new(p, knots).ok()?;
     copy_gap(n, axis, l)?;
-    // copy -1's lines, then copy 0's and copy 1's without their first (the joint's line, the same
-    // as the line before it), the homogeneous points as the face stores them (row `PF7982`)
-    n.laid(axis, knots, 3)
+    // the middle copy's lines, all of them, and the outer ones' without theirs at the joints, the
+    // homogeneous points as the face stores them (row `PF7982`)
+    n.laid_about(axis, knots, 0..=2, 1)
 }
 
 #[cfg(test)]
@@ -734,28 +800,95 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_ring_open_by_a_bit_is_not_unrolled() {
-        let n = ring(0.0);
+    /// `n`, the last point of its last row moved along x by `by`.
+    fn opened(n: &NurbsSurface<3>, by: impl Fn(f64) -> f64) -> NurbsSurface<3> {
         let mut pts = n.points().points().to_vec();
         if let Some(p) = pts.last_mut() {
-            p[0] = f64::from_bits(p[0].to_bits() + 1);
+            p[0] = by(p[0]);
         }
-        let open = NurbsSurface::new(
+        NurbsSurface::new(
             n.knot_vector(ParamAxis::U).clone(),
             n.knot_vector(ParamAxis::V).clone(),
             Net::new(7, 2, pts).unwrap(),
             None,
         )
-        .unwrap();
-        assert!(closed_axis(&open).is_none());
+        .unwrap()
     }
 
+    /// Row `PF12844`: a ring open by a bit, or by the most rounding is taken to be, and one whose
+    /// length is no exact difference (`[0.1, 4.1]`), close to rounding: the middle copy is the ring
+    /// itself to the bit, and an outer one within the gap stated, which is no less than the rows'.
     #[test]
-    fn a_ring_whose_length_rounds_is_not_unrolled() {
-        // the domain [0.1, 4.1] has a length that is not an exact difference
-        let n = ring(0.1);
-        assert!(closed_axis(&n).is_none());
+    fn a_ring_that_closes_to_rounding_is_unrolled_within_its_copy_gap() {
+        let bit = |x: f64| f64::from_bits(x.to_bits() + 1);
+        for (n, open) in [
+            (opened(&ring(0.0), bit), 8e-16),
+            (opened(&ring(0.0), |x| x + 5e-9), 4.9e-9),
+            (ring(0.1), 0.0),
+            (opened(&ring(0.1), bit), 8e-16),
+        ] {
+            assert!(closed_exactly(&n, ParamAxis::U).is_none());
+            let (axis, len) = closed_axis(&n).unwrap();
+            assert_eq!(axis, ParamAxis::U);
+            let gap = copy_gap(&n, axis, len).unwrap();
+            assert!(gap >= open && gap < 2.5 * open + 1e-12, "{gap} for {open}");
+            let w = unrolled(&n, axis, len).unwrap();
+            let d = n.knot_vector(axis).domain();
+            for i in 0..=64 {
+                let u = d.min() + d.length() * f64::from(i) / 64.0;
+                for v in [0.0, 0.5, 1.0] {
+                    for side in [Approach::Above, Approach::Below] {
+                        let at = n.point([u, v], [side; 2]).unwrap();
+                        assert_eq!(w.point([u, v], [side; 2]).unwrap(), at, "u {u}");
+                        for c in [-len, len] {
+                            let got = w.point([u + c, v], [side; 2]).unwrap();
+                            let d = (0..3).map(|i| (got[i] - at[i]) * (got[i] - at[i]));
+                            let d = d.sum::<f64>().sqrt();
+                            assert!(d <= gap + 1e-13, "u {u} copy {c}: {d} > {gap}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Open by more than rounding it does not close, and with a period it records the period reads
+    /// it: neither is unrolled.
+    #[test]
+    fn a_ring_open_by_more_than_rounding_or_with_its_period_is_not_unrolled() {
+        assert!(closed_axis(&opened(&ring(0.0), |x| x + 1e-6)).is_none());
+        let bit = opened(&ring(0.0), |x| f64::from_bits(x.to_bits() + 1));
+        assert!(closed_axis(&bit.with_period(ParamAxis::U).unwrap()).is_none());
+    }
+
+    /// A place on a joint of the copies of a ring whose length rounds comes to the end across
+    /// from it, whichever way the length rounded.
+    #[test]
+    fn a_joint_of_a_ring_whose_length_rounds_comes_home() {
+        for shift in [0.1, 0.3, 0.7, 1.1, -0.1, -7.3] {
+            let n = ring(shift);
+            let d = n.knot_vector(ParamAxis::U).domain();
+            let homing = Homing::read(&Surface::Nurbs(std::sync::Arc::new(n)));
+            for (x, near) in [
+                (d.min() - 4.0, d.min()),
+                (d.max() + 4.0, d.max()),
+                (d.max() + 1.0, d.min() + 1.0),
+                (d.min() - 1.0, d.max() - 1.0),
+            ] {
+                let (at, _) = homing.home(Point2::new(x, 0.5)).unwrap();
+                assert!(
+                    (d.min()..=d.max()).contains(&at.x),
+                    "{shift}: {x} to {}",
+                    at.x
+                );
+                let off = (at.x - near).abs();
+                assert!(
+                    off < 1e-14 || (off - 4.0).abs() < 1e-14,
+                    "{shift}: {x} to {}",
+                    at.x
+                );
+            }
+        }
     }
 
     /// A ring on knots whose moves by its length round (thirds of a turn of length `l`).
@@ -920,7 +1053,7 @@ mod tests {
         let stop = Stop::new();
 
         assert!(Homing::of(&s, &mut Budget::new(100)).is_err());
-        let mut budget = Budget::new(1_000);
+        let mut budget = Budget::new(2_000);
         let mut homing = Homing::of(&s, &mut budget).unwrap();
         assert!(matches!(
             homing.gap(&s, &mut budget, &stop),

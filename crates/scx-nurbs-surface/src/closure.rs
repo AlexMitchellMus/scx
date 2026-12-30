@@ -509,6 +509,19 @@ pub fn closed_exactly(s: &NurbsSurface<3>, axis: ParamAxis) -> Option<f64> {
     (err == 0.0 && l.is_finite() && l > 0.0 && ends_within(s, axis, 0.0)).then_some(l)
 }
 
+/// The domain's length `l = fl(b - a)` along `axis` where `s` closes across it to the kernel's
+/// rounding scale: the proof of [`NurbsSurface::with_period`], and besides either end row may stand
+/// in for the other within that scale, weights included ([`NurbsSurface::row_swap_gap`]). `None`
+/// where either fails.
+///
+/// The image of a full turn under an uneven stretch closes so: its ends are the cosine of two
+/// angles a turn apart, each rounded, and so are its weights.
+#[must_use]
+pub fn closed_to_rounding(s: &NurbsSurface<3>, axis: ParamAxis) -> Option<f64> {
+    let l = s.closed_length(axis)?;
+    (s.row_swap_gap(axis)? <= rounding_scale(s)).then_some(l)
+}
+
 /// The one axis along which `s` closes exactly ([`closed_exactly`]), with its length; `None`
 /// where neither or both do.
 #[must_use]
@@ -1396,8 +1409,10 @@ impl NurbsSurface<3> {
         self.laid_about(axis, knots, 0..=last, 0)
     }
 
-    /// [`NurbsSurface::laid`], the copy `whole` of `copies` keeping both its end rows.
-    fn laid_about(
+    /// [`NurbsSurface::laid`], the copy `whole` of `copies` keeping both its end rows: a cut past it
+    /// has the row of the copy before the cut, one before it the row of the copy after.
+    #[must_use]
+    pub fn laid_about(
         &self,
         axis: ParamAxis,
         knots: KnotVector,
@@ -1569,6 +1584,30 @@ impl NurbsSurface<3> {
             ParamAxis::U => self.rate(ParamAxis::U, self.points().nrows() - 1),
             ParamAxis::V => self.rate(ParamAxis::V, self.points().ncols() - 1),
         }
+    }
+
+    /// The most the surface moves, at every parameter of its domain, where either end row across
+    /// `axis` stands in for the other, rounded up: [`NurbsSurface::cut_gap`], and more where the
+    /// rows' weights differ. Nothing for end rows equal to the bit; `None` where there is no bound.
+    ///
+    /// With `g_j` what the row's points move by and `d_j` its weights, at most `e` times the weight
+    /// that stands in, the surface moves by `N (sum B_j (v_j g_j + d_j (P_j - S))) / W`, `N` the
+    /// row's own basis function ([`NurbsSurface::repeated`]): at most the gap and `2 e R`, `R` the
+    /// net's reach from one of its points. `e` is read against both rows, so it holds both ways.
+    #[must_use]
+    pub fn row_swap_gap(&self, axis: ParamAxis) -> Option<f64> {
+        let gap = self.cut_gap(axis)?;
+        let Some(w) = self.weights() else {
+            return Some(gap);
+        };
+        let [first, last] = end_rows(w, axis)?;
+        let e = weight_moved(&last, &first)?.max(weight_moved(&first, &last)?);
+        if e == 0.0 {
+            return Some(gap);
+        }
+        let reach = Ivl::from(self.reach()?) + Ivl::from(gap);
+        let gap = (Ivl::from(gap) + Ivl::from(2.0) * Ivl::from(e) * reach).hi;
+        gap.is_finite().then_some(gap)
     }
 
     /// What putting the last row across `axis` in the first one's place moves

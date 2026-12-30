@@ -747,6 +747,7 @@ mod stepped_arc_roll_over;
 mod stepped_chamfers;
 mod stepped_line;
 mod still_ball;
+mod stretched_wall_rims;
 mod strip_below_resolution;
 mod strip_beside_round;
 mod strip_lift_recorded;
