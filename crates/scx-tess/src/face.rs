@@ -2698,17 +2698,48 @@ fn grid_face(
         }));
     }
     let mut quad_done = false;
-    if !whole && grid.is_sampled() && bare && !s.pole.contains(&true) {
+    if !whole && grid.is_sampled() && bare {
         let (lo, hi) = grid.bounds();
         let tol = (grid.chord() * 1e-4).max(grid.zone);
-        let extrusion = crate::grid::extrusion_axis_of(surface, tol);
-        if crate::curved::structured_quad(s, surface, lo, hi, &|c| bound(c).ok()) {
+        if let Some(side) = crate::grid::collapsed_side_of(surface, lo, hi, tol)
+            && crate::curved::structured_collapsed_nurbs(
+                s,
+                surface,
+                side,
+                lo,
+                hi,
+                grid.sampled_lines(),
+                &|c| bound(c).ok(),
+            )
+        {
             quad_done = true;
-            // On an exact straight extrusion (e.g. a straight G2 blend of any degree), the
-            // boundary-aligned tensor-product grid is already optimal in both principal curvature
-            // directions; isotropic angle shaping would insert staggered Steiner points across the
-            // curved cross-section and worsen normal error and zebra smoothness.
-            if extrusion.is_some() {
+            // On a collapsed-side 3-sided NURBS patch (e.g. a 3x2 corner fill), the polar
+            // quad-to-fan grid keeps clean concentric rings to the apex; isotropic angle shaping
+            // would explode into tens of thousands of slivers approaching the pole.
+            s.shape = None;
+        } else if !s.pole.contains(&true) {
+            let extrusion = crate::grid::extrusion_axis_of(surface, tol);
+            if crate::curved::structured_quad(s, surface, lo, hi, &|c| bound(c).ok()) {
+                quad_done = true;
+                // On an exact straight extrusion (e.g. a straight G2 blend of any degree), the
+                // boundary-aligned tensor-product grid is already optimal in both principal
+                // curvature directions; isotropic angle shaping would insert staggered Steiner
+                // points across the curved cross-section and worsen normal error and zebra
+                // smoothness.
+                if extrusion.is_some() {
+                    s.shape = None;
+                }
+            } else if let (Some(axis), Some(sampled)) = (extrusion, grid.sampled_lines())
+                && crate::curved::structured_extrusion(
+                    s,
+                    surface,
+                    axis,
+                    sampled,
+                    grid.has_edge_length(),
+                    &|c| bound(c).ok(),
+                )
+            {
+                quad_done = true;
                 s.shape = None;
             }
         }

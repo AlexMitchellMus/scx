@@ -546,3 +546,605 @@ fn straight_g2_unimodal_proved_tessellate_succeeds() {
     assert_eq!(mesh.chord_bound.len(), 1);
     assert!(mesh.chord_bound[0].1 <= spec.chord());
 }
+
+fn interp_curve<const N: usize>(pts: &[[f64; N]]) -> NurbsCurve<N> {
+    let ts: Vec<f64> = (0..pts.len())
+        .map(|i| i as f64 / (pts.len() - 1) as f64)
+        .collect();
+    scx_nurbs::fit::interpolate(
+        pts,
+        &ts,
+        3,
+        &scx_nurbs::fit::End::Point,
+        &scx_nurbs::fit::End::Point,
+    )
+    .unwrap()
+    .into_curve()
+    .unwrap()
+}
+
+/// Helper: builds a single trimmed face on `surface` from a CCW loop of 2D polyline/line/curve
+/// pcurves with optional rail splits and mitred/oblique/curved end trims.
+fn trimmed_sheet(
+    surface: Surface,
+    bot_us: &[f64],
+    top_us: &[f64],
+    v0: f64,
+    v1: f64,
+    left_u: impl Fn(f64) -> f64,
+    right_u: impl Fn(f64) -> f64,
+) -> Brep {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let pt3 = |u: f64, v: f64| surface.point(Point2::new(u, v));
+    let mk_vert =
+        |d: &mut Draft, u: f64, v: f64| d.add_vertex(VertexRecord::new(pt3(u, v))).unwrap();
+    let mk_edge_uv = |d: &mut Draft, uv0: Point2, uv1: Point2, ends: [_; 2]| {
+        let samples = 16;
+        let pts: Vec<[f64; 3]> = (0..=samples)
+            .map(|i| {
+                let t = i as f64 / samples as f64;
+                let u = uv0.x + (uv1.x - uv0.x) * t;
+                let v = uv0.y + (uv1.y - uv0.y) * t;
+                let p = surface.point(Point2::new(u, v));
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        let curve = interp_curve(&pts);
+        let lo = curve.knot_vector().domain().min();
+        let hi = curve.knot_vector().domain().max();
+        let e = d
+            .add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(Arc::new(curve)),
+                    interval: Extent1d::new(lo, hi).unwrap(),
+                },
+                ends,
+            ))
+            .unwrap();
+        let pc = Line2::new(uv0, uv1 - uv0).unwrap();
+        let use_geom = UseGeom::Pcurve {
+            curve: Curve2::Line(pc),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        (e, use_geom)
+    };
+    let mk_curved_end =
+        |d: &mut Draft, u_of_v: &dyn Fn(f64) -> f64, ends: [_; 2]| -> (_, UseGeom) {
+            let samples = 16;
+            let mut uv_pts = Vec::with_capacity(samples + 1);
+            let mut xyz_pts = Vec::with_capacity(samples + 1);
+            for i in 0..=samples {
+                let t = i as f64 / samples as f64;
+                let v = v0 + (v1 - v0) * t;
+                let u = u_of_v(v);
+                uv_pts.push([u, v]);
+                let p = surface.point(Point2::new(u, v));
+                xyz_pts.push([p.x, p.y, p.z]);
+            }
+            let c3 = interp_curve(&xyz_pts);
+            let lo3 = c3.knot_vector().domain().min();
+            let hi3 = c3.knot_vector().domain().max();
+            let c2 = interp_curve(&uv_pts);
+            let lo2 = c2.knot_vector().domain().min();
+            let hi2 = c2.knot_vector().domain().max();
+            let e = d
+                .add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: Curve::Nurbs(Arc::new(c3)),
+                        interval: Extent1d::new(lo3, hi3).unwrap(),
+                    },
+                    ends,
+                ))
+                .unwrap();
+            let use_geom = UseGeom::Pcurve {
+                curve: Curve2::Nurbs(Arc::new(c2)),
+                interval: Extent1d::new(lo2, hi2).unwrap(),
+            };
+            (e, use_geom)
+        };
+
+    let bot_vs: Vec<_> = bot_us.iter().map(|&u| mk_vert(&mut d, u, v0)).collect();
+    let top_vs: Vec<_> = top_us.iter().map(|&u| mk_vert(&mut d, u, v1)).collect();
+    let mut uses = Vec::new();
+    for i in 0..bot_us.len() - 1 {
+        let (e, ug) = mk_edge_uv(
+            &mut d,
+            Point2::new(bot_us[i], v0),
+            Point2::new(bot_us[i + 1], v0),
+            [bot_vs[i], bot_vs[i + 1]],
+        );
+        uses.push(EdgeUse::new(e, Sense::Forward, ug));
+    }
+    let (re, rug) = mk_curved_end(
+        &mut d,
+        &right_u,
+        [*bot_vs.last().unwrap(), *top_vs.last().unwrap()],
+    );
+    uses.push(EdgeUse::new(re, Sense::Forward, rug));
+    for i in (0..top_us.len() - 1).rev() {
+        let (e, ug) = mk_edge_uv(
+            &mut d,
+            Point2::new(top_us[i], v1),
+            Point2::new(top_us[i + 1], v1),
+            [top_vs[i], top_vs[i + 1]],
+        );
+        uses.push(EdgeUse::new(e, Sense::Reversed, ug));
+    }
+    let (le, lug) = mk_curved_end(&mut d, &left_u, [bot_vs[0], top_vs[0]]);
+    uses.push(EdgeUse::new(le, Sense::Reversed, lug));
+
+    let face = FaceRecord::new(surface, [outside, outside], vec![LoopRecord::new(uses)]);
+    d.add_face(face).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+fn transpose_net(n: &NurbsSurface<3>) -> NurbsSurface<3> {
+    use ParamAxis::{U, V};
+    let (rows, cols) = (n.points().nrows(), n.points().ncols());
+    let mut pts = Vec::with_capacity(rows * cols);
+    let mut ws = n.weights().map(|_| Vec::with_capacity(rows * cols));
+    for j in 0..cols {
+        for i in 0..rows {
+            pts.push(*n.points().get(i, j).unwrap());
+            if let (Some(out_w), Some(src_w)) = (ws.as_mut(), n.weights()) {
+                out_w.push(*src_w.get(i, j).unwrap());
+            }
+        }
+    }
+    let ku = KnotVector::new(n.degree(V), n.knots(V).to_vec()).unwrap();
+    let kv = KnotVector::new(n.degree(U), n.knots(U).to_vec()).unwrap();
+    let net = scx_nurbs_surface::Net::new(cols, rows, pts).unwrap();
+    let wn = ws.map(|w| scx_nurbs_surface::Net::new(cols, rows, w).unwrap());
+    NurbsSurface::new(ku, kv, net, wn).unwrap()
+}
+
+fn trimmed_sheet_v_extrusion(
+    surface: Surface,
+    bot_vs: &[f64],
+    top_vs: &[f64],
+    u0: f64,
+    u1: f64,
+    left_v: impl Fn(f64) -> f64,
+    right_v: impl Fn(f64) -> f64,
+) -> Brep {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let pt3 = |u: f64, v: f64| surface.point(Point2::new(u, v));
+    let mk_vert =
+        |d: &mut Draft, u: f64, v: f64| d.add_vertex(VertexRecord::new(pt3(u, v))).unwrap();
+    let mk_edge_uv = |d: &mut Draft, uv0: Point2, uv1: Point2, ends: [_; 2]| {
+        let samples = 16;
+        let pts: Vec<[f64; 3]> = (0..=samples)
+            .map(|i| {
+                let t = i as f64 / samples as f64;
+                let u = uv0.x + (uv1.x - uv0.x) * t;
+                let v = uv0.y + (uv1.y - uv0.y) * t;
+                let p = surface.point(Point2::new(u, v));
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        let curve = interp_curve(&pts);
+        let lo = curve.knot_vector().domain().min();
+        let hi = curve.knot_vector().domain().max();
+        let e = d
+            .add_edge(EdgeGeom::new(
+                EdgeShape::Curve {
+                    curve: Curve::Nurbs(Arc::new(curve)),
+                    interval: Extent1d::new(lo, hi).unwrap(),
+                },
+                ends,
+            ))
+            .unwrap();
+        let pc = Line2::new(uv0, uv1 - uv0).unwrap();
+        let use_geom = UseGeom::Pcurve {
+            curve: Curve2::Line(pc),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        (e, use_geom)
+    };
+    let mk_curved_end =
+        |d: &mut Draft, v_of_u: &dyn Fn(f64) -> f64, ends: [_; 2]| -> (_, UseGeom) {
+            let samples = 16;
+            let mut uv_pts = Vec::with_capacity(samples + 1);
+            let mut xyz_pts = Vec::with_capacity(samples + 1);
+            for i in 0..=samples {
+                let t = i as f64 / samples as f64;
+                let u = u0 + (u1 - u0) * t;
+                let v = v_of_u(u);
+                uv_pts.push([u, v]);
+                let p = surface.point(Point2::new(u, v));
+                xyz_pts.push([p.x, p.y, p.z]);
+            }
+            let c3 = interp_curve(&xyz_pts);
+            let lo3 = c3.knot_vector().domain().min();
+            let hi3 = c3.knot_vector().domain().max();
+            let c2 = interp_curve(&uv_pts);
+            let lo2 = c2.knot_vector().domain().min();
+            let hi2 = c2.knot_vector().domain().max();
+            let e = d
+                .add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: Curve::Nurbs(Arc::new(c3)),
+                        interval: Extent1d::new(lo3, hi3).unwrap(),
+                    },
+                    ends,
+                ))
+                .unwrap();
+            let use_geom = UseGeom::Pcurve {
+                curve: Curve2::Nurbs(Arc::new(c2)),
+                interval: Extent1d::new(lo2, hi2).unwrap(),
+            };
+            (e, use_geom)
+        };
+
+    // CCW in (u, v): bottom runs u0->u1 along left_v, right runs v0->v1 at u1,
+    // top runs u1->u0 along right_v, left runs v1->v0 at u0.
+    let left_vs: Vec<_> = bot_vs.iter().map(|&v| mk_vert(&mut d, u0, v)).collect();
+    let right_vs: Vec<_> = top_vs.iter().map(|&v| mk_vert(&mut d, u1, v)).collect();
+    let mut uses = Vec::new();
+    let (be, bug) = mk_curved_end(&mut d, &left_v, [left_vs[0], right_vs[0]]);
+    uses.push(EdgeUse::new(be, Sense::Forward, bug));
+    for i in 0..top_vs.len() - 1 {
+        let (e, ug) = mk_edge_uv(
+            &mut d,
+            Point2::new(u1, top_vs[i]),
+            Point2::new(u1, top_vs[i + 1]),
+            [right_vs[i], right_vs[i + 1]],
+        );
+        uses.push(EdgeUse::new(e, Sense::Forward, ug));
+    }
+    let (te, tug) = mk_curved_end(
+        &mut d,
+        &right_v,
+        [*left_vs.last().unwrap(), *right_vs.last().unwrap()],
+    );
+    uses.push(EdgeUse::new(te, Sense::Reversed, tug));
+    for i in (0..bot_vs.len() - 1).rev() {
+        let (e, ug) = mk_edge_uv(
+            &mut d,
+            Point2::new(u0, bot_vs[i]),
+            Point2::new(u0, bot_vs[i + 1]),
+            [left_vs[i], left_vs[i + 1]],
+        );
+        uses.push(EdgeUse::new(e, Sense::Reversed, ug));
+    }
+
+    let face = FaceRecord::new(surface, [outside, outside], vec![LoopRecord::new(uses)]);
+    d.add_face(face).unwrap();
+    d.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+#[test]
+fn trimmed_straight_g2_blends_stay_compact_watertight_and_smooth() {
+    let (_, ss, sn) = straight_g2_unimodal(2.0, 36.0);
+    let dom = sn.domain();
+    let (u0, u1) = (dom.min().x, dom.max().x);
+    let (v0, v1) = (dom.min().y, dom.max().y);
+    let du = u1 - u0;
+    let dv = v1 - v0;
+    let t = |u: f64| (u - u0) / du;
+    let s = |v: f64| (v - v0) / dv;
+    let lerp_u = |f: f64| u0 + f * du;
+
+    // 1. Mitred straight G2 blend (uses = 4).
+    let mitred = trimmed_sheet(
+        ss.clone(),
+        &[lerp_u(0.0), lerp_u(1.0)],
+        &[lerp_u(0.06), lerp_u(0.95)],
+        v0,
+        v1,
+        |v| lerp_u(0.06 * s(v)),
+        |v| lerp_u(1.0 - 0.05 * s(v)),
+    );
+    // 2. Split-rail (uses = 5) + mitred straight G2 blend.
+    let split_rail = trimmed_sheet(
+        ss.clone(),
+        &[lerp_u(0.0), lerp_u(0.42), lerp_u(1.0)],
+        &[lerp_u(0.06), lerp_u(0.94)],
+        v0,
+        v1,
+        |v| lerp_u(0.06 * s(v)),
+        |v| lerp_u(1.0 - 0.06 * s(v)),
+    );
+    // 3. Obliquely curved end-trimmed straight G2 blend (3x2 rib-like ends).
+    let oblique = trimmed_sheet(
+        ss.clone(),
+        &[lerp_u(0.0), lerp_u(0.35), lerp_u(0.75), lerp_u(1.0)],
+        &[lerp_u(0.08), lerp_u(0.55), lerp_u(0.92)],
+        v0,
+        v1,
+        |v| lerp_u(0.08 * s(v) + 0.03 * (std::f64::consts::PI * s(v)).sin()),
+        |v| lerp_u(1.0 - 0.08 * s(v) - 0.02 * (std::f64::consts::PI * s(v)).sin()),
+    );
+
+    for (label, body) in [
+        ("mitred_u", &mitred),
+        ("split_rail_u", &split_rail),
+        ("oblique_u", &oblique),
+    ] {
+        let spec = spec_display(body, Some(0.25));
+        let t0 = std::time::Instant::now();
+        let (m, st) = display_mesh(body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let met = analyze(&m, &ss, &sn, &st);
+        eprintln!(
+            "  {label}: tris={} verts={} interior={} max_nrm={:.3}° p95={:.3}° min_ang={:.1}° sag={:.5} time={:.2}ms",
+            met.tris,
+            met.verts,
+            met.interior_verts,
+            met.max_normal_err_deg,
+            met.p95_normal_err_deg,
+            met.min_angle_deg,
+            met.max_sag,
+            elapsed_ms
+        );
+        assert!(st.unmeshed.is_empty(), "{label}: {:?}", st.unmeshed);
+        assert_eq!(met.open_interior_edges, 0, "{label}: {met:?}");
+        assert_eq!(met.bad_boundary_edges, 0, "{label}: {met:?}");
+        assert_eq!(met.zero_area_tris, 0, "{label}: {met:?}");
+        assert_eq!(met.flipped_tris, 0, "{label}: {met:?}");
+        assert!(met.tris < 500, "{label}: too many tris {met:?}");
+        assert!(
+            met.max_normal_err_deg < 2.0,
+            "{label}: normal deviation too high {met:?}"
+        );
+        assert!(
+            met.max_sag <= 0.05 + 1e-9,
+            "{label}: sag over chord {met:?}"
+        );
+    }
+
+    // 4. Transposed (V-extruded) split-rail + mitred straight G2 blend (symmetry check).
+    let sn_v = transpose_net(&sn);
+    let ss_v = Surface::Nurbs(Arc::new(sn_v.clone()));
+    let dom_v = sn_v.domain();
+    let (vu0, vu1) = (dom_v.min().x, dom_v.max().x);
+    let (vv0, vv1) = (dom_v.min().y, dom_v.max().y);
+    let lerp_v = |f: f64| vv0 + f * (vv1 - vv0);
+    let split_v = trimmed_sheet_v_extrusion(
+        ss_v.clone(),
+        &[lerp_v(0.0), lerp_v(0.45), lerp_v(1.0)],
+        &[lerp_v(0.06), lerp_v(0.94)],
+        vu0,
+        vu1,
+        |u| lerp_v(0.06 * ((u - vu0) / (vu1 - vu0))),
+        |u| lerp_v(1.0 - 0.06 * ((u - vu0) / (vu1 - vu0))),
+    );
+    let _ = t;
+    let spec = spec_display(&split_v, Some(0.25));
+    let t0 = std::time::Instant::now();
+    let (m, st) = display_mesh(&split_v, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let met = analyze(&m, &ss_v, &sn_v, &st);
+    eprintln!(
+        "  split_rail_v: tris={} verts={} interior={} max_nrm={:.3}° p95={:.3}° min_ang={:.1}° sag={:.5} time={:.2}ms",
+        met.tris,
+        met.verts,
+        met.interior_verts,
+        met.max_normal_err_deg,
+        met.p95_normal_err_deg,
+        met.min_angle_deg,
+        met.max_sag,
+        elapsed_ms
+    );
+    assert!(st.unmeshed.is_empty(), "split_rail_v: {:?}", st.unmeshed);
+    assert_eq!(met.open_interior_edges, 0, "split_rail_v: {met:?}");
+    assert_eq!(met.bad_boundary_edges, 0, "split_rail_v: {met:?}");
+    assert_eq!(met.zero_area_tris, 0, "split_rail_v: {met:?}");
+    assert_eq!(met.flipped_tris, 0, "split_rail_v: {met:?}");
+    assert!(met.tris < 500, "split_rail_v: too many tris {met:?}");
+    assert!(
+        met.max_normal_err_deg < 2.0,
+        "split_rail_v: normal deviation too high {met:?}"
+    );
+    assert!(
+        met.max_sag <= 0.05 + 1e-9,
+        "split_rail_v: sag over chord {met:?}"
+    );
+}
+
+/// Builds a smooth 3-sided curved NURBS corner patch of radius `r` (like a 3x2 G1 corner fill
+/// meeting three tangent edges) with the specified boundary side collapsed to a single apex
+/// point (and optional rounding perturbation `jitter` on the collapsed row).
+fn three_sided_nurbs_patch(
+    radius: f64,
+    collapsed: scx_nurbs_surface::Boundary,
+    jitter: f64,
+) -> (Brep, Surface, NurbsSurface<3>) {
+    use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
+    // Build a smooth spherical-octant-like bicubic Bezier patch (4x4) with v = 1 collapsed to (0,0,r).
+    let k = 0.552_284_749_830_793_6; // cubic Bezier quarter-circle constant
+    let mut grid = [[[0.0_f64; 3]; 4]; 4];
+    let rings = [
+        // (xy_scale, z) along v from base (z=0) to apex (z=r)
+        (1.0, 0.0),
+        (1.0, k),
+        (k, 1.0),
+        (0.0, 1.0),
+    ];
+    for (j, &(xy, z)) in rings.iter().enumerate() {
+        let base_pts = [
+            [radius * xy, 0.0, radius * z],
+            [radius * xy, radius * xy * k, radius * z],
+            [radius * xy * k, radius * xy, radius * z],
+            [0.0, radius * xy, radius * z],
+        ];
+        for (i, mut p) in base_pts.into_iter().enumerate() {
+            if j == 3 && jitter > 0.0 {
+                p[0] += jitter * (i as f64 - 1.5);
+                p[1] -= jitter * (i as f64 - 1.5);
+            }
+            grid[i][j] = p;
+        }
+    }
+    // Remap (i, j) so the requested `collapsed` side carries the apex row.
+    let mut pts = Vec::with_capacity(16);
+    for r in 0..4 {
+        for c in 0..4 {
+            let p = match collapsed {
+                VMax => grid[r][c],
+                VMin => grid[r][3 - c],
+                UMax => grid[c][r],
+                UMin => grid[c][3 - r],
+            };
+            pts.push(p);
+        }
+    }
+    let ku = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = scx_nurbs_surface::Net::new(4, 4, pts).unwrap();
+    let nurbs = NurbsSurface::new(ku, kv, net, None).unwrap();
+    let surface = Surface::Nurbs(Arc::new(nurbs.clone()));
+
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let apex_pos = match collapsed {
+        VMax => surface.point(Point2::new(0.0, 1.0)),
+        VMin => surface.point(Point2::new(0.0, 0.0)),
+        UMax => surface.point(Point2::new(1.0, 0.0)),
+        UMin => surface.point(Point2::new(0.0, 0.0)),
+    };
+    let apex = d.add_vertex(VertexRecord::new(apex_pos)).unwrap();
+    let v00 = if matches!(collapsed, VMin | UMin) {
+        apex
+    } else {
+        d.add_vertex(VertexRecord::new(surface.point(Point2::new(0.0, 0.0))))
+            .unwrap()
+    };
+    let v10 = if matches!(collapsed, VMin | UMax) {
+        apex
+    } else {
+        d.add_vertex(VertexRecord::new(surface.point(Point2::new(1.0, 0.0))))
+            .unwrap()
+    };
+    let v11 = if matches!(collapsed, VMax | UMax) {
+        apex
+    } else {
+        d.add_vertex(VertexRecord::new(surface.point(Point2::new(1.0, 1.0))))
+            .unwrap()
+    };
+    let v01 = if matches!(collapsed, VMax | UMin) {
+        apex
+    } else {
+        d.add_vertex(VertexRecord::new(surface.point(Point2::new(0.0, 1.0))))
+            .unwrap()
+    };
+
+    let line = |o: [f64; 2], dir: [f64; 2]| UseGeom::Pcurve {
+        curve: Curve2::Line(
+            Line2::new(Point2::new(o[0], o[1]), Vec2::new(dir[0], dir[1])).unwrap(),
+        ),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    };
+    let mk_side = |d: &mut Draft, side: scx_nurbs_surface::Boundary, ends: [_; 2]| {
+        if side == collapsed {
+            return d
+                .add_edge(EdgeGeom::new(EdgeShape::Collapsed, ends))
+                .unwrap();
+        }
+        let iso = |t: f64| match side {
+            VMin => Point2::new(t, 0.0),
+            UMax => Point2::new(1.0, t),
+            VMax => Point2::new(t, 1.0),
+            UMin => Point2::new(0.0, t),
+        };
+        let samples = 16;
+        let pts: Vec<[f64; 3]> = (0..=samples)
+            .map(|i| {
+                let p = surface.point(iso(i as f64 / samples as f64));
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        let c = interp_curve(&pts);
+        let lo = c.knot_vector().domain().min();
+        let hi = c.knot_vector().domain().max();
+        d.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(Arc::new(c)),
+                interval: Extent1d::new(lo, hi).unwrap(),
+            },
+            ends,
+        ))
+        .unwrap()
+    };
+
+    let bot = mk_side(&mut d, VMin, [v00, v10]);
+    let right = mk_side(&mut d, UMax, [v10, v11]);
+    let top = mk_side(&mut d, VMax, [v01, v11]);
+    let left = mk_side(&mut d, UMin, [v00, v01]);
+    let uses = vec![
+        EdgeUse::new(bot, Sense::Forward, line([0.0, 0.0], [1.0, 0.0])),
+        EdgeUse::new(right, Sense::Forward, line([1.0, 0.0], [0.0, 1.0])),
+        EdgeUse::new(top, Sense::Reversed, line([0.0, 1.0], [1.0, 0.0])),
+        EdgeUse::new(left, Sense::Reversed, line([0.0, 0.0], [0.0, 1.0])),
+    ];
+    let face = FaceRecord::new(
+        surface.clone(),
+        [outside, outside],
+        vec![LoopRecord::new(uses)],
+    );
+    d.add_face(face).unwrap();
+    let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    (body, surface, nurbs)
+}
+
+#[test]
+fn collapsed_side_nurbs_corner_patch_is_compact_fast_watertight_and_smooth() {
+    use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
+    for (label, side, jitter) in [
+        ("VMax_exact", VMax, 0.0),
+        ("VMin_exact", VMin, 0.0),
+        ("UMax_exact", UMax, 0.0),
+        ("UMin_exact", UMin, 0.0),
+        ("VMax_jitter_1e-12", VMax, 1e-12),
+    ] {
+        let (body, surface, net) = three_sided_nurbs_patch(2.0, side, jitter);
+        let spec = spec_display(&body, Some(0.25));
+        let t0 = std::time::Instant::now();
+        let (m, st) = display_mesh(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let met = analyze(&m, &surface, &net, &st);
+        eprintln!(
+            "  {label}: tris={} verts={} interior={} max_nrm={:.3}° p95={:.3}° min_ang={:.1}° sag={:.5} time={:.2}ms",
+            met.tris,
+            met.verts,
+            met.interior_verts,
+            met.max_normal_err_deg,
+            met.p95_normal_err_deg,
+            met.min_angle_deg,
+            met.max_sag,
+            elapsed_ms
+        );
+        assert!(st.unmeshed.is_empty(), "{label}: {:?}", st.unmeshed);
+        assert_eq!(met.open_interior_edges, 0, "{label}: {met:?}");
+        assert_eq!(met.bad_boundary_edges, 0, "{label}: {met:?}");
+        assert_eq!(met.zero_area_tris, 0, "{label}: {met:?}");
+        assert_eq!(met.flipped_tris, 0, "{label}: {met:?}");
+        assert!(met.tris < 600, "{label}: too many tris {met:?}");
+        assert!(elapsed_ms < 250.0, "{label}: too slow ({elapsed_ms:.1} ms)");
+        assert!(
+            met.max_normal_err_deg < 10.0,
+            "{label}: normal spike detected {met:?}"
+        );
+        assert!(
+            met.max_sag <= 0.05 + 1e-9,
+            "{label}: sag over chord {met:?}"
+        );
+        // Verify exact smooth outward normal direction at every vertex (no 89-degree flip).
+        for (tri, ns) in m.triangles().iter().zip(m.normals()) {
+            for (&vi, &n) in tri.iter().zip(ns) {
+                let p = m.positions()[vi as usize];
+                let radial = Vec3::new(p.x, p.y, p.z).normalized().unwrap().as_vec();
+                let dev_deg = n.dot(radial).abs().clamp(0.0, 1.0).acos().to_degrees();
+                assert!(
+                    dev_deg < 10.0,
+                    "{label}: vertex normal flip at {p:?}: dev={dev_deg:.2}° n={n:?}"
+                );
+            }
+        }
+    }
+}

@@ -392,6 +392,42 @@ pub(crate) fn extrusion_axis_of(surface: &Surface, tol: f64) -> Option<ParamAxis
     }
 }
 
+/// The unique collapsed boundary side of `surface` on the box `[lo, hi]` (within `tol`), when
+/// `surface` is a NURBS surface or a procedural surface with an exact net and the box touches
+/// exactly one side that collapses to a single point.
+pub(crate) fn collapsed_side_of(
+    surface: &Surface,
+    lo: Point2,
+    hi: Point2,
+    tol: f64,
+) -> Option<Boundary> {
+    let net = surface.exact_net()?;
+    let d = net.domain();
+    let (dl, dh) = (d.min(), d.max());
+    let eps_u = (dh.x - dl.x).max(0.0) * ROUNDING;
+    let eps_v = (dh.y - dl.y).max(0.0) * ROUNDING;
+    let mut found = None;
+    for (side, touches) in [
+        (Boundary::UMin, (lo.x - dl.x).abs() <= eps_u),
+        (Boundary::UMax, (hi.x - dh.x).abs() <= eps_u),
+        (Boundary::VMin, (lo.y - dl.y).abs() <= eps_v),
+        (Boundary::VMax, (hi.y - dh.y).abs() <= eps_v),
+    ] {
+        if !touches {
+            continue;
+        }
+        let collapsed = net.boundary_collapsed(side, 0.0).unwrap_or(false)
+            || (tol > 0.0 && net.boundary_collapsed(side, tol).unwrap_or(false));
+        if collapsed {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(side);
+        }
+    }
+    found
+}
+
 /// The NURBS net of `surface` over the box, and its gap from the surface: a NURBS surface is
 /// its own; a procedural one's where its net covers the box.
 fn net_of(surface: &Surface, lo: Point2, hi: Point2) -> Option<(&NurbsSurface<3>, f64)> {
@@ -3080,6 +3116,16 @@ impl Grid {
     /// The grid's chord tolerance, mm.
     pub(crate) const fn chord(&self) -> f64 {
         self.chord
+    }
+
+    /// A sampled grid's per-axis iso-lines (`[us, vs]`), `None` for a proved grid.
+    pub(crate) fn sampled_lines(&self) -> Option<&[Vec<f64>; 2]> {
+        self.lines.as_deref().map(|l| &l.lines)
+    }
+
+    /// Whether the spec sets an explicit maximum edge length.
+    pub(crate) const fn has_edge_length(&self) -> bool {
+        self.edge.is_some()
     }
 
     /// Where the grid's lines were thinned to the lattice cap, that bound

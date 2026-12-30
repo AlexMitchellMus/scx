@@ -4243,6 +4243,7 @@ pub(crate) fn refine(
     let mut shaping = s.shape;
     if let Some(min) = s.fan
         && s.fans.is_empty()
+        && s.quad_tris.is_none()
         && has_pole
     {
         let holds = |c: &Corners| {
@@ -6911,6 +6912,875 @@ pub(crate) fn structured_quad(
     }
     s.quad_tris = Some(tris);
     true
+}
+
+/// Zips two strictly `x`-monotone chains (`bot` below `top`, both ascending in `x`) into CCW
+/// triangles, preserving both chains verbatim.
+fn zip_x(
+    bot: &[u32],
+    bot_x: &[f64],
+    top: &[u32],
+    top_x: &[f64],
+    emit: &mut impl FnMut(u32, u32, u32),
+) {
+    let (mut a, mut b) = (0usize, 0usize);
+    while a + 1 < bot.len() || b + 1 < top.len() {
+        if b + 1 == top.len() || (a + 1 < bot.len() && bot_x[a + 1] <= top_x[b + 1]) {
+            emit(bot[a], bot[a + 1], top[b]);
+            a += 1;
+        } else {
+            emit(bot[a], top[b + 1], top[b]);
+            b += 1;
+        }
+    }
+}
+
+/// Zips two strictly `y`-monotone chains (`left` to the left of `right`, both ascending in `y`)
+/// into CCW triangles, preserving both chains verbatim.
+fn zip_y(
+    left: &[u32],
+    left_y: &[f64],
+    right: &[u32],
+    right_y: &[f64],
+    emit: &mut impl FnMut(u32, u32, u32),
+) {
+    let (mut a, mut b) = (0usize, 0usize);
+    while a + 1 < left.len() || b + 1 < right.len() {
+        if b + 1 == right.len() || (a + 1 < left.len() && left_y[a + 1] <= right_y[b + 1]) {
+            emit(left[a], right[b], left[a + 1]);
+            a += 1;
+        } else {
+            emit(left[a], right[b], right[b + 1]);
+            b += 1;
+        }
+    }
+}
+
+/// Validates that every triangle in `tris` is strictly CCW in `uv` and passes `bound`.
+fn tris_hold(s: &Points, tris: &[[u32; 3]], bound: &dyn Fn(&Corners) -> Option<Held>) -> bool {
+    !tris.is_empty()
+        && tris.iter().all(|&t| {
+            let Some(p0) = s.uv.get(t[0] as usize).copied() else {
+                return false;
+            };
+            let Some(p1) = s.uv.get(t[1] as usize).copied() else {
+                return false;
+            };
+            let Some(p2) = s.uv.get(t[2] as usize).copied() else {
+                return false;
+            };
+            scx_num::predicates::orient2d(p0, p1, p2).is_gt()
+                && corners(s, t).is_some_and(|c| bound(&c).is_some())
+        })
+}
+
+/// Rolls back points appended to `s` after `saved`.
+fn rollback_to(s: &mut Points, saved: usize) {
+    while s.uv.len() > saved {
+        s.pop();
+    }
+}
+
+/// Builds a watertight, boundary-conforming structured mesh for a trimmed straight-extruded face
+/// (e.g., mitred, obliquely cut, or split-rail straight G2 blends where [`quad`] fails).
+///
+/// Works in canonical `(x, y)` coordinates with `x` along the straight ruling axis `axis` and `y`
+/// along the curved cross-section axis. Preserves every boundary vertex and edge segment
+/// untouched (zero boundary splits, 100% watertight with adjacent faces), places aligned interior
+/// ruling columns strictly inside the end trims' open `x`-window, emits pure structured quads
+/// across the core, and stitches all four sides with strictly CCW monotone zips/fans.
+///
+/// Returns `true` when the mesh was placed in `s.quad_tris`, or `false` leaving `s` untouched.
+pub(crate) fn structured_extrusion(
+    s: &mut Points,
+    surface: &Surface,
+    axis: ParamAxis,
+    sampled: &[Vec<f64>; 2],
+    use_ext_lines: bool,
+    bound: &dyn Fn(&Corners) -> Option<Held>,
+) -> bool {
+    let [(from, to)] = s.rings.as_slice() else {
+        return false;
+    };
+    if !s.point_loops.is_empty() {
+        return false;
+    }
+    let swap = axis == ParamAxis::V;
+    let mut ring: Vec<usize> = match s.order.get(*from..*to) {
+        Some(slice) => slice.iter().map(|&k| k as usize).collect(),
+        None => return false,
+    };
+    let n = ring.len();
+    if n < 3 {
+        return false;
+    }
+    if swap {
+        ring.reverse();
+    }
+    let canon = |k: usize| -> Option<Point2> {
+        let p = s.uv.get(k).copied()?;
+        Some(if swap { Point2::new(p.y, p.x) } else { p })
+    };
+    let mut pts = Vec::with_capacity(n);
+    for &k in &ring {
+        let Some(p) = canon(k) else {
+            return false;
+        };
+        pts.push(p);
+    }
+    // Verify CCW winding in canonical coordinates.
+    let mut area2 = 0.0;
+    for i in 0..n {
+        let p = pts[i];
+        let q = pts[(i + 1) % n];
+        area2 += p.x * q.y - q.x * p.y;
+    }
+    if !(area2.is_finite() && area2 > 0.0) {
+        return false;
+    }
+    let (mut x_min, mut x_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut y_min, mut y_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &p in &pts {
+        x_min = x_min.min(p.x);
+        x_max = x_max.max(p.x);
+        y_min = y_min.min(p.y);
+        y_max = y_max.max(p.y);
+    }
+    let ext_x = x_max - x_min;
+    let ext_y = y_max - y_min;
+    if !(ext_x > 0.0 && ext_y > 0.0 && ext_x.is_finite() && ext_y.is_finite()) {
+        return false;
+    }
+    let eps_y = ext_y * 1e-5;
+    let eps_x = ext_x * 1e-5;
+
+    // Partition the single CCW loop into:
+    //   bot: contiguous run near y_min, ascending x
+    //   right: ascending y from bot.last() to top.last()
+    //   top: contiguous run near y_max, ascending x
+    //   left: ascending y from bot.first() to top.first()
+    let is_bot = |i: usize| pts[i].y <= y_min + eps_y;
+    let is_top = |i: usize| pts[i].y >= y_max - eps_y;
+    let Some(bot_seed) = (0..n).find(|&i| is_bot(i)) else {
+        return false;
+    };
+    let mut bot_start = bot_seed;
+    let mut steps = 0;
+    while is_bot((bot_start + n - 1) % n) && steps < n {
+        bot_start = (bot_start + n - 1) % n;
+        steps += 1;
+    }
+    let mut bot_idx = vec![bot_start];
+    let mut cur = (bot_start + 1) % n;
+    while is_bot(cur) && bot_idx.len() < n {
+        bot_idx.push(cur);
+        cur = (cur + 1) % n;
+    }
+    let bot_end = *bot_idx.last().unwrap_or(&bot_start);
+
+    // Find top run similarly (must be disjoint from bot).
+    let Some(top_seed) = (0..n).find(|&i| is_top(i) && !is_bot(i)) else {
+        return false;
+    };
+    let mut top_start = top_seed;
+    steps = 0;
+    while is_top((top_start + n - 1) % n) && steps < n {
+        top_start = (top_start + n - 1) % n;
+        steps += 1;
+    }
+    let mut top_ccw = vec![top_start];
+    cur = (top_start + 1) % n;
+    while is_top(cur) && top_ccw.len() < n {
+        top_ccw.push(cur);
+        cur = (cur + 1) % n;
+    }
+    let top_end = *top_ccw.last().unwrap_or(&top_start);
+
+    // Walk CCW from bot_end -> top_start (right chain, ascending y) and from top_end -> bot_start
+    // (reversed to left chain, ascending y).
+    let mut right_idx = vec![bot_end];
+    cur = (bot_end + 1) % n;
+    while cur != top_start {
+        if right_idx.len() >= n {
+            return false;
+        }
+        right_idx.push(cur);
+        cur = (cur + 1) % n;
+    }
+    right_idx.push(top_start);
+
+    let mut left_ccw = vec![top_end];
+    cur = (top_end + 1) % n;
+    while cur != bot_start {
+        if left_ccw.len() >= n {
+            return false;
+        }
+        left_ccw.push(cur);
+        cur = (cur + 1) % n;
+    }
+    left_ccw.push(bot_start);
+    left_ccw.reverse();
+    let left_idx = left_ccw;
+
+    // Top in ascending x (reversed from CCW order).
+    let mut top_idx = top_ccw;
+    top_idx.reverse();
+
+    // Ensure every vertex in the loop was visited exactly once across the 4 chains.
+    if bot_idx.len() + top_idx.len() + left_idx.len() + right_idx.len() - 4 != n {
+        return false;
+    }
+    // Check strict monotonicity along all four chains.
+    if bot_idx.windows(2).any(|w| pts[w[0]].x >= pts[w[1]].x)
+        || top_idx.windows(2).any(|w| pts[w[0]].x >= pts[w[1]].x)
+        || left_idx.windows(2).any(|w| pts[w[0]].y >= pts[w[1]].y)
+        || right_idx.windows(2).any(|w| pts[w[0]].y >= pts[w[1]].y)
+    {
+        return false;
+    }
+
+    let bot_ids: Vec<u32> = bot_idx.iter().map(|&i| ring[i] as u32).collect();
+    let top_ids: Vec<u32> = top_idx.iter().map(|&i| ring[i] as u32).collect();
+    let left_ids: Vec<u32> = left_idx.iter().map(|&i| ring[i] as u32).collect();
+    let right_ids: Vec<u32> = right_idx.iter().map(|&i| ring[i] as u32).collect();
+    let bot_x: Vec<f64> = bot_idx.iter().map(|&i| pts[i].x).collect();
+    let top_x: Vec<f64> = top_idx.iter().map(|&i| pts[i].x).collect();
+    let left_y: Vec<f64> = left_idx.iter().map(|&i| pts[i].y).collect();
+    let right_y: Vec<f64> = right_idx.iter().map(|&i| pts[i].y).collect();
+
+    let (ext_lines, cross_lines) = if swap {
+        (&sampled[1], &sampled[0])
+    } else {
+        (&sampled[0], &sampled[1])
+    };
+
+    // Open x-window strictly inside both end trims so interior columns never touch or cross them.
+    let left_max_x = left_idx
+        .iter()
+        .map(|&i| pts[i].x)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let right_min_x = right_idx
+        .iter()
+        .map(|&i| pts[i].x)
+        .fold(f64::INFINITY, f64::min);
+    let margin_x = eps_x.max(ext_x * 1e-4);
+
+    // Build interior x-columns from split-rail vertices (and sampled extrusion lines only when
+    // an explicit maximum edge length is requested; straight rulings have zero curvature).
+    let mut x_cols: Vec<f64> = Vec::new();
+    let open = left_max_x + margin_x < right_min_x - margin_x;
+    if open {
+        if use_ext_lines {
+            for &x in ext_lines {
+                if x > left_max_x + margin_x && x < right_min_x - margin_x {
+                    x_cols.push(x);
+                }
+            }
+        }
+        if bot_x.len() > 2 {
+            for &x in &bot_x[1..bot_x.len() - 1] {
+                if x > left_max_x + margin_x && x < right_min_x - margin_x {
+                    x_cols.push(x);
+                }
+            }
+        }
+        if top_x.len() > 2 {
+            for &x in &top_x[1..top_x.len() - 1] {
+                if x > left_max_x + margin_x && x < right_min_x - margin_x {
+                    x_cols.push(x);
+                }
+            }
+        }
+        x_cols.sort_by(f64::total_cmp);
+        let mut dedup: Vec<f64> = Vec::with_capacity(x_cols.len());
+        for x in x_cols {
+            if dedup.last().is_none_or(|&prev| x - prev >= margin_x) {
+                dedup.push(x);
+            }
+        }
+        x_cols = dedup;
+        if x_cols.is_empty() && (bot_ids.len() > 2 || top_ids.len() > 2) {
+            x_cols.push(0.5 * (left_max_x + right_min_x));
+        }
+    }
+
+    // Build interior y-stations for columns.
+    let y_lo_in = bot_idx
+        .iter()
+        .map(|&i| pts[i].y)
+        .fold(f64::NEG_INFINITY, f64::max)
+        .max(left_y[0])
+        .max(right_y[0]);
+    let y_hi_in = top_idx
+        .iter()
+        .map(|&i| pts[i].y)
+        .fold(f64::INFINITY, f64::min)
+        .min(left_y[left_y.len() - 1])
+        .min(right_y[right_y.len() - 1]);
+    let margin_y = eps_y.max(ext_y * 1e-4);
+    let mut y_rows: Vec<f64> = Vec::new();
+    let ends_match = left_y.len() == right_y.len()
+        && left_y
+            .iter()
+            .zip(&right_y)
+            .all(|(a, b)| (a - b).abs() <= margin_y);
+    if ends_match && left_y.len() > 2 {
+        for &y in &left_y[1..left_y.len() - 1] {
+            if y > y_lo_in + margin_y && y < y_hi_in - margin_y {
+                y_rows.push(y);
+            }
+        }
+    } else {
+        for &y in cross_lines {
+            if y > y_lo_in + margin_y && y < y_hi_in - margin_y {
+                y_rows.push(y);
+            }
+        }
+        if y_rows.is_empty() {
+            let denser = if left_y.len() >= right_y.len() {
+                &left_y
+            } else {
+                &right_y
+            };
+            for &y in &denser[1..denser.len().saturating_sub(1)] {
+                if y > y_lo_in + margin_y && y < y_hi_in - margin_y {
+                    y_rows.push(y);
+                }
+            }
+        }
+        if y_rows.is_empty() && y_hi_in - y_lo_in > 2.0 * margin_y {
+            y_rows.push(0.5 * (y_lo_in + y_hi_in));
+        }
+    }
+    let mut y_dedup: Vec<f64> = Vec::with_capacity(y_rows.len());
+    for y in y_rows {
+        if y_dedup.last().is_none_or(|&prev| y - prev >= margin_y) {
+            y_dedup.push(y);
+        }
+    }
+    y_rows = y_dedup;
+
+    // Without interior columns, only handle the clean 2-vertex-rail case directly with zip_y.
+    if x_cols.is_empty() && (bot_ids.len() > 2 || top_ids.len() > 2) {
+        return false;
+    }
+
+    let saved = s.uv.len();
+    let mut tris = Vec::new();
+    let mut emit = |a: u32, b: u32, c: u32| {
+        if swap {
+            tris.push([a, c, b]);
+        } else {
+            tris.push([a, b, c]);
+        }
+    };
+
+    if x_cols.is_empty() || y_rows.is_empty() {
+        // Direct monotone zip between left and right end chains.
+        // If bot or top has length 1 (sharp oblique tip), both ends share the vertex naturally;
+        // if length 2, emit the single bottom/top edge triangle implicitly via zip_y? Only when
+        // bot/top are single vertices or matched: insert one midpoint column if needed.
+        if bot_ids.len() == 2 && top_ids.len() == 2 {
+            // Left chain starts at bot[0], right starts at bot[1] -> seam is bot[0]..bot[1].
+            zip_y(&left_ids, &left_y, &right_ids, &right_y, &mut emit);
+        } else {
+            return false;
+        }
+    } else {
+        if x_cols.len().saturating_mul(y_rows.len()) > crate::sampled::MAX_GRID {
+            return false;
+        }
+        // Create interior column grid `cols[c][r]`.
+        let mut cols: Vec<Vec<u32>> = Vec::with_capacity(x_cols.len());
+        for &x in &x_cols {
+            let mut col = Vec::with_capacity(y_rows.len());
+            for &y in &y_rows {
+                let id = match u32::try_from(s.uv.len()) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        rollback_to(s, saved);
+                        return false;
+                    }
+                };
+                let p = if swap {
+                    Point2::new(y, x)
+                } else {
+                    Point2::new(x, y)
+                };
+                s.push(p, surface.point(p), None, false);
+                col.push(id);
+            }
+            cols.push(col);
+        }
+        let n_cols = cols.len();
+        let n_rows = y_rows.len();
+
+        // Pure structured quads across the interior core.
+        for c in 0..n_cols - 1 {
+            for r in 0..n_rows - 1 {
+                let (a, b, d, e) = (
+                    cols[c][r],
+                    cols[c + 1][r],
+                    cols[c + 1][r + 1],
+                    cols[c][r + 1],
+                );
+                emit(a, b, d);
+                emit(a, d, e);
+            }
+        }
+
+        // Bottom strip: fan outer ends, zip middle to inner_bot.
+        let inner_bot: Vec<u32> = (0..n_cols).map(|c| cols[c][0]).collect();
+        let b_left = bot_x.iter().rposition(|&x| x <= x_cols[0]).unwrap_or(0);
+        let b_right = bot_x
+            .iter()
+            .position(|&x| x >= x_cols[n_cols - 1])
+            .unwrap_or(bot_x.len() - 1)
+            .max(b_left);
+        for k in 0..b_left {
+            emit(bot_ids[k], bot_ids[k + 1], inner_bot[0]);
+        }
+        zip_x(
+            &bot_ids[b_left..=b_right],
+            &bot_x[b_left..=b_right],
+            &inner_bot,
+            &x_cols,
+            &mut emit,
+        );
+        for k in b_right..bot_ids.len() - 1 {
+            emit(bot_ids[k], bot_ids[k + 1], inner_bot[n_cols - 1]);
+        }
+
+        // Top strip: fan outer ends, zip middle to inner_top.
+        let inner_top: Vec<u32> = (0..n_cols).map(|c| cols[c][n_rows - 1]).collect();
+        let t_left = top_x.iter().rposition(|&x| x <= x_cols[0]).unwrap_or(0);
+        let t_right = top_x
+            .iter()
+            .position(|&x| x >= x_cols[n_cols - 1])
+            .unwrap_or(top_x.len() - 1)
+            .max(t_left);
+        for k in 0..t_left {
+            emit(top_ids[k + 1], top_ids[k], inner_top[0]);
+        }
+        zip_x(
+            &inner_top,
+            &x_cols,
+            &top_ids[t_left..=t_right],
+            &top_x[t_left..=t_right],
+            &mut emit,
+        );
+        for k in t_right..top_ids.len() - 1 {
+            emit(top_ids[k + 1], top_ids[k], inner_top[n_cols - 1]);
+        }
+
+        // Left and right strips: monotone y-zips against col[0] and col[n_cols - 1].
+        zip_y(&left_ids, &left_y, &cols[0], &y_rows, &mut emit);
+        zip_y(&cols[n_cols - 1], &y_rows, &right_ids, &right_y, &mut emit);
+    }
+
+    if !tris_hold(s, &tris, bound) {
+        rollback_to(s, saved);
+        return false;
+    }
+    s.quad_tris = Some(tris);
+    true
+}
+
+/// Builds a watertight, chord-certified structured polar-fan grid for a 3-sided NURBS face with
+/// one collapsed boundary side (`side`, e.g., a 3×2 corner patch).
+///
+/// Lays clean concentric rings converging toward the collapsed apex side, emits structured quads
+/// between rings and a clean single-pole triangle fan meeting the exact shared apex mesh vertex,
+/// and marks every apex vertex as a pole so normal emission computes smooth analytical limit
+/// normals (or area-weighted fan means) with zero degenerate sliver explosion.
+///
+/// Returns `true` when placed into `s.quad_tris`, or `false` leaving `s` completely untouched.
+pub(crate) fn structured_collapsed_nurbs(
+    s: &mut Points,
+    surface: &Surface,
+    side: scx_nurbs_surface::Boundary,
+    lo: Point2,
+    hi: Point2,
+    sampled: Option<&[Vec<f64>; 2]>,
+    bound: &dyn Fn(&Corners) -> Option<Held>,
+) -> bool {
+    use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
+    let [(from, to)] = s.rings.as_slice() else {
+        return false;
+    };
+    if !s.point_loops.is_empty() {
+        return false;
+    }
+    let ext_u = hi.x - lo.x;
+    let ext_v = hi.y - lo.y;
+    if !(ext_u > 0.0 && ext_v > 0.0 && ext_u.is_finite() && ext_v.is_finite()) {
+        return false;
+    }
+    // Map UV onto canonical (a, t) in [0, 1]^2 with base at t = 0 and collapsed apex at t = 1.
+    let flip = matches!(side, VMin | UMax);
+    let to_canon = |p: Point2| -> Point2 {
+        let su = (p.x - lo.x) / ext_u;
+        let sv = (p.y - lo.y) / ext_v;
+        match side {
+            VMax => Point2::new(su, sv),
+            VMin => Point2::new(su, 1.0 - sv),
+            UMax => Point2::new(sv, su),
+            UMin => Point2::new(sv, 1.0 - su),
+        }
+    };
+    let from_canon = |q: Point2| -> Point2 {
+        let (su, sv) = match side {
+            VMax => (q.x, q.y),
+            VMin => (q.x, 1.0 - q.y),
+            UMax => (q.y, q.x),
+            UMin => (1.0 - q.y, q.x),
+        };
+        Point2::new(lo.x + su * ext_u, lo.y + sv * ext_v)
+    };
+    let mut ring: Vec<usize> = match s.order.get(*from..*to) {
+        Some(slice) => slice.iter().map(|&k| k as usize).collect(),
+        None => return false,
+    };
+    let n = ring.len();
+    if n < 3 {
+        return false;
+    }
+    if flip {
+        ring.reverse();
+    }
+    let mut pts = Vec::with_capacity(n);
+    for &k in &ring {
+        let Some(p) = s.uv.get(k).copied() else {
+            return false;
+        };
+        pts.push(to_canon(p));
+    }
+
+    let eps = 1e-5;
+    // Every vertex must lie on the canonical triangle/quad boundary (base t=0, left a=0,
+    // right a=1, or collapsed apex t=1).
+    let on_bot = |i: usize| pts[i].y <= eps;
+    let on_top = |i: usize| pts[i].y >= 1.0 - eps;
+    let on_left = |i: usize| pts[i].x <= eps;
+    let on_right = |i: usize| pts[i].x >= 1.0 - eps;
+    if (0..n).any(|i| !(on_bot(i) || on_top(i) || on_left(i) || on_right(i))) {
+        return false;
+    }
+
+    let Some(apex_seed) = (0..n).find(|&i| on_top(i)) else {
+        return false;
+    };
+    let Some(apex_mesh_id) = s.mesh.get(ring[apex_seed]).copied().flatten() else {
+        return false;
+    };
+    let Some(apex_pos) = s.at.get(ring[apex_seed]).copied() else {
+        return false;
+    };
+    // Verify all apex vertices map to the same mesh vertex ID.
+    let mut apex_ring_indices = Vec::new();
+    for (i, &k) in ring.iter().enumerate() {
+        if on_top(i) {
+            if s.mesh.get(k).copied().flatten() != Some(apex_mesh_id) {
+                return false;
+            }
+            apex_ring_indices.push(k);
+        }
+    }
+
+    // Collect base chain (t <= eps, ascending a), left non-apex chain (a <= eps, t < 1-eps,
+    // ascending t), and right non-apex chain (a >= 1-eps, t < 1-eps, ascending t).
+    let mut bot: Vec<usize> = (0..n).filter(|&i| on_bot(i)).collect();
+    bot.sort_by(|&a, &b| pts[a].x.total_cmp(&pts[b].x));
+    if bot.len() < 2 || bot.windows(2).any(|w| pts[w[0]].x >= pts[w[1]].x) {
+        return false;
+    }
+    let mut left_all: Vec<usize> = (0..n).filter(|&i| on_left(i)).collect();
+    left_all.sort_by(|&a, &b| pts[a].y.total_cmp(&pts[b].y));
+    let mut right_all: Vec<usize> = (0..n).filter(|&i| on_right(i)).collect();
+    right_all.sort_by(|&a, &b| pts[a].y.total_cmp(&pts[b].y));
+
+    let Some(&left_apex_i) = left_all.last().filter(|&&i| on_top(i)) else {
+        return false;
+    };
+    let Some(&right_apex_i) = right_all.last().filter(|&&i| on_top(i)) else {
+        return false;
+    };
+    let left_low: Vec<usize> = left_all.into_iter().filter(|&i| !on_top(i)).collect();
+    let right_low: Vec<usize> = right_all.into_iter().filter(|&i| !on_top(i)).collect();
+    if left_low.is_empty()
+        || right_low.is_empty()
+        || left_low[0] != bot[0]
+        || right_low[0] != bot[bot.len() - 1]
+        || left_low.windows(2).any(|w| pts[w[0]].y >= pts[w[1]].y)
+        || right_low.windows(2).any(|w| pts[w[0]].y >= pts[w[1]].y)
+    {
+        return false;
+    }
+    // Check corners lie near s=0 and s=1.
+    if pts[bot[0]].x > eps || pts[bot[bot.len() - 1]].x < 1.0 - eps {
+        return false;
+    }
+
+    let bot_ids: Vec<u32> = bot.iter().map(|&i| ring[i] as u32).collect();
+    let bot_s: Vec<f64> = bot.iter().map(|&i| pts[i].x).collect();
+    let left_ids: Vec<u32> = left_low.iter().map(|&i| ring[i] as u32).collect();
+    let left_t: Vec<f64> = left_low.iter().map(|&i| pts[i].y).collect();
+    let right_ids: Vec<u32> = right_low.iter().map(|&i| ring[i] as u32).collect();
+    let right_t: Vec<f64> = right_low.iter().map(|&i| pts[i].y).collect();
+    let left_apex_id = ring[left_apex_i] as u32;
+    let right_apex_id = ring[right_apex_i] as u32;
+
+    // Initial interior column stations along the base (a) and ring stations toward the apex (t).
+    let mut s_cols: Vec<f64> = if bot_s.len() > 2 {
+        bot_s[1..bot_s.len() - 1].to_vec()
+    } else {
+        vec![0.5]
+    };
+    let mut t_rows: Vec<f64> = Vec::new();
+    let sides_match = left_t.len() == right_t.len()
+        && left_t
+            .iter()
+            .zip(&right_t)
+            .all(|(a, b)| (a - b).abs() <= 1e-4);
+    if sides_match && left_t.len() > 1 {
+        t_rows.extend_from_slice(&left_t[1..]);
+    } else if let Some(lines) = sampled {
+        let (t_lines, t0, t1) = match side {
+            VMax | VMin => (&lines[1], lo.y, hi.y),
+            UMax | UMin => (&lines[0], lo.x, hi.x),
+        };
+        let span = t1 - t0;
+        for &val in t_lines {
+            let norm = (val - t0) / span;
+            let t = match side {
+                VMax | UMax => norm,
+                VMin | UMin => 1.0 - norm,
+            };
+            if t > 1e-3 && t < 1.0 - 1e-3 {
+                t_rows.push(t);
+            }
+        }
+        t_rows.sort_by(f64::total_cmp);
+    }
+    if t_rows.is_empty() {
+        let denser = if left_t.len() >= right_t.len() {
+            &left_t
+        } else {
+            &right_t
+        };
+        for &t in denser.iter().skip(1) {
+            if t > 1e-3 && t < 1.0 - 1e-3 {
+                t_rows.push(t);
+            }
+        }
+    }
+    if t_rows.is_empty() {
+        t_rows.push(0.5);
+    }
+    let min_gap = 1e-3;
+    let dedup_sorted = |xs: &mut Vec<f64>| {
+        xs.sort_by(f64::total_cmp);
+        let mut out = Vec::with_capacity(xs.len());
+        for x in xs.drain(..) {
+            if out.last().is_none_or(|&prev| x - prev >= min_gap) {
+                out.push(x);
+            }
+        }
+        *xs = out;
+    };
+    dedup_sorted(&mut t_rows);
+    if t_rows.is_empty() {
+        return false;
+    }
+
+    // Save pole flags on apex vertices so we can restore them verbatim on rollback.
+    let saved_poles: Vec<(usize, bool)> = apex_ring_indices
+        .iter()
+        .filter_map(|&k| s.pole.get(k).copied().map(|v| (k, v)))
+        .collect();
+    for &k in &apex_ring_indices {
+        if let Some(flag) = s.pole.get_mut(k) {
+            *flag = true;
+        }
+    }
+    let saved_len = s.uv.len();
+
+    const MAX_PASSES: usize = 4;
+    const MAX_CELLS: usize = 2048;
+
+    for pass in 0..MAX_PASSES {
+        rollback_to(s, saved_len);
+        if s_cols.len().saturating_mul(t_rows.len()) > MAX_CELLS {
+            break;
+        }
+        // Build interior vertices at (s_c, t_r).
+        let mut cols: Vec<Vec<u32>> = Vec::with_capacity(s_cols.len());
+        let mut overflow = false;
+        for &sc in &s_cols {
+            let mut col = Vec::with_capacity(t_rows.len());
+            for &tr in &t_rows {
+                let Ok(id) = u32::try_from(s.uv.len()) else {
+                    overflow = true;
+                    break;
+                };
+                let uv = from_canon(Point2::new(sc, tr));
+                s.push(uv, surface.point(uv), None, false);
+                col.push(id);
+            }
+            if overflow {
+                break;
+            }
+            cols.push(col);
+        }
+        if overflow {
+            break;
+        }
+        let n_cols = cols.len();
+        let n_rows = t_rows.len();
+
+        // Push one pole apex copy per interior fan triangle so each fan triangle approaches the
+        // collapsed side from its own midpoint parameter (accurate limit normal).
+        let mut fan_apex: Vec<u32> = Vec::with_capacity(n_cols.saturating_sub(1));
+        for c in 0..n_cols.saturating_sub(1) {
+            let Ok(id) = u32::try_from(s.uv.len()) else {
+                overflow = true;
+                break;
+            };
+            let s_mid = 0.5 * (s_cols[c] + s_cols[c + 1]);
+            let uv_apex = from_canon(Point2::new(s_mid, 1.0));
+            s.push(uv_apex, apex_pos, Some(apex_mesh_id), true);
+            fan_apex.push(id);
+        }
+        if overflow {
+            break;
+        }
+
+        let mut tris = Vec::with_capacity(2 * n_cols * n_rows + n_cols + 4);
+        let mut emit = |a: u32, b: u32, c: u32| {
+            if flip {
+                tris.push([a, c, b]);
+            } else {
+                tris.push([a, b, c]);
+            }
+        };
+
+        // Core structured quads.
+        for c in 0..n_cols - 1 {
+            for r in 0..n_rows - 1 {
+                let (a, b, d, e) = (
+                    cols[c][r],
+                    cols[c + 1][r],
+                    cols[c + 1][r + 1],
+                    cols[c][r + 1],
+                );
+                emit(a, b, d);
+                emit(a, d, e);
+            }
+        }
+        // Bottom band matching bot[0..M] to col[0..C][0].
+        let inner_bot: Vec<u32> = (0..n_cols).map(|c| cols[c][0]).collect();
+        let b_left = bot_s
+            .iter()
+            .rposition(|&x| x <= s_cols[0] + 1e-12)
+            .unwrap_or(0);
+        let b_right = bot_s
+            .iter()
+            .position(|&x| x >= s_cols[n_cols - 1] - 1e-12)
+            .unwrap_or(bot_s.len() - 1)
+            .max(b_left);
+        for k in 0..b_left {
+            emit(bot_ids[k], bot_ids[k + 1], inner_bot[0]);
+        }
+        zip_x(
+            &bot_ids[b_left..=b_right],
+            &bot_s[b_left..=b_right],
+            &inner_bot,
+            &s_cols,
+            &mut emit,
+        );
+        for k in b_right..bot_ids.len() - 1 {
+            emit(bot_ids[k], bot_ids[k + 1], inner_bot[n_cols - 1]);
+        }
+
+        // Left and right strips up to the last non-apex vertices.
+        zip_y(&left_ids, &left_t, &cols[0], &t_rows, &mut emit);
+        zip_y(&cols[n_cols - 1], &t_rows, &right_ids, &right_t, &mut emit);
+
+        // Single-pole triangle fan meeting the exact shared apex vertex.
+        emit(
+            left_ids[left_ids.len() - 1],
+            cols[0][n_rows - 1],
+            left_apex_id,
+        );
+        for c in 0..n_cols - 1 {
+            emit(cols[c][n_rows - 1], cols[c + 1][n_rows - 1], fan_apex[c]);
+        }
+        emit(
+            cols[n_cols - 1][n_rows - 1],
+            right_ids[right_ids.len() - 1],
+            right_apex_id,
+        );
+
+        // Verify orientation and chord bound on every triangle.
+        let mut add_t: Vec<f64> = Vec::new();
+        let mut add_s: Vec<f64> = Vec::new();
+        let mut ok = !tris.is_empty();
+        for &t in &tris {
+            let (Some(p0), Some(p1), Some(p2)) = (
+                s.uv.get(t[0] as usize).copied(),
+                s.uv.get(t[1] as usize).copied(),
+                s.uv.get(t[2] as usize).copied(),
+            ) else {
+                ok = false;
+                break;
+            };
+            let good_orient = scx_num::predicates::orient2d(p0, p1, p2).is_gt();
+            let good_bound = good_orient && corners(s, t).is_some_and(|c| bound(&c).is_some());
+            if !good_orient {
+                ok = false;
+                add_t.clear();
+                add_s.clear();
+                break;
+            }
+            if !good_bound {
+                ok = false;
+                if pass + 1 < MAX_PASSES {
+                    let q = [to_canon(p0), to_canon(p1), to_canon(p2)];
+                    let t_lo = q[0].y.min(q[1].y).min(q[2].y);
+                    let t_hi = q[0].y.max(q[1].y).max(q[2].y);
+                    let s_lo = q[0].x.min(q[1].x).min(q[2].x);
+                    let s_hi = q[0].x.max(q[1].x).max(q[2].x);
+                    if t_hi - t_lo > 2.0 * min_gap {
+                        add_t.push(0.5 * (t_lo + t_hi));
+                    }
+                    if s_hi - s_lo > 2.0 * min_gap && t_hi < 1.0 - min_gap {
+                        add_s.push(0.5 * (s_lo + s_hi));
+                    }
+                }
+            }
+        }
+        if ok {
+            s.quad_tris = Some(tris);
+            return true;
+        }
+        if add_t.is_empty() && add_s.is_empty() {
+            break;
+        }
+        t_rows.extend(add_t);
+        dedup_sorted(&mut t_rows);
+        if !add_s.is_empty() {
+            s_cols.extend(add_s);
+            dedup_sorted(&mut s_cols);
+        }
+    }
+
+    rollback_to(s, saved_len);
+    for (k, flag) in saved_poles {
+        if let Some(slot) = s.pole.get_mut(k) {
+            *slot = flag;
+        }
+    }
+    false
 }
 
 /// Takes out of `grid`, the crossings of the inner `lines` (each direction's, ascending, with
