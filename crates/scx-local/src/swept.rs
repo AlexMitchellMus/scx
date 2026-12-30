@@ -456,7 +456,7 @@ fn space(
         made.body
     } else {
         match replace_step(&made.body, &with, cx) {
-            Ok(done) => {
+            Ok((done, _)) => {
                 cx.scratch.note_unreported(done.report.work);
                 done.body
             }
@@ -1893,8 +1893,14 @@ fn in_turn<K>(
             break;
         }
         match replace_step(on, &[(*f, to.clone())], cx) {
-            Ok(done) => {
+            Ok((done, least)) => {
                 cx.scratch.note_unreported(done.report.work);
+                // A corner the resolution off another loop's side stays two with it (D190). The
+                // Boolean with the spaces, which reads such a gap at its coincidence reach, would
+                // make them one, so the replacement makes the move (row PF11531).
+                if !least.is_disjoint(&changed(&done)) {
+                    return Ok(Swept::Unread);
+                }
                 so_far = Some(done.body);
             }
             Err(e) if matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::Exhausted) => {
@@ -2494,7 +2500,7 @@ fn held<K>(
     let moved: Vec<FaceId> = with.iter().map(|w| w.0).collect();
     crate::motion::something_left(&made.body, &moved)?;
     // A wall of no thickness left between the space and a face it only reaches is no solid.
-    loops_hold(body, &made.body, &changed(&made), cx.stop)?;
+    loops_hold(body, &made.body, &changed(&made), cx)?;
     if touches_itself(&made.body, body) {
         return Err(MoveRefusal::Touches {
             faces: faces().into_iter().collect(),

@@ -180,7 +180,7 @@ pub(crate) fn plane_use_pieces(
 }
 
 /// The frame of `face`'s plane, `None` when the face is not on one.
-fn plane_frame<S: Stage>(face: Face<'_, S>) -> Option<&Frame> {
+pub(crate) fn plane_frame<S: Stage>(face: Face<'_, S>) -> Option<&Frame> {
     match face.surface() {
         Surface::Plane(pl) => Some(pl.frame()),
         _ => None,
@@ -1507,17 +1507,21 @@ fn joint_clear(ha: &[Point2], hb: &[Point2], p: Point2) -> bool {
 /// segments apart in the loop have boxes (grown by `pad`) that meet, or where two do, a line
 /// separates their hulls by `pad` ([`hulls_apart`]); and at each joint the two segments meet
 /// only there ([`joint_clear`]). A loop of one segment (a whole circle) is
-/// clear; one of two is left to the exact check. `false` says nothing either way.
-fn loop_clear(lp: &[Segment], pad: f64) -> bool {
+/// clear; one of two is left to the exact check. `false` says nothing either way. `toll` is asked for
+/// each segment, and for the boxes still open beside each, [`AT_ONCE`] of them a unit.
+fn loop_clear<E>(lp: &[Segment], pad: f64, toll: Toll<'_, E>) -> Result<bool, E> {
     let n = lp.len();
     if n < 2 {
-        return true;
+        return Ok(true);
     }
     if n == 2 {
-        return false;
+        return Ok(false);
+    }
+    for block in lp.chunks(AT_ONCE) {
+        toll(block.len())?;
     }
     let Some(hulls) = lp.iter().map(hull).collect::<Option<Vec<Vec<Point2>>>>() else {
-        return false;
+        return Ok(false);
     };
     if !hulls
         .iter()
@@ -1525,7 +1529,7 @@ fn loop_clear(lp: &[Segment], pad: f64) -> bool {
         .zip(lp.iter().cycle().skip(1))
         .all(|((a, b), s)| joint_clear(a, b, s.start()))
     {
-        return false;
+        return Ok(false);
     }
     // Sweep the hulls' boxes along x: each meets only those still open when it starts.
     let apart = |i: usize, j: usize| match (hulls.get(i), hulls.get(j)) {
@@ -1540,16 +1544,19 @@ fn loop_clear(lp: &[Segment], pad: f64) -> bool {
     boxes.sort_by(|(i, a), (j, b)| a[0].total_cmp(&b[0]).then(i.cmp(j)));
     let mut open: Vec<(usize, [f64; 4])> = Vec::new();
     for (i, bi) in boxes {
+        if open.len() >= AT_ONCE {
+            toll(open.len() / AT_ONCE)?;
+        }
         open.retain(|(_, bj)| bj[1] >= bi[0]);
         for (j, bj) in &open {
             let apart_in_loop = (i + 1) % n != *j && (j + 1) % n != i;
             if apart_in_loop && meet(&bi, bj) && !apart(i, *j) {
-                return false;
+                return Ok(false);
             }
         }
         open.push((i, bi));
     }
-    true
+    Ok(true)
 }
 
 /// The box `[x_lo, x_hi, y_lo, y_hi]` of points `h`, grown by `pad`.
@@ -1652,21 +1659,36 @@ fn meet(a: &[f64; 4], b: &[f64; 4]) -> bool {
 /// loop by a ray cast against it. Only an outer loop of lines is cast against. `false`
 /// says nothing either way: the exact check decides.
 pub(crate) fn loops_apart(loops: &[Vec<Segment>], pad: f64) -> bool {
-    if !loops.iter().all(|lp| loop_clear(lp, pad)) {
-        return false;
+    free(|toll| loops_apart_paid(loops, pad, toll))
+}
+
+/// [`loops_apart`], `toll` asked before each loop is read against itself ([`loop_clear`]), and before each
+/// hole's segments are and its box is held against the outer segments' and the earlier holes', [`AT_ONCE`]
+/// of them a unit: the misses are paid for too.
+pub(crate) fn loops_apart_paid<E>(
+    loops: &[Vec<Segment>],
+    pad: f64,
+    toll: Toll<'_, E>,
+) -> Result<bool, E> {
+    for lp in loops {
+        if !loop_clear(lp, pad, toll)? {
+            return Ok(false);
+        }
     }
     let Some((outer, holes)) = loops.split_first() else {
-        return true;
+        return Ok(true);
     };
     if holes.is_empty() {
-        return true;
+        return Ok(true);
     }
     let outer_boxes: Vec<[f64; 4]> = outer.iter().map(|s| seg_box(s, pad)).collect();
     let mut hole_boxes: Vec<[f64; 4]> = Vec::with_capacity(holes.len());
     for hole in holes {
         let Some(first) = hole.first() else {
-            return false;
+            return Ok(false);
         };
+        let beside = outer_boxes.len() + hole_boxes.len();
+        toll(hole.len().div_ceil(AT_ONCE) + beside.div_ceil(AT_ONCE))?;
         let b = hole.iter().map(|s| seg_box(s, pad)).fold(
             [
                 f64::INFINITY,
@@ -1684,7 +1706,7 @@ pub(crate) fn loops_apart(loops: &[Vec<Segment>], pad: f64) -> bool {
             },
         );
         if outer_boxes.iter().any(|o| meet(o, &b)) || hole_boxes.iter().any(|h| meet(h, &b)) {
-            return false;
+            return Ok(false);
         }
         // The hole meets no outer segment's box, so it lies wholly on one side of the outer
         // loop: one point of it decides which, by the parity of a ray cast along +x. No
@@ -1699,11 +1721,11 @@ pub(crate) fn loops_apart(loops: &[Vec<Segment>], pad: f64) -> bool {
             }
         }
         if !inside {
-            return false;
+            return Ok(false);
         }
         hole_boxes.push(b);
     }
-    true
+    Ok(true)
 }
 
 /// What [`uv_boxes_apart`] finds of a face's loops.

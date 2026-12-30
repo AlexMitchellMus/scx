@@ -1062,6 +1062,7 @@ fn planning<'a, 'b>(
         stop,
         calls: 0,
         balls: BTreeMap::new(),
+        largest: None,
         carry: None,
         given: BTreeMap::new(),
         images: BTreeMap::new(),

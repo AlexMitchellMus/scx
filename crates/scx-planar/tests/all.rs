@@ -28,6 +28,7 @@ mod edge_projection;
 mod edge_segment;
 mod ellipse_arc;
 mod erode;
+mod exact_gap;
 mod fill;
 mod find_profiles;
 mod fit;

@@ -871,7 +871,7 @@ fn draft_open(
         .map_err(|e| crate::replace::no_box(body, &replaced.body, e, cx.stop))?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
-    loops_hold_read(body, &replaced.body, &touched, &found.read, cx.stop)?;
+    loops_hold_read(body, &replaced.body, &touched, &found.read, cx)?;
     Ok(Done::new(
         replaced.body,
         replaced.changes,
@@ -1736,6 +1736,7 @@ fn break_through(
         stop: cx.stop,
         calls: 0,
         balls: BTreeMap::new(),
+        largest: None,
         carry: None,
         given: BTreeMap::new(),
         images: BTreeMap::new(),
