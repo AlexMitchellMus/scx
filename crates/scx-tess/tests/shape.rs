@@ -14,6 +14,7 @@
     clippy::panic
 )]
 
+use core::f64::consts::PI;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -433,6 +434,123 @@ fn check_slender_cone(frame: Frame, reversed: bool, budget: impl Fn() -> Budget)
             "{chord}: {turn}"
         );
     }
+}
+
+/// The longest side of a flat face's triangle, and how many triangles the flat faces have.
+fn flat_sides(body: &Brep, mesh: &Mesh) -> (f64, usize) {
+    let (mut longest, mut count) = (0.0_f64, 0);
+    for (t, f) in mesh.triangles.iter().zip(&mesh.face_of) {
+        let face = body.face(scx_tess::face_id(*f)).unwrap();
+        if matches!(face.surface(), Surface::Plane(_)) {
+            let p = t.map(|i| mesh.positions[i as usize]);
+            count += 1;
+            for k in 0..3 {
+                longest = longest.max(p[k].distance(p[(k + 1) % 3]));
+            }
+        }
+    }
+    (longest, count)
+}
+
+/// Bodies with flat faces of many outlines, and the volume of each.
+fn flat_faced() -> Vec<(&'static str, Brep, f64)> {
+    use scx_testkit::bodies::made::{Hole, block, cone, plate};
+    let d = Document::default();
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let hole = |x, y, radius| Hole {
+        centre: [x, y],
+        radius,
+    };
+    let holes = [
+        hole(5.0, 5.0, 3.0),
+        hole(14.0, 5.0, 0.4),
+        hole(9.5, 5.0, 1.0),
+    ];
+    let gone = PI * (9.0 + 0.16 + 1.0);
+    let plate = plate(&at(), [20.0, 10.0], mm(2.0), &holes, &d).unwrap();
+    let corner = [
+        q(0., 0.),
+        q(12., 0.),
+        q(12., 3.),
+        q(3., 3.),
+        q(3., 9.),
+        q(0., 9.),
+    ];
+    vec![
+        (
+            "block",
+            block(&at(), [mm(9.0), mm(4.0), mm(2.0)], &d).unwrap().body,
+            72.0,
+        ),
+        (
+            "cylinder",
+            cylinder(&at(), mm(10.0), mm(20.0), &d).unwrap().body,
+            2000.0 * PI,
+        ),
+        (
+            "frustum",
+            cone(&at(), [mm(10.0), mm(5.0)], mm(20.0), &d).unwrap().body,
+            PI * 20.0 / 3.0 * 175.0,
+        ),
+        ("holes", plate.body, 2.0 * (200.0 - gone)),
+        ("corner", prism(&corner, 1.0), 54.0),
+        // Narrower than two rows, and than one.
+        (
+            "strip",
+            prism(&[q(0., 0.), q(12., 0.), q(12., 0.9), q(0., 0.9)], 0.2),
+            2.16,
+        ),
+        (
+            "leaning strip",
+            prism(&[q(0., 0.), q(12., 5.), q(12., 5.3), q(0., 0.3)], 0.3),
+            1.08,
+        ),
+    ]
+}
+
+/// #2729: a side asked holds the flat faces of a shaped mesh as it does the round ones, whatever
+/// face is beside them. Compact flat faces, and those of a mesh not shaped, keep the triangles
+/// of their boundary.
+#[test]
+fn a_shaped_meshs_flat_faces_hold_the_edge_length() {
+    for (name, body, exact) in flat_faced() {
+        for side in [1.5, 0.35] {
+            let s = shaped(0.05, MESH_MIN_ANGLE)
+                .with_edge_length(mm(side))
+                .unwrap();
+            let (mesh, stats) = planned(&body, &s);
+            let (longest, count) = flat_sides(&body, &mesh);
+            assert!(longest <= side * (1.0 + 1e-9), "{name} {side}: {longest}");
+            assert!(stats.unshaped.is_empty(), "{name} {side}: {stats:?}");
+            closed_within(&body, &mesh, 0.05, -0.99);
+            let m = oracle::Mesh {
+                vertices: mesh.positions.iter().map(|q| [q.x, q.y, q.z]).collect(),
+                triangles: mesh.triangles.clone(),
+            };
+            let gap = oracle::volume_gap(&m, exact, oracle::chord_bound(0.05, m.area()));
+            assert!(gap.holds(), "{name} {side}: {gap:?}");
+            let compact = s.clone().with_faces(scx_tess::FaceModes {
+                planar: scx_tess::PlanarFaces::Compact,
+                ..Default::default()
+            });
+            assert!(flat_sides(&body, &planned(&body, &compact).0).1 < count);
+        }
+    }
+}
+
+/// A flat face of many times the points the budget has ends as exhausted.
+#[test]
+fn a_wide_flat_face_with_a_short_side_ends_with_its_budget() {
+    let d = Document::default();
+    let body = scx_testkit::bodies::made::block(&at(), [mm(1e3), mm(1e3), mm(0.5)], &d)
+        .unwrap()
+        .body;
+    let s = shaped(0.05, MESH_MIN_ANGLE)
+        .with_edge_length(mm(0.5))
+        .unwrap();
+    let mut budget = Budget::new(300_000);
+    let e = plan(&body, &s, &mut budget, &Stop::new()).unwrap_err();
+    assert!(matches!(e, TessError::Exhausted { .. }), "{e:?}");
 }
 
 const H: f64 = 0.4;

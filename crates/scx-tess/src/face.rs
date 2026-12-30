@@ -29,8 +29,8 @@ use crate::cdt::{CdtError, Lenient, Refine};
 use crate::chart::Chart;
 pub(crate) use crate::curved::Written;
 use crate::curved::{
-    Capping, CornerPole, Corners, Held, Lines, Miss, Points, Rules, SLACK, Split, TriCorners,
-    curved_face, folds, gather, is_strip, refine, side_folds, side_key,
+    Capping, CornerPole, Corners, Held, LayRows, Lines, Miss, Points, Rules, SLACK, Split,
+    TriCorners, curved_face, flat_rows, folds, gather, is_strip, refine, side_folds, side_key,
 };
 use crate::edge::{place_of, station_slack};
 use crate::error::{TessDefect, TessError, TessRefusal, TessUnsupported};
@@ -2834,24 +2834,9 @@ fn plane_boundary(
     Ok(chord)
 }
 
-/// A disk sharing its one rim with a cone that ends at an apex.
-fn cone_base(face: Face<'_>) -> bool {
-    let mut rim = face.uses();
-    let Some(first) = rim.next() else {
-        return false;
-    };
-    rim.next().is_none()
-        && first.edge().uses().any(|side| {
-            let wall = side.face();
-            matches!(wall.surface(), Surface::Cone(_))
-                && wall
-                    .uses()
-                    .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
-        })
-}
-
 /// The planar `face` triangulated with inner points, shaped to `points.shape`
-/// ([`crate::shape`]): its boundary as [`plane_face`]'s, a plane's triangles holding any chord.
+/// ([`crate::shape`]), their sides to the edge length asked: its boundary as [`plane_face`]'s, a
+/// plane's triangles holding any chord.
 #[allow(clippy::too_many_arguments)]
 fn shaped_plane_face(
     mesh: &mut Mesh,
@@ -2906,15 +2891,20 @@ fn shaped_plane_face(
     );
     let ask = spec.ask();
     let zone = spec.resolution().zone().mm();
-    // A cone's disk can have long diagonals even when the rim and the
-    // wall meet the edge limit. Refine them along with the size field.
+    // The boundary's sides hold the edge length already ([`crate::edge`]), the triangles between
+    // them do not.
     let edge = spec
         .edge_length()
-        .filter(|_| points.shape.is_some() && cone_base(face));
+        .filter(|_| points.shape.is_some())
+        .map(Length::mm);
+    let rows = |s: &mut Points, budget: &mut Budget| match edge {
+        Some(e) => flat_rows(e, face.surface(), s, face_index(face.id()), budget, stop),
+        None => Ok(()),
+    };
     let plain = |_: &Corners| Ok(Held::FLAT);
     let sized = |t: &Corners| {
         if let Some(e) = edge {
-            t.check_edge(e.mm())?;
+            t.check_edge(e)?;
         }
         if let Some(over) = ask.long_corners(t.at, SLACK) {
             Err(Miss::field(over))
@@ -2940,7 +2930,7 @@ fn shaped_plane_face(
         false,
         zone,
         None,
-        None,
+        edge.is_some().then_some(&rows as &LayRows<'_>),
         None,
         false,
         budget,

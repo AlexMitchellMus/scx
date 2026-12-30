@@ -6241,7 +6241,7 @@ fn scale(rules: &Rules, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
 }
 
 /// Lays a face's rows after its first triangulation failed ([`cylinder_rows`]).
-type LayRows<'a> = dyn Fn(&mut Points, &mut Budget) -> Result<(), TessError> + 'a;
+pub(crate) type LayRows<'a> = dyn Fn(&mut Points, &mut Budget) -> Result<(), TessError> + 'a;
 
 /// What laying a face's rows may spend, and the face a refusal names.
 struct Cost<'a> {
@@ -7225,14 +7225,7 @@ fn place(
         let dphi = span_u / n;
         let cu = CLEAR * dphi * du_per_rad;
         let cv = CLEAR * dy.abs();
-        for (c, yy) in [y - cv, y, y + cv].into_iter().enumerate() {
-            if let Some(buf) = s.cross.get_mut(c) {
-                buf.clear();
-            }
-            crossings(s, yy, c);
-        }
-        near_row(s, y - cv, y + cv, &mut near);
-        contacts.row(y - cv, y + cv);
+        beside_row(s, (y, cv), &mut contacts, &mut near);
         let shift = if r % 2 == 0 { 0.5 } else { 0.0 };
         let mut j = 0.0;
         while j <= n {
@@ -7242,15 +7235,108 @@ fn place(
             if phi >= phi1 {
                 break;
             }
-            let x = rules.u.parameter(phi);
-            if s.cross.iter().all(|xs| inside(xs, x, cu))
-                && contacts.clear(x, cu)
-                && clear_of(&s.uv, &near, Point2::new(x, y), (cu, cv))
-            {
-                let uv = Point2::new(x, y);
+            let uv = Point2::new(rules.u.parameter(phi), y);
+            if row_clear(s, uv, (cu, cv), &contacts, &near) {
                 samples.push(s, uv);
             }
         }
+    }
+    Ok(())
+}
+
+/// Gathers what the points of the row at `y` keep clear of by `cv` along `v`: the boundary's
+/// crossings of its three lines, the sides near it and the contacts.
+fn beside_row(
+    s: &mut Points,
+    (y, cv): (f64, f64),
+    contacts: &mut Contacts,
+    near: &mut Vec<[u32; 2]>,
+) {
+    for (c, yy) in [y - cv, y, y + cv].into_iter().enumerate() {
+        if let Some(buf) = s.cross.get_mut(c) {
+            buf.clear();
+        }
+        crossings(s, yy, c);
+    }
+    near_row(s, y - cv, y + cv, near);
+    contacts.row(y - cv, y + cv);
+}
+
+/// Whether the point `uv` of the row [`beside_row`] gathered is in the face and clear of its
+/// boundary by `cu` and `cv`.
+fn row_clear(
+    s: &Points,
+    uv: Point2,
+    (cu, cv): (f64, f64),
+    contacts: &Contacts,
+    near: &[[u32; 2]],
+) -> bool {
+    s.cross.iter().all(|xs| inside(xs, uv.x, cu))
+        && contacts.clear(uv.x, cu)
+        && clear_of(&s.uv, near, uv, (cu, cv))
+}
+
+/// A flat face's rows, for triangles held to the side `e`: the pin's seeds of an equilateral
+/// lattice, [`SIDE`] of `e` apart, every other row half a step on. Its first triangulation has
+/// the boundary's points alone; from there each round's centroids would come to the same number
+/// of points in many rounds.
+///
+/// The whole walk is sized and refused before any row is made, as [`cylinder_rows`]'s, and each
+/// row is paid for before it is walked. A face narrower than two rows gets none.
+pub(crate) fn flat_rows(
+    e: f64,
+    surface: &Surface,
+    s: &mut Points,
+    face: FaceIndex,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TessError> {
+    let mut cost = Cost { face, budget, stop };
+    let (mut lo, mut hi) = (
+        Point2::new(f64::INFINITY, f64::INFINITY),
+        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    for q in &s.uv {
+        lo = Point2::new(lo.x.min(q.x), lo.y.min(q.y));
+        hi = Point2::new(hi.x.max(q.x), hi.y.max(q.y));
+    }
+    let dx = SIDE * e;
+    let dy = ROW * dx;
+    let sites = ((hi.x - lo.x) / dx).ceil();
+    let rows = ((hi.y - lo.y) / dy).ceil();
+    if rows.is_nan() || rows < 2.0 || sites < 1.0 {
+        return Ok(());
+    }
+    let work = row_work(sites, s);
+    check_walk(
+        (rows - 1.0) * sites,
+        (rows as u64 - 1).saturating_mul(work),
+        &mut cost,
+    )?;
+    let (cu, cv) = (CLEAR * dx, CLEAR * dy);
+    let mut samples = Samples::new(s, surface);
+    let mut contacts = Contacts::new(s);
+    let mut near = Vec::new();
+    let mut k = 1.0;
+    while k < rows {
+        stop.check()?;
+        cost.budget.charge(work)?;
+        let y = lo.y + k * dy;
+        beside_row(s, (y, cv), &mut contacts, &mut near);
+        // Every place of the row may be held against every side near it.
+        cost.budget
+            .charge((sites as u64).saturating_mul(near.len() as u64) / SIDES_A_UNIT as u64)?;
+        let shift = if k % 2.0 == 0.0 { 0.0 } else { 0.5 };
+        let mut j = 0.0;
+        while j <= sites {
+            stop.check()?;
+            let uv = Point2::new(lo.x + (j + shift) * dx, y);
+            j += 1.0;
+            if row_clear(s, uv, (cu, cv), &contacts, &near) {
+                samples.push(s, uv);
+            }
+        }
+        k += 1.0;
     }
     Ok(())
 }
@@ -8698,6 +8784,54 @@ mod tests {
         assert!(matches!(
             run(1.5, &mut Budget::new(all.used() - 1), &go),
             (Err(TessError::Exhausted { .. }), 0)
+        ));
+        assert!(matches!(
+            run(1e-4, &mut Budget::unlimited(), &go),
+            (Err(TessError::Refused(TessRefusal::FaceTooFine { .. })), 0)
+        ));
+        let halt = Stop::new();
+        halt.set();
+        assert_eq!(
+            run(1.5, &mut Budget::unlimited(), &halt),
+            (Err(TessError::Cancelled), 0)
+        );
+    }
+
+    /// A flat face's rows are paid for before they are walked, and a side far shorter than the
+    /// face is wide is refused before the first.
+    #[test]
+    fn a_flat_faces_rows_are_paid_for_before_they_are_walked() {
+        let surface = scx_testkit::bodies::made::block(
+            &Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+            [Length::from_mm(1.0); 3],
+            &scx_brep::Document::default(),
+        )
+        .unwrap()
+        .body
+        .faces()
+        .next()
+        .unwrap()
+        .surface()
+        .clone();
+        let run = |e: f64, budget: &mut Budget, stop: &Stop| {
+            let at = |x, y| Point2::new(x, y);
+            let mut s = Points {
+                uv: vec![at(0., 0.), at(30., 0.), at(30., 20.), at(0., 20.)],
+                segments: vec![[0, 1], [1, 2], [2, 3], [3, 0]],
+                ..Points::default()
+            };
+            let done = flat_rows(e, &surface, &mut s, FaceIndex::new(7), budget, stop);
+            (done, s.uv.len() - 4)
+        };
+        let go = Stop::new();
+        let mut all = Budget::unlimited();
+        let (done, laid) = run(1.5, &mut all, &go);
+        done.unwrap();
+        assert!(laid > 300 && all.used() >= laid as u64, "{laid}");
+        assert_eq!(run(1.5, &mut Budget::new(all.used()), &go), (Ok(()), laid));
+        assert!(matches!(
+            run(1.5, &mut Budget::new(all.used() - 1), &go),
+            (Err(TessError::Exhausted { .. }), _)
         ));
         assert!(matches!(
             run(1e-4, &mut Budget::unlimited(), &go),
