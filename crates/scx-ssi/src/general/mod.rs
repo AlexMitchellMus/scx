@@ -108,7 +108,7 @@ use std::cmp::Ordering;
 use std::marker::PhantomData;
 
 use scx_curve::{Curve, Curve2};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Decision, DecisionSite, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -1567,35 +1567,68 @@ fn intersect_here(
     // Two ring tori of one size on parallel axes, centres level (PF2205): the closed form,
     // its four tangent nodes refuse the general method.
     if ring_pair::tangent(a, b, stored, bar)
-        && let Some(t) = ring_pair::closed(a, ae, b, be, stored, bar)?
+        && let Some(t) = ring_pair::closed(a, ae, b, be, stored, bar, budget, stop)?
     {
         return Ok(t);
     }
     // Two ring tori that mirror each other (PF8508): cut in the mirror plane, however nearly they
     // touch along it, where the extents are proved to hold no other crossing.
-    if let Some(t) = mirror_rings::closed(a, ae, b, be, res.zone().mm(), bar)? {
+    if let Some(t) = mirror_rings::closed(a, ae, b, be, res.zone().mm(), bar, budget, stop)? {
         return Ok(t);
     }
     let near = (res.approx().mm(), stored);
-    let closed = || tube::closed(a, ae, b, be, near, bar);
+    let closed = |budget: &mut Budget| tube::closed(a, ae, b, be, near, bar, budget, stop);
     match tube::tangent(a, ae, b, be, near, bar) {
-        Some(true) => match closed()? {
+        Some(true) => match closed(budget)? {
             Some(t) => Ok(t),
             None => traced_here(
                 a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
             ),
         },
         Some(false) => {
-            match traced_here(
-                a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
-            ) {
-                Err(e) if !matches!(e, SsiError::Stopped) => closed()?.ok_or(e),
-                other => other,
-            }
+            // The general method can spend all it is given on such a pair and still miss, so it has
+            // a most of its own. That is one number, not a share of what is left: a grant that pays
+            // for the answer gives the same one at the same work (row PF6291).
+            let most = budget.remaining().min(closed_walk::GENERAL_FIRST);
+            let caller = most < closed_walk::GENERAL_FIRST;
+            let mut own = Budget::new(most);
+            let found = traced_here(
+                a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, &mut own, stop,
+            );
+            budget.record(own.used().min(most));
+            let ended = if caller {
+                SsiError::Budget(Exhausted {
+                    limit: budget.limit(),
+                })
+            } else {
+                tube::ceiling(a, b)
+            };
+            or_closed(found, (caller, ended), || closed(budget))
         }
         None => traced_here(
             a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
         ),
+    }
+}
+
+/// What the general method `found`, or the closed form's answer where it refused. A stop goes
+/// straight back, and so does the budget where it was the `caller`'s that ended it. Where it was the
+/// method's own most and the closed form declines the pair, the caller may have any amount left:
+/// that is no exhausted budget but the methods' own limit. `ended` is the refusal of either.
+fn or_closed(
+    found: Result<Traced, SsiError>,
+    (caller, ended): (bool, SsiError),
+    closed: impl FnOnce() -> Result<Option<Traced>, SsiError>,
+) -> Result<Traced, SsiError> {
+    match found {
+        Ok(t) => Ok(t),
+        Err(SsiError::Stopped) => Err(SsiError::Stopped),
+        Err(SsiError::Budget(_)) if caller => Err(ended),
+        Err(e) => closed()?.ok_or(if matches!(e, SsiError::Budget(_)) {
+            ended
+        } else {
+            e
+        }),
     }
 }
 

@@ -14,7 +14,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Cylinder, Plane, Sphere, Surface};
+use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::{Certificate, CurveBound, OnSurface, Traced, intersect};
 use crate::{Answer, SingularKind, SsiError};
@@ -322,6 +322,50 @@ fn a_shallow_exit_short_of_the_corner_ends_at_the_corner_seed() {
     assert!(
         ends.iter().any(|e| (*e - p).length() <= tol),
         "{ends:?} {p:?}"
+    );
+}
+
+/// Whose budget ended the general method decides what the caller hears where the closed form
+/// declines too: his own is exhausted, the method's own most is not his, whatever he has left.
+#[test]
+fn a_method_s_own_most_is_not_the_caller_s_budget() {
+    let spent = SsiError::Budget(Exhausted { limit: 7 });
+    let missed = SsiError::NodeArms { at: Point3::ORIGIN };
+    let ring = Torus::new(
+        Frame::WORLD,
+        Length::from_mm(10.0),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    );
+    let (ring, rod) = (
+        Surface::Torus(ring.unwrap()),
+        Surface::Plane(Plane::new(Frame::WORLD)),
+    );
+    let own = super::tube::ceiling(&rod, &ring);
+    assert_eq!(
+        own,
+        SsiError::Ceiling {
+            at: Point3::ORIGIN,
+            size: Length::from_mm(24.0),
+        }
+    );
+    let none = || Ok(None);
+    let ask = |found, caller, closed: &dyn Fn() -> Result<Option<Traced>, SsiError>| {
+        super::or_closed(found, (caller, if caller { spent } else { own }), closed)
+    };
+    assert_eq!(ask(Err(spent), false, &none), Err(own));
+    assert_eq!(ask(Err(missed), false, &none), Err(missed));
+    let made = || Ok(Some(Traced::default()));
+    assert_eq!(ask(Err(spent), false, &made), Ok(Traced::default()));
+    assert_eq!(ask(Err(missed), true, &made), Ok(Traced::default()));
+    // the closed form's own halt goes back as it is
+    assert_eq!(ask(Err(spent), false, &|| Err(spent)), Err(spent));
+    // the caller's end, and a stop, ask no other method
+    let never = || panic!("asked");
+    assert_eq!(ask(Err(spent), true, &never), Err(spent));
+    assert_eq!(
+        ask(Err(SsiError::Stopped), false, &never),
+        Err(SsiError::Stopped)
     );
 }
 
@@ -2518,7 +2562,7 @@ fn a_search_that_lands_on_no_start_owes_its_empty_answer() {
         let at = Point3::new(o[0], o[1], o[2]);
         let f = Frame::new(at, v(z), v([1.0, 0.0, 0.0])).unwrap();
         let (m, s) = (Length::from_mm(m), Length::from_mm(s));
-        Surface::Torus(scx_surface::Torus::new(f, m, s, Sense::Forward).unwrap())
+        Surface::Torus(Torus::new(f, m, s, Sense::Forward).unwrap())
     };
     let a = ring([0.0, 0.0, h], [0.0, 0.0, 1.0]);
     let b = ring([0.0, h, 0.0], [0.0, 1.0, 0.0]);
