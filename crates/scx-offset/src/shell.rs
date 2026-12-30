@@ -255,6 +255,13 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// pin's `Clearance::SpherePoles`, solidcraft#31454); it owes [`Owed::PinRetry`] too (RD102,
 /// PF4928), and keeps the placed sphere. A shell built by a
 /// route taken after the faces' offset refused owes [`Owed::ScxRetry`] (RD54, PF1221).
+///
+/// Where two rounds turn a corner of the face they both roll on (the ends of a slot whose edges are
+/// rounded) and an inward wall is thinner than they are, the patch between them is made again as they are:
+/// a turn at the radius less the wall about the moved sharp edge, not the parallel of the old patch, which
+/// has a hole of the wall's size about the old edge. Up to 0.4.0 some of these walls had that parallel.
+/// Only the exact turn between planes is made again; a patch of another shape is offset where it stands,
+/// or refused.
 pub fn shell(
     body: &Brep,
     open: &[FaceId],

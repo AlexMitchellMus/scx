@@ -129,6 +129,10 @@ impl scx_brep::op::NoSkips for Offset {
 /// refused, read off the body it made whatever route made it (row `PF8394`), and so
 /// is one that brings two of its shells to touch where nothing joins them (row `PF9487`).
 ///
+/// A patch where two rounds turn a corner of the face they both roll on goes with them and is made again
+/// at their new radius about the moved edge, not offset to its parallel, also where every face moves in by
+/// less than that radius ([`shell`](crate::shell)).
+///
 /// # Errors
 ///
 /// - [`OffsetError::NoFaces`], [`OffsetError::OtherDocument`];

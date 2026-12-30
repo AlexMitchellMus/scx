@@ -144,16 +144,6 @@ pub(super) fn groups(
         let Some(route) = one_route(body, &group, asked, balance, cx)? else {
             continue;
         };
-        // Rounds that stay, smaller, in a wall thinner than they are: the patch between them is
-        // offset where it stands, as every face is.
-        let thinner = |f: &FaceId| {
-            let s = seen.get(f);
-            matches!((s, route), (Some(s), Route::Exact(Some(r)))
-                if !s.across.is_empty() && r.mm() < s.radius.mm())
-        };
-        if group.iter().any(thinner) {
-            continue;
-        }
         for f in group {
             corner_turns::pay(balance, cx)?;
             let Some(s) = seen.get(&f) else { continue };

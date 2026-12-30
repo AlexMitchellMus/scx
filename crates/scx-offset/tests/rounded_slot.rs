@@ -240,7 +240,7 @@ fn a_block_with_a_rounded_slot_shells() {
                 let sharp = slotted((Part::Block, runs), 0., 0., cx);
                 let b = rounded(&sharp, 0., R, all, cx);
                 let whole = block_by_hand(runs, 0., 0., R);
-                for wall in [1.5, 0.75, -0.5] {
+                for wall in [1.5, 0.75, 0.5, -0.5] {
                     let made = shell(&b, &[], mm(-wall), Join::Extend, cx).unwrap().body;
                     let room = block_by_hand(runs, wall, wall, (R - wall).max(0.));
                     let want = (whole - room).abs();
@@ -253,6 +253,20 @@ fn a_block_with_a_rounded_slot_shells() {
             });
         }
     }
+}
+
+/// A wall thinner than the rounds: the patch is made again at what is left of the radius, about the edge where
+/// the moved floor and wall meet, and not moved to its parallel about the old one.
+#[test]
+fn a_thin_shell_makes_the_corner_again() {
+    run(Proofs::Sample, |cx| {
+        let sharp = slotted((Part::Block, Runs::Through), 0., 0., cx);
+        let b = rounded(&sharp, 0., 2., all, cx);
+        let made = shell(&b, &[], mm(-0.3), Join::Extend, cx).unwrap().body;
+        let room = block_by_hand(Runs::Through, 0.3, 0.3, 1.7);
+        let want = block_by_hand(Runs::Through, 0., 0., 2.) - room;
+        near(clean(&made, cx), want, "wall 0.3");
+    });
 }
 
 /// `b` with the turn's patch at negative x and positive y written as a net of two spans, its corner points
@@ -372,7 +386,7 @@ fn a_slot_rounded_in_part_moves_and_shells() {
                 let anew = rounded(&anew, -d, R, which, cx);
                 near(clean(&made, cx), volume(&anew, cx), &format!("{i} {d}"));
             }
-            for wall in [1.5] {
+            for wall in [1.5, 0.5] {
                 let made = shell(&b, &[], mm(-wall), Join::Extend, cx).unwrap().body;
                 let mut room = slotted((Part::Block, runs), wall, wall, cx);
                 if wall < R {
