@@ -229,15 +229,15 @@ impl LocalError {
     /// (a curve's or surface's [`Exhausted`](scx_num::budget::Exhausted), as a section's
     /// short charge is carried, row PF6291; a body query's, row PF6248, whose stop is
     /// [`ErrorKind::Cancelled`] too; a maker's of either, row PF9764; the clip of a prism's end,
-    /// row PF10840; a face's exact form's or image's, row PF11032); a Boolean's own kind for
-    /// [`LocalError::Boolean`].
+    /// row PF10840, or the turn of parallel ends, and a face's exact form or image, row PF11032).
+    /// [`LocalError::Boolean`] keeps the Boolean's own kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
-            Self::Unsupported(LocalCause::Move(MoveUnsupported::ClipBudget { .. })) => {
-                ErrorKind::Exhausted
-            }
+            Self::Unsupported(LocalCause::Move(
+                MoveUnsupported::ClipBudget { .. } | MoveUnsupported::CarryExhausted,
+            )) => ErrorKind::Exhausted,
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(
                 LocalDefect::Curve(CurveError::Exhausted(_))
