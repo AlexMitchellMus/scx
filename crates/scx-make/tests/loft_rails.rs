@@ -933,6 +933,50 @@ fn half_a_plate_that_thins_along_the_loft_keeps_its_three_flat_sides() {
     }
 }
 
+/// A plate 40 long, 20 wide and 10 thick at z = 0, its bottom on y = 0 and its top falling by 1 degree,
+/// whose far end sits `shift` further along x: the loft leans along the line its flat sides meet in.
+/// Each rail bows out by 1, one up the bottom's left edge and one up the top's right.
+///
+/// Truth: both flat sides are kept and the rails widen the plate, so its volume is width times
+/// thickness over the length, whatever the shift.
+#[test]
+fn a_plate_that_thins_widens_between_its_flat_sides_where_the_loft_leans_along_them() {
+    let (sin, cos) = fmath::sin_cos(1.0_f64.to_radians());
+    let high = |z: f64| 10.0 - z * sin / cos;
+    let p = Point2::new;
+    let truth = 40.0 * integral(|t| (20.0 + 8.0 * t * (1.0 - t)) * high(40.0 * t));
+    // up to and past a loft that leans as far as it is long
+    for shift in [1e-6, 1e-3, 5.0, 39.0, 41.0, 60.0] {
+        let section = |z: f64| {
+            let (l, r) = (shift * z / 40.0 - 10.0, shift * z / 40.0 + 10.0);
+            let corners = [p(l, 0.0), p(r, 0.0), p(r, high(z)), p(l, high(z))];
+            outline(z, &corners, 0)
+        };
+        let at = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+        let rails = [
+            bowed(at(-10.0, 0.0, 0.0), at(shift - 10.0, 0.0, 40.0), -Vec3::X),
+            bowed(
+                at(10.0, high(0.0), 0.0),
+                at(shift + 10.0, high(40.0), 40.0),
+                Vec3::X,
+            ),
+        ];
+        for fit in [RailFit::Scale, RailFit::Stretch] {
+            let m = kept(&[section(0.0), section(40.0)], &rails, fit, 1e-4);
+            assert_valid(&m.body);
+            for (at, n) in [
+                (Point3::ORIGIN, Vec3::Y),
+                (Point3::new(0.0, 10.0, 0.0), Vec3::new(0.0, cos, sin)),
+            ] {
+                let off = off_side(&m, at, n);
+                assert!(off <= 1e-12, "{shift} {fit:?}: {off} off {n:?}");
+            }
+            let v = volume(&m.body);
+            assert!((v - truth).abs() <= 3e-2, "{shift} {fit:?}: {v} vs {truth}");
+        }
+    }
+}
+
 /// Two flat sides from the line x = y = 0 out: one 10 along -x, one 10 at `deg` over +x, under a
 /// roof at y = 12, tapering to 0.6 of that over 40; its section's area at z = 0.
 fn keel(deg: f64) -> ([Section; 2], f64) {
