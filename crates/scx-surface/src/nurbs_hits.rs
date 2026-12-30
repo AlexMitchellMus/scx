@@ -98,7 +98,8 @@
 //! both of its ends is an [`CurveSurfaceHit::Overlap`]; otherwise a run with a turning piece is
 //! one [`Contact::Tangent`] at its nearest possible turning point (the crossings inside are
 //! the same touch at the tolerance); otherwise its crossings are [`Contact::Crossing`], a run
-//! that is only a curve end a crossing at that end. Crossings found twice (a knot line, the
+//! that is only a curve end a crossing at that end, also where its feet lie on a side line of the
+//! extent ([`Search::only_its_end`]). Crossings found twice (a knot line, the
 //! seam of a closed surface, the next patch's grown box) are the same point within `tol` and
 //! kept once.
 //!
@@ -6098,6 +6099,27 @@ impl<'a> Search<'a> {
                 hits.push(hit);
                 continue;
             }
+            // PF12562: a curve that starts on the extent's edge line and goes on along it, through
+            // the surface: its end is its one contact, as it is where the feet lie inside.
+            if let Some(at_lo) = from_end
+                && s_lo.is_some()
+                && s_hi.is_some()
+                && !roots.iter().any(|r| inside(r.t))
+                && let Some(uv) = {
+                    let ends = if at_lo { (lo_end, hi) } else { (hi_end, lo) };
+                    self.only_its_end(run, ends, at_lo, budget)?
+                }
+            {
+                if let Some(open) = open.as_mut().filter(|_| !ends_here) {
+                    open.push(Ivl::new(lo, hi));
+                }
+                roots.push(Root {
+                    t: if at_lo { lo_end } else { hi_end },
+                    uv,
+                });
+                absorbed.push(false);
+                continue;
+            }
             if whole
                 || (s_lo.is_some()
                     && s_hi.is_some()
@@ -6997,6 +7019,113 @@ impl<'a> Search<'a> {
             return false;
         };
         found.all(|p| p.distance(first) <= self.tol)
+    }
+
+    /// The foot of the curve's own end (its low one, `at_lo`) for a run from there to `far` that is
+    /// the stretch within `tol` about that end and no overlap, though its feet lie on a side line
+    /// of the extent all along (PF12562: a loft's sloping foot against the underside of its mirror
+    /// image, whose side the foot's corner lies on). `None` where that is not proved.
+    ///
+    /// - It is about one sheet and has one direction. For each patch that read a part of it, one box
+    ///   holding the feet of all its stretches holds one proved foot for every `t` of the run, and
+    ///   `delta'` over that foot keeps one sign, the same for each patch. Stretches of another sheet
+    ///   have their feet elsewhere, and a curve that lies in the surface for a while or turns back has
+    ///   no such sign. `delta` is proved beyond `tol` at the far end and nowhere before
+    ///   ([`Stretch::left`]).
+    /// - It leaves across it: `tol` over the run's chord is at least [`LEAST_LEAVING`]. One that
+    ///   leaves more slowly on the whole runs along the side line and stays an overlap.
+    /// - At its end it is not proved to stand on the side it leaves by. One that is moves away from
+    ///   the surface and crosses nothing, however near it starts.
+    /// - Within `tol` of its end the curve stands on that side (`delta`'s sign there is proved), so
+    ///   the surface is crossed there and, `delta` having one direction, nowhere else.
+    /// - The end is proved within `tol` of the face ([`Self::end_hit`]).
+    // perf: a chord for such a run, and for one that leaves across the surface one foot over the run
+    // and two at places of it for each patch, all but a few one.
+    fn only_its_end(
+        &self,
+        run: &[Stretch],
+        (end, far): (f64, f64),
+        at_lo: bool,
+        budget: &mut Budget,
+    ) -> Result<Option<Point2>, Halt> {
+        let mut side = None;
+        // the patches that read the run, each with a box about all its feet
+        let mut feet: Vec<(usize, [Ivl; 2])> = Vec::new();
+        for s in run {
+            let (Some((j, k)), false) = (s.foot, s.turning || s.crease || s.feet == Feet::Past)
+            else {
+                return Ok(None);
+            };
+            let ([low, high], t) = (s.left, if at_lo { s.hi } else { s.lo });
+            let (inner, outer) = if at_lo { (low, high) } else { (high, low) };
+            let last = (t - far).abs() <= TOUCH_REL * (far.abs() + 1.0);
+            if inner.is_some() || last != outer.is_some() {
+                return Ok(None);
+            }
+            if last && side.replace(outer).is_some_and(|x| x != outer) {
+                return Ok(None);
+            }
+            match feet.iter_mut().find(|f| f.0 == j) {
+                Some((_, [u, v])) => (*u, *v) = (u.hull(k[0]), v.hull(k[1])),
+                None => feet.push((j, k)),
+            }
+        }
+        let Some(Some(side)) = side else {
+            return Ok(None);
+        };
+        let chord = self.c.point(end).distance(self.c.point(far));
+        if chord * LEAST_LEAVING > self.tol {
+            return Ok(None);
+        }
+        // a place of the run half the tolerance from its end, if it goes on that far
+        let near = end + (far - end) * (0.5 * self.tol / chord).min(1.0);
+        let of = |t: f64| {
+            let p = self.c.point_over(Ivl::from(t));
+            [p.x, p.y, p.z]
+        };
+        let b = self.c.enclose_over(end.min(near), end.max(near));
+        if !self.within_tol([b.x, b.y, b.z], of(end)) {
+            return Ok(None);
+        }
+        for (j, y) in feet {
+            for _ in 0..3 {
+                self.tick(budget)?;
+            }
+            let crosses = self
+                .patches
+                .jobs
+                .get(j)
+                .and_then(|job| self.crosses_once(job, grow(&y), [end, near, far], side));
+            if crosses != Some(true) {
+                return Ok(None);
+            }
+        }
+        Ok(self.end_hit(run, end, at_lo))
+    }
+
+    /// Whether the curve has one foot in a box about `y` on `job`'s patch for every `t` from `end` to
+    /// `far`, moves over it to the side `side` of the surface (whether `delta` is positive) all along,
+    /// is not proved on that side already at `end`, and is at `near`. `None` where a proof fails.
+    fn crosses_once(
+        &self,
+        job: &Job,
+        y: [Ivl; 2],
+        [end, near, far]: [f64; 3],
+        side: bool,
+    ) -> Option<bool> {
+        let ts = Ivl::new(end.min(far), end.max(far));
+        let (y, k) = self.foot_roomy(job, y, ts)?;
+        let o = self.origin(ts.mid());
+        let (_, n) = self.normal_over(job, k, o)?;
+        let slope = dot(self.curve(ts, o).1, n);
+        let to_side = if (end < far) == side { slope } else { -slope };
+        let hint = k.map(Ivl::mid);
+        // how far off the surface the curve stands, on the side it leaves by
+        let off = |t: f64| {
+            let d = self.delta_at(job, self.foot_at(job, y, t, hint)?, t)?;
+            Some(if side { d } else { -d })
+        };
+        Some(to_side.lo > 0.0 && off(end)?.lo <= 0.0 && off(near)?.lo > 0.0)
     }
 
     /// The hit of a run about `(lo, hi)` that reaches a side of the extent and has neither a
