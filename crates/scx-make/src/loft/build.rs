@@ -2409,11 +2409,6 @@ fn held(
     }
     let toward = if step > 0.0 { normal } else { -normal };
     let dir = if end == End::Start { toward } else { -toward };
-    // One length for the whole section, the weight times the rows' mean speed (the pin's
-    // drafted field): each point's own |Q - P| would leave the knot points and the points
-    // between at different speeds, and the skin would crease across the section's knots.
-    let chord = section_chord(p, q);
-    let length = weight * chord / dv;
     // A square end leaves along the normal; a drafted one, each point along its own drafted
     // direction.
     let units = if angle == 0.0 {
@@ -2428,23 +2423,37 @@ fn held(
     // chord over the step), or pull the end so far (`weight` times the chord) that
     // rounding at that length is past the resolution, so no body made from it could
     // hold its own geometry: the caller's weight, refused by name (81 §39).
-    if !(length.is_finite() && weight * chord * f64::EPSILON <= res) {
-        return Err(LoftError::Refused(LoftRefusal::Weight {
-            end,
-            value: weight,
-        }));
-    }
+    let speed = |chord: f64| {
+        let length = weight * chord / dv;
+        if length.is_finite() && weight * chord * f64::EPSILON <= res {
+            Ok(length)
+        } else {
+            Err(LoftError::Refused(LoftRefusal::Weight {
+                end,
+                value: weight,
+            }))
+        }
+    };
+    // By [`LoftRules::own_end_speeds`] a square end's points each leave at their own speed, each
+    // tested by itself: the farthest goes past what their mean does.
+    let own = rules.own_end_speeds && units.is_none();
+    // Else one length for the whole section, the weight times the rows' mean speed (the pin's
+    // drafted field): each point's own |Q - P| would leave the knot points and the points
+    // between at different speeds, and the skin would crease across the section's knots.
+    let mean = if own {
+        0.0
+    } else {
+        speed(section_chord(p, q))?
+    };
     let held = p
         .iter()
         .zip(q)
         .enumerate()
         .map(|(k, (p, q))| {
-            // By [`LoftRules::own_end_speeds`] a square end's points each leave at their own.
-            let length = if rules.own_end_speeds && units.is_none() {
-                let way = Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]);
-                weight * way.length() / dv
+            let length = if own {
+                speed(Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).length())?
             } else {
-                length
+                mean
             };
             let along = match &units {
                 Some(unit) => *unit.get(k).ok_or_else(bad)?,
@@ -2466,6 +2475,52 @@ fn held(
         })
         .collect::<Result<_, LoftError>>()?;
     Ok(Edge::Held(held))
+}
+
+/// A square end's speed is tested where it is used.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod end_speeds {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// Two points, 1 and 9 from the next section. At the weight 8e9 their mean is still held to
+    /// 8.88e-6, within the resolution 1e-5, and the farther point only to 1.60e-5: refused where it
+    /// leaves by its own distance, and not at half the weight.
+    #[test]
+    fn the_farthest_point_is_held_to_the_resolution_too() {
+        let row = |z: [f64; 2]| {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            NurbsCurve::new(knots, vec![[0.0, 0.0, z[0]], [10.0, 0.0, z[1]]], None).unwrap()
+        };
+        let wires = CompatibleCurves::from_curves(&[row([0.0; 2]), row([1.0, 9.0])]).unwrap();
+        let ask = |weight, own, dv| {
+            let ends = [LoftEnd::Square { weight, order: 1 }, LoftEnd::Free];
+            let rules = LoftRules::new().with_own_end_speeds(own);
+            let up = [Some(Vec3::Z), None];
+            let v = [0.0, dv];
+            held(
+                End::Start,
+                up,
+                ends,
+                [None; 2],
+                &wires,
+                &v,
+                [0, 1],
+                rules,
+                1e-5,
+            )
+        };
+        let refused = |asked: Result<Edge<3>, LoftError>| {
+            matches!(asked, Err(LoftError::Refused(LoftRefusal::Weight { .. })))
+        };
+        assert!(ask(8e9, false, 1.0).is_ok());
+        assert!(refused(ask(8e9, true, 1.0)));
+        assert!(ask(4e9, true, 1.0).is_ok());
+        // The same displacement, at a speed that is not finite.
+        assert!(refused(ask(4e9, true, 1e-300)));
+    }
 }
 
 /// A loft made the other way round only after an answer about it, never after the end of the work.

@@ -820,6 +820,23 @@ pub enum LoftRefusal {
         /// The wires skinned.
         wires: usize,
     },
+    /// The last skin measured asked for more stations, and spaced with them by
+    /// [`LoftRules::weighted_spacing`](super::LoftRules::weighted_spacing) two neighbouring wires come
+    /// to one parameter, which no skin goes through. No skin of the larger set was made: all but `wire`
+    /// is of the last one measured, however few its wires.
+    StationsTogether {
+        /// The first wire no way past the one before it, counted with the stations asked for.
+        wire: usize,
+        /// The wires of the last skin measured.
+        wires: usize,
+        /// The rail its largest bound is for, or the first with none.
+        rail: usize,
+        /// The tolerance asked (mm).
+        asked: f64,
+        /// The largest bound proved on that skin (mm), `None` where a span had none. Within `asked`
+        /// where only the loft's bend or a corner asked for the stations.
+        reached: Option<f64>,
+    },
 }
 
 /// Something that went wrong inside the loft: our fault, never the input's.
@@ -1010,6 +1027,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::HolesAmbiguous { .. }) => "loft_holes_ambiguous",
             Self::Refused(LoftRefusal::RailPastStationCap { .. }) => "loft_rail_past_station_cap",
             Self::Refused(LoftRefusal::BendPastStationCap { .. }) => "loft_bend_past_station_cap",
+            Self::Refused(LoftRefusal::StationsTogether { .. }) => "loft_stations_together",
             Self::Refused(LoftRefusal::StepAtCorner { .. }) => "loft_step_at_corner",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
@@ -1560,6 +1578,25 @@ impl fmt::Display for LoftError {
                 f,
                 "{wires} wires are too few for the loft to follow its bend after section {span} within {asked} mm; its rails are held"
             ),
+            Self::Refused(LoftRefusal::StationsTogether {
+                wire,
+                wires,
+                rail,
+                asked,
+                reached,
+            }) => {
+                write!(
+                    f,
+                    "the skin through {wires} wires needs more stations, and with them the weighted spacing puts wire {wire} no way past the one before: "
+                )?;
+                match reached {
+                    Some(reached) => write!(
+                        f,
+                        "rail {rail} was held within {reached} mm there, {asked} mm asked"
+                    ),
+                    None => write!(f, "rail {rail} had no bound there, {asked} mm asked"),
+                }
+            }
             Self::Pair { section, cause } => {
                 write!(f, "pairing section {section} with the one before: {cause}")
             }

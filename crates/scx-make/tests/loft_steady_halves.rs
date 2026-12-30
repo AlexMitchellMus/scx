@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Three lines lofted to one, which is cut in half twice: the two halves are equally long, and
-//! which of them is cut again must not be the rounding's to say (`LoftRules::steady_halves`,
+//! which of these two is cut again must not be their rounding's to say (`LoftRules::steady_halves`,
 //! PF9965). Each sheet is held to the area of the three ruled walls between the given joints.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]

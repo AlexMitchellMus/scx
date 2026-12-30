@@ -441,7 +441,7 @@ fn held(
     if rails.len() >= 3 {
         compatible = refine(&compatible, WARP_SPANS.max(rails.len()))?;
     }
-    let v = chord_lengths(&compatible, false, rules)?;
+    let v = chord_lengths(&compatible, false, rules, stop)?;
     let skin_of = |wires: &CompatibleCurves<3>,
                    v: &[f64],
                    corners: &[usize]|
@@ -629,7 +629,7 @@ fn held(
         _ => Vec::new(),
     };
     let lay = |curves: &CompatibleCurves<3>, _: &Rolled| -> Result<At, LoftError> {
-        let v = chord_lengths(curves, false, rules)?;
+        let v = chord_lengths(curves, false, rules, stop)?;
         let skin = skin_of(curves, &v, &[])?;
         Ok((v, skin, None))
     };
@@ -693,7 +693,7 @@ fn held(
         }
         skin_of(wires, v, corners)
     };
-    let spacing = |wires: &CompatibleCurves<3>| chord_lengths(wires, false, rules);
+    let spacing = |wires: &CompatibleCurves<3>| chord_lengths(wires, false, rules, stop);
     let mut done = rounds(
         start,
         1.0,

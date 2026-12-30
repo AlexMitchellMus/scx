@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Lofts by the rules a design may have been saved with (`LoftRules`, PF12417): sections spaced by
+//! Lofts by the earlier rules a design may have been made with (`LoftRules`, PF12417): sections spaced by
 //! their weighted control points, square ends left by each control point's own distance, and
 //! stations that may lean. The recorded volumes and areas are solidcore's for the same sections
 //! by the same rules, at the pin 42939542c5, except where a test says otherwise.

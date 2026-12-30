@@ -4,53 +4,62 @@
 
 //! The rules a loft can be made by ([`LoftRules`]).
 
-/// How much two lengths may differ, against their size, and count as equal (the pin's `SAME_LENGTH`): well
-/// above the rounding of a length, so that rounding never decides.
+/// How far below the longest length, against its size, a piece still counts as longest (the pin's
+/// `SAME_LENGTH`): well above the rounding of two halves of one curve.
 const SAME_LENGTH: f64 = 1e-9;
 
 /// The rules a loft is made by where more than one gives a sound body: each is a choice of its
 /// caller and says nothing of the sections. With none asked for a loft is as it was before this
 /// kernel had the choice, bit for bit.
 ///
-/// A design that keeps its shape stores the ones it was made with.
+/// A caller that makes a loft again as it was made stores the ones it was made with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 #[allow(clippy::struct_excessive_bools)] // each a rule of its own, asked for alone
 pub struct LoftRules {
-    /// Where an open section has fewer curves than another its longest one is cut in half. Whether
-    /// two whose lengths differ by less than one part in 1e9 count as equally long, the last of them
-    /// then being cut.
+    /// Where an open section has fewer curves than another its longest one is cut in half. With this
+    /// rule, at each split that is the last piece whose measured length is at least `(1 - 1e-9)` times
+    /// the longest in that section.
     ///
     /// **A new loft should ask for it.** Without it (the default, which keeps the lofts made before)
     /// the last bit of the two lengths says which is cut. The two halves of a line are such a pair,
     /// so a line met by three curves is cut into quarter, quarter, half or half, quarter, quarter as
     /// its ends round, and a sketch moved by a millionth of the resolution can come out as the other
-    /// surface.
+    /// surface. With it the last half is cut however the two round. Pieces whose lengths differ by
+    /// about one part in 1e9 still change places where they cross that share.
     ///
     /// Closed sections are never cut in half: it changes nothing there.
     pub steady_halves: bool,
     /// Whether the sections are spaced along the loft by the distances between their weighted
     /// control points, `(w x, w y, w z, w)`, in place of the points themselves.
     ///
+    /// **The loft then depends on where the origin is**: the same sections moved together can give
+    /// another surface between them. A new loft has no use for it.
+    ///
     /// The two differ where the control points' weights change from one section to the next, as those
     /// of an arc do that turns by another angle there; sections all of lines, or all of whole circles,
-    /// are spaced the same either way. Where they differ the weighted distances depend on where the
-    /// origin is: the same sections moved give another surface between them. For designs saved with a
-    /// loft spaced so; a new loft has no use for it. Along rails every wire of the loft is
-    /// spaced so, in place of by its way along the rails.
+    /// are spaced the same either way. Along rails every wire of the loft is spaced so, in place of
+    /// by its way along the rails; where that leaves a station no way past the wire before it the
+    /// loft is refused ([`LoftRefusal::StationsTogether`](super::LoftRefusal::StationsTogether)).
+    ///
+    /// A loft whose sections move as [`Loft::with_motions`](super::Loft::with_motions) says is at the
+    /// parameters given there, and not spaced at all.
+    ///
+    /// It is an earlier way to space a loft, for one made so to be made again.
     pub weighted_spacing: bool,
     /// Whether each control point of a square end ([`LoftEnd::Square`](super::LoftEnd::Square))
     /// leaves by its own distance to the next section, in place of all by their mean.
     ///
     /// A circle's control points lie off it by different amounts, so between two circles that are not
-    /// alike the walls then bulge unevenly round them. For designs saved with a loft left so. It
+    /// alike the walls then bulge unevenly round them. It is an earlier
+    /// way to leave a section, for a loft made so to be made again. It
     /// changes nothing at a free end, a leave, or an end with a draft.
     pub own_end_speeds: bool,
     /// Whether a station of a loft along three rails or more may lean: moved to its rails it
     /// keeps what their points stand off its plane, in place of being fitted within its plane and
     /// carried to them.
     ///
-    /// For designs saved with a loft fitted so. It changes nothing along one or two rails.
+    /// It is an earlier fit, for a loft made so to be made again. It changes nothing along one or two rails.
     pub leaning_stations: bool,
 }
 
@@ -116,5 +125,32 @@ impl LoftRules {
             .filter(|(_, l)| l.total_cmp(&least).is_ge())
             .last()
             .map(|(i, _)| i)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LoftRules;
+
+    /// The last piece at least `1 - 1e-9` of the longest, and without the rule the last of the
+    /// longest: a difference of 2e-10 across that share still changes the piece.
+    #[test]
+    fn the_last_piece_within_a_billionth_of_the_longest_is_cut() {
+        let asked = |steady, lengths: &[f64]| {
+            LoftRules::new()
+                .with_steady_halves(steady)
+                .longest(lengths.iter().copied())
+        };
+        for (lengths, steady, plain) in [
+            ([1.0, 1.0], 1, 1),
+            ([1.0, 1.0 - 5e-10], 1, 0),
+            ([1.0 - 5e-10, 1.0], 1, 1),
+            ([1.0, 0.999_999_999_1], 1, 0),
+            ([1.0, 0.999_999_998_9], 0, 0),
+        ] {
+            assert_eq!(asked(true, &lengths), Some(steady), "{lengths:?}");
+            assert_eq!(asked(false, &lengths), Some(plain), "{lengths:?}");
+        }
+        assert_eq!(asked(true, &[]), None);
     }
 }
