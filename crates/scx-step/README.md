@@ -38,8 +38,10 @@ them.
   or `REVOLVED_FACE_SOLID` in millimetres and radians, even for an input given as an area.
   Ask only for readers that support those entities. The same boundary check applies here, but for
   the rounding of a profile that lies in a plane turned against the part's axes: the topology is the
-  same, and each face, edge and vertex is no farther off than the last digits of the written numbers
-  can move it, never by more than the resolution. Where the rebuilt body differs by more or has other
+  same, and each point that fixes a curve or a surface (the ends of a line, the corners of the square
+  about a circle, the poles of a spline) is no farther off than the last digits of the written
+  numbers can move it, never by more than the resolution. Between these points the body is off by no
+  more than they are. Where the rebuilt body differs by more or has other
   edges or knots, or the profile cannot be verified, the ordinary body goes out and
   `Omitted::Sweep` gives the reason. No sweep is requested by default.
 - For a body made by a tree with operations, or a copy, ask for

@@ -543,6 +543,49 @@ fn a_sweep_is_written_in_any_plane() {
     assert_eq!(written, 480);
 }
 
+/// What is allowed is asked at the corners. A square about the part's origin has larger numbers there
+/// than in its middle, and one beside the origin larger ones yet. Moved along its sweep by steps of
+/// 2^-47 mm, 32 last places of a number from 1 to 2, the body is the same as far as the corner that
+/// may move least goes.
+///
+/// By hand, in such places: the corner (10, 10) is worth 8 in x and in y, two directions of the plane
+/// at 14.14 mm from its point, and its lines the 11.3 of the corner and 20 for their length. That is
+/// 70.9, so 2 steps and not 3; the middle of the face has 31.3 alone, less than 2 steps. The corner
+/// (90, 10) is worth 64 and 8: with 90.55 mm to the plane's point that is 330.1, so 10 steps.
+#[test]
+fn what_is_allowed_is_asked_at_the_corners() {
+    let doc = Document::default();
+    let step = powi(0.5, 47);
+    for (x, last) in [(0., 2), (100., 10)] {
+        let mut d = Draft::new(PLAIN);
+        let corners = [[-10., -10.], [10., -10.], [10., 10.], [-10., 10.]].map(|[u, v]| [x + u, v]);
+        let sides = [0, 1, 2, 3].map(|i| (d.side(corners[i], corners[(i + 1) % 4]), true));
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &sides);
+        let of = d.area(&[outer]);
+        let records = PLAIN.records() + &d.extruded(EXTRUDED, of, UP, 30.);
+        let (body, sweep) = supplied(&part(Unit::Mm, "#40", &records));
+        for steps in 0..=last + 1 {
+            let by = f64::from(steps) * step;
+            let mut edit = body.edit();
+            edit.transform(&Affine::translation(Vec3::Z * by), &doc)
+                .unwrap();
+            let moved = edit.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let low = |b: &Brep| {
+                let all = b.vertices().map(|v| v.point().z);
+                all.fold(f64::INFINITY, f64::min)
+            };
+            assert_eq!(low(&moved), by);
+            let got = asked(&moved, sweep.clone()).map(|got| low(&got.built[0].body));
+            let want = if steps > last {
+                Err(SweepCause::Mismatch)
+            } else {
+                Ok(0.)
+            };
+            assert_eq!(got, want, "{x}: {steps} steps");
+        }
+    }
+}
+
 /// Wherever the seam of a hole's wall lies in the turned plane, and where a full turn starts.
 #[test]
 fn a_sweep_is_written_wherever_its_seam_is() {

@@ -12,8 +12,11 @@
 //! - **The whole of each face.** The two have the same faces, edges and vertices, on surfaces and curves
 //!   of the same kinds, a spline with the same knots and weights. Each is then the same combination, no
 //!   part of it negative and one in all, of a few points: the ends of a line, the corners of the
-//!   squares about a circle, the poles of a spline. Where each of these is within what is allowed at
-//!   it, so is every point between them.
+//!   squares about a circle, the poles of a spline. The allowance is asked at these points, its
+//!   controls: each may be as far off as is allowed at it. A point between them is then no farther off
+//!   than the greatest of these. That can be more than [`Digits::at`] is there, as in the middle of a
+//!   face about the part's origin, whose own numbers are smaller.
+//! - **The zone by itself.** No control is ever allowed more than the zone, so no point is off by more.
 //! - **An image is no number of the file.** That of an edge in the parameters of a face is made anew from
 //!   the edge, and does not move the body. The two are only one where they are nowhere farther apart
 //!   than the zone, but for whole turns of a face about its surface: the same for all its edges.
@@ -180,8 +183,9 @@ impl Digits {
         }
     }
 
-    /// Whether `x` of the sweep and what is `off` from it in the body can be one point of the file, of
-    /// curves that are worth `cut` there.
+    /// Whether the control `x` of the sweep and what is `off` from it in the body can be one point of
+    /// the file, of curves that are worth `cut` there. It says nothing of the points between controls
+    /// but that they are off by no more than the controls are.
     fn hold(&self, (x, off): (Point3, Vec3), cut: f64) -> bool {
         // Not where one of them is `NaN`.
         off.length() <= self.at(x, cut)
@@ -238,7 +242,7 @@ impl Digits {
                 let along = (slid(f, g) + later(over)) * r[0];
                 a.sense() == b.sense()
                     && along <= self.most
-                    && ring([*f, *g], r, [0.0; 2]).all(|p| self.hold(p, cut))
+                    && ring([*f, *g], [r[0], r[1] - r[0]], [0.0; 2]).all(|p| self.hold(p, cut))
             }
             (Curve::Nurbs(a), Curve::Nurbs(b)) => {
                 over[0] == over[1]
@@ -353,19 +357,35 @@ fn slid(f: &Frame, g: &Frame) -> f64 {
     (g.x().as_vec() - f.x().as_vec()).length()
 }
 
-/// The corners of the square about the circle of radius `r[0]` that is `h[0]` up the first frame, each
-/// with how far it is to the square about that of `r[1]` that is `h[1]` up the other: across the
-/// circle, not round it, as that is the same circle ([`slid`]).
+/// How far the x and y axes of `f` are from those of a frame with the z axis of `g`, turned about it
+/// so that its x axis is where that of `f` falls on its plane. A circle about the z axis of `g` is the
+/// same one in either frame; how far they are turned from each other is [`slid`]'s.
+fn leaned(f: &Frame, g: &Frame) -> [Vec3; 2] {
+    let [x, z, w] = [f.x(), f.z(), g.z()].map(UnitVec3::as_vec);
+    let leans = w - z;
+    // The x axis is square to its own z, so this is its height over the other plane; `flat` is how
+    // long it is there, and one less that is `high * high / (1.0 + flat)`, without cancellation.
+    let high = x.dot(leans);
+    let flat = (1.0 - high * high).sqrt();
+    let dx = (x * (high * high / (1.0 + flat)) - w * high) / flat;
+    // The y axes are the products of the others.
+    [dx, leans.cross(x + dx) + z.cross(dx)]
+}
+
+/// The corners of the square about the circle of radius `r` that is `h` up the first frame, each with
+/// how far it is from it to that corner about the circle of radius `r + dr` that is `h + dh` up the
+/// other. The squares are taken where they lie alike ([`leaned`]).
 fn ring(
     [f, g]: [Frame; 2],
-    [r, s]: [f64; 2],
-    [h, k]: [f64; 2],
+    [r, dr]: [f64; 2],
+    [h, dh]: [f64; 2],
 ) -> impl Iterator<Item = (Point3, Vec3)> {
     let [x, y, z] = [f.x(), f.y(), f.z()].map(UnitVec3::as_vec);
-    let (origin, off, leans) = (f.origin(), g.origin() - f.origin(), g.z().as_vec() - z);
+    let (origin, off, up) = (f.origin(), g.origin() - f.origin(), g.z().as_vec() - z);
+    let [dx, dy] = leaned(&f, &g);
     SQUARE.into_iter().map(move |[c, d]| {
         let out = x * c + y * d;
-        let off = off + out * (s - r) - z * (out.dot(leans) * s) + z * (k - h) + leans * k;
+        let off = off + out * dr + (dx * c + dy * d) * (r + dr) + z * dh + up * (h + dh);
         (origin + out * r + z * h, off)
     })
 }
@@ -504,14 +524,17 @@ impl Round {
     /// The points that both surfaces are the same combination of where they are as high as `high`: of
     /// the one, and how far it is to that of the other.
     fn points(&self, high: [f64; 2]) -> impl Iterator<Item = (Point3, Vec3)> {
-        let more = |[a, b]: [f64; 2], [c, d]: [f64; 2], by: f64| [a + c * by, b + d * by];
-        // Each end of the line, or each corner about the circle: how far out and how far up.
+        // The size and how much more it is of the other, the two differences taken before they are added.
+        let more =
+            |[a, b]: [f64; 2], [c, d]: [f64; 2], by: f64| [a + c * by, (b - a) + (d - c) * by];
+        // Each end of the line, or each corner about the circle: how far out and how far up, and how
+        // much more that is of the other.
         let ends = match self.profile {
             Profile::Line { radius, slope, .. } => {
-                high.map(|h| (more(radius, slope, h), [h; 2])).to_vec()
+                high.map(|h| (more(radius, slope, h), [h, 0.0])).to_vec()
             }
             Profile::Circle { major, minor, .. } => SQUARE
-                .map(|[c, d]| (more(major, minor, c), minor.map(|r| r * d)))
+                .map(|[c, d]| (more(major, minor, c), more([0.0; 2], minor, d)))
                 .to_vec(),
         };
         let frames = self.frames;
@@ -813,6 +836,33 @@ ENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',{});\n#2=DIRECTION('',{});\n#3=DIRECTION('
         let mut edit = body.edit();
         edit.transform(&Affine::translation(by), &doc).unwrap();
         edit.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// Each corner about the other circle is where that circle's square has one: on its plane, and one or
+    /// the root of two radii out. Leaned by 0.01, a bound of the first order alone is off by 5e-5 of the
+    /// radius. How the other frame is turned about its own axis does not matter.
+    #[test]
+    fn the_square_about_a_leaned_circle_is_its_own() {
+        let f = Frame::new(
+            Point3::new(3.0, -4.0, 5.0),
+            Vec3::new(1.0, 2.0, 2.0),
+            Vec3::X,
+        )
+        .unwrap();
+        let [x, y, z] = [f.x(), f.y(), f.z()].map(UnitVec3::as_vec);
+        let origin = Point3::new(3.1, -4.2, 5.3);
+        for lean in [x * 0.01, y * 0.01, x * -0.006 + y * 0.008, Vec3::ZERO] {
+            for from in [x, y, x * 0.6131 - y] {
+                let g = Frame::new(origin, z + lean, from).unwrap();
+                let (r, s, h, k) = (7.0, 7.5, 20.0, 19.0);
+                for ((at, off), [c, d]) in ring([f, g], [r, s - r], [h, k - h]).zip(SQUARE) {
+                    let out = (at + off) - (origin + g.z().as_vec() * k);
+                    assert!(out.dot(g.z().as_vec()).abs() < 1e-13, "{lean:?} {from:?}");
+                    let want = s * fmath::hypot(c, d);
+                    assert!((out.length() - want).abs() < 1e-13, "{lean:?} {from:?}");
+                }
+            }
+        }
     }
 
     /// The bodies are moved by whole steps of 2^-48 mm, which is exact as no number of theirs is 32 or
