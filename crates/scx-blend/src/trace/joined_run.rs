@@ -488,8 +488,11 @@ fn march_joined(
     // the leg's part of the net is on the wrong side of it (0.49 off the rails, issue 3391)
     let certified = run.sampled.is_none() && !run.blend.held_along();
     // perf: one turn test per joint of the first link, only where the leg is sampled and it is not
-    let own_joints = (run.joints.iter())
-        .filter(|j| !(certified && tracer.sampled()) || tracer.blend.turns_at_joint(j, tol));
+    let drops = certified && tracer.sampled();
+    if drops {
+        budget.charge(run.joints.len() as u64)?;
+    }
+    let own_joints = (run.joints.iter()).filter(|j| !drops || tracer.blend.turns_at_joint(j, tol));
     let (spans, joints): (Vec<RailSpan>, Vec<_>) = if end == 0 {
         (
             leg.spans.iter().rev().chain(&run.spans).copied().collect(),
