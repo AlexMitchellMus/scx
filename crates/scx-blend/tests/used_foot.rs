@@ -451,6 +451,110 @@ fn a_line_drawn_level_with_the_floor_stays() {
     }
 }
 
+/// The slotted block with the cuts of the planes, each a normal and a point, drawn on its side at x = 20.
+fn lined(by: Maker, planes: &[(Vec3, [f64; 3])]) -> Brep {
+    let mut body = slotted(by);
+    for &(n, [x, y, z]) in planes {
+        let side: Vec<_> = (body.faces())
+            .filter(|f| f.uses().all(|u| near(u.edge().start().point().x, OUT)))
+            .map(scx_brep::Face::id)
+            .collect();
+        let plane = Frame::new(Point3::new(x, y, z), n, Vec3::X).unwrap();
+        let plane = scx_surface::Surface::Plane(scx_surface::Plane::new(plane));
+        let tool = [scx_boolean::Tool::Surface(&plane)];
+        body = with(Proofs::Prove, |cx| {
+            scx_boolean::split_faces(&body, &side, &tool, cx)
+                .unwrap()
+                .body
+        });
+    }
+    body
+}
+
+/// Lines drawn on the slot's side divide that side, or an upright run on under the floor, and take nothing from
+/// the chamfers: every one is as wide as without them.
+#[test]
+fn lines_drawn_on_the_side_do_not_narrow_the_chamfers() {
+    let level = |z| (Vec3::Z, [0.0, 0.0, z]);
+    let upright = |y| (Vec3::Y, [0.0, y, 0.0]);
+    let out = (Vec3::new(0.0, 1.0, 1.0), [0.0, 3.0, 14.0]);
+    for by in MAKERS {
+        for (name, planes) in [
+            ("level with the floor", vec![level(14.0)]),
+            ("down from a corner", vec![upright(3.0)]),
+            ("down from the other corner", vec![upright(-3.0)]),
+            ("down from both", vec![upright(3.0), upright(-3.0)]),
+            ("down and out from a corner", vec![out]),
+            ("level and down", vec![level(14.0), upright(3.0)]),
+            ("across the uprights", vec![level(17.0)]),
+            ("through the rim's chamfer", vec![level(10.0)]),
+            ("under the chamfers", vec![level(5.0)]),
+            ("past the chamfers", vec![upright(12.0)]),
+            ("under the floor", vec![upright(0.5)]),
+        ] {
+            let body = lined(by, &planes);
+            for proofs in PROOFS {
+                let tag = format!("{name} by {by:?}");
+                let done = chamfered(&body, &ask(slot_mouth(&body), 7.0), proofs)
+                    .unwrap_or_else(|e| panic!("{tag} {proofs:?}: {e}"));
+                let v = vol(&done.done.body);
+                assert!((v - SLOT_7).abs() < 1e-6, "{tag} {proofs:?}: {v}");
+                full_clean(&done.done.body, proofs, &tag);
+            }
+        }
+    }
+}
+
+/// A line drawn to a corner of the floor is what is left of it past the chamfers, and nothing else: no edge of a
+/// chamfer is named after it. The corner goes with the floor; where the line runs down from it, it is the
+/// line's new end.
+#[test]
+fn a_line_drawn_to_the_floors_corner_keeps_what_is_left_of_it() {
+    let at = |y: i64, z: i64| [200_000, y * 10_000, z * 10_000];
+    let level = (Vec3::Z, [0.0, 0.0, 14.0]);
+    let down = (Vec3::Y, [0.0, 3.0, 0.0]);
+    for by in MAKERS {
+        for (plane, was, left, corner) in [
+            (
+                level,
+                [at(3, 14), at(20, 14)],
+                [at(10, 14), at(20, 14)],
+                None,
+            ),
+            (
+                level,
+                [at(-20, 14), at(-3, 14)],
+                [at(-20, 14), at(-10, 14)],
+                None,
+            ),
+            (
+                down,
+                [at(3, 0), at(3, 14)],
+                [at(3, 0), at(3, 7)],
+                Some(at(3, 7)),
+            ),
+        ] {
+            let body = lined(by, &[plane]);
+            let mut edges = body.edges().map(scx_brep::Edge::id);
+            let line = edges.find(|&e| at_e(&body, e) == was).unwrap();
+            let floor = if was[0][1] < 0 { was[1] } else { at(3, 14) };
+            let mut ends = body.vertices().map(scx_brep::Vertex::id);
+            let end = ends.find(|&v| at_v(&body, v) == floor).unwrap();
+            for proofs in PROOFS {
+                let done = chamfered(&body, &ask(slot_mouth(&body), 7.0), proofs).unwrap();
+                let (out, c) = (&done.done.body, &done.done.changes);
+                let to: Vec<_> = (c.edges.kept(line).iter()).map(|&e| at_e(out, e)).collect();
+                assert_eq!(to, [left.to_vec()], "{by:?} {proofs:?}: {was:?}");
+                let to: Vec<_> = (c.vertices.kept(end).iter())
+                    .map(|&v| at_v(out, v))
+                    .collect();
+                let want: Vec<_> = corner.into_iter().collect();
+                assert_eq!(to, want, "{by:?} {proofs:?}: {was:?}");
+            }
+        }
+    }
+}
+
 /// A convex outline cut by the half plane `n . p >= c`.
 fn clipped(p: &[P2], n: P2, c: f64) -> Vec<P2> {
     let h = |q: &P2| q[0] * n[0] + q[1] * n[1] - c;
