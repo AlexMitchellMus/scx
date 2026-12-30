@@ -805,8 +805,8 @@ pub fn net_revolution_proved(n: &NurbsSurface<3>) -> Option<NetRevolution> {
 }
 
 /// [`net_revolution_proved`] for a caller that pays: `pay` is told the controls of each line of the
-/// net before a pass reads it, and ends the reading by `None`. The answer is then `None` too: the
-/// caller knows that it ended it.
+/// net, and the knots of each block, before a pass reads them, and ends the reading by `None`. The
+/// answer is then `None` too: the caller knows that it ended it.
 pub(crate) fn net_revolution_proved_paid(
     n: &NurbsSurface<3>,
     pay: &mut impl FnMut(usize) -> Option<()>,
@@ -1620,9 +1620,10 @@ impl NurbsRevolution {
 
     /// [`NurbsRevolution::of`], paid as [`net_revolution_proved_paid`] is.
     fn of_paid(n: &NurbsSurface<3>, pay: &mut impl FnMut(usize) -> Option<()>) -> Option<Self> {
-        if n.degree(ParamAxis::U) != 2 || !bezier(n.knot_vector(ParamAxis::U)) {
+        if n.degree(ParamAxis::U) != 2 {
             return None;
         }
+        bezier_paid(n.knot_vector(ParamAxis::U), pay)?;
         let weights = n.weights()?;
         let pts = n.points();
         let (rows, cols) = (pts.nrows(), pts.ncols());
@@ -1632,26 +1633,24 @@ impl NurbsRevolution {
         let at = |i: usize, j: usize| pts.get(i, j).map(|p| Point3::from_array(*p));
         let wt = |i: usize, j: usize| weights.get(i, j).copied();
         // The reference column: the widest row of points.
-        let mut widest: Option<(usize, f64)> = None;
+        let (mut widest, mut size): (Option<(usize, f64)>, f64) = (None, f64::MIN_POSITIVE);
         for j in 0..cols {
             pay(rows)?;
             let spread: f64 = (0..rows)
                 .filter_map(|i| Some((at(i, j)? - at(0, j)?).length()))
                 .sum();
+            size = (0..rows)
+                .filter_map(|i| Some(at(i, j)?.to_vec().length()))
+                .fold(size, f64::max);
             // the last of those as wide
             if widest.is_none_or(|(_, w)| spread.total_cmp(&w).is_ge()) {
                 widest = Some((j, spread));
             }
         }
         let (jr, _) = widest?;
+        pay(rows)?;
         let refs: Vec<Point3> = (0..rows).map(|i| at(i, jr)).collect::<Option<_>>()?;
         let omega: Vec<f64> = (0..rows).map(|i| wt(i, jr)).collect::<Option<_>>()?;
-        let size = pts
-            .points()
-            .iter()
-            .map(|p| Vec3::from_array(*p).length())
-            .fold(0.0_f64, f64::max)
-            .max(f64::MIN_POSITIVE);
         let slack = RECOGNISED * size;
         let (&r0, &w0) = (refs.first()?, omega.first()?);
         let (centre, z, radius) = one_circle(&refs, &omega, slack)?;
@@ -1735,6 +1734,7 @@ impl NurbsRevolution {
         n: &NurbsSurface<3>,
         pay: &mut impl FnMut(usize) -> Option<()>,
     ) -> Option<f64> {
+        pay(self.rows.len())?;
         let lift = |v: Vec3| v.map(Ivl::from);
         let k = lift(self.z);
         let k = k * (Ivl::from(1.0) / k.dot(k).sqrt());
@@ -1918,21 +1918,33 @@ impl NurbsRevolution {
 /// Whether a vector is clamped with every inner knot repeated its degree times: Bezier
 /// segments.
 fn bezier(k: &KnotVector) -> bool {
+    bezier_paid(k, &mut |_| Some(())).is_some()
+}
+
+/// [`bezier`], ended at the first knot that says no: `pay` is told the knots of each block before it
+/// is read. `None` for "no", and where `pay` ends it.
+fn bezier_paid(k: &KnotVector, pay: &mut impl FnMut(usize) -> Option<()>) -> Option<()> {
     let p = k.degree();
-    let mut runs: Vec<(f64, usize)> = Vec::new();
-    for &x in k.knots() {
-        match runs.last_mut() {
-            Some((v, c)) if *v == x => *c += 1,
-            _ => runs.push((x, 1)),
+    // the runs of equal knots ended so far, and the one being read: its knot and its length
+    let (mut ended, mut run): (usize, Option<(f64, usize)>) = (0, None);
+    for some in k.knots().chunks(CONTROLS) {
+        pay(some.len())?;
+        for &x in some {
+            run = match run {
+                Some((v, c)) if v == x => Some((v, c + 1)),
+                Some((_, c)) => {
+                    let due = if ended == 0 { p + 1 } else { p };
+                    if c != due {
+                        return None;
+                    }
+                    ended += 1;
+                    Some((x, 1))
+                }
+                None => Some((x, 1)),
+            };
         }
     }
-    let Some(((_, first), rest)) = runs.split_first() else {
-        return false;
-    };
-    let Some(((_, last), inner)) = rest.split_last() else {
-        return false;
-    };
-    *first == p + 1 && *last == p + 1 && inner.iter().all(|&(_, c)| c == p)
+    (ended > 0 && run?.1 == p + 1).then_some(())
 }
 
 /// The offset meridian's circle (module docs, "A circle"): its centre, its radius, and
@@ -2027,7 +2039,7 @@ fn one_circle(pts: &[Point3], ws: &[f64], slack: f64) -> Option<(Point3, Vec3, f
 }
 
 /// The most a vector's length can be.
-fn longest(v: Vec3<Ivl>) -> f64 {
+pub(crate) fn longest(v: Vec3<Ivl>) -> f64 {
     norm3_upper(v.to_array().map(Ivl::mag))
 }
 

@@ -26,14 +26,14 @@ use scx_num::interval::Ivl;
 use scx_num::math::UnitVec3;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::bezier::{Hb, patches_within};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::{extend, extend_by_margin};
 use crate::health::SECTION_TOL;
-use crate::procedural::{NetRevolution, net_revolution_proved_paid};
+use crate::procedural::{NetRevolution, longest, net_revolution_proved_paid};
 use crate::{Surface, SurfaceError, Torus};
 
 /// The times a part's patches are halved both ways before it is left unproved. A quadratic of
@@ -121,6 +121,9 @@ pub fn extend_short_of_itself(
 /// Such an arc runs into the axis before it turns back, and the net is stopped short of there as a
 /// cone's is short of its apex.
 ///
+/// This is the rule of a wall that keeps its place beside a moved end. A wall that is moved itself in the
+/// same call goes straight on past an end that parts from it (row `PF9013`).
+///
 /// The pin: `arc_carried_on` (`offset_executive/reach.rs`, #37284), which steps on and holds the
 /// result to the arc on a grid of points.
 ///
@@ -192,9 +195,14 @@ fn turned_arc_grown(
 /// - `made` is within the new gap of `R(M, b)`, and so is `L`, a line of it. So `R(M, b)` and `R(L, b)`
 ///   are within the gap of each other, and `made` is within twice the gap of `R(L, b)`.
 /// - A point `q` turned by one angle about `a` and about `b` is moved apart by at most
-///   `2 (o + t |q|)`: `o` between the axes at `read`'s centre, `t` the angle between them, at
-///   most `PI / 2` of its sine, `|q|` from there.
+///   `2 (o + t |q|)`, `|q|` from `read`'s centre `c`. The turn about `a` leaves `c` where it is, and
+///   the one about `b` moves it by at most twice its distance `o` from `b`; the two turns' matrices
+///   differ by at most twice the angle `t` between the axes, which is at most `PI / 2` of its sine.
+///   Not the distance of the new centre from `a`: that is nothing where `b` leans through a point
+///   of `a` far from `c` (t2 1413L).
 /// - `L` is within the arc's proved distance of the circle.
+///
+/// The sum is taken in intervals.
 fn on_the_turned_arc(
     made: &NurbsSurface<3>,
     (read, start, circle): (&NetRevolution, f64, &Circle),
@@ -206,20 +214,23 @@ fn on_the_turned_arc(
     if new.turn != read.turn {
         return None;
     }
-    let apart = new.centre - read.centre;
-    let across = (apart - read.axis * apart.dot(read.axis)).length();
-    let tilt = FRAC_PI_2 * read.axis.cross(new.axis).length();
+    let lift = |v: Vec3| v.map(Ivl::from);
+    let one = |v: Vec3| lift(v) * (Ivl::from(1.0) / lift(v).dot(lift(v)).sqrt());
+    let (centre, a, b) = (lift(read.centre.to_vec()), one(read.axis), one(new.axis));
+    let across = longest((lift(new.centre.to_vec()) - centre).cross(b));
+    let tilt = Ivl::from(FRAC_PI_2.next_up()) * Ivl::from(longest(a.cross(b)));
     let points = made.points().points();
     controls(points.len())?;
     let reach = (points.iter())
-        .map(|&p| (Point3::from_array(p) - read.centre).length())
+        .map(|&p| longest(lift(Vec3::from(p)) - centre))
         .fold(0.0, f64::max);
-    let left = within.length().mm() - 2.0 * new.gap - 2.0 * (across + tilt * reach);
+    let moved = Ivl::from(across) + tilt * Ivl::from(reach);
+    let left = Ivl::from(within.length().mm()) - Ivl::from(2.0) * (Ivl::from(new.gap) + moved);
     let line = made.iso(read.turn, start).ok()?;
     let over = line.domain();
     let line = Curve::Nurbs(Arc::new(line));
     Some(
-        line.stays_on_circle_paid(over, circle, left, &mut |n| spend(n as u64))
+        line.stays_on_circle_paid(over, circle, left.lo, &mut |n| spend(n as u64))
             .is_some(),
     )
 }
@@ -1024,5 +1035,67 @@ mod tests {
                 assert!(hi - lo < third + 0.01, "{apart}: {lo} {hi}");
             }
         }
+    }
+
+    /// t2 1413L: the arc of radius 200 about (-197, 10) turned half way round an axis that leans by
+    /// `lean` from z through (0, 0, 10), held against the same arc turned about z, read from the
+    /// origin. The new centre is on the old axis, and the far end is still off by `40 lean` or so.
+    #[test]
+    fn an_axis_that_leans_through_a_far_point_of_the_old_one_is_no_match() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+
+        let half = 0.5 * fmath::asin(0.1);
+        let leaning = |lean: f64| {
+            let axis = Vec3::new(-fmath::sin(lean), 0.0, fmath::cos(lean));
+            let through = Vec3::new(0.0, 0.0, 10.0);
+            let (mut points, mut weights) = (Vec::new(), Vec::new());
+            let c = core::f64::consts::FRAC_1_SQRT_2;
+            for (x, y, w) in [
+                (1.0, 0.0, 1.0),
+                (1.0, 1.0, c),
+                (0.0, 1.0, 1.0),
+                (-1.0, 1.0, c),
+                (-1.0, 0.0, 1.0),
+            ] {
+                for (a, own) in [(-2.0 * half, 1.0), (-half, fmath::cos(half)), (0.0, 1.0)] {
+                    let r = 200.0 / own;
+                    let q = Vec3::new(-197.0 + r * fmath::cos(a), 0.0, r * fmath::sin(a));
+                    let foot = axis * q.dot(axis);
+                    let out = q - foot;
+                    let p = through + foot + out * x + axis.cross(out) * y;
+                    points.push([p.x, p.y, p.z]);
+                    weights.push(w * own);
+                }
+            }
+            NurbsSurface::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                Net::new(5, 3, points).unwrap(),
+                Some(Net::new(5, 3, weights).unwrap()),
+            )
+            .unwrap()
+        };
+        let upright = leaning(0.0);
+        let read = NetRevolution {
+            centre: Point3::new(0.0, 0.0, 0.0),
+            axis: Vec3::Z,
+            meridian: upright.iso(ParamAxis::U, 0.0).unwrap(),
+            turn: ParamAxis::U,
+            gap: 0.0,
+        };
+        let at = Point3::new(-197.0, 0.0, 10.0);
+        let frame = Frame::new(at, -Vec3::Y, Vec3::X).unwrap();
+        let circle = Circle::new(frame, Length::from_mm(200.0), Sense::Forward).unwrap();
+        let within = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+        let held = |net: &NurbsSurface<3>| {
+            on_the_turned_arc(net, (&read, 0.0, &circle), within, &mut |_| Some(()))
+        };
+        assert_eq!(held(&upright), Some(true));
+        let leans = leaning(2.7e-7);
+        let end = Surface::Nurbs(Arc::new(leans.clone())).point(Point2::new(2.0, 0.0));
+        let off = (fmath::hypot(end.x.abs() + 197.0, end.z - 10.0) - 200.0).abs();
+        assert!((off - 1.0638e-5).abs() < 1e-9, "{off}");
+        assert_eq!(held(&leans), Some(false));
     }
 }

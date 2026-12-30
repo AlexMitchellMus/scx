@@ -3887,6 +3887,40 @@ fn a_turned_arc_is_carried_on_only_where_the_grown_net_is_on_its_circle() {
     }
 }
 
+/// t2 1413L: a net that its first knots say is no turn is paid for, and a stop is seen, before they
+/// are read.
+#[test]
+fn a_net_that_is_no_turned_arc_is_paid_and_stops() {
+    let rows = 32_769_u32;
+    let points = (0..rows)
+        .flat_map(|i| [[f64::from(i), 0.0, 0.0], [f64::from(i), 1.0, 0.0]])
+        .collect();
+    let last = f64::from(rows - 2);
+    let mut u = vec![0.0, 0.0];
+    u.extend((0..rows - 1).map(f64::from));
+    u.extend([last, last]);
+    let net = NurbsSurface::new(
+        KnotVector::new(2, u).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(rows as usize, 2, points).unwrap(),
+        None,
+    );
+    let s = Surface::Nurbs(Arc::new(net.unwrap()));
+    let ask = |budget: &mut Budget, stop: &Stop| {
+        extend_turned_arc(&s, net_box(&s), 2.0, zone(), budget, stop)
+    };
+    let none = ask(&mut Budget::new(0), &Stop::new());
+    assert!(matches!(none, Err(SurfaceError::Exhausted(_))));
+    let stop = Stop::new();
+    stop.set();
+    let stopped = ask(&mut Budget::unlimited(), &stop);
+    assert!(matches!(stopped, Err(SurfaceError::Stopped)));
+    let mut budget = Budget::unlimited();
+    assert!(ask(&mut budget, &Stop::new()).unwrap().is_none());
+    // the first block of knots, whose third run is no degree long
+    assert_eq!(budget.used(), 1);
+}
+
 /// The reading of the net and the measuring of its arc are paid for and end at a stop.
 #[test]
 fn carrying_a_turned_arc_on_is_paid_and_stops() {

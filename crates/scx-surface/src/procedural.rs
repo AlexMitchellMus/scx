@@ -133,7 +133,7 @@ pub use revolved::{
     collapses_everywhere, continued_along_meridian, net_revolution, net_revolution_proved,
     offset_revolved, offset_revolved_rimmed, revolution_axis, turning,
 };
-pub(crate) use revolved::{net_revolution_proved_paid, revolution_offset};
+pub(crate) use revolved::{longest, net_revolution_proved_paid, revolution_offset};
 pub use same_revolution::same_revolution;
 pub use screw::{RadialLaw, Screw};
 pub use screwed::{
