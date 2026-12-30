@@ -91,6 +91,7 @@ mod lens;
 mod partition;
 mod run_on;
 mod seam_off;
+mod slit;
 mod wafer;
 mod wedge;
 mod whole;
@@ -2220,6 +2221,7 @@ fn selected(
         recorded.push((faces, Place::Pieces(goes)));
         lump_volume(ops, faces, areas, depth).note(&mut m.draft, how, areas.iter().sum());
     }
+    slit::refuse_pinched(ops, &m, &kept, budget, stop)?;
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
             .into_iter()

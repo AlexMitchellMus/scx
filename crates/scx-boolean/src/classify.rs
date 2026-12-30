@@ -2509,7 +2509,7 @@ fn facing_over(s: &Surface, uv: Extent2d, n: Vec3) -> Option<Ivl> {
 /// reach that folds over covers part of the plane three times, and the way it faces at one point says
 /// nothing of the rest (PF6749).
 // perf: one partials box a cell, for a bent piece and a plane's bounded by the same edges.
-fn bent_gap(s: &Surface, uv: Extent2d, to: &Plane, reach: f64) -> Option<(f64, bool)> {
+pub(crate) fn bent_gap(s: &Surface, uv: Extent2d, to: &Plane, reach: f64) -> Option<(f64, bool)> {
     let plane = Surface::Plane(*to);
     let normal = to.frame().z();
     let mut cells = vec![uv];
