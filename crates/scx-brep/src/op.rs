@@ -1636,7 +1636,8 @@ pub enum WarningKind {
     StartPartLeftOut {
         /// The piece lies inside the bodies' material; in air otherwise.
         inside: bool,
-        /// A point on the piece, x, y and z.
+        /// A point on the piece's boundary, x, y and z: the middle of an edge of it, which may be one it
+        /// shares with the part kept.
         at: [Mm; 3],
     },
     /// The result touches itself at the entity, a vertex, alone: the faces round it are in several

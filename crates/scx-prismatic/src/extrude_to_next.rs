@@ -85,10 +85,11 @@ pub struct UpTo<'a> {
 /// What [`prism_to_next`] keeps of a prism whose start cap lies partly inside the bodies' material
 /// and partly in air. A cut to the next face keeps what is inside, a boss what is in air.
 ///
-/// The part not kept is asked nothing: that it meets no body, or runs on past a body's side, refuses
-/// nothing. The part kept is held to every rule a whole prism is: one that widens past the start, as
+/// The checks of the end and of running on past a body's side are not made of the part not kept: that
+/// it meets no body, or runs on past one, refuses nothing. (Both parts come from one merge, so a
+/// Boolean that fails on either still fails the call.) The part kept is held to every rule a whole prism is: one that widens past the start, as
 /// a block standing on a wider foot, is refused as [`UpToCause::RunsOnPast`]. Each piece of the start cap left out is named by a
-/// [`WarningKind::StartPartLeftOut`] with a point on it.
+/// [`WarningKind::StartPartLeftOut`] with a point on its boundary.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum MixedStart {
     /// Neither: the prism is refused as [`UpToCause::Mixed`]. A prism that starts wholly inside or
@@ -572,9 +573,11 @@ fn tip_left(
 }
 
 /// The pieces of the start cap in `left`, the part of the prism not kept, `inside` where it is the
-/// one that starts inside the bodies: a warning each, with a point on it.
+/// one that starts inside the bodies: a warning each, on a face of the prism's `starts` it is a piece
+/// of, with a point on its boundary.
 fn said(
     left: &Kept,
+    starts: &BTreeSet<FaceId>,
     inside: bool,
     budget: &mut Budget,
     stop: &Stop,
@@ -585,18 +588,20 @@ fn said(
         let Some(tag) = left.tags.get(&f).filter(|t| t.start) else {
             continue;
         };
+        // A piece may be of a start face and of another face in its plane, merged.
+        let mut of = None;
+        for &p in &tag.prism {
+            pay(1, budget, stop)?;
+            if starts.contains(&p) {
+                of = Some(p);
+                break;
+            }
+        }
+        let of = of.ok_or(UpToCause::Build)?;
         let face = left.done.body.face(f).ok_or(UpToCause::Build)?;
-        // The search for a point reads the face's whole outline.
-        pay(face.uses().count(), budget, stop)?;
-        let at = face
-            .inner_point()
-            .or_else(|| {
-                face.loops()
-                    .flat_map(scx_brep::Loop::uses)
-                    .find_map(|u| edge_middle(&left.done.body, u.edge().id()))
-            })
+        let edges = face.loops().map(|l| l.uses().map(|u| u.edge().id()));
+        let at = boundary_point(edges, |e| edge_middle(&left.done.body, e), budget, stop)?
             .ok_or(UpToCause::Build)?;
-        let &of = tag.prism.first().ok_or(UpToCause::Build)?;
         out.push(Warning {
             entity: Entity::Face(of),
             kind: WarningKind::StartPartLeftOut {
@@ -606,6 +611,26 @@ fn said(
         });
     }
     Ok(out)
+}
+
+/// The `middle` of the first edge of `loops` that has one: every loop and every edge looked at, one
+/// without a middle too, is paid for before it is read, with the stop asked.
+fn boundary_point<L: Iterator<Item = EdgeId>>(
+    loops: impl Iterator<Item = L>,
+    mut middle: impl FnMut(EdgeId) -> Option<Point3>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, UpToCause> {
+    for edges in loops {
+        pay(1, budget, stop)?;
+        for e in edges {
+            pay(1, budget, stop)?;
+            if let Some(p) = middle(e) {
+                return Ok(Some(p));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// An operand of the To Next merge beside the prism: a near body given, or a group of them
@@ -880,7 +905,7 @@ pub fn prism_to_next(
         (None, None, _) => return Err(select(UpToCause::StartLost)),
     };
     let left_out = match left_out {
-        Some(k) => said(&k, !is_inside, &mut budget, cx.stop).map_err(select)?,
+        Some(k) => said(&k, &ends.start, !is_inside, &mut budget, cx.stop).map_err(select)?,
         None => Vec::new(),
     };
     let Kept {
@@ -1006,6 +1031,147 @@ pub fn prism_to_next(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::vector2d::Point2;
+    use scx_planar::Segment;
+
+    /// A column of `n` sides as a part left out, its start face marked; with it the start face and
+    /// a wall.
+    fn left_out(n: u32) -> (Kept, FaceId, FaceId) {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let corner = |i: u32| {
+            let turn = core::f64::consts::TAU * f64::from(i % n) / f64::from(n);
+            let (s, c) = scx_num::fmath::sin_cos(turn);
+            Point2::new(20.0 * c, 20.0 * s)
+        };
+        let outline = (0..n)
+            .map(|i| Segment::line(corner(i), corner(i + 1)))
+            .collect();
+        let region = Region::new(outline, Vec::new(), doc.resolution()).unwrap();
+        let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let plane = Frame::new(Point3::ORIGIN, z, x).unwrap();
+        let span = Span::new(Length::ZERO, Length::from_mm(5.0));
+        let made = extrude(&region, &plane, span, &mut cx).unwrap();
+        let start = made.faces.start;
+        let faces: Vec<FaceId> = made.body.faces().map(scx_brep::Face::id).collect();
+        let tags = faces
+            .iter()
+            .map(|&f| {
+                let tag = Tag {
+                    prism: BTreeSet::from([f]),
+                    start: f == start,
+                    ..Tag::default()
+                };
+                (f, tag)
+            })
+            .collect();
+        let wall = *faces
+            .iter()
+            .find(|&&f| f != start && f != made.faces.end)
+            .unwrap();
+        let report = Report::new(Vec::new(), Vec::new(), Vec::new(), 0);
+        let kept = Kept {
+            lumps: made.body.lumps().collect(),
+            done: Done::new(made.body, Changes::default(), report),
+            tags,
+            faces,
+            tip: None,
+        };
+        (kept, start, wall)
+    }
+
+    /// A start piece left out costs the same whatever the length of its outline: one unit a face of
+    /// its lump, and one each for its tag, its loop and the edge read. One unit less, or a stop, ends
+    /// it with no warning made.
+    #[test]
+    fn a_long_start_left_out_is_paid_for() {
+        for n in [4_u32, 3000] {
+            let (left, start, _) = left_out(n);
+            let starts = BTreeSet::from([start]);
+            let told = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let got = said(&left, &starts, true, &mut budget, stop);
+                (got, budget.used())
+            };
+            let (got, used) = told(u64::MAX, &Stop::new());
+            let got = got.unwrap();
+            assert_eq!((got.len(), used), (1, u64::from(n) + 2 + 3));
+            assert_eq!(got[0].entity, Entity::Face(start));
+            assert_eq!(told(used, &Stop::new()).0, Ok(got));
+            assert_eq!(told(used - 1, &Stop::new()).0, Err(UpToCause::Exhausted));
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(told(u64::MAX, &stop).0, Err(UpToCause::Cancelled));
+        }
+    }
+
+    /// A piece merged of a start face and another face in its plane is named by the start face,
+    /// whichever id comes first.
+    #[test]
+    fn a_merged_start_piece_is_named_by_its_start_face() {
+        let (mut left, a, b) = left_out(4);
+        let tag = left.tags.get_mut(&a).unwrap();
+        tag.prism = BTreeSet::from([a, b]);
+        for of in [a, b] {
+            let mut budget = Budget::new(u64::MAX);
+            let got = said(
+                &left,
+                &BTreeSet::from([of]),
+                true,
+                &mut budget,
+                &Stop::new(),
+            );
+            let named: Vec<Entity> = got.unwrap().iter().map(|w| w.entity).collect();
+            assert_eq!(named, [Entity::Face(of)]);
+        }
+    }
+
+    /// Edges with no middle are paid for as they are passed: a grant ends the walk where it runs
+    /// out, and a stop set late in it at the next edge.
+    #[test]
+    fn a_walk_for_a_boundary_point_stops_where_it_is_told() {
+        let walk = |stop_at: usize, limit: u64, found: usize| {
+            let (left, start, _) = left_out(4);
+            let edge = left
+                .done
+                .body
+                .face(start)
+                .unwrap()
+                .uses()
+                .next()
+                .unwrap()
+                .edge()
+                .id();
+            let stop = Stop::new();
+            let mut seen = 0_usize;
+            // Ten loops of 10,000.
+            let loops = (0..10).map(|_| core::iter::repeat_n(edge, 10_000));
+            let middle = |_| {
+                let k = seen;
+                seen += 1;
+                if k == stop_at {
+                    stop.set();
+                }
+                (k == found).then_some(Point3::ORIGIN)
+            };
+            let mut budget = Budget::new(limit);
+            let got = boundary_point(loops, middle, &mut budget, &stop);
+            (got, seen)
+        };
+        let none = usize::MAX;
+        assert_eq!(walk(none, u64::MAX, none), (Ok(None), 100_000));
+        let last = Ok(Some(Point3::ORIGIN));
+        assert_eq!(walk(none, u64::MAX, 99_999), (last.clone(), 100_000));
+        // 100,000 edges and ten loops.
+        assert_eq!(walk(none, 100_010, 99_999), (last, 100_000));
+        let short = Err(UpToCause::Exhausted);
+        assert_eq!(walk(none, 100_009, 99_999), (short, 99_999));
+        let stopped = Err(UpToCause::Cancelled);
+        assert_eq!(walk(70_000, u64::MAX, none), (stopped, 70_001));
+    }
 
     /// A stop set while a long list is read ends the reading at the next entry, and a grant
     /// ends it where it runs out.

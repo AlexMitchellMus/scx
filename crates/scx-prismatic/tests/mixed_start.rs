@@ -417,7 +417,8 @@ fn wrong(p: &Place, out: &Out, want: Want, inside: bool, pieces: usize) -> Optio
     let left = left_out(n);
     let on_start = |q: Point3| {
         let [x, y, z] = p.read(q);
-        z.abs() < 1e-6 && (0.0..=10.0).contains(&x) && (0.0..=10.0).contains(&y)
+        let across = -1e-6..=10.0 + 1e-6;
+        z.abs() < 1e-6 && across.contains(&x) && across.contains(&y)
     };
     if left.len() != pieces || !left.iter().all(|&(i, q)| i != inside && on_start(q)) {
         return Some(format!("left out: {left:?}"));
@@ -451,7 +452,7 @@ fn table(places: &[(&str, Place)], modes: &[Proofs], nurbs: &[bool]) {
 }
 
 /// Each part kept alone has the volume of its lines from the start to where each first leaves or
-/// meets a body; the part left out is named, a point on each of its pieces.
+/// meets a body; the part left out is named, a point on the boundary of each of its pieces.
 #[test]
 fn each_part_is_kept_by_request() {
     table(&[("home", home())], &MODES, &[false]);
@@ -630,7 +631,7 @@ fn a_profile_over_an_edge() {
     let [(false, at)] = left_out(&n)[..] else {
         panic!("{:?}", left_out(&n));
     };
-    assert!(at.x < 0.0 && fmath::hypot(at.x, at.y) < 4.0 && at.z.abs() < 1e-9);
+    assert!(at.x < 1e-9 && fmath::hypot(at.x, at.y) < 4.0 + 1e-9 && at.z.abs() < 1e-9);
     assert_eq!(name_of(&go(MixedStart::Refuse)), "mixed");
     assert_eq!(name_of(&go(MixedStart::KeepInAir)), "partly_clear");
 }
