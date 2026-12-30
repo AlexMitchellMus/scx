@@ -7,6 +7,7 @@ mod band_cross;
 mod bar_on_groove;
 mod barrel_touch;
 mod bead_on_bead;
+mod bead_tip;
 mod bend_drill;
 mod bent_plate_holes;
 mod blend_closed_rims;
