@@ -14,21 +14,33 @@
 //! the sign of `(a x b) . n`, which needs no direction of the curve. Where two of them are one (a
 //! seam) or touch, it is read along the face's own parameter line, which the move keeps.
 //!
+//! How square the two stand says nothing of how far apart the places are: on a ball of radius 1000 a
+//! pin that meets it at a sine of 0.0009 has them 1.8 apart. So where the surface crossed has a closed
+//! form the side of it is read just before the place and just after, enclosed and by more than the
+//! place and the surface may be off ([`turned_sides`]), and no angle is asked. The sine tells, past
+//! [`SQUARE`], only where there is no such form: on a net.
+//!
 //! Between places passed alike (a line through a ring) the choice is as before. Nothing is told where
 //! the old corner was a touch, and nothing in an inward shell, whose edges may have shrunk past
-//! nothing.
+//! nothing. Where the old corner is told and none of several new places apart from each other is, the
+//! corner is refused ([`GapCause::NearTouch`]).
 //!
 //! The pin has the same rule (solidcore #39009): `n1 x n2 . n3` at a corner, `t . n3` at a seam.
 
 use scx_brep::{EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
+use scx_num::domain::ParamDomain;
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_ssi::analytic::IntersectionCurve;
+use scx_ssi::analytic::{Contact, IntersectionCurve};
+use scx_ssi::general::Implicit;
 use scx_surface::Surface;
 
-use super::{Crossing, HitContact, SIDES, SQUARE, Work, absent, shared_corner};
+use super::{Crossing, GapCause, HitContact, SIDES, SQUARE, Work, absent, gap, shared_corner};
 use crate::error::LocalError;
 
 /// The corner a curve is asked at: the vertex, the two faces of the curve's edge (one twice for a
@@ -61,6 +73,113 @@ fn line(s: &Surface, at: Point2, along_u: bool) -> Option<Vec3> {
     if along_u { j.get(1, 0) } else { j.get(0, 1) }
 }
 
+/// The side of a surface with a closed form that points are on.
+struct Sides {
+    form: Implicit,
+    /// Whether the form grows the way the surface's normal points.
+    out: bool,
+    /// How far off a point and the surface may be together, mm.
+    pad: f64,
+}
+
+impl Sides {
+    /// Of `s` about `p`, a point known to within `off` of it, its normal there `up`.
+    fn of(s: &Surface, p: Point3, (up, off): (Vec3, f64)) -> Option<Self> {
+        let form = Implicit::of(s)?;
+        let n = {
+            let g = form.grad(p.to_vec().map(Ivl::from));
+            Vec3::new(g.x.mid(), g.y.mid(), g.z.mid())
+        };
+        let shift = form.shift(form.reach(&Extent3d::from_corners(p, p)?));
+        let size = p.max_dimension().max(1.0);
+        Some(Self {
+            form,
+            out: n.dot(up) > 0.0,
+            pad: 2.0 * (off + shift) + 8.0 * f64::EPSILON * size,
+        })
+    }
+
+    /// Whether every point within the pad of `x` is on the side the normal points to; `None` where
+    /// they are not proved all on one side.
+    fn beyond(&self, x: Point3<Ivl>) -> Option<bool> {
+        let wide = |c: Ivl| c + Ivl::new(-self.pad, self.pad);
+        let f = self.form.value(Vec3::new(wide(x.x), wide(x.y), wide(x.z)));
+        if f.lo > 0.0 {
+            Some(self.out)
+        } else if f.hi < 0.0 {
+            Some(!self.out)
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether a path passes to the normal's side of a surface at its place 0: the side a little before
+/// it and the side a little after, proved to differ. `path` gives the enclosed point a length along,
+/// `None` past its end. The step is doubled from the pad on while a side is not proved, up to `most`.
+///
+/// The place is within the pad of the surface, so a step proved on both sides holds that crossing
+/// and, being the first, no other. Both sides alike is a touch, or two places the pad does not tell
+/// apart: `None`.
+fn turned_sides(
+    sides: &Sides,
+    path: impl Fn(f64) -> Option<Point3<Ivl>>,
+    most: f64,
+    mut pay: impl FnMut() -> Result<(), LocalError>,
+) -> Result<Option<bool>, LocalError> {
+    let mut step = sides.pad;
+    while step <= most {
+        pay()?;
+        let (Some(before), Some(after)) = (path(-step), path(step)) else {
+            return Ok(None);
+        };
+        if let (Some(before), Some(after)) = (sides.beyond(before), sides.beyond(after)) {
+            return Ok((before != after).then_some(after));
+        }
+        step *= 2.0;
+    }
+    Ok(None)
+}
+
+/// The points of `c` by their length along it from `t`, enclosed; `None` past the ends of its domain.
+fn along_curve(c: &Curve, t: f64) -> Option<impl Fn(f64) -> Option<Point3<Ivl>> + '_> {
+    let speed = c.jet::<1>(t, Approach::Above).d[0].length();
+    (speed > 0.0).then_some(move |l: f64| {
+        let at = t + l / speed;
+        if let ParamDomain::Bounded(d) = c.domain()
+            && !(d.min() <= at && at <= d.max())
+        {
+            return None;
+        }
+        Some(c.point_over(Ivl::from(at)))
+    })
+}
+
+/// The points of `s` by their length from `uv` along the tangent direction `d`, enclosed.
+fn along_surface(
+    s: &Surface,
+    uv: Point2,
+    d: Vec3,
+) -> Option<impl Fn(f64) -> Option<Point3<Ivl>> + '_> {
+    let j = s.jet::<1>(uv, SIDES);
+    let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+    let d = d.normalized()?.as_vec();
+    let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+    let det = e * g - f * f;
+    let (a, b) = (su.dot(d), sv.dot(d));
+    let (du, dv) = ((a * g - b * f) / det, (b * e - a * f) / det);
+    (du.is_finite() && dv.is_finite()).then_some(move |l: f64| {
+        let (u, v) = (uv.x + l * du, uv.y + l * dv);
+        let b = s.box_over(Extent2d::from_bounds(u, v, u, v)?)?;
+        let (lo, hi) = (b.min(), b.max());
+        Some(Point3::new(
+            Ivl::new(lo.x, hi.x),
+            Ivl::new(lo.y, hi.y),
+            Ivl::new(lo.z, hi.z),
+        ))
+    })
+}
+
 /// Whether a face keeps its parameter lines from `was` to `now`: one kind of surface on axes that
 /// point one way, or nets over one domain.
 fn keeps_lines(was: &Surface, now: &Surface) -> bool {
@@ -75,10 +194,94 @@ fn keeps_lines(was: &Surface, now: &Surface) -> bool {
     axes.is_some_and(|(a, b)| a.as_vec().dot(b.as_vec()) > 0.0)
 }
 
-impl Work<'_, '_> {
+/// A place on a surface: its foot, the normal there, and how far off the surface it may be.
+#[derive(Clone, Copy)]
+struct On {
+    uv: Point2,
+    normal: Vec3,
+    off: f64,
+}
+
+/// The sign of `way . t` for two directions that run nearly along each other.
+fn runs_with(way: Vec3, t: Vec3) -> Option<bool> {
+    let cos = way.dot(t) / (way.length() * t.length());
+    (cos.abs() > ALONG).then_some(cos > 0.0)
+}
+
+impl<'a> Work<'a, '_> {
+    /// Where the old corner `v` is on its face `f`; `None` where it has no foot or normal there.
+    fn corner_on(&mut self, f: FaceId, v: VertexId) -> Result<Option<On>, LocalError> {
+        let Some(uv) = self.uv_at_corner(f, v)? else {
+            return Ok(None);
+        };
+        let body = self.body;
+        let (Some(face), Some(vertex)) = (body.face(f), body.vertex(v)) else {
+            return Ok(None);
+        };
+        let s = face.surface();
+        let own = vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        Ok(normal(s, uv).map(|normal| On {
+            uv,
+            normal,
+            off: own.max(s.point(uv).distance(vertex.point())),
+        }))
+    }
+
+    /// Where the new place `p` is on `s`.
+    fn place_on(&mut self, s: &Surface, p: Point3) -> Result<Option<On>, LocalError> {
+        let (uv, off) = self.foot(s, p)?;
+        Ok(normal(s, uv).map(|normal| On { uv, normal, off }))
+    }
+
+    /// Whether `c` passes to the normal's side of `s` at its parameter `t`, where it is at `at`:
+    /// read on both sides of the place within `most` ([`turned_sides`]), else from the sine.
+    fn passes(
+        &mut self,
+        (c, t): (&Curve, f64),
+        (s, at): (&Surface, On),
+        most: f64,
+    ) -> Result<Option<bool>, LocalError> {
+        if let Some(sides) = Sides::of(s, c.point(t), (at.normal, at.off))
+            && let Some(path) = along_curve(c, t)
+            && let Some(told) = turned_sides(&sides, path, most, || {
+                shared_corner::pay(self.budget, self.stop)
+            })?
+        {
+            return Ok(Some(told));
+        }
+        Ok(sign(c.jet::<1>(t, Approach::Above).d[0], at.normal))
+    }
+
+    /// The sign of `(a x b) . t` for the normals of two surfaces at a place `p` of both, `t` the way
+    /// their section runs there. Where they nearly touch it is the side of the one that the other
+    /// goes to across the section ([`turned_sides`]).
+    fn handed(
+        &mut self,
+        [(a, on_a), (b, on_b)]: [(&Surface, On); 2],
+        (p, t): (Point3, Vec3),
+        most: f64,
+    ) -> Result<Option<bool>, LocalError> {
+        let cross = on_a.normal.cross(on_b.normal);
+        if cross.length() > SQUARE {
+            return Ok(runs_with(cross, t));
+        }
+        let off = on_a.off + on_b.off;
+        for (s, on, other, met, same) in [(a, on_a, b, on_b, true), (b, on_b, a, on_a, false)] {
+            if let Some(sides) = Sides::of(other, p, (met.normal, off))
+                && let Some(path) = along_surface(s, on.uv, t.cross(on.normal))
+                && let Some(told) = turned_sides(&sides, path, most, || {
+                    shared_corner::pay(self.budget, self.stop)
+                })?
+            {
+                return Ok(Some(told == same));
+            }
+        }
+        Ok(None)
+    }
+
     /// Which of the places `hits`, where `c` meets the face crossed at `corner`, `c` passes it at as
     /// it did at the old corner `old` ([module](self)); `None` where nothing is told. A touch is no
-    /// other place: it stays.
+    /// other place: it stays. Two places or more that lie apart and are not told do not stay.
     ///
     /// # Errors
     ///
@@ -103,38 +306,42 @@ impl Work<'_, '_> {
         }
         let changed = [a, b].iter().any(|f| self.new.contains_key(f));
         shared_corner::pay(self.budget, self.stop)?;
-        let (Some(at), Some(on_a), Some(on_b)) = (
-            self.uv_at_corner(t, v)?,
-            self.uv_at_corner(a, v)?,
-            self.uv_at_corner(b, v)?,
+        let (Some(on_t), Some(on_a), Some(on_b), Some((was_on, from, most))) = (
+            self.corner_on(t, v)?,
+            self.corner_on(a, v)?,
+            self.corner_on(b, v)?,
+            self.old_end(e, v)?,
         ) else {
             return Ok(None);
         };
-        let Some(n) = normal(of_t, at) else {
-            return Ok(None);
-        };
-        let (way, ran) = if changed {
-            let (Some(na), Some(nb)) = (normal(of_a, on_a), normal(of_b, on_b)) else {
-                return Ok(None);
-            };
-            let cross = na.cross(nb);
-            if a != b && cross.length() > SQUARE {
-                (Way::Cross, Some(cross))
+        let (way, was) = if changed {
+            let ran = was_on.jet::<1>(from, Approach::Above).d[0];
+            let line_of = if a != b && on_a.normal.cross(on_b.normal).length() > SQUARE {
+                None
             } else {
-                let Some(along_u) = self.runs_on_line(e, (v, of_a, on_a))? else {
-                    return Ok(None);
-                };
+                self.runs_on_line(e, (v, of_a, on_a.uv))?
+            };
+            let (way, with) = if let Some(along_u) = line_of {
                 if self.new.contains_key(&a) && !keeps_lines(of_a, self.surface_of(a)?) {
                     return Ok(None);
                 }
-                (Way::Line(along_u), line(of_a, on_a, along_u))
-            }
+                let with = line(of_a, on_a.uv, along_u).and_then(|l| runs_with(l, ran));
+                (Way::Line(along_u), with)
+            } else if a == b {
+                return Ok(None);
+            } else {
+                let pair = [(of_a, on_a), (of_b, on_b)];
+                (Way::Cross, self.handed(pair, (old, ran), most)?)
+            };
+            let Some(with) = with else { return Ok(None) };
+            let passed = self.passes((was_on, from), (of_t, on_t), most)?;
+            (way, passed.map(|passed| passed == with))
         } else {
             let foot = self.feet.invert(c, old, None, self.budget, self.stop)?;
             let from = foot.foot().at;
-            (Way::Own, Some(c.jet::<1>(from, Approach::Above).d[0]))
+            (Way::Own, self.passes((c, from), (of_t, on_t), most)?)
         };
-        let Some(was) = ran.and_then(|ran| sign(ran, n)) else {
+        let Some(was) = was else {
             return Ok(None);
         };
         let [new_a, new_b, new_t] = [
@@ -143,27 +350,63 @@ impl Work<'_, '_> {
             self.surface_of(t)?,
         ]
         .map(Clone::clone);
-        let mut kept = Vec::with_capacity(hits.len());
+        let mut told = Vec::with_capacity(hits.len());
+        // the crossings whose side is not told
+        let mut unsure: Vec<Point3> = Vec::new();
         for &(u, p, contact) in hits {
             shared_corner::pay(self.budget, self.stop)?;
             if contact == HitContact::Tangent {
-                kept.push(true);
+                told.push(Some(true));
                 continue;
             }
-            let n = normal(&new_t, self.foot(&new_t, p)?.0);
-            let runs = match way {
-                Way::Own => Some(c.jet::<1>(u, Approach::Above).d[0]),
-                Way::Cross => {
-                    let na = normal(&new_a, self.foot(&new_a, p)?.0);
-                    let nb = normal(&new_b, self.foot(&new_b, p)?.0);
-                    na.zip(nb).map(|(a, b)| a.cross(b))
+            let runs = c.jet::<1>(u, Approach::Above).d[0];
+            let with = match way {
+                Way::Own => Some(true),
+                Way::Cross => match (self.place_on(&new_a, p)?, self.place_on(&new_b, p)?) {
+                    (Some(on_a), Some(on_b)) => {
+                        self.handed([(&new_a, on_a), (&new_b, on_b)], (p, runs), most)?
+                    }
+                    _ => None,
+                },
+                Way::Line(along_u) => {
+                    line(&new_a, self.foot(&new_a, p)?.0, along_u).and_then(|l| runs_with(l, runs))
                 }
-                Way::Line(along_u) => line(&new_a, self.foot(&new_a, p)?.0, along_u),
             };
-            let now = runs.zip(n).and_then(|(runs, n)| sign(runs, n));
-            kept.push(now.is_none_or(|now| now == was));
+            let passed = match self.place_on(&new_t, p)? {
+                Some(on) => self.passes((c, u), (&new_t, on), most)?,
+                None => None,
+            };
+            if with.is_some() && passed.is_none() {
+                unsure.push(p);
+            }
+            let alike = |(with, passed)| (with == passed) == was;
+            told.push(with.zip(passed).map(alike));
         }
-        Ok(Some(kept))
+        let apart = |p: &Point3| unsure.iter().any(|q| p.distance(*q) > self.tol);
+        let near = Implicit::of(&new_t).is_some() && unsure.first().is_some_and(apart);
+        if near {
+            self.unplaced = Some(GapCause::NearTouch { vertex: v });
+        }
+        let kept = |(told, (_, p, _)): (Option<bool>, &Crossing)| {
+            told.unwrap_or_else(|| !(near && unsure.contains(p)))
+        };
+        Ok(Some(told.into_iter().zip(hits).map(kept).collect()))
+    }
+
+    /// The old edge's curve, its parameter at the end `v`, and the edge's length by its speed there.
+    fn old_end(&self, e: EdgeId, v: VertexId) -> Result<Option<(&'a Curve, f64, f64)>, LocalError> {
+        let body = self.body;
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+            return Ok(None);
+        };
+        let at = if edge.start().id() == v {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let speed = curve.jet::<1>(at, Approach::Above).d[0].length();
+        Ok(Some((curve, at, speed * interval.length())))
     }
 
     /// Whether the edge `e` runs along the `u` lines of a face on `s` at its end `v`, which is at `at`
@@ -224,22 +467,21 @@ impl Work<'_, '_> {
         }
         let body = self.body;
         let own = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
-        let (Some(of_a), Some(of_b), Some(ran)) = (own(a), own(b), self.leaves(e, v)?) else {
+        let (Some(of_a), Some(of_b), Some(ran), Some((.., most))) =
+            (own(a), own(b), self.leaves(e, v)?, self.old_end(e, v)?)
+        else {
             return Ok(None);
         };
         shared_corner::pay(self.budget, self.stop)?;
-        let (Some(on_a), Some(on_b)) = (self.uv_at_corner(a, v)?, self.uv_at_corner(b, v)?) else {
+        let (Some(on_a), Some(on_b)) = (self.corner_on(a, v)?, self.corner_on(b, v)?) else {
             return Ok(None);
         };
-        let across = |a: Option<Vec3>, b: Option<Vec3>| {
-            a.zip(b)
-                .map(|(a, b)| a.cross(b))
-                .filter(|c| c.length() > SQUARE)
-        };
-        let was = across(normal(of_a, on_a), normal(of_b, on_b)).and_then(|c| sign(ran, c));
+        let was = self.handed([(of_a, on_a), (of_b, on_b)], (old, ran), most)?;
         let Some(was) = was else { return Ok(None) };
         let [new_a, new_b] = [self.surface_of(a)?, self.surface_of(b)?].map(Clone::clone);
+        let formed = [&new_a, &new_b].iter().any(|s| Implicit::of(s).is_some());
         let mut kept = Vec::with_capacity(ps.len());
+        let mut unsure: Option<Point3> = None;
         for piece in ps {
             shared_corner::pay(self.budget, self.stop)?;
             let inv = self
@@ -248,14 +490,22 @@ impl Work<'_, '_> {
             let (at, p) = (inv.foot().at, inv.foot().point);
             let runs = piece.curve.jet::<1>(at, Approach::Above).d[0];
             // which way it runs along the old edge, where the two run nearly along each other
-            let along = runs.dot(ran) / (runs.length() * ran.length());
-            let now = (along.abs() > ALONG)
-                .then(|| if along > 0.0 { runs } else { -runs })
-                .zip(across(
-                    normal(&new_a, self.foot(&new_a, p)?.0),
-                    normal(&new_b, self.foot(&new_b, p)?.0),
-                ))
-                .and_then(|(runs, c)| sign(runs, c));
+            let places = (self.place_on(&new_a, p)?, self.place_on(&new_b, p)?);
+            let now = match (runs_with(runs, ran), places) {
+                (Some(with), (Some(on_a), Some(on_b))) => {
+                    let runs = if with { runs } else { -runs };
+                    let now = self.handed([(&new_a, on_a), (&new_b, on_b)], (p, runs), most)?;
+                    if now.is_none() && formed && piece.contact == Contact::Transversal {
+                        if unsure.is_some_and(|q| q.distance(p) > self.tol) {
+                            let cause = GapCause::NearTouch { vertex: v };
+                            return Err(gap(fins.to_vec(), cause).into());
+                        }
+                        unsure = Some(p);
+                    }
+                    now
+                }
+                _ => None,
+            };
             if now.is_none_or(|now| now == was) {
                 kept.push(piece.clone());
             }

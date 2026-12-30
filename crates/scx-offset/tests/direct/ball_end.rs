@@ -277,3 +277,66 @@ fn a_pin_of_two_halves_keeps_its_upper_end() {
         }
     }
 }
+
+/// The heights of the ends of the edges between the ball and the pin's wall.
+fn rim(b: &Brep) -> Vec<f64> {
+    let on = |f: FaceId, ball: bool| match b.face(f).unwrap().surface() {
+        Surface::Sphere(_) => ball,
+        Surface::Cylinder(_) => !ball,
+        _ => false,
+    };
+    b.edges()
+        .filter(|e| [false, true].map(|x| e.fins().any(|f| on(f.face, x))) == [true, true])
+        .flat_map(|e| [e.start().point().z, e.end().point().z])
+        .collect()
+}
+
+/// A ball of radius 1000 on a pin that meets it at a sine of `s`: the two circles are `2000 s` apart,
+/// 1.8 at 0.0009, and only `500 s^2` deep between them, however square ball and wall look. The rim
+/// goes up by what the ball does, on the whole pin and on one cut in half, whose rim ends on a flat
+/// face. The other circle is 4 mm3 of 5e9 away: the rim's height tells, not the volume.
+#[test]
+fn a_pin_almost_as_wide_as_its_ball_keeps_its_circle() {
+    let mut px = PlainCx::new();
+    let doc = Document::default();
+    let cx = &mut px.cx(&doc);
+    for (ball_radius, s) in [
+        (10.0, 0.002),
+        (1000.0, 0.0011),
+        (1000.0, 0.001),
+        (1000.0, 0.0009),
+        (1000.0, 0.0003),
+    ] {
+        let pin = Pin {
+            foot: ball_radius * (1.0_f64 - s * s).sqrt(),
+            slope: 0.0,
+            rim: 1.5 * ball_radius,
+            ball: ball_radius,
+        };
+        let whole = pin.turned(cx);
+        let wide = 3.0 * ball_radius;
+        let corner = frame(-wide, 0., -wide);
+        let side = scx_make::block(&corner, [mm(2.0 * wide), mm(wide), mm(3.0 * wide)], cx)
+            .unwrap()
+            .body;
+        let half = boolean(&whole, &side, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        for b in [whole, half] {
+            for d in [0.1, 4.0, -4.0] {
+                let pick = [ball(&b)];
+                let plain = scx_local::move_faces(&b, &pick, up(d), cx).unwrap().body;
+                let edit = direct::move_faces(&b, &pick, up(d), cx).unwrap().body;
+                for made in [plain, edit] {
+                    valid(&made, cx);
+                    let at = rim(&made);
+                    assert!(!at.is_empty());
+                    for z in at {
+                        let want = pin.rim + d;
+                        assert!((z - want).abs() < 1e-6, "{s}, up {d}: {z}, not {want}");
+                    }
+                }
+            }
+        }
+    }
+}

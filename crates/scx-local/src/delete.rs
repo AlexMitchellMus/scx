@@ -1035,7 +1035,7 @@ fn planning<'a, 'b>(
         riding: BTreeMap::new(),
         rounds: BTreeMap::new(),
         noded: Vec::new(),
-        other_way: None,
+        unplaced: None,
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
         cone_pairs: crate::replace::cone_pair::ConePairs::default(),

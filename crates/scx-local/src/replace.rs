@@ -248,6 +248,12 @@ pub enum GapCause {
         /// The vertex.
         vertex: VertexId,
     },
+    /// The new surfaces round the vertex cross at places that lie apart, so near a touch that which
+    /// of them is the vertex is not told.
+    NearTouch {
+        /// The vertex.
+        vertex: VertexId,
+    },
     /// The vertex's new place is off the new surface of one of its faces.
     OffSurface {
         /// The vertex.
@@ -264,7 +270,7 @@ impl scx_brep::Located for GapCause {
                 edge.loci()
             }
             Self::FaceCloses { face } => face.loci(),
-            Self::NoPoint { vertex } => vertex.loci(),
+            Self::NoPoint { vertex } | Self::NearTouch { vertex } => vertex.loci(),
             Self::OffSurface { vertex, face } => [vertex.loci(), face.loci()].concat(),
         }
     }
@@ -1638,7 +1644,7 @@ fn replace_once(
         riding: BTreeMap::new(),
         rounds: BTreeMap::new(),
         noded: Vec::new(),
-        other_way: None,
+        unplaced: None,
         turns: BTreeMap::new(),
         node_runs: Vec::new(),
         cone_pairs: cone_pair::ConePairs::default(),
@@ -2896,9 +2902,9 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) sampled: Option<Sampled>,
     /// The sections joined through a crossing node ([`nodes::through`]).
     pub(crate) noded: Vec<Arc<NurbsCurve<3>>>,
-    /// An edge at the corner being placed whose curve meets the corner's other face only the other
-    /// way round ([`same_sense`]).
-    pub(crate) other_way: Option<EdgeId>,
+    /// Why a curve at the corner being placed gives no place, though it meets the corner's other
+    /// face ([`same_sense`]).
+    pub(crate) unplaced: Option<GapCause>,
     /// The edges between a round and a wall turned against each other ([`turned`], row `PF9517`).
     pub(crate) turns: BTreeMap<EdgeId, turned::Turn>,
     /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
@@ -6094,15 +6100,6 @@ impl Work<'_, '_> {
         Ok(du.min(period - du) <= 1.0e-6 * period)
     }
 
-    /// Why nothing places the corner `v`: only its other place is left to one of its curves, or no
-    /// point at all.
-    fn unplaced(&self, v: VertexId) -> GapCause {
-        self.other_way
-            .map_or(GapCause::NoPoint { vertex: v }, |edge| {
-                GapCause::OtherCrossing { edge }
-            })
-    }
-
     /// The new place of `v`, and the cone faces whose apex it lands on.
     fn vertex(
         &mut self,
@@ -6291,7 +6288,7 @@ impl Work<'_, '_> {
         let ways: Vec<&beside::Side> = into.iter().map(|i| &i.side).collect();
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
-        self.other_way = None;
+        self.unplaced = None;
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
         // tangent meet's are) only when no candidate crosses, since its root is as wide as
         // the square root of the zone along the curve.
@@ -6427,7 +6424,13 @@ impl Work<'_, '_> {
                         .at;
                     c.point(t)
                 }
-                _ => return Err(gap(all, self.unplaced(v)).into()),
+                _ => {
+                    return Err(gap(
+                        all,
+                        self.unplaced.unwrap_or(GapCause::NoPoint { vertex: v }),
+                    )
+                    .into());
+                }
             },
         };
         match riding {
@@ -6859,7 +6862,9 @@ impl Work<'_, '_> {
             let mut kept = kept.into_iter();
             hits.retain(|_| kept.next().unwrap_or(true));
             if met && hits.is_empty() {
-                self.other_way.get_or_insert(corner.2);
+                let edge = corner.2;
+                self.unplaced
+                    .get_or_insert(GapCause::OtherCrossing { edge });
             }
         }
         let run = match run {
@@ -9432,7 +9437,7 @@ pub(crate) mod reach_extent_tests {
             riding: BTreeMap::new(),
             rounds: BTreeMap::new(),
             noded: Vec::new(),
-            other_way: None,
+            unplaced: None,
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
             cone_pairs: cone_pair::ConePairs::default(),
@@ -10184,7 +10189,7 @@ pub(crate) mod reach_extent_tests {
             riding: BTreeMap::new(),
             rounds: BTreeMap::new(),
             noded: Vec::new(),
-            other_way: None,
+            unplaced: None,
             turns: BTreeMap::new(),
             node_runs: Vec::new(),
             cone_pairs: cone_pair::ConePairs::default(),
