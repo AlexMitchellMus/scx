@@ -212,6 +212,7 @@ mod sc_smlib_ops_boolean;
 mod scaled_trace;
 mod seam_at_rim;
 mod seam_beside_touch;
+mod seam_cut_lobe;
 mod seam_drill;
 mod seam_ends_on_cut;
 mod seam_fins;
