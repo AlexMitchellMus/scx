@@ -112,6 +112,11 @@ impl<'a> Work<'a> {
         left.filter(|_| !self.stop.is_set()).map(|_| ())
     }
 
+    #[cfg(test)]
+    pub(in super::super) const fn left(&self) -> u64 {
+        self.left
+    }
+
     /// The distance of `p` from the foot found on `c` over `over`, out of what is left.
     fn distance(&mut self, c: &Curve, p: Vec3, over: &Extent1d) -> Option<f64> {
         let mut budget = Budget::new(self.left);
@@ -538,9 +543,8 @@ pub(in super::super) struct Crossing {
 /// Where two plane curves meet, each meeting once (module docs), what is read of either standing
 /// `w` at most off what it is read for: the walls of the two over one stretch of the plane's normal.
 /// `None` where that is not proved or `work` does not reach, or where it is not proved whether a
-/// lens between two crossings is
-/// thinner than `zone`: within `w` of it, what is read of a lens may be on the one side and a part
-/// of the surfaces' own on the other.
+/// lens between two crossings is thinner than `zone`: within `w` of it, what is read of a lens may be
+/// on the one side and a part of the surfaces' own on the other.
 pub(in super::super) fn sections(
     [a, b]: [Section; 2],
     w: f64,
@@ -573,6 +577,8 @@ pub(in super::super) fn sections(
         })
     };
     let (a, b) = (wall(a)?, wall(b)?);
+    // their sizes, and their knots over a window that may run over the seam
+    work.pay(3 * (a.cost() + b.cost()))?;
     let w = w + REL_SLACK * (1.0 + a.scale() + b.scale());
     if w.is_nan() || w > 0.25 * tol {
         return None;
@@ -616,7 +622,8 @@ const PROOFS: usize = 4;
 // perf: one distance and one proof for a stretch that is plainly that far off at its middle; the
 // corners and some 80 distances more for one that is hardly or not.
 fn parted(a: &Wall, b: &Wall, mut at: Vec<f64>, by: f64, work: &mut Work<'_>) -> Option<bool> {
-    work.pay(b.cost())?;
+    // copied, and its spans boxed for the distances
+    work.pay(3 * b.cost())?;
     let (lo, hi) = a.sw.profile.knot_vector().ends();
     let [p0, p1] = a.window;
     // those before the window's start are past the seam
@@ -704,6 +711,7 @@ fn clear(p: Vec3, b: &Wall, [s0, s1]: [f64; 2], by: f64, work: &mut Work<'_>) ->
             ends: [false; 2],
         })
     };
+    work.pay(b.cost())?;
     let mut todo = Vec::new();
     let mut at = s0;
     let inside = b.sw.profile.knots().iter().copied();
@@ -907,6 +915,7 @@ impl View {
             if !m.holds() || m.meet.place == Place::Arch {
                 return None;
             }
+            work.pay(pass(kept.len()))?;
             for (k, s) in &mut kept {
                 let [p, q] = [m.points[0], k.points[0]].map(|p| self.flat(p));
                 let reach = m.meet.reach_to(&k.meet);
@@ -914,7 +923,7 @@ impl View {
                     continue;
                 }
                 // the ways between them, each cut out of its profile
-                work.pay(2 * (a.cost() + b.cost()))?;
+                work.pay(4 * (a.cost() + b.cost()))?;
                 let apart = t[0].max(s[0]) - t[1].min(s[1]) > self.tol;
                 let alike = t
                     .iter()
@@ -1495,6 +1504,7 @@ impl View {
     ) -> Option<Vec<Run>> {
         let mut todo: Vec<[f64; 2]> = Vec::new();
         for &[lo, hi] in way {
+            work.pay(c.cost())?;
             let knots = c.sw.profile.knots().iter().copied();
             let mut at = lo;
             for p in knots.filter(|&p| p > lo && p < hi).chain([hi]) {

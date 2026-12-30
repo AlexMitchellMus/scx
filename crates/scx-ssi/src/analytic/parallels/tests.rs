@@ -431,12 +431,11 @@ fn an_end_open_by_most_of_the_turn_is_left() {
 #[test]
 fn the_arc_an_end_may_lie_on_holds_its_marks() {
     let marks = [0.0, 0.25, 0.5, 0.75, 1.0];
-    let held = Held::of([0.0, 0.5], &marks, Some(1.0)).unwrap();
-    let over = held.about(0.125, 0.25).unwrap();
+    let over = about(&marks, 0.125, 0.25).unwrap();
     for t in [0.875, 1.0, 0.25] {
         assert!(over.iter().any(|&x| (x - t).abs() < 1e-12), "{t}: {over:?}");
     }
-    let past = held.about(0.875, 0.25).unwrap();
+    let past = about(&marks, 0.875, 0.25).unwrap();
     for t in [0.75, 1.0, 0.125] {
         assert!(past.iter().any(|&x| (x - t).abs() < 1e-12), "{t}: {past:?}");
     }
@@ -444,7 +443,7 @@ fn the_arc_an_end_may_lie_on_holds_its_marks() {
     assert!(
         whole_or_more
             .iter()
-            .all(|&by| held.about(0.5, by).is_none())
+            .all(|&by| about(&marks, 0.5, by).is_none())
     );
 }
 
@@ -493,13 +492,199 @@ fn a_pair_is_told_within_its_allowance_alone() {
     assert!(dear > 400 && dear < ALLOWANCE / 10, "{dear}");
 }
 
+/// An end is told by all of the circle it may lie on, not by the places read. A bar a hair off the
+/// ring's axis, its offset between two of the turn's marks, leaves less of the quarter of the
+/// tolerance to the end: six times the offset less.
+#[test]
+fn what_the_axes_leave_open_is_taken_off_an_end() {
+    let net = turn_over([0.1, 1.2], 0.25);
+    let l = net.period(ParamAxis::U).unwrap();
+    let ring = Surface::Nurbs(Arc::new(net));
+    // the most turns off that a window is told over
+    let most = |x: f64| {
+        let (s, e) = beside(x, 25.0);
+        let told = |k: u32| {
+            let from = 0.2 + f64::from(k) * l;
+            let on = extent([from, from + 0.5], [0.0, 1.0]);
+            meet(&ring, &on, &s, &e, TOL, TOL).is_some()
+        };
+        let (mut some, mut none) = (1, u32::MAX);
+        assert!(told(some) && !told(none), "{x}");
+        while none - some > 1 {
+            let mid = u32::midpoint(some, none);
+            if told(mid) {
+                some = mid;
+            } else {
+                none = mid;
+            }
+        }
+        f64::from(some)
+    };
+    let own = most(0.0);
+    for x in [1e-7_f64, -1e-7, 2e-7] {
+        let left = 1.0 - 6.0 * x.abs() / (0.25 * TOL);
+        let share = most(x) / own;
+        assert!(share <= left + 0.01 && share > 0.5 * left, "{x}: {share}");
+    }
+}
+
+/// A window a little longer than the turn, its start not told exactly once it is carried back, holds
+/// whole circles however far apart the axes are within the slack: none has an end to tell. One that
+/// ends as loosely is left there.
+#[test]
+fn a_whole_turn_has_no_end_to_tell() {
+    let net = turn_over([0.1, 1.2], 0.25);
+    let marks = net.knot_vector(ParamAxis::U).knots().to_vec();
+    let l = net.period(ParamAxis::U).unwrap();
+    let ring = Surface::Nurbs(Arc::new(net));
+    let by = 1e-3 / 3.0;
+    let longer = [0.1 - by, 0.1 + l + by];
+    let short = [0.1 - by, 0.1 + 0.5 * l];
+    for (window, whole) in [(longer, true), (short, false)] {
+        let held = Held::of(window, &marks, Some(l)).unwrap();
+        assert_eq!(held.whole, whole);
+        assert!(!held.open.unwrap().is_empty(), "an end is open");
+        for x in [0.0, 1e-6] {
+            let (s, e) = beside(x, 25.0);
+            let on = extent(window, [0.0, 1.0]);
+            let found = meet(&ring, &on, &s, &e, TOL, TOL);
+            assert_eq!(found.is_some(), whole || x == 0.0, "{window:?} {x}");
+            let Some(Intersection::Pieces { curves, .. }) = found else {
+                continue;
+            };
+            assert_eq!(curves.len(), 2);
+            for c in &curves {
+                let turned = c.span.length();
+                assert_eq!((turned - TAU).abs() < 1e-9, whole, "{turned}");
+            }
+        }
+    }
+}
+
+/// A section that crosses the radius 25 again and again on its way up, of `n` control points.
+fn wavy(n: i32) -> Procedural {
+    let points = (0..n)
+        .map(|i| {
+            let out = if i % 2 == 0 { 0.5 } else { -0.5 };
+            [
+                25.0 + out,
+                0.0,
+                -10.0 + 20.0 * f64::from(i) / f64::from(n - 1),
+            ]
+        })
+        .collect();
+    let mut knots = vec![0.0; 2];
+    knots.extend((0..=n - 2).map(|i| f64::from(i) / f64::from(n - 2)));
+    knots.extend([1.0; 2]);
+    let curve = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap();
+    let r = Revolution::from_generator(
+        &Generator::Nurbs(Arc::new(curve)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Point3::ORIGIN,
+        UnitVec3::Z,
+    );
+    Procedural::new(r.unwrap()).unwrap()
+}
+
+/// A long generator is paid for before it is made: under its price nothing is told, whatever is left.
+#[test]
+fn a_long_generator_is_paid_for_first() {
+    let (s, e) = bar(40.0);
+    let long = wavy(20_000);
+    let Definition::Revolution(r) = long.definition() else {
+        panic!("a revolution")
+    };
+    assert_eq!(
+        r.generator_points(),
+        r.generator_nurbs().unwrap().points().len()
+    );
+    let price = PASSES * pass(20_000) + WALKS;
+    let ring = Surface::Procedural(Arc::new(long));
+    let clear = Stop::new();
+    for units in [0, 1, 100, price - 1] {
+        let mut work = Work::new(units, &clear);
+        assert!(
+            Turned::of(&ring, &all(), TOL, &mut work).is_none(),
+            "{units}"
+        );
+        let mut work = Work::new(units, &clear);
+        assert!(meet_within((&ring, &all()), (&s, &e), TOL, TOL, &mut work).is_none());
+        assert_eq!(work.left(), 0, "{units}");
+    }
+    let mut work = Work::new(price, &clear);
+    assert!(Turned::of(&ring, &all(), TOL, &mut work).is_some());
+    assert_eq!(work.left(), 0);
+}
+
+/// Many circles over a narrow window, whose ends are open: the turn's marks are gone through once for
+/// the pair, not again for each circle.
+#[test]
+fn a_narrow_window_on_many_circles_reads_its_marks_once() {
+    let (s, e) = bar(25.0);
+    let plain = laid_over(&wavy(22).to_nurbs(&all()).unwrap(), [0.1, 1.2], 0.25);
+    let l = plain.period(ParamAxis::U).unwrap();
+    let from = 0.3003 + 3.0 * l;
+    let on = extent([from, from + 0.0001], [0.0, 1.0]);
+    let took = |parts: i32| {
+        let mut net = plain.clone();
+        for i in 1..parts {
+            let t = 0.1 + 1.1 * f64::from(i) / f64::from(parts);
+            if i * 4 % parts != 0 {
+                // twice: read as a turn, it is in Bezier pieces
+                net = net.insert_knot(ParamAxis::U, t, 2).unwrap();
+            }
+        }
+        let marks = net.knot_vector(ParamAxis::U).knots().len();
+        let first = (PROVED + PASSES) * pass(net.points().points().len()) + WALKS * pass(marks);
+        let ring = Surface::Nurbs(Arc::new(net));
+        let clear = Stop::new();
+        let mut work = Work::new(ALLOWANCE, &clear);
+        let turned = Turned::of(&ring, &on, TOL, &mut work).unwrap();
+        assert_eq!(turned.held.open.unwrap().len(), 2);
+        let mut work = Work::new(ALLOWANCE, &clear);
+        let found = meet_within((&ring, &on), (&s, &e), TOL, TOL, &mut work);
+        let Some(Intersection::Pieces { curves, .. }) = found else {
+            panic!("not told: {found:?}, {} left", work.left())
+        };
+        // one at each of its 19 inner knots, and one inside its first span and its last
+        assert_eq!(curves.len(), 21);
+        ALLOWANCE - work.left() - first
+    };
+    assert_eq!(took(4), took(100));
+}
+
+/// A caller's stop is looked at before each pair, a closed form's too.
+#[test]
+fn a_stop_is_seen_before_a_pair() {
+    let (s, e) = bar(25.0);
+    let ring = ring_at([25.0, 0.0], 0.0);
+    let acc = [scx_num::units::Accuracy::ZERO; 2];
+    let res = scx_num::units::Resolution::new(mm(TOL)).unwrap();
+    let stop = Stop::new();
+    let ask = |stop: &Stop| {
+        let budget = &mut Budget::unlimited();
+        crate::intersect(&ring, &all(), &s, &e, acc, res, mm(TOL), budget, stop)
+    };
+    assert!(matches!(ask(&stop), Ok(crate::Answer::Closed(_))));
+    stop.set();
+    assert!(matches!(ask(&stop), Err(crate::SsiError::Stopped)));
+}
+
 /// The net of the elliptic ring at 20 degrees that repeats, its turn laid over `[lo, hi]` with the
 /// last quarter in the share `g` of it, every pole and weight as it is.
 fn turn_over([lo, hi]: [f64; 2], g: f64) -> scx_nurbs_surface::NurbsSurface<3> {
     let Surface::Procedural(p) = ring_at([25.0, 0.0], 20.0) else {
         panic!("a record")
     };
-    let net = p.to_nurbs(&all()).unwrap();
+    laid_over(&p.to_nurbs(&all()).unwrap(), [lo, hi], g)
+}
+
+/// `net`, a whole turn along `u` in quarters, laid so.
+fn laid_over(
+    net: &scx_nurbs_surface::NurbsSurface<3>,
+    [lo, hi]: [f64; 2],
+    g: f64,
+) -> scx_nurbs_surface::NurbsSurface<3> {
     let old = net.knot_vector(ParamAxis::U);
     let at = |t: f64| {
         let t = if (t - 0.75).abs() < 1e-9 { 1.0 - g } else { t };

@@ -38,7 +38,8 @@
 //! problem's spans, pairs and halvings; the distances and the proof each lens between two meetings
 //! asks; and the places of the surface read for each circle, at every quarter or knot of the turn and
 //! between them. Where it does not reach, the pair is the general method's, which charges the caller
-//! and looks at its stop.
+//! and looks at its stop. The ceiling is one pair's: many pairs cost many times as much, and a caller
+//! looks at its own stop between them, which is not seen inside one.
 //!
 //! `None` (the general method's, as before) for a generator in no half-plane of the axis, meridians
 //! that meet on the axis or run together, an extent whose turn is not told (past the end of one that
@@ -68,6 +69,17 @@ use super::{Contact, Intersection};
 /// What one pair may take, in the units of a budget.
 const ALLOWANCE: u64 = 1 << 18;
 
+/// The passes over a meridian's control points that are not one circle's: made or copied, its reach
+/// and axis read, split, placed and measured.
+const PASSES: u64 = 12;
+
+/// The passes over a net to prove it a revolution, copied first where it turns along `v`.
+const PROVED: u64 = 4;
+
+/// The passes over a turn's marks: the window's steps, and the arc about either end, each in two
+/// parts at most.
+const WALKS: u64 = 6;
+
 /// The rounding of a parameter relative to its size, in its own domain.
 const STORED: f64 = 4.0 * f64::EPSILON;
 
@@ -96,6 +108,8 @@ struct Turned<'a> {
     held: Held,
     /// How far the surface stands from the revolution of the meridian.
     gap: f64,
+    /// The farthest it reaches from its point of the axis.
+    reach: f64,
     /// The pair's tolerance.
     tol: f64,
 }
@@ -110,16 +124,17 @@ impl<'a> Turned<'a> {
                 let Definition::Revolution(r) = p.definition() else {
                     return None;
                 };
+                work.pay(PASSES * pass(r.generator_points()) + WALKS)?;
                 // The turn is the pin's quarter-arc parameter: a quarter turn each quarter.
                 let held = Held::of(u, &[0.0, 0.25, 0.5, 0.75, 1.0], p.domain().u.period())?;
                 let meridian = r.generator_nurbs()?;
-                work.pay(pass(meridian.points().len()))?;
                 Some(Self {
                     surface: s,
                     centre: r.origin(),
                     axis: r.axis().as_vec(),
                     held,
                     window: own_window(v, &meridian, p.domain().v.period())?,
+                    reach: reach(&meridian, r.origin()),
                     meridian,
                     period: p.domain().v.period(),
                     tol,
@@ -128,20 +143,23 @@ impl<'a> Turned<'a> {
                 })
             }
             Surface::Nurbs(n) => {
-                work.pay(pass(n.points().points().len()))?;
+                work.pay((PROVED + PASSES) * pass(n.points().points().len()))?;
                 let r = net_revolution_proved(n)?;
                 let (turn, window, across) = match r.turn {
                     ParamAxis::U => (u, v, ParamAxis::V),
                     ParamAxis::V => (v, u, ParamAxis::U),
                 };
                 // Each rational quadratic piece turns by less than a half.
-                let held = Held::of(turn, n.knot_vector(r.turn).knots(), n.period(r.turn))?;
+                let marks = n.knot_vector(r.turn).knots();
+                work.pay(WALKS * pass(marks.len()))?;
+                let held = Held::of(turn, marks, n.period(r.turn))?;
                 Some(Self {
                     surface: s,
                     centre: r.centre,
                     axis: r.axis,
                     held,
                     window: own_window(window, &r.meridian, n.period(across))?,
+                    reach: reach(&r.meridian, r.centre),
                     meridian: r.meridian,
                     period: n.period(across),
                     tol,
@@ -189,40 +207,67 @@ impl<'a> Turned<'a> {
     /// window is not told to a quarter of the tolerance on the circle: all the arc it may lie on is
     /// gone along, knot by knot, for a span may turn by a quarter however short it is, and two places
     /// near one another may have most of the turn between them.
+    ///
+    /// `rho` is the meridian's distance from the axis there. A place of the surface stands within `w` of
+    /// the circle of that radius about `on` (the axes, the net and the rounding: what the meridians
+    /// were met with), and so anywhere between two that are read.
     // perf: a surface point at each quarter or knot the window holds and between them, for each
     // circle; not on the caller's meter (module docs).
-    fn angles(&self, p: f64, on: &Axes, work: &mut Work<'_>) -> Option<[f64; 2]> {
+    fn angles(
+        &self,
+        p: f64,
+        on: &Axes,
+        [rho, w]: [f64; 2],
+        work: &mut Work<'_>,
+    ) -> Option<[f64; 2]> {
+        // Of a circle no larger the angles tell nothing.
+        let wide = rho >= 8.0 * w;
+        if !wide {
+            return None;
+        }
+        // Two places are seen under an angle this much off the turn's own between them at most: `w`
+        // each, from as near as `rho - w`, and the arc for its sine.
+        let lean = 4.0 * w / rho;
         // An angle rounds as its place does, over its distance from the axis.
-        let stored = ROUNDING * (self.centre.to_vec().length() + self.reach());
-        // Where it starts, how far it goes on and back, how loosely that is told, and its radius.
-        let mut along = |steps: &[f64]| -> Option<(f64, [f64; 2], f64, f64)> {
+        let stored = ROUNDING * (self.centre.to_vec().length() + self.reach);
+        // Where it starts, how far it goes on and back, and how loosely that is told.
+        let mut along = |steps: &[f64]| -> Option<(f64, [f64; 2], f64)> {
             work.pay(steps.len() as u64)?;
             let mut at = steps.iter().map(|&t| {
                 let [x, y, _] = on.local(self.surface.point(self.uv(t, p)));
-                let rho = fmath::hypot(x, y);
-                (fmath::atan2(y, x), stored / rho, rho)
+                (fmath::atan2(y, x), stored / fmath::hypot(x, y))
             });
-            let (first, mut loose, mut far) = at.next()?;
+            let (first, mut loose) = at.next()?;
             let (mut last, mut ahead, mut back) = (first, 0.0_f64, 0.0_f64);
-            for (a, by, rho) in at {
+            for (a, by) in at {
                 let step = (a - last + PI).rem_euclid(TAU) - PI;
                 loose += 2.0 * by;
-                if step.is_nan() || step.abs() >= PI - loose {
+                if step.is_nan() || step.abs() >= PI - loose - lean {
                     return None;
                 }
                 (ahead, back) = (ahead + step.max(0.0), back + (-step).max(0.0));
-                (last, far) = (a, far.max(rho));
+                last = a;
             }
-            Some((first, [ahead, back], loose, far))
+            Some((first, [ahead, back], loose))
         };
-        for &(t, by) in self.held.ends.iter().filter(|(_, by)| *by != 0.0) {
-            let (_, [ahead, back], _, far) = along(&self.held.about(t, by)?)?;
-            let told = (ahead + back) * far <= 0.25 * self.tol;
+        for arc in self.held.open.as_ref()? {
+            let (_, [ahead, back], loose) = along(arc)?;
+            // The surface's own turn between the arc's ends is the angle seen with its rounding and
+            // lean, on a radius of `rho + w` at most; and either place stands `w` off that circle.
+            // A whole turn ends nowhere: where it starts cuts nothing off its circle, so what the place
+            // stands off the circle is not asked of it, only that the start is told.
+            let (lean, stands) = if self.held.whole {
+                (0.0, 0.0)
+            } else {
+                (lean, 2.0 * w)
+            };
+            let far = (ahead + back + loose + lean) * (rho + w) + stands;
+            let told = far * (1.0 + ROUNDING) <= 0.25 * self.tol;
             if !told {
                 return None;
             }
         }
-        let (first, [ahead, back], loose, _) = along(&self.held.steps)?;
+        let (first, [ahead, back], loose) = along(&self.held.steps)?;
         let turned = ahead - back;
         if ahead.min(back) > loose || turned.abs() > TAU + loose {
             return None;
@@ -232,12 +277,12 @@ impl<'a> Turned<'a> {
         }
         Some([first.min(first + turned), first.max(first + turned)])
     }
+}
 
-    /// The farthest it reaches from its point of the axis.
-    fn reach(&self) -> f64 {
-        let far = |&p: &[f64; 3]| (Point3::from_array(p) - self.centre).length();
-        self.meridian.points().iter().map(far).fold(0.0, f64::max)
-    }
+/// The farthest `meridian` reaches from the point `o` of its axis.
+fn reach(meridian: &NurbsCurve<3>, o: Point3) -> f64 {
+    let far = |&p: &[f64; 3]| (Point3::from_array(p) - o).length();
+    meridian.points().iter().map(far).fold(0.0, f64::max)
 }
 
 /// A window carried back to the own domain of a parameter that repeats.
@@ -346,10 +391,9 @@ struct Held {
     steps: Vec<f64>,
     /// Whether it holds a whole turn.
     whole: bool,
-    /// Its ends there, and how far off each may be.
-    ends: [(f64, f64); 2],
-    /// The marks of the turn's own domain, from its first to its last.
-    marks: Vec<f64>,
+    /// The arc each end that is not told exactly may lie on ([`about`]), read for every circle;
+    /// `None` where one may be a whole turn.
+    open: Option<Vec<Vec<f64>>>,
 }
 
 impl Held {
@@ -364,12 +408,16 @@ impl Held {
             return (t1 > t0 && t0 >= lo && t1 <= hi).then(|| Self {
                 steps: over([t0, t1]),
                 whole: false,
-                ends: [(t0, 0.0), (t1, 0.0)],
-                marks: marks.to_vec(),
+                open: Some(Vec::new()),
             });
         };
         let carried = carried([t0, t1], [lo, hi], l)?;
-        let [(from, _), (to, _)] = carried.ends;
+        let [start, end] = carried.ends;
+        let ((from, _), (to, _)) = (start, end);
+        // (a whole window is held by its start alone)
+        let ends = [Some(start), (!carried.whole).then_some(end)];
+        let loose = ends.into_iter().flatten().filter(|(_, by)| *by != 0.0);
+        let open = loose.map(|(t, by)| about(marks, t, by)).collect();
         let steps = if carried.over {
             // the seam once, as the end of the first part
             let mut steps = over([from, hi]);
@@ -383,37 +431,36 @@ impl Held {
         Some(Self {
             steps,
             whole: carried.whole,
-            ends: carried.ends,
-            marks: marks.to_vec(),
+            open,
         })
     }
+}
 
-    /// The places from `by` before the end `t` of a turn that repeats to `by` after it, rounded
-    /// outward, with the marks between and the middles, over the seam where that lies between.
-    /// `None` where they are a whole turn or more: nothing of the end is told then.
-    fn about(&self, t: f64, by: f64) -> Option<Vec<f64>> {
-        let (&lo, &hi) = self.marks.first().zip(self.marks.last())?;
-        let (a, b) = ((t - by).next_down(), (t + by).next_up());
-        let part = |a: f64, b: f64| through([a, b], self.marks.iter().copied());
-        let short = (b - a).next_up() < (hi - lo).next_down();
-        if !short || (a < lo && b > hi) {
-            return None;
-        }
-        let (before, after) = if a < lo {
-            (part((hi - (lo - a)).next_down().max(lo), hi), part(lo, b))
-        } else if b > hi {
-            (part(a, hi), part(lo, (lo + (b - hi)).next_up().min(hi)))
-        } else {
-            return Some(part(a, b));
-        };
-        // the seam once
-        Some(
-            before
-                .into_iter()
-                .chain(after.into_iter().skip(1))
-                .collect(),
-        )
+/// The places from `by` before the end `t` of a turn that repeats over `marks` to `by` after it,
+/// rounded outward, with the marks between and the middles, over the seam where that lies between.
+/// `None` where they are a whole turn or more: nothing of the end is told then.
+fn about(marks: &[f64], t: f64, by: f64) -> Option<Vec<f64>> {
+    let (&lo, &hi) = marks.first().zip(marks.last())?;
+    let (a, b) = ((t - by).next_down(), (t + by).next_up());
+    let part = |a: f64, b: f64| through([a, b], marks.iter().copied());
+    let short = (b - a).next_up() < (hi - lo).next_down();
+    if !short || (a < lo && b > hi) {
+        return None;
     }
+    let (before, after) = if a < lo {
+        (part((hi - (lo - a)).next_down().max(lo), hi), part(lo, b))
+    } else if b > hi {
+        (part(a, hi), part(lo, (lo + (b - hi)).next_up().min(hi)))
+    } else {
+        return Some(part(a, b));
+    };
+    // the seam once
+    Some(
+        before
+            .into_iter()
+            .chain(after.into_iter().skip(1))
+            .collect(),
+    )
 }
 
 /// The window `[t0, t1]` with the marks inside it, given in order, and the middles between.
@@ -486,7 +533,7 @@ impl<'a> Member<'a> {
     /// The farthest it reaches from its own point of the axis; none for a plane.
     fn reach(&self) -> f64 {
         match self {
-            Self::Turned(t) => t.reach(),
+            Self::Turned(t) => t.reach,
             Self::Round(r, _) => r.reach,
             Self::Flat(..) => 0.0,
         }
@@ -596,7 +643,7 @@ impl<'a> Member<'a> {
                         window: t.window,
                         period: t.period,
                     },
-                    off: t.gap + aside + off + tilt * self.reach(),
+                    off: t.gap + aside + off + tilt * t.reach,
                 })
             }
         }
@@ -614,10 +661,11 @@ impl<'a> Member<'a> {
         }
     }
 
-    /// Its extent, as a clip takes it, at its meridian's `p`.
-    fn part(&self, on: &Axes, p: f64, work: &mut Work<'_>) -> Option<Part<'a>> {
+    /// Its extent, as a clip takes it, at its meridian's `p`, a place `rho` from the axis that is read
+    /// `w` off at most.
+    fn part(&self, on: &Axes, p: f64, [rho, w]: [f64; 2], work: &mut Work<'_>) -> Option<Part<'a>> {
         Some(match self {
-            Self::Turned(t) => Part::turn(*on, t.angles(p, on, work)?),
+            Self::Turned(t) => Part::turn(*on, t.angles(p, on, [rho, w], work)?),
             Self::Round(_, part) | Self::Flat(_, _, part) => *part,
         })
     }
@@ -732,6 +780,8 @@ fn meet_within(
     let met = sections([pa.section, pb.section], w, tol, zone, work)?;
     let (mut curves, mut points) = (Vec::new(), Vec::new());
     for m in met {
+        // its normals and its clip
+        work.pay(4)?;
         let [p, q] = m.points;
         // A touch across a gap not proved less than the resolution: whether it is one is not told
         // (what stands exactly the resolution apart stays apart).
@@ -774,7 +824,9 @@ fn meet_within(
             circle: true,
         };
         // The turn has no normal, so the clip leaves the sense given here.
-        let clip = Clip::new(ma.part(&on, s, work)?, mb.part(&on, t, work)?, tol);
+        let part_a = ma.part(&on, s, [p.x, w], work)?;
+        let part_b = mb.part(&on, t, [q.x, w], work)?;
+        let clip = Clip::new(part_a, part_b, tol);
         let first = curves.len();
         clip.clip(vec![Raw::new(shape, m.contact)], &mut curves, &mut points)?;
         let stand = (p - q).length() + w;
