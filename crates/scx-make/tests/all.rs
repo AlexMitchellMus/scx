@@ -194,6 +194,7 @@ mod rim_line_direction;
 mod rims_off_a_plane;
 mod ring_slide;
 mod rod_into_thread;
+mod rods_one_circle;
 mod round;
 mod rounds_cross_beside_edges;
 mod sc911_loft_edge_axis;
