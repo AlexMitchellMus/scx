@@ -33,7 +33,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{OpeningWall, PastEnd};
 use scx_brep::op::{Cx, Done, Warning, WarningKind};
-use scx_brep::{Brep, Changes, EdgeId, Entity, Face, FaceId, Origin, Origins, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, Entity, EntityChanges, Face, FaceId, Origin, Origins, Tracked, VertexId,
+};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
@@ -2355,9 +2357,12 @@ fn own_pieces(
     // perf: PF12132: one more edit of the part and its changes composed again, only where the one edge's
     // name stayed on another piece
     if !misnamed.is_empty() {
+        pay_to_compose((&done.body, &done.changes), &misnamed, budget, cx)?;
         let Some((named, changes)) = named_anew(&done.body, &misnamed, budget, cx)? else {
             return Ok(false);
         };
+        pay(0, budget, cx)?;
+        seen(cx, "compose");
         done.changes = super::then(Some(core::mem::take(&mut done.changes)), changes, &named);
         done.body = named;
     }
@@ -2418,30 +2423,58 @@ fn own_pieces(
     }
     Ok(true)
 }
-
-/// `body` with each of `edges` under a new name, which comes from the old one; `None` where it does not
-/// finish.
+/// `body` with a new edge in place of each of `edges`, in the same place, which names the old one as its
+/// origin. `None` where the part does not hold with them. All it reads is paid for, and every loop looked at,
+/// before the part is written.
 ///
 /// # Errors
 ///
-/// A spent budget or a stop: each use of a face beside such an edge is paid for.
+/// A spent budget, a stop, and edge ids that have run out.
 fn named_anew(
     body: &Brep,
     edges: &[EdgeId],
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, InsertError> {
-    let mut draft = body.edit();
+    // the first write copies the tables, an empty slot too; the end reads what lies beside what was written,
+    // no more than the part once
+    let slots = [
+        body.edge_slots(),
+        body.edge_slots(),
+        body.face_slots(),
+        body.vertex_slots(),
+        body.shell_slots(),
+        body.region_slots(),
+    ];
+    pay(slots.map(|n| n as u64).iter().sum(), budget, cx)?;
+    for f in body.faces() {
+        rim(f, None, budget, cx)?;
+    }
+    let mut beside: Vec<(EdgeId, BTreeSet<FaceId>)> = Vec::with_capacity(edges.len());
     for &old in edges {
         pay(1, budget, cx)?;
-        let Some((geom, beside)) = draft.remove_edge(old) else {
+        let Some(e) = body.edge(old) else { continue };
+        let mut faces = BTreeSet::new();
+        for fin in e.fins() {
+            pay(1, budget, cx)?;
+            faces.insert(fin.face);
+        }
+        // each face written reads its whole rim, for each edge again
+        for f in faces.iter().filter_map(|&f| body.face(f)) {
+            rim(f, None, budget, cx)?;
+        }
+        beside.push((old, faces));
+    }
+    seen(cx, "edit");
+    let mut draft = body.edit();
+    for (old, faces) in beside {
+        // paid for above: the stop alone
+        pay(0, budget, cx)?;
+        let Some((geom, adjacent)) = draft.remove_edge(old) else {
             continue;
         };
         let new = draft.add_edge(geom)?;
-        let faces: BTreeSet<FaceId> = beside.fins.iter().map(|f| f.face).collect();
         for f in faces {
-            let uses = body.face(f).map_or(0, |f| f.uses().count());
-            pay(uses as u64, budget, cx)?;
             draft.edit_face(f, |r| {
                 for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
                     if u.edge == old {
@@ -2451,12 +2484,140 @@ fn named_anew(
             });
         }
         if let Some(a) = draft.adjacency_mut(new) {
-            a.fins = beside.fins;
+            a.fins = adjacent.fins;
         }
         draft.derive(new, Origin::Edge(old))?;
     }
-    Ok(draft.finish(cx.doc).ok())
+    pay(0, budget, cx)?;
+    // no face moves, so the shells keep their sides
+    Ok(draft.finish_sides_carried(cx.doc, &[body]).ok())
 }
+
+/// Pays for the rim of `f`, a unit for each loop before it is looked at and one for each of its uses before
+/// they are read, and gives what a reading of it takes: with `changes`, that of the origins of its edges too.
+fn rim(
+    f: Face<'_>,
+    changes: Option<&Changes>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<u64, InsertError> {
+    let mut all = 1;
+    for l in f.loops() {
+        pay(1, budget, cx)?;
+        seen(cx, "loop");
+        let uses = l.uses().len() as u64;
+        pay(uses, budget, cx)?;
+        all += 1 + uses;
+        if let Some(c) = changes {
+            all += l
+                .uses()
+                .map(|u| held(&c.edges, u.record().edge))
+                .sum::<u64>();
+        }
+    }
+    Ok(all)
+}
+
+/// How many entities `id` stands for in the changes `k`, itself where it came from no other.
+fn held<I: Tracked>(k: &EntityChanges<I>, id: I) -> u64 {
+    let merged = || {
+        let at = k.merged.binary_search_by(|m| m.survivor.cmp(&id)).ok()?;
+        k.merged
+            .get(at)
+            .map(|m| 1 + m.absorbed.len() + m.taken.len())
+    };
+    let made = k.origins(id).map(|o| o.as_slice().len());
+    made.or_else(merged).unwrap_or(1) as u64
+}
+
+/// Pays for composing `changes`, which left `body`, with an edit of it that gives `edges` new names
+/// ([`Changes::then`]), before it begins: each entry of every kind and what it holds, and for each piece told
+/// of the edge or face it was cut from what sets its place among the pieces.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn pay_to_compose(
+    (body, changes): (&Brep, &Changes),
+    edges: &[EdgeId],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    let point = |_, _: &mut Budget| -> Result<u64, InsertError> { Ok(3) };
+    pay_for_kind(&changes.vertices, &[], point, budget, cx)?;
+    let edge = |e, budget: &mut Budget| -> Result<u64, InsertError> {
+        let Some(e) = body.edge(e) else { return Ok(1) };
+        let ends = e.ends().map(|v| held(&changes.vertices, v));
+        let mut all = 1 + ends.iter().sum::<u64>();
+        for fin in e.fins() {
+            pay(1, budget, cx)?;
+            all += 1 + held(&changes.faces, fin.face);
+        }
+        Ok(all)
+    };
+    pay_for_kind(&changes.edges, edges, edge, budget, cx)?;
+    let face = |f, budget: &mut Budget| -> Result<u64, InsertError> {
+        body.face(f)
+            .map_or(Ok(1), |f| rim(f, Some(changes), budget, cx))
+    };
+    pay_for_kind(&changes.faces, &[], face, budget, cx)
+}
+
+/// [`pay_to_compose`] for one kind, whose `place` pays for finding what the place of one costs and gives it;
+/// each of `named` gets a new name.
+fn pay_for_kind<I: Tracked>(
+    k: &EntityChanges<I>,
+    named: &[I],
+    place: impl Fn(I, &mut Budget) -> Result<u64, InsertError>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<(), InsertError> {
+    let made = k.created.iter().map(|(id, o)| (*id, 0, o.as_slice()));
+    let merged = k
+        .merged
+        .iter()
+        .map(|m| (m.survivor, m.absorbed.len() as u64, m.taken.as_slice()));
+    let mut cut = BTreeSet::new();
+    for (id, absorbed, from) in made.chain(merged) {
+        pay(1, budget, cx)?;
+        seen(cx, "change");
+        // what a merge took in is held against what it absorbed, one against one
+        let taken = from.len() as u64;
+        let pairs = absorbed.saturating_mul(taken);
+        pay(pairs.saturating_add(absorbed + taken), budget, cx)?;
+        let told = from.iter().filter_map(|o| I::of(o.part_of()?));
+        let mut pieces = 0_u64;
+        for f in told.filter(|f| *f != id) {
+            pieces += 1;
+            cut.insert(f);
+        }
+        if pieces > 0 {
+            let one = place(id, budget)?;
+            pay(one.saturating_mul(pieces), budget, cx)?;
+        }
+    }
+    for &id in cut.iter().chain(named) {
+        pay(1, budget, cx)?;
+        let one = place(id, budget)?;
+        pay(one, budget, cx)?;
+    }
+    let rest = [
+        k.replaced.len(),
+        k.coincident.len(),
+        k.removed.len(),
+        k.split.len(),
+    ];
+    pay(rest.map(|n| n as u64).iter().sum(), budget, cx)
+}
+
+/// Tells a test that counts them of one more `what` reached in this call.
+#[cfg(test)]
+fn seen(cx: &Cx<'_>, what: &'static str) {
+    super::tests::fails_here(cx.stop, what);
+}
+
+#[cfg(not(test))]
+const fn seen(_: &Cx<'_>, _: &'static str) {}
 
 /// [`beside_openings`] on a body whose faces about the openings are planes, cylinders and cones;
 /// `None` as there; the inner error, the end that is not built and why.
@@ -2983,6 +3144,166 @@ mod tests {
             }),
             section: scx_surface::blend::Section::Chord,
         }]
+    }
+
+    /// `holes` holes down through [`bored`] a millimetre apart, in its top and foot and away
+    /// from its front: loops that have nothing to do with the edges at the openings.
+    fn pierced(holes: u32) -> Brep {
+        let mm = Length::from_mm;
+        let mut body = bored(2, 1, 0);
+        in_cx(|cx| {
+            for i in 0..holes {
+                let at = Point3::new(3.0 + f64::from(i), 20.0, -1.0);
+                let on =
+                    Frame::new(at, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+                let hole = scx_make::cylinder(&on, mm(0.25), mm(30.0), cx)
+                    .unwrap()
+                    .body;
+                body = boolean(&body, &hole, BooleanOp::Subtract, cx).unwrap().body;
+            }
+        });
+        body
+    }
+
+    /// Where a wrong name is still on an edge, naming it anew and composing the changes again are paid for
+    /// before either starts: on a short balance or a stop, at whichever payment, no more loops and entries are
+    /// read than were paid for, however many the part and its history hold, and nothing is written (t2's
+    /// review 1398A).
+    #[test]
+    fn a_new_name_is_paid_for_before_the_part_is_written() {
+        use scx_brep::Merge;
+        use scx_brep::op::Report;
+
+        const FAR: u32 = 10_000;
+        let far = |others: u32| {
+            let mut c = Changes::default();
+            c.edges.merged = (0..others)
+                .map(|k| Merge {
+                    survivor: EdgeId::from_raw(FAR + 3 * k),
+                    absorbed: vec![EdgeId::from_raw(FAR + 3 * k + 1)],
+                    taken: vec![Origin::Edge(EdgeId::from_raw(FAR + 3 * k + 2))],
+                })
+                .collect();
+            c.faces.merged = (0..others)
+                .map(|k| Merge {
+                    survivor: FaceId::from_raw(FAR + 2 * k),
+                    absorbed: vec![FaceId::from_raw(FAR + 2 * k + 1)],
+                    taken: Vec::new(),
+                })
+                .collect();
+            c
+        };
+        // what a call reached and paid with `limit`, stopped at its payment `at`
+        let run = |holes: u32| {
+            let body = pierced(holes);
+            let asks = every_other(&body, 2);
+            let ends = in_cx(|cx| {
+                let budget = &mut Budget::unlimited();
+                read_ends(
+                    &body,
+                    &asks,
+                    &mut Forms::default(),
+                    &mut Vec::new(),
+                    budget,
+                    cx,
+                )
+            })
+            .unwrap();
+            let [left, right] = [asks[0].edges[0], asks[0].edges[1]];
+            let middle = ends[0].next;
+            // the part 40 on: the first pick's name lies on the middle, and the middle's on the last
+            let moved = in_cx(|cx| {
+                let mut draft = body.edit();
+                let on = scx_num::math::Affine::translation(Vec3::new(40.0, 0.0, 0.0));
+                draft.transform(&on, cx.doc).unwrap();
+                draft.finish(cx.doc).unwrap().0
+            });
+            let call = move |others: u32, limit: u64, at: usize| {
+                let (doc, settings) = (Document::default(), Settings::new());
+                let (stop, mut scratch) = (Stop::new(), Scratch::new());
+                let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let mut budget = Budget::new(limit);
+                let mut done = Done::new(moved.clone(), far(others), Report::empty(0));
+                let mut found = None;
+                let _late = (at < usize::MAX).then(|| fail_after(&stop, ("pay", at)));
+                let mut reached = [0; 4];
+                let [loops, entries, edits, composed] = &mut reached;
+                *loops = steps(&stop, "loop", || {
+                    *entries = steps(&stop, "change", || {
+                        *edits = steps(&stop, "edit", || {
+                            *composed = steps(&stop, "compose", || {
+                                found = Some(own_pieces(&mut done, &body, &ends, &mut budget, &cx));
+                            });
+                        });
+                    });
+                });
+                (found.unwrap(), done, reached, budget.used())
+            };
+            (call, [left, middle, right])
+        };
+        let open = u64::MAX / 2;
+        let mut early = Vec::new();
+        for holes in [0, 12] {
+            let (call, [left, middle, right]) = run(holes);
+            let (ok, done, [loops, entries, edits, composed], work) = call(0, open, usize::MAX);
+            assert!(ok.unwrap());
+            assert_eq!([entries, edits, composed], [0, 1, 1]);
+            let out = &done.body;
+            assert!(out.edge(left).is_none() && out.edge(middle).is_none());
+            assert!(out.edge(right).is_some());
+            // every loop of the part once, and those beside each of the two edges again
+            let whole: usize = out.faces().map(|f| f.loops().len()).sum();
+            let beside = done.changes.edges.created.iter().map(|(e, _)| {
+                let faces = out.edge(*e).unwrap().fins().map(|x| x.face);
+                faces
+                    .map(|f| out.face(f).unwrap().loops().len())
+                    .sum::<usize>()
+            });
+            assert_eq!(loops, whole + beside.sum::<usize>());
+            assert!(loops > 6 * holes as usize);
+
+            // seven for each merge of edges as it is priced, three as it is read after; two for faces
+            let more = call(50, open, usize::MAX);
+            assert_eq!((more.2[1], more.3), (100, work + 50 * (7 + 3 + 2)));
+
+            // short: refused, with as little read whatever the part and its history hold
+            for others in [0, 50] {
+                let slots = 2 * out.edge_slots() + out.face_slots();
+                for limit in [0, 3, 20, slots as u64 / 2, work / 2, work - 1] {
+                    let (ok, _, [loops, entries, edits, composed], _) =
+                        call(others, limit, usize::MAX);
+                    assert!(matches!(ok, Err(InsertError::Exhausted(_))), "{limit}");
+                    let read = (loops + entries) as u64;
+                    assert!(read <= limit, "{read} read on {limit}, {holes} {others}");
+                    assert!(composed <= edits, "{limit}");
+                    if limit <= 20 {
+                        assert_eq!([loops, edits, composed], [0; 3], "{limit}");
+                        early.push((others, limit, entries));
+                    }
+                }
+                // and stopped at each payment in turn
+                let mut at = 0;
+                loop {
+                    let (ok, _, [loops, entries, edits, composed], _) = call(others, open, at);
+                    if ok.is_ok() {
+                        break;
+                    }
+                    assert_eq!(ok.unwrap_err().kind(), ErrorKind::Cancelled, "{at}");
+                    assert!(loops + entries <= at, "{loops} {entries} read at {at}");
+                    assert!(composed <= edits, "{at}");
+                    at += 1;
+                }
+                assert!(at > loops_and(others, holes), "{at}");
+            }
+        }
+        // the same with no holes and with many
+        let (few, many) = early.split_at(early.len() / 2);
+        assert_eq!(few, many);
+    }
+
+    /// The least payments a call of the test above makes: one for each hole's two loops and each change.
+    fn loops_and(others: u32, holes: u32) -> usize {
+        (2 * others + 2 * holes) as usize
     }
 
     /// The work of `walk` on an open balance; one unit short it is exhausted, and stopped at any of its
