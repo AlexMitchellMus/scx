@@ -1300,7 +1300,7 @@ fn by_surface<'a>(
 ///
 /// Shown is: the two are one surface but for rounding, with the material on the same side, a point inside `face` is on the body's
 /// faces there, and no edge that bounds these comes inside `face`, as one must where some of `face` is off them. Along each such edge a
-/// point off `face` clears what is nearer to it than `face` is. A stretch needs no such point only where an edge of
+/// point off `face` clears what is nearer to it than `face` is, or what keeps to one side of the lines of its nearer edges ([`beside_line`]). A stretch needs no such point only where an edge of
 /// `face` runs on it, or where it is a point of `face`'s own boundary, both but for rounding ([`to_rounding`]).
 ///
 /// `false` too where it is not told: such a face counts as a wall, and the distance to more walls is no greater.
@@ -1379,15 +1379,23 @@ fn on_outside(
             let [x, y, z] = far.map(|(over, at)| (over.hi - at).max(at - over.lo));
             // no point of the stretch is farther from its middle than the farthest corner of its box
             let reach = scx_num::vector3d::Vec3::new(x, y, z).length();
-            let mut gap = f64::INFINITY;
-            for u in face.uses() {
-                let d = scx_bodyq::edge_distance(made, u.edge().id(), p, budget, cx.stop);
+            // the way to the nearest edge of `face`, whether every edge is clear of the whole stretch, and whether it runs on one
+            let (mut gap, mut clear, mut runs) = (f64::INFINITY, true, false);
+            for u in face.uses().map(scx_brep::Use::edge) {
+                let d = scx_bodyq::edge_distance(made, u.id(), p, budget, cx.stop);
                 let Some(d) = told(d, budget, cx)? else {
                     return Ok(false);
                 };
                 gap = gap.min(d.mm());
+                let slack = stated + u.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                if d.mm() > reach + slack {
+                    continue;
+                }
+                let (apart, on) = beside_line(curve, [a, b], u.shape(), fine);
+                clear &= apart > slack + 1e-3 * fine;
+                runs |= on;
             }
-            if reach <= fine && gap <= fine {
+            if reach <= fine && gap <= fine || runs {
                 continue;
             }
             let foot = scx_bodyq::face_uv(made, face.id(), p, budget, cx.stop);
@@ -1398,7 +1406,7 @@ fn on_outside(
             if foot.gap.mm() > fine + stated || foot.side == Some(UvSide::Inside) && gap > fine {
                 return Ok(false);
             }
-            if foot.side == Some(UvSide::Outside) && gap > reach + stated {
+            if foot.side == Some(UvSide::Outside) && clear {
                 continue;
             }
             // no cut of so little tells more
@@ -1409,6 +1417,42 @@ fn on_outside(
         }
     }
     Ok(true)
+}
+
+/// How far `curve` over `[a, b]` stays from the line of the edge `u` at least, 0 where that is not told or `u` is no line, and whether all of
+/// it runs on `u` to within `fine`. Read at the middle and by how fast the curve leaves the line there: where it touches the
+/// line, that is slowly, and a few halvings tell, where balls round its points would need thousands.
+fn beside_line(curve: &Curve, [a, b]: [f64; 2], u: &EdgeShape, fine: f64) -> (f64, bool) {
+    use scx_num::vector3d::Vec3;
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = u
+    else {
+        return (0.0, false);
+    };
+    let (start, end) = (line.point(interval.min()), line.point(interval.max()));
+    let long = (end - start).length();
+    if !long.is_finite() || long <= fine {
+        return (0.0, false);
+    }
+    let along = (end - start) * (1.0 / long);
+    let [d] = curve.enclose_jet_over(a, b).d;
+    // the curve's motion: the middle of its box and the box's half diagonal
+    let speed = Vec3::new(d.x.mid(), d.y.mid(), d.z.mid());
+    let round = Vec3::new(d.x.hi - speed.x, d.y.hi - speed.y, d.z.hi - speed.z)
+        .length()
+        .max(Vec3::new(speed.x - d.x.lo, speed.y - d.y.lo, speed.z - d.z.lo).length());
+    let half = 0.5 * (b - a);
+    let aside = (speed.cross(along).length() + round) * half;
+    let forward = (speed.dot(along).abs() + round) * half;
+    if !aside.is_finite() || !forward.is_finite() {
+        return (0.0, false);
+    }
+    let from = curve.point(0.5 * (a + b)) - start;
+    let (off, at) = (from.cross(along).length(), from.dot(along));
+    let on = off + aside <= fine && at - forward >= -fine && at + forward <= long + fine;
+    ((off - aside).max(0.0), on)
 }
 
 /// What a shell made behind a face it was asked to open and left whole ([`behind`]).
@@ -5242,6 +5286,44 @@ mod tests {
             .unwrap()
             .body;
         assert_eq!(shown(&around, cx), [false]);
+    }
+
+    /// A circle that touches a line, in a turned plane: how far a stretch of it stays from the line is told near the touch with stretches no
+    /// shorter than a quarter of the way there, and never as more than it is; and a stretch by the touch itself runs on the line.
+    #[test]
+    fn a_circle_that_touches_a_line_is_told_from_it_near_the_touch() {
+        use scx_num::vector3d::Vec3;
+        let z = Vec3::new(1.0, 2.0, 3.0).normalized().unwrap().as_vec();
+        let x = z.cross(Vec3::X).normalized().unwrap().as_vec();
+        let at = Frame::new(Point3::new(3.0, -7.0, 11.0), z, x).unwrap();
+        let (o, y) = (at.origin(), z.cross(x));
+        let circle = scx_curve::Circle::new(at, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let circle = Curve::Circle(circle);
+        let line = scx_curve::Line::through(o + x * 5.0 - y * 4.0, o + x * 5.0 + y * 4.0).unwrap();
+        let ends = Extent1d::new(0.0, 1.0).unwrap();
+        let line = EdgeShape::Curve {
+            curve: Curve::Line(line),
+            interval: ends,
+        };
+        for k in 1..14 {
+            // a quarter of the way there on either side
+            let s = 0.5_f64.powi(k);
+            let (apart, on) = beside_line(&circle, [0.75 * s, 1.25 * s], &line, 1e-9);
+            let nearest = 5.0 * (1.0 - scx_num::fmath::cos(0.75 * s));
+            assert!(
+                apart > 0.0 && apart <= nearest + 1e-13,
+                "{s}: {apart} {nearest}"
+            );
+            assert!(!on, "{s}");
+        }
+        assert_eq!(
+            beside_line(&circle, [-1e-5, 1e-5], &line, 1e-9),
+            (0.0, true)
+        );
+        assert_eq!(
+            beside_line(&circle, [-1e-4, 1e-4], &line, 1e-9),
+            (0.0, false)
+        );
     }
 
     /// An opening is whole where it stays itself and no other goes into it, as `kept` says face by face,

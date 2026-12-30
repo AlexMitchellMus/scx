@@ -409,6 +409,46 @@ fn the_rim_of_an_opening_that_meets_a_covered_pick_is_no_wall_behind_it() {
     }
 }
 
+/// A bar of radius 5 along y through a block, one side of the block and its underside asked open at a wall of 3. The opening in the block's side
+/// ends at x = -5, where the bar is widest: its edge touches the bar's circle there, and no wall is behind the rim it leaves. The wall behind the
+/// part of the side in the corner, which stays closed, is 2 by hand: from its edge at (4, 1, -3) to the edge of the opening below, at x = 2. The
+/// body meets itself in the point of the touch, as the report says.
+#[test]
+fn a_rim_that_touches_the_circle_beside_it_is_no_wall() {
+    let block = joined(&[], &[[[-8., 5.], [1., 11.], [-3., 7.]]]);
+    // the seams of both bars at their underside
+    let b = run(Proofs::Prove, |cx| {
+        let [up, down] = [(Vec3::Y, 10.), (-Vec3::Y, 2.)].map(|(way, long)| {
+            let at = Frame::new(Point3::ORIGIN, way, -Vec3::Z).unwrap();
+            let [r, long] = [5., long].map(Length::from_mm);
+            scx_make::cylinder(&at, r, long, cx).unwrap().body
+        });
+        let bar = boolean(&up, &down, BooleanOp::Union, cx).unwrap().body;
+        boolean(&bar, &block, BooleanOp::Union, cx).unwrap().body
+    });
+    let open = [on(&b, 1, 1.), on(&b, 2, -3.)].concat();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let made = run(proofs, |cx| {
+            shell(&b, &open, Length::from_mm(-3.), Join::Extend, cx).unwrap()
+        });
+        let said = &made.report.warnings;
+        let least: Vec<f64> = (said.iter())
+            .filter_map(|w| match w.kind {
+                WarningKind::ThinBehindPick { at_least, .. } => Some(at_least.unwrap().mm()),
+                _ => None,
+            })
+            .collect();
+        let [least] = least.as_slice() else {
+            panic!("{said:?}");
+        };
+        assert!(*least <= 2. + 1e-9 && *least > 2. - 1e-5, "{least}");
+        assert!(
+            said.iter()
+                .any(|w| matches!(w.kind, WarningKind::Pinched { .. }))
+        );
+    }
+}
+
 /// A slab 4 thick between a ledge and its top, walled 5: the cavity ends in the ledge's plane under the slab and leaves 4 of it.
 /// A second bar over the front of the slab ends the cavity 3 behind the ledge, before the 5 at which the ledge's wall
 /// would end. The thin wall is said all the same, as without that bar.
