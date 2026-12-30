@@ -480,9 +480,9 @@ pub(crate) fn sides_on(
                     // PF12231: nor where another piece of a net begins on the way, of which the bend read
                     // at `p` says nothing (a spline wall that comes back out of a plane just past the
                     // knot at which it starts to bend).
-                    if !(f.runs_on(&lf, w * past) && f.one_piece(&lf, w * past))
-                        || !(g.runs_on(&lg, wg * past) && g.one_piece(&lg, wg * past))
-                    {
+                    let holds =
+                        |s: &Sheet<'_>, at: &Local, t: Vec3| s.runs_on(at, t) && s.one_piece(at, t);
+                    if !holds(f, &lf, w * past) || !holds(g, &lg, wg * past) {
                         // `w` points to the left
                         sure = [past < 0.0, past > 0.0];
                     }

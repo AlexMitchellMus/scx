@@ -1391,11 +1391,14 @@ fn net_strip(
         // each end of the section goes with one of the seam's (module docs, 5)
         let [a, b] = ends;
         let [c, d] = seams;
-        if !(covered(ops, a, c) && covered(ops, b, d) || covered(ops, a, d) && covered(ops, b, c)) {
+        let straight = covered(ops, a, c) && covered(ops, b, d);
+        let crossed = covered(ops, a, d) && covered(ops, b, c);
+        if !straight && !crossed {
             return None;
         }
         // the seam piece on the wall's chart, from one of its two uses
-        let u = (face.loops().flat_map(|x| x.uses())).find(|u| u.record().edge == l.edge)?;
+        let u =
+            (face.loops().flat_map(scx_brep::Loop::uses)).find(|u| u.record().edge == l.edge)?;
         let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
             return None;
         };
