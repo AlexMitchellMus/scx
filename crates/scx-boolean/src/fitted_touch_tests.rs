@@ -535,8 +535,8 @@ fn a_tie_at_one_wall_is_not_settled_by_the_other() {
 
     // Nearness is not carried on: two lines as near at the second wall, one near the good wall's place and the other
     // not. The three are no place, whichever side they lie on and whichever is read first.
-    let level = |x: f64| {
-        let c = line([x, TOUCH.y, TOUCH.z, 0.0, 0.0, 1.0]);
+    let level = |x: f64, y: f64| {
+        let c = line([x, y, TOUCH.z, 0.0, 0.0, 1.0]);
         let s = nearest(&c, from, &mut Budget::unlimited(), &stop).unwrap();
         let at = c.point(s.unwrap());
         let (by, loose) = (at - from, loose_on(&c, at, reach * NEAR));
@@ -544,7 +544,7 @@ fn a_tie_at_one_wall_is_not_settled_by_the_other() {
     };
     for side in [1.0, -1.0] {
         let both = |xs: [f64; 2]| {
-            let tie = nearest_ones(xs.map(|x| level(side * x)).to_vec(), reach * NEAR);
+            let tie = nearest_ones(xs.map(|x| level(side * x, TOUCH.y)).to_vec(), reach * NEAR);
             assert!(matches!(&tie, Among::One(x) if x.len() == 2), "{tie:?}");
             ask(&tie)
         };
@@ -556,5 +556,39 @@ fn a_tie_at_one_wall_is_not_settled_by_the_other() {
             a[0].is_some() && a[0] == a[1] && a == b,
             "{side} {a:?} {b:?}"
         );
+    }
+
+    // Lines beside the touch, where the edge just ends to be within the reach of them. One that misses it is left
+    // out, and one that does not speaks against the good wall. The two together do too, though the one that
+    // stands for both misses.
+    let at = |ys: &[f64]| {
+        ask(&nearest_ones(
+            ys.iter().map(|y| level(0.0, *y)).collect(),
+            reach * NEAR,
+        ))
+    };
+    let (mut miss, mut hit) = (TOUCH.y - 2.0 * reach, TOUCH.y - 0.5 * reach);
+    assert!(at(&[miss]).iter().all(Option::is_some) && at(&[hit]) == [None; 2]);
+    for _ in 0..60 {
+        let y = (miss + hit) / 2.0;
+        if at(&[y])[0].is_some() {
+            miss = y;
+        } else {
+            hit = y;
+        }
+    }
+    let (miss, hit) = (miss - 0.7e-9, hit + 0.7e-9);
+    let placed = at(&[miss]).map(Option::unwrap);
+    assert!(
+        placed.iter().all(|x| x.at.distance(TOUCH) < 1e-9),
+        "{placed:?}"
+    );
+    for ys in [vec![hit], vec![miss, hit], vec![hit, miss]] {
+        let tie = nearest_ones(ys.iter().map(|y| level(0.0, *y)).collect(), reach * NEAR);
+        assert!(
+            matches!(&tie, Among::One(x) if x.len() == ys.len()),
+            "{tie:?}"
+        );
+        assert_eq!(at(&ys), [None; 2], "{ys:?}");
     }
 }

@@ -83,8 +83,8 @@ struct Place {
     loose: f64,
 }
 
-/// Which of `places` stands for all of them: they are proved to be no more than `apart` from each other, their
-/// rounding counted, in a box of that diagonal. It is the least by its numbers, so the order they are read in
+/// Which of `places` stands for all of them: they agree within the stated allowances, no more than `apart` from
+/// each other in a box of that diagonal with [`Place::loose`] counted. It is the least by its numbers, so the order they are read in
 /// decides nothing. A single one stands for itself. None where they may be apart, or there is none.
 fn one_place(places: &[Place], apart: f64) -> Option<usize> {
     if places.len() < 2 {
@@ -189,15 +189,21 @@ fn placed_by(
         }
     }
     // Every place of a wall that has one goes on to the end: near the one that stands for its wall is not near
-    // the rest of them. The least of all of them is the least of its own wall, so that one alone has a foot.
+    // the rest of them. The least of all of them is the least of its own wall, so that one alone has a foot. Where
+    // it misses the edge the others of its wall may not, and could speak against the other wall: only a wall with
+    // a single place is left out for a miss.
     let (mut found, mut feet) = (Vec::new(), Vec::new());
     for tied in places {
         let least = one_place(&tied, reach * NEAR);
         let Some(x) = least.and_then(|i| tied.get(i)) else {
             return Ok(None);
         };
+        let alone = tied.len() == 1;
         let Some(foot) = edge_foot_by_span(ed, side, x.at, reach, budget, stop)? else {
-            continue;
+            if alone {
+                continue;
+            }
+            return Ok(None);
         };
         // One touch: the edge stays by the wall from the one place to the other.
         let one = match Extent1d::new(t.min(foot.t), t.max(foot.t)) {
@@ -207,6 +213,8 @@ fn placed_by(
         if one {
             feet.extend((0..tied.len()).map(|i| (Some(i) == least).then_some(foot)));
             found.extend(tied);
+        } else if !alone {
+            return Ok(None);
         }
     }
     let Some(i) = one_place(&found, reach * NEAR) else {
