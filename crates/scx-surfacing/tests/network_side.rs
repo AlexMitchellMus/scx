@@ -574,6 +574,65 @@ fn four_curves_between_two_points_are_refused_in_every_order() {
     }
 }
 
+/// Four bows between two places, the second of U drawn `2 d` further along than the first. The
+/// first of V runs from the one to the other, so its ends tell the two apart; both ends of the
+/// second of V lie halfway, `d` from both. Within the zone (1e-5) it could run either way, so the
+/// sheet is refused whichever of V is listed first, in every order, with U and V exchanged, drawn
+/// either way, flat and in space. At `d` past the zone the second of V meets neither.
+#[test]
+fn a_curve_with_its_ends_between_two_others_is_refused_in_every_order() {
+    const ZONE: f64 = 1e-5;
+    for (zones, meets) in [(0.0, true), (0.75, true), (1.5, false), (3.0, false)] {
+        let d = zones * ZONE;
+        for case in 0..256_u32 {
+            let [
+                u_turned,
+                v_turned,
+                exchanged,
+                space,
+                u0_back,
+                u1_back,
+                v0_back,
+                v1_back,
+            ] = [0, 1, 2, 3, 4, 5, 6, 7].map(|k| case >> k & 1 == 1);
+            let bow = |[from, to]: [f64; 2], y: f64, z: f64, back: bool| {
+                let z = if space { z } else { 0.0 };
+                let mut net = vec![[2.0 + from, 7.0, 0.0], [11.0, y, z], [20.0 + to, 7.0, 0.0]];
+                if back {
+                    net.reverse();
+                }
+                parabola(net)
+            };
+            let mut us = [
+                bow([0.0; 2], -6.0, 0.0, u0_back),
+                bow([2.0 * d; 2], 19.0, 0.0, u1_back),
+            ];
+            let mut vs = [
+                bow([0.0, 2.0 * d], 3.0, 1.5, v0_back),
+                bow([d; 2], 12.0, -1.5, v1_back),
+            ];
+            if u_turned {
+                us.reverse();
+            }
+            if v_turned {
+                vs.reverse();
+            }
+            if exchanged {
+                core::mem::swap(&mut us, &mut vs);
+            }
+            let what = format!("{zones} zones, case {case:08b}");
+            let e = boundary_surface(&us, &vs, &mut PlainCx::new().cx(&doc()))
+                .map(|_| ())
+                .expect_err(&what);
+            if meets {
+                assert_eq!(e, BridgeError::NoSide { a: 0, b: 2 }, "{what}");
+            } else {
+                assert!(matches!(e, BridgeError::Miss { .. }), "{what}: {e:?}");
+            }
+        }
+    }
+}
+
 /// Two rings of radius 10 at z = 0 and 20 with one line or three across: a tube. Round the
 /// rings times along the first line is out where the ring that line starts on runs
 /// counter-clockwise and the line up, or both the other way.

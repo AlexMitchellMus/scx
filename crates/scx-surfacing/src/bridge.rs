@@ -225,11 +225,12 @@ pub enum BridgeError {
     /// The drawing of a network of two curves each way doesn't say which side the sheet faces,
     /// and only the order of the lists could choose. Either both curves of one direction are
     /// points and the two curves between them are drawn the same way (the pin refuses any two
-    /// points in one direction: `PointMisplaced`); drawn one each way they give the side. Or the
-    /// ends of a curve lie so close together that both meet the same end of a curve beside it
-    /// (it is shorter than two zones). Or all four curves join the same two points. The two
-    /// curves given alone, without points, are a loft, which faces by the order they are listed
-    /// in.
+    /// points in one direction: `PointMisplaced`); drawn one each way they give the side, and given
+    /// alone, without the points, they are a loft, which faces by the order they are listed in.
+    /// Or ends lie so close together that it can't be told which curve meets which: a curve's
+    /// two ends both meet one end of a curve beside it, or a curve could run from either curve of
+    /// the other direction to the other (all four between the same two points, say). Drawing a
+    /// curve the other way need not help there; the ends have to lie further apart.
     NoSide {
         /// The one curve (the u-curves counted first, then the v-curves).
         a: usize,
@@ -440,9 +441,10 @@ impl fmt::Display for BridgeError {
                 gap.mm()
             ),
             Self::NoSide { .. } => f.write_str(
-                "the curves don't say which side the surface faces: they run the same way between \
-                 the same points, or a curve's ends are too close together to tell apart; draw \
-                 one of the two curves the other way, or give the two alone, in one direction",
+                "the curves don't say which side the surface faces; if two curves run the same \
+                 way between two points, draw one of them the other way or leave out the points; \
+                 otherwise curve ends lie too close together to tell which curves meet, so move \
+                 them further apart",
             ),
             Self::Corner { at, turn, .. } => write!(
                 f,
@@ -2166,8 +2168,8 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// [`BridgeError::InnerHeld`] for a held curve that is neither first nor last;
 /// [`BridgeError::StrengthUnheld`] for a strength other than 1 on a curve not held;
 /// [`BridgeError::NoSide`] where the drawing gives no side: two points in one direction and the
-/// other two curves drawn the same way, a curve too short to tell its ends apart, or four curves
-/// between the same two points;
+/// other two curves drawn the same way, or ends so close together that it can't be told which
+/// curves meet (four curves between the same two points, say);
 /// the patch's refusals ([`BridgeError::Patch`]).
 pub fn boundary_surface(
     u: &[BoundaryCurve],
@@ -2452,7 +2454,7 @@ fn refuse_corners(sides: &[PatchSide], at: usize) -> Result<(), BridgeError> {
 /// so that the patch of the loop `u0, v1, u1, v0` has the normal `u x v` of the drawing: `v` the
 /// way the first of `vs` runs, `u` the way the u-curve it starts on runs (the pin's `build`;
 /// `scx_make::gordon`'s rule). A side collapsed to a point runs no way: the other curve of its
-/// direction stands for it. The loop closes (`loop_runs`).
+/// direction stands for it. Whether the loop can close at all is asked first (`can_close`).
 ///
 /// Where both curves of one direction are points no curve runs that way (the pin refuses it:
 /// `PointMisplaced`). The other two then join the same two points. Drawn one each way they run
@@ -2462,9 +2464,10 @@ fn refuse_corners(sides: &[PatchSide], at: usize) -> Result<(), BridgeError> {
 ///
 /// Each decision is read from which ends meet (within the `zone`, and the rounding of the ends),
 /// never from which is nearer, and one that could go either way is refused as `NoSide` too: a
-/// curve both of whose ends meet one end of a curve beside it (it is shorter than two zones), and
-/// four curves between the same two points. So the list never decides. A network that closes
-/// neither way keeps the order given, for the patch's refusal.
+/// curve both of whose ends meet one end of a curve beside it (they lie at most two zones apart),
+/// and a curve that could run from either curve of the other direction to the other. That is
+/// asked of every curve of both directions, before the first ones stand for the rest, so the
+/// list never decides. A network that can't close keeps the order given, for the patch's refusal.
 fn placed_four(
     us: [&PatchSide; 2],
     vs: [&PatchSide; 2],
@@ -2522,6 +2525,14 @@ fn placed_four(
             (false, false) => Ok(None),
         }
     };
+    // every curve that runs, not only those the side is read from below
+    for (cs, along, points) in [(us, vs, pvs), (vs, us, pus)] {
+        for (c, point) in along.into_iter().zip(points) {
+            if !point {
+                order(cs, c)?;
+            }
+        }
+    }
     match (pus, pvs) {
         ([true, true], [false, false]) => match (order(us, v0)?, order(us, v1)?) {
             (Some(x), Some(y)) if x == y => Err(no_side),
@@ -2562,8 +2573,10 @@ fn reach_of(sides: &[&PatchSide; 4], zone: f64) -> f64 {
     zone + 8.0 * f64::EPSILON * far
 }
 
-/// Whether the loop's `sides` close in turn with some choice of the way each is run, their ends
-/// within `reach`: the same whichever of a network's curves are listed first.
+/// Whether the loop's `sides` can close: some choice of the way each is run brings their ends
+/// together in turn within `reach`. The answer is the same whichever of a network's curves are
+/// listed first. It doesn't say that the run a given traversal takes ([`loop_runs`], the patch
+/// maker's) closes.
 fn can_close(sides: &[&PatchSide; 4], reach: f64) -> bool {
     let ends = sides.map(|s| [s.interval.min(), s.interval.max()].map(|t| s.curve.point(t)));
     (0..16_u32).any(|turns| {
