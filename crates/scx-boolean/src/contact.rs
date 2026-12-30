@@ -22,7 +22,7 @@ use scx_brep::{
     Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, Loop, UseGeom, UvSide, VertexId,
 };
 use scx_curve::circle_gap::{one_circle, one_hyperbola};
-use scx_curve::{Curve, Curve2, CurveError, Line, Meeting, PairEquations, PairZero, PropertyError};
+use scx_curve::{Curve, Curve2, Line, PairEquations, PairZero, PropertyError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Mark, MarkSampled, Owed, Proofs, Site};
 use scx_num::domain::ParamDomain;
@@ -341,7 +341,7 @@ impl Contact {
 
     /// The contact, its member on `edge` of `side` placed there through a foot owing
     /// `owed` (none leaves it as it is).
-    const fn owing(mut self, owed: Option<Owed>, side: Side, edge: EdgeId) -> Self {
+    pub(crate) const fn owing(mut self, owed: Option<Owed>, side: Side, edge: EdgeId) -> Self {
         if owed.is_some() {
             let [a, b] = &mut self.sampled;
             *match side {
@@ -782,7 +782,7 @@ impl Sampling {
     }
 
     /// Keeps that the result owes `owed` for a search along these edges, on their faces.
-    fn owe(&mut self, owed: Owed, edges: [(Side, EdgeId); 2], ops: Operands<'_>) {
+    pub(crate) fn owe(&mut self, owed: Owed, edges: [(Side, EdgeId); 2], ops: Operands<'_>) {
         let faces = edges
             .into_iter()
             .flat_map(|(side, e)| {
@@ -1595,7 +1595,7 @@ pub(crate) fn interferences(
                 }
             }
         }
-        touches_past_a_rim(ops, &touched, found, sampling, budget, stop)?;
+        crate::rolled_rim::touches_at_rims(ops, &touched, found, sampling, budget, stop)?;
         // perf: where a run beside an edge is dropped, the two readings of the spans below are
         // made again without it; elsewhere they are made once.
         let hits = found.contacts.len();
@@ -1977,213 +1977,6 @@ pub(crate) fn drop_runs(
         doubles.binary_search(&(k - 1)).is_err()
     });
     Ok(())
-}
-
-/// Puts an edge's touch on a face at the place where the edge crosses the face's rim, where the two
-/// are one touch (PF12252).
-///
-/// Where a face rolls onto a wall along its rim, an edge on that wall that crosses the rim touches the
-/// face there. The face leaves the wall so slowly that the edge is within the reach of it for a stretch
-/// to either side (6e-3 mm for a round of radius 10 and a rim that leans 0.06 to the edge), and the
-/// touch is found somewhere on that stretch: the fitted net says where. Farther from the rim than the
-/// reach it was a point inside the face, though the face goes no farther than its rim, and the rim was
-/// cut nowhere. A cylinder's seam under such a rim split its wall, the rim did not split with it, and a
-/// loop of the wall was lost.
-///
-/// The edge and the rim cross at an angle, so that place is well known: it is searched on the two curves
-/// ([`Curve::meetings_under`], as the pin splits every pair of edges that meet, `split_proto_edge_pairs`),
-/// and is the touch's own where the edge from the one to the other is proved within the reach of the
-/// face. The touch is then a contact of the two edges. It stays where it was found where there is no such
-/// crossing, where another contact names the crossing already, and where the crossing lies at a corner of
-/// either edge, whose own contacts say so: nothing is missing there, and the touch may be one of its own,
-/// as where a ridge runs under the resolution beside a wall and over its end.
-///
-/// perf: a pass over the contacts; per touch inside a face, a look at the spans for each edge of the face,
-/// one search per edge of it that lies on a wall of the touching edge, and one proof per meeting found.
-fn touches_past_a_rim(
-    ops: Operands<'_>,
-    touched: &Touched,
-    found: &mut Found,
-    sampling: &mut Sampling,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), BooleanError> {
-    let mut moved: Vec<(usize, Contact)> = Vec::new();
-    for (i, c) in found.contacts.iter().enumerate().filter(|(_, c)| c.tangent) {
-        let [a, b] = c.members;
-        for (side, mine, theirs) in [(Side::A, a, b), (Side::B, b, a)] {
-            let (On::Edge { edge: e, t }, On::Face { face: f, .. }) = (mine.on, theirs.on) else {
-                continue;
-            };
-            stop.check()?;
-            let fside = side.other();
-            let (Some(ed), Some(fc), Some(parts)) = (
-                ops.of(side).edge(e),
-                ops.of(fside).face(f),
-                touched.parts(fside, f),
-            ) else {
-                continue;
-            };
-            if let Some(to) = rim_met(
-                ops,
-                (side, ed, t),
-                (fc, parts),
-                found,
-                c.reach,
-                sampling,
-                budget,
-                stop,
-            )? {
-                moved.push((i, to));
-            }
-        }
-    }
-    for (i, to) in moved {
-        if let Some(c) = found.contacts.get_mut(i) {
-            *c = to;
-        }
-    }
-    Ok(())
-}
-
-/// Whether `curve` is proved within `reach` of `surface` all the way between the two parameters. A gap
-/// that is not proved so is not.
-fn stays_on(
-    (curve, [from, to]): (&Curve, [f64; 2]),
-    surface: &Surface,
-    reach: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, BooleanError> {
-    stop.check()?;
-    let Some(over) = Extent1d::spanning(from, to) else {
-        return Ok(false);
-    };
-    match scx_surface::curve_surface_gap(curve, &over, surface, Aim::Against(reach), budget, stop) {
-        Ok(gap) => Ok(gap.upper() <= reach),
-        Err(GapError::Undecided {
-            why: Short::Stopped,
-            ..
-        }) => Err(BooleanError::Cancelled),
-        Err(_) => Ok(false),
-    }
-}
-
-/// Where the edge `ed` of `side`, which touches the face `fc` at `t`, crosses a rim of it as one touch
-/// ([`touches_past_a_rim`]) that no contact names. The result owes what a sampled search of the
-/// place owes.
-fn rim_met(
-    ops: Operands<'_>,
-    (side, ed, t): (Side, Edge<'_>, f64),
-    (fc, parts): (Face<'_>, &Parts),
-    found: &Found,
-    reach: f64,
-    sampling: &mut Sampling,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Contact>, BooleanError> {
-    let fside = side.other();
-    let (EdgeShape::Curve { curve, interval }, Some(eb)) = (ed.shape(), ed.bounding_box()) else {
-        return Ok(None);
-    };
-    // the nearest along the edge, where it crosses the rim more than once
-    let mut best: Option<(f64, Option<Contact>)> = None;
-    let mut owes: Option<(Owed, EdgeId)> = None;
-    // only a rim that lies on a wall of the edge: there the face rolls onto that wall
-    let rolls = |g: EdgeId| {
-        found
-            .spans
-            .iter()
-            .any(|s| s.side == fside && s.edge == g && ed.fins().any(|fin| fin.face == s.face))
-    };
-    for gd in parts
-        .edges
-        .iter()
-        .filter(|&&g| rolls(g))
-        .filter_map(|&g| ops.of(fside).edge(g))
-    {
-        stop.check()?;
-        budget.charge(1)?;
-        let r = ops.coincidence(recorded(ed.accuracy()), recorded(gd.accuracy()));
-        let (
-            EdgeShape::Curve {
-                curve: gc,
-                interval: gi,
-            },
-            Some(gb),
-        ) = (gd.shape(), gd.bounding_box())
-        else {
-            continue;
-        };
-        if eb.are_disjoint(&gb, r) {
-            continue;
-        }
-        let met = match curve.meetings_under(sampling.proofs, *interval, gc, *gi, r, budget, stop) {
-            Ok(m) => m,
-            Err(CurveError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
-            Err(CurveError::Stopped) => return Err(BooleanError::Cancelled),
-            Err(_) => continue,
-        };
-        for m in met.meets {
-            let Meeting::Point { t: [te, tg], .. } = m else {
-                continue;
-            };
-            if best.as_ref().is_some_and(|b| b.0 <= (te - t).abs())
-                || !stays_on((curve, [t, te]), fc.surface(), reach, budget, stop)?
-            {
-                continue;
-            }
-            let (pe, pg) = (curve.point(te), gc.point(tg));
-            let at_end = |c: &Curve, over: &Extent1d, p: Point3| {
-                [over.min(), over.max()]
-                    .into_iter()
-                    .any(|x| c.point(x).distance(p) <= r)
-            };
-            // A crossing that a contact names, or that lies at a corner, whose own contacts say so, is
-            // not missing: the touch is one of its own then.
-            let named = found.contacts.iter().any(|c| {
-                let [a, b] = c.members;
-                let (mine, theirs) = match side {
-                    Side::A => (a, b),
-                    Side::B => (b, a),
-                };
-                matches!(mine.on, On::Edge { edge, .. } if edge == ed.id())
-                    && matches!(theirs.on, On::Edge { edge, .. } if edge == gd.id())
-                    && mine.point.distance(pe) <= r.max(c.reach)
-            });
-            budget.charge(found.contacts.len() as u64)?;
-            let to = (!named && !at_end(curve, interval, pe) && !at_end(gc, gi, pg)).then(|| {
-                let owed =
-                    matches!(gc, Curve::Nurbs(n) if n.degree() > 1).then_some(Owed::NurbsEdgeFoot);
-                Contact::of(
-                    side,
-                    Member {
-                        on: On::Edge {
-                            edge: ed.id(),
-                            t: te,
-                        },
-                        point: pe,
-                    },
-                    Member {
-                        on: On::Edge {
-                            edge: gd.id(),
-                            t: tg,
-                        },
-                        point: pg,
-                    },
-                    r,
-                    true,
-                )
-                .owing(owed, fside, gd.id())
-            });
-            best = Some(((te - t).abs(), to));
-            owes = met.owed.map(|owed| (owed, gd.id()));
-        }
-    }
-    if let (Some((_, Some(_))), Some((owed, g))) = (&best, owes) {
-        sampling.owe(owed, [(side, ed.id()), (fside, g)], ops);
-    }
-    Ok(best.and_then(|b| b.1))
 }
 
 /// A touch of an edge on a face within coincidence of another edge of the same side lying on
@@ -2580,7 +2373,7 @@ fn unnamed_crossings(
         // A face's own seam (PF8138) does not end a span: an edge that runs over it goes on in
         // the face, so no end of the span shows where the two cross. Only a seam that lies along
         // every face of the edge can cross it unnamed: one that touches a face of it is put on the
-        // edge there ([`touches_past_a_rim`]).
+        // edge there ([`crate::rolled_rim`]).
         // perf: one crossing search per span and seam where both lie on each other's faces and
         // not both are lines
         let seam = |g: EdgeId| {

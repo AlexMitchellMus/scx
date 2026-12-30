@@ -110,6 +110,7 @@ mod removed;
 mod returning;
 mod rim_crossings;
 mod rim_touch;
+mod rolled_rim;
 mod sampled;
 mod seam_strip;
 mod section;
