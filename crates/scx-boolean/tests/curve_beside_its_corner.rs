@@ -6,8 +6,8 @@
 //! leaves the corner between the two at 1e-3 to the edge, over the plate's rim by up to 5e-6, and
 //! comes back over the edge 0.02 from the corner. A fitted line that touches the edge at its end
 //! starts the same way. The arc has not left the edge there: read as a place of its own, the crossing
-//! cut the plate's edge and the arc, and not the fin's side along the edge. Volumes are in closed
-//! form.
+//! cut the plate's edge and the arc, and not the fin's side along the edge. Where the fin's side runs
+//! the other way from the corner, the same crossing is a real one. Volumes are in closed form.
 
 #![allow(
     clippy::unwrap_used,
@@ -16,7 +16,7 @@
     clippy::disallowed_methods
 )]
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
@@ -142,4 +142,111 @@ fn an_arc_that_crosses_a_rim_beside_its_corner_on_it_joins_wherever_the_seam_is(
         // the two walls on the rim's cylinder are one face, and as NURBS two
         joins(&format!("seam at {seam}"), [&disc, &fin], want, [6, 7]);
     }
+}
+
+/// The fin's side along the edge runs the other way from the corner. The arc goes 1e-5 over the edge
+/// and crosses it 0.02 from the corner, once and for good, with no side beside it: the crossing stays.
+#[test]
+fn an_arc_that_crosses_an_edge_with_nothing_beside_it_is_cut_there() {
+    let at = Point2::new;
+    let (over, chord, end) = (1e-5_f64, 0.02_f64, 1.02);
+    let radius = (chord * chord / 4.0 + over * over) / (2.0 * over);
+    let centre = at(chord / 2.0, over - radius);
+    let low = centre.y + (radius * radius - (end - centre.x) * (end - centre.x)).sqrt();
+    let outline = [
+        at(0.0, 0.0),
+        at(-3.0, 0.0),
+        at(-3.0, -4.5),
+        at(end, -4.5),
+        at(end, low),
+    ];
+    let mut sides: Vec<_> = (0..4)
+        .map(|i| Segment::line(outline[i], outline[i + 1]))
+        .collect();
+    sides.push(Segment::arc(centre, outline[4], outline[0], Sense::Forward));
+    let block = [at(-5.0, -5.0), at(5.0, -5.0), at(5.0, 0.0), at(-5.0, 0.0)];
+    let block = (0..4)
+        .map(|i| Segment::line(block[i], block[(i + 1) % 4]))
+        .collect();
+    let (block, fin) = (prism(block, [-1.0, 0.0]), prism(sides, [0.0, 1.0]));
+    let across: f64 = (0..5)
+        .map(|i| {
+            let (p, q) = (outline[i], outline[(i + 1) % 5]);
+            p.x * q.y - q.x * p.y
+        })
+        .sum();
+    // the arc lies outside the outline's last side by its sector less the triangle about the centre
+    let turn = 2.0 * (end.hypot(low) / 2.0 / radius).asin();
+    let area = across / 2.0 + radius * radius * (turn - turn.sin()) / 2.0;
+    joins("the other way", [&block, &fin], 50.0 + area, [11, 12]);
+}
+
+/// A plate with `n` fins of the first test on its edge, 10 apart, held together by a bar behind them.
+fn comb(n: u32) -> [Brep; 2] {
+    let line =
+        |a: [f64; 2], b: [f64; 2]| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]));
+    let (sin, cos) = LEAN.sin_cos();
+    let (cx, cy) = (10.0 * sin, -10.0 * cos);
+    let low = cy + (100.0 - (3.0 - cx) * (3.0 - cx)).sqrt();
+    let start = [-1.0, -3.0];
+    let mut last = [-1.0, -2.0];
+    let mut outline = vec![line(start, last)];
+    for i in 0..n {
+        let x = 10.0 * f64::from(i);
+        let (foot, next) = ([x + 3.0, low], [x + 4.0, -2.0]);
+        outline.extend([
+            line(last, [x + 3.0, -2.0]),
+            line([x + 3.0, -2.0], foot),
+            Segment::arc(
+                Point2::new(x + cx, cy),
+                Point2::new(foot[0], foot[1]),
+                Point2::new(x, 0.0),
+                Sense::Forward,
+            ),
+            line([x, 0.0], [x + 4.0, 0.0]),
+            line([x + 4.0, 0.0], next),
+        ]);
+        last = next;
+    }
+    let end = 10.0 * f64::from(n);
+    outline.extend([
+        line(last, [end, -2.0]),
+        line([end, -2.0], [end, -3.0]),
+        line([end, -3.0], start),
+    ]);
+    let plate = [
+        [-5.0, -5.0],
+        [end + 5.0, -5.0],
+        [end + 5.0, 0.0],
+        [-5.0, 0.0],
+    ];
+    let plate = (0..4).map(|i| line(plate[i], plate[(i + 1) % 4])).collect();
+    [prism(plate, [-1.0, 0.0]), prism(outline, [0.0, 1.0])]
+}
+
+/// Four times the fins are about four times the work, all of it within the caller's budget: the very
+/// grant is enough, one unit less is not.
+#[test]
+fn many_arcs_beside_their_corners_are_paid_for_and_grow_evenly() {
+    let doc = Document::default();
+    let joined = |[a, b]: &[Brep; 2], grant: u64, stop: &Stop| {
+        let settings = Settings::new()
+            .with_proofs(Proofs::Sample)
+            .with_budget(grant);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        boolean(a, b, BooleanOp::Union, &mut cx).map(|done| done.report.work)
+    };
+    let work = [8, 32].map(|n| {
+        let bodies = comb(n);
+        let work = joined(&bodies, u64::MAX, &Stop::new()).unwrap();
+        assert_eq!(joined(&bodies, work, &Stop::new()), Ok(work), "{n}");
+        let short = joined(&bodies, work - 1, &Stop::new());
+        assert!(
+            matches!(short, Err(BooleanError::Exhausted { .. })),
+            "{n}: {short:?}"
+        );
+        work
+    });
+    assert!(work[1] < 5 * work[0], "{work:?}");
 }

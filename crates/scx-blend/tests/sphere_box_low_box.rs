@@ -94,6 +94,7 @@ fn a_low_box_s_foot_rounds_trim_each_other_and_the_box_s_top() {
         ([18.0, 1.0, 1.2], 4_236.789_996),
         ([14.0, 8.0, 2.2], 4_389.466_112),
         ([14.0, 8.0, 2.201], 4_389.474_901),
+        ([14.0, 8.0, 2.25], 4_389.909_033),
     ];
     let built = |case: [f64; 3], proofs: Proofs, truth: f64| {
         let (v, faces) = rounded(case, proofs);
