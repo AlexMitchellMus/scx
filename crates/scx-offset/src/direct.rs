@@ -2428,6 +2428,9 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     assert!(end.is_none());
     let asks = levels(&cut, &[id], request).unwrap();
+    // And the one for a face it takes along: its first wall leans, which ends that one.
+    let taken = along::along(&cut, &asks, &mut scan.cx(&doc)).unwrap();
+    assert!(taken.is_none());
     // And the one for a parallel face it comes flush with.
     let flush = pull::past_flush(&cut, &asks, &mut scan.cx(&doc)).unwrap();
     assert!(flush.is_none());
