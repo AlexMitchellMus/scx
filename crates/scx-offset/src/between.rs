@@ -1948,19 +1948,23 @@ mod tests {
             assert_eq!(e.unwrap_err(), OffsetError::Exhausted, "{limit} of {work}");
             assert!(short.used() <= limit + most as u64, "{limit} of {work}");
         }
+        // set by another thread while it is asked again and again: whenever that thread gets its turn,
+        // it falls inside one nearly always
         let heard = (0..20_000_u32).any(|i| {
-            let (stop, start) = (Stop::new(), std::sync::Barrier::new(2));
-            let mut budget = Budget::unlimited();
-            let got = std::thread::scope(|s| {
+            let stop = Stop::new();
+            let (got, spent) = std::thread::scope(|s| {
                 s.spawn(|| {
-                    start.wait();
                     (0..i).for_each(|_| core::hint::spin_loop());
                     stop.set();
                 });
-                start.wait();
-                f(&mut budget, &stop)
+                loop {
+                    let mut budget = Budget::unlimited();
+                    let got = f(&mut budget, &stop);
+                    if got.is_err() {
+                        break (got, budget.used());
+                    }
+                }
             });
-            let spent = budget.used();
             matches!(got, Err(OffsetError::Stopped)) && spent > work / 8 && spent < work
         });
         assert!(heard, "no stop was heard while {work} were read");

@@ -3616,21 +3616,24 @@ mod tests {
             assert!(matches!(got, Err(OffsetError::Exhausted)), "{limit}");
             assert!(short.used() <= limit + (k + verts.len()) as u64);
         }
-        // A stop set while it goes on: later and later, until one falls inside the pairs.
+        // A stop set by another thread while the search is made again and again: whenever that thread
+        // gets its turn, it falls inside the pairs nearly always.
         let before = 4 * k as u64;
         let inside = (0..20_000_u32).any(|i| {
-            let (stop, start) = (Stop::new(), std::sync::Barrier::new(2));
-            let (mut budget, mut at) = (Budget::unlimited(), verts.clone());
-            let got = std::thread::scope(|s| {
+            let stop = Stop::new();
+            let (got, spent) = std::thread::scope(|s| {
                 s.spawn(|| {
-                    start.wait();
                     (0..i).for_each(|_| core::hint::spin_loop());
                     stop.set();
                 });
-                start.wait();
-                settled(&mut at, &mut budget, &stop)
+                loop {
+                    let (mut budget, mut at) = (Budget::unlimited(), verts.clone());
+                    let got = settled(&mut at, &mut budget, &stop);
+                    if got.is_err() {
+                        break (got, budget.used());
+                    }
+                }
             });
-            let spent = budget.used();
             matches!(got, Err(OffsetError::Stopped)) && spent > before && spent < before + pairs
         });
         assert!(inside, "no stop was heard inside the pairs");
