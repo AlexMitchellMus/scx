@@ -248,6 +248,7 @@ mod rim_beside_upright;
 mod rim_tangent_chamfer;
 mod rim_through_holes;
 mod rims_stop_at_uprights;
+mod ring_groove_post;
 mod ring_in_pieces;
 mod ring_side;
 mod roof_with_a_valley;

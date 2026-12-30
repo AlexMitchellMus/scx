@@ -11041,3 +11041,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 42939542c5, run in the case lab): the join is 1.38e-6 mm3 short, half of the cap's two parts; the bar less the block is refused, `ResultBoundsNoMaterial`, and so is the block less the bar at 5e-6. The block less the bar and the common part are right at 1e-5.
 - scx (PF12536): right at 1e-5 and under it, in every order.
 - Row: PF12536. Evidence: scx-make `tests/bar_on_groove.rs`.
+
+### `round-on-a-hollowed-elliptic-posts-crease-refused`
+
+**A round on the closed crease where a ring groove bulges into a hollowed elliptic post is refused.**
+- Input (case lab, 12-30): an elliptic post, half axes 17 and 14, 36 high, less a torus of radii 17 and 4 round its middle, shelled 1.5 inward with the foot open; the crease above the ring in the hollow, rounded 0.1 and 0.5.
+- Truth, by an integral with no kernel in it: the post holds 6037.632273, the round adds 0.044930 (0.1) and 1.031420 (0.5). The ball fits up to 7.2, where it meets the inside of the top.
+- solidcore (pin 42939542c5): `BlendFailed` for both. The same round on the solid post, half axes 20 and 16, builds: 38132.459583.
+- scx (PF12341): builds this body's like (half axes 20 and 16, ring 20 and 5, 2 thick, 40 high) from 0.01 to 9.4, the added volume within 2e-7 of the integral up to 0.5; under Prove the check leaves a pair undecided from 7 up.
+- Row: PF12341. Evidence: scx-offset `tests/ring_groove_post.rs`.

@@ -375,6 +375,108 @@ pub fn interpolate_on<const D: usize>(
     interpolate_rows_on(&rows, kv, v, &Edge::Point, &Edge::Point)
 }
 
+/// [`interpolate_on`] with one first partial on both sides of each knot of `level` (u, then v),
+/// inner knots taken as often as the degree, across which the surface sampled has one (row
+/// PF12341). Interpolated at the parameters alone the surface is only continuous there, and its
+/// two sides' partials differ by their own errors. Each line of the net is then fitted twice:
+/// once at the parameters, and once again piece by piece between those knots, the mean of the
+/// two sides' derivatives its end condition in place of the parameter next to the knot. So the
+/// surface goes through `grid` but for the rows beside those knots, where it is off by its
+/// error as between any two rows.
+///
+/// The mean is a choice of interpolant, not a value read from the surface sampled: it says
+/// nothing of how far the net lies from that surface, which is for the caller's certificate to
+/// bound, and promises no continuity past the first partial.
+///
+/// A knot that is not taken so, and a degree under 3, are left as [`interpolate_on`] fits them.
+///
+/// # Errors
+///
+/// As [`interpolate_on`].
+pub fn interpolate_level<const D: usize>(
+    grid: &Net<[f64; D]>,
+    [ku, kv]: [&KnotVector; 2],
+    [u, v]: [&[f64]; 2],
+    [lu, lv]: &[Vec<f64>; 2],
+) -> Result<NurbsSurface<D>> {
+    if lu.is_empty() && lv.is_empty() {
+        return interpolate_on(grid, ku, kv, u, v);
+    }
+    let rows = fit_rows(grid, ku, u, |data| level_line(ku, data, u, lu))?;
+    let solve = |_: usize, data: &[[f64; D]]| level_line(kv, data, v, lv);
+    let count = rows.count();
+    assemble(&rows, kv, count, count, solve, None, |_, _| {
+        Err(FitError::Defect {
+            why: "a polynomial fit has no weights",
+        })
+    })
+}
+
+/// The control points of one line of [`interpolate_level`].
+fn level_line<const D: usize>(
+    knots: &KnotVector,
+    data: &[[f64; D]],
+    t: &[f64],
+    level: &[f64],
+) -> core::result::Result<Vec<[f64; D]>, FitError> {
+    let fitted = fit::interpolate_on(knots, data, t, &End::Point, &End::Point)?;
+    let mut points = fitted.points().to_vec();
+    let (k, p) = (knots.knots(), knots.degree());
+    let last = points.len().saturating_sub(1);
+    // the point each such knot is passed at, and the mean of the derivatives beside it
+    let mut cuts: Vec<(usize, End<D>)> = vec![(0, End::Point)];
+    for &knot in level {
+        let from = k.partition_point(|&x| x < knot);
+        let to = k.partition_point(|&x| x <= knot);
+        let i = from.saturating_sub(1);
+        if p < 3 || to - from != p || t.get(i) != Some(&knot) {
+            continue;
+        }
+        let (Some([below, here, above]), Some(&lo), Some(&hi)) =
+            (points.get(i.saturating_sub(1)..=i + 1), k.get(i), k.get(to))
+        else {
+            continue;
+        };
+        #[allow(clippy::cast_precision_loss)] // a degree
+        let [h0, h1] = [knot - lo, hi - knot].map(|h| h / p as f64);
+        let mut d1 = [0.0; D];
+        for (d, ((a, c), b)) in d1.iter_mut().zip(below.iter().zip(here).zip(above)) {
+            *d = f64::midpoint((c - a) / h0, (b - c) / h1);
+        }
+        cuts.push((i, End::Tangent { d1 }));
+    }
+    if cuts.len() == 1 {
+        return Ok(points);
+    }
+    cuts.push((last, End::Point));
+    for pair in cuts.windows(2) {
+        let [(i0, start), (i1, end)] = pair else {
+            continue;
+        };
+        let (Some(&from), Some(&to)) = (t.get(*i0), t.get(*i1)) else {
+            continue;
+        };
+        // the piece's own knots: its first and last are the cuts', one more time each
+        let own = k.iter().skip(*i0).take(i1 - i0 + p + 2);
+        let own = own.map(|x| x.clamp(from, to)).collect();
+        // the piece's own points, but for the one beside an end that takes a derivative
+        let (Some(ts), Some(xs)) = (t.get(*i0..=*i1), data.get(*i0..=*i1)) else {
+            continue;
+        };
+        let n = ts.len();
+        let beside = |i: usize| i == 1 && start.order() > 0 || i + 2 == n && end.order() > 0;
+        let (at, through): (Vec<f64>, Vec<[f64; D]>) = (ts.iter().zip(xs).enumerate())
+            .filter(|(i, _)| !beside(*i))
+            .map(|(_, (t, x))| (*t, *x))
+            .unzip();
+        let piece = fit::interpolate_on(&KnotVector::new(p, own)?, &through, &at, start, end)?;
+        for (slot, x) in points.iter_mut().skip(*i0).zip(piece.points()) {
+            *slot = *x;
+        }
+    }
+    Ok(points)
+}
+
 /// The surface of degree `degree` along `v` through the curves `rows` at the parameters `v`:
 /// `S(., v[k])` is row `k`, and the surface has `rows.knot_vector()` along `u`. `start` and
 /// `end` add derivative conditions at the first and last row ([`Edge`]). Rational rows (or an
