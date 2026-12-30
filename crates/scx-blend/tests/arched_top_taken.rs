@@ -14,7 +14,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use scx_blend::{InsertError, Size};
 use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, Origin};
 use scx_make::Turn;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
@@ -103,10 +103,19 @@ fn made_by(proofs: Proofs, b: &Brep, edges: &[EdgeId], ask: Blend) -> Result<Bre
 }
 
 fn asked(proofs: Proofs, b: &Brep, asks: &[scx_blend::BlendAsk]) -> Result<Brep, InsertError> {
+    blended(proofs, b, asks).map(|b| b.done.body)
+}
+
+/// [`asked`] with what it says of the faces it made.
+fn blended(
+    proofs: Proofs,
+    b: &Brep,
+    asks: &[scx_blend::BlendAsk],
+) -> Result<scx_blend::Blended, InsertError> {
     let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
     let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_blend::blend(b, asks, &mut cx).map(|b| b.done.body)
+    scx_blend::blend(b, asks, &mut cx)
 }
 
 fn made(b: &Brep, edges: &[EdgeId], ask: Blend) -> Result<Brep, InsertError> {
@@ -870,10 +879,49 @@ fn check_rim_rounds(
     for proofs in BOTH {
         let case =
             format!("radii {radii:?}, seams {outer}/{inner}, reversed {reverse}, {proofs:?}");
-        let out = asked(proofs, b, &asks).unwrap_or_else(|e| panic!("{case}: {e}"));
-        sound(&case, &out);
-        let got = vol(&out);
+        let blended = blended(proofs, b, &asks).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let out = &blended.done.body;
+        sound(&case, out);
+        let got = vol(out);
         assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
+        // each round is made along its own rim, by the ask that named it, whichever was cut first
+        for (rim, big, r) in [
+            (pair[0], 15.0 - radii[0], radii[0]),
+            (pair[1], 5.0 + radii[1], radii[1]),
+        ] {
+            let mut along = blended.made.iter().filter(|m| m.edge() == rim).peekable();
+            assert!(along.peek().is_some(), "{case}: no round along {rim}");
+            for m in along {
+                assert_eq!(asks[m.ask()].edges, [rim], "{case}");
+                let face = out.face(m.face()).unwrap();
+                let scx_surface::Surface::Torus(t) = face.surface() else {
+                    panic!("{case}: {:?}", face.surface());
+                };
+                let off = (t.major().mm() - big).abs().max((t.minor().mm() - r).abs());
+                assert!(off < 1e-9, "{case}: {t:?}");
+                let faces = &blended.done.changes.faces;
+                let (_, from) = faces.created.iter().find(|(f, _)| *f == m.face()).unwrap();
+                let of = |e| from.contains(Origin::Edge(e));
+                assert_eq!(pair.map(of), pair.map(|e| e == rim), "{case}: {from:?}");
+            }
+        }
+        // the disc's and the bore's walls are kept or made from the walls they were
+        let walls = |b: &Brep| -> Vec<(FaceId, f64)> {
+            let of = |f: scx_brep::Face<'_>| match f.surface() {
+                scx_surface::Surface::Cylinder(c) => Some((f.id(), c.radius().mm())),
+                _ => None,
+            };
+            b.faces().filter_map(of).collect()
+        };
+        let before = walls(b);
+        for (f, r) in walls(out) {
+            let &(was, _) = before.iter().find(|w| (w.1 - r).abs() < 1e-9).unwrap();
+            let made = &blended.done.changes.faces.created;
+            let kept = f == was;
+            let from = made.iter().find(|(x, _)| *x == f);
+            let named = from.is_some_and(|(_, o)| o.contains(Origin::Face(was)));
+            assert!(kept || named, "{case}: the wall of {r}: {from:?}");
+        }
     }
 }
 
