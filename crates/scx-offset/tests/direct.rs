@@ -50,6 +50,7 @@ mod steep;
 mod stops;
 mod taper;
 mod termination;
+mod thin_wall;
 mod unread_round;
 mod web;
 
