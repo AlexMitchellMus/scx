@@ -1898,20 +1898,40 @@ fn convex_on_planes(body: &Brep, plan: &Plan, corner: &Corner, route: &CornerRou
         && !crate::mixed::convex_nxn::crossing_class(body, plan, corner)
 }
 
-/// Where one round of `ask` ends at `corner` between two end faces ([`Corner::same_side`]): each
-/// with the support it goes on from, and whether the planes end the round there: past the corner,
-/// where the edge the two share leaves towards the round, or before it, where one of the two leans
-/// in and the plane of the other, which stands out, leaves the farther support within the round's
-/// edge.
+/// Where one round ends at a corner between two end faces ([`Corner::same_side`], [`end_between`]).
+struct Between {
+    /// The round's edge.
+    edge: EdgeId,
+    /// Each support with the end face that goes on from it.
+    pairs: [[FaceId; 2]; 2],
+    /// Whether the edge the two end faces share leaves the corner towards the round.
+    heads_in: bool,
+    /// The cosine of the angle between the supports' ways in, square to the edge.
+    spread: f64,
+    /// How far back along the edge each end face's plane reaches the other support, for each
+    /// length in from the edge: less than 0 for one that leans in.
+    back: [f64; 2],
+    /// The edge's length.
+    long: f64,
+}
+
+impl Between {
+    /// Whether the planes end the round of `ask` there: past the corner, where the edge the two
+    /// share leaves towards the round, or before it, where one of the two leans in and the plane
+    /// of the other, which stands out, leaves the farther support within the round's edge.
+    fn on_planes(&self, ask: &crate::BlendAsk) -> bool {
+        let [p, q] = self.back;
+        self.heads_in || (p < 0.0 || q < 0.0) && foot(ask, self.spread) * p.max(q) < self.long
+    }
+}
+
+/// How one round ends at `corner` between two end faces, read at the corner alone; `None` where it
+/// does not end so.
 ///
 /// Towards the round is towards the middle between the two supports, square to the round's edge:
 /// each support's own way in is read from its side edge there. An end face's plane holds the shared
 /// edge and its own support's side edge.
-fn end_between(
-    body: &Brep,
-    ask: &crate::BlendAsk,
-    corner: &Corner,
-) -> Option<([[FaceId; 2]; 2], bool)> {
+fn end_between(body: &Brep, corner: &Corner) -> Option<Between> {
     let [edge] = corner.blended() else {
         return None;
     };
@@ -1928,20 +1948,74 @@ fn end_between(
         sides.push((t, Vec3::from((t - along * t.dot(along)).normalized()?)));
     }
     let [(a, s), (b, t)] = <[(Vec3, Vec3); 2]>::try_from(sides).ok()?;
-    let heads_in = line.dot(s + t) > scx_local::TANGENT_ANGLE;
-    let ends = heads_in || {
-        let wide = foot(ask, s.dot(t));
-        let long = (edge.end().point() - edge.start().point()).length();
-        // how far back along the edge each end face's plane reaches the other support's foot, less
-        // than 0 for one that leans in
-        let back = |own: Vec3, other: Vec3| {
-            let normal = line.cross(own);
-            -wide * other.dot(normal) / along.dot(normal)
-        };
-        let [p, q] = [back(a, t), back(b, s)];
-        (p < 0.0 || q < 0.0) && p.max(q) < long
+    let back = |own: Vec3, other: Vec3| {
+        let normal = line.cross(own);
+        -other.dot(normal) / along.dot(normal)
     };
-    Some(([[supports[0], f], [supports[1], g]], ends))
+    Some(Between {
+        edge: edge.id(),
+        pairs: [[supports[0], f], [supports[1], g]],
+        heads_in: line.dot(s + t) > scx_local::TANGENT_ANGLE,
+        spread: s.dot(t),
+        back: [back(a, t), back(b, s)],
+        long: (edge.end().point() - edge.start().point()).length(),
+    })
+}
+
+/// What the ends between two end faces ask of a whole plan ([`between_flat_ends`]), read in one
+/// pass when the first of them asks.
+struct Picked {
+    /// By edge, the ask of the first chain that runs over it ([`crate::corner::ask_of`]).
+    asks: BTreeMap<EdgeId, usize>,
+    /// By edge, the corners where it alone is blended, in the plan's order.
+    ends: BTreeMap<EdgeId, Vec<usize>>,
+}
+
+impl Picked {
+    /// `chains`: each chain's ask and the edges it runs over; `corners`: each corner's blended
+    /// edges.
+    ///
+    /// perf: a unit and a look at the stop for every chain, every edge of one and every corner,
+    /// those that give nothing too
+    fn read<'a, E: IntoIterator<Item = EdgeId>>(
+        chains: impl IntoIterator<Item = (usize, E)>,
+        corners: impl IntoIterator<Item = &'a [EdgeId]>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, InsertError> {
+        let mut step = || -> Result<(), InsertError> {
+            stop.check().map_err(|_| Halt::Stopped)?;
+            Ok(budget.charge(1)?)
+        };
+        let (mut asks, mut ends) = (BTreeMap::new(), BTreeMap::<_, Vec<usize>>::new());
+        for (ask, edges) in chains {
+            step()?;
+            for e in edges {
+                step()?;
+                asks.entry(e).or_insert(ask);
+            }
+        }
+        for (i, blended) in corners.into_iter().enumerate() {
+            step()?;
+            if let [e] = blended {
+                ends.entry(*e).or_default().push(i);
+            }
+        }
+        Ok(Self { asks, ends })
+    }
+
+    fn of(plan: &Plan, budget: &mut Budget, stop: &Stop) -> Result<Self, InsertError> {
+        let chains = plan.chains().iter().map(|c| {
+            let edges = c.chain().links().iter().flat_map(|l| l.pieces().iter());
+            (c.ask(), edges)
+        });
+        Self::read(
+            chains,
+            plan.corners().iter().map(Corner::blended),
+            budget,
+            stop,
+        )
+    }
 }
 
 /// How far from its edge the blend of `ask` lands on two planes whose ways in make the angle of
@@ -1967,7 +2041,8 @@ fn foot(ask: &crate::BlendAsk, between: f64) -> f64 {
 /// from 1 degree took 9.7 mm3 for 29.1, its net the 29.1). So does the round that an end face
 /// standing out beside one that leans in would cut back past its whole edge.
 ///
-/// perf: each support and end face read once as a plane, at such an end alone
+/// perf: each support and end face read once as a plane, at such an end alone; the plan read once
+/// for all of them, into `picked`, when the first asks
 ///
 /// # Errors
 ///
@@ -1977,27 +2052,31 @@ fn between_flat_ends(
     plan: &Plan,
     asks: &[crate::BlendAsk],
     corner: &Corner,
+    picked: &mut Option<Picked>,
     flats: &mut Flats,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let own = corner.blended();
-    let Some(ask) = own
-        .first()
-        .and_then(|&e| crate::corner::ask_of(plan, asks, e))
-        .filter(|ask| end_between(body, ask, corner).is_some())
-    else {
+    let Some(here) = end_between(body, corner) else {
         return Ok(false);
     };
-    for at in plan.corners().iter().filter(|c| c.blended() == own) {
+    let picked = match picked {
+        Some(p) => p,
+        None => picked.insert(Picked::of(plan, budget, cx.stop)?),
+    };
+    let Some(ask) = picked.asks.get(&here.edge).and_then(|&i| asks.get(i)) else {
+        return Ok(false);
+    };
+    let ends = picked.ends.get(&here.edge).into_iter().flatten();
+    for at in ends.filter_map(|&i| plan.corners().get(i)) {
         budget.charge(1)?;
-        let Some((pairs, ends)) = end_between(body, ask, at) else {
+        let Some(end) = end_between(body, at) else {
             continue;
         };
-        if !ends {
+        if !end.on_planes(ask) {
             return Ok(false);
         }
-        for [support, end] in pairs {
+        for [support, end] in end.pairs {
             budget.charge(2)?;
             let (Some(p), Some(q)) = (
                 flats.plane(body, support, 0, budget, cx)?,
@@ -2076,6 +2155,7 @@ pub(crate) fn corner_flats<R>(
     let tol = cx.doc.resolution().approx().mm();
     let mut from: Vec<(VertexId, bool)> = Vec::new();
     let mut flats = Flats::default();
+    let mut picked = None;
     let mut with: BTreeMap<FaceId, Plane> = BTreeMap::new();
     let mut edges = BTreeSet::new();
     let mut walls: BTreeMap<FaceId, Wall> = BTreeMap::new();
@@ -2087,7 +2167,17 @@ pub(crate) fn corner_flats<R>(
         // a crowded end is its caller's to leave to the planes (row `PF6955`)
         let left = flattens(route) || crate::free_cap::crowded_nets(body, corner);
         let replaces = replaces
-            || (!left && between_flat_ends(body, plan, asks, corner, &mut flats, budget, cx)?);
+            || (!left
+                && between_flat_ends(
+                    body,
+                    plan,
+                    asks,
+                    corner,
+                    &mut picked,
+                    &mut flats,
+                    budget,
+                    cx,
+                )?);
         if !replaces && !left {
             // row PF7233: a turn of two nets on one curved wall that is a cylinder
             if let Some(shared) = crate::turn::nets_on_a_wall(body, plan, corner)
@@ -3192,6 +3282,178 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(first_bowed, [true; 2], "both orders");
+    }
+
+    /// An edge of two chains is the first one's, a chain without an edge and a corner of no edge or
+    /// of two give nothing, and each of them is paid for: a grant one short is refused wherever it
+    /// runs out, and a stop is heeded. An edge of no chain is told from the index alone.
+    #[test]
+    fn the_first_chain_over_an_edge_is_its_owner() {
+        let e = EdgeId::from_raw;
+        let chains = || {
+            [
+                (4, vec![e(1), e(2)]),
+                (9, vec![]),
+                (7, vec![e(2), e(3)]),
+                (4, vec![e(8)]),
+            ]
+        };
+        let corners: [&[EdgeId]; 5] = [&[e(3)], &[], &[e(1), e(2)], &[e(1)], &[e(3)]];
+        let read = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            Picked::read(chains(), corners, &mut budget, stop).map(|p| (p, budget.used()))
+        };
+        let stop = Stop::new();
+        let whole = 4 + 5 + 5;
+        let (picked, used) = read(whole, &stop).unwrap();
+        assert_eq!(used, whole);
+        let owners = [1, 2, 3, 8, 90].map(|i| picked.asks.get(&e(i)).copied());
+        assert_eq!(owners, [Some(4), Some(4), Some(7), Some(4), None]);
+        assert_eq!(
+            picked.ends,
+            BTreeMap::from([(e(1), vec![3]), (e(3), vec![0, 4])])
+        );
+        for short in 0..whole {
+            let got = read(short, &stop).map(|(_, used)| used);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{short}: {got:?}"
+            );
+        }
+        stop.set();
+        let got = read(whole, &stop).map(|(_, used)| used);
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
+    }
+
+    /// A comb of `teeth` bars 10 wide and 8 high along x, whose tops and far walls lean in by 5
+    /// degrees past x = 0, or go straight on; and the long top edge of each tooth's far wall.
+    fn comb(teeth: u32, leaning: bool) -> (Brep, Vec<crate::BlendAsk>) {
+        use scx_testkit::bodies::made;
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let low = if leaning {
+            5.0 * 0.087_488_663_525_924
+        } else {
+            0.0
+        };
+        let extruded = |at: Vec<[f64; 2]>, z: Vec3, span: [f64; 2]| {
+            let next = at.iter().cycle().skip(1);
+            let p = |q: &[f64; 2]| Point2::new(q[0], q[1]);
+            let outline = at.iter().zip(next).map(|(a, b)| Segment::line(p(a), p(b)));
+            let region = Region::new(outline.collect(), vec![], doc.resolution()).unwrap();
+            let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), z, Vec3::X).unwrap();
+            made::extrude(
+                &region,
+                &frame,
+                made::Span::new(mm(span[0]), mm(span[1])),
+                &doc,
+            )
+            .unwrap()
+            .body
+        };
+        let wide = 20.0 * f64::from(teeth);
+        let mut plan = vec![[-30.0, 0.0]];
+        for y in (0..teeth).map(|i| 20.0 * f64::from(i)) {
+            plan.extend([[5.0, y], [5.0, y + 10.0 - low]]);
+            if leaning {
+                plan.push([0.0, y + 10.0]);
+            }
+            plan.extend([[-20.0, y + 10.0], [-20.0, y + 20.0]]);
+        }
+        plan.push([-30.0, wide]);
+        let mut side = vec![[-40.0, 0.0], [5.0, 0.0], [5.0, 8.0 - low]];
+        if leaning {
+            side.push([0.0, 8.0]);
+        }
+        side.push([-40.0, 8.0]);
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = scx_boolean::boolean(
+            &extruded(plan, Vec3::Z, [-5.0, 20.0]),
+            &extruded(side, Vec3::Y * -1.0, [-wide - 5.0, 5.0]),
+            scx_boolean::BooleanOp::Intersect,
+            &mut cx,
+        )
+        .unwrap()
+        .body;
+        let asks = (0..teeth)
+            .map(|i| {
+                let at = Point3::new(-10.0, 20.0 * f64::from(i) + 10.0, 8.0);
+                let on = |e: &Edge| {
+                    let [a, b] = [e.start().point(), e.end().point()];
+                    let (ab, aq) = (b - a, at - a);
+                    ab.cross(aq).length() < 1e-9 && ab.dot(aq) > 0.0 && (a - b).dot(at - b) > 0.0
+                };
+                crate::BlendAsk {
+                    edges: body.edges().filter(|e| on(e)).map(Edge::id).collect(),
+                    size: crate::Size::Radius(mm(1.0)),
+                    section: scx_surface::blend::Section::Circle,
+                }
+            })
+            .collect::<Vec<_>>();
+        assert!(asks.iter().all(|a| a.edges.len() == 1), "one edge a tooth");
+        (body, asks)
+    }
+
+    /// The plan is read once for all the ends between two end faces and not at all where there is
+    /// none, so the work of a comb's bars grows as they do. A grant that ends before the work does,
+    /// and a stop, end the call with their own refusals.
+    #[test]
+    fn the_plan_is_read_once_for_the_ends_between_two_end_faces() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let route = CornerRoute::Unsupported {
+            event: crate::CornerEvent::End(crate::EndKind::OnEndFace),
+            row: "BL14h",
+        };
+        let work = |teeth: u32, leaning: bool, limit: u64, cx: &Cx<'_>| {
+            let (body, asks) = comb(teeth, leaning);
+            let tol = doc.resolution().approx();
+            let plan =
+                crate::plan(&body, &asks, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let (mut flats, mut picked) = (Flats::default(), None);
+            let mut budget = Budget::new(limit);
+            let mut between = 0;
+            for c in plan.corners() {
+                between += u32::from(between_flat_ends(
+                    &body,
+                    &plan,
+                    &asks,
+                    c,
+                    &mut picked,
+                    &mut flats,
+                    &mut budget,
+                    cx,
+                )?);
+            }
+            let routes = vec![((), route.clone()); plan.corners().len()];
+            let mut whole = Budget::new(limit);
+            corner_flats(&body, &plan, &asks, &routes, &mut whole, cx)?;
+            Ok::<_, InsertError>((between, picked.is_some(), budget.used(), whole.used()))
+        };
+        let all = u64::MAX;
+        let (between, read, used, _) = work(3, false, all, &cx).unwrap();
+        assert_eq!((between, read, used), (0, false, 0), "straight ends");
+        let [a, b, c] = [4, 8, 16].map(|n| {
+            let (between, read, used, whole) = work(n, true, all, &cx).unwrap();
+            assert_eq!((between, read), (n, true), "{n} teeth");
+            [used, whole]
+        });
+        for i in 0..2 {
+            assert_eq!(c[i] - b[i], 2 * (b[i] - a[i]), "{a:?} {b:?} {c:?}");
+        }
+        let used = work(2, true, all, &cx).unwrap().2;
+        for short in 0..used {
+            let got = work(2, true, short, &cx);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))),
+                "{short}: {got:?}"
+            );
+        }
+        stop.set();
+        let got = work(2, true, all, &cx);
+        assert!(matches!(got, Err(InsertError::Stopped)), "{got:?}");
     }
 
     /// The net of `rows`, each of the points and weights of a clamped Bezier in `v`.
