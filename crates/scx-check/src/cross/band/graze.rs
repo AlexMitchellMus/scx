@@ -34,7 +34,9 @@
 //! 4. `S(q) = S(p(t)) + s alpha`, `alpha` in the enclosure of `S`'s partial along `d` over the hull.
 //!
 //! A common point of both faces in `B` is `S_a(p_a(t)) + s alpha = S_b(p_b(t')) + s' beta` with
-//! `s, s' >= 0`. The two images are within `G` of each other over `W`, measured there, and
+//! `s, s' >= 0`. The two faces' stretches need not be the same one; from here `W` is the two together,
+//! and neither face's image may meet a cut with a step in it. The two images are within `G` of each
+//! other over `W`, measured there, and
 //! [`sided`] bounds `s` and `s'`: the faces leave the edge to opposite sides, whatever the angle
 //! between them. The point is then within `s |alpha|` of the image, and the image within `e` of the
 //! edge's curve, so no deeper in the face than the two together. `e` is the image's distance from the
@@ -48,6 +50,8 @@
 //! crease changes sides, or its angle comes down to [`FLAT`] and up again. The ball's radius is the
 //! least at which the crease has opened enough for the intersector ([`reach_at`]), halved where that
 //! is not proved, [`HALVINGS`] times at the most. Both only choose what is tried.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, Face, UseGeom, UvSide};
 use scx_curve::{Curve, Curve2};
@@ -122,16 +126,17 @@ struct Joint<'a> {
     turns: [f64; 2],
 }
 
-/// The balls about the places inside the shared edge `edge` where the faces turn tangent, each
-/// proved (module doc); those that are not are left out. One unit a reading of the normals, a
-/// cell of a chart and a piece of a boundary or a gap read, paid before it is.
+/// The balls about the places inside the faces' shared `edges` where the faces turn tangent, each
+/// proved (module doc); those that are not are left out. One unit a use of the two faces' loops, a
+/// reading of the normals, a cell of a chart and a piece of a boundary or a gap, paid before it is
+/// read.
 ///
 /// # Errors
 ///
 /// [`Halt::Exhausted`] where the budget runs out and [`Halt::Cancelled`] where the caller stopped the
 /// check.
 pub(in crate::cross) fn balls(
-    edge: scx_brep::Edge<'_>,
+    edges: &[scx_brep::Edge<'_>],
     sides: [Side<'_>; 2],
     allowed: f64,
     budget: &mut Budget,
@@ -143,23 +148,21 @@ pub(in crate::cross) fn balls(
         ended: None,
     };
     let mut out = Vec::new();
-    let Some(joint) = joint(edge, sides) else {
-        return Ok(out);
-    };
-    for t in places(&joint, sides, pay).unwrap_or_default() {
-        let Some(mut r) = reach_at(&joint, sides, t, allowed) else {
-            continue;
-        };
-        for _ in 0..=HALVINGS {
-            let ball = ball(&joint, sides, t, r, allowed, pay);
-            if let Some(h) = pay.ended {
-                return Err(h);
+    for joint in joints(edges, sides, pay).unwrap_or_default() {
+        for t in places(&joint, sides, pay).unwrap_or_default() {
+            let mut r = reach_at(&joint, sides, t, allowed, pay);
+            for _ in 0..=HALVINGS {
+                let Some(tried) = r else { break };
+                let ball = ball(&joint, sides, t, tried, allowed, pay);
+                if ball.is_some() || pay.ended.is_some() {
+                    out.extend(ball);
+                    break;
+                }
+                r = Some(0.5 * tried);
             }
-            if let Some(ball) = ball {
-                out.push(ball);
-                break;
-            }
-            r *= 0.5;
+        }
+        if let Some(h) = pay.ended {
+            return Err(h);
         }
     }
     pay.ended.map_or(Ok(out), Err)
@@ -187,40 +190,63 @@ impl Pay<'_> {
     }
 }
 
-/// `edge` as both faces use it; `None` where a face uses it twice, or over other parameters.
-fn joint<'a>(edge: scx_brep::Edge<'a>, sides: [Side<'a>; 2]) -> Option<Joint<'a>> {
-    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return None;
-    };
-    let span = (interval.min(), interval.max());
-    let pcurve = |f: Face<'a>| {
-        let mut uses = f
-            .loops()
-            .flat_map(scx_brep::Loop::uses)
-            .filter(|u| u.edge().id() == edge.id());
-        let (one, None) = (uses.next()?, uses.next()) else {
+/// A face's one use of an edge: its pcurve, the parameters it runs over, and [`Joint::turns`].
+type Trim<'a> = (&'a Curve2, (f64, f64), f64);
+
+/// Each of `edges` as both faces use it, but those a face uses twice or over other parameters. Each
+/// face's loops are walked once, whatever the number of edges; nothing is walked for none.
+fn joints<'a>(
+    edges: &[scx_brep::Edge<'a>],
+    sides: [Side<'a>; 2],
+    pay: &mut Pay<'_>,
+) -> Option<Vec<Joint<'a>>> {
+    if edges.is_empty() {
+        return Some(Vec::new());
+    }
+    let [a, b] = sides;
+    let (mut a, mut b) = (trims(edges, a.face, pay)?, trims(edges, b.face, pay)?);
+    let joint = |edge: &scx_brep::Edge<'a>| {
+        let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
             return None;
         };
-        match one.geom() {
-            UseGeom::Pcurve {
-                curve,
-                interval: on,
-            } if (on.min(), on.max()) == span => {
-                let forward = one.sense() == Sense::Forward;
-                Some((curve, if forward { 1.0 } else { -1.0 }))
-            }
-            _ => None,
-        }
+        let span = (interval.min(), interval.max());
+        let ((pa, on_a, x), (pb, on_b, y)) = (a.remove(&edge.id())??, b.remove(&edge.id())??);
+        (on_a == span && on_b == span).then_some(Joint {
+            edge: edge.id(),
+            curve,
+            span,
+            pcurves: [pa, pb],
+            turns: [x, y],
+        })
     };
-    let [a, b] = sides.map(|s| pcurve(s.face));
-    let ((a, x), (b, y)) = (a?, b?);
-    Some(Joint {
-        edge: edge.id(),
-        curve,
-        span,
-        pcurves: [a, b],
-        turns: [x, y],
-    })
+    Some(edges.iter().filter_map(joint).collect())
+}
+
+/// The use of each of `edges` in `face`'s loops; `None` for one used twice or by a point.
+fn trims<'a>(
+    edges: &[scx_brep::Edge<'a>],
+    face: Face<'a>,
+    pay: &mut Pay<'_>,
+) -> Option<BTreeMap<EdgeId, Option<Trim<'a>>>> {
+    let asked: BTreeSet<EdgeId> = edges.iter().map(|e| e.id()).collect();
+    let mut found = BTreeMap::new();
+    for u in face.loops().flat_map(scx_brep::Loop::uses) {
+        pay.take(1)?;
+        let id = u.edge().id();
+        if !asked.contains(&id) {
+            continue;
+        }
+        let trim = match u.geom() {
+            UseGeom::Pcurve { curve, interval } => {
+                let forward = u.sense() == Sense::Forward;
+                let turn = if forward { 1.0 } else { -1.0 };
+                Some((curve, (interval.min(), interval.max()), turn))
+            }
+            UseGeom::Point(_) => None,
+        };
+        found.entry(id).and_modify(|x| *x = None).or_insert(trim);
+    }
+    Some(found)
 }
 
 /// The sine of the angle between the faces at `t`, signed about the edge.
@@ -256,19 +282,7 @@ fn places(j: &Joint<'_>, sides: [Side<'_>; 2], pay: &mut Pay<'_>) -> Option<Vec<
         let [Some(x), Some(y)] = *w else { continue };
         if x * y < 0.0 {
             pay.take(u64::from(READINGS))?;
-            let (mut lo, mut hi) = (at(i), at(i + 1));
-            // Down to neighbouring numbers.
-            while let m = lo.midpoint(hi)
-                && lo < m
-                && m < hi
-            {
-                match read(m) {
-                    Some(z) if z * x > 0.0 => lo = m,
-                    Some(_) => hi = m,
-                    None => break,
-                }
-            }
-            out.push(hi);
+            out.push(sign_change(read, x, (at(i), at(i + 1))));
         }
     }
     for (i, w) in (1u32..).zip(all.windows(3)) {
@@ -283,7 +297,7 @@ fn places(j: &Joint<'_>, sides: [Side<'_>; 2], pay: &mut Pay<'_>) -> Option<Vec<
         if !closes {
             continue;
         }
-        pay.take(2 * u64::from(READINGS))?;
+        pay.take(2 * u64::from(READINGS) + 1)?;
         // The least angle between the two neighbours, by thirds.
         let (mut lo, mut hi) = (at(i - 1), at(i + 1));
         for _ in 0..READINGS {
@@ -302,12 +316,40 @@ fn places(j: &Joint<'_>, sides: [Side<'_>; 2], pay: &mut Pay<'_>) -> Option<Vec<
     Some(out)
 }
 
+/// Where between `lo` and `hi` the reading `read` leaves the sign of `x`, which it has at `lo`: by
+/// [`READINGS`] readings at the most, so to a rounding of `hi - lo`, not of the place's own size.
+fn sign_change(
+    mut read: impl FnMut(f64) -> Option<f64>,
+    x: f64,
+    (mut lo, mut hi): (f64, f64),
+) -> f64 {
+    for _ in 0..READINGS {
+        let m = lo.midpoint(hi);
+        if !(lo < m && m < hi) {
+            break;
+        }
+        match read(m) {
+            Some(z) if z * x > 0.0 => lo = m,
+            Some(_) => hi = m,
+            None => break,
+        }
+    }
+    hi
+}
+
 /// The least radius about `t`, by doubling, at which the crease has opened by [`OPENED`] to either
 /// side; `None` where it does not inside the edge.
-fn reach_at(j: &Joint<'_>, sides: [Side<'_>; 2], t: f64, allowed: f64) -> Option<f64> {
+fn reach_at(
+    j: &Joint<'_>,
+    sides: [Side<'_>; 2],
+    t: f64,
+    allowed: f64,
+    pay: &mut Pay<'_>,
+) -> Option<f64> {
     let speed = middle(j.curve.enclose_jet_over(t, t).d[0]).length();
     let mut r = OPENED * allowed;
     loop {
+        pay.take(2)?;
         let dt = r / speed;
         let (lo, hi) = (t - dt, t + dt);
         if !(dt > 0.0 && lo > j.span.0 && hi < j.span.1) {
@@ -333,18 +375,42 @@ fn ball(
     let at = j.curve.point(t);
     let [pa, pb] = j.pcurves;
     let [a, b] = sides;
-    let (a, b) = (
+    let found = [
         near(j, a, (pa, j.turns[0]), (t, at, r), pay)?,
         near(j, b, (pb, j.turns[1]), (t, at, r), pay)?,
-    );
-    // One stretch for both.
+    ];
+    held(j, sides.map(|s| s.surface), &found, (at, r), allowed, pay)?.then(|| Ball {
+        at,
+        r,
+        feet: [pa.point(t), pb.point(t)],
+    })
+}
+
+/// Whether every common point of the two faces' parts `found` in the ball of radius `r` about `at`
+/// scores at most the allowance (module doc, the last step). `None` where an enclosure fails.
+fn held(
+    j: &Joint<'_>,
+    [sa, sb]: [&Surface; 2],
+    [a, b]: &[Near; 2],
+    (at, r): (Point3, f64),
+    allowed: f64,
+    pay: &mut Pay<'_>,
+) -> Option<bool> {
+    let [pa, pb] = j.pcurves;
+    // One stretch for both. Either image is followed over all of it, also where the other face alone
+    // reaches: a cut there with a step is one no partial tells of.
     let w = (a.over.0.min(b.over.0), a.over.1.max(b.over.1));
+    for (s, p) in [(sa, pa), (sb, pb)] {
+        let along = uv_box(p.enclose_over(w.0, w.1))?;
+        if !whole(s, along, pay) {
+            return Some(false);
+        }
+    }
     let far = [at.x, at.y, at.z]
         .iter()
         .fold(0.0f64, |m, c| m.max(c.abs()))
         + r;
     let rounding = 64.0 * f64::EPSILON * (1.0 + far);
-    let [sa, sb] = sides.map(|s| s.surface);
     let up = 1.0 + 16.0 * f64::EPSILON;
     let link = most(w, allowed, pay, |a, m, b| {
         apart([sa, sb], [pa, pb], (a, m, b))
@@ -371,13 +437,14 @@ fn ball(
             0.0
         }
     };
-    let held = depth(ka, na, ea).min(depth(kb, nb, eb)) <= allowed
+    let near = depth(ka, na, ea).min(depth(kb, nb, eb)) <= allowed
         || ties.iter().any(|x| x.parts((need(ea, na), need(eb, nb))));
-    held.then(|| Ball {
-        at,
-        r,
-        feet: [pa.point(t), pb.point(t)],
-    })
+    Some(near)
+}
+
+/// Whether `s` has no step at a cut in the box `uv`: a closed net may.
+fn whole(s: &Surface, uv: Extent2d, pay: &mut Pay<'_>) -> bool {
+    !may_step(s) || over_cuts(s, uv, || pay.take(1)) == Some(0.0)
 }
 
 /// One face about the place: the edge's stretch `W` its part of the ball hangs on, and the enclosure
@@ -420,6 +487,7 @@ fn near(
     let mut half = (gq.hi - gq.lo) / rate;
     // The ends of the stretch stand past the box's range by a share of it.
     let over = loop {
+        pay.take(1)?;
         let (lo, hi) = (t - half, t + half);
         if !(half > 0.0 && lo > j.span.0 && hi < j.span.1) {
             return None;
@@ -447,7 +515,7 @@ fn near(
     if !(gx.lo >= gq.lo && gx.hi <= gq.hi) {
         return None;
     }
-    let root = root_near(pcurve, d, gx, t, over)?;
+    let root = root_near(pcurve, d, gx, t, over, pay)?;
     let to = [
         Ivl::from(beyond.x) - Ivl::new(root.x_min(), root.x_max()),
         Ivl::from(beyond.y) - Ivl::new(root.y_min(), root.y_max()),
@@ -462,7 +530,7 @@ fn near(
         return None;
     }
     // (4) A closed net may step at its cut, where no partial tells of it.
-    if may_step(surface) && over_cuts(surface, hull, || pay.take(1)) != Some(0.0) {
+    if !whole(surface, hull, pay) {
         return None;
     }
     let into = tangent_over(surface, hull, Ivl::from(d.x), Ivl::from(d.y))?;
@@ -471,10 +539,18 @@ fn near(
 
 /// The pcurve's box over a stretch of `over` about `t` that holds the parameter at which its `g`
 /// is `gx`.
-fn root_near(pcurve: &Curve2, d: Vec2, gx: Ivl, t: f64, over: (f64, f64)) -> Option<Extent2d> {
+fn root_near(
+    pcurve: &Curve2,
+    d: Vec2,
+    gx: Ivl,
+    t: f64,
+    over: (f64, f64),
+    pay: &mut Pay<'_>,
+) -> Option<Extent2d> {
     let g = |t: f64| Some(g_of(uv_box(pcurve.enclose_over(t, t))?, d, 1.0));
     let mut half = 1e-6 * (over.1 - over.0);
     loop {
+        pay.take(1)?;
         let (lo, hi) = ((t - half).max(over.0), (t + half).min(over.1));
         let (x, y) = (g(lo)?, g(hi)?);
         if (x.hi < gx.lo && gx.hi < y.lo) || (y.hi < gx.lo && gx.hi < x.lo) {
@@ -642,4 +718,120 @@ fn off_curve(
     let speed = j.curve.enclose_jet_over(lo, hi).d[0];
     let turn = upper_norm(dir - speed.map(|x| x.div_ulp(Ivl::from(c))))?;
     Some((at, (across + k * turn) * up))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_curve::{Line, Line2};
+    use scx_num::frame::Frame;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_surface::Plane;
+
+    use super::*;
+
+    /// How far out the parts lie: a net is taken as closed over a gap measured against its size.
+    const FAR: f64 = 1e6;
+
+    /// A square tube on the plane `z = FAR`, closed along `u` with its cut at `x = 0`, in the middle of
+    /// the side from (-1, 0) to (1, 0); its first row stands `gap` beside its last.
+    fn tube(gap: f64) -> Surface {
+        let round = [
+            [0.0, gap],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [0.0, 0.0],
+        ];
+        let rows = round
+            .iter()
+            .flat_map(|&[x, y]| [[x, y, FAR], [x, y, FAR + 1.0]]);
+        let knots = |k: &[f64]| KnotVector::new(1, k.to_vec()).unwrap_or_else(|_| unreachable!());
+        let net = NurbsSurface::new(
+            knots(&[0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]),
+            knots(&[0.0, 0.0, 1.0, 1.0]),
+            Net::new(6, 2, rows.collect()).unwrap_or_else(|_| unreachable!()),
+            None,
+        )
+        .and_then(|n| n.with_period(ParamAxis::U))
+        .unwrap_or_else(|e| unreachable!("{e:?}"));
+        Surface::Nurbs(Arc::new(net))
+    }
+
+    /// Row PF12572, review: the tube goes up from the edge along the x axis and a plane goes down.
+    /// The tube's part of the ball hangs on a stretch short of its cut, the plane's on one past it,
+    /// and a common point may lie on that. A cut with a step in the added part leaves the ball
+    /// unproved, whichever face comes first; one with no step does not, nor a step that neither
+    /// stretch reaches.
+    #[test]
+    fn a_step_in_the_stretch_of_the_other_face_alone_leaves_the_ball_unproved() {
+        let line = Line::new(Point3::new(-0.5, 0.0, FAR), Vec3::X);
+        let edge = Curve::Line(line.unwrap_or_else(|_| unreachable!()));
+        let along = |u: f64| {
+            let line = Line2::new(Point2::new(u, 0.0), Vec2::new(1.0, 0.0));
+            Curve2::Line(line.unwrap_or_else(|_| unreachable!()))
+        };
+        // The cut at u = 5 is at t = 0.5.
+        let (on_tube, on_plane) = (along(4.5), along(-0.5));
+        let frame = Frame::new(Point3::new(0.0, 0.0, FAR), -Vec3::Y, Vec3::X);
+        let plane = Surface::Plane(Plane::new(frame.unwrap_or_else(|| unreachable!())));
+        let up = |z: f64| Vec3::new(0.0, 0.0, z).map(Ivl::from);
+        for (gap, reach, proved) in [
+            (4.95e-6, 0.7, false),
+            (0.0, 0.7, true),
+            (4.95e-6, 0.48, true),
+        ] {
+            let tube = tube(gap);
+            for swap in [false, true] {
+                let mut found = [
+                    Near {
+                        over: (0.3, 0.45),
+                        into: up(1.0),
+                    },
+                    Near {
+                        over: (0.35, reach),
+                        into: up(-1.0),
+                    },
+                ];
+                let (mut on, mut pcurves) = ([&tube, &plane], [&on_tube, &on_plane]);
+                if swap {
+                    found.reverse();
+                    on.reverse();
+                    pcurves.reverse();
+                }
+                let j = Joint {
+                    edge: EdgeId::from_raw(0),
+                    curve: &edge,
+                    span: (0.0, 1.0),
+                    pcurves,
+                    turns: [1.0, -1.0],
+                };
+                let pay = &mut Pay {
+                    budget: &mut Budget::unlimited(),
+                    stop: &Stop::new(),
+                    ended: None,
+                };
+                let at = edge.point(0.4);
+                let got = held(&j, on, &found, (at, 0.05), 1e-5, pay);
+                assert_eq!(got, Some(proved), "{gap:e} {reach} {swap}");
+            }
+        }
+    }
+
+    /// A place next to zero is found in a bounded number of readings.
+    #[test]
+    fn a_sign_change_beside_zero_takes_no_more_readings_than_paid() {
+        let place = 1e-60;
+        let mut asked = 0;
+        let read = |t: f64| {
+            asked += 1;
+            Some(t - place)
+        };
+        let t = sign_change(read, -1.0, (0.0, 1.0 / 64.0));
+        assert!(asked <= READINGS, "{asked}");
+        assert!((t - place).abs() < 1e-16, "{t:e}");
+    }
 }

@@ -4248,47 +4248,42 @@ fn pair<'n, 'b: 'n>(
         }
         // The places inside a shared edge its bands do not decide where the faces turn tangent
         // (module `band::graze`, row PF12572): a ball proved there is taken out as a corner's is.
-        // perf: PF12572: 64 readings of the two normals along each such edge, and a proof a place
-        // found, in place of the intersector's stall there.
+        // perf: PF12572: one walk of each face's loops where there is such an edge, 64 readings of
+        // the two normals along each, and a proof a place found, in place of the intersector's stall there.
         if !refused_at_once && pads == [0.0; 2] {
             let [on_a, on_b] = charted;
             let [per_a, per_b] = periods;
             let one = (a, ea, on_a, ia_box, per_a);
             let two = (b, eb, on_b, ib_box, per_b);
-            for e in shared.iter().filter(|&&e| !banded(e)) {
-                let Some(edge) = body.edge(*e) else { continue };
-                let read = band::graze::balls(
-                    edge,
-                    [one, two].map(|(face, uv, surface, _, _)| band::graze::Side {
-                        face,
-                        surface,
-                        uv,
-                    }),
-                    allowed,
-                    budget,
-                    stop,
-                );
-                let read = match read {
-                    Ok(read) => read,
-                    Err(h) => return halt(h, open, out),
-                };
-                for ball in read {
-                    balls.push((ball.at, ball.r));
-                    grazes.push(Local::Ball {
-                        at: ball.at,
-                        r: ball.r,
-                        inner: allowed,
-                    });
-                    let [p, q] = ball.feet;
-                    let holes = [(one, p), (two, q)].map(|((f, uv, on, asked, turns), foot)| {
-                        let hole =
-                            corner::hole_at(f, on, uv, foot, ball.at, ball.r, &[], kept_speeds);
-                        let mut hs = Vec::from_iter(hole);
-                        hs.extend(band::laps(&hs, uv, asked, turns));
-                        hs
-                    });
-                    cuts.push(CornerCut::Holes(holes));
-                }
+            let open_edges: Vec<_> = (shared.iter().filter(|&&e| !banded(e)))
+                .filter_map(|&e| body.edge(e))
+                .collect();
+            let read = band::graze::balls(
+                &open_edges,
+                [one, two].map(|(face, uv, surface, _, _)| band::graze::Side { face, surface, uv }),
+                allowed,
+                budget,
+                stop,
+            );
+            let read = match read {
+                Ok(read) => read,
+                Err(h) => return halt(h, open, out),
+            };
+            for ball in read {
+                balls.push((ball.at, ball.r));
+                grazes.push(Local::Ball {
+                    at: ball.at,
+                    r: ball.r,
+                    inner: allowed,
+                });
+                let [p, q] = ball.feet;
+                let holes = [(one, p), (two, q)].map(|((f, uv, on, asked, turns), foot)| {
+                    let hole = corner::hole_at(f, on, uv, foot, ball.at, ball.r, &[], kept_speeds);
+                    let mut hs = Vec::from_iter(hole);
+                    hs.extend(band::laps(&hs, uv, asked, turns));
+                    hs
+                });
+                cuts.push(CornerCut::Holes(holes));
             }
         }
         for (j, &bx) in [ia_box, ib_box].iter().enumerate() {
