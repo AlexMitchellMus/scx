@@ -290,13 +290,6 @@ pub(super) struct Across {
 }
 
 impl Across {
-    /// What the first writing of it takes besides a draft's copy: its pieces and cuts, and at each
-    /// cut the edge and the seam split, each in one pass over the face's `uses`.
-    pub(super) fn writing(&self, uses: usize) -> usize {
-        let cuts: usize = self.pieces.iter().map(|p| p.cuts.len()).sum();
-        self.pieces.len() + cuts + uses.saturating_mul(1 + 2 * cuts)
-    }
-
     /// These cuts without the `j`th stretch of the `i`th piece, which goes as those in the holes do,
     /// and without the crossings at its ends: past each the piece is out of the face already, so the
     /// edge there is not split. At a touch the seam ends on the loop from its other side, as at a
@@ -694,7 +687,7 @@ impl Reading<'_> {
     /// Asks the stop, and pays `n` units where the walks are paid for.
     fn walk(&self, n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), SeamError> {
         #[cfg(test)]
-        tests::tick(stop);
+        tick(stop);
         stop.check().map_err(|_| self.unread(true))?;
         if self.pays {
             budget.charge(n as u64).map_err(|_| self.unread(false))?;
@@ -1228,34 +1221,35 @@ fn span(draft: &Draft, u: &EdgeUse) -> Option<[VertexId; 2]> {
 /// [`SeamError::Split`] where a table is full (the splits are decided inside their edges),
 /// [`SeamError::Undecided`] where the loops do not join into one (the cut would part the
 /// face), [`SeamError::SeamShape`] where the records do not run as decided, and the first error of
-/// `pay`, asked before each stretch is left out for what that and the next writing take: the
-/// draft's edges, copied with it, the face's uses and the cuts.
+/// `pay`. That is asked before each step for what it takes, and whether a stretch was left out already:
+/// before each split and each walk of [`write_as`], and before each stretch is left out, for the draft's
+/// edges, copied with it, the face's uses and the cuts.
 pub(super) fn write(
     draft: &mut Draft,
     face: FaceId,
     a: &Across,
-    pay: &mut dyn FnMut(usize) -> Result<(), SeamError>,
+    pay: &mut dyn FnMut(usize, bool) -> Result<(), SeamError>,
 ) -> Result<Vec<VertexId>, SeamError> {
     let mut a = a.clone();
     let stretches: usize = a.pieces.iter().map(|p| p.cuts.len() + 1).sum();
     // perf: the draft is copied once, and once more for each stretch left out, paid for before.
-    for _ in 0..=stretches {
+    for tried in 0..=stretches {
         let mut next = draft.clone();
-        let between = write_as(&mut next, face, &a)?;
+        let between = write_as(&mut next, face, &a, &mut |n| pay(n, tried > 0))?;
         if between.is_empty() {
             *draft = next;
             return Ok(a.left);
         }
         let loops = draft.face(face).map(|f| f.record().loops.as_slice());
         let loops = loops.unwrap_or_default();
-        pay(loops.len())?;
+        pay(loops.len(), true)?;
         let uses: usize = loops.iter().map(|l| l.uses.len()).sum();
-        pay(draft.edge_slots() + a.writing(uses))?;
+        pay(draft.edge_slots() + uses + stretches, true)?;
         let at = AtVertices::of(draft, face, &a);
         let mut less = None;
         for (i, j) in between {
             // each try copies the cuts
-            pay(stretches)?;
+            pay(stretches, true)?;
             less = a.without(&at, i, j);
             if less.is_some() {
                 break;
@@ -1280,8 +1274,19 @@ pub(super) fn write(
 
 /// [`write`] for these cuts as they are. The stretches, each by its piece and its place along it,
 /// that lie between two loops where the loops do not join into one; the draft is then not to be used.
-fn write_as(draft: &mut Draft, face: FaceId, a: &Across) -> Result<Vec<(usize, usize)>, SeamError> {
-    let split = |cause| SeamError::Split { face, cause };
+/// `pay` is asked before each split and each walk over the face's uses, and ends it with its error.
+// perf: a split goes over all the uses the face has by then, and adds to them: the work grows with the
+// square of the cuts, and is paid for as such.
+fn write_as(
+    draft: &mut Draft,
+    face: FaceId,
+    a: &Across,
+    pay: &mut dyn FnMut(usize) -> Result<(), SeamError>,
+) -> Result<Vec<(usize, usize)>, SeamError> {
+    let loops = draft.face(face).map(|f| f.record().loops.as_slice());
+    let mut uses: usize = (loops.unwrap_or_default().iter().map(|l| l.uses.len())).sum();
+    let cuts: usize = a.pieces.iter().map(|p| p.cuts.len()).sum();
+    pay(a.pieces.len() + cuts)?;
     // The crossed edges, each from its last cut back, so the edge keeps its first piece.
     let mut on_edges: Vec<(EdgeId, f64)> = a
         .pieces
@@ -1296,7 +1301,7 @@ fn write_as(draft: &mut Draft, face: FaceId, a: &Across) -> Result<Vec<(usize, u
     on_edges.sort_by(|p, q| along(*p, *q));
     let mut at: Vec<((EdgeId, f64), VertexId)> = Vec::with_capacity(on_edges.len());
     for (e, t) in on_edges {
-        let (v, _) = draft.split_edge(e, t).map_err(split)?;
+        let (v, _) = split(draft, face, (e, t), &mut uses, pay)?;
         at.push(((e, t), v));
     }
     let vertex_of = |by: By| match by {
@@ -1355,7 +1360,7 @@ fn write_as(draft: &mut Draft, face: FaceId, a: &Across) -> Result<Vec<(usize, u
             let after = if c.end == Some(0) {
                 p.seam
             } else {
-                let (v, e) = draft.split_edge(p.seam, c.s).map_err(split)?;
+                let (v, e) = split(draft, face, (p.seam, c.s), &mut uses, pay)?;
                 gone.push(v);
                 e
             };
@@ -1368,6 +1373,7 @@ fn write_as(draft: &mut Draft, face: FaceId, a: &Across) -> Result<Vec<(usize, u
             end_on(draft, p.seam, [None, to], kept, &mut dropped);
         }
     }
+    pay(uses)?;
     let loops = match joined(draft, face, a, &joints, &dropped)? {
         Joined::One(loops) => loops,
         Joined::Parted(between) => {
@@ -1391,6 +1397,25 @@ fn write_as(draft: &mut Draft, face: FaceId, a: &Across) -> Result<Vec<(usize, u
         draft.remove_vertex(v);
     }
     Ok(Vec::new())
+}
+
+/// [`Draft::split_edge`] of an edge of `face`, which has `uses`: paid for before by a look at each of
+/// them and a copy of each. Then it has as many more as it uses the edge.
+fn split(
+    draft: &mut Draft,
+    face: FaceId,
+    (edge, t): (EdgeId, f64),
+    uses: &mut usize,
+    pay: &mut dyn FnMut(usize) -> Result<(), SeamError>,
+) -> Result<(VertexId, EdgeId), SeamError> {
+    pay(uses.saturating_mul(2))?;
+    let more = draft.edge(edge).map_or(0, |e| {
+        let on = e.fins().filter(|f| f.face == face);
+        on.count()
+    });
+    let made = (draft.split_edge(edge, t)).map_err(|cause| SeamError::Split { face, cause })?;
+    *uses += more;
+    Ok(made)
 }
 
 /// The stretch `e` ended on the vertices `to` where it is `kept`, else noted `dropped`.
@@ -1576,6 +1601,9 @@ fn joined(
 }
 
 #[cfg(test)]
+pub(super) use tests::tick;
+
+#[cfg(test)]
 mod tests {
     use super::super::read::seam_edges;
     use super::*;
@@ -1656,7 +1684,7 @@ mod tests {
     static LOOKS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
     /// Sets `stop` once as many looks as [`LOOKS`] says were taken.
-    pub(super) fn tick(stop: &Stop) {
+    pub(in crate::seam) fn tick(stop: &Stop) {
         let key = std::ptr::from_ref(stop) as usize;
         let mut runs = LOOKS.lock().unwrap();
         if let Some(run) = runs.iter_mut().find(|r| r.0 == key) {
@@ -1678,6 +1706,8 @@ mod tests {
         sampled: Option<f64>,
         /// The curve goes by these instead of by the pcurve's poles.
         curve: Option<Vec<[f64; 2]>>,
+        /// How many chords the curve has from each pole to the next; `None` for 512.
+        chords: Option<u32>,
     }
 
     fn sampled(gap: f64) -> Side {
@@ -1802,8 +1832,9 @@ mod tests {
             let fine = |p: &[[f64; 2]]| -> (Vec<[f64; 3]>, Vec<[f64; 2]>) {
                 let mut uv = vec![p[0]];
                 for w in p.windows(2) {
-                    for k in 1..=512 {
-                        let s = f64::from(k) / 512.0;
+                    let chords = side.chords.unwrap_or(512);
+                    for k in 1..=chords {
+                        let s = f64::from(k) / f64::from(chords);
                         uv.push([0, 1].map(|x| w[0][x] + s * (w[1][x] - w[0][x])));
                     }
                 }
@@ -1886,6 +1917,7 @@ mod tests {
                 by: vec![[-0.02, 1.0]],
                 sampled: Some(0.1),
                 curve: Some(vec![[0.05, 1.0]]),
+                chords: None,
             };
             let loose = window(&corners, &[left, right, up, over, down], None, back);
             assert!(
@@ -1948,6 +1980,7 @@ mod tests {
         let corners = [[-0.02, 1.0], [0.02, 1.0], [0.02, 2.0], [-0.02, 2.0]];
         let none = Side::default();
         let upper = |bump: f64| Side {
+            chords: None,
             by: vec![[0.01, 2.0 + bump], [0.0, 2.0], [-0.01, 2.0 - bump]],
             sampled: Some(2e-6),
             curve: Some(vec![[0.01, 2.0], [0.0, 2.0], [-0.01, 2.0]]),
@@ -1981,6 +2014,7 @@ mod tests {
                 by: Vec::new(),
                 sampled: None,
                 curve: None,
+                chords: None,
             }
         }; 4];
         let res = Document::default().resolution();
@@ -2033,6 +2067,141 @@ mod tests {
                     "{part}"
                 );
             }
+        }
+    }
+
+    /// A window whose one side goes `n` times to and fro across the seam on its way up, and the plan of
+    /// its cuts, `n` and one each for the sides below and above.
+    fn zigzag(n: usize) -> (Draft, FaceId, Across) {
+        const OFF: f64 = 5e-4;
+        let corners = [[-3.0 * OFF, 1.0], [OFF, 1.0], [OFF, 7.0], [-3.0 * OFF, 7.0]];
+        // chords of at most 1e-3 rad
+        let plain = Side {
+            chords: Some(2),
+            ..Side::default()
+        };
+        let up = |i: usize| {
+            let off = if i.is_multiple_of(2) { OFF } else { -OFF };
+            [off, 1.0 + 6.0 * i as f64 / n as f64]
+        };
+        let side = Side {
+            by: (1..n).map(up).collect(),
+            ..plain.clone()
+        };
+        let sides = [plain.clone(), side, plain.clone(), plain];
+        let (d, face) = walled(&corners, &sides, None, false);
+        let res = Document::default().resolution();
+        let seams = seam_edges(&d, face, res.zone().mm()).unwrap();
+        let of = (&mut Budget::unlimited(), &Stop::new(), true);
+        let a = plan(&d, (face, None), &seams, &[], res, of).unwrap().0;
+        (d, face, a.unwrap())
+    }
+
+    fn uses(d: &Draft, face: FaceId) -> usize {
+        let loops = &d.face(face).unwrap().record().loops;
+        loops.iter().map(|l| l.uses.len()).sum()
+    }
+
+    /// Every split goes over the uses the face has by then: with `c` cuts of an edge and `c` of the seam
+    /// they are paid for one by one, each before it is made, as many as it goes over and copies. A payment
+    /// refused is the last one asked.
+    #[test]
+    fn each_split_is_paid_for_by_the_uses_there_are_by_then() {
+        let mut work = Vec::new();
+        for n in [64, 128, 256] {
+            let (d, face, a) = zigzag(n);
+            let (u, c) = (uses(&d, face), n + 2);
+            assert_eq!(u, 8);
+            let run = |until: usize| {
+                let (mut d, mut paid) = (d.clone(), Vec::new());
+                let got = write_as(&mut d, face, &a, &mut |k| {
+                    if paid.len() == until {
+                        return Err(SeamError::Unread {
+                            face,
+                            stopped: true,
+                        });
+                    }
+                    paid.push(k);
+                    Ok(())
+                });
+                (got.map(|_| uses(&d, face)), paid)
+            };
+            let (whole, paid) = run(usize::MAX);
+            // the edge's splits add a use each, the seam's two
+            assert_eq!(whole, Ok(u + 3 * c));
+            let edge = (0..c).map(|i| u + i);
+            let seam = (0..c).map(|i| u + c + 2 * i);
+            let over: Vec<usize> = edge.chain(seam).collect();
+            let visited: usize = over.iter().sum();
+            assert_eq!(visited, 2 * u * c + (5 * c * c - 3 * c) / 2);
+            let splits: Vec<usize> = over.iter().map(|k| 2 * k).collect();
+            assert_eq!(paid[1..=2 * c], splits);
+            assert_eq!(paid.len(), 2 * c + 2);
+            work.push(paid.iter().sum::<usize>());
+            for until in (0..paid.len()).step_by(17) {
+                let (stopped, asked) = run(until);
+                assert!(matches!(stopped, Err(SeamError::Unread { .. })), "{until}");
+                assert_eq!(asked, paid[..until]);
+            }
+        }
+        // twice the cuts take about four times the work, and it says so
+        for w in work.windows(2) {
+            assert!(w[1] > 3 * w[0] && w[1] < 5 * w[0], "{work:?}");
+        }
+    }
+
+    /// The same through the paid entry: a grant that covers the plan and a part of the writing ends in
+    /// the writing, less than one split past the grant, and a stop is heard there; the draft stays as it
+    /// was.
+    #[test]
+    fn a_short_grant_and_a_stop_end_inside_the_writing() {
+        let doc = Document::default();
+        let (d, face, a) = zigzag(128);
+        let cut = |grant: u64, looks: Option<usize>| {
+            let (mut next, mut budget, stop) = (d.clone(), Budget::new(grant), Stop::new());
+            let key = std::ptr::from_ref(&stop) as usize;
+            LOOKS.lock().unwrap().extend(looks.map(|n| (key, n)));
+            let got =
+                super::super::cut_across_holes_paid(&mut next, face, &doc, &mut budget, &stop);
+            LOOKS.lock().unwrap().retain(|r| r.0 != key);
+            assert_eq!(next.edge_slots(), d.edge_slots());
+            assert_eq!(uses(&next, face), 8);
+            (got, budget.used())
+        };
+        let mut writing = 0;
+        let whole = write_as(&mut d.clone(), face, &a, &mut |k| {
+            writing += k as u64;
+            Ok(())
+        });
+        assert!(!whole.unwrap().is_empty(), "stretches between two loops");
+        // the units paid at each look; the writing starts where a payment for its pieces and cuts is
+        // followed by those of splits over 8, 9 and 10 uses
+        let mut paid: Vec<u64> = (0..5).map(|looks| cut(u64::MAX, Some(looks)).1).collect();
+        while !paid.ends_with(&[0, 131, 147, 165, 185].map(|k| k + paid[paid.len() - 5])) {
+            assert!(paid.len() < 5000, "{paid:?}");
+            paid.push(cut(u64::MAX, Some(paid.len())).1);
+        }
+        let before = paid.len() - 5;
+        let start = paid[before];
+        assert!(writing > 260 * 260, "{writing}");
+        for part in 1..8 {
+            let grant = start + writing * part / 8;
+            let (short, used) = cut(grant, None);
+            let ended = SeamError::Unread {
+                face,
+                stopped: false,
+            };
+            assert_eq!(short, Err(ended), "{part}");
+            assert!(used < grant + 2 * (8 + 3 * 130), "{used} of {grant}");
+        }
+        for looks in (before..before + 260).step_by(13) {
+            let (stopped, used) = cut(u64::MAX, Some(looks));
+            let ended = SeamError::Unread {
+                face,
+                stopped: true,
+            };
+            assert_eq!(stopped, Err(ended), "{looks}");
+            assert!(used <= start + writing, "{looks}: {used}");
         }
     }
 }

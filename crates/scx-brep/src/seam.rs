@@ -3273,7 +3273,7 @@ pub fn turn_back(
                         v.point = p;
                     }
                 }
-                let left = across::write(&mut next, t.face, &across, &mut |_| Ok(()))?;
+                let left = across::write(&mut next, t.face, &across, &mut |_, _| Ok(()))?;
                 for &f in core::iter::once(&t.face).chain(&t.neighbours) {
                     next.write_pcurves(f, doc)
                         .map_err(|cause| SeamError::Pcurves { face: f, cause })?;
@@ -3374,6 +3374,8 @@ pub fn cut_across_holes_paid(
 
 /// `n` units for the cut of `face`'s seam, the stop asked first.
 fn pay_cut(face: FaceId, n: u64, budget: &mut Budget, stop: &Stop) -> Result<(), SeamError> {
+    #[cfg(test)]
+    across::tick(stop);
     let unread = |stopped| SeamError::Unread { face, stopped };
     stop.check().map_err(|_| unread(true))?;
     budget.charge(n).map_err(|_| unread(false))
@@ -3411,13 +3413,11 @@ fn cut_holes(
     let Some(a) = a else {
         return Ok(uncut(owed));
     };
-    if pays {
-        let uses = f.record().loops.iter().map(|l| l.uses.len()).sum();
-        pay_cut(face, a.writing(uses) as u64, budget, stop)?;
-    }
     let mut next = draft.clone();
-    let left = across::write(&mut next, face, &a, &mut |n| {
-        pay_cut(face, n as u64, budget, stop)
+    let left = across::write(&mut next, face, &a, &mut |n, again| {
+        // the stop is asked either way
+        let n = if pays || again { n as u64 } else { 0 };
+        pay_cut(face, n, budget, stop)
     })?;
     // perf: a fit of each edge the cut face's surface has no exact pcurve of (a rail on a net)
     write_one_fitting(&mut next, face, doc, Proofs::Prove, Some((budget, stop)))
