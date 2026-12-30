@@ -179920,3 +179920,33 @@ A side wall of a block, smooth, with two inner knots each as often as the degree
 - **Now:** the vertex is the crossing nearer the corner (`net_mitre`). It lies on both rounds, and the other's rail ends the recorded gap from it. On the lofted foot tested, also mirrored and turned, the two orders give the same volume to the digits printed; for arbitrary sections that isn't guaranteed. No tolerance is changed, and nothing is tried twice.
 - sampled: none new. retries: none. slow-downs: none.
 - Tests: `lofted_foot_order.rs`, the volumes of the issue's table, both sizes, both orders at every corner, mirrored and turned.
+
+## PF12572 as built (2026-12-30, area-lab-tangent-end-2): two walls that turn tangent inside the edge they share
+
+- **The part:** a disc of radius 30 and height 8 with two circles of radius 20 swept off its top, one to each side, joined and hollowed 1.5 inward (`sc_two_sweeps_shell.rs`). The walls' offsets meet along a crease that runs on past the circle's plane, and where it passes it, at `(0, ±18.5, 8)`, the walls lie in one tangent plane. This is a place inside each shared edge, not an end of it: the row's title says "end" from the source part, where the edge ends there.
+- **Was:** the untrimmed offsets also cross along `z = 8` through that place, off both faces. The intersector stalled there, so the offset's gate and the full check left the pair open (`SsiRefused`), and the shell owed `EditPairs`. With more accurate walls it got past, but knew its curve there to 1e-4 only, and the shell was refused `FacesUndecided`, `AtAllowance`. No corner ball stands there, as there is no vertex. The band along the whole edge isn't proved either: ten millimetres up the edge the two trims are 1.07e-5 to either side of it.
+- **Now** (`cross/band/graze.rs`): a ball about the place is proved from the band read over the ball alone, with the gaps measured there. Every point of either face in the ball lies on the face's own side of the edge, so a common point is no deeper than the gaps allow; the argument is in the module's doc. The ball's part of each face is taken out of the asks, as a corner's is, and the search reads the ball as it reads a corner's. No tolerance is wider, and nothing near an edge is passed over: a second meeting inside the ball leaves it unproved, and one outside is found by the asks as before.
+- **The gap to the edge is read across it.** A trim that runs a few millionths ahead of its edge is on the edge all the same.
+- **A closed net's cut:** the two faces' parts of the ball may hang on stretches of the edge that are not the same. Both images are followed over the two together, and a cut with a step anywhere on it leaves the ball unproved, as no partial tells of a step.
+- **Where it is looked for:** readings of the two normals along each shared edge whose bands aren't proved: where the crease changes sides, or closes to 0.01 and opens again. A place that is missed is left to the asks as before.
+
+The same part with other sizes: `d` the circles' distance from the axis (a circle per side where two are given), `r` their radius, `w` the wall, inward below 0. Shell and full check under Prove; volumes are the same before and after, to the digit.
+
+| d | r | w | volume | before | now |
+|---|---|---|---|---|---|
+| 40 | 20 | -0.5 | 7056.2102 | owed, pair open | proved |
+| 40 | 20 | -1.5 | 20388.1091 | owed, pair open | proved |
+| 40 | 20 | -3 | 38466.0670 | owed, pair open | proved |
+| 60 | 20 | -1.5 | 24119.4433 | owed, pair open | proved |
+| 30 | 12 | -1.5 | 13593.7357 | owed, pair open | proved |
+| 40 and 25 | 20 | -1.5 | 19047.9973 | owed, pair open | proved |
+| 40 | 26 | -1.5 | 24585.1420 | owed, pair open | proved; the part's own walls still open (`Ceiling`), as before |
+| 40 | 20 | 0.5, 1.5 | 7319.2841, 22755.9654 | proved | proved |
+| 60 | 20 | 1.5 | 26994.6597 | proved | proved |
+| 40 | 20 | 3 | - | refused (a crease's join) | the same |
+| 20 | 20 | -1.5, 1.5 | - | refused (faces change) | the same |
+
+Under Sample all ten build with nothing open. With the more accurate walls that #2630 needs, the seven inward shells were refused `AtAllowance` and are built, in both modes.
+
+- sampled: none; every bound is an enclosure. retries: none new: the ball's radius is halved up to four times, each time a proof of its own from the same readings. slow-downs: where a shared edge's bands aren't proved, one walk of the two faces' loops, a unit a use, and for each such edge 64 readings of the normals; for a place found, about a thousand units (15 ms).
+- Tests: `faces_cross_graze.rs` (clear; a second meeting far from the edge, and one 2e-3 mm beside the tangent place; a budget that runs out), `graze.rs` (a cut with a step in the other face's stretch alone, and one without), `sc_two_sweeps_shell.rs` in both modes.
