@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Vertex, VertexId};
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -21,9 +21,10 @@ use scx_surface::blend::Section;
 use super::InsertError;
 use crate::carry_on::{Cut, Kind, RunOut, one, one_apart, wedge_on_planes};
 use crate::error::{PlanError, TraceError};
-use crate::flat::Flats;
-use crate::on_edge::face_edges;
-use crate::outline::line_edge;
+use crate::flat::{Flats, Halt};
+use crate::on_edge::edges_paid;
+use crate::opening::pay;
+use crate::outline::line_edge_paid;
 use crate::plan::{Bend, Character};
 use crate::straight_on::{OUT, far_rim, rest_on};
 use crate::{BlendAsk, Size};
@@ -109,11 +110,8 @@ fn told(
         (Size::Chamfer(_), Section::Chord) => Kind::Chamfer,
         _ => return Ok(true),
     };
-    let across = |x: EdgeId, f: FaceId| {
-        let mut on = body.edge(x)?.fins().map(|fin| fin.face);
-        on.find(|g| *g != f)
-    };
-    let (Some(wall), Some(other)) = (across(foot, face), across(edge, face)) else {
+    let mut across = |x: EdgeId| face_on(body, x, |g| g != face, budget, cx.stop);
+    let (Some(wall), Some(other)) = (across(foot)?, across(edge)?) else {
         return Ok(false);
     };
     let mut with = Vec::new();
@@ -229,6 +227,34 @@ fn not_read(cause: InsertError) -> Result<(), InsertError> {
     }
 }
 
+/// The first face on the edge `x` that `is` says is meant, each use of the edge paid for before it is read.
+fn face_on(
+    body: &Brep,
+    x: EdgeId,
+    is: impl Fn(FaceId) -> bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FaceId>, Halt> {
+    for fin in body.edge(x).iter().flat_map(|e| e.fins()) {
+        pay(budget, stop)?;
+        if is(fin.face) {
+            return Ok(Some(fin.face));
+        }
+    }
+    Ok(None)
+}
+
+/// The ends of the edge `x` where it is a straight one, a spline's poles paid for as they are read.
+fn straight(
+    body: &Brep,
+    x: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point3; 2]>, Halt> {
+    let line = line_edge_paid(body, x, || pay(budget, stop))?;
+    Ok(line.map(|(_, ends)| ends))
+}
+
 /// What the face across an edge of the wall is to a run-on that takes some of the edge.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Across {
@@ -250,12 +276,12 @@ impl Walk<'_> {
         cx: &Cx<'_>,
     ) -> Result<bool, InsertError> {
         let past = self.past;
-        let (Some(plane), true) = (
-            flats.plane(self.body, self.wall, 0, budget, cx)?,
-            line_edge(self.body, foot).is_some(),
-        ) else {
+        let Some(plane) = flats.plane(self.body, self.wall, 0, budget, cx)? else {
             return Ok(false);
         };
+        if straight(self.body, foot, budget, cx.stop)?.is_none() {
+            return Ok(false);
+        }
         let (from, to) = (self.end, far_end.point());
         let (a, b) = (past.inside(from), past.inside(to));
         if a <= past.tol {
@@ -299,18 +325,12 @@ impl Walk<'_> {
         let (mut wall, mut last, mut seen) = (self.wall, foot, BTreeSet::new());
         while seen.insert(wall) {
             let mut first: Option<(f64, Point3, EdgeId, VertexId)> = None;
-            let uses = self
-                .body
-                .face(wall)
-                .map_or(0, |f| f.loops().map(|l| l.uses().len()).sum());
-            crate::on_edge::walk(uses as u64, budget, cx.stop)?;
-            for x in face_edges(self.body, wall) {
-                crate::opening::pay(budget, cx.stop)?;
+            for x in edges_paid(self.body, wall, budget, cx.stop)? {
                 if x == last {
                     continue;
                 }
-                let (Some((_, ends)), Some(e)) = (line_edge(self.body, x), self.body.edge(x))
-                else {
+                let ends = straight(self.body, x, budget, cx.stop)?;
+                let (Some(ends), Some(e)) = (ends, self.body.edge(x)) else {
                     return Ok(false);
                 };
                 let [a, b] = ends.map(|p| past.inside(p));
@@ -327,7 +347,7 @@ impl Walk<'_> {
             let Some((_, p, x, within)) = first else {
                 return Ok(false);
             };
-            let next = self.next(x, wall);
+            let next = self.next(x, wall, budget, cx.stop)?;
             if let Some(g) = next
                 && self.bend(x, budget, cx)? == Some(Character::Smooth)
             {
@@ -360,9 +380,15 @@ impl Walk<'_> {
     }
 
     /// The face across `x` from `wall`, but one of the pick's own.
-    fn next(&self, x: EdgeId, wall: FaceId) -> Option<FaceId> {
-        let mut on = self.body.edge(x)?.fins().map(|fin| fin.face);
-        on.find(|f| *f != wall && !self.own.contains(f))
+    fn next(
+        &self,
+        x: EdgeId,
+        wall: FaceId,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<FaceId>, Halt> {
+        let is = |f| f != wall && !self.own.contains(&f);
+        face_on(self.body, x, is, budget, stop)
     }
 
     /// Whether the piece is shut in, told from the corner `at` of the face `wall` in the cut on, away from its edge `last`: over
@@ -381,8 +407,10 @@ impl Walk<'_> {
             };
             let mut next = None;
             for x in corner.edges() {
-                crate::opening::pay(budget, cx.stop)?;
-                if x.id() != last && x.fins().any(|fin| fin.face == wall) {
+                pay(budget, cx.stop)?;
+                if x.id() != last
+                    && face_on(self.body, x.id(), |f| f == wall, budget, cx.stop)?.is_some()
+                {
                     if next.is_some() {
                         return Ok(false);
                     }
@@ -395,7 +423,7 @@ impl Walk<'_> {
             if !seen.insert((e.id(), wall)) {
                 return Ok(false);
             }
-            if let Some(g) = self.next(e.id(), wall)
+            if let Some(g) = self.next(e.id(), wall, budget, cx.stop)?
                 && self.bend(e.id(), budget, cx)? == Some(Character::Smooth)
             {
                 (wall, last) = (g, e.id());
@@ -462,11 +490,11 @@ impl Walk<'_> {
             return Ok(false);
         }
         for e in corner.edges() {
-            crate::opening::pay(budget, cx.stop)?;
-            if e.id() == x || !e.fins().any(|fin| fin.face == f) {
+            pay(budget, cx.stop)?;
+            if e.id() == x || face_on(self.body, e.id(), |g| g == f, budget, cx.stop)?.is_none() {
                 continue;
             }
-            if line_edge(self.body, e.id()).is_none() {
+            if straight(self.body, e.id(), budget, cx.stop)?.is_none() {
                 continue;
             }
             let far = if e.start().id() == corner.id() {
@@ -502,21 +530,21 @@ impl Walk<'_> {
         let Some(e) = self.body.edge(x) else {
             return Ok(Across::Open);
         };
-        let faces: Vec<FaceId> = e.fins().map(|f| f.face).collect();
-        if faces.iter().any(|f| self.own.contains(f)) {
+        if face_on(self.body, x, |f| self.own.contains(&f), budget, cx.stop)?.is_some() {
             return Ok(Across::Out);
         }
         let EdgeShape::Curve { interval, .. } = e.shape() else {
             return Ok(Across::Open);
         };
-        if e.uses().len() != 2 {
+        if e.fins().len() != 2 {
             return Ok(Across::Open);
         }
-        let curved = line_edge(self.body, x).is_none();
+        let curved = straight(self.body, x, budget, cx.stop)?.is_none();
         match self.bend(x, budget, cx)? {
             Some(Character::Sharp(Bend::Convex)) => {}
             Some(Character::Sharp(Bend::Concave)) => {
-                for f in faces.into_iter().filter(|f| *f != wall) {
+                // (two uses, paid for above)
+                for f in e.fins().map(|fin| fin.face).filter(|f| *f != wall) {
                     // (what a curved edge does on its way to its other end is not asked)
                     let near = if curved { 1 } else { 2 };
                     for corner in corners.into_iter().take(near) {

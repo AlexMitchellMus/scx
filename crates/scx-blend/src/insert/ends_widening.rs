@@ -27,9 +27,11 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use super::shut_in::shut_in;
 use super::{InsertError, feet_behind, over_the_opening, step_read, step_within, widening};
 use crate::ends::{Openings, in_order};
 use crate::flat::Halt;
+use crate::outline::line_edge_paid;
 use crate::{BlendAsk, BlendEnd, BlendOptions, Chamfer, EndAt, EndStyle, RunOnWhy, Size};
 
 const fn mm(x: f64) -> Length {
@@ -666,5 +668,109 @@ fn a_run_on_that_takes_the_other_end_is_refused_with_its_work_told() {
             matches!(made, Err(InsertError::Exhausted(_))),
             "{limit} of {all}: {made:?}"
         );
+    }
+}
+
+/// `b` with its straight `edge` stored as a spline of degree one, `n` poles evenly along it.
+fn long(b: &Brep, edge: EdgeId, n: u32) -> Brep {
+    let EdgeShape::Curve { curve, interval } = b.edge(edge).unwrap().shape() else {
+        panic!("a straight edge");
+    };
+    let (from, to) = (interval.min(), interval.max());
+    let at = |i: u32| from + (to - from) * f64::from(i) / f64::from(n - 1);
+    let mut knots = vec![from];
+    knots.extend((0..n).map(at));
+    knots.push(to);
+    let poles = (0..n).map(|i| curve.point(at(i))).map(|p| [p.x, p.y, p.z]);
+    let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+    let net = scx_nurbs::NurbsCurve::new(knots, poles.collect(), None).unwrap();
+    let mut draft = b.edit();
+    draft.edge_mut(edge).unwrap().shape = EdgeShape::Curve {
+        curve: Curve::Nurbs(std::sync::Arc::new(net)),
+        interval: *interval,
+    };
+    let made = draft.finish(&Document::default());
+    made.map_err(|u| u.cause).unwrap().0
+}
+
+/// Row `PF12622`: whether the wall shuts the run-on in is read off its straight sides. One of them stored as a
+/// spline of 32,769 poles gives the answer of the line, each pole paid for before it is read: on any less the
+/// budget runs out by name, never another answer, and a stop is a stop.
+#[test]
+fn a_long_side_of_the_wall_is_paid_for_and_answers_as_its_line() {
+    const POLES: u32 = 32_769;
+    // a front 10 long, and behind it a part that stands out by 5 past the side `x = 0`
+    let ring = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 20.0],
+        [-5.0, 20.0],
+        [-5.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let step = prism(&ring, [0.0, 20.0]);
+    // the same with a sill 8 high before the wall
+    let sill = [[-5.0, 0.0], [0.0, 0.0], [0.0, 10.0], [-5.0, 10.0]];
+    let sill = with(|cx| boolean(&step, &prism(&sill, [0.0, 8.0]), BooleanOp::Union, cx));
+    let sill = sill.unwrap().body;
+    // a chamfer of 2 comes out on the wall's side, one of 16 at the part's foot, one of 8 over the sill
+    for (body, d, sides, shut) in [
+        (&step, 2.0, [[0.0, 10.0, 10.0], [-5.0, 10.0, 10.0]], false),
+        (&step, 16.0, [[0.0, 10.0, 10.0], [-2.0, 10.0, 0.0]], true),
+        (&sill, 8.0, [[-2.0, 10.0, 8.0], [-5.0, 5.0, 8.0]], true),
+    ] {
+        let told = |b: &Brep, limit: u64, stopped: bool| {
+            let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+            if stopped {
+                stop.set();
+            }
+            let mut scratch = Scratch::new();
+            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let edge = edge_on(b, [0.0, 5.0, 20.0]);
+            let foot = edge_on(b, [0.0, 10.0, 19.0]);
+            let end = vertex_at(b, [0.0, 10.0, 20.0]);
+            let faces = |e| b.edge(e).unwrap().fins().map(|fin| fin.face);
+            let side = faces(edge).find(|f| faces(foot).any(|g| g == *f)).unwrap();
+            let ask = chamfer(vec![edge], d);
+            let mut flats = crate::flat::Flats::default();
+            let mut budget = Budget::new(limit);
+            let on = (side, foot);
+            let made = shut_in(b, &ask, (edge, end), on, &mut flats, &mut budget, &cx);
+            (made, budget.used())
+        };
+        let (line, short) = told(body, u64::MAX, false);
+        assert_eq!(line.unwrap(), shut, "{d}");
+        for side in sides {
+            let what = format!("{d}, the side at {side:?}");
+            // drawn anew each time, so that nothing is known of the body
+            let drawn = || long(body, edge_on(body, side), POLES);
+            let (made, all) = told(&drawn(), u64::MAX, false);
+            assert_eq!(made.unwrap(), shut, "{what}");
+            assert!(all >= short + u64::from(POLES), "{what}: {short}, {all}");
+            for limit in [0, 1, short, all / 2, all - 1] {
+                let (made, used) = told(&drawn(), limit, false);
+                let spent = matches!(made, Err(InsertError::Exhausted(_)));
+                assert!(spent, "{what}: {limit} of {all}: {made:?}");
+                assert!(used <= all, "{what}: {used} of {all}");
+            }
+            let (made, used) = told(&drawn(), u64::MAX, true);
+            assert!(
+                matches!(made, Err(InsertError::Stopped)),
+                "{what}: {made:?}"
+            );
+            assert_eq!(used, 0, "{what}");
+            // stopped at the fifth pole's turn
+            let (b, mut seen) = (drawn(), 0);
+            let read = line_edge_paid(&b, edge_on(&b, side), || {
+                seen += 1;
+                if seen == 5 {
+                    Err(Halt::Stopped)
+                } else {
+                    Ok(())
+                }
+            });
+            assert!(matches!(read, Err(Halt::Stopped)), "{what}");
+            assert_eq!(seen, 5, "{what}");
+        }
     }
 }
