@@ -470,6 +470,12 @@ pub enum RollWhy {
         /// The vertex.
         vertex: VertexId,
     },
+    /// Whether a rail of a round ends on the end face at the vertex is not read: the nearest point
+    /// of an edge there is not found, and no other edge holds the rail's end.
+    EndUnread {
+        /// The vertex.
+        vertex: VertexId,
+    },
     /// The edge is too short for its round's two end planes: they cross within its section
     /// (row `BL36c`).
     Short {
@@ -729,6 +735,10 @@ impl fmt::Display for RollWhy {
             Self::Cap { .. } => {
                 write!(f, "a rail does not end on the end face at the vertex")
             }
+            Self::EndUnread { .. } => write!(
+                f,
+                "whether a rail ends on the end face at the vertex could not be read off its edges"
+            ),
             Self::WallFoot { .. } => write!(
                 f,
                 "whether the blend runs in under the wall standing at the edge is not decided"
@@ -3927,6 +3937,7 @@ impl scx_brep::Located for RollWhy {
             | Self::Corner { vertex }
             | Self::NotMirror { vertex }
             | Self::Cap { vertex }
+            | Self::EndUnread { vertex }
             | Self::TouchUncut { vertex } => vertex.loci(),
             Self::StripBelowResolution { edge, strip, .. } => [edge.loci(), strip.loci()].concat(),
             Self::Partway
