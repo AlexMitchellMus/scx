@@ -14,6 +14,7 @@ use scx_brep::{Brep, Document, Origin};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_num::fmath::{acos, cos, sin};
+use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
@@ -543,5 +544,44 @@ fn a_blend_past_the_bevels_edge_says_what_it_made_and_charged() {
     for limit in [0, charged / 4, charged / 2, charged * 3 / 4, charged - 1] {
         let refused = granted(&b, ask(), limit).0.err().unwrap();
         assert_eq!(refused.kind(), ErrorKind::Exhausted, "{limit} of {charged}");
+    }
+}
+
+/// A hole whose wall is two half cylinders, which meet in the middle of the picked run: it is two edges. The
+/// blend is one, and its face is said to come of the edge asked first, whichever that is; the volume is the
+/// round wall's.
+#[test]
+fn a_run_of_two_edges_is_named_by_the_edge_asked_first() {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let on = frame(p3(6.0, 18.0, 0.0), up, Vec3::new(1.0, 0.0, 0.0));
+    let (o, a, c) = (
+        Point2::new(0.0, 0.0),
+        Point2::new(R, 0.0),
+        Point2::new(-R, 0.0),
+    );
+    let halves = [(a, c), (c, a)].map(|(p, q)| Segment::arc(o, p, q, Sense::Forward));
+    let tool = extrude_on(&on, halves.to_vec(), vec![], -1.0, 20.0);
+    let b = cut(&bevelled(), &tool);
+    let side = |a: f64| p3(6.0 + R * cos(a), 18.0 + R * sin(a), 16.0 + R * cos(a));
+    let two = edges_at(&b, &[side(PI - 0.6), side(PI + 0.6)]);
+    assert_eq!(two.len(), 2);
+    // the same part with a round wall, the run one edge
+    let whole = drilled(6.0, 30.0);
+    let want = vol(&whole) - vol(&chamfer(&whole, &[low(6.0)], 0.8).unwrap());
+    for picks in [[two[0], two[1]], [two[1], two[0]]] {
+        let ask = crate::sc::b3::chamfer_ask(picks.to_vec(), 0.8);
+        let (made, charged) = granted(&b, ask, u64::MAX);
+        let made = made.unwrap();
+        assert_eq!(made.done.report.work, charged);
+        assert!(!made.made.is_empty());
+        for f in &made.made {
+            assert_eq!(f.edge(), picks[0]);
+            let from = made.done.changes.faces.origins(f.face()).unwrap();
+            let from: Vec<Origin> = from.iter().copied().collect();
+            assert_eq!(from, [Origin::Edge(picks[0])]);
+        }
+        full_clean(&made.done.body, "two edges");
+        let off = vol(&b) - vol(&made.done.body);
+        close(off, want, 1e-6, "two edges");
     }
 }

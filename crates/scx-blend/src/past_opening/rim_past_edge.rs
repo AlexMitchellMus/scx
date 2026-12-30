@@ -28,13 +28,14 @@
 //!
 //! scx's own, tried after the refusal and not chosen before it: each face it makes owes
 //! [`Owed::ScxRetry`]. Its body is the one the ordinary blend gives where both build: the ends' sections
-//! there are the carried-on blend's too.
+//! there are the carried-on blend's too. Each made face names the first edge asked: the run is one
+//! part of the rim, however many edges it is in.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, Done, Report, settle};
-use scx_brep::{Brep, EdgeId, Entity, FaceId, FaceSide, Operand, Origin, VertexId};
+use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind, marked, settle};
+use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, FaceSide, Operand, Origin, VertexId};
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -49,14 +50,44 @@ use crate::carry_on::{own, stops};
 use crate::fill_past_rim::frame_square_to;
 use crate::insert::{Blended, InsertError, MadeFace, OverOpeningWhy};
 use crate::plan::{Character, Earlier, character};
+use crate::split_back::gone;
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, PlanError, Size};
 
 /// The least cosine between the cylinder's axis and the plane's normal: flatter, the rim runs on far
 /// past the part.
 const STEEP: f64 = 0.05;
 
+/// What [`sides`] reads at most.
+const SIDES: u64 = 3;
+
 /// The largest sine between two axes read as one.
 const ONE_AXIS: f64 = 1e-9;
+
+/// The steps of a walk paid for at once.
+const BLOCK: u64 = 64;
+
+/// A walk paid for ahead in blocks of [`BLOCK`] steps, the stop looked at before each.
+#[derive(Default)]
+struct Walk {
+    /// The steps paid and not taken.
+    left: u64,
+}
+
+impl Walk {
+    /// Pays for the next step.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Meter::pay`].
+    fn step(&mut self, m: &mut Meter, cx: &mut Cx<'_>) -> Result<(), InsertError> {
+        if self.left == 0 {
+            m.pay(BLOCK, cx)?;
+            self.left = BLOCK;
+        }
+        self.left -= 1;
+        Ok(())
+    }
+}
 
 /// The rim a blend's picks are part of.
 struct Rim {
@@ -111,13 +142,31 @@ pub(crate) fn blend_past_edge(
         return Ok(None);
     };
     let mut out = done.body;
+    let edge = made.first().map(|f| f.edge);
+    let mut walk = Walk::default();
+    let mut said = Vec::new();
+    for w in done.report.warnings {
+        walk.step(&mut m, cx)?;
+        said.extend(edge.and_then(|edge| told(w, body, &out, edge)));
+    }
+    let mut raised: Vec<Raise> = Vec::new();
+    for r in done.report.raised {
+        walk.step(&mut m, cx)?;
+        if !gone(&out, r.entity) {
+            raised.push(r);
+        }
+    }
     // a second route after the refusal, not one chosen before it: said on each face it makes
     for f in &made {
         cx.scratch.owe(Owed::ScxRetry, Some(Entity::Face(f.face)));
     }
-    let warnings = settle(&mut out, cx.scratch, mark);
-    let report = Report::new(warnings, Vec::new(), Vec::new(), m.used());
+    said.extend(settle(&mut out, cx.scratch, mark));
+    let mut warnings = marked(said, &out);
+    warnings.dedup();
+    // `own` looks each new face up among those made
+    m.pay((done.changes.faces.created.len() * made.len()) as u64, cx)?;
     let changes = own(done.changes, &made);
+    let report = Report::new(warnings, Vec::new(), raised, m.used());
     Ok(Some(Blended::new(
         Done::new(out, changes, report),
         made,
@@ -125,10 +174,38 @@ pub(crate) fn blend_past_edge(
     )))
 }
 
-/// The two faces of `e`, the flat one first; `None` for any other edge.
+/// `w` of the last Boolean, on `out`, as the blend's own: a feature thinner than the resolution that it left
+/// out is said of the picked edge, as the crease trim says it (row PF10170), for the face named is the
+/// Boolean's own; the removal itself is on the body's record. So is anything else said of an entity that
+/// neither body has, but a raised accuracy: nothing is left that has it.
+fn told(w: Warning, body: &Brep, out: &Brep, edge: EdgeId) -> Option<Warning> {
+    let nowhere = gone(out, w.entity) && gone(body, w.entity);
+    if nowhere && w.kind == WarningKind::AccuracyRaised {
+        return None;
+    }
+    let removed = matches!(w.kind, WarningKind::FeatureRemoved { .. });
+    let entity = if removed || nowhere {
+        Entity::Edge(edge)
+    } else {
+        w.entity
+    };
+    Some(Warning {
+        entity,
+        kind: w.kind,
+    })
+}
+
+/// How many solid regions `body` has.
+fn solids(body: &Brep, m: &mut Meter, cx: &mut Cx<'_>) -> Result<usize, InsertError> {
+    m.pay(1 + body.region_slots() as u64, cx)?;
+    Ok(body.regions().filter(|r| r.is_solid()).count())
+}
+
+/// The two faces of `e`, the flat one first; `None` for any other edge. At most three of its uses are read,
+/// which [`SIDES`] pays for.
 fn sides(body: &Brep, e: EdgeId) -> Option<(FaceId, FaceId, Cylinder)> {
-    let fins: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
-    let &[a, b] = fins.as_slice() else {
+    let mut fins = body.edge(e)?.fins().map(|f| f.face);
+    let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
         return None;
     };
     let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
@@ -182,7 +259,7 @@ fn goes_on_elsewhere(
     picks: &BTreeSet<EdgeId>,
     on_wall: &impl Fn(FaceId) -> bool,
     zone: f64,
-    m: &mut Meter,
+    (walk, m): (&mut Walk, &mut Meter),
     cx: &mut Cx<'_>,
 ) -> Result<bool, InsertError> {
     let flat = |f: FaceId| match body.face(f).map(scx_brep::Face::surface) {
@@ -196,14 +273,16 @@ fn goes_on_elsewhere(
             || matches!((on, flat(f)), (Some(o), Some((p, n)))
                 if n.cross(up).length() <= ONE_AXIS && (p - o).dot(up).abs() <= zone)
     };
+    // the empty slots the walk passes over
+    m.pay((body.edge_slots() - body.edges().len()) as u64, cx)?;
     for edge in body.edges() {
-        m.charge(1, cx)?;
+        walk.step(m, cx)?;
         if picks.contains(&edge.id()) {
             continue;
         }
         let (mut wall, mut top) = (false, false);
         for fin in edge.fins() {
-            m.charge(1, cx)?;
+            walk.step(m, cx)?;
             wall |= on_wall(fin.face);
             top |= level(fin.face);
         }
@@ -218,15 +297,21 @@ fn goes_on_elsewhere(
 fn rim(body: &Brep, ask: &BlendAsk, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Rim> {
     let zone = body.resolution().zone().mm();
     let size = ask.size.scale().mm();
-    let picks: BTreeSet<EdgeId> = ask.edges.iter().copied().collect();
-    m.charge(1 + ask.edges.len() as u64, cx)?;
+    let mut walk = Walk::default();
+    let mut picks: BTreeSet<EdgeId> = BTreeSet::new();
+    for &e in &ask.edges {
+        walk.step(m, cx)?;
+        picks.insert(e);
+    }
+    m.pay(SIDES, cx)?;
     let Some((plane, _, wall)) = ask.edges.first().and_then(|&e| sides(body, e)) else {
         return Ok(None);
     };
     // the picked edges at each vertex
-    let mut at: std::collections::BTreeMap<VertexId, usize> = std::collections::BTreeMap::new();
+    let mut at: BTreeMap<VertexId, usize> = BTreeMap::new();
     let mut walls = BTreeSet::new();
     for &e in &picks {
+        m.pay(SIDES, cx)?;
         let (Some(edge), Some((p, w, c))) = (body.edge(e), sides(body, e)) else {
             return Ok(None);
         };
@@ -239,11 +324,13 @@ fn rim(body: &Brep, ask: &BlendAsk, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Rim>
         }
     }
     // one open run: one more vertex than edges, two of them at one edge alone
-    let ends: Vec<VertexId> = at
-        .iter()
-        .filter(|(_, n)| **n == 1)
-        .map(|(v, _)| *v)
-        .collect();
+    let mut ends: Vec<VertexId> = Vec::new();
+    for (&v, &n) in &at {
+        walk.step(m, cx)?;
+        if n == 1 {
+            ends.push(v);
+        }
+    }
     if ends.len() != 2 || at.len() != picks.len() + 1 {
         return Ok(None);
     }
@@ -257,9 +344,16 @@ fn rim(body: &Brep, ask: &BlendAsk, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Rim>
             return Ok(None);
         };
         let end = ends.contains(&v);
-        for edge in vertex.edges().filter(|e| !picks.contains(&e.id())) {
-            m.charge(1, cx)?;
-            let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        for edge in vertex.edges() {
+            walk.step(m, cx)?;
+            if picks.contains(&edge.id()) {
+                continue;
+            }
+            let mut faces: Vec<FaceId> = Vec::new();
+            for fin in edge.fins() {
+                walk.step(m, cx)?;
+                faces.push(fin.face);
+            }
             // the wall's own seam
             if faces.iter().all(|&f| on_wall(f)) {
                 continue;
@@ -276,7 +370,8 @@ fn rim(body: &Brep, ask: &BlendAsk, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Rim>
     let Some(up) = crate::runout::outward(body, plane) else {
         return Ok(None);
     };
-    if goes_on_elsewhere(body, (plane, up), &picks, &on_wall, zone, m, cx)? {
+    let paid = (&mut walk, &mut *m);
+    if goes_on_elsewhere(body, (plane, up), &picks, &on_wall, zone, paid, cx)? {
         return Ok(None);
     }
     // the natural normal of the wall leads away from its axis for a forward sense
@@ -359,6 +454,7 @@ fn half_space(rim: &Rim, on: Point3, size: f64, m: &mut Meter, cx: &mut Cx<'_>) 
     };
     let (mut edges, mut faces) = (Vec::new(), None);
     for e in body.edges().map(scx_brep::Edge::id) {
+        m.pay(SIDES, cx)?;
         if let Some((p, w, _)) = sides(&body, e)
             && top(p)
         {
@@ -436,60 +532,60 @@ fn cut(
     let Some(taken) = m.op(body, &ring.body, BooleanOp::Intersect, cx)? else {
         return Ok(None);
     };
-    let solids = |b: &Brep| b.regions().filter(|r| r.is_solid()).count();
-    if solids(&taken.body) != 1 {
+    if solids(&taken.body, m, cx)? != 1 {
         return Ok(None);
     }
     let known = |f: FaceId| f == rim.plane || rim.walls.contains(&f) || rim.beside.contains(&f);
     let of_ring = Operand::from_raw(1);
+    let mut walk = Walk::default();
+    m.pay(
+        (taken.body.face_slots() - taken.body.faces().len()) as u64,
+        cx,
+    )?;
     for f in taken.body.faces().map(scx_brep::Face::id) {
-        m.charge(1, cx)?;
-        let told = match taken.changes.faces.origins(f) {
-            None => known(f),
-            Some(from) => from.iter().all(|o| match *o {
+        walk.step(m, cx)?;
+        let Some(from) = taken.changes.faces.origins(f) else {
+            if known(f) {
+                continue;
+            }
+            return Ok(None);
+        };
+        for o in from {
+            walk.step(m, cx)?;
+            let told = match *o {
                 Origin::Face(g) => known(g),
                 Origin::Operand(k, _) => k == of_ring,
                 _ => false,
-            }),
-        };
-        if !told {
-            return Ok(None);
+            };
+            if !told {
+                return Ok(None);
+            }
         }
     }
     let Some(done) = m.op(body, &ring.body, BooleanOp::Subtract, cx)? else {
         return Ok(None);
     };
-    if solids(&done.body) != solids(body) || ask.edges.iter().any(|&e| done.body.edge(e).is_some())
-    {
+    if solids(&done.body, m, cx)? != solids(body, m, cx)? {
         return Ok(None);
     }
-    // the blend's faces, through the ring onto the part
-    let from = |changes: &scx_brep::Changes, old: FaceId| -> Vec<FaceId> {
-        let of = Origin::Operand(of_ring, Entity::Face(old));
-        let made = changes.faces.created.iter();
-        made.filter(|(_, from)| from.contains(of))
-            .map(|(f, _)| *f)
-            .collect()
-    };
-    let on_ring: Vec<Vec<FaceId>> = (blended.made.iter())
-        .map(|b| from(&ring.changes, b.face))
-        .collect();
-    for (_, origins) in &done.changes.faces.created {
-        m.charge(1, cx)?;
-        let left = origins.iter().any(|o| match *o {
-            Origin::Operand(k, Entity::Face(f)) => {
-                k == of_ring && !on_ring.iter().flatten().any(|&b| b == f)
-            }
-            _ => false,
-        });
-        if left {
+    for &e in &ask.edges {
+        walk.step(m, cx)?;
+        if done.body.edge(e).is_some() {
             return Ok(None);
         }
     }
+    // the blend's faces, through the ring onto the part
+    let on_ring = by_operand_face(&ring.changes, &mut walk, m, cx)?;
+    let on_part = by_operand_face(&done.changes, &mut walk, m, cx)?;
+    let mut blends: BTreeSet<FaceId> = BTreeSet::new();
     let mut made = Vec::new();
-    for (b, on_ring) in blended.made.iter().zip(on_ring) {
-        for on_ring in on_ring {
-            for face in from(&done.changes, on_ring) {
+    for b in &blended.made {
+        walk.step(m, cx)?;
+        for f in on_ring.get(&b.face).into_iter().flatten() {
+            walk.step(m, cx)?;
+            blends.insert(*f);
+            for &face in on_part.get(f).into_iter().flatten() {
+                walk.step(m, cx)?;
                 made.push(MadeFace {
                     face,
                     edge,
@@ -500,8 +596,267 @@ fn cut(
             }
         }
     }
+    // no other face of the ring is left on the part
+    for f in on_part.keys() {
+        walk.step(m, cx)?;
+        if !blends.contains(f) {
+            return Ok(None);
+        }
+    }
     if made.is_empty() {
         return Ok(None);
     }
     Ok(Some((done, made)))
+}
+
+/// The new faces that came of each face of the second operand, in one reading of `changes`.
+fn by_operand_face(
+    changes: &Changes,
+    walk: &mut Walk,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<BTreeMap<FaceId, Vec<FaceId>>, InsertError> {
+    let mut of: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    for (f, origins) in &changes.faces.created {
+        walk.step(m, cx)?;
+        for o in origins {
+            walk.step(m, cx)?;
+            if let Origin::Operand(k, Entity::Face(from)) = *o
+                && k == Operand::from_raw(1)
+            {
+                of.entry(from).or_default().push(*f);
+            }
+        }
+    }
+    Ok(of)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_curve::Curve;
+    use scx_num::budget::Stop;
+    use scx_num::frame::Sense;
+    use scx_planar::Region;
+    use scx_surface::blend::Section;
+    use scx_testkit::bodies::made::{self, Span};
+
+    use super::super::tests::{fail_after, steps};
+    use super::*;
+
+    /// The points of a side of `n` teeth from `(0, 0)` to `(40, 0)`, which makes a part of many edges.
+    fn teeth(n: u32) -> Vec<Point2> {
+        let at = |i: u32| {
+            Point2::new(
+                40.0 * f64::from(i) / f64::from(n),
+                if i % 2 == 1 { -1.0 } else { 0.0 },
+            )
+        };
+        (0..=n).map(at).collect()
+    }
+
+    /// `points` joined by lines.
+    fn lines(points: &[Point2]) -> Vec<Segment> {
+        let next = points.iter().skip(1);
+        points
+            .iter()
+            .zip(next)
+            .map(|(a, b)| Segment::line(*a, *b))
+            .collect()
+    }
+
+    /// A plate 5 high under `outer`, with a square hole of side 0.4 about `hole` through it.
+    fn plate(outer: Vec<Segment>, hole: Option<Point2>) -> Brep {
+        let doc = Document::default();
+        let holes = hole.map(|c| {
+            let q = |x, y| Point2::new(c.x + x, c.y + y);
+            let ring = [q(-0.2, -0.2), q(-0.2, 0.2), q(0.2, 0.2), q(0.2, -0.2)];
+            lines(&[ring.as_slice(), &[q(-0.2, -0.2)]].concat())
+        });
+        let region = Region::new(outer, holes.into_iter().collect(), doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
+        made::extrude(&region, &Frame::WORLD, span, &doc)
+            .unwrap()
+            .body
+    }
+
+    /// A toothed plate with half a hole of radius 3 in its far side.
+    fn bitten(hole: Option<Point2>) -> Brep {
+        let q = Point2::new;
+        let mut outer = teeth(300);
+        outer.extend([q(40.0, 20.0), q(23.0, 20.0)]);
+        let mut outer = lines(&outer);
+        let bite = Segment::arc(q(20.0, 20.0), q(23.0, 20.0), q(17.0, 20.0), Sense::Reversed);
+        outer.push(bite);
+        outer.extend(lines(&[q(17.0, 20.0), q(0.0, 20.0), q(0.0, 0.0)]));
+        plate(outer, hole)
+    }
+
+    /// A toothed plate with a hole of radius 3 that a slot parts in two on both sides.
+    fn parted() -> Brep {
+        let q = Point2::new;
+        let (c, y) = (q(20.0, 10.0), 8.75_f64.sqrt());
+        let mut right = teeth(300);
+        right.extend([q(40.0, 20.0), q(20.5, 20.0), q(20.5, 10.0 + y)]);
+        let mut outer = lines(&right);
+        outer.push(Segment::arc(
+            c,
+            q(20.5, 10.0 + y),
+            q(20.5, 10.0 - y),
+            Sense::Reversed,
+        ));
+        let foot = [
+            q(20.5, 10.0 - y),
+            q(20.5, 5.0),
+            q(19.5, 5.0),
+            q(19.5, 10.0 - y),
+        ];
+        outer.extend(lines(&foot));
+        outer.push(Segment::arc(
+            c,
+            q(19.5, 10.0 - y),
+            q(19.5, 10.0 + y),
+            Sense::Reversed,
+        ));
+        outer.extend(lines(&[
+            q(19.5, 10.0 + y),
+            q(19.5, 20.0),
+            q(0.0, 20.0),
+            q(0.0, 0.0),
+        ]));
+        plate(outer, None)
+    }
+
+    /// A chamfer of 1 on the first arc of the plate's top.
+    fn chamfer(body: &Brep) -> BlendAsk {
+        let top = |e: &scx_brep::Edge<'_>| {
+            (e.start().point().z - 5.0).abs() < 1e-9
+                && (e.end().point().z - 5.0).abs() < 1e-9
+                && matches!(
+                    e.shape(),
+                    scx_brep::EdgeShape::Curve {
+                        curve: Curve::Circle(_),
+                        ..
+                    }
+                )
+        };
+        BlendAsk {
+            edges: vec![body.edges().find(top).unwrap().id()],
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(1.0))),
+            section: Section::Chord,
+        }
+    }
+
+    /// `f` in a call of its own with `stop`; what it gives and what was charged.
+    fn call<T>(stop: &Stop, f: impl FnOnce(&mut Cx<'_>) -> T) -> (T, u64) {
+        let doc = Document::default();
+        let (settings, mut scratch) = (Settings::new(), Scratch::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let got = f(&mut cx);
+        (got, scratch.charged())
+    }
+
+    /// The search for the rim on a part of over 900 edges, where it is found, which is known only once
+    /// every edge is read, and where another part of it refuses it: stopped at every payment, and there
+    /// are as many as the edges need.
+    #[test]
+    fn the_search_for_the_rim_stops_wherever_it_is_asked_to() {
+        for (body, found) in [(bitten(None), true), (parted(), false)] {
+            let ask = chamfer(&body);
+            let look = |stop: &Stop| {
+                call(stop, |cx| {
+                    let mut m = Meter::new(cx, 0, false, None).unwrap();
+                    let rim = rim(&body, &ask, &mut m, cx).map(|r| r.is_some());
+                    (rim, m.used())
+                })
+            };
+            let stop = Stop::new();
+            let mut paid = 0;
+            let n = steps(&stop, "pay", || {
+                let ((rim, used), charged) = look(&stop);
+                assert_eq!(rim.unwrap(), found);
+                assert_eq!(used, charged);
+                paid = used;
+            });
+            if found {
+                // each edge and its two uses
+                assert!(paid >= 3 * body.edges().len() as u64, "{paid}");
+                assert!(n as u64 >= 3 * body.edges().len() as u64 / BLOCK, "{n}");
+            }
+            for k in 0..n {
+                let stop = Stop::new();
+                let step = fail_after(&stop, ("pay", k));
+                let ((rim, _), _) = look(&stop);
+                assert!(!step.waits());
+                assert!(
+                    matches!(rim, Err(InsertError::Stopped)),
+                    "{found} {k} of {n}"
+                );
+            }
+        }
+    }
+
+    /// The whole route on that part, where it builds and where a small hole in the blend's reach has it
+    /// give nothing: stopped at every payment, the last among them after the last Boolean.
+    #[test]
+    fn the_route_stops_wherever_it_is_asked_to() {
+        for (hole, builds) in [(None, true), (Some(Point2::new(20.0, 16.5)), false)] {
+            let body = bitten(hole);
+            let asks = [chamfer(&body)];
+            let run = |stop: &Stop| {
+                call(stop, |cx| {
+                    blend_past_edge(&body, &asks, &BlendOptions::default(), 0, cx)
+                })
+            };
+            let stop = Stop::new();
+            let n = steps(&stop, "pay", || {
+                let (made, charged) = run(&stop);
+                let made = made.unwrap();
+                assert_eq!(made.is_some(), builds);
+                if let Some(made) = made {
+                    assert_eq!(made.done.report.work, charged);
+                }
+            });
+            for k in 0..n {
+                let stop = Stop::new();
+                let step = fail_after(&stop, ("pay", k));
+                let (made, _) = run(&stop);
+                assert!(!step.waits());
+                assert!(made.is_err_and(|e| stops(e.kind())), "{builds} {k} of {n}");
+            }
+        }
+    }
+
+    /// What the last Boolean says is said of the blend's own entities: a feature left out, and what names a
+    /// face of the Boolean's own, of the pick; the rest as it is.
+    #[test]
+    fn a_booleans_warnings_are_told_of_entities_the_caller_has() {
+        let body = bitten(None);
+        let edge = chamfer(&body).edges.first().copied().unwrap();
+        let face = body.faces().next().unwrap().id();
+        let none = Entity::Face(FaceId::from_raw(u32::MAX - 1));
+        let pick = Entity::Edge(edge);
+        let how = scx_brep::op::Removal::Opened;
+        for (entity, kind, want) in [
+            (none, WarningKind::FeatureRemoved { how }, Some(pick)),
+            (
+                Entity::Face(face),
+                WarningKind::FeatureRemoved { how },
+                Some(pick),
+            ),
+            (none, WarningKind::ShellReversed, Some(pick)),
+            (none, WarningKind::AccuracyRaised, None),
+            (
+                Entity::Face(face),
+                WarningKind::AccuracyRaised,
+                Some(Entity::Face(face)),
+            ),
+        ] {
+            let got = told(Warning { entity, kind }, &body, &body, edge);
+            assert_eq!(got.map(|w| w.entity), want, "{entity:?} {kind:?}");
+            assert!(got.is_none_or(|w| w.kind == kind));
+        }
+    }
 }

@@ -1055,15 +1055,16 @@ fn a_chamfer_wider_than_the_ball_beside_its_rim_is_refused_at_every_size() {
 /// a hole 8 deep) whose rim touches a plate's side edge at one point, and a dome whose foot
 /// touches the foot of a wall there, rounded with the rim's tangent chain (which runs on to
 /// the side edge, so all four edges at the touch are blended), are refused at every one of
-/// the four sides at every size of the report: the face between them closes to a point. The
-/// pin names the touch as where (`FaceClosesToPoint`); here any refusal is the answer, as the
-/// pin's own +x case (the rim's seam at the touch) takes any.
+/// the four sides at every size of the report there: the face between them closes to a point. The
+/// pin names the touch as where (`FaceClosesToPoint`). Here the pockets with a ball's or a cone's
+/// wall and the dome are refused, by any refusal, as the pin's own +x case (the rim's seam at the
+/// touch) takes any.
 ///
-/// The hole alone is built (`past_opening::rim_past_edge`): the round of its whole rim, cut off by
-/// the plate's side. It leaves `32000 - 200 pi - ∫ (1 - sqrt(1 - (6 - r)^2)) r (2 pi - 2 acos(5 / r)) dr`
+/// The hole is built (`past_opening::rim_past_edge`): the round of its whole rim, cut off by the
+/// plate's side. The part has no wall left along the line of the touch before the round either. It leaves `32000 - 200 pi - ∫ (1 - sqrt(1 - (6 - r)^2)) r (2 pi - 2 acos(5 / r)) dr`
 /// over `5..6`, 31365.2376, worked outside the kernel.
 #[test]
-fn a_round_of_a_rim_touching_another_edge_is_refused_on_every_side() {
+fn a_round_of_a_rim_touching_another_edge_is_refused_and_a_holes_is_built_on_every_side() {
     let sides = [
         ((1.0, 0.0), [5.0, -20.0, 20.0], [15.0, 40.0, 10.0]),
         ((-1.0, 0.0), [-20.0, -20.0, 20.0], [15.0, 40.0, 10.0]),
@@ -1117,7 +1118,12 @@ fn a_round_of_a_rim_touching_another_edge_is_refused_on_every_side() {
                 if name == "hole" {
                     let after = after.unwrap_or_else(|e| panic!("{name} at ({dx}, {dy}): {e:?}"));
                     let report = with_cx(|cx| scx_check::check(&after, cx, Scope::Full)).unwrap();
-                    assert_eq!(report.class, Class::Solid, "({dx}, {dy}): {report:?}");
+                    assert!(
+                        report.class == Class::Solid
+                            && report.list.is_empty()
+                            && report.undecided.is_empty(),
+                        "({dx}, {dy}): {report:?}"
+                    );
                     let v = vol(&after);
                     assert!((v - 31_365.237_6).abs() < 1e-5, "({dx}, {dy}): {v}");
                 } else if let Ok(after) = after {
