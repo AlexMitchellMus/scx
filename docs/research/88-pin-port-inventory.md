@@ -178802,3 +178802,24 @@ A closed shell of 1.2 round an M6x1 thread of 15 turns whose grown turns meet co
 1.53e7. Its CPU time went from 219 s to 80 s, and the instructions of the whole run, the body made and measured too, from
 1,698 G to 1,163 G; the result has the same bits and the same work units. A box, a filleted plate and a net part make no such cut and count the same.
 Pinned: `a_box_is_cut_as_the_whole_net_is` (both kinds of factor), `a_small_box_of_a_long_net_is_cut_from_the_points_it_meets`.
+
+### PF11534 as built, slice 2 (2026-12-30): a moved thread flank and a cylinder on its axis
+
+A thread's flank moved off by a wall is a face on a plain net, so the closed forms for a screw's sweep never saw it, and the
+general search traced it turn by turn against the bore, the crest and the floor. The net is now read back as a screw's sweep
+(`net_screw`), and where the profile's distance from the axis is proved to run one way wherever it comes near the radius
+(`crosses_once`, on the interval polynomials of `touches`), the meeting is the net's own row through the one crossing, or
+none. Nothing is sampled. A profile that turns near the radius, runs along it or grazes it, another axis, or a net that is no
+screw's sweep goes the general way as before.
+A move leaves its rounding on the net, about 1e-10 mm here, more than a row's arcs are asked to keep to. So the arcs are proved
+on the net of the sweep read, and what the given net stands from it (`net_screw`'s own bound) is added to the deviation.
+
+A net whose profile is straight lines, a thread's own flank, keeps the traced meeting. Given the row there, eight threads of the
+Boolean corpus lost a proof: the run of the row along an edge of the thread was only read at samples (`RunAlongSampled`), for
+the exact pairing of two rows of one helix (`phased_rows`) reads procedural walls alone.
+
+The shell of slice 1's M6x1 body asks 30 such pairs, and none is traced now. Its work goes from 22.2 M units to 9.5 M, at the
+same volume to nine decimals.
+Of slice 1: the cuts read only the spans they meet, but the bound on a net's rounding still reads the whole net's largest
+homogeneous pole, so not all the work of a cut is local to its box. A wall of 0.1, whose turns stay apart, saved no instructions.
+Pinned: `a_flank_stored_as_a_net_meets_a_coaxial_cylinder_along_its_own_row`.
