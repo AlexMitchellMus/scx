@@ -384,6 +384,13 @@ pub enum RollWhy {
         /// The wall's foot.
         edge: EdgeId,
     },
+    /// The blend is wider than the face between its edge and `edge`, where the round at a wall's
+    /// foot begins, and it turns into another asked edge (row `PF12542`): rolled on over the foot
+    /// it is not built together with the corner. A blend no wider than that face builds.
+    PastFoot {
+        /// The edge where the round at the wall's foot begins.
+        edge: EdgeId,
+    },
     /// The rounds of a closed ring of edges about `face`, a net, leave it across its rim (row
     /// `PF7501`): the crease trim of their sheet, its corners made on the net traced past the
     /// rim (`crease_sheet`'s ring), is not built.
@@ -599,6 +606,7 @@ impl RollWhy {
     pub(crate) fn on(mut self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
         if let Self::FarEdge { edge, .. }
         | Self::WallFoot { edge, .. }
+        | Self::PastFoot { edge }
         | Self::NotLine { edge, .. }
         | Self::Short { edge, .. }
         | Self::Rollover { edge, .. }
@@ -744,6 +752,12 @@ impl fmt::Display for RollWhy {
             Self::WallFoot { .. } => write!(
                 f,
                 "whether the blend runs in under the wall standing at the edge is not decided"
+            ),
+            Self::PastFoot { .. } => write!(
+                f,
+                "the blend is wider than the face between its edge and the rounded foot of the wall \
+                 beside it, and rolled on over that foot it is not built together with a corner of \
+                 the request"
             ),
             Self::NarrowEnd { .. } => write!(
                 f,
@@ -1955,6 +1969,10 @@ pub fn plan_overflow(
         let strip = match at.strip(Some(r.far), budget, stop)? {
             Ok(x) if x.far == r.far && x.onto == r.onto => x,
             Ok(_) => return Err(refuse(RollWhy::NotStrip { face: r.off })),
+            // at a turn into another asked edge the strip is not read: what ends it is named
+            Err(RollWhy::Crowded { .. }) if rounded_foot(body, r.onto) => {
+                return Err(refuse(RollWhy::PastFoot { edge: r.far }));
+            }
             Err(why) => return Err(refuse(why)),
         };
         // an open end (row PF1871) has no side edge, far vertex or trim: the end face keeps
@@ -2031,6 +2049,11 @@ fn owners(
         first.entry(e).or_insert(chain);
     }
     Ok(first)
+}
+
+/// Whether the face `f` is hollow, a cylinder with its material outside: the round at a wall's foot.
+fn rounded_foot(body: &Brep, f: FaceId) -> bool {
+    scx_bodyq::cylinder_face(body, f).is_ok_and(|c| !c.material_toward_axis)
 }
 
 /// The edge of the face `onto` at the vertex `v` other than those `gone`, if there is one; more are
@@ -3932,6 +3955,7 @@ impl scx_brep::Located for RollWhy {
             Self::NotLine { edge }
             | Self::FarEdge { edge }
             | Self::WallFoot { edge }
+            | Self::PastFoot { edge }
             | Self::Short { edge }
             | Self::RunsInto { edge }
             | Self::PastAxis { edge }

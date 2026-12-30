@@ -179763,3 +179763,33 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - Truth: at each height a rectangle and a disc, less what they share, summed over the height; equal to the body joined after the blend.
 - Tests: scx-blend `arm_into_hub`. sampled: none new. retries: none new, `Route::PinRetry` is the pin's own and owes `PinRetry` as before.
   slow-downs: on that route only, with a round wall: the distance of each foot from the picks, and per end over the hub two Booleans.
+
+## PF12542 as built (12-30, issue #3227): a recess's rim rounded beside a rounded wall foot
+
+- Case: a plate with a wall, its foot rounded, and a recess in the plate's top, the near side `g` from the end of the
+  foot's round. The four edges of the rim are rounded by `r` in one call. Refused `blend_overflow` for every `g` under
+  about five radii, though the near round takes only `r` of the strip.
+- Cause: the trace runs each rail on past its edge's end until it leaves the face, about four to five radii at most. The
+  rails of the two edges square to the wall leave the plate's top over the smooth edge where the foot's round begins.
+  A rail crosses a smooth edge at a double root, so no clean crossing is read (`Overflow::Unsettled`). But the
+  corner ends both rails where they cross each other, short of that edge: what the trace meets behind it is none of the blend's.
+- Rule (`turn_first`): at a turn of two asked edges and one more, a leave of one rail comes after the turn exactly where the
+  other round's contact line stands between the rail's foot beside the corner and the leave. On the shared plane that line is
+  the other edge's line or circle moved by its setback, so it is one signed distance read at two points. No length of the
+  run-on and no size is compared. A leave within the zone of the contact line, where the round takes the whole strip,
+  counts as after the turn.
+- Where the shared face turns in at the corner, as a recess's does, a round of one radius on both edges turns about the corner: its
+  contact is a circle about it, and each rail ends at its own foot beside it. A leave behind that foot comes after the turn if the
+  edge crossed keeps the resolution or more clear of that circle. So a recess turned with its corner to the wall needs its radius there, not the
+  reach of the mitre, which a chamfer does need.
+- Two asked edges that run on smoothly into each other (`continues_at`) are one rail and no turn: what it leaves over there the blend
+  does roll onto.
+- Read for a plane face with the other edge a line between planes or a circle of a cylinder square to it, and a constant
+  size. At any other turn the leave stays as it was, refused.
+- A round wider than the strip stays refused, by the new reason `RollWhy::PastFoot`, which names the edge
+  where the foot's round begins; it was `Crowded` at the corner's vertex.
+- Truth: the section times the rim's length of 90, and at each corner the section turned a quarter about the upright
+  (`pi / 2 r^3 (5/6 - pi/4)`), for a chamfer the mitre's `4/3 d^3`. It equals the body whose recess is rounded before the
+  foot. The pin mitres round corners: 4.2e-2 less at `r` = 0.8.
+- Tests: scx-blend `rim_beside_foot`. sampled: none new. retries: none. slow-downs: on a run whose leaves are not
+  settled, its leaves are read once more at the open ends.

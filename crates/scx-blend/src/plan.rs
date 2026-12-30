@@ -2392,6 +2392,42 @@ fn past_the_cap(
     )
 }
 
+/// Row `PF12542`: whether at each end of `run` in `open`, one of whose rails has no crossing, every
+/// crossing of a smooth edge comes after the turn there ([`crate::turn_first`]): the rail ends at
+/// the turn, so nothing is unsettled. `ev` holds the vertices at the run's ends, and no crossing is
+/// read at a `bridged` one. `false` where a crossing stays unread.
+#[allow(clippy::too_many_arguments)]
+fn all_turn_first(
+    body: &Brep,
+    asks: &[BlendAsk],
+    bend_of: &BTreeMap<EdgeId, Bend>,
+    run: &Run,
+    ev: [VertexId; 2],
+    bridged: [bool; 2],
+    open: [bool; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    // an end that is no turn costs no reading
+    let turn = |v: VertexId| {
+        let asked = asks.iter().flat_map(|a| &a.edges);
+        let at = |e: &&EdgeId| body.edge(**e).is_some_and(|x| x.ends().contains(&v));
+        asked.filter(at).count() == 2
+    };
+    if (open.iter().zip(ev)).any(|(&open, v)| open && !turn(v)) {
+        return Ok(false);
+    }
+    let ([b0, b1], [o0, o1]) = (bridged, open);
+    let got = crate::leave::leaves_read(body, run, true, [b0 || !o0, b1 || !o1], budget, stop)?;
+    let first = |l: &Leave| {
+        let v = ev.get(l.end()).copied();
+        v.is_some_and(|v| crate::turn_first::turns_first(body, asks, bend_of, run, l, v))
+    };
+    let smooth: Vec<&Leave> = got.read.iter().filter(|l| l.smooth()).collect();
+    let each = |end: usize, open: bool| !open || smooth.iter().any(|l| l.end() == end);
+    Ok(got.unsettled.is_none() && each(0, o0) && each(1, o1) && smooth.into_iter().all(first))
+}
+
 /// Row `PF5638`: whether the smooth crossing `l` of a rail of `run`, past the End's plane at
 /// `v` where the chain ends (no other run's edge meets `v`), is cut by the end faces there:
 /// no edge continues the round's edge at `v` along a crease ([`unasked_run_on`]: only smooth
@@ -5331,6 +5367,23 @@ fn plan_body(
                         }
                         _ => Vec::new(),
                     };
+                    // row PF12542: a rail that comes to the turn at its end before it leaves its
+                    // face over a smooth edge has no crossing there to settle
+                    // perf: PF12542: the open ends' crossings read once more, at such a turn only
+                    let unsettled = match unsettled {
+                        Some(TraceError::NoCrossing { .. } | TraceError::Grazing { .. })
+                            if !neighbours
+                                && to_ends.is_empty()
+                                && rolled.is_none()
+                                && all_turn_first(
+                                    body, asks, &bend_of, run, ev, bridged, open, budget, stop,
+                                )
+                                .map_err(|cause| PlanError::trace(ask, cause))? =>
+                        {
+                            None
+                        }
+                        unsettled => unsettled,
+                    };
                     // a march that ran out stalled toward an end the plan gave its roll-on to
                     // an End (`Rims::to_ends`) is refused where that roll-on does not build;
                     // row PF1602: one toward a join, where a rail rolls on past a smooth seam
@@ -5450,22 +5503,28 @@ fn plan_body(
                     // round's (after the stall above, which reads it)
                     let mut kept = Vec::with_capacity(ls.len());
                     for l in ls {
-                        let past = l.smooth()
-                            && !laid.contains(&l.onto())
-                            && match ev.get(l.end()) {
-                                Some(&v) => past_the_cap(
-                                    body,
-                                    run,
-                                    &l,
-                                    v,
-                                    (a.size.scale().mm(), Reach::of_ask(a)),
-                                    (&bend_of, earlier),
-                                    budget,
-                                    stop,
-                                )?
-                                .owing(&mut retried),
-                                None => false,
-                            };
+                        // row PF12542: nor is one past a turn
+                        let turned = l.smooth()
+                            && ev.get(l.end()).is_some_and(|&v| {
+                                crate::turn_first::turns_first(body, asks, &bend_of, run, &l, v)
+                            });
+                        let past = turned
+                            || l.smooth()
+                                && !laid.contains(&l.onto())
+                                && match ev.get(l.end()) {
+                                    Some(&v) => past_the_cap(
+                                        body,
+                                        run,
+                                        &l,
+                                        v,
+                                        (a.size.scale().mm(), Reach::of_ask(a)),
+                                        (&bend_of, earlier),
+                                        budget,
+                                        stop,
+                                    )?
+                                    .owing(&mut retried),
+                                    None => false,
+                                };
                         if !past {
                             kept.push(l);
                         }

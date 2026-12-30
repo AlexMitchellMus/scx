@@ -8797,7 +8797,10 @@ const fn into_wall_refusal(e: &InsertError) -> bool {
             | InsertError::IntoMaterial { .. }
             | InsertError::FaceClosesToPoint { .. }
             | InsertError::Unrolled {
-                why: RollWhy::Crowded { .. } | RollWhy::Cap { .. } | RollWhy::WallFoot { .. },
+                why: RollWhy::Crowded { .. }
+                    | RollWhy::PastFoot { .. }
+                    | RollWhy::Cap { .. }
+                    | RollWhy::WallFoot { .. },
                 ..
             }
     )

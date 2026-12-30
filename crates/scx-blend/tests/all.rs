@@ -507,6 +507,7 @@ mod ridge_bend;
 mod ridge_crossing;
 mod ridge_mitre_check;
 mod rim_across_seam;
+mod rim_beside_foot;
 mod rim_blend_by_a_wall;
 mod rim_blend_tangent_wall;
 mod rim_chamfer_apex;
