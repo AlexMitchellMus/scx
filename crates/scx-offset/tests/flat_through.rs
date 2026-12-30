@@ -458,15 +458,18 @@ fn no_offset_reports_more_work_than_its_limit() {
     // Offset over a bore, the faces of two loops are read for loops that touch or cross: 126 (PF10293).
     // And the gates pay for the steps by which each face's loops are read as a region (PF11531): 64 to
     // 176 units, more for a face with holes.
+    // An offset reads the floor's outline for a wall lost beside it (row PF12109): 4 units, one an edge.
+    // Each pays for what the move closes: the ask, the floor's outline and that of each face beside it, once for each
+    // search (PF12118).
     let pinned = [
-        ("slot past a bore", "offset", 1200, 0),
-        ("slot past a bore", "move", 1510, 0),
-        ("pocket past a bore", "offset", 888, 12),
-        ("pocket past a bore", "move", 1116, 0),
-        ("slot over a bore", "offset", 972, 0),
-        ("slot over a bore", "move", 957, 0),
-        ("slot", "offset", 861, 0),
-        ("slot", "move", 651, 0),
+        ("slot past a bore", "offset", 1275, 0),
+        ("slot past a bore", "move", 1581, 0),
+        ("pocket past a bore", "offset", 995, 12),
+        ("pocket past a bore", "move", 1219, 0),
+        ("slot over a bore", "offset", 1086, 0),
+        ("slot over a bore", "move", 1028, 0),
+        ("slot", "offset", 975, 0),
+        ("slot", "move", 722, 0),
     ];
     assert_eq!(costs, pinned);
 }

@@ -1136,11 +1136,14 @@ fn gated(
     budget
         .charge(cx.scratch.take_unreported(since))
         .map_err(|_| OffsetError::Exhausted)?;
-    // A wall passed whole that no route here leaves out right is named (row PF11257).
+    // A wall passed whole that no route here leaves out right is named (row PF11257), and a face that lost a wall
+    // beside it (row PF12109).
+    // perf: each moved outline is read once more.
     let left = match (offsetting, moved_planes(body, asks)) {
         (Offsetting::Faces, Some(with)) => {
             let mut meter = Meter::new(&mut budget, cx.stop);
             scx_local::none_left_behind(body, &with, &mut meter)
+                .and_then(|()| scx_local::none_lost_beside(body, &with, &mut meter))
         }
         _ => Ok(()),
     };
@@ -1171,6 +1174,27 @@ fn gated(
         if let Some(mut done) = swept? {
             cx.metered(&mut budget, |cx| gate_moved(&mut done.body, cx))?;
             return settled(done, &mut budget).map(Gated::passed);
+        }
+        // Both routes below run the face on along the slope such a wall ends on (row PF12109).
+        // perf: the walls beside the moved faces are read once more.
+        let mut meter = scx_local::Meter::new(&mut budget, cx.stop);
+        match scx_local::passes::kept_on_a_slope(body, asks, &mut meter) {
+            Ok(None) => {}
+            Ok(Some(face)) => {
+                cx.scratch.note_unreported(budget.used());
+                return Err(OffsetError::Unsupported(
+                    OffsetUnsupported::TopologyChanges {
+                        faces: std::iter::once(face)
+                            .chain(asks.iter().map(|a| a.0))
+                            .collect(),
+                        cause: Some(TopologyCause::Gap(scx_local::GapCause::FaceCloses { face })),
+                    },
+                ));
+            }
+            Err(e) => {
+                cx.scratch.note_unreported(budget.used());
+                return Err(OffsetError::of_move(e));
+            }
         }
     }
     let done = match extended(body, asks, offsetting, RunOn::Kept, &mut budget, cx) {
