@@ -179775,13 +179775,21 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
   corner ends both rails where they cross each other, short of that edge: what the trace meets behind it is none of the blend's.
 - Rule (`turn_first`): at a turn of two asked edges and one more, a leave of one rail comes after the turn exactly where the
   other round's contact line stands between the rail's foot beside the corner and the leave. On the shared plane that line is
-  the other edge's line or circle moved by its setback, so it is one signed distance read at two points. No length of the
-  run-on and no size is compared. A leave within the zone of the contact line, where the round takes the whole strip,
+  the other edge's line or circle moved by its setback, so it is one signed distance read at two points. That says the rail
+  crosses that line or circle in between, not that it does so once, or on the other rail as trimmed at its far end; where the crossing
+  would lie past the other edge's far end the leave stays. The leave read is the first place the trace, marching out, finds the
+  rail off its face, and one before the rail's own foot stays. No length of the run-on and no size is compared. A leave within the zone of the contact line, where the round takes the whole strip,
   counts as after the turn.
-- Where the shared face turns in at the corner, as a recess's does, a round of one radius on both edges turns about the corner: its
-  contact is a circle about it, and each rail ends at its own foot beside it. A leave behind that foot comes after the turn if the
-  edge crossed keeps the resolution or more clear of that circle. So a recess turned with its corner to the wall needs its radius there, not the
-  reach of the mitre, which a chamfer does need.
+- Where the shared face turns in at the corner, as a recess's does, and both walls stand square on it, one ball that rounds both
+  edges turns about their common upright: its contact is a circle about the corner, and each rail ends at its own foot beside it. A leave
+  behind that foot comes after the turn if the edge crossed keeps the resolution or more clear of that circle. So a recess turned
+  with its corner to the wall needs its radius there, not the reach of the mitre, which a chamfer does need.
+- That is so only if the ball's turn is what is made. Equal setbacks are not one ball: radii 1/√3 and 1 where the material holds 60
+  and 90 degrees both have 1. And a round's corner can be the mitre, asked for or where the ball's is not built. The plan leaves such a
+  crossing unsettled and says where it hangs on the ball (`BallTurn`); only the main route, `balls_made`, which knows the corner made
+  there, settles it, and every other user of a plan sees it unsettled as before. A plan settled so (`rests_on_ball`) is not for the
+  crease trim, which takes the chains away in turn and so makes mitres. Without that a mitre of 0.8 beside a strip of 0.82 to
+  1.13 was built with its tip past the foot's edge, and passed the full check.
 - Two asked edges that run on smoothly into each other (`continues_at`) are one rail and no turn: what it leaves over there the blend
   does roll onto.
 - Read for a plane face with the other edge a line between planes or a circle of a cylinder square to it, and a constant
@@ -179793,3 +179801,5 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
   foot. The pin mitres round corners: 4.2e-2 less at `r` = 0.8.
 - Tests: scx-blend `rim_beside_foot`. sampled: none new. retries: none. slow-downs: on a run whose leaves are not
   settled, its leaves are read once more at the open ends.
+- Work: the picks at a corner come from the plan's own index, a corner of more than three edges is left at once, and the poles of a
+  net read for a line are charged. A spent budget or a stop is an error, never "no turn".

@@ -76,6 +76,7 @@ use crate::retried::Retried;
 use crate::trace::{
     Crossing, Toward, roll_on_chained, roll_on_next, trace_on_rims, trace_tried, traced_past,
 };
+use crate::turn_first::{BallTurn, Turned};
 use crate::{Chain, Leave, Run, Size, SurfaceExtension, Trace, TraceEnd, TraceError};
 
 mod rolls;
@@ -2395,37 +2396,43 @@ fn past_the_cap(
 /// Row `PF12542`: whether at each end of `run` in `open`, one of whose rails has no crossing, every
 /// crossing of a smooth edge comes after the turn there ([`crate::turn_first`]): the rail ends at
 /// the turn, so nothing is unsettled. `ev` holds the vertices at the run's ends, and no crossing is
-/// read at a `bridged` one. `false` where a crossing stays unread.
+/// read at a `bridged` one. `None` where a crossing stays unread or comes before the turn; else the
+/// vertices of those that come after it only if the ball turns there.
 #[allow(clippy::too_many_arguments)]
 fn all_turn_first(
     body: &Brep,
-    asks: &[BlendAsk],
-    bend_of: &BTreeMap<EdgeId, Bend>,
+    picks: &crate::turn_first::Picks<'_>,
     run: &Run,
     ev: [VertexId; 2],
     bridged: [bool; 2],
     open: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, TraceError> {
+) -> Result<Option<Vec<VertexId>>, TraceError> {
     // an end that is no turn costs no reading
-    let turn = |v: VertexId| {
-        let asked = asks.iter().flat_map(|a| &a.edges);
-        let at = |e: &&EdgeId| body.edge(**e).is_some_and(|x| x.ends().contains(&v));
-        asked.filter(at).count() == 2
-    };
+    let turn = |v: VertexId| picks.turn(body, v).is_some();
     if (open.iter().zip(ev)).any(|(&open, v)| open && !turn(v)) {
-        return Ok(false);
+        return Ok(None);
     }
     let ([b0, b1], [o0, o1]) = (bridged, open);
     let got = crate::leave::leaves_read(body, run, true, [b0 || !o0, b1 || !o1], budget, stop)?;
-    let first = |l: &Leave| {
-        let v = ev.get(l.end()).copied();
-        v.is_some_and(|v| crate::turn_first::turns_first(body, asks, bend_of, run, l, v))
-    };
     let smooth: Vec<&Leave> = got.read.iter().filter(|l| l.smooth()).collect();
     let each = |end: usize, open: bool| !open || smooth.iter().any(|l| l.end() == end);
-    Ok(got.unsettled.is_none() && each(0, o0) && each(1, o1) && smooth.into_iter().all(first))
+    if got.unsettled.is_some() || !each(0, o0) || !each(1, o1) {
+        return Ok(None);
+    }
+    let mut by_ball = Vec::new();
+    for l in smooth {
+        let Some(&v) = ev.get(l.end()) else {
+            return Ok(None);
+        };
+        match crate::turn_first::turns_first(body, picks, run, l, v, budget, stop)? {
+            Turned::Yes => {}
+            Turned::ByBall => by_ball.push(v),
+            Turned::No => return Ok(None),
+        }
+    }
+    Ok(Some(by_ball))
 }
 
 /// Row `PF5638`: whether the smooth crossing `l` of a rail of `run`, past the End's plane at
@@ -3472,6 +3479,10 @@ struct Rest {
     end_at: Vec<crate::EndAt>,
     /// [`Reads::wall_foot`].
     wall_foot: crate::WallFoot,
+    /// Row `PF12542`: the runs whose unsettled crossings all come after the turn, if the ball turns.
+    ball_turns: Vec<BallTurn>,
+    /// Row `PF12542`: whether a crossing was settled by such a turn ([`Plan::with_balls_made`]).
+    rests_on_ball: bool,
     /// Row `PF9585`: the ends where a rail runs on over a hollow edge past the end of the blend
     /// beside it ([`crate::past_first`]).
     past_firsts: BTreeMap<(EdgeId, VertexId), crate::past_first::PastFirst>,
@@ -3589,6 +3600,31 @@ impl Plan {
     /// turned back (row `PF7421`).
     pub(crate) fn turned(&self, v: VertexId, face: FaceId, x: EdgeId) -> bool {
         self.rest.turned.contains(&(v, face, x))
+    }
+
+    /// Row `PF12542`: where a run's unsettled crossings come after the turn if the ball turns there.
+    pub(crate) fn ball_turns(&self) -> &[BallTurn] {
+        &self.rest.ball_turns
+    }
+
+    /// Row `PF12542`: this plan with nothing unsettled on the runs (chain, run) `made` holds, whose
+    /// [`Plan::ball_turns`] are the corners made there.
+    pub(crate) fn with_balls_made(mut self, made: impl Fn((usize, usize)) -> bool) -> Self {
+        let rest = Arc::make_mut(&mut self.rest);
+        rest.overflows.retain(|o| match *o {
+            Overflow::Unsettled { chain, run, .. } => !made((chain, run)),
+            _ => true,
+        });
+        let were = rest.ball_turns.len();
+        rest.ball_turns.retain(|b| !made((b.chain, b.run)));
+        rest.rests_on_ball |= rest.ball_turns.len() < were;
+        self
+    }
+
+    /// Row `PF12542`: whether only a ball's turn ends some rail of this plan short of an edge, so
+    /// that no route whose corners are mitres may build it.
+    pub(crate) fn rests_on_ball(&self) -> bool {
+        self.rest.rests_on_ball
     }
 
     /// What the blend does at the foot of a wall ([`Reads::wall_foot`]).
@@ -4619,6 +4655,15 @@ fn plan_body(
         }
     }
 
+    let mut ball_turns = Vec::new();
+    // row PF12542: what a rail's end at a turn is read by
+    let picks = crate::turn_first::Picks {
+        asks,
+        ask_of: &ask_of,
+        at: &at,
+        bend_of: &bend_of,
+    };
+
     // Links: two asked edges, the only ones at the vertex, open, of one convexity and one
     // ask's size (radii as [`one_radius`] reads them) and section, running on into each other with no sharp side edge between
     // them ([`side_at`]).
@@ -5370,20 +5415,25 @@ fn plan_body(
                     // row PF12542: a rail that comes to the turn at its end before it leaves its
                     // face over a smooth edge has no crossing there to settle
                     // perf: PF12542: the open ends' crossings read once more, at such a turn only
-                    let unsettled = match unsettled {
+                    let settled = match unsettled {
                         Some(TraceError::NoCrossing { .. } | TraceError::Grazing { .. })
-                            if !neighbours
-                                && to_ends.is_empty()
-                                && rolled.is_none()
-                                && all_turn_first(
-                                    body, asks, &bend_of, run, ev, bridged, open, budget, stop,
-                                )
-                                .map_err(|cause| PlanError::trace(ask, cause))? =>
+                            if !neighbours && to_ends.is_empty() && rolled.is_none() =>
                         {
-                            None
+                            all_turn_first(body, &picks, run, ev, bridged, open, budget, stop)
+                                .map_err(|cause| PlanError::trace(ask, cause))?
                         }
-                        unsettled => unsettled,
+                        _ => None,
                     };
+                    // (where one hangs on the ball's turn the crossing stays unsettled here, for
+                    // whoever knows the corner that is made: [`Plan::with_balls_made`])
+                    let unsettled =
+                        unsettled.filter(|_| settled.as_ref().is_none_or(|b| !b.is_empty()));
+                    let hang = settled.into_iter().flatten();
+                    ball_turns.extend(hang.map(|vertex| BallTurn {
+                        chain: index,
+                        run: k,
+                        vertex,
+                    }));
                     // a march that ran out stalled toward an end the plan gave its roll-on to
                     // an End (`Rims::to_ends`) is refused where that roll-on does not build;
                     // row PF1602: one toward a join, where a rail rolls on past a smooth seam
@@ -5504,10 +5554,16 @@ fn plan_body(
                     let mut kept = Vec::with_capacity(ls.len());
                     for l in ls {
                         // row PF12542: nor is one past a turn
-                        let turned = l.smooth()
-                            && ev.get(l.end()).is_some_and(|&v| {
-                                crate::turn_first::turns_first(body, asks, &bend_of, run, &l, v)
-                            });
+                        let turned = match ev.get(l.end()) {
+                            Some(&v) if l.smooth() => {
+                                crate::turn_first::turns_first(
+                                    body, &picks, run, &l, v, budget, stop,
+                                )
+                                .map_err(|cause| PlanError::trace(ask, cause))?
+                                    == Turned::Yes
+                            }
+                            _ => false,
+                        };
                         let past = turned
                             || l.smooth()
                                 && !laid.contains(&l.onto())
@@ -6092,6 +6148,8 @@ fn plan_body(
         stops: earlier.stops,
         cut: earlier.cut.clone(),
         wall_foot,
+        ball_turns,
+        rests_on_ball: false,
         past_firsts,
         rims: earlier.rims,
         ends_owed,

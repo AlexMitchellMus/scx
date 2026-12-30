@@ -333,6 +333,8 @@ impl core::fmt::Display for CreaseError {
 
 /// The plan's first [`Overflow::Leaves`] the crease trim is for: every overflow a rail
 /// leaving and one of them not past a cap. `None` leaves the plan to [`crate::plan_overflow`].
+/// A plan that rests on a ball's turn ([`Plan::rests_on_ball`]) is not for it: the trim takes the
+/// chains away in turn, so its corners are mitres.
 ///
 /// # Errors
 ///
@@ -344,9 +346,10 @@ pub(crate) fn leaves(
     stop: &Stop,
 ) -> Result<Option<Overflow>, Halt> {
     let all = plan.overflows();
-    if !all
-        .iter()
-        .all(|o| matches!(o, Overflow::Leaves { .. } | Overflow::Off { .. }))
+    if plan.rests_on_ball()
+        || !all
+            .iter()
+            .all(|o| matches!(o, Overflow::Leaves { .. } | Overflow::Off { .. }))
     {
         return Ok(None);
     }

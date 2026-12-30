@@ -15674,6 +15674,38 @@ fn unroomed(
     crate::crease_trim::crease_trim(body, &past, kept, budget, cx)
 }
 
+/// Row `PF12542`: `plan` without the unsettled crossings that a ball's turn ends the rails short of
+/// ([`crate::turn_first::BallTurn`]), at the corners where that turn is what is made: a mitre there
+/// reaches past the edge the rail leaves over, so beside it the crossing stays unsettled, as on any
+/// route that does not ask here.
+fn balls_made(
+    body: &Brep,
+    plan: Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Plan, InsertError> {
+    let mut made: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+    for b in plan.ball_turns() {
+        budget.charge(1)?;
+        let swept = match plan.corner(b.vertex) {
+            Some(c) => matches!(
+                classify_within(body, &plan, asks, c, opts, budget, stop)?,
+                CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept))
+            ),
+            None => false,
+        };
+        *made.entry((b.chain, b.run)).or_insert(true) &= swept;
+    }
+    made.retain(|_, all| *all);
+    Ok(if made.is_empty() {
+        plan
+    } else {
+        plan.with_balls_made(|run| made.contains_key(&run))
+    })
+}
+
 /// Row `BL63b`: a plan with a rail whose crossing does not settle
 /// ([`Overflow::Unsettled`]: a double root, as across a tangent seam or cusp) is planned again
 /// with the leaves read across the seams' fences ([`crate::plan_across_seams`]), and that plan
@@ -16159,6 +16191,7 @@ pub(crate) fn checked_plan(
         cx.promotes(),
     )
     .map_err(InsertError::Plan)?;
+    let plan = balls_made(body, plan, asks, opts, budget, cx.stop)?;
     let plan = across_seams(
         body,
         asks,
@@ -19195,6 +19228,7 @@ fn passes(
             )
             .map_err(InsertError::Plan)?;
             // planned anew, it reads again the leaves its corners end the rails short of
+            let plan = balls_made(body, plan, asks, opts, budget, cx.stop)?;
             let plan = swept_short(body, plan, asks, opts, budget, cx.stop)?;
             let mut routes_out = route(body, &plan, asks, opts, budget, cx.stop)?;
             // an end left to its nets' planes above stays so (row PF6955)

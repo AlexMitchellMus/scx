@@ -24,7 +24,9 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, InsertError, RollWhy, Size, TurnChoice, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -32,6 +34,7 @@ use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -122,8 +125,13 @@ fn walled(foot: f64) -> Brep {
 
 /// The part, the recess turned by `turn` degrees about its corner nearest the wall, and the rim's edges.
 fn turned(foot: f64, gap: f64, turn: f64) -> (Brep, [EdgeId; 4]) {
+    turned_at(foot, gap, turn, 25.0)
+}
+
+/// [`turned`], that corner at `y`.
+fn turned_at(foot: f64, gap: f64, turn: f64, y: f64) -> (Brep, [EdgeId; 4]) {
     let (s, c) = turn.to_radians().sin_cos();
-    let at = |u: f64, v: f64| Point2::new(10.0 + foot + gap + u * c - v * s, 25.0 + u * s + v * c);
+    let at = |u: f64, v: f64| Point2::new(10.0 + foot + gap + u * c - v * s, y + u * s + v * c);
     let away = |v: f64| if turn > 0.0 { v - 20.0 } else { v };
     let p = [[0.0, 0.0], [25.0, 0.0], [25.0, 20.0], [0.0, 20.0]].map(|[u, v]| at(u, away(v)));
     let segs = (0..4)
@@ -163,20 +171,21 @@ fn chamfers(d: f64) -> f64 {
     45.0 * d * d + 4.0 * d * d * d / 3.0
 }
 
+fn volume_of(b: &Brep) -> f64 {
+    let rel = RelAccuracy::new(1e-11).unwrap();
+    let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+    let got = volume(b, rel, &mut scratch, &mut budget, &Stop::new());
+    got.unwrap().value
+}
+
 /// One clean solid of the volume `truth`.
 fn holds(b: &Brep, truth: f64, what: &str) {
     let found = with_cx(Proofs::Prove, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
     assert!(found.is_clean(), "{what}: {found:?}");
     assert_eq!(found.class, Class::Solid, "{what}");
-    let rel = RelAccuracy::new(1e-11).unwrap();
-    let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
-    let got = volume(b, rel, &mut scratch, &mut budget, &Stop::new()).unwrap();
-    let off = got.value - truth;
-    assert!(
-        off.abs() < 2e-6,
-        "{what}: {} for {truth}, {off:e} off",
-        got.value
-    );
+    let got = volume_of(b);
+    let off = got - truth;
+    assert!(off.abs() < 2e-6, "{what}: {got} for {truth}, {off:e} off");
 }
 
 fn rim_holds(foot: f64, gap: f64, size: f64, round: bool) {
@@ -262,4 +271,145 @@ fn a_rim_round_wider_than_the_strip_is_refused_by_the_foots_name() {
             assert!(e.to_string().contains("rounded foot of the wall"), "{e}");
         }
     }
+}
+
+/// What mitred rounds of `r` on the four edges take: at a corner the integral of the squared setback.
+fn mitred_rounds(r: f64) -> f64 {
+    (1.0 - PI / 4.0) * r * r * 90.0 + 4.0 * (5.0 / 3.0 - PI / 2.0) * r * r * r
+}
+
+/// Asked for mitred turns, no ball turns about the recess's corner: each rail runs on to where the two
+/// cross, `r √2` from the corner. Beside a strip that holds that, the mitre is built. A narrower one,
+/// though it holds the ball's turn, ends short of the mitre's tip: refused.
+#[test]
+fn a_mitred_turn_needs_the_reach_of_its_mitre() {
+    let r = 0.8;
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    for (gap, fits) in [(1.2, true), (1.1, false), (0.9, false), (0.82, false)] {
+        let (b, rim) = turned(6.0, gap, 45.0);
+        let ask = BlendAsk {
+            edges: rim.to_vec(),
+            size: radius(r),
+            section: Section::Circle,
+        };
+        for proofs in MODES {
+            let what = format!("{proofs:?} gap {gap}");
+            match with_cx(proofs, |cx| {
+                blend_with(&b, std::slice::from_ref(&ask), &opts, cx)
+            }) {
+                Ok(made) => {
+                    assert!(fits, "{what}: past the foot's edge");
+                    holds(&made.done.body, plain(6.0) - mitred_rounds(r), &what);
+                }
+                Err(e) => assert!(!fits, "{what}: {e}"),
+            }
+        }
+    }
+}
+
+/// `b` bored through from below by 0.15 about the upright at (`x`, `y`).
+fn bored(b: &Brep, [x, y]: [f64; 2]) -> Brep {
+    use scx_num::vector3d::Vec3;
+    let at = Frame::new(Point3::new(x, y, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let (r, h) = (Length::from_mm(0.15), Length::from_mm(20.0));
+    let bore = with_cx(Proofs::Prove, |cx| {
+        scx_make::cylinder(&at, r, h, cx).unwrap().body
+    });
+    combined(b, &bore, BooleanOp::Subtract)
+}
+
+/// The edges of `to` that lie where `rim` lies on `from`.
+fn same_rim(from: &Brep, rim: [EdgeId; 4], to: &Brep) -> [EdgeId; 4] {
+    rim.map(|e| match from.edge(e).unwrap().shape() {
+        EdgeShape::Curve { curve, interval } => {
+            let p = curve.point(interval.mid());
+            edge_at(to, [p.x, p.y, p.z])
+        }
+        EdgeShape::Collapsed => panic!("a rim edge"),
+    })
+}
+
+/// The recess turned out over the plate's side, so that three corners are left, and a bore across the
+/// contact line beside one of its sides: the ball's corners then give way to mitres, unasked. Beside a
+/// strip that holds the ball's turn and not the mitre no mitre is built.
+#[test]
+fn a_mitre_in_the_balls_place_needs_its_own_reach() {
+    let r = 0.8;
+    for (gap, mitre_fits) in [(0.82, false), (0.9, false), (1.1, false), (1.2, true)] {
+        let (b, rim) = turned_at(6.0, gap, -45.0, 15.0);
+        let whole = blended(Proofs::Prove, &b, &rim, radius(r)).unwrap();
+        // 10 along the side from the corner by the wall, 0.8 out
+        let c = 0.5_f64.sqrt();
+        let at = [16.0 + gap + 9.2 * c, 15.0 - 10.8 * c];
+        let truth = volume_of(&bored(&whole, at));
+        let b2 = bored(&b, at);
+        let rim = same_rim(&b, rim, &b2);
+        for proofs in MODES {
+            let what = format!("{proofs:?} gap {gap}");
+            let Ok(made) = blended(proofs, &b2, &rim, radius(r)) else {
+                assert!(!mitre_fits, "{what}");
+                continue;
+            };
+            let mitred = truth + 0.75 * (rounds(r) - mitred_rounds(r));
+            let by_mitre = (volume_of(&made) - mitred).abs() < 1e-3;
+            assert!(
+                mitre_fits || !by_mitre,
+                "{what}: mitred past the foot's edge"
+            );
+            holds(&made, if by_mitre { mitred } else { truth }, &what);
+        }
+    }
+}
+
+/// A small bore through the strip where a side's contact line runs, a little before the corner: that
+/// rail leaves the top there first, however it goes on. The round is refused, or it is the one made
+/// before the bore, its corners the ball's or, where that is not built, all mitred.
+#[test]
+fn a_rail_that_leaves_before_the_corner_is_judged_there() {
+    let (b, rim) = part(6.0, 1.0);
+    let ask = radius(0.8);
+    let whole = blended(Proofs::Prove, &b, &rim, ask.clone()).unwrap();
+    for x in [17.3, 17.6, 18.5] {
+        let truth = volume_of(&bored(&whole, [x, 14.2]));
+        let bored = bored(&b, [x, 14.2]);
+        let rim = same_rim(&b, rim, &bored);
+        for proofs in MODES {
+            if let Ok(made) = blended(proofs, &bored, &rim, ask.clone()) {
+                let mitred = truth + rounds(0.8) - mitred_rounds(0.8);
+                let ball = (volume_of(&made) - truth).abs() < (volume_of(&made) - mitred).abs();
+                let truth = if ball { truth } else { mitred };
+                holds(&made, truth, &format!("{proofs:?} bore at {x}"));
+            }
+        }
+    }
+}
+
+/// With less work granted than the blend needs, it says so, and never that it does not fit.
+#[test]
+fn a_short_grant_is_said_and_no_refusal() {
+    let (b, rim) = part(6.0, 1.0);
+    let ask = BlendAsk {
+        edges: rim.to_vec(),
+        size: radius(0.8),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let mut built = 0;
+    for grant in (0..28).map(|k| 1_u64 << k) {
+        let settings = Settings::new().with_budget(grant);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match blend(&b, std::slice::from_ref(&ask), &mut cx) {
+            Ok(made) => {
+                built += 1;
+                let what = format!("granted {grant}");
+                holds(&made.done.body, plain(6.0) - rounds(0.8), &what);
+            }
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{grant}: {e}"),
+        }
+    }
+    assert!(built > 0);
 }
