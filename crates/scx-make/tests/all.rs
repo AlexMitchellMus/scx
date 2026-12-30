@@ -88,6 +88,7 @@ mod loft_holes;
 mod loft_hull;
 mod loft_leave;
 mod loft_matched_sections;
+mod loft_mirrored_half;
 mod loft_neck;
 mod loft_no_length;
 mod loft_on_flared_loft;
