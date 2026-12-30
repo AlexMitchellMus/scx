@@ -4720,7 +4720,8 @@ fn crease_takes(
             | Overflow::End { .. }
             | Overflow::Crosses { .. }
             | Overflow::UsesUp { .. }
-            | Overflow::Touches { .. } => false,
+            | Overflow::Touches { .. }
+            | Overflow::Cusp { .. } => false,
         }))
 }
 

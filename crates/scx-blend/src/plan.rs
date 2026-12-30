@@ -412,8 +412,9 @@ pub enum Overflow {
     },
     /// The chain's round along an arc of a circle leaves nothing of `edge`, the straight edge
     /// between that arc and the next one of the same circle, which is not asked (row
-    /// `PF6404`): no end is left to cut the round at. Not in a [`Plan`]: read from the
-    /// circle's rail and the wall `edge` lies on when the plan is inserted.
+    /// `PF6404`): no end is left to cut the round at. Or the rounds of `edge`'s two neighbours
+    /// in a flat face's outline meet over it (row `PF11098`). Not in a [`Plan`]: read from the
+    /// geometry when the plan is inserted.
     UsesUp {
         /// The chain's index in [`Plan::chains`].
         chain: usize,
@@ -427,6 +428,15 @@ pub enum Overflow {
         /// The chain's index in [`Plan::chains`].
         chain: usize,
         /// Where the circles touch.
+        vertex: VertexId,
+    },
+    /// The chain's blend crosses the next edge's over `vertex`, where a hollow arc of a flat
+    /// face's outline and its neighbour come back along each other and the corner stands off one
+    /// of them (row `PF11098`). Not in a [`Plan`]: read from the outline when the plan is inserted.
+    Cusp {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// The corner.
         vertex: VertexId,
     },
 }
@@ -468,10 +478,13 @@ impl fmt::Display for Overflow {
                 "the rails of two rounds cross on a face they share, short of free ends of both edges",
             ),
             Self::UsesUp { .. } => f.write_str(
-                "the blend uses up the straight edge between its arc and the next one of the circle",
+                "the blend uses up a straight edge at the end of its own",
             ),
             Self::Touches { .. } => f.write_str(
                 "the blend runs into another circle's at the point where the two circles touch",
+            ),
+            Self::Cusp { .. } => f.write_str(
+                "two edges come back along each other at a corner that stands off one of them, and their blends cross over it",
             ),
         }
     }
@@ -10045,7 +10058,7 @@ impl scx_brep::Located for Overflow {
             } => [vertex.loci(), face.loci(), met.loci()].concat(),
             Self::Crosses { face, at, .. } => [face.loci(), at.loci()].concat(),
             Self::UsesUp { edge, .. } => edge.loci(),
-            Self::Touches { vertex, .. } => vertex.loci(),
+            Self::Touches { vertex, .. } | Self::Cusp { vertex, .. } => vertex.loci(),
         }
     }
 }

@@ -10999,3 +10999,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 42939542c5, run): refuses every size up to 0.0693, where the ball no longer touches the strip, and builds from a tenth over it. On neighbouring shapes it builds some small sizes, with the integral's volumes.
 - scx: builds them up to 0.99 of that size, within 1e-4 of the integral.
 - Row: PF12455. Evidence: scx-blend `tests/climbing_bore.rs`.
+
+### `outline-rounds-over-a-side-shorter-than-them-refused`
+
+**Rounds of a flat top's whole outline are refused where one of its sides is short enough for the rounds beside it to meet over it.**
+
+- Input: a block 20 x 20 x 10, a half bore of radius 1.5, 4 deep, cut out of its top edge `c` from the corner, and the top's whole outline rounded 0.5. The same on the case lab's `acid_3_padded_block` (`c` 1e-5).
+- Truth: every wall is upright, so at each depth the outline is drawn in by one distance: 3981.589625202, 3981.589341987, 3981.567351069, 3981.537584539 and 3981.531374746 at `c` 0, 1e-3, 0.1, 0.4 and 0.9.
+- solidcore (pin 42939542c5, every fix on, the case lab's run): refused at `c` 0 (`FaceClosesToPoint`) and at 0.1, 0.4 and 0.9 (`TooLarge`); at `c` 2, where the side keeps a flat, it builds.
+- scx: builds them all, and equal chamfers, at the closed form. A side between one and about two resolutions long is refused by name (`Unrolled`, `Short`).
+- Row: PF11098. Evidence: scx-blend `tests/over_edge.rs`, `the_rounds_beside_a_short_edge_meet_over_it`.
