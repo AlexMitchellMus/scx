@@ -192,6 +192,17 @@ fn a_thread_from_the_mouth_shells_within_a_small_grant() {
     }
 }
 
+/// At this wall two flanks grown past each other are nets of 412,000 and 172,000 points: whether they are one
+/// surface isn't asked for a rim beside them, which took minutes and no units (row `PF12845`).
+#[test]
+fn a_thread_from_the_mouth_shells_where_its_grown_flanks_pass() {
+    let open = Open {
+        above: 1.0,
+        start: 0.0,
+    };
+    shells(open, 1.5, false);
+}
+
 /// The lid held, or moved out with the rest: then the open end goes round by up to 1.7 turns, past
 /// the bore's seam.
 #[test]
