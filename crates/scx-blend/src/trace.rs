@@ -212,11 +212,13 @@ const CONTRACTION: f64 = 0.15;
 /// overestimates the rails' own curving: past a few hundred, the span series' enclosures
 /// are wrapping, not shape (on `14755-round-between-cone-and-plane-chamfers` the fourth
 /// coefficient over a span reads about 1e9 times its value at a point), and the march and
-/// the net take thousands of knots where the rails ask for tens. The fillets corpus's
-/// first knots fall in two groups with an empty band between them: up to 325, and from 454
-/// on (454 the cone-and-plane round above, 544 one on an edge 87 long; the far-centred
-/// crown reads 505 to 829). The bound sits near the middle of that band, so no case lies
-/// close to it on either side (row `PF100`).
+/// the net take thousands of knots where the rails ask for tens. The bound was set in a band
+/// that no first knot of the fillets corpus fell in (row `PF100`); later cases fill it, from
+/// 380 and 391 on, so it is a choice of cost, and both traces are right on either side of it.
+///
+/// The rails' own step is read from an enclosure of their fourth coefficient, so a tighter
+/// one raises the ratio with no change of the box test's step: three rounds beside a cylinder
+/// went over the bound with that support's normal (row `PF9430`).
 const CONTRACTED: f64 = 390.0;
 
 /// The share of its step at the first section whose chord is not clear that a march past it may
