@@ -838,6 +838,7 @@ mod unequal_join_chain;
 mod unequal_nets;
 mod unequal_turn;
 mod uneven_piece_past_opening;
+mod unpicked_edge_names;
 mod unpicked_past_opening;
 mod upright_between_rims;
 mod upright_over_feet;

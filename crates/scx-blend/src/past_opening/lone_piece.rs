@@ -2866,7 +2866,7 @@ fn own_pieces(
 /// # Errors
 ///
 /// A spent budget, a stop, and edge ids that have run out.
-fn rename(
+pub(super) fn rename(
     done: &mut Done<NoItems>,
     edges: &[EdgeId],
     budget: &mut Budget,
@@ -2997,7 +2997,7 @@ fn held<I: Tracked>(k: &EntityChanges<I>, id: I) -> u64 {
 /// # Errors
 ///
 /// A spent budget and a stop.
-fn pay_to_compose(
+pub(super) fn pay_to_compose(
     (body, changes): (&Brep, &Changes),
     edges: &[EdgeId],
     budget: &mut Budget,
