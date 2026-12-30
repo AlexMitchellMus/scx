@@ -2103,8 +2103,15 @@ pub(crate) fn net_side_turn(
     let from = end(small_side, small.2);
     // the small side rail's end on the sharp edge, the pin's "Small" vertex (`new_vert_s`)
     let small_at = small_side.curve.point(from);
-    let (tx, x, _) =
-        first_meeting(&small_curve, small_over, from, large_on, res, budget, stop)?.ok_or(apart)?;
+    let ends = [fa, fb].map(|f| f.at_vertex(body, v));
+    let touching = touches_support(fa) && touches_support(fb);
+    let slow = parts_slowly(body, ends, v, touching);
+    let meeting = if slow {
+        first_crossing(&small_curve, small_over, from, large_on, res, budget, stop)?
+    } else {
+        first_meeting(&small_curve, small_over, from, large_on, res, budget, stop)?
+    };
+    let (tx, x, _) = meeting.ok_or(apart)?;
     // a run past the rail's end no longer than the zone is no run (12-12 sub-resolution
     // ruling, row `PF4342` option A): `x` and the rail's end are one place, the mitre and the
     // cut end at the rail's end, and the pin's bevel gap there, thinner than the resolution,
@@ -2138,9 +2145,9 @@ pub(crate) fn net_side_turn(
         proofs,
         body,
         radius: one_radius([fa, fb]),
-        touching: touches_support(fa) && touches_support(fb),
+        touching,
         v,
-        edges: [fa, fb].map(|f| f.at_vertex(body, v)),
+        edges: ends,
     };
     let Retried {
         value:
@@ -2153,7 +2160,7 @@ pub(crate) fn net_side_turn(
                 stands,
             },
         retried,
-    } = traced_or_marched(&nets, MitreRoute::Certified, reach, res, budget, stop)?;
+    } = traced_or_marched(&nets, side_route(slow), reach, res, budget, stop)?;
     // the large round's cut by the small one's side face, from the mitre's end to the large
     // side rail's end on the sharp edge
     let (large_face, large_side) = if a_large { (fa, a1) } else { (fb, b1) };
@@ -2513,6 +2520,8 @@ enum MitreRoute {
     Pin,
     /// The march alone ([`one_rail`]).
     March,
+    /// The march alone in either mode, no two-point trace under Sample ([`side_route`]).
+    Marched,
 }
 
 /// Whether the two shared rails of a mitre of chamfers are taken to run on into each other along
@@ -2531,6 +2540,37 @@ fn one_rail(n: &Nets<'_>) -> bool {
     let [ea, eb] = n.edges.map(|e| crate::runout::leaving(n.body, e, n.v));
     matches!((ea, eb), (Some(a), Some(b))
         if a.dot(b) < 0.0 && a.cross(b).length() <= crate::crease::SMOOTH * a.length() * b.length())
+}
+
+/// The turn (radians) between two edges up to which the rib of their rounds is marched and not
+/// intersected ([`parts_slowly`]), five degrees. It chooses a route, not a shape. Measured (row
+/// PF12455): the intersector takes over a minute a rib at 0.3 to 1.4 degrees, 1 to 87 s at 2 to 4,
+/// and a tenth of one at 7.5.
+const RUNS_ON: f64 = core::f64::consts::PI / 36.0;
+
+/// Whether two rounds of a turn part slowly along their mitre: both touch their shared support, so
+/// they are tangent to each other where their rails on it cross, and the two edges run on into each
+/// other to [`RUNS_ON`] (row PF12455: a wall across a tunnel that starts to climb).
+fn parts_slowly(body: &Brep, [a, b]: [EdgeId; 2], v: VertexId, touching: bool) -> bool {
+    let along = |e| crate::runout::leaving(body, e, v);
+    touching
+        && along(a).zip(along(b)).is_some_and(|(a, b)| {
+            let sin = a.cross(b).length();
+            a.dot(b) < 0.0 && fmath::atan2(sin, -a.dot(b)) <= RUNS_ON
+        })
+}
+
+/// The route of a side-face turn's rib ([`net_side_turn`]), chosen from the faces up front. Where
+/// the two rounds part slowly ([`parts_slowly`]) the intersector's boxes close neither beside the
+/// tangent end nor along the rib, at a minute and more a try. The march closes there; its rib is
+/// sampled and owed its certificate ([`Owed::RibTrace`], [`Owed::RibTangentEnd`]). Every other turn
+/// keeps the intersector first.
+fn side_route(slow: bool) -> MitreRoute {
+    if slow {
+        MitreRoute::Marched
+    } else {
+        MitreRoute::Certified
+    }
 }
 
 /// The rib of a turn mitre where no section mitre takes it. With [`MitreRoute::Pin`] (a pair the pin's
@@ -2556,6 +2596,10 @@ fn traced_or_marched(
     let found = match route {
         MitreRoute::March => Retried::owing_none(
             two_point_or_marched(n, reach, res, budget, stop)?
+                .ok_or(CornerError::Trace(SsiError::Untraced { at: n.x }))?,
+        ),
+        MitreRoute::Marched => Retried::owing_none(
+            marched_mitre(n, reach, res, budget, stop)?
                 .ok_or(CornerError::Trace(SsiError::Untraced { at: n.x }))?,
         ),
         MitreRoute::Pin => match two_point_or_marched(n, reach, res, budget, stop)? {
@@ -6930,6 +6974,68 @@ pub(crate) fn first_meeting(
     let hits = scx_surface::intersect_curve(curve, &over, cut.0, &cut.1, res, budget, stop)
         .map_err(meeting_refused)?;
     Ok(first_of(hits, from))
+}
+
+/// [`first_meeting`] on the net itself: each meeting of the rail with a net `cut` is taken to the
+/// crossing it stands for ([`scx_surface::net_root`], proved), and the first of those is given. A
+/// meeting is read to within the zone of the net. Two rounds that part slowly cross at a small angle
+/// there, and a mitre from it is off by the distance over that angle: 8e-7 at 5e-3 rad is 1.7e-4,
+/// past what the mitre's end may stand off (row PF12455). A meeting no crossing is proved at stays
+/// as it was read.
+///
+/// # Errors
+///
+/// As [`first_meeting`].
+#[allow(clippy::too_many_arguments)]
+fn first_crossing(
+    curve: &Curve,
+    over: Extent1d,
+    from: f64,
+    (cut, d): (&Surface, Extent2d),
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Meeting>, CornerError> {
+    let mut hits = scx_surface::intersect_curve(curve, &over, cut, &d, res, budget, stop)
+        .map_err(meeting_refused)?;
+    if let Surface::Nurbs(net) = cut {
+        for h in &mut hits {
+            budget.charge(1).map_err(CornerError::Exhausted)?;
+            if let CurveSurfaceHit::Point { t, uv, point, .. } = h
+                && let Some(c) =
+                    crossing_from(curve, cut, net, (*t, *uv)).and_then(|r| r.over(curve, over))
+            {
+                (*t, *uv, *point) = (c.t, c.uv, c.point);
+            }
+        }
+    }
+    Ok(first_of(hits, from))
+}
+
+/// The proved crossing of the rail `curve` and `net` (`cut`, the same) by its reading at
+/// `(t, uv)`. Near the size at which two rounds no longer meet Newton's second step is longer than
+/// its first, which [`scx_surface::net_root`]'s own solve ends at: it is given the place the steps
+/// come to.
+fn crossing_from(
+    curve: &Curve,
+    cut: &Surface,
+    net: &NurbsSurface<3>,
+    (t, uv): (f64, Point2),
+) -> Option<scx_surface::NetRoot> {
+    let at = |[u, v, t]: [f64; 3]| -> Result<_, core::convert::Infallible> {
+        let j = cut.jet::<1>(Point2::new(u, v), [Approach::Above; 2]);
+        let c = curve.jet::<1>(t, Approach::Above);
+        let columns = j.get(1, 0).zip(j.get(0, 1)).map(|(su, sv)| {
+            let f = j.point().to_point() - curve.point(t);
+            (f.to_array(), [su, sv, c.d[0] * -1.0].map(Vec3::to_array))
+        });
+        Ok(columns)
+    };
+    let settle = scx_algo::krawczyk::Settle::Residual;
+    let [u, v, t] = scx_algo::krawczyk::newton_until([uv.x, uv.y, t], settle, at)
+        .ok()
+        .flatten()?;
+    scx_surface::net_root(curve, net, t, Point2::new(u, v))
 }
 
 /// The refusal of a rail's meeting search ([`first_meeting`]): the budget's, the stop's, else

@@ -204,6 +204,10 @@ impl Standoff {
     }
 }
 
+/// The sine of the angle two surfaces cross at up to which an end of their cut is a tangent end
+/// ([`State::tangent`]).
+const TOUCH: f64 = 1e-3;
+
 /// A point of both surfaces: its parameters on each, its place, and the surfaces there.
 #[derive(Debug, Clone, Copy)]
 struct State {
@@ -223,7 +227,7 @@ impl State {
 
     /// The unit tangent here, along `along`'s side; `None` where the surfaces touch.
     fn tangent(&self, along: Vec3) -> Option<Vec3> {
-        self.direction(along, 1e-3)
+        self.direction(along, TOUCH)
     }
 
     /// The angle classifies the two ends of the run. In the interior
@@ -626,6 +630,25 @@ impl Pair<'_> {
         None
     }
 
+    /// How sharply the cut bends at `st`, in turns of its tangent per mm: its curvature, from each
+    /// surface's own along it (`K . n_a` and `K . n_b`, `K` across the cut). `None` where the
+    /// surfaces touch or one has no second derivatives.
+    fn bend(&self, st: &State, along: Vec3) -> Option<f64> {
+        let t = st.tangent(along)?;
+        let own = |k: usize| -> Option<(Vec3, f64)> {
+            let (e, uv) = (st.at.get(k)?, *st.uv.get(k)?);
+            let (n, d) = (unit(e.su.cross(e.sv))?, e.rates(t)?);
+            let j = self.s.get(k)?.jet::<2>(uv, [Approach::Above; 2]);
+            let second = j.get(2, 0)? * (d.x * d.x)
+                + j.get(1, 1)? * (2.0 * d.x * d.y)
+                + j.get(0, 2)? * (d.y * d.y);
+            Some((n, second.dot(n)))
+        };
+        let ((na, ka), (nb, kb)) = (own(0)?, own(1)?);
+        let square = ka * ka + kb * kb - 2.0 * ka * kb * na.dot(nb);
+        Some(square.max(0.0).sqrt() / na.cross(nb).length())
+    }
+
     /// One step of a march: about `h` on from `cur` along its unit tangent `t` (its rate
     /// `lead`), to the next state, its tangent as `tangent` reads it, its rate and the span's
     /// gap. `None` where it does not hold: no such state, a turn over [`CLOSE_TURN`], a step far
@@ -849,6 +872,11 @@ impl Pair<'_> {
     /// the size of the move there and an estimate of it farther on, no bound: the angle changes
     /// along the cut. Where the surfaces do meet at the end it is nothing.
     ///
+    /// So too for what two surfaces that are to touch at the end stand off touching there, an angle
+    /// no more than [`EFF_ZERO_SQRT`] (row PF12455: two nets fitted to rounds that part by 6e-3 rad
+    /// a mm stand 3e-8 rad off, and their cut passes the end by 8e-6 mm): over the way left it
+    /// lifts one off the other by the angle times the way.
+    ///
     /// Over a fin ([`Pair::fin`]) the cut does not go to the end at all: it comes back to the
     /// rail line past it, and the fin between the two goes with the run-on. So the cut may come to
     /// any place of that line along the fin. A net's round stands off its exact rail by its fit,
@@ -898,7 +926,9 @@ impl Pair<'_> {
             return work.leads_to(&cur, &end, t, budget, stop);
         }
         let (shift, still) = (a.p - b.p, Vec3::new(0.0, 0.0, 0.0));
-        let by = self.tol + shift.length() / angle;
+        let off = end.turn().map_or(0.0, Vec3::length);
+        let tilt = if off <= EFF_ZERO_SQRT { off * way } else { 0.0 };
+        let by = self.tol + (shift.length() + tilt) / angle;
         if self.runs_into((cur, end), t, still, by, shift, budget, stop)? {
             return Ok(true);
         }
@@ -1046,7 +1076,11 @@ impl Pair<'_> {
     /// knot lies between the last and the end nothing is known past it, and the answer is no. Where
     /// the distances do not fall one way (a ratio under zero, or none: they swing by rounding, or
     /// stand still) there is no such law to go by and none is used: all three tangents must pass
-    /// the end within `by` as they stand. Fewer than three places past the start show nothing.
+    /// the end within `by` as they stand. Fewer than three places past the start show nothing. So
+    /// where a cut sets out at an angle already near [`EFF_ZERO_SQRT`] its first three are taken past
+    /// that, down to the angle at which the coordinates' rounding moves the cut by a tenth of the
+    /// tolerance; and so are the rest where a line lies between the last of them and the end (row
+    /// PF12455: a mitre along the two rounds' sections, a knot of the one's beside it all the way).
     ///
     /// Each line a step crosses is charged to `budget` as the two places asked for it, and the
     /// pieces [`Pair::speeds`] reads.
@@ -1078,6 +1112,11 @@ impl Pair<'_> {
         let mut last = [None; 3];
         // the tangent's rate along the cut over the last step, `None` before there is one
         let mut bend = None;
+        // the angle at which the coordinates' rounding moves the cut by a tenth of the tolerance
+        let rounded = rounding_of_copies(from.max_dimension()).mm();
+        let fine = (rounded / (0.1 * self.tol)).min(EFF_ZERO_SQRT);
+        // whether it is followed so far past its first three places
+        let mut finely = false;
         for _ in 0..FOLLOWED {
             stop.check()?;
             let w = nearest(p) - p;
@@ -1106,12 +1145,24 @@ impl Pair<'_> {
                 }
                 let (uv, x, along) = self.crossing(guess, p + t * h, t, shift)?;
                 let size = along.length();
-                (size > EFF_ZERO_SQRT).then(|| {
+                let least = if last[0].is_some() && !finely {
+                    EFF_ZERO_SQRT
+                } else {
+                    fine
+                };
+                (size > least).then(|| {
                     let on = along * (1.0 / size);
                     (uv, x, if on.dot(t) < 0.0 { on * -1.0 } else { on })
                 })
             })();
             let Some(next) = next else {
+                if last[0].is_some() && !finely {
+                    let rest = self.lines_between(uv, end.uv, 1e-4 * self.tol, budget, stop)?;
+                    finely = rest.is_some_and(|lines| !lines.is_empty());
+                    if finely {
+                        continue;
+                    }
+                }
                 break;
             };
             let Some(lines) = self.lines_between(uv, next.0, 0.0, budget, stop)? else {
@@ -1816,9 +1867,26 @@ pub(crate) fn between_past_fin(
                 return Err(Miss::Declined);
             }
             let pair = pair.widened([&first, &last]);
+            // where the cut comes round an end in a bend tighter than a step no shorter than the
+            // tolerance can take, the steps go down to what the bend asks (row PF12455: the large
+            // round of a slight turn dips under the small one's side face by less than the
+            // tolerance, and their cut turns there on a radius of 6e-5 mm), no shorter than a span
+            // the curve check reads
+            let bends = [&first, &last].map(|st| pair.bend(st, chord).unwrap_or(0.0));
+            let sharp = bends.into_iter().fold(0.0, f64::max);
+            let least = (CLOSE_TURN / (4.0 * sharp)).max(INNER_POLE_ZONE).min(tol);
             let (along, strip) =
-                heading(&pair, round, &first, &last, reach).ok_or(Miss::Declined)?;
-            let mut rib = march(&pair, first, last, along, Land::Regular, len, budget, stop)?;
+                heading(&pair, round, &first, &last, reach, TOUCH).ok_or(Miss::Declined)?;
+            let mut rib = march(
+                &pair,
+                first,
+                last,
+                along,
+                (Land::Regular, least),
+                len,
+                budget,
+                stop,
+            )?;
             rib.join_short_start(&pair);
             if strip.is_some_and(|s| !s.holds(a, &rib)) {
                 return Err(Miss::Declined);
@@ -1832,8 +1900,17 @@ pub(crate) fn between_past_fin(
                 return Err(Miss::Declined);
             }
             let (along, strip) =
-                heading(&pair, round, &first, &last, reach).ok_or(Miss::Declined)?;
-            let rib = march(&pair, first, last, along, Land::Close, len, budget, stop)?;
+                heading(&pair, round, &first, &last, reach, TOUCH).ok_or(Miss::Declined)?;
+            let rib = march(
+                &pair,
+                first,
+                last,
+                along,
+                (Land::Close, tol),
+                len,
+                budget,
+                stop,
+            )?;
             if strip.is_some_and(|s| !s.holds(a, &rib)) {
                 return Err(Miss::Declined);
             }
@@ -1846,14 +1923,56 @@ pub(crate) fn between_past_fin(
                 return Err(Miss::Declined);
             }
             let (along, strip) =
-                heading(&pair, round, &last, &first, reach).ok_or(Miss::Declined)?;
-            let rib = march(&pair, last, first, along, Land::Close, len, budget, stop)?;
+                heading(&pair, round, &last, &first, reach, TOUCH).ok_or(Miss::Declined)?;
+            let rib = march(
+                &pair,
+                last,
+                first,
+                along,
+                (Land::Close, tol),
+                len,
+                budget,
+                stop,
+            )?;
             if strip.is_some_and(|s| !s.holds(a, &rib)) {
                 return Err(Miss::Declined);
             }
             cubic_rib(&rib.reversed(), true).ok_or(Miss::Declined)
         }
-        (None, None) => Err(Miss::Declined),
+        // two surfaces that part so slowly that they are not a thousandth of a radian apart at the
+        // far end of the cut either (row PF12455: two rounds of edges that run on into each other,
+        // near the size that takes the first one's strip): that end still has a direction, and the
+        // march runs from it to the tangent one, each step reading the direction as finely
+        (None, None) => {
+            let slow = |st: &State| st.direction(chord, EFF_ZERO_SQRT);
+            let (from, to, turned) = match (slow(&start), slow(&fin)) {
+                (Some(t0), None) => ((uv0, p0, t0), (fin, p1), false),
+                (None, Some(t1)) => ((uv1, p1, t1), (start, p0), true),
+                _ => return Err(Miss::Declined),
+            };
+            let first = pair.correct(from.0, from.1, from.2).ok_or(Miss::Declined)?;
+            let last = touching(&pair, to.0, to.1, reach)?;
+            if (first.p - from.1).length() > reach {
+                return Err(Miss::Declined);
+            }
+            let (along, strip) =
+                heading(&pair, round, &first, &last, reach, EFF_ZERO_SQRT).ok_or(Miss::Declined)?;
+            let rib = march(
+                &pair,
+                first,
+                last,
+                along,
+                (Land::CloseSlowly, tol),
+                len,
+                budget,
+                stop,
+            )?;
+            if strip.is_some_and(|s| !s.holds(a, &rib)) {
+                return Err(Miss::Declined);
+            }
+            let rib = if turned { rib.reversed() } else { rib };
+            cubic_rib(&rib, true).ok_or(Miss::Declined)
+        }
     }
 }
 
@@ -2728,16 +2847,18 @@ pub(crate) fn between_touching(
 ///
 /// The step decides by where the cut is a step on, not by its rate at the start, so a cut
 /// that follows a rail and turns into the band later keeps its side however small its first
-/// rate is. `None` where the surfaces touch at `from`.
+/// rate is. `None` where the surfaces touch at `from`: the sine of the angle they cross at there is
+/// no more than `least`.
 fn heading(
     pair: &Pair<'_>,
     round: Option<&Extent2d>,
     from: &State,
     to: &State,
     allow: f64,
+    least: f64,
 ) -> Option<(Vec3, Option<Strip>)> {
     let chord = to.p - from.p;
-    let t = from.tangent(chord)?;
+    let t = from.direction(chord, least)?;
     let (Some(round), Some(a)) = (round, pair.s.first().copied()) else {
         return Some((t, None));
     };
@@ -2776,7 +2897,7 @@ pub(crate) fn way_into(
     };
     let [(_, from), (_, to)] = ends;
     let (from, to) = (pair.state(from)?, pair.state(to)?);
-    let (way, strip) = heading(&pair, Some(round), &from, &to, reach)?;
+    let (way, strip) = heading(&pair, Some(round), &from, &to, reach, TOUCH)?;
     strip.map(|_| way)
 }
 
@@ -4395,18 +4516,22 @@ enum Land {
     /// of it need reach the end. So the close is a chord within the tolerance of both surfaces,
     /// taken where the cut is shown to lead to the end ([`Pair::leads_to`]).
     Close,
+    /// [`Land::Close`] on a cut whose first end is under [`TOUCH`] too: every direction along it is
+    /// read down to [`EFF_ZERO_SQRT`].
+    CloseSlowly,
 }
 
 /// The march from `first` to `last`, leaving `first` on the side of `along` ([`heading`]),
 /// landing on `last` as `land` says. Each step is a cubic span, kept where its fit to the cut
-/// and of its pcurves to it ([`Pair::span`]) is within [`FIT`] of the tolerance.
+/// and of its pcurves to it ([`Pair::span`]) is within [`FIT`] of the tolerance. A step is
+/// halved to no less than `floor`.
 #[allow(clippy::too_many_arguments)]
 fn march(
     pair: &Pair<'_>,
     first: State,
     last: State,
     along: Vec3,
-    land: Land,
+    (land, floor): (Land, f64),
     len: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -4424,7 +4549,12 @@ fn march(
         h = h.max(INNER_POLE_ZONE);
     }
     let mut cur = first;
-    let mut t = cur.tangent(along).ok_or(Miss::Declined)?;
+    let least = if land == Land::CloseSlowly {
+        EFF_ZERO_SQRT
+    } else {
+        TOUCH
+    };
+    let mut t = cur.direction(along, least).ok_or(Miss::Declined)?;
     let mut rib = Rib {
         states: vec![cur],
         leads: Vec::new(),
@@ -4444,7 +4574,7 @@ fn march(
         let to_end = last.p - cur.p;
         let lead = Rate::along(&cur, t).ok_or(Miss::Declined)?;
         match land {
-            Land::Close if to_end.length() <= 1.5 * h => {
+            Land::Close | Land::CloseSlowly if to_end.length() <= 1.5 * h => {
                 if let Some(run) = close(pair, &cur, &last, t, Pieces::One, budget, stop)? {
                     rib.close_with(cur, run).ok_or(Miss::Declined)?;
                     break;
@@ -4484,14 +4614,14 @@ fn march(
         // The normals may come within the tangent angle before the
         // closing chord has turned toward the cut. Where that chord
         // still turns too far, keep stepping along the corrected cut.
-        let turned_off = land == Land::Close
+        let turned_off = land != Land::Regular
             && to_end.dot(t) > 0.0
             && to_end.dot(t) <= to_end.length() * fmath::cos(CLOSE_TURN);
         let next = pair.stepped(&cur, &lead, t, h, |st| {
             if turned_off {
                 st.direction(t, EFF_ZERO_SQRT)
             } else {
-                st.tangent(t)
+                st.direction(t, least)
             }
         });
         if let Some((st, tn, to, gap)) = next {
@@ -4501,7 +4631,7 @@ fn march(
             t = tn;
             h = (h * 1.5).min(hmax);
         } else {
-            if land == Land::Close {
+            if land != Land::Regular {
                 // Retry, declared (RD53, PF1493; scx's own, [`Owed::ScxRetry`] on the rib):
                 // toward a tangent end the surfaces' normals close up and the step fails short
                 // of it, so the march closes from here where one straight chord holds, else
@@ -4523,9 +4653,9 @@ fn march(
                 }
             }
             h *= 0.5;
-            if h.is_nan() || h <= tol {
+            if h.is_nan() || h <= floor {
                 let left = STEPS.saturating_sub(rib.states.len() as u64);
-                if land == Land::Close
+                if land != Land::Regular
                     && let Some(run) =
                         close(pair, &cur, &last, t, Pieces::Bound { left }, budget, stop)?
                 {

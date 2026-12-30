@@ -10863,3 +10863,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Siblings, run: the touch of a cone's rim, a boss's foot and a leaning hole's rim is refused at every seam tried.
 - scx (PF10293): one answer for every seam where the side is drafted: a touch within the resolution, a wall from 1e-5, a cut where the walls cut each other as deep as the resolution.
 - Evidence: crates/scx-offset/tests/walls_touch_hole.rs.
+
+### `small-round-over-a-strip-that-ends-at-a-climb-refused`
+
+**A small round on the edge between a leaning wall and a tunnel that starts to climb is refused, though the larger one that passes the strip builds.**
+
+- Input: a block with a tunnel of radius 2, level behind `x = 0` and climbing 1 in 5 ahead of it, its front the wall `x = -0.08 (y - 1.2)`; the wall's edge round the tunnel rounded by 0.005 to 0.069.
+- Truth: the ball's level round ends where its foot runs over the crease and turns there into the climbing one; an integral apart from both kernels gives the volume (0.000294997 taken at 0.02, 0.000902 at 0.03466).
+- solidcore (pin 42939542c5, run): refuses every size up to 0.0693, where the ball no longer touches the strip, and builds from a tenth over it. On neighbouring shapes it builds some small sizes, with the integral's volumes.
+- scx: builds them up to 0.99 of that size, within 1e-4 of the integral.
+- Row: PF12455. Evidence: scx-blend `tests/climbing_bore.rs`.
