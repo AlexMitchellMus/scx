@@ -516,6 +516,7 @@ mod rim_onto_spline_round;
 mod rim_over_corner;
 mod rim_over_shallow_step;
 mod rim_over_smooth_circle;
+mod rim_past_seam_step;
 mod rim_ring_on_nurbs;
 mod rim_roll_at_plate_corner;
 mod rim_round_off_short_wall;

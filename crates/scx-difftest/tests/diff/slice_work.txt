@@ -60,8 +60,9 @@ s7-all-union-chain-5-boxes 1996
 # eight edge uses of the edge's two faces, a face read once for all the picks on it
 s7-blend-box-edge 118
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
-# 82 before issue 2585: 4 more to see that the pick is no rim of a ball (its ask, the edge, two faces)
-s7-blend-cylinder-rim 86
+# 82 before issue 2585: 4 more to see that the pick is no rim of a ball (its ask, the edge, two faces);
+# one more for the look at the seam at a closed rim's vertex (issue 2623)
+s7-blend-cylinder-rim 87
 s7-boolean-union-3-spheres-folded 73
 s7-combine-symmetric-difference 176
 s7-cut-circle-in-top-face 8
