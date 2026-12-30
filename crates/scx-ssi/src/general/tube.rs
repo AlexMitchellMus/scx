@@ -135,8 +135,17 @@
 //! `X^2 = F = (R - c)(R + c + 2 a)` or `(R - c - 2 a)(R + c)`. So the chord of a span
 //! `dt` long leaves the curve by at most `|p''| dt^2 / 8`, `|p''| <= r_k + |X''|`, and
 //! `|X''|` is bounded from `F`'s least value and its derivatives' largest
-//! (`square_curvature`). The exact points at the span's ends are within their forward
-//! errors of the vertices.
+//! (`square_curvature`), over the span's own angles (`Pair::bend_over`): the curve's largest
+//! curvature is at its neck, and would cut the straight run beside a node thousands of times finer
+//! than it needs. The exact points at the span's ends are within their forward errors of the
+//! vertices.
+//!
+//! Radii a rounding apart, or an axis a rounding off the torus's plane, are walked on that
+//! curve too, as the node is on it: the section turns aside from the node there, by the root of
+//! what parts the squares of the radii, and each span is charged that, soon far less away from
+//! the node ([`Pair::off_equal`]). A blend 300 mm out rolls a bore's round and the next side's
+//! so: radii 0.49999999999999977 and 0.5, and a height of 1e-13, `sqrt(2 r h)` 3e-7 beside a
+//! first span of 1.5e-5 (PF12570).
 //!
 //! With parallel axes the levels' factors of `Q` read `R + r - rho = (g_t + 2 B sin^2(th/2))
 //! / (R + r + rho)` and `rho - (R - r) = (g_b + 2 B cos^2(th/2)) / (rho + R - r)`
@@ -215,21 +224,20 @@
 //!
 //! The clip asks where the form's own curve is between two of its points, which a chord's distance
 //! to some crossing does not say (`closed_walk::shown`). With square axes and on the touching pair's
-//! curves the second derivative in the walk's angle bounds it (above); a square pair whose radii
-//! differ within the gap is first moved to the one that has a second derivative at its nodes
-//! ([`Pair::off_square`]). The touching pair's meridian circle keeps its turn on the torus and its
-//! height on the cylinder all along: a leg that ends where its bend begins has the circle along a side
-//! of each window, and neither hides any of it. With parallel axes the point goes round the cylinder
-//! at an even rate, `r_k dt^2 / 8` off its chord, and its height `w` is within `|w''| dt^2 / 8` of an
-//! even rise, `|w''|` enclosed over the span ([`Pair::height_bend`], [`Pair::jet_beside`]). Where `w`
-//! falls to nothing across the axis it has no second derivative. But over a stretch on one side of
-//! `rho = R` it only rises or only falls, so it is within its own change of an even rise, and passes
-//! a side of the cylinder's height, or of the torus's tube angle, which goes with `rho`, once at
-//! most. (The ideal curve beside a node turns back at `rho = R` but for the gap, and by the gap's
-//! square over `r`: under the points' rounding.)
-//! Where it falls to nothing the points' own error is of their place along the curve, up to the root
-//! of the angle's rounding; from the section's point at the same height they stand a rounding
-//! ([`Pair::off_level`]), so a stretch there goes no farther than its ends do.
+//! curves the second derivative in the walk's angle bounds it (above). The touching pair's
+//! meridian circle keeps its turn on the torus and its height on the cylinder all along: a leg
+//! that ends where its bend begins has the circle along a side of each window, and neither
+//! hides any of it. With parallel axes the point goes round the cylinder at an even rate, `r_k
+//! dt^2 / 8` off its chord, and its height `w` is within `|w''| dt^2 / 8` of an even rise,
+//! `|w''|` enclosed over the span ([`Pair::height_bend`], [`Pair::jet_beside`]). Where `w`
+//! falls to nothing across the axis it has no second derivative. But over a stretch on one side
+//! of `rho = R` it only rises or only falls, so it is within its own change of an even rise,
+//! and passes a side of the cylinder's height, or of the torus's tube angle, which goes with
+//! `rho`, once at most. (The ideal curve beside a node turns back at `rho = R` but for the gap,
+//! and by the gap's square over `r`: under the points' rounding.) Where it falls to nothing the
+//! points' own error is of their place along the curve, up to the root of the angle's rounding;
+//! from the section's point at the same height they stand a rounding ([`Pair::off_level`]), so
+//! a stretch there goes no farther than its ends do.
 //!
 //! # The branches
 //!
@@ -425,18 +433,15 @@ enum Form {
     Parallel,
     /// The cylinder's axis square to the torus's, in its plane: `u` the torus-plane direction
     /// square to the cylinder's axis, `cu` the axis's offset along it from the torus's centre,
-    /// `g0` the torus's centre along the cylinder's axis from its origin, `h` the axis's height
-    /// off the torus's plane (rounding), and the cylinder's `X`, `Y` (`ku`) and `Z` (`kz`)
-    /// parts of its directions `x_k`, `y_k`. `curv` bounds the curves' second derivative in
-    /// the cylinder's angle where the radii are equal (module docs, "Beside a node"), else
-    /// infinite.
+    /// `g0` the torus's centre along the cylinder's axis from its origin, and `ku` the parts of
+    /// the cylinder's directions `x_k`, `y_k` along `u`. `h` is how far off the torus's plane the axis
+    /// stands at most anywhere the curves go, from exact arithmetic ([`Proved`]; infinite for radii too
+    /// far apart to ask).
     Square {
         cu: f64,
         g0: f64,
         h: f64,
         ku: [f64; 2],
-        kz: [f64; 2],
-        curv: f64,
         /// How far the numbers stand from the square pair these curves are of, where they tell
         /// it only to their own rounding (module docs, "Numbers that are rounded"; `h` zero
         /// then, and the curves claimed of the surfaces alone); else zero.
@@ -562,6 +567,15 @@ fn height_apart((gap, err): (f64, f64), g: f64, least: f64) -> f64 {
 /// square to both axes: `o`'s parts, `u`'s and the dot product's. `radii` is the sum of the pair's.
 fn cu_rounding(o: Vec3, radii: f64) -> f64 {
     up(8.0 * f64::EPSILON * (o.x.abs() + o.y.abs() + o.z.abs() + radii))
+}
+
+/// A curve that is a root of the cylinder's angle, over a span ([`Pair::root_over`]).
+struct Root {
+    /// The most of `|p''|`, and the least of `|X|`.
+    bend: f64,
+    x: f64,
+    /// The least of `r_k |cos tau|`.
+    off: f64,
 }
 
 /// [`Pair::jet_beside`]'s enclosures over a span.
@@ -742,14 +756,12 @@ impl<'s> Pair<'s> {
                 Form::Square {
                     cu,
                     g0: -o.dot(zk),
-                    h: if rounded { 0.0 } else { h },
-                    ku: [xk.dot(u), yk.dot(u)],
-                    kz: [xk.dot(zt), yk.dot(zt)],
-                    curv: if small == rk {
-                        square_curvature(big, cu, rk)
+                    h: if rounded {
+                        0.0
                     } else {
-                        f64::INFINITY
+                        proved.map_or(f64::INFINITY, |p| up(p.h + p.tilt * travel))
                     },
+                    ku: [xk.dot(u), yk.dot(u)],
                     charge: if rounded { off } else { 0.0 },
                 }
             }
@@ -947,16 +959,10 @@ impl<'s> Pair<'s> {
     /// The closed form at the cylinder's angle `t`, on the curve `way`.
     fn at(&self, t: f64, way: Way) -> Pt {
         if let Form::Square {
-            cu,
-            g0,
-            h,
-            ku,
-            kz,
-            charge,
-            ..
+            cu, g0, ku, charge, ..
         } = self.form
         {
-            let mut q = self.at_square(t, way, [cu, g0, h], ku, kz, charge > 0.0);
+            let mut q = self.at_square(t, way, [cu, g0], ku);
             if charge > 0.0 {
                 q.fe = up(q.fe + charge);
             }
@@ -1302,26 +1308,105 @@ impl<'s> Pair<'s> {
         }
     }
 
-    /// How far a square pair's curve stands at most from the one of the cylinder's radius on both,
-    /// whose second derivative [`square_curvature`] bounds, where both stand `least` or more from
-    /// `rho = R`. With `e = |r^2 - r_k^2| + |h| (2 r_k + |h|)`, `rho` is within `sqrt(e)` and within
-    /// `e / least` of the other's, and `X = sqrt(rho^2 - Y^2)` within that times both `rho` over the
-    /// least `X`.
-    fn off_square(&self, cu: f64, h: f64, least: f64) -> f64 {
-        let (big, small, rk) = (self.big, self.small, self.rk);
+    /// A bound on `|p''|` in the walk's parameter from `a` to `b`, for square axes and equal radii (of
+    /// a pair whose radii differ within the gap, the curve of the cylinder's radius on both): that of
+    /// the whole curve ([`square_curvature`], [`Pair::touching_curvature`]), or of the span alone
+    /// where the curve is a root of the cylinder's angle ([`Pair::root_over`]) and that is less.
+    ///
+    /// Beside a node a curve runs nearly straight, however sharply it turns at its neck, where the
+    /// tubes all but touch; and there the normals' sine bounds no span. Held to the neck's curvature
+    /// the spans beside the nodes were `5e-7` long, thousands of them, where the two stood `2e-6`
+    /// apart (PF12570).
+    fn bend_over(&self, a: &Pt, b: &Pt) -> f64 {
+        let whole = match self.form {
+            Form::Square { cu, .. } => square_curvature(self.big, cu, self.rk),
+            Form::Touching { .. } => self.touching_curvature(self.way(a, b)),
+            Form::Parallel => f64::INFINITY,
+        };
+        self.root_over(a, b).map_or(whole, |r| r.bend.min(whole))
+    }
+
+    /// The curve from `a` to `b` where it is a root `X^2 = F` of the cylinder's angle with `F =
+    /// scale (rest + 2 r cos tau)`, enclosed in intervals: a square pair's, where `rho - R` is `r_k
+    /// cos tau` or its negative over a whole piece and so `F = (R - c)(R + c + 2 r_k cos tau)` or `(R +
+    /// c)(R - c - 2 r_k cos tau)`, and a secant's near loop, `F = (R - |c|)(R + |c| + 2 r_k sign(c)
+    /// cos tau)`. `X'' = (F'' - F'^2 / (2 F)) / (2 X)`. `None` for any other curve, where `F` may fall to
+    /// nothing, and between two nodes.
+    fn root_over(&self, a: &Pt, b: &Pt) -> Option<Root> {
+        let f = Ivl::from;
+        let way = self.way(a, b);
+        if way.s == 0.0 && matches!(self.form, Form::Square { .. }) {
+            // from a node to a node: neither says which piece
+            return None;
+        }
+        let from = wrap(a.t - self.beta, TAU);
+        let to = from + wrap(b.t - a.t, TAU);
+        let (scale, rest, r) = match self.form {
+            Form::Square { cu, .. } => {
+                let (sum, less) = (f(self.big) + f(cu), f(self.big) - f(cu));
+                if way.s * fmath::cos(0.5 * (from + to)) > 0.0 {
+                    (less, sum, self.rk)
+                } else {
+                    (sum, less, -self.rk)
+                }
+            }
+            Form::Touching { cu, delta, .. } if delta != 0.0 && way.s == 0.0 => {
+                let (sum, less) = (f(self.big) + f(cu.abs()), f(self.big) - f(cu.abs()));
+                (less, sum, self.rk.copysign(cu))
+            }
+            Form::Touching { .. } | Form::Parallel => return None,
+        };
+        let pad = 8.0 * f64::EPSILON * (a.t.abs() + b.t.abs() + self.beta.abs() + TAU);
+        let (s, c) = Ivl::new(from.min(to) - pad, from.max(to) + pad).sin_cos();
+        let twice = f(2.0) * f(r);
+        let slope = scale * twice;
+        let square = scale * (rest + twice * c);
+        if !square.is_positive() {
+            return None;
+        }
+        let x = square.sqrt();
+        let first = slope * s;
+        let bend = (slope * c + first.square() / (f(2.0) * square)) / (f(2.0) * x);
+        bend.is_finite().then(|| Root {
+            bend: up(self.rk + bend.mag()),
+            x: x.lo,
+            off: (f(self.rk) * c).mig(),
+        })
+    }
+
+    /// How far the section of a square pair whose radii differ within the gap, or whose cylinder's axis
+    /// stands up to `h` off the torus's plane, is at most from the form's curve from `a` to `b`, that of the
+    /// cylinder's radius on both and no height: nothing where the pair is that one.
+    ///
+    /// With `e = |r^2 - r_k^2| + |h| (2 r_k + |h|)`, `r^2 - Z^2` is within `e` of `(r_k cos tau)^2`.
+    /// Where that square is more than `e` all over the span the section has a point at each angle,
+    /// its `rho` within `g = e / (r_k |cos tau|)`, and `rho^2 - Y^2` within `d = g (2 (R + r_k) + g)`,
+    /// of the curve's, so `X` within `d / X`.
+    ///
+    /// Else `g = sqrt(e)`, and where the section has no point at an angle it has one, on `rho = R`,
+    /// no farther on than where `r_k |cos tau| = g`: `pi g / 2` round the cylinder at most, with `Y`
+    /// and `rho` each within `g`, so `rho^2 - Y^2` within `2 d`. Infinite where `4 d` is not less than
+    /// `X^2`, or `g` not less than half of `r_k`.
+    fn off_equal(&self, h: f64, a: &Pt, b: &Pt) -> f64 {
+        let (small, rk) = (self.small, self.rk);
         let e = (small + rk) * (small - rk).abs() + h.abs() * (2.0 * rk + h.abs());
         if e == 0.0 {
             return 0.0;
         }
-        let far = if least > 0.0 {
-            e.sqrt().min(e / least)
-        } else {
-            e.sqrt()
+        let Some(root) = self.root_over(a, b) else {
+            return f64::INFINITY;
         };
-        let x = ((big - cu.abs()) * (big - cu.abs() - 2.0 * rk))
-            .max(0.0)
-            .sqrt();
-        up(far * (1.0 + 2.0 * (big + small.max(rk)) / x) * (1.0 + 16.0 * f64::EPSILON))
+        let e = up(e);
+        let whole = root.off * root.off > 2.0 * e;
+        let g = up(if whole { e / root.off } else { e.sqrt() });
+        let d = up(g * (2.0 * (self.big + rk) + g));
+        // the negation holds for NaN too
+        if !(4.0 * d < root.x * root.x && g < 0.5 * rk) {
+            return f64::INFINITY;
+        }
+        let apart = up(d / root.x);
+        let section = if whole { apart } else { 1.6 * g + 2.0 * apart };
+        up(section * (1.0 + 16.0 * f64::EPSILON))
     }
 
     /// `p`'s exact distances to the torus and to the cylinder (rounding included).
@@ -1352,33 +1437,23 @@ impl<'s> Pair<'s> {
         ([fmath::atan2(y, x), fmath::atan2(h, rp - self.big)], rp)
     }
 
-    /// [`Pair::at`] with the axes square (module docs): `o` is `[cu, g0, h]` of
-    /// [`Form::Square`]. `read`: the pair is read as the square one of equal radii, so `rho - R` is
-    /// `+- r cos tau` itself, which keeps its digits at a node. (Of the pair's own numbers it is
-    /// the root of `r^2 - Z^2`, which loses half of them there: `X` is bounded to 5.7e-6 for a
-    /// tube of 31 on a bend of 1046, past the bar, PF7390.)
-    fn at_square(
-        &self,
-        t: f64,
-        way: Way,
-        o: [f64; 3],
-        ku: [f64; 2],
-        kz: [f64; 2],
-        read: bool,
-    ) -> Pt {
-        let [cu, g0, h] = o;
-        let (big, small, rk) = (self.big, self.small, self.rk);
+    /// [`Pair::at`] with the axes square (module docs): `o` is `[cu, g0]` of [`Form::Square`]. The
+    /// point is of the pair of the cylinder's radius on both, in one plane, so `rho - R` is
+    /// `+- r cos tau` itself, which keeps its digits at a node. What parts the two is each span's to
+    /// charge ([`Pair::off_equal`]).
+    ///
+    /// Of the pair's own numbers it is a root of `r^2` less `Z^2`, which loses half of its digits there:
+    /// `X` is bounded to 5.7e-6 for a tube of 31 on a bend of 1046, past the bar (PF7390). Its curves
+    /// turn aside from the node besides, by `sqrt(2 r h)` for a height `h`, and the first span took a
+    /// bend from that which the curve through the node has not (PF12570).
+    fn at_square(&self, t: f64, way: Way, o: [f64; 2], ku: [f64; 2]) -> Pt {
+        let [cu, g0] = o;
+        let (big, rk) = (self.big, self.rk);
         let (st, ct) = fmath::sin_cos(t);
         let eu = ct * ku[0] + st * ku[1];
-        let ez = ct * kz[0] + st * kz[1];
         let y = cu + rk * eu;
-        let z = h + rk * ez;
         // `rho - R`: the root on its piece's sign, nothing at a node
-        let rr = if read {
-            rk * eu.abs()
-        } else {
-            ((small - z) * (small + z)).max(0.0).sqrt()
-        };
+        let rr = rk * eu.abs();
         let off = way.s * rr;
         let rho = big + off;
         let ff = (rho - y) * (rho + y);
@@ -1387,21 +1462,12 @@ impl<'s> Pair<'s> {
         let p = self.ok + (self.xk * ct + self.yk * st) * rk + self.zk * v;
         let res = self.residual(&p);
         let reach = self.reach(&p);
-        // The forward error of `X`: `Y` and `Z` to a few units in their terms, `r^2 - Z^2` to
-        // that and its own rounding, its root to `dq / rr` or `sqrt(dq)`, `rho` with it,
-        // `F = (rho - Y)(rho + Y)` to its factors' errors and cross term, and the root to
-        // `dF / |X|` or `sqrt(dF)`; the placement adds its own rounding.
+        // The forward error of `X`: `Y` and `rho` to a few units in their terms, `F = (rho - Y)(rho +
+        // Y)` to its factors' errors and cross term, and the root to `dF / |X|` or `sqrt(dF)`; the
+        // placement adds its own rounding.
         let eps = f64::EPSILON;
         let e_y = 4.0 * eps * (cu.abs() + rk);
-        let e_z = 4.0 * eps * (h.abs() + rk);
-        let dq = up(2.0 * (small + z.abs()) * e_z + e_z * e_z + 2.0 * eps * small * small);
-        let e_rr = if read {
-            4.0 * eps * rk
-        } else if rr == 0.0 {
-            dq.sqrt()
-        } else {
-            dq.sqrt().min(dq / rr)
-        };
+        let e_rr = 4.0 * eps * rk;
         let e_rho = if way.s == 0.0 {
             0.0
         } else {
@@ -1879,13 +1945,16 @@ impl Walk for Ctx<'_> {
         // the chord leaves it by at most `curv dt^2 / 8`, the ends' own errors added (module
         // docs, "Beside a node"); this holds through a node, where the normals' sine does not.
         let curv = match self.p.form {
-            Form::Square { curv, .. } => curv,
-            Form::Touching { .. } => self.p.touching_curvature(self.p.way(a, b)),
+            Form::Square { .. } | Form::Touching { .. } => self.p.bend_over(a, b),
             Form::Parallel => f64::INFINITY,
         };
         if curv.is_finite() {
+            let equal = match self.p.form {
+                Form::Square { h, .. } => self.p.off_equal(h, a, b),
+                Form::Touching { .. } | Form::Parallel => 0.0,
+            };
             let dt = wrap(self.place(b, a) - self.place(a, b), TAU).abs();
-            to = to.min(up(on[1] + 0.125 * curv * dt * dt + a.fe.max(b.fe)));
+            to = to.min(up(on[1] + 0.125 * curv * dt * dt + a.fe.max(b.fe) + equal));
         }
         // Parallel axes within a quarter turn of a touched node: the ideal curve's signed
         // root is smooth through it (module docs, "Beside a node"), so the chord leaves it by
@@ -1956,17 +2025,12 @@ impl Walk for Ctx<'_> {
         let (off, touch) = match p.form {
             Form::Touching { delta, charge, .. } => {
                 let way = p.way(a, b);
-                let bend = arc * p.touching_curvature(way);
+                let bend = arc * p.bend_over(a, b);
                 let touch = way.s == 0.0 && delta == 0.0;
                 (bend + (fe - charge).max(0.0), touch)
             }
-            Form::Square { cu, h, charge, .. } => {
-                let bend = arc * square_curvature(p.big, cu, p.rk);
-                let least = a.off.abs().min(b.off.abs());
-                (
-                    bend + p.off_square(cu, h, least) + (fe - charge).max(0.0),
-                    false,
-                )
+            Form::Square { charge, .. } => {
+                (arc * p.bend_over(a, b) + (fe - charge).max(0.0), false)
             }
             Form::Parallel => {
                 // the height over the span, from its change where it only rises or only falls
@@ -2494,6 +2558,146 @@ mod tests {
             }
             // through the node and over it: the root of `e` alone
             assert!(bound(0.0, at) >= e.sqrt() * (1.0 - 1e-12));
+        }
+    }
+
+    /// A rod that stands `2e-6` off the inside of a ring's hole, up it or through it (a secant of its
+    /// centre circle): over every span the bound holds against the curve's second differences, on
+    /// each side of the tube, and beside a node, where the curve runs nearly straight, it does not know
+    /// of the neck's (PF12570).
+    #[test]
+    fn a_square_pairs_bend_is_that_of_the_span() {
+        for (big, rk, cu) in [
+            (2.0, 0.5, 0.999_998),
+            (2.0, 0.5, -0.999_998),
+            (2.0, 0.5, 0.25),
+            (3.5, 2.0, 0.500_002),
+            (3.5, 2.0, -0.500_002),
+        ] {
+            let (big_mm, rk_mm) = (Length::from_mm(big), Length::from_mm(rk));
+            let ring = Torus::new(Frame::WORLD, big_mm, rk_mm, Sense::Forward).unwrap();
+            let axis = Frame::new(Point3::new(0.0, cu, 0.0), Vec3::X, Vec3::Y).unwrap();
+            let rod = Cylinder::new(axis, rk_mm, Sense::Forward).unwrap();
+            let (a, b) = (Surface::Torus(ring), Surface::Cylinder(rod));
+            let pair = Pair::of(&a, &b, 0.0, None).unwrap();
+            let (sides, most) = match pair.form {
+                Form::Square { cu, .. } => (vec![1.0, -1.0], square_curvature(big, cu, rk)),
+                Form::Touching { .. } => {
+                    let near = Way { sigma: 1.0, s: 0.0 };
+                    (vec![0.0], pair.touching_curvature(near))
+                }
+                Form::Parallel => panic!("{cu}: parallel"),
+            };
+            assert!(cu.abs() == 0.25 || most > 1e6, "{cu}: {most:e}");
+            for (from, s) in [-0.5, 0.5]
+                .into_iter()
+                .flat_map(|x| sides.iter().map(move |s| (x, *s)))
+            {
+                let way = Way { sigma: 1.0, s };
+                let over = |lo: f64, hi: f64| pair.bend_over(&pair.at(lo, way), &pair.at(hi, way));
+                for (lo, hi) in [
+                    (0.0, 1e-3),
+                    (0.0, 0.1),
+                    (0.3, 0.5),
+                    (0.49, 0.51),
+                    (0.9, 1.0),
+                ] {
+                    let [lo, hi] = [lo, hi].map(|x| pair.beta + PI * (from + x));
+                    let said = over(lo, hi);
+                    let h = (0.01 * (hi - lo)).min(1e-5);
+                    for i in 1..100 {
+                        let t = lo + (hi - lo) * f64::from(i) / 100.0;
+                        let x = |t: f64| pair.at(t, way).w;
+                        let bend = (x(t - h) - 2.0 * x(t) + x(t + h)) / (h * h);
+                        assert!(
+                            bend.abs() <= said * (1.0 + 1e-6) + 1e-3,
+                            "{cu} {s} at {t}: {bend:e}, {said:e}"
+                        );
+                    }
+                }
+                let end = pair.beta + PI * from;
+                let beside = over(end, end + 1e-3);
+                assert!(beside < 20.0, "{cu} {s}: {beside:e}");
+            }
+        }
+    }
+
+    /// Radii a rounding or a few hundred of them apart, either way, and an axis as little off the ring's
+    /// plane: from each angle of the walk's curve the section's own nearest point by hand, at the angle or on
+    /// `rho = R` where it starts, is no farther than the bound says; and the bound is no looser than the root
+    /// of what parts the squares asks for.
+    #[test]
+    fn a_pair_a_rounding_off_equal_radii_stands_off_their_curve_by_the_bound() {
+        let (big, rk, cu) = (2.0, 0.5, 0.999_998);
+        let mm = Length::from_mm;
+        let axis = Frame::new(Point3::new(0.0, cu, 0.0), Vec3::X, Vec3::Y).unwrap();
+        let b = Surface::Cylinder(Cylinder::new(axis, mm(rk), Sense::Forward).unwrap());
+        for (apart, h) in [
+            (-1.7e-16, 0.0),
+            (2.3e-16, 0.0),
+            (-2e-13, 0.0),
+            (2e-13, 0.0),
+            (0.0, 1e-13),
+            (0.0, -1e-13),
+            (1e-15, 1e-13),
+        ] {
+            let small = rk + apart;
+            let ring = Torus::new(Frame::WORLD, mm(big), mm(small), Sense::Forward).unwrap();
+            let a = Surface::Torus(ring);
+            let pair = Pair::of(&a, &b, 1e-12, None).unwrap();
+            assert!(matches!(pair.form, Form::Square { .. }), "{apart:e}");
+            // `r^2 - Z^2`, by its factors
+            let square = |t: f64| {
+                let (sin, cos) = fmath::sin_cos(t);
+                let own = rk * cos;
+                own * own + (small - rk) * (small + rk) - h * (2.0 * rk * sin + h)
+            };
+            // the place at `tau` round the cylinder and along it, `rho - R` as given
+            let place = |tau: f64, rr: f64| {
+                let (y, rho) = (cu + rk * fmath::cos(tau), big + rr);
+                (tau, ((rho - y) * (rho + y)).sqrt())
+            };
+            for (node, s) in [
+                (-0.5 * PI, 1.0),
+                (-0.5 * PI, -1.0),
+                (0.5 * PI, 1.0),
+                (0.5 * PI, -1.0),
+            ] {
+                let way = Way { sigma: 1.0, s };
+                for (lo, hi) in [
+                    (0.0, 2e-6),
+                    (0.0, 0.01),
+                    (1e-5, 1e-3),
+                    (0.1, 0.5),
+                    (1.0, 1.2),
+                ] {
+                    let at = |t: f64| pair.at(pair.beta + node + t, way);
+                    let said = pair.off_equal(h, &at(lo), &at(hi));
+                    for i in 0..=100 {
+                        let t = lo + (hi - lo) * f64::from(i) / 100.0;
+                        let mut to = node + t;
+                        // on from the node to where the section starts
+                        let mut step = 1e-9;
+                        while square(to) < 0.0 {
+                            to += step;
+                            step *= 1.01;
+                        }
+                        let own = place(to, s * square(to).max(0.0).sqrt());
+                        let ideal = place(node + t, s * rk * fmath::cos(node + t).abs());
+                        assert!((ideal.1 - at(t).w).abs() <= 1e-14, "{apart:e} {h:e} {t:e}");
+                        let off = fmath::hypot(rk * (own.0 - ideal.0), own.1 - ideal.1);
+                        assert!(
+                            off <= said + 1e-8 * f64::from(to > node + t) + 4e-15,
+                            "{apart:e} {h:e} {s} {t:e}: {off:e}, {said:e}"
+                        );
+                    }
+                    let most = 20.0 * (2.0 * rk * (apart.abs() + h.abs())).sqrt();
+                    assert!(
+                        said <= most,
+                        "{apart:e} {h:e} {s} {lo:e}: {said:e}, {most:e}"
+                    );
+                }
+            }
         }
     }
 
