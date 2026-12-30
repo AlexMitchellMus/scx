@@ -6669,15 +6669,25 @@ pub(crate) fn blend_as(
     };
     // an asked edge's end where the body touches itself, split by its fans first and joined
     // again after (row `PF1564`, the pin's `SplitBlendedVertexFans`)
-    let split = crate::blended_fans::split(body, asks, cx)?;
-    let (body, blended) = match &split {
-        None => (body, blend_asked(body, asks, opts, earlier, cx)),
-        Some(s) => (
-            &s.body,
-            blend_asked(&s.body, asks, opts, earlier, cx)
-                .and_then(|done| crate::blended_fans::join(s.changes.clone(), &s.points, done, cx)),
-        ),
+    // the split, the blend and the join are one operation on one budget
+    let mut left = cx.budget();
+    let split = cx.metered(&mut left, |cx| crate::blended_fans::split(body, asks, cx))?;
+    let split_work = left.used();
+    let (on, parted) = match split {
+        None => (None, None),
+        Some(s) => (Some(s.body), Some((s.changes, s.points, s.touches))),
     };
+    let body = on.as_ref().unwrap_or(body);
+    let blended = cx.metered(&mut left, |cx| blend_asked(body, asks, opts, earlier, cx));
+    let blended = match parted {
+        None => blended,
+        Some(s) => blended
+            .and_then(|done| cx.metered(&mut left, |cx| crate::blended_fans::join(s, done, cx))),
+    }
+    .map(|mut done| {
+        done.done.report.work += split_work;
+        done
+    });
     match blended {
         // a corner refused at a vertex where a face beside an asked edge closes to a point:
         // that face is why (row `NG8`, the pin's `narrowed`)

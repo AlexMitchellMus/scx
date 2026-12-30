@@ -743,6 +743,7 @@ mod torus_corner;
 mod torus_groove_rim_chamfer;
 mod torus_hole_corner;
 mod torus_pair_turn;
+mod touch_along_edge;
 mod touching_bore_rim;
 mod touching_edges;
 mod touching_flat;

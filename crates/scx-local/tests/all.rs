@@ -76,6 +76,7 @@ mod seam_walls;
 mod split_joint;
 mod src_c_local;
 mod subdivide;
+mod touch_edges;
 mod tp_kernel_untrim;
 mod turned_wedges;
 mod untrim;

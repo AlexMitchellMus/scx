@@ -100,10 +100,13 @@ fn a_raise_goes_on_to_the_vertex_a_later_join_keeps() {
         let blended = Blended::new(done, Vec::new(), Vec::new());
         let cx = &mut PlainCx::new();
         let points = [FIRST, at];
-        let done =
-            crate::blended_fans::join(Changes::default(), &points, blended, &mut cx.cx(&doc))
-                .unwrap()
-                .done;
+        let done = crate::blended_fans::join(
+            (Changes::default(), points.to_vec(), Vec::new()),
+            blended,
+            &mut cx.cx(&doc),
+        )
+        .unwrap()
+        .done;
         let [r] = &done.report.raised[..] else {
             panic!("{:?}", done.report.raised);
         };
@@ -205,7 +208,9 @@ fn a_raise_outlives_the_cut_of_a_seam_elsewhere() {
     )
     .unwrap();
     let work = blended.done.report.work;
-    let joined = crate::blended_fans::join(Changes::default(), &[FIRST], blended, cx).unwrap();
+    let joined =
+        crate::blended_fans::join((Changes::default(), vec![FIRST], Vec::new()), blended, cx)
+            .unwrap();
     let edges = joined.done.body.edges().len();
     assert_eq!(joined.done.report.work, work + 15);
     let out = seams_across(joined, cx).unwrap().done;
