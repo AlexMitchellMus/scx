@@ -27,6 +27,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`bars-from-one-point-shelled-under-their-v`](#bars-from-one-point-shelled-under-their-v): two bars from one point, about 16 to 18.4 degrees apart, are not shelled with their ends open, though they are at less and at more.
 
 - [`chamfer-a-hair-past-a-wall-leaves-the-wall-standing`](#chamfer-a-hair-past-a-wall-leaves-the-wall-standing): a steep chamfer of a hole's rim that reaches a few 1e-6 past the side of the block goes through that side, which is left whole; at 5e-5 past it some bodies come out 0.004 to 0.02 mm3 wrong.
+- [`chamfer-wider-than-the-short-side-beside-it-too-deep`](#chamfer-wider-than-the-short-side-beside-it-too-deep): one upright edge chamfered by more than the short side next to it is long loses 2 to 3 mm3 too much.
+- [`round-over-a-chamfer-takes-more-beside-another-round`](#round-over-a-chamfer-takes-more-beside-another-round): a round that takes a small chamfer in, made in one step with a round on an edge far from it, takes up to 1.42 mm3 more than it does alone.
+- [`changing-round-of-a-whole-rim-off-its-balls`](#changing-round-of-a-whole-rim-off-its-balls): a round whose radius changes along a cylinder's whole rim comes out 0.08 to 0.78 mm3 too large.
 - [`two-top-rounds-at-a-rounded-obtuse-corner-take-too-much`](#two-top-rounds-at-a-rounded-obtuse-corner-take-too-much): an upright edge of a corner of 120 or 135 degrees rounded, then the two top edges beside it in one call without the arc between them: the body is too small and has a face too many.
 - [`round-beside-a-wider-upright-stops-at-a-stub-of-the-arc`](#round-beside-a-wider-upright-stops-at-a-stub-of-the-arc): two top edges rounded in one call beside an upright edge rounded a hair wider, the arc between them not picked: the second round stops flat and leaves a step beside the corner.
 - [`wall-at-a-fold-s-corner-moved-loses-a-wedge`](#wall-at-a-fold-s-corner-moved-loses-a-wedge): a wall moved beside an inside corner where the top or the floor folds comes out short of a small wedge at the corner.
@@ -603,6 +606,36 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`no-round-with-a-law-for-each-chain`](#no-round-with-a-law-for-each-chain): solidcore's application operations have no call that rounds several edges or chains in one feature, each by a law of its own.
 
 ## Wrong solids
+
+### `chamfer-wider-than-the-short-side-beside-it-too-deep`
+
+**An upright edge chamfered by more than the length of the short side beside it: the body is too small, and called valid.**
+
+- Input: a prism 12 high on the outline (34.2287, 24.7481) (33.4542, 26.6321) (27.247, 33.1332) (22.4516, 34.7983) (5.5152, 23.8976) (5.211, 22.5073) (5.0736, 21.4844) (9.7319, 9.0654). The upright edge at (5.5152, 23.8976), beside a side 1.42319 wide, chamfered 1.43 and 1.6.
+- Truth: a chamfer is one flat cut, through the two points at its size along the lines of the two sides. The outline cut by that line, times 12: 4672.2601004 and 4670.0916731.
+- solidcore (6589c047a1 and ad0b97bd24, run): 4670.163266 and 4667.221736. At 1.2 and 1.4, under the side's length, it meets the truth.
+- scx: the true volumes. Evidence: `crates/scx-blend/tests/sc_repin_c42_blends.rs` `a_chamfer_wider_than_the_side_beside_it_is_one_flat_cut`, on a prism of its own.
+- Seen: pin ad0b97bd24.
+
+### `round-over-a-chamfer-takes-more-beside-another-round`
+
+**A top edge's small chamfer is taken in by a wider round of its inner edge. Made in one step with a round on a bottom edge that stays 15 and more away, that round takes more off than it does alone.**
+
+- Input: a block 44 x 32 x 21 with its top edges at x = 44 and y = 32 chamfered 0.5; then the edge where the first chamfer meets the top, and the bottom edge y = 0, rounded in one step, radius 1.75 to 3.
+- Truth: the two rounds don't meet, so the second takes `(1 - pi/4) r^2 44` off, whatever the first does. From solidcore's own answer for the first round alone: 29469.0848023 at 3, 29518.1436920 at 2.
+- solidcore (6589c047a1 and ad0b97bd24, run): 29467.668743 at 3, 29518.055126 at 2, 29527.541674 for 29527.543720 at 1.75; valid. At 1.707 and below it is right.
+- scx: the true volumes. Evidence: `crates/scx-blend/tests/sc_repin_c42_blends.rs` `a_round_over_a_chamfer_takes_the_same_beside_a_round_far_from_it`, on a block of its own.
+- Seen: pin ad0b97bd24.
+
+### `changing-round-of-a-whole-rim-off-its-balls`
+
+**A round of a cylinder's whole top rim whose radius runs evenly with the angle from one value to another and back leaves a little more material than the balls of those radii do.**
+
+- Input: cylinders of radius 80, 44.535891 high, radius 14.845297 at one point of the rim and 12.729011 opposite; the same with 12 and 9; radius 33, 20 high, with 6 and 4.5. The law is straight between them (not smoothed).
+- Truth, by integrating what no ball of the family reaches, in two ways that agree to 1e-9: 875696.860201, 883830.001740, 67233.679765. For one radius of 6 the same integral gives the ring's closed form, 66887.064944.
+- solidcore (6589c047a1 and ad0b97bd24, run): 875697.235868, 883830.778626, 67233.758283, so 0.376, 0.777 and 0.079 too much; valid. The cause was not looked for.
+- scx: Prove meets the integral; Sample is within 0.005 of it.
+- Row: PF10725. Seen: pin ad0b97bd24.
 
 ### `two-top-rounds-at-a-rounded-obtuse-corner-take-too-much`
 
@@ -2385,6 +2418,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: main refuses both (`Shrinks`, span 0: it guides A the shorter way too, and the guided points meet). With `PF5446`'s turns chosen together (A -2.5, B 0) the stations turned throughout give one Full clean solid in either order, volume 15.58400 (A from -1) and 9.96755 (A from -0.2); the stations kept on the side planes x = 1 and y = -1 (PF3014, the pin's #29456) switch to turned part way, so the branch's body is not yet clean (follow-up row asked for in the PF5446 hand-back).
 - Row: none for the pin; scx's kept-plane switch is the PF5446 follow-up.
 - Evidence: scx-make `tests/loft_rails.rs` `two_rails_on_a_square_loft_give_one_solid_in_either_order`; a pin probe through kernel-solidcore `loft_with_rails_joined` (12-18).
+- Since #42786 solidcore refuses by name guide rails that pass each other (run at ad0b97bd24 on two squares of half side 10 at z = 0 and 40, one rail from (-10, -10) to (10, -9), (10, 0) or (10, 5), the other straight up at (10, -10), fit Scale; 6589c047a1 built the first at 32630392.47, not valid). scx builds these, the outline going round the other way: 4783.916169, 6233.589161 and 7248.195606, clean, no hand value. With fit Stretch solidcore refuses all three in both pins; of scx's three the first fails its own check (`CurveShape`).
 - Seen: pin 8bab5bcad1.
 
 ### `cone-rod-ruling-union-drops-the-rod`
@@ -5725,6 +5759,9 @@ Found by us or held by our tests, and fixed at or before the current pin. Kept s
 | A closed tank whose rounded edge is wider than its straight side is high, shelled by more than that side, came out too heavy (cylinder r 22, 12 high, top edge rounded 9, wall 3.6: 14648.71431674108; truth 11633.020416685216, built now) | #43423, checked at 42939542c5 beside 97225bb2a3 | scx builds the closed ones right and refuses those opened at the top (PF11849) |
 | A shell of a body in two pieces, one with a hollow whose wall meets a pocket's, lost material (block 42 x 32 x 26 with a pocket and a hollow, block 13 x 11 x 7 beside it, wall 1, both open at the top: 5986; truth 6465, built now) | #40283, checked at 42939542c5 beside 97225bb2a3 | scx refuses a shell of two pieces (PF11848) |
 | A chamfer that ends in the chamfered mouth of a pocket under a plate cut into the plate (14 bodies with a square pocket; the block 22 x 32 x 7 under a plate 4 thick, mouth 1, chamfer 2: 7205.166666666666; truth 7205.5, built now) | #43162, checked at 42939542c5 beside 97225bb2a3 | scx has the same fault in 6 of the 14 and with round holes (PF11822) |
+| A round or chamfer of a top edge that ends at a wall stepped back by less than its size, under a top that curves up there, was cut on through that wall (a bar 10 wide and 7 high to x = 21, its top going up on an arc of radius 12 for 8 more, the side stepped back 0.3 there, round 0.9: 2083.6445; truth 2084.3851, built now) | #38963, checked at ad0b97bd24 beside 6589c047a1 on 6 bodies | scx has the same fault, with the warning `BlendCutEdge` (PF12075) |
+| A round wider than the narrow flat strip it stands on took too much off beside the hollow round next to the strip (strip 0.2, hollow 3, round 0.8 on a part 17 long: 2845.69921; truth 2846.15154, built now) | #42951, checked at ad0b97bd24 beside 6589c047a1 on 20 rounds, 16 of them wrong before | scx-blend `tests/sc_repin_c42_blends.rs` `a_round_wider_than_a_strip_with_slanted_ends_rests_on_the_hollow_beside_it` |
+| A pin whose side is split by a ring, in a hole wider by 1.05e-5 to 1.5e-5: each less the other, or what they share, came out as the other body, or with its sign turned (a pin of radius 7 and 20 long less its plate: -6714.553; truth 3078.761, built now) | #40196, checked at ad0b97bd24 beside 6589c047a1 | scx had them right; scx-offset `tests/repin_c42.rs` `a_ball_a_hair_wider_than_a_rod_with_a_parted_side_joins_it` holds the parted side |
 
 The fixes were checked only as being in the pin's history. Our own reproductions of the `issues-as-filed` ones have not been run again.
 

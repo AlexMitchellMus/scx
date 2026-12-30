@@ -207,6 +207,7 @@ mod sc_repin_c25_two_regions;
 mod sc_repin_c30_sheets;
 mod sc_repin_c36_booleans;
 mod sc_repin_c41_booleans;
+mod sc_repin_c42_booleans;
 mod sc_sheet_cuts;
 mod sc_smlib_ops_boolean;
 mod scaled_trace;
