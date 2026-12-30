@@ -68,20 +68,28 @@ fn grooved(proofs: Proofs) -> Brep {
 /// The sphere on `ball` (its poles along z, its seam through x) less the groove whose lowest line is
 /// `x = 0, z = za`, its walls `half` degrees off upright.
 fn grooved_at(proofs: Proofs, ball: &Frame, za: f64, half: f64) -> Brep {
+    grooved_by(1.0, proofs, ball, za, half)
+}
+
+/// [`grooved_at`] with every length `k` times as long.
+fn grooved_by(k: f64, proofs: Proofs, ball: &Frame, za: f64, half: f64) -> Brep {
+    let za = k * za;
     with_cx(proofs, |cx| {
-        let ball = sphere(ball, mm(10.0), cx).unwrap().body;
+        let ball = sphere(ball, mm(k * 10.0), cx).unwrap().body;
         let (sn, c) = fmath::sin_cos(half.to_radians());
         let mut slab = |at: Point3, z: Vec3, x: Vec3| {
             let f = Frame::new(at, z, x).unwrap();
-            block(&f, [mm(40.0), mm(30.0), mm(40.0)], cx).unwrap().body
+            block(&f, [mm(k * 40.0), mm(k * 30.0), mm(k * 40.0)], cx)
+                .unwrap()
+                .body
         };
         let wa = slab(
-            Point3::new(-40.0 * c, -15.0, za + 40.0 * sn),
+            Point3::new(-40.0 * k * c, -15.0 * k, za + 40.0 * k * sn),
             Vec3::new(sn, 0.0, c),
             Vec3::new(c, 0.0, -sn),
         );
         let wb = slab(
-            Point3::new(0.0, -15.0, za),
+            Point3::new(0.0, -15.0 * k, za),
             Vec3::new(-sn, 0.0, c),
             Vec3::new(c, 0.0, sn),
         );
@@ -474,5 +482,47 @@ fn a_rim_s_chamfer_past_the_ball_s_pole_takes_the_pole() {
             assert!((v - truth).abs() <= within, "{at}: {v} vs {truth}");
             assert_eq!(out.faces().count(), 3, "{at}");
         }
+    }
+}
+
+/// Just under the size they run round at, 1.408929, the bevels still stop at each other: the blend's
+/// mitre keeps the chamfer there, here with the seam in the groove's length. (The union refuses these,
+/// a rail passing the pole 1e-3 off and nearer; a choice by a hundredth of the size lost them.)
+#[test]
+fn just_under_the_limit_the_mitre_keeps_the_chamfer() {
+    let proofs = Proofs::Sample;
+    let [_, (_, ball), ..] = turned();
+    let body = grooved_at(proofs, &ball, 6.15, 5.0);
+    let (edges, twin) = (rims(&body), twin_of(&body));
+    for s in [1.403_929, 1.407_929, 1.408_879] {
+        let [(plain, _), (out, closed)] = [&body, &twin]
+            .map(|b| chamfered(b, &edges, s, proofs).unwrap_or_else(|e| panic!("{s}: {e}")));
+        let (want, v) = (vol(&plain, "sphere"), vol(&out, "twin"));
+        assert!((v - want).abs() <= 2.2e-4, "{s}: {v} vs {want}");
+        assert_eq!((out.faces().count(), closed.len()), (5, 0), "{s}");
+    }
+}
+
+/// The groove a hundredth of the size: with sampled proofs a bevel's fit there turns at a joint of its
+/// pieces, which the full check finds. It is refused by name, never given out; with exact proofs it is
+/// built, within the resolution of the truth: a hundredth cubed of 4109.790782, and the resolution over the
+/// bevels' area, under 2 x 2 pi x 0.1 x 0.0165 < 0.021, each side of each: 4.2e-7.
+#[test]
+fn a_tiny_groove_s_creased_bevel_is_not_given_out() {
+    let small = |proofs| {
+        let body = grooved_by(0.01, proofs, &Frame::WORLD, 6.15, 5.0);
+        chamfered(&twin_of(&body), &rims(&body), 0.015, proofs)
+    };
+    let (out, closed) = small(Proofs::Prove).unwrap();
+    let v = vol(&out, "proved");
+    assert!((v - 4_109.790_782e-6).abs() <= 4.2e-7, "{v}");
+    assert_eq!(closed.len(), 2);
+    match small(Proofs::Sample) {
+        Ok((out, _)) => assert!((vol(&out, "sampled") - v).abs() <= 8.4e-7),
+        Err(InsertError::GrooveTip { cause, .. }) => assert!(
+            matches!(cause, scx_blend::GrooveTipError::Creased { .. }),
+            "{cause}"
+        ),
+        Err(e) => panic!("{e}"),
     }
 }

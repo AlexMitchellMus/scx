@@ -164,6 +164,11 @@ pub enum GrooveTipError {
         /// The rail's point there.
         at: Point3,
     },
+    /// A bevel's fitted net turns at a joint of its pieces, which the full check finds (issue 1087).
+    Creased {
+        /// The bevel's face, in the part its wall cuts alone.
+        face: FaceId,
+    },
     /// The strip's faces were not asked to the end: the work allowance or a stop.
     Check(CheckError),
 }
@@ -189,6 +194,7 @@ impl GrooveTipError {
             | Self::Seam
             | Self::Broken { .. }
             | Self::NearPole { .. }
+            | Self::Creased { .. }
             | Self::Unresolved { .. } => ErrorKind::Unsupported,
         }
     }
@@ -230,6 +236,7 @@ impl core::fmt::Display for GrooveTipError {
                     "a bevel's rail passes too near a pole of the grooved face"
                 )
             }
+            Self::Creased { .. } => write!(f, "a bevel's fitted face has a crease"),
             Self::Unresolved { .. } => {
                 write!(f, "whether the cut's strip faces cross is not decided")
             }
@@ -245,7 +252,8 @@ impl Located for GrooveTipError {
             Self::Boolean(c0) => c0.loci(),
             Self::Broken { at } | Self::NearPole { at } => at.loci(),
             Self::Unresolved { at } => at.map_or_else(Vec::new, |p| p.loci()),
-            Self::Check(_)
+            Self::Creased { .. }
+            | Self::Check(_)
             | Self::RimLoop(_)
             | Self::HostFoot(_)
             | Self::SlabSide
