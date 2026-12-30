@@ -12,11 +12,11 @@
 use core::f64::consts::PI;
 
 use scx_brep::op::{Warning, WarningKind};
-use scx_brep::{Brep, Entity, FaceId, FaceSide, ReverseError, ShellRecord};
+use scx_brep::{Brep, Entity, FaceId, FaceSide, RegionId, ReverseError, ShellRecord, VertexRecord};
 use scx_check::{Class, Scope, check};
 use scx_offset::{Join, Thicken, thicken};
 
-use crate::sc_b11::{block, cut, cylinder, mm, torus, vol, with_cx};
+use crate::sc_b11::{block, cut, cylinder, mm, p3, torus, vol, with_cx};
 use crate::thicken_closed_two_sided::{block_moved, six, stitched};
 
 const WALL: f64 = 1.5;
@@ -40,9 +40,7 @@ fn recorded(solid: &Brep) -> Brep {
 fn unrecorded(solid: &Brep) -> Brep {
     with_cx(|cx| {
         let mut d = scx_brep::Draft::new();
-        let shell = d
-            .add_shell(ShellRecord::new(scx_brep::RegionId::OUTSIDE))
-            .unwrap();
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
         let vertices: std::collections::BTreeMap<_, _> = solid
             .vertices()
             .map(|v| (v.id(), d.add_vertex(v.record().clone()).unwrap()))
@@ -211,5 +209,58 @@ fn a_solid_is_not_turned() {
             }),
             "{name}"
         );
+    }
+}
+
+/// `sheet` with a lone point in a shell of its own in `region`.
+fn with_point(sheet: &Brep, region: RegionId, at: [f64; 3]) -> Brep {
+    with_cx(|cx| {
+        let mut d = sheet.clone().edit();
+        let v = d.add_vertex(VertexRecord::new(p3(at))).unwrap();
+        let mut shell = ShellRecord::new(region);
+        shell.lone_vertices.push(v);
+        d.add_shell(shell).unwrap();
+        d.finish(cx.doc).unwrap().0
+    })
+}
+
+/// The turning speaks where `Out` stays outside: a point beside the sheet leaves both as they are, one
+/// inside it leaves the sheet no wall at all, and nothing is said.
+#[test]
+fn a_point_beside_the_sheet_does_not_silence_it() {
+    let sheet = recorded(&block([0.0; 3], [10.0; 3]));
+    let within = sheet.regions().find(|r| !r.is_outside()).unwrap().id();
+    let kept = Some(Warning {
+        entity: Entity::Region(within),
+        kind: WarningKind::InsideKept,
+    });
+    for (name, region, at, said) in [
+        ("outside", RegionId::OUTSIDE, [50.0, 5.0, 5.0], kept),
+        ("inside", within, [5.0; 3], None),
+    ] {
+        let marked = with_point(&sheet, region, at);
+        assert_eq!(marked.shells().count(), 3, "{name}");
+        let whole = with_cx(|cx| {
+            let mut d = marked.clone().edit();
+            let said = d.reverse_sheet(cx.doc).unwrap();
+            (d.finish(cx.doc).unwrap().0, said)
+        });
+        let one = turned(&marked, faces(&marked).get(..1).unwrap());
+        for (how, (body, got)) in [("reversed", whole), ("one face", one)] {
+            assert_eq!(got, said, "{name}, {how}");
+            if said.is_some() {
+                walls(
+                    &format!("{name}, {how}"),
+                    &body,
+                    13.0 * 13.0 * 13.0 - 1000.0,
+                    1000.0 - 343.0,
+                );
+            } else {
+                for side in [Thicken::Out(mm(WALL)), Thicken::In(mm(WALL))] {
+                    let made = with_cx(|cx| thicken(&body, side, Join::Extend, cx));
+                    assert!(made.is_err(), "{name}, {how}, {side:?}");
+                }
+            }
+        }
     }
 }

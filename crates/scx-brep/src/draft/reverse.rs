@@ -155,8 +155,10 @@ impl Draft {
     ///
     /// Returns [`WarningKind::InsideKept`] where a face was turned of a closed sheet that records its
     /// inside, for the caller to show: `scx_offset`'s `Out` still adds outside such a sheet. That is a
-    /// draft whose every face lies between one shell of the outside and one shell of an empty region,
-    /// with no other shell or region. `None` for every other, whose `Out` goes the way its faces look.
+    /// draft whose every face lies between the same shell of the outside and the same shell of an empty
+    /// region, which is the only other region and has no other shell. `None` says only that no face of
+    /// such a sheet was turned: none was listed, or the draft is another, and what `Out` does with it, if
+    /// anything, is not told here.
     ///
     /// # Errors
     ///
@@ -201,25 +203,24 @@ impl Draft {
     }
 
     /// The region a closed sheet in one piece records as its inside: every face between one shell of
-    /// the outside and one shell of an empty region, and no other shell or region. `scx_offset`'s
-    /// `thicken` asks the same of a sheet before it takes `Out` from the regions.
+    /// the outside and one shell of an empty region, the only region besides the outside and with no
+    /// other shell. More shells of the outside, a point beside the sheet say, change nothing.
+    /// `scx_offset`'s `thicken` asks the same of a sheet before it takes `Out` from the regions.
     fn recorded_inside(&self) -> Option<RegionId> {
-        let mut shells = self.t.shells.iter();
-        let (Some(one), Some(two), None) = (shells.next(), shells.next(), shells.next()) else {
-            return None;
-        };
-        let (out, within) = match [one, two].map(|(_, s)| s.region == RegionId::OUTSIDE) {
-            [true, false] => (one, two),
-            [false, true] => (two, one),
+        let region = |s: ShellId| self.t.shells.get(s).map(|s| s.region);
+        let [a, b] = self.t.faces.iter().next()?.1.sides;
+        let within = match (region(a)?, region(b)?) {
+            (RegionId::OUTSIDE, r) | (r, RegionId::OUTSIDE) if r != RegionId::OUTSIDE => r,
             _ => return None,
         };
-        let region = within.1.region;
-        let empty = self.t.regions.get(region).is_some_and(|r| !r.solid);
-        let between = |s: [ShellId; 2]| s == [out.0, within.0] || s == [within.0, out.0];
+        let empty = self.t.regions.get(within).is_some_and(|r| !r.solid);
+        let between = |s: [ShellId; 2]| s == [a, b] || s == [b, a];
+        let inner = self.t.shells.iter().filter(|(_, s)| s.region == within);
         (empty
             && self.t.regions.iter().count() == 2
+            && inner.count() == 1
             && self.t.faces.iter().all(|(_, f)| between(f.sides)))
-        .then_some(region)
+        .then_some(within)
     }
 
     /// Turns each bounded solid region laid out inside out the right way out, and returns the
