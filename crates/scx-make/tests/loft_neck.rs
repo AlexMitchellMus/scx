@@ -191,16 +191,20 @@ fn a_square_waist_that_runs_through_its_axis_is_refused() {
         assert!(narrowest(w) < -0.5, "{}", narrowest(w));
         for angle in [0.0, 0.3] {
             let got = squares(w, angle).err();
-            assert!(
-                matches!(
-                    got,
-                    Some(LoftRefusal::WallsCross {
-                        how: Crossed::Centre,
-                        ..
-                    })
-                ),
-                "{middle} {got:?}"
-            );
+            let Some(LoftRefusal::WallsCross {
+                how: Crossed::Centre,
+                place,
+                by,
+                ..
+            }) = got
+            else {
+                panic!("{middle} {got:?}");
+            };
+            // The centre, and as wide as the square is where it is turned over most, from corner
+            // to corner (issue 1477).
+            assert!(fmath::hypot(place.x, place.y) < 1e-6, "{middle} {place:?}");
+            let wide = -narrowest(w) * 2.0_f64.sqrt();
+            assert!((by - wide).abs() < 1e-2 * wide, "{middle}: {by} {wide}");
         }
     }
 }

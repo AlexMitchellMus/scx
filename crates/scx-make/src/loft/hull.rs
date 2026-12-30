@@ -51,7 +51,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
 use super::error::{LoftDefect, LoftError, LoftRefusal};
-use super::section::{Piece, Section, area_centroid, closed, pieces_in};
+use super::section::{Kept, Piece, Section, area_centroid, closed, pieces_in};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
@@ -97,6 +97,7 @@ pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFa
         }
         closed(k, &s.segments, res)?;
     }
+    let kept = [first, second].map(|s| s.without_points(res));
     let n0 = *first.frame.z();
     let a = *first.frame.x();
     let o = first.frame.origin();
@@ -108,8 +109,8 @@ pub fn loft_hull(sections: &[Section; 2], cx: &mut Cx<'_>) -> Result<Made<HullFa
     let n = if rise > 0.0 { n0 } else { -n0 };
     let h = rise.abs();
     let s = n.cross(a);
-    let lower = hull_pieces(0, first, a, s)?;
-    let own = hull_pieces(1, second, a, s)?;
+    let [lower, own] = &kept;
+    let (lower, own) = (hull_pieces(0, lower, a, s)?, hull_pieces(1, own, a, s)?);
     // The second plane tilts by the sine between the normals; over its own reach that is
     // how far its points leave the plane parallel to the first.
     let tilt = n0.cross(*second.frame.z()).length();
@@ -178,7 +179,7 @@ pub fn loft_hull_to_point(
     }
     let n = if rise > 0.0 { n0 } else { -n0 };
     let s = n.cross(a);
-    let lower = hull_pieces(0, section, a, s)?;
+    let lower = hull_pieces(0, &section.without_points(res), a, s)?;
     let tip = Point2::new(step.dot(a), step.dot(s));
     let reach = lower
         .iter()
@@ -207,12 +208,14 @@ pub fn loft_hull_to_point(
 
 /// The section's pieces in the plane of `a`, `s`; refused when a piece is free-form, which
 /// the walls (of lines and circular arcs) do not take.
-fn hull_pieces(i: usize, section: &Section, a: Vec3, s: Vec3) -> Result<Vec<Piece>, LoftError> {
-    let pieces = pieces_in(i, &section.frame, &section.segments, a, s)?;
+fn hull_pieces(i: usize, kept: &Kept<'_>, a: Vec3, s: Vec3) -> Result<Vec<Piece>, LoftError> {
+    let section = kept.section.as_ref();
+    let pieces =
+        pieces_in(i, &section.frame, &section.segments, a, s).map_err(|e| kept.named(e))?;
     match pieces.iter().position(|p| matches!(p, Piece::Free { .. })) {
         Some(segment) => Err(LoftError::Refused(LoftRefusal::FreeForm {
             section: i,
-            segment,
+            segment: kept.given(segment),
         })),
         None => Ok(pieces),
     }

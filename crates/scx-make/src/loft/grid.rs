@@ -24,6 +24,13 @@
 //! wall that is not flat, closes on itself, has a side that is one point, or whose sides cross
 //! stays its piece of the skin, as the pin leaves such a wall its B-spline: the solid's
 //! walls are decided, never refused, here.
+//!
+//! A solid's wall between two sides on one line has no area and is no face (issue 1477, two
+//! rectangles hinged on a side). Where the sides cover one stretch of the line in the same
+//! direction, that stretch is one edge, which the caps share. The rest of each side is where the
+//! wall beside it runs along the line from one section's corner to the other's: that wall's own edge,
+//! which the cap shares with it ([`OnLine`]). Sides on one line that share no stretch of it, or
+//! that more than two sections have, are refused as [`LoftRefusal::Folded`].
 
 use std::sync::Arc;
 
@@ -91,7 +98,7 @@ pub(super) enum Flat {
     /// grid, collapses onto it ([`Cells::gone`]); a wall with no area that only touches a
     /// point the sections share is [`LoftRefusal::Folded`] (the sections run along each other
     /// there, and the wall is no face of a solid), as is a wall collapsed in some bands of its
-    /// column only.
+    /// column only. A wall whose sides all run along one line has no face either ([`OnLine`]).
     Solid(f64),
     /// A skin solid's walls with no caps ([`loft_uncapped`](super::loft_uncapped)): as
     /// [`Flat::Solid`], but a wall collapsed onto a curve the sections share leaves no edge
@@ -125,11 +132,13 @@ pub(super) struct Cells {
     /// Column after column, each from the first band to the last.
     pub(super) faces: Vec<FaceId>,
     /// The first row's edges and the last's (none at a tip, and none for the last when it is
-    /// the first), column after column. A collapsed column's edge is in both.
-    pub(super) rows: [Vec<EdgeId>; 2],
+    /// the first), column after column, each with the sense the row runs it in. A collapsed
+    /// column's edge is in both.
+    pub(super) rows: [Vec<(EdgeId, Sense)>; 2],
     /// The first row's vertex and the last's, where they are points.
     pub(super) tips: [Option<VertexId>; 2],
-    /// The columns collapsed onto the curve their sections share ([`Flat::Solid`], PF3059),
+    /// The columns collapsed onto the curve or the line ([`OnLine`]) their sections share
+    /// ([`Flat::Solid`], PF3059),
     /// each with the edge of its rows, which the caps share: they have no faces, and are left
     /// out of `faces`. None under [`Flat::Uncapped`], where nothing is left of them.
     pub(super) gone: Vec<(usize, EdgeId)>,
@@ -156,7 +165,7 @@ pub(super) fn cap_face(
     asm: &mut Assembly<'_>,
     cap: Cap,
     last: bool,
-    rings: &[&[EdgeId]],
+    rings: &[&[(EdgeId, Sense)]],
 ) -> Result<FaceId, MakeError> {
     let frame =
         Frame::new(cap.origin, cap.out, cap.x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
@@ -164,9 +173,11 @@ pub(super) fn cap_face(
         .iter()
         .map(|edges| {
             if last {
-                edges.iter().map(|&e| (e, Sense::Forward)).collect()
+                edges.to_vec()
             } else {
-                edges.iter().rev().map(|&e| (e, Sense::Reversed)).collect()
+                (edges.iter().rev())
+                    .map(|&(e, sense)| (e, sense.reversed()))
+                    .collect()
             }
         })
         .collect();
@@ -210,6 +221,26 @@ struct Wall {
     /// (its weights are positive, and it is in their hull). It has no face; its rows are one
     /// edge, which the caps on either side share.
     collapsed: bool,
+    /// A solid's wall whose sides all run along one line. It has no face.
+    lined: Option<OnLine>,
+}
+
+/// How the two rows of a wall lie on the one line all its sides run along.
+enum Rows {
+    /// Both the same way and over a stretch of it together.
+    Together(OnLine),
+    /// They cover no stretch together, or run against each other.
+    Apart,
+}
+
+/// How the two rows of a wall lie on the one line all its sides run along, both the same way and
+/// over a stretch of it together.
+#[derive(Debug, Clone, Copy)]
+struct OnLine {
+    /// The first row starts before the last, or with it.
+    before: bool,
+    /// The first row ends after the last.
+    past: bool,
 }
 
 impl Grid<'_> {
@@ -324,7 +355,7 @@ impl Grid<'_> {
         let is_line = |beside: [Option<(usize, usize, usize)>; 2]| {
             beside.into_iter().flatten().all(|(j, i, side)| {
                 walls.get(j * bands + i).is_some_and(|w| {
-                    (w.plane.is_some() || w.collapsed)
+                    (w.plane.is_some() || w.collapsed || w.lined.is_some())
                         && w.straight.get(side).copied().unwrap_or(false)
                 })
             })
@@ -338,6 +369,24 @@ impl Grid<'_> {
         for (j, &u) in self.us.iter().enumerate().take(lines) {
             if let Some(&next) = self.us.get(j + 1) {
                 let on = span(u, next)?;
+                // Two rows on one line are one edge where both run (the caps' other edges there are
+                // the walls' beside it).
+                if let Some(lined) = walls.get(j * bands).and_then(|w| w.lined) {
+                    omitted.push(j);
+                    let shared = if matches!(self.flat, Flat::Uncapped(_)) {
+                        None
+                    } else {
+                        let from = corner(j, usize::from(lined.before))?;
+                        let to = corner(j + 1, usize::from(lined.past))?;
+                        let (curve, over) = straight_between(asm, [from, to])?;
+                        let e = asm.edge(curve, over, [from, to])?;
+                        gone.push((j, e));
+                        Some(e)
+                    };
+                    for made in &mut along {
+                        made.push(shared);
+                    }
+                }
                 // A collapsed column's rows are its first row's edge.
                 let collapsed = walls.get(j * bands).is_some_and(|w| w.collapsed);
                 let bare = collapsed && matches!(self.flat, Flat::Uncapped(_));
@@ -345,7 +394,9 @@ impl Grid<'_> {
                     omitted.push(j);
                 }
                 let mut first: Option<EdgeId> = None;
-                for (i, (row, made)) in rows.iter().zip(&mut along).enumerate() {
+                let lined = walls.get(j * bands).is_some_and(|w| w.lined.is_some());
+                let written = if lined { 0 } else { levels };
+                for (i, (row, made)) in rows.iter().zip(&mut along).enumerate().take(written) {
                     let Some(row) = row.as_ref().filter(|_| !bare) else {
                         made.push(None);
                         continue;
@@ -422,7 +473,7 @@ impl Grid<'_> {
                     return Err(bad());
                 };
                 let wall = wall(j, i)?;
-                if wall.collapsed {
+                if wall.collapsed || wall.lined.is_some() {
                     continue;
                 }
                 let row = |i: usize| {
@@ -511,18 +562,41 @@ impl Grid<'_> {
                 )?);
             }
         }
-        let mut row = |i: usize| -> Vec<EdgeId> {
-            along
-                .get_mut(i)
-                .map(core::mem::take)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .collect()
+        let row = |i: usize| -> Vec<(EdgeId, Sense)> {
+            let mut out = Vec::with_capacity(n);
+            for (j, &e) in along.get(i).into_iter().flatten().enumerate() {
+                let rail = |j: usize| across.get(j % lines).and_then(|made| *made.first()?);
+                let mut push = |e: Option<EdgeId>, sense| out.extend(e.map(|e| (e, sense)));
+                let Some(lined) = walls.get(j * bands).and_then(|w| w.lined) else {
+                    push(e, Sense::Forward);
+                    continue;
+                };
+                // the walls' edges beside run from the first row to the last
+                let first = i == 0;
+                if lined.before == first {
+                    let along = if first {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    };
+                    push(rail(j), along);
+                }
+                push(e, Sense::Forward);
+                if lined.past == first {
+                    let along = if first {
+                        Sense::Reversed
+                    } else {
+                        Sense::Forward
+                    };
+                    push(rail(j + 1), along);
+                }
+            }
+            out
         };
+        let rows = [row(0), row(bands)];
         Ok(Cells {
             faces,
-            rows: [row(0), row(bands)],
+            rows,
             tips: row_points,
             gone,
             omitted,
@@ -558,6 +632,7 @@ impl Grid<'_> {
                     plane: None,
                     straight: [false; 4],
                     collapsed: false,
+                    lined: None,
                 };
                 // Whether a wall collapsed on a shared curve is left out, and whether a folded
                 // one keeps the skin.
@@ -573,6 +648,17 @@ impl Grid<'_> {
                     if solid && wall.is_collapsed(zone) {
                         wall.collapsed = true;
                         wall.straight = sides.each_ref().map(|s| straight(s, zone));
+                        out.push(wall);
+                        continue;
+                    }
+                    if solid && let Some(rows) = on_line(&sides, zone) {
+                        // One band round the loop, for the edges beside it to be the caps'.
+                        let one = self.vs.len() == 2 && self.round && !self.across;
+                        let (true, Rows::Together(lined)) = (one, rows) else {
+                            return Err(refused(LoftRefusal::Folded { at: [u0, v0] }));
+                        };
+                        wall.lined = Some(lined);
+                        wall.straight = [true; 4];
                         out.push(wall);
                         continue;
                     }
@@ -879,6 +965,35 @@ impl Wall {
         self.plane = Some(Plane::new(frame));
         Ok(None)
     }
+}
+
+/// How the rows of a wall of these `sides` ([`Wall::sides`]) lie on the line of the first, where
+/// every side runs along it within `zone`; `None` where one does not. They are together where they
+/// share more than `zone` of it.
+fn on_line(sides: &[Vec<Point3>; 4], zone: f64) -> Option<Rows> {
+    let [first, _, last, _] = sides;
+    // the last row's side runs round the wall, against the row
+    let ([a0, .., a1], [b1, .., b0]) = (first.as_slice(), last.as_slice()) else {
+        return None;
+    };
+    let way: Vec3 = (*a1 - *a0).normalized()?.into();
+    let at = |p: Point3| (p - *a0).dot(way);
+    let near = |p: &Point3| (*p - *a0 - way * at(*p)).length() <= zone;
+    if !sides
+        .iter()
+        .all(|s| straight(s, zone) && s.iter().all(near))
+    {
+        return None;
+    }
+    let [a1, b0, b1] = [at(*a1), at(*b0), at(*b1)];
+    Some(if a1.min(b1) - b0.max(0.0) > zone {
+        Rows::Together(OnLine {
+            before: b0 >= 0.0,
+            past: a1 > b1,
+        })
+    } else {
+        Rows::Apart
+    })
 }
 
 fn longer(a: &Vec3, b: &Vec3) -> core::cmp::Ordering {

@@ -44,6 +44,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath::powi;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::bezier::bezier_spans;
@@ -69,6 +70,13 @@ const RAIL_PARTS: u32 = 16;
 /// How often the stretch in which two walls change places is halved to prove them on one side of
 /// the rail all along it.
 const HALVED: u32 = 4;
+/// How many places a span the depth of a crossing is read at.
+const ALONG: u32 = 128;
+/// How many places each side of the one where walls change places they are read at toward it, each
+/// half as far off as the one before.
+const CLOSE: i32 = 40;
+/// How many places round the first section a wall through its own centre is measured from.
+const AROUND: u32 = 64;
 /// How often a stretch of a rail is halved at most: the 52 that take a span to single steps of
 /// its parameter.
 const STEPS: u32 = 52;
@@ -135,12 +143,8 @@ pub(super) fn crossing(
     };
     let on = rails(skin, us);
     let crossed = swapped(skin, us, &on, zone).or_else(|| reversed(skin, us, &on, zone));
-    if let Some(at) = crossed {
-        return Err(LoftError::Refused(LoftRefusal::WallsCross {
-            at,
-            how: Crossed::Walls,
-            apart: None,
-        }));
+    if let Some((at, by)) = crossed {
+        return Err(walls_cross(skin, at, Crossed::Walls, by.max(zone)));
     }
     passes(skin, zone, budget, stop)?;
     Ok(Necks::of(copies, neck))
@@ -194,12 +198,8 @@ pub(super) fn crossing_alone(
     let turned = round
         .then(|| reversed(skin, us, &rails(skin, us), zone))
         .flatten();
-    if let Some(at) = turned {
-        return Err(LoftError::Refused(LoftRefusal::WallsCross {
-            at,
-            how: Crossed::Walls,
-            apart: None,
-        }));
+    if let Some((at, by)) = turned {
+        return Err(walls_cross(skin, at, Crossed::Walls, by.max(zone)));
     }
     passes(skin, zone, budget, stop).map_err(|e| {
         // A flat wall that turns round would be refused by its width when its face is made: that
@@ -207,18 +207,54 @@ pub(super) fn crossing_alone(
         let through = matches!(e, LoftError::Refused(LoftRefusal::PassesThrough { .. }));
         let on = (through && !round).then(|| rails(skin, us));
         let turned = on.and_then(|on| us.iter().find_map(|&u| narrowed(skin, us, &on, u, zone)));
-        turned.map_or(e, width)
+        turned.map_or(e, |(at, by)| walls_cross(skin, at, Crossed::Width, by))
     })?;
     Ok(found)
 }
 
-/// The refusal for a flat wall whose width goes through 0 at `at`.
-const fn width(at: [f64; 2]) -> LoftError {
+/// The refusal for walls of `skin` that cross at `at`, by about `by`.
+fn walls_cross(skin: &NurbsSurface<3>, at: [f64; 2], how: Crossed, by: f64) -> LoftError {
+    let place = skin
+        .point(at, [Approach::Above; 2])
+        .map_or(Point3::ORIGIN, Point3::from_array);
     LoftError::Refused(LoftRefusal::WallsCross {
-        at,
-        how: Crossed::Width,
+        place,
+        by,
+        how,
         apart: None,
     })
+}
+
+/// How far a signed distance `read` across the sections gets on the one side of `at`, where it goes
+/// through 0, and on the other, before it is 0 again: the less of the two. Read at [`ALONG`]
+/// places a span between the `knots`, and nearer and nearer `at`.
+fn either_way(at: f64, knots: &[f64], read: impl Fn(f64, Approach) -> Option<f64>) -> f64 {
+    let spans = knots.windows(2).flat_map(|w| parts(w, ALONG));
+    let ends = [knots.first(), knots.last()].into_iter().flatten();
+    let near = ends.flat_map(|&end| (0..CLOSE).map(move |k| at + (end - at) * powi(0.5, k)));
+    let mut places: Vec<f64> = spans.chain(near).collect();
+    places.sort_by(f64::total_cmp);
+    let (before, after) = places.split_at(places.partition_point(|&v| v <= at));
+    let last = knots.last().copied();
+    let most = |ways: &mut dyn Iterator<Item = &f64>| {
+        let mut most = 0.0_f64;
+        for &v in ways {
+            let side = if last == Some(v) {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            let Some(off) = read(v, side) else { continue };
+            if off * most < 0.0 {
+                break;
+            }
+            if off.abs() > most.abs() {
+                most = off;
+            }
+        }
+        most.abs()
+    };
+    most(&mut before.iter().rev()).min(most(&mut after.iter()))
 }
 
 /// What the scale of the slices of `walls` does between the sections, where they are copies of one
@@ -226,13 +262,37 @@ const fn width(at: [f64; 2]) -> LoftError {
 fn centred(walls: &Walls<'_>, zone: f64) -> Result<Option<Scale>, LoftError> {
     let found = scale(walls.skin, walls.stations, walls.points, zone);
     match found {
-        Some(Scale::Crosses(v)) => Err(LoftError::Refused(LoftRefusal::WallsCross {
-            at: [walls.us.first().copied().unwrap_or(0.0), v],
-            how: Crossed::Centre,
-            apart: None,
-        })),
+        Some(Scale::Crosses(v)) => {
+            let at = [walls.us.first().copied().unwrap_or(0.0), v];
+            let by = turned_over(walls.skin, at).max(zone);
+            Err(walls_cross(walls.skin, at, Crossed::Centre, by))
+        }
         _ => Ok(found),
     }
+}
+
+/// About how wide `skin`, whose slices are copies of one shape, is where it is turned over beside
+/// `at`, or where it is not where that is less: from the rail there to the place of the first
+/// section farthest from it.
+fn turned_over(skin: &NurbsSurface<3>, at: [f64; 2]) -> f64 {
+    let dom = skin.domain();
+    let point = |u: f64, v: f64, side: Approach| {
+        let p = skin.point([u, v], [Approach::Above, side]).ok()?;
+        Some(Point3::from_array(p))
+    };
+    let to = |u: f64, v: f64, side| Some(point(u, v, side)? - point(at[0], v, side)?);
+    let first = |u: f64| to(u, dom.y_min(), Approach::Above);
+    let us = parts(&[dom.x_min(), dom.x_max()], AROUND);
+    let far = us.max_by(|&a, &b| {
+        let [a, b] = [a, b].map(|u| first(u).map_or(0.0, Vec3::length_squared));
+        a.total_cmp(&b)
+    });
+    let Some((far, d)) = far.and_then(|u| Some((u, Vec3::from(first(u)?.normalized()?)))) else {
+        return 0.0;
+    };
+    let across = skin.knot_vector(ParamAxis::V);
+    let knots: Vec<f64> = across.breakpoints().map(|(t, _)| t).collect();
+    either_way(at[1], &knots, |v, side| Some(to(far, v, side)?.dot(d)))
 }
 
 /// Whether a point of `skin` off its first row (its last where not `first`) is proved on the end
@@ -435,7 +495,7 @@ pub(super) fn named(e: MakeError, skin: &NurbsSurface<3>, us: &[f64], zone: f64)
         return e;
     };
     match narrowed(skin, us, &rails(skin, us), u, zone) {
-        Some(at) => width(at).into(),
+        Some((at, by)) => walls_cross(skin, at, Crossed::Width, by).into(),
         None => e,
     }
 }
@@ -458,13 +518,14 @@ fn rails(skin: &NurbsSurface<3>, us: &[f64]) -> Vec<Option<usize>> {
 }
 
 /// The place on a rail of `skin` at which the walls either side of it are proved to change
-/// places through an angle of 0. `us` are the rails, the first and the last being one.
+/// places through an angle of 0, and about how far they stand off each other on the side of it
+/// they do less on. `us` are the rails, the first and the last being one.
 fn swapped(
     skin: &NurbsSurface<3>,
     us: &[f64],
     on: &[Option<usize>],
     zone: f64,
-) -> Option<[f64; 2]> {
+) -> Option<([f64; 2], f64)> {
     let faces = us.len().checked_sub(1)?;
     let curved: Vec<bool> = on
         .windows(2)
@@ -498,7 +559,8 @@ fn swapped(
             prev,
         };
         if let Some(v) = rail.changes(zone) {
-            return Some([u, v]);
+            let knots: Vec<f64> = across.breakpoints().map(|(t, _)| t).collect();
+            return Some(([u, v], either_way(v, &knots, |v, side| rail.off(v, side))));
         }
     }
     None

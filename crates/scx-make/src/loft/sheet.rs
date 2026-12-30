@@ -64,7 +64,9 @@ use super::leave::{Drift, Leave, Leaves, Left, Swell, leaves_of, left, plane_of}
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
 use super::runs::{RunSection, end, moved, strip_runs, whole};
-use super::section::{Piece, Placed, Section, carried, faces_back, nearest, pieces_in, stations};
+use super::section::{
+    Kept, Piece, Placed, Section, carried, connectors_on, faces_back, nearest, pieces_in, stations,
+};
 use super::slab::{ChordEnds, SectionPlane, skinned};
 use super::two_rails::unit;
 use super::warp::points_of;
@@ -77,7 +79,7 @@ use crate::{Made, PatchSide};
 use core::f64::consts::TAU;
 use scx_curve::{Circle, Closest, Curve};
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_planar::edge_segments;
 use std::sync::Arc;
@@ -409,12 +411,34 @@ fn chains<S: AsRef<[PatchSide]>>(
     }
     few_enough(first.saturating_mul(sections.len()))?;
     let zone = cx.doc.resolution().zone().mm();
+    let narrow = narrow(sections, first, zone);
     let mut chains = Vec::with_capacity(sections.len());
     for (section, s) in sections.iter().map(AsRef::as_ref).enumerate() {
         cx.stop.check()?;
-        chains.push(Chain::new(section, s, zone)?);
+        chains.push(Chain::new(section, s, zone, &narrow)?);
     }
     Ok((chains, leaves))
+}
+
+/// Which of the `count` columns of `sections`, matched curve by curve, has no width: its curve is
+/// one point within `zone` in every section. None where all are so.
+// perf: a curve's ends are read first, and its form only where they are one place
+fn narrow<S: AsRef<[PatchSide]>>(sections: &[S], count: usize, zone: f64) -> Vec<usize> {
+    let point = |s: &PatchSide| {
+        let [a, b] = [s.interval.min(), s.interval.max()].map(|t| s.curve.point(t));
+        a.distance(b) <= zone
+            && skin_form(&s.curve, s.interval).is_ok_and(|f| one_point(&points_of(&f), zone))
+    };
+    let all = |&j: &usize| {
+        let mut on = sections.iter().map(|s| s.as_ref().get(j));
+        on.all(|s| s.is_some_and(point))
+    };
+    let narrow: Vec<usize> = (0..count).filter(all).collect();
+    if narrow.len() < count {
+        narrow
+    } else {
+        Vec::new()
+    }
 }
 
 /// Where a closed section after the first starts.
@@ -545,29 +569,30 @@ pub(super) struct Open {
 }
 
 impl Open {
-    pub(super) fn new(section: usize, s: &Section, zone: f64) -> Result<Self, LoftError> {
+    /// Its segments that are one point within `zone` left out ([`Section::without_points`]).
+    pub(super) fn new(section: usize, kept: &Kept<'_>, zone: f64) -> Result<Self, LoftError> {
         let refused = |r| Err(LoftError::Refused(r));
+        let s = kept.section.as_ref();
         let (frame, a, b) = (&s.frame, *s.frame.x(), *s.frame.y());
-        let pieces = pieces_in(section, frame, &s.segments, a, b)?;
+        let pieces = pieces_in(section, frame, &s.segments, a, b).map_err(|e| kept.named(e))?;
         let (Some(start), Some(end)) = (pieces.first(), pieces.last()) else {
             return refused(LoftRefusal::Count { section, count: 0 });
         };
         if start.start().distance(end.end()) <= zone {
             return refused(LoftRefusal::SectionClosed { section });
         }
+        kept.some_length(section)?;
         for (curve, w) in pieces.windows(2).enumerate() {
             let [p, q] = w else { continue };
             if p.end().distance(q.start()) > zone {
+                let curve = kept.given(curve);
                 return refused(LoftRefusal::Gap { section, curve });
             }
-        }
-        if let Some(segment) = pieces.iter().position(|p| p.length() <= zone) {
-            return refused(LoftRefusal::Degenerate { section, segment });
         }
         let mark = |i| if s.joined(i) { Mark::Soft } else { Mark::Kept };
         Ok(Self {
             marks: (0..pieces.len()).map(mark).collect(),
-            from: (0..pieces.len()).collect(),
+            from: (0..pieces.len()).map(|i| kept.given(i)).collect(),
             turned: false,
             placed: Placed {
                 origin: frame.origin(),
@@ -627,16 +652,20 @@ fn open_rows(
     let most = sections.iter().map(|s| s.segments.len()).max().unwrap_or(0);
     few_enough(most.saturating_mul(count))?;
     let mut open: Vec<Open> = Vec::with_capacity(count);
+    let mut kept = Vec::with_capacity(count);
     for (section, s) in sections.iter().enumerate() {
         cx.stop.check()?;
-        let mut o = Open::new(section, s, zone)?;
+        let read = s.without_points(zone);
+        let mut o = Open::new(section, &read, zone)?;
+        kept.push(read);
         let before = open.last().and_then(Open::ends);
         o.turned = before
             .zip(o.ends())
             .is_some_and(|(b, o)| runs_against(b, o));
         open.push(o);
     }
-    let [starts, inside, ends] = held(&mut open, connectors)?;
+    let connectors = connectors_on(connectors, sections, &kept, false);
+    let [starts, inside, ends] = held(&mut open, &connectors)?;
     // How many columns each strip has where the sections are not in runs.
     let runs = sections.iter().any(|s| s.joins.is_some());
     let mut strips = vec![0; inside.len() + 1];
@@ -773,7 +802,9 @@ fn held(open: &mut [Open], connectors: &[Vec<SectionPoint>]) -> Result<[Vec<usiz
     let order = along_open(&along, &total, &same)?;
     for (k, (o, on)) in open.iter_mut().zip(&spots).enumerate() {
         let cut = pinned(&o.placed.pieces, &o.marks, on, &same, false, k)?;
-        (o.placed.pieces, o.marks, o.from) = (cut.pieces, cut.marks, cut.from);
+        let of = |&i: &usize| o.from.get(i).copied().unwrap_or(i);
+        o.from = cut.from.iter().map(of).collect();
+        (o.placed.pieces, o.marks) = (cut.pieces, cut.marks);
     }
     Ok(order)
 }
@@ -825,11 +856,17 @@ pub(super) struct Chain {
 }
 
 impl Chain {
-    /// Section `section` of `sides`, given curve by curve as the caller matched them: a curve
-    /// that is one point within `zone`, in a section that is not, is
-    /// [`LoftRefusal::Degenerate`] (its column has no width).
-    pub(super) fn new(section: usize, sides: &[PatchSide], zone: f64) -> Result<Self, LoftError> {
-        Self::read(section, sides, zone, false)
+    /// Section `section` of `sides`, given curve by curve as the caller matched them. The curves
+    /// `narrow`, one point within `zone` in every section, are left out ([`narrow`]); any other
+    /// that is one, in a section that is not, is [`LoftRefusal::Degenerate`]: what the caller
+    /// matched with it in another section has a length.
+    fn new(
+        section: usize,
+        sides: &[PatchSide],
+        zone: f64,
+        narrow: &[usize],
+    ) -> Result<Self, LoftError> {
+        Self::read(section, sides, zone, Some(narrow))
     }
 
     /// Section `section` of `sides` for a loft that matches the sections itself
@@ -845,14 +882,14 @@ impl Chain {
         sides: &[PatchSide],
         zone: f64,
     ) -> Result<Self, LoftError> {
-        Self::read(section, sides, zone, true)
+        Self::read(section, sides, zone, None)
     }
 
     fn read(
         section: usize,
         sides: &[PatchSide],
         zone: f64,
-        leave_points: bool,
+        narrow: Option<&[usize]>,
     ) -> Result<Self, LoftError> {
         let refused = |r| LoftError::Refused(r);
         let circle = match sides {
@@ -911,9 +948,15 @@ impl Chain {
         let all: Vec<Point3> = pieces.iter().flat_map(|(c, _)| points_of(c)).collect();
         let point = one_point(&all, zone).then(|| mean(&all));
         let short = |c: &NurbsCurve<3>| one_point(&points_of(c), zone);
+        if let Some(narrow) = narrow.filter(|n| !n.is_empty()) {
+            pieces.retain(|(_, of)| !narrow.contains(&of.curve));
+            if let Some(e) = gap(&pieces) {
+                return Err(e);
+            }
+        }
         if let (None, Some((_, at))) = (point, pieces.iter().find(|(c, _)| short(c))) {
             let segment = at.curve;
-            if !leave_points {
+            if narrow.is_some() {
                 return Err(refused(LoftRefusal::Degenerate { section, segment }));
             }
             // Left out ([`Chain::matched_later`]): the curves either side of each must then
@@ -1567,9 +1610,9 @@ fn written(
             out,
             x: end(&row.curve, End::Start) - origin,
         };
-        let rings: Vec<&[EdgeId]> = edges
+        let rings: Vec<&[(EdgeId, Sense)]> = edges
             .iter()
-            .filter_map(|e: &[Vec<EdgeId>; 2]| e.get(k).map(Vec::as_slice))
+            .filter_map(|e: &[Vec<(EdgeId, Sense)>; 2]| e.get(k).map(Vec::as_slice))
             .collect();
         if let Some(slot) = ends.get_mut(k) {
             *slot = Some(cap_face(&mut asm, cap, k != 0, &rings)?);

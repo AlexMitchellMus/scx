@@ -20,6 +20,16 @@
 //! finds a fold where a sample is within [`HALF_TURN_TOL`] of half a turn, or where two samples
 //! in a row lie on either side of it.
 //!
+//! **Depth.** A slice across the loft at `v` runs at the speed `(1 - v) A' + v B'`. Over a stretch
+//! of `u` past half a turn the slice where that speed is least, `|A' x B'| / |A' - B'|` (or a
+//! section's own, where no slice between them is slower), runs back: the way it goes elsewhere is
+//! the other way round. So the wall lies over itself there by the
+//! length it runs back for, the least speed summed over the stretch, and leaves itself on both sides
+//! of that slice. Where the stretch does not end inside the wall but at a corner, or is the whole of
+//! a closed wall, all of it is turned round: it is over what is beside it by as much as it is wide,
+//! in the section where it is less wide. A fold no deeper than the resolution is none (issue 1477):
+//! the sections' own points are no better known.
+//!
 //! **A smooth start.** Two sections that are each one smooth run pair by their runs'
 //! parameters from their starts, so the second section's start is the one choice their pairing
 //! has. Where the nearest start folds, [`unfolded_start`] tries starts on a grid of the run's
@@ -56,6 +66,12 @@ const MOST_STARTS: usize = 2048;
 /// have a direction: below it the wall's line runs along its section there, and the sample is
 /// left out.
 const NORMAL_SHARE: f64 = 1e-12;
+/// How often the step between two samples is halved toward the end of a fold.
+const HALVED: u32 = 40;
+/// How many parts of each step between samples a fold's depth is summed over, and of all of it at
+/// most.
+const PARTS: f64 = 64.0;
+const MOST_PARTS: f64 = 65_536.0;
 
 /// Whether the planes of two sections are parallel, as the skin keeps a section's start (their
 /// normals within the angular zero, the pin's `EFF_ZERO_RAD`).
@@ -127,11 +143,20 @@ fn samples(pieces: usize) -> usize {
         .min(MOST_SAMPLES)
 }
 
-/// Whether the ruled walls between the two matched sections `placed` (in parallel planes; any
+/// Where the walls between two sections fold through themselves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Fold {
+    /// Where the wall turns over, about the middle of the stretch that does.
+    pub(super) place: Point3,
+    /// How far the wall runs back over itself there, in mm (the [module](self)'s **Depth**).
+    pub(super) by: f64,
+}
+
+/// Where the ruled walls between the two matched sections `placed` (in parallel planes; any
 /// other count is not looked at), with
-/// `joins[j]` saying piece `j` goes on the run of the one before, fold through themselves
-/// anywhere (the [module](self)'s rule), sampled on the curves the skin is made of. Pieces meet
-/// within `gap`.
+/// `joins[j]` saying piece `j` goes on the run of the one before, fold through themselves by more
+/// than `gap` (the [module](self)'s rule): the deepest such place, sampled on the curves the skin is
+/// made of. Pieces meet within `gap`, the resolution.
 ///
 /// # Errors
 ///
@@ -140,16 +165,16 @@ pub(super) fn walls_fold(
     placed: &[Placed],
     joins: Option<&[bool]>,
     gap: f64,
-) -> Result<bool, LoftError> {
+) -> Result<Option<Fold>, LoftError> {
     if placed.len() != 2 {
-        return Ok(false);
+        return Ok(None);
     }
     let (curves, walls) = nurbs::written(placed, joins, None, gap)?;
     let ([a, b], Some(pieces)) = (&curves[..], placed.first().map(|p| p.pieces.len())) else {
-        return Ok(false);
+        return Ok(None);
     };
     if walls == 0 {
-        return Ok(false);
+        return Ok(None);
     }
     // The pieces of each run: from each piece that starts a wall to the next.
     let starts: Vec<usize> = (0..pieces)
@@ -157,25 +182,182 @@ pub(super) fn walls_fold(
         .chain([pieces])
         .collect();
     let one_run = walls == 1;
-    let mut all: Vec<Option<f64>> = Vec::new();
+    let mut deepest: Option<Fold> = None;
     for (r, w) in starts.windows(2).enumerate() {
         let n = samples(w.get(1).zip(w.first()).map_or(1, |(e, s)| e - s));
         // A closed loop of one run comes round to its start; runs of their own end on a vertex.
         let count = if one_run { n } else { n + 1 };
+        let wall = Ruled {
+            curves: [a, b],
+            from: r as f64 / walls as f64,
+            step: 1.0 / (n as f64 * walls as f64),
+            count,
+            closed: one_run,
+        };
         let mut turns = Vec::with_capacity(count);
         for i in 0..count {
-            let u = (r as f64 + i as f64 / n as f64) / walls as f64;
-            let (Some((p, d)), Some((q, e))) = (at(a, u), at(b, u)) else {
-                return Ok(false);
+            let Some(pair) = wall.at(i as f64) else {
+                return Ok(None);
             };
-            turns.push(turn((p, d, q, e)));
+            turns.push(turn(pair));
         }
-        if !one_run && furthest_within(turns.iter().copied(), false, f64::INFINITY).is_none() {
-            return Ok(true);
+        if furthest_within(turns.iter().copied(), one_run, f64::INFINITY).is_some() {
+            continue;
         }
-        all.extend(turns);
+        for fold in wall.folds(&turns) {
+            if fold.by > deepest.map_or(gap, |d| d.by) {
+                deepest = Some(fold);
+            }
+        }
     }
-    Ok(one_run && furthest_within(all.into_iter(), true, f64::INFINITY).is_none())
+    Ok(deepest)
+}
+
+/// One run of the ruled wall between two sections' curves, read at `count` samples `step` apart
+/// along both from `from`. Places along it are in samples.
+struct Ruled<'a> {
+    curves: [&'a NurbsCurve<3>; 2],
+    from: f64,
+    step: f64,
+    count: usize,
+    /// Whether the last sample is followed by the first.
+    closed: bool,
+}
+
+impl Ruled<'_> {
+    /// The wall's sample at `s`, each derivative one along its curve's own parameter.
+    fn at(&self, s: f64) -> Option<Pair> {
+        let mut u = self.from + s * self.step;
+        if self.closed && u >= 1.0 {
+            u -= 1.0;
+        }
+        let [a, b] = self.curves;
+        let ((p, d), (q, e)) = (at(a, u)?, at(b, u)?);
+        Some((p, d, q, e))
+    }
+
+    /// The wall's sample at `s`, each derivative one over a sample's step.
+    fn steps(&self, s: f64) -> Option<Pair> {
+        let (p, a, q, b) = self.at(s)?;
+        let [on_a, on_b] = self.curves.map(|c| c.domain().length() * self.step);
+        Some((p, a * on_a, q, b * on_b))
+    }
+
+    /// The stretches of the wall that turn over, where its samples `turns` are at half a turn or
+    /// past it, going round continuously from the sample that turns least.
+    fn folds(&self, turns: &[Option<f64>]) -> Vec<Fold> {
+        let n = self.count;
+        let known = turns
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| Some((i, (*t)?)));
+        let least = known.min_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()));
+        let Some((first, start)) = least else {
+            return Vec::new();
+        };
+        // The samples in order each way from the first, round to it again in a closed wall, with the
+        // angle followed.
+        let follow = |ways: &mut dyn Iterator<Item = usize>| {
+            let mut last = start;
+            let mut out = vec![(first as f64, start)];
+            for i in ways {
+                let Some(Some(t)) = turns.get(i % n) else {
+                    continue;
+                };
+                last += (t - last) - 2.0 * PI * ((t - last) / (2.0 * PI)).round();
+                out.push((i as f64, last));
+            }
+            out
+        };
+        let mut read = if self.closed {
+            follow(&mut (first + 1..=first + n))
+        } else {
+            let mut back = follow(&mut (0..first).rev());
+            back.reverse();
+            back.extend(follow(&mut (first + 1..n)).into_iter().skip(1));
+            back
+        };
+        // A wall closed on itself that does not come round to the angle it started from is folded
+        // all round it.
+        let whole = self.closed && read.last().is_some_and(|&(_, t)| (t - start).abs() > PI);
+        if whole {
+            for (_, t) in &mut read {
+                *t = PI;
+            }
+        }
+        let over = |t: f64| t.abs() >= PI - HALF_TURN_TOL;
+        let mut out = Vec::new();
+        for stretch in read.chunk_by(|a, b| over(a.1) == over(b.1)) {
+            let (Some(&(from, t)), Some(&(to, _))) = (stretch.first(), stretch.last()) else {
+                continue;
+            };
+            if !over(t) {
+                continue;
+            }
+            // The place between a sample that is not over and one that is.
+            let edge = |mut out: f64, mut within: f64| {
+                for _ in 0..HALVED {
+                    let mid = f64::midpoint(out, within);
+                    if self.turned(mid, t).is_some_and(|x| x > 0.0) {
+                        within = mid;
+                    } else {
+                        out = mid;
+                    }
+                }
+                within
+            };
+            let before = read.iter().rfind(|(i, _)| *i < from).map(|b| b.0);
+            let after = read.iter().find(|(i, _)| *i > to).map(|a| a.0);
+            let ends = [
+                before.map_or(from, |b| edge(b, from)),
+                after.map_or(to, |a| edge(a, to)),
+            ];
+            out.extend(self.fold(ends, t, before.is_some() && after.is_some()));
+        }
+        out
+    }
+
+    /// How far the wall runs back at `s` for a sample's step, where it is past half a turn the
+    /// way of `t`: the least speed of a slice through the wall's line there, negative where it is
+    /// not past.
+    fn turned(&self, s: f64, t: f64) -> Option<f64> {
+        let (p, a, q, b) = self.steps(s)?;
+        let apart = a - b;
+        let across = a.cross(b);
+        // Past half a turn one way is short of it the other way.
+        let past = -t.signum() * across.dot(q - p).signum();
+        let least = if a.dot(apart) < 0.0 || b.dot(apart) > 0.0 {
+            a.length().min(b.length())
+        } else {
+            across.length() / apart.length()
+        };
+        least.is_finite().then_some(past * least)
+    }
+
+    /// The fold over the stretch `ends`, turned the way of `t`; `inside` where the wall goes on
+    /// unfolded at both of them.
+    fn fold(&self, ends: [f64; 2], t: f64, inside: bool) -> Option<Fold> {
+        let [from, to] = ends;
+        let parts = ((to - from).max(1.0) * PARTS).min(MOST_PARTS).ceil();
+        let part = (to - from) / parts;
+        let places = (0..parts as usize).map(|i| from + (i as f64 + 0.5) * part);
+        let by = if inside {
+            let back = places.filter_map(|s| self.turned(s, t));
+            back.map(|x| x.max(0.0) * part).sum()
+        } else {
+            let (p, _, q, _) = self.at(from)?;
+            let wide = places
+                .chain([to])
+                .filter_map(|s| self.at(s))
+                .map(|(x, _, y, _)| [x.distance(p), y.distance(q)])
+                .fold([0.0; 2], |[a, b]: [f64; 2], [x, y]| [a.max(x), b.max(y)]);
+            wide[0].min(wide[1])
+        };
+        let (p, a, q, b) = self.steps(f64::midpoint(from, to))?;
+        let v = (a.dot(a - b) / (a - b).length_squared()).clamp(0.0, 1.0);
+        let place = p + (q - p) * v;
+        place.is_finite().then_some(Fold { place, by })
+    }
 }
 
 /// The closed section `p` as one run: its pieces joined at the speed they meet with

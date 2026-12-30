@@ -243,19 +243,29 @@ pub(super) fn matched(sections: &[OpenSection], cx: &Cx<'_>) -> Result<Vec<Row>,
         OpenSection::Flat(f) => f.segments.len(),
         OpenSection::Space(s) => s.sides.len(),
     };
-    let most = sections.iter().map(given).max().unwrap_or(0);
-    few_enough(most.saturating_mul(count))?;
+    let given = sections.iter().map(given).max().unwrap_or(0);
+    few_enough(given.saturating_mul(count))?;
     let runs = sections.iter().any(|s| match s {
         OpenSection::Flat(f) => f.joins.is_some(),
         OpenSection::Space(s) => s.joins.is_some(),
     });
-    let mut drawn: Vec<Drawn> = Vec::with_capacity(count);
+    let mut read: Vec<Drawn> = Vec::with_capacity(count);
     for (section, s) in sections.iter().enumerate() {
         cx.stop.check()?;
-        let mut d = match s {
-            OpenSection::Flat(f) => Drawn::Flat(Open::new(section, f, zone)?),
+        read.push(match s {
+            OpenSection::Flat(f) => Drawn::Flat(Open::new(section, &f.without_points(zone), zone)?),
             OpenSection::Space(s) => Drawn::Space(Spaced::new(section, s, zone)?),
-        };
+        });
+    }
+    // A curve left out, one point, has no column.
+    let pieces = |d: &Drawn| match d {
+        Drawn::Flat(o) => o.placed.pieces.len(),
+        Drawn::Space(s) => s.pieces.len(),
+    };
+    let most = read.iter().map(pieces).max().unwrap_or(0);
+    let mut drawn: Vec<Drawn> = Vec::with_capacity(count);
+    for mut d in read {
+        cx.stop.check()?;
         if !runs {
             match &mut d {
                 Drawn::Flat(o) => {
