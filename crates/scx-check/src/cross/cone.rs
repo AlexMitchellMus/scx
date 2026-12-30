@@ -24,8 +24,24 @@
 //! so that this makes `|D| <= a`. A wall that turns back over the rim breaks the climb, one
 //! that runs on past it has no such `Q`: neither is cleared.
 //!
+//! `Q` may be any point of the band's whole rim, not only of the edges the two faces share. The
+//! wall's own trims, end boxes and the "under the rim" alternative give it: what is kept for a
+//! band between walls ([`Certificate`]) holds the first two facts only and never stands in
+//! for the exits of another wall.
+//!
+//! The rim's steepness is asked of its controls. Raising the parameter moves the B-spline
+//! weights towards later controls, so on two spans side by side a bound on the rise from any
+//! control to any later one bounds the rise between their averages, and the slack is paid
+//! once. Spans further apart are separated by one linear form each. Both need the rim's unit
+//! weights. In a quadratic band with least to greatest weight `r`, up to `r / (8 + r)` of the
+//! first span the second arrow has at most 1/16 of the first one's share; beyond it the 0.54 `a`
+//! is more than `(1/64 + 1.251 * 0.4) a`.
+//!
 //! A plane through the rim needs no climb ([`cap`]): the share that the rows off the plane have
-//! in a point on it bounds how far that point is from the rim.
+//! in a point on it bounds how far that point is from the rim. The shares of the first free row
+//! and of those behind it are read over the same rational denominator.
+//!
+//! Every value read is paid for a block ahead ([`Walk`]), those that end in a refusal too.
 //!
 //! What isn't proved is left to the rest of the pair's questions; nothing here is a finding.
 
@@ -38,6 +54,7 @@ use scx_num::{
     interval::Ivl,
     vector3d::Vec3,
 };
+use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{
     NurbsSurface,
     ParamAxis::{U, V},
@@ -72,7 +89,10 @@ fn chain_side<'a>(
     let certify = |d: X| {
         let v = side - d.map(|x| x.lo) * 0.249;
         let mut low = f64::INFINITY;
-        for &point in points.clone() {
+        for (i, &point) in points.clone().enumerate() {
+            if i.is_multiple_of(BLOCK) && stop.is_set() {
+                return false;
+            }
             let proj = v.dot(Vec3::from_array(point));
             if !(proj.is_finite() && proj - low < slack) {
                 return false;
@@ -164,7 +184,7 @@ impl Cone {
     // Check the control arrows of a quadratic band relative to its first row.
     // The columns' weights are bounded away from zero. Near t=0 the middle
     // arrow dominates, elsewhere the last arrow alone supplies enough height.
-    fn leaves(&self, n: &NurbsSurface<3>) -> Option<f64> {
+    fn leaves(&self, n: &NurbsSurface<3>, stop: &Stop) -> Option<f64> {
         let pts = n.points();
         if n.degree(V) == 1 {
             // A linear strip at fixed U is a segment. With unit weights the
@@ -176,6 +196,9 @@ impl Cone {
             }
             let mut gain = f64::INFINITY;
             for i in 0..pts.nrows() {
+                if i.is_multiple_of(BLOCK) {
+                    stop.check().ok()?;
+                }
                 let step = vector(*pts.get(i, 1 - self.idx)?) - vector(*pts.get(i, self.idx)?);
                 let len = step.norm();
                 need!(len.is_finite() && len.lo > 0.);
@@ -197,7 +220,10 @@ impl Cone {
         let weights = n.weights()?;
         let mut lo = f64::INFINITY;
         let mut hi: f64 = 0.;
-        for &w in weights.points() {
+        for (i, &w) in weights.points().iter().enumerate() {
+            if i.is_multiple_of(BLOCK) {
+                stop.check().ok()?;
+            }
             need!(w > 0. && w.is_finite());
             lo = lo.min(w);
             hi = hi.max(w);
@@ -231,6 +257,9 @@ impl Cone {
                 && h.column(self.idx)?.eq(pts.column(self.idx)?)
         );
         for i in d..pts.nrows() {
+            if i.is_multiple_of(BLOCK) {
+                stop.check().ok()?;
+            }
             if (*n.knots(U).get(i)?) == (*n.knots(U).get(i + 1)?) {
                 continue;
             }
@@ -366,6 +395,7 @@ impl Cone {
                             - Vec3::from_array(*p.get((l + r) / 2)?),
                     )?;
                     for side in [1., -1.] {
+                        stop.check().ok()?;
                         let v = z * side - d.map(|x| x.lo) * 0.249;
                         let low = p
                             .get(l..r)?
@@ -384,30 +414,141 @@ impl Cone {
         Some(())
     }
 }
-fn same_row(n: &NurbsSurface<3>, idx: usize, u: Use<'_>) -> bool {
-    let EdgeShape::Curve {
-        curve: Curve::Nurbs(c),
-        ..
-    } = u.edge().shape()
-    else {
-        return false;
-    };
-    n.degree(U) == c.degree()
-        && n.knots(U) == c.knots()
-        && n.points().column(idx).is_some_and(|p| p.eq(c.points()))
-        && match n.weights() {
-            Some(m) => m.column(idx).is_some_and(|x| {
-                x.enumerate().all(|(i, &w)| {
-                    c.weights()
-                        .map_or(w == 1., |weights| weights.get(i) == Some(&w))
-                })
-            }),
-            None => c.weights().is_none_or(|ww| ww.iter().all(|&v| v == 1.)),
+/// Values read for one unit of work, and between two looks at the stop.
+const BLOCK: usize = 64;
+
+/// Reads of nets, knots, trims and uses that are paid a block ahead. `None` once the budget is
+/// spent or the caller has stopped the check.
+#[derive(Default)]
+struct Walk {
+    paid: usize,
+}
+impl Walk {
+    fn read(&mut self, count: usize, budget: &mut Budget, stop: &Stop) -> Option<()> {
+        if count > self.paid {
+            let blocks = (count - self.paid).div_ceil(BLOCK);
+            stop.check().ok()?;
+            budget.charge(blocks as u64).ok()?;
+            self.paid += blocks * BLOCK;
         }
+        self.paid -= count;
+        Some(())
+    }
+    /// Whether two rows of `count` values are the same, read no further than the first block
+    /// that differs.
+    fn same<T: PartialEq>(
+        &mut self,
+        count: usize,
+        mut a: impl Iterator<Item = T>,
+        mut b: impl Iterator<Item = T>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<bool> {
+        for from in (0..count).step_by(BLOCK) {
+            let block = BLOCK.min(count - from);
+            self.read(block, budget, stop)?;
+            if !a.by_ref().take(block).eq(b.by_ref().take(block)) {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+}
+fn spline(u: Use<'_>) -> Option<&Arc<NurbsCurve<3>>> {
+    match u.edge().shape() {
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(c),
+            ..
+        } => Some(c),
+        _ => None,
+    }
+}
+
+/// Whether the curve is the row `idx` of the net, value for value.
+fn same_row(
+    n: &NurbsSurface<3>,
+    idx: usize,
+    c: &NurbsCurve<3>,
+    walk: &mut Walk,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<bool> {
+    let (knots, poles) = (n.knots(U), n.points().nrows());
+    if n.degree(U) != c.degree() || poles != c.points().len() || knots.len() != c.knots().len() {
+        return Some(false);
+    }
+    let Some(row) = n.points().column(idx) else {
+        return Some(false);
+    };
+    if !walk.same(knots.len(), knots.iter(), c.knots().iter(), budget, stop)?
+        || !walk.same(poles, row, c.points().iter(), budget, stop)?
+    {
+        return Some(false);
+    }
+    let one = || std::iter::repeat(&1.);
+    match (n.weights(), c.weights()) {
+        (None, None) => Some(true),
+        (None, Some(w)) => walk.same(poles, one(), w.iter(), budget, stop),
+        (Some(m), w) => {
+            let Some(m) = m.column(idx) else {
+                return Some(false);
+            };
+            match w {
+                Some(w) => walk.same(poles, m, w.iter(), budget, stop),
+                None => walk.same(poles, m, one(), budget, stop),
+            }
+        }
+    }
+}
+
+/// The uses whose curve is a row of the net. Uses that share a curve share the answer; a copy
+/// of the curve is read and paid for on its own.
+struct RowUses<'n> {
+    n: &'n NurbsSurface<3>,
+    idx: usize,
+    known: BTreeMap<*const NurbsCurve<3>, bool>,
+}
+impl<'n> RowUses<'n> {
+    fn new(n: &'n NurbsSurface<3>, idx: usize) -> Self {
+        Self {
+            n,
+            idx,
+            known: BTreeMap::new(),
+        }
+    }
+    fn has(
+        &mut self,
+        u: Use<'_>,
+        walk: &mut Walk,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<bool> {
+        walk.read(1, budget, stop)?;
+        let Some(c) = spline(u) else {
+            return Some(false);
+        };
+        if let Some(&known) = self.known.get(&Arc::as_ptr(c)) {
+            return Some(known);
+        }
+        let same = same_row(self.n, self.idx, c, walk, budget, stop)?;
+        self.known.insert(Arc::as_ptr(c), same);
+        Some(same)
+    }
+}
+
+/// How many knots and poles a trim's enclosures may read.
+fn trim_reads(u: Use<'_>) -> usize {
+    match u.geom() {
+        UseGeom::Pcurve {
+            curve: scx_curve::Curve2::Nurbs(c),
+            ..
+        } => c.knots().len() + c.points().len(),
+        _ => 1,
+    }
 }
 use scx_brep::{EdgeId, FaceId};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
@@ -433,7 +574,7 @@ struct Certificate {
     z: Vec3,
     room: f64,
     low: f64,
-    edges: Vec<EdgeId>,
+    edges: BTreeSet<EdgeId>,
 }
 type Slot = Arc<Mutex<Option<(u64, Arc<Certificate>)>>>;
 #[derive(Default)]
@@ -485,26 +626,16 @@ fn rim<'a>(
     need!(real.domain().intersect(band_uv)? == band_uv);
     let dom = n.domain();
     let end = n.points().ncols() - 1;
-    // Every interval of one shared curve has the same untrimmed
-    // controls. Compare those controls once per curve in this body.
-    // Record every use: intervals, parameterizations and coverage
+    // Every use is recorded: intervals, parameterizations and coverage
     // are still checked individually, including periodic cuts.
-    let mut by_curve = BTreeMap::new();
-    let mut e: Vec<_> = band
-        .uses()
-        .filter(|&t| {
-            let EdgeShape::Curve {
-                curve: Curve::Nurbs(c),
-                ..
-            } = t.edge().shape()
-            else {
-                return false;
-            };
-            *by_curve
-                .entry(Arc::as_ptr(c))
-                .or_insert_with(|| same_row(n, idx, t))
-        })
-        .collect();
+    let mut walk = Walk::default();
+    let mut row = RowUses::new(n, idx);
+    let mut e = Vec::new();
+    for u in band.uses() {
+        if row.has(u, &mut walk, budget, stop)? {
+            e.push(u);
+        }
+    }
     e.sort_by(|x, y| {
         let v = |t: Use<'_>| {
             if let EdgeShape::Curve { interval, .. } = t.edge().shape() {
@@ -522,20 +653,20 @@ fn rim<'a>(
         l.get(..=k)?.iter().all(|&x| x == dom.x_min())
             && l.get(l.len() - k - 1..)?.iter().all(|&x| x == dom.x_max())
     );
-    if let Some(w) = n.weights() {
-        need!(
-            w.column(idx)?.all(|&w| w == 1.)
-                && n.weighted_points()?
-                    .column(idx)?
-                    .eq(n.points().column(idx)?)
-        );
-    }
     stop.check().ok()?;
     budget
         .charge(n.points().nrows().checked_mul((end - 1).max(1))? as u64)
         .ok()?;
+    if let Some(w) = n.weights() {
+        let rows = n.points().nrows();
+        let one = std::iter::repeat(&1.);
+        need!(walk.same(rows, w.column(idx)?, one, budget, stop)?);
+        let (h, p) = (n.weighted_points()?.column(idx)?, n.points().column(idx)?);
+        need!(walk.same(rows, h, p, budget, stop)?);
+    }
     let mut at = dom.x_min();
     for u in &e {
+        walk.read(1, budget, stop)?;
         let EdgeShape::Curve { interval, .. } = u.edge().shape() else {
             return None;
         };
@@ -586,32 +717,60 @@ pub(super) fn decide(
     let transverse = if band_swap { U } else { V };
     need!(matches!(n.degree(transverse), 1 | 2) && n.period(transverse).is_none());
     need!(std::ptr::eq(n.as_ref(), n.formula()));
+    // Lengths alone turn most walls away, before a net is turned or a curve is read.
+    let along = if band_swap { V } else { U };
+    let (p, deg) = (n.points(), n.degree(along));
+    let (rows, cols) = if band_swap {
+        (p.ncols(), p.nrows())
+    } else {
+        (p.nrows(), p.ncols())
+    };
+    if cols < n.degree(transverse) + 1 || rows <= 4 * (deg + 1) {
+        return None;
+    }
+    let mut walk = Walk::default();
+    let mut fits = false;
+    for u in wall.uses() {
+        walk.read(1, budget, stop)?;
+        fits = spline(u).is_some_and(|c| c.degree() == deg && c.points().len() == rows);
+        if fits {
+            break;
+        }
+    }
+    need!(fits);
     let swapped;
     let n = if band_swap {
-        // the copy is paid by the row, as the rim's own reading is
-        budget.charge(n.points().ncols() as u64).ok()?;
+        // a turned copy is paid by the controls it holds
+        budget.charge(rows.checked_mul(cols)? as u64).ok()?;
         swapped = n.swapped();
         &swapped
     } else {
         n.as_ref()
     };
-    if n.points().ncols() < n.degree(V) + 1 || n.points().nrows() <= 4 * (n.degree(U) + 1) {
-        return None;
-    }
-    let end = n.points().ncols() - 1;
+    let end = cols - 1;
     let v = n.knot_vector(V);
+    walk.read(v.knots().len(), budget, stop)?;
     need!(v.is_clamped() && v.check_continuous().is_ok());
-    let (idx, on_wall) = [0, end]
-        .into_iter()
-        .find_map(|idx| Some((idx, wall.uses().find(|&u| same_row(n, idx, u))?)))?;
+    let mut found = None;
+    'ends: for idx in [0, end] {
+        let mut row = RowUses::new(n, idx);
+        for u in wall.uses() {
+            if row.has(u, &mut walk, budget, stop)? {
+                found = Some((idx, u));
+                break 'ends;
+            }
+        }
+    }
+    let (idx, on_wall) = found?;
     if matches!(wall.surface(), Surface::Plane(_)) {
         need!(n.degree(V) == 2);
         let e = rim(band, n, band_swap, idx, allowed, budget, stop)?;
         if let Surface::Plane(p) = wall.surface() {
-            let boundary = wall
-                .uses()
-                .map(|u| u.edge().id())
-                .collect::<std::collections::BTreeSet<_>>();
+            let mut boundary = BTreeSet::new();
+            for u in wall.uses() {
+                walk.read(1, budget, stop)?;
+                boundary.insert(u.edge().id());
+            }
             need!(e.iter().all(|u| boundary.contains(&u.edge().id())));
             let h = p.frame();
             let axis = h
@@ -619,7 +778,14 @@ pub(super) fn decide(
                 .as_vec()
                 .map(Ivl::from)
                 .cross(h.y().as_vec().map(Ivl::from));
-            return cap(n, idx, h.origin().to_vec().map(Ivl::from), axis, allowed);
+            return cap(
+                n,
+                idx,
+                h.origin().to_vec().map(Ivl::from),
+                axis,
+                allowed,
+                stop,
+            );
         }
     }
     let Surface::Nurbs(w) = wall.surface() else {
@@ -629,6 +795,7 @@ pub(super) fn decide(
     let UseGeom::Pcurve { curve, interval } = on_wall.geom() else {
         return None;
     };
+    walk.read(trim_reads(on_wall), budget, stop)?;
     let run = curve.enclose_over(interval.min(), interval.max());
     let wall_swap = run.y.hi - run.y.lo > run.x.hi - run.x.lo;
     let chart = |x: Extent2d| {
@@ -641,7 +808,11 @@ pub(super) fn decide(
     let swapped_wall;
     let (w, surface) = if wall_swap {
         need!(std::ptr::eq(w.as_ref(), w.formula()));
-        budget.charge(w.points().ncols() as u64).ok()?;
+        let net = w.points();
+        stop.check().ok()?;
+        budget
+            .charge(net.nrows().checked_mul(net.ncols())? as u64)
+            .ok()?;
         swapped_wall = Surface::Nurbs(Arc::new(w.swapped()));
         let Surface::Nurbs(net) = &swapped_wall else {
             return None;
@@ -680,7 +851,7 @@ pub(super) fn decide(
                     idx,
                 };
                 need!(cone.axis.norm().hi <= 1.001);
-                let room = cone.leaves(n)?;
+                let room = cone.leaves(n, stop)?;
                 cone.chain(&rail, deg, allowed / 64., budget, stop)?;
                 Some((cone, axis, room))
             };
@@ -713,10 +884,14 @@ pub(super) fn decide(
         },
     )?;
     let (cone, z, room, low) = (&proof.cone, proof.z, proof.room, proof.low);
-    let rails: Vec<_> = wall
-        .uses()
-        .filter(|t| proof.edges.contains(&t.edge().id()))
-        .collect();
+    let (mut uses, mut rails) = (Vec::new(), Vec::new());
+    for u in wall.uses() {
+        walk.read(1, budget, stop)?;
+        uses.push(u);
+        if proof.edges.contains(&u.edge().id()) {
+            rails.push(u);
+        }
+    }
     need!(!rails.is_empty());
     let UseGeom::Pcurve {
         curve: trim,
@@ -730,7 +905,12 @@ pub(super) fn decide(
     let cover = chart(wall.uv_whole()?)?;
     let dir = if y >= cover.mid().y { 1. } else { -1. };
     let mut tops = Vec::new();
+    // Each of these curves is the rim's row value for value, so its knots answer for all.
+    let knots = n.knots(U).len();
+    walk.read(knots, budget, stop)?;
+    let smooth = n.knot_vector(U).check_continuous().is_ok();
     for u in &rails {
+        walk.read(if smooth { 1 } else { knots }, budget, stop)?;
         let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
             return None;
         };
@@ -739,7 +919,7 @@ pub(super) fn decide(
         };
         need!(net.domain().min() <= interval.min() && net.domain().max() >= interval.max());
         for t in [interval.min(), interval.max()] {
-            let p = if net.knot_vector().check_continuous().is_ok() {
+            let p = if smooth {
                 curve.point_over(Ivl::from(t))
             } else {
                 curve.enclose_over(t, t)
@@ -756,6 +936,7 @@ pub(super) fn decide(
         s: surface,
     };
     need!(w.period(V).is_none());
+    walk.read(w.knots(V).len(), budget, stop)?;
     for cut in w.knots(V).windows(w.degree(V) + 1) {
         need!(
             (*cut.first()?) != (*cut.get(w.degree(V))?)
@@ -766,9 +947,10 @@ pub(super) fn decide(
     // With exactly one loop its boundedness is the boundedness
     // of the whole face. Ask the same certified boundary in place.
     need!(wall.loops().len() == 1 && wall.record().is_bounded_region() == Some(true));
-    let uses: Vec<_> = wall.uses().collect();
     let mut check = Vec::new();
     for (i, &u) in uses.iter().enumerate() {
+        // both ends, and the whole where it is no part of the rim
+        walk.read(trim_reads(u).checked_mul(3)?, budget, stop)?;
         let prior = *uses.get((i + uses.len() - 1) % uses.len())?;
         let end = |u: Use<'_>, last: bool| {
             let UseGeom::Pcurve { curve, interval } = u.geom() else {
@@ -806,15 +988,17 @@ pub(super) fn decide(
             stop,
             Some((body, wall, wall_swap, &proof.rows)),
         )
-        .or_else(|| bound.rises(active, 0, budget))?;
+        .or_else(|| bound.rises(active, 0, budget, stop))?;
     for bx in check {
-        bound.end(bx, room, 0, budget)?;
+        bound.end(bx, room, 0, budget, stop)?;
     }
     for u in &rails {
         need!(
             crate::gaps::trim_within(*u, room, body.resolution().zone().mm(), budget, stop,)
                 .ok()?
         );
+        // the gap's own work is only recorded: a grant it overran clears nothing
+        budget.charge(0).ok()?;
     }
     Some(())
 }
@@ -919,7 +1103,7 @@ impl Wall<'_> {
             stop.check().ok()?;
             budget.charge(1).ok()?;
             let more = Extent2d::from_bounds(active.x_min(), lo, active.x_max(), hi)?;
-            self.rises(more, 0, budget)?;
+            self.rises(more, 0, budget, stop)?;
         }
         Some(())
     }
@@ -949,6 +1133,9 @@ impl Wall<'_> {
             }
             let mut last = None;
             for (j, &pt) in p.row(row)?.iter().enumerate() {
+                if j.is_multiple_of(BLOCK) {
+                    stop.check().ok()?;
+                }
                 let w = if let Some(v) = weights {
                     *v.get(j)?
                 } else {
@@ -982,14 +1169,18 @@ impl Wall<'_> {
                 last = Some((q, w));
             }
         }
-        for (j, q, prev, w, old) in weighted {
+        for (i, (j, q, prev, w, old)) in weighted.into_iter().enumerate() {
+            if i.is_multiple_of(BLOCK) {
+                stop.check().ok()?;
+            }
             let arrow =
                 (q - prev) * Ivl::from(w) + (prev - hull?) * (Ivl::from(w) - Ivl::from(old));
             *rise.get_mut(j)? &= self.cone.slope(arrow * Ivl::from(self.dir), K);
         }
         Some((tops, rise))
     }
-    fn rises(&self, r: Extent2d, depth: usize, budget: &mut Budget) -> Option<()> {
+    fn rises(&self, r: Extent2d, depth: usize, budget: &mut Budget, stop: &Stop) -> Option<()> {
+        stop.check().ok()?;
         budget.charge(1).ok()?;
         if let Some(h) = self.s.range_along(self.z, r)
             && h.hi < self.low
@@ -1015,10 +1206,31 @@ impl Wall<'_> {
                 Extent2d::from_bounds(m.x, y, x2, y2)?,
             )
         };
-        self.rises(a, depth + 1, budget)?;
-        self.rises(b, depth + 1, budget)
+        self.rises(a, depth + 1, budget, stop)?;
+        self.rises(b, depth + 1, budget, stop)
     }
-    fn end(&self, bx: Extent2d, room: f64, depth: usize, budget: &mut Budget) -> Option<()> {
+    /// Whether an end of the rim's edges lies within `room` of all of `p`. The first block of
+    /// ends is part of the box's own price.
+    fn near(&self, p: X, room: f64, budget: &mut Budget, stop: &Stop) -> Option<bool> {
+        for (i, tops) in self.tops.chunks(BLOCK).enumerate() {
+            stop.check().ok()?;
+            if i > 0 {
+                budget.charge(1).ok()?;
+            }
+            if tops.iter().any(|&q| (q - p).norm().hi < room) {
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
+    fn end(
+        &self,
+        bx: Extent2d,
+        room: f64,
+        depth: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<()> {
         budget.charge(1).ok()?;
         let v = if self.dir > 0. {
             bx.y_max()
@@ -1042,7 +1254,7 @@ impl Wall<'_> {
                 .into_iter()
                 .all(|a| a.lo.is_finite() && a.hi.is_finite() && a.lo <= a.hi)
                 && (self.z.map(Ivl::from).dot(p).hi < self.low
-                    || self.tops.iter().any(|&q| (q - p).norm().hi < room))
+                    || self.near(p, room, budget, stop)?)
             {
                 return Some(());
             }
@@ -1057,17 +1269,12 @@ impl Wall<'_> {
         if let Some(b) = self.s.box_over(at) {
             let (a, c) = (b.min(), b.max());
             let p = Vec3::new(Ivl::new(a.x, c.x), Ivl::new(a.y, c.y), Ivl::new(a.z, c.z));
-            if self.tops.iter().any(|&q| (q - p).norm().hi < room) {
+            if self.near(p, room, budget, stop)? {
                 return Some(());
             }
         }
         let p = self.s.jet1_over(at)?.p;
-        let gap = self
-            .tops
-            .iter()
-            .map(|&q| (q - p).norm().hi)
-            .fold(f64::INFINITY, f64::min);
-        if gap < room {
+        if self.near(p, room, budget, stop)? {
             return Some(());
         }
         // Wide terminal trims can wrap the seam or span multiple distant
@@ -1079,12 +1286,14 @@ impl Wall<'_> {
             room,
             depth + 1,
             budget,
+            stop,
         )?;
         self.end(
             Extent2d::from_bounds(u, v, at.x_max(), v)?,
             room,
             depth + 1,
             budget,
+            stop,
         )
     }
 }
@@ -1098,7 +1307,7 @@ impl Wall<'_> {
 // An upper bound on the diameter of all active columns then bounds
 // the distance to the rim point at the same u. A single quadratic
 // Bezier span is the particular case beta=1.
-fn cap(n: &NurbsSurface<3>, idx: usize, base: X, axis: X, allowed: f64) -> Option<()> {
+fn cap(n: &NurbsSurface<3>, idx: usize, base: X, axis: X, allowed: f64, stop: &Stop) -> Option<()> {
     let weights = n.weights()?;
     let count = n.points().ncols();
     let col = |j| if idx == 0 { j } else { count - 1 - j };
@@ -1109,6 +1318,9 @@ fn cap(n: &NurbsSurface<3>, idx: usize, base: X, axis: X, allowed: f64) -> Optio
     let mut away = f64::INFINITY;
     let mut leak: f64 = 0.;
     for i in 0..n.points().nrows() {
+        if i.is_multiple_of(BLOCK) {
+            stop.check().ok()?;
+        }
         let mut hull = None;
         for j in (0..count).rev() {
             let t = *weights.get(i, col(j))?;
@@ -1271,14 +1483,14 @@ mod split_profile_tests {
                         )
                         .unwrap();
                         let proved = if plane {
-                            cap(&net, idx, z * Ivl::from(0.), z, 1e-5)
+                            cap(&net, idx, z * Ivl::from(0.), z, 1e-5, &Stop::new())
                         } else {
                             Cone {
                                 axis: z,
                                 idx,
                                 allow: 1e-5,
                             }
-                            .leaves(&net)
+                            .leaves(&net, &Stop::new())
                             .map(|_| ())
                         };
                         assert_eq!(
@@ -1321,7 +1533,7 @@ mod oblique_tests {
             )
             .unwrap();
             let n = NurbsSurface::new(u.clone(), v.clone(), points, Some(weights.clone())).unwrap();
-            let proved = cone.leaves(&n);
+            let proved = cone.leaves(&n, &Stop::new());
             if h <= 0.2 {
                 assert!(proved.is_none());
                 continue;
@@ -1353,7 +1565,7 @@ mod certificate_tests {
                 z: Vec3::Z,
                 room: 1e-6,
                 low: 0.,
-                edges: vec![],
+                edges: BTreeSet::new(),
             })
         };
         let stop = Stop::new();

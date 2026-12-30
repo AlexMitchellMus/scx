@@ -23,7 +23,7 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
-use super::{Cache, Cone, decide};
+use super::{BLOCK, Cache, Cone, Walk, decide};
 
 /// The poles of a plane section: how far out, as a share of the rim's radius, and how high.
 type Section = Vec<[f64; 2]>;
@@ -63,6 +63,11 @@ impl Part {
     }
 
     fn body(&self) -> (Brep, [FaceId; 2]) {
+        self.body_in(1, false)
+    }
+
+    /// The body with its rim in this many edges, on one curve or each on a copy of it.
+    fn body_in(&self, pieces: usize, copied: bool) -> (Brep, [FaceId; 2]) {
         let mut d = Draft::new();
         let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
         let rail = rail();
@@ -83,20 +88,34 @@ impl Part {
         };
         let ends = rows.map(|(p, flat)| [0, n - 1].map(|i| vertex(at(i, p, flat))));
         let axis = vertex([0.0, 0.0, top[1]]);
-        let mut edge = |curve, v| {
-            d.add_edge(EdgeGeom::new(
-                EdgeShape::Curve {
-                    curve,
-                    interval: unit,
-                },
-                v,
-            ))
-            .unwrap()
+        let rim = || {
+            let p = (0..n).map(|i| at(i, [1.0, 0.0], false)).collect();
+            Curve::Nurbs(Arc::new(NurbsCurve::new(along.clone(), p, None).unwrap()))
         };
+        let cut = |i: usize| i as f64 / pieces as f64;
+        let whole = rim();
+        let mut stops = vec![ends[1][0]];
+        for i in 1..pieces {
+            let p = whole.point(cut(i));
+            stops.push(vertex([p.x, p.y, p.z]));
+        }
+        stops.push(ends[1][1]);
+        let mut edge_on = |curve, interval, v| {
+            let shape = EdgeShape::Curve { curve, interval };
+            d.add_edge(EdgeGeom::new(shape, v)).unwrap()
+        };
+        let split: Vec<_> = (0..pieces)
+            .map(|i| {
+                let run = Extent1d::new(cut(i), cut(i + 1)).unwrap();
+                let curve = if copied { rim() } else { whole.clone() };
+                (edge_on(curve, run, [stops[i], stops[i + 1]]), run)
+            })
+            .collect();
+        let mut edge = |curve, v| edge_on(curve, unit, v);
         let spline = |k: KnotVector, p: Vec<[f64; 3]>, w: Option<Vec<f64>>| {
             Curve::Nurbs(Arc::new(NurbsCurve::new(k, p, w).unwrap()))
         };
-        let rims: [EdgeId; 3] = std::array::from_fn(|k| {
+        let [foot, cap_rim] = [0, 2].map(|k| {
             let (p, flat) = rows[k];
             edge(
                 spline(
@@ -135,16 +154,9 @@ impl Part {
                 [axis, ends[2][e]],
             )
         });
-        let used = |e, sense, curve| {
-            EdgeUse::new(
-                e,
-                sense,
-                UseGeom::Pcurve {
-                    curve,
-                    interval: unit,
-                },
-            )
-        };
+        let used_on =
+            |e, sense, curve, interval| EdgeUse::new(e, sense, UseGeom::Pcurve { curve, interval });
+        let used = |e, sense, curve| used_on(e, sense, curve, unit);
         let line = |x: f64, y: f64, dx: f64, dy: f64| {
             Curve2::Line(Line2::new(Point2::new(x, y), Vec2::new(dx, dy)).unwrap())
         };
@@ -200,18 +212,30 @@ impl Part {
                     line(x, y, dx, dy)
                 }
             };
-            let mut uses = vec![
-                (rims[k], true, place(0.0, 0.0, 1.0, 0.0)),
-                (sides[k][1], true, place(1.0, 0.0, 0.0, 1.0)),
-                (rims[k + 1], false, place(0.0, 1.0, 1.0, 0.0)),
-                (sides[k][0], false, place(0.0, 0.0, 0.0, 1.0)),
-            ];
+            // the wall ends at the split rim, the band begins there
+            let long = |y: f64, with: bool| -> Vec<_> {
+                let c = || place(0.0, y, 1.0, 0.0);
+                if (k == 0) == with {
+                    vec![(if k == 0 { foot } else { cap_rim }, with, c(), unit)]
+                } else {
+                    let one = split.iter().map(|&(e, run)| (e, with, c(), run));
+                    if with {
+                        one.collect()
+                    } else {
+                        one.rev().collect()
+                    }
+                }
+            };
+            let mut uses = long(0.0, true);
+            uses.push((sides[k][1], true, place(1.0, 0.0, 0.0, 1.0), unit));
+            uses.extend(long(1.0, false));
+            uses.push((sides[k][0], false, place(0.0, 0.0, 0.0, 1.0), unit));
             if turned {
                 uses.reverse();
             }
             let uses = uses
                 .into_iter()
-                .map(|(e, with, c)| used(e, if with == turned { back } else { on }, c))
+                .map(|(e, with, c, run)| used_on(e, if with == turned { back } else { on }, c, run))
                 .collect();
             d.add_face(FaceRecord::new(
                 surface,
@@ -228,7 +252,7 @@ impl Part {
         ));
         let spoke = |i: usize| line(0.0, 0.0, top[0] * rail[i][0], top[0] * rail[i][1]);
         let uses = vec![
-            used(rims[2], on, round),
+            used(cap_rim, on, round),
             used(spokes[1], back, spoke(n - 1)),
             used(spokes[0], on, spoke(0)),
         ];
@@ -302,6 +326,83 @@ impl Part {
                 })
             })
         })
+    }
+}
+
+/// Two rows are compared no further than the grant pays for, not at all once the check is
+/// stopped, and no further than the block that differs.
+#[test]
+fn rows_are_compared_no_further_than_they_are_paid_for() {
+    let count = 1000;
+    let row = vec![1.0; count];
+    let mut early = row.clone();
+    early[70] = 2.0;
+    let ask = |other: &[f64], limit: u64, stop: &Stop| {
+        let (mut read, mut budget) = (0, Budget::new(limit));
+        let a = row.iter().inspect(|_| read += 1);
+        let same = Walk::default().same(count, a, other.iter(), &mut budget, stop);
+        (same, read, budget.used())
+    };
+    let going = Stop::new();
+    for grant in 0..16 {
+        let read = grant as usize * BLOCK;
+        assert_eq!(ask(&row, grant, &going), (None, read, grant + 1));
+    }
+    assert_eq!(ask(&row, 16, &going), (Some(true), count, 16));
+    let (same, read, used) = ask(&early, 16, &going);
+    assert_eq!((same, used), (Some(false), 2));
+    assert!(read <= 2 * BLOCK);
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(ask(&row, 16, &stop), (None, 0, 0));
+}
+
+/// A rim in many edges on one curve costs a little more than in one, and each copy of the curve
+/// costs the reading of its knots and poles, whether the wall is cleared or not. A short grant
+/// clears nothing, and a stop set before ends it with nothing paid.
+#[test]
+fn a_rim_in_many_edges_pays_for_each_copy_of_its_curve() {
+    let (band, weights) = round();
+    let values = 2 * rail().len() as u64 + 4;
+    for low in [true, false] {
+        for across in [[false; 2], [true; 2]] {
+            let part = Part {
+                wall: vec![
+                    [1.01, -3.0],
+                    [0.99, -2.0],
+                    [1.0, if low { -1.0 } else { 0.5 }],
+                    [1.0, 0.0],
+                ],
+                band: band.clone(),
+                weights: weights.clone(),
+                wave: 0.0,
+                across,
+            };
+            let [one, shared, copied] = [(1, false), (96, false), (96, true)].map(|(n, copied)| {
+                let (body, faces) = part.body_in(n, copied);
+                let [wall, band] = faces.map(|f| body.face(f).unwrap());
+                let ask = |mut budget: Budget, stop: &Stop| {
+                    let kept = Cache::default();
+                    let clear = decide(&body, wall, band, 2e-5, &mut budget, stop, &kept);
+                    (clear.is_some(), budget.used())
+                };
+                let (clear, all) = ask(Budget::unlimited(), &Stop::new());
+                assert_eq!(clear, low, "{n} {copied} {across:?}");
+                for limit in (0..20).chain((0..all).step_by(97)).chain([all - 1]) {
+                    let (clear, _) = ask(Budget::new(limit), &Stop::new());
+                    assert!(!clear, "{limit} of {all}");
+                }
+                let stop = Stop::new();
+                stop.set();
+                assert_eq!(ask(Budget::unlimited(), &stop), (false, 0));
+                all
+            });
+            assert!(shared >= one);
+            assert!(
+                copied >= shared + 95 * values / BLOCK as u64,
+                "{shared} {copied}"
+            );
+        }
     }
 }
 
