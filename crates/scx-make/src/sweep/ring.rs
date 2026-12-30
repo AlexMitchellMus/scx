@@ -39,7 +39,7 @@ pub(super) struct Flat {
 
 /// Whether `path` is a closed path of lines and, if it is, the plane it lies in.
 ///
-/// It lies in one where its corners' hsixs over that plane (through the ring's area vector) differ
+/// It lies in one where its corners' heights over that plane (through the ring's area vector) differ
 /// by the `zone` at most, and so do those of a point of the section `lever` from the path, carried
 /// round the corners as the sweep carries it.
 pub(super) fn plane_of(path: &Path, res: Resolution, lever: f64, zone: f64) -> Ring {
@@ -93,8 +93,8 @@ fn canonical(ring: &[Point3], lever: f64, zone: f64) -> Option<Flat> {
     });
     let normal = area.normalized()?;
     let n = normal.as_vec();
-    let hsixs = ring.iter().map(|p| (*p - first).dot(n));
-    if width(hsixs) > zone {
+    let heights = ring.iter().map(|p| (*p - first).dot(n));
+    if width(heights) > zone {
         return None;
     }
     // the plane's normal as the section sees it on each line, and how far that wanders: what a
@@ -171,7 +171,7 @@ mod tests {
     use super::*;
 
     /// The answer is the same from every corner and the opposite walked back, also where the ring
-    /// comes through its least corner twice, and also at the last hsix that is flat.
+    /// comes through its least corner twice, and also at the last height that is flat.
     #[test]
     fn a_rings_plane_is_the_same_from_every_corner_and_both_ways_round() {
         let p = |c: [f64; 3]| Point3::new(c[0], c[1], c[2]);
