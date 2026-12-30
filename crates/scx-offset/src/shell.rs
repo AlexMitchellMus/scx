@@ -3014,10 +3014,14 @@ fn hollow_past(
                 let made = made.map(|done| gate.told(done, cx));
                 return fell_back(made, cx);
             }
-            cx.scratch.note_unreported(walked);
-            leaves?;
-            // The offset's report stands in the shell's (row `PF3482`).
-            Ok(Done::new(made, changes, other.report.kind()))
+            if let Err(e) = leaves {
+                cx.scratch.note_unreported(walked);
+                return Err(e);
+            }
+            // The offset's report stands in the shell's (row `PF3482`), with what the gate and the walk took.
+            let mut done = Done::new(made, changes, other.report.kind());
+            done.report.extend(Report::empty(walked));
+            Ok(gate.told(done, cx))
         }
         // The cavity's wall reaches past an open face (an L-block open at its step): the
         // direct write's faces pass through each other, and the Boolean is the shell's
