@@ -6810,17 +6810,19 @@ mod tests {
         stop.set();
         let mut budget = Budget::unlimited();
         assert!(walk(&mut budget, &stop).is_err() && budget.used() == 0);
-        // set while it goes on: later and later, until one falls inside the walk
+        // set while it goes on: later and later, and the walk itself later too where the other thread is slow to
+        // start, until one falls inside the walk
         let inside = (0..20_000_u32).any(|k| {
             let (stop, go) = (Stop::new(), std::sync::Barrier::new(2));
             let mut budget = Budget::unlimited();
             let said = std::thread::scope(|s| {
                 s.spawn(|| {
                     go.wait();
-                    (0..k % 2_000).for_each(|_| core::hint::spin_loop());
+                    (0..k % 50 * 40).for_each(|_| core::hint::spin_loop());
                     stop.set();
                 });
                 go.wait();
+                (0..k / 50 % 40 * 200).for_each(|_| core::hint::spin_loop());
                 walk(&mut budget, &stop)
             });
             said.is_err() && budget.used() > 0 && budget.used() < cost
