@@ -178790,3 +178790,15 @@ the general intersector cannot trace.
 - **A wall of exactly 1e-5** over a hollow is judged as the Full check judges it, which finds the faces crossing at 1e-5 today, on a solid with voids as well: read as a solid, named. It follows the check when that is cured (PF10945).
 - **Cost.** One closed shell: nothing. `perf:` two or more: their faces' boxes; for shells near another a tree of those and an outline, each once; a ray where a point of one is in the other's box; the walk of the two trees for each pair of which one may lie in the other or be a hollow. Every step is charged before it is made and asks the stop, also while pairs are gathered (`BoxTree::pairs_until`). At most half of what is left of the build's budget goes on it: the charge that fails is not taken from the caller. On a CI runner, one timing each: 1,000 hollows in one cube 0.40 s, 1,000 boxes beside each other 0.37 s; 1,000 boxes in each other (500,000 pairs) 17 s; 1,000 hollows that share walls with their neighbours 16 s, about 1 ms for each touching pair.
 - Tests: `tests/hollows.rs`, the pin's five among them, and `assemble/hollows/tests.rs`. sampled: none. retries: none.
+### PF11534 as built, slice 1 (2026-12-30): a box of a net is cut from the spans it meets
+
+A restriction of a net (`NurbsSurface::restrict`, `restrict_direct`) split the whole net at each end of its box, so every
+pole was copied and transposed several times for a box of one span. A search that cuts a net into its patches (the leaves of
+the curve-against-surface search) paid that for each patch, the square of the net's length. The spans the box meets are now
+taken first, both ways in one copy (`spans_both`, row PF3327), and the splits read those lines alone, bit for bit as on the
+whole net. The plane test's clip in scx-ssi does the same.
+
+A closed shell of 1.2 round an M6x1 thread of 15 turns whose grown turns meet copied 2.82e9 poles into its cuts, and copies
+1.53e7. Its CPU time went from 219 s to 80 s, and the instructions of the whole run, the body made and measured too, from
+1,698 G to 1,163 G; the result has the same bits and the same work units. A box, a filleted plate and a net part make no such cut and count the same.
+Pinned: `a_box_is_cut_as_the_whole_net_is` (both kinds of factor), `a_small_box_of_a_long_net_is_cut_from_the_points_it_meets`.
