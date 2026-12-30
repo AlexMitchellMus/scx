@@ -600,7 +600,7 @@ fn both_ways(b: &Brep, asks: &[(FaceId, f64)]) -> Vec<(String, Result<f64, Offse
 
 /// Two risers that meet use up the ridge between them, and the low tops beside it are one face
 /// before they go down: it goes down once. So it does where the ridge is thinner than 1e-5. One of
-/// exactly 1e-5 stays: that body is not made yet, and is refused rather than made without it.
+/// exactly 1e-5 stays.
 #[test]
 fn two_tops_that_become_one_go_down_once() {
     let b = two_risers([0.1, 0.1], true);
@@ -627,19 +627,14 @@ fn two_tops_that_become_one_go_down_once() {
         }
     }
     let least = to_leave(1e-5);
+    let w = q * 1e-5;
+    let want = 2400. * 13. + 3200. + 440. * w + fill(w);
     for (how, made) in both_ways(
         &b,
         &[(ra, least), (rb, least), (lows[0], 7.), (lows[1], 7.)],
     ) {
-        assert!(
-            matches!(
-                made,
-                Err(OffsetError::Unsupported(
-                    OffsetUnsupported::TopologyChanges { .. }
-                ))
-            ),
-            "{how}: {made:?}"
-        );
+        let v = made.unwrap_or_else(|e| panic!("{how}: {e:?}"));
+        assert!((v - want).abs() < 1e-7, "{how}: {v} for {want}");
     }
 }
 
