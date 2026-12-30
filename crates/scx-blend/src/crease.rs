@@ -7662,6 +7662,8 @@ fn line_cap(
     for k in 0..2 {
         let (o, rd) = r.rail(k);
         let q = o + rd * (n.dot(at - o) / n.dot(rd));
+        // decided by where the rail meets the plane alone, so whether an edge at `v` holds the place, or
+        // was read, says nothing there (row PF5469)
         let ends = if across(q) {
             Some(false)
         } else {
@@ -16587,7 +16589,7 @@ mod tests {
     /// shows off its own face, needs no edge.
     #[test]
     fn a_straight_rounds_end_on_an_edge_not_read_is_refused_unless_told_otherwise() {
-        let cap = |body: &Brep, feet: [Vec3; 2], into: bool, unread: Option<Point3>| {
+        let cap_on = |n: Vec3, body: &Brep, feet: [Vec3; 2], into: bool, unread: Option<Point3>| {
             let top = Point3::new(5.0, 0.0, 10.0);
             let (r, plan) = round_with_feet(body, top, Vec3::Z, feet);
             let near = |v: &VertexId| body.vertex(*v).unwrap().point().x.abs() < 1e-9;
@@ -16598,7 +16600,6 @@ mod tests {
                 .into_iter()
                 .collect();
             let at = body.vertex(v).unwrap().point();
-            let n = Vec3::new(1.0, 0.0, 0.0);
             let tol = body.resolution().approx().mm();
             with_unread(&lost, |stop| {
                 let (flats, paid) = ((&Flats::default(), false), (&mut Budget::unlimited(), stop));
@@ -16615,6 +16616,9 @@ mod tests {
                     paid,
                 )
             })
+        };
+        let cap = |body: &Brep, feet: [Vec3; 2], into: bool, unread: Option<Point3>| {
+            cap_on(Vec3::X, body, feet, into, unread)
         };
         let body = slab([10.0; 3]);
         let (over_top, down) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, -1.0));
@@ -16633,6 +16637,23 @@ mod tests {
         assert!(unread(cap(&body, [outside, down], false, Some(on_top))));
         for lost in [None, Some(on_top)] {
             assert!(capped(cap(&body, [outside, down], true, lost)));
+        }
+        // the end's plane leaned until it meets the rail over the top `x` along the edge. At the edge's other
+        // end, 10 on, the edges here have no say (row PF5469): the rail runs on, read or not. Just
+        // short of there a rail that was a miss is unknown where an edge was not read.
+        let tol = body.resolution().approx().mm();
+        for (x, told) in [
+            (10.0, true),
+            (10.0 - 0.5 * tol, true),
+            (10.0 - 2.0 * tol, false),
+        ] {
+            let n = unit(Vec3::new(1.0, -x, 0.0)).unwrap();
+            assert!(
+                runs_on(cap_on(n, &body, [over_top, down], false, None)),
+                "{x}"
+            );
+            let lost = cap_on(n, &body, [over_top, down], false, Some(on_top));
+            assert!(if told { runs_on(lost) } else { unread(lost) }, "{x}");
         }
         // a side 0.6 high: the plan of the round of 1 has its foot off it
         let at = Frame::new(Point3::new(0.0, 0.0, 9.4), Vec3::Z, Vec3::X).unwrap();

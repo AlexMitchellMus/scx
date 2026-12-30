@@ -13,24 +13,36 @@ use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::Point3;
 use scx_surface::SurfaceError;
 
 use crate::flat::{Halt, pay};
 
-/// Whether the edge along `curve` over `interval` passes within `tol` of `q`, by its own nearest point:
-/// `None` where that point is not read.
+impl From<Halt> for CurveError {
+    fn from(halt: Halt) -> Self {
+        match halt {
+            Halt::Exhausted(x) => Self::Exhausted(x),
+            Halt::Stopped => Self::Stopped,
+        }
+    }
+}
+
+/// Whether the edge along `curve` over `interval` passes within `tol` of `q`: `None` where that is not
+/// read.
 ///
 /// The nearest point of an open conic's whole curve may lie past the edge, and then neither end need be
-/// the edge's nearest: a branch that nearly closes on itself comes back beside `q` between them. Its form
-/// over the edge, exact but for rounding, is searched there as a spline is. A foot past an edge of any
-/// other kind is the nearer end's, or an ellipse's second one ([`Curve::foot_within_metered`]).
+/// the edge's nearest: a branch that nearly closes on itself comes back beside `q` between them. Such
+/// an edge is searched itself ([`open_conic_near`]). A foot past an edge of any other kind is the nearer
+/// end's, or an ellipse's second one ([`Curve::foot_within_metered`]).
 ///
 /// # Errors
 ///
 /// [`Halt`] where the budget runs out or the call is stopped. A spline is searched by an index over all
 /// its spans, built whole at its first use and kept: a unit a pole is paid, and the stop asked, before
-/// the search asks for it, the same whether or not it was built before.
+/// the search asks for it. That is paid at each question, whether or not the index was built before, so
+/// that the sum does not depend on what was read earlier; a finite grant can run out on it, and the
+/// blend with it, where the searches alone would have fitted.
 pub(crate) fn near_edge(
     curve: &Curve,
     interval: Extent1d,
@@ -39,50 +51,108 @@ pub(crate) fn near_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<bool>, Halt> {
-    match distance(curve, interval, q, tol, budget, stop) {
-        Ok(d) => Ok((!d.is_nan()).then_some(d <= tol)),
+    let read = if matches!(curve, Curve::Parabola(_) | Curve::Hyperbola(_)) {
+        open_conic_near(curve, interval, q, tol, budget, stop)
+    } else {
+        distance(curve, interval, q, budget, stop).map(|d| (!d.is_nan()).then_some(d <= tol))
+    };
+    match read {
+        Ok(near) => Ok(near),
         Err(CurveError::Exhausted(x)) => Err(Halt::Exhausted(x)),
         Err(CurveError::Stopped) => Err(Halt::Stopped),
         Err(_) => Ok(None),
     }
 }
 
-/// The distance [`near_edge`] compares: the edge's own, or for an open conic one it is no less than and
-/// that is over `tol`.
+/// The distance of `q` from the edge along `curve` over `interval`, no open conic's.
 fn distance(
+    curve: &Curve,
+    interval: Extent1d,
+    q: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, CurveError> {
+    index_paid(curve, budget, stop)?;
+    let whole = curve.invert_within(q, Some(&interval), budget, stop)?;
+    Ok(curve
+        .foot_within_metered(&interval, q, whole, budget, stop)?
+        .distance)
+}
+
+/// The parts of an open conic's edge looked at before [`open_conic_near`] gives up.
+const PARTS: usize = 2048;
+
+/// [`near_edge`] on a parabola or a hyperbola.
+///
+/// A hit is a point of the edge itself within `tol`, as the curve is evaluated: the whole curve's foot
+/// where that is on the edge, the place across the axis from it, the ends, and the middle of each part
+/// looked at. A miss is proved: every part of the edge lies in a box, rounding included
+/// ([`Curve::enclose_over`]), farther than `tol` from `q`. The part whose box is nearest is halved
+/// first. Where one can't be halved any more, or after [`PARTS`] of them, neither is told.
+///
+/// # Errors
+///
+/// The budget's, a unit first and one a part, and the stop's.
+fn open_conic_near(
     curve: &Curve,
     interval: Extent1d,
     q: Point3,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<f64, CurveError> {
-    index_paid(curve, budget, stop)?;
+) -> Result<Option<bool>, CurveError> {
+    pay(1, budget, stop)?;
+    let (a, b) = (interval.min(), interval.max());
     let whole = curve.invert_within(q, Some(&interval), budget, stop)?;
-    let open = matches!(curve, Curve::Parabola(_) | Curve::Hyperbola(_));
-    // the whole curve's nearest point is the edge's, or farther than asked
-    if open && !whole.is_inside() && whole.foot().distance <= tol {
-        let form = Curve::Nurbs(curve.nurbs_form(interval)?.curve);
-        index_paid(&form, budget, stop)?;
-        return Ok(form.invert_within(q, None, budget, stop)?.foot().distance);
+    let foot = whole.foot();
+    if whole.is_inside() && foot.distance <= tol {
+        return Ok(Some(true));
     }
-    if open {
-        return Ok(whole.foot().distance);
+    let hit = |t: f64| (a..=b).contains(&t) && (curve.point(t) - q).length() <= tol;
+    let across = -foot.at;
+    if [a, b, across.next_down(), across, across.next_up()]
+        .into_iter()
+        .any(hit)
+    {
+        return Ok(Some(true));
     }
-    Ok(curve
-        .foot_within_metered(&interval, q, whole, budget, stop)?
-        .distance)
+    // a bound of the distance of `q` from the part, rounded down; 0 where there is none
+    let apart = |lo: f64, hi: f64| {
+        let p = curve.enclose_over(lo, hi);
+        let gap = |x: Ivl, c: f64| (x - Ivl::from(c)).mig();
+        let [x, y, z] =
+            [gap(p.x, q.x), gap(p.y, q.y), gap(p.z, q.z)].map(|g| Ivl::from(g).square());
+        let bound = (x + y + z).sqrt().lo;
+        if bound.is_nan() { 0.0 } else { bound }
+    };
+    let mut parts = vec![(apart(a, b), a, b)];
+    for _ in 0..PARTS {
+        parts.retain(|p| p.0 <= tol);
+        let nearest = (parts.iter().enumerate())
+            .min_by(|x, y| x.1.0.total_cmp(&y.1.0))
+            .map(|(k, _)| k);
+        let Some(nearest) = nearest else {
+            return Ok(Some(false));
+        };
+        let (_, lo, hi) = parts.swap_remove(nearest);
+        pay(1, budget, stop)?;
+        let mid = 0.5 * lo + 0.5 * hi;
+        if hit(mid) {
+            return Ok(Some(true));
+        }
+        if !(lo < mid && mid < hi) {
+            return Ok(None);
+        }
+        parts.push((apart(lo, mid), lo, mid));
+        parts.push((apart(mid, hi), mid, hi));
+    }
+    Ok(None)
 }
 
 /// Pays for the index of a spline's spans before it is asked for ([`near_edge`]).
 fn index_paid(curve: &Curve, budget: &mut Budget, stop: &Stop) -> Result<(), CurveError> {
     match curve {
-        Curve::Nurbs(n) if n.degree() > 1 => {
-            pay(n.points().len() as u64, budget, stop).map_err(|halt| match halt {
-                Halt::Exhausted(x) => CurveError::Exhausted(x),
-                Halt::Stopped => CurveError::Stopped,
-            })
-        }
+        Curve::Nurbs(n) if n.degree() > 1 => Ok(pay(n.points().len() as u64, budget, stop)?),
         _ => Ok(()),
     }
 }
@@ -291,6 +361,63 @@ mod tests {
             // off the curve altogether
             assert_eq!(near(curve, over, own + Vec3::Z), Some(false));
         }
+    }
+
+    /// The hyperbolas of 1401K, trimmed a quarter either way of `t`, asked at the point across the axis from
+    /// `C(t)`, which stands within the tolerance of it: one of ordinary size, one whose coordinates
+    /// round by more than the margin, and one within `1e-14` of the tolerance. None is a miss, and the
+    /// first two are found. A trim that stops short of `t` is a miss where the rounding lets it be
+    /// proved, and the point 1 off the plane always.
+    #[test]
+    fn an_edge_across_a_flat_hyperbola_is_never_a_miss() {
+        let mm = Length::from_mm;
+        for (major, minor, t, found) in [
+            (10.0, 1.999_657_601_362_405_5e-6, 1.0, true),
+            (1e10, 1.999_657_601_362_405_5e-6, 1.0, true),
+            (10_000.0, 1.369_732_685_883_008_6e-8, 5.9, false),
+        ] {
+            let curve = Hyperbola::new(Frame::WORLD, mm(major), mm(minor), Sense::Forward);
+            let curve = Curve::Hyperbola(curve.unwrap());
+            let (own, beside) = (curve.point(t), curve.point(-t));
+            assert!((own - beside).length() < 5e-6);
+            let over = [t - 0.25, t + 0.25];
+            let got = near(&curve, over, beside);
+            assert_ne!(got, Some(false), "{major}");
+            assert!(!found || got == Some(true), "{major}");
+            assert_eq!(near(&curve, over, own), Some(true));
+            assert_eq!(near(&curve, [t - 0.25, t - 0.125], beside), Some(false));
+            assert_eq!(near(&curve, over, beside + Vec3::Z), Some(false));
+        }
+    }
+
+    /// The search of an open conic's edge is paid for: a grant one short ends in a spent budget, and a
+    /// stop ends it. A point that is no number is not read.
+    #[test]
+    fn the_search_of_an_open_conics_edge_is_paid_for() {
+        let mm = Length::from_mm;
+        let curve = Parabola::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap();
+        let curve = Curve::Parabola(curve);
+        let over = Extent1d::new(-5.0, 5.0).unwrap();
+        let ask = |q: Point3, budget: &mut Budget, stop: &Stop| {
+            near_edge(&curve, over, q, 5e-6, budget, stop)
+        };
+        // within the bend, 4 off the edge: in the box of the whole, so parts have to be looked at
+        let q = Point3::new(5.0, 0.0, 0.0);
+        let mut all = Budget::unlimited();
+        assert_eq!(ask(q, &mut all, &Stop::new()), Ok(Some(false)));
+        assert!(all.used() > 1, "{}", all.used());
+        for grant in [0, all.used() - 1] {
+            let got = ask(q, &mut Budget::new(grant), &Stop::new());
+            assert!(matches!(got, Err(Halt::Exhausted(_))), "{grant}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(ask(q, &mut Budget::unlimited(), &stop), Err(Halt::Stopped));
+        let nowhere = Point3::new(f64::NAN, 0.0, 0.0);
+        assert_eq!(
+            ask(nowhere, &mut Budget::unlimited(), &Stop::new()),
+            Ok(None)
+        );
     }
 
     /// The index over a spline's spans is built whole at its first use, so it is paid for and the stop

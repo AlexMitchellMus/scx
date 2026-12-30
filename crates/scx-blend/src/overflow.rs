@@ -634,17 +634,6 @@ impl RollWhy {
     }
 }
 
-/// `x` with six decimals, rounded up, so that what is read is an upper bound where `x` is one. A number
-/// that is six decimals to its own rounding (`1e-12` of it) is written as those.
-fn rounded_up(x: f64) -> String {
-    let near = format!("{x:.6}");
-    if near.parse::<f64>().is_ok_and(|n| n < x * (1.0 - 1e-12)) {
-        // below by less than half a step, so this is the next one
-        return format!("{:.6}", x + 1e-6);
-    }
-    near
-}
-
 impl fmt::Display for RollWhy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -768,9 +757,8 @@ impl fmt::Display for RollWhy {
             Self::Outgrown { most, .. } => write!(
                 f,
                 "the round is too large for the part: a ball that touches both of its faces there \
-                 has a radius no larger than {} mm, an upper bound for this pair of faces and not a \
-                 size that is known to build",
-                rounded_up(*most)
+                 has a radius no larger than {most:.6} mm (approximate, to six decimals), a bound \
+                 for this pair of faces and not a size that is known to build"
             ),
             Self::Rollover { .. } => {
                 write!(

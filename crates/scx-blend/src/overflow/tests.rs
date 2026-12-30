@@ -237,20 +237,3 @@ fn a_split_ends_searches_are_paid_for() {
     // each other chain's edge twice: in the index of which chain rolls a side, and in the search
     assert_eq!(cost(&[[20.0, 0.0], [20.0, 20.0]]), alone + 4);
 }
-
-/// A bound is told no smaller than it is: rounded up in the sixth decimal, and as written where it has
-/// six decimals or fewer but for the rounding of its own sum.
-#[test]
-fn a_bound_is_written_rounded_up() {
-    for (x, said) in [
-        (1.5, "1.500000"),
-        (0.1 + 0.2, "0.300000"),
-        (1.234_567_1, "1.234568"),
-        (1.234_567_9, "1.234568"),
-        (1.499_999_9, "1.500000"),
-        (0.999_999_2, "1.000000"),
-        (1e-7, "0.000001"),
-    ] {
-        assert_eq!(rounded_up(x), said);
-    }
-}
