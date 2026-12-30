@@ -10,19 +10,25 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{Contact as HitContact, CurveSurfaceHit};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 use super::*;
 use crate::BooleanOp;
-use crate::contact::on_the_face;
+use crate::contact::{on_the_face, placed_by_surfaces};
 
 /// The radius of both holes.
 const R: f64 = 1.2;
 
 /// A rod out through the wall of the post, its axis at the height `z`.
 fn rod(z: f64) -> Brep {
+    rod_of(z, 30.0)
+}
+
+/// A rod from inside the post, `long` from 8 off its axis.
+fn rod_of(z: f64, long: f64) -> Brep {
     let frame = Frame::new(Point3::new(0.0, 8.0, z), Vec3::Y, Vec3::X).unwrap();
-    let [r, long] = [R, 30.0].map(Length::from_mm);
+    let [r, long] = [R, long].map(Length::from_mm);
     let made = made::cylinder(&frame, r, long, &Document::default());
     made.unwrap().body
 }
@@ -32,11 +38,44 @@ fn holed() -> Brep {
     let doc = Document::default();
     let [r, high] = [20.0, 40.0].map(Length::from_mm);
     let post = made::cylinder(&Frame::WORLD, r, high, &doc).unwrap().body;
-    let settings = Settings::new().with_proofs(Proofs::Sample);
+    less(&post, &rod(10.0))
+}
+
+fn less(a: &Brep, b: &Brep) -> Brep {
+    let (doc, settings) = (
+        Document::default(),
+        Settings::new().with_proofs(Proofs::Sample),
+    );
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let cut = crate::boolean(&post, &rod(10.0), BooleanOp::Subtract, cx);
-    cut.unwrap().body
+    crate::boolean(a, b, BooleanOp::Subtract, cx).unwrap().body
+}
+
+/// Where the two holes of [`holed`] and `rod(10.0 + 2.0 * R)` touch in the wall.
+const TOUCH: Point3 = Point3::new(0.0, 20.0, 10.0 + R);
+
+/// The rim of the hole in `post` that passes the touch, its curve and the parameter nearest to it.
+fn rim(post: &Brep) -> (Edge<'_>, &Curve, f64) {
+    let near = |curve: &Curve| {
+        let free = &mut Budget::unlimited();
+        let foot = curve.invert_within(TOUCH, None, free, &Stop::new());
+        let foot = foot.unwrap();
+        (foot.foot().distance, foot.foot().at)
+    };
+    let rims = post.edges().filter_map(|e| match e.shape() {
+        EdgeShape::Curve { curve, .. } if matches!(curve, Curve::Nurbs(_)) => Some((e, curve)),
+        _ => None,
+    });
+    let (rim, curve) = rims
+        .min_by(|a, b| near(a.1).0.total_cmp(&near(b.1).0))
+        .unwrap();
+    (rim, curve, near(curve).1)
+}
+
+/// The round wall of a rod.
+fn wall(tool: &Brep) -> Face<'_> {
+    let round = |s: &Surface| matches!(s, Surface::Cylinder(_));
+    tool.faces().find(|f| round(f.surface())).unwrap()
 }
 
 /// [`placed`] for the rim of the hole in `post` against the wall of `tool`, asked `along` the rim from
@@ -49,27 +88,12 @@ fn ask(
     stop: &Stop,
 ) -> Result<Option<Placed>, BooleanError> {
     let ops = Operands { a: post, b: tool };
-    let touch = Point3::new(0.0, 20.0, 10.0 + R);
-    let near = |curve: &Curve| {
-        let free = &mut Budget::unlimited();
-        let foot = curve.invert_within(touch, None, free, &Stop::new());
-        let foot = foot.unwrap();
-        (foot.foot().distance, foot.foot().at)
-    };
-    let rims = post.edges().filter_map(|e| match e.shape() {
-        EdgeShape::Curve { curve, .. } if matches!(curve, Curve::Nurbs(_)) => Some((e, curve)),
-        _ => None,
-    });
-    let (rim, curve) = rims
-        .min_by(|a, b| near(a.1).0.total_cmp(&near(b.1).0))
-        .unwrap();
-    let round = |s: &Surface| matches!(s, Surface::Cylinder(_));
-    let wall = tool.faces().find(|f| round(f.surface())).unwrap();
+    let (rim, curve, t) = rim(post);
+    let wall = wall(tool);
     let pairs: Vec<_> = post.faces().map(|f| (f.id(), wall.id())).collect();
     let touched = Touched::of(ops, &pairs);
-    let t = near(curve).1 + along;
     let by = (ops, Side::A, &touched);
-    placed(by, rim, wall, (curve, t), 2e-5, budget, stop)
+    placed(by, rim, wall, (curve, t + along), 2e-5, budget, stop)
 }
 
 /// The touch is the one place of the two holes and the post, from a start beside it too. Every grant
@@ -81,8 +105,7 @@ fn a_touch_is_paid_for_and_stopped() {
     let mut all = Budget::unlimited();
     let got = ask(&post, &tool, 0.0, &mut all, &Stop::new());
     let at = got.unwrap().unwrap().at;
-    let touch = Point3::new(0.0, 20.0, 10.0 + R);
-    assert!(at.distance(touch) < 1e-12, "{at:?}");
+    assert!(at.distance(TOUCH) < 1e-12, "{at:?}");
     for limit in 0..all.used() {
         let got = ask(&post, &tool, 0.0, &mut Budget::new(limit), &Stop::new());
         assert!(
@@ -161,6 +184,7 @@ fn the_boundary_beside_a_touch_is_paid_for_by_its_edges() {
     let post = holed();
     let ed = post.edges().next().unwrap();
     let at = Placed {
+        from: 0.0,
         at: Point3::new(0.0, 0.0, 5.0),
         uv: Point2::new(0.0, 0.0),
         foot: EdgeFoot {
@@ -192,7 +216,7 @@ fn the_boundary_beside_a_touch_is_paid_for_by_its_edges() {
         assert!(ask(&mut all, &Stop::new()).is_ok());
         let edges = u64::from(n);
         assert!(
-            (edges..=2 * edges).contains(&all.used()),
+            (edges..=4 * edges).contains(&all.used()),
             "{n}: {}",
             all.used()
         );
@@ -205,5 +229,129 @@ fn the_boundary_beside_a_touch_is_paid_for_by_its_edges() {
         stop.set();
         let ended = ask(&mut Budget::unlimited(), &stop);
         assert!(matches!(ended, Err(BooleanError::Cancelled)), "{ended:?}");
+    }
+}
+
+/// The touches of the rim in `post` with the wall of `tool` found at `starts`, each so far along the rim from
+/// the place of the touch, as the surfaces and the wall's trim place them: how far along the rim each is
+/// left, and how many of them were placed.
+fn placed_from(post: &Brep, tool: &Brep, starts: &[f64]) -> (Vec<f64>, usize) {
+    let ops = Operands { a: post, b: tool };
+    let (rim, curve, at) = rim(post);
+    let wall = wall(tool);
+    let pairs: Vec<_> = post.faces().map(|f| (f.id(), wall.id())).collect();
+    let touched = Touched::of(ops, &pairs);
+    let hits = starts.iter().map(|s| {
+        let point = curve.point(at + s);
+        let free = &mut Budget::unlimited();
+        let (uv, ..) = surface_foot(wall, Side::B, point, free, &Stop::new()).unwrap();
+        CurveSurfaceHit::Point {
+            t: at + s,
+            uv,
+            point,
+            contact: HitContact::Tangent,
+        }
+    });
+    let by = (
+        (ops, Side::A, &touched),
+        rim,
+        wall,
+        (recorded(rim.accuracy()), 2e-5),
+    );
+    let free = &mut Budget::unlimited();
+    let got = placed_by_surfaces(by, curve, hits.collect(), free, &Stop::new());
+    let (hits, placed) = got.unwrap();
+    let left = hits.iter().map(|h| match h {
+        CurveSurfaceHit::Point { point, .. } => point.x,
+        CurveSurfaceHit::Overlap { .. } => f64::NAN,
+    });
+    (left.collect(), placed.len())
+}
+
+/// The rod at the height `z` with a window in the underside of its wall, over the post's, from `x` to 4e-4
+/// past it.
+fn windowed(z: f64, x: f64) -> Brep {
+    let corner = Frame::new(Point3::new(x, 19.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+    let sizes = [4e-4, 2.0, 1.5].map(Length::from_mm);
+    let block = made::block(&corner, sizes, &Document::default()).unwrap();
+    less(&rod(z), &block.body)
+}
+
+/// The surfaces place a touch without the wall's trim. Where a window in the wall, 4e-4 wide, holds the place, or
+/// lies on the way there, the touch stays where it was found. Two on the one patch about the place are one
+/// touch, whichever is read first.
+#[test]
+fn a_touch_is_not_moved_past_a_window_in_the_wall() {
+    let post = holed();
+    let height = 10.0 + 2.0 * R;
+    let whole = rod(height);
+    for starts in [[-1e-3, 1e-3], [1e-3, -1e-3]] {
+        let (_, curve, at) = rim(&post);
+        let found = starts.map(|s| curve.point(at + s).x);
+        let (left, placed) = placed_from(&post, &windowed(height, -2e-4), &starts);
+        assert_eq!((left.as_slice(), placed), (found.as_slice(), 0));
+        // of a window on one side of the place, the touch found on that side
+        let (left, placed) = placed_from(&post, &windowed(height, 1e-4), &starts);
+        let &[on, stays] = left.as_slice() else {
+            panic!("{left:?}")
+        };
+        assert!(on.abs() < 1e-9 && found.contains(&stays), "{left:?}");
+        assert!(stays > 0.0 && placed == 1, "{left:?} {placed}");
+        for tool in [windowed(height, 1e-2), whole.clone()] {
+            let (left, placed) = placed_from(&post, &tool, &starts);
+            let &[x] = left.as_slice() else {
+                panic!("{left:?}")
+            };
+            assert!(x.abs() < 1e-9 && placed == 1, "{x} {placed}");
+        }
+    }
+}
+
+/// The wall alone, its rod ending where the holes touch: the rim there has one fin, so it ends the sheet and is
+/// no seam. The touch stays where it was found.
+#[test]
+fn a_touch_is_not_placed_on_the_end_of_a_sheet() {
+    let (post, doc) = (holed(), Document::default());
+    let sheet = |long: f64| {
+        let rod = rod_of(10.0 + 2.0 * R, long);
+        let caps: Vec<_> = rod.faces().map(Face::id).collect();
+        let round = wall(&rod).id();
+        let mut d = rod.edit();
+        for f in caps.into_iter().filter(|f| *f != round) {
+            d.remove_face(f).unwrap();
+        }
+        // one shell on both sides, and nothing inside
+        let rec = d.face_mut(round).unwrap();
+        let [outer, inner] = rec.sides;
+        rec.sides = [outer; 2];
+        let inside = d.remove_shell(inner).unwrap();
+        d.remove_region(inside.region).unwrap();
+        d.finish(&doc).map_err(|u| u.cause).unwrap().0
+    };
+    let start = [1e-3];
+    assert_eq!(placed_from(&post, &sheet(12.0), &start).1, 0);
+    assert_eq!(placed_from(&post, &sheet(30.0), &start).1, 1);
+}
+
+/// Of two lines the nearer one is taken. Two as near at two places are none, in either order; two that
+/// meet at the place are one.
+#[test]
+fn two_lines_as_near_are_no_answer() {
+    let line = |x: f64, y: f64| {
+        let from = Point3::new(x, 0.0, 0.0);
+        let to = Point3::new(x, y, 1.0);
+        let line = Curve::Line(scx_curve::Line::through(from, to).unwrap());
+        (x.abs(), from, line)
+    };
+    let of = |feet: [(f64, Point3, Curve); 2]| {
+        let c = only_nearest(feet.to_vec(), 1e-9);
+        c.map(|c| c.point(0.0).x)
+    };
+    for y in [0.0, 1.0] {
+        assert_eq!(of([line(1e-6, y), line(-1e-6, 0.0)]), None);
+        assert_eq!(of([line(-1e-6, 0.0), line(1e-6, y)]), None);
+        assert_eq!(of([line(2e-6, y), line(-1e-6, 0.0)]), Some(-1e-6));
+        assert_eq!(of([line(-1e-6, 0.0), line(2e-6, y)]), Some(-1e-6));
+        assert_eq!(of([line(1e-6, y), line(1e-6, 0.0)]), Some(1e-6));
     }
 }
