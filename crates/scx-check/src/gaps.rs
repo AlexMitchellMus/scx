@@ -2271,6 +2271,48 @@ mod trim_tests {
         assert!(fits(0.5 * off));
     }
 
+    /// A hundred bumps a hundred thousandth of the zone high. A limit ten times that is proved, and one
+    /// a tenth over it takes more than [`LIFT_WORK`]: the search ends there and says no, in Ok.
+    #[test]
+    fn a_limit_finer_than_the_work_reaches_is_not_met() {
+        const SPANS: usize = 100;
+        let z = zone();
+        let off = 1e-5 * z;
+        let (body, f, id) = with_bump(off, None, None, |l, a, b, side| {
+            let last = 3 * SPANS;
+            let pts = (0..=last)
+                .map(|i| {
+                    let p = l.point(a + (b - a) * i as f64 / last as f64);
+                    p + if i % 2 == 1 {
+                        side
+                    } else {
+                        Vec2::new(0.0, 0.0)
+                    }
+                })
+                .map(|p| [p.x, p.y])
+                .collect();
+            let mut knots = vec![a; 4];
+            for i in 1..SPANS {
+                knots.extend([a + (b - a) * i as f64 / SPANS as f64; 3]);
+            }
+            knots.extend([b; 4]);
+            NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, None).unwrap()
+        });
+        let e = body.edge(id).unwrap();
+        let u = e.uses().find(|x| x.face().id() == f).unwrap();
+        let truth = sampled(u);
+        let asked = |limit| {
+            let mut b = Budget::new(1 << 20);
+            let fits = trim_within(u, limit, z, &mut b, &Stop::new()).unwrap();
+            (fits, b.used())
+        };
+        let (fits, used) = asked(10.0 * truth);
+        assert!(fits && used < LIFT_WORK / 2, "{used}");
+        let (fits, used) = asked(1.1 * truth);
+        assert!(!fits && used <= LIFT_WORK + 1, "{used}");
+        assert!(!asked(0.9 * truth).0 && !asked(0.0).0);
+    }
+
     /// A trim of 22500 cubic spans, bumped up to 0.55 zones along its line beside an edge
     /// recorded at half a zone. The finer width takes more work than [`LIFT_WORK`] (the wider
     /// one, at 20000 spans, 80001 units against 91541), so the finer search gives the end it reached, not no bound.
