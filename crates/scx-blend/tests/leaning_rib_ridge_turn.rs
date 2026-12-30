@@ -12,10 +12,15 @@
 //! what is taken is the area between the highest of the lines before and after, over the rib's foot.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use scx_blend::Size;
 use scx_brep::Brep;
 use scx_num::fmath;
 
-use crate::sc::{cut, edges_at, extrude_in, frame, polygon, round, sound, vol};
+use scx_surface::blend::Section;
+
+use crate::sc::{
+    Chamfer, blended, cut, edges_at, extrude_in, frame, mm, polygon, round, sound, vol,
+};
 
 /// The round's radius, the rib's half length, its height at the first joint and its far side.
 const R: f64 = 3.0;
@@ -42,8 +47,8 @@ fn joints(ridge: &[[f64; 2]]) -> Vec<f64> {
     ridge.windows(2).map(meet).collect()
 }
 
-/// The rib under `ridge`.
-fn rib(ridge: &[[f64; 2]]) -> Brep {
+/// The rib under `ridge`, its side's plane `y = lean z`.
+fn rib(ridge: &[[f64; 2]], lean: f64) -> Brep {
     let upright = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
     let mut outline = vec![[-HALF, 0.0], [HALF, 0.0], [HALF, top(ridge, HALF)]];
     outline.extend(joints(ridge).iter().rev().map(|x| [*x, top(ridge, *x)]));
@@ -52,14 +57,26 @@ fn rib(ridge: &[[f64; 2]]) -> Brep {
     let square = frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
     let off = [
         [-3.0, -5.0],
-        [-5.0 * LEAN, -5.0],
-        [40.0 * LEAN, 40.0],
+        [-5.0 * lean, -5.0],
+        [40.0 * lean, 40.0],
         [-3.0, 40.0],
     ];
     cut(
         &whole,
         &extrude_in(&square, polygon(&off), vec![], -HALF - 1.0, HALF + 1.0),
     )
+}
+
+/// The middle of each edge between the ridge and the side.
+fn middles(ridge: &[[f64; 2]], lean: f64) -> Vec<[f64; 3]> {
+    let mut corners = vec![-HALF];
+    corners.extend(joints(ridge));
+    corners.push(HALF);
+    let middle = |w: &[f64]| {
+        let x = 0.5 * (w[0] + w[1]);
+        [x, lean * top(ridge, x), top(ridge, x)]
+    };
+    corners.windows(2).map(middle).collect()
 }
 
 /// The area between the highest of the lines `was` and that of `now`, neither under `foot`.
@@ -139,19 +156,70 @@ fn by_hand(ridge: &[[f64; 2]]) -> f64 {
 fn a_ridge_that_steepens_twice_is_rounded() {
     // the second joint is at `x = 6`
     let ridge = vec![[HIGH, 0.5], [HIGH, 0.95], [HIGH - 0.015 * 6.0, 0.965]];
-    let body = rib(&ridge);
-    let mut corners = vec![-HALF];
-    corners.extend(joints(&ridge));
-    corners.push(HALF);
-    let middle = |w: &[f64]| {
-        let x = 0.5 * (w[0] + w[1]);
-        [x, LEAN * top(&ridge, x), top(&ridge, x)]
-    };
-    let middles: Vec<_> = corners.windows(2).map(middle).collect();
+    let body = rib(&ridge, LEAN);
     let by = by_hand(&ridge);
-    let done = round(&body, &edges_at(&body, &middles), R);
+    let done = round(&body, &edges_at(&body, &middles(&ridge, LEAN)), R);
     let done = done.unwrap_or_else(|e| panic!("by hand {by}: {e:?}"));
     sound("rounded", &done);
     let off = vol(&body) - vol(&done) - by;
     assert!(off.abs() < 1e-7, "by hand {by}: off {off:e}");
+}
+
+/// What chamfers take that go `down` the side and `back` along the ridge. A chamfer lowers its
+/// stretch's line by `down` square to it at the side, by nothing at its foot on the ridge, and
+/// evenly between; what is between two feet is a square in `s`, which Simpson's rule has exactly but
+/// where lines cross.
+fn by_hand_chamfered(ridge: &[[f64; 2]], lean: f64, [down, back]: [f64; 2]) -> f64 {
+    let c = 1.0 / fmath::hypot(lean, 1.0);
+    let part = |m: &[f64; 2]| {
+        let a = lean * c / fmath::hypot(m[1], 1.0);
+        let foot = back * (1.0 - a * a).sqrt();
+        (foot, down * fmath::hypot(1.0, m[1] / c))
+    };
+    let parts: Vec<_> = ridge.iter().map(part).collect();
+    let taken = |s: f64| {
+        let was: Ridge = (ridge.iter())
+            .map(|l| [(l[0] + s * lean * c) / c, l[1] / c])
+            .collect();
+        let mut now = was.clone();
+        for (line, &(foot, drop)) in now.iter_mut().zip(&parts) {
+            line[0] -= drop * (1.0 - s / foot).max(0.0);
+        }
+        between(&was, &now, s * lean)
+    };
+    let far = parts.iter().map(|p| p.0).fold(0.0, f64::max);
+    let n = 20_000_i32;
+    let h = far / f64::from(n);
+    let strip = |i: i32| {
+        let s = h * f64::from(i);
+        (taken(s) + 4.0 * taken(s + 0.5 * h) + taken(s + h)) * h / 6.0
+    };
+    (0..n).map(strip).sum()
+}
+
+/// Two turns half a millimetre apart, the second a slight one, chamfered evenly and unevenly.
+#[test]
+fn a_ridge_that_steepens_twice_is_chamfered() {
+    let lean = 0.3;
+    let ridge = vec![[HIGH, 0.5], [HIGH, 0.95], [HIGH - 0.005 * 0.5, 0.955]];
+    let body = rib(&ridge, lean);
+    let edges = edges_at(&body, &middles(&ridge, lean));
+    let of =
+        |e: scx_brep::EdgeId| -> Vec<_> { body.edge(e).unwrap().fins().map(|f| f.face).collect() };
+    let side = (of(edges[0]).into_iter())
+        .find(|f| edges.iter().all(|e| of(*e).contains(f)))
+        .unwrap();
+    for [down, back] in [[2.0, 2.0], [2.0, 3.0], [1.5, 3.0]] {
+        let size = Chamfer::Distances {
+            first: mm(down),
+            second: mm(back),
+            along: side,
+        };
+        let by = by_hand_chamfered(&ridge, lean, [down, back]);
+        let done = blended(&body, &edges, Size::Chamfer(size), Section::Chord)
+            .unwrap_or_else(|e| panic!("{down} {back}, by hand {by}: {e:?}"));
+        sound("chamfered", &done);
+        let off = vol(&body) - vol(&done) - by;
+        assert!(off.abs() < 1e-6, "{down} {back}, by hand {by}: off {off:e}");
+    }
 }
