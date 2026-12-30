@@ -241,6 +241,7 @@ mod rim_through_holes;
 mod rims_stop_at_uprights;
 mod ring_in_pieces;
 mod ring_side;
+mod roof_with_a_valley;
 mod round_at_recess;
 mod round_beside_split_lid;
 mod round_corner_pinch;

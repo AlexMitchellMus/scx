@@ -72,6 +72,7 @@
 //! between two faces; a vertex where a face's two neighbours are parallel has three edges.
 //! Anything else is `None` (not this path's input) or a typed refusal.
 
+mod again;
 mod cells;
 mod ends;
 mod idle;
@@ -93,6 +94,7 @@ use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_local::{LocalError, MoveRefusal};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::{Ivl, norm3_upper};
@@ -107,6 +109,7 @@ pub(crate) use ends::{At, across, at, outer, past_ends, stock_behind};
 
 use crate::between::read;
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
+use again::Reading;
 
 /// What the winding path built.
 #[derive(Debug)]
@@ -235,6 +238,38 @@ pub(crate) fn planar_offset(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Planar>, OffsetError> {
+    let mut reading = Reading::Stands(BTreeSet::new());
+    let made = by_winding(body, asks, between, &mut reading, budget, cx);
+    let (Err(refused), Some(mut along)) = (&made, reading.again()) else {
+        return made;
+    };
+    if !is_refusal(refused) {
+        return made;
+    }
+    // perf: the raw offset is made a second time, paid from the same budget, only where the first one was refused for
+    // an edge that turned. Nothing was built of it.
+    match by_winding(body, asks, between, &mut along, budget, cx) {
+        Ok(Some(Planar::Solid(made))) => Ok(Some(Planar::Solid(made))),
+        // A defect is no refusal, nor is a budget that ran out or a stop.
+        Err(e) if !is_refusal(&e) => Err(e),
+        _ => Err(refused.clone()),
+    }
+}
+
+fn is_refusal(e: &OffsetError) -> bool {
+    matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+}
+
+/// [`planar_offset`] with the raw offset read one way. Tells `reading` for which edges that turned the body is
+/// refused as it stands.
+fn by_winding(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    between: Option<f64>,
+    reading: &mut Reading,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Planar>, OffsetError> {
     let tol = body.resolution().zone().mm();
     let Some(ins) = inputs(body, asks) else {
         return Ok(None);
@@ -247,6 +282,7 @@ pub(crate) fn planar_offset(
         told,
         asks,
         between.is_some(),
+        reading,
         budget,
         cx.stop,
     )?
@@ -283,6 +319,7 @@ pub(crate) fn planar_offset(
     if outs.is_empty() {
         return Ok(Some(Planar::Empty));
     }
+    let mut refused = None;
     for left in &soup.over {
         read(budget, outs.len(), cx.stop)?;
         // On the face's plane, from whatever source: the face of a piece may name none.
@@ -297,17 +334,38 @@ pub(crate) fn planar_offset(
                 turns += wind(&at, left.at);
             }
             if turns != 0 {
-                return Err(OffsetError::Unsupported(
-                    OffsetUnsupported::TopologyChanges {
+                reading.wrong(left.edge);
+                refused.get_or_insert_with(|| {
+                    OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
                         faces: asks.iter().map(|a| a.0).chain([left.across]).collect(),
                         cause: None,
-                    },
-                ));
+                    })
+                });
             }
         }
     }
-    behind(body, &ins, &outs, &soup.trimmed, asks, tol, budget, cx.stop)?;
-    let slabs = Slabs::of(body, &ins, &soup.ways, asks, budget, cx.stop)?;
+    if let Some(refused) = refused {
+        return Err(refused);
+    }
+    let mut behind =
+        |trimmed: &[shown::Trimmed]| behind(body, &ins, &outs, trimmed, asks, tol, budget, cx.stop);
+    if let Err(refused) = behind(&soup.trimmed) {
+        if is_refusal(&refused) && matches!(reading, Reading::Stands(_)) {
+            // For which of them.
+            for one in &soup.trimmed {
+                match behind(std::slice::from_ref(one)) {
+                    Ok(()) => {}
+                    Err(e) if !is_refusal(&e) => return Err(e),
+                    Err(_) => reading.wrong(one.at),
+                }
+            }
+        }
+        return Err(refused);
+    }
+    let mut slabs = Slabs::of(body, &ins, &soup.ways, asks, budget, cx.stop)?;
+    if let Some(slabs) = &mut slabs {
+        slabs.since.clone_from(&soup.since);
+    }
     let joined = !joins.is_empty() || !points.is_empty();
     let (built, settled) = assemble(
         body,
@@ -364,7 +422,10 @@ fn behind(
     };
     read(budget, outs.len(), stop)?;
     let backs: Vec<&Out> = outs.iter().filter(|o| o.back).collect();
-    for &shown::Trimmed { pair, edge, foot } in trimmed {
+    for &shown::Trimmed {
+        pair, edge, foot, ..
+    } in trimmed
+    {
         if backs.is_empty() {
             break;
         }
@@ -643,6 +704,10 @@ struct Slabs {
     /// The solid each face of the body bounds.
     of_face: BTreeMap<FaceId, RegionId>,
     tol: f64,
+    /// Where the raw offset was taken along ([`again`]), the part of the move at which the first edge of a face
+    /// closed. Up to there its slab is as wide as the face on its way. From there on the corners go on as if that
+    /// edge had not closed, past one another, and what they go round is no part of what the face went through.
+    since: BTreeMap<FaceId, f64>,
 }
 
 /// A face's plane (outward `n . x = h`), depth, frame and loops in its frame, each corner with how
@@ -842,6 +907,7 @@ impl Slabs {
             faces,
             of_face: ins.iter().map(|i| (i.id, i.of)).collect(),
             tol: body.resolution().zone().mm(),
+            since: BTreeMap::new(),
         }))
     }
 
@@ -894,6 +960,7 @@ impl Slabs {
 
     /// Whether `q` lies inside some face's removal slab, clear of its bounds: of a face of one of the
     /// solids `of`, as a solid beside it loses nothing there (row PF9262), or of any where `of` has none.
+    /// In one read past the part at which an edge of the face closed ([`Self::since`]) alone, it is not told.
     /// A slab is charged a unit, and its corners where `q` is within its depth.
     ///
     /// # Errors
@@ -905,10 +972,11 @@ impl Slabs {
         of: &BTreeSet<RegionId>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<bool, OffsetError> {
+    ) -> Result<Inside, OffsetError> {
         let pad = SLAB_PAD * self.tol;
         let near = |f: &&Slab| of.is_empty() || of.contains(&f.of);
         read(budget, self.faces.len(), stop)?;
+        let mut inside = Inside::No;
         for f in self.faces.iter().filter(near) {
             let depth = f.h - f.n.dot(q);
             if depth <= pad || depth >= f.depth - pad {
@@ -922,11 +990,22 @@ impl Slabs {
                 round += wind_paid(l, |&(p, by)| p + by * part, at, budget, stop)?;
             }
             if round != 0 {
-                return Ok(true);
+                if self.since.get(&f.face).is_none_or(|&at| part < at) {
+                    return Ok(Inside::Yes);
+                }
+                inside = Inside::Untold;
             }
         }
-        Ok(false)
+        Ok(inside)
     }
+}
+
+/// Whether a place lies in a removal slab ([`Slabs::holds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Inside {
+    Yes,
+    No,
+    Untold,
 }
 
 /// Whether `body` and `asks` are this path's input: every face a plane with solid on one side,
@@ -1184,6 +1263,8 @@ struct Soup {
     ways: Vec<(FaceId, Way)>,
     /// The body as given, where the move goes one way and turns an edge round.
     given: Option<Given>,
+    /// Where it was taken along ([`again`]), the part of the move at which the first edge of a face closed.
+    since: BTreeMap<FaceId, f64>,
     /// What a moved wall may leave of the faces it went past, to be looked for in the result.
     over: Vec<shown::LeftOver>,
     /// Two faces that stay, at an edge that turned where a moved wall trims them, and where it lies then.
@@ -1202,6 +1283,7 @@ impl Soup {
         told: f64,
         asks: &[(FaceId, Length)],
         every: bool,
+        reading: &mut Reading,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, OffsetError> {
@@ -1420,6 +1502,7 @@ impl Soup {
                             sides: [fk, get(&across, i, 0)],
                             moves: [me.d != 0.0, !still(i)],
                             ends: [None; 2],
+                            at: again::key(second, end),
                             to: [second, end].map(|p| get(&b.points, p, ZERO)),
                             back: turned,
                         });
@@ -1531,7 +1614,54 @@ impl Soup {
         if given.is_some() || !turns.is_empty() && swept.is_empty() {
             looks.extend(ins.iter().map(|i| (Src::Face(i.id), i.n)));
         }
+        let mut followed = None;
+        if let Reading::Along(wrong) = &*reading {
+            // perf: only where it is known to be wrong as it stands: every corner of the raw offset once for each
+            // edge that closes.
+            if fine {
+                return Err(topology(asks));
+            }
+            read(budget, 2 * polys.len() + b.corners.len(), stop)?;
+            let mut from: Vec<f64> = b.planes.iter().map(|p| p.c).collect();
+            let mut known = BTreeSet::new();
+            let mut out = Vec::with_capacity(polys.len());
+            let mut seen = BTreeSet::new();
+            for (poly, &key) in polys.iter().zip(&on) {
+                let face = match poly.src {
+                    Src::Face(f) => face_in(f),
+                    Src::Step(_) => None,
+                };
+                out.push(face.map(|i| i.n));
+                if let (Some(i), Some(at)) = (face.filter(|i| seen.insert(i.id)), from.get_mut(key))
+                {
+                    let was = canonical(Pl { n: i.n, c: i.h }).1;
+                    // Two faces that come onto one plane from two: its corners have no one way.
+                    let one = known.insert(key) || (*at - was).abs() <= tol;
+                    *at = if one { was } else { f64::NAN };
+                }
+            }
+            let corners = b.corners.iter();
+            let corners = corners.filter_map(|(k, p)| p.map(|p| (p, *k))).collect();
+            let net = again::Net {
+                polys: &mut polys,
+                on: &on,
+                out: &out,
+                planes: &mut b,
+                from: &from,
+                wrong,
+                corners,
+                tol,
+            };
+            followed = Some(net.follow(budget, stop)?.ok_or_else(|| topology(asks))?);
+        }
+        let mut since: BTreeMap<FaceId, f64> = BTreeMap::new();
+        for (&i, &at) in followed.iter().flat_map(|f| &f.since) {
+            if let Some(Src::Face(f)) = polys.get(i).map(|p| p.src) {
+                since.entry(f).and_modify(|x| *x = x.min(at)).or_insert(at);
+            }
+        }
         let mut soup = Self {
+            since,
             planes: b.planes,
             points: b.points,
             polys,
@@ -1563,10 +1693,12 @@ impl Soup {
             passed.extend(
                 backs
                     .values()
+                    // Those that gave way are no more.
+                    .filter(|x| followed.as_ref().is_none_or(|f| f.edges.contains(&x.at)))
                     .filter_map(|x| x.passed(&soup.planes, &walls)),
             );
         }
-        let Some(over) = soup.shows(body, &passed, tol, budget, stop)? else {
+        let Some(over) = soup.shows(body, &passed, tol, reading, budget, stop)? else {
             return Err(topology(asks));
         };
         soup.over = over;
@@ -1714,6 +1846,7 @@ impl Soup {
         body: &Brep,
         passed: &[shown::Turned],
         tol: f64,
+        reading: &mut Reading,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Vec<shown::LeftOver>>, OffsetError> {
@@ -1725,7 +1858,8 @@ impl Soup {
             }
         }
         let mut over = Vec::new();
-        for it in passed {
+        let mut refused = false;
+        'edges: for it in passed {
             let asked = it.asked.iter().flatten();
             if asked.clone().next().is_some() {
                 let mut pieces = 0;
@@ -1734,7 +1868,9 @@ impl Soup {
                     let (piece, left) = self.left_past(body, it, face, mine, tol, budget, stop)?;
                     pieces += usize::from(piece);
                     if pieces == 2 || piece && it.moves {
-                        return Ok(None);
+                        reading.wrong(it.pair);
+                        refused = true;
+                        continue 'edges;
                     }
                     over.extend(left);
                 }
@@ -1753,17 +1889,21 @@ impl Soup {
                 }
                 // Moved in, nothing is built outside the body as given; moved out, all inside it stays.
                 let Some(given) = &self.given else {
-                    return Ok(None);
+                    reading.wrong(it.pair);
+                    refused = true;
+                    continue 'edges;
                 };
                 let rings = given.rings.iter();
                 let was = rings.map(|r| (r.pts.len(), r.pts.iter().copied()));
                 let was = turns_round(was, q, budget, stop)? > 0.5;
                 if given.keeps(true, was) != given.keeps(false, was) {
-                    return Ok(None);
+                    reading.wrong(it.pair);
+                    refused = true;
+                    continue 'edges;
                 }
             }
         }
-        Ok(Some(over))
+        Ok((!refused).then_some(over))
     }
 
     /// Whether `face` at the edge `it` is left with a piece of itself along that edge ([`shown`]).
@@ -1846,6 +1986,7 @@ impl Soup {
                 let [first, second] = beside;
                 let [a, b] = if old[0] { first } else { second }.unwrap_or_default();
                 left.push(shown::LeftOver {
+                    edge: it.pair,
                     out: face.out,
                     across: face.across,
                     line,
@@ -2487,6 +2628,8 @@ struct Round {
     moves: [bool; 2],
     /// The plane that ends it at either end, and whether that one stays.
     ends: [Option<(Key, bool)>; 2],
+    /// Its corners in the raw offset.
+    at: again::Pair,
     /// Where its ends come to.
     to: [Vec3; 2],
     /// Whether that use runs the other way round its face's outward normal.
@@ -2532,6 +2675,7 @@ impl Round {
             [true, true] => [None; 2],
         };
         Some(shown::Turned {
+            pair: self.at,
             sides: self.sides.map(plane),
             ends: self.ends.map(|end| end.map(|(key, _)| plane(key))),
             to: self.to,
@@ -4104,15 +4248,17 @@ fn assemble(
                     }
                 })
                 .collect();
-            let mut inner: Vec<bool> = Vec::new();
+            let mut inner: Vec<Inside> = Vec::new();
             for (o, _) in outs.iter().zip(&comp).filter(|&(_, &c)| c == s) {
                 inner.push(slabs.holds(o.inside - o.n * eps, &of, budget, cx.stop)?);
             }
-            if inner.iter().all(|&b| b) {
+            let any = |what| inner.contains(&what);
+            if !any(Inside::No) && !any(Inside::Untold) {
                 for (d, &c) in drop.iter_mut().zip(&comp) {
                     *d |= c == s;
                 }
-            } else if inner.iter().any(|&b| b) {
+            } else if any(Inside::Yes) || any(Inside::Untold) && !any(Inside::No) {
+                // One with some faces outside, and the others inside only where a slab goes on too wide, stays.
                 return Err(refuse());
             }
         }
@@ -4305,6 +4451,99 @@ mod tests {
 
     use super::*;
 
+    /// A bar whose roof falls from `x` on and rises again from 2 on, and its wall y = 8, to go in by 6.5.
+    fn bar(x: f64, cx: &mut Cx<'_>) -> (Brep, [(FaceId, Length); 1]) {
+        let low = 10.0 - 0.2 * (2.0 - x);
+        let plan: &[[f64; 2]] = &[[-15., 0.], [10., 0.], [10., 6.8], [0., 8.], [-15., 8.]];
+        let side: &[[f64; 2]] = &[
+            [-20., 0.],
+            [12., 0.],
+            [12., low + 3.0],
+            [2., low],
+            [x, 10.],
+            [-20., 10.],
+        ];
+        let [a, b] = [(plan, Vec3::Z, [-5., 60.]), (side, -Vec3::Y, [-60., 20.])].map(
+            |(pts, up, [from, to])| {
+                let next = pts.iter().cycle().skip(1);
+                let at = |p: &[f64; 2]| Point2::new(p[0], p[1]);
+                let sides = pts.iter().zip(next);
+                let sides = sides.map(|(p, q)| scx_planar::Segment::line(at(p), at(q)));
+                let region = scx_planar::Region::new(sides.collect(), vec![], cx.doc.resolution());
+                let frame = Frame::new(ZERO.to_point(), up, Vec3::X).unwrap();
+                let [from, to] = [from, to].map(Length::from_mm);
+                let span = scx_make::Span::new(from, to);
+                let made = scx_make::extrude(&region.unwrap(), &frame, span, cx);
+                made.unwrap().body
+            },
+        );
+        let body = scx_boolean::boolean(&a, &b, scx_boolean::BooleanOp::Intersect, cx);
+        let body = body.unwrap().body;
+        let wall = body.faces().find(|f| {
+            let flat = f.outward_flat();
+            flat.is_some_and(|(p, n)| (n - Vec3::Y).length() < 1e-9 && (p.y - 8.0).abs() < 1e-9)
+        });
+        let wall = wall.unwrap().id();
+        (body, [(wall, Length::from_mm(-6.5))])
+    }
+
+    /// The first fold two zones from the corner of the walls: an edge there is too short to give way. The move is
+    /// refused as it was at first, for the same faces.
+    #[test]
+    fn an_edge_that_does_not_give_way_keeps_the_first_refusal() {
+        let doc = scx_brep::Document::default();
+        let settings = scx_brep::op::Settings::new();
+        let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let (body, asks) = bar(2e-5, &mut cx);
+        let all = &mut Budget::unlimited();
+        let mut first = Reading::Stands(BTreeSet::new());
+        let once = by_winding(&body, &asks, None, &mut first, all, &mut cx).unwrap_err();
+        let mut along = first.again().unwrap();
+        assert!(by_winding(&body, &asks, None, &mut along, all, &mut cx).is_err());
+        let made = planar_offset(&body, &asks, None, all, &mut cx).unwrap_err();
+        assert_eq!(format!("{made:?}"), format!("{once:?}"));
+    }
+
+    /// The wall y = 8 of a bar goes in past a fold in its roof, by the second reading of the raw offset. On less
+    /// than that costs the move is refused as one that ran out, and never made otherwise.
+    #[test]
+    fn a_second_reading_is_paid_and_heard() {
+        let doc = scx_brep::Document::default();
+        let settings = scx_brep::op::Settings::new();
+        let mut scratch = scx_brep::op::Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let (body, asks) = bar(0.0, &mut cx);
+        let mut first = Reading::Stands(BTreeSet::new());
+        let mut once = Budget::unlimited();
+        assert!(by_winding(&body, &asks, None, &mut first, &mut once, &mut cx).is_err());
+        assert!(first.again().is_some());
+        let mut all = Budget::unlimited();
+        let made = planar_offset(&body, &asks, None, &mut all, &mut cx);
+        assert!(matches!(made, Ok(Some(Planar::Solid(_)))));
+        assert!(all.used() > once.used());
+        for k in 0..32 {
+            let grant = once.used() + (all.used() - once.used()) * k / 32;
+            let made = planar_offset(&body, &asks, None, &mut Budget::new(grant), &mut cx);
+            assert!(matches!(made, Err(OffsetError::Exhausted)), "{k}: {grant}");
+        }
+        stop.set();
+        let made = planar_offset(&body, &asks, None, &mut Budget::unlimited(), &mut cx);
+        assert!(matches!(made, Err(OffsetError::Stopped)));
+        // Heard within the second reading too: it is the first thing that one asks.
+        let mut along = Reading::Along(BTreeSet::new());
+        let made = by_winding(
+            &body,
+            &asks,
+            None,
+            &mut along,
+            &mut Budget::unlimited(),
+            &mut cx,
+        );
+        assert!(matches!(made, Err(OffsetError::Stopped)));
+    }
+
     /// The winding number of one long outline is charged and polled as it is walked, not once before it.
     #[test]
     fn a_long_outline_is_paid_and_heard_on_the_way() {
@@ -4401,6 +4640,7 @@ mod tests {
         let cube = scx_make::block(&Frame::WORLD, size, &mut plain.cx(&doc)).unwrap();
         let body = cube.body;
         let trimmed = [shown::Trimmed {
+            at: (0, 1),
             pair: [id(1), id(2)],
             edge,
             foot: None,
@@ -4803,6 +5043,7 @@ mod tests {
             ways: Vec::new(),
             given: None,
             over: Vec::new(),
+            since: BTreeMap::new(),
             trimmed: Vec::new(),
             looks: BTreeMap::new(),
         };

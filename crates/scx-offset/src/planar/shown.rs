@@ -44,6 +44,9 @@
 //!
 //! perf: `beyond` is quadratic in the sides of the old face; its cost was not measured.
 //!
+//! A move that is refused for such an edge is tried again with the raw offset taken along past the edges
+//! that close ([`super::again`]), and the edges that did not give way are asked again as here.
+//!
 //! The tetrahedron is read at five places. Where it shows at one of them the body is wrong there. They vouch for
 //! no body: a piece that shows at none, or where the number lies too near a half to be told, leaves the
 //! move as it was.
@@ -52,6 +55,7 @@ use scx_brep::FaceId;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 
+use super::again::Pair;
 use super::{Pl, meet3};
 
 /// A face at an edge that turned, asked whether a piece of it is left there.
@@ -97,6 +101,8 @@ pub(super) struct LeftOver {
     pub out: Vec3,
     /// The face across the edge that turned: run on, its plane bounds the piece.
     pub across: FaceId,
+    /// The edge that turned, by its corners in the raw offset.
+    pub edge: Pair,
     pub line: Line,
     /// A point of the piece, on `line`.
     pub at: Point2,
@@ -105,6 +111,8 @@ pub(super) struct LeftOver {
 /// An edge of the raw offset that comes out the other way round.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Turned {
+    /// Its corners in the raw offset.
+    pub pair: Pair,
     /// The planes of the two faces at it: the one whose loop is read, and the one across.
     pub sides: [Pl; 2],
     /// The planes at its start and at its end, where they are known.
@@ -124,6 +132,8 @@ pub(super) struct Turned {
 /// An edge between two faces that stay, turned where a moved wall at its end trims one of them.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Trimmed {
+    /// Its corners in the raw offset.
+    pub at: Pair,
     pub pair: [FaceId; 2],
     /// Where it lies in the raw offset.
     pub edge: [Vec3; 2],
@@ -272,6 +282,7 @@ impl Turned {
         };
         let trims = |wall: &Wall| wall.trims(f.roof) || wall.trims(g.roof);
         (self.walls.iter().flatten().any(trims)).then_some(Trimmed {
+            at: self.pair,
             pair: [f.id, g.id],
             edge: self.to,
             foot: match (self.walls, self.to) {
@@ -325,6 +336,7 @@ mod tests {
             c,
         };
         Turned {
+            pair: (0, 1),
             sides: [pl(0.0, 0.0, 1.0, 0.0), pl(0.0, 1.0, 0.0, 0.0)],
             ends: [pl(1.0, 0.0, 0.0, 0.0), pl(1.0, 1.0, 1.0, 3.0)].map(Some),
             to: [Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 0.0, 0.0)],
