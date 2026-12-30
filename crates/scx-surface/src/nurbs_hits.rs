@@ -95,7 +95,8 @@
 //! both of its ends is an [`CurveSurfaceHit::Overlap`]; otherwise a run with a turning piece is
 //! one [`Contact::Tangent`] at its nearest possible turning point (the crossings inside are
 //! the same touch at the tolerance); otherwise its crossings are [`Contact::Crossing`], a run
-//! that is only a curve end a crossing at that end. Crossings found twice (a knot line, the
+//! that is only a curve end a crossing at that end, also where its feet lie on a side line of the
+//! extent ([`Search::only_its_end`]). Crossings found twice (a knot line, the
 //! seam of a closed surface, the next patch's grown box) are the same point within `tol` and
 //! kept once.
 //!
@@ -5922,6 +5923,27 @@ impl<'a> Search<'a> {
                 hits.push(hit);
                 continue;
             }
+            // PF12562: a curve that starts on the extent's edge line and goes on along it, through
+            // the surface: its end is its one contact, as it is where the feet lie inside.
+            if let Some(at_lo) = from_end
+                && s_lo.is_some()
+                && s_hi.is_some()
+                && !roots.iter().any(|r| inside(r.t))
+                && let Some(uv) = {
+                    let ends = if at_lo { (lo_end, hi) } else { (hi_end, lo) };
+                    self.only_its_end(run, ends, at_lo, budget)?
+                }
+            {
+                if let Some(open) = open.as_mut().filter(|_| !ends_here) {
+                    open.push(Ivl::new(lo, hi));
+                }
+                roots.push(Root {
+                    t: if at_lo { lo_end } else { hi_end },
+                    uv,
+                });
+                absorbed.push(false);
+                continue;
+            }
             if whole
                 || (s_lo.is_some()
                     && s_hi.is_some()
@@ -6828,6 +6850,84 @@ impl<'a> Search<'a> {
             return false;
         };
         found.all(|p| p.distance(first) <= self.tol)
+    }
+
+    /// The foot of the curve's own end (its low one, `at_lo`) for a run from there to `far` that is
+    /// the stretch within `tol` about that end and no overlap, though its feet lie on a side line
+    /// of the extent all along (PF12562: a loft's sloping foot against the underside of its mirror
+    /// image, whose side the foot's corner lies on). `None` where that is not proved.
+    ///
+    /// - No piece turns and none is at a crease, so `delta` is monotone over the run, and it is proved
+    ///   beyond the tolerance at the far end and nowhere before ([`Stretch::left`]): the curve leaves
+    ///   the surface there, and the run is about one sheet of it.
+    /// - It leaves across it: `tol` over the run's chord is at least [`LEAST_LEAVING`]. One that
+    ///   leaves more slowly runs along the side line and stays an overlap.
+    /// - At its end it does not stand off the surface already on the side it leaves by, by more than
+    ///   the 64th of `tol` such distances are read to ([`EDGE_PARTS`]): one that does crosses nothing.
+    /// - Within `tol` of its end the curve stands on that side (`delta`'s sign there is proved), so
+    ///   the surface is not crossed farther on.
+    /// - The end is proved within `tol` of the face ([`Self::end_hit`]).
+    // perf: a chord for such a run, and two feet for one that leaves across the surface.
+    fn only_its_end(
+        &self,
+        run: &[Stretch],
+        (end, far): (f64, f64),
+        at_lo: bool,
+        budget: &mut Budget,
+    ) -> Result<Option<Point2>, Halt> {
+        let mut side = None;
+        for s in run {
+            if s.turning || s.crease || s.feet == Feet::Past {
+                return Ok(None);
+            }
+            let ([low, high], t) = (s.left, if at_lo { s.hi } else { s.lo });
+            let (inner, outer) = if at_lo { (low, high) } else { (high, low) };
+            let last = (t - far).abs() <= TOUCH_REL * (far.abs() + 1.0);
+            // one that leaves the tolerance elsewhere is of another sheet of the surface
+            if inner.is_some() || (last && outer.is_none()) || (!last && outer.is_some()) {
+                return Ok(None);
+            }
+            if last && side.replace(outer).is_some_and(|x| x != outer) {
+                return Ok(None);
+            }
+        }
+        let Some(Some(side)) = side else {
+            return Ok(None);
+        };
+        let chord = self.c.point(end).distance(self.c.point(far));
+        if chord * LEAST_LEAVING > self.tol {
+            return Ok(None);
+        }
+        // a place of the run half the tolerance from its end, if it goes on that far
+        let near = end + (far - end) * (0.5 * self.tol / chord).min(1.0);
+        let of = |t: f64| {
+            let p = self.c.point_over(Ivl::from(t));
+            [p.x, p.y, p.z]
+        };
+        let b = self.c.enclose_over(end.min(near), end.max(near));
+        if !self.within_tol([b.x, b.y, b.z], of(end)) {
+            return Ok(None);
+        }
+        // how far off the surface the curve stands at `t`, on the side it leaves by
+        let off = |t: f64| {
+            let s = run.iter().find(|s| s.lo <= t && t <= s.hi)?;
+            let (j, y) = s.foot?;
+            let job = self.patches.jobs.get(j)?;
+            let k = self.foot_at(job, grow(&y), t, [s.uv.x, s.uv.y])?;
+            let d = self.delta_at(job, k, t)?;
+            Some(if side { d } else { -d })
+        };
+        self.tick(budget)?;
+        if off(end).is_none_or(|d| d.hi > self.tol / EDGE_PARTS) {
+            return Ok(None);
+        }
+        self.tick(budget)?;
+        let stands = off(near).is_some_and(|d| d.lo > 0.0);
+        Ok(if stands {
+            self.end_hit(run, end, at_lo)
+        } else {
+            None
+        })
     }
 
     /// The hit of a run about `(lo, hi)` that reaches a side of the extent and has neither a
