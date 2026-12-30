@@ -444,6 +444,35 @@ impl<'a> Work<'a, '_> {
         Ok(Some(d))
     }
 
+    /// The sign of `(a x b) . t` along the section `piece` of `a` and `b`, `t` its own direction, read
+    /// at a few places on it: it changes only where the two touch. `None` where it is told at none of
+    /// them, or not alike (a piece through such a place).
+    fn along_piece(
+        &mut self,
+        [a, b]: [&Surface; 2],
+        piece: &IntersectionCurve,
+    ) -> Result<Option<bool>, LocalError> {
+        let (lo, long) = (piece.span.min(), piece.span.length());
+        let mut told = None;
+        for i in 1..PLACES {
+            shared_corner::pay(self.budget, self.stop)?;
+            let t = lo + long * f64::from(i) / f64::from(PLACES);
+            let p = piece.curve.point(t);
+            let (Some(on_a), Some(on_b)) = (self.place_on(a, p)?, self.place_on(b, p)?) else {
+                continue;
+            };
+            let cross = on_a.normal.cross(on_b.normal);
+            let runs = piece.curve.jet::<1>(t, Approach::Above).d[0];
+            if cross.length() > SQUARE * on_a.normal.length() * on_b.normal.length()
+                && let Some(with) = runs_with(cross, runs)
+                && *told.get_or_insert(with) != with
+            {
+                return Ok(None);
+            }
+        }
+        Ok(told)
+    }
+
     /// Of the sections `ps` of the two new faces `fins` of the edge `e`, which had its end `v` at
     /// `old`, those along which the faces cross the way they did ([module](self)): the sign of
     /// `(a x b) . t`, `t` turned the way the old edge ran, read where each passes nearest `old`.
@@ -493,8 +522,14 @@ impl<'a> Work<'a, '_> {
             let places = (self.place_on(&new_a, p)?, self.place_on(&new_b, p)?);
             let now = match (runs_with(runs, ran), places) {
                 (Some(with), (Some(on_a), Some(on_b))) => {
-                    let runs = if with { runs } else { -runs };
-                    let now = self.handed([(&new_a, on_a), (&new_b, on_b)], (p, runs), most)?;
+                    let turned = if with { runs } else { -runs };
+                    let mut now =
+                        self.handed([(&new_a, on_a), (&new_b, on_b)], (p, turned), most)?;
+                    if now.is_none() && piece.contact == Contact::Transversal {
+                        now = self
+                            .along_piece([&new_a, &new_b], piece)?
+                            .map(|now| now == with);
+                    }
                     if now.is_none() && formed && piece.contact == Contact::Transversal {
                         if unsure.is_some_and(|q| q.distance(p) > self.tol) {
                             let cause = GapCause::NearTouch { vertex: v };
@@ -513,6 +548,9 @@ impl<'a> Work<'a, '_> {
         Ok((!kept.is_empty() && kept.len() < ps.len()).then_some(kept))
     }
 }
+
+/// A section is read at the ends of its first `PLACES - 1` parts of this many.
+const PLACES: u32 = 8;
 
 /// Above this cosine a section runs along the old edge, one way or the other.
 const ALONG: f64 = 0.5;
