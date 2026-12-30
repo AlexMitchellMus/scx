@@ -664,7 +664,8 @@ impl MakeError {
                 | Refusal::ShortPiece { piece: p, .. }
                 | Refusal::ArcTurn { piece: p, .. }
                 | Refusal::HelixStations { piece: p, .. }
-                | Refusal::HelixPrecision { piece: p } => *p = piece(*p),
+                | Refusal::HelixPrecision { piece: p }
+                | Refusal::CoilsMeet { piece: p, .. } => *p = piece(*p),
                 Refusal::PiecesMeet { first, second, .. }
                 | Refusal::PiecesUndecided { first, second } => pair(first, second),
                 Refusal::MitreCrossing { corner: k, .. } => *k = corner(*k),
