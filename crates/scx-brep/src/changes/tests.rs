@@ -1317,3 +1317,104 @@ fn leaving_out_is_one_pass() {
         assert_eq!(left, want, "{from} {step}");
     }
 }
+
+/// `then_by` on `grant` units, stopped at its payment `stop` where one is given: the changes, or which of the two
+/// ended it, with the units and the payments made.
+fn paid_then(
+    [first, next]: [&Changes; 2],
+    body: &Brep,
+    grant: usize,
+    stop: Option<usize>,
+) -> (Result<Changes, &'static str>, usize, usize) {
+    let (mut used, mut times) = (0, 0);
+    let got = first.clone().then_by(
+        next.clone(),
+        body,
+        |o| o,
+        |n| {
+            assert!(n <= 1024, "{n} on one payment");
+            if stop == Some(times) {
+                return Err("stopped");
+            }
+            times += 1;
+            used += n;
+            if used > grant { Err("spent") } else { Ok(()) }
+        },
+    );
+    (got, used, times)
+}
+
+/// What composing `both` costs: it gives what [`Changes::then`] does, and one unit short, or stopped at any
+/// payment, it ends there.
+fn price(both: [&Changes; 2], body: &Brep) -> usize {
+    let (got, used, times) = paid_then(both, body, usize::MAX, None);
+    let [first, next] = both.map(Clone::clone);
+    assert_eq!(got.unwrap(), first.then(next, body, |o| o));
+    assert!(paid_then(both, body, used, None).0.is_ok());
+    if used > 0 {
+        assert_eq!(paid_then(both, body, used - 1, None).0, Err("spent"));
+    }
+    // each of the first and the last, and some between
+    let every = (times / 50).max(1);
+    for k in (0..times).filter(|k| k % every == 0 || k + 10 > times) {
+        assert_eq!(paid_then(both, body, usize::MAX, Some(k)).0, Err("stopped"));
+    }
+    used
+}
+
+/// A piece cut from a face of many edges, then an edit of nothing: the two pieces are put in order by all that
+/// bounds them, so the price grows by a use and its edge for each edge more, though no edit names one.
+#[test]
+fn composing_is_paid_for_by_the_unchanged_boundary_it_reads() {
+    let of = |n: usize| {
+        let mut s = strip(n);
+        let d = &mut s.draft;
+        let uses = |d: &Draft| {
+            (s.bottom.iter())
+                .map(|&e| use_of(d, e, Sense::Forward))
+                .collect()
+        };
+        let lp = LoopRecord::new(uses(d));
+        let face = d
+            .add_face(FaceRecord::new(plane(0.0), [s.shell, s.shell], vec![lp]))
+            .unwrap();
+        let (body, _) = done(s.draft);
+        let mut d = body.edit();
+        let piece = d
+            .add_face(FaceRecord::new(plane(1.0), [s.shell, s.shell], Vec::new()))
+            .unwrap();
+        d.derive(piece, Origin::Face(face)).unwrap();
+        let (body, first) = done(d);
+        assert_eq!(first.faces.split.len(), 1);
+        let (after, next) = done(body.edit());
+        price([&first, &next], &after)
+    };
+    let [few, some, many] = [4, 40, 400].map(of);
+    assert_eq!((some - few, many - some), (2 * 36, 2 * 360));
+}
+
+/// One face the first edit makes of `n`, and `n` the next makes of that one: `n * n` origins come out, and each
+/// is paid for.
+#[test]
+fn composing_is_paid_for_by_every_origin_as_often_as_it_is_named() {
+    for n in [8, 64, 256] {
+        let (s, _) = edit_of(1);
+        let id = FaceId::from_raw;
+        let mut first = Changes::default();
+        let from = (0..n).map(|k| Origin::Face(id(k))).collect();
+        first.faces.created.push((id(1000), Origins::new(from)));
+        let mut next = Changes::default();
+        next.faces.created = (0..n)
+            .map(|k| (id(2000 + k), Origins::new(vec![Origin::Face(id(1000))])))
+            .collect();
+        next.faces.removed.push(id(1000));
+        let (body, _) = done(s.draft);
+        let used = price([&first, &next], &body);
+        let both = first.then(next, &body, |o| o);
+        let out: usize = (both.faces.created.iter())
+            .map(|(_, os)| os.as_slice().len())
+            .sum();
+        assert_eq!(out, (n * n) as usize);
+        assert!(used >= out, "{used} for {out}");
+    }
+}

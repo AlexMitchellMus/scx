@@ -2114,16 +2114,13 @@ fn splits_merged(
     Ok(draft.finish(cx.doc).ok())
 }
 
-/// Pays for reading `c` whole, as composing it does ([`Changes::then`]): `pay` is told of each entry and all
-/// it names before that is read.
+/// Pays for a copy of `c`: `pay` is told of each entry and all it names before that is read. Composing it with
+/// another is more, and paid for there ([`Changes::then_by`]).
 ///
 /// # Errors
 ///
 /// The one `pay` gives, which ends the reading.
-pub(crate) fn read_history<E>(
-    c: &Changes,
-    mut pay: impl FnMut(u64) -> Result<(), E>,
-) -> Result<(), E> {
+fn read_history<E>(c: &Changes, mut pay: impl FnMut(u64) -> Result<(), E>) -> Result<(), E> {
     fn kind<I, E>(
         k: &scx_brep::EntityChanges<I>,
         pay: &mut impl FnMut(u64) -> Result<(), E>,
@@ -2144,7 +2141,8 @@ pub(crate) fn read_history<E>(
     kind(&c.vertices, &mut pay)
 }
 
-/// `changes` and then `cuts`, whose result is `out`, as one, each read paid for before it is copied.
+/// `changes` and then `cuts`, whose result is `out`, as one, both left as they are: the copies are paid for
+/// before they are made, and then each read of the composing.
 ///
 /// # Errors
 ///
@@ -2160,7 +2158,7 @@ fn composed(
         read_history(c, |n| m.pay(n, cx))?;
     }
     Ok(match cuts {
-        Some(c) => changes.clone().then(c.clone(), out, |o| o),
+        Some(c) => (changes.clone()).then_by(c.clone(), out, |o| o, |n| m.pay(n as u64, cx))?,
         None => changes.clone(),
     })
 }
@@ -3581,10 +3579,10 @@ fn built(
     if !caps.is_empty() {
         let so_far = composed(&changes, cuts.as_ref(), &out, m, cx)?;
         if let Some((merged, merge_changes)) = caps_merged(&out, &caps, &so_far, near, m, cx)? {
-            for c in cuts.iter().chain([&merge_changes]) {
-                read_history(c, |n| m.pay(n, cx))?;
-            }
-            cuts = Some(then(cuts, merge_changes, &merged));
+            cuts = Some(match cuts {
+                Some(c) => c.then_by(merge_changes, &merged, |o| o, |n| m.pay(n as u64, cx))?,
+                None => merge_changes,
+            });
             out = merged;
         }
     }
@@ -4946,8 +4944,9 @@ mod tests {
         }
     }
 
-    /// Histories are paid for by every entry and all it names before they are copied: a short balance and a stop
-    /// end that at any entry, the last with a long list of origins.
+    /// Histories are paid for by every entry and all it names, as often as it is read: 50 edges the second makes
+    /// of one that the first made of 5000. A short balance ends that anywhere, one unit short too, and a stop at
+    /// any payment, the last too.
     #[test]
     fn composing_the_histories_is_paid_for_before_it() {
         use scx_brep::Origins;
@@ -4957,13 +4956,15 @@ mod tests {
                 .body
         });
         let id = EdgeId::from_raw;
+        let (origins, times) = (5000, 50);
         let mut first = Changes::default();
-        first.edges.created = (100..150)
-            .map(|k| (id(k), Origins::new(vec![Origin::Edge(id(0))])))
+        let many = (0..origins).map(|k| Origin::Edge(id(k))).collect();
+        first.edges.created.push((id(6000), Origins::new(many)));
+        let mut next = Changes::default();
+        next.edges.created = (0..times)
+            .map(|k| (id(7000 + k), Origins::new(vec![Origin::Edge(id(6000))])))
             .collect();
-        let many = (0..5000).map(|k| Origin::Edge(id(k))).collect();
-        first.edges.created.push((id(150), Origins::new(many)));
-        let next = first.clone();
+        next.edges.removed.push(id(6000));
         let run = |limit: u64, stop_at: Option<usize>| {
             let doc = Document::default();
             let settings = Settings::new().with_budget(limit);
@@ -4973,24 +4974,35 @@ mod tests {
             if let Some(k) = stop_at {
                 fail_after(&stop, ("pay", k));
             }
-            let got = composed(&first, Some(&next), &body, &mut m, cx).map(|_| ());
+            let got = composed(&first, Some(&next), &body, &mut m, cx);
             (got, m.used(), none_failed())
         };
         let (got, used, _) = run(u64::MAX, None);
-        got.unwrap();
-        assert_eq!(used, 2 * (50 * 2 + 5001));
-        for limit in [0, 1, 100, 5000, 5100, used - 1] {
+        let got = got.unwrap();
+        let named = (got.edges.created.iter()).map(|(_, os)| os.as_slice().len() as u64);
+        let named: u64 = named.sum();
+        assert_eq!(named, u64::from(origins * times));
+        assert!(used > named, "{used} for {named}");
+        assert_eq!(run(used, None).0.unwrap(), got);
+        for limit in (0..12).map(|k| used * k / 12).chain([used - 1]) {
             let short = run(limit, None).0;
             assert!(matches!(short, Err(InsertError::Exhausted(_))), "{limit}");
         }
-        run(used, None).0.unwrap();
-        // the entries of both, and what is left of each kind
-        for k in 0..2 * (51 + 3) {
+        // how many payments there are, the last of them the first that a stop is not late for
+        let (mut heard, mut late) = (0, 1 << 20);
+        assert!(run(u64::MAX, Some(late)).2);
+        while late - heard > 1 {
+            let k = usize::midpoint(heard, late);
             let (got, _, not_reached) = run(u64::MAX, Some(k));
-            assert!(
-                matches!(got, Err(InsertError::Stopped)) && !not_reached,
-                "{k}"
-            );
+            if not_reached {
+                assert!(got.is_ok(), "{k}");
+                late = k;
+            } else {
+                assert!(matches!(got, Err(InsertError::Stopped)), "{k}");
+                heard = k;
+            }
         }
+        // no payment is for more than a block
+        assert!(late as u64 >= used / 1024, "{late} for {used}");
     }
 }

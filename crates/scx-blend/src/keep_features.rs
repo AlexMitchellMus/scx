@@ -178,6 +178,7 @@
 //! a boss standing through the fill. Here each is its closed form (the tests in
 //! `tests/keep_features.rs`).
 
+use core::convert::Infallible;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqDefect, BodyqError, PointClass};
@@ -325,6 +326,23 @@ impl<'a> Walk<'a> {
             self.pay(1)?;
         }
         self.seen = (self.seen + 1) % READ_PER_UNIT;
+        Ok(())
+    }
+
+    /// `n` entities more, all paid for before the first is read.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn steps(&mut self, n: usize) -> Result<(), InsertError> {
+        let per = READ_PER_UNIT as usize;
+        // those the last unit still pays for
+        let left = (per - self.seen as usize) % per;
+        let units = n.saturating_sub(left).div_ceil(per);
+        if units > 0 {
+            self.pay(units as u64)?;
+        }
+        self.seen = ((self.seen as usize + n) % per) as u32;
         Ok(())
     }
 
@@ -5849,26 +5867,34 @@ fn standing_out(
     Ok(Some((out, support)))
 }
 
-/// Pays for composing `histories`, the first of them read once more for each of `made` faces that are carried
-/// over it, before any of it is done.
+/// `changes`, `made` and `corners` carried over the union `step` of what they are of and `out`, what stood out
+/// of `body`, that made `after`; `live` as in [`Kit::stands_for`]. Every entry and origin is paid for before it
+/// is read, each time that is, `walk`'s stop polled among them.
 ///
 /// # Errors
 ///
 /// A spent budget and a stop.
-fn read_histories(
-    histories: &[&Changes],
-    made: usize,
+fn joined(
+    (changes, made, corners): (Changes, &mut Vec<MadeFace>, &mut [crate::MadeCorner]),
+    (step, after): (Changes, &Brep),
+    (out, body): (&Kit, &Brep),
+    live: impl Fn(Entity) -> Origin,
     walk: &mut Walk<'_>,
-) -> Result<(), InsertError> {
-    let units = |n: u64| n.div_ceil(READ_PER_UNIT.into());
-    for c in histories {
-        crate::past_opening::read_history(c, |n| walk.pay(units(n)))?;
-    }
-    let again = histories.first().map_or(0, |c| c.faces.created.len());
-    for _ in 0..made {
-        walk.pay(units(again as u64))?;
-    }
-    Ok(())
+) -> Result<Changes, InsertError> {
+    let mapped = step.map_operand_origins_by(
+        |op, e, pay| {
+            if op.raw() != 1 {
+                return Ok(Vec::new());
+            }
+            for _ in 0..out.named(e).map_or(1, |os| os.as_slice().len()) {
+                pay(1)?;
+            }
+            Ok(out.stands_for(body, e, &live))
+        },
+        |n| walk.steps(n),
+    )?;
+    carry_made_by(made, corners, &mapped, after, &mut |n| walk.steps(n))?;
+    changes.then_by(mapped, after, |o| o, |n| walk.steps(n))
 }
 
 /// The box of `face`, grown (`whole`) or its surface's own, all that a first read of it goes through paid for
@@ -6687,32 +6713,29 @@ fn kept_in_steps(
                 reached_by(&at, &taking, of, &mut Walk::new(budget, cx.stop))
             })
         };
-        let mut joined = true;
+        let mut missed = true;
         if reached(&out.body, cx)?.is_some() {
             // a boss there may be put back already: what counts is what is missing still
             let missing = op(since, &out.body, &at, BooleanOp::Subtract, cx)
                 .map_err(|e| refuse(support)(KeepError::Boolean(e)))?
                 .body;
-            joined = missing.regions().any(scx_brep::Region::is_solid);
-            if joined && let Some(face) = reached(&missing, cx)? {
+            missed = missing.regions().any(scx_brep::Region::is_solid);
+            if missed && let Some(face) = reached(&missing, cx)? {
                 return Err(refuse(support)(KeepError::StandsInCut { support, face }));
             }
         }
-        if joined {
+        if missed {
             let step = op(since, &at, &out.body, BooleanOp::Union, cx)
                 .map_err(|e| refuse(support)(KeepError::Boolean(e)))?;
-            reading(since, cx, |budget, cx| {
-                let mut walk = Walk::new(budget, cx.stop);
-                read_histories(
-                    &[&step.changes, &out.changes, &changes],
-                    made.len(),
-                    &mut walk,
+            changes = reading(since, cx, |budget, cx| {
+                joined(
+                    (changes, &mut made, &mut shaped),
+                    (step.changes, &step.body),
+                    (&out, body),
+                    |e| live(&at, e),
+                    &mut Walk::new(budget, cx.stop),
                 )
             })?;
-            let mapped =
-                operand_origins(step.changes, |e| out.stands_for(body, e, |e| live(&at, e)));
-            carry_made(&mut made, &mut shaped, &mapped, &step.body);
-            changes = changes.then(mapped, &step.body, |o| o);
             at = step.body;
         }
     }
@@ -6722,7 +6745,9 @@ fn kept_in_steps(
             cx.scratch.note_warning(crate::insert::rolled_past(e));
         }
     }
-    let changes = named_again(changes, &at);
+    let changes = reading(since, cx, |budget, cx| {
+        named_again(changes, &at, &mut Walk::new(budget, cx.stop))
+    })?;
     within_budget(since, cx)?;
     let report = reported(&at, cx.scratch.charged().saturating_sub(since));
     Ok(Blended::new(Done::new(at, changes, report), made, shaped))
@@ -6836,25 +6861,46 @@ struct Kit {
 const TAKEN_OFF: scx_brep::Operand = scx_brep::Operand::from_raw(1);
 
 /// `changes` with what is marked [`TAKEN_OFF`] named as the body's own again: a boss's face, edge or vertex
-/// was removed and what is left of it came back, as pieces of it. `body` is what the changes made.
-fn named_again(changes: Changes, body: &Brep) -> Changes {
-    let marked = |o: &Origin| matches!(o, Origin::Operand(TAKEN_OFF, _));
-    let own = |c: &Changes| {
-        (c.faces.created.iter().map(|(_, os)| os))
-            .chain(c.edges.created.iter().map(|(_, os)| os))
-            .chain(c.vertices.created.iter().map(|(_, os)| os))
-            .any(|os| os.iter().any(marked))
-            || (c.faces.merged.iter().map(|m| &m.taken))
-                .chain(c.edges.merged.iter().map(|m| &m.taken))
-                .chain(c.vertices.merged.iter().map(|m| &m.taken))
-                .any(|os| os.iter().any(marked))
-    };
-    if !own(&changes) {
-        return changes;
+/// was removed and what is left of it came back, as pieces of it. `body` is what the changes made. Every entry
+/// and origin is paid for before it is read.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn named_again(changes: Changes, body: &Brep, walk: &mut Walk<'_>) -> Result<Changes, InsertError> {
+    fn marked<I>(c: &scx_brep::EntityChanges<I>, walk: &mut Walk<'_>) -> Result<bool, InsertError> {
+        let lists = (c.created.iter().map(|(_, os)| os.as_slice()))
+            .chain(c.merged.iter().map(|m| m.taken.as_slice()));
+        for list in lists {
+            walk.step()?;
+            for o in list {
+                walk.step()?;
+                if matches!(o, Origin::Operand(TAKEN_OFF, _)) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
-    let named = operand_origins(changes, |e| vec![Origin::of(e).unwrap_or(Origin::Free)]);
+    let any = marked(&changes.faces, walk)?
+        || marked(&changes.edges, walk)?
+        || marked(&changes.vertices, walk)?;
+    if !any {
+        return Ok(changes);
+    }
+    let named = changes.map_operand_origins_by(
+        |op, e, pay| {
+            pay(1)?;
+            Ok(if op == TAKEN_OFF {
+                vec![Origin::of(e).unwrap_or(Origin::Free)]
+            } else {
+                Vec::new()
+            })
+        },
+        |n| walk.steps(n),
+    )?;
     // the splits follow from the origins
-    named.then(Changes::default(), body, |o| o)
+    named.then_by(Changes::default(), body, |o| o, |n| walk.steps(n))
 }
 
 impl Kit {
@@ -6874,13 +6920,7 @@ impl Kit {
                 o => o,
             }
         };
-        let created = match e {
-            Entity::Face(x) => self.changes.faces.origins(x),
-            Entity::Edge(x) => self.changes.edges.origins(x),
-            Entity::Vertex(x) => self.changes.vertices.origins(x),
-            _ => None,
-        };
-        match created {
+        match self.named(e) {
             Some(os) => os
                 .iter()
                 .map(|o| match o {
@@ -6891,6 +6931,16 @@ impl Kit {
                 })
                 .collect(),
             None => vec![ours(e)],
+        }
+    }
+
+    /// The origins of the tool's entity `e`, where the tool's making made it.
+    fn named(&self, e: Entity) -> Option<&scx_brep::Origins> {
+        match e {
+            Entity::Face(x) => self.changes.faces.origins(x),
+            Entity::Edge(x) => self.changes.edges.origins(x),
+            Entity::Vertex(x) => self.changes.vertices.origins(x),
+            _ => None,
         }
     }
 }
@@ -8003,23 +8053,43 @@ pub(crate) fn carry_made(
     c: &Changes,
     out: &Brep,
 ) {
+    let done = carry_made_by(made, corners, c, out, &mut |_| Ok::<_, Infallible>(()));
+    let Ok(()) = done;
+}
+
+/// [`carry_made`], `pay` told of each entry of `c` and each face before it is read.
+///
+/// # Errors
+///
+/// The one `pay` gives; some of the corners may be carried then.
+fn carry_made_by<E>(
+    made: &mut Vec<MadeFace>,
+    corners: &mut [crate::MadeCorner],
+    c: &Changes,
+    out: &Brep,
+    pay: &mut dyn FnMut(usize) -> Result<(), E>,
+) -> Result<(), E> {
+    let named =
+        (made.iter().map(|m| m.face)).chain(corners.iter().flat_map(|c| c.faces().iter().copied()));
+    let pieces = crate::made_corner::Pieces::of(named, c, pay)?;
     let mut next = Vec::with_capacity(made.len());
     for m in made.iter() {
-        if out.face(m.face).is_some() && !c.faces.removed.contains(&m.face) {
+        pay(1)?;
+        if out.face(m.face).is_some() && !pieces.is_gone(m.face) {
             next.push(m.clone());
         }
-        for (piece, os) in &c.faces.created {
-            if os.contains(Origin::Face(m.face)) {
-                let mut p = m.clone();
-                p.face = *piece;
-                next.push(p);
-            }
+        for &piece in pieces.from(m.face) {
+            pay(1)?;
+            let mut p = m.clone();
+            p.face = piece;
+            next.push(p);
         }
     }
     *made = next;
     for corner in corners {
-        corner.carried(c, out);
+        corner.carried_by(&pieces, out, pay)?;
     }
+    Ok(())
 }
 
 impl scx_brep::Located for KeepError {
@@ -9870,22 +9940,24 @@ mod tests {
         unreachable!()
     }
 
-    /// The histories a peg's union is composed of are paid for by all they name, a long list of origins on the
-    /// last entry too, and the first once more for each face made; and the boxes of what is joined, the last of
-    /// many faces in reach. Short of it, or stopped at any payment, each ends there.
+    /// The histories a peg's union is composed of are paid for by all they name, as often as they name it: a
+    /// face the peg's own history makes of 5000, and 8 faces of the union each made of that one. So are the
+    /// boxes of what is joined, the last of many faces in reach. Short of it, or stopped at any payment, each
+    /// ends there.
     #[test]
     fn what_joining_a_peg_reads_is_paid_for_and_stopped() {
         use scx_brep::{Document, Origins};
         use scx_testkit::bodies::made;
         let id = FaceId::from_raw;
-        let mut long = Changes::default();
-        long.faces.created = (0..40)
-            .map(|k| (id(k), Origins::new(vec![Origin::Face(id(k))])))
+        let (origins, times) = (5000, 8);
+        let mut own = Changes::default();
+        let many = (0..origins).map(|k| Origin::Face(id(k))).collect();
+        own.faces.created.push((id(40), Origins::new(many)));
+        let mut step = Changes::default();
+        let peg = Origin::Operand(scx_brep::Operand::from_raw(1), Entity::Face(id(40)));
+        step.faces.created = (100..100 + times)
+            .map(|k| (id(k), Origins::new(vec![peg])))
             .collect();
-        let many = (0..5000).map(|k| Origin::Face(id(k))).collect();
-        long.faces.created.push((id(40), Origins::new(many)));
-        let other = Changes::default();
-        let composed = |walk: &mut Walk<'_>| read_histories(&[&long, &other, &long], 7, walk);
 
         let doc = Document::default();
         let posts = |x: f64| {
@@ -9902,6 +9974,15 @@ mod tests {
         let last = posts(118.5);
         let near: Vec<FaceId> = last.faces().map(scx_brep::Face::id).collect();
         let reach = |walk: &mut Walk<'_>| reached_by(&last, &near[..1], &row, walk);
+        let out = Kit {
+            body: last.clone(),
+            changes: own,
+        };
+        let composed = |walk: &mut Walk<'_>| {
+            let to = (Changes::default(), &mut Vec::new(), &mut [][..]);
+            let live = |_: Entity| Origin::Free;
+            joined(to, (step.clone(), &last), (&out, &last), live, walk).map(|_| ())
+        };
         let far = posts(500.0);
         let clear = |walk: &mut Walk<'_>| reached_by(&far, &near, &row, walk);
 
@@ -9918,7 +9999,7 @@ mod tests {
             assert!(read(&mut Walk::new(&mut Budget::new(paid), &stop)).is_ok());
             assert!(every_stop(read) > 1);
         };
-        spent(&composed, 2 * 5000 / 16);
+        spent(&composed, u64::from(origins * times) / 16);
         spent(&|w| reach(w).map(|f| assert_eq!(f, Some(near[0]))), 60);
         spent(&|w| clear(w).map(|f| assert_eq!(f, None)), 60 * 6 * 6 / 16);
     }
