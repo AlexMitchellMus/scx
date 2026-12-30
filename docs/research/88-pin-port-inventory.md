@@ -179730,3 +179730,14 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Its work.** Each use of an edge or a face, each edge at a corner and each pole of the pick or a side stored as a spline is paid for before it is read, and the stop asked; both go on to the caller.
 - sampled: none. retries: none. slow-downs: at an end on a square wall, the wall's edges read once more. splits: none.
 - Tests: `run_on_past_a_step.rs`, `end_rule_run_on.rs`, `insert/ends_widening.rs` (a side of 32,769 poles).
+
+## PF12822 as built (12-30): a chamfer or round goes on past a groove beside its edge
+
+- **The fault.** Since PF8065 a cut wider than the face beside its edge ends at the flat side past that face where something rises from the side, so that a peg there stays whole. The floor of a groove rises from the groove's near side just so, and the tread of a step from its riser. Block x and y -20..20, z -16..20, a slot from x = 0 out past x = 20, y -3..3, its floor at z = 14, a groove x 18..20, y 4..6 through all z, the slot's six mouth edges chamfered 5: 55920.666667 for 55892.666667, the stock past the groove left standing, with a clean check. One edge beside a shallow groove or step has it too: block 60 x 40 x 30, a groove x 4..8, 3 deep along the edge at x = 0, chamfered 10: 70240 for 69980.
+- **The rule** (`past_wall.rs`, `takes_standing`, `standing`), asked only where the cut takes some of what rises from the side. A riser stands on the side where both hold: the side goes on under it, farther from one of the edge's faces beside it than its foot does; and from it, over edges past the side's plane, no face is reached that is level with one of the edge's own two. Every other riser is the part's own stock, and the cut takes it as if the groove were not there, as 0.5.0 did.
+- **Both at once**, a peg in the groove with the stock past it in the cut too: no one plane ends the cut rightly, so that is not told. The overflow is refused (`RollWhy::Blocked`), a run-out leaves the blend to answer.
+- **What this leaves as 0.5.0 had it:** a peg whose foot goes down to where its side ends is a step, and is cut. So is one that reaches, past the side, a face level with the edge's own.
+- The reach of a foot and of a side is `range`'s: a line, a circle and an ellipse as computed, another curve by an enclosure, or its box where the search gives none.
+- `perf:` where a cut takes some of what rises from a side: the edges of the faces past the side that are reached from there, and those of the faces on its plane beside them, once for each riser; and a cut that takes some of a peg asks its record once or twice more.
+- sampled: none. retries: none. splits: none. The pin was not asked for this case; SolidCraft on solidcore refuses it as too large.
+- Tests: `scx-blend/tests/groove_beside_a_slot.rs`.
