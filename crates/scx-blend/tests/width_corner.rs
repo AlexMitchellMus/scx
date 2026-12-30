@@ -10,7 +10,7 @@
 //! `int d^2 = a^2 b (5/3 - pi/2)`. A block `l x m` loses `(l + m) int d - int d^2` to two edges
 //! that meet, and `2 (l + m) int d - 4 int d^2` to all four of its top.
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use core::f64::consts::{PI, SQRT_2};
 
@@ -247,5 +247,65 @@ fn unlike_distances_meet_at_a_corner() {
         }
         let got = built(&b, &asks, proofs).unwrap();
         right(&got.done.body, truth, &format!("{proofs:?}"));
+    }
+}
+
+/// A wall lower than the round: the ball of that radius rests on the wall's far edge, and its feet no
+/// longer stand the width apart. So a width is not built from its radius there: it is refused by name.
+#[test]
+fn a_width_at_a_corner_of_walls_too_low_for_it_is_not_another_round() {
+    let b = with_cx(Proofs::Prove, |cx| {
+        cuboid(p(0., 0., 0.), [32., 24., 2.], cx)
+    });
+    let edges = [edge(&b, p(16., 0., 2.)), edge(&b, p(0., 12., 2.))];
+    for proofs in MODES {
+        for (r, fits) in [(1.9, true), (2.4, false)] {
+            let by = |size| {
+                let opts = BlendOptions::default();
+                with_cx(proofs, |cx| blend_with(&b, &[ask(&edges, size)], &opts, cx))
+            };
+            let radius = by(Size::Radius(mm(r))).unwrap();
+            match by(Size::ChordWidth(mm(r * SQRT_2))) {
+                Ok(got) if fits => right(&got.done.body, vol(&radius.done.body), "a width"),
+                Err(InsertError::TooLarge { .. }) if !fits => {}
+                other => panic!("{r}, {proofs:?}: {:?}", other.map(|m| vol(&m.done.body))),
+            }
+        }
+    }
+}
+
+/// A wall on the top, nearer the edge than the foot of the ball and beside a part of it only: it cuts the
+/// round off there, so the width is refused where the ball's foot is past the wall.
+#[test]
+fn a_width_at_a_corner_is_not_cut_off_by_a_wall_beside_a_part_of_it() {
+    let wall = |lo, size| {
+        with_cx(Proofs::Prove, |cx| {
+            let base = cuboid(p(0., 0., 0.), [30., 20., 10.], cx);
+            boolean(&base, &cuboid(lo, size, cx), BooleanOp::Union, cx)
+                .unwrap()
+                .body
+        })
+    };
+    for b in [
+        wall(p(3., 12., 10.), [27., 8., 5.]),
+        wall(p(3., 8., 10.), [5., 6., 5.]),
+    ] {
+        let edges = [edge(&b, p(15., 0., 10.)), edge(&b, p(0., 10., 10.))];
+        for proofs in MODES {
+            for (r, fits) in [(2.9, true), (3.1, false), (4.0, false)] {
+                let by = |size| {
+                    let opts = BlendOptions::default();
+                    with_cx(proofs, |cx| blend_with(&b, &[ask(&edges, size)], &opts, cx))
+                };
+                match by(Size::ChordWidth(mm(r * SQRT_2))) {
+                    Ok(got) if fits => {
+                        let radius = by(Size::Radius(mm(r))).unwrap();
+                        right(&got.done.body, vol(&radius.done.body), "a width");
+                    }
+                    Err(InsertError::TooLarge { .. }) if !fits => {}
+                    other => panic!("{r}, {proofs:?}: {:?}", other.map(|m| vol(&m.done.body))),
+                }
+            }
+        }
     }
 }

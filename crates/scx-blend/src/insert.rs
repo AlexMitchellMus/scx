@@ -3496,8 +3496,33 @@ fn with_balls(
         return after_spending(spent, cx, |cx| blend_said(body, asks, opts, cx));
     };
     after_spending(spent, cx, |cx| blend_said(body, &read.asks, opts, cx))
-        .map(|made| read.made(made, cx))
         .map_err(|e| read.refused(e))
+        .and_then(|made| widths_held(body, &read, made, cx))
+}
+
+/// `made` of `read`, in the terms asked, where each round by a width at a corner has that width
+/// ([`crate::width_held`]).
+///
+/// # Errors
+///
+/// [`InsertError::TooLarge`], naming no size, where one has not; a spent budget or a stop.
+fn widths_held(
+    body: &Brep,
+    read: &crate::by_radius::Read,
+    made: Blended,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    let widths: BTreeSet<EdgeId> = read.widths().collect();
+    if !widths.is_empty() {
+        let mut budget = cx.budget();
+        let lost =
+            crate::width_held::lost(body, (&read.asks, &widths), &made, &mut budget, cx.stop);
+        cx.scratch.note_charged(budget.used());
+        if let Some(edge) = lost? {
+            return Err(InsertError::too_large(edge, 0.0));
+        }
+    }
+    Ok(read.made(made, cx))
 }
 
 /// `asks` with each circle touched read as its ball ([`crate::touching`]), and the work of it, for
@@ -3623,8 +3648,8 @@ fn step_with_balls(
         return after_spending(spent, cx, |cx| step_checked(body, asks, opts, cx));
     };
     after_spending(spent, cx, |cx| step_checked(body, &read.asks, opts, cx))
-        .map(|made| read.made(made, cx))
         .map_err(|e| read.refused(e))
+        .and_then(|made| widths_held(body, &read, made, cx))
 }
 
 /// [`step_within`], its feet past a seam's end read.

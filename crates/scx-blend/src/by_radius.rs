@@ -21,7 +21,8 @@
 //! are then rounds of unlike radii, and their corner is the one those have. Where the angle changes
 //! along the edge no one radius is the round asked, and it stays a width. So does one that meets no
 //! corner, which needs no radius: where a wall leaves it no room the width typed is what it keeps, and
-//! not the ball (row `PF7858`).
+//! not the ball (row `PF7858`). At a corner no width is kept so: a round that has not the width asked
+//! on the faces it was asked between is refused ([`crate::width_held`]).
 //!
 //! **How one angle is told.** From the two surfaces, never from samples ([`moves`]): two planes; or
 //! a plane, a cylinder and a cone about nearly one axis. The angle read at one place of the edge is
@@ -241,7 +242,7 @@ const AXES: [ParamAxis; 2] = [ParamAxis::U, ParamAxis::V];
 const AT_ONCE: usize = 512;
 
 /// `asks` with each chamfer by a radius that is one of equal distances read as that, and each round
-/// by its width that is one of one radius as that; `None` where none is.
+/// by its width that is one of one radius as that; `None` where none is and no width is at a corner.
 ///
 /// perf: PF11637, PF12367: for a chamfer by a radius, or a round by its width at a corner, only (a
 /// width elsewhere: the ends of the edges asked and their directions there), two normals an edge, the edges of its two faces
@@ -434,7 +435,7 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        if sizes.is_empty() {
+        if sizes.is_empty() && corners.is_empty() {
             return Ok(None);
         }
         let near = ONE_DISTANCE * reader.zone;
@@ -1350,6 +1351,12 @@ impl Read {
             sampled: BTreeSet::new(),
             mark: None,
         }
+    }
+
+    /// The edges at a corner asked by a width, built as a radius or as asked.
+    pub(crate) fn widths(&self) -> impl Iterator<Item = EdgeId> + '_ {
+        let width = |(&e, k): (&EdgeId, &Kind)| (*k == Kind::Width).then_some(e);
+        self.kinds.iter().filter_map(width)
     }
 
     /// `made` with each face's ask the index in the asks given, and the debt of the edges read as a
