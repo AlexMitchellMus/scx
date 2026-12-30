@@ -168,6 +168,18 @@
 //! allowance goes by the largest coordinate whatever its direction, so where that one is square to
 //! the gap it covers gaps the stored numbers do hold.
 //!
+//! **The touch in a corner.** A cut whose operands lie on unlike sides of the two walls is a common part or a join
+//! of what lies beside them, and asks as one. Any other cut does not get that reading, as read as touching a gap would
+//! be told as a pinch. That takes two branches of the section that run from the touch into both walls. Where the touch
+//! is a corner of the walls one runs there or none, so there such a cut gets the touch too ([`touch_in_a_corner`]).
+//! The branches are counted over the whole of either wall, as its body has it: a wall divided through the touch has
+//! one branch in each pair of its parts, and the cut is pinched there all the same. The walls as stored cross beside
+//! the touch, on `z^2 / r - x^2 / R = 2 g` for axes along `z` and `x`, and not on its two lines. An edge at the
+//! corner is cut with the stored wall, so faces that end at both may lie over each other between the two: at no `x`
+//! by more than `sqrt(2 r |g|)` along `z`, whichever the sign of `g`, so no point of it is farther than half of that
+//! from its rim. Axes that lean divide it by their sine. The corner is read as a touch only where that half is
+//! within the tolerance ([`corner_tee`]).
+//!
 //! **Clipped and oriented.** Each lobe is cut where it crosses a side of either extent (the
 //! roots of a quartic in Bernstein form per piece, [`bernstein_roots`]), and the spans whose
 //! middles lie in both extents are kept. A lobe runs along `n_a x n_b`: that product
@@ -189,7 +201,7 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Closed, Cylinder};
 
 use super::Contact::{Tangent, Transversal};
-use super::clip::{Axes, Clip};
+use super::clip::{Axes, Clip, Part};
 use super::coaxial::{Form, Revolution};
 use super::{Intersection, IntersectionCurve, NearNode};
 
@@ -1096,6 +1108,119 @@ pub(super) fn is_tee([ra, rb]: [&Revolution; 2], tol: f64, rounded: bool) -> boo
         ([axis(rb), axis(ra)], [r2, r1])
     };
     tee_of(axes, r, tol, rounded).is_some()
+}
+
+/// A cylinder's axis and radius.
+fn rod(x: &Revolution) -> Option<((Point3, Vec3), f64)> {
+    match x.form {
+        Form::Cylinder { r } => Some(((x.axes.o, x.axes.z), r)),
+        _ => None,
+    }
+}
+
+/// Two cylinders in [`tee_of`]'s order, asked about as touching.
+struct Tee {
+    /// The axes, the larger cylinder's first.
+    axes: [(Point3, Vec3); 2],
+    /// The radii, in that order.
+    r: [f64; 2],
+    /// [`tee_of`]'s side.
+    triple: Expansion,
+    /// How the pair stands to the class.
+    stands: Stands,
+}
+
+/// The two cylinders as a [`Tee`], `None` where they are none even asked about as touching.
+fn as_tee([ra, rb]: [&Revolution; 2], tol: f64) -> Option<Tee> {
+    let ((a, r1), (b, r2)) = (rod(ra)?, rod(rb)?);
+    let (axes, r) = if r1 > r2 {
+        ([a, b], [r1, r2])
+    } else {
+        ([b, a], [r2, r1])
+    };
+    let (triple, stands) = tee_of(axes, r, tol, true)?;
+    Some(Tee {
+        axes,
+        r,
+        triple,
+        stands,
+    })
+}
+
+/// The two cylinders where they touch from inside as they were placed ([`stored_tee`]) and not as stored, near enough
+/// for a corner of them to be read as touching (module docs, "The touch in a corner").
+fn corner_tee(on: [&Revolution; 2], tol: f64) -> Option<Tee> {
+    as_tee(on, tol).filter(|t| {
+        let [(_, za), (_, zb)] = t.axes;
+        let sine = za.cross(zb).length() / (za.length() * zb.length());
+        matches!(t.stands, Stands::Touching(gap) if (2.0 * t.r[1] * gap).sqrt() <= 2.0 * tol * sine)
+    })
+}
+
+/// Whether the two cylinders are such a pair ([`corner_tee`]) by their axes.
+pub(super) fn touches_as_placed(on: [&Revolution; 2], tol: f64) -> bool {
+    corner_tee(on, tol).is_some()
+}
+
+/// Whether `other` is a part of the cylinder `of`: one radius and one axis within `tol` over what either holds.
+fn one_wall(of: &Revolution, other: &Revolution, tol: f64) -> bool {
+    let (Some(((o, z), r)), Some(((p, w), q))) = (rod(of), rod(other)) else {
+        return false;
+    };
+    let off = |h: f64| {
+        let d = p + w * h - o;
+        (d - z * d.dot(z)).length()
+    };
+    let reach = [of, other].map(|x| x.heights.map(f64::abs));
+    let far = reach.iter().flatten().fold(0.0_f64, |m, &h| m.max(h)) + (p - o).length();
+    (r - q).abs() <= tol && off(far) <= tol && off(-far) <= tol
+}
+
+/// The touch of the first cylinder of either list where the two touch from inside as they were placed
+/// ([`touches_as_placed`]) and that is a corner of the walls: over all the parts of either wall that its list holds,
+/// no more than one branch of the section runs from the touch into both (module docs, "The touch in a corner").
+/// `clip` makes a pair's clip, asking for it as touching. `pay` is asked before each section that is solved.
+pub(super) fn touch_in_a_corner<'a, E>(
+    walls: [&[(Revolution, Part<'a>)]; 2],
+    clip: impl Fn(Part<'a>, Part<'a>) -> Clip<'a>,
+    tol: f64,
+    mut pay: impl FnMut() -> Result<(), E>,
+) -> Result<Option<Point3>, E> {
+    let [Some((first_a, _)), Some((first_b, _))] = walls.map(<[_]>::first) else {
+        return Ok(None);
+    };
+    let Some(tee) = corner_tee([first_a, first_b], tol) else {
+        return Ok(None);
+    };
+    let node = point(crossing_form(tee.axes, tee.r[0], tee.r[1], &tee.triple).1);
+    let (mut held, mut branches) = (false, 0);
+    let [parts_a, parts_b] = walls;
+    for (ra, pa) in parts_a.iter().filter(|w| one_wall(first_a, &w.0, tol)) {
+        for (rb, pb) in parts_b.iter().filter(|w| one_wall(first_b, &w.0, tol)) {
+            // A part stored a little off its wall may be no such touch: then nothing is told of the walls.
+            let Some(tee) = as_tee([ra, rb], tol) else {
+                return Ok(None);
+            };
+            pay()?;
+            let (trig, p) = crossing_form(tee.axes, tee.r[0], tee.r[1], &tee.triple);
+            let (curves, points) = match tee.stands.answer(&trig, p, &clip(*pa, *pb), tol) {
+                Closed::Solved(Intersection::Pieces { curves, points }) => (curves, points),
+                Closed::Solved(Intersection::Empty) => continue,
+                _ => return Ok(None),
+            };
+            // Counted against its own node, and against the walls' where the two are not one to the bit.
+            let own = point(p);
+            branches += (curves.iter())
+                .flat_map(|c| [c.span.min(), c.span.max()].map(|t| c.curve.point(t)))
+                .filter(|q| q.distance(own) <= tol || q.distance(node) <= tol)
+                .count();
+            held |= !points.is_empty();
+            if branches > 1 {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(held.then_some(node))
 }
 
 /// The lobes' form and the node of the tee of radii `big` and `r` on `axes`, `triple` the sign of

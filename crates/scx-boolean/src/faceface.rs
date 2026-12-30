@@ -9697,15 +9697,32 @@ fn pairs<'o>(
         // a common part take the touch's curves. A cut asks for the walls as stored, which gives
         // the touch only within the radius' own rounding: both its faces lie on one side of the
         // touch, so past that a gap the stored numbers do hold would be told as a pinch, and no
-        // reading of the numbers tells it from a touch (PF10301, PF10309).
-        let places = if found.pinch.is_some_and(|p| !p.parts()) {
+        // reading of the numbers tells it from a touch (PF10301, PF10309). A cut whose operands lie on
+        // unlike sides of two rods' walls is a join or a common part there, and is read as one. So is any
+        // cut in a corner of both walls, where none is pinched, within the opening its faces allow (PF12295).
+        let joined = match found.pinch {
+            Some(p) if p.cuts() => crate::read_touch::joined_by_a_cut(ops, [face_a, face_b])?,
+            Some(p) => !p.parts(),
+            None => false,
+        };
+        let places = if joined {
             let reach = Accuracy::new(Length::from_mm(ops.coincidence(pa_acc, pb_acc)))
                 .ok_or_else(unbounded)?;
             let res = ops.a.resolution();
             let own = |budget: &mut Budget| ix.paid_capture(ops, budget, stop);
             let held = (reach, res);
             crate::read_touch::places([face_a, face_b], [&ua, &ub], held, own, budget, stop)?
+        } else if found.pinch.is_some_and(crate::mouth::Pinch::cuts) {
+            crate::read_touch::cut_places(
+                ops,
+                [face_a, face_b],
+                [&ua, &ub],
+                [pa_acc, pb_acc],
+                budget,
+                stop,
+            )?
         } else {
+            // A symmetric difference, an arrangement kept for any selection, an imprint.
             analytic::Places::AsStored
         };
         // perf: the pair's class once more, only for a cone and a cylinder.

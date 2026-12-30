@@ -180259,3 +180259,30 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## PF12295 as built (12-31): a round that ends on a rounded corner, trimmed far out, turned or large
+
+- **The fault.** A round of 5 along the front edge of a plate ends where the front goes on into an upright corner rounded by 8. Its
+  tool's wall and the corner's touch at that one place, the smaller inside the larger. At 1e5 out, turned, or at a thousand times the size the
+  stored numbers stand a rounding off the touch, and the crease trim's cut was refused (`SsiPair`, two cylinders). The cut alone does
+  the same: a slab with a rounded end, less what lies outside a round along its top edge.
+- **The pin** takes branches as meeting where its field is zero to rounding (`patches::trace2d`, `meets`), whatever the operation is,
+  and builds the cut.
+- **Here** a join and a common part read such a pair as touching (`stored_tee`, PF9843), and a cut did not: read so, a gap that the
+  numbers do hold would be told as a pinch. A cut now asks for the touch in two cases, once and before the pair is solved. There is no second
+  attempt, and no seam is moved.
+- **Material on unlike sides.** A round's tool has its material outside the round, and the corner's post has it within its wall. What is left is the
+  common part of post and rod, which no touch pinches, whatever faces the walls are divided into (`read_touch::joined_by_a_cut`).
+- **A corner of both walls.** The rounded wall is then trimmed along the corner's own cylinder, and both have their material within. Such a cut is
+  pinched where two branches of the section run from the touch into both walls. In a corner one runs there or none
+  (`analytic::touch_in_a_corner`), counted over every face of either body on the same cylinder: two bars divided through their touch have
+  one branch in each pair of faces and four in all. A net (NURBS or procedural) that reaches the touch and bends there as the wall
+  does may be a part of it, and the walls stay as stored.
+- **How far off a corner may be.** Faces that end at the corner may lie over each other between the touch's lines and where the stored walls cross,
+  in a strip no wider than `sqrt(2 r g) / sin`, `r` the smaller radius: by up to half of that. Past the tolerance the corner is not read as a touch. A post of 9 less a rod of 4 that ends at the touch came with crossing faces from 8 last places
+  of 1e5 on, and with none at 2.
+- Any other cut, a symmetric difference, an imprint and an arrangement kept for any selection keep the walls as stored.
+- **Left open.** Radii so near the corner's that the opening beside the touch, `sqrt(2 (R + r) g)`, is no longer a sixteenth of
+  `R - r`: 7.9999 in a corner of 8 at 1e5, 7999.999 in one of 8000 when turned (7999.9 there builds). Tried with the gap alone held against `R - r`: joins and common
+  parts of bars 1e-6 apart, clean by the ellipses, then came with edges too tightly bent. Refused as before. The trim's plane against a round held as a
+  procedural surface, at some seams under Prove, and a net's edge left undecided on a face at other scales, are other faults.

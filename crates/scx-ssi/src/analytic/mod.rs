@@ -1409,6 +1409,59 @@ pub fn asks_capture(
     crossing::Pair::of(ra, rb, tol).is_some_and(|p| p.node(tol).is_none() && p.a_rounding_apart())
 }
 
+/// Whether two cylinders, one touching the other from inside, touch only as they were placed
+/// ([`Places::Rounded`]): told by their axes and radii alone, wherever the extents lie. False for any other pair, and
+/// for one whose touch the stored numbers have.
+#[must_use]
+pub fn touches_as_placed(
+    (a, ae): (&Surface, &Extent2d),
+    (b, be): (&Surface, &Extent2d),
+    [acc_a, acc_b]: [Accuracy; 2],
+    res: Resolution,
+) -> bool {
+    if !matches!((a, b), (Surface::Cylinder(_), Surface::Cylinder(_))) {
+        return false;
+    }
+    let on = [
+        coaxial::Revolution::of(a, ae),
+        coaxial::Revolution::of(b, be),
+    ];
+    let [Some(ra), Some(rb)] = &on else {
+        return false;
+    };
+    nodal::touches_as_placed([ra, rb], coincident(res, acc_a, acc_b).mm())
+}
+
+/// The touch of two cylinders that touch only as they were placed ([`touches_as_placed`]), where it is a corner of
+/// their walls: over the whole of either wall no more than one branch of their section runs from the touch into both.
+/// A cut may then ask for them as touching too, as it takes two branches to be pinched there. The first of either
+/// list is the wall asked about. The rest are its body's other faces, of which those that go on along the same
+/// cylinder are parts of the wall: a wall divided through the touch has one branch in each pair of its parts.
+/// The answer is one for all the pairs of the parts.
+///
+/// # Errors
+///
+/// What `pay` answers: it is asked before each pair of parts whose section is solved.
+pub fn touch_in_a_corner<E>(
+    walls: [&[(&Surface, Extent2d)]; 2],
+    [acc_a, acc_b]: [Accuracy; 2],
+    res: Resolution,
+    pay: impl FnMut() -> Result<(), E>,
+) -> Result<Option<Point3>, E> {
+    let tol = coincident(res, acc_a, acc_b).mm();
+    let [parts_a, parts_b] = walls.map(|wall| {
+        (wall.iter())
+            .filter(|(s, _)| matches!(s, Surface::Cylinder(_)))
+            .filter_map(|(s, e)| Some((coaxial::Revolution::of(s, e)?, clip::Part::of(s, e)?)))
+            .collect::<Vec<_>>()
+    });
+    let places = Places::Rounded {
+        capture: res.capture(),
+    };
+    let clip = |a, b| clip::Clip::new(a, b, tol).placed(places, res.zone().mm());
+    nodal::touch_in_a_corner([&parts_a, &parts_b], clip, tol, pay)
+}
+
 /// How the closed form reads two cylinders on axes that cross, or pass each other within the tolerance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Necks {
