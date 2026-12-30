@@ -8586,6 +8586,7 @@ fn blend_ends_read(
         }
     }
     let mark = cx.scratch.owed_mark();
+    let before = cx.scratch.charged();
     match blend_seams(body, asks, opts, earlier, cx) {
         Err(e) if e.halts() => Err(e),
         // beside an opening the blend is higher than, only the route that fills one with flat walls
@@ -8763,10 +8764,13 @@ fn blend_ends_read(
             }
             Ok(full_round_in_turns(body, asks, opts, earlier, cx)?.ok_or(refused)?)
         }
-        // likewise the ordinary blend's own body: it built, and no report carries it now
+        // likewise the ordinary blend's own body: it built, and no report carries now what is not
+        // charged already
         Ok(made) if let Some(high) = high.first() => {
             drop(cx.scratch.take_owed(mark));
-            cx.scratch.note_unreported(made.done.report.work);
+            let noted = cx.scratch.charged().saturating_sub(before);
+            let rest = made.done.report.work.saturating_sub(noted);
+            cx.scratch.note_unreported(rest);
             Err(high.refused())
         }
         done => done,

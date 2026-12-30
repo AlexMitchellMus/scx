@@ -21,7 +21,9 @@
 //!    walls rise to over the floor (the lids, the part's top the opening was cut down from),
 //!    and joins again the part's curves the fill parted at the column's sides;
 //! 3. rounds the picked edges and their run-on inside the column on that body;
-//! 4. cuts the opening again: the column less the part as it was;
+//! 4. cuts the opening again: the column less the part as it was, short of any other blend the
+//!    column reaches, one across a channel or on the far side of a round foot
+//!    ([`short_of_others`]);
 //! 5. heals the curve cusps the cut leaves where an opening's rim touches the chain
 //!    ([`cusps_healed`], the pin's `heal_curve_cusps`, T-7369), a failed heal keeping the
 //!    body as it was (pin #34868, row PF5686).
@@ -49,6 +51,7 @@ use scx_make::{Span, Turn};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -65,6 +68,7 @@ use crate::carry_on::{own, stopped, stops};
 use crate::chain::seam_continuation;
 use crate::fill_past_rim::{Ruling, SQUARE, faces_profile, frame_square_to, seen, walls_direction};
 use crate::insert::{Blended, InsertError, MadeFace};
+use crate::made_corner::MadeCorner;
 use crate::plan::{Character, character};
 use crate::round_into_wall::{Pick, carried};
 use crate::{Bend, BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size};
@@ -3070,6 +3074,244 @@ fn columns(
     Ok(Columns::Made(out))
 }
 
+/// A new face of a blend, for [`alone`].
+struct NewFace {
+    /// The edge it runs on; `None` for a corner's.
+    edge: Option<EdgeId>,
+    /// Whether its blend may add material.
+    adds: bool,
+    /// The box of its blend there: of it and what it runs on, the edge or the corner's vertex, as the
+    /// material lies between the two and a face at a slant has it outside its own box. `None`, near
+    /// everything, where a wall is not [`straight_across`]: the material reaches past both there.
+    bounds: Option<Extent3d>,
+}
+
+/// Whether both faces at the edge `e` are straight in a section square to it: flat ones, and a cylinder
+/// or a cone along a circle about its own axis. In a ball, a ring or a bore along the edge the wall bows
+/// out between the edge and the blend's far line, past the box of the two.
+fn straight_across(body: &Brep, e: EdgeId) -> bool {
+    let circle = body.edge(e).is_some_and(|e| {
+        matches!(
+            e.shape(),
+            scx_brep::EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            }
+        )
+    });
+    faces_of(body, e).into_iter().all(|f| {
+        body.face(f).is_some_and(|f| match f.surface() {
+            Surface::Plane(_) => true,
+            Surface::Cylinder(_) | Surface::Cone(_) => circle,
+            _ => false,
+        })
+    })
+}
+
+/// The faces of the blends `made` on `filled`, and of their `corners`. A convex edge's blend only takes
+/// material away, and so does a corner where every edge is convex; an edge that is not read may add
+/// some.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn new_faces(
+    filled: &Brep,
+    out: &Brep,
+    (made, corners): (&[MadeFace], &[MadeCorner]),
+    size: f64,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<NewFace>, InsertError> {
+    let mut read: BTreeMap<EdgeId, bool> = BTreeMap::new();
+    let mut convex = |e: EdgeId| -> Result<bool, InsertError> {
+        if let Some(&c) = read.get(&e) {
+            return Ok(c);
+        }
+        let before = m.budget.used();
+        let c = crate::plan::convex(filled, e, size, &mut m.budget, cx.stop);
+        cx.scratch
+            .note_charged(m.budget.used().saturating_sub(before));
+        let c = match c {
+            Err(cause) if stops(cause.kind()) => return Err(InsertError::Plan(cause)),
+            c => c.unwrap_or(false),
+        };
+        read.insert(e, c);
+        Ok(c)
+    };
+    let mut faces = Vec::new();
+    let mut push = |edge, adds, f, on: Option<Extent3d>| {
+        let face = out.face(f).and_then(scx_brep::Face::bounding_box);
+        let bounds = face.zip(on).and_then(|(f, on)| {
+            let mut both = Hull3d::EMPTY;
+            both.add_extent(f);
+            both.add_extent(on);
+            both.finish()
+        });
+        faces.push(NewFace { edge, adds, bounds });
+    };
+    for f in made {
+        let on = filled
+            .edge(f.edge)
+            .filter(|e| straight_across(filled, e.id()))
+            .and_then(scx_brep::Edge::bounding_box);
+        push(Some(f.edge), !convex(f.edge)?, f.face, on);
+    }
+    for c in corners {
+        let (mut adds, mut on) = (true, None);
+        if let Some(v) = filled.vertex(c.vertex()) {
+            (adds, on) = (false, v.bounding_box());
+            for e in v.edges() {
+                adds |= !convex(e.id())?;
+                on = on.filter(|_| straight_across(filled, e.id()));
+            }
+        }
+        for &f in &c.faces {
+            push(None, adds, f, on);
+        }
+    }
+    Ok(faces)
+}
+
+/// Whether no blend but the one over an opening adds material near its cut `tool`, by the boxes of the
+/// new `faces`: none near it adds any, or all of them run on one straight edge of `body`. That edge is
+/// the opening's own, as its own blend is always near.
+fn alone(body: &Brep, faces: &[NewFace], tool: &Brep) -> bool {
+    let Some(reach) = tool.bounding_box() else {
+        return false;
+    };
+    let near = |f: &&NewFace| !f.bounds.is_some_and(|b| b.are_disjoint(&reach, 0.0));
+    if !faces.iter().filter(near).any(|f| f.adds) {
+        return true;
+    }
+    let mut edges = faces.iter().filter(near).map(|f| f.edge);
+    let Some(Some(on)) = edges.next() else {
+        return false;
+    };
+    let straight = body.edge(on).is_some_and(|e| {
+        matches!(
+            e.shape(),
+            scx_brep::EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        )
+    });
+    straight && edges.all(|e| e == Some(on))
+}
+
+/// The cuts of the opening `plans[i]`, whose column less the part is `tool`, short of the blends of `out`
+/// that are not over it. A column goes on well past its opening, so it may reach the blend across a
+/// channel, or on the far side of a round foot. What `tool` would take there hangs together with none
+/// of the opening's fills, `all_fills[i]`, and is left out of it. Where the column reaches another
+/// opening of the call, the piece there is that one's to cut, and only what of this one's fills lies in
+/// it is cut for this one. Two plans are of one opening where they share a wall.
+///
+/// No cut at all where nothing of the filling is left, a convex edge's blend having taken it. `None`
+/// where a step gives nothing, or it is not told whose a piece is: the refusal stands.
+///
+/// perf: PF8894: one Boolean per opening, asked only where another blend may add material near the cut
+/// ([`alone`]); where the cut would take one, one more per fill and piece, and one to leave each such
+/// piece out.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn short_of_others(
+    out: &Brep,
+    mut tool: Brep,
+    all_fills: &[Vec<Brep>],
+    (plans, i): (&[PastOpening], usize),
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Step<Vec<Brep>> {
+    let (Some(plan), Some(fills)) = (plans.get(i), all_fills.get(i)) else {
+        return Ok(None);
+    };
+    let Some(taken) = m.op(out, &tool, BooleanOp::Intersect, cx)? else {
+        return Ok(None);
+    };
+    let taken = taken.body;
+    let pieces: Vec<RegionId> = taken.lumps().collect();
+    if pieces.len() == 1 && inside(&taken, plan.beyond, m, cx)? == Some(true) {
+        return Ok(Some(vec![tool]));
+    }
+    let (mut cuts, mut others, mut any) = (Vec::new(), Vec::new(), false);
+    for r in pieces {
+        let Ok((piece, _)) = taken.part(&[r], cx.doc) else {
+            return Ok(None);
+        };
+        let held = inside(&piece, plan.beyond, m, cx)?;
+        if held == Some(true) {
+            any = true;
+            continue;
+        }
+        let mut filled = Vec::new();
+        for fill in fills {
+            let Some(met) = m.op(&piece, fill, BooleanOp::Intersect, cx)? else {
+                return Ok(None);
+            };
+            if met.body.lumps().next().is_some() {
+                filled.push(met.body);
+            }
+        }
+        let mut own = !filled.is_empty();
+        if own {
+            for (j, (p, theirs)) in plans.iter().zip(all_fills).enumerate() {
+                if j == i || !own {
+                    continue;
+                }
+                // not told whose it is: the refusal stands, also where a shared wall leaves out what follows
+                let Some(theirs_too) = inside(&piece, p.beyond, m, cx)? else {
+                    return Ok(None);
+                };
+                own = !theirs_too;
+                if p.walls.iter().any(|w| plan.walls.contains(w)) {
+                    continue;
+                }
+                for fill in theirs {
+                    if !own {
+                        break;
+                    }
+                    let Some(met) = m.op(&piece, fill, BooleanOp::Intersect, cx)? else {
+                        return Ok(None);
+                    };
+                    own = met.body.lumps().next().is_none();
+                }
+            }
+        }
+        if own {
+            any = true;
+        } else if held.is_none() {
+            return Ok(None);
+        } else {
+            cuts.append(&mut filled);
+            others.push(piece);
+        }
+    }
+    if !any {
+        return Ok(Some(cuts));
+    }
+    for piece in &others {
+        let Some(less) = m.op(&tool, piece, BooleanOp::Subtract, cx)? else {
+            return Ok(None);
+        };
+        tool = less.body;
+    }
+    cuts.push(tool);
+    Ok(Some(cuts))
+}
+
+/// Whether `p` lies inside `body`; `None` where that is not told.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn inside(body: &Brep, p: Point3, m: &mut Meter, cx: &mut Cx<'_>) -> Step<bool> {
+    let at = m.class(body, p, cx)?;
+    Ok(at.map(|c| matches!(c, PointClass::In(r) if r != RegionId::OUTSIDE)))
+}
+
 /// What [`built`] builds from.
 struct Made<'a> {
     /// The picked edges.
@@ -3374,6 +3616,7 @@ fn built(
     let mut changes: Option<Changes> = None;
     let mut columns = Vec::with_capacity(cols.len());
     let mut tools = Vec::with_capacity(cols.len());
+    let mut all_fills = Vec::with_capacity(cols.len());
     for c in cols {
         for fill in &c.fills {
             let Some(joined) = m.op(&filled, fill, BooleanOp::Union, cx)? else {
@@ -3384,6 +3627,7 @@ fn built(
         }
         columns.push(c.col);
         tools.push(c.tool);
+        all_fills.push(c.fills);
     }
     // the fill's splits of the part's faces within the columns taken out (the round past an
     // opening cut through the part, row PF6211): the faces either side of each such edge lie
@@ -3692,7 +3936,17 @@ fn built(
         }
         Err(_) => return Ok(None),
     };
-    let Blended { done, made, .. } = rounded;
+    let Blended {
+        done,
+        made,
+        corners,
+        ..
+    } = rounded;
+    let size = asked
+        .iter()
+        .map(|a| a.size.scale().mm())
+        .fold(0.0, f64::max);
+    let faces = new_faces(&filled, &done.body, (&made, &corners), size, m, cx)?;
     // what the blend of the whole edge did at a face's far edge is said of every piece asked
     let said = if parted {
         said_of_picks(body, &done.report.warnings, &found_by, &before)
@@ -3739,7 +3993,20 @@ fn built(
         cuts = Some(then(cuts, join_changes, &joined));
         out = joined;
     }
-    for tool in &tools {
+    // every cut is judged before the first is made: what one leaves of an opening shared by two plans
+    // no longer hangs together with the filling
+    let mut own_tools = Vec::with_capacity(tools.len());
+    for (i, tool) in tools.into_iter().enumerate() {
+        if alone(&filled, &faces, &tool) {
+            own_tools.push(tool);
+            continue;
+        }
+        let Some(own) = short_of_others(&out, tool, &all_fills, (plans, i), m, cx)? else {
+            return Ok(None);
+        };
+        own_tools.extend(own);
+    }
+    for tool in &own_tools {
         let Some(cut) = m.op(&out, tool, BooleanOp::Subtract, cx)? else {
             return Ok(None);
         };
@@ -4657,6 +4924,135 @@ pub(crate) mod tests {
                 over.failed::<()>(ErrorKind::Exhausted, defect, cx),
                 Err(InsertError::Exhausted(_))
             ));
+        });
+    }
+
+    /// Two openings that share a wall: what the first one's column would take before the second is the
+    /// second's to cut. Where it is not told whose a piece is, nothing is cut: with any one of the
+    /// questions left without an answer, the second one's piece is in no cut.
+    #[test]
+    fn a_piece_not_told_to_be_another_openings_is_in_no_cut() {
+        let block = |at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+            let (z, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+            let f = Frame::new(Point3::new(at[0], at[1], at[2]), z, x).unwrap();
+            scx_make::block(&f, size.map(Length::from_mm), cx)
+                .unwrap()
+                .body
+        };
+        in_cx(|cx| {
+            let first = block([0.0; 3], [2.0; 3], cx);
+            let second = block([6.0, 0.0, 0.0], [2.0; 3], cx);
+            let out = boolean(&first, &second, BooleanOp::Union, cx).unwrap().body;
+            // flush with their tops, so what is left of it without a piece is open there
+            let tool = block([-1.0; 3], [10.0, 4.0, 3.0], cx);
+            // the first one's filling reaches a little into the second one's piece
+            let reaches = block([6.0, 0.0, 0.0], [1.0, 2.0, 2.0], cx);
+            let fills = [vec![first.clone(), reaches], vec![second.clone()]];
+            let wall = first.faces().next().unwrap().id();
+            let theirs = Point3::new(7.5, 1.0, 1.0);
+            let plans = [Point3::new(1.0, 1.0, 1.0), theirs].map(|beyond| {
+                let side = |a: [f64; 2], b: [f64; 2]| {
+                    Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+                };
+                let c = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+                let ring = (0..4).map(|i| side(c[i], c[(i + 1) % 4])).collect();
+                let behind = || Support::Behind {
+                    origin: Point3::ORIGIN,
+                    x: Vec3::new(1.0, 0.0, 0.0),
+                    y: Vec3::new(0.0, 1.0, 0.0),
+                    half: 1.0,
+                    from: 0.0,
+                    to: 1.0,
+                };
+                PastOpening {
+                    frame: Frame::WORLD,
+                    profile: Region::new(ring, Vec::new(), cx.doc.resolution()).unwrap(),
+                    levels: [0.0, 1.0],
+                    stands: Vec::new(),
+                    supports: [behind(), behind()],
+                    lids: Vec::new(),
+                    beyond,
+                    tolerance: 1e-6,
+                    walls: vec![wall],
+                    both: false,
+                    caps: Vec::new(),
+                    rest: Vec::new(),
+                    gives: Vec::new(),
+                }
+            });
+            let stop = cx.stop;
+            // whether the cuts leave the second one's piece alone; `None` where nothing is cut
+            let leaves = |cx: &mut Cx<'_>| {
+                let mut m = Meter::new(cx, 0, false, None).unwrap();
+                let cuts = short_of_others(&out, tool.clone(), &fills, (&plans, 0), &mut m, cx);
+                cuts.unwrap()
+            };
+            let clear = |cuts: &[Brep], cx: &mut Cx<'_>| {
+                let mut m = Meter::new(cx, 0, false, None).unwrap();
+                cuts.iter()
+                    .all(|c| inside(c, theirs, &mut m, cx).unwrap() == Some(false))
+            };
+            let mut all = None;
+            let n = steps(stop, "bodyq", || all = leaves(cx));
+            let all = all.unwrap();
+            assert!(all.len() == 2 && clear(&all, cx), "{} cuts", all.len());
+            assert!(n >= 3, "{n} questions");
+            let mut refused = 0;
+            for i in 0..n {
+                let fails = fail_after(stop, ("bodyq", i));
+                let cuts = leaves(cx);
+                assert!(!fails.waits(), "question {i}");
+                drop(fails);
+                match cuts {
+                    None => refused += 1,
+                    Some(cuts) => assert!(clear(&cuts, cx), "question {i} without an answer"),
+                }
+            }
+            assert!(refused > 0);
+        });
+    }
+
+    /// Which walls are straight in a section square to the edge: flat ones, and a cylinder round its
+    /// axis. A groove along the edge and a ball bow out past the box of a blend's face and its edge.
+    #[test]
+    fn a_wall_that_bows_out_across_its_edge_has_no_box() {
+        let mm = Length::from_mm;
+        let (disc, rims, ..) = bitten_disc(true);
+        assert!(!rims.is_empty() && rims.iter().all(|&e| straight_across(&disc, e)));
+        in_cx(|cx| {
+            let slab = scx_make::block(&Frame::WORLD, [mm(20.0), mm(20.0), mm(10.0)], cx)
+                .unwrap()
+                .body;
+            assert!(slab.edges().all(|e| straight_across(&slab, e.id())));
+            let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+            let along = Frame::new(Point3::new(-1.0, 10.0, 12.0), x, z).unwrap();
+            let bar = scx_make::cylinder(&along, mm(5.0), mm(22.0), cx)
+                .unwrap()
+                .body;
+            let ball = scx_make::sphere(
+                &Frame::new(Point3::new(10.0, 10.0, 12.0), z, x).unwrap(),
+                mm(5.0),
+                cx,
+            )
+            .unwrap()
+            .body;
+            for (tool, bowed) in [(bar, 2), (ball, 1)] {
+                let body = boolean(&slab, &tool, BooleanOp::Subtract, cx).unwrap().body;
+                // the ball's seam is no edge to blend: it goes down to the pole
+                let on_top = |e: &scx_brep::Edge<'_>| {
+                    e.ends().into_iter().all(|v| {
+                        body.vertex(v)
+                            .is_some_and(|v| (v.point().z - 10.0).abs() < 1e-9)
+                    })
+                };
+                let found: Vec<EdgeId> = body
+                    .edges()
+                    .filter(|e| on_top(e) && !straight_across(&body, e.id()))
+                    .map(scx_brep::Edge::id)
+                    .collect();
+                // a seam at the rim may part it
+                assert!((bowed..=bowed + 1).contains(&found.len()), "{found:?}");
+            }
         });
     }
 

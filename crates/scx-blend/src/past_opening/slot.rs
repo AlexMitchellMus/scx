@@ -2154,6 +2154,22 @@ impl Reader<'_> {
             }
         }
         let margin = MARGIN * corners.iter().map(|c| c.length()).fold(reach, f64::max);
+        // how far the column goes on to the side `d` from `end`: in a hollow face of the edge's no
+        // farther than its axis, as the blend over a wide opening may reach round to the far side
+        let on_from = |d: Vec3, end: f64| -> f64 {
+            faces.iter().fold(margin, |on, (q, n)| match *q {
+                Quadric::Cone { origin, axis, .. } if n.dot(d) > FIND => {
+                    let v = origin - o;
+                    let v = v - axis * v.dot(axis);
+                    if v.dot(*n) > 0.0 {
+                        on.min((v.dot(d) - end).max(0.0))
+                    } else {
+                        on
+                    }
+                }
+                _ => on,
+            })
+        };
         let mut levels = [0.0; 2];
         let mut lids: Vec<(FaceId, Point3)> = mouth_lids;
         let mut caps: Vec<f64> = Vec::new();
@@ -2175,7 +2191,7 @@ impl Reader<'_> {
                 level
             } else {
                 lids.extend(stop.out.iter().chain(&stop.past).copied());
-                (farthest + margin) * way
+                (farthest + on_from(run * *way, farthest)) * way
             };
         }
         if !below || levels[1] - levels[0] <= fine {
@@ -2196,14 +2212,15 @@ impl Reader<'_> {
             [p, q]
         } else {
             // short of where walls that lean over the slot would meet
-            let y = mouth + margin;
+            let on = on_from(up, mouth);
+            let y = mouth + on;
             let wide = |y: f64| reaches(last, rise_b, y).x - reaches(first, rise_a, y).x;
             let (w0, w1) = (wide(mouth), wide(y));
             if w0 <= fine {
                 return Ok(None);
             }
             let y = if w1 < 0.5 * w0 {
-                mouth + margin * 0.5 * w0 / (w0 - w1)
+                mouth + on * 0.5 * w0 / (w0 - w1)
             } else {
                 y
             };
