@@ -74,6 +74,7 @@ pub(crate) use cornered::stitched_face;
 mod gap;
 mod in_plane;
 mod placed;
+mod ring;
 mod sized;
 mod started;
 mod touch;
