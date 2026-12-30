@@ -158,7 +158,9 @@ pub use seams::ball::{ball_in_one, ball_run_on};
 pub use seams::common_ray;
 pub use seams::poles::{poles_off_rims, restore_sphere_cap};
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
-pub use swept::{moved_through, none_left_behind, none_lost_beside, walls_turned};
+pub use swept::{
+    leaves_a_stub, moved_through, none_left_behind, none_lost_beside, resolution_along, walls_turned,
+};
 pub use touch_edges::{TouchSide, TouchSplit, join_touching_edges, split_touching_edge};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
 pub use web_tip::without_web_tips;

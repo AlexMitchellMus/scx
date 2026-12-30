@@ -932,7 +932,17 @@ impl Slabs {
 /// Whether `body` and `asks` are this path's input: every face a plane with solid on one side,
 /// every edge a line between two faces ([`inputs`]).
 pub(crate) fn takes(body: &Brep, asks: &[(FaceId, Length)]) -> bool {
-    inputs(body, asks).is_some()
+    takes_counted(body, asks, &mut || Some(()))
+}
+
+/// The same eligibility check inside a metered probe. Stop before
+/// reading the next face or edge if the caller runs out of work.
+pub(crate) fn takes_counted(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> bool {
+    visit_inputs(body, asks, tick, |_| {}).is_some()
 }
 
 /// Whether every face of `body` is a plane with solid on one side and every edge a line between two
@@ -963,7 +973,20 @@ pub(crate) fn all_flat(body: &Brep, meter: &mut scx_local::Meter<'_>) -> Result<
 /// on one side, or an edge is not a line between two faces.
 fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
     let mut ins = Vec::with_capacity(body.faces().len());
+    visit_inputs(body, asks, || Some(()), |item| ins.push(item))?;
+    Some(ins)
+}
+
+// A probe needs only the verdict. Share the walk with the constructor
+// without collecting planes or allocating a list of fins for each edge.
+fn visit_inputs(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    mut tick: impl FnMut() -> Option<()>,
+    mut emit: impl FnMut(In),
+) -> Option<()> {
     for face in body.faces() {
+        tick()?;
         let Surface::Plane(pl) = face.surface() else {
             return None;
         };
@@ -978,7 +1001,7 @@ fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
             .iter()
             .find(|(f, _)| *f == face.id())
             .map_or(0.0, |(_, d)| d.mm());
-        ins.push(In {
+        emit(In {
             id: face.id(),
             of: face.shell(side).region().id(),
             n,
@@ -987,12 +1010,13 @@ fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
         });
     }
     for edge in body.edges() {
-        let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-        if !is_line(edge) || fins.len() != 2 || fins.first() == fins.get(1) {
+        tick()?;
+        let mut fins = edge.fins();
+        if !is_line(edge) || fins.len() != 2 || fins.next()?.face == fins.next()?.face {
             return None;
         }
     }
-    Some(ins)
+    Some(())
 }
 
 fn is_line(edge: Edge<'_>) -> bool {
@@ -1212,6 +1236,8 @@ impl Soup {
         let mut backs: BTreeMap<EdgeId, Round> = BTreeMap::new();
         // Each use's corners at its start and end, by (edge, face).
         let mut ends: BTreeMap<(EdgeId, FaceId), (usize, usize)> = BTreeMap::new();
+        // Whether a slope cut a rim at some corner: what stands beyond is on the wall's own plane.
+        let mut cut_rim = false;
         // Each corner of four faces read once, so every face round it takes one split.
         let mut splits: BTreeMap<VertexId, Split> = BTreeMap::new();
         for face in body.faces() {
@@ -1270,14 +1296,17 @@ impl Soup {
                     budget.charge(1).map_err(exhausted)?;
                     let a = get(&across, (i + k - 1) % k, 0);
                     let bk = get(&across, i, 0);
-                    let through = (every && b.parallel(a, bk))
+                    let through = ((every && b.parallel(a, bk)) || a == bk)
                         .then(|| over(u.start(), face.id()).and_then(face_in))
                         .flatten();
                     let pair = if let Some(g) = through {
                         // Four faces, this one's neighbours on level planes: a floor and the
                         // underside beside it that touch at the corner alone. As they part, this
                         // face and the one across run on between them along an edge of their own.
-                        // Where the two go on as one plane it has no length.
+                        // Where the two go on as one plane it has no length. So it is where a slope
+                        // cut the end's rim on one side: the wall and the back of the part beyond it
+                        // stand on one plane, and the corner runs along the slope.
+                        cut_rim |= a == bk;
                         let gk = b.plane(Pl {
                             n: g.n,
                             c: g.h + g.d,
@@ -1430,6 +1459,13 @@ impl Soup {
                 });
                 on.push(fk);
             }
+        }
+        // The corner runs along the slope only while everything beside it stays. Where an edge has
+        // turned round, the end has gone past a part that stood beyond a wall, there or at another
+        // wall, and with it what the wall is to be drawn from: wound on, that part turns inside out
+        // and leaves a hollow under the slope.
+        if cut_rim && !turns.is_empty() {
+            return Err(topology(asks));
         }
         // Step faces where two coplanar sides move apart.
         for edge in body.edges() {
@@ -3574,15 +3610,15 @@ fn wind_paid<T>(
 }
 
 fn signed_area(l: &[Point2]) -> f64 {
-    let k = l.len();
-    (0..k)
-        .map(|i| {
-            let (a, b) = (
-                get(l, i, Point2::new(0.0, 0.0)),
-                get(l, (i + 1) % k, Point2::new(0.0, 0.0)),
-            );
-            a.x * b.y - a.y * b.x
-        })
+    // At a distant origin the two products in a shoelace term can each
+    // be larger than the entire loop area by more than a mantissa.
+    // Fan from a loop vertex so only differences enter the products.
+    let Some((&p, rest)) = l.split_first() else {
+        return 0.0;
+    };
+    rest.iter()
+        .zip(rest.iter().skip(1))
+        .map(|(&a, &b)| cross2(a - p, b - p))
         .sum::<f64>()
         * 0.5
 }
@@ -4512,6 +4548,34 @@ mod tests {
             matches!(got, Err(OffsetError::Stopped)) && spent > before && spent < before + pairs
         });
         assert!(inside, "no stop was heard inside the pairs");
+    }
+
+    /// A small triangular patch of wall left by an offset still closes
+    /// far from the origin. All coordinates and the area are dyadic.
+    #[test]
+    fn a_small_loop_keeps_its_area_and_winding_after_translation() {
+        let w = 1.0 / 1024.0;
+        let h = 1.0 / 4096.0;
+        let area = w * h * 0.5;
+        for t in [0.0, 524_288.0, -524_288.0] {
+            let a = Point2::new(t, t);
+            let b = Point2::new(t + w, t);
+            let c = Point2::new(t, t + h);
+            assert!((signed_area(&[a, b, c]) - area).abs() < area * f64::EPSILON);
+            assert!((signed_area(&[a, c, b]) + area).abs() < area * f64::EPSILON);
+            let inside = Point2::new(t + w * 0.25, t + h * 0.25);
+            let kept = [(a, b, inside), (b, c, inside), (c, a, inside)];
+            let faces = chain(&kept, 1e-9, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .unwrap();
+            assert_eq!(faces.len(), 1);
+        }
+    }
+
+    /// Where the piece `k` is read, on no budget.
+    fn read_at(pieces: &[[Point2; 2]], k: usize, above: &[Cover]) -> (Point2, Point2) {
+        let (mut all, stop) = (Budget::unlimited(), Stop::new());
+        sampled(pieces, k, pieces[k], above, &mut all, &stop).unwrap()
     }
 
     /// A grid of `n` horizontal and `n` vertical unit-spaced segments across `[0, n]^2`.

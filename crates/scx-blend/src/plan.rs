@@ -9843,6 +9843,38 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_testkit::bodies::made;
 
+    /// The two edges share one face. Reading the first edge spends
+    /// one unit per side, even before comparing their heights.
+    #[test]
+    fn a_short_run_on_read_reports_its_budget() {
+        let body = made::block(
+            &Frame::WORLD,
+            [Length::from_mm(10.0); 3],
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        let edge = body.faces().next().unwrap().uses().next().unwrap();
+        let read = |budget: &mut Budget| {
+            super::run_on_read(
+                &body,
+                edge.end().id(),
+                edge.edge().id(),
+                edge.next().edge().id(),
+                &super::CutEdges::default(),
+                budget,
+                &Stop::new(),
+            )
+        };
+        assert!(read(&mut Budget::unlimited()).is_ok());
+        for limit in [0, 1] {
+            assert!(matches!(
+                read(&mut Budget::new(limit)),
+                Err(PlanError::Exhausted(_))
+            ));
+        }
+    }
+
     /// PF11516: a run's sections are held to a wall all the way, not at its ends alone: a hole
     /// between them cuts it, off the middle too. A wall a millionth of a micron past the tolerance is shown clear well within the bound on the pieces. The
     /// walk is paid for as it goes, and a short grant and a stop end it.

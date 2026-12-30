@@ -987,6 +987,36 @@ fn resolved(
     // The work noted from here that no report carries is the join's ([`gated`]).
     let since = cx.scratch.unreported();
     kinds(body, asks, rounds)?;
+    // A union can already have sewn the tip of a shelf into the
+    // floor. Resume that sweep before trying to close a thin wall
+    // beside the joint. There is no longer a gap to cross. Out of the
+    // stock the walls run on with the end, which is the sweep as long
+    // as they are square to it.
+    if matches!(offsetting, Offsetting::Faces)
+        && rounds.is_empty()
+        && matches!(asks, [(_, d)] if d.mm().abs() > body.resolution().zone().mm())
+    {
+        let mut budget = cx.budget();
+        let split = counted(
+            &mut budget,
+            cx,
+            |cx| {
+                let out = asks.iter().any(|(_, d)| d.mm() > 0.);
+                crate::direct::shoulder::across_shelf(body, asks, out, cx)
+            },
+            |d| d.as_ref().map(|d| &d.report),
+        )?;
+        if let Some(done) = split? {
+            return settled(done.kind(), &mut budget).map(Gated::passed);
+        }
+        cx.scratch.note_unreported(budget.used());
+    }
+    if matches!(offsetting, Offsetting::Faces)
+        && rounds.is_empty()
+        && let Some(done) = crate::direct::shoulder::pull_pair(body, asks, cx)?
+    {
+        return Ok(Gated::unpassed(done));
+    }
     // What closes by its own walls on a body of planes is taken out first, and the rest makes its
     // move without it (row `PF9262`, `crate::gone`). A move that grows or shrinks the whole body is
     // the winding route's, in stages (row `PF8509`). Chosen from the input.
@@ -1136,6 +1166,7 @@ fn gated(
     budget
         .charge(cx.scratch.take_unreported(since))
         .map_err(|_| OffsetError::Exhausted)?;
+    let faces = matches!(offsetting, Offsetting::Faces);
     // A wall passed whole that no route here leaves out right is named (row PF11257), and a face that lost a wall
     // beside it (row PF12109).
     // perf: each moved outline is read once more.
@@ -1157,7 +1188,7 @@ fn gated(
         cx.scratch.note_unreported(budget.used());
         return Err(e);
     }
-    if matches!(offsetting, Offsetting::Faces) {
+    if faces {
         // The end of a notch or a rib that closes on its way goes through its own space
         // (`crate::tip::end`, row `PF10599`).
         let ended = cx.metered(&mut budget, |cx| crate::tip::end::closed(body, asks, cx))?;
@@ -1165,6 +1196,9 @@ fn gated(
             cx.metered(&mut budget, |cx| gate_moved(&mut done.body, cx))?;
             return settled(done, &mut budget).map(Gated::passed);
         }
+    }
+    let planar = faces && crate::planar::takes(body, asks);
+    if faces && !planar {
         let swept = counted(
             &mut budget,
             cx,
@@ -1196,6 +1230,20 @@ fn gated(
                 return Err(OffsetError::of_move(e));
             }
         }
+    }
+    // A finite sloping shelf cuts the floor's rim. Extending its
+    // old neighbours first may intersect nearly parallel supports
+    // arbitrarily far outside the solid. Use the same planar winding
+    // rule as for other known changes of topology, before building.
+    if planar
+        && asks.len() == 1
+        && let Some(shelf) = crate::direct::shoulder::at_shelf(body, asks, cx, &mut budget)?
+    {
+        let changes = OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+            faces: vec![shelf.end],
+            cause: None,
+        });
+        return resolve(body, asks, changes, &mut budget, cx).map(Gated::unpassed);
     }
     let done = match extended(body, asks, offsetting, RunOn::Kept, &mut budget, cx) {
         Ok(done) => done,
@@ -1304,18 +1352,15 @@ pub(crate) fn settled(
 /// The body less the space the flat faces `asks` sweep into it, where one passes through or
 /// onto a face it is not beside: a pocket's floor past a bore, which would leave the bore
 /// whole inside the pocket (the pin's `swept_face::settled`, #36456,
-/// [`scx_local::moved_through`]). `None` where none does, where a body of planes alone is the
-/// planar route's ([`crate::planar`]), and where the space would part the
-/// body or leave it touching itself, which the join names or resolves.
+/// [`scx_local::moved_through`]). Called outside the planar route ([`crate::planar`]).
+/// `None` where none does or the space would part the body or leave it
+/// touching itself, which the join names or resolves.
 fn swept(
     body: &Brep,
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     use scx_boolean::BooleanError;
-    if crate::planar::takes(body, asks) {
-        return Ok(None);
-    }
     // Flat nets are read as the planes they are, as the local move reads them (row PF11257).
     // perf: that reading, only where an asked face is a net and geometry promotion is on.
     let net = |f| matches!(body.face(f).map(Face::surface), Some(Surface::Nurbs(_)));

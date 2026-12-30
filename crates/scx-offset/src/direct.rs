@@ -1890,6 +1890,39 @@ fn without_corners(
         };
         return Ok(made);
     }
+    if faces.len() == 1
+        && matches!(
+            request,
+            Request::Motion(Motion::Translate(_) | Motion::Offset(_))
+        )
+        && let Some(asks) = levels(body, faces, request)
+    {
+        let prior = remaining.used();
+        if shoulder::too_thin_to_sweep(body, &asks, cx, remaining)? {
+            let prior = remaining.used();
+            let made: Done<Moved> = stage(
+                cx,
+                remaining,
+                |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+                |d| Some(&d.report),
+            )?
+            .kind();
+            return Ok(include(followed(made), prior));
+        }
+        if let Some(made) = cx.metered(remaining, |cx| {
+            shoulder::across_shelf(body, &asks, false, cx)
+        })? {
+            if asks.iter().any(|(_, d)| d.mm() < 0.) {
+                let parted = cx.metered(remaining, |cx| pull::parted(body, &asks, &made, cx))?;
+                if !parted.is_empty() {
+                    return Err(OffsetError::Local(
+                        LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),
+                    ));
+                }
+            }
+            return Ok(include(made, prior));
+        }
+    }
     // A planar end pulled back past a face it becomes flush with. No
     // bevel ends here: its walls are square to it. One that passes the floor of a hole in it, or the
     // top of a boss on it, takes that along first.
@@ -1922,9 +1955,15 @@ fn without_corners(
         return Ok(include(followed(made), prior));
     }
     // One whose walls lean runs them on into the stock, as the face
-    // offset does.
+    // offset does. A square end that reaches a sloping shelf also needs
+    // the offset join where it stops too near a tip for the sweep below:
+    // the part of its wall beside the shelf can stand. Past the shelf by
+    // no more than the resolution that part is a film, which the sweep
+    // leaves out.
     if let Some(asks) = levels(body, faces, request)
-        && pull::leans(body, &asks)
+        && (pull::leans(body, &asks)
+            || shoulder::at_shelf(body, &asks, cx, remaining)?
+                .is_some_and(|s| s.clear && (s.near_tip || asks.len() == 2)))
     {
         let prior = remaining.used();
         let made: Done<Moved> = stage(
@@ -2374,6 +2413,25 @@ fn window_work(before: &Brep, face: scx_brep::Face<'_>) -> u64 {
     visits as u64
 }
 
+/// Include the two declined shelf probes in the independent
+/// accounting of the searches before a local chamfer edit.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn declined_shelves(body: &Brep, id: FaceId, request: Request<'_>, cx: &mut Cx<'_>) {
+    let asks = levels(body, &[id], request).unwrap();
+    assert!(
+        shoulder::across_shelf(body, &asks, false, cx)
+            .unwrap()
+            .is_none()
+    );
+    let mut budget = scx_num::budget::Budget::unlimited();
+    assert!(
+        shoulder::at_shelf(body, &asks, cx, &mut budget)
+            .unwrap()
+            .is_none()
+    );
+}
+
 /// Inspect the report before evaluate replaces it with the scratch delta.
 #[test]
 #[allow(clippy::unwrap_used, clippy::panic)]
@@ -2436,6 +2494,7 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // And for its closing on the way, which its neighbours do not make it do.
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
     assert!(closed.unwrap().is_none());
+    declined_shelves(&cut, id, request, &mut scan.cx(&doc));
     // And the search for what closes on the way.
     let mut walk = scx_num::budget::Budget::unlimited();
     let go = scx_num::budget::Stop::new();
@@ -2535,6 +2594,7 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
             .unwrap()
             .is_none()
     );
+    declined_shelves(&cut, id, request, &mut scan.cx(&doc));
     let strip = step_bevel::travel(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     let recess = end::recess(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
