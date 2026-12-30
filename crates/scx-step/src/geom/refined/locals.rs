@@ -9,6 +9,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::units::Accuracy;
 use scx_p21::part42::geom::{Curve, Surface};
 use scx_p21::part42::read::{MAX_GEOM_DEPTH, made_from};
+use scx_p21::product::Operator;
 
 use super::{CURVE, Entity, Exchange, Fault, Halt, Instance, Reader, Recognize, SURFACE};
 use super::{curve, surface};
@@ -39,8 +40,8 @@ struct Refused {
 #[derive(Debug, Default)]
 pub(crate) struct Given {
     pub(crate) note: Option<Note>,
-    /// How far (mm) the rounding of the locally refined one moves it. An offset is one of the spline as
-    /// it was read.
+    /// How far (mm) the rounding of the locally refined one moves it, or a copy of it ([`stretched`]).
+    /// An offset is one of the spline as it was read.
     pub(crate) moved: f64,
 }
 
@@ -130,6 +131,8 @@ impl Locals {
     ) -> Result<(Arc<Surface>, Given), BuildError> {
         let given = self.give(ex, reader, surface, User::Face(face), rec)?;
         let read = reader.surface(surface).map_err(|e| e.within(face))?;
+        let by = of_surface(&read);
+        let given = stretched(ex, (surface, User::Face(face)), given, by, rec)?;
         Ok((read, given))
     }
 
@@ -144,7 +147,82 @@ impl Locals {
     ) -> Result<(Arc<Curve>, Given), BuildError> {
         let given = self.give(ex, reader, curve, User::Curve(edge), rec)?;
         let read = reader.curve(curve).map_err(|e| e.within(edge))?;
+        let by = of_curve(&read);
+        let given = stretched(ex, (curve, User::Curve(edge)), given, by, rec)?;
         Ok((read, given))
+    }
+}
+
+/// `given` for the curve or surface `id`, which is `by` times as large as the locally refined one in it:
+/// the rounding moves a copy as many times farther. One made smaller keeps the bound of the spline.
+fn stretched(
+    ex: &Exchange,
+    (id, user): (u64, User),
+    mut given: Given,
+    by: f64,
+    rec: &Recognize<'_>,
+) -> Result<Given, BuildError> {
+    if by <= 1.0 || given.moved == 0.0 {
+        return Ok(given);
+    }
+    given.moved = (given.moved * by).next_up();
+    if let Some(Note::LocalRefinementLost { moved, .. } | Note::CurveRefinementLost { moved, .. }) =
+        &mut given.note
+    {
+        *moved = given.moved;
+    }
+    if given.moved > rec.accuracy.length().mm()
+        && let Some((local, e, of)) = below(ex, id)
+    {
+        return Err(Refused::new(of, e, Fault::Rounding).of(user, local, of));
+    }
+    Ok(given)
+}
+
+/// How many times longer a copy by `o` makes a length at most.
+fn largest(o: &Operator) -> f64 {
+    // A copy by what is no map is refused where it is made.
+    let map = crate::products::operator(o);
+    map.map_or(1.0, |a| a.axis_lengths().into_iter().fold(0.0, f64::max))
+}
+
+/// That of all copies between the curve `c` and the one it is made from.
+fn of_curve(mut c: &Curve) -> f64 {
+    let mut all = 1.0;
+    loop {
+        c = match c {
+            Curve::Replica {
+                parent,
+                transformation,
+            } => {
+                all *= largest(transformation);
+                parent
+            }
+            Curve::Trimmed { basis, .. } | Curve::OffsetCurve3d { basis, .. } => basis,
+            Curve::SurfaceCurve { curve_3d, .. } => curve_3d,
+            _ => return all,
+        };
+    }
+}
+
+/// [`of_curve`] of a surface, also of one swept from a curve.
+fn of_surface(mut s: &Surface) -> f64 {
+    let mut all = 1.0;
+    loop {
+        s = match s {
+            Surface::Replica {
+                parent,
+                transformation,
+            } => {
+                all *= largest(transformation);
+                parent
+            }
+            Surface::Offset { basis, .. } | Surface::RectangularTrimmed { basis, .. } => basis,
+            Surface::Extrusion { profile, .. } | Surface::Revolution { profile, .. } => {
+                return all * of_curve(profile);
+            }
+            _ => return all,
+        };
     }
 }
 

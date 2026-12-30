@@ -9,6 +9,7 @@
 
 use scx_num::rational::Rational as Q;
 use scx_nurbs::MAX_DEGREE;
+use scx_p21::exchange::Record;
 use scx_p21::{Instance, Param};
 
 use super::{Fault, MAX_NODES, Result, list, number};
@@ -17,9 +18,14 @@ pub(super) const LOCAL_FUNCTION: &str = "LOCAL_B_SPLINE";
 
 /// The attributes a `LOCAL_B_SPLINE` has of its own: degree, knots and multiplicities.
 fn attributes(e: &Instance) -> Result<(usize, &[Param], &[Param])> {
-    let known = ["REPRESENTATION_ITEM", LOCAL_FUNCTION];
-    let records = e.records();
-    if e.is_complex() && !records.iter().all(|r| known.contains(&r.name.as_str())) {
+    let known = |r: &Record| ["REPRESENTATION_ITEM", LOCAL_FUNCTION].contains(&r.name.as_str());
+    // The same component twice could say two things about the function.
+    let whole = match e.records() {
+        [one] => !e.is_complex() || known(one),
+        [a, b] => known(a) && known(b) && a.name != b.name,
+        _ => false,
+    };
+    if !whole {
         return Err(Fault::Unsupported);
     }
     let own = match (e.is_complex(), e.record(LOCAL_FUNCTION)) {

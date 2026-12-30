@@ -63,9 +63,10 @@
 //!   marked closed is read as it is written: the schema has no functions that run over the seam. It
 //!   reports loss of the local basis ([surfaces](Note::LocalRefinementLost),
 //!   [curves](Note::CurveRefinementLost)) before recognition, with a bound on what rounding the
-//!   points and weights moves the patch or curve itself.
+//!   points and weights moves the patch or curve itself, or a copy of it, but not what is offset
+//!   from it.
 //!   The grid is limited to 4096 nodes, with 65,536 node-term pairs for a surface and 1,048,576 for a
-//!   curve. An instance may be simple or complex; in a complex one every component is checked. A free
+//!   curve; what long numbers and high degrees cost beyond that is limited too. An instance may be simple or complex; in a complex one every component is checked. A free
 //!   surface counts in the unused surface report.
 //!   Refusals ([surfaces](BuildError::LocalSpline), [curves](BuildError::LocalCurve)) name the form
 //!   and what is on it. Functions of more than one degree along an axis are refused. Curves in the

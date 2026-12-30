@@ -347,7 +347,8 @@ fn a_long_row_of_coefficients_is_paid_for_and_can_be_stopped() {
             budget: &mut Budget::new(limit),
             stop,
         };
-        along(&axis, e, &mut rec).map(|c| c.len())
+        let mut left = MAX_EXTRA;
+        along(&axis, e, &mut rec, &mut left).map(|c| c.len())
     };
     let stop = Stop::new();
     assert!(matches!(run([0.0, 0.5, 1.0], 0, &stop), Ok(5)));

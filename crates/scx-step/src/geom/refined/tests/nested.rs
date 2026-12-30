@@ -354,3 +354,90 @@ fn what_is_made_of_a_curve_is_what_is_made_of_the_ordinary_one() {
         ));
     }
 }
+
+/// A copy is moved as many times farther by the rounding as it is larger: the bound says so, and it is
+/// held against the tolerance.
+#[test]
+fn the_bound_grows_with_a_copy() {
+    let patch = patch(1.0, 0.0).replace("1.0,1.5,2.0", "0.1,0.3,2.0");
+    let curve = parabola(0.0, "LR_B_SPLINE").replace("(2.5,5.,0.0)", "(2.5,5.,0.1)");
+    let curve = curve
+        .replace("LOCALLY_REFINED_SPLINE_CURVE", RATIONAL_CURVE)
+        .replace("(0.,1.));", "(0.,1.),(1.,0.3,1.,1.));");
+    let by = |scale: &str| FRAMES.replace("#801,1.5,", &format!("#801,{scale},"));
+    let read = |data: &str, face: bool, tol: f64| {
+        let ex = file(data, 3);
+        let mut reader = Reader::new(&ex, Units::default());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut rec = Recognize {
+            accuracy: Accuracy::new(Length::from_mm(tol)).unwrap(),
+            ..rec(&mut budget, &stop)
+        };
+        let mut locals = Locals::default();
+        let given = if face {
+            let made = locals.on_face(&ex, &mut reader, 42, 999, &mut rec);
+            made.map(|(_, given)| given)
+        } else {
+            let made = locals.on_edge(&ex, &mut reader, 42, 999, &mut rec);
+            made.map(|(_, given)| given)
+        };
+        given.map(|g| {
+            let moved = match g.note {
+                Some(
+                    Note::LocalRefinementLost { moved, .. }
+                    | Note::CurveRefinementLost { moved, .. },
+                ) => moved,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(moved, g.moved);
+            moved
+        })
+    };
+    for (of, face, times) in [
+        ("#999=SURFACE_REPLICA('',#920,#805);", true, 1e3),
+        (
+            "#998=OFFSET_SURFACE('',#920,1.,.F.);#999=SURFACE_REPLICA('',#998,#805);",
+            true,
+            1e3,
+        ),
+        (
+            "#998=SURFACE_REPLICA('',#920,#805);#999=SURFACE_REPLICA('',#998,#805);",
+            true,
+            1e6,
+        ),
+        ("#999=CURVE_REPLICA('',#920,#805);", false, 1e3),
+        (
+            "#998=CURVE_REPLICA('',#920,#805);#999=SURFACE_OF_LINEAR_EXTRUSION('',#998,#806);",
+            true,
+            1e3,
+        ),
+    ] {
+        let local = if of.contains("CURVE") { &curve } else { &patch };
+        let data = |scale: &str| format!("{}{local}{of}", by(scale));
+        let one = read(&data("1."), face, 1e-7).unwrap();
+        assert!(0.0 < one && one < 1e-13, "{of}: {one:e}");
+        let large = read(&data("1000."), face, 1e-7).unwrap();
+        assert!(
+            (large / one / times - 1.0).abs() < 1e-9,
+            "{of}: {large:e} of {one:e}"
+        );
+        assert!(read(&data("1000."), face, large).is_ok(), "{of}");
+        assert!(
+            matches!(
+                read(&data("1000."), face, 0.5 * large),
+                Err(BuildError::LocalSpline {
+                    surface: 920,
+                    cause: Fault::Rounding,
+                    ..
+                } | BuildError::LocalCurve {
+                    curve: 920,
+                    cause: Fault::Rounding,
+                    ..
+                })
+            ),
+            "{of}"
+        );
+        // A smaller one keeps the bound of the spline.
+        assert_eq!(read(&data("0.001"), face, 1e-7).unwrap(), one, "{of}");
+    }
+}

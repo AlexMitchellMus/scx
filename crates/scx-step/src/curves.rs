@@ -35,7 +35,7 @@ use scx_p21::{Exchange, P21Error, Param};
 use crate::geom::Recognize;
 pub use crate::geom::bounded::CurvePiece;
 use crate::geom::bounded::{self, Drawn, Feet, Refined, Written};
-use crate::geom::refined::{Locals, User};
+use crate::geom::refined::Locals;
 use crate::presentation::{Style, curve_styles};
 use crate::products::World;
 use crate::skeleton::{boolean, get, reference, refs, refs_while, wrong};
@@ -402,8 +402,8 @@ impl<'a> Source<'a> {
             budget,
             stop,
         };
-        let given = locals.give(self.ex, &mut self.reader, id, User::Curve(id), &mut rec)?;
-        Ok((self.reader.curve(id)?, given.curve()))
+        let (read, given) = locals.on_edge(self.ex, &mut self.reader, id, id, &mut rec)?;
+        Ok((read, given.curve()))
     }
 }
 
