@@ -3849,16 +3849,7 @@ impl Build<'_> {
             }
             seqs.push(uses);
         }
-        // Each cycle written alone, a cut with no exact pcurve fitted once for both of its
-        // cycles (BO24).
-        let proofs = self.fit_proofs(operand, f);
-        let (alone, fitted) =
-            self.write_loops(surface, operand, f, budget, stop, |d, doc, budget| {
-                d.fitted_loops_alone(surface, &seqs, given, doc, proofs, budget, stop)
-            })?;
-        certified(&fitted, operand, f)?;
-        let uses = alone.iter().flat_map(|l| &l.record().uses);
-        self.record_left((operand, f), uses, &fitted, surface, budget, stop)?;
+        let alone = self.written_alone(surface, &seqs, given, (operand, f), budget, stop)?;
         // Each cycle alone as a face: whether it runs counter-clockwise (a piece) or
         // clockwise (a hole), proved by the certified signed area (EC2: a sampled polygon's
         // area turns where a chord's sag outweighs a thin loop's area), and the point test
@@ -3991,16 +3982,51 @@ impl Build<'_> {
                 pieces.push((vec![take(outer)?.into_record()], keeps));
                 continue;
             }
-            // Each cycle was written alone above; the piece's loops are those, placed.
-            let seq: Vec<ExactLoop> = core::iter::once(outer)
-                .chain(inner)
-                .map(&mut take)
-                .collect::<Result<_, _>>()?;
+            // Each cycle was written alone above; the piece's loops are those, placed. A hole kept as
+            // it is that cannot be moved beside its piece with a proof is written now, as it is
+            // where a cut reaches it.
+            let first = take(outer)?;
+            let mut holes = Vec::with_capacity(inner.len());
+            for i in inner {
+                let hole = match take(i)?.beside(surface, &first) {
+                    Ok(l) => l,
+                    Err(l) => {
+                        let run = l.record().uses.iter().map(|u| (u.edge, u.sense)).collect();
+                        let mut again =
+                            self.written_alone(surface, &[run], given, (operand, f), budget, stop)?;
+                        again.pop().ok_or_else(trace_err)?
+                    }
+                };
+                holes.push(hole);
+            }
+            let seq = core::iter::once(first).chain(holes).collect();
             let lr =
                 scx_brep::pcurve::placed(surface, seq).map_err(|e| loops_error(&e, operand, f))?;
             pieces.push((lr, keeps));
         }
         Ok(pieces)
+    }
+
+    /// The cycles `seqs` of `operand`'s face `f`, each written alone, a cut with no exact pcurve
+    /// fitted once for both of its cycles (BO24).
+    fn written_alone(
+        &mut self,
+        surface: &Surface,
+        seqs: &[Vec<(EdgeId, Sense)>],
+        given: &[Given],
+        (operand, f): (scx_brep::Operand, FaceId),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<ExactLoop>, BooleanError> {
+        let proofs = self.fit_proofs(operand, f);
+        let (alone, fitted) =
+            self.write_loops(surface, operand, f, budget, stop, |d, doc, budget| {
+                d.fitted_loops_alone(surface, seqs, given, doc, proofs, budget, stop)
+            })?;
+        certified(&fitted, operand, f)?;
+        let uses = alone.iter().flat_map(|l| &l.record().uses);
+        self.record_left((operand, f), uses, &fitted, surface, budget, stop)?;
+        Ok(alone)
     }
 
     /// The cycles of `halves`, walked from each unused one by the turn at each vertex
