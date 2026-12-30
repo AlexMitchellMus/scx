@@ -344,17 +344,13 @@ fn told_apart((x, square): (Ivl, Option<Ivl>), way: Option<bool>, end: End) -> O
             way.filter(|_| x.mag() - end.loose >= half).map(Joint::Past)
         };
     };
-    if u.hi < half * half {
+    // one place, or two and the end at neither: a touch, whichever of the two it is
+    let clear = Ivl::from(u.lo.max(0.0)).sqrt().lo - far;
+    if u.hi < half * half || (far < half && clear > end.off) {
         return touch;
     }
-    if u.lo < half * half {
-        return None;
-    }
-    if near >= half {
-        return way.map(Joint::Past);
-    }
-    let clear = Ivl::from(u.lo).sqrt().lo - far;
-    touch.filter(|_| far < half && clear > end.off)
+    way.filter(|_| u.lo >= half * half && near >= half)
+        .map(Joint::Past)
 }
 
 /// The sign of `(a x b) . t` for the normals of two surfaces where they meet about the place `p` of
@@ -1178,6 +1174,9 @@ mod tests {
         assert_eq!(rim(0.0, 1e-9, [0.0, 1e-3]), None);
         assert_eq!(rim(0.0, -1e-9, [0.0, 1e-9]), touch);
         assert_eq!(rim(4e-6, -1e-9, [0.0, 1e-3]), touch);
+        // the two places exactly the resolution apart, to the rounding, and the rim midway
+        assert_eq!(rim(0.0, 2.5e-12, [0.0, 0.0]), touch);
+        assert_eq!(rim(0.0, 2.5e-12, [0.0, 1e-5]), None);
         // on its side of the middle
         assert_eq!(rim(6e-6, 1e-9, [0.0, 1e-3]), past);
         assert_eq!(rim(1e-3, 1e-9, [0.0, 1e-9]), past);

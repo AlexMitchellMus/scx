@@ -631,3 +631,43 @@ fn a_dome_on_a_net_never_takes_the_other_circle() {
         }
     }
 }
+
+/// A rod joined to a ball a hair wider, its middle at the middle of the rod's top: by the stored numbers the
+/// ball meets the wall `e` over the rim and as far under it, and stands off it by a millionth of that. That
+/// is a half ball, and grown it takes the upper circle at every such `e`, also where the two are exactly the
+/// resolution apart, on both walls.
+#[test]
+fn a_ball_joined_to_its_rod_takes_one_circle_at_every_size() {
+    let mut px = PlainCx::new();
+    let doc = Document::default();
+    let cx = &mut px.cx(&doc);
+    for e in [0.0, 3e-6, 5e-6, 9e-6] {
+        let r = 5.0 + e * e / 10.0;
+        let rod = scx_make::cylinder(&frame(0., 0., 0.), mm(5.0), mm(15.0), cx);
+        let whole = scx_make::sphere(&frame(0., 0., 15.0), mm(r), cx);
+        let made = boolean(
+            &rod.unwrap().body,
+            &whole.unwrap().body,
+            BooleanOp::Union,
+            cx,
+        );
+        let made = made.unwrap().body;
+        let mut walls = made.faces();
+        let wall = walls.find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let net = scx_local::convert_faces(&made, &[wall.unwrap().id()], cx).unwrap();
+        for g in [0.05, 1.0] {
+            let want = 15.0 + ((r + g) * (r + g) - 25.0).sqrt();
+            for b in [&made, &net.done.body] {
+                let pick = [(ball(b), mm(g))];
+                let join = scx_offset::Join::Extend;
+                let grown = scx_offset::offset_faces(b, &pick, join, cx).unwrap().body;
+                let ends = rim(&grown);
+                assert!(!ends.is_empty());
+                for z in ends {
+                    assert!((z - want).abs() < 1e-5, "{e}, {g}: {z}, not {want}");
+                }
+                valid(&grown, cx);
+            }
+        }
+    }
+}
