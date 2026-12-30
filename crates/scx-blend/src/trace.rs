@@ -11538,6 +11538,8 @@ fn first_near_rolled(
     stop: &Stop,
 ) -> Result<FeetNear, TraceError> {
     let settled = SETTLED * tracer.tol;
+    // the feet are solved up to twice before the reading, as in [`first_station_rolled`]
+    budget.charge(2)?;
     first_solved(
         tracer,
         reading,
