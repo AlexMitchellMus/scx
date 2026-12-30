@@ -1630,6 +1630,15 @@ pub enum WarningKind {
         /// A point where it is cut off, x, y and z: on the cut side of the raised or sunk piece.
         at: [Mm; 3],
     },
+    /// An extrude up to the next body started partly inside the bodies and partly in air, and kept one
+    /// of the two parts, as asked: this piece of its start cap, of the other part, was left out (row
+    /// `PF12444`). The entity is the start face it is a piece of, an id of the prism. One each piece.
+    StartPartLeftOut {
+        /// The piece lies inside the bodies' material; in air otherwise.
+        inside: bool,
+        /// A point on the piece, x, y and z.
+        at: [Mm; 3],
+    },
     /// The result touches itself at the entity, a vertex, alone: the faces round it are in several
     /// pieces that share nothing else there, as where a pocket's side just meets a hole's rim and that
     /// point is all that holds the two parts beside it together, a drill just meets a wall's outline,

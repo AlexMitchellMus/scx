@@ -287,7 +287,7 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-frames`](api/scx-frames.md) | 11 | Structural frames (01 §1.2, research 86 §4): members and their end trims and mitres (FR2); tube copes (FR3); gussets (FR4, `gusset`); section corners (FR5, `corners`); plates over a joint of members (PF5076, `joint_plate`, `joint_lines`) and what an end plate asks of the wall behind it (`end_plate`). | 202 |
 | [`scx-local`](api/scx-local.md) | 11 | solidcorex layer 9: local operations on bodies (research 78, tasks LO1-LO11): move, replace and delete faces with the gap healed, fillet identification and removal, untrim, extend, dome and the face draft. | 274 |
 | [`scx-mesh`](api/scx-mesh.md) | 11 | Triangle meshes (research 78 §3, task ME1). | 123 |
-| [`scx-prismatic`](api/scx-prismatic.md) | 11 | Prismatic features: cuts and bosses made from extruded or revolved tools (research 86 §3, tasks FE1, FE2 and FE6; research 89). | 76 |
+| [`scx-prismatic`](api/scx-prismatic.md) | 11 | Prismatic features: cuts and bosses made from extruded or revolved tools (research 86 §3, tasks FE1, FE2 and FE6; research 89). | 77 |
 | [`scx-repair`](api/scx-repair.md) | 11 | Certified repair of bodies (research 75, tasks RP1-RP8): `heal` with items per defect, `sew` within a gap, `patch_holes`, `rebuild_analytic`, and `repair`'s list of steps; none needing Booleans. | 73 |
 | [`scx-sheetmetal`](api/scx-sheetmetal.md) | 11 | solidcorex layer 4: flat pattern and fold of sheet metal parts, from a stated `Sheet` (research 78 §4, tasks SH1-SH7). | 385 |
 | [`scx-taper`](api/scx-taper.md) | 11 | solidcorex layer 9: tapered extrusion (research 78 §5, tasks TA1-TA5). | 17 |

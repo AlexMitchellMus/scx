@@ -7,7 +7,7 @@
 //! bodies once ([`scx_boolean::merge`]), and two selections are built from the merge: the
 //! prism less the bodies (the profile in air) and the prism within them (the profile
 //! inside). Of each, the lumps holding a piece of the start cap are kept; both holding one is
-//! [`UpToCause::Mixed`]. Every face of a kept lump that is a piece of a body must face away
+//! [`UpToCause::Mixed`], unless the caller says which of the two to keep ([`MixedStart`]). Every face of a kept lump that is a piece of a body must face away
 //! from the start all over: its outward normals proved nowhere past a right angle from `along`
 //! ([`scx_bodyq::normals_past`]). Then the only faces facing back
 //! are the start cap's, so each line along `along` runs through the lump in one stretch from
@@ -32,8 +32,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, NormalsPast, edge_middle, face_normal_angle, normals_past};
 use scx_boolean::{BooleanError, Faces, Membership, NoItems, Rule, merge};
-use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Carry, Changes, EdgeId, FaceId, FaceSide, Operand, RegionId, Touch, carry};
+use scx_brep::op::{Cx, Done, Mm, Report, Warning, WarningKind};
+use scx_brep::{
+    Brep, Carry, Changes, EdgeId, Entity, FaceId, FaceSide, Operand, RegionId, Touch, carry,
+};
 use scx_make::{MakeError, Span, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -76,6 +78,29 @@ pub struct UpTo<'a> {
     /// How far to look for a stop, in mm: the extrusion is made this long before the stops
     /// cut it, so it must be long enough to cross every one.
     pub reach: f64,
+    /// What is kept where the profile starts partly inside a stop and partly in air.
+    pub mixed: MixedStart,
+}
+
+/// What [`prism_to_next`] keeps of a prism whose start cap lies partly inside the bodies' material
+/// and partly in air. A cut to the next face keeps what is inside, a boss what is in air.
+///
+/// The part not kept is asked nothing: that it meets no body, or runs on past a body's side, refuses
+/// nothing. The part kept is held to every rule a whole prism is: one that widens past the start, as
+/// a block standing on a wider foot, is refused as [`UpToCause::RunsOnPast`]. Each piece of the start cap left out is named by a
+/// [`WarningKind::StartPartLeftOut`] with a point on it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum MixedStart {
+    /// Neither: the prism is refused as [`UpToCause::Mixed`]. A prism that starts wholly inside or
+    /// wholly in air is kept.
+    #[default]
+    Refuse,
+    /// The part that starts inside, every separate piece of it, each run on to where it leaves the
+    /// bodies' material. A prism with no part inside is refused as [`UpToCause::NoneInside`].
+    KeepInside,
+    /// The part that starts in air, every separate piece of it, each run on to the first face it
+    /// meets. A prism with no part in air is refused as [`UpToCause::NoneInAir`].
+    KeepInAir,
 }
 
 /// What a face of the solid [`prism_to_next`] keeps is a piece of.
@@ -101,7 +126,8 @@ pub struct Next {
     pub kept: Featured<NoItems>,
     /// For each face of the kept solid, what it is a piece of.
     pub from: BTreeMap<FaceId, NextFace>,
-    /// The bodies (positions in the bodies given) the ends lie on, least first.
+    /// The bodies (positions in the bodies given) the ends lie on, least first; one that the kept
+    /// solid runs along the side of, from the start on, is among them.
     pub hit: Vec<usize>,
     /// The profile starts inside the bodies' material and runs on to where it leaves it.
     pub inside: bool,
@@ -166,8 +192,15 @@ pub enum UpToCause {
         /// Its face.
         face: FaceId,
     },
-    /// Part of the profile starts inside a body and part outside. [`ErrorKind::Unsupported`].
+    /// Part of the profile starts inside a body and part outside, and [`MixedStart::Refuse`] was
+    /// asked. [`ErrorKind::Unsupported`].
     Mixed,
+    /// [`MixedStart::KeepInside`] was asked, and no part of the profile starts inside a body.
+    /// [`ErrorKind::Refused`].
+    NoneInside,
+    /// [`MixedStart::KeepInAir`] was asked, and no part of the profile starts in air.
+    /// [`ErrorKind::Refused`].
+    NoneInAir,
     /// The kept lumps did not finish as a body, or a face comes from neither the prism nor
     /// a body. [`ErrorKind::Defect`].
     Build,
@@ -189,6 +222,8 @@ impl Caused for UpToCause {
             | Self::NotOfPrism
             | Self::StartIsFar { .. }
             | Self::NothingWithin
+            | Self::NoneInside
+            | Self::NoneInAir
             | Self::PartlyClear { .. } => ErrorKind::Refused,
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
@@ -217,6 +252,8 @@ impl Caused for UpToCause {
             Self::RunsOnPast { .. } => "runs_on_past",
             Self::Unproved { .. } => "unproved",
             Self::Mixed => "mixed",
+            Self::NoneInside => "none_inside",
+            Self::NoneInAir => "none_in_air",
             Self::Build => "build",
             Self::Exhausted => "exhausted",
             Self::Cancelled => "cancelled",
@@ -262,7 +299,7 @@ pub fn extrude_to_next(up_to: &UpTo<'_>, stops: &[&Brep], cx: &mut Cx<'_>) -> Re
         far: vec![made.faces.end],
         tip: Vec::new(),
     };
-    prism_to_next(&made.body, &ends, *up_to.plane.z(), stops, cx)
+    prism_to_next(&made.body, &ends, *up_to.plane.z(), stops, up_to.mixed, cx)
 }
 
 /// Where a To Next prism starts and ends ([`prism_to_next`]), as its maker knows it: neither a
@@ -534,6 +571,43 @@ fn tip_left(
     Ok(None)
 }
 
+/// The pieces of the start cap in `left`, the part of the prism not kept, `inside` where it is the
+/// one that starts inside the bodies: a warning each, with a point on it.
+fn said(
+    left: &Kept,
+    inside: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Warning>, UpToCause> {
+    let mut out = Vec::new();
+    for &f in &left.faces {
+        pay(1, budget, stop)?;
+        let Some(tag) = left.tags.get(&f).filter(|t| t.start) else {
+            continue;
+        };
+        let face = left.done.body.face(f).ok_or(UpToCause::Build)?;
+        // The search for a point reads the face's whole outline.
+        pay(face.uses().count(), budget, stop)?;
+        let at = face
+            .inner_point()
+            .or_else(|| {
+                face.loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .find_map(|u| edge_middle(&left.done.body, u.edge().id()))
+            })
+            .ok_or(UpToCause::Build)?;
+        let &of = tag.prism.first().ok_or(UpToCause::Build)?;
+        out.push(Warning {
+            entity: Entity::Face(of),
+            kind: WarningKind::StartPartLeftOut {
+                inside,
+                at: [at.x, at.y, at.z].map(Mm::new),
+            },
+        });
+    }
+    Ok(out)
+}
+
 /// An operand of the To Next merge beside the prism: a near body given, or a group of them
 /// united.
 struct Member<'a> {
@@ -635,6 +709,9 @@ fn of_bodyq(e: BodyqError) -> UpToCause {
 /// Where more than 63 are near, they are united a group of 64 at a time first (a merge
 /// takes 64 operands), as the pin unites them all. The inputs are unchanged.
 ///
+/// A prism that starts partly inside the bodies and partly in air is refused, or one of the two
+/// parts is kept, as `mixed` says ([`MixedStart`]); the other is named in the report's warnings.
+///
 /// # Errors
 ///
 /// [`FeatureError::Op`] with an [`UpToCause`]: `along`, an empty `bodies`, more than
@@ -647,6 +724,7 @@ pub fn prism_to_next(
     ends: &PrismEnds,
     along: Vec3,
     bodies: &[&Brep],
+    mixed: MixedStart,
     cx: &mut Cx<'_>,
 ) -> Result<Next, Error> {
     let params = |c| fail(Stage::Params, c);
@@ -791,11 +869,19 @@ pub fn prism_to_next(
         Some(d) => start(d)?,
         None => None,
     };
-    let (kept, is_inside) = match (start(air)?, inside) {
-        (Some(_), Some(_)) => return Err(select(UpToCause::Mixed)),
-        (Some(k), None) => (k, false),
-        (None, Some(k)) => (k, true),
-        (None, None) => return Err(select(UpToCause::StartLost)),
+    let (kept, is_inside, left_out) = match (start(air)?, inside, mixed) {
+        (Some(_), Some(_), MixedStart::Refuse) => return Err(select(UpToCause::Mixed)),
+        (Some(air), Some(inside), MixedStart::KeepInside) => (inside, true, Some(air)),
+        (Some(air), Some(inside), MixedStart::KeepInAir) => (air, false, Some(inside)),
+        (Some(_), None, MixedStart::KeepInside) => return Err(select(UpToCause::NoneInside)),
+        (None, Some(_), MixedStart::KeepInAir) => return Err(select(UpToCause::NoneInAir)),
+        (Some(k), None, _) => (k, false, None),
+        (None, Some(k), _) => (k, true, None),
+        (None, None, _) => return Err(select(UpToCause::StartLost)),
+    };
+    let left_out = match left_out {
+        Some(k) => said(&k, !is_inside, &mut budget, cx.stop).map_err(select)?,
+        None => Vec::new(),
     };
     let Kept {
         done,
@@ -894,8 +980,10 @@ pub fn prism_to_next(
     let changes = Changes::default()
         .join_all(&tools, done.changes, &done.body)
         .then(part, &body, |op| op);
+    let mut warnings = done.report.warnings;
+    warnings.extend(left_out);
     let report = Report::new(
-        done.report.warnings,
+        warnings,
         Vec::new(),
         done.report.raised,
         work.saturating_add(budget.used()),
