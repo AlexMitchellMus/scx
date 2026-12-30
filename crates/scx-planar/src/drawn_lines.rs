@@ -20,7 +20,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::error::{PlanarError, SegmentRef};
-use crate::region::{End, InnerLine, Region, held_ends};
+use crate::region::{End, InnerLine, Pace, Region, held_ends};
 use crate::segment::Segment;
 
 /// A step of a walk round a region with lines drawn on it, the region on its left.
@@ -134,7 +134,8 @@ impl Region {
     /// each part of the region there, and a line belongs to the one it runs into.
     ///
     /// It costs `budget` a unit for each pair of a line with a side or another line, and one for 64
-    /// distances between ends; `stop` is asked all through.
+    /// distances between ends and for 64 steps along the outline, whose first thousand are free;
+    /// `stop` is asked all through, with no lines too. Too many pairs are refused before any of it.
     ///
     /// # Errors
     ///
@@ -157,13 +158,25 @@ impl Region {
         lines: &[InnerLine],
         pay: &mut impl FnMut(u64) -> Result<(), LinesFault>,
     ) -> Result<LinedWalks, LinesFault> {
+        pay(0)?;
+        let mut pace = Pace::default();
+        let mut count = self.outer().segments().len();
+        for h in self.holes() {
+            pace.step(pay)?;
+            count += h.segments().len();
+        }
+        let pairs = lines.len().saturating_mul(count + lines.len());
+        if pairs > MAX_LINE_PAIRS {
+            return Err(LinesFault::TooMany { pairs });
+        }
         // Each side: which it is, its walk, itself, and the sides after and before it there.
-        let mut sides: Vec<Side> = Vec::new();
-        let own = self.walks();
+        let mut sides: Vec<Side> = Vec::with_capacity(count);
+        let own = self.walks_paced(&mut pace, pay)?;
         let trees = own.len();
         for (of, walk) in own.into_iter().enumerate() {
             let (first, n) = (sides.len(), walk.len());
             for (i, at) in walk.into_iter().enumerate() {
+                pace.step(pay)?;
                 let segment = self
                     .in_loop(at.in_loop)
                     .and_then(|l| l.segments().get(at.segment));
@@ -176,11 +189,11 @@ impl Region {
                 });
             }
         }
-        let pairs = lines.len().saturating_mul(sides.len() + lines.len());
-        if pairs > MAX_LINE_PAIRS {
-            return Err(LinesFault::TooMany { pairs });
+        let mut only: Vec<Segment> = Vec::with_capacity(sides.len());
+        for s in &sides {
+            pace.step(pay)?;
+            only.push(s.segment);
         }
-        let only: Vec<Segment> = sides.iter().map(|s| s.segment).collect();
         let res = self.resolution().zone().mm();
         let held = held_ends(&only, lines, res, pay)?.ok_or(LinesFault::NotHeld)?;
         if !self.holds_ends(&only, lines, &held, pay)? {
@@ -193,6 +206,7 @@ impl Region {
         let bits = |p: Point2| ((p.x + 0.0).to_bits(), (p.y + 0.0).to_bits());
         let mut joints: BTreeMap<_, Vec<usize>> = BTreeMap::new();
         for (i, s) in sides.iter().enumerate() {
+            pace.step(pay)?;
             joints.entry(bits(s.segment.start())).or_default().push(i);
         }
         let mut joint = |at: Point2, way: Vec2| {
@@ -256,10 +270,15 @@ impl Region {
         // Steps are numbered: the sides, then each line out and back. After each side comes the
         // first way out of the joint it ends at, after a way back into a node the next one there.
         let steps = sides.len() + 2 * lines.len();
-        let mut after: Vec<usize> = sides.iter().map(|s| s.next).collect();
+        let mut after: Vec<usize> = Vec::with_capacity(steps);
+        for s in &sides {
+            pace.step(pay)?;
+            after.push(s.next);
+        }
         after.resize(steps, 0);
         let back = |step: usize| sides.len() + ((step - sides.len()) ^ 1);
         for (n, ways) in out.iter_mut().enumerate() {
+            pace.step(pay)?;
             ways.sort_by(|a, b| a.0.total_cmp(&b.0));
             let Some(&(_, first)) = ways.first() else {
                 continue;
@@ -286,11 +305,13 @@ impl Region {
         let mut walked = vec![false; steps];
         let mut walks: Vec<Vec<LinedStep>> = Vec::new();
         for start in 0..steps {
+            pace.step(pay)?;
             let mut walk = Vec::new();
             let mut at = start;
             // `after` is one to one, so a walk ends where it began
             while let Some(w) = walked.get_mut(at).filter(|w| !**w) {
                 *w = true;
+                pace.step(pay)?;
                 walk.push(step(at));
                 at = after.get(at).copied().unwrap_or(start);
             }
@@ -663,5 +684,99 @@ mod tests {
         for last in (1..=all).step_by(37).chain([all]) {
             assert_eq!(run(last), (Err(LinesFault::Stopped(Stopped)), last));
         }
+    }
+    /// A disc of `n` corners, and one line in it.
+    fn disc(n: u32) -> (Region, InnerLine) {
+        let turn = |i: u32| TAU * f64::from(i) / f64::from(n);
+        let at = |i| {
+            let (sin, cos) = (scx_num::fmath::sin(turn(i)), scx_num::fmath::cos(turn(i)));
+            Point2::new(1000.0 * cos, 1000.0 * sin)
+        };
+        let corners: Vec<_> = (0..n).map(at).collect();
+        let (disc, _) = outline_region(&corners, &[], Resolution::default()).unwrap();
+        let line = InnerLine {
+            ends: [Point2::new(-1., 0.), Point2::new(1., 0.5)],
+            names: [7, 8],
+            on_loop: [false; 2],
+            spread: 0.,
+        };
+        (disc, line)
+    }
+
+    /// The outline is gone over before any pair is held and after the last: a stop ends each of those
+    /// passes, with no line and with one, to the last of them, and so does a grant too short for them.
+    #[test]
+    fn a_long_outline_is_paid_and_stops_all_through() {
+        let (n, passes) = (10_000, 6);
+        let (disc, line) = disc(n);
+        for lines in [&[][..], &[line]] {
+            let run = |last: usize| {
+                let mut asked = Vec::new();
+                let found = disc.walks_paid(lines, &mut |work| {
+                    asked.push(work);
+                    if asked.len() == last {
+                        Err(LinesFault::Stopped(Stopped))
+                    } else {
+                        Ok(())
+                    }
+                });
+                (found, asked)
+            };
+            let (found, asked) = run(usize::MAX);
+            assert_eq!(found.unwrap().walks.len(), 1 + lines.len());
+            let all = asked.len();
+            assert!(all > passes * n as usize / 1024, "{all}");
+            // on entry, and twice round to place the line
+            let free = asked.iter().filter(|&&w| w == 0).count();
+            assert!(free > lines.len() * 2 * (n as usize / 1024), "{free}");
+            for last in (1..=all).step_by(7).chain([all - 1, all]) {
+                let (found, asked) = run(last);
+                assert_eq!(found, Err(LinesFault::Stopped(Stopped)));
+                assert_eq!(asked.len(), last);
+            }
+            let cost: u64 = asked.iter().sum();
+            let pay = |grant: u64| {
+                let mut budget = Budget::new(grant);
+                disc.walks_along(lines, &mut budget, &Stop::new())
+            };
+            for grant in [0, 15, cost / 2, cost - 1] {
+                let found = pay(grant);
+                assert!(matches!(found, Err(LinesFault::Exhausted(_))), "{found:?}");
+            }
+            assert!(pay(cost).is_ok());
+            let stop = Stop::new();
+            stop.set();
+            let found = disc.walks_along(lines, &mut Budget::unlimited(), &stop);
+            assert_eq!(found, Err(LinesFault::Stopped(Stopped)));
+        }
+        // too many pairs are refused before the outline is gone over
+        let lines = vec![line; 200];
+        let pairs = 200 * (n as usize + 200);
+        let found = disc.walks_along(&lines, &mut Budget::new(0), &Stop::new());
+        assert_eq!(found, Err(LinesFault::TooMany { pairs }));
+    }
+
+    /// Many holes cost what their sides do: the length of every loop was read for each walk.
+    #[test]
+    fn many_holes_cost_their_sides() {
+        let cost = |holes: u32| {
+            let plate = [(0., 0.), (5000., 0.), (5000., 6.), (0., 6.)];
+            let plate = plate.map(|(x, y)| Point2::new(x, y));
+            let hole = |i: u32| {
+                let x = 10.0 + 2.0 * f64::from(i);
+                let hole = [(x, 2.), (x, 3.), (x + 1., 3.), (x + 1., 2.)];
+                hole.map(|(x, y)| Point2::new(x, y)).to_vec()
+            };
+            let holes: Vec<_> = (0..holes).map(hole).collect();
+            let (region, _) = outline_region(&plate, &holes, Resolution::default()).unwrap();
+            let mut budget = Budget::unlimited();
+            let found = region.walks_along(&[], &mut budget, &Stop::new());
+            assert_eq!(found.unwrap().walks.len(), 1 + holes.len());
+            budget.used()
+        };
+        let (one, two) = (cost(1000), cost(2000));
+        // under ten steps a side, 64 of them a unit
+        assert!(one > 0 && two <= 8004 * 10 / 64, "{one} {two}");
+        assert!(two <= 2 * one + 32, "{one} {two}");
     }
 }

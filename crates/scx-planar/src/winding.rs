@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Winding numbers and signed areas of closed loops of lines and arcs.
 
+use core::convert::Infallible;
 use core::f64::consts::{PI, TAU};
 
 use scx_num::certified::Verdict;
@@ -24,9 +25,24 @@ use crate::segment::Segment;
 /// rounded to the nearest whole turn when within a quarter turn of it.
 #[must_use]
 pub fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
+    let Ok(turns) = winding_polled(segments, p, &mut || Ok::<(), Infallible>(()));
+    turns
+}
+
+/// [`winding`], with `poll` asked before each segment.
+///
+/// # Errors
+///
+/// `poll`'s, which ends the sum.
+pub(crate) fn winding_polled<E>(
+    segments: &[Segment],
+    p: Point2,
+    poll: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Option<i64>, E> {
     let mut sum = 0.0;
     let mut comp = 0.0;
     for seg in segments {
+        poll()?;
         if let Segment::Circle {
             centre,
             radius,
@@ -43,12 +59,14 @@ pub fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
                     comp += e;
                 }
                 Verdict::No => {}
-                Verdict::Undecided => return None,
+                Verdict::Undecided => return Ok(None),
             }
             continue;
         }
         if seg.is_general() {
-            let term = crate::general::swept(seg, p)?;
+            let Some(term) = crate::general::swept(seg, p) else {
+                return Ok(None);
+            };
             let (s, e) = two_sum(sum, term);
             sum = s;
             comp += e;
@@ -80,7 +98,7 @@ pub fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
                 match greater(r2, IP::exact(p).sub(ic).norm2()) {
                     Verdict::Yes => term += sense.sign() * TAU,
                     Verdict::No => {}
-                    Verdict::Undecided => return None,
+                    Verdict::Undecided => return Ok(None),
                 }
             }
         }
@@ -90,7 +108,7 @@ pub fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
     }
     let turns = (sum + comp) / TAU;
     let k = turns.round();
-    ((turns - k).abs() < 0.25).then_some(k as i64)
+    Ok(((turns - k).abs() < 0.25).then_some(k as i64))
 }
 
 /// The signed area the loop encloses, positive counter-clockwise: the shoelace sum of the

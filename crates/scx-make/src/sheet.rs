@@ -83,12 +83,16 @@ pub fn sheet_with_lines(
     cx.stop.check()?;
     check(core::slice::from_ref(region), doc.resolution())?;
     region.unpinched()?;
-    let drawn = region
-        .walks_along(lines, &mut cx.budget(), cx.stop)
-        .map_err(|e| match e {
-            LinesFault::Stopped(e) => MakeError::Stopped(e),
-            e => MakeError::Refused(Refusal::Lines(e)),
-        })?;
+    // what it costs stands in the scratch, for a caller that meters several calls
+    let drawn = cx.counted(|cx| {
+        let mut budget = cx.budget();
+        let drawn = region.walks_along(lines, &mut budget, cx.stop);
+        (drawn, budget.used())
+    });
+    let drawn = drawn.map_err(|e| match e {
+        LinesFault::Stopped(e) => MakeError::Stopped(e),
+        e => MakeError::Refused(Refusal::Lines(e)),
+    })?;
     let lost = || MakeError::Defect(Defect::Interval);
     let place = Place::of(frame);
     let plane = Frame::new(place.at(Point2::new(0.0, 0.0), 0.0), *frame.z(), *frame.x())

@@ -17,7 +17,7 @@ use crate::contact::{Contact, Shape, contact, joint_reach, point_apart};
 use crate::error::{Degenerate, LoopId, PlanarError, SegmentRef};
 use crate::segment::{Moved, Segment};
 use crate::sources::SourceMap;
-use crate::winding::{orientation, signed_area, winding};
+use crate::winding::{orientation, signed_area, winding, winding_polled};
 
 /// A closed loop: each segment ends exactly where the next (cyclically) starts.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,11 +61,6 @@ impl Loop {
             .iter()
             .flat_map(move |s| (0..samples_per_segment).map(move |k| s.point_at(k as f64 / denom)))
     }
-
-    /// The number of turns it makes about `p` counter-clockwise, for a point off it.
-    fn winding(&self, p: Point2) -> Option<i64> {
-        winding(&self.segments, p)
-    }
 }
 
 /// Where a point lies against a region.
@@ -93,6 +88,27 @@ const NEAR: usize = 1024;
 const NEAR_UNIT: u64 = 64;
 /// The pairs held against each other between two calls of `pay` in [`Region::holds_ends`], a unit each.
 const HELD: usize = 64;
+
+/// The steps of a plain walk since `pay` was last asked: it is at each [`NEAR`] of them, one unit for
+/// [`NEAR_UNIT`]. Kept from one walk to the next, so many short ones are asked for as one long one.
+#[derive(Default)]
+pub(crate) struct Pace(usize);
+
+impl Pace {
+    /// One step more.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s.
+    pub(crate) fn step<E>(&mut self, pay: &mut impl FnMut(u64) -> Result<(), E>) -> Result<(), E> {
+        self.0 += 1;
+        if self.0 < NEAR {
+            return Ok(());
+        }
+        self.0 = 0;
+        pay(NEAR as u64 / NEAR_UNIT)
+    }
+}
 
 /// The ends of `lines` as [`Region::holds_lines`] holds them beside the region's segments
 /// `loops`, whatever order the lines are given in. The ends of one name that lie within `res` of
@@ -800,6 +816,21 @@ impl Region {
     /// its left. A region with no pinch has one walk per loop, its segments in order.
     #[must_use]
     pub fn walks(&self) -> Vec<Vec<SegmentRef>> {
+        let mut free = |_| Ok::<(), Infallible>(());
+        let Ok(walks) = self.walks_paced(&mut Pace::default(), &mut free);
+        walks
+    }
+
+    /// [`Region::walks`], each segment a step of `pace`.
+    ///
+    /// # Errors
+    ///
+    /// `pay`'s.
+    pub(crate) fn walks_paced<E>(
+        &self,
+        pace: &mut Pace,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Vec<Vec<SegmentRef>>, E> {
         let loops: Vec<&[Segment]> = core::iter::once(self.outer.segments.as_slice())
             .chain(self.holes.iter().map(|h| h.segments.as_slice()))
             .collect();
@@ -810,7 +841,25 @@ impl Region {
                 LoopId::Hole(l - 1)
             }
         };
-        let mut used: Vec<Vec<bool>> = loops.iter().map(|l| vec![false; l.len()]).collect();
+        // At a pinch, after the segment that arrives comes the one that leaves next to it.
+        let mut onward = BTreeMap::new();
+        for rays in &self.rays {
+            for (i, r) in rays.iter().enumerate() {
+                pace.step(pay)?;
+                let next = rays.get((i + rays.len() - 1) % rays.len());
+                if let Some(next) = next.filter(|n| !r.leaving && n.leaving) {
+                    let next = (next.in_loop, next.segment);
+                    onward.entry((r.in_loop, r.segment)).or_insert(next);
+                }
+            }
+        }
+        let mut used: Vec<Vec<bool>> = Vec::with_capacity(loops.len());
+        let mut total = 0;
+        for l in &loops {
+            pace.step(pay)?;
+            used.push(vec![false; l.len()]);
+            total += l.len();
+        }
         let mut walks = Vec::new();
         for (l, segs) in loops.iter().enumerate() {
             if segs.is_empty() || used.get(l).and_then(|u| u.first()).copied().unwrap_or(true) {
@@ -820,8 +869,8 @@ impl Region {
             let mut cur = start;
             let mut walk = Vec::new();
             // every segment once: the walk ends back at its start
-            let total: usize = loops.iter().map(|l| l.len()).sum();
             for _ in 0..total {
+                pace.step(pay)?;
                 if let Some(u) = used.get_mut(cur.0).and_then(|u| u.get_mut(cur.1)) {
                     *u = true;
                 }
@@ -830,20 +879,9 @@ impl Region {
                     segment: cur.1,
                 });
                 let n = loops.get(cur.0).map_or(1, |l| l.len().max(1));
-                let end = loops
-                    .get(cur.0)
-                    .and_then(|l| l.get(cur.1))
-                    .map(Segment::end);
-                let at = end.and_then(|e| self.pinches.iter().position(|&p| p == e));
-                let next = at
-                    .and_then(|k| self.rays.get(k))
-                    .and_then(|rays| {
-                        let i = rays
-                            .iter()
-                            .position(|r| !r.leaving && r.in_loop == cur.0 && r.segment == cur.1)?;
-                        let r = rays.get((i + rays.len() - 1) % rays.len())?;
-                        r.leaving.then_some((r.in_loop, r.segment))
-                    })
+                let next = onward
+                    .get(&cur)
+                    .copied()
                     .unwrap_or((cur.0, (cur.1 + 1) % n));
                 if next == start {
                     break;
@@ -852,7 +890,7 @@ impl Region {
             }
             walks.push(walk);
         }
-        walks
+        Ok(walks)
     }
 
     /// The region, when it has no pinch: for an operation that holds each loop apart from
@@ -1014,7 +1052,8 @@ impl Region {
     /// # Errors
     ///
     /// `pay`'s, asked before each [`HELD`] pairs of a line with a segment or another line, a unit for
-    /// each.
+    /// each. That is the price of the few times more a segment is gone over to place the line inside:
+    /// there it is asked for nothing, after each [`NEAR`] of them.
     pub(crate) fn holds_ends<E>(
         &self,
         loops: &[Segment],
@@ -1086,7 +1125,10 @@ impl Region {
                     return Ok(false);
                 }
             }
-            if self.classify_within(line.point_at(0.5), res + off) != Ok(Place::Inside) {
+            let mut pace = Pace::default();
+            let mut poll = || pace.step(&mut |_| pay(0));
+            if self.classify_polled(line.point_at(0.5), res + off, &mut poll)? != Ok(Place::Inside)
+            {
                 return Ok(false);
             }
         }
@@ -1096,8 +1138,23 @@ impl Region {
     /// [`Region::classify`] with the boundary band `r` in place of the region's resolution:
     /// [`Place::Boundary`] unless `p` is proved more than `r` from every segment.
     pub(crate) fn classify_within(&self, p: Point2, r: f64) -> Result<Place, PlanarError> {
+        let Ok(place) = self.classify_polled(p, r, &mut || Ok::<(), Infallible>(()));
+        place
+    }
+
+    /// [`Region::classify_within`], with `poll` asked before each segment it goes over.
+    ///
+    /// # Errors
+    ///
+    /// `poll`'s; the place's own are inside.
+    fn classify_polled<E>(
+        &self,
+        p: Point2,
+        r: f64,
+        poll: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Result<Place, PlanarError>, E> {
         if !(p.x.is_finite() && p.y.is_finite()) {
-            return Err(PlanarError::PointNotFinite);
+            return Ok(Err(PlanarError::PointNotFinite));
         }
         let ip = IP::exact(p);
         let res = Iv::exact(r);
@@ -1107,36 +1164,40 @@ impl Region {
         if let [s @ Segment::Circle { centre, radius, .. }] = self.outer.segments.as_slice()
             && self.holes.is_empty()
         {
-            return match crate::contact::circle_position(ip, s.start(), *centre, *radius, res) {
+            let at = crate::contact::circle_position(ip, s.start(), *centre, *radius, res);
+            return Ok(match at {
                 None => Ok(Place::Boundary),
                 Some(Verdict::Yes) => Ok(Place::Inside),
                 Some(Verdict::No) => Ok(Place::Outside),
                 Some(Verdict::Undecided) => Err(PlanarError::Undecided {
                     in_loop: LoopId::Outer,
                 }),
-            };
+            });
         }
         let all = core::iter::once(&self.outer).chain(&self.holes);
         for l in all {
             for s in &l.segments {
+                poll()?;
                 if line_box_far(s, p, r) {
                     continue;
                 }
                 if point_apart(ip, &Shape::new(s), res) != Verdict::Yes {
-                    return Ok(Place::Boundary);
+                    return Ok(Ok(Place::Boundary));
                 }
             }
         }
-        let wind = |l: &Loop, id| l.winding(p).ok_or(PlanarError::Undecided { in_loop: id });
-        if wind(&self.outer, LoopId::Outer)? == 0 {
-            return Ok(Place::Outside);
-        }
-        for (i, h) in self.holes.iter().enumerate() {
-            if wind(h, LoopId::Hole(i))? != 0 {
-                return Ok(Place::Outside);
+        // Outside the outer loop, or inside a hole: the first loop that says so, or is undecided.
+        let holes = self.holes.iter().enumerate();
+        let holes = holes.map(|(i, h)| (h, LoopId::Hole(i)));
+        for (l, in_loop) in core::iter::once((&self.outer, LoopId::Outer)).chain(holes) {
+            let Some(turns) = winding_polled(&l.segments, p, poll)? else {
+                return Ok(Err(PlanarError::Undecided { in_loop }));
+            };
+            if (turns == 0) == (in_loop == LoopId::Outer) {
+                return Ok(Ok(Place::Outside));
             }
         }
-        Ok(Place::Inside)
+        Ok(Ok(Place::Inside))
     }
 }
 

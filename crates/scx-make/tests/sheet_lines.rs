@@ -249,7 +249,8 @@ fn a_short_budget_ends_the_sheet_by_name() {
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let made = sheet_with_lines(&region, &lines, &places()[0], &mut cx);
         match made {
-            Ok(_) => assert!(enough),
+            // what a caller that meters several calls is charged
+            Ok(_) => assert!(enough && scratch.charged() >= grant),
             Err(e) => assert!(!enough && e.kind() == ErrorKind::Exhausted, "{e:?}"),
         }
     }
