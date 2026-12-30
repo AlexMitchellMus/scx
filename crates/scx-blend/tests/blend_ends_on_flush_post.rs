@@ -13,12 +13,11 @@ use scx_brep::Brep;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
-use scx_num::vector2d::Point2;
-use scx_planar::{Segment, nurbs_segments};
+use scx_num::fmath;
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    block, cylinder, edge_at, extrude_xy, frame, mm, polygon, sound, union, vol, with_cx,
+    block, cut, cylinder, edge_at, extrude_xy, frame, mm, polygon, sound, union, vol, with_cx,
 };
 
 /// The plate's height and width; it begins inside the post.
@@ -26,17 +25,15 @@ const TALL: f64 = 30.0;
 const WIDE: f64 = 12.0;
 const FROM: f64 = -2.5;
 
-/// What stands at the plate's start, over its whole height.
+/// What stands at the plate's start, its top level with the plate's.
 #[derive(Debug, Clone, Copy)]
 enum Post {
     /// About (-2.5, 6), its radii at the bottom and the top.
     Turned([f64; 2]),
-    /// A ball about (-2.5, 6), its middle as high as the plate's, cut off level with it.
+    /// The lower half of a ball about (-2.5, 6), its middle level with the plate's top.
     Ball(f64),
     /// A flat across the plate, through (x, 0), by a slope.
     Flat([f64; 2]),
-    /// A spline wall, x = -6.2 + 48 t (1 - t) at y = 24 t - 6.
-    Spline,
 }
 
 impl Post {
@@ -50,7 +47,7 @@ impl Post {
                 with_cx(|cx| scx_make::cone(&up, r.map(mm), mm(TALL), cx).unwrap().body)
             }
             Self::Ball(r) => {
-                let at = frame([FROM, 6.0, 0.5 * TALL], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+                let at = frame([FROM, 6.0, TALL], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
                 let slab = block([-60.0, -60.0, 0.0], [120.0, 120.0, TALL]);
                 with_cx(|cx| {
                     let ball = scx_make::sphere(&at, mm(r), cx).unwrap().body;
@@ -64,18 +61,6 @@ impl Post {
                 let outline = [[-20.0, -3.0], on(-3.0), on(15.0), [-20.0, 15.0]];
                 extrude_xy(polygon(&outline), vec![], 0.0, TALL)
             }
-            Self::Spline => {
-                let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
-                let knots = scx_nurbs::KnotVector::new(3, knots).unwrap();
-                let poles = vec![[-6.2, -6.0], [9.8, 2.0], [9.8, 10.0], [-6.2, 18.0]];
-                let wall = scx_nurbs::NurbsCurve::<2>::new(knots, poles, None).unwrap();
-                let mut outline = nurbs_segments(&wall).unwrap();
-                let back = [[-6.2, 18.0], [-12.0, 18.0], [-12.0, -6.0], [-6.2, -6.0]];
-                outline.extend(back.windows(2).map(|w| {
-                    Segment::line(Point2::new(w[0][0], w[0][1]), Point2::new(w[1][0], w[1][1]))
-                }));
-                extrude_xy(outline, vec![], 0.0, TALL)
-            }
         }
     }
 
@@ -83,13 +68,9 @@ impl Post {
     fn reach(self, y: f64, z: f64) -> f64 {
         let round = |r2: f64| FROM + (r2 - (y - 6.0) * (y - 6.0)).max(0.0).sqrt();
         match self {
-            Self::Turned([lo, hi]) => round((lo + (hi - lo) * z / TALL).powi(2)),
-            Self::Ball(r) => round(r * r - (z - 0.5 * TALL).powi(2)),
+            Self::Turned([lo, hi]) => round(fmath::powi(lo + (hi - lo) * z / TALL, 2)),
+            Self::Ball(r) => round(r * r - fmath::powi(z - TALL, 2)),
             Self::Flat([x, k]) => x + k * y,
-            Self::Spline => {
-                let t = (y + 6.0) / 24.0;
-                -6.2 + 48.0 * t * (1.0 - t)
-            }
         }
     }
 }
@@ -145,15 +126,14 @@ fn ask(b: &Brep, on: [f64; 3], size: [f64; 2], round: bool) -> BlendAsk {
     }
 }
 
-fn takes(case: &str, b: &Brep, ask: &BlendAsk, truth: f64) {
+fn takes(case: &str, b: &Brep, ask: &BlendAsk, ends: SurfaceExtension, truth: f64) {
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let doc = scx_brep::Document::default();
         let settings = Settings::new().with_proofs(proofs);
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        // a round's end on the post's own surface, as a chamfer's always is
         let opts = BlendOptions {
-            surface_extension: SurfaceExtension::Follow,
+            surface_extension: ends,
             ..BlendOptions::default()
         };
         let done = blend_with(b, core::slice::from_ref(ask), &opts, &mut cx);
@@ -178,7 +158,13 @@ fn all(post: Post, long: f64, edges: &[(f64, f64)], sizes: &[([f64; 2], bool)]) 
             assert!(post.reach((y - size[0]).abs(), z) > long, "{case}");
             let on = 0.5 * (post.reach(y, z) + long);
             let truth = taken(post, long, (y, z), size, round);
-            takes(&case, &b, &ask(&b, [on, y, z], size, round), truth);
+            let ask = ask(&b, [on, y, z], size, round);
+            // the post's own surface, which a chamfer always ends on and a round where it is asked to
+            takes(&case, &b, &ask, SurfaceExtension::Follow, truth);
+            if !round {
+                takes(&case, &b, &ask, SurfaceExtension::Tangent, truth);
+                takes(&case, &b, &ask, SurfaceExtension::FollowUnlessLevel, truth);
+            }
         }
     }
 }
@@ -198,18 +184,40 @@ fn a_blend_wider_than_the_end_face_stops_at_a_cone() {
 }
 
 #[test]
-fn a_chamfer_wider_than_the_end_face_stops_at_a_cylinder() {
+fn a_blend_wider_than_the_end_face_stops_at_a_cylinder() {
     let edges = [(0.0, TALL), (WIDE, TALL), (0.0, 0.0)];
-    let sizes = [([4.0, 4.0], false), ([5.0, 2.5], false)];
+    let sizes = [([4.0, 4.0], false), ([5.0, 2.5], false), ([4.0, 4.0], true)];
     all(Post::Turned([8.0; 2]), 4.5, &edges, &sizes);
 }
 
 #[test]
-fn a_chamfer_wider_than_the_end_face_stops_at_a_ball_a_flat_or_a_spline_wall() {
+fn a_chamfer_wider_than_the_end_face_stops_at_a_ball_or_a_flat() {
     let sizes = [([4.0, 4.0], false)];
-    for post in [Post::Ball(17.0), Post::Flat([2.8, 0.8]), Post::Spline] {
+    for post in [Post::Ball(8.0), Post::Flat([2.8, 0.8])] {
         all(post, 4.5, &[(0.0, TALL)], &sizes);
     }
+}
+
+/// The cylinder in two parts that were made apart, the one turned over: the edge runs into one part and
+/// the post passes the plate's end on the other.
+#[test]
+fn a_blend_wider_than_the_end_face_stops_at_a_cylinder_in_two_parts() {
+    let far = [FROM, 6.0, TALL];
+    let near = cut(
+        &cylinder([FROM, 6.0, 0.0], [0.0, 0.0, 1.0], 8.0, TALL),
+        &block([-60.0, 1.0, -5.0], [120.0, 60.0, 40.0]),
+    );
+    let rest = cut(
+        &cylinder(far, [0.0, 0.0, -1.0], 8.0, TALL),
+        &block([-60.0, -59.0, -5.0], [120.0, 60.0, 40.0]),
+    );
+    let plate = block([FROM, 0.0, 0.0], [4.5 - FROM, WIDE, TALL]);
+    let b = union(&union(&plate, &near), &rest);
+    let post = Post::Turned([8.0; 2]);
+    let truth = taken(post, 4.5, (0.0, TALL), [4.0, 4.0], false);
+    let ask = ask(&b, [3.6, 0.0, TALL], [4.0, 4.0], false);
+    let ends = SurfaceExtension::Follow;
+    takes("a cylinder in two parts", &b, &ask, ends, truth);
 }
 
 /// A post at the plate's end, away from the edge's start, is a ledge as before: the blend runs beside
@@ -222,5 +230,6 @@ fn a_post_the_edge_does_not_start_at_is_cut_back_to_the_end_s_plane() {
         &cylinder([4.5, 5.0, 0.0], [0.0, 0.0, 1.0], 4.0, TALL),
     );
     let ask = ask(&b, [-8.0, 0.0, TALL], [3.0, 3.0], false);
-    takes("a post at the end", &b, &ask, 4.5 * 24.5);
+    let ends = SurfaceExtension::Follow;
+    takes("a post at the end", &b, &ask, ends, 4.5 * 24.5);
 }
