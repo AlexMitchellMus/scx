@@ -16,6 +16,7 @@ mod ball_in_cone;
 mod ball_in_tube;
 mod ball_net_ends;
 mod ball_notch_beside_poles;
+mod ball_on_a_rods_end;
 mod ball_on_a_turned_edge;
 mod ball_on_its_turned_copy;
 mod ball_on_wall;

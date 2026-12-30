@@ -11761,6 +11761,12 @@ fn pole_edge_along(
     stop: &Stop,
 ) -> Result<Vec<PoleAlong>, BooleanError> {
     let mut out = Vec::new();
+    // PF12791: where a ball stands about the middle of a wall's rim and a pole of it on the rim, its seam
+    // is cut where the two cross, and the stretch from the pole to there is built as any seam's.
+    let [sa, sb] = of.each_ref().map(|o| o.face.surface());
+    if crate::ball_wall::about_one_axis(sa, sb, reach) {
+        return Ok(out);
+    }
     for (k, (o, other)) in of.iter().zip(of.iter().rev()).enumerate() {
         let body = ops.of(o.side);
         for pole in poles(o.face.surface()) {
@@ -12137,6 +12143,28 @@ fn sections(
                 passed.push((t, i));
             }
         }
+    }
+    // PF12791: a circle a ball crosses a wall in, the resolution from the wall's rim: the rim's points are
+    // within the reach of it by their own gap, and the circle's own are on it. One place has one cut, the
+    // nearest point's.
+    // perf: two points and a distance per pair of cuts, for such a circle alone.
+    if matches!(c.curve, Curve::Circle(_))
+        && crate::ball_wall::pair(of[0].face.surface(), of[1].face.surface())
+    {
+        let off = |&(t, i): &(f64, usize)| {
+            merged(points, i).map_or(f64::INFINITY, |p| p.at.distance(c.curve.point(t)))
+        };
+        let all: Vec<(f64, usize)> = cuts.iter().chain(&widened).copied().collect();
+        let nearest = |cut: &(f64, usize)| {
+            let at = c.curve.point(cut.0);
+            !all.iter().any(|other| {
+                other.1 != cut.1
+                    && c.curve.point(other.0).distance(at) <= reach
+                    && off(other) < off(cut)
+            })
+        };
+        cuts.retain(nearest);
+        widened.retain(nearest);
     }
     // A point cut only obliquely, on an edge where a point on the curve cuts it already
     // ([`on_edge_of`]), stands beside that cut: the curve meets the edge once there, the

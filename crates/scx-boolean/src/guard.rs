@@ -258,6 +258,21 @@ pub(crate) fn thin_at_contacts(
                         }
                         _ => line_spread(curve, l.t, at, &[o, f]),
                     },
+                    // PF12791: a rod's or a cone's rim on a ball about its axis, a hair short of the wall:
+                    // the lip between them is as thick all round. Where the two cross beside the rim, what is
+                    // left between the crossing and the rim is all such a lip, and is not told here.
+                    (Some(o), Some(f))
+                        if crate::ball_wall::pair(o, f)
+                            && !ff.sections.iter().any(|s| s.faces == faces) =>
+                    {
+                        match curve {
+                            scx_curve::Curve::Circle(c) => {
+                                let spread = circle_spread(c, &[o, f]);
+                                if spread < zone { spread } else { f64::INFINITY }
+                            }
+                            _ => line_spread(curve, l.t, at, &[o, f]),
+                        }
+                    }
                     (Some(o), Some(f)) => line_spread(curve, l.t, at, &[o, f]),
                     _ => f64::INFINITY,
                 };
@@ -488,6 +503,13 @@ pub(crate) fn thin_at_contacts(
             Reading::Pinched { .. } => return Err(thinner(faces)),
             Reading::Film { owner, bound } => thin.film(faces, owner, bound),
         }
+    }
+    // PF12791: a lip or a collar thinner than the resolution, a part of its own.
+    let coincidence = ops.coincidence(None, None);
+    if let Some(faces) =
+        crate::ball_wall::thin_part_kept(ops, ff, rule.solid, labels.tool, coincidence)
+    {
+        return Err(thinner(faces));
     }
     // Before the walls read along a contact: a seam that runs beside a ball's and a post's touch
     // reads the same wall there, bounded along the seam alone, not proved thin.

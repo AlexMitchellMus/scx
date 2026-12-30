@@ -612,7 +612,7 @@ fn classify_pieces(
             continue;
         };
         stop.check()?;
-        // PF4383: a band between the circles a cone and a ball centred on its axis cross in
+        // PF4383: a band between the circles a cone or a cylinder and a ball centred on its axis cross in
         // takes the class of the material just past it (`crate::band`, the pin's
         // `band_witness`, which `classify_remaining` reads before any point).
         let mut banded = None;

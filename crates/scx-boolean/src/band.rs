@@ -46,6 +46,16 @@
 //! put a point between its bands, and the point stored is read back in the section ([`laid`]). And the
 //! seam may be split in two by the touch point where the ball's own seam circle meets the
 //! cone at the band's middle.
+//!
+//! **A rod's wall** is read as a cone's whose radius does not change (PF12791), as the pin reads it.
+//!
+//! **A wall that ends inside the band** (PF12791, [`cut_short`]): a rod with its end in the middle of the
+//! ball is crossed in the lower circle alone, and the band runs from there to the rim, which lies up to
+//! the zone off the ball. The ball's half chord less the wall's radius is then not a chord's sagitta, but
+//! it is known at the band's middle height from the two radii, and no crossing lies between the two
+//! edges: the side there is the side of the whole band, and of each part a seam cuts it in, so no piece of
+//! the other surface is matched. A piece of the wall is inside the ball and the
+//! ball's piece out of the wall, as above.
 
 use std::collections::BTreeMap;
 
@@ -57,7 +67,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Cone, Surface};
+use scx_surface::Surface;
 
 use crate::classify::{Class, class_of};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
@@ -86,21 +96,27 @@ struct About {
 }
 
 impl About {
-    /// `None` where the axis has no enclosed direction.
-    fn of(cone: &Cone, centre: Point3) -> Option<Self> {
-        let axis = cone.frame().z().as_vec() * cone.sense().sign();
+    /// `None` where `wall` is neither a cone nor a cylinder, a cone of slope 0 here, or the axis has no
+    /// enclosed direction.
+    fn of(wall: &Surface, centre: Point3) -> Option<Self> {
+        let (frame, sense, radius, slope) = match wall {
+            Surface::Cone(c) => (c.frame(), c.sense(), c.radius(), c.slope()),
+            Surface::Cylinder(c) => (c.frame(), c.sense(), c.radius(), 0.0),
+            _ => return None,
+        };
+        let axis = frame.z().as_vec() * sense.sign();
         let long = axis.map(Ivl::from).norm();
         let unit = axis.map(Ivl::from).unit()?;
-        let over = from_to(cone.frame().origin(), centre);
+        let over = from_to(frame.origin(), centre);
         let up = over.dot(unit);
         // the cone's own height counts lengths of the axis as stored
-        let slope = Ivl::from(cone.slope()) / long;
+        let slope = Ivl::from(slope) / long;
         Some(Self {
             centre,
             axis,
             unit,
             aside: square_to(over, unit, up),
-            radius: Ivl::from(cone.radius().mm()) + slope * up,
+            radius: Ivl::from(radius.mm()) + slope * up,
             slope,
         })
     }
@@ -208,8 +224,8 @@ impl Turned {
 #[derive(Debug, Clone, Copy)]
 struct Bands {
     on: Turned,
-    /// The middle of the chord between the rings, from the axis and over the ball's centre: a place
-    /// of the cone's band.
+    /// The middle of the chord between the rings, or the wall's place at their middle height
+    /// ([`cut_short`]), from the axis and over the ball's centre: a place of the cone's band.
     chord: [f64; 2],
     /// The direction out of the surface's circle through it.
     out: [f64; 2],
@@ -268,6 +284,49 @@ fn bands(
     })
 }
 
+/// The two bands between `low` and `high`, one of them the wall's own end inside the ball and so off it
+/// (the module's last proof); the rest as [`bands`]. `None` where the ball is not proved to stand out of
+/// the wall at their middle height, either stands farther than `within` from one of the two, or the ball
+/// stands farther out of the wall than that between them.
+fn cut_short(
+    [low, high]: [&Ring; 2],
+    radius: f64,
+    off: f64,
+    wall: impl Fn(f64) -> Ivl,
+    within: f64,
+) -> Option<Bands> {
+    let on = Turned { radius, moved: 0.0 };
+    let near = |r: &&Ring| {
+        on.over(r.radius, r.height).mag() + r.loose + off <= within
+            && (wall(r.height) - Ivl::from(r.radius)).mag() + r.loose <= within
+    };
+    if ![low, high].iter().all(near) {
+        return None;
+    }
+    let height = 0.5 * (low.height + high.height);
+    let chord = [wall(height).mid(), height];
+    let far = fmath::hypot(chord[0], chord[1]);
+    if far <= 0.5 * radius {
+        return None;
+    }
+    // The ball stands farthest out where the wall's line is nearest its middle, and less and less to
+    // either side: farther than `within` anywhere, it is no band (a post whose two rims are on one ball).
+    let slope = (wall(1.0) - wall(0.0)).mid();
+    let nearest = -wall(0.0).mid() * slope / (1.0 + slope * slope);
+    let top = nearest.max(low.height).min(high.height);
+    if (-on.over(wall(top), top)).hi + off > within {
+        return None;
+    }
+    // how far out of the wall's place there the ball is, wherever its centre is within `off`
+    let apart = (-on.over(wall(height), height)).lo - off;
+    (apart > 0.0 && off <= 0.25 * apart).then_some(Bands {
+        on,
+        chord,
+        out: [chord[0] / far, chord[1] / far],
+        apart,
+    })
+}
+
 /// The witness of the bands `found` as it is stored, in the half plane of the axis towards `out`: the
 /// middle of the ball's band (`ball`), out of the cone's on the surface the proof is of, or of the
 /// cone's. `None` where its coordinates are too coarse for its place.
@@ -301,8 +360,8 @@ fn laid(about: &About, found: &Bands, out: Vec3, ball: bool) -> Option<Point3> {
 ///
 /// [`BooleanRefusal::ThinnerThanResolution`] on the two faces where another face of the other
 /// operand is not proved to stay clear of the space between the bands; those of the feet.
-// perf: one surface-kind check for a face on no cone or ball; for one on either, such a check per
-// face of the other operand; the rings read only where a cone meets a ball centred on its axis;
+// perf: one surface-kind check for a face on no cone, cylinder or ball; for one on any, such a check per
+// face of the other operand; the rings read only where a wall meets a ball centred on its axis;
 // for a band, one walk of the other's face boxes about a point.
 pub(crate) fn band_class(
     between: &mut Between<'_>,
@@ -321,6 +380,7 @@ pub(crate) fn band_class(
         faces: [mine, g],
         middle,
         away,
+        short,
     }) = beside(ops, m, (side, mine), f)
     else {
         return Ok(None);
@@ -333,7 +393,8 @@ pub(crate) fn band_class(
     };
     let refused = || BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces });
     let Some(foot) = between.foot(other, across, middle, budget, stop)? else {
-        return Err(refused());
+        // no piece was matched there: the other face may end before the band, which is then none
+        return if short { Ok(None) } else { Err(refused()) };
     };
     if !between.clear(other, g, [foot.point, middle], budget, stop)? {
         return Err(refused());
@@ -359,6 +420,9 @@ struct Beside {
     middle: Point3,
     /// The direction off the other face the band lies in there.
     away: Vec3,
+    /// Whether the wall ends inside the band ([`cut_short`]), so that no piece of the other face is known
+    /// to lie beside it.
+    short: bool,
 }
 
 /// The pair the module's proof gives the draft face `f`, a piece of `side`'s face `mine`; `None`
@@ -369,10 +433,10 @@ fn beside(
     (side, mine): (Side, FaceId),
     f: FaceId,
 ) -> Option<Beside> {
-    // A band is on a cone or a ball: no other face is held against the other operand's.
+    // A band is on a cone, a cylinder or a ball: no other face is held against the other operand's.
     if !matches!(
         m.draft.face(f)?.surface(),
-        Surface::Cone(_) | Surface::Sphere(_)
+        Surface::Cone(_) | Surface::Cylinder(_) | Surface::Sphere(_)
     ) {
         return None;
     }
@@ -388,8 +452,8 @@ fn beside(
             continue;
         };
         let (cone, ball, towards) = match (own.surface(), wall.surface()) {
-            (Surface::Cone(c), Surface::Sphere(b)) => (c, b, -1.0),
-            (Surface::Sphere(b), Surface::Cone(c)) => (c, b, 1.0),
+            (c, Surface::Sphere(b)) => (c, b, -1.0),
+            (Surface::Sphere(b), c) => (c, b, 1.0),
             _ => continue,
         };
         let Some(about) = About::of(cone, ball.frame().origin()) else {
@@ -400,23 +464,29 @@ fn beside(
         if off.is_nan() || off > zone {
             continue;
         }
-        let Some([low, high]) = rings(m, f, &about, reach) else {
-            continue;
-        };
-        let Some(found) = bands([&low, &high], radius, off, |h| about.wall(h), zone) else {
-            continue;
-        };
-        let same = |a: &Ring, b: &Ring| {
-            fmath::hypot(a.radius - b.radius, a.height - b.height) + a.loose + b.loose
-                <= 0.5 * found.apart
-        };
-        // the same circles bound a piece of the other surface
-        let matched = pieces.iter().any(|&p| {
-            rings(m, p, &about, reach).is_some_and(|[a, b]| same(&low, &a) && same(&high, &b))
+        let wall = |h| about.wall(h);
+        let proved = rings(m, f, &about, reach).and_then(|[low, high]| {
+            let found = bands([&low, &high], radius, off, wall, zone)?;
+            let same = |a: &Ring, b: &Ring| {
+                fmath::hypot(a.radius - b.radius, a.height - b.height) + a.loose + b.loose
+                    <= 0.5 * found.apart
+            };
+            // the same circles bound a piece of the other surface
+            let matched = pieces.iter().any(|&p| {
+                rings(m, p, &about, reach).is_some_and(|[a, b]| same(&low, &a) && same(&high, &b))
+            });
+            matched.then_some((low, found, false))
         });
-        if !matched {
+        let Some((low, found, short)) = proved.or_else(|| {
+            let [low, high] = arcs(m, f, &about, reach)?;
+            Some((
+                low,
+                cut_short([&low, &high], radius, off, wall, reach)?,
+                true,
+            ))
+        }) else {
             continue;
-        }
+        };
         // (the circle's centre may be off the axis, so its radius is not the point's way out)
         let Some(out) = about.towards(low.point) else {
             continue;
@@ -428,6 +498,7 @@ fn beside(
             faces: [mine, g],
             middle,
             away: (out * found.out[0] + about.axis * found.out[1]) * towards,
+            short,
         });
     }
     None
@@ -438,6 +509,47 @@ fn beside(
 /// round), and at most one run of edges from one to the other, a seam ([`seam_across`]);
 /// `None` otherwise (the pin's `rings`).
 fn rings(m: &Imprint, f: FaceId, about: &About, reach: f64) -> Option<[Ring; 2]> {
+    let ([(low, low_ends), (high, high_ends)], seams) =
+        circles(m, f, about, ([reach, reach], false))?;
+    let closed = |ends: &[VertexId]| {
+        ends.iter()
+            .all(|v| ends.iter().filter(|w| *w == v).count() == 2)
+    };
+    let whole = closed(&low_ends)
+        && closed(&high_ends)
+        && seam_across(&seams, &low_ends, &high_ends)
+        && low.radius > 0.0
+        && high.radius > 0.0;
+    whole.then_some([low, high])
+}
+
+/// The two circles about the axis of `about` the draft face `f` runs between, the lower first, each
+/// whole or a part of it: every other edge of `f` runs from the one to the other. Two circles nearer
+/// than [`rings`] tells apart are two here (PF12791: a crossing 1.2e-5 below a rod's rim).
+// perf: the face's edges read once more where they make no [`rings`] of a proof.
+fn arcs(m: &Imprint, f: FaceId, about: &About, reach: f64) -> Option<[Ring; 2]> {
+    let ([(low, low_ends), (high, high_ends)], seams) =
+        circles(m, f, about, ([reach, 0.25 * reach], true))?;
+    let across = seams.iter().all(|[v, w]| {
+        (low_ends.contains(v) && high_ends.contains(w))
+            || (low_ends.contains(w) && high_ends.contains(v))
+    });
+    (across && low.radius > 0.0 && high.radius > 0.0).then_some([low, high])
+}
+
+/// A circle about the axis with the ends of the arcs of it that bound a face.
+type Arcs = (Ring, Vec<VertexId>);
+
+/// The two circles about the axis of `about` that bound the draft face `f`, the lower first, and the
+/// ends of its other edges; `None` where there are not two. A circle stands within `reach` of the
+/// axis, and arcs within `one` of each other are of one. A pole's edge is passed over where `poles`, and
+/// else makes it `None`.
+fn circles(
+    m: &Imprint,
+    f: FaceId,
+    about: &About,
+    ([reach, one], poles): ([f64; 2], bool),
+) -> Option<([Arcs; 2], Vec<[VertexId; 2]>)> {
     let face = m.draft.face(f)?;
     let mut found: Vec<(Ring, Vec<VertexId>)> = Vec::new();
     let mut seams: Vec<[VertexId; 2]> = Vec::new();
@@ -450,6 +562,10 @@ fn rings(m: &Imprint, f: FaceId, about: &About, reach: f64) -> Option<[Ring; 2]>
         edges.push(e.id());
         let ends = e.ends();
         let EdgeShape::Curve { curve, interval } = e.shape()? else {
+            // a pole on the rim is a point of it
+            if poles {
+                continue;
+            }
             return None;
         };
         let ring = match curve {
@@ -475,7 +591,7 @@ fn rings(m: &Imprint, f: FaceId, about: &About, reach: f64) -> Option<[Ring; 2]>
         let point = curve.point(0.5 * (interval.min() + interval.max()));
         match found
             .iter_mut()
-            .find(|(r, _)| fmath::hypot(r.radius - radius, r.height - height) <= reach)
+            .find(|(r, _)| fmath::hypot(r.radius - radius, r.height - height) <= one)
         {
             // an arc of the same circle, which may stand off the first read of it
             Some((r, vs)) => {
@@ -495,19 +611,7 @@ fn rings(m: &Imprint, f: FaceId, about: &About, reach: f64) -> Option<[Ring; 2]>
         }
     }
     found.sort_by(|a, b| a.0.height.total_cmp(&b.0.height));
-    let [(low, low_ends), (high, high_ends)] = found.as_slice() else {
-        return None;
-    };
-    let closed = |ends: &[VertexId]| {
-        ends.iter()
-            .all(|v| ends.iter().filter(|w| *w == v).count() == 2)
-    };
-    let whole = closed(low_ends)
-        && closed(high_ends)
-        && seam_across(&seams, low_ends, high_ends)
-        && low.radius > 0.0
-        && high.radius > 0.0;
-    whole.then_some([*low, *high])
+    Some((<[Arcs; 2]>::try_from(found).ok()?, seams))
 }
 
 /// Whether `seams` is no edge, or one run of edges end to end from a vertex of the low circle
@@ -536,6 +640,7 @@ mod tests {
     use super::*;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
+    use scx_surface::Cone;
 
     const ZONE: f64 = 1e-5;
 
@@ -620,6 +725,43 @@ mod tests {
     }
 
     /// A cone of slope 1 whose reference circle, `far` over its apex's height, is `far` in radius.
+    /// PF12791: a rod of radius 5 that ends about the middle of a ball a hair wider is a band from the lower
+    /// circle to its rim. A post of radius 4 with both rims on a ball of 5 is none, 1 deep between them.
+    #[test]
+    fn a_band_cut_short_is_thin_all_the_way() {
+        let ring = |radius: f64, height: f64| Ring {
+            radius,
+            height,
+            point: Point3::new(radius, 0.0, height),
+            loose: 0.0,
+        };
+        let within = 2.0 * ZONE;
+        let half = (1e-9 * (10.0 + 1e-9_f64)).sqrt();
+        let rim = [ring(5.0, -half), ring(5.0, 0.0)];
+        let found = cut_short(
+            [&rim[0], &rim[1]],
+            5.0 + 1e-9,
+            0.0,
+            |_| Ivl::from(5.0),
+            within,
+        );
+        assert!(found.is_some_and(|b| b.apart > 0.0 && b.apart < 1e-9));
+        let post = [ring(4.0, -3.0), ring(4.0, 3.0)];
+        let found = cut_short([&post[0], &post[1]], 5.0, 0.0, |_| Ivl::from(4.0), within);
+        assert!(found.is_none());
+        // the ends within the reach, the middle past it
+        let half = (3e-5 * (10.0 + 3e-5_f64)).sqrt();
+        let wide = [ring(5.0, -half), ring(5.0, half)];
+        let found = cut_short(
+            [&wide[0], &wide[1]],
+            5.0 + 3e-5,
+            0.0,
+            |_| Ivl::from(5.0),
+            within,
+        );
+        assert!(found.is_none());
+    }
+
     fn cone(far: f64) -> Cone {
         let origin = Point3::new(0.0, 0.0, far - 14.0);
         let frame = Frame::new(origin, Vec3::Z, Vec3::X).unwrap();
@@ -639,7 +781,7 @@ mod tests {
         let radius = fmath::hypot(7.0 + d, 7.0 - d);
         let rings = [[7.0 - d, -7.0 - d], [7.0 + d, -7.0 + d]].map(|r| ring(r, 0.0));
         let read = |far: f64, z: f64| {
-            let about = About::of(&cone(far), Point3::new(0.0, 0.0, z)).unwrap();
+            let about = About::of(&Surface::Cone(cone(far)), Point3::new(0.0, 0.0, z)).unwrap();
             let [low, high] = &rings;
             bands([low, high], radius, about.off(), |h| about.wall(h), ZONE)
         };
@@ -672,7 +814,7 @@ mod tests {
             let z = frame.z().as_vec();
             let across = z.cross(Vec3::X).normalized().unwrap().as_vec();
             let p = Point3::ORIGIN + z * far + across * 4e-6;
-            About::of(&c, p).unwrap().off()
+            About::of(&Surface::Cone(c), p).unwrap().off()
         };
         assert!((off(10.0) - 4e-6).abs() < 1e-13);
         assert!((off(1e5) - 4e-6).abs() < 1e-9);
@@ -683,7 +825,7 @@ mod tests {
     /// its centre off the axis, by more than nothing and less than the bands are apart.
     #[test]
     fn a_witness_is_laid_from_the_axis_and_not_from_the_circle_s_centre() {
-        let about = About::of(&cone(16.0), Point3::new(3e-6, 0.0, 0.0)).unwrap();
+        let about = About::of(&Surface::Cone(cone(16.0)), Point3::new(3e-6, 0.0, 0.0)).unwrap();
         let low = Point3::new(7.0 + 1e-6, 0.0, -7.0);
         let out = about.towards(low).unwrap();
         assert!((out.length() - 1.0).abs() < 1e-15);
@@ -708,7 +850,7 @@ mod tests {
             let k = core::f64::consts::FRAC_PI_4;
             let size = Length::from_mm(2.0 * r + up * fmath::tan(k));
             let c = Cone::new(frame, size, k, Sense::Forward).unwrap();
-            let about = About::of(&c, centre).unwrap();
+            let about = About::of(&Surface::Cone(c), centre).unwrap();
             let [low, high] = &rings;
             let found = bands([low, high], radius, about.off(), |h| about.wall(h), ZONE);
             (about, found)

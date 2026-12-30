@@ -48,6 +48,7 @@
 
 mod analytics;
 mod ball_ring;
+mod ball_wall;
 mod band;
 mod boolean;
 mod build;

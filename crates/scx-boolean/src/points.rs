@@ -747,7 +747,8 @@ pub(crate) fn face_touch_of_vertex(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<VertexTouch>, BooleanError> {
-    if c.tangent && !given.states_edges() {
+    // PF12791: where a ball and a wall cross in a circle, their seams do: no end's touch.
+    if c.by_section || (c.tangent && !given.states_edges()) {
         return Ok(None);
     }
     for side in Side::BOTH {
@@ -3138,6 +3139,7 @@ fn joined(
         off_end: None,
         placed_by: None,
         closing: false,
+        by_section: false,
     })
 }
 
@@ -3536,6 +3538,7 @@ mod rim_touch_tests {
             off_end: None,
             placed_by: None,
             closing: false,
+            by_section: false,
         };
         let start = Member {
             on: On::Vertex(v),
@@ -3731,6 +3734,7 @@ mod rim_touch_tests {
             off_end: None,
             placed_by: None,
             closing: false,
+            by_section: false,
         };
         let mut contacts = vec![contact(crossing)];
         if held {
@@ -3953,6 +3957,7 @@ mod rim_touch_tests {
                     off_end: None,
                     placed_by: None,
                     closing: false,
+                    by_section: false,
                 }
             })
             .collect();
