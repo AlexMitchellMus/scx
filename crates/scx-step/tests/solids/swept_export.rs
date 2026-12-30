@@ -7,6 +7,7 @@ use scx_p21::part42::geom::Swept;
 use scx_step::write::{
     Child, FileNames, Omitted, Part, Sweep, SweepCause, WriteError, plan, write, write_files,
 };
+use scx_surface::Surface;
 
 use crate::export;
 
@@ -291,8 +292,9 @@ fn two_occurrences_share_one_sweep_in_the_part_and_in_its_own_file() {
     assert!(got.built[0].body.same_content(&body));
 }
 
-/// Asked for as a sweep, the one body of `got`, the import of `ex`, is written as one and read the
-/// same to the bit, with nothing corrected; or its faces go out as without the request, and why is
+/// Asked for as a sweep, the one body of `got`, the import of `ex`, is written as one, with nothing
+/// corrected when it is read, and is the same but for the last digits of the profile's numbers: to the
+/// bit where the profile's plane is not turned. Or its faces go out as without the request, and why is
 /// said.
 pub(in super::super) fn never_another_body(ex: &Exchange, got: &Import, what: &str) {
     let b = &got.built[0];
@@ -311,7 +313,7 @@ pub(in super::super) fn never_another_body(ex: &Exchange, got: &Import, what: &s
         let [is] = &back.built[..] else {
             panic!("{what}: {} bodies", back.built.len());
         };
-        assert!(is.body.same_content(&b.body), "{what}");
+        only_digits_apart(&is.body, &b.body, what);
         assert_eq!(
             (&is.notes[..], &is.raised[..]),
             (&[][..], &[][..]),
@@ -321,14 +323,38 @@ pub(in super::super) fn never_another_body(ex: &Exchange, got: &Import, what: &s
         let [(0, Omitted::Sweep { body: 0, cause })] = left[..] else {
             panic!("{what}: {left:?}");
         };
+        // The one outline that does not come back: read again it has other knots.
         let known = matches!(cause, SweepCause::Mismatch | SweepCause::Unverified);
-        assert!(known, "{what}: {cause:?}");
+        assert!(known && what.contains("an ellipse"), "{what}: {cause:?}");
         assert_eq!(
             text,
             to(&WriteOptions::default()).into_parts().0.text,
             "{what}"
         );
     }
+}
+
+/// The two bodies have the same faces, edges and vertices, and no corner of the one is farther from
+/// that of the other than a few of the last digits of numbers of their size.
+fn only_digits_apart(a: &Brep, b: &Brep, what: &str) {
+    let count = |b: &Brep| [b.faces().len(), b.edges().len(), b.vertices().len()];
+    assert_eq!(count(a), count(b), "{what}");
+    let reach = b.vertices().map(|v| v.point().distance(Point3::ORIGIN));
+    let most = 16.0 * f64::EPSILON * reach.fold(1.0, f64::max);
+    for (v, w) in a.vertices().zip(b.vertices()) {
+        assert!(
+            v.point().distance(w.point()) <= most,
+            "{what}: {:?}",
+            v.id()
+        );
+    }
+    for (f, g) in a.faces().zip(b.faces()) {
+        let kind = |f: &Surface| std::mem::discriminant(f);
+        assert_eq!(kind(f.surface()), kind(g.surface()), "{what}: {:?}", f.id());
+    }
+    let (m, n) = (measure(a), measure(b));
+    near(m.volume, n.volume, n.volume, what);
+    near(m.area, n.area, n.area, what);
 }
 
 /// 360 degrees of a file whose degree is rounded is read as the whole turn. It is written as that,
@@ -407,6 +433,181 @@ fn the_sweep_of_another_body_is_not_written_for_this_one() {
         let out = to(&WriteOptions::default().with_sweep(0, 0, other));
         assert_eq!(out.omitted, [(0, left(cause))]);
         assert_eq!(out.into_parts().0.text, ordinary);
+    }
+}
+
+/// The plate with a round hole in the plane of `at`, `depth` thick.
+fn plate(at: Place, depth: f64) -> String {
+    let mut d = Draft::new(at);
+    let corners = [[0., 0.], [10., 0.], [10., 20.], [0., 20.]];
+    let sides = [0, 1, 2, 3].map(|i| (d.side(corners[i], corners[(i + 1) % 4]), true));
+    let outer = d.boundary("OUTER_BOUNDARY_CURVE", &sides);
+    let circle = d.circle([5., 10.], 3.);
+    let hole = d.boundary("BOUNDARY_CURVE", &[(circle, false)]);
+    let area = d.area(&[hole, outer]);
+    at.records() + &d.extruded(EXTRUDED, area, UP, depth)
+}
+
+/// Written for the body it is asked for, or why not.
+fn asked(body: &Brep, sweep: Sweep) -> Result<Import, SweepCause> {
+    let bodies = [Body::new(NAME, body)];
+    let to = |o: &WriteOptions| run(|cx| write_bodies("part", &bodies, o, cx)).unwrap();
+    let out = to(&WriteOptions::default().with_sweep(0, 0, sweep));
+    let left = out.omitted.clone();
+    let text = out.into_parts().0.text;
+    if let Some((_, left)) = left.into_iter().next() {
+        let Omitted::Sweep { body: 0, cause } = left else {
+            panic!("{left:?}");
+        };
+        assert_eq!(text, to(&WriteOptions::default()).into_parts().0.text);
+        return Err(cause);
+    }
+    assert!(text.contains("_FACE_SOLID") && !text.contains("MANIFOLD_SOLID_BREP"));
+    Ok(read(&text))
+}
+
+/// A plate in a plane turned against all the axes: its records have the points of the profile in space,
+/// rounded, so what is read of them is the plate but for the last digits, and it is written so.
+#[test]
+fn a_sweep_in_a_turned_plane_is_written() {
+    let hole = 9. * PI;
+    for unit in [Unit::Mm, Unit::Inch] {
+        let k = unit.mm();
+        let (body, sweep) = supplied(&part(unit, "#40", &plate(TURNED, 30.)));
+        let got = asked(&body, sweep).unwrap();
+        let [is] = &got.built[..] else { panic!() };
+        assert_eq!((&is.notes[..], &is.raised[..]), (&[][..], &[][..]));
+        only_digits_apart(&is.body, &body, "plate");
+        // The numbers of the case, not those of the body that was written.
+        let (volume, m) = (30. * (200. - hole) * powi(k, 3), measure(&is.body));
+        near(m.volume, volume, volume, "volume");
+        let area = (2. * (200. - hole) + 30. * (60. + 6. * PI)) * k * k;
+        near(m.area, area, area, "area");
+        let centre = TURNED.point([5., 10., 15.]).map(|x| x * k);
+        let off = m.centroid().unwrap().distance(Point3::from_array(centre));
+        near(off, 0., 100. * k, "centre");
+    }
+}
+
+/// Whichever way the plane is turned and however far out it is, the plate, a part of a ring and a slot's
+/// half come out as sweeps. What is allowed grows with the numbers, as their rounding does. A corner at
+/// the part's origin has no digits of its own, but those of its lines; and where an arc starts on the
+/// seam of its wall, the rounding puts it at the start of a turn or at the end.
+#[test]
+fn a_sweep_is_written_in_any_plane() {
+    let ring = |at: Place| {
+        let mut d = Draft::new(at);
+        let of = d.rectangle(5., [5., 20.]);
+        at.records() + &d.revolved(REVOLVED, of, Y, 2.)
+    };
+    // A slot's half: an arc of 5 mm on lines of 20 mm, from the plane's point.
+    let slot = |at: Place| {
+        let mut d = Draft::new(at);
+        let corners = [[0., 0.], [20., 0.], [20., 10.], [0., 10.]];
+        let vertices = corners.map(|p| d.vertex(p));
+        let low = d.line(corners[0], corners[1]);
+        let round = d.circle([20., 5.], 5.);
+        let high = d.line(corners[2], corners[3]);
+        let back = d.line(corners[3], corners[0]);
+        let curves = [low, round, high, back];
+        let edge = |i: usize| d.edge(curves[i], [vertices[i], vertices[(i + 1) % 4]], true);
+        let edges = [0, 1, 2, 3].map(edge).map(|e| (e, true));
+        let outline = d.edge_loop(&edges);
+        let face = d.face("FACE_SURFACE", &[outline]);
+        at.records() + &d.extruded("EXTRUDED_FACE_SOLID", face, UP, 30.)
+    };
+    let mut written = 0;
+    for turn in 1..=40 {
+        let (a, b) = (0.7 * f64::from(turn), 0.4 * f64::from(turn));
+        let z = [sin(b) * cos(a), sin(b) * sin(a), cos(b)];
+        let x = [cos(b) * cos(a), cos(b) * sin(a), -sin(b)];
+        for out in [0., 3., 700., 2e5] {
+            let at = Place {
+                at: [out, -0.3 * out, 0.1 * out],
+                z,
+                x,
+            };
+            for (what, records) in [
+                ("plate", plate(at, 30.)),
+                ("ring", ring(at)),
+                ("slot", slot(at)),
+            ] {
+                let (body, sweep) = supplied(&part(Unit::Mm, "#40", &records));
+                let what = format!("{what}, turned {turn}, {out} mm out");
+                let got = asked(&body, sweep).unwrap_or_else(|why| panic!("{what}: {why:?}"));
+                only_digits_apart(&got.built[0].body, &body, &what);
+                written += 1;
+            }
+        }
+    }
+    assert_eq!(written, 480);
+}
+
+/// A body that is another by more than the last digits keeps its faces, however little that is: moved
+/// by 0.001 mm or by the hundredth part of the zone, or as much thicker.
+#[test]
+fn a_sweep_in_a_turned_plane_is_not_written_for_a_body_beside_it() {
+    let doc = Document::default();
+    let of = |at: Place, depth| supplied(&part(Unit::Mm, "#40", &plate(at, depth)));
+    let (body, sweep) = of(TURNED, 30.);
+    for by in [1e-3, 1e-5, 1e-7] {
+        for along in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let mut edit = body.edit();
+            edit.transform(&Affine::translation(along * by), &doc)
+                .unwrap();
+            let moved = edit.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let got = asked(&moved, sweep.clone()).map(|_| ());
+            assert_eq!(got, Err(SweepCause::Mismatch), "{along:?} {by:e}");
+        }
+        let (thick, _) = of(TURNED, 30. + by);
+        let got = asked(&thick, sweep.clone()).map(|_| ());
+        assert_eq!(got, Err(SweepCause::Mismatch), "thicker by {by:e}");
+    }
+}
+
+/// Faces are compared whole. The one spline ends where the other does and has its middle pole 1e-7 mm
+/// beside it, so the two bodies have the same corners; and so have half a disc and one whose arc is on
+/// a circle a hair larger.
+#[test]
+fn the_same_corners_with_another_surface_between_them_are_another_body() {
+    let spline = |high: f64| {
+        let mut d = Draft::new(TURNED);
+        let points = [[0.0, 0.0], [5.0, high], [10.0, 0.0]].map(|p| d.point(p));
+        let points = Draft::refs(&points);
+        let spline = d.add(&format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',2,({points}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),\
+             .UNSPECIFIED.)"
+        ));
+        let line = d.side([10.0, 0.0], [0.0, 0.0]);
+        let outer = d.boundary("OUTER_BOUNDARY_CURVE", &[(spline, true), (line, true)]);
+        let of = d.area(&[outer]);
+        TURNED.records() + &d.extruded(EXTRUDED, of, UP, 3.0)
+    };
+    // The circle about (0, -low) through the corners (-5, 0) and (5, 0), the part above them.
+    let arc = |low: f64| {
+        let mut d = Draft::new(TURNED);
+        let vertices = [[5.0, 0.0], [-5.0, 0.0]].map(|p| d.vertex(p));
+        let circle = d.circle([0.0, -low], hypot(5.0, low));
+        let line = d.line([-5.0, 0.0], [5.0, 0.0]);
+        let round = d.edge(circle, vertices, true);
+        let flat = d.edge(line, [vertices[1], vertices[0]], true);
+        let outline = d.edge_loop(&[(round, true), (flat, true)]);
+        let face = d.face("FACE_SURFACE", &[outline]);
+        TURNED.records() + &d.extruded("EXTRUDED_FACE_SOLID", face, UP, 3.0)
+    };
+    for (what, records, other) in [
+        ("spline", spline(10.0), spline(10.0 + 1e-7)),
+        ("arc", arc(2.0), arc(2.0 + 1e-7)),
+    ] {
+        let [(body, sweep), (beside, _)] =
+            [records, other].map(|r| supplied(&part(Unit::Mm, "#40", &r)));
+        for (v, w) in body.vertices().zip(beside.vertices()) {
+            let off = v.point().distance(w.point());
+            assert!(off < 1e-13, "{what}: {off:e}");
+        }
+        assert!(asked(&body, sweep.clone()).is_ok(), "{what}");
+        let got = asked(&beside, sweep).map(|_| ());
+        assert_eq!(got, Err(SweepCause::Mismatch), "{what}");
     }
 }
 
