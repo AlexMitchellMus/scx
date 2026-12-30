@@ -77,8 +77,8 @@ pub(crate) use past_end::{EXTENSION, past_end};
 pub(crate) use roll_on::{
     Crossing, Toward, chained as roll_on_chained, joins_at_crossing as roll_on_joins_at_crossing,
     joins_at_crossing_on as roll_on_joins_at_crossing_on, meets_across as roll_on_meets_across,
-    next_of as roll_on_next, next_on as roll_on_next_on, piece as roll_on_piece,
-    pieces_meet as roll_on_pieces_meet, to_end as roll_on_to_end,
+    meets_at as roll_on_meets_at, next_of as roll_on_next, next_on as roll_on_next_on,
+    piece as roll_on_piece, pieces_meet as roll_on_pieces_meet, to_end as roll_on_to_end,
 };
 pub(crate) use seam_ball::SeamCross;
 pub(crate) use sections::SETTLED;
@@ -5996,8 +5996,9 @@ struct Tracer<'a> {
     /// on over to the crossing the trace is sized for there (row PF1992,
     /// [`room::flat_past`]), in place of the pin's half domain; `None` keeps the pin's.
     flat_past: [[Option<[[f64; 2]; 2]>; 2]; 2],
-    /// Row `PF8638`: the rail rolled on of a piece round a closed edge, where the piece is one.
-    /// Its limit is the edge's own start, a whole turn on, so where that rail leaves its face
+    /// Row `PF8638`: the rail rolled on of a piece round a closed edge, or of one mid-link round a closed
+    /// chain, where the piece is one.
+    /// Its limit is the edge's own start, a whole turn on, or the link's end, so where that rail leaves its face
     /// the piece ends ([`Self::ends_off`]): a rolled-on rail carried on round the turn stands on
     /// the bare surface, and turns back on it (a cylinder at the height of its axis).
     ring_rail: Option<usize>,

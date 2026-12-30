@@ -15,7 +15,9 @@ pub(super) enum Carried {
     Stays,
     /// The places of the uses, in their new order.
     Moved(Vec<usize>),
-    /// The run does not come back to `q`, or not just one use outside it comes there.
+    /// No use outside the run comes to `q`.
+    Alone,
+    /// The run does not come back to `q`, or more than one use outside it comes there.
     Unread,
 }
 
@@ -58,7 +60,7 @@ pub(super) fn carried<V: Copy + PartialEq>(
     // decided by the vertex (row PF7074)
     let mut others = last + 1..n;
     let Some(p) = first(&mut others, &|j| comes(at(j)))? else {
-        return Ok(Carried::Unread);
+        return Ok(Carried::Alone);
     };
     if first(&mut others, &|j| comes(at(j)))?.is_some() {
         return Ok(Carried::Unread);

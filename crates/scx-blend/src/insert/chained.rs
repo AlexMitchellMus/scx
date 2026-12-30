@@ -19,9 +19,10 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{EdgeUse, FaceRecord, LoopRecord, PaidRegion, UvSide, VertexId};
+use scx_brep::{EdgeId, EdgeUse, FaceRecord, LoopRecord, PaidRegion, UvSide, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::frame::Sense;
 
 use super::clear::{Outline, pay};
 use super::{FacePiece, InsertError, spend, turned_uses};
@@ -37,11 +38,20 @@ struct Run {
     ends: [VertexId; 2],
 }
 
+/// The rails' pieces that go into a face's loops.
+pub(super) enum Rails {
+    /// Each runs the way its face's loop does.
+    Told(Vec<FacePiece>),
+    /// Which way the loop runs along each is told by the vertices alone.
+    Untold(Vec<FacePiece>),
+}
+
 /// The loops that what is left of the `stored` ones makes with the rails' `pieces`, in the order
 /// of the first use each has of the stored loops, and starting there. `None` where an end has
 /// nothing, or more than one thing, to go on to, or a piece is left over. At each vertex of
 /// `carried` (sorted) the one stored run that starts and ends there goes between the two pieces that end
-/// there.
+/// there; so do the two runs of a seam whose far end is cut off, in from one piece and out to the other,
+/// where the pieces' ways are told ([`Rails::Told`]).
 ///
 /// The work is one unit for each stored use, each piece and each join.
 ///
@@ -50,7 +60,7 @@ struct Run {
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 pub(super) fn chained(
     stored: Vec<Vec<Held>>,
-    pieces: Vec<FacePiece>,
+    pieces: Rails,
     carried: &[VertexId],
     budget: &mut Budget,
     stop: &Stop,
@@ -101,6 +111,10 @@ pub(super) fn chained(
         }
     }
     let stored = runs.len();
+    let (pieces, told) = match pieces {
+        Rails::Told(pieces) => (pieces, true),
+        Rails::Untold(pieces) => (pieces, false),
+    };
     for (uses, ends) in pieces {
         spend(budget, stop)?;
         runs.push(Run {
@@ -108,11 +122,12 @@ pub(super) fn chained(
             ends,
         });
     }
-    // what may be gone on to from each vertex: a run from its start, a rail from either end
+    // what may be gone on to from each vertex: a run from its start, a rail from either end but
+    // where its way is told
     let mut at: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
     for (i, run) in runs.iter().enumerate() {
         at.entry(run.ends[0]).or_default().push(i);
-        if i >= stored {
+        if i >= stored && !told {
             at.entry(run.ends[1]).or_default().push(i);
         }
     }
@@ -133,8 +148,10 @@ pub(super) fn chained(
             let on = if carried.binary_search(&end).is_ok() {
                 let from_rail = last >= stored;
                 let list = at.get(&end).map_or(&[][..], Vec::as_slice);
+                // the loop's own first run is taken by then, and is where it closes
                 let goes = |i: &&usize| {
-                    (**i < stored) == from_rail && runs.get(**i).is_some_and(Option::is_some)
+                    let left = runs.get(**i).is_some_and(Option::is_some);
+                    (**i < stored) == from_rail && (left || **i == first)
                 };
                 list.iter().filter(goes).copied().collect()
             } else {
@@ -178,6 +195,58 @@ pub(super) fn chained(
     loops.sort_by_key(|lp| lp.first().map(|u| u.0));
     let bare = |lp: Vec<(usize, EdgeUse)>| lp.into_iter().map(|u| u.1).collect();
     Ok(Some(loops.into_iter().map(bare).collect()))
+}
+
+/// `loops` without each of the `seams` whose two uses are in two of them, one each way: the two are
+/// one there, end to end, as what is on the two sides of such a seam is one region. A seam in several
+/// pieces goes piece by piece: once the first is out, the two uses of the next follow one another. A
+/// unit for each use read.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+pub(super) fn unseamed(
+    loops: Vec<LoopRecord>,
+    seams: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Vec<EdgeUse>>, InsertError> {
+    let mut loops: Vec<Vec<EdgeUse>> = loops.into_iter().map(|l| l.uses).collect();
+    for &seam in seams {
+        let mut at: Vec<(usize, usize, Sense)> = Vec::new();
+        for (i, lp) in loops.iter().enumerate() {
+            pay(budget, stop, u64::try_from(lp.len()).unwrap_or(u64::MAX))?;
+            let uses = lp.iter().enumerate().filter(|(_, u)| u.edge == seam);
+            at.extend(uses.map(|(k, u)| (i, k, u.sense)));
+        }
+        let [(i, k, a), (j, m, b)] = at[..] else {
+            continue;
+        };
+        if a == b {
+            continue;
+        }
+        // the later one first: the other's place stays
+        let mut open = |i: usize, k: usize| {
+            let lp = loops.get_mut(i)?;
+            lp.rotate_left(k);
+            Some(lp.drain(1..).collect::<Vec<EdgeUse>>())
+        };
+        if i != j {
+            let (Some(two), Some(one)) = (open(j, m), open(i, k)) else {
+                continue;
+            };
+            loops.remove(j);
+            if let Some(lp) = loops.get_mut(i) {
+                *lp = one.into_iter().chain(two).collect();
+            }
+        } else if let Some(lp) = loops.get_mut(i)
+            && lp.len() > 2
+            && (m == k + 1 || (k == 0 && m + 1 == lp.len()))
+        {
+            lp.retain(|u| u.edge != seam);
+        }
+    }
+    Ok(loops)
 }
 
 /// The faces the `loops` bound on `rec`'s surface: each outer loop, in the order given, with the
@@ -332,7 +401,7 @@ mod tests {
     fn free(stored: Vec<Vec<Held>>) -> Option<Vec<Vec<EdgeUse>>> {
         chained(
             stored,
-            Vec::new(),
+            Rails::Untold(Vec::new()),
             &[],
             &mut Budget::unlimited(),
             &Stop::new(),
@@ -395,7 +464,7 @@ mod tests {
             let stored = held(&cylinder, |_, at| at == k);
             let got = chained(
                 stored,
-                vec![way],
+                Rails::Untold(vec![way]),
                 &[],
                 &mut Budget::unlimited(),
                 &Stop::new(),
@@ -408,12 +477,59 @@ mod tests {
         let stored = held(&cylinder, |_, at| at == k);
         let two = chained(
             stored,
-            ways.to_vec(),
+            Rails::Untold(ways.to_vec()),
             &[],
             &mut Budget::unlimited(),
             &Stop::new(),
         );
         assert!(two.unwrap().is_none());
+        // told, a rail goes in its own way only
+        for (way, goes) in ways.into_iter().zip([true, false]) {
+            let stored = held(&cylinder, |_, at| at == k);
+            let rails = Rails::Told(vec![way]);
+            let got = chained(stored, rails, &[], &mut Budget::unlimited(), &Stop::new());
+            assert_eq!(got.unwrap().is_some(), goes);
+        }
+    }
+
+    /// The loops on the two sides of a seam are one without it, whole or in pieces; a seam both of
+    /// whose uses run one way, or are apart in one loop, stays.
+    #[test]
+    fn the_two_sides_of_a_seam_are_one_loop() {
+        let lp = |uses: &[(u32, Sense)]| {
+            let of = |&(e, sense): &(u32, Sense)| {
+                let at = UseGeom::Point(Point2::new(0.0, 0.0));
+                EdgeUse::new(EdgeId::from_raw(e), sense, at)
+            };
+            LoopRecord::new(uses.iter().map(of).collect())
+        };
+        let (on, back) = (Sense::Forward, Sense::Reversed);
+        let without = |loops: &[&[(u32, Sense)]], seams: &[u32]| {
+            let seams: Vec<EdgeId> = seams.iter().map(|&e| EdgeId::from_raw(e)).collect();
+            let loops = loops.iter().map(|l| lp(l)).collect();
+            let got = unseamed(loops, &seams, &mut Budget::unlimited(), &Stop::new()).unwrap();
+            let raw = |l: Vec<(EdgeId, Sense)>| l.into_iter().map(|(e, s)| (e.raw(), s)).collect();
+            named(&got).into_iter().map(raw).collect::<Vec<Vec<_>>>()
+        };
+        let whole: [&[_]; 2] = [&[(9, on), (1, on), (2, on)], &[(3, on), (9, back), (4, on)]];
+        assert_eq!(
+            without(&whole, &[9]),
+            [[(1, on), (2, on), (4, on), (3, on)]]
+        );
+        let pieces: [&[_]; 2] = [
+            &[(8, on), (9, on), (1, on)],
+            &[(9, back), (8, back), (2, on)],
+        ];
+        for seams in [[8, 9], [9, 8]] {
+            let got = without(&pieces, &seams);
+            let mut left: Vec<u32> = got.concat().iter().map(|u| u.0).collect();
+            left.sort_unstable();
+            assert_eq!((got.len(), left), (1, vec![1, 2]));
+        }
+        let stay: [&[_]; 2] = [&[(9, on), (1, on)], &[(9, on), (2, on)]];
+        assert_eq!(without(&stay, &[9]), stay);
+        let one: [&[_]; 1] = [&[(9, on), (1, on), (9, back), (2, on)]];
+        assert_eq!(without(&one, &[9]), one);
     }
 
     /// Every use, rail and join is paid for, and the work ends where it is stopped.
@@ -423,7 +539,13 @@ mod tests {
         let ask = |units: u64| {
             let mut budget = Budget::new(units);
             let stored = held(&torus, |_, k| k == 1);
-            let got = chained(stored, Vec::new(), &[], &mut budget, &Stop::new());
+            let got = chained(
+                stored,
+                Rails::Untold(Vec::new()),
+                &[],
+                &mut budget,
+                &Stop::new(),
+            );
             got.map(|l| (l.is_some(), budget.used()))
         };
         let (made, used) = ask(1000).unwrap();
@@ -433,7 +555,13 @@ mod tests {
         let stop = Stop::new();
         stop.set();
         let stored = held(&torus, |_, _| false);
-        let got = chained(stored, Vec::new(), &[], &mut Budget::unlimited(), &stop);
+        let got = chained(
+            stored,
+            Rails::Untold(Vec::new()),
+            &[],
+            &mut Budget::unlimited(),
+            &stop,
+        );
         assert!(matches!(got, Err(InsertError::Stopped)));
     }
 

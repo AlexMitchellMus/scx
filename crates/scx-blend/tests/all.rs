@@ -222,6 +222,7 @@ mod foot_features;
 mod foot_in_arcs_past_sides;
 mod foot_off_a_closed_side;
 mod foot_over_a_dome_seam;
+mod foot_over_a_seam;
 mod foot_over_dome_seams;
 mod foot_over_drawn_lines;
 mod foot_past_top;
