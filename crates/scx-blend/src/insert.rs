@@ -8920,6 +8920,16 @@ fn blend_ends_read(
                     None,
                     cx,
                 )?;
+                // on nets, the same blend cut off by the wall's own net (#1085)
+                let made = match made {
+                    None => {
+                        let route = crate::net_wall::Route::Chosen;
+                        crate::net_wall::blend_beside_net_walls(
+                            body, asks, opts, route, charged, cx,
+                        )?
+                    }
+                    made => made,
+                };
                 return angle_into_wall(body, asks, opts, made.ok_or(refused), cx);
             }
             // a rail passing over its end face where that face is the wall of an opening cut
@@ -8956,6 +8966,22 @@ fn blend_ends_read(
                     opts,
                     crate::round_into_wall::Route::PinRetry,
                     at_end,
+                    cx,
+                )?
+            {
+                return Ok(made);
+            }
+            // beside a wall on nets (#1085): the same blend, cut off by the wall's own net carried
+            // on through the floor's
+            // Retry, declared (row PF12754; scx's own, [`Owed::ScxRetry`] on each face it makes):
+            // no closed test says before the blend that it is refused at such a wall
+            if into_wall
+                && let Some(made) = crate::net_wall::blend_beside_net_walls(
+                    body,
+                    asks,
+                    opts,
+                    crate::net_wall::Route::ScxRetry,
+                    charged,
                     cx,
                 )?
             {

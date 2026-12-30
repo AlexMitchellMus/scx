@@ -199,6 +199,8 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", opened: []"),
     ("opts", ", edge_extensions: []"),
     ("opts", ", ends: AsBefore, end_at: []"),
+    ("opts", ", net_goal: Approx"),
+    ("opts", ", pinched: []"),
     ("opts", ", max_scan_points: None"),
     ("opts", ", tessellated_edges: WiresAndSets"),
     ("opts", ", net_goal: Approx"),
