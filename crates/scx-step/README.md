@@ -116,23 +116,23 @@ them.
 A file that names no length or angle unit is refused unless the caller says what to assume. A body
 that cannot be built is reported with its cause, and the rest of the file is still built.
 
-## Writing a no-splice area
+## Writing instructions for a region of a ply
 
-`write::write_composite` writes the no-splice areas of a laminate, which need AP242 edition 4.
-Give the ply's shape a `PlyShape::key` of your own and name it in `Instruction::target`: the area
-stays with that ply however the plies are ordered, and is never given to another that looks the
-same. The outline and the frame are both in the part's coordinates, in millimetres; that is this
-writer's convention, as the recommended practice names neither. The frame does not move the outline.
-An area without its ply, outline or frame is left out and listed with its cause, or refuses the file
-where the options ask for that. `composite::read` returns the areas of a file with their plies.
+`write::write_composite` writes the instructions of a laminate for a region of a ply, which need AP242
+edition 4: areas such as a no-splice area, lines such as a guide curve, and points such as a
+strategy point (`InstructionKind` has them all). Give the ply's shape a `PlyShape::key` of your own
+and name it in `Instruction::target`: the instruction stays with that ply however the plies are
+ordered, and is never given to another that looks the same. An area has an outline and a frame, a line
+a curve and a point its point, all in the part's coordinates, in millimetres; that is this
+writer's convention, as the recommended practice names none of them. The frame does not move the
+others. An instruction without its ply or what locates it is left out and listed with its cause, or
+refuses the file where the options ask for that. `Instruction::document` states the id, name and
+version of the document that specifies it.
 
-`composite::Instruction` has the other instructions of AP242 edition 4 in the same way: areas with
-an outline and a frame, guide curves and edge sealings with a curve, strategy points and core
-samples with a point. To check them, give Q a guide curve and a strategy point at (4, 2) as well,
-and place the plate at 0 and at 80 mm. The point is at x = 4 in the part, and at x = 84 in the
-second place, whichever ply is laid first. `Instruction::located` tells a location that the file
-doesn't give from one that leads nowhere. `Instruction::documents` has the id of the document the
-file names. No document is opened. A kind that is not read is in `Composites::unread` by its name.
+`composite::read` returns the instructions of a file with their plies. `Instruction::located` tells a
+location that the file doesn't give from one that leads nowhere, and `Instruction::documents` has the
+documents the file names; none is opened. Butt and overlap splices, which also state a gap or an
+overlap, and what a user defines are not read: `Composites::unread` names each.
 
 ## Writing a scan
 
