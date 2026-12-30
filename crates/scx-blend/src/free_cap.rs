@@ -1670,7 +1670,9 @@ fn plain_end(body: &Brep, e: EdgeId, others: &[EdgeId]) -> Option<(FaceId, [Face
 /// The largest sine between two faces' normals where one may touch the other ([`gap_at`]).
 pub(crate) const TOUCH: f64 = 5e-3;
 
-/// How much of the resolution may lie between two faces that touch ([`gap_at`]). From about 4e-6 on
+/// How much of the resolution may lie between two faces that touch, by the gap as [`gap_at`] estimates it.
+/// It cuts off that estimate, the mean of two places a resolution to either side, which holds a term of the
+/// nose's own bend: a small nose set off by just this much may be refused. From about 4e-6 on
 /// at the default resolution the check doesn't settle whether a round and the nose cross.
 const NEAR: f64 = 0.2;
 

@@ -55,6 +55,8 @@
 //!   and what is said of a patch above is said of the part (row PF12602: a piece of a round that ends
 //!   short of the round's other rim). `x` then runs from 0 to 1 over the part, so the net's own
 //!   parameter is no more than `x`, and the bound on `w` holds as it stands.
+//!   The part is widened by its rounding, so where it is said to leave the wall can lie a rounding past
+//!   the face's true end; no place of the part in between is left out of the test.
 //!
 //! The coefficients are enclosed (the extraction's error bounds carried, the products in `Ivl`).
 //! A net whose distance from its definition is an estimate is not read here

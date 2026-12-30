@@ -290,7 +290,7 @@ fn a_blend_on_a_rim_ends_flat_where_another_disc_touches_it() {
     }
 }
 
-/// A nose set a fifth of the resolution off its wall touches it, and one as far into it does for a
+/// A nose set about a fifth of the resolution off its wall, by the gap as it is estimated, touches it, and one as far into it does for a
 /// chamfer: the blend ends flat there as at the tip itself. A round beside a nose set in is refused.
 #[test]
 fn a_blend_ends_flat_where_a_nose_stands_a_hair_from_its_wall() {
