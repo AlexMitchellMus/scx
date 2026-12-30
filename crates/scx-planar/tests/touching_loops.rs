@@ -196,6 +196,63 @@ fn a_touch_is_the_same_from_every_seam_and_order() {
     }
 }
 
+/// Far from the origin the numbers are coarse, the gap between them is not: a gap across the shift
+/// or along it is refused, and an exact touch is the same from both orders and either seam.
+#[test]
+fn a_shift_closes_no_gap() {
+    let with = |to: [f64; 2], gap: f64, b: f64, swap: bool| {
+        let at = |x: f64, y: f64| (x + to[0], y + to[1]);
+        let (o, m, l) = (at(0.0, 0.0), at(36.0 + gap, 20.0), at(24.0, 20.0));
+        let (x, y) = (at(80.0, 0.0), at(80.0, 50.0));
+        let outline = poly(&[o, x, y, at(0.0, 50.0)]);
+        let mut holes = vec![circle(m.0, m.1, 2.0, 0.0), circle(l.0, l.1, 10.0, b)];
+        if swap {
+            holes.reverse();
+        }
+        Region::drawn(outline, holes, Resolution::default())
+    };
+    let shifts = [
+        [0.0, 0.0],
+        [0.0, 1e6],
+        [0.0, 1e8],
+        [1e6, 0.0],
+        [1e8, 0.0],
+        [-1e8, 1e8],
+    ];
+    for to in shifts {
+        for (b, swap) in [(0.0, false), (0.0, true), (PI, false), (PI, true)] {
+            let region = with(to, 0.0, b, swap).unwrap().into_region().unwrap();
+            assert_eq!(region.pinches(), &[p(34.0 + to[0], 20.0 + to[1])], "{to:?}");
+            let off = region.area() - (4000.0 - 104.0 * PI);
+            assert!(off.abs() < 1e-9, "{to:?}: {off}");
+            for gap in [1e-9, 1e-8, 1e-7, 1e-6] {
+                // a gap the numbers cannot hold there is none
+                if 36.0 + gap + to[0] == 36.0 + to[0] {
+                    continue;
+                }
+                let got = with(to, gap, b, swap);
+                let refused = matches!(got, Err(PlanarError::Touching { .. }));
+                assert!(refused, "{to:?} gap {gap}: {got:?}");
+            }
+        }
+    }
+}
+
+/// A circle by the side of a long plate, the side along the whole of its length no measure of the gap.
+#[test]
+fn a_long_side_closes_no_gap() {
+    let with = |gap: f64| {
+        let outline = poly(&[(0.0, -1e8), (80.0, -1e8), (80.0, 1e8), (0.0, 1e8)]);
+        let hole = circle(5.0 + gap, 0.0, 5.0, 1.0);
+        Region::drawn(outline, vec![hole], Resolution::default())
+    };
+    assert_eq!(with(0.0).unwrap().region().pinches(), &[p(0.0, 0.0)]);
+    for gap in [1e-9, 1e-7] {
+        let got = with(gap);
+        assert!(matches!(got, Err(PlanarError::Touching { .. })), "{got:?}");
+    }
+}
+
 /// Many touches, each on its own: every one is found.
 #[test]
 fn many_pairs_that_touch_are_each_pinched() {

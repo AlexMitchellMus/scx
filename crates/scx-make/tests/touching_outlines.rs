@@ -254,7 +254,8 @@ fn outlines_that_touch_extrude_to_one_solid() {
     }
 }
 
-/// Small, large, far out and turned.
+/// Small, large, far out and turned. A touch whose numbers cannot be written as near as their gap is
+/// read is refused.
 #[test]
 fn outlines_that_touch_extrude_wherever_they_are_drawn() {
     let places = [
@@ -280,11 +281,21 @@ fn outlines_that_touch_extrude_wherever_they_are_drawn() {
             turn: 2.1,
         },
     ];
+    let res = Document::default().resolution();
+    let mut refused = Vec::new();
     for at in places {
         for case in cases(at, 0.6131) {
+            let (outer, holes) = (case.loops[0].clone(), case.loops[1..].to_vec());
+            if let Err(e) = Region::drawn(outer, holes, res) {
+                assert!(matches!(e, PlanarError::Touching { .. }), "{e:?}");
+                refused.push((at.to, case.name));
+                continue;
+            }
             holds(&case, at, Proofs::Prove);
         }
     }
+    // the second centre is no whole number: written that far out, it leaves a gap of its own
+    assert_eq!(refused, [([1e5, -1e5], "two circles")]);
 }
 
 /// The holes cut one after another out of the plate: the same volume within what the Boolean records
@@ -356,6 +367,47 @@ fn seams_and_order_leave_the_solid_as_it_is() {
                 let touches = matches!(got, Err(PlanarError::Touching { .. }));
                 assert!(crosses || touches, "gap {gap}: {got:?}");
             }
+        }
+    }
+}
+
+/// The two circles far from the origin: the exact touch builds, area by height the volume as nearly
+/// as numbers of that size give it; a gap across the shift is no touch, whichever hole is first.
+#[test]
+fn a_shifted_drawing_closes_no_gap() {
+    let res = Document::default().resolution();
+    let truth = 4000.0 - 104.0 * PI;
+    let rows = [
+        (0.0, 0.0, true),
+        (0.0, 1e-7, false),
+        (1e6, 0.0, true),
+        (1e6, 1e-9, false),
+        (1e8, 0.0, true),
+        (1e8, 1e-7, false),
+        (1e8, 1e-6, false),
+    ];
+    for (up, gap, builds) in rows {
+        let at = Place {
+            to: [0.0, up],
+            ..HOME
+        };
+        let small = at.circle([36.0 + gap, 20.0], 2.0, 0.0);
+        let large = at.circle([24.0, 20.0], 10.0, 0.0);
+        for holes in [vec![small.clone(), large.clone()], vec![large, small]] {
+            let what = format!("up {up} gap {gap}");
+            let got = Region::drawn(at.plate(), holes, res);
+            if !builds {
+                let refused = matches!(got, Err(PlanarError::Touching { .. }));
+                assert!(refused, "{what}: {got:?}");
+                continue;
+            }
+            let drawn = got.unwrap();
+            let area = drawn.region().area();
+            assert!((area - truth).abs() < 1e-9, "{what}: {area}");
+            let span = Span::new(Length::ZERO, Length::from_mm(H));
+            let body = with_cx(Proofs::Prove, |cx| made(&drawn, span, false, &what, cx));
+            let off = volume(&body) - area * H;
+            assert!(off.abs() < 1e-8 + 1e-14 * up, "{what}: {off}");
         }
     }
 }
