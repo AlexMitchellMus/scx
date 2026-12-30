@@ -405,6 +405,42 @@ fn wall(degree: usize, z: &[f64]) -> Surface {
     )
 }
 
+/// PF12231: a wall `C / 2` under the floor `z = 0` over `x` in `[0, 1]` that bends up from the knot at
+/// 1 on and crosses the floor once, at `1 + s` with `s^2 = C / 2` (`z = -C / 2 + (x - 1)^2`). The bend
+/// read at the crossing puts a second one at `1 - s`, where the wall is flat and stays under the
+/// floor: no clear side that way, and in front the other way. A wall that bends alike on both sides
+/// of the knot does come out again, and has two clear sides.
+#[test]
+fn a_bend_that_starts_at_a_knot_says_nothing_of_the_wall_before_it() {
+    let half = 0.5 * C;
+    let up = line([1.0 + half.sqrt(), 0.0, 0.0], Y);
+    let on = along(&up, [-0.5, 0.5], Contact::Tangent);
+    let floor = plane([0.0; 3], Z, X, Forward);
+    let one = wall(2, &[-half, -half, -half, 1.0 - half]);
+    // z = -C / 2 + (x - 1)^2 over the whole of [0, 2]
+    let two = wall(2, &[1.0 - half, -half, -half, 1.0 - half]);
+    let read = |f: &Surface, g: &Surface| {
+        let (f, g) = (Sheet::whole(f), Sheet::whole(g));
+        sides_on(&f, &g, &on, &mut Budget::unlimited(), &Stop::new()).unwrap()
+    };
+    for (s, before) in [(&one, false), (&two, true)] {
+        // both faces look up and the curve runs along y: the left of each is towards x = 0
+        let clear = [before, true];
+        let (wall, flat) = (read(s, &floor), read(&floor, s));
+        let sides = |side| {
+            Some(Read {
+                sides: [side; 2],
+                clear,
+            })
+        };
+        assert_eq!(
+            (wall, flat),
+            (sides(Front), sides(Back)),
+            "bent before the knot: {before}"
+        );
+    }
+}
+
 /// A cubic wall in the floor `z = 0` over `x` in `[0, 1]` and leaving it with equal curvature
 /// at `x = 1` agrees with it to second order there, and its points known to a rounding (2e-15
 /// to either side, as a turned copy's are) say no more: no side, whichever way the rounding
