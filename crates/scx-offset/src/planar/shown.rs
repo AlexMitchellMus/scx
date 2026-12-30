@@ -117,6 +117,16 @@ pub(super) struct Turned {
     pub walls: [Option<Wall>; 2],
 }
 
+/// An edge between two faces that stay, turned where a moved wall at its end trims one of them.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Trimmed {
+    pub pair: [FaceId; 2],
+    /// Where it lies in the raw offset.
+    pub edge: [Vec3; 2],
+    /// Its end that stayed, where one did.
+    pub foot: Option<Vec3>,
+}
+
 /// The plane of a face with an edge of it that comes out the other way round: the edge along the first axis,
 /// from 0, the face's outline anticlockwise.
 #[derive(Debug, Clone, Copy)]
@@ -251,13 +261,20 @@ pub(super) struct Piece {
 }
 
 impl Turned {
-    /// Its two faces, where a wall at its end trims one of them.
-    pub(super) fn trimmed(&self) -> Option<[FaceId; 2]> {
+    /// `None` unless its two faces stay and a wall at its end trims one of them.
+    pub(super) fn trimmed(&self) -> Option<Trimmed> {
         let [Some(f), Some(g)] = &self.asked else {
             return None;
         };
         let trims = |wall: &Wall| wall.trims(f.roof) || wall.trims(g.roof);
-        (self.walls.iter().flatten().any(trims)).then_some([f.id, g.id])
+        (self.walls.iter().flatten().any(trims)).then_some(Trimmed {
+            pair: [f.id, g.id],
+            edge: self.to,
+            foot: match (self.walls, self.to) {
+                ([Some(_), None], [_, foot]) | ([None, Some(_)], [foot, _]) => Some(foot),
+                _ => None,
+            },
+        })
     }
 
     /// `None` where three of the planes meet in no point, and where the piece is no thicker than `tol`.

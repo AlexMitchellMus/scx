@@ -586,3 +586,92 @@ fn a_wall_that_goes_out_past_all_of_the_next_one_leaves_no_fin() {
         }
     }
 }
+
+/// `body` less the outline from `span[0]` to `span[1]` high.
+fn less(body: &Brep, outline: &[[f64; 2]], span: [f64; 2]) -> Brep {
+    both(body, &prism(outline, Vec3::Z, span), BooleanOp::Subtract)
+}
+
+/// A second cavity above the pocket, one side of it on the plane of the pocket's next wall. It has no part in
+/// the move: the fin is refused as without it, and with that side .01 off the plane.
+#[test]
+fn a_cavity_on_the_next_walls_plane_lets_no_fin_through() {
+    const RISES: Folds = &[(-0.5, 1.5), (2.0, 1.0)];
+    for [a, b] in [[-11.0, -8.0], [7.0, 10.0]] {
+        for off in [0.0, 0.01] {
+            let high = |x: f64| 8.0 + 0.12 * x + off;
+            let outline = [[a, 4.0], [b, 4.0], [b, high(b)], [a, high(a)]];
+            let size = 3.0 * (b - a) * (0.5 * (high(a) + high(b)) - 4.0);
+            for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+                for by in [1.0, 1.5, 3.0] {
+                    let it = (true, -15.0, -0.12, RISES, by);
+                    let given = less(&body(it, way), &outline, [23.0, 26.0]);
+                    let got = moved_from(&given, it, 0.0, 0.0);
+                    if by > 1.2 {
+                        assert_eq!(got, None, "{way:?} {a} {off} {it:?}");
+                        continue;
+                    }
+                    let (got, want) = (got.unwrap(), by_hand(it) - size);
+                    assert!(
+                        (got - want).abs() < 1e-6,
+                        "{way:?} {a} {off}: {got} for {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Two bays in one block, their roofs and their next walls each on one plane. The wall of the first one moves:
+/// right while the wall run on stays short of the second bay, which starts at 12, and does not count for being on
+/// their planes. Moved in by 2 the wall runs on to 16.7 and left 12.6 mm3 of stock standing in that bay.
+#[test]
+fn a_bay_on_the_same_planes_as_the_one_moved_does_not_count() {
+    const RISES: Folds = &[(-0.5, 1.5), (2.0, 1.0)];
+    const STEEP: Folds = &[(2e-5, -3.0), (2.0, 0.5)];
+    let right = [
+        (-0.12, RISES, 0.5),
+        (-0.12, RISES, 1.0),
+        (0.12, STEEP, -1.0),
+        (0.12, STEEP, -1.4),
+    ];
+    let wrong = [
+        (-0.12, RISES, 1.5),
+        (-0.12, RISES, 3.0),
+        (0.12, STEEP, -2.0),
+        (0.12, STEEP, -6.0),
+        (0.12, STEEP, -6.5),
+    ];
+    for way in [Way::PlanFirst, Way::SideFirst, Way::Wedge] {
+        for (k, (fall, roof, by)) in right.into_iter().chain(wrong).enumerate() {
+            let it = (true, -15.0, fall, roof, by);
+            let (a, b) = (12.0, 18.0);
+            let next = |x: f64| 8.0 - fall * x;
+            let plan = [[a, 3.0], [b, 3.0], [b, next(b)], [a, next(a)]];
+            let side = [
+                [a, 0.0],
+                [b, 0.0],
+                [b, height(roof, b)],
+                [a, height(roof, a)],
+            ];
+            let bay = both(
+                &prism(&plan, Vec3::Z, [-5.0, 60.0]),
+                &prism(&side, -Vec3::Y, [-60.0, 20.0]),
+                BooleanOp::Intersect,
+            );
+            let area = |x: f64| (next(x) - 3.0) * height(roof, x);
+            let size = (b - a) / 6.0 * (area(a) + 4.0 * area(0.5 * (a + b)) + area(b));
+            let given = both(&body(it, way), &bay, BooleanOp::Subtract);
+            let got = moved_from(&given, it, 0.0, 0.0);
+            if k >= right.len() {
+                assert_eq!(got, None, "{way:?} {it:?}");
+                continue;
+            }
+            let (got, want) = (got.unwrap(), by_hand(it) - size);
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{way:?} {it:?}: {got} for {want}"
+            );
+        }
+    }
+}

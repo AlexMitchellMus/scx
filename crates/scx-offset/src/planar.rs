@@ -55,8 +55,9 @@
 //! way it did: where the body as given cuts the raw offset, or adds to it, and one looks the other way, a
 //! corner ran past its neighbours, and the move is refused. (Where it does neither, a face may run on past
 //! its old end and be closed there by the back of the one it passed. At an edge between two faces kept that
-//! turned at such a wall, that is held to one end: where the backs of both meet, or one is used up and its back
-//! goes on beyond the next face, the wall ran on past a second boundary, and the move is refused ([`behind`]).)
+//! turned at such a wall, that is held to one end: where the backs of both share a stretch of the edge, one does
+//! not start at the edge's end that stayed, or one is used up there and its back goes on beyond the next face,
+//! the wall ran on past a second boundary, and the move is refused ([`behind`]).)
 //!
 //! **Sources.** The fill rule for raw offsets: Chen and `McMains`, *Polygon Offsetting by
 //! Computing Winding Numbers* (ASME IDETC 2005); the same reading for solids: Zhou,
@@ -168,6 +169,28 @@ struct Out {
     strays: bool,
     /// Whether it is the back of a face: it looks the other way than what it came of.
     back: bool,
+}
+
+impl Out {
+    /// Whether it lies on the plane with the outward normal `n`, and looks that way.
+    fn lies_on(&self, n: Vec3, c: f64, tol: f64) -> bool {
+        (self.n - n).length() < SAME_DIR.sqrt() && (self.c - c).abs() <= tol
+    }
+
+    /// The stretches of `edge` that its sides have.
+    fn shares(
+        &self,
+        edge: [Vec3; 2],
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<[Vec3; 2]>, OffsetError> {
+        let mut shared = Vec::new();
+        for l in &self.loops {
+            stretches(l, |p| *p, edge, tol, &mut shared, budget, stop)?;
+        }
+        Ok(shared)
+    }
 }
 
 const ZERO: Vec3 = Vec3::new(0.0, 0.0, 0.0);
@@ -303,84 +326,219 @@ pub(crate) fn planar_offset(
 
 /// Refuses a move whose wall ran on behind the faces it passed, at an edge of two that stay which turned where
 /// the wall trims them ([`shown::Turned::trimmed`]). The back of the face passed closes a wall that runs on past
-/// one end. Past a second one it bounds what must not be there: where the backs of both faces of the edge meet,
-/// or where a face is used up and its back goes on beyond the next one.
+/// one end. Past a second one it bounds what must not be there. Read from the turned edge on, where it lies in
+/// the raw offset, not by planes: another face on the same plane tells nothing.
+/// - The backs of both its faces have one stretch of it in common.
+/// - The back of one has a stretch of it, but not its end that stayed: the wall left the body there and came
+///   out again farther off.
+/// - The back of one starts at that end, and goes on beyond a further face that stays, where nothing of the
+///   face itself is left ([`beyond`]).
 ///
 /// # Errors
 ///
-/// `TopologyChanges` for the first, naming one of the two; [`MoveRefusal::PassesEnd`] for the second, naming the
-/// two passed; the budget's exhaustion and the stop.
-#[allow(clippy::too_many_arguments)]
+/// `TopologyChanges` for the first two, naming one of the edge's faces; [`MoveRefusal::PassesEnd`] for the
+/// third, naming the two passed; the budget's exhaustion and the stop.
 fn behind(
     body: &Brep,
     ins: &[In],
     outs: &[Out],
-    trimmed: &[[FaceId; 2]],
+    trimmed: &[shown::Trimmed],
     asks: &[(FaceId, Length)],
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), OffsetError> {
-    if trimmed.is_empty() || !outs.iter().any(|o| o.back) {
+    if trimmed.is_empty() {
         return Ok(());
     }
-    let backs = |i: &In, o: &Out| {
-        o.back && (o.n + i.n).length() < SAME_DIR.sqrt() && (o.c + i.h).abs() <= tol
-    };
-    let fronts = |i: &In, o: &Out| {
-        !o.back && (o.n - i.n).length() < SAME_DIR.sqrt() && (o.c - i.h).abs() <= tol
-    };
-    let on = |i: &In, p: Vec3| (i.n.dot(p) - i.h).abs() <= tol;
-    // Whether the back of the one has a side on the plane of the other.
-    let meets = |i: &In, j: &In| {
-        let mut loops = (outs.iter().filter(|o| backs(i, o))).flat_map(|o| &o.loops);
-        loops.any(|l| {
-            let mut sides = l.iter().zip(l.iter().cycle().skip(1));
-            sides.any(|(&p, &q)| on(j, p) && on(j, q))
+    let names = |of: FaceId| {
+        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+            faces: asks.iter().map(|a| a.0).chain([of]).collect(),
+            cause: None,
         })
     };
-    // Whether the back of the one goes on beyond the other from a side on its plane.
-    let beyond = |i: &In, e: &In| {
-        meets(i, e)
-            && (outs.iter().filter(|o| backs(i, o)))
-                .any(|o| (o.loops.iter().flatten()).any(|&p| e.n.dot(p) - e.h > tol))
-    };
-    let corners: usize = (outs.iter().filter(|o| o.back))
-        .flat_map(|o| &o.loops)
-        .map(Vec::len)
-        .sum();
-    for pair in trimmed {
-        read(budget, ins.len() + outs.len() + corners, stop)?;
+    read(budget, outs.len(), stop)?;
+    let backs: Vec<&Out> = outs.iter().filter(|o| o.back).collect();
+    for &shown::Trimmed { pair, edge, foot } in trimmed {
+        if backs.is_empty() {
+            break;
+        }
+        read(budget, ins.len(), stop)?;
         let [Some(f), Some(g)] = pair.map(|id| ins.iter().find(|i| i.id == id)) else {
             continue;
         };
-        if meets(f, g) && meets(g, f) {
-            return Err(OffsetError::Unsupported(
-                OffsetUnsupported::TopologyChanges {
-                    faces: asks.iter().map(|a| a.0).chain([g.id]).collect(),
-                    cause: None,
-                },
-            ));
-        }
-        for i in [f, g] {
-            if !outs.iter().any(|o| backs(i, o)) || outs.iter().any(|o| fronts(i, o)) {
-                continue;
+        // The backs of each that have a stretch of the edge, with the stretches.
+        let mut at = [Vec::new(), Vec::new()];
+        for (at, i) in at.iter_mut().zip([f, g]) {
+            read(budget, backs.len(), stop)?;
+            for &o in backs.iter().filter(|o| o.lies_on(-i.n, -i.h, tol)) {
+                let shared = o.shares(edge, tol, budget, stop)?;
+                if !shared.is_empty() {
+                    at.push((o, shared));
+                }
             }
-            // The faces beside it that stay, but for the other one of the edge.
-            let beside: BTreeSet<FaceId> = (body.face(i.id).into_iter())
-                .flat_map(scx_brep::Face::uses)
-                .flat_map(|u| u.edge().uses().map(|v| v.face().id()).collect::<Vec<_>>())
-                .collect();
-            read(budget, ins.len() + beside.len() * corners, stop)?;
-            for e in ins.iter().filter(|e| e.d == 0.0 && beside.contains(&e.id)) {
-                if e.id != f.id && e.id != g.id && beyond(i, e) {
-                    let faces = asks.iter().map(|a| a.0).chain([i.id, e.id]).collect();
+        }
+        let [of_f, of_g] = &at;
+        for (_, a) in of_f {
+            for (_, b) in of_g {
+                for &a in a {
+                    read(budget, b.len(), stop)?;
+                    if b.iter().any(|&b| common(a, b, tol).is_some()) {
+                        return Err(names(g.id));
+                    }
+                }
+            }
+        }
+        let Some(foot) = foot else {
+            continue;
+        };
+        for (i, at) in [(f, of_f), (g, of_g)] {
+            for &(back, _) in at {
+                let mut starts = false;
+                for some in back.loops.iter().flat_map(|l| l.chunks(CORNERS)) {
+                    read(budget, some.len(), stop)?;
+                    starts |= some.iter().any(|&p| (p - foot).length() <= tol);
+                }
+                if !starts {
+                    return Err(names(i.id));
+                }
+                if let Some(e) = beyond(body, back, i, edge, foot, ins, outs, tol, budget, stop)? {
+                    let faces = asks.iter().map(|a| a.0).chain([i.id, e]).collect();
                     return Err(OffsetError::Local(MoveRefusal::PassesEnd { faces }.into()));
                 }
             }
         }
     }
     Ok(())
+}
+
+/// The last face that stays beyond which `back`, a back of `own`, goes on from a side they share, or `None`
+/// where something of `own` is left. Read along the outline of `back` as far as it is that of `own` in `body`:
+/// from `foot`, the end of the turned `edge` that stayed, away from that edge. What is left of `own` has a
+/// corner on that way. What the back meets farther off, a cavity or a bay with a side on the same plane, is not
+/// come to.
+#[allow(clippy::too_many_arguments)]
+fn beyond(
+    body: &Brep,
+    back: &Out,
+    own: &In,
+    edge: [Vec3; 2],
+    foot: Vec3,
+    ins: &[In],
+    outs: &[Out],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FaceId>, OffsetError> {
+    let near = |p: Vec3, q: Vec3| (p - q).length() <= tol;
+    // The outline from the foot on, the way that does not go along the edge.
+    let mut way = Vec::new();
+    for l in &back.loops {
+        read(budget, l.len(), stop)?;
+        let Some(at) = l.iter().position(|&p| near(p, foot)) else {
+            continue;
+        };
+        way.extend(l.iter().cycle().skip(at).take(l.len() + 1).copied());
+        if let [p, q, ..] = *way
+            && common(edge, [p, q], tol).is_some()
+        {
+            way.reverse();
+        }
+        break;
+    }
+    read(budget, outs.len(), stop)?;
+    let left: Vec<&Out> = (outs.iter())
+        .filter(|o| !o.back && o.lies_on(own.n, own.h, tol))
+        .collect();
+    let mut had = Vec::new();
+    for l in body
+        .face(own.id)
+        .into_iter()
+        .flat_map(scx_brep::Face::loops)
+    {
+        for u in l.uses() {
+            read(budget, 1, stop)?;
+            had.push([u.start(), u.end()].map(|v| v.point().to_vec()));
+        }
+    }
+    let mut last = None;
+    for (&p, &q) in way.iter().zip(way.iter().skip(1)) {
+        read(budget, 1 + had.len(), stop)?;
+        if common(edge, [p, q], tol).is_some()
+            || !had.iter().any(|&s| common(s, [p, q], tol).is_some())
+        {
+            break;
+        }
+        for some in (left.iter().flat_map(|o| &o.loops)).flat_map(|l| l.chunks(CORNERS)) {
+            read(budget, 2 * some.len(), stop)?;
+            if some.iter().any(|&c| near(c, p) || near(c, q)) {
+                return Ok(None);
+            }
+        }
+        read(budget, outs.len(), stop)?;
+        let on = |n: Vec3, c: f64| [p, q].iter().all(|&p| (n.dot(p) - c).abs() <= tol);
+        for o in outs.iter().filter(|o| !o.back && on(o.n, o.c)) {
+            read(budget, ins.len(), stop)?;
+            let stays = |e: &&In| e.d == 0.0 && o.lies_on(e.n, e.h, tol);
+            let Some(e) = ins.iter().find(stays) else {
+                continue;
+            };
+            let mut past = false;
+            for some in back.loops.iter().flat_map(|l| l.chunks(CORNERS)) {
+                read(budget, some.len(), stop)?;
+                past |= some.iter().any(|&p| o.n.dot(p) - o.c > tol);
+            }
+            if past && !o.shares([p, q], tol, budget, stop)?.is_empty() {
+                last = Some(e.id);
+            }
+        }
+    }
+    Ok(last)
+}
+
+/// Adds to `found` the stretches of `edge` that the sides of the loop have whose corners `at` reads off `l`,
+/// each side charged before it is read and [`CORNERS`] at most at a time.
+fn stretches<T>(
+    l: &[T],
+    at: impl Fn(&T) -> Vec3,
+    edge: [Vec3; 2],
+    tol: f64,
+    found: &mut Vec<[Vec3; 2]>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), OffsetError> {
+    let mut last = None;
+    for some in l.chunks(CORNERS) {
+        read(budget, some.len(), stop)?;
+        let Some(mut from) = last.or_else(|| l.last().map(&at)) else {
+            break;
+        };
+        for p in some {
+            let to = at(p);
+            found.extend(common(edge, [from, to], tol));
+            from = to;
+        }
+        last = Some(from);
+    }
+    Ok(())
+}
+
+/// The stretch that two sides on one line have in common, where it is longer than `tol`.
+fn common(a: [Vec3; 2], b: [Vec3; 2], tol: f64) -> Option<[Vec3; 2]> {
+    let long = |s: [Vec3; 2]| (s[1] - s[0]).length();
+    // The line of the longer one tells where the other lies.
+    let ([p, q], b) = if long(a) < long(b) { (b, a) } else { (a, b) };
+    let long = (q - p).length();
+    if long <= tol {
+        return None;
+    }
+    let way = (q - p) * (1.0 / long);
+    let [s, t] = b.map(|x| way.dot(x - p));
+    if (b.iter().zip([s, t])).any(|(&x, s)| (x - p - way * s).length() > tol) {
+        return None;
+    }
+    let (from, to) = (s.min(t).max(0.0), s.max(t).min(long));
+    (to - from > tol).then(|| [p + way * from, p + way * to])
 }
 
 /// `built` with each join recorded on its body and named in its warnings.
@@ -999,8 +1157,8 @@ struct Soup {
     given: Option<Given>,
     /// What a moved wall may leave of the faces it went past, to be looked for in the result.
     over: Vec<shown::LeftOver>,
-    /// Two faces that stay, at an edge that turned where a moved wall trims them.
-    trimmed: Vec<[FaceId; 2]>,
+    /// Two faces that stay, at an edge that turned where a moved wall trims them, and where it lies then.
+    trimmed: Vec<shown::Trimmed>,
     /// The way each face and step looks out, where a face of the result is held to it: where every face
     /// moves, and where there is a body as given (its faces alone).
     looks: BTreeMap<Src, Vec3>,
@@ -3820,6 +3978,99 @@ mod tests {
         let stopped = wind_paid(&ring, at, q, &mut Budget::unlimited(), &stop);
         assert_eq!(stopped, Err(OffsetError::Stopped));
         assert!(read.into_inner() <= 5000 + CORNERS);
+    }
+
+    /// The sides of a long loop are charged and polled as they are read, though none lies on the edge asked for.
+    #[test]
+    fn a_long_loop_beside_an_edge_is_paid_and_heard_on_the_way() {
+        let ring: Vec<Vec3> = (0..20_000)
+            .map(|k| Vec3::new(f64::from(k), f64::from(k % 2), 5.0))
+            .collect();
+        let edge = [ZERO, Vec3::new(9.0, 0.0, 0.0)];
+        let (stop, read, mut found) = (Stop::new(), AtomicUsize::new(0), Vec::new());
+        let mut all = Budget::unlimited();
+        let whole = stretches(&ring, |p| *p, edge, 1e-5, &mut found, &mut all, &stop);
+        assert_eq!((whole, all.used(), found.len()), (Ok(()), 20_000, 0));
+        let mut short = Budget::new(5000);
+        let spent = stretches(&ring, |p| *p, edge, 1e-5, &mut found, &mut short, &stop);
+        assert_eq!(spent, Err(OffsetError::Exhausted));
+        let at = |p: &Vec3| {
+            if read.fetch_add(1, Ordering::Relaxed) + 1 == 5000 {
+                stop.set();
+            }
+            *p
+        };
+        let grant = &mut Budget::unlimited();
+        let stopped = stretches(&ring, at, edge, 1e-5, &mut found, grant, &stop);
+        assert_eq!(stopped, Err(OffsetError::Stopped));
+        assert!(read.into_inner() <= 5000 + CORNERS);
+    }
+
+    /// Backs, on the planes of the two faces at an edge that turned: they count where both have one stretch of
+    /// it, not where they lie on its line beside each other. What is read to say no is paid for all the same.
+    #[test]
+    fn two_backs_meet_only_on_a_stretch_of_the_edge_they_share() {
+        let id = |k| FaceId::from_raw(k);
+        let face = |k, n, d| In {
+            id: id(k),
+            of: RegionId::from_raw(0),
+            n,
+            h: 0.0,
+            d,
+        };
+        // The edge along x, between the faces up and left; the backs look down and right.
+        let ins = [
+            face(1, Vec3::Z, 0.0),
+            face(2, Vec3::Y, 0.0),
+            face(3, Vec3::X, 1.0),
+        ];
+        let back = |n: Vec3, from: f64, to: f64| {
+            let up = if n.z == 0.0 { Vec3::Z } else { Vec3::Y };
+            let [p, q] = [from, to].map(|x| Vec3::new(x, 0.0, 0.0));
+            Out {
+                n: -n,
+                c: 0.0,
+                loops: vec![vec![p, q, q + up, p + up]],
+                srcs: Vec::new(),
+                inside: (p + q + up) * 0.5,
+                strays: false,
+                back: true,
+            }
+        };
+        let edge = [ZERO, Vec3::new(10.0, 0.0, 0.0)];
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let size = [Length::from_mm(1.0); 3];
+        let cube = scx_make::block(&Frame::WORLD, size, &mut plain.cx(&doc)).unwrap();
+        let body = cube.body;
+        let trimmed = [shown::Trimmed {
+            pair: [id(1), id(2)],
+            edge,
+            foot: None,
+        }];
+        let asks = [(id(3), Length::from_mm(1.0))];
+        let ask = |outs: &[Out], budget: &mut Budget, stop: &Stop| {
+            behind(&body, &ins, outs, &trimmed, &asks, 1e-5, budget, stop)
+        };
+        let go = Stop::new();
+        let refused = |a, b| {
+            let outs = [back(Vec3::Z, 1.0, 4.0), back(Vec3::Y, a, b)];
+            ask(&outs, &mut Budget::unlimited(), &go).is_err()
+        };
+        assert!(refused(3.0, 6.0) && refused(4.0, 1.0));
+        assert!(!refused(4.0, 6.0) && !refused(5.0, 9.0) && !refused(-9.0, -1.0));
+        // Many on the plane, and none at the edge: each is read.
+        let mut outs = vec![back(Vec3::Z, 1.0, 4.0)];
+        outs.extend((0..1000).map(|k| back(Vec3::Y, f64::from(20 + k), f64::from(21 + k))));
+        let mut all = Budget::unlimited();
+        assert_eq!(ask(&outs, &mut all, &go), Ok(()));
+        assert!(all.used() >= 4 * 1001);
+        let mut same = Budget::new(all.used());
+        assert_eq!(ask(&outs, &mut same, &go), Ok(()));
+        let mut short = Budget::new(all.used() - 1);
+        assert_eq!(ask(&outs, &mut short, &go), Err(OffsetError::Exhausted));
+        go.set();
+        assert_eq!(ask(&outs, &mut same, &go), Err(OffsetError::Stopped));
     }
 
     /// The area recorded for what was joined is an upper bound also where a long fan's small
