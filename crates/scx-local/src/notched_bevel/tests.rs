@@ -357,6 +357,7 @@ fn a_dense_trim_and_a_dense_wall_are_paid_for_before_they_are_read() {
         roofs: BTreeSet::new(),
         corner: false,
         walls: BTreeSet::new(),
+        taken: None,
     }];
     paid_first(dense.clone(), net, |b, budget, cx| {
         assert!(behind(&over, b, b, budget, cx)?);
@@ -364,5 +365,169 @@ fn a_dense_trim_and_a_dense_wall_are_paid_for_before_they_are_read() {
     });
     paid_first(dense, net, |b, budget, cx| {
         crate::paid::body_box(b, &mut paying(budget, cx))
+    });
+}
+
+/// A context of its own for a read of a face.
+fn read<T>(f: impl FnOnce(&mut Budget, &mut Cx<'_>) -> T) -> T {
+    let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+    let set = Settings::new();
+    let cx = &mut Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+    f(&mut Budget::unlimited(), cx)
+}
+
+/// The face of `b` whose normal is `n`, but for a lean of 0.1.
+fn looking(b: &Brep, n: Vec3) -> Face<'_> {
+    let is = |f: &Face<'_>| outward(*f).is_some_and(|(_, m)| m.dot(n) > 0.99);
+    b.faces().find(is).unwrap()
+}
+
+/// The slanting top of a half round post is nearest in the middle of its arc: 0.01 nearer than at its two corners.
+/// What has passed the middle alone has passed it.
+#[test]
+fn a_floor_with_a_curved_edge_is_read_between_its_corners() {
+    read(|budget, cx| {
+        let [p, q] = [1.0, -1.0].map(|y| Point2::new(0.0, y));
+        let sides = vec![
+            Segment::line(q, p),
+            Segment::arc(Point2::ORIGIN, p, q, Sense::Forward),
+        ];
+        let region = Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+        let span = Span::new(Length::ZERO, mm(20.0));
+        let post = scx_make::extrude(&region, &Frame::WORLD, span, cx).unwrap();
+        let lean = Vec3::new(0.01, 0.0, 1.0);
+        let b = less(&post.body, Point3::new(0.0, 0.0, 10.0), lean, cx);
+        let top = looking(&b, Vec3::Z);
+        let end = (Point3::new(0.0, 0.0, 12.0), Vec3::Z);
+        for u in top.uses() {
+            assert!((12.0 - u.start().point().z - 2.0).abs() < 1e-9);
+        }
+        let near = nearest(top, end, budget, cx).unwrap();
+        assert!(near <= 1.99 + 1e-9 && near > 1.9899, "{near}");
+        let zone = b.resolution().zone().mm();
+        let mut at = |depth| passed(top, end, depth, zone, budget, cx).unwrap();
+        assert!(at(1.985).is_none());
+        let (deep, square) = at(1.995).unwrap();
+        assert!((deep - 0.005).abs() < 1e-4 && !square, "{deep}");
+    });
+}
+
+/// One end of an edge tells how its faces meet only where that is the same all along it. Of the half round
+/// post cut aslant the lines and the rim of its foot are read, and alike from both ends; the slanting arc is
+/// not.
+#[test]
+fn a_turn_that_may_change_along_its_edge_is_not_read() {
+    read(|budget, cx| {
+        let [p, q] = [1.0, -1.0].map(|y| Point2::new(0.0, y));
+        let sides = vec![
+            Segment::line(q, p),
+            Segment::arc(Point2::ORIGIN, p, q, Sense::Forward),
+        ];
+        let region = Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+        let span = Span::new(Length::ZERO, mm(20.0));
+        let post = scx_make::extrude(&region, &Frame::WORLD, span, cx).unwrap();
+        let lean = Vec3::new(0.1, 0.0, 1.0);
+        let b = less(&post.body, Point3::new(0.0, 0.0, 10.0), lean, cx);
+        let (mut told, mut untold) = (0, 0);
+        for e in b.edges() {
+            let Some(turn) = turn(&b, e.id(), budget, cx).unwrap() else {
+                untold += 1;
+                assert!(e.start().point().z > 9.0 && !is_line(e));
+                continue;
+            };
+            told += 1;
+            assert_eq!(turn, Convexity::Convex);
+            for v in [e.start().id(), e.end().id()] {
+                let at = scx_bodyq::convex_at(&b, e.id(), v, LEAN).unwrap();
+                assert_eq!(at, turn);
+            }
+        }
+        assert_eq!((told, untold), (5, 1));
+    });
+}
+
+/// A block from the origin, `long` along x and 10 by 10, its top falling by `lean` for each mm along x; the
+/// top is another face of it than of the block that is level.
+fn bar(long: f64, lean: f64, cx: &mut Cx<'_>) -> Brep {
+    let frame = if lean == 0.0 {
+        Frame::WORLD
+    } else {
+        Frame::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, -lean), Vec3::Y).unwrap()
+    };
+    let size = if lean == 0.0 {
+        [mm(long), mm(10.0), mm(10.0)]
+    } else {
+        [mm(10.0), mm(10.0), mm(long)]
+    };
+    scx_make::block(&frame, size, cx).unwrap().body
+}
+
+/// Two planes with less than a billionth between them are one over 5 m, and two over 40 m: there they
+/// are four resolutions apart. A wall that leans back by as little is a bevel there too.
+#[test]
+fn a_small_lean_is_judged_over_the_whole_face() {
+    read(|budget, cx| {
+        for (long, lean, one) in [
+            (5_000.0, 0.95e-9, true),
+            (40_000.0, 0.95e-9, false),
+            (10.0, 1e-7, true),
+        ] {
+            let (level, other) = (bar(long, 0.0, cx), bar(long, lean, cx));
+            let zone = level.resolution().zone().mm();
+            let [a, b] = [&level, &other].map(|b| looking(b, Vec3::Z));
+            assert_ne!(a.id(), b.id());
+            for (a, b) in [(a, b), (b, a)] {
+                let read = one_plane(a, b, zone, budget, cx).unwrap();
+                assert_eq!(read, one, "{long} {lean}");
+            }
+            if lean < LEAN {
+                let end = looking(&level, Vec3::X);
+                let back = leans_back(b, end, zone, budget, cx).unwrap();
+                assert_eq!(back, !one, "{long} {lean}");
+                assert!(!leans_back(a, end, zone, budget, cx).unwrap());
+            }
+        }
+    });
+}
+
+/// A block with a notch in its end from x = 8.5 out, and a pocket from the side that comes `into` the
+/// prism under the notch's back wall, or stays short of it.
+fn pocketed(into: f64, cx: &mut Cx<'_>) -> Brep {
+    let mut made = |[x, y, z]: [f64; 3], size: [f64; 3]| {
+        let at = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        scx_make::block(&at, size.map(mm), cx).unwrap().body
+    };
+    let b = made([-10.0; 3], [20.0; 3]);
+    let notch = made([8.5, -2.5, 7.0], [20.0, 5.0, 2.5]);
+    let pocket = made([4.0, -20.0, 7.5], [2.0, 17.5 + into, 1.0]);
+    let b = both(&b, &notch, BooleanOp::Subtract, cx).unwrap().body;
+    both(&b, &pocket, BooleanOp::Subtract, cx).unwrap().body
+}
+
+/// What stands under a floor is all material only where nothing comes into it, not where something comes in by
+/// a resolution at most; and a prism thinner than two resolutions has an inside too.
+#[test]
+fn a_cut_that_comes_in_by_a_resolution_is_no_clear_prism() {
+    read(|budget, cx| {
+        for (into, deep, is) in [
+            (-1.01e-5, 5.0, true),
+            (-1e-5, 5.0, true),
+            (-0.99e-5, 5.0, true),
+            (0.99e-5, 5.0, false),
+            (1e-5, 5.0, false),
+            (1.01e-5, 5.0, false),
+            (1.0, 5.0, false),
+            // short of the pocket, and just into it
+            (1.0, 2.49, true),
+            (1.0, 2.5 + 1.5e-5, false),
+        ] {
+            let b = pocketed(into, cx);
+            let floor = b
+                .faces()
+                .find(|&f| outward(f).is_some_and(|(p, n)| n.x > 0.9 && p.x < 9.0 && p.x > 8.0))
+                .unwrap();
+            let got = clear(&b, floor, deep, budget, cx).unwrap();
+            assert_eq!(got, is, "{into} in, {deep} deep");
+        }
     });
 }

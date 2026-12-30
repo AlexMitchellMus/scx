@@ -650,6 +650,13 @@ fn together(
     picks: &[(FaceId, f64)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
+    if way == Way::Plain {
+        let ids: Vec<_> = picks.iter().map(|p| p.0).collect();
+        let by = picks.first().unwrap().1;
+        assert!(picks.iter().all(|p| p.1 == by), "one distance");
+        let by = scx_local::Motion::Offset(mm(by));
+        return scx_local::move_faces(b, &ids, by, cx).map_err(OffsetError::Local);
+    }
     if way == Way::Offset {
         let asks: Vec<_> = picks.iter().map(|&(f, d)| (f, mm(d))).collect();
         return scx_offset::offset_faces(b, &asks, Join::Extend, cx).map(Done::kind);
@@ -1001,4 +1008,103 @@ fn the_planes_of_a_roof_are_no_bevels() {
         }
         assert!(asked > 400, "{asked}");
     });
+}
+
+/// The tool of [`NOTCH`] down to `floor`, cut out of a large block by planes that are held from 50 away: the same
+/// walls, rounded in another way.
+fn from_afar(floor: f64, cx: &mut Cx<'_>) -> Brep {
+    let mut tool = block([-60.0; 3], [120.0; 3], cx);
+    for (on, n) in [
+        (Point3::new(floor, 0.0, 0.0), -Vec3::X),
+        (Point3::new(0.0, NOTCH.y[0], 0.0), -Vec3::Y),
+        (Point3::new(0.0, NOTCH.y[1], 0.0), Vec3::Y),
+        (Point3::new(0.0, 0.0, NOTCH.z[0]), -Vec3::Z),
+        (Point3::new(0.0, 0.0, NOTCH.z[1]), Vec3::Z),
+    ] {
+        tool = less(&tool, &beyond(on, n, cx), cx);
+    }
+    tool
+}
+
+/// The end and the top moved in together, the top level with the bottom of the notch or a hair to either side of
+/// it, the end short of the notch's back wall and past it. Past the bottom nothing of the bevel or the notch is
+/// left, and the body is the box between the new faces. The box goes as deep as it was asked to,
+/// at exactly the resolution on both sides as well. A notch left exactly that deep is refused; a post left
+/// exactly that high goes (PF10945).
+#[test]
+fn a_top_moved_in_to_the_notchs_bottom_goes_as_far_as_it_was_asked() {
+    let past: [f64; 13] = [
+        -1e-3,
+        -1.2e-5,
+        -1.01e-5,
+        -1.000_000_1e-5,
+        -1e-5,
+        -0.999_999_9e-5,
+        0.0,
+        0.999_999_9e-5,
+        1e-5,
+        1.000_000_1e-5,
+        1.01e-5,
+        1.2e-5,
+        1e-3,
+    ];
+    let mut off = Vec::new();
+    let bodies = [5.5, 8.5]
+        .into_iter()
+        .flat_map(|f| [2.8, 3.0, 3.2].map(|b| [(f, b, false), (f, b, true)]));
+    for (floor, back, far) in bodies.flatten() {
+        let p = Part {
+            notch: [Some(Notch { floor, ..NOTCH }), None],
+            ..part([back, 1.0])
+        };
+        with(Proofs::Prove, |cx| {
+            let b = if far {
+                let bare = Part {
+                    notch: [None, None],
+                    ..p
+                };
+                less(&bare.build(cx), &from_afar(floor, cx), cx)
+            } else {
+                p.build(cx)
+            };
+            let up = facing(&b, Vec3::Z);
+            let high = |f: &&FaceId| b.face(**f).unwrap().outward_flat().unwrap().0.z > 9.0;
+            let top = *up.iter().find(high).unwrap();
+            for past in past {
+                let (depth, side) = (3.0 + past, 17.0 - past);
+                // Over the bottom of the notch, 5 wide: open from its back wall to the end, or the post
+                // on the back wall.
+                let layer = 5.0 * (floor + 3.0 + past - HALF) * (-past).max(0.0);
+                let want = 20.0 * side * side + layer;
+                // Up to the resolution the layer over the notch may go, and no more.
+                let exact = past == -1e-5;
+                let hair = if exact || past.abs() < 1e-5 {
+                    layer.abs()
+                } else {
+                    0.0
+                };
+                let refused = exact && layer < 0.0;
+                for way in [Way::Offset, Way::Replace, Way::Plain] {
+                    let mut picks = [(end(&b), -depth), (top, -depth)];
+                    for _ in 0..2 {
+                        picks.reverse();
+                        let of =
+                            format!("{way:?}, wall {floor}, {back} back, {past:e} past, far {far}");
+                        match together(way, &b, &picks, cx) {
+                            Err(e) if refused && passes_end(&e) => {}
+                            Ok(_) if refused => off.push(format!("{of}: built")),
+                            Ok(made) => {
+                                let got = clean(&made.body, &of, cx) - want;
+                                if got.abs() > 1e-7 + hair {
+                                    off.push(format!("{of}: {got:.2e} off"));
+                                }
+                            }
+                            Err(e) => off.push(format!("{of}: {:?}", e.kind())),
+                        }
+                    }
+                }
+            }
+        });
+    }
+    assert!(off.is_empty(), "{} off: {off:#?}", off.len());
 }

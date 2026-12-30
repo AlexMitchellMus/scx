@@ -34,15 +34,18 @@
 //! that lean across that way: the filled corner would not follow them. Short of that edge the
 //! plain move is the body. An edge of an opening inside the bevel is none: the end does not meet it.
 //!
-//! Where such a notch stands beside a straight one, neither way does for both. Then the walls of all of
+//! Where another pick comes in over the bevels and all of the notches ([`taken`]), nothing of them is left: the
+//! walls of the notches are deleted first, so that no face of theirs stops a pick that ends a hair short of it, level
+//! with it or a hair past it, and nothing is cut again. A notch that would be left exactly as deep as the resolution
+//! is refused by name. Where a notch with leaning walls stands beside a straight one, neither way does for both. Then the walls of all of
 //! them are deleted ([`Bevel::walls`]) and the notches cut again at the end. So are straight ones that the
 //! filled corner would close in, where the move can't pass the floor of an opening ([`shut_in`]).
 //!
 //! perf: a move of flat faces in pays a unit for each face at each edge of a picked face, and for a face beside
 //! it that leans back its own edges. A bevel with such a roof pays two Booleans of the whole body besides
 //! the move, a third where a wall of the notch leans, one more for each floor passed, and one for each other
-//! pick that sweeps over what stands there. All steps share the caller's allowance; every walk pays as
-//! it goes.
+//! pick that sweeps over what stands there. All steps share the caller's allowance. The picks, what is left of them
+//! after a step and every bound pay as they are read; composing the steps' histories is not paid for.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -137,6 +140,46 @@ struct Bevel {
     /// has walls that lean across its way, which the filled corner would not follow, or where the move can't
     /// pass the floor of one that it would close in.
     walls: BTreeSet<FaceId>,
+    /// The plane another pick comes in to over the bevels of the end and all of `walls` ([`taken`]).
+    taken: Option<Taken>,
+}
+
+/// Where another pick comes in to over a bevel and its notches.
+#[derive(Clone, Copy, Debug)]
+struct Taken {
+    /// The way the pick looks, and how far along it its new plane lies, mm.
+    out: Vec3,
+    level: f64,
+    /// Whether a layer of the notch exactly as thick as the resolution is left.
+    layer: bool,
+}
+
+/// What rounding can put into the difference of two places near `level`, mm: corners come from Booleans, a few
+/// steps of rounding each.
+fn rounds(level: f64) -> f64 {
+    256.0 * f64::EPSILON * level.abs().max(1.0)
+}
+
+/// Whether the end of `of`, moved in by `depth`, goes past all of the notches' walls, by certified ranges.
+fn goes_past(
+    body: &Brep,
+    of: &Bevel,
+    depth: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, LocalError> {
+    let Some((at, out)) = body.face(of.end).and_then(outward) else {
+        return Ok(false);
+    };
+    let to = at.to_vec().dot(out) - depth;
+    for g in of.walls.iter().filter_map(|&g| body.face(g)) {
+        let read = Ranged::new(g, &mut paying(budget, cx))?;
+        let on = read.along(out, &mut paying(budget, cx))?;
+        if on.is_none_or(|x| x.lo < to) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// What is cut into a bevel that an end passes.
@@ -242,20 +285,131 @@ pub(crate) fn outward(face: Face<'_>) -> Option<(Point3, Vec3)> {
     }
 }
 
-/// Whether the flat `face` leans back from the flat `end`.
-fn leans_back(face: Face<'_>, end: Face<'_>) -> bool {
-    let (Some((_, out)), Some((_, n))) = (outward(end), outward(face)) else {
-        return false;
-    };
-    n.dot(out) > LEAN && n.cross(out).length() > LEAN
+/// How wide `face` is along `d`, by its certified range; without end where it has none.
+fn width(face: Face<'_>, d: Vec3, budget: &mut Budget, cx: &mut Cx<'_>) -> Result<f64, LocalError> {
+    let read = Ranged::new(face, &mut paying(budget, cx))?;
+    let on = read.along(d, &mut paying(budget, cx))?;
+    Ok(on.map_or(f64::INFINITY, |x| x.hi - x.lo))
 }
 
-/// Whether two flat faces lie on one plane, the material on one side.
-fn one_plane(a: Face<'_>, b: Face<'_>, zone: f64) -> bool {
-    let (Some((p, n)), Some((q, m))) = (outward(a), outward(b)) else {
-        return false;
+/// Whether the flat `face` leans back from the flat `end`. A lean too small to say so by its angle is
+/// read over the face: it counts where the face goes back, and to the side, by more than the resolution.
+fn leans_back(
+    face: Face<'_>,
+    end: Face<'_>,
+    zone: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, LocalError> {
+    let (Some((_, out)), Some((_, n))) = (outward(end), outward(face)) else {
+        return Ok(false);
     };
-    n.dot(m) > 0.0 && n.cross(m).length() <= LEAN && (q - p).dot(n).abs() <= zone
+    let (up, flat) = (n.dot(out), n.cross(out).length());
+    if up <= 0.0 || flat <= 0.0 {
+        return Ok(false);
+    }
+    if up > LEAN && flat > LEAN {
+        return Ok(true);
+    }
+    let aside = (n - out * up) * (1.0 / flat);
+    Ok(width(face, out, budget, cx)? > zone && width(face, aside, budget, cx)? > zone)
+}
+
+/// Whether two flat faces lie on one plane, the material on one side: each whole face within `zone` of the
+/// other's plane. An angle says nothing of that: over 20 m a billionth is two resolutions.
+fn one_plane(
+    a: Face<'_>,
+    b: Face<'_>,
+    zone: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, LocalError> {
+    let (Some((p, n)), Some((q, m))) = (outward(a), outward(b)) else {
+        return Ok(false);
+    };
+    if a.id() == b.id() {
+        return Ok(true);
+    }
+    if n.dot(m) <= 0.0 {
+        return Ok(false);
+    }
+    for (face, at, d) in [(a, q, m), (b, p, n)] {
+        let read = Ranged::new(face, &mut paying(budget, cx))?;
+        let level = at.to_vec().dot(d);
+        let on = read.along(d, &mut paying(budget, cx))?;
+        if on.is_none_or(|x| x.lo < level - zone || x.hi > level + zone) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the flat `face` with the normal `n` is square to `d` over the whole of it: its points
+/// stand apart along `d` by no more than a hundredth of the resolution.
+fn square_to(
+    face: Face<'_>,
+    n: Vec3,
+    d: Vec3,
+    zone: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, LocalError> {
+    let off = n.cross(d).length();
+    if off <= 0.0 {
+        return Ok(true);
+    }
+    let bounds = crate::paid::bounding_box(face, &mut paying(budget, cx))?;
+    let wide = bounds.map_or(f64::INFINITY, |b| off * (b.max() - b.min()).length());
+    Ok(wide <= SQUARE * zone)
+}
+
+/// Whether the flat `face` with the normal `n` goes straight along `d` over the whole of it: what goes along
+/// `d` from one end of it to the other leaves its plane by no more than a hundredth of the resolution.
+fn straight_along(
+    face: Face<'_>,
+    n: Vec3,
+    d: Vec3,
+    zone: f64,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, LocalError> {
+    let off = n.dot(d).abs();
+    Ok(off <= 0.0 || off * width(face, d, budget, cx)? <= SQUARE * zone)
+}
+
+/// The least depth of the flat `face` behind the plane through `at` with the normal `out`, mm. A face with
+/// straight edges alone has it at a corner. One with a curved edge can come nearer between its corners: there
+/// it is read from the certified range, which may say too little and never too much.
+fn nearest(
+    face: Face<'_>,
+    (at, out): (Point3, Vec3),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<f64, LocalError> {
+    let (mut near, mut lines) = (f64::INFINITY, true);
+    for u in face.uses() {
+        pay(1, budget, cx)?;
+        near = near.min((at - u.start().point()).dot(out));
+        lines &= is_line(u.edge());
+    }
+    if lines {
+        return Ok(near);
+    }
+    let read = Ranged::new(face, &mut paying(budget, cx))?;
+    let on = read.along(out, &mut paying(budget, cx))?;
+    let hi = on.map_or(f64::INFINITY, |x| x.hi);
+    Ok(near.min(at.to_vec().dot(out) - hi))
+}
+
+/// Whether `edge` is a straight line.
+fn is_line(edge: Edge<'_>) -> bool {
+    matches!(
+        edge.shape(),
+        EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        }
+    )
 }
 
 /// The notches read on one bevel ([`in_notch`]).
@@ -309,11 +463,10 @@ fn in_notch(
     let (mut seen, mut next) = (BTreeSet::from([on.id()]), vec![on.id()]);
     let (mut open, mut back, mut out_of_it, mut skew) = (false, None, false, false);
     while let Some(f) = next.pop().and_then(|f| body.face(f)) {
-        let (mut near, mut roof) = (f64::INFINITY, false);
+        let mut roof = false;
         for u in f.uses() {
             pay(1, budget, cx)?;
             let e = u.edge();
-            near = near.min((at - u.start().point()).dot(out));
             for x in e.fins() {
                 pay(1, budget, cx)?;
                 open |= x.face == end.id();
@@ -333,11 +486,10 @@ fn in_notch(
             }
         }
         if let Some((_, n)) = outward(f) {
-            if near > zone && n.dot(out) > FLOOR {
-                *back.get_or_insert(false) |= n.cross(out).length() <= LEAN;
-            } else {
-                let sideways = n.dot(level).abs() > LEAN;
-                skew |= n.dot(out).abs() > LEAN && (!roof || sideways);
+            if n.dot(out) > FLOOR && nearest(f, (at, out), budget, cx)? > zone {
+                *back.get_or_insert(false) |= square_to(f, n, out, zone, budget, cx)?;
+            } else if !straight_along(f, n, out, zone, budget, cx)? {
+                skew |= !roof || !straight_along(f, n, level, zone, budget, cx)?;
             }
         }
         if out_of_it {
@@ -360,14 +512,40 @@ fn in_notch(
     Ok(is)
 }
 
-/// How the faces at `edge` meet at its start; `None` where that can't be read.
+/// Whether the faces at `edge` meet at one angle all along it, by what they are: a line of planes, cylinders
+/// and cones, which has one normal along it on each, or a circle of these and spheres, all of which
+/// turn about its axis.
+fn one_turn(body: &Brep, edge: Edge<'_>) -> bool {
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return false;
+    };
+    edge.fins().all(|x| {
+        let Some(face) = body.face(x.face) else {
+            return false;
+        };
+        matches!(
+            (curve, face.surface()),
+            (
+                Curve::Line(_) | Curve::Circle(_),
+                Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_),
+            ) | (Curve::Circle(_), Surface::Sphere(_))
+        )
+    })
+}
+
+/// How the faces at `edge` meet, all along it; `None` where that can't be read, or where it may change on the way
+/// ([`one_turn`]): one end says nothing of the rest there.
 fn turn(
     body: &Brep,
     edge: EdgeId,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Convexity>, LocalError> {
-    let Some(from) = body.edge(edge).map(|e| e.start().id()) else {
+    let Some(from) = body
+        .edge(edge)
+        .filter(|&e| one_turn(body, e))
+        .map(|e| e.start().id())
+    else {
         return Ok(None);
     };
     let mut own = Budget::new(budget.remaining());
@@ -416,13 +594,7 @@ fn roofed(
     {
         pay(1, budget, cx)?;
         let edge = u.edge();
-        let straight = matches!(
-            edge.shape(),
-            EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
-            }
-        );
+        let straight = is_line(edge);
         let (from, to) = (edge.start().point(), edge.end().point());
         let near = deep(from).min(deep(to));
         if !straight || near < -zone {
@@ -444,7 +616,7 @@ fn roofed(
                 let mut bevelled = false;
                 for &b in bevels {
                     pay(1, budget, cx)?;
-                    bevelled |= one_plane(on, b, zone);
+                    bevelled = bevelled || one_plane(on, b, zone, budget, cx)?;
                 }
                 if on.id() == bevel.id() || bevelled {
                     continue;
@@ -456,13 +628,15 @@ fn roofed(
                     Cut::Skew => {
                         skews.insert(k);
                     }
-                    // It looks to the end, and no back wall is square to the way of the end.
-                    Cut::Notch { square: false } if leans_back(on, end) => {
-                        skews.insert(k);
-                    }
-                    Cut::Notch { .. } => {
+                    Cut::Notch { square } => {
+                        let looks = leans_back(on, end, zone, budget, cx)?;
+                        // It looks to the end, and no back wall is square to the way of the end.
+                        if looks && !square {
+                            skews.insert(k);
+                            continue;
+                        }
                         plains.insert(k);
-                        corner |= leans_back(on, end);
+                        corner |= looks;
                         roofs.insert(on.id());
                     }
                 }
@@ -492,6 +666,7 @@ fn roofed(
         roofs,
         corner,
         walls: BTreeSet::new(),
+        taken: None,
     };
     Ok(Some((bevel, passed)))
 }
@@ -565,6 +740,42 @@ fn shut_in(
     Ok(false)
 }
 
+/// The plane that a pick of `asks` other than `end` comes in to over the whole of `faces` ([`nearest`]).
+/// A layer of them that would be left counts up to the resolution: a pick that ends so near to a wall of the
+/// notch stops level with it instead.
+fn taken(
+    body: &Brep,
+    end: FaceId,
+    asks: &[(FaceId, f64)],
+    faces: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Taken>, LocalError> {
+    let zone = body.resolution().zone().mm();
+    for &(f, by) in asks {
+        pay(1, budget, cx)?;
+        let Some((at, out)) = body.face(f).and_then(outward).filter(|_| f != end) else {
+            continue;
+        };
+        let level = at.to_vec().dot(out) + by;
+        let (mut whole, mut low) = (true, level);
+        for g in faces.iter().filter_map(|&g| body.face(g)) {
+            // How far its lowest point is over the pick's own plane: at a corner, where its edges are straight.
+            let over = nearest(g, (at, -out), budget, cx)?;
+            low = low.min(at.to_vec().dot(out) + over);
+            whole = level - low <= zone + rounds(level);
+            if !whole {
+                break;
+            }
+        }
+        if whole {
+            let layer = level - low >= zone - rounds(level);
+            return Ok(Some(Taken { out, level, layer }));
+        }
+    }
+    Ok(None)
+}
+
 /// The bevels of `body` whose notch an end of `asks` passes the roof of, each face of `asks` moved out of
 /// the material by its distance, mm: none unless every one is flat and moves in. `solid` as
 /// [`without_notched_bevels`] has it.
@@ -592,8 +803,12 @@ fn notched(
         let Some(end) = body.face(f) else { continue };
         let mut beside: BTreeSet<FaceId> = across(end, budget, cx)?.into_iter().collect();
         beside.retain(|g| !picked.contains(g));
-        let beside = beside.into_iter().filter_map(|g| body.face(g));
-        let lean: Vec<Face<'_>> = beside.filter(|&g| leans_back(g, end)).collect();
+        let mut lean: Vec<Face<'_>> = Vec::new();
+        for g in beside.into_iter().filter_map(|g| body.face(g)) {
+            if leans_back(g, end, zone, budget, cx)? {
+                lean.push(g);
+            }
+        }
         let mut here = Vec::new();
         for &g in &lean {
             here.extend(roofed(body, g, end, &lean, -by, budget, cx)?);
@@ -608,8 +823,24 @@ fn notched(
         };
         let mut not: BTreeSet<FaceId> = lean.iter().map(|f| f.id()).collect();
         not.insert(end.id());
-        let mut walls = leaning_beside(body, end, of, &not, budget, cx)?;
-        let mut fill = walls.is_empty() && here.iter().all(|x| x.1.leaning.is_empty());
+        let walls = leaning_beside(body, end, of, &not, budget, cx)?;
+        let mut all = walls.clone();
+        for (_, passed) in &here {
+            for &f in passed.straight.iter().chain(&passed.leaning) {
+                pay(1, budget, cx)?;
+                all.insert(f);
+            }
+        }
+        let gone = if asks.len() > 1 {
+            pay(here.len(), budget, cx)?;
+            let mut faces = all.clone();
+            faces.extend(here.iter().map(|x| x.0.face));
+            taken(body, f, asks, &faces, budget, cx)?
+        } else {
+            None
+        };
+        let mut fill =
+            gone.is_none() && walls.is_empty() && here.iter().all(|x| x.1.leaning.is_empty());
         if fill && solid {
             for (_, passed) in &here {
                 fill &= !shut_in(body, end, &not, &passed.straight, -by, budget, cx)?;
@@ -619,16 +850,11 @@ fn notched(
             found.extend(here.into_iter().map(|x| x.0));
             continue;
         }
-        for (_, passed) in &here {
-            for &f in passed.straight.iter().chain(&passed.leaning) {
-                pay(1, budget, cx)?;
-                walls.insert(f);
-            }
-        }
         for (mut bevel, _) in here {
-            pay(walls.len(), budget, cx)?;
+            pay(all.len(), budget, cx)?;
             bevel.corner = false;
-            bevel.walls.clone_from(&walls);
+            bevel.taken = gone;
+            bevel.walls.clone_from(&all);
             found.push(bevel);
         }
     }
@@ -737,15 +963,28 @@ fn into(
 
 /// Whether a roof of the notches in `of` leans over the way of the end: the corner's sides go straight
 /// along it. A floor the bevel ends on is square to it, and is no roof.
-fn leans(body: &Brep, of: &Bevel) -> bool {
+fn leans(
+    body: &Brep,
+    of: &Bevel,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, LocalError> {
+    let zone = body.resolution().zone().mm();
     let Some((_, out)) = body.face(of.end).and_then(outward) else {
-        return true;
+        return Ok(true);
     };
-    of.roofs.iter().any(|&f| {
-        body.face(f)
-            .and_then(outward)
-            .is_none_or(|(_, n)| n.dot(out).abs() > LEAN && n.cross(out).length() > LEAN)
-    })
+    for &f in &of.roofs {
+        pay(1, budget, cx)?;
+        let Some((face, (_, n))) = body.face(f).and_then(|x| Some((x, outward(x)?))) else {
+            return Ok(true);
+        };
+        if !straight_along(face, n, out, zone, budget, cx)?
+            && !square_to(face, n, out, zone, budget, cx)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// How far an end at the point `at` that looks along `out`, moved in by `depth`, goes past the floor `face` of
@@ -762,20 +1001,12 @@ fn passed(
     let Some((_, n)) = outward(face).filter(|(_, n)| n.dot(out) > FLOOR) else {
         return Ok(None);
     };
-    let mut near = f64::INFINITY;
-    for u in face.uses() {
-        pay(1, budget, cx)?;
-        near = near.min((at - u.start().point()).dot(out));
-    }
+    let near = nearest(face, (at, out), budget, cx)?;
     if depth - near <= zone {
         return Ok(None);
     }
-    // How far its points can stand apart along the way of the end.
-    let bounds = crate::paid::bounding_box(face, &mut paying(budget, cx))?;
-    let wide = bounds.map_or(f64::INFINITY, |b| {
-        n.cross(out).length() * (b.max() - b.min()).length()
-    });
-    Ok(Some((depth - near, wide <= SQUARE * zone)))
+    let square = square_to(face, n, out, zone, budget, cx)?;
+    Ok(Some((depth - near, square)))
 }
 
 /// The floors of the notches of `of` deleted ([`Bevel::walls`]) that an end moved in by `depth`
@@ -923,7 +1154,10 @@ fn post(
 struct NoPrism;
 
 /// Whether the prism `deep` under the flat `floor` of `body` is shown to be all material: no face of the body comes
-/// into it, each kept out along the floor's normal or one of its two directions.
+/// into its inside, each kept out along the floor's normal or one of its two directions by certified ranges, with
+/// nothing allowed for. Only the walls at the floor's own edges share its boundary: there rounding is allowed
+/// for ([`TIE`]), and a flat one is out where the whole prism is on one side of its plane. In doubt it is not
+/// shown, and the common part with the body is taken.
 fn clear(
     body: &Brep,
     floor: Face<'_>,
@@ -934,8 +1168,8 @@ fn clear(
     let (Some((_, n)), Surface::Plane(plane)) = (outward(floor), floor.surface()) else {
         return Ok(false);
     };
-    let zone = body.resolution().zone().mm();
     let under = Ranged::new(floor, &mut paying(budget, cx))?;
+    let beside: BTreeSet<FaceId> = across(floor, budget, cx)?.into_iter().collect();
     let mut spans = Vec::new();
     for (d, down) in [
         (n, deep),
@@ -945,14 +1179,32 @@ fn clear(
         let Some(on) = under.along(d, &mut paying(budget, cx))? else {
             return Ok(false);
         };
-        spans.push((d, on.lo - down + zone, on.hi - zone));
+        spans.push((d, on.lo - down, on.hi));
     }
     for face in body.faces() {
+        pay(1, budget, cx)?;
+        if face.id() == floor.id() {
+            continue;
+        }
+        let shares = beside.contains(&face.id());
+        if shares
+            && let Some((p, m)) = outward(face)
+            && let Some(on) = under.along(m, &mut paying(budget, cx))?
+        {
+            // The prism goes from the floor down against its normal.
+            let (level, down) = (p.to_vec().dot(m), -deep * n.dot(m));
+            let (lo, hi) = (on.lo + down.min(0.0), on.hi + down.max(0.0));
+            if hi <= level + TIE || lo >= level - TIE {
+                continue;
+            }
+        }
+        // What the ranges round by, where the two touch by right.
+        let tie = if shares { TIE } else { 0.0 };
         let read = Ranged::new(face, &mut paying(budget, cx))?;
         let mut out = false;
         for &(d, lo, hi) in &spans {
             let on = read.along(d, &mut paying(budget, cx))?;
-            out = on.is_some_and(|x| x.hi <= lo || x.lo >= hi);
+            out = on.is_some_and(|x| x.hi <= lo + tie || x.lo >= hi - tie);
             if out {
                 break;
             }
@@ -987,6 +1239,7 @@ pub fn without_notched_bevels(
     cx: &mut Cx<'_>,
 ) -> Result<Notched, LocalError> {
     let mut budget = cx.budget();
+    let zone = body.resolution().zone().mm();
     let (corners, bevels): (Vec<Bevel>, Vec<Bevel>) = notched(body, asks, solid, &mut budget, cx)?
         .into_iter()
         .partition(|b| b.corner);
@@ -998,8 +1251,13 @@ pub fn without_notched_bevels(
         for &(f, d) in asks {
             pay(1, &mut budget, cx)?;
             by.insert(f, d);
-            let way = body.face(f).and_then(outward);
-            if way.is_none_or(|(_, n)| n.dot(out) <= 0.0 || n.cross(out).length() > LEAN) {
+            let level = match body.face(f).and_then(|x| Some((x, outward(x)?.1))) {
+                Some((face, n)) if n.dot(out) > 0.0 => {
+                    square_to(face, n, out, zone, &mut budget, cx)?
+                }
+                _ => false,
+            };
+            if !level {
                 first.insert(f);
             }
         }
@@ -1013,10 +1271,16 @@ pub fn without_notched_bevels(
             }
             .into()
         };
+        // A notch as deep as the resolution would stay in front of the end, and can't be cut (row PF10945).
+        if b.taken.is_some_and(|t| t.layer) {
+            let depth = by.get(&b.end).map_or(0.0, |d| -d);
+            if !goes_past(body, b, depth, &mut budget, cx)? {
+                return Err(passes());
+            }
+        }
         let on = made.as_ref().map_or(body, |d| &d.body);
-        pay(b.roofs.len(), &mut budget, cx)?;
         let apart = !b.walls.is_empty();
-        let step = if apart || leans(body, b) {
+        let step = if apart || leans(body, b, &mut budget, cx)? {
             pay(b.walls.len(), &mut budget, cx)?;
             let gone: Vec<FaceId> = if apart {
                 // A notch through two bevels went with the first.
@@ -1092,7 +1356,10 @@ pub fn without_notched_bevels(
         };
         pay(1, &mut budget, cx)?;
         let depth = by.get(&b.end).map_or(0.0, |d| -d);
-        let closed = if b.walls.is_empty() {
+        let closed = if b.taken.is_some() {
+            // The other pick sweeps all that would stand there.
+            Some(BTreeMap::new())
+        } else if b.walls.is_empty() {
             closed_in(body, &done.body, b, depth, &mut budget, cx)?
         } else {
             deleted_floors(body, b, depth, &mut budget, cx)?
@@ -1168,7 +1435,11 @@ fn behind(
         let Some((at, out)) = body.face(b.end).and_then(outward) else {
             return Ok(false);
         };
-        let far = at.to_vec().dot(out) - b.back + TIE;
+        // Or behind the plane another pick came in to: the bevel and its notches are all beyond that.
+        let (out, far) = match b.taken {
+            Some(t) => (t.out, t.level + TIE),
+            None => (out, at.to_vec().dot(out) - b.back + TIE),
+        };
         for f in made.faces() {
             let read = Ranged::new(f, &mut paying(budget, cx))?;
             let on = read.along(out, &mut paying(budget, cx))?;
@@ -1293,19 +1564,10 @@ fn edges_again(
 
 /// Whether two straight edges go one way, and over a common stretch of it.
 fn same_stretch(a: Edge<'_>, b: Edge<'_>) -> bool {
-    let line = |e: Edge<'_>| {
-        matches!(
-            e.shape(),
-            EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
-            }
-        )
-    };
     let [p, q, r, s] = [a.start(), a.end(), b.start(), b.end()].map(scx_brep::Vertex::point);
     let (way, long) = (q - p, (q - p).length());
     let other = s - r;
-    if !(line(a) && line(b)) || way.cross(other).length() > LEAN * long * other.length() {
+    if !(is_line(a) && is_line(b)) || way.cross(other).length() > LEAN * long * other.length() {
         return false;
     }
     let at = |x: Point3| (x - p).dot(way) / long;
@@ -1370,8 +1632,11 @@ impl Unbevelled {
             .flat_map(|b| [b.end, b.face])
             .chain(self.posts.iter().map(|p| p.floor))
             .collect();
-        // A notch that was deleted is cut again, however deep the end goes.
-        let whole = if self.bevels.iter().all(|b| b.walls.is_empty())
+        // A notch that was deleted is cut again, however deep the end goes, but where another pick took it.
+        let whole = if self
+            .bevels
+            .iter()
+            .all(|b| b.walls.is_empty() || b.taken.is_some())
             && self.posts.iter().all(|p| p.inside)
             && behind(&self.bevels, body, &whole.body, &mut budget, cx)?
         {
