@@ -180080,3 +180080,23 @@ was refused (`SharedWhy::NoneRunsOn`). The module docs of `crates/scx-offset/src
 - sampled: none. retries: none. slow-downs: none; the new reading is behind the old refusal. splits: none.
 - Tests: `crates/scx-offset/tests/thicken_walls_on_a_line.rs`; `thicken_shared_edge.rs` (four slants that were refused now build, so the refusal is
   shown on four whose pairings are alike, and the grant on a fan of 41).
+
+## PF12548 as built (12-30): the shell of bosses that touch keeps every lid (issue #3229)
+
+A plate with two round bosses that touch along an upright line, shelled with its bottom open, came out with one boss's lid missing, 72π short at a wall of 2, and the full check clean.
+
+- **Why.** The union closes the crevice beside the touch (PF2995), so the bosses hang together by a neck and their tops are one face. Where the shell moves the walls apart, `crevice::reopen` opens the neck and `split_lobes` makes two faces of the top. The new one was not among the faces to be moved. It stayed at the top, and the hollow went through that lid.
+- **What is right.** One top that hangs together is one face, and the neck stays: nothing changes in the union. A piece made of a face goes where that face was to go.
+- **How.** `reopen` gives each face made with the face it is of (`Opened::pieces`), and `Known::pieces` gives the piece the same surface, fit, reach, move and openness before the replacement runs.
+- **One face through a point twice.** A body may come with both tops written as one face at a bare touch (four walls at one edge). `replace_parting`'s rerun with every touch parted refused it, as the one face would have two outer loops. `crevice::lobes_at` puts such a face in its pieces first, and `Known::pieces` moves them (`parted_whole`). This stands in the rerun that is there already (`Owed::ScxRetry`, PF1652); no other is added.
+- **Checked** against 0.4.0, by hand volumes, a lid for each boss and the full check, Prove and Sample alike. Bosses (126 rows: walls 0.5 to 7.9, radii 3 to 8, turned, 1e-5 to 2e-5 either side of the touch, three in a row, 1e5 out, scales 0.01 and 1000, one top, open below, above and nowhere): 27 that were wrong are right, 31 that were refused are right, 47 right as before, 21 refused as before. A boss at a wall or a rib, and touching holes and pockets (138 rows): 48 refused are right (all touching holes and pockets, the case of PF12294 below this commit; which of the two brought them was not asked apart), 14 right as before, 76 refused as before. None is wrong and none lost.
+- **Refused as before, by name:** touching bosses of two heights; three in a triangle; bosses that overlap by more than the resolution (0.000011 and 0.00002 asked); walls as nets; a boss that touches a flat wall or a rib (`reopen` reads crevices between cylinders only); one of two tops moved alone at a bare touch, or one top of both.
+- **The pin** keeps the two tops apart and has one edge of four walls. Its shell of this part is not joined at the opening: docs/12 `shell-of-touching-bosses-not-opened`.
+- Tests: `scx-offset/tests/shell_touching_bosses.rs`, `crevice.rs` in `scx-local`. sampled: none. retries: none new. slow-downs: only the rerun: the edge ids once, every use once where an edge touches and once more for a copy that is made; a face of n touches is walked once for each (n x n). Paid, not measured. `split_lobes` now pays a trim on a chart by the curve beneath it and a lobe's area as it is refined, for blends too.
+
+### PF12548, what changed after its review (12-30)
+
+- **The look for a face in lobes is paid whether it finds one or not** (`crevice::lobes_at`). The fins at each touch, the ids of the faces, those that are gone too, the loops and the uses are paid in blocks of at most 256 before they are read, and the stop is asked with each. Before, the fins were read without a charge, and a body with no moved face at a touch paid for its edge ids alone. The copy is paid before it is made. The geometry is as it was.
+- **It is booked once on each way out** of `parted_whole`: pieces found, none found, the rerun declined, the grant spent.
+- Tests: in `scx-local`, a moved wall last among 2,560 fins and none among them, a grant one short, a stop on the way; bodies with 3,000 ids of faces that are gone; the booking. In `scx-offset`, four bosses in a row, a bore and a post in one of two, a shared top moved with its walls.
+- slow-downs: the same rerun as above, its look now charged in full.

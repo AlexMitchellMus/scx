@@ -89,7 +89,7 @@ pub(crate) fn halted<T>(made: Result<T, Kept>) -> Result<Option<T>, LocalError> 
 }
 
 /// [`Curve::stored_len`] of an edge's curve.
-fn stored(shape: &EdgeShape) -> usize {
+pub(crate) fn stored(shape: &EdgeShape) -> usize {
     match shape {
         EdgeShape::Curve { curve, .. } => curve.stored_len(),
         EdgeShape::Collapsed => 1,
@@ -97,7 +97,7 @@ fn stored(shape: &EdgeShape) -> usize {
 }
 
 /// [`scx_curve::Curve2::stored_len`] of a use's trim curve.
-fn stored_uv(geom: &UseGeom) -> usize {
+pub(crate) fn stored_uv(geom: &UseGeom) -> usize {
     match geom {
         UseGeom::Pcurve { curve, .. } => curve.stored_len(),
         UseGeom::Point(_) => 1,
@@ -332,7 +332,7 @@ struct Laid {
 }
 
 /// Every id of `body`, what a copy of it goes through.
-fn slots(body: &Brep) -> usize {
+pub(crate) fn slots(body: &Brep) -> usize {
     body.face_slots() + body.edge_slots() + body.vertex_slots()
 }
 
