@@ -10,10 +10,13 @@
 //!
 //! Asked of the draft the shells are made from: a strip that the steps before them close (a wafer, a
 //! lens, a crumb) is no slit of the result.
+//!
+//! Only a piece with straight edges is read: its corners span it, so the wall's height over their
+//! feet is its height over the piece. A piece with a curved edge is left as it is.
 
 use std::collections::BTreeMap;
 
-use scx_brep::{EdgeId, Face, FaceId};
+use scx_brep::{EdgeId, EdgeShape, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
@@ -90,6 +93,14 @@ pub(super) fn refuse_pinched(
                 if shared.count() < 2 {
                     continue;
                 }
+                // the corners span the piece only where nothing of its border runs out past them
+                let reach = ops.coincidence(plane.accuracy(), bent.accuracy());
+                if !p
+                    .uses()
+                    .all(|u| u.edge().is_some_and(|e| matches!(e.shape(), Some(EdgeShape::Curve { curve, interval }) if curve.line_within(*interval, reach).is_some())))
+                {
+                    continue;
+                }
                 let corners: Vec<Point3> = p
                     .uses()
                     .filter_map(scx_brep::Use::start)
@@ -98,7 +109,6 @@ pub(super) fn refuse_pinched(
                 let Some(over) = spanned(bent, there, &corners, budget, stop)? else {
                     continue;
                 };
-                let reach = ops.coincidence(plane.accuracy(), bent.accuracy());
                 step(budget, stop)?;
                 if bent_gap(bent.surface(), over, flat, reach).is_some() {
                     let faces = match side {
