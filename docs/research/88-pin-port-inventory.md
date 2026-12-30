@@ -178790,3 +178790,14 @@ the general intersector cannot trace.
 - **A wall of exactly 1e-5** over a hollow is judged as the Full check judges it, which finds the faces crossing at 1e-5 today, on a solid with voids as well: read as a solid, named. It follows the check when that is cured (PF10945).
 - **Cost.** One closed shell: nothing. `perf:` two or more: their faces' boxes; for shells near another a tree of those and an outline, each once; a ray where a point of one is in the other's box; the walk of the two trees for each pair of which one may lie in the other or be a hollow. Every step is charged before it is made and asks the stop, also while pairs are gathered (`BoxTree::pairs_until`). At most half of what is left of the build's budget goes on it: the charge that fails is not taken from the caller. On a CI runner, one timing each: 1,000 hollows in one cube 0.40 s, 1,000 boxes beside each other 0.37 s; 1,000 boxes in each other (500,000 pairs) 17 s; 1,000 hollows that share walls with their neighbours 16 s, about 1 ms for each touching pair.
 - Tests: `tests/hollows.rs`, the pin's five among them, and `assemble/hollows/tests.rs`. sampled: none. retries: none.
+
+## PF4923, PF9102 as built (12-30): a railed loft's flat sides that cross at a small angle
+
+- `side_planes::decide`, `decide_in` (#29775) -> `rails/side_planes.rs`: `ways` lists the ways a span may be sized along, `Railed::keeps` takes the first that keeps every plane at every station it reads, and `kept_map` decides one station (whole; replaced where the pin is wrong: docs/12 `thinning-plate-on-two-rails-leans`). The pin falls back from two planes to the first plane, station by station; here it is one choice for the span.
+- `sizes_well` -> `kept_map` asks `crosses_well` of the longest length the move carries or makes. `runs_well` and `leans_well` ask no more than `ANGLE` and the least chord `1e-6` of the size already do.
+- The order of the ways: with two rails, the line two planes meet in alone, where the rails ask for nothing beside it (`Ways::Line`); two planes that meet along the loft; one of them across that line; one plane across the loft's direction; two planes that meet across the loft, which leans the station. Compared over listing orders, starts, mirror and section order: one body each.
+- Three or four directions of planes are kept with two rails, two with one.
+- PF9102: no side was found that is judged wrongly by its rounded control points, so nothing was changed for it.
+- `perf:` a loft with three or four directions of planes reads its stations now, as one with two did. The reading and the ways tried are charged and can be stopped.
+- sampled: `Owed::KeptSpan`, as before. retries: none, the ways are decided before a station is built.
+
