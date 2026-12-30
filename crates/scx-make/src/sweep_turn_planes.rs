@@ -15,8 +15,8 @@
 //! piece sweeps ([`turned_piece`]: the piece, its turned copy and its edges' surfaces of
 //! revolution; one to one because the turn crosses the piece's plane one way over it and
 //! stops short of a whole turn). The front (wholly front faces whole and cut faces' front
-//! pieces, joined edge to edge into one sheet, [`front_sheet`]) sweeps in patches every orbit
-//! meets at most once ([`meets_once`], split up front by [`once_met`]): a patch's walls stand
+//! pieces, those that share edges joined into one sheet, [`joined`] and [`front_sheet`]) sweeps in
+//! patches every orbit meets at most once ([`meets_once`], split up front by [`once_met`]): a patch's walls stand
 //! only on its rim, so no two pieces stand on one wall inside it (beyond the pin, which
 //! sweeps face by face; there the union met singular contacts between the twin walls, SD50;
 //! where two sub-patches meet it still can, PF1560). The pin
@@ -431,8 +431,8 @@ fn joined(fronts: Vec<Front<'_>>, zone: f64) -> Vec<Vec<Front<'_>>> {
     out.into_values().collect()
 }
 
-/// The front as one sheet: each of `fronts` (in order) a face of it, a wholly front face
-/// whole and a cut face's front piece (its front corners and the two points where the
+/// A part of the front ([`joined`]) as one sheet: each of `fronts` (in order) a face of it, a
+/// wholly front face whole and a cut face's front piece (its front corners and the two points where the
 /// characteristic crosses its edges), with every stretch of an edge two of them share one
 /// edge of the sheet. An edge a piece leaves part way is split there in each face that uses
 /// it, so the faces meet edge to edge. Every face's normal is outward.
