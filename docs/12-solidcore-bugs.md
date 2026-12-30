@@ -10253,7 +10253,10 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   (in the circle of radius 6) at 1, each with a rectangle drawn that touches it, `CornerUnsupported`; a square 12
   wide with one of 16 drawn builds 0.5 to 1.9 and is right, and refuses 3 (`TooLarge`). True: 8451.634030 and
   8497.487158, 8350.307177, 9322.603648.
-- scx (PF9587, PF10768, PF10769, PF10770): builds them all, what is left of the lines kept.
+  The same oval at 6.5, its rectangles 11.1 by 15.1 and 6 by 12, past the cube's edges too: `CornerUnsupported` with
+  the lines; without them it builds, 8714.548445 for 8714.548446.
+- scx (PF9587, PF10768, PF10769, PF10770, PF10786): Sample builds all of these, what is left of the lines
+  kept. Prove builds them too, but for the oval at 6.5 with the lines, which it still refuses (`geom_rail_off`).
 - Evidence: crates/scx-blend/tests/foot_over_drawn_lines.rs.
 
 ### `boss-foot-round-past-a-plates-corner-refused`

@@ -10665,7 +10665,12 @@ fn places_in_turns(
 /// pieces of, after the edits `before`; `picks` gives the pick each edge the turn blends is of.
 /// What the warning says of the turn's result keeps its name: only the warnings of a pick, and of
 /// what a blend does beside one, name the body given.
-fn as_asked(w: &mut Warning, body: &Brep, before: &Changes, picks: &BTreeMap<EdgeId, EdgeId>) {
+pub(crate) fn as_asked(
+    w: &mut Warning,
+    body: &Brep,
+    before: &Changes,
+    picks: &BTreeMap<EdgeId, EdgeId>,
+) {
     // an entity cut, by its piece, or one made again from it alone
     fn whole<I: Copy + PartialEq>(split: &[scx_brep::Split<I>], x: I) -> Option<I> {
         split.iter().find(|s| s.pieces.contains(&x)).map(|s| s.from)
@@ -19084,8 +19089,8 @@ fn passes(
         // does not hold
         let replanned = ran_out.is_some();
         let tried = match &ran_out {
-            Some((plan, routes)) => once(body, plan, asks, routes, opts, budget, cx),
-            None => once(body, plan, asks, routes, opts, budget, cx),
+            Some((plan, routes)) => once(body, plan, asks, routes, opts, (budget, in_scratch), cx),
+            None => once(body, plan, asks, routes, opts, (budget, in_scratch), cx),
         };
         // a round that takes the whole wall beside an earlier round its ball does not fit in names the
         // size up to which the two trim each other, not the one its rail alone stays on the wall to
@@ -19289,11 +19294,12 @@ fn passes(
             });
         }
     }
-    mixed_passes(body, plan, routes, asks, opts, cx, budget)
+    mixed_passes(body, plan, routes, asks, opts, cx, budget, in_scratch)
 }
 
 /// [`passes`] at a plan with Mixed corners: each connected group of chains in the order its own
 /// corners ask ([`crate::mixed_order`], row `PF7198`), chosen up front from the plan.
+#[allow(clippy::too_many_arguments)] // the blend's own, and the two accounts
 fn mixed_passes(
     body: &Brep,
     plan: &Plan,
@@ -19302,13 +19308,15 @@ fn mixed_passes(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
+    in_scratch: &mut u64,
 ) -> Result<Blended, InsertError> {
     let tolerance = cx.doc.resolution().approx();
     let order = crate::mixed_order::order(plan, asks, routes)
         .map_err(|vertex| InsertError::MixedOrder { vertex })?;
     if order.count() == 1 {
         let routes = filled(routes, &order);
-        let (out, changes, made, corners) = once(body, plan, asks, &routes, opts, budget, cx)?;
+        let (out, changes, made, corners) =
+            once(body, plan, asks, &routes, opts, (budget, in_scratch), cx)?;
         let report = reported(&out, budget.used());
         let done = Done::new(out, changes, report);
         return Ok(Blended::new(done, made, corners));
@@ -19480,7 +19488,8 @@ fn mixed_passes(
                 why: SetbackWhy::MixedConvexity,
             });
         }
-        let (out, changes, made, corners) = once(&at, &p, &part, &r, opts, budget, cx)?;
+        let (out, changes, made, corners) =
+            once(&at, &p, &part, &r, opts, (budget, in_scratch), cx)?;
         at = out;
         laid.extend(made.iter().map(MadeFace::face));
         laid.extend(made_corner::fill_faces(&corners));
@@ -22151,14 +22160,15 @@ fn leaves_judged(ask: &BlendAsk, wall_foot: WallFoot) -> bool {
 /// [`InsertError::EndFaces`], the step's own refusal kept as its cause. A turn of a cylinder and a torus on one plane support (row
 /// `BL54d`) is tried the same way: past it, an unfinished pass answers its refusal before
 /// the row ([`SetbackWhy::NotPlanar`]). A defect, a spent budget or a stop is answered as
-/// it is.
+/// it is. `in_scratch` grows by what of `budget` a step has noted in the scratch itself.
+#[allow(clippy::too_many_arguments)] // the blend's own, and the two accounts
 fn once(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
     opts: &BlendOptions,
-    budget: &mut Budget,
+    (budget, in_scratch): (&mut Budget, &mut u64),
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>), InsertError> {
     // a chain on nets read off its face, though its width is read short of that face's end (row PF9280)
@@ -22400,6 +22410,31 @@ fn once(
         None => crate::crease::leaves(body, plan, budget, cx.stop)?
             .filter(|o| two.is_none_or(|v| off_ends_at(body, plan, o, v))),
     };
+    // a boss's foot of any smooth outline whose round runs past the rims of the flat floor (row
+    // PF10786), there too where it touches one more, which no leave tells; a foot that only touches
+    // rims is on its floor
+    let past = |o: &Overflow| matches!(o, Overflow::Leaves { .. } | Overflow::Off { .. });
+    let foot = if built && plan.overflows().iter().any(past) {
+        let tol = cx.doc.resolution().approx().mm();
+        crate::crease::past_plate::read(body, plan, asks, tol, budget, cx.stop)?
+    } else {
+        None
+    };
+    if leaving.is_none()
+        && let Some(foot) = &foot
+    {
+        let made = crate::crease::past_plate::fill(
+            body,
+            plan,
+            asks,
+            foot,
+            opts,
+            (budget, in_scratch),
+            cx,
+        )?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     if let Some(overflow) = leaving {
         // a round wider than a face all across beside one curved (NURBS) edge, rolled off
         // it (row PF1986): the analytic roll and the crease trim take straight edges only, so
@@ -22431,9 +22466,12 @@ fn once(
             // (the pin's `choose_cliff_overflow`, row PF4488); not a ball's in a groove, which
             // its own route sizes: kept on the rim it needs no ball between the two faces (row
             // PF7062)
-            let groove = crate::groove_rim::takes(body, plan, cx.doc.resolution().approx().mm());
+            let tol = cx.doc.resolution().approx().mm();
+            let groove = crate::groove_rim::takes(body, plan, tol);
+            // nor of a boss's foot on a flat floor, which the floor's rims end (row PF10786)
             let judged = cx.scratch.owed_mark();
             if !groove
+                && foot.is_none()
                 && let Some(refused) = off_no_room(body, plan, asks, (&overflow, true), budget, cx)?
             {
                 // nor of concave bands on a plate, meeting on mitres, running on into each other or
@@ -22441,7 +22479,6 @@ fn once(
                 // build where they pass them (row PF10771)
                 // perf: PF10771: only where the pin's class refuses: the plate's rims, each corner
                 // of it against each of its walls
-                let tol = cx.doc.resolution().approx().mm();
                 let plate = match overflow {
                     Overflow::Off { face, .. } => {
                         crate::crease::plate(body, plan, routes, face, tol, budget, cx.stop)?
@@ -22458,6 +22495,20 @@ fn once(
             // written into the faces it crosses ([`crate::crease_ring`]); decided from the
             // plan, before the crease trim of lines between planes
             if let Some(made) = crate::crease_ring::ring(body, plan, asks, budget, cx)? {
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+                return Ok(made);
+            }
+            // the foot read above, rounded on the floor made wide and cut off at its outline
+            if let Some(foot) = &foot {
+                let made = crate::crease::past_plate::fill(
+                    body,
+                    plan,
+                    asks,
+                    foot,
+                    opts,
+                    (budget, in_scratch),
+                    cx,
+                )?;
                 crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
                 return Ok(made);
             }
