@@ -74,7 +74,9 @@ use std::convert::Infallible;
 use scx_bodyq::{BodyqError, closest_to_point};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Mm, Report, Warning, WarningKind, settle};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, VertexId};
+use scx_brep::{
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, KeptIndex, Operand, Origin, VertexId,
+};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -106,7 +108,8 @@ use crate::past_opening::{
 use crate::short_box::{Stretch, clear_of, short_of, spread, stretches};
 use crate::straight_on::reading;
 use crate::{
-    BlendAsk, BlendOptions, CornerAt, EdgeOverflow, EndStyle, RunOnWhy, SetBack, Size, WallFoot,
+    BlendAsk, BlendOptions, Chamfer, CornerAt, EdgeOverflow, EndStyle, RunOnWhy, SetBack, Size,
+    WallFoot,
 };
 
 /// How far past a picked edge, in blend sizes, a wall's foot can be for the blend to run into
@@ -2941,58 +2944,195 @@ pub(crate) fn carried(
     found: &[Vec<EdgeId>],
     tolerance: f64,
 ) -> Option<(Vec<BlendAsk>, BlendOptions)> {
-    // an edge's images: a pick's edges found again, else what the edit kept of it
+    let free = |_| Ok::<(), Infallible>(());
+    let Ok(on) = carried_by(
+        (body, without, before),
+        (asks, opts),
+        (each, found),
+        tolerance,
+        free,
+    );
+    on
+}
+
+/// The images of the picks and of the other edges an ask or an option names ([`carried_by`]).
+struct Images<'a> {
+    without: &'a Brep,
+    /// The pick each picked edge is.
+    picked: BTreeMap<EdgeId, usize>,
+    found: &'a [Vec<EdgeId>],
+    /// What the edit kept of the part's edges: read only where a law or an option names one.
+    kept: Option<KeptIndex<EdgeId>>,
+}
+
+impl Images<'_> {
+    /// An edge's images: a pick's edges found again, else what the edit kept of it.
+    fn of<E>(
+        &self,
+        old: EdgeId,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Vec<EdgeId>, E> {
+        pay(1)?;
+        let mut out = Vec::new();
+        if let Some(&j) = self.picked.get(&old) {
+            for &e in self.found.get(j).into_iter().flatten() {
+                pay(1)?;
+                out.push(e);
+            }
+        } else if let Some(kept) = &self.kept {
+            for e in kept.of(old) {
+                pay(1)?;
+                if self.without.edge(e).is_some() {
+                    out.push(e);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The images of `old` that end at `at`, all of them where that is not given; `None` where one is
+    /// no edge, or none is left.
+    fn ending_at<E>(
+        &self,
+        old: EdgeId,
+        at: Option<VertexId>,
+        pay: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Option<Vec<EdgeId>>, E> {
+        let mut out = Vec::new();
+        for e in self.of(old, pay)? {
+            let Some(edge) = self.without.edge(e) else {
+                return Ok(None);
+            };
+            if at.is_none_or(|v| edge.ends().contains(&v)) {
+                out.push(e);
+            }
+        }
+        Ok((!out.is_empty()).then_some(out))
+    }
+}
+
+/// [`carried`], `pay` told of each record, image, use of an edge and vertex before it is read, and at
+/// once, before them, of the lists that are copied whole.
+///
+/// # Errors
+///
+/// The first `pay` gives.
+#[allow(clippy::type_complexity)]
+pub(crate) fn carried_by<E>(
+    (body, without, before): (&Brep, &Brep, &Changes),
+    (asks, opts): (&[BlendAsk], &BlendOptions),
+    (each, found): (&[Pick], &[Vec<EdgeId>]),
+    tolerance: f64,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<(Vec<BlendAsk>, BlendOptions)>, E> {
+    let pay = &mut pay;
     let mut picked: BTreeMap<EdgeId, usize> = BTreeMap::new();
     let mut of_ask: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (j, p) in each.iter().enumerate() {
+        pay(1)?;
         picked.entry(p.edge).or_insert(j);
         of_ask.entry(p.ask).or_default().push(j);
     }
-    let images = |old: EdgeId| -> Vec<EdgeId> {
-        match picked.get(&old) {
-            Some(&j) => found.get(j).cloned().unwrap_or_default(),
-            None => before
-                .edges
-                .kept(old)
-                .into_iter()
-                .filter(|&e| without.edge(e).is_some())
-                .collect(),
-        }
+    // each history is read once, and only where something names an entity of the part
+    let (mut laws, mut sided) = (false, false);
+    for a in asks {
+        pay(1)?;
+        laws |= matches!(a.size, Size::Law(_));
+        sided |= matches!(&a.size, Size::Chamfer(c) if !matches!(c, Chamfer::Equal(_)));
+    }
+    let named = laws
+        || !(opts.setbacks.is_empty()
+            && opts.edge_turns.is_empty()
+            && opts.edge_extensions.is_empty());
+    let kept = if named {
+        Some(before.edges.kept_index(&mut *pay)?)
+    } else {
+        None
     };
-    let vertex = |old: VertexId| -> Option<VertexId> {
-        vertex_near(without, body.vertex(old)?.point(), tolerance)
+    let faces = if sided {
+        Some(before.faces.kept_index(&mut *pay)?)
+    } else {
+        None
+    };
+    let images = Images {
+        without,
+        picked,
+        found,
+        kept,
+    };
+    let vertex = |old: VertexId, pay: &mut dyn FnMut(usize) -> Result<(), E>| {
+        let Some(p) = body.vertex(old).map(scx_brep::Vertex::point) else {
+            return Ok(None);
+        };
+        let mut near: Option<(f64, VertexId)> = None;
+        for v in without.vertices() {
+            pay(1)?;
+            let d = (v.point() - p).length();
+            if d <= tolerance && near.is_none_or(|(least, _)| d < least) {
+                near = Some((d, v.id()));
+            }
+        }
+        Ok(near.map(|(_, v)| v))
+    };
+    // a vertex an option may name: `None` where it names one that is not found
+    let named_vertex = |old: Option<VertexId>, pay: &mut dyn FnMut(usize) -> Result<(), E>| {
+        let Some(old) = old else {
+            return Ok(Some(None));
+        };
+        Ok(vertex(old, pay)?.map(Some))
     };
     let mut out = Vec::with_capacity(asks.len());
     let mut taken: BTreeSet<EdgeId> = BTreeSet::new();
     for (i, a) in asks.iter().enumerate() {
         let mut edges = Vec::new();
         for &j in of_ask.get(&i).into_iter().flatten() {
-            edges.extend(found.get(j)?.iter().copied().filter(|e| taken.insert(*e)));
+            let Some(found) = found.get(j) else {
+                return Ok(None);
+            };
+            for &e in found {
+                pay(1)?;
+                if taken.insert(e) {
+                    edges.push(e);
+                }
+            }
         }
         let size = match &a.size {
-            Size::Chamfer(c) => Size::Chamfer(c.with_along(|along| {
-                before
-                    .faces
-                    .kept(along)
-                    .into_iter()
-                    .find(|&f| {
-                        edges.iter().any(|&e| {
-                            without
-                                .edge(e)
-                                .is_some_and(|e| e.fins().any(|fin| fin.face == f))
-                        })
-                    })
-                    .unwrap_or(along)
-            })),
+            Size::Chamfer(c) => {
+                let mut on = *c;
+                if let (Some(old), Some(faces)) = (c.along(), &faces) {
+                    let mut beside: BTreeSet<FaceId> = BTreeSet::new();
+                    for e in edges.iter().filter_map(|e| without.edge(*e)) {
+                        for fin in e.fins() {
+                            pay(1)?;
+                            beside.insert(fin.face);
+                        }
+                    }
+                    for f in faces.of(old) {
+                        pay(1)?;
+                        if beside.contains(&f) {
+                            on = c.with_along(|_| f);
+                            break;
+                        }
+                    }
+                }
+                Size::Chamfer(on)
+            }
             Size::Law(l) => {
-                let from = vertex(l.from())?;
+                let Some(from) = vertex(l.from(), &mut *pay)? else {
+                    return Ok(None);
+                };
+                // (copied whole)
+                pay(l.pieces() + l.places())?;
                 let moved = (**l).clone().moved(from, |e| {
-                    let got = images(e);
-                    match got.as_slice() {
+                    let got = images.of(e, pay)?;
+                    Ok(match got.as_slice() {
                         [one] => Some(*one),
                         _ => None,
-                    }
+                    })
                 })?;
+                let Some(moved) = moved else {
+                    return Ok(None);
+                };
                 Size::Law(std::sync::Arc::new(moved))
             }
             size => size.clone(),
@@ -3003,68 +3143,70 @@ pub(crate) fn carried(
             section: a.section,
         });
     }
-    let mut setbacks = Vec::with_capacity(opts.setbacks.len());
+    let mut setbacks: Vec<SetBack> = Vec::with_capacity(opts.setbacks.len());
     for s in &opts.setbacks {
-        let at = match s.vertex {
-            Some(v) => Some(vertex(v)?),
-            None => None,
+        let Some(vertex) = named_vertex(s.vertex, &mut *pay)? else {
+            return Ok(None);
         };
-        let mut any = false;
-        for e in images(s.edge) {
-            let ends = without.edge(e)?.ends();
-            if at.is_none_or(|v| ends.contains(&v)) {
-                any = true;
-                let back = SetBack {
-                    edge: e,
-                    vertex: at,
-                    distance: s.distance,
-                };
-                if !setbacks.contains(&back) {
-                    setbacks.push(back);
-                }
+        let Some(on) = images.ending_at(s.edge, vertex, pay)? else {
+            return Ok(None);
+        };
+        for edge in on {
+            let back = SetBack {
+                edge,
+                vertex,
+                distance: s.distance,
+            };
+            pay(setbacks.len())?;
+            if !setbacks.contains(&back) {
+                setbacks.push(back);
             }
-        }
-        if !any {
-            return None;
         }
     }
-    let mut edge_turns = Vec::with_capacity(opts.edge_turns.len());
+    let mut edge_turns: Vec<crate::EdgeTurn> = Vec::with_capacity(opts.edge_turns.len());
     for t in &opts.edge_turns {
-        let at = match t.vertex {
-            Some(v) => Some(vertex(v)?),
-            None => None,
+        let Some(vertex) = named_vertex(t.vertex, &mut *pay)? else {
+            return Ok(None);
         };
-        let mut any = false;
-        for e in images(t.edge) {
-            let ends = without.edge(e)?.ends();
-            if at.is_none_or(|v| ends.contains(&v)) {
-                any = true;
-                let turn = crate::EdgeTurn {
-                    edge: e,
-                    vertex: at,
-                    ..*t
-                };
-                if !edge_turns.contains(&turn) {
-                    edge_turns.push(turn);
-                }
+        let Some(on) = images.ending_at(t.edge, vertex, pay)? else {
+            return Ok(None);
+        };
+        for edge in on {
+            let turn = crate::EdgeTurn { edge, vertex, ..*t };
+            pay(edge_turns.len())?;
+            if !edge_turns.contains(&turn) {
+                edge_turns.push(turn);
             }
-        }
-        if !any {
-            return None;
         }
     }
     let mut corner_at = Vec::with_capacity(opts.corner_at.len());
     for c in &opts.corner_at {
+        let Some(vertex) = vertex(c.vertex, &mut *pay)? else {
+            return Ok(None);
+        };
         corner_at.push(CornerAt {
-            vertex: vertex(c.vertex)?,
+            vertex,
             corner: c.corner,
         });
     }
-    let now = opts.edge_extensions.iter().map(|x| x.edge);
-    let now: BTreeSet<EdgeId> = now.collect();
-    let now = now
-        .into_iter()
-        .flat_map(|e| images(e).into_iter().map(move |p| (p, e)));
+    let mut listed: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for x in &opts.edge_extensions {
+        pay(1)?;
+        *listed.entry(x.edge).or_default() += 1;
+    }
+    let mut now = Vec::new();
+    for (&e, entries) in &listed {
+        for piece in images.of(e, pay)? {
+            // at both ends of the piece and of its old edge, that edge's entries
+            pay(4 * entries)?;
+            now.push((piece, e));
+        }
+    }
+    // (the lists copied whole with the options)
+    pay(opts.setbacks.len()
+        + opts.edge_turns.len()
+        + opts.corner_at.len()
+        + 2 * opts.edge_extensions.len())?;
     let opts = BlendOptions {
         setbacks,
         edge_turns,
@@ -3072,7 +3214,7 @@ pub(crate) fn carried(
         edge_extensions: opts.extensions_on(body, without, now),
         ..opts.clone()
     };
-    Some((out, opts))
+    Ok(Some((out, opts)))
 }
 
 /// What a given-back intersection of [`blend_into_walls`] gave.

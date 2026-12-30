@@ -44,8 +44,10 @@ use scx_base::union_find::Sets;
 use scx_boolean::{BooleanOp, NoItems, Sides, Tool, boolean, split};
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{
-    Brep, Changes, EdgeId, Entity, FaceId, FaceSide, KeptIndex, Operand, Origin, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, KeptIndex, Operand, Origin,
+    VertexId,
 };
+use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -58,12 +60,12 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::balance::{noted, on_balance};
-use crate::carry_on::{concave_edge, failed, own, stopped, stops};
+use crate::carry_on::{concave_edge, failed, own_by, stopped, stops};
 use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
 use crate::past_opening::{edge_middle_along, edges_through, faces_of};
 use crate::plan::Character;
-use crate::round_into_wall::{Pick, carried, followed_by, joined_by, picks_by, vertex_near};
-use crate::{BlendAsk, BlendOptions, EdgeOverflow, NetGoal, Size};
+use crate::round_into_wall::{Pick, carried_by, followed_by, joined_by, picks_by, vertex_near};
+use crate::{BlendAsk, BlendOptions, EdgeOverflow, NetGoal};
 
 /// Why the blend is built here.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -243,34 +245,53 @@ fn blend_on(
         changes: &cut.changes,
         made: &made,
     };
-    let smooth = run_out_on(body, asks, each, &taken, left, cx)?;
+    let Some(smooth) = run_out_on(body, asks, each, &taken, left, cx)? else {
+        return Ok(None);
+    };
     if !taken.holds(body, &after, &smooth, left, cx)? {
         return Ok(None);
     }
     if keeps_feet(opts) {
         let floor: BTreeSet<FaceId> = after.of(&taken.floor).collect();
-        pay(edges_of(&cut.body, made.iter().map(|m| m.face)), left, cx)?;
+        // (the walk below reads no more than this one)
+        edges_of(&cut.body, made.iter().map(|m| m.face), left, cx)?;
         if !rests_on_floor(body, each, (&cut.body, &made), &floor) {
             return Ok(None);
         }
     }
     drop(after);
-    pay(cut.changes.faces.created.len() + made.len(), left, cx)?;
-    Ok(Some((cut.body, own(cut.changes, &made), made)))
+    let changes = own_by(cut.changes, &made, |n| pay(n, left, cx))?;
+    Ok(Some((cut.body, changes, made)))
 }
 
-/// How many uses of edges the `faces` have.
-fn edges_of(body: &Brep, faces: impl Iterator<Item = FaceId>) -> usize {
-    (faces.filter_map(|f| body.face(f)))
-        .map(|f| f.uses().count())
-        .sum()
+/// The edges the `faces` have uses of, one for each use, each paid for before it is read.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn edges_of(
+    body: &Brep,
+    faces: impl IntoIterator<Item = FaceId>,
+    left: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<EdgeId>, InsertError> {
+    let mut out = Vec::new();
+    for f in faces {
+        pay(1, left, cx)?;
+        for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+            pay(1, left, cx)?;
+            out.push(u.edge().id());
+        }
+    }
+    Ok(out)
 }
 
 /// The faces of `body` that a blend of a section which leaves its supports tangent may run out on,
 /// but for the floor and the walls of `taken`: the other face of each such pick, and from there every
 /// face over a smooth edge that near a pick, as a floor's feet are read ([`floors`]). A drawn line
 /// parts such a face in two, and the blend may run out on either. An edge that does not read is
-/// taken as smooth. None for a chamfer, which meets its supports at an angle.
+/// taken as smooth, and one without a box as near. None for a chamfer, which meets its supports at an
+/// angle. `None` where such a pick has no box: nothing then says what is near it.
 ///
 /// # Errors
 ///
@@ -282,7 +303,7 @@ fn run_out_on(
     taken: &Taken,
     left: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<BTreeSet<FaceId>, InsertError> {
+) -> Result<Option<BTreeSet<FaceId>>, InsertError> {
     let not: BTreeSet<FaceId> = (taken.walls.iter().map(|(w, _)| *w))
         .chain(taken.floor.iter().copied())
         .collect();
@@ -293,7 +314,10 @@ fn run_out_on(
         if (asks.get(p.ask)).is_some_and(|a| matches!(a.section, Section::Chord)) {
             continue;
         }
-        near.extend(edge_box(body, p.edge).map(|b| (b, p.reach)));
+        let Some(held) = edge_box(body, p.edge, left, cx)? else {
+            return Ok(None);
+        };
+        near.push((held, p.reach));
         for f in faces_of(body, p.edge) {
             if !not.contains(&f) && out.insert(f) {
                 next.push(f);
@@ -303,9 +327,7 @@ fn run_out_on(
     let size = near.iter().map(|(_, reach)| *reach).fold(0.0, f64::max);
     let mut seen: BTreeSet<EdgeId> = each.iter().map(|p| p.edge).collect();
     while let Some(f) = next.pop() {
-        let Some(face) = body.face(f) else { continue };
-        for e in face.uses().map(|u| u.edge().id()) {
-            pay(1, left, cx)?;
+        for e in edges_of(body, [f], left, cx)? {
             if !seen.insert(e) {
                 continue;
             }
@@ -316,11 +338,9 @@ fn run_out_on(
                 continue;
             }
             pay(near.len(), left, cx)?;
-            let Some(held) = edge_box(body, e) else {
-                continue;
-            };
+            let held = edge_box(body, e, left, cx)?;
             let is_near = |(pick, reach): &(Extent3d, f64)| {
-                pick.min_distance_squared(&held) <= 4.0 * reach * reach
+                held.is_none_or(|held| pick.min_distance_squared(&held) <= 4.0 * reach * reach)
             };
             if !near.iter().any(is_near) {
                 continue;
@@ -339,7 +359,7 @@ fn run_out_on(
             next.extend(on);
         }
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// Whether a wall's foot that runs along all of an edge is kept, the blend ending on it
@@ -416,7 +436,7 @@ fn floors(
     // each side of a pick, with the boxes of the picks beside it and how far each's own box goes
     let mut sides: BTreeMap<FaceId, Vec<(Extent3d, f64)>> = BTreeMap::new();
     for p in each {
-        let Some(held) = edge_box(body, p.edge) else {
+        let Some(held) = edge_box(body, p.edge, left, cx)? else {
             continue;
         };
         for f in faces_of(body, p.edge) {
@@ -436,7 +456,7 @@ fn floors(
         pay(feet.len() * on.len(), left, cx)?;
         let (mut walls, mut near) = (Vec::new(), f64::INFINITY);
         for g in feet.into_iter().filter(|g| !picked.contains(g)) {
-            let Some(held) = edge_box(body, g) else {
+            let Some(held) = edge_box(body, g, left, cx)? else {
                 continue;
             };
             let Some(gap) = (on.iter())
@@ -506,6 +526,7 @@ fn taken(
         parted = alone;
         &parted
     };
+    body.read_boxes_by(|n| pay(n, left, cx))?;
     let Some(all) = body.bounding_box() else {
         return Ok(None);
     };
@@ -560,24 +581,14 @@ fn taken(
             _ => return Ok(None),
         }
     }
-    // perf: a vertex named by an option, or by a law, is looked for among all; each edge an option
-    // names among the changes
-    let named = (asks.iter().filter(|a| matches!(a.size, Size::Law(_)))).count()
-        + opts.setbacks.len()
-        + opts.edge_turns.len()
-        + opts.corner_at.len()
-        + opts.edge_extensions.len();
-    let changed = low.changes.edges.created.len() + low.changes.edges.merged.len();
-    let all_found = found.iter().map(Vec::len).sum::<usize>();
-    let each_named = low.body.vertices().len() + changed + named;
-    pay(
-        asks.len() + each.len() + all_found + named * each_named,
-        left,
-        cx,
+    let on = carried_by(
+        (body, &low.body, &low.changes),
+        (asks, opts),
+        (each, &found),
+        tol,
+        |n| pay(n, left, cx),
     )?;
-    let Some((moved, mut moved_opts)) =
-        carried(body, &low.body, &low.changes, asks, opts, each, &found, tol)
-    else {
+    let Some((moved, mut moved_opts)) = on else {
         return Ok(None);
     };
     // where a wall's foot ends on the edges it only touches them, and cuts the blend off to nothing
@@ -642,7 +653,9 @@ fn taken(
         if cut_by.contains(&wall) {
             continue;
         }
-        let (Some(held), Some(at)) = (out.body.bounding_box(), edge_box(body, foot)) else {
+        out.body.read_boxes_by(|n| pay(n, left, cx))?;
+        let at = edge_box(body, foot, left, cx)?;
+        let (Some(held), Some(at)) = (out.body.bounding_box(), at) else {
             return Ok(None);
         };
         if scx_num::certified::above(held.min_distance_squared(&at), tol * tol) {
@@ -754,21 +767,18 @@ impl Taken {
         // where a wall met the floor, or a face the blend runs out on, in the part itself
         let other: BTreeSet<FaceId> = self.floor.iter().chain(smooth).copied().collect();
         let now: BTreeSet<FaceId> = after.of(&other).collect();
-        let on = |b: &Brep, faces: &BTreeSet<FaceId>| -> BTreeSet<EdgeId> {
-            (faces.iter().filter_map(|w| b.face(*w)))
-                .flat_map(|f| f.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
-                .collect()
-        };
-        pay(edges_of(body, stood.iter().copied()), left, cx)?;
         let mut met: BTreeSet<EdgeId> = BTreeSet::new();
-        for e in on(body, &stood) {
+        for e in edges_of(body, stood.iter().copied(), left, cx)? {
             if parts(&faces_of(body, e), &stood, &other) {
-                met.extend(after.edges.of(e));
+                for now in after.edges.of(e) {
+                    pay(1, left, cx)?;
+                    met.insert(now);
+                }
             }
         }
-        pay(edges_of(after.body, walls.iter().copied()), left, cx)?;
+        let ends = edges_of(after.body, walls.iter().copied(), left, cx)?;
         let anew = |e: &EdgeId| !met.contains(e) && parts(&faces_of(after.body, *e), &walls, &now);
-        Ok(!on(after.body, &walls).iter().any(anew))
+        Ok(!ends.iter().any(anew))
     }
 }
 
@@ -783,8 +793,30 @@ fn material(body: &Brep, f: FaceId) -> Option<FaceSide> {
     }
 }
 
-fn edge_box(body: &Brep, e: EdgeId) -> Option<Extent3d> {
-    body.edge(e)?.bounding_box()
+/// The box of `e`. It is read off its curve the first time, all the control points of a net's: they are
+/// paid for at once before that, also where the box is kept already.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn edge_box(
+    body: &Brep,
+    e: EdgeId,
+    left: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Extent3d>, InsertError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let points = match edge.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            ..
+        } => n.points().len(),
+        _ => 0,
+    };
+    pay(1 + points, left, cx)?;
+    Ok(edge.bounding_box())
 }
 
 /// The net of `face` carried on at least `reach` past its own ends in each direction that does not
@@ -893,8 +925,8 @@ impl Part {
         let mut at = BTreeSet::new();
         let cut = self.by.iter().filter_map(|f| self.body.face(*f));
         for e in cut.flat_map(|f| f.uses().map(|u| u.edge().id())) {
-            let beside = faces_of(&self.body, e);
-            pay(edges_of(&self.body, beside.into_iter()), left, cx)?;
+            // (a merge reads the rims of both)
+            edges_of(&self.body, faces_of(&self.body, e), left, cx)?;
             if d.merge_faces_across(e, &none, cx.doc).is_ok() {
                 at.extend(self.body.edge(e).into_iter().flat_map(scx_brep::Edge::ends));
             }
@@ -972,14 +1004,14 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use scx_boolean::{BooleanDefect, BooleanError, BooleanRefusal};
-    use scx_brep::Document;
     use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings, WarningKind};
+    use scx_brep::{Document, Origins};
     use scx_num::budget::Stop;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
 
     use super::*;
-    use crate::Chamfer;
+    use crate::{Chamfer, Size};
 
     /// A step of the route, for a failure put in its place.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1064,10 +1096,10 @@ mod tests {
         };
         let rim = (b.edges())
             .filter(|e| match e.shape() {
-                scx_brep::EdgeShape::Curve { curve, interval } => {
+                EdgeShape::Curve { curve, interval } => {
                     ([0.0, 0.3, 1.0].into_iter()).all(|t| on_rim(curve.point(interval.evaluate(t))))
                 }
-                scx_brep::EdgeShape::Collapsed => false,
+                EdgeShape::Collapsed => false,
             })
             .map(scx_brep::Edge::id)
             .collect();
@@ -1260,5 +1292,124 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `f` paid for as the route pays, `grant` units in all, the stop set once `stop_at` are spent.
+    /// What it gave, and the units noted.
+    fn paying<T>(
+        (grant, stop_at): (u64, u64),
+        f: impl FnOnce(&mut dyn FnMut(usize) -> Result<(), InsertError>) -> Result<T, InsertError>,
+    ) -> (Result<T, InsertError>, u64) {
+        let stop = Stop::new();
+        with(grant, &stop, |cx| {
+            let left = &mut Budget::new(grant);
+            f(&mut |n| {
+                if left.used() >= stop_at {
+                    stop.set();
+                }
+                pay(n, left, cx)
+            })
+        })
+    }
+
+    /// A list of chamfers of two distances, each along a face whose piece beside its edge the history
+    /// names last of 1,000: found, every piece read paid for, and ended inside that walk by a short grant
+    /// and by a stop.
+    #[test]
+    fn a_chamfers_first_face_is_paid_for_as_it_is_looked_for() {
+        const PIECES: u32 = 1_000;
+        let (b, rim) = plate(1);
+        let old = FaceId::from_raw(5_000);
+        let floor = |e: EdgeId| {
+            let level = |f: &FaceId| {
+                let ends = b.face(*f).unwrap().uses().map(|u| u.edge().id());
+                ends.filter(|x| rim.contains(x)).count() == rim.len()
+            };
+            faces_of(&b, e).into_iter().find(level).unwrap()
+        };
+        let floor = floor(rim[0]);
+        let mut before = Changes::default();
+        let from = || Origins::new(vec![Origin::Face(old)]);
+        before.faces.created = (6_000..6_000 + PIECES)
+            .map(|k| (FaceId::from_raw(k), from()))
+            .chain([(floor, from())])
+            .collect();
+        let asks: Vec<BlendAsk> = (rim.iter())
+            .map(|e| BlendAsk {
+                edges: vec![*e],
+                size: Size::Chamfer(Chamfer::Distances {
+                    first: Length::from_mm(1.0),
+                    second: Length::from_mm(2.0),
+                    along: old,
+                }),
+                section: Section::Chord,
+            })
+            .collect();
+        let Ok(each) = picks_by(&asks, |_| Ok::<(), std::convert::Infallible>(()));
+        let each = each.unwrap();
+        let found: Vec<Vec<EdgeId>> = rim.iter().map(|e| vec![*e]).collect();
+        let opts = BlendOptions::default();
+        let run = |limits| {
+            paying(limits, |pay| {
+                carried_by(
+                    (&b, &b, &before),
+                    (&asks, &opts),
+                    (&each, &found),
+                    1e-5,
+                    pay,
+                )
+            })
+        };
+        let (on, whole) = run((u64::MAX, u64::MAX));
+        for a in on.unwrap().unwrap().0 {
+            let Size::Chamfer(c) = a.size else { panic!() };
+            assert_eq!(c.along(), Some(floor));
+        }
+        let walks = u64::from(PIECES) * asks.len() as u64;
+        assert!(whole > walks, "{whole} for {walks} pieces read");
+        // the last walk is the end of the work
+        let inside = whole - u64::from(PIECES) / 2;
+        let (on, noted) = run((inside, u64::MAX));
+        assert!(
+            matches!(on, Err(InsertError::Exhausted(_))) && noted == inside + 1,
+            "{noted}"
+        );
+        let (on, noted) = run((u64::MAX, inside));
+        assert!(
+            matches!(on, Err(InsertError::Stopped)) && noted == inside + 1,
+            "{noted}"
+        );
+    }
+
+    /// The changes made the blend's own are paid for through every kind's records, not by the faces
+    /// alone.
+    #[test]
+    fn the_changes_of_every_kind_are_paid_for_as_they_are_made_the_blends() {
+        let tool = |n: u32| {
+            let from = Origin::Operand(Operand::from_raw(1), Entity::Vertex(VertexId::from_raw(n)));
+            Origins::new(vec![from])
+        };
+        let mut changes = Changes::default();
+        changes.vertices.created = (0..500).map(|k| (VertexId::from_raw(k), tool(k))).collect();
+        let run = |limits| paying(limits, |pay| own_by(changes.clone(), &[], pay));
+        let (own, whole) = run((u64::MAX, u64::MAX));
+        assert!(whole >= 1_000, "{whole}");
+        let own = own.unwrap();
+        assert!(
+            own.vertices
+                .created
+                .iter()
+                .all(|(_, from)| from.as_slice() == [Origin::Free])
+        );
+        let (own, noted) = run((300, u64::MAX));
+        assert!(
+            matches!(own, Err(InsertError::Exhausted(_))) && noted == 301,
+            "{noted}"
+        );
+        let (own, noted) = run((u64::MAX, 300));
+        assert!(
+            matches!(own, Err(InsertError::Stopped)) && noted == 301,
+            "{noted}"
+        );
     }
 }

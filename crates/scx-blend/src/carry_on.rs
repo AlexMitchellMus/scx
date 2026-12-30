@@ -36,7 +36,8 @@
 //! ends the route with its own cause. All the geometry is exact: planes, the edge's line, the round's circle
 //! and the part's own faces, joined by the Booleans.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use scx_bodyq::{
@@ -2979,16 +2980,34 @@ fn build(
 /// The composed Booleans' changes as the blend's own: each made face is made from its edge,
 /// what came of the prisms and pieces is new, and their coincidences are dropped (the blend
 /// has no other operand).
-pub(crate) fn own(mut c: Changes, made: &[MadeFace]) -> Changes {
-    c.map_operand_origins(|_, _| Vec::new());
-    let of: std::collections::BTreeMap<_, _> =
-        made.iter().rev().map(|m| (m.face, m.edge)).collect();
+pub(crate) fn own(c: Changes, made: &[MadeFace]) -> Changes {
+    let Ok(c) = own_by(c, made, |_| Ok::<(), Infallible>(()));
+    c
+}
+
+/// [`own`], `pay` told of each record, each origin and each made face before it is read.
+///
+/// # Errors
+///
+/// The first `pay` gives; the changes are used up then.
+pub(crate) fn own_by<E>(
+    c: Changes,
+    made: &[MadeFace],
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Changes, E> {
+    let mut c = c.map_operand_origins_by(|_, _, _| Ok(Vec::new()), &mut pay)?;
+    let mut of = BTreeMap::new();
+    for m in made {
+        pay(1)?;
+        of.entry(m.face).or_insert(m.edge);
+    }
     for (f, os) in &mut c.faces.created {
+        pay(1)?;
         if let Some(e) = of.get(f) {
             *os = Origins::new(vec![Origin::Edge(*e)]);
         }
     }
-    c
+    Ok(c)
 }
 
 #[cfg(test)]
