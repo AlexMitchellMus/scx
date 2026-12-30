@@ -327,6 +327,10 @@ impl UseGeom {
             ParamAxis::V => y,
         };
         let side = |s: i32| if above { s >= 0 } else { s <= 0 };
+        // The sign of a difference of two finite stored coordinates
+        // is exactly their order. Only computed coordinates such as
+        // affine evaluations or a weighted knot need expansions.
+        let ordered = |x: f64| if above { x >= knot } else { x <= knot };
         let near = |x: &Expansion| side(x.sub(&Expansion::of(knot)).sign());
         let (curve, over) = match self {
             Self::Point(p) => return Ok(near(&Expansion::of(along(p.x, p.y)))),
@@ -352,13 +356,14 @@ impl UseGeom {
                     } =>
             {
                 return match c.weighted_points().zip(c.weights()) {
-                    None => all_by(c.points(), charge, |p| {
-                        near(&Expansion::of(along(p[0], p[1])))
-                    }),
+                    None => all_by(c.points(), charge, |p| ordered(along(p[0], p[1]))),
                     Some((q, w)) => {
                         for (q, w) in q.chunks(READ_AT_ONCE).zip(w.chunks(READ_AT_ONCE)) {
                             charge(q.len() as u64)?;
                             if !q.iter().zip(w).all(|(q, w)| {
+                                if *w == 1.0 {
+                                    return ordered(along(q[0], q[1]));
+                                }
                                 let on = Expansion::of(knot).mul(&Expansion::of(*w));
                                 side(Expansion::of(along(q[0], q[1])).sub(&on).sign())
                             }) {
