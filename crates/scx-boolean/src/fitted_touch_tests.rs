@@ -356,15 +356,26 @@ fn line([x, y, z, a, b, c]: [f64; 6]) -> Curve {
     Curve::Line(scx_curve::Line::through(from, from + Vec3::new(a, b, c)).unwrap())
 }
 
-/// What [`nearest_ones`] keeps of `lines` from the origin, in each order: how many, and the first one's x.
+/// The foot of a line from the origin, read as well as a place of its coordinates is.
+fn foot(l: [f64; 6]) -> (Place, Curve) {
+    let at = Point3::new(l[0], l[1], l[2]);
+    let (by, loose) = (at - Point3::ORIGIN, 1e-15);
+    (Place { at, by, loose }, line(l))
+}
+
+/// What [`nearest_ones`] keeps of `lines` from the origin, in each order: how many, all at one x, and that x.
 fn kept<const N: usize>(lines: [[f64; 6]; N]) -> Vec<Option<(usize, f64)>> {
     let of = |lines: Vec<[f64; 6]>| {
-        let feet = lines.into_iter().map(|l| {
-            let foot = Point3::new(l[0], l[1], l[2]);
-            (foot.distance(Point3::ORIGIN), foot, line(l))
-        });
-        let kept = nearest_ones(feet.collect(), 1e-9);
-        kept.first().map(|c| (kept.len(), c.point(0.0).x))
+        let feet = lines.into_iter().map(foot).collect();
+        match nearest_ones(feet, 1e-9) {
+            Among::No => panic!("no line"),
+            Among::Open => None,
+            Among::One(kept) => {
+                let x = kept[0].point(0.0).x;
+                assert!(kept.iter().all(|c| c.point(0.0).x == x));
+                Some((kept.len(), x))
+            }
+        }
     };
     orders(lines).into_iter().map(of).collect()
 }
@@ -385,36 +396,133 @@ fn lines_as_near_are_no_answer_in_any_order() {
     let row = [-8e-10, 0.0, 8e-10].map(|y| [1e-6, y, 0.0, 0.0, 0.0, 1.0]);
     assert_eq!(kept(row), [None; 6]);
     assert_eq!(kept([row[0], row[1]]), [Some((2, 1e-6)); 2]);
+    assert_eq!(nearest_ones(Vec::new(), 1e-9), Among::No);
+}
+
+/// Where the lines from `(0, y, 30)` along `(0, 1, lean)`, or up beside it for an infinite lean, cross the wall of
+/// a post of radius 20, all of it raised by `up`, in each order.
+fn crossed<const N: usize>(up: f64, y: f64, leans: [f64; N]) -> Vec<Among<Place>> {
+    let at = Frame::new(Point3::new(0.0, 0.0, up), Vec3::Z, Vec3::X).unwrap();
+    let [r, high] = [20.0, 40.0].map(Length::from_mm);
+    let post = made::cylinder(&at, r, high, &Document::default())
+        .unwrap()
+        .body;
+    let from = Point3::new(0.0, y, up + 30.0);
+    let of = |lines: Vec<[f64; 6]>| {
+        let lines: Vec<_> = lines.into_iter().map(line).collect();
+        let free = &mut Budget::unlimited();
+        let third = (wall(&post), Side::A);
+        one_crossing((&lines, from), third, 1e-5, free, &Stop::new()).unwrap()
+    };
+    let along = |z: f64| if z.is_finite() { [1.0, z] } else { [0.0, 1.0] };
+    let lines = leans.map(|z| {
+        let [b, c] = along(z);
+        [0.0, y, up + 30.0, 0.0, b, c]
+    });
+    orders(lines).into_iter().map(of).collect()
+}
+
+/// The one place all of `all` are, to the last bit.
+fn same(all: &[Among<Place>]) -> Point3 {
+    let bits = |x: &Among<Place>| match x {
+        Among::One(x) => [x.at.x, x.at.y, x.at.z].map(f64::to_bits),
+        _ => panic!("{x:?}"),
+    };
+    assert!(all.iter().all(|x| bits(x) == bits(&all[0])), "{all:?}");
+    let [x, y, z] = bits(&all[0]).map(f64::from_bits);
+    Point3::new(x, y, z)
 }
 
 /// Lines through one place that is off the edge's other wall cross that wall apart if they lean from each
-/// other: no answer, in any order. On the wall, or with no lean that counts, they cross it at one place.
+/// other: no answer, in any order. On the wall, or with no lean that counts, they cross it at one place, and
+/// that is one place to the last bit whichever is read first.
 #[test]
 fn lines_through_one_place_are_asked_where_they_cross() {
-    let post = holed();
-    let round =
-        |f: &Face<'_>| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 10.0);
-    let third = post.faces().find(round).unwrap();
-    let ask = |y: f64, leans: [f64; 3]| -> Vec<Option<Point3>> {
-        let from = Point3::new(0.0, y, 30.0);
-        let of = |lines: Vec<[f64; 6]>| {
-            let lines: Vec<_> = lines.into_iter().map(line).collect();
+    let off = 20.0 - 5e-6;
+    let on = Point3::new(0.0, 20.0, 30.0);
+    assert_eq!(crossed(0.0, off, [0.0, 0.0, 1.0]), vec![Among::Open; 6]);
+    for got in [
+        crossed(0.0, off, [0.0, 5e-5, 1e-4]),
+        crossed(0.0, 20.0, [0.0, 0.5, 1.0]),
+    ] {
+        assert_eq!(got.len(), 6);
+        assert!(same(&got).distance(on) <= 1e-9);
+    }
+    // One line that misses says no line, and one of two leaves both undecided.
+    assert_eq!(crossed(0.0, off, [f64::INFINITY]), [Among::No]);
+    assert_eq!(
+        crossed(0.0, off, [0.0, f64::INFINITY]),
+        vec![Among::Open; 2]
+    );
+}
+
+/// Far out, where one step of a coordinate is more than what counts as apart, two crossings 2e-9 from each
+/// other are still not one, and two that cannot be told apart are not taken for one. A single line needs no other.
+#[test]
+fn crossings_far_out_are_not_one_by_their_rounding() {
+    let (off, far) = (20.0 - 5e-6, 33_554_432.0);
+    for up in [0.0, far] {
+        for lean in [4e-4, 4e-3] {
+            let got = crossed(up, off, [0.0, lean]);
+            assert_eq!(got, vec![Among::Open; 2], "{up} {lean}");
+        }
+        same(&crossed(up, off, [0.0]));
+    }
+    same(&crossed(0.0, off, [0.0, 1e-4]));
+    assert_eq!(crossed(far, off, [0.0, 1e-4]), vec![Among::Open; 2]);
+}
+
+/// A tie at one of the edge's walls leaves the touch where it was found, though the other wall gives one place:
+/// two feet apart, and two lines through one place that cross apart, whichever wall is read first. With no line
+/// at that wall the other one places the touch.
+#[test]
+fn a_tie_at_one_wall_is_not_settled_by_the_other() {
+    let (post, tool) = (holed(), rod(10.0 + 2.0 * R));
+    let ops = Operands { a: &post, b: &tool };
+    let (rim, curve, at) = rim(&post);
+    let other = wall(&tool);
+    let pairs: Vec<_> = post.faces().map(|f| (f.id(), other.id())).collect();
+    let touched = Touched::of(ops, &pairs);
+    let t = at + 1e-3;
+    let (from, reach, stop) = (curve.point(t), 2e-5, Stop::new());
+    let radius = |f: &Face<'_>| match f.surface() {
+        Surface::Cylinder(c) => c.radius().mm(),
+        _ => f64::NAN,
+    };
+    let own = |r: f64| {
+        let faces = rim.fins().map(|f| post.face(f.face).unwrap());
+        faces.into_iter().find(|f| radius(f) == r).unwrap()
+    };
+    let (hole, round) = (own(R), own(20.0));
+    let good = || {
+        let free = &mut Budget::unlimited();
+        let by = (ops, Side::A, &touched);
+        touch_of(by, hole, other, (from, reach * NEAR), free, &stop).unwrap()
+    };
+    assert!(matches!(good(), Among::One(x) if x.len() == 1));
+    let ask = |tie: &Among<Vec<Curve>>| {
+        let mut walls = [(good(), round), (tie.clone(), hole)];
+        [(), ()].map(|()| {
+            walls.reverse();
             let free = &mut Budget::unlimited();
-            let at = one_crossing((&lines, from), (third, Side::A), 1e-5, free, &Stop::new());
-            at.unwrap()
-        };
-        let lines = leans.map(|z| [0.0, y, 30.0, 0.0, 1.0, z]);
-        orders(lines).into_iter().map(of).collect()
+            let by = (rim, Side::A);
+            placed_by(by, other, (curve, t), &walls, reach, free, &stop).unwrap()
+        })
     };
-    let near = |all: Vec<Option<Point3>>| {
-        let on = Point3::new(0.0, 20.0, 30.0);
-        assert_eq!(all.len(), 6);
-        assert!(
-            all.iter().all(|x| x.unwrap().distance(on) <= 1e-9),
-            "{all:?}"
-        );
-    };
-    assert_eq!(ask(20.0 - 5e-6, [0.0, 0.0, 1.0]), [None; 6]);
-    near(ask(20.0 - 5e-6, [0.0, 0.0, 1e-5]));
-    near(ask(20.0, [0.0, 0.0, 1.0]));
+    let [a, b] = ask(&Among::No).map(Option::unwrap);
+    assert!(a == b && a.at.distance(TOUCH) < 1e-9, "{a:?} {b:?}");
+
+    let up = |x: f64| [x, 0.0, 0.0, 0.0, 0.0, 1.0];
+    let feet = nearest_ones(vec![foot(up(1e-6)), foot(up(-1e-6))], reach * NEAR);
+    assert_eq!(feet, Among::Open);
+    assert_eq!(ask(&feet), [None; 2]);
+
+    // the hole's wall is level here, 5e-6 below the place both lines go through
+    let through = |x: f64| line([0.0, TOUCH.y, TOUCH.z + 5e-6, x, 0.0, 1.0]);
+    let one = Among::One(vec![through(0.0)]);
+    assert!(ask(&one).iter().all(Option::is_some));
+    assert_eq!(
+        ask(&Among::One(vec![through(0.0), through(1.0)])),
+        [None; 2]
+    );
 }
