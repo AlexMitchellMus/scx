@@ -267,12 +267,12 @@ impl Notch {
     ) -> Result<bool, ErrorKind> {
         // a wall exactly as thin as the resolution stays, whatever its coordinates round to
         let gap = (2.0 * zone.mm() - self.fine).max(0.0);
-        pay(budget, stop, (sides.len() + rim.len()) as u64)?;
+        heard(budget, stop, (sides.len() + rim.len()) as u64)?;
         let sides: BTreeSet<FaceId> = sides.iter().copied().collect();
         let rim: BTreeSet<EdgeId> = rim.iter().copied().collect();
         let mut free = false;
         for &f in flat {
-            pay(budget, stop, 1)?;
+            heard(budget, stop, 1)?;
             let Some(face) = cut.face(f).filter(|_| self.holds(cut, f)) else {
                 continue;
             };
@@ -282,7 +282,7 @@ impl Notch {
                 .flat_map(scx_brep::Loop::uses)
                 .map(scx_brep::Use::edge)
             {
-                pay(budget, stop, 1)?;
+                heard(budget, stop, 1)?;
                 if rim.contains(&e.id()) || e.fins().any(|x| x.face != f && sides.contains(&x.face))
                 {
                     continue;
@@ -298,11 +298,11 @@ impl Notch {
                         continue;
                     }
                     for x in v.edges() {
-                        pay(budget, stop, 1)?;
+                        heard(budget, stop, 1)?;
                         *carries |= x.fins().any(|x| sides.contains(&x.face));
                     }
                 }
-                let paid = &mut |n| pay(budget, stop, n);
+                let paid = &mut |n| heard(budget, stop, n);
                 for (over, near) in parts(curve, *interval, carries, self.fine, paid)? {
                     let gap = Length::from_mm(if near { 0.0 } else { gap });
                     let clear = match self.section.clear_of(curve, over, gap, budget, stop) {
@@ -331,7 +331,7 @@ impl Notch {
 const BY_A_RAIL: f64 = 8.0;
 
 /// `n` units of a walk, `stop` heard before.
-fn pay(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), ErrorKind> {
+fn heard(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), ErrorKind> {
     stop.check().map_err(|_| ErrorKind::Cancelled)?;
     budget.charge(n).map_err(|_| ErrorKind::Exhausted)
 }
@@ -1012,7 +1012,7 @@ fn read_ends(
         };
         let ball = match ask.size {
             Size::Radius(_) if ask.section == Section::Circle => {
-                ball(&sides, onward, reach, bend).map(|c| (c, reach))
+                stands_off(&sides, onward, [reach; 2], bend).map(|c| (c, reach))
             }
             _ => None,
         };
