@@ -1121,7 +1121,7 @@ fn a_strip_at_the_length_limit_keeps_both_ends() {
     let run = |a: &Region, b: &Region, op| {
         boolean(&[a], &[b], op, r, &mut Budget::unlimited(), &Stop::new()).unwrap()
     };
-    for w in [limit.next_down(), limit, limit.next_up()] {
+    for w in [limit * (1. - 1e-12), limit, limit.next_up()] {
         let left = rectangle(-2., w);
         for out in [
             run(&left, &right, RegionOp::Intersect),
@@ -1147,6 +1147,49 @@ fn a_strip_at_the_length_limit_keeps_both_ends() {
         cover.classify(p(limit, 1.)).unwrap(),
         scx_planar::Place::Boundary
     );
+}
+
+/// The same strip far out and turned by 30 degrees: its width is stored a rounding of its
+/// place over or under 0.00001, and it stays; one a thousandth narrower goes. So does a gap that
+/// wide between two that are united.
+#[test]
+fn a_strip_at_the_length_limit_stays_wherever_it_lies() {
+    let r = Resolution::DEFAULT;
+    let limit = 0.00001_f64;
+    for far in [0., 1e3, 1e5] {
+        for k in 0..8 {
+            let x = far + 7.3 * f64::from(k);
+            for [c, s] in [[1., 0.], [0.75_f64.sqrt(), 0.5]] {
+                let at = |a: f64, b: f64| p(x + (a * c - b * s), x + (a * s + b * c));
+                let rectangle = |a, b| {
+                    let corners = [at(a, 0.), at(b, 0.), at(b, 2.), at(a, 2.)];
+                    Region::new(poly(&corners), vec![], r).unwrap()
+                };
+                let right = rectangle(0., 2.);
+                let cover = rectangle(-2., 0.);
+                for w in [0.999 * limit, limit] {
+                    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                    let rest = rectangle(w, 2.);
+                    let out = boolean(&[&cover], &[&rest], RegionOp::Union, r, budget, stop);
+                    let area: f64 = out.unwrap().iter().map(|p| p.region.area()).sum();
+                    let want = if w < limit { 8. } else { 8. - 2. * w };
+                    assert!((area - want).abs() < 1e-9, "{x} {c} {w} gap: {area}");
+                    // Turned about the origin itself, the strip is still refused (`Undecided`).
+                    if x == 0. && s != 0. {
+                        continue;
+                    }
+                    let left = rectangle(-2., w);
+                    for (b, op) in [(&right, RegionOp::Intersect), (&cover, RegionOp::Subtract)] {
+                        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                        let out = boolean(&[&left], &[b], op, r, budget, stop).unwrap();
+                        let area: f64 = out.iter().map(|p| p.region.area()).sum();
+                        let want = if w < limit { 0. } else { 2. * w };
+                        assert!((area - want).abs() < 1e-9, "{x} {c} {w} {op:?}: {area}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The pin's `a_strip_no_wider_than_the_tolerance_reads_back_whole` (SolidCraft #24489): a

@@ -13,7 +13,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 
-use crate::cert::{IP, Iv, greater, shorter};
+use crate::cert::{IP, Iv, at_least, greater, shorter};
 use crate::contact::{Contact, Shape, Zone, contact, joint_reach, point_apart, point_clear};
 use crate::error::{Degenerate, LoopId, PlanarError, SegmentRef};
 use crate::segment::{Moved, Segment};
@@ -464,7 +464,8 @@ impl Region {
     ///    piece came from, and errors name that segment). A cubic or ellipse arc proved a line or a circular arc within
     ///    `res` is then that line or arc ([`Segment::exact_form`]), its ends kept;
     /// 3. no segment is degenerate ([`PlanarError::Degenerate`]). A line exactly as long
-    ///    as the resolution is kept;
+    ///    as the resolution is kept, also where the rounding of its coordinates leaves it a
+    ///    hair shorter;
     /// 4. no two segments cross ([`PlanarError::Crossing`]) or touch
     ///    ([`PlanarError::Touching`]), within or between loops: a crossing anywhere is
     ///    reported before a touch, each as the least pair by loop and index. A loop of two
@@ -1532,7 +1533,11 @@ fn check_joints(l: &Pending, res: f64) -> Result<(), PlanarError> {
 
 fn check_degenerate(l: &Pending, res: f64) -> Result<(), PlanarError> {
     for (i, s) in l.segments.iter().enumerate() {
-        if let Some(why) = degenerate(s, &Zone::sharp(res)) {
+        let why = match *s {
+            Segment::Line { start, end } => shorter(start, end, res).then_some(Degenerate::Short),
+            _ => degenerate(s, &Zone::sharp(res)),
+        };
+        if let Some(why) = why {
             return Err(is_degenerate(l, i, why));
         }
     }
@@ -1585,7 +1590,7 @@ fn degenerate(s: &Segment, zone: &Zone) -> Option<Degenerate> {
     }
     let (p, q) = (s.start(), s.end());
     let short = if matches!(s, Segment::Line { .. }) {
-        shorter(p, q, least(p, q).0.lo)
+        p == q || !at_least(p, q, least(p, q).0.lo)
     } else {
         let len2 = IP::exact(q).sub(IP::exact(p)).norm2();
         greater(len2, least(p, q).sq()) != Verdict::Yes

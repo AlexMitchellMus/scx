@@ -610,13 +610,12 @@ fn a_band_keeps_an_edge_down_to_the_resolution() {
 }
 
 /// Where just the resolution is left of an edge the band is raised with it, also where the corners
-/// round to a hair less (PF10945). The footprint drawn alone is still no region there: it takes no
-/// side of just the resolution (PF11884).
+/// round to a hair less (PF10945), and so is the footprint drawn alone (PF11884).
 #[test]
 fn a_band_that_leaves_just_the_resolution_is_raised() {
     let opening = polygon(&[(-16.0, -11.0), (-16.0, 11.0), (16.0, 11.0), (16.0, -11.0)]);
     // the second more by a hundred-millionth of itself, past the rounding of the corners
-    for (length, drawn) in [(1e-5, false), (1e-5 * (1.0 + 1e-8), true)] {
+    for length in [1e-5, 1e-5 * (1.0 + 1e-8)] {
         let left = length / 2.0_f64.sqrt();
         let cut = 2.0 - 2.0_f64.sqrt() + left;
         let body = rim(polygon(&chamfered(20.0, 15.0, cut)), opening.clone(), 4.0);
@@ -625,12 +624,8 @@ fn a_band_that_leaves_just_the_resolution_is_raised() {
         let want = 1200.0 - 2.0 * cut * cut - (38.0 * 28.0 - 2.0 * left * left);
         near(added, want, "the resolution left");
         let at = Point3::new(18.0, 0.0, 4.0);
-        let band = rim_band(&body, at, 1.0, 0.0, Rim::Outer, &doc());
-        assert_eq!(
-            band.err(),
-            (!drawn).then_some(LipCause::Profile),
-            "{length:e}"
-        );
+        let band = rim_band(&body, at, 1.0, 0.0, Rim::Outer, &doc()).unwrap();
+        near(band.region.area(), want, "the band drawn alone");
     }
 }
 

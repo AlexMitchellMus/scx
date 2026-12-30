@@ -215,11 +215,39 @@ fn a_straight_side_at_the_resolution_stays() {
             }
         }
         assert!(matches!(
-            Region::new(outline(limit.next_down()), vec![], r),
+            Region::new(outline(limit * (1. - 1e-12)), vec![], r),
             Err(PlanarError::Degenerate { at, why: Degenerate::Short })
                 if at.in_loop == LoopId::Outer && at.segment == 0
         ));
     }
+}
+
+/// The same trapezoid far from the origin, and one with its short side leaning 3-4-5: the side
+/// is stored up to a rounding of its place shorter or longer than 0.00001 and stays either way,
+/// one a thousandth shorter goes. The steps of 7.3 give stored lengths on both sides.
+#[test]
+fn a_side_at_the_resolution_stays_wherever_it_lies() {
+    let limit = Resolution::DEFAULT.zone().mm();
+    let mut under = 0;
+    for far in [0., 1e3, 1e5] {
+        for k in 0..20 {
+            let x = far + 7.3 * f64::from(k);
+            for [c, s] in [[1., 0.], [0.6, 0.8]] {
+                let at = |a: f64, b: f64| p(x + (a * c - b * s), x + (a * s + b * c));
+                let outline = |w| polygon(&[at(0., 0.), at(w, 0.), at(1., 2.), at(-1., 2.)]);
+                let given = outline(limit);
+                under += usize::from(given[0].start().distance(given[0].end()) < limit);
+                let made = Region::new(given, vec![], Resolution::DEFAULT);
+                let region = made.unwrap_or_else(|e| unreachable!("{x} {c}: {e}"));
+                assert!((region.area() - (2. + limit)).abs() < 1e-9, "{x} {c}");
+                assert!(matches!(
+                    Region::new(outline(0.999 * limit), vec![], Resolution::DEFAULT),
+                    Err(PlanarError::Degenerate { at, why: Degenerate::Short }) if at.segment == 0
+                ));
+            }
+        }
+    }
+    assert!(under > 20, "{under} sides stored short");
 }
 
 #[test]
@@ -229,9 +257,9 @@ fn the_length_limit_uses_the_given_endpoints() {
     let outline = |x| polygon(&[p(x, 0.), p(3., 4.), p(-5., 10.), p(-8., 6.)]);
     let rect = Region::new(outline(0.), vec![], r).unwrap_or_else(|e| unreachable!("{e}"));
     assert!(close(rect.area(), 50.));
-    // The difference 3 - 2^-54 rounds to 3, but the side is strictly shorter.
+    // Shorter by more than its coordinates' rounding, however little.
     assert!(matches!(
-        Region::new(outline(f64::EPSILON / 4.), vec![], r),
+        Region::new(outline(1e-12), vec![], r),
         Err(PlanarError::Degenerate { at, why: Degenerate::Short }) if at.segment == 0
     ));
     // Even with a valid first side, its start can be too close to the
