@@ -20,12 +20,11 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
-use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_planar::{InnerLine, MAX_BEZIER_DEGREE, PlanarError, STRAIGHT_ULPS, Segment};
+use scx_planar::{InnerLine, MAX_BEZIER_DEGREE, STRAIGHT_ULPS, Segment};
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
 
@@ -1113,36 +1112,6 @@ fn run_on(a: &Segment, b: &Segment) -> Option<Segment> {
         }
         _ => None,
     }
-}
-
-/// Whether `loops`, the outer first, bound a region of the plane of `fr`, whose coordinates they
-/// are in: a verdict only. What is exactly the resolution stays: a wall that thick is one. Every
-/// comparison is at `res`, and two segments exactly that far apart hold by the error of their own
-/// separation ([`scx_planar::loops_hold`], [`place_error`]).
-///
-/// # Errors
-///
-/// As [`Region::new`](scx_planar::Region::new).
-pub fn loops_bound(
-    loops: Vec<Vec<Segment>>,
-    fr: &Frame,
-    res: Resolution,
-) -> Result<(), PlanarError> {
-    let free = |_| Ok::<(), Infallible>(());
-    match loops_bound_until(loops, fr, res, free) {
-        Ok(verdict) => verdict,
-        Err(never) => match never {},
-    }
-}
-
-/// [`loops_bound`], given up where `go_on` fails: it is asked before each step, with its work.
-pub(crate) fn loops_bound_until<E>(
-    loops: Vec<Vec<Segment>>,
-    fr: &Frame,
-    res: Resolution,
-    go_on: impl FnMut(u64) -> Result<(), E>,
-) -> Result<Result<(), PlanarError>, E> {
-    scx_planar::loops_hold(loops, res, place_error(fr), go_on)
 }
 
 /// How far a place in the coordinates of `fr` may stand off along a direction there by rounding.

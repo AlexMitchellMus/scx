@@ -47,7 +47,7 @@ use crate::cross::{CrossError, Curve2, Meet, crossings};
 use crate::error::{LoopId, PlanarError};
 use crate::general::{Param, sweep};
 use crate::profiles::{HALVINGS, halves};
-use crate::region::{Pending, check_numbers, contacts_until};
+use crate::region::{Pending, Walls, check_numbers, contacts_until};
 use crate::segment::Segment;
 
 /// What [`loop_crossing`] finds of a closed loop.
@@ -148,9 +148,13 @@ pub fn loop_crossing(
         );
     }
     let zone = res.zone().mm();
-    let found = contacts_until(core::slice::from_ref(&whole), zone, &[], || {
-        go_on(budget, stop)
-    })?;
+    let found = contacts_until(
+        core::slice::from_ref(&whole),
+        zone,
+        Walls::Closed,
+        &[],
+        || go_on(budget, stop),
+    )?;
     let mut near: BTreeSet<(usize, usize)> = found
         .into_iter()
         .filter(|&(c, _, _)| c != Contact::Apart)

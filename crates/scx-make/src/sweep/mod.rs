@@ -2614,6 +2614,8 @@ fn joined_region(
 ) -> Result<Made<SweepFaces>, MakeError> {
     let doc = cx.doc;
     cx.stop.check()?;
+    // the path carries the profile through more places than are asked about here (PF10945)
+    profile.stands_unrounded()?;
     check(frame, doc.resolution().zone().mm())?;
     let Some(arc) = plain_turn(path, frame, *doc)? else {
         return joined_along(profile, joins, plane, path, frame, cx);

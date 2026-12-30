@@ -147766,7 +147766,7 @@ crevice (slice 2).
 - **Pin** 4ea5c83307, every upstream fix on, chamfered rods, two seam placings, three spans: 0 of 36 right at 1e-5, 21 at 1.2e-5, 33 at
   2e-5, all at 1e-4. No pin function was ported.
 - **Tests.** `crates/scx-boolean/tests/seam_in_lens.rs`: `a_chamfered_rod_shares_the_same_lens`,
-  `a_lip_that_comes_back_to_its_rim_s_level_is_met_at_both_its_rims`, `a_lens_exactly_the_resolution_deep_is_kept_with_its_ends_undecided`,
+  `a_lip_that_comes_back_to_its_rim_s_level_is_met_at_both_its_rims`, `a_lens_exactly_the_resolution_deep_is_kept_with_its_ends_undecided` (since PF10945 `a_lens_exactly_the_resolution_deep_is_kept_and_clean`),
   `what_is_open_in_a_notch_exactly_the_resolution_deep_is_its_own_two_arcs`; `own_crossing::tests::a_round_leaves_its_rim_s_level_only_where_it_does_not_come_back`.
 - sampled: none. retries: none. slow-downs: none past the spread of two runs of main (up to 3.3%) on a plate of 64 holes against 64 pins.
   A chamfered pin's own cost was not measured.

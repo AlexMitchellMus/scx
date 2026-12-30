@@ -102,6 +102,7 @@ mod loops_on_nets;
 mod loose_ball;
 mod mass_after_motion;
 mod mid_surface;
+mod moved_by_the_resolution;
 mod moved_face_extend;
 mod moved_fillet;
 mod moved_foot;

@@ -2,19 +2,15 @@
 //! The least gap that stays between two places of one body (D190, row PF11531).
 //!
 //! A gap exactly the resolution wide stays, and drawn in doubles it is a rounding over or under it. The
-//! convention for placed coordinates is [`least_apart_along`]: what is short by no more than the rounding of
-//! the body's own places counts as at the resolution. How large those places are is read once a body,
-//! when a gap first asks it.
+//! rule is in one place, [`scx_planar::loops_hold`]: what is short by no more than the rounding of the body's own
+//! places counts as at the resolution. How large those places are is read here, once a body, when a gap first
+//! asks it.
 
 use scx_brep::{Brep, Face, VertexId};
-use scx_num::tol::least_apart_along;
-use scx_num::units::Length;
-use scx_num::vector2d::Vec2;
-use scx_num::vector3d::Vec3;
-use scx_planar::{PlanarError, Segment, bounds_region};
+use scx_planar::{PlanarError, Region, Segment, loops_hold};
 
 use crate::error::LocalError;
-use crate::loops::{loops_bound_until, plane_frame};
+use crate::loops::plane_frame;
 use crate::runs_on::Meter;
 
 /// How many slots of the vertex table are read between two looks at the stop.
@@ -69,11 +65,8 @@ impl<'b> LeastGap<'b> {
     }
 
     /// Whether `outer` and `holes`, loops of `face` in its plane's own coordinates, bound a region
-    /// ([`bounds_region`]). Where one corner is near another loop's side, the least gap that stays is
-    /// the resolution less the rounding of the body's places along it ([`least_apart_along`]), and the
-    /// resolution itself where that is not told. The body's vertices are read for the first such corner of
-    /// any of its faces, a unit a slot, and not again. Loops that do not hold so are read once more by the error of
-    /// each separation alone ([`loops_bound_until`]); where that fails too, the first answer stands. The steps of both are paid as they are counted.
+    /// ([`scx_planar::loops_hold`]). The body's vertices are read for the first two places so near of any of its
+    /// faces, a unit a slot, and not again. Every step is paid for before it is taken.
     ///
     /// # Errors
     ///
@@ -81,74 +74,39 @@ impl<'b> LeastGap<'b> {
     pub fn bounds(
         &mut self,
         face: Face<'_>,
-        (outer, holes): (Vec<Segment>, Vec<Vec<Segment>>),
+        loops: (Vec<Segment>, Vec<Vec<Segment>>),
         meter: &mut Meter<'_>,
     ) -> Result<Result<(), PlanarError>, LocalError> {
-        let res = self.body.resolution();
-        let frame = plane_frame(face);
-        let mut asked = false;
-        // the region's own steps and the walk over the vertices are paid from the one meter
-        let pay = |units: u64| meter.pay(units).map_err(Unread::Halted);
-        let again: Vec<Vec<Segment>> = core::iter::once(&outer).chain(&holes).cloned().collect();
-        let read = bounds_region(outer, holes, res, pay, |n: Vec2, pay| {
-            asked = true;
-            let Some(frame) = frame else {
-                return Ok(res.zone());
-            };
-            let way = frame.x().as_vec() * n.x + frame.y().as_vec() * n.y;
-            self.along(way, pay)
-        });
-        match read {
-            Ok(()) => {
-                self.kept += u64::from(asked);
-                Ok(Ok(()))
-            }
-            // Any other two segments exactly the resolution apart, and an arc of just that radius, hold by the
-            // error of their own places.
-            Err(Unread::Loops(e)) => {
-                let Some(frame) = frame else {
-                    return Ok(Err(e));
-                };
-                let read = loops_bound_until(again, frame, res, |units| meter.pay(units))?;
-                self.kept += u64::from(read.is_ok());
-                // where neither holds, what the first found stands: the second may stop at a short edge and
-                // not say that the sides beside it touch
-                Ok(read.map_err(|_| e))
-            }
-            Err(Unread::Halted(e)) => Err(e),
-        }
+        self.bounds_by(face, loops, |units| meter.pay(units))
     }
 
-    /// How many faces read so far hold only because a corner as near another loop's side as the least gap
-    /// stays apart from it.
+    /// [`Self::bounds`], paid for by `pay`.
+    pub(crate) fn bounds_by<E>(
+        &mut self,
+        face: Face<'_>,
+        (outer, holes): (Vec<Segment>, Vec<Vec<Segment>>),
+        pay: impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<Result<(), PlanarError>, E> {
+        let res = self.body.resolution();
+        let Some(frame) = plane_frame(face) else {
+            return Ok(Region::new(outer, holes, res).map(drop));
+        };
+        let loops = core::iter::once(outer).chain(holes).collect();
+        let (body, known) = (self.body, &mut self.places);
+        let places = |pay: &mut dyn FnMut(u64) -> Result<(), E>| match *known {
+            Some(at) => Ok(at),
+            None => Ok(*known.insert(largest_places(body, pay)?)),
+        };
+        let read = loops_hold(loops, res, frame, places, pay)?;
+        self.kept += u64::from(read.as_ref().is_ok_and(|&by_rounding| by_rounding > 0));
+        Ok(read.map(drop))
+    }
+
+    /// How many faces read so far hold only by the rounding of their places: something in them is exactly the
+    /// resolution.
     #[must_use]
     pub(crate) const fn kept(&self) -> u64 {
         self.kept
-    }
-
-    fn along<E>(
-        &mut self,
-        way: Vec3,
-        pay: &mut dyn FnMut(u64) -> Result<(), E>,
-    ) -> Result<Length, E> {
-        let at = match self.places {
-            Some(at) => at,
-            None => *self.places.insert(largest_places(self.body, pay)?),
-        };
-        let res = self.body.resolution();
-        Ok(least_apart_along(res, way, at).unwrap_or_else(|| res.zone()))
-    }
-}
-
-/// Why the loops were not found to bound a region.
-enum Unread {
-    Loops(PlanarError),
-    Halted(LocalError),
-}
-
-impl From<PlanarError> for Unread {
-    fn from(e: PlanarError) -> Self {
-        Self::Loops(e)
     }
 }
 
@@ -168,7 +126,7 @@ mod tests {
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector2d::Point2;
-    use scx_num::vector3d::Point3;
+    use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::{Plane, Surface};
 
     use super::*;

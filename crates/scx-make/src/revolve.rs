@@ -309,7 +309,7 @@ pub(crate) fn revolve_joined_noted(
     // a pinch (`Region::with_pinches`) is not held here yet: refused by name
     region.unpinched()?;
     let doc = cx.doc;
-    cx.stop.check()?;
+    crate::stands::stands_turned(region, frame, turn, cx)?;
     let plan = Plan::new(
         &Loops::of_region(region),
         &crate::pieces::joins_of_region(region, joins),
@@ -383,7 +383,7 @@ fn region_sheet(
     // a pinch (`Region::with_pinches`) is not held here yet: refused by name
     region.unpinched()?;
     let doc = cx.doc;
-    cx.stop.check()?;
+    crate::stands::stands_turned(region, frame, turn, cx)?;
     let plan = Plan::new(
         &Loops::of_region(region),
         &crate::pieces::joins_of_region(region, joins),

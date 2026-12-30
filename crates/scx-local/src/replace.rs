@@ -109,7 +109,7 @@ use scx_ssi::analytic::{self, GivenPcurve, Intersection, IntersectionCurve};
 use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface};
 use scx_surface::{
     Aim, Closed, CurveSurfaceHit, GapError, PcurveError, Procedural, Short, Surface, SurfaceError,
-    curve_curve_gap, curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
+    curve_surface_gap, intersect_curve, pcurve_standing, standing_rounding,
 };
 
 use crate::crossing::Crossed;
@@ -520,7 +520,7 @@ pub fn replace_faces(
 
 /// [`replace_faces`] for a body on the way to another, as a space a moved face sweeps
 /// ([`crate::swept`]): one that needs an edge beside a round exchanged with the arc past it is
-/// refused ([`Stage::Step`]), and the caller makes its move without such a body. With it, the plane faces
+/// refused ([`Stage::Step`]), and the caller makes its move without such a body. With it, the faces
 /// whose loops hold only by the least gap that stays, as [`loops_hold_read`] found them.
 pub(crate) fn replace_step(
     body: &Brep,
@@ -2271,8 +2271,8 @@ pub(crate) fn loops_hold(
 }
 
 /// [`loops_hold`], with the [`Verdict`]s already read off `made` ([`themselves_resolved`])
-/// taken as they are instead of read again (SD192). The plane faces that hold only because a gap of the
-/// resolution stays ([`LeastGap`]): a corner of theirs is that near the side of another loop.
+/// taken as they are instead of read again (SD192). The faces that hold only because something exactly the
+/// resolution stays ([`LeastGap`], [`Verdict::Kept`]).
 pub(crate) fn loops_hold_read(
     body: &Brep,
     made: &Brep,
@@ -2373,6 +2373,9 @@ fn judged_on(
             };
             match verdict {
                 Verdict::Holds => {}
+                Verdict::Kept => {
+                    least.insert(f);
+                }
                 Verdict::Unsure => unsure(f)?,
                 Verdict::Refused(r) => return Err(r.into()),
             }
@@ -2419,9 +2422,6 @@ fn plane_holds(
     }
     let outer = loops.remove(0);
     let read = gaps.bounds(face, (outer, loops), meter)?;
-    if matches!(read, Ok(()) | Err(PlanarError::Degenerate { .. })) && too_near(face, res, meter)? {
-        return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
-    }
     match read {
         Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
             if a.in_loop == b.in_loop =>
@@ -2442,97 +2442,6 @@ fn plane_holds(
         Ok(()) | Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => Ok(true),
         Err(_) => Ok(false),
     }
-}
-
-/// Whether the check of a body would find two places of one loop of `face` nearer than the resolution: two
-/// straight edges that run along each other for longer than it, or the two ends of one straight edge. Such a
-/// face may be the resolution wide in the plane's own coordinates and a rounding less in space.
-///
-/// It is told by the check's own means, so that neither says more than the other: the edges' lines by the
-/// certified gap ([`curve_curve_gap`]), not their vertices, which may be a rounding off them; the ends by the
-/// distance of the vertices, enclosed. What is not proved so near stands. Each edge beside the later ones of
-/// its loop is paid before they are gone through.
-///
-/// perf: asked only of a face whose loops come within [`LOOP_BOX_PAD`] resolutions of themselves; a gap is
-/// searched only for two edges that near by plain arithmetic.
-fn too_near(face: Face<'_>, res: Resolution, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
-    let r = res.zone().mm();
-    // more than any rounding, for what is worth proving
-    let about = r * (1.0 + 1e-3);
-    for lp in face.loops() {
-        let mut sides = Vec::new();
-        for u in lp.uses() {
-            let e = u.edge();
-            let EdgeShape::Curve {
-                curve: curve @ Curve::Line(_),
-                interval,
-            } = e.shape()
-            else {
-                continue;
-            };
-            let [p, q] = [e.start().point(), e.end().point()];
-            let d = |a: f64, b: f64| Ivl::from(a) - Ivl::from(b);
-            if p.distance(q) <= about
-                && Vec3::new(d(p.x, q.x), d(p.y, q.y), d(p.z, q.z)).norm().hi <= r
-            {
-                return Ok(true);
-            }
-            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
-            sides.push((curve, interval, ends));
-        }
-        for (i, a) in sides.iter().enumerate() {
-            let rest = sides.get(i + 1..).unwrap_or_default();
-            meter.pay(1 + u64::try_from(rest.len() / 64).unwrap_or(u64::MAX))?;
-            for b in rest {
-                for (on, other) in [(a, b), (b, a)] {
-                    let Some(run) = run_beside(on.2, other.2, about, r) else {
-                        continue;
-                    };
-                    let (from, long) = (on.1.min(), on.1.max() - on.1.min());
-                    let [lo, hi] = run.map(|x| from + long * x);
-                    let Some(over) = Extent1d::new(lo, hi) else {
-                        continue;
-                    };
-                    let aim = Aim::Decide {
-                        allowance: r,
-                        width: 1e-3 * r,
-                    };
-                    let gap = |budget: &mut Budget, stop: &Stop| {
-                        Ok(curve_curve_gap(
-                            on.0, &over, other.0, other.1, aim, budget, stop,
-                        ))
-                    };
-                    match meter.walk(gap)? {
-                        Ok(gap) if gap.exceeds(r) == Some(false) => return Ok(true),
-                        Err(GapError::Undecided {
-                            why: Short::Stopped,
-                            ..
-                        }) => return Err(LocalError::Stopped),
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
-/// The part of the straight side `on`, as fractions of it, beside which the side `other` runs no farther off
-/// than `off`, where that is longer than `r`; by plain arithmetic.
-fn run_beside([p, q]: [Point3; 2], other: [Point3; 2], off: f64, r: f64) -> Option<[f64; 2]> {
-    let long = p.distance(q);
-    if long <= r {
-        return None;
-    }
-    let u = (q - p) * (1.0 / long);
-    // how far along the side a place is, and how far it stands off
-    let [(s, a), (t, b)] = other.map(|x| {
-        let at = (x - p).dot(u);
-        (at, (x - p) - u * at)
-    });
-    let (lo, hi) = (s.min(t).max(0.0), s.max(t).min(long));
-    let stands = |at: f64| (a + (b - a) * ((at - s) / (t - s))).length();
-    (hi - lo > r && stands(lo) <= off && stands(hi) <= off).then(|| [lo / long, hi / long])
 }
 
 /// Whether `made` is a plane face proved to have lost its outer loop: its loops wind the wrong
@@ -2606,6 +2515,8 @@ pub(crate) fn no_box(body: &Brep, made: &Brep, why: LocalError, stop: &Stop) -> 
 pub(crate) enum Verdict {
     /// Its loops are apart and none crosses itself.
     Holds,
+    /// They hold only by the rounding of their coordinates: something in them is exactly the resolution.
+    Kept,
     /// Read but not decided: taken as [`Judge`] says.
     Unsure,
     /// Found crossing: the refusal.
@@ -2670,6 +2581,7 @@ pub(crate) fn uv_verdict(f: FaceId, read: UvLoops, res: Resolution) -> Verdict {
         }
         // No region to hold the lines against.
         Err(_) if !lines.is_empty() => Verdict::Refused(ReplaceRefusal::LoopsUnchecked { face: f }),
+        Ok(region) if region.told_by_rounding() > 0 => Verdict::Kept,
         Ok(_) | Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => {
             Verdict::Holds
         }
