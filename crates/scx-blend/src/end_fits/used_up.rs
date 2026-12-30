@@ -24,7 +24,7 @@ use crate::{Bend, CornerEvent, CornerRoute, InsertError, Link, Overflow, Plan, T
 /// docs), of a plan whose corners are routed (`routes`). `None` for any other refusal, a turn that is
 /// no mitre, a chain with a turn at both its ends, and an end on anything but one cylinder or cone.
 ///
-/// **Cost.** A unit a chain, a corner and an edge at the chain's open end.
+/// **Cost.** A unit a corner, a chain, a link of one, and an edge at the chain's open end.
 ///
 /// # Errors
 ///
@@ -46,7 +46,8 @@ pub(crate) fn used_up(
         return Ok(None);
     };
     stop.check()?;
-    budget.charge((plan.chains().len() + routes.len()) as u64)?;
+    let links = |c: &Planned| c.chain().links().len() + 1;
+    budget.charge((plan.chains().iter().map(links).sum::<usize>() + routes.len()) as u64)?;
     let mitre = CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre));
     if !routes.iter().any(|(v, r)| *v == turn && *r == mitre) {
         return Ok(None);

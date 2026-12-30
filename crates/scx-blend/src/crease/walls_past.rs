@@ -20,16 +20,19 @@
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, FaceId, VertexId};
-use scx_num::budget::{Budget, Exhausted};
+use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{Check, CreaseError, Cut, Round, at_end, end_hull, ended_on, in_one_piece, on_round};
+use crate::InsertError;
 use crate::crease_end::EndWall;
 use crate::overflow::RollWhy;
 
 /// The steps of a search along one line: the last is `0.618^40`, under `1e-8`, of its length, and
 /// what is searched is flat at its least.
 const STEPS: usize = 40;
+/// The points such a search reads.
+const READS: usize = STEPS + 4;
 
 /// The end walls that stand in the regions of rounds past their own, by round.
 ///
@@ -43,8 +46,13 @@ pub(super) fn passed(
     rounds: &[Round],
     ends_of: &[[Option<Cut>; 2]],
     tol: f64,
-    budget: &mut Budget,
-) -> Result<Check<Vec<Vec<EndWall>>>, Exhausted> {
+    (budget, stop): (&mut Budget, &Stop),
+) -> Result<Check<Vec<Vec<EndWall>>>, InsertError> {
+    let mut pay = |units: usize| -> Result<(), InsertError> {
+        stop.check()?;
+        Ok(budget.charge(units as u64)?)
+    };
+    pay(rounds.len())?;
     let mut out = vec![Vec::new(); rounds.len()];
     for (i, (r, cuts)) in rounds.iter().zip(ends_of).enumerate() {
         // (a turned round's wall is carried on by [`super::carry_wall_on`])
@@ -56,6 +64,7 @@ pub(super) fn passed(
                 continue;
             };
             // the wall stands where the rounds end
+            pay(rounds.len())?;
             if beyond(rounds, (i, k)).is_some() {
                 continue;
             }
@@ -63,7 +72,7 @@ pub(super) fn passed(
             // the joints on the way that the wall does not come to
             let mut clear: Vec<Plane> = Vec::new();
             for _ in 1..rounds.len() {
-                budget.charge(rounds.len() as u64)?;
+                pay(rounds.len() + clear.len())?;
                 let Some(next) = beyond(rounds, at) else {
                     break;
                 };
@@ -90,17 +99,22 @@ pub(super) fn passed(
                         .zip(r_end(rounds, at))
                         .zip(ends_of.get(at.0))
                         .and_then(|((a, &v), cuts)| Part::of(a, v, cuts, at.1));
-                    if near.is_some_and(|p| stands_in(&wall, &before(&p.near, &clear), tol)) {
+                    let stands = match near {
+                        Some(p) => stands_in(&wall, &before(&p.near, &clear), tol, &mut pay)?,
+                        None => false,
+                    };
+                    if stands {
                         return Ok(Err(RollWhy::Crowded { vertex: v }));
                     }
                     break;
                 };
                 at = (next.0, 1 - next.1);
-                if !stands_in(&wall, &before(&part.near, &clear), tol) {
+                if !stands_in(&wall, &before(&part.near, &clear), tol, &mut pay)? {
                     clear.push(part.joint);
                     continue;
                 }
                 clear.clear();
+                pay(READS)?;
                 if !part.ended_by(&wall, body, o, tol) {
                     return Ok(Err(RollWhy::Crowded { vertex: v }));
                 }
@@ -249,23 +263,28 @@ fn out_of(wall: &EndWall, p: Point3) -> f64 {
 
 /// Whether `wall` takes something of the section with these corners, by more than `tol`: as
 /// [`ended_on`] ends a region, the solid on this side of a crease, the plane beyond it.
-fn stands_in(wall: &EndWall, section: &[Point3], tol: f64) -> bool {
+fn stands_in(
+    wall: &EndWall,
+    section: &[Point3],
+    tol: f64,
+    pay: &mut impl FnMut(usize) -> Result<(), InsertError>,
+) -> Result<bool, InsertError> {
     let below = |poly: &[Point3], at: Point3, up: Vec3| {
         poly.len() > 2 && poly.iter().any(|p| (*p - at).dot(up) < -tol)
     };
     let Some(c) = wall.crease() else {
-        return solid_in(wall, section, tol);
+        return solid_in(wall, section, tol, pay);
     };
     let past = clip(section, c.at, c.beyond);
-    solid_in(wall, &clip(section, c.at, -c.beyond), tol)
-        || (c.both && solid_in(wall, &past, tol))
+    Ok(solid_in(wall, &clip(section, c.at, -c.beyond), tol, pay)?
+        || (c.both && solid_in(wall, &past, tol, pay)?)
         || match c.then {
             Some((at, up)) => {
                 below(&clip(&past, at, -c.beyond), c.at, c.up)
                     || below(&clip(&past, at, c.beyond), at, up)
             }
             None => below(&past, c.at, c.up),
-        }
+        })
 }
 
 /// Whether the solid behind `wall` takes something of the convex polygon `poly`.
@@ -273,25 +292,34 @@ fn stands_in(wall: &EndWall, section: &[Point3], tol: f64) -> bool {
 /// How far a point is out of a convex solid is a convex function of the point. So where the region
 /// is kept inside, the polygon's corners decide; where it is kept outside, the least over the
 /// polygon does, found by one search within another, as the least along each line across a triangle
-/// is convex in turn.
-fn solid_in(wall: &EndWall, poly: &[Point3], tol: f64) -> bool {
+/// is convex in turn. That search is paid for as it is asked: a unit for each point it reads.
+fn solid_in(
+    wall: &EndWall,
+    poly: &[Point3],
+    tol: f64,
+    pay: &mut impl FnMut(usize) -> Result<(), InsertError>,
+) -> Result<bool, InsertError> {
     let [first, rest @ ..] = poly else {
-        return false;
+        return Ok(false);
     };
     if poly.len() < 3 {
-        return false;
+        return Ok(false);
     }
     let mut corners = poly.iter().map(|&p| out_of(wall, p));
     if wall.inside {
-        return corners.any(|o| o > tol);
+        return Ok(corners.any(|o| o > tol));
     }
     // a band's depth is not known everywhere: the Boolean finds what it takes
     if corners.any(|o| o < -tol || o.is_infinite()) {
-        return true;
+        return Ok(true);
     }
-    rest.iter()
-        .zip(rest.iter().skip(1))
-        .any(|(a, b)| deepest(|s, t| out_of(wall, on_triangle([*first, *a, *b], s, t))) < -tol)
+    for (a, b) in rest.iter().zip(rest.iter().skip(1)) {
+        pay(READS * READS)?;
+        if deepest(|s, t| out_of(wall, on_triangle([*first, *a, *b], s, t))) < -tol {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The convex polygon `poly` on the side of the plane through `at` that `n` points to.
