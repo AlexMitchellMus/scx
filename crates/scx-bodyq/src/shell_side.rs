@@ -325,7 +325,6 @@ fn planar_aim(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<RegionId>, BodyqError> {
-    use scx_curve::Curve;
     use scx_surface::Surface;
     if !faces.first().is_some_and(|f| {
         matches!(f.surface(), Surface::Nurbs(n)
@@ -333,24 +332,7 @@ fn planar_aim(
     }) {
         return Ok(None);
     }
-    let target = faces
-        .iter()
-        .take(AIMS)
-        .copied()
-        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
-        .min_by_key(|f| {
-            f.uses()
-                .map(|u| match u.edge().shape() {
-                    scx_brep::EdgeShape::Curve {
-                        curve: Curve::Nurbs(n),
-                        ..
-                    } => n.points().len(),
-                    _ => 1,
-                })
-                .fold(0usize, usize::saturating_add)
-        });
-    let Some(f) = target else { return Ok(None) };
-    let Some(uv) = f.inner_uv() else {
+    let Some((f, uv)) = ranked_plane(faces, budget, stop)? else {
         return Ok(None);
     };
     let Some(n) = f.surface().normal(uv, ABOVE) else {
@@ -374,11 +356,93 @@ fn planar_aim(
     }
 }
 
+// The number of faces considered is bounded, but a single plane may
+// contain arbitrarily many loops. Charge before each block, even for
+// the first candidate. The same optional share pays for its scan.
+fn ranked_plane<'a>(
+    faces: &[scx_brep::Face<'a>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(scx_brep::Face<'a>, scx_num::vector2d::Point2)>, BodyqError> {
+    let mut pay = |n| -> Result<(), BodyqError> {
+        stop.check()?;
+        budget.charge(n)?;
+        Ok(())
+    };
+    let mut best = None;
+    for &f in faces.iter().take(AIMS) {
+        if !matches!(f.surface(), scx_surface::Surface::Plane(_)) {
+            continue;
+        }
+        let mut cost = 0usize;
+        for (i, u) in f.uses().enumerate() {
+            if i % 64 == 0 {
+                pay(1)?;
+            }
+            cost = cost.saturating_add(match u.edge().shape() {
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Nurbs(n),
+                    ..
+                } => n.points().len(),
+                _ => 1,
+            });
+        }
+        if best.is_none_or(|(least, _)| cost < least) {
+            best = Some((cost, f));
+        }
+    }
+    let Some((_, f)) = best else { return Ok(None) };
+    Ok(f.record().inner_uv_by(pay)?.map(|uv| (f, uv)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_testkit::bodies::spline_block;
+
+    #[test]
+    fn ranking_and_scanning_a_single_perforated_plane_spend_the_probe_share() {
+        use scx_num::{frame::Frame, units::Length};
+        use scx_testkit::bodies::made::{Hole, plate};
+        let doc = Document::default();
+        let holes: Vec<_> = (0..129)
+            .map(|i| Hole {
+                centre: [2. + 4. * f64::from(i), 2.],
+                radius: 1.,
+            })
+            .collect();
+        let made = plate(&Frame::WORLD, [516., 4.], Length::from_mm(1.), &holes, &doc).unwrap();
+        let body = made.body;
+        let plane = body
+            .faces()
+            .find(|f| f.loops().len() == holes.len() + 1)
+            .unwrap();
+        let blocks = (plane.uses().count() as u64).div_ceil(64);
+        assert!(blocks > 1);
+        let stop = Stop::new();
+        // One block is too little to rank it. All the blocks still
+        // leave nothing for the interior search.
+        for grant in [1, blocks] {
+            let mut short = Budget::new(grant);
+            assert!(matches!(
+                ranked_plane(&[plane], &mut short, &stop),
+                Err(BodyqError::Exhausted { .. })
+            ));
+        }
+        let mut ample = Budget::unlimited();
+        let (got, uv) = ranked_plane(&[plane], &mut ample, &stop).unwrap().unwrap();
+        assert_eq!(got.id(), plane.id());
+        assert_eq!(Some(uv), plane.inner_uv());
+        assert!(ample.used() > blocks);
+        stop.set();
+        let mut short = Budget::new(0);
+        assert!(matches!(
+            ranked_plane(&[plane], &mut short, &stop),
+            Err(BodyqError::Cancelled)
+        ));
+        assert_eq!(short.used(), 0);
+    }
 
     #[test]
     fn only_a_cancelled_probe_can_prevent_the_ordinary_ray() {
