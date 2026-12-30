@@ -1493,7 +1493,7 @@ fn the_halves_of_a_cut_beside_a_pole_are_saved_with_one_curve() {
 #[test]
 fn a_value_no_constructor_builds_is_not_written() {
     // No constructor builds a value whose `P` and `w P` keep neither relation. A scale by a factor
-    // that rounds can, so the refusal stays; only its cause's name is checked here.
+    // that rounds would, and sets a trim's points again. Only the cause's name is checked here.
     let cause = WriteCause::MixedRational { record: "nurbs" };
     assert_eq!(cause.name(), "mixed_rational");
 }
