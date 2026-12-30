@@ -717,6 +717,20 @@ mod bend_through_a_plate {
         }
     }
 
+    /// Row PF12807: the plate's side at y = 15 cuts the bend, so the plane at x = 22 cuts the ring once
+    /// at the plate and once more past the plate's edge. Traced, such
+    /// pairs of a side and the ring made this shell cost twice what it did before PF12617.
+    #[test]
+    fn a_plate_that_ends_inside_the_bend_is_shelled() {
+        let plate = block([12.0, -25.0, -25.0], [10.0, 40.0, 50.0]);
+        for turn in [0.0, -85.0] {
+            let s = shelled(&union(&plate, &bend(turn)), &[end()], 1.2).unwrap();
+            let what = format!("side in the bend, seam at {turn}");
+            sound(&what, &s);
+            close(vol(&s), 7_623.355_475_387, &what);
+        }
+    }
+
     const INWARD: f64 = 8_793.003_225_717;
     const OUTWARD: f64 = 10_089.365_940_976;
 }
