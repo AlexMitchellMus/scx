@@ -388,6 +388,7 @@ pub use touching_faces::TouchingError;
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
 pub use turn::SectionMiss;
 pub use two_distance::two_distance_conic;
+pub use unroll::unrolled_like;
 pub use vertex_chamfer::{
     VertexChamfer, VertexChamferRefusal, VertexCorner, VertexCornerEdge, VertexCut, corner_cuts,
     vertex_chamfers, vertex_corner,
