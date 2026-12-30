@@ -75,6 +75,7 @@ pub(crate) mod past_face;
 pub(crate) mod past_side;
 mod shares;
 pub(crate) mod slot;
+mod unpicked;
 
 /// How far the column reaches past the floor below and the end face above, and the support
 /// solids past the column, in radii of the round (the pin's `MARGIN`).
@@ -3776,13 +3777,18 @@ fn built(
         warnings.sort();
         warnings.dedup();
     }
+    let mut done = Done::new(
+        out,
+        changes,
+        Report::new(warnings, Vec::new(), Vec::new(), 0),
+    );
+    // the edges beside the blend, which the fill joined and the cut parted again
+    if !unpicked::give_back(&mut done, body, picked, &faces, m, cx)? {
+        return Ok(None);
+    }
     // the work of the whole route, the judgement before it included: the balance spent
-    let report = Report::new(warnings, Vec::new(), Vec::new(), m.used());
-    Ok(Some(Blended::new(
-        Done::new(out, changes, report),
-        faces,
-        Vec::new(),
-    )))
+    done.report.work = m.used();
+    Ok(Some(Blended::new(done, faces, Vec::new())))
 }
 
 #[cfg(test)]
