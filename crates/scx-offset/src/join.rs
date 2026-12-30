@@ -83,7 +83,7 @@ use crate::error::{
     KindWhy, NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
     TopologyCause, WallContact, something_left,
 };
-use crate::faces::offsets_by;
+use crate::faces::{asked_faces, offsets_by};
 use crate::margin::{extension_margins, outward_sign};
 use crate::meets::{
     Meet, MeetFits, continued_ruled, cut_past_folds, fits_past, folds_first, folds_past,
@@ -186,6 +186,12 @@ pub(crate) fn offset_unsaid(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
+    // Two distances for one face are none. Refused before any route is chosen, by the routes' own check: one
+    // that takes a piece out or goes by winding number would keep one of the two.
+    let mut seen = BTreeSet::new();
+    if body.resolution() == cx.doc.resolution() && !asks.iter().all(|a| seen.insert(a.0)) {
+        asked_faces(body, asks).map_err(OffsetError::Faces)?;
+    }
     let mark = cx.scratch.owed_mark();
     cx.rest_on_poles(body);
     // A whole torus (one face) moved out past its hole is the solid's offset, its section

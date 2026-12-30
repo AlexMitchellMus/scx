@@ -13,7 +13,7 @@ use scx_brep::Brep;
 use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal, move_faces};
 use scx_num::fmath::atan;
 use scx_num::vector3d::{UnitVec3, Vec3};
-use scx_offset::{Join, OffsetError, draft_faces, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetFacesError, draft_faces, offset_faces};
 use scx_surface::Plane;
 
 use crate::sc_b11::{
@@ -304,6 +304,49 @@ fn two_ridges_narrowed_at_once_stay_at_the_resolution() {
                 .sum();
             let got = vol(&made.body);
             assert!((got - 2000. - ridges).abs() < 1e-8, "{case}: {got}");
+        }
+    }
+}
+
+/// A flank picked twice is refused by its name, whichever distance comes first, also
+/// where one is nothing or both are the same, and never moved by one of the two.
+#[test]
+fn a_flank_of_a_ridge_picked_twice_is_refused() {
+    let bar = extrude_xy(
+        polygon(&[
+            [0., 0.],
+            [20., 0.],
+            [20., 10.],
+            [15., 10.],
+            [15., 11.],
+            [14., 11.],
+            [14., 10.],
+            [11., 10.],
+            [11., 11.],
+            [10., 11.],
+            [10., 10.],
+            [0., 10.],
+        ]),
+        0.,
+        10.,
+    );
+    let [flank, other] = [10., 11.].map(|x| face_at(&bar, [x, 10.5, 5.]));
+    let zone = bar.resolution().zone().mm();
+    // Half the resolution is left, and all of it.
+    for d in [0.5 * zone - 1., zone - 1.] {
+        for [a, b] in [[-0.2, d], [d, -0.2], [d, d], [0., d], [d, 0.], [0., 0.]] {
+            let twice = [(flank, mm(a)), (flank, mm(b))];
+            let between = [twice[0], (other, mm(-0.)), twice[1]];
+            for asks in [&twice[..], &between] {
+                let made = with_cx(|cx| offset_faces(&bar, asks, Join::Extend, cx));
+                assert!(
+                    matches!(
+                        made,
+                        Err(OffsetError::Faces(OffsetFacesError::Repeated { face })) if face == flank
+                    ),
+                    "{asks:?}: {made:?}"
+                );
+            }
         }
     }
 }
