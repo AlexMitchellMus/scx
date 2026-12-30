@@ -2368,7 +2368,7 @@ fn auto_route(
         // curvature-continuous rounds of both convexities along every edge there, lines between
         // planes: set back, in one pass (the pin's `blend_corner::setback::classify_setback`,
         // its `mixed` with the fill of order 2)
-        CornerKind::Meet { bend: None } if smooth_mixed(body, plan, asks, corner) => {
+        CornerKind::Meet { bend: None } if smooth_mixed(body, plan, asks, corner, opts) => {
             via(CornerEvent::Setback, SetbackWhy::Section)
         }
         // every edge rounded, of both convexities, no face's corner concave, more than four:
@@ -2387,12 +2387,20 @@ fn auto_route(
 }
 
 /// Whether `corner` is of both convexities and every edge there, three or more, carries a
-/// round of a Gⁿ section along a line between planes, each of a constant radius.
-pub(crate) fn smooth_mixed(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+/// round of a Gⁿ section (or a circular round alongside a Gⁿ round under
+/// [`Order2Fill::MinimumVariation`]) along a line between planes, each of a constant radius.
+pub(crate) fn smooth_mixed(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> bool {
+    let allow_circle = opts.order2_fill == Order2Fill::MinimumVariation;
     matches!(
         corner.kind(),
         CornerKind::Mixed | CornerKind::Meet { bend: None }
-    ) && smooth_rounds(plan, asks, corner, |e| plane_round(body, e))
+    ) && smooth_rounds(plan, asks, corner, allow_circle, |e| plane_round(body, e))
 }
 
 /// Whether a setback is asked at `corner` along one of its rounds where the rounds are of both
@@ -2423,38 +2431,63 @@ pub(crate) fn mixed_setback(
         && !blended
             .iter()
             .any(|&e| ask_of(plan, asks, e).is_none_or(|a| a.section == Section::Chord))
-        && !smooth_mixed(body, plan, asks, corner)
+        && !smooth_mixed(body, plan, asks, corner, opts)
         && !crate::mixed::convex_nxn::sets_back(body, plan, asks, corner, opts)
 }
 
-/// Whether every edge at `corner`, three or more, carries a round of a Gⁿ section along a
-/// line between planes, each of a constant radius, of one convexity or both: the corners the
+/// Whether every edge at `corner`, three or more, carries a round of a Gⁿ section (or a
+/// circular round alongside a Gⁿ round under [`Order2Fill::MinimumVariation`]) along a line
+/// between planes, each of a constant radius, of one convexity or both: the corners the
 /// order-2 fill between planes takes (PF911; the pin's `fill_hole_with` at order 2, no face
 /// curved).
-pub(crate) fn smooth_planar(body: &Brep, plan: &Plan, asks: &[BlendAsk], corner: &Corner) -> bool {
+pub(crate) fn smooth_planar(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+) -> bool {
     let tol = body.resolution().approx().mm();
-    smooth_rounds(plan, asks, corner, |e| straight_plane_round(body, e, tol))
+    let allow_circle = opts.order2_fill == Order2Fill::MinimumVariation;
+    smooth_rounds(plan, asks, corner, allow_circle, |e| {
+        straight_plane_round(body, e, tol)
+    })
 }
 
 /// Whether `corner` is a meeting of three or more rounds and nothing else, each of a Gⁿ
 /// section (of any order and fullness: the pin's one kind, `SM_FSG_BLEND_CURVE`, whatever its
-/// sections' own; `classify_setback`, PF1005) and a constant radius, each on an edge that
-/// `between_planes`.
+/// sections' own; `classify_setback`, PF1005) — or, when `allow_circle` is set, a mix of
+/// constant-radius `Section::Circle` and `Section::Smooth` with at least one `Smooth` — and a
+/// constant radius, each on an edge that `between_planes`.
 fn smooth_rounds(
     plan: &Plan,
     asks: &[BlendAsk],
     corner: &Corner,
+    allow_circle: bool,
     between_planes: impl Fn(EdgeId) -> bool,
 ) -> bool {
     let blended = corner.blended();
-    matches!(corner.kind(), CornerKind::Mixed | CornerKind::Meet { .. })
-        && corner.others().is_empty()
-        && blended.len() >= 3
-        && blended.iter().all(|&e| {
-            ask_of(plan, asks, e).is_some_and(|a| {
-                a.size.radius().is_some() && matches!(a.section, Section::Smooth { .. })
-            }) && between_planes(e)
-        })
+    if !matches!(corner.kind(), CornerKind::Mixed | CornerKind::Meet { .. })
+        || !corner.others().is_empty()
+        || blended.len() < 3
+    {
+        return false;
+    }
+    let mut any_smooth = false;
+    for &e in blended {
+        let Some(a) = ask_of(plan, asks, e) else {
+            return false;
+        };
+        if a.size.radius().is_none() || !between_planes(e) {
+            return false;
+        }
+        match a.section {
+            Section::Smooth { .. } => any_smooth = true,
+            Section::Circle if allow_circle => {}
+            _ => return false,
+        }
+    }
+    any_smooth
 }
 
 /// [`plane_round`], the edge straight as [`crate::flat::line_of`] proves it within `tol`: a

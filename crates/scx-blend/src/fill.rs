@@ -997,7 +997,7 @@ pub(crate) fn corner_fill(
     if let Some(fill) = crate::law_hole::law_fill(body, plan, asks, corner, budget, stop)? {
         return Ok(fill);
     }
-    if smooth_planar(body, plan, asks, corner) {
+    if smooth_planar(body, plan, asks, corner, opts) {
         return order2_fill(body, plan, asks, corner, opts, &mut Work { budget, stop });
     }
     let smooth = corner.blended().iter().any(|&e| {
@@ -1687,11 +1687,29 @@ fn order2_fill(
     let mut sides = Vec::with_capacity(hole.sections.len());
     for section in &mut hole.sections {
         let [face, _] = section.faces;
-        let smooth = ask_of(plan, asks, section.edge).map(|a| a.section);
-        let smooth = smooth.ok_or(defect("a round without an ask"))?;
-        let curve = round_section(body, section, smooth, &mut memo)?.0;
+        let kind = ask_of(plan, asks, section.edge)
+            .map(|a| a.section)
+            .ok_or(defect("a round without an ask"))?;
+        let section_hom = match kind {
+            Section::Smooth { .. } => {
+                let curve = round_section(body, section, kind, &mut memo)?.0;
+                one_span(&curve)?
+            }
+            // A single-span exact rational quadratic arc works for any sweep < 180°,
+            // including acute dihedral corners (> 120°) where Section::Circle emits 2 spans.
+            Section::Circle => {
+                let SectionForm::Arc { centre, .. } = section.form else {
+                    return Err(FillError::Hole(HoleError::NotCircle { edge: section.edge }));
+                };
+                arc_bezier(centre, section.ends)
+                    .ok_or(defect("a circular round section of 180 degrees or more"))?
+            }
+            _ => {
+                return Err(FillError::UnlikeSections { edge: section.edge });
+            }
+        };
         sides.push(FillSide {
-            section: one_span(&curve)?,
+            section: section_hom,
             toward: -section.along,
             face: FacePlane {
                 point: section.ends[0],
