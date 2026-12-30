@@ -237,6 +237,7 @@ pub struct MadeFace {
     pub(crate) chain: usize,
     pub(crate) ask: usize,
     pub(crate) blend: MadeBlend,
+    pub(crate) wedge: Option<[scx_brep::Fin; 2]>,
 }
 
 /// What a made face's ball rolls on (row `PF2305`, ruled 12-08): its definition as the ball
@@ -390,6 +391,13 @@ impl MadeFace {
     #[must_use]
     pub const fn ask(&self) -> usize {
         self.ask
+    }
+
+    /// The wedge it blends of an edge that more than two faces share, by the two uses that bound it
+    /// ([`BlendOptions::wedges`]), as [`crate::Wedge::uses`] gives them; `None` of any other edge.
+    #[must_use]
+    pub const fn wedge(&self) -> Option<[scx_brep::Fin; 2]> {
+        self.wedge
     }
 
     /// Its definition: the two supports' blend, or the edge roll's support and rim edge
@@ -1663,6 +1671,14 @@ pub enum InsertError {
         /// Why.
         why: crate::EndPickWhy,
     },
+    /// An asked edge that more than two faces share, and the wedge of it to blend is not named, or the
+    /// one named ([`BlendOptions::wedges`]) can't be taken.
+    Wedge {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        why: crate::WedgeWhy,
+    },
     /// The style asked for the end of `edge` at `vertex` ([`BlendOptions::end_at`], row
     /// `PF7967`) can't be asked there: refused before anything is built.
     EndStyle {
@@ -2277,6 +2293,7 @@ impl InsertError {
             | Self::NearStraight { .. }
             | Self::TooLarge { .. }
             | Self::TooSmall { .. }
+            | Self::Wedge { .. }
             | Self::IntoMaterial { .. }
             | Self::LeavesFace { .. }
             | Self::NoRoom { .. }
@@ -2493,6 +2510,7 @@ impl InsertError {
             Self::TurnRefused { .. } => "blend_turn_refused",
             Self::CornerPick { why, .. } => why.code(),
             Self::EndPick { why, .. } => why.code(),
+            Self::Wedge { why, .. } => why.code(),
             Self::EndStyle { why, .. } => why.code(),
             Self::RunOn { why, .. } => why.code(),
             Self::MixedSetback { .. } => "blend_mixed_setback",
@@ -2630,6 +2648,7 @@ impl InsertError {
             Self::TurnRefused { .. } => Some("PT8b"),
             Self::CornerPick { .. } => Some("PF5508"),
             Self::EndPick { .. } => Some("PF9455"),
+            Self::Wedge { .. } => Some("PF12569"),
             Self::EndStyle { .. } | Self::RunOn { .. } => Some("PF7967"),
             Self::Geom {
                 cause: GeomError::NeedsFitter { .. },
@@ -2757,6 +2776,9 @@ impl fmt::Display for InsertError {
             }
             Self::TurnRefused { why, .. } => write!(f, "at the vertex: {why}"),
             Self::EndPick { why, .. } => write!(f, "the end asked of the edge's round: {why}"),
+            Self::Wedge { why, .. } => {
+                write!(f, "the edge is shared by more than two faces: {why}")
+            }
             Self::EndStyle { why, .. } => write!(f, "the style asked for the edge's end: {why}"),
             Self::RunOn { why, .. } => {
                 write!(f, "the blend can't run on past the edge's end: {why}")
@@ -3476,6 +3498,16 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    crate::picked_wedge::blended(body, asks, opts, blend_plain, cx)
+}
+
+/// [`blend_with`] of asks whose every edge is one wedge.
+fn blend_plain(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     let (read, spent) = by_circle(asks, cx)?;
     let Some(read) = read else {
         return after_spending(spent, cx, |cx| with_balls(body, asks, opts, cx));
@@ -3647,6 +3679,16 @@ fn blend_said(
 ///
 /// As [`blend_with`].
 pub fn blend_step(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    crate::picked_wedge::blended(body, asks, opts, step_blended, cx)
+}
+
+/// [`blend_step`] of asks whose every edge is one wedge.
+fn step_blended(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -8418,7 +8460,7 @@ pub(crate) fn blend_seams_narrowing(
 
 /// `refused`, a refusal of a blend on a body whose asked edges were cut, with each asked edge it names
 /// the one that was picked, by `back`, its pieces' edges: the caller does not have the cut body.
-fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>) -> InsertError {
+pub(crate) fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>) -> InsertError {
     fn within(e: &mut InsertError, to: &dyn Fn(EdgeId) -> EdgeId) {
         match e {
             InsertError::NoRoom { edge, .. }
@@ -8561,6 +8603,26 @@ fn blend_uncut(
     {
         return Ok(made);
     }
+    // chamfers of two wedges the body touches itself between, from one vertex: one after another
+    // ([`crate::picked_wedge::passes`])
+    // perf: PF12569: the ends of the asked edges of a chamfer of two edges or more, paid for; the routes
+    // from here on have what it left
+    let before = cx.scratch.charged();
+    let turns = if opts.setbacks.is_empty() {
+        crate::picked_wedge::passes(body, asks, cx)?
+    } else {
+        None
+    };
+    let read = cx.scratch.charged().saturating_sub(before);
+    let mut rest = Budget::new(cx.settings.budget.saturating_sub(read));
+    if let Some(turns) = turns {
+        let made = cx.metered(&mut rest, |cx| {
+            in_turns(body, asks, &turns, read, Later::Carried, opts, earlier, cx)
+        });
+        if let Some(made) = made.map_err(|e| of_the_whole(e, read))? {
+            return Ok(made);
+        }
+    }
     // an equal chamfer of an edge ending on a flat face narrower than it that turns
     // tangentially into a curved wall: carried on past that face until it leaves the part,
     // where the blend would cap it in the face's plane and leave a sliver of the wall (the
@@ -8570,9 +8632,12 @@ fn blend_uncut(
     // Booleans per edge instead of the blend
     // a run-out planned and not built leaves the blend to answer, owing PinRetry (RD110); a
     // step's defect is this call's answer
-    if let Some(made) =
-        crate::carry_on::carry_on(body, asks, opts, crate::carry_on::Route::NarrowEnd, cx)?
-    {
+    let read = cx.scratch.charged().saturating_sub(before);
+    let made = cx.metered(&mut rest, |cx| {
+        crate::carry_on::carry_on(body, asks, opts, crate::carry_on::Route::NarrowEnd, cx)
+    });
+    if let Some(mut made) = made.map_err(|e| of_the_whole(e, read))? {
+        made.done.report.work += read;
         return Ok(made);
     }
     // two edges opposite each other at a corner, with no wall in common, that the corner's closed
@@ -27676,6 +27741,7 @@ impl Insert<'_> {
                 });
                 // one record per edge the face is over: a pick of any of them finds it
                 made.extend(f.edges().iter().map(|edge| MadeFace {
+                    wedge: None,
                     face,
                     edge,
                     chain,
@@ -27719,6 +27785,7 @@ impl Insert<'_> {
                 cause: GeomError::NoChain { chain },
             })?;
             made.push(MadeFace {
+                wedge: None,
                 face,
                 edge,
                 chain,
@@ -27742,6 +27809,7 @@ impl Insert<'_> {
                 cause: GeomError::NoChain { chain },
             })?;
             made.push(MadeFace {
+                wedge: None,
                 face,
                 edge: l.lens.edge,
                 chain,
@@ -45847,6 +45915,7 @@ impl scx_brep::Located for InsertError {
             | Self::BallEnds { edge, .. }
             | Self::CrossingPasses { edge, .. }
             | Self::EndPick { edge, .. }
+            | Self::Wedge { edge, .. }
             | Self::TooSmall { edge, .. }
             | Self::InTheWay { edge } => edge.loci(),
             Self::RimRemoval { face, cause }
@@ -45910,6 +45979,7 @@ impl InsertError {
             | Self::BallEnds { edge, .. }
             | Self::CrossingPasses { edge, .. }
             | Self::EndPick { edge, .. }
+            | Self::Wedge { edge, .. }
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::OverOpening { wall, .. } => wall.loci(),
             Self::RunsIntoUnpicked {

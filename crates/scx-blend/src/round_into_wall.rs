@@ -5367,6 +5367,7 @@ fn all_into_walls(
         for f in joins.faces.kept(m.face) {
             if out.face(f).is_some() {
                 faces.push(MadeFace {
+                    wedge: None,
                     face: f,
                     edge: original,
                     chain: m.chain,

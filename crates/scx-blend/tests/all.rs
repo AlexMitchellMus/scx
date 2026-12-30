@@ -447,6 +447,7 @@ mod pf21_e2_long_rim;
 mod pf21_e3_overhang;
 mod pf35_rim_and_loop;
 mod pf37_crossed_chamfers;
+mod picked_wedge;
 mod pin_c16_blends;
 mod pin_c28_arc_ends;
 mod pin_c28_ends;

@@ -180278,3 +180278,19 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 - Walls turned from any other curve keep PF9013's rule.
 - sampled: none. retries: none. slow-downs: a turned wall beside a neighbour that moves too is read once more, and grown once more where it is an arc.
 - Tests: `barrel_end_moved.rs`, volumes worked by hand.
+
+## PF12569 as built (2026-12-30): one wedge of an edge four faces share (issue #3251)
+
+- **Was:** a round or chamfer of the edge along which two blocks touch, or two pockets, was refused: four faces meet there and nothing said which two were meant.
+- **Now:** `BlendOptions::wedges` names the wedge by the two uses of the edge that bound it, for one ask (`WedgePick`). Several wedges of one edge may be named, alike or with an ask of its own size each. An edge asked with no wedge named is refused (`InsertError::Wedge`), and the refusal lists the edge's wedges, material first. An edge of two uses is one wedge: naming its two uses is asking the edge.
+- **Why uses and not faces:** a side that a pocket's corner lies on is on both sides of the line, so two different wedges can have the same two faces.
+- **How:** the edge is split into one for each wedge on the picked one's side (`split_touching_edge_keeping`), the body is blended as any other, and what is left of the touch is joined again. Everything is told in the ids of the body given. A face that holds two wedges together at an end of the edge (the plate two posts stand on) has its loop cut there.
+- **The pin** always takes one wedge there, whichever faces are nearest the pick, and one also when both are picked. Two blocks and 2 mm: -8.584073 for a round and -20 for a chamfer, as here for one wedge.
+- **Two chamfers whose edges leave one vertex the same way** (two pockets, at their floors) are cut one after the other (`picked_wedge::passes`): each ends on the other's floor. Two rounds there were built together already.
+- **What is left on one side only:** where the corner of a pocket on a side is filled, the side has the line's edge on both sides. It bounds nothing, and is taken out with its lone end; the side's top edge is one again.
+- **One point:** a block whose edge goes on past the touch, blended over the touch alone, would meet the other block's corner in a point. Refused (`EndsAtAPoint`), with the edges to add to the ask: with them it is one blend. A point the body touched itself in before is no refusal.
+- **Refused by name:** two uses that bound no wedge; wedges of material and of space of one edge at once; a wedge that can't be parted from the others (the empty wedge between two separate blocks: filling it would make one piece of two); a size past the faces beside the wedge (`PastItsFaces`), with a size that builds: read off the straight edges beside it at both ends, and blended before it is named. One block alone is built at that size by the trim that cuts such blends, which takes no body with two vertices in one place.
+- `wedge_faces_along` answers for a wedge what `edge_faces_along` answers for an edge of two faces: which face a direction points out of.
+- **What it costs.** An edge's wedges are listed once, however often it is named, and a shared edge an ask lists twice is asked once. The look for chamfers to cut one after the other is paid for on every chamfer of two edges or more, also where it finds none. The look for a point touch pays for both bodies' tables and uses first. `split_touching_edge_keeping` declines a use that is not on the edge.
+- **For callers:** `BlendOptions::wedges` and `MadeFace::wedge` are new public fields, so a literal that lists every field needs them (`Vec::new()`, `None`). An edge of more than two faces is now refused as `InsertError::Wedge`, with its wedges, and no more as a plan error.
+- Tests: scx-blend `picked_wedge.rs`, volumes by closed forms.

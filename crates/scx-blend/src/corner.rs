@@ -727,6 +727,11 @@ pub struct BlendOptions {
     /// callers.
     #[doc(hidden)]
     pub net_goal: NetGoal,
+    /// Which wedge an ask means of an edge that more than two faces share (scx#3251): one entry for
+    /// each wedge of it an ask blends. Without one such an edge is refused
+    /// ([`crate::InsertError::Wedge`]), and the refusal lists its wedges. What the other options say of
+    /// the edge holds for every wedge of it asked.
+    pub wedges: Vec<crate::WedgePick>,
 }
 
 /// How near the net of a blend's face is fitted to the blend ([`BlendOptions`], issue 1087). The
@@ -7872,7 +7877,12 @@ pub(crate) fn foot_away(
 }
 
 /// The edge of `face` other than `e` that ends at `v`.
-fn beside(body: &Brep, face: FaceId, e: EdgeId, v: VertexId) -> Result<EdgeId, SetbackError> {
+pub(crate) fn beside(
+    body: &Brep,
+    face: FaceId,
+    e: EdgeId,
+    v: VertexId,
+) -> Result<EdgeId, SetbackError> {
     let bad = SetbackError::FaceCorner { face };
     let f = body.face(face).ok_or(bad)?;
     let mut found = None;

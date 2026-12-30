@@ -1303,6 +1303,7 @@ fn ring_alone(
         let edge = *stands_for.first().ok_or(InsertError::Full)?;
         for (face, blend) in band.into_iter().filter_map(|f| Some((f, blend.clone()?))) {
             made.push(MadeFace {
+                wedge: None,
                 face,
                 edge,
                 chain,

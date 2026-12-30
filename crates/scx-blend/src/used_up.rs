@@ -1035,6 +1035,7 @@ pub(crate) fn build(
     let mut made: Vec<MadeFace> = faces
         .into_iter()
         .map(|face| MadeFace {
+            wedge: None,
             face,
             edge,
             chain: 0,

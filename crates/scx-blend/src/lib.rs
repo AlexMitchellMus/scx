@@ -215,6 +215,7 @@ mod past_seam_end;
 mod past_voids;
 mod past_wall;
 mod patched_corners;
+mod picked_wedge;
 mod pieces;
 mod pinched_end;
 mod pinched_wall;
@@ -356,6 +357,7 @@ pub use patched_corners::{
     BlendPatched, CornerPatch, CornerPatchSpec, JumpBasis, PatchedError, ReportedJump, ShortCorner,
     blend_patched, blend_patched_sizes,
 };
+pub use picked_wedge::{Wedge, WedgePick, WedgeWhy};
 pub use pieces::EdgePieces;
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, Reads, plan,
@@ -363,7 +365,10 @@ pub use plan::{
 };
 pub use planar_fill::PlanarFillRefusal;
 pub use pole_fault::{DraftFault, PoleFault, PoleLink};
-pub use query::{SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains};
+pub use query::{
+    SIDES_CHAIN_TURN, SIDES_LEAN_APART, edge_faces_along, sides_kept_along_chains,
+    wedge_faces_along,
+};
 pub use region_writer::RegionError;
 pub use rim_cone::{EndChamfered, RimConeError, ThreadEnd, chamfer_end_by_cone};
 pub use room::{Breaker, BreaksThrough};

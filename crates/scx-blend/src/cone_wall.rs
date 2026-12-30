@@ -331,6 +331,7 @@ fn take(
                 .iter()
                 .filter(|(f, os)| rounds.contains(f) && os.contains(Origin::Edge(t.edge)))
                 .map(|(f, _)| MadeFace {
+                    wedge: None,
                     face: *f,
                     edge: t.edge,
                     chain,
