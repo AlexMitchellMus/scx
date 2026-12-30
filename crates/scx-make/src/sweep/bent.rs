@@ -58,6 +58,7 @@ use scx_planar::{LoopId, Region, RegionBooleanError, RegionOp, Segment, Which};
 use super::cornered::{Part, unite};
 use super::ends::turned;
 use super::mitred;
+use super::ring::{self, Flat, Ring};
 use super::walls::crossing::Asks;
 use super::walls::{SweepFaces, reach};
 use super::within::{Within, part};
@@ -434,6 +435,20 @@ fn across(segments: &[Segment], plane: &Frame, path: &Path, zone: f64) -> Option
         }
         Piece::Helix { .. } => false,
     });
+    if !planar {
+        return None;
+    }
+    across_in(segments, plane, t, normal, zone)
+}
+
+/// [`across`] for a path in the plane of `normal`, leaving its start along `t`.
+fn across_in(
+    segments: &[Segment],
+    plane: &Frame,
+    t: Vec3,
+    normal: Vec3,
+    zone: f64,
+) -> Option<Across> {
     let w = normal.cross(t).normalized().map(UnitVec3::as_vec)?;
     let size = segments
         .iter()
@@ -441,7 +456,7 @@ fn across(segments: &[Segment], plane: &Frame, path: &Path, zone: f64) -> Option
         .map(|p| p.distance(Point2::ORIGIN))
         .fold(0.0, f64::max);
     // the mirror's line lies in the section's plane
-    if !planar || w.dot(plane.z().as_vec()).abs() * size > zone {
+    if w.dot(plane.z().as_vec()).abs() * size > zone {
         return None;
     }
     Some(Across {
@@ -542,7 +557,8 @@ pub(super) fn reaches_in(
 /// outer loop mirrored about the path: the reflection of the section across the plane
 /// through the path's start spanned by its tangent and the normal of the path's plane maps
 /// the loop onto itself (each line or arc segment onto one of the loop's, within `zone`, an
-/// arc by its centre, ends and middle),
+/// arc by its centre, ends and middle; round a closed path of lines that only just lies in a plane,
+/// within what the section is carried off it more),
 /// so it reaches as far into each bend as out of it. Only such sections are swept across a
 /// line whose mitres meet (PF3073), and round a closed path past a bend's axis (PF3072) only
 /// they and those [`reaches_in`] takes: an asymmetric or holed one there came out off the
@@ -554,7 +570,20 @@ pub(super) fn mirror_symmetric(profile: &Region, plane: &Frame, path: &Path, zon
         return false;
     }
     let segments = profile.outer().segments();
-    let Some(Across { w: d, .. }) = across(segments, plane, path, zone) else {
+    // round a closed path of lines the plane is the whole ring's, not its first corner's, and a
+    // section mirrored about the one line is off it on another by what it is carried off the plane
+    let lever = super::walls::farthest(segments);
+    let (set, zone) = match ring::plane_of(path, profile.resolution(), lever, zone) {
+        Ring::Flat(Flat { normal, off }) => {
+            let start = path.joints().next().and_then(|(p, ..)| p.tangents());
+            let n = normal.as_vec();
+            let set = start.and_then(|(t, _)| across_in(segments, plane, t.as_vec(), n, zone));
+            (set, zone + 2.0 * off)
+        }
+        Ring::Folded => (None, zone),
+        Ring::No => (across(segments, plane, path, zone), zone),
+    };
+    let Some(Across { w: d, .. }) = set else {
         return false;
     };
     let flip = |p: Point2| {

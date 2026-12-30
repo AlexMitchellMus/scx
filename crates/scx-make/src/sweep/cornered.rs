@@ -159,6 +159,7 @@ use super::ends::kept;
 use super::flat_loss::{self, Told};
 use super::gap;
 use super::locus;
+use super::ring::{self, Ring};
 use super::started;
 use super::touch::Route;
 use super::walls::crossing::{Asked, Asks, Met, Swept};
@@ -815,7 +816,8 @@ pub(super) fn takes_region(
 /// every line, only where every corner is cut, each next to a line whose mitres meet (each
 /// line its own run, as SolidCraft's `cornered`: PF3982, the 40 mm square under a bar
 /// reaching 25 mm in from one side; PF4041, a line between two such lines whose own mitres
-/// keep apart), on a closed path of lines turning one way at every corner ([`Taken::Sure`]).
+/// keep apart), on a closed path of lines in one plane turning one way at every corner
+/// ([`Taken::Sure`]).
 /// Any other section, holed too: each line whose mitres meet and which the corners already
 /// cut leave inside a run, as the pin's `cornered` cuts every corner (PF4361), taken only where
 /// every run is then cut by the mitre at each of its cut corners ([`Taken::IfMitred`]; before,
@@ -878,7 +880,14 @@ fn meets_cut(
     };
     let turns: Vec<Vec3> = (0..joints.len()).filter_map(turn).collect();
     let lines = joints.iter().all(|(p, _)| matches!(p, Piece::Line { .. }));
-    let convex = one_side(&turns, pay)?.is_some();
+    // turns to one side alone do not lay the lines in one plane: out of it the runs' cuts leave a
+    // line more than its mitres do where those meet inside the section
+    let lever = walls::farthest(profile.outer().segments());
+    let convex = one_side(&turns, pay)?.is_some()
+        && matches!(
+            ring::plane_of(path, res, lever, res.zone().mm()),
+            Ring::Flat(_)
+        );
     // every corner cut: a line whose mitres meet on one side of it or the other (a line
     // split without a corner is one line, its halves alike in `meet`); a line between two
     // cut corners whose own mitres do not meet is its own run (PF4041)
