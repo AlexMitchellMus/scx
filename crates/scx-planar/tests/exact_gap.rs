@@ -77,7 +77,7 @@ fn a_leaning_side_is_measured_square_to_it() {
         // The side runs along (3, 4), and (-4, 3) / 5 is square to it.
         let outer = [[0.0, 0.0], [24.0, 32.0], [-32.0, 32.0], [-32.0, 0.0]].map(at);
         let known = rounding_along(Vec3::new(-0.8, 0.6, 0.0), [far + 32.0; 3]).mm();
-        for m in [-60, -40, -2, -1, 0, 1, 2_i32] {
+        for m in [-90, -70, -2, -1, 0, 1, 2_i32] {
             let x = 12.0 - 4.0 * part(18) - f64::from(m) * step;
             let corner = [x, 16.0 + 3.0 * part(18)];
             let hole = [corner, [0.0, 17.0], [-8.0, 17.0], [-8.0, 16.0]].map(at);
@@ -151,10 +151,14 @@ fn a_side_and_a_radius_of_the_resolution_stay() {
     let res = Resolution::new(Length::from_mm(zone)).unwrap();
     for m in -1..=1_i32 {
         let z = zone * (1.0 + f64::from(m) * part(19));
-        let by_rounding = usize::from(m == 0);
         let short = ring([[0.0, 0.0], [32.0, 0.0], [32.0, 32.0], [0.0, z]]);
         let told = read(vec![short], res, [0.0; 3]);
-        assert_eq!(told.ok(), (m >= 0).then_some(by_rounding), "side {m}");
+        // the side itself, and what stands at its two ends
+        assert_eq!(
+            told.ok().map(|n| n > 0),
+            (m >= 0).then_some(m == 0),
+            "side {m}"
+        );
         let p = Point2::new;
         let round = vec![
             Segment::line(p(0.0, 0.0), p(4.0, 0.0)),

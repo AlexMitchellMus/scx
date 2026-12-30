@@ -468,7 +468,7 @@ fn no_offset_reports_more_work_than_its_limit() {
     // Each looks for a net in the floor's outline and those of the four walls beside it (issue #1252): 85 units, or 61
     // in a pocket, and a move twice, for one past others and for one whose walls close.
     // Each but the plain slot's offset makes the space it sweeps as a body, and looks in it for an edge the
-    // Boolean reads as one place (PF10945): its box and its edges, 236 units.
+    // Boolean reads as one place (PF10945): 236 units more as measured, 212 for the offset over a bore.
     let pinned = [
         ("slot past a bore", "offset", 1605, 0),
         ("slot past a bore", "move", 1996, 0),
