@@ -1431,10 +1431,27 @@ impl Insert<'_> {
     }
 
     /// Whether `e` is the line of a pole of `face`, which no other face uses.
-    fn is_line_of(&self, e: EdgeId, face: FaceId) -> bool {
-        self.draft.edge(e).is_some_and(|e| {
-            matches!(e.shape(), Some(EdgeShape::Collapsed)) && e.fins().all(|f| f.face == face)
-        })
+    fn is_line_of(
+        &self,
+        e: EdgeId,
+        face: FaceId,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let Some(e) = self.draft.edge(e) else {
+            return Ok(false);
+        };
+        if !matches!(e.shape(), Some(EdgeShape::Collapsed)) {
+            return Ok(false);
+        }
+        for (n, f) in e.fins().enumerate() {
+            if n % ring::BLOCK == 0 {
+                ring::pay(ring::BLOCK, budget, self.stop)?;
+            }
+            if f.face != face {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The edges of the links `got`, and whether their ends are all plain joins.
@@ -1479,7 +1496,7 @@ impl Insert<'_> {
         let (mut lines, mut others) = (Vec::new(), 0_usize);
         for e in stars.at(far) {
             spend(budget, self.stop)?;
-            if self.is_line_of(e, face) {
+            if self.is_line_of(e, face, budget)? {
                 lines.push(e);
                 continue;
             }

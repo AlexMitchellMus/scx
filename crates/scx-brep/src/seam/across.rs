@@ -529,19 +529,33 @@ pub(super) fn plan(
     }
     let mut lines: Vec<EdgeId> = Vec::new();
     if !poles.is_empty() {
-        let uses = || f.record().loops.iter().flat_map(|l| &l.uses);
-        reading.walk(uses().count(), budget, stop)?;
-        lines.extend(uses().map(|u| u.edge).filter(|&e| {
-            is_line(draft, e)
-                && (draft.edge(e)).is_some_and(|e| e.ends().iter().all(|v| poles.contains(v)))
-        }));
+        for l in &f.record().loops {
+            reading.walk(1, budget, stop)?;
+            for some in l.uses.chunks(BLOCK) {
+                reading.walk(some.len(), budget, stop)?;
+                lines.extend(some.iter().map(|u| u.edge).filter(|&e| {
+                    is_line(draft, e)
+                        && (draft.edge(e))
+                            .is_some_and(|e| e.ends().iter().all(|v| poles.contains(v)))
+                }));
+            }
+        }
         // one another face stands on too is not this hole's to take
-        if let Some((s, &edge)) = seams.first().zip(
-            lines
-                .iter()
-                .find(|&&e| (draft.edge(e)).is_none_or(|e| e.fins().any(|on| on.face != face))),
-        ) {
-            return Err(reading.undecided(s, edge));
+        for &edge in &lines {
+            let mut own = draft.edge(edge).is_some();
+            let fins = draft.edge(edge).into_iter().flat_map(crate::Edge::fins);
+            for (n, on) in fins.enumerate() {
+                if n % BLOCK == 0 {
+                    reading.walk(BLOCK, budget, stop)?;
+                }
+                own = on.face == face;
+                if !own {
+                    break;
+                }
+            }
+            if !own && let Some(s) = seams.first() {
+                return Err(reading.undecided(s, edge));
+            }
         }
     }
     let across = Across {

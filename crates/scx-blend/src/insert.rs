@@ -23931,7 +23931,7 @@ fn once_routed(
     // end with: its other seams are cut across the band here, not in the body ([`seams_across`]);
     // and so is a face with a pole in the band, that no seam from the edge runs to (row PF12538)
     let mut across: BTreeSet<FaceId> = parted_seams.into_iter().collect();
-    across.extend(pole_passed::faces(body, &draft, budget, cx.stop)?);
+    across.extend(pole_passed::faces(&draft, budget, cx.stop)?);
     for f in across {
         let done = scx_brep::seam::cut_across_holes_paid(&mut draft, f, cx.doc, budget, cx.stop);
         cut_noted(done, f, budget, cx)?;

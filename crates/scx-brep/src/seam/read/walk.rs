@@ -320,8 +320,10 @@ impl Walk<'_> {
         if flat && (depth == 0 || long) {
             return Some((arc(a, b, Kind::Flat, band), None));
         }
-        // perf: past those cuts only where the curve still goes round by more than [`SWEEP`] of a turn, so
-        // no more such stretches than its turns hold, each some 20 times at most.
+        // perf: past those cuts only where its box still goes round by more than [`SWEEP`] of a turn. That
+        // refines, it bounds nothing: how often it comes to that hangs on how much the curve goes to and
+        // fro and how wide its boxes are, not on its turns alone. Each stretch is paid for, and none is
+        // cut more than [`CUTS`] times.
         let period = self.piece.domain(k).period();
         let sweeps = period.is_some_and(|p| c.hi - c.lo > SWEEP * p);
         if rough && long && (depth < ROUGH_CUTS || sweeps) {

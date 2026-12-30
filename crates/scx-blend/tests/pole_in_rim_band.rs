@@ -9,7 +9,9 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, Size, TraceError, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -94,11 +96,17 @@ fn axis(tilt: f64) -> Vec3 {
 }
 
 fn bored(pose: Pose, cx: &mut Cx<'_>) -> Brep {
+    bored_off(pose, 0.0, cx)
+}
+
+/// The ball with the bore's axis `off` its centre, square to the axis in the plane of the tilt.
+fn bored_off(pose: Pose, off: f64, cx: &mut Cx<'_>) -> Brep {
     let (s, c) = fmath::sin_cos(pose.seam.to_radians());
     let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
     let ball = sphere(&at, mm(BALL), cx).unwrap().body;
     let v = axis(pose.tilt);
-    let from = Frame::new(Point3::ORIGIN + v * -20.0, v, Vec3::Y).unwrap();
+    let from = Point3::ORIGIN + v * -20.0 + Vec3::Y.cross(v) * off;
+    let from = Frame::new(from, v, Vec3::Y).unwrap();
     let bore = cylinder(&from, mm(BORE), mm(40.0), cx).unwrap().body;
     boolean(&ball, &bore, BooleanOp::Subtract, cx).unwrap().body
 }
@@ -143,22 +151,25 @@ fn blended(proofs: Proofs, pose: Pose, rims: Rims, cut: Cut) -> f64 {
         let b = bored(pose, cx);
         let ask = rims_of(&b, pose.tilt, rims, cut);
         let out = blend_with(&b, &[ask], &BlendOptions::default(), cx)
-            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
-            .done
-            .body;
-        let report = scx_check::check(&out, cx, Scope::Full).unwrap();
-        assert!(report.list.is_empty(), "{what}: {:?}", report.list);
-        assert!(
-            report.undecided.is_empty(),
-            "{what}: {:?}",
-            report.undecided
-        );
-        let acc = RelAccuracy::new(1e-10).unwrap();
-        let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
-        volume(&out, acc, &mut scratch, &mut budget, &Stop::new())
-            .unwrap()
-            .value
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        clean(&out.done.body, &what, cx)
     })
+}
+
+/// The volume of `b`, checked Full clean.
+fn clean(b: &Brep, what: &str, cx: &mut Cx<'_>) -> f64 {
+    let report = scx_check::check(b, cx, Scope::Full).unwrap();
+    assert!(report.list.is_empty(), "{what}: {:?}", report.list);
+    assert!(
+        report.undecided.is_empty(),
+        "{what}: {:?}",
+        report.undecided
+    );
+    let acc = RelAccuracy::new(1e-10).unwrap();
+    let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
+    volume(b, acc, &mut scratch, &mut budget, &Stop::new())
+        .unwrap()
+        .value
 }
 
 /// What a blend leaves of the ball less the bore, `4/3 pi (12^2 - 7^2)^(3/2)`, where it takes the ring
@@ -292,6 +303,99 @@ fn a_rim_is_rounded_with_the_pole_beside_either_edge_of_the_band() {
 fn a_rim_through_the_pole_is_rounded() {
     let poses = [0.0, 37.0, 180.0].map(|seam| Pose { tilt: RIM, seam });
     same_at(&poses, &[Rims::Both, Rims::One(true)], Cut::Round);
+}
+
+/// How far the bore's axis is off the ball's centre in the tests of it.
+const OFF: f64 = 2.0;
+
+/// The largest ball that rolls round the rim of the bore [`OFF`] centre without folding over itself, by
+/// the plane geometry of its centre's curve, which lies on the cylinder of `B = 7 + s` and the sphere of
+/// `12 - s`: over the point of the rim farthest from the ball's centre it is `h` high, `h^2 = (12 - s)^2 -
+/// (2 + B)^2`, and turns at the radius `B h / sqrt(h^2 + 2^2)`, which must be more than `s`.
+fn largest_rolling() -> f64 {
+    let (mut lo, mut hi) = (1.0, 1.5);
+    for _ in 0..60 {
+        let s = 0.5 * (lo + hi);
+        let b = BORE + s;
+        let h2 = (BALL - s) * (BALL - s) - (OFF + b) * (OFF + b);
+        if (b * b - s * s) * h2 > s * s * OFF * OFF {
+            lo = s;
+        } else {
+            hi = s;
+        }
+    }
+    lo
+}
+
+/// The volume of the ball with its bore `off` centre and the one rim rounded by `size`, checked Full clean.
+fn rounded_off(proofs: Proofs, off: f64, tilt: f64, size: f64) -> Result<f64, Box<InsertError>> {
+    run(proofs, |cx| {
+        let b = bored_off(Pose { tilt, seam: 0.0 }, off, cx);
+        let mut ask = rims_of(&b, tilt, Rims::One(true), Cut::Round);
+        ask.size = Size::Radius(mm(size));
+        let what = format!("{proofs:?}, off {off}, {tilt} degrees, {size}");
+        blend_with(&b, &[ask], &BlendOptions::default(), cx)
+            .map(|out| clean(&out.done.body, &what, cx))
+            .map_err(Box::new)
+    })
+}
+
+/// A bore off the ball's centre, its rim rounded near the largest ball that rolls round it: past that the
+/// ball folds over itself over a tenth of a millimetre of the rim, and is refused by that name and with
+/// a size that fits, wherever the ball's pole is: in the bore at 0 degrees, in the band beside the fold at 78,
+/// where no section is found from the rim's own points. At 1.5
+/// itself the centre's curve has a corner.
+#[test]
+fn a_ball_that_folds_beside_the_pole_is_refused_by_name() {
+    let most = largest_rolling();
+    assert!((most - 1.496_949_35).abs() < 1e-7, "{most}");
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (off, tilt) in [
+            (OFF, 0.0),
+            (OFF, 78.0),
+            (OFF, 85.0),
+            (-OFF, 78.0),
+            (-OFF, 85.0),
+        ] {
+            for size in [most + 1e-4, 1.499, 1.4999] {
+                let got = rounded_off(proofs, off, tilt, size);
+                let named = got.as_ref().err().map(|e| &**e);
+                let Some(InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::BallFolds { radius, fits, .. },
+                    ..
+                })) = named
+                else {
+                    panic!("{proofs:?}, off {off}, {tilt} degrees, {size}: {got:?}");
+                };
+                assert!((radius - size).abs() < 1e-12);
+                let what = format!("{proofs:?} {off} {tilt} {size}");
+                let fits = fits.unwrap_or_else(|| panic!("{what}: no size"));
+                // one that fits, and hardly less than the largest that does
+                assert!(fits > most - 2e-3 && fits < most + 1e-7, "{what}: {fits}");
+            }
+            // the centre's curve has a corner, or as good as one: no march may get there
+            for size in [1.499_999, 1.5] {
+                let got = rounded_off(proofs, off, tilt, size);
+                assert!(got.is_err(), "off {off}, {tilt} degrees, {size}: {got:?}");
+            }
+        }
+    }
+}
+
+/// Short of that ball the round is clean, with one volume wherever the pole is.
+#[test]
+fn a_ball_that_just_rolls_beside_the_pole_builds() {
+    let near = largest_rolling() - 1e-4;
+    let there = [1.35, near].map(|size| rounded_off(Proofs::Sample, OFF, 0.0, size).unwrap());
+    for (proofs, off, size, there) in [
+        (Proofs::Prove, OFF, 1.35, there[0]),
+        (Proofs::Sample, OFF, near, there[1]),
+        (Proofs::Sample, -OFF, near, there[1]),
+    ] {
+        let v = rounded_off(proofs, off, 78.0, size).unwrap();
+        // a sampled round's net is as near its ball as 1e-5 mm over some 300 mm^2
+        assert!((v - there).abs() < 1e-4, "{proofs:?} {off} {size}: {v}");
+    }
 }
 
 /// The pole in the band: a balance too short says so, wherever it ends, and is never told as a seam
