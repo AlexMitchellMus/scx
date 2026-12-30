@@ -15,6 +15,14 @@
 //! a face of three corners is taken out as it closes, or one of four between two level edges. Its planes stay as they
 //! are.
 //!
+//! **Where nothing was refused** the piece may still be counted wrong: a roof run that goes up past the end of the falling
+//! run beside it left a tongue of stock under that one, turned over, without a word (row `PF12653`). So where an edge
+//! turned and the body made has the back of a face, the raw offset is taken along for a look. Which faces run on past
+//! their ends when an edge gives way tells a roof from a step ([`Gave::moved`]): on a roof those that moved, or that a
+//! moved one ended; beside a step that sank a floor would that stays, and there the riser comes back turned over. Where
+//! only moved ones do, and the back lies on a plane at that edge, the body is refused, and made again from the raw
+//! offset taken along. That one has to have no back of a face at all.
+//!
 //! **The first refusal stays** unless every edge it was made for gave way, or got another end as one beside it did.
 //! An edge that did not is asked again as it was asked first, and one that came on the way and turned
 //! itself is not followed further: the refusal stays. So it does where anything below cannot be told.
@@ -78,6 +86,25 @@ pub(super) struct Followed {
     pub edges: BTreeSet<Pair>,
     /// By polygon, the part of the move at which its first edge closed, at the earliest.
     pub since: BTreeMap<usize, f64>,
+}
+
+/// How far the raw offset could be taken along.
+#[derive(Debug)]
+pub(super) struct Went {
+    /// The edges that gave way, in that order.
+    pub gave: Vec<Gave>,
+    /// `None` where the refusal has to stay.
+    pub at: Option<Followed>,
+}
+
+/// An edge that gave way, with the face it closed or to the edge that came in its place.
+#[derive(Debug)]
+pub(super) struct Gave {
+    pub pair: Pair,
+    /// The plane of the face that closed whole; else those of the four faces round the edge, its own two first.
+    pub planes: Vec<Key>,
+    /// Whether a face that moved, or a face beside one that did, runs on there and no other does.
+    pub moved: bool,
 }
 
 /// Where three planes meet, and how far off that may be by rounding.
@@ -259,14 +286,22 @@ impl Net<'_> {
         self.meet(*self.corners.get(&corner)?)
     }
 
-    /// Takes the raw offset along ([the module](self)). `None` where the refusal has to stay.
+    /// Takes the raw offset along ([the module](self)).
     ///
     /// # Errors
     ///
     /// [`OffsetError::Exhausted`], each polygon charged its corners at every edge that closes;
     /// [`OffsetError::Stopped`].
-    pub(super) fn follow(
+    pub(super) fn follow(self, budget: &mut Budget, stop: &Stop) -> Result<Went, OffsetError> {
+        let mut gave = Vec::new();
+        let at = self.go(&mut gave, budget, stop)?;
+        Ok(Went { gave, at })
+    }
+
+    /// [`Self::follow`], noting the edges that give way in `gave`.
+    fn go(
         mut self,
+        gave: &mut Vec<Gave>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Followed>, OffsetError> {
@@ -351,6 +386,25 @@ impl Net<'_> {
                 .filter(|(_, p)| p.pts.iter().any(|at| round.contains(at)))
                 .map(|(i, _)| i)
                 .collect();
+            let one = match &gone {
+                Some(gone) => {
+                    let whole = if gone.over == it.sides[1] {
+                        it.sides[0]
+                    } else {
+                        it.sides[1]
+                    };
+                    Gave {
+                        pair,
+                        planes: vec![whole],
+                        moved: self.runs_on(&it, gone),
+                    }
+                }
+                None => Gave {
+                    pair,
+                    planes: it.sides.iter().chain(&it.ends).copied().collect(),
+                    moved: self.goes_on(&it),
+                },
+            };
             let went = match gone {
                 Some(gone) => self.shut(&it, &gone),
                 None => match fits {
@@ -359,6 +413,7 @@ impl Net<'_> {
                 },
             };
             if went {
+                gave.push(one);
                 gone_through.insert(four);
                 let early = (when.at - when.off).max(0.0);
                 for i in touched {
@@ -800,6 +855,57 @@ impl Net<'_> {
         true
     }
 
+    fn moves(&self, k: Key) -> bool {
+        let to = get(&self.planes.planes, k, Pl { n: ZERO, c: 0.0 }).c;
+        get(self.from, k, f64::NAN) != to
+    }
+
+    /// The same where the edge of the faces that ended `it` comes in its place: whether no edge beside `it` runs on
+    /// past a corner of three faces that all stay.
+    fn goes_on(&self, it: &Closing) -> bool {
+        let ([x, y], [c, d]) = (it.sides, it.ends);
+        let [a, b] = [x, y].map(|side| self.meet([side, c, d]));
+        it.beside.iter().zip([a, b, a, b]).all(|(beside, new)| {
+            let Some((new, old)) = new.zip(self.way(beside.at)) else {
+                return true;
+            };
+            let end = if beside.at == it.pair.0 { c } else { d };
+            (new.to - old.to).dot(beside.along) >= 0.0 || [x, y, end].iter().any(|&k| self.moves(k))
+        })
+    }
+
+    /// Whether a face that moved, or a face beside one that did, runs on where `gone` closed with `it`, and no other
+    /// does. The corner that comes lies on one side of the plane of `gone`; an edge beside it that went off to the
+    /// other side runs on past that plane to get there. Where neither its face nor `gone` moved, a face that stays
+    /// would go on past its own end, as the floor beside a step does when the step sinks below it: there `gone`
+    /// may as well come back turned over.
+    fn runs_on(&self, it: &Closing, gone: &Gone) -> bool {
+        let ([x, y], [c, d]) = (it.sides, it.ends);
+        let (on, edges) = if gone.over == y {
+            (x, [1, 3])
+        } else {
+            (y, [0, 2])
+        };
+        let plane = get(&self.planes.planes, on, Pl { n: ZERO, c: 0.0 });
+        let Some(new) = self.meet([gone.over, c, d]) else {
+            return false;
+        };
+        let side = plane.n.dot(new.to) - plane.c;
+        let mut any = false;
+        for (k, i) in [c, d].into_iter().zip(edges) {
+            let Some(beside) = it.beside.get(i) else {
+                return false;
+            };
+            if side * plane.n.dot(beside.along) < 0.0 {
+                if !self.moves(k) && !self.moves(on) {
+                    return false;
+                }
+                any = true;
+            }
+        }
+        any
+    }
+
     /// The plane of the other face at the edge of `gone` between two corners.
     fn across(&self, gone: Key, (p, q): (usize, usize), edges: &Edges) -> Option<Key> {
         let &[a, b] = edges.uses.get(&key(p, q))?.as_slice() else {
@@ -938,7 +1044,7 @@ mod tests {
         let end = |z: usize| net.meet([on[s], on[r], on[z]]).unwrap();
         let level = net.level(on[w], end(b), end(t), 1.0 / 1.0002);
         let done = net.follow(&mut Budget::unlimited(), &Stop::new());
-        (done.unwrap().map(|_| polys[0].pts.len()), level)
+        (done.unwrap().at.map(|_| polys[0].pts.len()), level)
     }
 
     /// With a slope of 5e-10 the wall is still .0003 wide at the far end as the move ends, though its plane, the floor and
