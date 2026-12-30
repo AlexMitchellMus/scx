@@ -206,4 +206,5 @@ pub use transform::{
 };
 pub use winding::{
     orientation as loop_orientation, signed_area as loop_signed_area, winding as loop_winding,
+    winding_paid as loop_winding_paid,
 };

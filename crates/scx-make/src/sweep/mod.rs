@@ -2302,8 +2302,9 @@ fn screwed(
 ///   [`Refusal::TightArc`] (an arc's axis or a helix's centre of curvature within the
 ///   profile's reach, for a profile square to the path), [`Refusal::ArcTurn`],
 ///   [`Refusal::CoilsMeet`] (by shape laws, along a helix of more than one turn, where the
-///   profile is found to run into its next coil: a sampled search, so what it misses builds;
-///   [`Unsupported::CrossingWork`] where the budget runs out first), and the skin's ([`skin`]: [`Unsupported::Segment`], the loft's, [`Unsupported::SkinHole`]).
+///   outer walls of neighbouring coils are found to cross: a sampled search, so what it misses
+///   builds; [`Unsupported::CrossingWork`] where the budget runs out first), and the skin's
+///   ([`skin`]: [`Unsupported::Segment`], the loft's, [`Unsupported::SkinHole`]).
 /// - Any other frame's: those of [`placements`] at every station of [`fractions`]. Then,
 ///   for shape laws along a smooth open path, [`Unsupported::HelixPiece`],
 ///   [`Refusal::Placement`] (a parallel profile only off the path's start), a

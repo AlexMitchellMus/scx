@@ -12,17 +12,25 @@
 //! ([`Refusal::TightArc`] otherwise). There the left side only grows, so each turn has at most one
 //! such plane, and a point with `a rho <= b^2`, near the axis, has only its own.
 //!
-//! **The rule.** Two coils meet where a point of the outline at `phi` lies inside the section
-//! of the next turn by more than [`DEEP`] zones, while the same outline also comes outside that
-//! section: the walls then cross. Each is read in closed form (the plane by Newton's method), so a
-//! refusal always has its two places. A connected profile that reaches the turn after next also
-//! meets the next one, so only the next is read.
+//! **The rule.** The outer walls of two coils cross where a point of the outer outline at `phi`
+//! lies inside the outer outline of the next turn's section by more than [`DEEP`] zones, while the
+//! same outline also comes outside it: on the way from the one place to the other it passes the
+//! next coil's outer wall. Each is read in closed form (the plane by Newton's method); that the
+//! way between them does not run out past an end of the helix is read at the outline's sampled
+//! points only. Holes play no part: the point inside may lie in a hole of the next section, so it
+//! is no point of the material of both, but the outer walls cross all the same. A connected
+//! profile that reaches the turn after next also meets the next one, so only the next is read. A
+//! helix that rises no more than the resolution in a turn lays each coil on the one before, and is
+//! refused without a search ([`Coils::same_place`]).
 //!
 //! **The search** for the deepest point is sampled: the outline in steps, sections every
 //! [`STEP`] of the profile's turn about the path, and every rise between them that could reach
-//! the limit is refined. What it misses builds, as before. Coils that a bound on the profile's
-//! height keeps apart are not searched at all. The search and the one for the pitch it names are
-//! paid from the call's budget and end at its stop ([`Spend`]).
+//! the limit is refined. What it misses builds, as before. A profile that changes size, or twists
+//! while it is kept upright, is read over the whole helix in at most [`MOST_SECTIONS`] sections, so
+//! past 20 of its turns they stand farther apart than [`STEP`], and a turn may be missed. Coils
+//! that a bound on the profile's height keeps apart are not searched at all, nor is the outline
+//! read for them. The setup, the search and the one for the pitch it names are paid from the
+//! call's budget and end at its stop ([`Spend`]).
 //!
 //! **Not read:** an open chain's sheet, rails, a profile kept parallel (its sections lie in
 //! parallel planes and never meet), other pieces of the path, and a helix of one turn or less.
@@ -34,7 +42,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_planar::{Segment, loop_winding};
+use scx_planar::{Segment, loop_winding_paid};
 
 use super::Carriage;
 use crate::error::{MakeError, Refusal, Unsupported};
@@ -52,7 +60,7 @@ const CLEAR: f64 = 2.0;
 /// The most the profile turns about the path between two sections read (radians).
 const STEP: f64 = PI / 18.0;
 
-/// The most sections read along a helix.
+/// The most sections read along a helix, however far a profile that changes size turns.
 const MOST_SECTIONS: usize = 720;
 
 /// The fewest points read round the outline, and the fewest on a segment.
@@ -64,18 +72,28 @@ const GOLDEN: usize = 29;
 /// The most units spent on narrowing the pitch a refusal names.
 const PITCH_WORK: u64 = 1 << 16;
 
-/// Outline segments whose boxes and turns about a place are read for one unit.
-const SEGMENTS_A_UNIT: usize = 8;
+/// Small steps that make one unit: a line's turn about a place, a piece of the path, a segment
+/// of the outline taken in.
+const STEPS_A_UNIT: u64 = 8;
+
+/// Segment boxes compared with a place for one small step, and between two polls of the stop.
+const BOXES: (usize, usize) = (8, 64);
 
 /// What the search may spend, and the caller's stop.
 pub(super) struct Spend<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
+    /// Small steps taken and not yet charged, fewer than [`STEPS_A_UNIT`].
+    steps: u64,
 }
 
 impl<'a> Spend<'a> {
     pub(super) const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
-        Self { budget, stop }
+        Self {
+            budget,
+            stop,
+            steps: 0,
+        }
     }
 
     /// Charges `work` units and polls the stop.
@@ -84,6 +102,14 @@ impl<'a> Spend<'a> {
         self.budget
             .charge(work)
             .map_err(|e| MakeError::Unsupported(Unsupported::CrossingWork(e)))
+    }
+
+    /// Takes `n` small steps, charging each [`STEPS_A_UNIT`] of them, and polls the stop.
+    fn steps(&mut self, n: u64) -> Result<(), MakeError> {
+        self.steps += n;
+        let units = self.steps / STEPS_A_UNIT;
+        self.steps %= STEPS_A_UNIT;
+        self.charge(units)
     }
 }
 
@@ -104,11 +130,12 @@ struct Run {
 
 /// `path`'s helices, pieces about one axis with one radius and rise joined (to `gap` mm over a
 /// piece).
-fn runs(path: &Path, gap: f64) -> Vec<Run> {
-    let ends: Vec<f64> = path.joints().map(|(_, f, _)| f).chain([1.0]).collect();
+fn runs(path: &Path, gap: f64, spend: &mut Spend<'_>) -> Result<Vec<Run>, MakeError> {
     let mut out: Vec<Run> = Vec::new();
     let mut joined = false;
-    for (piece, (p, f0, _)) in path.joints().enumerate() {
+    let mut joints = path.joints().enumerate().peekable();
+    while let Some((piece, (p, f0, _))) = joints.next() {
+        spend.steps(1)?;
         let Piece::Helix {
             centre,
             axis,
@@ -124,7 +151,7 @@ fn runs(path: &Path, gap: f64) -> Vec<Run> {
         let d = start - centre;
         let radial = d - k * k.dot(d);
         let foot = start - radial;
-        let f1 = ends.get(piece + 1).copied().unwrap_or(1.0);
+        let f1 = joints.peek().map_or(1.0, |(_, j)| j.1);
         if joined
             && let Some(last) = out.last_mut()
             && {
@@ -152,7 +179,7 @@ fn runs(path: &Path, gap: f64) -> Vec<Run> {
             rise,
         });
     }
-    out
+    Ok(out)
 }
 
 /// Every helix of `path` of more than one turn carries the profile `carried` clear of its next
@@ -167,11 +194,28 @@ pub(super) fn clear(
     carried: &Carriage<'_>,
     spend: &mut Spend<'_>,
 ) -> Result<(), MakeError> {
-    for run in runs(path, carried.zone * 1e-3) {
-        if run.angle <= TAU {
+    spend.steps(0)?;
+    if !Outline::closed(carried)
+        || matches!(carried.shape.orientation, Orientation::Parallel { .. })
+    {
+        return Ok(());
+    }
+    let mut outline = None;
+    for run in runs(path, carried.zone * 1e-3, spend)? {
+        spend.steps(1)?;
+        // the profile's height keeps the coils apart: nothing of the outline is read
+        let far = carried.every;
+        let near = least((run.radial.length(), far), run.rise).is_some_and(|l| run.angle > l);
+        if run.angle <= TAU || !near {
             continue;
         }
-        let Some(coils) = Coils::new(&run, carried) else {
+        if outline.is_none() {
+            outline = Outline::new(carried.outer, spend)?;
+        }
+        let Some(outline) = &outline else {
+            return Ok(());
+        };
+        let Some(coils) = Coils::new(&run, carried, outline) else {
             continue;
         };
         if coils.same_place() || coils.meet(run.rise, DEEP * coils.zone, spend)?.is_some() {
@@ -185,13 +229,15 @@ pub(super) fn clear(
     Ok(())
 }
 
-/// A place two coils share.
+/// Where the outer walls of two coils were found to cross: a place on the outer outline of one
+/// section that lies inside the outer outline of a later one, which the first also leaves. It may
+/// lie in a hole of the later section.
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Shared {
+struct Crossing {
     /// The two sections' turns from the helix's start.
     phi: [f64; 2],
-    /// The place in each section: on the outline of the first, inside the second, as drawn.
+    /// The place in each section: on the outline of the first, inside the outer outline of the second, as drawn.
     drawn: [Point2; 2],
 }
 
@@ -200,7 +246,7 @@ struct Shared {
 struct Read {
     /// How far inside the next section it lies (mm; negative outside, at most its true value).
     depth: f64,
-    shared: Shared,
+    crossing: Crossing,
 }
 
 /// What the search finds in one section.
@@ -208,13 +254,13 @@ struct Read {
 enum Section {
     /// The deepest place found in the next coil (mm).
     Clear(f64),
-    /// A place where the walls of the two coils cross.
-    Crosses(Shared),
+    /// The outer walls of the two coils cross.
+    Crosses(Crossing),
 }
 
-/// A profile carried square to a helix by shape laws.
-struct Coils<'a> {
-    outline: &'a [Segment],
+/// A closed outline with what is read of it for every helix of a path.
+struct Outline<'a> {
+    segments: &'a [Segment],
     /// Each segment's box.
     boxes: Vec<Extent2d>,
     /// Points round the outline, by segment and parameter: `i + s`.
@@ -222,6 +268,48 @@ struct Coils<'a> {
     /// The outline's box, as drawn.
     lo: Point2,
     hi: Point2,
+}
+
+impl<'a> Outline<'a> {
+    /// Whether the outline closes: an open chain sweeps a sheet, which the rule does not read.
+    fn closed(carried: &Carriage<'_>) -> bool {
+        let s = carried.outer;
+        matches!(s, [Segment::Circle { .. }])
+            || s.first()
+                .zip(s.last())
+                .is_some_and(|(a, b)| b.end().distance(a.start()) <= carried.zone)
+    }
+
+    /// `None` for a segment without a finite box.
+    fn new(segments: &'a [Segment], spend: &mut Spend<'_>) -> Result<Option<Self>, MakeError> {
+        let each = POINTS.1.max(POINTS.0.div_ceil(segments.len()));
+        let mut boxes = Vec::with_capacity(segments.len());
+        let mut params = Vec::with_capacity(segments.len() * each);
+        let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
+        let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for (i, s) in segments.iter().enumerate() {
+            spend.steps(1)?;
+            let Some(e) = s.bounds() else {
+                return Ok(None);
+            };
+            (lo.x, lo.y) = (lo.x.min(e.min().x), lo.y.min(e.min().y));
+            (hi.x, hi.y) = (hi.x.max(e.max().x), hi.y.max(e.max().y));
+            boxes.push(e);
+            params.extend((0..each).map(|j| i as f64 + j as f64 / each as f64));
+        }
+        Ok(Some(Self {
+            segments,
+            boxes,
+            params,
+            lo,
+            hi,
+        }))
+    }
+}
+
+/// A profile carried square to a helix by shape laws.
+struct Coils<'a> {
+    outline: &'a Outline<'a>,
     /// The section at the helix's start: the drawn origin and axes in `(N, B)`.
     origin: Vec2,
     x: Vec2,
@@ -244,26 +332,20 @@ struct Coils<'a> {
 }
 
 impl<'a> Coils<'a> {
-    /// `None` for an outline that does not close, or a profile the rule does not read.
-    fn new(run: &Run, carried: &Carriage<'a>) -> Option<Self> {
-        let outline = carried.outer;
+    /// `None` for a profile the rule does not read, and where the helix starts at no station.
+    fn new(run: &Run, carried: &Carriage<'_>, outline: &'a Outline<'a>) -> Option<Self> {
         let zone = carried.zone;
-        let whole = matches!(outline, [Segment::Circle { .. }]);
-        let gap = outline.last()?.end().distance(outline.first()?.start());
-        if !(whole || gap <= zone) {
-            return None;
-        }
         let up = match carried.shape.orientation {
             Orientation::Perpendicular => None,
             Orientation::Direction { along, .. } => Some(along.as_vec()),
             Orientation::Parallel { .. } => return None,
         };
         let (at, placed) = carried.stations;
-        let placed = at
-            .iter()
-            .zip(placed)
-            .find(|&(&f, _)| f == run.at[0])
-            .map(|(_, p)| p)?;
+        // the stations rise along the path
+        let station = at.partition_point(|&f| f < run.at[0]);
+        let placed = placed
+            .get(station)
+            .filter(|_| at.get(station) == Some(&run.at[0]))?;
         let k = run.axis.as_vec();
         let n = run.radial.normalized()?.as_vec();
         let around = k.cross(n);
@@ -273,15 +355,8 @@ impl<'a> Coils<'a> {
         let in_plane = |v: Vec3| Vec2::new(v.dot(n), v.dot(b));
         let o = (carried.lift)(Point2::new(0.0, 0.0));
         let axis = |q: Point2| in_plane(placed.apply((carried.lift)(q) - o));
-        let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
-        let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
-        let boxes: Vec<Extent2d> = outline.iter().map(Segment::bounds).collect::<Option<_>>()?;
-        for e in &boxes {
-            (lo.x, lo.y) = (lo.x.min(e.min().x), lo.y.min(e.min().y));
-            (hi.x, hi.y) = (hi.x.max(e.max().x), hi.y.max(e.max().y));
-        }
         let origin = in_plane(placed.apply(o - placed.from));
-        let round = match outline {
+        let round = match outline.segments {
             [Segment::Circle { centre, .. }] => {
                 let to = origin
                     + axis(Point2::new(1.0, 0.0)) * centre.x
@@ -295,16 +370,8 @@ impl<'a> Coils<'a> {
         let still = shape.twist == 0.0
             && up.is_some_and(|d| fmath::hypot(d.x, d.y) * carried.every <= zone * 1e-3);
         let scale = |u: f64| 1.0 + (shape.end_scale - 1.0) * u;
-        let each = POINTS.1.max(POINTS.0.div_ceil(outline.len()));
-        let params = (0..outline.len() * each)
-            .map(|j| j as f64 / each as f64)
-            .collect();
         Some(Self {
             outline,
-            boxes,
-            params,
-            lo,
-            hi,
             origin,
             x: axis(Point2::new(1.0, 0.0)),
             y: axis(Point2::new(0.0, 1.0)),
@@ -434,7 +501,7 @@ impl<'a> Coils<'a> {
         };
         let size = self.x.length() * law.1;
         // no point off the outline's box is nearer to the outline than to the box
-        let off = away((self.lo, self.hi), p);
+        let off = away((self.outline.lo, self.outline.hi), p);
         let depth = if off > 10.0 * self.zone {
             Some(-off)
         } else {
@@ -442,7 +509,7 @@ impl<'a> Coils<'a> {
         };
         Ok(depth.map(|depth| Read {
             depth: depth * size,
-            shared: Shared {
+            crossing: Crossing {
                 phi: [phi, on],
                 drawn: [q, p],
             },
@@ -452,9 +519,9 @@ impl<'a> Coils<'a> {
     /// The outline's point at `t`, drawn; the next turn's section that holds its place in the
     /// section at `phi`; that place drawn in it; and that section's law.
     fn meets_plane(&self, b: f64, phi: f64, t: f64) -> Option<(Point2, f64, Point2, (Vec2, f64))> {
-        let n = self.outline.len();
+        let n = self.outline.segments.len();
         let i = (t.floor() as usize).min(n - 1);
-        let q = self.outline.get(i)?.point_at(t - i as f64);
+        let q = self.outline.segments.get(i)?.point_at(t - i as f64);
         let (on, w) = self.next(b, phi, self.placed(self.law(b, phi), q))?;
         if on > self.angle {
             return None;
@@ -466,25 +533,41 @@ impl<'a> Coils<'a> {
     /// How far inside the outline the drawn point `p` lies (below nothing outside); `None` where
     /// that is not decided.
     fn inside(&self, p: Point2, spend: &mut Spend<'_>) -> Result<Option<f64>, MakeError> {
-        spend.charge(self.outline.len().div_ceil(SEGMENTS_A_UNIT) as u64)?;
-        let gaps = || self.boxes.iter().map(|e| away((e.min(), e.max()), p));
-        let Some((first, _)) = gaps().enumerate().min_by(|a, b| a.1.total_cmp(&b.1)) else {
+        let outline = self.outline;
+        let gap = |e: &Extent2d| away((e.min(), e.max()), p);
+        let price = |boxes: &[Extent2d]| boxes.len().div_ceil(BOXES.0) as u64;
+        let mut first = (0, f64::INFINITY);
+        for (i, boxes) in outline.boxes.chunks(BOXES.1).enumerate() {
+            spend.steps(price(boxes))?;
+            for (j, e) in boxes.iter().enumerate() {
+                let g = gap(e);
+                if g < first.1 {
+                    first = (i * BOXES.1 + j, g);
+                }
+            }
+        }
+        let distance = |i: usize| outline.segments.get(i).and_then(|s| s.distance_to(p));
+        // the segment of the nearest box, then those whose box is nearer than what was found
+        spend.charge(1)?;
+        let Some(mut near) = distance(first.0) else {
             return Ok(None);
         };
-        // the segment of the nearest box, then those whose box is nearer than what was found
-        let mut near = f64::INFINITY;
-        let rest = gaps().enumerate().filter(|&(i, _)| i != first);
-        for (i, gap) in core::iter::once((first, 0.0)).chain(rest) {
-            if gap >= near {
-                continue;
+        for (i, boxes) in outline.boxes.chunks(BOXES.1).enumerate() {
+            spend.steps(price(boxes))?;
+            for (j, e) in boxes.iter().enumerate() {
+                let i = i * BOXES.1 + j;
+                if i == first.0 || gap(e) >= near {
+                    continue;
+                }
+                spend.charge(1)?;
+                let Some(d) = distance(i) else {
+                    return Ok(None);
+                };
+                near = near.min(d);
             }
-            spend.charge(1)?;
-            let Some(d) = self.outline.get(i).and_then(|s| s.distance_to(p)) else {
-                return Ok(None);
-            };
-            near = near.min(d);
         }
-        Ok(loop_winding(self.outline, p).map(|w| if w == 0 { -near } else { near }))
+        let turns = loop_winding_paid(outline.segments, p, |n| spend.steps(n))?;
+        Ok(turns.map(|w| if w == 0 { -near } else { near }))
     }
 
     /// The deepest place the outline of the section at `phi` has in the next coil, as far as it
@@ -497,6 +580,7 @@ impl<'a> Coils<'a> {
         spend: &mut Spend<'_>,
     ) -> Result<Section, MakeError> {
         let at: Vec<Option<Read>> = self
+            .outline
             .params
             .iter()
             .map(|&t| self.read(b, phi, t, spend))
@@ -509,20 +593,18 @@ impl<'a> Coils<'a> {
                 .map_or(f64::NEG_INFINITY, |r| r.depth)
         };
         let param = |j: usize| {
-            let t = self.params.get(j % n).copied().unwrap_or(0.0);
-            t + (j / n * self.outline.len()) as f64
+            let t = self.outline.params.get(j % n).copied().unwrap_or(0.0);
+            t + (j / n * self.outline.segments.len()) as f64
         };
-        let around = |t: f64| t.rem_euclid(self.outline.len() as f64);
-        // the outline comes out of the next coil on one side of `j`, never past a cap
-        let leaves = |j: usize| {
-            let out = |k: usize| match at.get(k % n).copied().flatten() {
-                None => Some(false),
-                Some(r) if r.depth < -self.zone => Some(true),
-                Some(_) => None,
-            };
-            (0..n).find_map(|i| out(j + i)) == Some(true)
-                || (0..n).find_map(|i| out(j + n - i)) == Some(true)
-        };
+        let around = |t: f64| t.rem_euclid(self.outline.segments.len() as f64);
+        // the outline comes out of the next coil on one side of `j`, with no point read past a cap
+        // before it does
+        let leaves = exits(at.iter().map(|r| match r {
+            None => Some(false),
+            Some(r) if r.depth < -self.zone => Some(true),
+            Some(_) => None,
+        }));
+        let leaves = |j: usize| leaves.get(j).copied().unwrap_or(false);
         let slope = self.stretch(b);
         let mut most = f64::NEG_INFINITY;
         for j in 0..n {
@@ -533,12 +615,17 @@ impl<'a> Coils<'a> {
             most = most.max(here);
             if here > deep {
                 if let (true, Some(Some(r))) = (leaves(j), at.get(j)) {
-                    return Ok(Section::Crosses(r.shared));
+                    return Ok(Section::Crosses(r.crossing));
                 }
                 continue;
             }
             let (from, to) = (param(j + n - 1), param(j + n + 1));
-            let point = |j: usize| at.get(j % n).copied().flatten().map(|r| r.shared.drawn[0]);
+            let point = |j: usize| {
+                at.get(j % n)
+                    .copied()
+                    .flatten()
+                    .map(|r| r.crossing.drawn[0])
+            };
             let step = [point(j + n - 1), point(j + 1)]
                 .into_iter()
                 .flatten()
@@ -552,13 +639,13 @@ impl<'a> Coils<'a> {
             let top = golden((from, to), deep, |t| {
                 let r = self.read(b, phi, around(t), spend)?;
                 if let Some(r) = r.filter(|r| r.depth > deep) {
-                    found = Some(r.shared);
+                    found = Some(r.crossing);
                 }
                 Ok(r.map_or(f64::NEG_INFINITY, |r| r.depth))
             })?;
             most = most.max(top);
-            if let (Some(shared), true) = (found, leaves(j)) {
-                return Ok(Section::Crosses(shared));
+            if let (Some(crossing), true) = (found, leaves(j)) {
+                return Ok(Section::Crosses(crossing));
             }
         }
         Ok(Section::Clear(most))
@@ -570,23 +657,19 @@ impl<'a> Coils<'a> {
         1.5 * (1.0 + (b / self.radius) * (b / self.radius))
     }
 
-    /// The least turn between two sections of the next coil that share a place, by how far round
-    /// the axis the profile reaches; `None` where the profile's height keeps the coils apart.
+    /// [`least`] along the helix of rise `b`.
     fn least(&self, b: f64) -> Option<f64> {
-        let (a, c) = (self.radius, fmath::hypot(self.radius, b));
-        let round = if a > self.far {
-            fmath::atan2(self.far * b.abs() / c, a - self.far)
-        } else {
-            FRAC_PI_2
-        };
-        let least = TAU - 2.0 * round;
-        // a place of both stands `c |b| least / a` or more lower in the later one
-        (2.0 * self.far * a >= c * b.abs() * least).then_some(least)
+        least((self.radius, self.far), b)
     }
 
     /// A place of one coil deeper than `deep` (mm) in the next along the helix of rise `b`, where
     /// the search finds one; below nothing, `deep` is how far apart the two are to stay.
-    fn meet(&self, b: f64, deep: f64, spend: &mut Spend<'_>) -> Result<Option<Shared>, MakeError> {
+    fn meet(
+        &self,
+        b: f64,
+        deep: f64,
+        spend: &mut Spend<'_>,
+    ) -> Result<Option<Crossing>, MakeError> {
         let Some(end) = self.least(b).map(|least| self.angle - least) else {
             return Ok(None);
         };
@@ -644,12 +727,14 @@ impl<'a> Coils<'a> {
         Ok(None)
     }
 
-    /// A pitch above the helix's own (mm) at which the search finds the coils [`CLEAR`] zones
-    /// apart, the radius, the turns and the laws kept: from the pitch at which the profile's
+    /// A pitch to try: one above the helix's own (mm) at which the search finds the coils
+    /// [`CLEAR`] zones apart, the radius, the turns and the laws kept: from the pitch at which the profile's
     /// height keeps them apart ([`Self::least`]), halved towards the helix's own to the zone or
     /// until [`PITCH_WORK`] or the budget is spent. Every halving keeps a pitch found clear, so
-    /// one that stops early names a larger pitch, never a worse one. Under a profile that turns
-    /// there may be lower ones too.
+    /// one that stops early names a larger pitch found clear. It is rounded up until the height
+    /// still keeps apart what it kept apart when the rise is worked out from it again. Under a
+    /// profile that turns there may be lower ones, and higher ones at which the coils meet; the
+    /// sweep's other rules, as those on its end faces, are not asked.
     fn clear_pitch(&self, spend: &mut Spend<'_>) -> Result<f64, MakeError> {
         let own = self.rise.abs();
         // `pi b^2 >= 2 a far` keeps any profile's coils apart
@@ -667,13 +752,57 @@ impl<'a> Coils<'a> {
             }
             Ok(clear)
         });
+        // booked whichever way it ended, a stop among them; never past what was left
+        spend.budget.record(work.used().min(limit));
         match found {
             Ok(_) | Err(MakeError::Unsupported(Unsupported::CrossingWork(_))) => {}
             Err(e) => return Err(e),
         }
-        spend.charge(work.used().min(limit))?;
-        Ok(TAU * hi)
+        spend.steps(0)?;
+        let apart = self.least(hi).is_none();
+        let mut pitch = TAU * hi;
+        while apart && self.least(pitch / TAU).is_some() {
+            pitch = pitch.next_up();
+        }
+        Ok(pitch)
     }
+}
+
+/// The least turn between two sections of neighbouring coils that share a place, along the helix
+/// of radius `a` and rise `b`, by how far round the axis a profile that reaches `far` from the
+/// path stands; `None` where its height keeps the coils apart.
+fn least((a, far): (f64, f64), b: f64) -> Option<f64> {
+    let c = fmath::hypot(a, b);
+    let round = if a > far {
+        fmath::atan2(far * b.abs() / c, a - far)
+    } else {
+        FRAC_PI_2
+    };
+    let least = TAU - 2.0 * round;
+    // a place of both stands `c |b| least / a` or more lower in the later one
+    (2.0 * far * a >= c * b.abs() * least).then_some(least)
+}
+
+/// For each place of a closed row, whether the nearest mark on either side of it, its own first,
+/// is an exit (`Some(true)`) and not a break (`Some(false)`). Two walks each way round.
+fn exits(marks: impl ExactSizeIterator<Item = Option<bool>>) -> Vec<bool> {
+    let marks: Vec<Option<bool>> = marks.collect();
+    let mut out = vec![false; marks.len()];
+    let mut last = None;
+    for _ in 0..2 {
+        for (o, m) in out.iter_mut().zip(&marks) {
+            last = m.or(last);
+            *o |= last == Some(true);
+        }
+    }
+    last = None;
+    for _ in 0..2 {
+        for (o, m) in out.iter_mut().zip(&marks).rev() {
+            last = m.or(last);
+            *o |= last == Some(true);
+        }
+    }
+    out
 }
 
 /// The upper end of `lo..hi` halved to `width` (or to neighbouring numbers) towards the place

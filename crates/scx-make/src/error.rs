@@ -236,17 +236,20 @@ pub enum Refusal {
         /// The path piece.
         piece: usize,
     },
-    /// The coils of a sweep along a helix piece of more than one turn run into each other: a
-    /// place of the profile lies inside its section a turn on. Helix pieces that run on as one
-    /// are named by the first.
+    /// The coils of a sweep along a helix piece of more than one turn run into each other: the
+    /// outer wall of one was found to cross the next one's, or the helix rises no more than the
+    /// resolution in a turn, so that each coil lies on the one before. Only the profile's outer
+    /// outline is read, so a hollow profile is refused as the solid one is, though its walls may
+    /// share no more than thin rims. Helix pieces that run on as one are named by the first.
     CoilsMeet {
         /// The path piece.
         piece: usize,
         /// The helix's pitch: how far it rises along its axis in a whole turn (mm).
         pitch: f64,
-        /// A larger pitch at which the same search finds the coils apart, with the same radius,
-        /// turns and laws (mm). There may be a lower one, and the search reads places of the
-        /// profile, not all of it: a pitch to try, not a proved limit.
+        /// A larger pitch to try (mm): the same search finds the coils apart there, with the same
+        /// radius, turns and laws. It is no limit: a lower pitch may do, the coils may meet again
+        /// at a higher one where the profile turns, the search reads places of the profile and not
+        /// all of it, and the sweep may still be refused for another reason, as at its end faces.
         clear_at: f64,
     },
     /// A sweep's line piece is too short for the mitres at its ends: some profile point's
@@ -911,7 +914,7 @@ impl fmt::Display for MakeError {
                 clear_at,
             }) => write!(
                 f,
-                "path piece {piece}'s helix rises {pitch} mm a turn, and the coils of the profile run into each other: they were found apart at a pitch of {clear_at} mm"
+                "path piece {piece}'s helix rises {pitch} mm a turn, and the outer walls of neighbouring coils cross or lie on each other: try a pitch of {clear_at} mm"
             ),
             Self::Refused(Refusal::MitresMeet { piece }) => write!(
                 f,

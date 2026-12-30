@@ -567,6 +567,21 @@ fn a_pipe_is_refused_as_the_rod_about_it() {
     near(volume(&body), 5.0 * PI * h.length(), 1e-6, "pipe");
 }
 
+/// A thin tube is refused as the rod is: the place found may lie in the next coil's hole, but the
+/// outer walls cross. The message promises no more than that.
+#[test]
+fn a_thin_tube_is_refused_for_its_outer_walls() {
+    let tube = region(circle((0.0, 0.0), 3.0), vec![circle((0.0, 0.0), 2.99)]);
+    let said = refused(
+        Helix::new(10.0, 5.0, 2.0).sweep(&tube, Shape::PLAIN),
+        "tube",
+    );
+    assert!(
+        said.contains("the outer walls of neighbouring coils cross"),
+        "{said}"
+    );
+}
+
 /// The helix may follow a line, and may be drawn in pieces of a turn or less.
 #[test]
 fn the_helix_may_be_one_of_more_pieces() {

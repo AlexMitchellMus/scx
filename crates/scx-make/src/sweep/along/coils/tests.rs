@@ -6,6 +6,7 @@
 use scx_brep::Document;
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
+use scx_planar::loop_winding;
 
 use super::*;
 use crate::frames::{Stop, frames};
@@ -28,7 +29,7 @@ fn polygon(p: &[(f64, f64)]) -> Vec<Segment> {
 }
 
 /// The rule's own search along the helix of rise `b`, and what it charged.
-fn searched(c: &Coils<'_>, b: f64) -> (Option<Shared>, u64) {
+fn searched(c: &Coils<'_>, b: f64) -> (Option<Crossing>, u64) {
     let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
     let found = c.meet(b, DEEP * ZONE, &mut Spend::new(&mut budget, &stop));
     (found.unwrap(), budget.used())
@@ -97,20 +98,68 @@ impl Case {
         f0 + (1.0 - f0) * phi / angle
     }
 
-    fn read<T>(&self, outline: &[Segment], f: impl FnOnce(&Run, &Coils<'_>) -> T) -> T {
+    /// The profile as the sweep hands it to the rule, `lift` its way into space.
+    fn carried<T>(
+        &self,
+        outline: &[Segment],
+        lift: &dyn Fn(Point2) -> Point3,
+        f: impl FnOnce(&Carriage<'_>) -> T,
+    ) -> T {
         let ends: Vec<f64> = self.path.joints().map(|(_, f, _)| f).chain([1.0]).collect();
         let placed: Vec<Placement> = ends.iter().map(|&f| self.place(f).0).collect();
-        let lift = |q: Point2| self.lift(q);
-        let carried = Carriage {
+        f(&Carriage {
             shape: self.shape,
             outer: outline,
-            lift: &lift,
+            lift,
             stations: (&ends, &placed),
             every: farthest(outline) * self.shape.end_scale.max(1.0),
             zone: ZONE,
-        };
-        let run = runs(&self.path, 1e-8)[0];
-        f(&run, &Coils::new(&run, &carried).unwrap())
+        })
+    }
+
+    fn read<T>(&self, outline: &[Segment], f: impl FnOnce(&Run, &Coils<'_>) -> T) -> T {
+        self.carried(outline, &|q| self.lift(q), |carried| {
+            let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
+            let mut spend = Spend::new(&mut budget, &stop);
+            let run = runs(&self.path, 1e-8, &mut spend).unwrap()[0];
+            let read = Outline::new(outline, &mut spend).unwrap().unwrap();
+            f(&run, &Coils::new(&run, carried, &read).unwrap())
+        })
+    }
+
+    /// `turns` turns of one helix, a line on from its end, and so on: `count` helices.
+    fn chain(count: usize, (a, pitch, turns): (f64, f64, f64)) -> Self {
+        let b = pitch / TAU;
+        let mut pieces = Vec::new();
+        let (mut foot, mut from) = (Point3::ORIGIN, 0.0);
+        for i in 0..count {
+            let out = |t: f64| Vec3::new(fmath::cos(t), fmath::sin(t), 0.0);
+            pieces.push(Piece::Helix {
+                centre: foot,
+                axis: UnitVec3::Z,
+                start: foot + out(from) * a,
+                angle: turns * TAU,
+                rise: b,
+            });
+            from += turns * TAU;
+            foot += Vec3::Z * (b * turns * TAU);
+            if i + 1 < count {
+                let t = Vec3::new(-fmath::sin(from) * a, fmath::cos(from) * a, b);
+                let at = foot + out(from) * a;
+                pieces.push(Piece::Line {
+                    from: at,
+                    to: at + t,
+                });
+                foot += t;
+            }
+        }
+        let t = Vec3::new(0.0, a, b);
+        Self {
+            path: Path::new(&pieces, Document::default().resolution()).unwrap(),
+            plane: Frame::new(Point3::new(a, 0.0, 0.0), t, Vec3::X).unwrap(),
+            shape: Shape::PLAIN,
+            helix: 0,
+        }
     }
 
     /// How deep `x` lies in the profile's section at the turn `phi` (below nothing outside), and
@@ -312,7 +361,11 @@ fn pieces_of_one_helix_run_on() {
         rise,
     };
     let res = Document::default().resolution();
-    let of = |pieces: &[Piece]| runs(&Path::new(pieces, res).unwrap(), 1e-8);
+    let of = |pieces: &[Piece]| {
+        let (mut budget, stop) = (Budget::unlimited(), scx_num::budget::Stop::new());
+        let mut spend = Spend::new(&mut budget, &stop);
+        runs(&Path::new(pieces, res).unwrap(), 1e-8, &mut spend).unwrap()
+    };
     let b = 5.0 / TAU;
     let one = of(&[piece(0.0, 1.0, b), piece(5.0, 1.0, b), piece(10.0, 2.0, b)]);
     assert_eq!(one.len(), 1);
@@ -422,5 +475,138 @@ fn the_pitch_named_is_clear_and_cheap() {
                 assert!(met.is_none(), "{what}: meets at {needs}");
             }
         });
+    }
+}
+
+/// The whole rule on `case`, with a grant and a stop.
+fn ruled(
+    case: &Case,
+    outline: &[Segment],
+    lift: &dyn Fn(Point2) -> Point3,
+    limit: u64,
+    stop: &scx_num::budget::Stop,
+) -> (Result<(), MakeError>, u64) {
+    let mut budget = Budget::new(limit);
+    let got = case.carried(outline, lift, |carried| {
+        clear(&case.path, carried, &mut Spend::new(&mut budget, stop))
+    });
+    (got, budget.used())
+}
+
+/// Coils that the profile's height keeps apart cost nothing of the outline however long it is, a
+/// few steps for each piece of the path, and a stop that is set is seen without a unit to spend.
+#[test]
+fn coils_far_apart_cost_nothing_of_the_outline() {
+    let cancelled = scx_num::budget::Stop::new();
+    cancelled.set();
+    for n in [30, 300, 3000] {
+        let ring = wavy(n);
+        for (count, most) in [(1, 0), (3, 1), (40, 15)] {
+            let case = Case::chain(count, (10.0, 8.0, 1.5));
+            let lift = |q: Point2| case.lift(q);
+            let going = scx_num::budget::Stop::new();
+            let (got, used) = ruled(&case, &ring, &lift, u64::MAX, &going);
+            assert_eq!(got, Ok(()), "{n} segments, {count} helices");
+            assert!(used <= most, "{n} segments, {count} helices: {used}");
+            let (got, _) = ruled(&case, &ring, &lift, 0, &cancelled);
+            assert_eq!(got.unwrap_err().kind(), ErrorKind::Cancelled, "{n} {count}");
+        }
+    }
+}
+
+/// Several helices whose coils come close without meeting: the outline is taken in once for all of
+/// them, each is searched, and a stop that arrives as the last is set up ends the rule there.
+#[test]
+fn a_late_stop_is_seen_on_the_way_to_a_clear_answer() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    // a turned square whose corners never face each other
+    let square = polygon(&[(-1.78, -1.78), (1.78, -1.78), (1.78, 1.78), (-1.78, 1.78)]);
+    let of = |count: usize, stop_at: usize| {
+        let case = Case::chain(count, (10.0, 5.0, 1.5));
+        let stop = scx_num::budget::Stop::new();
+        let lifts = AtomicUsize::new(0);
+        let lift = |q: Point2| {
+            if lifts.fetch_add(1, Ordering::Relaxed) + 1 == stop_at {
+                stop.set();
+            }
+            case.lift(q)
+        };
+        let (got, used) = ruled(&case, &square, &lift, u64::MAX, &stop);
+        (got, used, lifts.into_inner())
+    };
+    let (one, spent, _) = of(1, usize::MAX);
+    let (all, whole, lifts) = of(3, usize::MAX);
+    assert_eq!((one, all), (Ok(()), Ok(())));
+    assert!(
+        2 * whole > 3 * spent && spent > 0,
+        "{spent} for one, {whole} for three"
+    );
+    let (late, used, _) = of(3, lifts);
+    assert_eq!(late.unwrap_err().kind(), ErrorKind::Cancelled);
+    assert!(used >= spent && used < whole, "{used} of {whole}");
+}
+
+/// The nearest mark each way round a closed row, against a walk from every place.
+#[test]
+fn exits_are_the_nearest_marks_either_way() {
+    let of = |c: u8| match c {
+        b'x' => Some(true),
+        b'|' => Some(false),
+        _ => None,
+    };
+    for row in [
+        "", "...", "x", "|", "..x..|..", "|..x", "x.|.|..", "||.x|.", "......x",
+    ] {
+        let marks: Vec<Option<bool>> = row.bytes().map(of).collect();
+        let n = marks.len();
+        let walk = |j: usize, on: usize| (0..n).find_map(|i| marks[(j + i * on) % n]);
+        let want: Vec<bool> = (0..n)
+            .map(|j| walk(j, 1) == Some(true) || walk(j, n - 1) == Some(true))
+            .collect();
+        assert_eq!(exits(marks.iter().copied()), want, "{row}");
+    }
+}
+
+/// The work spent on naming a pitch is booked when a stop ends it.
+#[test]
+fn a_stop_while_a_pitch_is_named_books_the_work() {
+    let outline = wavy(3000);
+    let stop = scx_num::budget::Stop::new();
+    let (got, used) = Case::new((10.0, 4.6, 3.0), 0.0, Shape::PLAIN).read(&outline, |_, c| {
+        let mut budget = Budget::unlimited();
+        let got = std::thread::scope(|threads| {
+            threads.spawn(|| {
+                std::thread::sleep(core::time::Duration::from_millis(20));
+                stop.set();
+            });
+            c.clear_pitch(&mut Spend::new(&mut budget, &stop))
+        });
+        (got, budget.used())
+    });
+    assert_eq!(got.unwrap_err().kind(), ErrorKind::Cancelled);
+    assert!(used > 0 && used < PITCH_WORK, "{used}");
+}
+
+/// With nothing left to narrow it, the pitch named is the one the profile's height clears, and it
+/// still clears by the height alone when a sweep asks with it.
+#[test]
+fn a_pitch_named_by_the_height_clears_when_asked_again() {
+    let stop = scx_num::budget::Stop::new();
+    for (r, a, pitch) in [
+        (1.05, 10.0, 1.0),
+        (3.0, 10.0, 5.0),
+        (0.4, 7.3, 0.31),
+        (2.9, 3.1, 4.0),
+    ] {
+        let what = format!("disc {r} on radius {a}");
+        let outline = disc(0.0, 0.0, r);
+        let named = Case::new((a, pitch, 2.0), 0.0, Shape::PLAIN).read(&outline, |_, c| {
+            let mut budget = Budget::new(0);
+            c.clear_pitch(&mut Spend::new(&mut budget, &stop)).unwrap()
+        });
+        assert!(least((a, r), named / TAU).is_none(), "{what}: {named}");
+        let again = Case::new((a, named, 2.0), 0.0, Shape::PLAIN);
+        let (got, _) = ruled(&again, &outline, &|q| again.lift(q), u64::MAX, &stop);
+        assert_eq!(got, Ok(()), "{what}: {named}");
     }
 }
