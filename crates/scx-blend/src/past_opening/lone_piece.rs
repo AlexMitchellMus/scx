@@ -4071,7 +4071,7 @@ mod tests {
             let asks = [BlendAsk {
                 edges: vec![edge],
                 size: Size::Radius(Length::from_mm(5.0)),
-                section: scx_surface::blend::Section::Circle,
+                section: Section::Circle,
             }];
             let (ends, work) = paid(|budget, cx| {
                 ledge::read(&body, &asks, (&[], &[]), &mut Forms::default(), budget, cx)
