@@ -1835,6 +1835,7 @@ fn reading<'a, 'b>(body: &'a Brep, budget: &'b mut Budget, stop: &'b Stop) -> Wo
         budget,
         stop,
         calls: 0,
+        off_trims: BTreeMap::new(),
         balls: BTreeMap::new(),
         largest: None,
         carry: None,
