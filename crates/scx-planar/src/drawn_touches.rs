@@ -14,14 +14,13 @@
 //!   side by side: a line and an arc or a circle, two of those, and a curve of another kind
 //!   against one of the three ([`crate::touch_split`]). Two curves of other kinds are not looked
 //!   at.
-//! - **What is a touch.** The gap there is no more than the rounding of its own arithmetic
-//!   ([`rounded`]), taken across the gap from differences of the numbers given: two circles by
-//!   the distance of their centres and their radii, a circle and a line by the centre's distance
-//!   from the line. The numbers given are taken as exact, so neither where the drawing lies nor
-//!   how far it runs along the gap widens the limit. A gap or an overlap of more is one the
-//!   drawing has, and is left as it is: to close it would move a side, by an amount that hangs on
-//!   which side. Far from the origin the numbers of a touch that is no whole number apart can
-//!   themselves leave such a gap, and it is refused.
+//! - **What is a touch.** Its gap is read across itself from the numbers as they are stored
+//!   ([`crate::touch_gap`]), and is a touch where it is at most the rounding of numbers the size
+//!   of the narrower loop ([`limit`]): the last bits a drawing that was turned or scaled has lost.
+//!   Neither where the drawing lies, nor how long a side is, nor how it is split changes that. A
+//!   gap or an overlap of more is one the drawing has, and is left as it is: to close it would move
+//!   a side, by an amount that hangs on which side. Far from the origin the doubles of a touch that
+//!   is no whole number apart can themselves leave such a gap, and it is refused.
 //! - **Which point.** The vertex a loop has there, else a point found on one of the segments: the
 //!   least by `(x, y)` of those every circle on its own there can start at, else of all. Where a
 //!   circle on its own starts is no vertex: neither that nor the order of the loops says which
@@ -43,6 +42,7 @@ use std::collections::BTreeMap;
 
 use crate::region::Pending;
 use crate::segment::Segment;
+use crate::touch_gap::{self, Round, Twofold2};
 
 /// The segments of the loops of a drawing with a vertex at every touch.
 pub(crate) struct Met {
@@ -63,7 +63,9 @@ struct Touch {
 /// `loops`, a vertex put where they touch part way along a segment; `None` where they do not.
 /// `zone` is the resolution's.
 pub(crate) fn met(loops: &[Pending], zone: f64) -> Option<Met> {
-    let places = Places::of(places(loops, &touches(loops, zone)?, zone));
+    let limits: Vec<f64> = loops.iter().map(|l| limit(&l.segments)).collect();
+    let touches = touches(loops, &limits, zone)?;
+    let places = Places::of(places(loops, &touches, &limits, zone));
     if places.all.is_empty() {
         return None;
     }
@@ -79,7 +81,7 @@ pub(crate) fn met(loops: &[Pending], zone: f64) -> Option<Met> {
 
 /// Every pair of segments that touch away from a joint they share, least pair first.
 /// `None` where that takes more than [`most`].
-fn touches(loops: &[Pending], zone: f64) -> Option<Vec<Touch>> {
+fn touches(loops: &[Pending], limits: &[f64], zone: f64) -> Option<Vec<Touch>> {
     let mut all: Vec<(At, &Segment)> = Vec::new();
     let mut boxes: Vec<Extent2d> = Vec::new();
     for (l, given) in loops.iter().enumerate() {
@@ -115,7 +117,10 @@ fn touches(loops: &[Pending], zone: f64) -> Option<Vec<Touch>> {
         let vertex = |s: &Segment, p: Point2| s.start() == p || s.end() == p;
         // where each has a vertex at the one point the loops are drawn as a region holds them
         let drawn = |on: &[Point2; 2]| on[0] == on[1] && vertex(a, on[0]) && vertex(b, on[1]);
-        let on = pair(a, b, zone, &mut left).into_iter();
+        let (Some(m), Some(n)) = (limits.get(p.0), limits.get(q.0)) else {
+            continue;
+        };
+        let on = pair(a, b, m.min(*n), zone, &mut left).into_iter();
         let on = on.filter(|on| !drawn(on));
         out.extend(on.map(|on| Touch { at: [p, q], on }));
         if left == 0 {
@@ -141,117 +146,55 @@ fn next(segments: &[Segment], i: usize, j: usize, zone: f64) -> bool {
     between.iter().all(short) || round.all(short)
 }
 
-/// Whether `gap` is no more than the rounding of a chain of fewer than sixteen operations on
-/// numbers whose parts along the gap add up to `size`.
-fn rounded(gap: f64, size: f64) -> bool {
-    gap <= gamma(16) * size
+/// The largest gap that is a touch of the loop `segments` with another as wide: the rounding of
+/// numbers the size of the loop's width, `gamma(16)` of it. The width is four times the area over
+/// the length round it, a circle's diameter and near twice a long strip's, so closing such a gap
+/// along any of its sides changes the area by less than `gamma(32)` of the loop's own. It is the
+/// same wherever the loop lies, wherever a circle starts and however a straight side is split.
+fn limit(segments: &[Segment]) -> f64 {
+    let area = crate::winding::signed_area(segments).0.abs();
+    let round: f64 = segments.iter().map(Segment::length_bound).sum();
+    let most = gamma(16) * 4.0 * area / round;
+    if most.is_finite() { most } else { 0.0 }
 }
 
-/// An arc's or a circle's centre and radius, and how far an arc's two ends are from the one
-/// radius.
-#[derive(Clone, Copy)]
-struct Round {
-    c: Point2,
-    r: f64,
-    spread: f64,
-}
-
-/// `s` as a [`Round`]; `None` for the other kinds.
-fn round(s: &Segment) -> Option<Round> {
-    match *s {
-        Segment::Arc {
-            centre, start, end, ..
-        } => {
-            let (a, b) = (centre.distance(start), centre.distance(end));
-            Some(Round {
-                c: centre,
-                r: 0.5 * (a + b),
-                spread: 0.5 * (a - b).abs(),
-            })
-        }
-        Segment::Circle { centre, radius, .. } => Some(Round {
-            c: centre,
-            r: radius,
-            spread: 0.0,
-        }),
-        _ => None,
-    }
-}
-
-/// The parts of `v` without their signs.
-fn size(v: Vec2) -> Vec2 {
-    Vec2::new(v.x.abs(), v.y.abs())
-}
-
-/// Whether the circle `of` (or a point, its radius zero) meets the curve `s`, a line, an arc or a
-/// circle, is a piece of and does not cross it, by [`rounded`]. `more` is what its centre's parts
-/// are rounded with beside their distance from `s`.
-fn meets(of: Round, more: Vec2, s: &Segment) -> bool {
-    if let Some(o) = round(s) {
-        let v = of.c - o.c;
-        let l = v.length();
-        let by = size(v) + more;
-        let gap = (l - (of.r + o.r)).abs().min((l - (of.r - o.r).abs()).abs());
-        let across = size(v).dot(by) / l;
-        return l > 0.0 && rounded(gap + of.spread + o.spread, across + of.r + o.r);
-    }
-    let Segment::Line { start, end } = *s else {
-        return false;
-    };
-    let d = end - start;
-    let l = d.length();
-    // from the nearer end, whose differences are the smaller
-    let near = if of.c.distance(start) <= of.c.distance(end) {
-        start
-    } else {
-        end
-    };
-    let v = of.c - near;
-    let by = size(v) + more;
-    let gap = (d.cross(v).abs() / l - of.r).abs();
-    let across = (d.x.abs() * by.y + d.y.abs() * by.x) / l;
-    l > 0.0 && rounded(gap + of.spread, across + of.r)
-}
-
-/// Whether `s` goes through `p`, by [`rounded`]; `more` as for [`meets`]. Past an end of `s`, only
-/// where `p` is that end.
-fn holds(s: &Segment, p: Point2, more: Vec2) -> bool {
+/// Whether `s` goes through `p` by no more than `most`, on the numbers stored
+/// ([`crate::touch_gap`]). Past an end of `s`, only where `p` is that end. `written` where `p` was
+/// computed: what its own two doubles leave across `s` is then allowed beside `most`.
+fn holds(s: &Segment, p: Point2, most: f64, written: bool) -> bool {
     if [s.start(), s.end()].contains(&p) {
         return true;
     }
-    if matches!(s, Segment::Circle { .. }) {
-        return meets(point(p), more, s);
-    }
-    // about `p`, where the curve's numbers are no larger than it is from there
-    let here = s.translated(Point2::ORIGIN - p);
-    let Some(t) = here.closest_param(Point2::ORIGIN) else {
-        return false;
+    let (gap, along) = if let Segment::Circle { centre, .. } = *s {
+        let v = p - centre;
+        let gap = Round::of(s).map(|o| o.to_point(Twofold2::between(centre, p)));
+        (gap, Vec2::new(-v.y, v.x))
+    } else {
+        // about `p`, to find where on `s` it is; the gap is read from `s` itself
+        let here = s.translated(Point2::ORIGIN - p);
+        let Some(t) = here
+            .closest_param(Point2::ORIGIN)
+            .filter(|&t| t > 0.0 && t < 1.0)
+        else {
+            return false;
+        };
+        let along = here.derivative_at(t);
+        let gap = match *s {
+            Segment::Line { start, end } => Some(touch_gap::line_to_point([start, end], p)),
+            Segment::Arc { centre, .. } => {
+                Round::of(s).map(|o| o.to_point(Twofold2::between(centre, p)))
+            }
+            _ => touch_gap::at(s, t, p).map(|v| touch_gap::across(along, v)),
+        };
+        (gap, along)
     };
-    let (w, along) = (here.point_at(t) - Point2::ORIGIN, here.derivative_at(t));
     let l = along.length();
-    if !(t > 0.0 && t < 1.0 && l > 0.0) {
-        return false;
-    }
-    if !s.is_general() {
-        return meets(point(p), more, s);
-    }
-    let across = size(along.perp()) * (1.0 / l);
-    rounded((along.cross(w) / l).abs(), across.dot(reach(&here) + more))
-}
-
-/// `p` as a circle of radius zero.
-const fn point(p: Point2) -> Round {
-    Round {
-        c: p,
-        r: 0.0,
-        spread: 0.0,
-    }
-}
-
-/// The largest parts a point of the general segment `s` has.
-fn reach(s: &Segment) -> Vec2 {
-    let [x0, x1, y0, y1] = crate::general::bbox(s);
-    Vec2::new(x0.abs().max(x1.abs()), y0.abs().max(y1.abs()))
+    let of_p = if written && l > 0.0 {
+        gamma(2) * (along.y.abs() * p.x.abs() + along.x.abs() * p.y.abs()) / l
+    } else {
+        0.0
+    };
+    gap.is_some_and(|gap| gap <= most + of_p)
 }
 
 /// The point `by` from `from` towards `to` (away from it, for a `by` below zero).
@@ -259,6 +202,15 @@ fn towards(from: Point2, to: Point2, by: f64) -> Option<Point2> {
     let v = to - from;
     let l = v.length();
     (l > 0.0).then(|| from + v * (by / l))
+}
+
+/// The centre and the radius of an arc or a circle.
+fn round(s: &Segment) -> Option<(Point2, f64)> {
+    match *s {
+        Segment::Arc { centre, start, .. } => Some((centre, centre.distance(start))),
+        Segment::Circle { centre, radius, .. } => Some((centre, radius)),
+        _ => None,
+    }
 }
 
 /// The point of `s` nearest `p`. A circle's does not hang on where it starts.
@@ -269,62 +221,68 @@ fn near(s: &Segment, p: Point2) -> Option<Point2> {
     }
 }
 
-/// Where `a` and `b` touch: the point on each. What is looked at is taken from `left`.
-fn pair(a: &Segment, b: &Segment, zone: f64, left: &mut usize) -> Vec<[Point2; 2]> {
+/// Where `a` and `b` touch, their gap at most `most`: the point on each. What is looked at is taken
+/// from `left`.
+fn pair(a: &Segment, b: &Segment, most: f64, zone: f64, left: &mut usize) -> Vec<[Point2; 2]> {
     // Beside a piece's end the curves can meet where the piece has ended: its end is then the
     // place's vertex, and looked at as one.
     let on = |s: &Segment, p: Point2| near(s, p).is_some_and(|q| q.distance(p) < zone);
-    let mut out = beside(a, b, zone, left);
+    let mut out = beside(a, b, most, zone, left);
     out.retain(|&[p, q]| on(a, p) && on(b, q));
     let ends = |s: &Segment| {
         let own = !matches!(s, Segment::Circle { .. });
         [s.start(), s.end()].into_iter().filter(move |_| own)
     };
-    out.extend(ends(a).filter(|&p| holds(b, p, Vec2::ZERO)).map(|p| [p, p]));
-    out.extend(ends(b).filter(|&q| holds(a, q, Vec2::ZERO)).map(|q| [q, q]));
+    let on = |s: &Segment, p: Point2| holds(s, p, most, false);
+    out.extend(ends(a).filter(|&p| on(b, p)).map(|p| [p, p]));
+    out.extend(ends(b).filter(|&q| on(a, q)).map(|q| [q, q]));
     out
 }
 
-/// Where the curves `a` and `b` are pieces of touch side by side: the point on each, the same two
-/// whichever is given first.
-fn beside(a: &Segment, b: &Segment, zone: f64, left: &mut usize) -> Vec<[Point2; 2]> {
+/// Where the curves `a` and `b` are pieces of touch side by side, their gap at most `most`: the
+/// point on each, the same two whichever is given first.
+fn beside(a: &Segment, b: &Segment, most: f64, zone: f64, left: &mut usize) -> Vec<[Point2; 2]> {
     let turned = |v: Vec<[Point2; 2]>| v.into_iter().map(|[p, q]| [q, p]).collect();
     if a.is_general() {
-        if b.is_general() {
-            return Vec::new();
-        }
-        // about the other's centre or a point of it
-        let by = round(b).map_or_else(|| b.start(), |o| o.c) - Point2::ORIGIN;
-        let (here, other) = (a.translated(-by), b.translated(-by));
-        let reach = reach(&here);
-        return crate::touch_split::beside(&here, &other, zone, left)
-            .into_iter()
-            .filter(|&p| meets(point(p), reach, &other))
-            .filter_map(|p| Some([p + by, near(b, p + by)?]))
-            .collect();
+        // Where the gap is stationary is found on the two moved to the curve's own start. What it
+        // is there is read from the curve as stored.
+        let by = Point2::ORIGIN - a.start();
+        let found = crate::touch_split::beside(&a.translated(by), &b.translated(by), zone, left);
+        let point = |t: f64| {
+            let (o, gap) = match *b {
+                Segment::Line { start, end } => {
+                    let v = touch_gap::at(a, t, start)?;
+                    (start, touch_gap::line_to([start, end], v))
+                }
+                Segment::Arc { centre, .. } | Segment::Circle { centre, .. } => {
+                    let v = touch_gap::at(a, t, centre)?;
+                    (centre, Round::of(b)?.to_point(v))
+                }
+                _ => return None,
+            };
+            let p = touch_gap::at(a, t, o)?.from(o);
+            (gap <= most).then_some([p, p])
+        };
+        return found.into_iter().filter_map(point).collect();
     }
     if b.is_general() {
-        return turned(beside(b, a, zone, left));
+        return turned(beside(b, a, most, zone, left));
     }
-    let found = match (round(a), round(b)) {
-        (None, Some(o)) => {
-            let (s, e) = (a.start(), a.end());
-            let d = e - s;
-            let t = (o.c - s).dot(d) / d.dot(d);
-            let foot = s + d * t;
-            (t > 0.0 && t < 1.0 && meets(o, Vec2::ZERO, a))
-                .then(|| towards(o.c, foot, o.r).map(|p| [foot, p]))
-                .flatten()
+    let found = match (round(a), round(b), Round::of(a), Round::of(b)) {
+        (None, Some((c, r)), _, Some(o)) => {
+            let line = [a.start(), a.end()];
+            (o.to_line(line) <= most)
+                .then(|| touch_gap::foot(line, c))
+                .and_then(|foot| Some([foot, towards(c, foot, r)?]))
         }
-        (Some(_), None) => return turned(beside(b, a, zone, left)),
-        (Some(m), Some(o)) if meets(m, Vec2::ZERO, b) => {
-            // side by side, or the smaller inside the larger: then its point is away from the
-            // larger's centre
-            let (apart, r, q) = (m.c.distance(o.c), m.r, o.r);
-            let outside = (apart - (r + q)).abs() <= (apart - (r - q).abs()).abs();
+        (Some(_), None, ..) => return turned(beside(b, a, most, zone, left)),
+        (Some((c, r)), Some((d, q)), Some(m), Some(o)) => {
+            let (gap, outside) = m.to_round(o);
+            // inside, the smaller's point is away from the larger's centre
             let by = |own: f64, other: f64| if outside || own > other { own } else { -own };
-            towards(m.c, o.c, by(r, q))
-                .zip(towards(o.c, m.c, by(q, r)))
+            (gap <= most)
+                .then(|| towards(c, d, by(r, q)).zip(towards(d, c, by(q, r))))
+                .flatten()
                 .map(|(p, q)| [p, q])
         }
         _ => None,
@@ -367,7 +325,7 @@ impl Places {
 /// They are gathered by the cells, a resolution wide, that their points lie in: those in one cell
 /// or in two that meet are one place. Two real places are never that near, as the region asks more
 /// than that between two joints, and one gathered from such two is left out.
-fn places(loops: &[Pending], touches: &[Touch], zone: f64) -> Vec<Place> {
+fn places(loops: &[Pending], touches: &[Touch], limits: &[f64], zone: f64) -> Vec<Place> {
     let segment = |(l, i): At| loops.get(l).and_then(|l| l.segments.get(i));
     #[allow(clippy::cast_possible_truncation, reason = "at most 1e9 over 1e-7")]
     let cell = |p: Point2| ((p.x / zone).floor() as i64, (p.y / zone).floor() as i64);
@@ -429,18 +387,16 @@ fn places(loops: &[Pending], touches: &[Touch], zone: f64) -> Vec<Place> {
             let at = least(&vertices)
                 .or_else(|| least(&whole))
                 .or_else(|| least(&found))?;
-            // a point found is written with its own numbers' rounding, about a bit of each: an
-            // eighth of what `rounded` allows on them
-            let more = if vertices.is_empty() {
-                size(at - Point2::ORIGIN) * 0.125
-            } else {
-                Vec2::ZERO
-            };
+            let most = through.iter().filter_map(|&(l, _)| limits.get(l));
+            let most = most.copied().fold(f64::INFINITY, f64::min);
+            // The touches have passed without it: what a computed point's doubles leave is allowed
+            // here alone, where it is written into every segment.
+            let written = vertices.is_empty();
             let one = vertices.iter().all(|&v| v == at)
                 && through
                     .iter()
                     .filter_map(|&at| segment(at))
-                    .all(|s| holds(s, at, more));
+                    .all(|s| holds(s, at, most, written));
             one.then_some(Place { at, through })
         })
         .collect()

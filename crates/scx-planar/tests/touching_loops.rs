@@ -253,6 +253,146 @@ fn a_long_side_closes_no_gap() {
     }
 }
 
+/// A plate about the point `(h, h)` of its lower side, which runs `long` either way along `u`, and a
+/// hole of the kind asked for that touches the side there, moved by `gap` in y. The sides are split
+/// away from the touch, or not. `None` where the hole has no round numbers in that direction.
+fn beside_a_long_side(
+    kind: &str,
+    (h, long): (f64, f64),
+    (u, v): ([f64; 2], [f64; 2]),
+    gap: f64,
+    split: bool,
+) -> Option<(Vec<Segment>, Vec<Segment>)> {
+    let at = |t: f64, b: f64, gap: f64| {
+        let (x, y) = (t * u[0] + b * v[0], t * u[1] + b * v[1]);
+        (h + x, h + y + gap)
+    };
+    let on = |t: f64, b: f64| at(t, b, gap);
+    let point = |(x, y): (f64, f64)| p(x, y);
+    let mut outline = vec![at(-long, 0.0, 0.0)];
+    if split {
+        outline.extend([at(-32.0, 0.0, 0.0), at(32.0, 0.0, 0.0)]);
+    }
+    outline.extend([(long, 0.0), (long, 24.0), (-long, 24.0)].map(|(t, b)| at(t, b, 0.0)));
+    let hole = match kind {
+        // 3/2 (2 s - 1)^2 off the side
+        "cubic" => vec![
+            Segment::cubic(
+                point(on(-3.0, 1.5)),
+                point(on(-1.0, -0.5)),
+                point(on(1.0, -0.5)),
+                point(on(3.0, 1.5)),
+            ),
+            Segment::line(point(on(3.0, 1.5)), point(on(-3.0, 1.5))),
+        ],
+        "triangle" if split => poly(&[on(0.0, 0.0), on(1.0, 1.5), on(2.0, 3.0), on(-2.0, 3.0)]),
+        "triangle" => poly(&[on(0.0, 0.0), on(2.0, 3.0), on(-2.0, 3.0)]),
+        _ => {
+            let r = fmath::hypot(v[0], v[1]);
+            let (x, y) = on(0.0, 1.0);
+            return (r.fract() == 0.0).then(|| (poly(&outline), circle(x, y, r, 0.4)));
+        }
+    };
+    Some((poly(&outline), hole))
+}
+
+/// Neither how long a side is nor how it is split says whether a hole touches it: an exact touch is
+/// one and takes the hole's area alone, a gap of 2^-23 or of one stored step is none.
+#[test]
+fn splitting_a_side_changes_no_answer() {
+    let up = |k: i32| (0..k.abs()).fold(1.0, |x, _| if k < 0 { 0.5 * x } else { 2.0 * x });
+    // where, how long, and a gap
+    let places = [
+        (0.0, up(26), up(-23)),
+        (0.0, up(26), up(-40)),
+        (1e6, 2e6, up(-33)),
+        (1e8, 1.5e8, up(-26)),
+    ];
+    let ways = [
+        ([1.0, 0.0], [0.0, 1.0]),
+        ([1.0, 1.0], [-1.0, 1.0]),
+        ([4.0, 3.0], [-3.0, 4.0]),
+        ([3.0, -4.0], [4.0, 3.0]),
+    ];
+    for (h, long, gap) in places {
+        for (u, v) in ways {
+            for (kind, cut) in [("cubic", 6.0), ("triangle", 6.0), ("circle", PI)] {
+                for split in [false, true] {
+                    let with = |gap: f64| {
+                        let drawn = beside_a_long_side(kind, (h, long), (u, v), gap, split)?;
+                        let (outline, hole) = drawn;
+                        Some(Region::drawn(outline, vec![hole], Resolution::default()))
+                    };
+                    let what = format!("{kind} {u:?} at {h}, split {split}");
+                    let Some(exact) = with(0.0) else {
+                        continue;
+                    };
+                    let exact = exact.unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!(exact.region().pinches(), &[p(h, h)], "{what}");
+                    let truth = (48.0 * long - cut) * (u[0] * v[1] - u[1] * v[0]);
+                    let off = exact.region().area() / truth - 1.0;
+                    assert!(off.abs() < 1e-13, "{what}: {off}");
+                    for gap in [gap, 8.0 * gap] {
+                        let got = with(gap).unwrap();
+                        let refused = matches!(got, Err(PlanarError::Touching { .. }));
+                        assert!(refused, "{what}, gap {gap}: {got:?}");
+                    }
+                    let got = with(-gap).unwrap();
+                    let crosses = matches!(got, Err(PlanarError::Crossing { .. }));
+                    let touches = matches!(got, Err(PlanarError::Touching { .. }));
+                    assert!(crosses || touches, "{what}, overlap {gap}: {got:?}");
+                }
+            }
+        }
+    }
+}
+
+/// An ellipse, a held conic and a curve of degree 4, each touching a slanted side: found where they
+/// touch, and not where a gap of 1e-9 is left.
+#[test]
+fn curves_of_the_other_kinds_touch_a_slanted_side() {
+    let at = |t: f64, b: f64| p(40.0 + 4.0 * t - 3.0 * b, 25.0 + 3.0 * t + 4.0 * b);
+    let ellipse = |b: f64| {
+        // the lower half of the ellipse 2 by 1 along the side, closed by its long axis
+        let axis = at(1.0, 0.0) - at(0.0, 0.0);
+        let ends = [at(-1.0, 0.5 + b), at(1.0, 0.5 + b)];
+        Segment::ellipse(at(0.0, 0.5 + b), axis, 0.5, ends, Sense::Forward)
+    };
+    let conic = |b: f64| {
+        let (start, apex, end) = (at(-1.0, 1.5 + b), at(0.0, -0.5 + b), at(1.0, 1.5 + b));
+        // at the middle (start + 2 w apex + end) / (2 + 2 w), the weight 3: on the side
+        Segment::rational(start, apex, end, 3.0).unwrap()
+    };
+    let quartic = |b: f64| {
+        // 3 (2 s - 1)^2 off the side, as a curve of degree 4
+        let off = [3.0, 0.0, -1.0, 0.0, 3.0];
+        let poles: Vec<Point2> = (0..5)
+            .map(|i| at(-1.0 + 0.5 * f64::from(i), off[i as usize] + b))
+            .collect();
+        Segment::bezier(&poles).unwrap()
+    };
+    let curves: [(&str, &dyn Fn(f64) -> Segment); 3] = [
+        ("ellipse", &ellipse),
+        ("conic", &conic),
+        ("quartic", &quartic),
+    ];
+    for (kind, curve) in curves {
+        let with = |b: f64| {
+            let s = curve(b);
+            let outline = [at(-5.0, 0.0), at(5.0, 0.0), at(5.0, 4.0), at(-5.0, 4.0)];
+            let outline = poly(&outline.map(|q| (q.x, q.y)));
+            let hole = vec![s, Segment::line(s.end(), s.start())];
+            Region::drawn(outline, vec![hole], Resolution::default())
+        };
+        let drawn = with(0.0).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        let off = drawn.region().pinches()[0].distance(p(40.0, 25.0));
+        assert!(off < 1e-12, "{kind}: {off}");
+        let got = with(1e-9);
+        let refused = matches!(got, Err(PlanarError::Touching { .. }));
+        assert!(refused, "{kind}: {got:?}");
+    }
+}
+
 /// Many touches, each on its own: every one is found.
 #[test]
 fn many_pairs_that_touch_are_each_pinched() {

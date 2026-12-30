@@ -114,10 +114,10 @@ pub(crate) fn touch_params(seg: &Segment, others: &[Segment], zone: f64) -> Vec<
     out
 }
 
-/// The points of `seg`, a general piece, where its gap to the curve `o` is a piece of is
+/// The parameters of `seg`, a general piece, where its gap to the curve `o` is a piece of is
 /// stationary, on the stretches not proved farther than `zone` from it. Empty where `o` is
 /// general too. Each stretch looked at is taken from `left`, and none is once that is used up.
-pub(crate) fn beside(seg: &Segment, o: &Segment, zone: f64, left: &mut usize) -> Vec<Point2> {
+pub(crate) fn beside(seg: &Segment, o: &Segment, zone: f64, left: &mut usize) -> Vec<f64> {
     let Some(kind) = Other::of(o) else {
         return Vec::new();
     };
@@ -126,7 +126,7 @@ pub(crate) fn beside(seg: &Segment, o: &Segment, zone: f64, left: &mut usize) ->
     let mut at = stationary(seg, &Param::of(seg), o, kind, zone, &mut pieces);
     *left -= most - pieces;
     at.sort_by(f64::total_cmp);
-    at.into_iter().map(|t| seg.point_at(t)).collect()
+    at
 }
 
 /// The stationary points of the gap of `seg` to the carrier of `o` (its line or circle) in

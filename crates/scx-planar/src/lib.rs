@@ -112,6 +112,7 @@ mod sources;
 pub mod spline;
 mod stack;
 pub mod tidy;
+mod touch_gap;
 mod touch_split;
 mod transform;
 mod winding;
