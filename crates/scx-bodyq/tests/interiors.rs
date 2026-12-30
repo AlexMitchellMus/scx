@@ -16,6 +16,7 @@ use scx_bodyq::{Interiors, contact, round_range_along};
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -509,7 +510,21 @@ fn the_range_of_a_round_face_by_its_axis_holds_the_face() {
     let sunk = countersink(&f, [mm(2.0), mm(1.0)], mm(3.0), mm(5.0), &doc());
     let sunk = sunk.unwrap().body;
     let mut turned = [0; 2];
-    for (body, walls) in [(rod, 1), (frustum, 1), (bored, 2), (sunk, 2)] {
+    // a mirrored one keeps its frame, and its heights run the other way
+    let mirrored = |b: &Brep| {
+        let mirror = Affine::reflection(f.origin(), Vec3::new(1.0, 1.0, 2.0)).unwrap();
+        let mut d = b.edit();
+        d.transform(&mirror, &doc()).unwrap();
+        d.finish(&doc()).unwrap().0
+    };
+    for (body, walls) in [
+        (mirrored(&rod), 1),
+        (mirrored(&frustum), 1),
+        (rod, 1),
+        (frustum, 1),
+        (bored, 2),
+        (sunk, 2),
+    ] {
         for face in body.faces() {
             match face.surface() {
                 Surface::Cylinder(c) if c.sense() == Sense::Reversed => turned[0] += 1,
@@ -544,5 +559,5 @@ fn the_range_of_a_round_face_by_its_axis_holds_the_face() {
             assert_eq!(read, 85 * walls);
         }
     }
-    assert_eq!(turned, [1; 2]);
+    assert_eq!(turned, [2; 2]);
 }
