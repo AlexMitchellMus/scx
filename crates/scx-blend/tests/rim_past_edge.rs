@@ -3,11 +3,15 @@
 //! than the hole reaches onto the flat top: what comes off is the blend of the whole rim on the
 //! bevel carried on, where the part has material. So on the flat top's part, and on a post.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{PI, TAU};
 
-use scx_brep::Brep;
+use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError, blend_step};
+use scx_boolean::BooleanOp;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, Origin};
+use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_num::fmath::{acos, cos, sin};
 use scx_num::vector2d::Point2;
@@ -15,8 +19,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::Segment;
 
 use crate::sc::b3::{
-    block, chamfer, close, cut, edges_at, extrude_on, fillet, frame, full_clean, mm, p3, shells,
-    union, vol, with_cx,
+    block, chamfer, close, cut, edges_at, extrude_on, fillet, frame, full_clean, mm, op, p3,
+    polygon, shells, union, vol, with_cx,
 };
 
 const R: f64 = 2.5;
@@ -441,5 +445,103 @@ fn a_hole_square_to_the_bevel_is_blended_however_the_part_is_turned() {
             let what = format!("turn {turn}, {kind:?}");
             right(&part, pick, kind, size, want, &what);
         }
+    }
+}
+
+/// `ask` on `b` with `limit` for its budget: the blend or its refusal, and what was charged.
+fn granted(b: &Brep, ask: BlendAsk, limit: u64) -> (Result<Blended, InsertError>, u64) {
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(limit);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = blend_step(b, &[ask], &BlendOptions::default(), &mut cx);
+    (done, scratch.charged())
+}
+
+/// A second, smaller hole over the rim's lowest point parts it in two on the one flat face. One part picked:
+/// a chamfer of 0.4 takes half of what both lose; a wider one, which goes on past the bevel's edge, never
+/// takes the other part with it.
+#[test]
+fn the_other_part_of_a_rim_is_not_blended_unasked() {
+    let small = frame(
+        p3(3.2, 18.0, -1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(cos(0.5), sin(0.5), 0.0),
+    );
+    let small = with_cx(|cx| scx_make::cylinder(&small, mm(1.0), mm(22.0), cx)).unwrap();
+    let b = cut(&drilled(6.0, 30.0), &small.body);
+    let side = |a: f64| p3(6.0 + R * cos(a), 18.0 + R * sin(a), 16.0 + R * cos(a));
+    let (one, other) = (side(1.6), side(-1.6));
+    let alone = vol(&b) - vol(&chamfer(&b, &[one], 0.4).unwrap());
+    let both = vol(&b) - vol(&chamfer(&b, &[one, other], 0.4).unwrap());
+    close(both, 2.0 * alone, 1e-6, "0.4");
+    for size in [0.6, 0.8, 1.2] {
+        let e = chamfer(&b, &[one], size).err();
+        let e = e.unwrap_or_else(|| panic!("{size}: built"));
+        assert!(
+            matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported),
+            "{size}: {e}"
+        );
+    }
+}
+
+/// A leaning hole: what comes off is what the blend of the whole rim takes off the bevel carried on past the
+/// flat top, where the part is.
+#[test]
+fn a_leaning_holes_rim_on_a_bevel_is_the_carried_on_bevels() {
+    let lean = Vec3::new(0.0, 0.3, 1.0).normalized().unwrap().as_vec();
+    let seam = Vec3::new(1.0, 0.0, 0.0);
+    let tool = frame(p3(6.0, 18.0, 16.0) - lean * 40.0, lean, seam);
+    let tool = with_cx(|cx| scx_make::cylinder(&tool, mm(R), mm(80.0), cx)).unwrap();
+    let part = cut(&bevelled(), &tool.body);
+    // the wedge under the bevel's plane
+    let on = frame(p3(0.0, 70.0, 0.0), Vec3::new(0.0, -1.0, 0.0), seam);
+    let outline = polygon(&[[-30.0, -40.0], [60.0, -40.0], [60.0, 70.0], [-30.0, -20.0]]);
+    let wedge = cut(&extrude_on(&on, outline, vec![], 0.0, 104.0), &tool.body);
+    // opposite the seam, down the axis onto the bevel
+    let low = p3(6.0 - R, 18.0 - 0.3 * R, 16.0 - R);
+    for size in [0.8, 1.2] {
+        let whole = chamfer(&wedge, &[low], size).unwrap();
+        let want = vol(&part) - vol(&op(&part, &whole, BooleanOp::Intersect));
+        let made = chamfer(&part, &[low], size).unwrap();
+        full_clean(&made, "leaning");
+        close(vol(&part) - vol(&made), want, 1e-6, &format!("{size}"));
+    }
+}
+
+/// Which face comes from which: the blend's from the picked edge, every other from the part's own, and none
+/// of the tool's. The report's work is all that was charged; a grant short of it is spent.
+#[test]
+fn a_blend_past_the_bevels_edge_says_what_it_made_and_charged() {
+    let b = drilled(6.0, 30.0);
+    let edge = edges_at(&b, &[low(6.0)])[0];
+    let ask = || crate::sc::b3::chamfer_ask(vec![edge], 0.8);
+    let (made, charged) = granted(&b, ask(), u64::MAX);
+    let made = made.unwrap();
+    assert_eq!(made.done.report.work, charged);
+    let body = &made.done.body;
+    assert_eq!(made.made.len(), 1);
+    assert_eq!(made.made[0].edge(), edge);
+    for f in body.faces().map(scx_brep::Face::id) {
+        let from = made.done.changes.faces.origins(f);
+        if f == made.made[0].face() {
+            let from: Vec<Origin> = from.unwrap().iter().copied().collect();
+            assert_eq!(from, [Origin::Edge(edge)]);
+        } else {
+            let own = |g: scx_brep::FaceId| b.face(g).is_some();
+            let told = from.map_or_else(
+                || own(f),
+                |from| from.iter().all(|o| matches!(*o, Origin::Face(g) if own(g))),
+            );
+            assert!(told, "{f:?}: {from:?}");
+        }
+    }
+    // every face of the part is still there
+    for f in b.faces().map(scx_brep::Face::id) {
+        assert_eq!(made.done.changes.faces.kept(f).len(), 1, "{f:?}");
+    }
+    for limit in [0, charged / 4, charged / 2, charged * 3 / 4, charged - 1] {
+        let refused = granted(&b, ask(), limit).0.err().unwrap();
+        assert_eq!(refused.kind(), ErrorKind::Exhausted, "{limit} of {charged}");
     }
 }

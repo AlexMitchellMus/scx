@@ -8,26 +8,34 @@
 //! blend takes off is told all the same: it is the blend of the whole rim on the flat face carried
 //! on past its edge, where the part has material. So the half space under that face is taken, with the
 //! hole through it ([`half_space`]); its rim, one closed curve, is blended; and what that takes off
-//! ([`ring`]) is cut from the part. The same holds for a post cut off by the face.
+//! (the ring) is cut from the part. The same holds for a post cut off by the face, and for a disc whose rim
+//! a bite or a flat side parts.
 //!
 //! **Decided from the geometry** ([`rim`]), after the blend at the edge's own ends was refused:
 //! - one ask of one size, on edges that all lie between one plane and one cylinder (whose seam may
 //!   part them), and make one open run;
-//! - no edge of that plane and cylinder goes on from the run: it would be left half blended;
-//! - at the run's ends the part falls away, across convex edges alone. Beside a wall that stands on
-//!   the flat face the carried-on blend would cut under the wall.
+//! - every other edge between that plane and that cylinder is picked too, beside the run or away from it (a
+//!   second hole can part a rim, and a narrow face hold two parts of one): the whole rim's blend would take
+//!   it unasked;
+//! - the picked edges are convex, and at the run's ends the part falls away, across convex edges alone.
+//!   Beside a wall that stands on the flat face the carried-on blend would cut under the wall.
 //!
 //! **What is cut** is one piece, and only the faces of the rim and those at the run's ends bound it.
 //! A pocket or another hole nearby that the ring runs into is none of those, and the refusal stays. On the
 //! part only the blend's faces are left of the ring: where the hole ends higher than the ring does, the ring
 //! would go on into the material under its floor and leave its own wall there.
 //! Nothing here is sampled that the blend of a closed rim does not sample.
+//!
+//! scx's own, tried after the refusal and not chosen before it: each face it makes owes
+//! [`Owed::ScxRetry`]. Its body is the one the ordinary blend gives where both build: the ends' sections
+//! there are the carried-on blend's too.
 
 use std::collections::BTreeSet;
 
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{Brep, EdgeId, Entity, FaceId, FaceSide, Operand, Origin, VertexId};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -41,7 +49,7 @@ use crate::carry_on::{own, stops};
 use crate::fill_past_rim::frame_square_to;
 use crate::insert::{Blended, InsertError, MadeFace, OverOpeningWhy};
 use crate::plan::{Character, Earlier, character};
-use crate::{Bend, BlendAsk, BlendOptions, Chamfer, Size};
+use crate::{Bend, BlendAsk, BlendOptions, Chamfer, PlanError, Size};
 
 /// The least cosine between the cylinder's axis and the plane's normal: flatter, the rim runs on far
 /// past the part.
@@ -103,6 +111,10 @@ pub(crate) fn blend_past_edge(
         return Ok(None);
     };
     let mut out = done.body;
+    // a second route after the refusal, not one chosen before it: said on each face it makes
+    for f in &made {
+        cx.scratch.owe(Owed::ScxRetry, Some(Entity::Face(f.face)));
+    }
     let warnings = settle(&mut out, cx.scratch, mark);
     let report = Report::new(warnings, Vec::new(), Vec::new(), m.used());
     let changes = own(done.changes, &made);
@@ -136,6 +148,72 @@ fn same(a: &Cylinder, b: &Cylinder, zone: f64) -> bool {
         && (a.radius().mm() - b.radius().mm()).abs() <= zone
 }
 
+/// Whether the part falls away on both sides of the edge `e`, by a blend's `size`: a sharp convex edge.
+fn falls_away(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let bend = m.run(
+        cx,
+        |cx| {
+            let mut budget = cx.budget();
+            let bend = character(body, e, size, &mut budget, cx.stop);
+            cx.scratch.note_charged(budget.used());
+            bend
+        },
+        |_| 0,
+    )?;
+    match bend {
+        Ok(bend) => Ok(bend == Character::Sharp(Bend::Convex)),
+        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(InsertError::Plan(e)),
+        // one that cannot be read is no reason to change the refusal there was
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether an edge that is not picked lies between the wall and the flat face's plane: another part of the
+/// same rim, beyond a second hole or the plane's far edge. The whole rim's blend would take it too.
+fn goes_on_elsewhere(
+    body: &Brep,
+    (plane, up): (FaceId, Vec3),
+    picks: &BTreeSet<EdgeId>,
+    on_wall: &impl Fn(FaceId) -> bool,
+    zone: f64,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let flat = |f: FaceId| match body.face(f).map(scx_brep::Face::surface) {
+        Some(Surface::Plane(p)) => Some((p.frame().origin(), Vec3::from(p.frame().z()))),
+        _ => None,
+    };
+    let on = flat(plane).map(|(o, _)| o);
+    // a face of the same plane, written with either normal
+    let level = |f: FaceId| {
+        f == plane
+            || matches!((on, flat(f)), (Some(o), Some((p, n)))
+                if n.cross(up).length() <= ONE_AXIS && (p - o).dot(up).abs() <= zone)
+    };
+    for edge in body.edges() {
+        m.charge(1, cx)?;
+        if picks.contains(&edge.id()) {
+            continue;
+        }
+        let (mut wall, mut top) = (false, false);
+        for fin in edge.fins() {
+            m.charge(1, cx)?;
+            wall |= on_wall(fin.face);
+            top |= level(fin.face);
+        }
+        if wall && top {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The rim the picks of `ask` are an open part of (module docs), `None` where they are not.
 fn rim(body: &Brep, ask: &BlendAsk, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Rim> {
     let zone = body.resolution().zone().mm();
@@ -152,7 +230,7 @@ fn rim(body: &Brep, ask: &BlendAsk, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Rim>
         let (Some(edge), Some((p, w, c))) = (body.edge(e), sides(body, e)) else {
             return Ok(None);
         };
-        if p != plane || !same(&wall, &c, zone) {
+        if p != plane || !same(&wall, &c, zone) || !falls_away(body, e, size, m, cx)? {
             return Ok(None);
         }
         walls.insert(w);
@@ -189,17 +267,7 @@ fn rim(body: &Brep, ask: &BlendAsk, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Rim>
             if !end || (faces.contains(&plane) && faces.iter().any(|&f| on_wall(f))) {
                 return Ok(None);
             }
-            let bend = m.run(
-                cx,
-                |cx| {
-                    let mut budget = cx.budget();
-                    let bend = character(body, edge.id(), size, &mut budget, cx.stop);
-                    cx.scratch.note_charged(budget.used());
-                    bend
-                },
-                |_| 0,
-            )?;
-            if bend.map_err(InsertError::Plan)? != Character::Sharp(Bend::Convex) {
+            if !falls_away(body, edge.id(), size, m, cx)? {
                 return Ok(None);
             }
             beside.extend(faces);
@@ -208,6 +276,9 @@ fn rim(body: &Brep, ask: &BlendAsk, m: &mut Meter, cx: &mut Cx<'_>) -> Step<Rim>
     let Some(up) = crate::runout::outward(body, plane) else {
         return Ok(None);
     };
+    if goes_on_elsewhere(body, (plane, up), &picks, &on_wall, zone, m, cx)? {
+        return Ok(None);
+    }
     // the natural normal of the wall leads away from its axis for a forward sense
     let Some(front) = walls.first().and_then(|&w| body.face(w)) else {
         return Ok(None);

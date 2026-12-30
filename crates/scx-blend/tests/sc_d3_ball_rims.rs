@@ -17,6 +17,7 @@ use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, Trac
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, FinishCause, GeometryCause, UseGeom};
+use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -1057,6 +1058,10 @@ fn a_chamfer_wider_than_the_ball_beside_its_rim_is_refused_at_every_size() {
 /// the four sides at every size of the report: the face between them closes to a point. The
 /// pin names the touch as where (`FaceClosesToPoint`); here any refusal is the answer, as the
 /// pin's own +x case (the rim's seam at the touch) takes any.
+///
+/// The hole alone is built (`past_opening::rim_past_edge`): the round of its whole rim, cut off by
+/// the plate's side. It leaves `32000 - 200 pi - ∫ (1 - sqrt(1 - (6 - r)^2)) r (2 pi - 2 acos(5 / r)) dr`
+/// over `5..6`, 31365.2376, worked outside the kernel.
 #[test]
 fn a_round_of_a_rim_touching_another_edge_is_refused_on_every_side() {
     let sides = [
@@ -1108,7 +1113,14 @@ fn a_round_of_a_rim_touching_another_edge_is_refused_on_every_side() {
         for (name, rounds, body, rim) in cases {
             let edges = chain(&body, &[edge_at(&body, rim)]);
             for &size in rounds {
-                if let Ok(after) = round(&body, &edges, size) {
+                let after = round(&body, &edges, size);
+                if name == "hole" {
+                    let after = after.unwrap_or_else(|e| panic!("{name} at ({dx}, {dy}): {e:?}"));
+                    let report = with_cx(|cx| scx_check::check(&after, cx, Scope::Full)).unwrap();
+                    assert_eq!(report.class, Class::Solid, "({dx}, {dy}): {report:?}");
+                    let v = vol(&after);
+                    assert!((v - 31_365.237_6).abs() < 1e-5, "({dx}, {dy}): {v}");
+                } else if let Ok(after) = after {
                     wrong.push(format!(
                         "{name} at ({dx}, {dy}), round {size}: built, {}",
                         vol(&after)
