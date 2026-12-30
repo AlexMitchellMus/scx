@@ -107,6 +107,7 @@ mod rejoin;
 mod removed;
 mod returning;
 mod rim_crossings;
+mod rim_section;
 mod rim_touch;
 mod sampled;
 mod seam_strip;
