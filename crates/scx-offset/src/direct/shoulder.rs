@@ -77,6 +77,42 @@ pub(crate) struct Reached {
     /// tip. Where it passes none by more, what stands beside the shelf
     /// is a strip no higher than the resolution.
     pub(crate) clear: bool,
+    /// The plain sweep can't be read beside a tip of a shelf: the end
+    /// starts the resolution short of the near one, or stops just past it
+    /// ([`corner_too_small`]) or where the wall under the shelf ends
+    /// ([`scx_local::leaves_a_stub`]).
+    /// Anywhere else the sweep is the move.
+    pub(crate) near_tip: bool,
+    /// Of an end and the wall at the shelf's far end pulled together: it
+    /// passes the place where the shelf ends on that wall once moved, by
+    /// the resolution or more. The shelf's edge is then gone from between
+    /// the two, which one winding of the body can't close.
+    pub(crate) crossed: bool,
+}
+
+/// Whether the corner of a wall that the end cuts off at the shelf's tip
+/// `at` is too small for the Boolean. `legs` are the wall's two edges
+/// there and `past` is how far the end goes past the tip. The new rim runs
+/// across the corner from the one leg to the other, and is told in or out
+/// of the body by its middle, the place on it farthest from both. Within
+/// the resolution of a leg that lies on the body's own edge and says
+/// neither, and no other place on the rim does.
+///
+/// At a square corner whose shelf rises at an angle `t`, that is where
+/// `past` is no more than twice the resolution times the greater of
+/// `sin t` and `cos t`.
+fn corner_too_small(at: Point3, legs: [Vec3; 2], out: Vec3, past: f64, zone: f64) -> bool {
+    let cut = legs.map(|leg| {
+        let rise = -leg.dot(out);
+        (rise > 0.).then(|| leg * (past.max(0.) / rise))
+    });
+    // An edge that doesn't lead ahead isn't cut.
+    let [Some(p), Some(q)] = cut else {
+        return false;
+    };
+    let reach = zone + rounding_at(at);
+    let off = |a: Vec3, leg: Vec3| 0.5 * a.cross(leg).length() <= reach * leg.length();
+    off(q, legs[0]) || off(p, legs[1])
 }
 
 fn reached(
@@ -105,7 +141,7 @@ fn reached(
                 .find(|f| f.face != u.face().id())
                 .map(|f| f.face)
         };
-        let (mut met, mut clear) = (false, false);
+        let (mut met, mut clear, mut near_tip, mut crossed) = (false, false, false, false);
         for rim in end.uses() {
             tick()?;
             let wall = b.face(other(rim)?)?;
@@ -113,7 +149,9 @@ fn reached(
             if normal.dot(out).abs() > eps {
                 return None;
             }
-            if clear || asks.iter().any(|a| a.0 == wall.id()) {
+            if (clear && near_tip && (crossed || asks.len() == 1))
+                || asks.iter().any(|a| a.0 == wall.id())
+            {
                 continue;
             }
             let a = rim.start().point();
@@ -148,6 +186,7 @@ fn reached(
                 }
                 // Where the other pick is the wall at the far end of this
                 // edge, the end runs to that wall at its new position.
+                let mut ends = f64::INFINITY;
                 if asks.len() == 2 {
                     let foot = if h < k { side.next() } else { side.prev() };
                     let at = other(foot)?;
@@ -155,7 +194,9 @@ fn reached(
                         continue;
                     };
                     let (p, n) = outward_plane(b.face(at)?)?;
-                    if (p - near).dot(n) + shift.mm() <= zone
+                    let run = (p - near).dot(n);
+                    ends = first + (h - k).abs() * (1. + shift.mm() / run);
+                    if run + shift.mm() <= zone
                         || !rim
                             .edge()
                             .ends()
@@ -175,14 +216,56 @@ fn reached(
                 }
                 if side.lp().record().is_outer(wall.surface()) == Some(true) {
                     met = true;
+                    crossed |= -d.mm() - ends >= zone - rounding;
                     clear |= past <= rounding || past > zone + rounding;
-                    if clear {
+                    // A tip just the resolution ahead of where the end
+                    // starts is one place with the tool's rim there.
+                    near_tip |= first <= zone + rounding;
+                    // The wall's edges on from the two tips.
+                    let [on, foot] = if h < k {
+                        [side.prev(), side.next()]
+                    } else {
+                        [side.next(), side.prev()]
+                    };
+                    let beyond = |u: Use<'_>, tip: Point3| {
+                        let [p, q] = [u.start().point(), u.end().point()];
+                        if p.distance(tip) > q.distance(tip) {
+                            p - tip
+                        } else {
+                            q - tip
+                        }
+                    };
+                    let tip = if h < k { right } else { left };
+                    near_tip |=
+                        corner_too_small(near, [tip - near, beyond(on, near)], out, past, zone);
+                    // Where the wall leads back from the far tip to the
+                    // end, no more of it is left past that tip. Past it
+                    // by the resolution whole the join can't tell what
+                    // is left from nothing, and the sweep's own refusal
+                    // stands.
+                    if beyond(foot, tip).dot(out) > 0. {
+                        // The body's box is read for it.
+                        for _ in b.faces() {
+                            tick()?;
+                        }
+                        let reach = scx_local::resolution_along(b, out);
+                        let left = h.max(k) + d.mm();
+                        let more = rounding_at(a).max(rounding_at(tip));
+                        near_tip |= left > more - zone
+                            && scx_local::leaves_a_stub([left - more, left + more], reach);
+                    }
+                    if clear && near_tip && (crossed || asks.len() == 1) {
                         break;
                     }
                 }
             }
         }
-        met.then_some(Reached { end: id, clear })
+        met.then_some(Reached {
+            end: id,
+            clear,
+            near_tip,
+            crossed,
+        })
     };
     let mut ends = asks.iter().filter_map(reaches);
     let one = ends.next()?;
@@ -193,6 +276,8 @@ fn reached(
 /// it and the shelf, trim the wall to its new support before sweeping
 /// the end. Otherwise the sweep cuts stock beyond the new outline.
 /// The two single-face joins cannot enter this two-pick rule again.
+/// Short of the place where the shelf ends on the moved wall one winding
+/// moves both ([`Reached::crossed`]).
 pub(crate) fn pull_pair(
     b: &Brep,
     asks: &[(FaceId, Length)],
@@ -200,7 +285,12 @@ pub(crate) fn pull_pair(
 ) -> Result<Option<Done<crate::Offset>>, OffsetError> {
     let [a, z] = asks else { return Ok(None) };
     let mut budget = cx.budget();
-    let Some(Reached { end: id, .. }) = at_shelf(b, asks, cx, &mut budget)? else {
+    let Some(Reached {
+        end: id,
+        crossed: true,
+        ..
+    }) = at_shelf(b, asks, cx, &mut budget)?
+    else {
         cx.scratch.note_unreported(budget.used());
         return Ok(None);
     };
@@ -1162,6 +1252,21 @@ pub(super) fn move_end(
 /// need not face the same way. Extending their trims independently
 /// cannot put the split back together as the end moves.
 ///
+/// How far the normals of two walls beside `end` may turn and the walls
+/// still be one plane. A Boolean writes a new piece of a wall through its
+/// own corners, so its normal is off by what rounding moves these over the
+/// end's longest side.
+fn one_wall(end: Face<'_>, tick: &mut dyn FnMut() -> Option<()>) -> Option<f64> {
+    let (mut long, mut rounding) = (0_f64, 0_f64);
+    for rim in end.uses() {
+        tick()?;
+        let [p, q] = [rim.start().point(), rim.end().point()];
+        long = long.max(p.distance(q));
+        rounding = rounding.max(rounding_at(p));
+    }
+    Some(64. * f64::EPSILON + rounding / long)
+}
+
 /// Look for a sloping face at the joint. At the far limit the slope
 /// itself borders the end, at the other tip of one of those spans.
 /// A bevel elsewhere on the rim must keep its own construction.
@@ -1188,6 +1293,7 @@ fn split_shelf(
     let rounding = rounding_at(end.uses().next()?.start().point());
     let zone = b.resolution().zone().mm();
     let film = zone + rounding;
+    let turn = one_wall(end, tick)?;
     let other = |u: Use<'_>| {
         let f = u.edge().fins().find(|f| f.face != u.face().id())?;
         b.face(f.face)
@@ -1209,7 +1315,7 @@ fn split_shelf(
             continue;
         }
         let next = other(rim.next())?;
-        if wall.id() == next.id() || n.cross(outward_plane(next)?.1).length() > eps {
+        if wall.id() == next.id() || n.cross(outward_plane(next)?.1).length() > turn {
             continue;
         }
         let joint = rim.end().id();
@@ -1300,7 +1406,7 @@ fn split_shelf(
             let wall = other(edge)?;
             if walls.contains(&wall.id()) {
                 let (_, n) = outward_plane(wall)?;
-                through |= met.is_some_and(|m| m.cross(n).length() > eps);
+                through |= met.is_some_and(|m| m.cross(n).length() > turn);
                 met.get_or_insert(n);
             }
         }
@@ -1583,6 +1689,7 @@ fn straight_spans(
     // Two distant rounded vertices give a poor direction for a
     // short side. Meet the supporting lines in local coordinates so
     // the next edit still sees a straight run at a change of wall.
+    let turn = one_wall(end, tick)?;
     // Each side by the corner it starts from, its direction and the joints left out along it.
     let mut sides: Vec<(Vec3, Vec3, Vec<Vec3>)> = Vec::new();
     let mut lead = Vec::new();
@@ -1590,7 +1697,7 @@ fn straight_spans(
         tick()?;
         let next = line(rim.next())?;
         let at = rim.end().point() - here;
-        if line(rim)?.cross(next).length() > 64. * f64::EPSILON {
+        if line(rim)?.cross(next).length() > turn {
             sides.push((at, next, Vec::new()));
         } else {
             sides
@@ -1644,6 +1751,71 @@ fn straight_spans(
     })
 }
 
+/// A block of 60 with a bar out of its right and its back wall whose lower
+/// edge rises at 0.45 from (27, 3). The places where the plain sweep stops being
+/// readable, and where one winding can't move both picks, are asked just
+/// before and just past them.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_shelf_says_where_the_plain_sweep_cannot_be_read() {
+    use scx_brep::{Document, op::PlainCx};
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (sn, cs) = scx_num::fmath::sin_cos(0.45);
+    let (along, up) = (Vec3::new(cs, 0., sn), Vec3::new(-sn, 0., cs));
+    let mut block = |at: Point3, z: Vec3, x: Vec3, size: [f64; 3]| {
+        let frame = Frame::new(at, z, x).unwrap();
+        scx_make::block(&frame, size.map(Length::from_mm), cx)
+            .unwrap()
+            .body
+    };
+    let stock = block(Point3::ORIGIN, Vec3::Z, Vec3::X, [60.; 3]);
+    let bar = block(Point3::new(27., 12., 3.), up, along, [42., 60., 9.]);
+    let body = scx_boolean::boolean(&stock, &bar, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let [floor, right] = [-Vec3::Z, Vec3::X].map(|n| {
+        body.faces()
+            .find(|&f| outward_plane(f).is_some_and(|(_, m)| m.dot(n) > 1. - 1e-9))
+            .unwrap()
+            .id()
+    });
+    let mut read = |d: f64, both: bool| {
+        let by = Length::from_mm(-d);
+        let asks = [(floor, by), (right, by)];
+        let asks = asks.get(..if both { 2 } else { 1 }).unwrap();
+        at_shelf(&body, asks, cx, &mut Budget::unlimited())
+            .unwrap()
+            .unwrap()
+    };
+    let zone = body.resolution().zone().mm();
+    let slope = sn / cs;
+    // Past the near tip: the new rim's middle is the resolution off the
+    // shelf's edge at twice the resolution times cos 0.45.
+    let near = 2. * cs;
+    // Where the shelf's edge ends on the wall, and on the wall once moved.
+    let far = 3. + 33. * slope;
+    let moved = far / (1. + slope);
+    for (d, near_tip) in [
+        (3. + (near - 0.01) * zone, true),
+        (3. + (near + 0.01) * zone, false),
+        (far - 2.01 * zone, false),
+        (far - 1.99 * zone, true),
+        (far + 0.99 * zone, true),
+        (far + zone, false),
+        (far + 1.01 * zone, false),
+    ] {
+        let one = read(d, false);
+        assert_eq!((one.clear, one.near_tip), (true, near_tip), "{d}");
+    }
+    // The wall goes on with the end, so the end gains on the slope faster.
+    for (past, crossed) in [(0.99, false), (1.01, true)] {
+        let d = moved + past * zone / (1. + slope);
+        assert_eq!(read(d, true).crossed, crossed, "{d}");
+    }
+}
+
 /// A box has no shelf. Both probes must still count the edges they
 /// read, and a stopped probe must not select the next construction.
 #[test]
@@ -1675,7 +1847,7 @@ fn a_declined_shelf_probe_counts_its_walk_and_obeys_a_stop() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(pc.charged(), budget.used() + 4);
+    assert_eq!(pc.charged(), budget.used() + 4 + 4);
     let mut limited = PlainCx::with_budget(1);
     assert!(matches!(
         across_shelf(&body, &asks, false, &mut limited.cx(&doc)),
@@ -1703,24 +1875,24 @@ fn a_declined_shelf_probe_counts_its_walk_and_obeys_a_stop() {
         Some(())
     );
     assert_eq!(exact.used(), 18);
-    // Four sides, four corners and four segments in the outline.
+    // Four sides, read twice, four corners and four segments in the outline.
     let end = body.face(asks[0].0).unwrap();
     let (_, out) = outward_plane(end).unwrap();
     let outline = |tick: &mut dyn FnMut() -> Option<()>| straight_spans(&body, end, out, tick);
-    for last in [3, 7, 11] {
+    for last in [3, 7, 11, 15] {
         let mut short = Budget::new(last);
         assert!(matches!(
             super::end::scan(&mut metered.cx(&doc), &mut short, outline),
             Err(OffsetError::Exhausted)
         ));
     }
-    let mut full = Budget::new(12);
+    let mut full = Budget::new(16);
     assert!(
         super::end::scan(&mut metered.cx(&doc), &mut full, outline)
             .unwrap()
             .is_some()
     );
-    assert_eq!(full.used(), 12);
+    assert_eq!(full.used(), 16);
     let stop = Stop::new();
     stop.set();
     let cx = &mut pc.cx_stopping(&doc, &stop);

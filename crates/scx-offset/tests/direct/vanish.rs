@@ -5252,12 +5252,12 @@ fn refused_by_name_or_right<E: std::fmt::Debug>(
     }
 }
 
-/// Ways back by a few times the resolution that are still refused, each by name and never built wrong.
+/// Ways back by a few times the resolution that are refused by name or right, and never built wrong.
 /// Two bodies whose Boolean parts at a corner of the tool (row `PF11806`), as moves: a bar through one
-/// wall, and one that falls towards the right wall and leaves through both side walls. Then an offset
-/// far out whose walls would run along each other (row `PF11958`), whichever of the two faces was picked
-/// first. Rounding decides them all: a step a little longer or shorter, or a corner of the bar summed in
-/// another order, is built.
+/// wall, and one that falls towards the right wall and leaves through both side walls. Rounding
+/// decides them: a step a little longer or shorter, or a corner of the bar summed in another order, is
+/// built. Then an offset far out (row `PF11958`), whichever of the two faces was picked first: it is right,
+/// and the check can't decide one question at its allowance.
 #[test]
 fn small_ways_back_beside_a_shelfs_tip_are_refused_by_name() {
     type Start<'a> = &'a dyn Fn(Point3, Vec3, Vec3, Vec3) -> Point3;
@@ -5312,9 +5312,12 @@ fn small_ways_back_beside_a_shelfs_tip_are_refused_by_name() {
     let (b, [floor, right], _, volume) = turned_shelf(10., 0.39479111969976155, far, cx);
     for picks in [[floor, right], [right, floor]] {
         let (on, floor) = floor_on_from_a_tip(&b, picks, floor, 10.00001, 1.98e-5, cx);
-        let back = offset_by(&on, floor, 1.98e-5, cx);
-        let want = (volume(10.00001, 10.00001), 4e4);
-        refused_by_name_or_right(back, ["WallsTouch", "contact: RunAlong"], want, cx);
+        let back = offset_by(&on, floor, 1.98e-5, cx).unwrap();
+        // The strip left is just as high as the check allows, so far out it can't tell.
+        let found = scx_check::check(&back, cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{found:?}");
+        let off = size(&back) - volume(10.00001, 10.00001);
+        assert!(off.abs() < 1e-7 * 4e4, "{off:e}");
     }
 }
 
@@ -5350,11 +5353,10 @@ fn floor_on_from_a_tip(
 
 /// The floor and the right wall go in together to exactly the resolution past a shelf's near tip, the
 /// floor goes on by 1.05e-5 and back. What is left of the bar's end at the tip is a triangle whose least
-/// altitude is exactly the resolution; it comes out 9.99999999975e-6, not strictly clear, and the way
-/// back is refused as `WallsTouch` (row `PF12123`). From a thousandth further on it is built, whichever
-/// face was picked first.
+/// altitude is exactly the resolution. One winding takes both faces and keeps it; a pull of the one face
+/// after the other put it at 9.99999999975e-6, and the way back was refused (row `PF12123`).
 #[test]
-fn a_way_back_to_exactly_the_resolution_past_a_shelfs_tip_is_refused_by_name() {
+fn a_way_back_to_exactly_the_resolution_past_a_shelfs_tip_is_made() {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
@@ -5364,19 +5366,98 @@ fn a_way_back_to_exactly_the_resolution_past_a_shelfs_tip_is_refused_by_name() {
     // The way there and back is 21 half steps of 1e-6, multiplied out: the last bits decide.
     let by = 21. * 5e-7;
     for picks in [[floor, right], [right, floor]] {
-        for (past, built) in [(1., false), (1.001, true), (1.1, true)] {
+        for past in [1., 1.001, 1.1] {
             let d = 1. + past * 1e-5;
             let (on, floor) = floor_on_from_a_tip(&b, picks, floor, d, by, cx);
             assert!((valid(&on, cx) - volume(d + by, d)).abs() < 4e-5, "{past}");
-            let back = offset_by(&on, floor, by, cx);
-            let want = volume(d, d);
-            if built {
-                let off = valid(&back.unwrap(), cx) - want;
-                assert!(off.abs() < 1e-7, "{past}: {off:e}");
-            } else {
-                assert!((want - 7534.67978144).abs() < 1e-8, "{want}");
-                refused_by_name_or_right(back, ["WallsTouch", "contact: Touch"], (want, 400.), cx);
-            }
+            let back = offset_by(&on, floor, by, cx).unwrap();
+            let off = valid(&back, cx) - volume(d, d);
+            assert!(off.abs() < 1e-7, "{past}: {off:e}");
         }
+    }
+}
+
+/// Row PF11159: the stops on either side of each place where the sweep hands over to the offset
+/// join, on a block of 60 whose bar rises at 0.45, and one more step from there.
+#[test]
+fn a_floor_stops_on_either_side_of_where_the_sweep_cannot_be_read() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let near = Vec3::new(3., -7., 2.);
+    let (b, [floor, right], _, volume) = turned_shelf_along(3., 0.45, [4., 24.], near, cx);
+    assert!((valid(&b, cx) - volume(0., 0.)).abs() < 1e-7 * 3600.);
+    let (sn, cs) = scx_num::fmath::sin_cos(0.45);
+    let far = 3. + 33. * sn / cs;
+    for d in [
+        3. + (2. * cs - 0.05) * 1e-5,
+        3. + (2. * cs + 0.05) * 1e-5,
+        far - 2.05e-5,
+        far - 1.95e-5,
+        far,
+        far + 1.05e-5,
+        far + 1e-3,
+    ] {
+        let made = direct::move_faces(&b, &[floor], Motion::Offset(mm(-d)), cx).unwrap();
+        let off = valid(&made.body, cx) - volume(d, 0.);
+        assert!(off.abs() < 1e-7 * 3600., "{d}: {off:e}");
+        let [on] = made.changes.faces.kept(floor)[..] else {
+            panic!("{d}: the floor is one face")
+        };
+        let made = direct::move_faces(&made.body, &[on], Motion::Offset(mm(-0.09)), cx).unwrap();
+        let off = valid(&made.body, cx) - volume(d + 0.09, 0.);
+        assert!(off.abs() < 1e-7 * 3600., "{d} and on: {off:e}");
+    }
+    // Both pulled in: where the shelf ends on the moved wall, and well past it.
+    let moved = far / (1. + sn / cs);
+    for d in [moved - 1.25e-5, moved + 1.25e-5, moved + 1., far] {
+        for picks in [[floor, right], [right, floor]] {
+            let asks = picks.map(|f| (f, mm(-d)));
+            let made = scx_offset::offset_faces(&b, &asks, scx_offset::Join::Extend, cx).unwrap();
+            let off = valid(&made.body, cx) - volume(d, d);
+            assert!(off.abs() < 1e-7 * 3600., "{d}: {off:e}");
+        }
+    }
+}
+
+/// Row PF11159: a small step from a first move that is the plain sweep's stays right, as it was
+/// before that move had a route of its own.
+#[test]
+fn small_steps_from_beside_a_shelfs_far_end_stay_right() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let slope: f64 = 0.39479111969976155;
+    let near = Vec3::new(3., -7., 2.);
+    let (b, [floor, _], _, volume) = turned_shelf_along(1., slope, [9., 24.], near, cx);
+    let d = 1. + 11. * scx_num::fmath::tan(slope) + 1e-3;
+    let made = direct::move_faces(&b, &[floor], Motion::Offset(mm(-d)), cx).unwrap();
+    assert!((valid(&made.body, cx) - volume(d, 0.)).abs() < 4e-5);
+    let [on] = made.changes.faces.kept(floor)[..] else {
+        panic!("the floor is one face")
+    };
+    let made = direct::move_faces(&made.body, &[on], Motion::Offset(mm(1.5e-5)), cx).unwrap();
+    assert!((valid(&made.body, cx) - volume(d - 1.5e-5, 0.)).abs() < 4e-5);
+}
+
+/// Row PF11159: far from the origin the sweep leaves the wall under the shelf in two pieces whose
+/// normals differ in the last bits. They are still one wall, and the floor goes on past the shelf and back.
+#[test]
+fn a_distant_floor_goes_on_from_beside_a_shelfs_tip() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let far = Vec3::new(1e5, -3.5e4, 1.1e5);
+    let (b, [mut floor, _], _, volume) = turned_shelf(1., 0.2, far, cx);
+    let (mut on, mut d) = (b, 0.);
+    for step in [1.001, 2e-4, -2e-4] {
+        d += step;
+        let made = direct::move_faces(&on, &[floor], Motion::Offset(mm(-step)), cx).unwrap();
+        let off = valid(&made.body, cx) - volume(d, 0.);
+        assert!(off.abs() < 1e-7 * 400., "{d}: {off:e}");
+        let [next] = made.changes.faces.kept(floor)[..] else {
+            panic!("{d}: the floor is one face")
+        };
+        (on, floor) = (made.body, next);
     }
 }

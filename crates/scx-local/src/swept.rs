@@ -671,11 +671,7 @@ fn far_edges(
     let zone = body.resolution().zone().mm();
     // Where a height at the resolution is told by its rounding only, the edge doesn't start on the way.
     let z = pick.from.frame().z().as_vec();
-    let far_out = body.bounding_box().map_or([0.0; 3], |b| {
-        let (a, b) = (b.min(), b.max());
-        [(a.x, b.x), (a.y, b.y), (a.z, b.z)].map(|(a, b)| a.abs().max(b.abs()))
-    });
-    let sure = zone + 2.0 * rounding_along(z, far_out).mm();
+    let sure = resolution_along(body, z);
     let beyond = pick.beyond(g, &mut Meter::new(walls, cx.stop))?;
     let mut before = BTreeSet::new();
     for &e in &beyond {
@@ -695,7 +691,7 @@ fn far_edges(
             .is_some_and(|e| goes_on_level(body, e, wall, at, zone));
         let reach = if level { zone } else { sure };
         let starts = read.as_ref().is_some_and(|r| starts_on_the_way(r, reach));
-        if starts && read.is_some_and(|r| leaves_a_stub(&r, reach)) {
+        if starts && read.is_some_and(|r| leaves_a_stub([r[1].most.lo, r[1].most.hi], reach)) {
             return Ok(BTreeSet::new());
         }
         let mut meter = Meter::new(walls, cx.stop);
@@ -1135,12 +1131,24 @@ fn goes_on_level(body: &Brep, e: Edge<'_>, wall: FaceId, at: &Plane, zone: f64) 
     lean.length() * (b.max() - b.min()).length() <= 2.0 * zone
 }
 
+/// The resolution of `body`, and what the rounding of two of its places adds to their distance along `z`.
+#[must_use]
+pub fn resolution_along(body: &Brep, z: Vec3) -> f64 {
+    let far_out = body.bounding_box().map_or([0.0; 3], |b| {
+        let (a, b) = (b.min(), b.max());
+        [(a.x, b.x), (a.y, b.y), (a.z, b.z)].map(|(a, b)| a.abs().max(b.abs()))
+    });
+    body.resolution().zone().mm() + 2.0 * rounding_along(z, far_out).mm()
+}
+
 /// Whether an edge that starts on the way ends on the new plane, short of it by no more than the resolution or
-/// past it by no more than twice that: the wall it leads to beside the face is gone there, or too low to stay.
+/// past it by no more than twice that (`left`, the least and the greatest its highest end may lie past the plane;
+/// `reach`, the resolution, [`resolution_along`]): the wall it leads to beside the face is gone there, or too low to stay.
 /// Nothing in the body made then says that the next move goes along that wall, and not along what stands past it
-/// (row PF11966).
-fn leaves_a_stub([_, left]: &[HeightReach; 2], zone: f64) -> bool {
-    left.most.hi >= -zone && left.most.lo <= 2.0 * zone
+/// (row PF11966). `scx-offset` asks it too: such a move is the offset join's there (row PF11159).
+#[must_use]
+pub fn leaves_a_stub([lo, hi]: [f64; 2], reach: f64) -> bool {
+    hi >= -reach && lo <= 2.0 * reach
 }
 
 /// Whether an edge of the heights `gone` over the face and `left` over the new plane surely starts between
