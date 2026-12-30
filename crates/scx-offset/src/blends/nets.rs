@@ -30,6 +30,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
+use super::cuts::Meet;
 use super::{
     AskSize, BlendWhy, Carried, OffsetError, Route, at_an_angle, cuts, identified, parted,
     rail_middle, rail_normal, unsupported,
@@ -203,7 +204,7 @@ fn carried(
     f: FaceId,
     r: Round,
     (asked, linked): (&BTreeMap<FaceId, Length>, bool),
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Carried, OffsetError> {
     let (route, picked) = match asked.get(&f) {
         Some(&d) if d.mm() != 0.0 => {
@@ -214,6 +215,9 @@ fn carried(
             // Its outward normals point away from its section's centre on a convex edge. Moved
             // with both its faces it goes out about its own axis; else it goes the way it is
             // dragged between them (the pin's `picked_rounds`).
+            if r.split {
+                parted::scan(body, f, &mut cx.budget(), cx)?;
+            }
             let away = away_from_centre(body, f, r.supports[0], cx)?;
             let less = if both_asked(r, d, asked) { -away } else { away };
             let left = Left::plain(r.radius, less * d.mm())
@@ -283,6 +287,8 @@ fn round(
             return Ok(None);
         }
     };
+    // all that is read of the chain is on one balance
+    let mut balance = cx.budget();
     let kinds = chain.faces().iter().zip(chain.circles());
     for ((&g, &radius), on) in kinds.zip(chain.supports()) {
         if !net(g) || read.contains_key(&g) {
@@ -290,7 +296,7 @@ fn round(
         }
         let split = on.len() > 2;
         let sides = if split && radius.is_some() {
-            parted::supports(body, on, asked, cx)?
+            cx.metered(&mut balance, |cx| parted::supports(body, on, asked, cx))?
         } else {
             let mut on = on.iter().copied();
             on.next().zip(on.next()).map(|(a, b)| [a, b])
@@ -299,11 +305,18 @@ fn round(
             (Some(radius), Some([a, b])) => {
                 // two faces smooth with each other have no edge to blend: the net and one of them
                 // are pieces of one wall
-                let one_wall =
-                    scx_local::blend::smooth_between(body, a, b, cx).map_err(OffsetError::Local)?;
+                let one_wall = cx
+                    .metered(&mut balance, |cx| {
+                        scx_local::blend::smooth_between(body, a, b, cx)
+                    })
+                    .map_err(OffsetError::Local)?;
                 let angle = !one_wall
                     && if split {
-                        cuts::rounds_edges(body, g, on, cx)?
+                        match cx.metered(&mut balance, |cx| cuts::meet(body, g, on, cx))? {
+                            Meet::AtAnAngle => true,
+                            Meet::Parallel => false,
+                            Meet::Unread => return Err(unsupported(g, BlendWhy::NoSection)),
+                        }
                     } else {
                         at_an_angle([rail_normal(body, g, a, cx)?, rail_normal(body, g, b, cx)?])
                     };
@@ -316,7 +329,10 @@ fn round(
             }
             // a round it is, on more than two faces: never moved, or left behind, as a mere net
             (Some(_), None)
-                if split && comes_apart(on, g, asked) && cuts::rounds_edges(body, g, on, cx)? =>
+                if split
+                    && comes_apart(on, g, asked)
+                    && cx.metered(&mut balance, |cx| cuts::meet(body, g, on, cx))?
+                        != Meet::Parallel =>
             {
                 return Err(unsupported(g, BlendWhy::Supports));
             }
@@ -445,6 +461,7 @@ mod tests {
 
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Document, EdgeShape};
+    use scx_num::error::ErrorKind;
     use scx_num::frame::Frame;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
@@ -510,8 +527,72 @@ mod tests {
             assert_eq!(away.err(), Some(OffsetError::Stopped));
             let asked = BTreeMap::from([(round, Length::from_mm(1.0))]);
             let kind = picked(&b, &asked, cx).err().map(|e| e.kind());
-            assert_eq!(kind, Some(scx_num::error::ErrorKind::Cancelled));
+            assert_eq!(kind, Some(ErrorKind::Cancelled));
         });
+    }
+
+    /// The net is put on its cylinder, then moved, on one allowance. Where the second replacement runs
+    /// out, is stopped or is refused, that is the answer: what the first made is given to no one, and
+    /// the work of both is noted.
+    #[test]
+    fn a_failure_after_the_net_is_on_its_cylinder_is_the_answer() {
+        let (b, [round, front, top]) = round_on_a_net();
+        let mm = Length::from_mm;
+        let stays = |to: f64| {
+            [parted::Stays {
+                face: round,
+                on: [front, top],
+                from: mm(3.0),
+                to: mm(to),
+            }]
+        };
+        let asks = [(round, mm(1.0))];
+        let stop = Stop::new();
+        let first = with_cx(None, &stop, |cx| {
+            let mut budget = cx.budget();
+            let still = parted::as_cylinders(&b, &stays(2.0), &mut budget, cx);
+            let still = still.unwrap().unwrap().body;
+            let is = matches!(still.face(round).unwrap().surface(), Surface::Cylinder(_));
+            assert!(is && b.face(round).is_some());
+            stop.set();
+            let next = parted::put_on(&still, &stays(2.0), &asks, &mut cx.budget(), cx);
+            assert_eq!(next.err(), Some(OffsetError::Stopped));
+            budget.used()
+        });
+        let put = |limit: Option<u64>, to: f64| {
+            with_cx(limit, &Stop::new(), |cx| {
+                let made = parted::put(&b, &stays(to), &asks, cx);
+                let (report, why) = match made {
+                    Ok((done, _)) => (Some(done.report), None),
+                    Err(e) => (None, Some(e.kind())),
+                };
+                (report.map(|r| r.work), why, cx.scratch.unreported())
+            })
+        };
+        let (Some(all), None, _) = put(None, 2.0) else {
+            panic!("the move is made");
+        };
+        assert!(first > 0 && first < all, "{first} of {all}");
+        // The least grant of each, over its work: a replacement takes steps its report leaves out.
+        let first_alone = |limit: u64| {
+            with_cx(Some(limit), &Stop::new(), |cx| {
+                parted::as_cylinders(&b, &stays(2.0), &mut cx.budget(), cx).is_ok()
+            })
+        };
+        let between = (first..10 * all).find(|&l| first_alone(l)).unwrap();
+        let least = (all..10 * all).find(|&l| put(Some(l), 2.0).1.is_none());
+        let least = least.unwrap();
+        assert!(between < least, "{between} of {least}");
+        assert_eq!(put(Some(least), 2.0).0, Some(all));
+        for limit in between..least {
+            let (made, why, spent) = put(Some(limit), 2.0);
+            assert_eq!((made, why), (None, Some(ErrorKind::Exhausted)), "{limit}");
+            assert!(spent >= first, "{limit}: {spent} of {first}");
+        }
+        // no round of nothing: the second is refused, on the first's result
+        let (made, why, spent) = put(None, 0.0);
+        assert_eq!((made, why), (None, Some(ErrorKind::Unsupported)));
+        assert!(spent >= first, "{spent} of {first}");
     }
 
     /// Neither read spends an allowance; the round's own reading does, and says that it ran out:
@@ -540,7 +621,7 @@ mod tests {
                 match read {
                     Ok(out) => assert_eq!(out.len(), 1, "limit {limit}: {out:?}"),
                     Err(e) => {
-                        assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e:?}");
+                        assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
                         short += 1;
                     }
                 }

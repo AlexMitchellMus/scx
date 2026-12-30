@@ -15,13 +15,18 @@ use scx_base::error::ErrorKind;
 use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Proofs, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, UseGeom};
 use scx_check::{Class, Scope};
+use scx_curve::{Curve2, Line2};
+use scx_make::Turn;
 use scx_num::budget::Stop;
 use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported, offset_faces};
+use scx_planar::{Region, Segment};
 use scx_surface::{Plane, Surface};
 
 use crate::sc_b12::{block, cut, cylinder, extrude_xy, face_at, fillet, frame, mm, polygon, rel};
@@ -326,7 +331,7 @@ fn one_piece_of_a_split_lid_moved_is_refused() {
 }
 
 /// Two pieces of the lid stored as two planes are one support where they lie within an eighth of the
-/// zone, 1.25e-6 mm, of each other: apart by as much, or drifting by it over the piece where one leans.
+/// zone, 1.25e-6 mm, of each other: apart by as much, or drifting by it over either piece where one leans.
 /// Just inside, each move is that beside the lid whole. Just outside, and up to the zone, where the
 /// body is still sound, it is refused by name. On a short block a rail that leans 1e-8 rad off tangent
 /// comes first ([`BlendWhy::NotTangent`]).
@@ -354,13 +359,8 @@ fn pieces_on_two_planes_are_one_support_up_to_an_eighth_of_the_zone() {
             let doc = Document::default();
             draft.finish(&doc).map_err(|e| e.cause).unwrap().0
         };
-        // the angle at which the piece read second drifts so far from the other
-        let second = b.face(*lid.iter().max().unwrap()).unwrap();
-        let Surface::Plane(p) = second.surface() else {
-            panic!("a lid is flat");
-        };
-        let over = second.bounding_box().unwrap();
-        let drift = most / over.max_distance_to_point(p.frame().origin());
+        // the angle at which one piece drifts so far from the other at the end of the longer
+        let drift = most / (long - 23.0_f64).max(23.0);
         assert_eq!(drift < tangent, long > 40.0);
         let hair = |why| matches!(why, BlendWhy::NotTangent { .. });
         let leans: fn(BlendWhy) -> bool = if drift < tangent { supports } else { hair };
@@ -952,4 +952,227 @@ fn a_lid_in_many_pieces_is_right_and_says_when_its_grant_is_short() {
         }
     }
     assert_eq!(on(all, true), Err(OffsetError::Stopped));
+}
+
+/// `b` with the records of its faces `f` and `g` exchanged: the same body, numbered otherwise.
+fn exchanged(b: &Brep, f: FaceId, g: FaceId) -> Brep {
+    let mut draft = b.edit();
+    let [one, other] = [f, g].map(|f| draft.face_mut(f).unwrap().clone());
+    draft.edit_face(f, |r| *r = other).unwrap();
+    draft.edit_face(g, |r| *r = one).unwrap();
+    let doc = Document::default();
+    draft.finish(&doc).map_err(|e| e.cause).unwrap().0
+}
+
+/// Between two cones, each in two halves, the round of the ridge is a torus. Its section: a triangle 28
+/// wide and 14 high, square at the top, its middle at 16 from the axis, the top rounded by the root of 8.
+/// Which half of a cone has the lower id made the middles of the rails lie half a turn apart, where the
+/// two cones' normals agree: 20413.096 for 19631.944, clean.
+#[test]
+fn a_ridge_round_between_divided_cones_is_the_same_in_every_numbering() {
+    let p = |x: f64, z: f64| Point2::new(x, z);
+    let segs = vec![
+        Segment::line(p(2.0, 0.0), p(30.0, 0.0)),
+        Segment::line(p(30.0, 0.0), p(18.0, 12.0)),
+        Segment::arc(p(16.0, 10.0), p(18.0, 12.0), p(14.0, 12.0), Sense::Forward),
+        Segment::line(p(14.0, 12.0), p(2.0, 0.0)),
+    ];
+    let f = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let whole = with_cx(|cx| {
+        let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
+        scx_make::revolve(&region, &f, Turn::Full, cx).unwrap().body
+    });
+    let [outer, inner, top] = [
+        [0.0, 24.0, 6.0],
+        [0.0, 8.0, 6.0],
+        [0.0, 16.0, 10.0 + 8.0_f64.sqrt()],
+    ];
+    let want = |r: f64| 32.0 * PI * (196.0 - Q * r * r);
+    let by = |b: &Brep, d: f64| vec![(face_at(b, top), d)];
+    let mut bad = Vec::new();
+    for on in [&[outer][..], &[inner], &[outer, inner]] {
+        let halves = on.iter().fold(whole.clone(), |b, &q| {
+            split(&b, q, [0.0; 3], [0.0, 1.0, 0.0])
+        });
+        for turned in 0..1 << on.len() {
+            let mut b = halves.clone();
+            for (k, &q) in on.iter().enumerate().filter(|(k, _)| turned >> k & 1 == 1) {
+                let [f, g] = pieces(&b, q)[..] else {
+                    panic!("{k}: a cone in two halves");
+                };
+                b = exchanged(&b, f, g);
+            }
+            for d in [1.0, -1.0] {
+                let name = format!("{on:?}, exchanged {turned:b}, by {d}");
+                let want = want(8.0_f64.sqrt() - d);
+                bad.extend(built(&name, &b, &by(&b, d), want, true));
+            }
+        }
+    }
+    for d in [1.0, -1.0] {
+        let want = want(8.0_f64.sqrt() - d);
+        bad.extend(built("whole", &whole, &by(&whole, d), want, true));
+    }
+    none(&bad);
+}
+
+/// The block's splits with the pieces of the lid, of the wall and of both numbered the other way round.
+#[test]
+fn pieces_numbered_the_other_way_round_make_no_difference() {
+    let mut bad = Vec::new();
+    for (what, b) in splits() {
+        for on in [&[LID][..], &[WALL], &[LID, WALL]] {
+            let mut other = b.clone();
+            for &q in on {
+                let of = pieces(&other, q);
+                if let (Some(&f), Some(&g), true) = (of.first(), of.last(), of.len() > 1) {
+                    other = exchanged(&other, f, g);
+                }
+            }
+            for (lid, wall, by, r) in [
+                (0.0, 0.0, 1.0, 2.0),
+                (0.0, 0.0, -1.0, 4.0),
+                (1.0, 0.0, 0.0, 3.0),
+                (1.0, 0.0, 1.0, 2.0),
+                (0.0, 1.0, 1.0, 2.0),
+            ] {
+                let of = [(LID, lid), (WALL, wall), (ROUND, by)];
+                let of: Vec<_> = of.into_iter().filter(|a| a.1 != 0.0).collect();
+                let name = format!("{what}, {on:?}: lid {lid}, wall {wall}, round {by}");
+                let asks = asks(&other, &of);
+                bad.extend(built(&name, &other, &asks, left(lid, wall, r), true));
+            }
+        }
+    }
+    none(&bad);
+}
+
+/// Three pieces of the lid a hair one over the next, the middle one written on a frame 1 mm along: one
+/// plane has many frames, and none of them says which pieces are one support. A hair of 1e-6 mm was
+/// refused as made and built in the other frame.
+#[test]
+fn the_frame_of_a_piece_makes_no_difference() {
+    let x = [1.0, 0.0, 0.0];
+    let b = split(&whole(), LID, [13.0, 0.0, 0.0], x);
+    let b = split(&b, LID, [26.0, 0.0, 0.0], x);
+    let round = face_at(&b, ROUND);
+    let strips = [6.0, 20.0, 33.0].map(|x| face_at(&b, [x, 20.0, 20.0]));
+    let doc = Document::default();
+    // the strips `hair` one over the next, the frame of the middle one moved `along`
+    let laid = |hair: f64, along: Vec3| {
+        let mut draft = b.edit();
+        for (f, k) in strips.into_iter().zip([-1.0, 0.0, 1.0]) {
+            let Surface::Plane(p) = b.face(f).unwrap().surface() else {
+                panic!("a lid is flat");
+            };
+            let (at, z, x) = (p.frame().origin(), p.frame().z(), p.frame().x());
+            let along = if k == 0.0 { along } else { Vec3::ZERO };
+            let new = Frame::new(at + Vec3::Z * (hair * k) + along, z.as_vec(), x.as_vec());
+            let new = Plane::new(new.unwrap());
+            let back = new.frame().z().as_vec().cross(x.as_vec());
+            let back = Vec2::new(along.dot(x.as_vec()), along.dot(back));
+            draft
+                .edit_face(f, |r| {
+                    r.surface = Surface::Plane(new);
+                    for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                        if let UseGeom::Pcurve {
+                            curve: Curve2::Line(l),
+                            ..
+                        } = &mut u.geom
+                        {
+                            *l = Line2::new(l.origin() - back, l.direction()).unwrap();
+                        }
+                    }
+                })
+                .unwrap();
+        }
+        let b = draft.finish(&doc).map_err(|e| e.cause).unwrap().0;
+        let sound = with_cx(|cx| scx_check::check(&b, cx, Scope::Full).unwrap());
+        assert!(sound.is_clean(), "{hair:e} {along:?}: {sound:?}");
+        b
+    };
+    let mut bad = Vec::new();
+    for along in [Vec3::ZERO, -Vec3::X, Vec3::new(3.0, -7.0, 0.0)] {
+        for d in [1.0, -1.0] {
+            for hair in [0.0, 0.5e-6] {
+                let v = |along| {
+                    let made = offset(&laid(hair, along), &[(round, d)], Proofs::Prove);
+                    made.map(|m| vol(&m.body))
+                };
+                match (v(along), v(Vec3::ZERO)) {
+                    (Ok(a), Ok(b)) if rel(a, b) < 1e-11 => {}
+                    got => bad.push(format!("{hair:e} {along:?} by {d}: {got:?}")),
+                }
+            }
+            for hair in [0.7e-6, 1e-6, 1.2e-6, 1.3e-6] {
+                let name = format!("{hair:e} {along:?} by {d}");
+                bad.extend(refused(&name, &laid(hair, along), &[(round, d)], supports));
+            }
+        }
+    }
+    none(&bad);
+}
+
+/// A round whose rail on the lid is in 200 pieces, a relief beside the last of them. The proofs of its
+/// rails are on one allowance: short of what they take together it says so, and never that the round is
+/// none.
+#[test]
+fn a_late_cut_beside_many_divisions_is_found_or_the_grant_is_short() {
+    let b = cut(&whole(), &block([36.0, 3.0, 15.0], [2.0, 10.0, 10.0]));
+    let round = face_at(&b, [10.0, ROUND[1], ROUND[2]]);
+    let lid = face_at(&b, LID);
+    let rail = b
+        .edges()
+        .filter(|e| {
+            let on: Vec<_> = e.fins().map(|n| n.face).collect();
+            on.contains(&round) && on.contains(&lid)
+        })
+        .find(|e| e.start().point().x.min(e.end().point().x) < 1.0)
+        .unwrap();
+    let EdgeShape::Curve { interval, .. } = rail.shape() else {
+        panic!("a rail is a line");
+    };
+    let (rail, from, to) = (rail.id(), interval.min(), interval.max());
+    let mut draft = b.edit();
+    for k in (1..200).rev() {
+        let at = from + (to - from) * f64::from(k) / 200.0;
+        draft.split_edge(rail, at).unwrap();
+    }
+    let doc = Document::default();
+    let b = draft.finish(&doc).map_err(|e| e.cause).unwrap().0;
+    let cut = |why| matches!(why, BlendWhy::Cut { .. });
+    none(&refused("in full", &b, &[(round, 1.0)], cut));
+    let on = |grant: u64, stopped: bool| {
+        let settings = Settings::new().with_budget(grant);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if stopped {
+            stop.set();
+        }
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        offset_faces(&b, &[(round, mm(1.0))], Join::Extend, &mut cx)
+            .map(|d| vol(&d.body))
+            .unwrap_err()
+            .kind()
+    };
+    // the least grant that finds the cut
+    let (mut short, mut enough) = (0_u64, Settings::new().budget().limit());
+    while enough - short > 1 {
+        let mid = short + (enough - short) / 2;
+        if on(mid, false) == ErrorKind::Exhausted {
+            short = mid;
+        } else {
+            enough = mid;
+        }
+    }
+    // (each of the 200 is proved, and the cut's wall after them)
+    assert!(enough > 200, "{enough}");
+    for grant in [0, 1, 100, 200, enough / 2, enough - 1] {
+        assert_eq!(
+            on(grant, false),
+            ErrorKind::Exhausted,
+            "{grant} of {enough}"
+        );
+    }
+    assert_eq!(on(enough, false), ErrorKind::Unsupported);
+    assert_eq!(on(enough, true), ErrorKind::Cancelled);
 }

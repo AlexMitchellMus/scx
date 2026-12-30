@@ -90,6 +90,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{Law, Section, Size};
 use scx_surface::{BlendSurface, Definition, Surface, one_sweep, same_surface};
 
+use self::cuts::Meet;
 use crate::error::{
     BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
 };
@@ -946,8 +947,10 @@ fn picked(
         Err(e)
             if e.spent()
                 || (is_blend(&e, BlendWhy::Supports)
-                    && cx.metered(balance, |cx| cuts::rounds_edges(body, f, &flanks, cx))?)
-                || (is_blend(&e, BlendWhy::Chain) && rounds_an_edge(body, f, &flanks, cx)?) =>
+                    && cx.metered(balance, |cx| cuts::meet(body, f, &flanks, cx))?
+                        != Meet::Parallel)
+                || (is_blend(&e, BlendWhy::Chain)
+                    && cx.metered(balance, |cx| rounds_an_edge(body, f, &flanks, cx))?) =>
         {
             return Err(e);
         }
@@ -971,20 +974,32 @@ fn picked(
     if (a1.is_some() && a2.is_some()) || [a1, a2].iter().flatten().any(|&e| e != d.mm()) {
         return Ok(None);
     }
-    // The pin's `at_an_angle`, as `sampled` reads it; between pieces in one section of the round.
-    if split.contains(&f) && !cx.metered(balance, |cx| cuts::rounds_edges(body, f, &flanks, cx))? {
-        return Ok(None);
-    }
-    let mut normals = [Vec3::ZERO; 2];
-    for (n, &g) in normals.iter_mut().zip(&supports) {
-        *n = match rail_normal(body, f, g, cx) {
-            Ok(n) => n,
-            Err(e) if e.spent() => return Err(e),
-            Err(_) => return Ok(None),
+    // The pin's `at_an_angle`: a cylinder's or a torus's in one section of it, and that is the answer. The
+    // middles of two rails lie anywhere round a torus, and half a turn apart the normals of two cones
+    // can agree.
+    if s.is_some() {
+        let on = if split.contains(&f) {
+            flanks
+        } else {
+            supports.into()
         };
-    }
-    if !at_an_angle(normals) {
-        return Ok(None);
+        match cx.metered(balance, |cx| cuts::meet(body, f, &on, cx))? {
+            Meet::AtAnAngle => {}
+            Meet::Parallel => return Ok(None),
+            Meet::Unread => return Err(unsupported(f, BlendWhy::NoSection)),
+        }
+    } else {
+        let mut normals = [Vec3::ZERO; 2];
+        for (n, &g) in normals.iter_mut().zip(&supports) {
+            *n = match rail_normal(body, f, g, cx) {
+                Ok(n) => n,
+                Err(e) if e.spent() => return Err(e),
+                Err(_) => return Ok(None),
+            };
+        }
+        if !at_an_angle(normals) {
+            return Ok(None);
+        }
     }
     let along = offsets_by(body, &[(f, d)], cx.stop, |_, along| Ok(along))
         .map_err(OffsetError::Faces)?
@@ -1060,26 +1075,14 @@ fn faces_along(
 /// ([`faces_along`]) that meet at an angle ([`at_an_angle`]): it rounds their edge, and moved as a
 /// face, about its own axis, it would leave both (row `PF10504`). The end of a slot, between
 /// parallel walls, would not. No normal is read where there are not two; where one can't be read
-/// this says no.
+/// this says yes, as nothing shows that they are parallel.
 fn rounds_an_edge(
     body: &Brep,
     f: FaceId,
     along: &BTreeSet<FaceId>,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
-    let mut sides = along.iter();
-    let (Some(&a), Some(&b), None) = (sides.next(), sides.next(), sides.next()) else {
-        return Ok(false);
-    };
-    let mut normals = [Vec3::ZERO; 2];
-    for (n, g) in normals.iter_mut().zip([a, b]) {
-        *n = match rail_normal(body, f, g, cx) {
-            Ok(n) => n,
-            Err(e) if e.spent() => return Err(e),
-            Err(_) => return Ok(false),
-        };
-    }
-    Ok(at_an_angle(normals))
+    Ok(along.len() == 2 && cuts::meet(body, f, along, cx)? != Meet::Parallel)
 }
 
 /// How a round moved alike with its supports is offset in place ([`in_place`]).
@@ -2315,7 +2318,8 @@ fn analytic(
                     | NotAFillet::TangencyUndecided { .. }
                     | NotAFillet::RailsOffTwoSides,
             }) if !picked && !asked.contains_key(&f) => {
-                return Ok(cuts::read(body, f, radius, asked, cx)?
+                return Ok(cx
+                    .metered(&mut balance, |cx| cuts::read(body, f, radius, asked, cx))?
                     .map(|on| (on, AskSize::Radius(radius), Section::Circle)));
             }
             Ok(_) => return Ok(None),
@@ -2624,10 +2628,9 @@ fn nearly_round(
     across: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
-    let mut sides = across.iter().copied();
-    let (Some(s1), Some(s2), None) = (sides.next(), sides.next(), sides.next()) else {
+    if across.len() != 2 {
         return Ok(false);
-    };
+    }
     let Some(face) = body.face(f) else {
         return Ok(false);
     };
@@ -2650,10 +2653,7 @@ fn nearly_round(
             _ => return Ok(false),
         }
     }
-    Ok(at_an_angle([
-        rail_normal(body, f, s1, cx)?,
-        rail_normal(body, f, s2, cx)?,
-    ]))
+    Ok(cuts::meet(body, f, across, cx)? != Meet::Parallel)
 }
 
 /// The pin's `at_an_angle`: a round's normals at its two rails, within its 2 degree tangency
@@ -5583,7 +5583,7 @@ mod pf8767 {
 
 #[cfg(test)]
 mod pf9762 {
-    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::Document;
@@ -6059,6 +6059,72 @@ mod pf9762 {
             faces_along(&body, round, &mut cx.budget(), cx)
         });
         assert_eq!(read, Err(OffsetError::Stopped));
+    }
+
+    /// The rails of a round that a relief cuts, each proved tangent or not, are paid for from one budget:
+    /// on the very work it takes it finds the two faces, on any less it says so. Its rail on the top is
+    /// in many pieces, and the relief's wall lies past them.
+    #[test]
+    fn the_rails_of_a_cut_round_are_proved_on_one_budget() {
+        let body = rounded(
+            &block([0.0; 3], [40.0, 30.0, 20.0]),
+            &[([20.0, 0.0, 20.0], 3.0)],
+        );
+        let doc = Document::default();
+        let relief = block([36.0, 3.0, 15.0], [2.0, 10.0, 10.0]);
+        let mut cx = PlainCx::new();
+        let body = boolean(&body, &relief, BooleanOp::Subtract, &mut cx.cx(&doc))
+            .unwrap()
+            .body;
+        let is = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Cylinder(_));
+        let round = body.faces().find(is).unwrap().id();
+        let flat = |axis: Vec3, at: f64| {
+            let on = |p: Point3| ((p - Point3::ORIGIN).dot(axis) - at).abs() < 1e-9;
+            let all = |f: &scx_brep::Face<'_>| f.uses().all(|u| on(u.start().point()));
+            body.faces().find(all).unwrap().id()
+        };
+        let (top, front) = (flat(Vec3::Z, 20.0), flat(Vec3::Y, 0.0));
+        let long = |e: &scx_brep::Edge<'_>| {
+            let on = |f| e.fins().any(|n| n.face == f);
+            on(round) && on(top) && e.start().point().x.min(e.end().point().x) < 1.0
+        };
+        let rail = body.edges().find(long).unwrap();
+        let EdgeShape::Curve { interval, .. } = rail.shape() else {
+            panic!("a rail is a line");
+        };
+        let (rail, from, to) = (rail.id(), interval.min(), interval.max());
+        let mut least = 0;
+        for n in [2_u32, 200] {
+            let mut draft = body.edit();
+            for k in (1..n).rev() {
+                let at = from + (to - from) * f64::from(k) / f64::from(n);
+                draft.split_edge(rail, at).unwrap();
+            }
+            let b = draft.finish(&doc).map_err(|e| e.cause).unwrap().0;
+            let asked = BTreeMap::from([(top, Length::from_mm(1.0))]);
+            let read = |grant: u64, stop: &Stop| {
+                let settings = Settings::new().with_budget(grant);
+                let mut scratch = Scratch::new();
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                let on = cuts::read(&b, round, Length::from_mm(3.0), &asked, &mut cx);
+                (on.map(|on| on.map(BTreeSet::from)), scratch.charged())
+            };
+            let go = Stop::new();
+            let two = Ok(Some(BTreeSet::from([top, front])));
+            let (on, work) = read(u64::MAX, &go);
+            assert_eq!(on, two, "{n}");
+            // a look at each piece for its proof and one for its normal
+            assert!(work >= least + 2 * u64::from(n - 2), "{n}: {work}");
+            least = work;
+            assert_eq!(read(work, &go).0, two, "{n}");
+            for grant in [0, 1, u64::from(n), work / 2, work - 1] {
+                let short = read(grant, &go).0;
+                assert_eq!(short, Err(OffsetError::Exhausted), "{n}: {grant} of {work}");
+            }
+            let set = Stop::new();
+            set.set();
+            assert_eq!(read(work, &set).0, Err(OffsetError::Stopped));
+        }
     }
 
     /// The rail normals of a stored round are read where its rails run on it, with no search: a

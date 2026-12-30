@@ -17,7 +17,6 @@
 //! no one record, and faces at one height that no edge joins: the faces beside a slot are two
 //! supports, not one.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done};
@@ -29,7 +28,8 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
-use scx_surface::{Cylinder, Surface, Torus, same_surface};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Cone, Cylinder, Surface, Torus, same_surface};
 
 use super::{
     BlendWhy, Offset, OffsetError, PIN_TANGENCY_DEG, Route, feet, nets, normal_at, onward,
@@ -58,13 +58,12 @@ pub(super) fn by(asked: &BTreeMap<FaceId, Length>, f: FaceId) -> f64 {
     asked.get(&f).map_or(0.0, |d| d.mm())
 }
 
-/// The resolution within which the pieces of a face lie on one surface ([`same_surface`]): an eighth
+/// The resolution within which the pieces of a face lie on one surface ([`apart`]): an eighth
 /// of the body's, 1.25e-6 mm by default. The records may differ in their last digits.
 ///
 /// An edge that comes to rest on one piece is written on the others too, which an exact pcurve
-/// takes within half the zone ([`Resolution::approx`]). A quarter of that for each of the most sizes a
-/// kind compares, a torus's four, keeps every piece within it. Farther apart the pieces are no one
-/// support.
+/// takes within half the zone ([`Resolution::approx`]). This is a quarter of that, for the whole
+/// distance between two pieces, whatever it is made of. Farther apart they are no one support.
 fn alike(body: &Brep) -> Option<Resolution> {
     Resolution::new(Length::from_mm(body.resolution().approx().mm() / 4.0))
 }
@@ -80,78 +79,219 @@ fn boxed<'b>(
     cx: &mut Cx<'_>,
 ) -> Result<Boxed<'b>, OffsetError> {
     for _ in face.uses() {
-        feet::pay((&mut *balance, cx.stop))?;
-        cx.scratch.note_charged(1);
+        step(balance, cx)?;
     }
-    if let Surface::Nurbs(net) = face.surface() {
-        let work = onward::poles(net);
-        cx.scratch.note_charged(work);
-        balance.charge(work).map_err(|_| OffsetError::Exhausted)?;
-    }
+    poles(face.surface(), balance, cx)?;
     Ok((face, face.bounding_box()))
 }
 
-/// Whether two faces lie on one surface over either of them, whichever is named first.
-fn one_surface((a, over): &Boxed<'_>, (b, under): &Boxed<'_>, res: Option<Resolution>) -> bool {
-    let (s, t) = (a.surface(), b.surface());
-    s == t
-        || over
-            .as_ref()
-            .zip(under.as_ref())
-            .zip(res)
-            .is_some_and(|((over, under), res)| {
-                same_surface(s, t, over, res) && same_surface(t, s, under, res)
-            })
+/// A step of work, noted.
+fn step(balance: &mut Budget, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+    feet::pay((balance, cx.stop))?;
+    cx.scratch.note_charged(1);
+    Ok(())
 }
 
-/// The numbers of a surface a round may roll on, an order of the pieces that is not their ids'.
-fn numbers(s: &Surface) -> [f64; 11] {
-    let (frame, sizes) = match s {
-        Surface::Plane(p) => (p.frame(), [0.0; 2]),
-        Surface::Cylinder(c) => (c.frame(), [c.radius().mm(), 0.0]),
-        Surface::Cone(c) => (c.frame(), [c.radius().mm(), c.half_angle()]),
-        _ => return [0.0; 11],
+/// Pays for a walk over the poles of `s`, where it has a net.
+fn poles(s: &Surface, balance: &mut Budget, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+    let Some(net) = s.net() else {
+        return Ok(());
     };
-    let (o, z, x) = (frame.origin(), frame.z().as_vec(), frame.x().as_vec());
-    let [r, h] = sizes;
-    [o.x, o.y, o.z, z.x, z.y, z.z, x.x, x.y, x.z, r, h]
+    let work = onward::poles(net);
+    cx.scratch.note_charged(work);
+    balance.charge(work).map_err(|_| OffsetError::Exhausted)
 }
 
-/// The pieces of the face `f`, itself among them: the faces joined
-/// to it by edges of two faces, one after the other, each on the surface of the last
-/// ([`one_surface`]) and moved by `asked` as `f` is. `None` where one of them is not on the surface of
-/// the [`least`] of them, as where each piece lies a little higher than the last.
-///
-/// The answer depends neither on the piece asked from nor on the ids: two pieces with the same
-/// [`numbers`] lie on one record.
-///
-/// **Cost.** A step for each use of the pieces' edges and of their neighbours'. A neighbour on another
-/// surface is read once, however many edges it shares with the pieces.
-fn pieces(
+/// Pays for a search among the edges of `f`, as [`rail_middle`]'s for a rail.
+pub(super) fn scan(
     body: &Brep,
+    f: FaceId,
+    balance: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    for _ in body.face(f).into_iter().flat_map(Face::uses) {
+        step(balance, cx)?;
+    }
+    Ok(())
+}
+
+/// The corners of a box.
+fn corners(over: &Extent3d) -> [Point3; 8] {
+    let (lo, hi) = (over.min(), over.max());
+    core::array::from_fn(|k| {
+        let of = |bit: usize, lo: f64, hi: f64| if k & bit == 0 { lo } else { hi };
+        Point3::new(of(1, lo.x, hi.x), of(2, lo.y, hi.y), of(4, lo.z, hi.z))
+    })
+}
+
+/// The way a cone opens along its axis.
+fn opens(c: &Cone) -> Vec3 {
+    c.frame().z().as_vec() * (c.sense().sign() * c.slope().signum())
+}
+
+/// The most two surfaces lie apart in the box `over`, in mm; infinite where that is not told.
+///
+/// It is read from the surfaces and not from their frames, of which each has many: planes at the corners
+/// of the box, where the difference of two heights is greatest; cylinders by their radii and their axes'
+/// distance at both ends of the box; cones by their apexes and by what their axes' and their openings'
+/// angles come to at the far end of it. Every part counts in one sum. Any other pair is one surface or
+/// is not ([`same_surface`]).
+fn apart(a: &Surface, b: &Surface, over: &Extent3d, res: Resolution) -> f64 {
+    match (a, b) {
+        (Surface::Plane(p), Surface::Plane(q)) => {
+            let (f, g) = (p.frame(), q.frame());
+            let (n, m) = (f.z().as_vec(), g.z().as_vec());
+            let m = if n.dot(m) < 0.0 { -m } else { m };
+            corners(over)
+                .map(|c| ((c - f.origin()).dot(n) - (c - g.origin()).dot(m)).abs())
+                .into_iter()
+                .fold(0.0, f64::max)
+        }
+        (Surface::Cylinder(p), Surface::Cylinder(q)) => {
+            let off = |p: &Cylinder, q: &Cylinder| {
+                let (o, z) = (p.frame().origin(), p.frame().z().as_vec());
+                let (at, along) = (q.frame().origin(), q.frame().z().as_vec());
+                let ends = corners(over).map(|c| (c - o).dot(z));
+                let lo = ends.into_iter().fold(f64::INFINITY, f64::min);
+                let hi = ends.into_iter().fold(f64::NEG_INFINITY, f64::max);
+                [lo, hi]
+                    .map(|t| (o + z * t - at).cross(along).length())
+                    .into_iter()
+                    .fold(0.0, f64::max)
+            };
+            (p.radius().mm() - q.radius().mm()).abs() + off(p, q).max(off(q, p))
+        }
+        (Surface::Cone(p), Surface::Cone(q)) => {
+            let (d, e) = (opens(p), opens(q));
+            if d.dot(e) <= 0.0 {
+                return f64::INFINITY;
+            }
+            let (o, at) = (p.pole().point, q.pole().point);
+            let far = over
+                .max_distance_to_point(o)
+                .max(over.max_distance_to_point(at));
+            let opening = (p.half_angle().abs() - q.half_angle().abs()).abs();
+            (o - at).length() + far * (d.cross(e).length() + opening)
+        }
+        _ if same_surface(a, b, over, res) && same_surface(b, a, over, res) => 0.0,
+        _ => f64::INFINITY,
+    }
+}
+
+/// Whether two records lie within `res` of each other over each of the boxes `over`.
+fn one_surface(
+    (a, b): (&Surface, &Surface),
+    over: impl IntoIterator<Item = Option<Extent3d>>,
+    res: Resolution,
+) -> bool {
+    over.into_iter()
+        .all(|x| x.is_some_and(|x| apart(a, b, &x, res) <= res.zone().mm()))
+}
+
+/// The pieces of one support, each with its box.
+struct Pieces<'b> {
+    faces: BTreeMap<FaceId, Boxed<'b>>,
+}
+
+impl Pieces<'_> {
+    /// The one of `along` that the round is made on: of the pieces along it the one with the
+    /// greatest [`heights`] at the first corner of the box about all the pieces where they differ. It hangs on where
+    /// the pieces lie, not on their ids nor on their frames. Heights within a thousandth of what one
+    /// surface may differ by are equal: that is their rounding.
+    fn stands(
+        &self,
+        body: &Brep,
+        along: &BTreeSet<FaceId>,
+        balance: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<FaceId>, OffsetError> {
+        let over = self
+            .faces
+            .values()
+            .filter_map(|x| x.1)
+            .reduce(Extent3d::union);
+        let same = alike(body).map_or(0.0, |r| r.zone().mm() / 1e3);
+        let mut best: Option<(FaceId, [f64; 8])> = None;
+        for (&f, (face, _)) in self.faces.iter().filter(|(f, _)| along.contains(f)) {
+            step(balance, cx)?;
+            let high = over.map_or([0.0; 8], |over| heights(*face, &over));
+            let higher = best.is_none_or(|(_, than)| {
+                let by = high.iter().zip(&than).map(|(h, t)| h - t);
+                by.into_iter()
+                    .find(|d| d.abs() > same)
+                    .is_some_and(|d| d > 0.0)
+            });
+            if higher {
+                best = Some((f, high));
+            }
+        }
+        Ok(best.map(|(f, _)| f))
+    }
+}
+
+/// A number for each corner of `over` by which faces on nearly one surface are told apart: how far a flat
+/// face lies over the corner, out of the material; how far the corner lies within a cylinder or a cone,
+/// whichever side its material is on. The sense of a round record goes with its parameters and says
+/// nothing here.
+fn heights(face: Face<'_>, over: &Extent3d) -> [f64; 8] {
+    let round = |frame: &Frame, c: Point3| {
+        let (from, z) = (c - frame.origin(), frame.z().as_vec());
+        let up = from.dot(z);
+        ((from - z * up).length(), up)
+    };
+    corners(over).map(|c| match face.surface() {
+        Surface::Plane(p) => {
+            -outward_sign(face) * (c - p.frame().origin()).dot(p.frame().z().as_vec())
+        }
+        Surface::Cylinder(y) => y.radius().mm() - round(y.frame(), c).0,
+        Surface::Cone(k) => {
+            let (far, up) = round(k.frame(), c);
+            let wall = k.radius().mm() + up * k.slope_along_z();
+            (wall - far) * fmath::cos(k.half_angle())
+        }
+        _ => 0.0,
+    })
+}
+
+/// The pieces of the face `f`, itself among them: the faces joined to it by edges of two faces, one
+/// after the other, each within [`alike`] of the last over the boxes of both, and moved by `asked` as `f`
+/// is. `None` where two of them are farther apart than that over the box of either, as where each piece
+/// lies a little higher than the last.
+///
+/// Every pair is asked, so the answer depends neither on the piece asked from, nor on the ids, nor on the
+/// frames the records are written in ([`apart`]).
+///
+/// **Cost.** A step for each use of the pieces' edges and of their neighbours', and the poles of their
+/// nets. A neighbour on another surface is read once and compared once with each piece, however many edges
+/// they share. The pieces of a split lie on one record, and are compared with that alone; pieces on
+/// records of their own, each with each.
+fn pieces<'b>(
+    body: &'b Brep,
     f: FaceId,
     asked: &BTreeMap<FaceId, Length>,
     balance: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<BTreeSet<FaceId>>, OffsetError> {
-    let Some(first) = body.face(f) else {
+) -> Result<Option<Pieces<'b>>, OffsetError> {
+    let (Some(first), Some(res)) = (body.face(f), alike(body)) else {
         return Ok(None);
     };
-    let res = alike(body);
     let first = boxed(first, balance, cx)?;
-    let mut read: BTreeMap<FaceId, Boxed<'_>> = BTreeMap::from([(f, first)]);
-    let mut all = BTreeSet::from([f]);
+    let mut read: BTreeMap<FaceId, Boxed<'b>> = BTreeMap::from([(f, first)]);
+    let mut faces = BTreeMap::from([(f, first)]);
     let mut todo = vec![first];
     while let Some(piece) = todo.pop() {
+        let mut compared: BTreeSet<FaceId> = BTreeSet::new();
         for u in piece.0.uses() {
-            feet::pay((&mut *balance, cx.stop))?;
-            cx.scratch.note_charged(1);
+            step(balance, cx)?;
             let mut fins = u.edge().fins().map(|n| n.face);
             let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
                 continue;
             };
             let other = if a == piece.0.id() { b } else { a };
-            if all.contains(&other) || by(asked, other) != by(asked, f) {
+            if faces.contains_key(&other)
+                || by(asked, other) != by(asked, f)
+                || !compared.insert(other)
+            {
                 continue;
             }
             let next = if let Some(&known) = read.get(&other) {
@@ -164,29 +304,42 @@ fn pieces(
                 read.insert(other, new);
                 new
             };
-            if one_surface(&next, &piece, res) {
-                all.insert(other);
+            let of = (next.0.surface(), piece.0.surface());
+            poles(of.0, balance, cx)?;
+            if of.0 == of.1 || one_surface(of, [next.1, piece.1], res) {
+                faces.insert(other, next);
                 todo.push(next);
             }
         }
     }
-    let stands = least(body, all.iter().copied())
-        .and_then(|g| read.get(&g))
-        .copied();
-    let one = |s: Boxed<'_>| {
-        all.iter()
-            .filter_map(|g| read.get(g))
-            .all(|g| one_surface(g, &s, res))
-    };
-    Ok(stands.is_some_and(one).then_some(all))
-}
-
-/// The one of `faces` whose surface has the least [`numbers`].
-fn least(body: &Brep, faces: impl Iterator<Item = FaceId>) -> Option<FaceId> {
-    faces
-        .filter_map(|f| body.face(f).map(|x| (f, numbers(x.surface()))))
-        .min_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(Ordering::Equal))
-        .map(|(f, _)| f)
+    // the records they lie on, each with the boxes of its pieces
+    let mut records: Vec<(&Surface, Vec<Option<Extent3d>>)> = Vec::new();
+    for (face, over) in faces.values() {
+        let mut on = None;
+        for (k, (s, _)) in records.iter().enumerate() {
+            step(balance, cx)?;
+            poles(s, balance, cx)?;
+            if *s == face.surface() {
+                on = Some(k);
+                break;
+            }
+        }
+        match on.and_then(|k| records.get_mut(k)) {
+            Some((_, boxes)) => boxes.push(*over),
+            None => records.push((face.surface(), vec![*over])),
+        }
+    }
+    for (k, (a, over)) in records.iter().enumerate() {
+        for (b, under) in records.iter().skip(k + 1) {
+            for x in over.iter().chain(under) {
+                step(balance, cx)?;
+                if !one_surface((a, b), [*x], res) {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    Ok(Some(Pieces { faces }))
 }
 
 /// The two supports of a round from the faces `along` its sides, one piece of each; `None` where they
@@ -207,8 +360,8 @@ pub(super) fn supports(
         let Some(all) = pieces(body, f, asked, &mut balance, cx)? else {
             return Ok(None);
         };
-        left.retain(|g| !all.contains(g));
-        on.push(least(body, along.intersection(&all).copied()).unwrap_or(f));
+        left.retain(|g| !all.faces.contains_key(g));
+        on.push(all.stands(body, along, &mut balance, cx)?.unwrap_or(f));
     }
     Ok(on.try_into().ok())
 }
@@ -227,10 +380,12 @@ fn rolled(
     body: &Brep,
     s: &Stays,
     asked: &BTreeMap<FaceId, Length>,
-    cx: &Cx<'_>,
+    balance: &mut Budget,
+    cx: &mut Cx<'_>,
 ) -> Result<Surface, OffsetError> {
     let bad = |why| unsupported(s.face, why);
     let face = body.face(s.face).ok_or_else(|| bad(BlendWhy::Supports))?;
+    scan(body, s.face, balance, cx)?;
     let side = nets::away_from_centre(body, s.face, s.on[0], cx)?;
     // how far the centre is to rise over the support `on`, from where it stands `high` over it now
     let rise = |on: FaceId, high: f64| by(asked, on) - side * s.to.mm() - high;
@@ -249,6 +404,7 @@ fn rolled(
                 if !lined {
                     return Err(bad(BlendWhy::Supports));
                 }
+                scan(body, s.face, balance, cx)?;
                 let (at, _) = rail_middle(body, s.face, on, cx)?;
                 let n = normal_at(face, at).ok_or_else(|| bad(BlendWhy::NoSection))?;
                 let n = n * outward_sign(face);
@@ -276,6 +432,7 @@ fn rolled(
         (f.origin(), f.z().as_vec(), f.x().as_vec(), c.sense())
     } else {
         // a net: its axis at the middle of a rail, and its natural normal kept
+        scan(body, s.face, balance, cx)?;
         let (at, _) = rail_middle(body, s.face, s.on[0], cx)?;
         let sense = if side * outward_sign(face) > 0.0 {
             Sense::Forward
@@ -359,7 +516,7 @@ pub(super) fn put(
 /// clean. In its own place the foot is the corner itself.
 ///
 /// perf: a replacement of its own for each move with such a round.
-fn as_cylinders(
+pub(super) fn as_cylinders(
     body: &Brep,
     stays: &[Stays],
     budget: &mut Budget,
@@ -369,10 +526,11 @@ fn as_cylinders(
     for s in stays {
         let net = |f: Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
         if body.face(s.face).is_some_and(net) {
-            // read as a round at samples ([`super::rebuild`])
+            // Read as a round at samples ([`super::rebuild`]). The debt says so; it gives no distance
+            // from the net to the cylinder, and none is claimed.
             cx.scratch.owe(Owed::FilletRibs, Some(Entity::Face(s.face)));
             let here = Stays { to: s.from, ..*s };
-            with.push((s.face, rolled(body, &here, &BTreeMap::new(), cx)?));
+            with.push((s.face, rolled(body, &here, &BTreeMap::new(), budget, cx)?));
         }
     }
     if with.is_empty() {
@@ -397,8 +555,43 @@ fn as_cylinders(
     Ok(Some(done.kind()))
 }
 
+/// Whether the pieces `all` of the support `on` of the round `f` still lie on one surface where they came
+/// to rest, each over its own new box, its rail in it: the rail is made on `on` alone. A face may reach
+/// farther than it did, and one that leans is farther off there. Up to twice [`alike`], half of what an
+/// edge written on a piece may be off it.
+///
+/// # Errors
+///
+/// [`BlendWhy::Supports`] where one does not, or where that is not told.
+fn holds(
+    body: &Brep,
+    (f, on): (FaceId, FaceId),
+    all: &[FaceId],
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    let bad = || unsupported(f, BlendWhy::Supports);
+    let most = alike(body)
+        .and_then(|r| Resolution::new(r.zone() * 2.0))
+        .ok_or_else(bad)?;
+    let made = body.face(on).ok_or_else(bad)?;
+    for &g in all.iter().filter(|g| **g != on) {
+        let piece = body.face(g).ok_or_else(bad)?;
+        poles(made.surface(), budget, cx)?;
+        if piece.surface() == made.surface() {
+            step(budget, cx)?;
+            continue;
+        }
+        let (_, over) = boxed(piece, budget, cx)?;
+        if !one_surface((piece.surface(), made.surface()), [over], most) {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
 /// [`put`], no round of which is stored as a net, all its work on `budget`.
-fn put_on(
+pub(super) fn put_on(
     body: &Brep,
     stays: &[Stays],
     asks: &[(FaceId, Length)],
@@ -408,13 +601,19 @@ fn put_on(
     let asked: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
     let mut with: Vec<(FaceId, Surface)> = Vec::new();
     let mut moved: BTreeMap<FaceId, Length> = BTreeMap::new();
+    // each round, a piece it is made on, and all the pieces of that support
+    let mut on_pieces: Vec<(FaceId, FaceId, Vec<FaceId>)> = Vec::new();
     for s in stays {
-        with.push((s.face, rolled(body, s, &asked, cx)?));
-        for &on in s.on.iter().filter(|&&f| by(&asked, f) != 0.0) {
+        with.push((s.face, rolled(body, s, &asked, budget, cx)?));
+        for on in s.on {
             let d = Length::from_mm(by(&asked, on));
             let all = pieces(body, on, &asked, budget, cx)?
                 .ok_or_else(|| unsupported(s.face, BlendWhy::Supports))?;
-            moved.extend(all.into_iter().map(|f| (f, d)));
+            let all: Vec<FaceId> = all.faces.into_keys().collect();
+            if d.mm() != 0.0 {
+                moved.extend(all.iter().map(|&f| (f, d)));
+            }
+            on_pieces.push((s.face, on, all));
         }
     }
     let supports: Vec<(FaceId, Length)> = moved.into_iter().collect();
@@ -445,6 +644,9 @@ fn put_on(
         |d| Some(&d.report),
     )?
     .map_err(|e| crate::join::replaced(body, &supports, e, budget))?;
+    for (round, on, all) in &on_pieces {
+        holds(&done.body, (*round, *on), all, budget, cx)?;
+    }
     let left = asks
         .iter()
         .copied()
