@@ -1556,7 +1556,10 @@ fn judge(
             // perf: one closed-form point and its place per face, only for a circle's piece along
             // a line, a line's along a circle, or a circle's along another in a parallel plane.
             if let Some(p) = bulge_candidate(ops, side, nearest, curve, t, budget, stop)? {
-                let mut inside = true;
+                // Whether it is inside every face of `side`, and the faces of the other side whose
+                // boundary it is on.
+                let (mut inside, mut own_inside) = (true, true);
+                let mut on_other: Vec<Of<'_>> = Vec::new();
                 for of in faces {
                     let at = on_face(*of, p, read, budget, stop)?;
                     let acc = acc_at(at);
@@ -1570,11 +1573,46 @@ fn judge(
                     match placed {
                         Place::Outside => return Ok(Verdict::Drop),
                         Place::Inside => {}
-                        Place::Boundary(_) | Place::Near => inside = false,
+                        Place::Boundary(_) if of.side != side => {
+                            inside = false;
+                            on_other.push(*of);
+                        }
+                        Place::Boundary(_) | Place::Near => {
+                            inside = false;
+                            own_inside = own_inside && of.side != side;
+                        }
                     }
                 }
                 if inside {
                     return Ok(Verdict::Keep);
+                }
+                // Inside `side`'s face there, on the other face's boundary: the piece has left `nearest`,
+                // and that boundary is the edge it may run along (PF12533: the lower cap's section with
+                // the upper bar's wall is the upper rim, however near the lower one its eighths are; kept
+                // beside the lower rim it cut the cap a second time where the upper rim does).
+                // Of two circles only: there the point is where they part most, not just one more place.
+                let circles = matches!(curve, Curve::Circle(_))
+                    && matches!(
+                        ops.of(side).edge(nearest).map(Edge::shape),
+                        Some(EdgeShape::Curve {
+                            curve: Curve::Circle(_),
+                            ..
+                        })
+                    );
+                if circles && own_inside && !on_other.is_empty() && on_other.len() < faces.len() {
+                    return judge(
+                        ops,
+                        ix,
+                        &on_other,
+                        curve,
+                        t,
+                        ends,
+                        read,
+                        (from, flats),
+                        (acc, by_place),
+                        budget,
+                        stop,
+                    );
                 }
             }
             // The samples read the piece along the edge; the certificate proves it (the pin's
@@ -1717,20 +1755,27 @@ fn bulge_candidate(
         .map_err(|err| curve_failed(err, e, side))
 }
 
-/// Where the circle `piece` stands farthest inside and farthest outside the circle `other` in a parallel
+/// Where the circle `piece` stands farthest inside and farthest outside the circle `other` of its
 /// plane, and how far a point of it stands off `other` there: the gap runs steadily from the one to the
 /// other, so an arc is farthest off at one of them or at an end. `None` for circles whose planes are not
-/// parallel, and for two on one axis.
+/// parallel, for two on one axis, and where the planes part by more, with their lean, than the centres
+/// do in them: the gap is then widest where the planes part most, and the centres' line says nothing of it
+/// (a cap a hair over a face, its rim against the face's section with its wall: `near_touch_tilt`).
 fn circle_bulge(
     piece: &scx_curve::Circle,
     other: &scx_curve::Circle,
 ) -> Option<([Point3; 2], impl Fn(Point3) -> f64)> {
     let (c, z) = (piece.frame().origin(), piece.frame().z().as_vec());
-    if z.cross(other.frame().z().as_vec()).length() > PARALLEL_ANGLE_RAD {
+    let lean = z.cross(other.frame().z().as_vec()).length();
+    if lean > PARALLEL_ANGLE_RAD {
         return None;
     }
     let between = c - other.frame().origin();
-    let out = (between - z * between.dot(z)).normalized()?.as_vec() * piece.radius().mm();
+    let across = between - z * between.dot(z);
+    if between.dot(z).abs() + lean * other.radius().mm() >= across.length() {
+        return None;
+    }
+    let out = across.normalized()?.as_vec() * piece.radius().mm();
     let (o, r) = (other.frame().origin(), other.radius().mm());
     let off = move |p: Point3| ((p - o).cross(z).length() - r).abs();
     Some(([c + out, c - out], off))
