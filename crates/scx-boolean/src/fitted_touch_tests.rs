@@ -412,7 +412,14 @@ fn crossed<const N: usize>(up: f64, y: f64, leans: [f64; N]) -> Vec<Among<Place>
         let lines: Vec<_> = lines.into_iter().map(line).collect();
         let free = &mut Budget::unlimited();
         let third = (wall(&post), Side::A);
-        one_crossing((&lines, from), third, 1e-5, free, &Stop::new()).unwrap()
+        match one_crossing((&lines, from), third, 1e-5, free, &Stop::new()).unwrap() {
+            Among::No => Among::No,
+            Among::Open => Among::Open,
+            Among::One(all) => {
+                assert_eq!(all.len(), N);
+                Among::One(all[one_place(&all, 1e-9).unwrap()])
+            }
+        }
     };
     let along = |z: f64| if z.is_finite() { [1.0, z] } else { [0.0, 1.0] };
     let lines = leans.map(|z| {
@@ -525,4 +532,29 @@ fn a_tie_at_one_wall_is_not_settled_by_the_other() {
         ask(&Among::One(vec![through(0.0), through(1.0)])),
         [None; 2]
     );
+
+    // Nearness is not carried on: two lines as near at the second wall, one near the good wall's place and the other
+    // not. The three are no place, whichever side they lie on and whichever is read first.
+    let level = |x: f64| {
+        let c = line([x, TOUCH.y, TOUCH.z, 0.0, 0.0, 1.0]);
+        let s = nearest(&c, from, &mut Budget::unlimited(), &stop).unwrap();
+        let at = c.point(s.unwrap());
+        let (by, loose) = (at - from, loose_on(&c, at, reach * NEAR));
+        (Place { at, by, loose }, c)
+    };
+    for side in [1.0, -1.0] {
+        let both = |xs: [f64; 2]| {
+            let tie = nearest_ones(xs.map(|x| level(side * x)).to_vec(), reach * NEAR);
+            assert!(matches!(&tie, Among::One(x) if x.len() == 2), "{tie:?}");
+            ask(&tie)
+        };
+        for xs in [[1.5e-9, 3e-9], [3e-9, 1.5e-9]] {
+            assert_eq!(both(xs), [None; 2], "{side} {xs:?}");
+        }
+        let [a, b] = [[0.5e-9, 1.5e-9], [1.5e-9, 0.5e-9]].map(both);
+        assert!(
+            a[0].is_some() && a[0] == a[1] && a == b,
+            "{side} {a:?} {b:?}"
+        );
+    }
 }

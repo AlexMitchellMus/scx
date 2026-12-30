@@ -78,7 +78,8 @@ struct Place {
     at: Point3,
     /// From the touch that was found to here, taken before the coordinates are added where it can be.
     by: Vec3,
-    /// How far `by` can be off by the rounding of the coordinates it was read at.
+    /// What `by` is allowed for the rounding of the coordinates it was read at: to first order, not a proof of
+    /// the error of a crossing's root. It only keeps places from being taken for one.
     loose: f64,
 }
 
@@ -184,11 +185,17 @@ fn placed_by(
         match one_crossing((lines, from), (*third, side), reach, budget, stop)? {
             Among::No => {}
             Among::Open => return Ok(None),
-            Among::One(x) => places.push(x),
+            Among::One(tied) => places.push(tied),
         }
     }
-    let (mut found, mut feet) = (Vec::with_capacity(2), Vec::with_capacity(2));
-    for x in places {
+    // Every place of a wall that has one goes on to the end: near the one that stands for its wall is not near
+    // the rest of them. The least of all of them is the least of its own wall, so that one alone has a foot.
+    let (mut found, mut feet) = (Vec::new(), Vec::new());
+    for tied in places {
+        let least = one_place(&tied, reach * NEAR);
+        let Some(x) = least.and_then(|i| tied.get(i)) else {
+            return Ok(None);
+        };
         let Some(foot) = edge_foot_by_span(ed, side, x.at, reach, budget, stop)? else {
             continue;
         };
@@ -198,14 +205,14 @@ fn placed_by(
             None => foot.t == t,
         };
         if one {
-            found.push(x);
-            feet.push(foot);
+            feet.extend((0..tied.len()).map(|i| (Some(i) == least).then_some(foot)));
+            found.extend(tied);
         }
     }
     let Some(i) = one_place(&found, reach * NEAR) else {
         return Ok(None);
     };
-    let (Some(x), Some(foot)) = (found.get(i), feet.get(i)) else {
+    let (Some(x), Some(Some(foot))) = (found.get(i), feet.get(i)) else {
         return Ok(None);
     };
     let (uv, ..) = surface_foot(other, side.other(), x.at, budget, stop)?;
@@ -414,14 +421,15 @@ fn nearest(
 
 /// Where `lines`, all as near to `from` at one place, cross the wall of `third` beside it. That place is off the
 /// wall by as much as the edge is, so lines that lean from each other there can cross it apart:
-/// [`Among::Open`] then, and where one of several does not cross it.
+/// [`Among::Open`] then, and where one of several does not cross it. All of the places, as they are held against
+/// the other wall's too.
 fn one_crossing(
     (lines, from): (&[Curve], Point3),
     (third, side): (Face<'_>, Side),
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Among<Place>, BooleanError> {
+) -> Result<Among<Vec<Place>>, BooleanError> {
     let mut places = Vec::with_capacity(lines.len());
     for line in lines {
         match crossing((line, from), (third, side), reach, budget, stop)? {
@@ -430,9 +438,8 @@ fn one_crossing(
             None => return Ok(Among::No),
         }
     }
-    let one = one_place(&places, reach * NEAR).and_then(|i| places.get(i));
-    Ok(match one {
-        Some(x) => Among::One(*x),
+    Ok(match one_place(&places, reach * NEAR) {
+        Some(_) => Among::One(places),
         None if places.is_empty() => Among::No,
         None => Among::Open,
     })
@@ -471,7 +478,8 @@ fn crossing(
         }
         let next = s + step;
         if (step * j.d[0].length()).abs() <= reach * NEAR {
-            // Along the line a rounding counts for as much more as the line is flat to the wall.
+            // Along the line a rounding counts for as much more as the line is flat to the wall: a first-order
+            // allowance, not a proof of the root's error.
             let lean = (j.d[0].dot(n.as_vec()) / j.d[0].length()).abs();
             let read = loose_on(line, j.point, reach * NEAR) + feet_rounding([third; 2], j.point);
             return Ok((off <= reach).then(|| Place {
