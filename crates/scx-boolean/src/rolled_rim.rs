@@ -19,9 +19,11 @@
 //! - **The rim lies on a wall of the edge at that very place**, not somewhere along it ([`holds`]).
 //! - **The way between the two is on the face.** The edge is proved within the reach of the surface over
 //!   it, and that rim alone bounds the face about it ([`about_rim`]): no hole or other edge comes between.
-//! - **The edge has no touch of its own there.** Its gap to the surface is proved to bend one way over the
-//!   whole way, so it has one least place, and that is no deeper than a 64th of the reach below the gap at
-//!   the crossing ([`one_place`]). A ridge that dips to the face past its rim has a touch of its own.
+//! - **No touch of its own shows on the way.** The edge's gap to the surface, with its sign, has one rate at
+//!   each place, no corner ([`one_rate`]), and is proved to bend one way over the whole way. So nowhere on
+//!   the way is it more than a 64th of the reach below the gap at the crossing ([`one_place`]). The 64th is
+//!   chosen. A ridge that dips to the face past its rim, or an edge with a corner between two touches, has a
+//!   touch of its own.
 //!
 //! Doubt is no proof: the touch then stays. The result owes what the sampled searches owe where a crossing
 //! they found moves the touch or keeps it from moving; where they find none the touch is as it was found.
@@ -38,7 +40,8 @@ use scx_num::interval::{Ivl, round_up};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Surface, SurfaceError};
 
 use crate::contact::{Contact, Found, Member, On, Parts, Sampling, Scanned, Touched};
@@ -202,8 +205,9 @@ struct Crossing<'b> {
 /// The crossing of the touching edge with a rim of the face that `touch` is, as a contact of the two edges,
 /// or `None` where the touch stays (the module's doc). `parts` are the face's own, in any order.
 ///
-/// What was read under samples is owed whatever comes of it: a touch may stay only because of a crossing
-/// the samples found, or none.
+/// Where the searches find a crossing, what the sampled ones owe is owed whatever comes of it, as each may
+/// have a say in which is nearest. Where every search misses, the touch stays as it was found and nothing
+/// more is owed.
 ///
 /// # Errors
 ///
@@ -470,18 +474,25 @@ fn holds(curve: &Curve, t: f64, r: f64, (_, s, ranged): &Lain) -> bool {
     !ranged && ((s.min() <= copy && copy <= s.max()) || near(s.min()) || near(s.max()))
 }
 
-/// Whether an edge along `curve` has one place alone where it is nearest to the surface of `fc` on its way
-/// from its parameter `end`, on the rim, to its touch at `t` (its foot `uv`), and that is as good as at the
-/// rim. The way is within `reach` of the surface.
+/// Whether an edge along `curve`, on its way from its parameter `end`, on the rim, to its touch at `t` (its
+/// foot `uv`), is nowhere much nearer to the surface of `fc` than at the rim. The way is within `reach` of the
+/// surface.
 ///
 /// With `n` the surface's unit normal at the edge's foot, the gap's rate is `C'.n` and its second
 /// `C''.n - a II w`, where `a` and `w` are the foot's rates by the surface's own metric and by the one at
 /// the edge's distance. Both are read over a box of the surface that is proved to hold the foot all the
-/// way: from the rim's foot on, it moves no farther than the box's own bounds on its rates let it.
+/// way: from the rim's foot on, it moves no farther than the box's own bounds on its rates let it. The gap
+/// has its sign, taken so that the second rate is positive.
 ///
-/// - The second rate is proved of one sign, so the gap has one least place.
-/// - That place is no more than a 64th of `reach` deeper than the crossing, by the rate there.
-/// - It lies on the rim's side of the touch, or within the coincidence `r` past it.
+/// - The rate is continuous on the way and in that box ([`one_rate`]): the second rates of the spans say
+///   nothing of a jump between two of them.
+/// - The second rate is proved of one sign, at least `k`. So the gap falls no more than `f^2 / 2k` below the
+///   one at the crossing, `f` the rate there, and that is held to a 64th of `reach`, a chosen measure.
+/// - At the touch the gap grows away from the rim, or falls at no more than the rate `k` makes up over the
+///   coincidence `r`: a chosen measure of a rate, which says nothing of the edge past `t`.
+///
+/// It isn't proved that the edge is nearest at one place alone: a gap that changes its sign on the way is
+/// nought at two, and between them no deeper than the 64th.
 ///
 /// # Errors
 ///
@@ -527,6 +538,9 @@ fn one_place(
         return Ok(false);
     };
     budget.charge(3 + count as u64)?;
+    if !one_rate(curve, over, surface, about, budget, stop)? {
+        return Ok(false);
+    }
     let Some(s) = surface.jet_over(about) else {
         return Ok(false);
     };
@@ -562,9 +576,15 @@ fn one_place(
         return Ok(false);
     }
 
+    // each end's from inside the way, where a corner of the edge may stand
     let rate = |x: f64, at: Point2| {
         let s = surface.jet_over(Extent2d::from_point(at)?)?;
-        let [c1] = curve.jet_over::<Ivl, 1>(Ivl::from(x), Approach::Above).d;
+        let inside = if x < over.max() {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let [c1] = curve.jet_over::<Ivl, 1>(Ivl::from(x), inside).d;
         Some(c1.dot(unit(s.normal())?))
     };
     let (Some(first), Some(last)) = (rate(end, foot), rate(t, uv)) else {
@@ -579,6 +599,55 @@ fn one_place(
     };
     let past = Ivl::from(least) * Ivl::from(r) / length(c1);
     Ok(deeper.hi <= reach / 64.0 && away.lo >= -past.lo)
+}
+
+/// Whether the first derivatives of `curve` inside `over`, and of `surface` over `about`, are continuous by
+/// their knots: none is held as often as the degree there, and neither runs over the cut of a period, whose
+/// two sides are not compared. Every other kind of curve, and of surface with a jet, is smooth all over.
+///
+/// Two knots a hair apart are no jump: the span between them has its own second derivatives, which are read.
+fn one_rate(
+    curve: &Curve,
+    over: Extent1d,
+    surface: &Surface,
+    about: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let mut smooth = |knots: &KnotVector, [lo, hi]: [f64; 2], cut: bool| {
+        let domain = knots.domain();
+        if cut && (lo < domain.min() || domain.max() < hi) {
+            return Ok(false);
+        }
+        for (k, held) in knots.breakpoints_from(lo) {
+            if hi < k {
+                break;
+            }
+            stop.check()?;
+            budget.charge(1)?;
+            let inner = domain.min() < k && k < domain.max();
+            if inner && held >= knots.degree() {
+                return Ok(false);
+            }
+        }
+        Ok::<_, BooleanError>(true)
+    };
+    if let Curve::Nurbs(n) = curve {
+        // a corner at an end of the way is not on it
+        let (lo, hi) = (over.min().next_up(), over.max().next_down());
+        if !smooth(n.knot_vector(), [lo, hi], curve.domain().period().is_some())? {
+            return Ok(false);
+        }
+    }
+    if let Surface::Nurbs(n) = surface {
+        let (lo, hi) = (about.min(), about.max());
+        for (axis, over) in [(ParamAxis::U, [lo.x, hi.x]), (ParamAxis::V, [lo.y, hi.y])] {
+            if !smooth(n.knot_vector(axis), over, n.period(axis).is_some())? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The rates `x` with `[e f; f g] x = b`, where that has one answer.

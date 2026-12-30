@@ -5,12 +5,14 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::TAU;
+use std::sync::Arc;
 
 use scx_brep::{Brep, Document, FaceId};
-use scx_curve::Circle;
+use scx_curve::{Circle, Line};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_testkit::bodies::made::{Region, Segment, Span as Over, extrude};
 use scx_testkit::bodies::spline_block;
 
@@ -554,4 +556,73 @@ fn a_span_a_turn_away_holds_its_place() {
     assert!(holds(&round, 0.1, T, &on(6.0, 6.5, false)));
     assert!(holds(&round, 1.5 + 1e-6, T, &on(0.5, 1.5, false)));
     assert!(!holds(&round, 1.5 + 1e-5, T, &on(0.5, 1.5, false)));
+}
+
+/// Whether the way of `curve` from `end` to `t` runs along the face, and whether it is proved to have one
+/// least place there.
+fn way_of(b: &Brep, id: FaceId, curve: &Curve, [end, t]: [f64; 2]) -> [bool; 2] {
+    let (fc, stop) = (b.face(id).unwrap(), Stop::new());
+    let free = &mut Budget::unlimited();
+    let on = fc.surface().invert(curve.point(t), None, None, free, &stop);
+    let uv = on.unwrap().foot().at;
+    [
+        runs_on(curve, [end, t], fc.surface(), T, free, &stop).unwrap(),
+        one_place(curve, [end, t], fc, uv, [T, T], free, &stop).unwrap(),
+    ]
+}
+
+/// The review's own edge (1405Z): two legs that touch the round at either end of the way, with a corner
+/// between them farther off it. Every span bends one way and the rate jumps back at the corner. Read from
+/// either end; with the last pole left at the rim's height the way leaves the round.
+#[test]
+fn a_corner_of_the_edge_between_two_touches_is_no_one_place() {
+    let b = wedge(0.0, 1.0);
+    let round = face(&b, |s| matches!(s, Surface::Cylinder(_)));
+    let legs = |far: f64, height: f64, mid: f64| {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, mid, far, far]).unwrap();
+        let poles = vec![[0.0; 3], [mid, 10.0 * mid, 0.0], [far, 10.0 * far, height]];
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, poles, None).unwrap()))
+    };
+    for far in [0.002_f64, 0.004, 0.006, 0.008] {
+        let flat = (1.0 - far * far).sqrt();
+        let height = 1.0 - flat;
+        let mid = far - height * flat / far;
+        let edge = legs(far, height, mid);
+        for way in [[0.0, far], [far, 0.0]] {
+            assert_eq!(way_of(&b, round, &edge, way), [true, false], "{way:?}");
+        }
+    }
+    let far: f64 = 0.008;
+    let flat = (1.0 - far * far).sqrt();
+    let off = legs(far, 0.0, far - (1.0 - flat) * flat / far);
+    assert!(!way_of(&b, round, &off, [0.0, far])[0]);
+}
+
+/// A wall of two bends with a crease between them, a line that touches both: the same, the crease in the
+/// wall. A way on one side of the crease has one place.
+#[test]
+fn a_crease_of_the_face_between_two_touches_is_no_one_place() {
+    // y = 0.08 (|x| - 0.01)^2 over x in [-1, 1], the corner a knot of the whole degree
+    let (out, by) = (0.08 * 0.99 * 0.99, 0.08 * 0.99);
+    let net = [
+        [-1.0, out],
+        [-0.5, out - by],
+        [0.0, 0.08 * 1e-4],
+        [0.5, out - by],
+        [1.0, out],
+    ];
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+    let doc = Document::default();
+    let made = spline_block((2, &knots), &net, 1.0, [-1.0, 0.0], &doc).unwrap();
+    let wall = made.wall;
+    let b = made.draft.finish(&doc).unwrap().0;
+    let line = Curve::Line(Line::new(Point3::new(0.0, 0.0, -0.5), Vec3::X).unwrap());
+    for (way, one) in [
+        ([-0.01, 0.01], false),
+        ([0.01, -0.01], false),
+        ([-0.01, -0.006], true),
+        ([0.01, 0.006], true),
+    ] {
+        assert_eq!(way_of(&b, wall, &line, way), [true, one], "{way:?}");
+    }
 }
