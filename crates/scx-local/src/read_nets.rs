@@ -15,7 +15,9 @@
 //!
 //! **After.** A kept face whose net is the definition's closed form (a revolution or an
 //! extrusion of a line or conic, a screw with no approximation: the net is the definition to
-//! the rounding of its control data) is put back on its procedural surface. A fitted net (a
+//! the rounding of its control data) is put back on its procedural surface, unless the edit took the
+//! face past the end of what that surface is defined over (row `PF12664`, [`runs_past`]): it keeps
+//! the net, which was carried on and is as exact there. A fitted net (a
 //! sweep along a path, a screw's approximation, a surface in a volume, an offset, a draft
 //! wall) is within [`Procedural::bound`] of the definition, not on it: the face keeps the net,
 //! as the pin's B-spline does, and the operation owes [`Owed::FitNetRead`] (the proof that the
@@ -27,6 +29,8 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, Entity, FaceId, FinishCause};
 use scx_num::cert::Owed;
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_surface::{Definition, Motion, NetProof, Procedural, Surface};
 
 /// A face to read on its net.
@@ -64,6 +68,27 @@ fn fitted(p: &Procedural) -> bool {
         },
         _ => true,
     }
+}
+
+/// Whether `face`, an edit of a face on `own`'s net, runs past a side of what `own` is defined over
+/// (a barrel's wall whose end was moved out: the arc turned ends where it was drawn). By more than
+/// the extent is read to ([`scx_brep::Face::uv_extent`], a thousandth of [`READ`]): a side that
+/// stayed is the domain's own, to its rounding.
+fn runs_past(own: &Surface, face: scx_brep::Face<'_>) -> bool {
+    /// Of the greater of 1 and the domain's largest parameter.
+    const READ: f64 = 1e-9;
+    let Some(over) = face.uv_extent() else {
+        return false;
+    };
+    let past = |d: ParamDomain, e: Extent1d| match d {
+        ParamDomain::Bounded(b) => {
+            let read = READ * b.min().abs().max(b.max().abs()).max(1.0);
+            e.min() < b.min() - read || e.max() > b.max() + read
+        }
+        _ => false,
+    };
+    let d = own.domain();
+    past(d.u, over.x_interval()) || past(d.v, over.y_interval())
 }
 
 /// `picks` put on their nets; `None` where none is on a procedural surface, or one has a net that
@@ -140,7 +165,7 @@ impl Read {
     }
 
     /// `done`, the edit of [`Read::body`], with the faces not `asked` put back on their own
-    /// surfaces where their nets were closed forms, and [`Owed::FitNetRead`] recorded where a
+    /// surfaces where their nets were closed forms and the face ends within them, and [`Owed::FitNetRead`] recorded where a
     /// fitted net stays. Every id of `done` stands; some surfaces change.
     ///
     /// # Errors
@@ -157,7 +182,8 @@ impl Read {
         let mut draft = done.body.edit();
         for (f, own) in self.own {
             let gone = faces.split_of(f).is_some() || faces.removed.binary_search(&f).is_ok();
-            if !gone && !asked(f) && !self.fitted.contains(&f) {
+            let past = done.body.face(f).is_some_and(|f| runs_past(&own, f));
+            if !gone && !past && !asked(f) && !self.fitted.contains(&f) {
                 draft.edit_face(f, |r| r.surface = own);
             }
         }

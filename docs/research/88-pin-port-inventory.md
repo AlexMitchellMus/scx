@@ -150145,7 +150145,7 @@ The list of PF6786 once more, on the final closed form with this row (both boxes
 - A torus about the support's normal, or nearly, is lowest along a whole circle or nearly. The lowest point is built from the normal's components in the torus's frame, so it is on the tube at any tilt; a height
   is linear in the angle's unit vector, so with components read `e` off the point is at most `2 e (R + 2 r)` above the least there is, and a floor nearer to its height than that is not told. A lowest point in the face with the read one outside it has the face's boundary between them within that rise, and the edges are
   read as well (`lowest_point`). R 10000, r 2.5, 1e-7 off the normal, 60 degrees each way: the middle dips 0.00025 under the plane with every edge above it, and is found.
-- Limits, refused by name: sides are carried 9/8 of the depth, so sides that meet between the blend and that depth are refused unless the meeting is read in closed form; a turned spline side (a procedural surface) has no continuation.
+- Limits, refused by name: sides are carried 9/8 of the depth, so sides that meet between the blend and that depth are refused unless the meeting is read in closed form. (A turned spline side was refused too, until PF12664.)
 - A limit of the Boolean, refused by name (`KeepError::Boolean`), found on a boss with a closed spline outline: a chamfer whose own line runs through the outline's joints, with
   upright sides too (row PF7358).
 - That limit takes no right body away. On 48 calls (that boss, lean -0.05 to 0.15, drawn or cut, chamfer 4 and 5, round 5 and 9, three modes each) main leaves nothing under the boss at 4 and 5, in silence and Full clean, where 0.76 to 8.17
@@ -179729,3 +179729,13 @@ A rim rounded wider than what is left of the wall above a boss's foot rolls off 
 - **Its work.** Each use of an edge or a face, each edge at a corner and each pole of the pick or a side stored as a spline is paid for before it is read, and the stop asked; both go on to the caller.
 - sampled: none. retries: none. slow-downs: at an end on a square wall, the wall's edges read once more. splits: none.
 - Tests: `run_on_past_a_step.rs`, `end_rule_run_on.rs`, `insert/ends_widening.rs` (a side of 32,769 poles).
+
+## PF12664 as built (2026-12-30): the flat end of a barrel is moved (issue #3375)
+
+- **Was:** the flat end of a body turned from an arc that bulges, moved out, was refused `offset_defect`. A face beside the moved one is put on its net, and the net has to be carried on past its end to meet the moved plane. The nets of a plane, cylinder, cone, sphere and torus went on as themselves; any other went on straight. A barrel's arc has its centre past the axis, so no torus is that surface: its wall went on straight, and the new rim stood off the arc (4.6e-3 for a move of 0.6 on a wall 9 high).
+- **Now:** a net that is proved to be an arc turned about an axis goes on round that arc's circle (`scx_surface::extend_turned_arc`). The net's end span is a rational quadratic, and that polynomial carried on is the same circle: nothing is fitted. It is stopped short of the axis as a cone is short of its apex, so a move past where the arc meets the axis is refused.
+- **A second cause behind the first:** after the edit such a face was put back on the surface it had, whose arc ends where it was drawn, and the finish found the new rim outside it. A face that now runs past what its own surface is defined over keeps the net (`read_nets::runs_past`), which is the same surface to its rounding. Every other face is put back as before.
+- **The same at a turned spline:** it goes on straight along its end tangent, and now keeps that net too. So a boss whose side is a turned spline has its side carried on under a blend that stops on it (`boss_sides.rs`), where it was refused by name. The volume is the integral of the cone its end tangent makes (PF7036's rule for a net).
+- **The pin:** `arc_carried_on` in `offset_executive/reach.rs`, which takes steps along the arc and holds them to it on a grid of points. Here it is one continuation, and exact.
+- sampled: none. retries: none. slow-downs: a kept net beside a moved face that is none of the five kinds is read as a revolution, once.
+- Tests: `barrel_end_moved.rs`, volumes worked by hand from the arc.

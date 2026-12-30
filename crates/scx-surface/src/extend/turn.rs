@@ -32,6 +32,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::{extend, extend_by_margin};
 use crate::health::SECTION_TOL;
+use crate::procedural::net_revolution_proved;
 use crate::{Surface, Torus};
 
 /// The times a part's patches are halved both ways before it is left unproved. A quadratic of
@@ -92,13 +93,59 @@ pub fn extend_short_of_itself(
     known: &Surface,
     within: Accuracy,
 ) -> (Surface, Extent2d) {
-    let (grown, to) = extend_by_margin(s, fb, margin);
-    let axis = match known {
-        Surface::Cylinder(c) => c.frame(),
-        Surface::Cone(c) => c.frame(),
-        Surface::Torus(t) => t.frame(),
-        _ => return (grown, to),
+    let (axis, tube) = match known {
+        Surface::Cylinder(c) => (c.frame(), None),
+        Surface::Cone(c) => (c.frame(), None),
+        Surface::Torus(t) => (t.frame(), Some(t)),
+        _ => return extend_by_margin(s, fb, margin),
     };
+    about(s, fb, margin, (axis, tube), within)
+}
+
+/// [`extend_short_of_itself`] of a net proved to be a circular arc turned about an axis, within
+/// `within` of it: past the arc's ends the net goes on round the arc's own circle (row
+/// `PF12664`). `None` for any other net.
+///
+/// [`crate::recognize`] reads such a net as a torus where the arc's centre stands on the arc's side of
+/// the axis. A barrel's wall bulges less than a ball's: its centre is past the axis, and no
+/// [`Torus`] is that surface. It is read here as a revolution ([`net_revolution_proved`]) whose meridian is proved an
+/// arc ([`Curve::as_arc_within`]).
+///
+/// The net's own end span is the arc's rational quadratic, and that polynomial carried on is the
+/// circle again: nothing is fitted, and nothing owed. Such an arc runs into the axis before it
+/// turns back, and the net is stopped short of there as a cone's is short of its apex.
+///
+/// The pin: `arc_carried_on` (`offset_executive/reach.rs`, #37284), which steps on and holds the
+/// result to the arc on a grid of points.
+#[must_use]
+pub fn extend_turned_arc(
+    s: &Surface,
+    fb: Extent2d,
+    margin: f64,
+    within: Accuracy,
+) -> Option<(Surface, Extent2d)> {
+    let Surface::Nurbs(net) = s else {
+        return None;
+    };
+    let read = net_revolution_proved(net)?;
+    // a gap past what is allowed leaves the arc no tolerance, and nothing is read
+    let left = within.length().mm() - read.gap;
+    let over = read.meridian.domain();
+    Curve::Nurbs(Arc::new(read.meridian)).as_arc_within(over, left)?;
+    let axis = Frame::toward_first(read.centre, read.axis, &[Vec3::X, Vec3::Y])?;
+    Some(about(s, fb, margin, (&axis, None), within))
+}
+
+/// [`extend_by_margin`] stopped as [`extend_short_of_itself`] says about `axis`, and round the
+/// tube of a torus.
+fn about(
+    s: &Surface,
+    fb: Extent2d,
+    margin: f64,
+    (axis, tube): (&Frame, Option<&Torus>),
+    within: Accuracy,
+) -> (Surface, Extent2d) {
+    let (grown, to) = extend_by_margin(s, fb, margin);
     let Surface::Nurbs(net) = &grown else {
         return (grown, to);
     };
@@ -123,9 +170,9 @@ pub fn extend_short_of_itself(
     let Some(short) = stopped else {
         return (s.clone(), fb);
     };
-    let short = match known {
-        Surface::Torus(t) => short_of_its_tube(net, t, [own, short], within),
-        _ => short,
+    let short = match tube {
+        Some(t) => short_of_its_tube(net, t, [own, short], within),
+        None => short,
     };
     if short == to {
         return (grown, to);
