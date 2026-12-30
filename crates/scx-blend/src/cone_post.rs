@@ -37,6 +37,9 @@ use crate::{
     BlendAsk, BlendOptions, Blended, EdgeRoll, InsertError, MadeBlend, MadeFace, Overflow, RollWhy,
 };
 
+/// How much of the goal for a net the round's own may stand off.
+const NET_SHARE: f64 = 0.1;
+
 enum Path {
     Post { track: Track, change: f64 },
     Plane(Wall),
@@ -197,16 +200,24 @@ fn measured(
         if outward == crate::chain::solid_on(body, post, Side::Front) {
             return None;
         }
+        let zone = body.resolution().zone().mm();
         let n = Vec3::from(plane.frame().z());
-        let normal = if outward { n } else { -n };
+        // Square to the pin as every closed form about its axis reads it: then exactly so, or
+        // the rounding of a turned body would lean it.
+        let square = crate::meridian::coaxial(body.face(post)?.surface(), end, x, zone);
+        let own = if outward { n } else { -n };
+        let normal = if square { x * own.dot(x).signum() } else { own };
         let k = normal.dot(x);
         let skew = x.cross(normal);
-        let gap = (end - plane.frame().origin()).dot(normal);
+        // along the axis where the wall is square to it, however far off its origin lies
+        let gap =
+            (end - plane.frame().origin()).dot(own) / if square { own.dot(normal) } else { 1.0 };
         let a = c.radius().mm();
         let apex = tip.pole().point;
         let height = (end - apex).dot(x);
-        let zone = body.resolution().zone().mm();
-        let tol = (a + height + gap) * 256.0 * f64::EPSILON;
+        // the places are stored about the document's origin, and rounded there
+        let far = (end - Point3::ORIGIN).length();
+        let tol = (a + height + gap + far) * 256.0 * f64::EPSILON;
         let half = tip.half_angle().abs();
         let (sin, cos) = fmath::sin_cos(half);
         // The plane cuts the cone all round. The complete rim is outside it,
@@ -227,9 +238,10 @@ fn measured(
         {
             return None;
         }
-        let start = if skew.length() == 0.0 {
-            // The ordinary circular construction owns the cone and rim.
-            if r < gap {
+        let start = if square {
+            // The ordinary circular construction owns the cone and the rim, up to where the
+            // ball's direction there comes as close to the shaft's normal as it tells apart.
+            if r * (1.0 + 1e-8) < gap {
                 return None;
             }
             Vec3::from(c.frame().x())
@@ -246,9 +258,11 @@ fn measured(
             half,
             r,
             contact: Contact::Rim,
+            res: zone,
         };
-        // Leave an ordinary round entirely on the cone to the usual plan.
-        if r - gap + k * r * sin <= -skew.length() * (a + r * cos) {
+        // Leave an ordinary round to the usual plan: all of it on the cone, or past the rim by
+        // less than the resolution.
+        if track.past_rim() < zone {
             return None;
         }
         return Some(Pin {
@@ -352,7 +366,7 @@ impl Pin {
         cx: &Cx<'_>,
     ) -> Result<Vec<(Contact, RimNet)>, InsertError> {
         let mut out = Vec::new();
-        let within = cx.doc.resolution().net_goal().mm() * 0.1;
+        let within = cx.doc.resolution().net_goal().mm() * NET_SHARE;
         let (track, change) = match self.path {
             Path::Plane(wall) => {
                 for (contact, lo, hi) in wall.runs() {
@@ -657,11 +671,14 @@ impl Pin {
             budget.charge(1)?;
             // At a shaft foot P the ball centre P + r radial lies on
             // the offset plane. Only the side towards the rim is removed.
+            // The rail stands off the exact foot by the net's gap, so a place
+            // farther than that from the offset plane is on a side for certain.
             let v = region.inside - self.origin;
             let axis = wall.axes[0];
             let radial = (v - axis * v.dot(axis)).normalized().ok_or_else(bad)?;
             let off = wall.gap + (v + radial.as_vec() * wall.r).dot(wall.normal) - wall.r;
-            if !off.is_finite() || off.abs() <= cut.done.body.resolution().zone().mm() {
+            let rail = cut.done.body.resolution().net_goal().mm() * NET_SHARE;
+            if !off.is_finite() || off.abs() <= 2.0 * rail {
                 return Err(bad());
             }
             let side = if off < 0.0 {
