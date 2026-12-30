@@ -340,6 +340,7 @@ mod loft_foot_round;
 mod loft_seam_orders;
 mod loft_seam_run_out;
 mod loft_square_rim;
+mod lofted_foot_order;
 mod long_ridge_round;
 mod long_step_foot;
 mod loose_beside_tools;
