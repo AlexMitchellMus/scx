@@ -1097,9 +1097,11 @@ fn a_line_that_meets_a_shallow_bend_s_centre_touches_its_tube_far_out() {
                 match br.certificate.curve {
                     CurveBound::ToSurfaces(_) => {
                         // the tilt acts over under 2000 mm and the sine is over a fiftieth of the
-                        // distance: 4000 tilt / (far / 50) within a quarter of 5e-6; the spans'
-                        // own length ends the rest within a tenth
-                        let most = 0.1 + 1.6e11 * tilt.abs();
+                        // distance: 4000 tilt / (far / 50) within a quarter of 5e-6. A span `l` long
+                        // proves a crossing where the sine is over twice what the tubes turn by
+                        // over it, `2 l (1 / r + 1 / r)`: up to 0.062 long beside the node (`|p''|`
+                        // 23.6 and `|p'|` 54.6 there), so from 0.62 on, and the span it begins in
+                        let most = 0.7 + 1.6e11 * tilt.abs();
                         assert!(far <= most, "{what}: {far}");
                     }
                     CurveBound::ToIntersection(_) => {
@@ -1529,5 +1531,40 @@ fn a_curve_along_a_side_costs_little() {
         );
         assert!(matches!(got, Ok(Answer::Traced(_))), "{past:e}: {got:?}");
         assert!(budget.used() <= 100_000, "{past:e}: {}", budget.used());
+    }
+}
+
+/// A rod of the tube's radius to a rounding, its axis a rounding off the ring's plane, as a blend's numbers
+/// come: the curves leave their nodes with the bend of the curve itself, 4.7 a mm at most (PF12570: 1e5, the
+/// nodes on one curve and the points beside them on another, in spans of 2e-7).
+#[test]
+fn a_rod_a_rounding_off_a_rings_plane_leaves_its_nodes_without_a_bend_of_their_own() {
+    for (small, up) in [
+        (0.5, 2.5e-14),
+        (0.499_999_999_999_999_8, 0.0),
+        (0.499_999_999_999_999_8, 2.5e-14),
+    ] {
+        let ring = torus(world(), 2.0, small, Sense::Forward, TURN, TURN);
+        let along = frame(p(-17.0, 0.5, up), v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0));
+        let rod = cylinder(along, 0.5, Sense::Forward, TURN, [0.0, 40.0]);
+        let Answer::Traced(t) = ask(&ring, &rod, 1e-5) else {
+            panic!("not traced")
+        };
+        assert!(t.branches.iter().any(|b| at_a_node(&t, b)));
+        for b in &t.branches {
+            let pts: Vec<Point3> = (b.curve.points().iter())
+                .map(|q| p(q[0], q[1], q[2]))
+                .collect();
+            for w in pts.windows(3) {
+                let (a, c) = (w[1] - w[0], w[2] - w[1]);
+                let turn = a.cross(c).length() / (a.length() * c.length());
+                let bend = turn / a.length().max(c.length());
+                assert!(
+                    bend <= 10.0,
+                    "{small} {up:e}: bends by {bend} a mm at {:?}",
+                    w[1]
+                );
+            }
+        }
     }
 }
