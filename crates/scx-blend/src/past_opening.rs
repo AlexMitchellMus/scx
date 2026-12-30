@@ -38,7 +38,7 @@
 //! pin-shape: the pin marks the made faces with an attribute carried through the last cut;
 //! here they are followed through the composed [`Changes`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{PointClass, classify_point_under, closest_to_point, face_contains, tight_box};
 use scx_boolean::{BooleanOp, NoItems, Tool, boolean, split};
@@ -429,6 +429,10 @@ impl Meter {
     ///
     /// As [`Self::charge`], and a stop.
     fn pay(&mut self, work: u64, cx: &mut Cx<'_>) -> Result<(), InsertError> {
+        #[cfg(test)]
+        if tests::fails_here(cx.stop, "pay") {
+            cx.stop.set();
+        }
         cx.stop.check()?;
         self.charge(work, cx)
     }
@@ -2098,7 +2102,7 @@ fn splits_merged(
         }
     }
     let mut draft = body.edit();
-    let none = std::collections::BTreeSet::new();
+    let none = BTreeSet::new();
     let mut any = false;
     for e in on_column {
         // an edge a merge before took away, or between faces on two surfaces, stays as it is
@@ -2110,16 +2114,95 @@ fn splits_merged(
     Ok(draft.finish(cx.doc).ok())
 }
 
-/// `body` with the ends of the fills within their openings taken out again: for each of `caps`, planes (a
-/// point and the normal) and the column the fill was of, the faces either side of each edge that lies on such
-/// a plane and on or in that column merged where they lie on one surface, and the curves parted there
-/// joined. Only what is not the part's own by `changes`, all that was done to the part so far: a line drawn on
-/// it stays, level with a fill's end or on it (row `PF12375`). `None` where nothing merges or the draft does
-/// not finish.
+/// Pays for reading `c` whole, as composing it does ([`Changes::then`]): `pay` is told of each entry and all
+/// it names before that is read.
 ///
 /// # Errors
 ///
-/// A spent balance or a stop, looked at before each merge and each join.
+/// The one `pay` gives, which ends the reading.
+pub(crate) fn read_history<E>(
+    c: &Changes,
+    mut pay: impl FnMut(u64) -> Result<(), E>,
+) -> Result<(), E> {
+    fn kind<I, E>(
+        k: &scx_brep::EntityChanges<I>,
+        pay: &mut impl FnMut(u64) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for (_, from) in &k.created {
+            pay(1 + from.as_slice().len() as u64)?;
+        }
+        for m in &k.merged {
+            pay(1 + (m.absorbed.len() + m.taken.len()) as u64)?;
+        }
+        for s in &k.split {
+            pay(1 + s.pieces.len() as u64)?;
+        }
+        pay((k.replaced.len() + k.removed.len() + k.coincident.len()) as u64)
+    }
+    kind(&c.faces, &mut pay)?;
+    kind(&c.edges, &mut pay)?;
+    kind(&c.vertices, &mut pay)
+}
+
+/// `changes` and then `cuts`, whose result is `out`, as one, each read paid for before it is copied.
+///
+/// # Errors
+///
+/// A spent balance or a stop.
+fn composed(
+    changes: &Changes,
+    cuts: Option<&Changes>,
+    out: &Brep,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Changes, InsertError> {
+    for c in core::iter::once(changes).chain(cuts) {
+        read_history(c, |n| m.pay(n, cx))?;
+    }
+    Ok(match cuts {
+        Some(c) => changes.clone().then(c.clone(), out, |o| o),
+        None => changes.clone(),
+    })
+}
+
+/// How many slots of a table are paid for at once, the stop looked at before them.
+const SLOTS: usize = 256;
+
+/// The `i`-th slot of `slots` about to be read, a deleted entity's too: the next [`SLOTS`] of them are paid
+/// for where it is the first of those.
+fn slot_read(i: usize, slots: usize, m: &mut Meter, cx: &mut Cx<'_>) -> Result<(), InsertError> {
+    if i.is_multiple_of(SLOTS) {
+        m.pay(SLOTS.min(slots - i) as u64, cx)?;
+    }
+    Ok(())
+}
+
+/// Whether an entity with the origins `from` (`None`: one that was there before) is new, none of them being
+/// `own`, one of its kind. The origins are paid for before they are read.
+fn is_new(
+    from: Option<&scx_brep::Origins>,
+    own: impl Fn(&Origin) -> bool,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(from) = from else {
+        return Ok(false);
+    };
+    m.pay(from.as_slice().len() as u64, cx)?;
+    Ok(!from.iter().any(own))
+}
+
+/// `body` with the ends of the fills within their openings taken out again: for each of `caps`, planes (a
+/// point and the normal) and the column the fill was of, the faces either side of each edge that lies on such
+/// a plane and on or in that column merged where they lie on one surface, and the curves parted there
+/// joined. Only what is not the part's own by `changes`, all that was done to the part so far from the part as
+/// it was given: a line drawn on it stays, level with a fill's end or on it (row `PF12375`). A division that
+/// does not merge or join stays too, so the part's edges are not counted on to be as many as before.
+/// `None` where nothing merges or the draft does not finish.
+///
+/// # Errors
+///
+/// A spent balance or a stop, looked at in every walk and before each merge and each join.
 // perf: PF12375: a point of each new edge and vertex on such a plane is classified against the column; a
 // merge or a join passes over the tables, which is paid before it is made
 fn caps_merged(
@@ -2130,49 +2213,44 @@ fn caps_merged(
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Step<(Brep, Changes)> {
-    let pass = (body.face_slots() + body.edge_slots() + body.vertex_slots()) as u64;
-    let created = &changes.edges.created;
-    let new_edge = |e: EdgeId| {
-        (created.binary_search_by(|(x, _)| x.cmp(&e)).ok())
-            .and_then(|k| created.get(k))
-            .is_some_and(|(_, os)| !os.iter().any(|o| matches!(o, Origin::Edge(_))))
+    let on = |planes: &[(Point3, Vec3)], p: Point3| {
+        let level = |(o, n): &(Point3, Vec3)| (p - *o).dot(*n).abs() <= near;
+        planes.iter().any(level)
     };
-    let made = &changes.vertices.created;
-    let new_vertex = |v: VertexId| {
-        (made.binary_search_by(|(x, _)| x.cmp(&v)).ok())
-            .and_then(|k| made.get(k))
-            .is_some_and(|(_, os)| !os.iter().any(|o| matches!(o, Origin::Vertex(_))))
-    };
-    let (mut along, mut at) = (Vec::new(), Vec::new());
+    let slot = |i: usize| u32::try_from(i).unwrap_or(u32::MAX);
+    // in the order they are found, each once
+    let (mut along, mut held) = (Vec::new(), BTreeSet::new());
+    let slots = body.edge_slots();
     for (planes, column) in caps {
-        m.pay(pass, cx)?;
-        let on = |p: Point3| {
-            let level = |(o, n): &(Point3, Vec3)| (p - *o).dot(*n).abs() <= near;
-            planes.iter().any(level)
-        };
-        for e in body.edges().filter(|e| new_edge(e.id())) {
-            if along.contains(&e.id()) || !(on(e.start().point()) && on(e.end().point())) {
+        for i in 0..slots {
+            slot_read(i, slots, m, cx)?;
+            let id = EdgeId::from_raw(slot(i));
+            let Some(e) = body.edge(id).filter(|_| !held.contains(&id)) else {
+                continue;
+            };
+            if !(on(planes, e.start().point()) && on(planes, e.end().point())) {
                 continue;
             }
-            let Some(mid) = edge_middle(body, e.id()).filter(|p| on(*p)) else {
+            let own = |o: &Origin| matches!(o, Origin::Edge(_));
+            if !is_new(changes.edges.origins(id), own, m, cx)? {
+                continue;
+            }
+            let Some(mid) = edge_middle(body, id).filter(|p| on(planes, *p)) else {
                 continue;
             };
             if m.class(column, mid, cx)?.is_some_and(|c| c != OUTSIDE) {
-                along.push(e.id());
-            }
-        }
-        for v in body.vertices().filter(|v| new_vertex(v.id())) {
-            if !at.contains(&v.id())
-                && on(v.point())
-                && m.class(column, v.point(), cx)?
-                    .is_some_and(|c| c != OUTSIDE)
-            {
-                at.push(v.id());
+                along.push(id);
+                held.insert(id);
             }
         }
     }
+    if along.is_empty() {
+        return Ok(None);
+    }
+    let pass = (body.face_slots() + slots + body.vertex_slots()) as u64;
+    m.pay(pass, cx)?;
     let mut draft = body.edit();
-    let none = std::collections::BTreeSet::new();
+    let none = BTreeSet::new();
     let mut any = false;
     for e in along {
         m.pay(pass, cx)?;
@@ -2180,6 +2258,26 @@ fn caps_merged(
     }
     if !any {
         return Ok(None);
+    }
+    let (mut at, mut held) = (Vec::new(), BTreeSet::new());
+    let slots = body.vertex_slots();
+    for (planes, column) in caps {
+        for i in 0..slots {
+            slot_read(i, slots, m, cx)?;
+            let id = VertexId::from_raw(slot(i));
+            let Some(v) = body.vertex(id).filter(|_| !held.contains(&id)) else {
+                continue;
+            };
+            let own = |o: &Origin| matches!(o, Origin::Vertex(_));
+            if on(planes, v.point())
+                && is_new(changes.vertices.origins(id), own, m, cx)?
+                && m.class(column, v.point(), cx)?
+                    .is_some_and(|c| c != OUTSIDE)
+            {
+                at.push(id);
+                held.insert(id);
+            }
+        }
     }
     for v in at {
         m.pay(2 * pass, cx)?;
@@ -2209,7 +2307,7 @@ fn made_merged(body: &Brep, made: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
         return None;
     }
     let mut draft = body.edit();
-    let none = std::collections::BTreeSet::new();
+    let none = BTreeSet::new();
     let mut ends: Vec<VertexId> = Vec::new();
     let mut any = false;
     for e in between {
@@ -2242,7 +2340,7 @@ fn plain_joints(body: &Brep, picked: &[EdgeId]) -> Vec<Point3> {
 /// joined into one. A vertex that joins anything else, or whose join is refused, stays.
 pub(crate) fn join_run_on(body: Brep, at: &[VertexId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
     let mut draft = body.edit();
-    let none = std::collections::BTreeSet::new();
+    let none = BTreeSet::new();
     let mut any = false;
     for &v in at {
         if faces_at(&body, v).len() != 2 || body.vertex(v).is_none_or(|x| x.edges().count() != 2) {
@@ -3481,11 +3579,11 @@ fn built(
         .map(|(p, column)| (&p.caps[..], column))
         .collect();
     if !caps.is_empty() {
-        let so_far = match &cuts {
-            Some(c) => changes.clone().then(c.clone(), &out, |o| o),
-            None => changes.clone(),
-        };
+        let so_far = composed(&changes, cuts.as_ref(), &out, m, cx)?;
         if let Some((merged, merge_changes)) = caps_merged(&out, &caps, &so_far, near, m, cx)? {
+            for c in cuts.iter().chain([&merge_changes]) {
+                read_history(c, |n| m.pay(n, cx))?;
+            }
             cuts = Some(then(cuts, merge_changes, &merged));
             out = merged;
         }
@@ -4733,6 +4831,166 @@ mod tests {
                 }
                 Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}"),
             }
+        }
+    }
+
+    /// A prism of `n` sides, its sides parted at half its height, and the parting's changes.
+    fn parted_prism(n: u32) -> (Brep, Changes) {
+        in_cx(|cx| {
+            let corner = |k: u32| {
+                let turn = core::f64::consts::TAU * (f64::from(k) + 0.25) / f64::from(n);
+                let (s, c) = fmath::sin_cos(turn);
+                Point2::new(20.0 * c, 20.0 * s)
+            };
+            let sides = (0..n)
+                .map(|k| Segment::line(corner(k), corner((k + 1) % n)))
+                .collect();
+            let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+            let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+            let span = Span::new(Length::ZERO, Length::from_mm(10.0));
+            let prism = scx_make::extrude(&region, &frame, span, cx).unwrap().body;
+            let walls: Vec<FaceId> = (prism.faces())
+                .filter(|f| {
+                    f.bounding_box()
+                        .is_some_and(|b| b.max().z - b.min().z > 9.0)
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(walls.len(), n as usize);
+            let half = Frame::new(Point3::new(0.0, 0.0, 5.0), Vec3::Z, Vec3::X).unwrap();
+            let half = Surface::Plane(Plane::new(half));
+            let done =
+                scx_boolean::split_faces(&prism, &walls, &[Tool::Surface(&half)], cx).unwrap();
+            assert_eq!(done.body.faces().count(), 2 * n as usize + 2);
+            (done.body, done.changes)
+        })
+    }
+
+    /// Of many lines level with a fill's end, those the route made within the fill's column go, each once
+    /// however many columns hold it, and the others stay; with none its own all stay, and there is no body.
+    /// Each walk is paid for, that which finds nothing too, and short of it or stopped at any payment the
+    /// route ends there.
+    #[test]
+    fn the_ends_of_fills_are_taken_out_in_paid_steps() {
+        let (body, changes) = parted_prism(96);
+        let column = in_cx(|cx| {
+            let at = Frame::new(Point3::new(0.0, -30.0, 1.0), Vec3::Z, Vec3::X).unwrap();
+            let size = [30.0, 60.0, 5.0].map(Length::from_mm);
+            scx_make::block(&at, size, cx).unwrap().body
+        });
+        let plane = [(Point3::new(0.0, 0.0, 5.0), Vec3::Z)];
+        let above = [(Point3::new(0.0, 0.0, 6.0), Vec3::Z)];
+        // the last cap has none of the lines, and the one before only lines that are held already
+        let caps = [
+            (&plane[..], &column),
+            (&plane[..], &column),
+            (&above[..], &column),
+        ];
+        let within = (body.edges().map(scx_brep::Edge::id))
+            .filter_map(|e| edge_middle(&body, e))
+            .filter(|p| (p.z - 5.0).abs() < 1e-9 && p.x > 0.0)
+            .count();
+        assert!((44..52).contains(&within), "{within}");
+        // the route on the budget `limit`, stopped at its payment `stop_at`
+        let run_on = |body: &Brep, changes: &Changes, limit: u64, stop_at: Option<usize>| {
+            let doc = Document::default();
+            let settings = Settings::new()
+                .with_proofs(Proofs::Sample)
+                .with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut m = Meter::new(cx, 0, false, None).unwrap();
+            if let Some(k) = stop_at {
+                fail_after(&stop, ("pay", k));
+            }
+            let got = composed(changes, None, body, &mut m, cx)
+                .and_then(|so_far| caps_merged(body, &caps, &so_far, 1e-6, &mut m, cx));
+            let not_reached = none_failed();
+            (got, m.used(), not_reached)
+        };
+        let run = |changes: &Changes, limit, stop_at| run_on(&body, changes, limit, stop_at);
+        let (merged, used, _) = run(&changes, 1_000_000_000, None);
+        let (merged, _) = merged.unwrap().unwrap();
+        assert_eq!(merged.faces().count(), body.faces().count() - within);
+        let slots = (body.edge_slots() * caps.len()) as u64;
+        assert!(used > slots, "{used} for {slots}");
+        // every line the part's own: nothing merges, and the walks are paid for all the same
+        let (none, own, _) = run(&Changes::default(), 1_000_000_000, None);
+        assert!(none.unwrap().is_none());
+        assert!((slots..used).contains(&own), "{own} for {slots}");
+        // the slots of the lines taken out are walked and paid for too
+        assert!(merged.edges().count() + within <= merged.edge_slots());
+        let (none, holes, _) = run_on(&merged, &Changes::default(), 1_000_000_000, None);
+        assert!(none.unwrap().is_none());
+        assert!(
+            holes >= (merged.edge_slots() * caps.len()) as u64,
+            "{holes}"
+        );
+        for (changes, all) in [(&changes, used), (&Changes::default(), own)] {
+            assert!(run(changes, all, None).0.is_ok());
+            for limit in (0..12).map(|k| all * k / 12).chain([all - 1]) {
+                let short = run(changes, limit, None).0;
+                assert!(matches!(short, Err(InsertError::Exhausted(_))), "{limit}");
+            }
+            for k in 0.. {
+                let (got, _, not_reached) = run(changes, 1_000_000_000, Some(k));
+                if not_reached {
+                    // with nothing to merge: one for each kind of the history, and each walk's blocks
+                    let walks = caps.len() * body.edge_slots().div_ceil(SLOTS);
+                    assert!(walks > caps.len() && k >= 3 + walks, "{k} payments");
+                    assert!(all != own || k == 3 + walks, "{k} payments");
+                    break;
+                }
+                assert!(matches!(got, Err(InsertError::Stopped)), "{k}");
+            }
+        }
+    }
+
+    /// Histories are paid for by every entry and all it names before they are copied: a short balance and a stop
+    /// end that at any entry, the last with a long list of origins.
+    #[test]
+    fn composing_the_histories_is_paid_for_before_it() {
+        use scx_brep::Origins;
+        let body = in_cx(|cx| {
+            scx_make::block(&Frame::WORLD, [1.0; 3].map(Length::from_mm), cx)
+                .unwrap()
+                .body
+        });
+        let id = EdgeId::from_raw;
+        let mut first = Changes::default();
+        first.edges.created = (100..150)
+            .map(|k| (id(k), Origins::new(vec![Origin::Edge(id(0))])))
+            .collect();
+        let many = (0..5000).map(|k| Origin::Edge(id(k))).collect();
+        first.edges.created.push((id(150), Origins::new(many)));
+        let next = first.clone();
+        let run = |limit: u64, stop_at: Option<usize>| {
+            let doc = Document::default();
+            let settings = Settings::new().with_budget(limit);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let mut m = Meter::new(cx, 0, false, None).unwrap();
+            if let Some(k) = stop_at {
+                fail_after(&stop, ("pay", k));
+            }
+            let got = composed(&first, Some(&next), &body, &mut m, cx).map(|_| ());
+            (got, m.used(), none_failed())
+        };
+        let (got, used, _) = run(u64::MAX, None);
+        got.unwrap();
+        assert_eq!(used, 2 * (50 * 2 + 5001));
+        for limit in [0, 1, 100, 5000, 5100, used - 1] {
+            let short = run(limit, None).0;
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{limit}");
+        }
+        run(used, None).0.unwrap();
+        // the entries of both, and what is left of each kind
+        for k in 0..2 * (51 + 3) {
+            let (got, _, not_reached) = run(u64::MAX, Some(k));
+            assert!(
+                matches!(got, Err(InsertError::Stopped)) && !not_reached,
+                "{k}"
+            );
         }
     }
 }

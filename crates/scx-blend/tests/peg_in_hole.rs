@@ -13,11 +13,12 @@ use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, KeepError, Size, blend};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -283,6 +284,82 @@ fn a_peg_stands_beside_a_boss_the_fill_reaches() {
                 "{way:?} {top}: {both}, {alone}"
             );
         }
+    }
+}
+
+/// A boss and a peg grown together by a bridge over the fill: what stands out of the hole is one solid with the boss, and the
+/// fill adds what it adds without the bridge. By hand 154.20396174: the round's height at each depth before the wall, over the
+/// plate less the chords of the hole and of the boss.
+#[test]
+fn a_peg_joined_to_a_boss_by_a_bridge_stays_with_it() {
+    let apart = with(
+        &blind(&rod(HOLE, [5.0, 16.0], 2.5, 0.0), 0.0),
+        &rod([37.0, -5.0], [11.0, 16.0], 3.0, 0.0),
+    );
+    let bridge = |long| block([24.0, -5.5, 14.0], [long, 1.0, 1.0]);
+    for body in [
+        &apart,
+        &with(&apart, &bridge(13.0)),
+        &with(&apart, &bridge(14.0)),
+    ] {
+        let out = blended(body, pick(body, [30.0, 0.0, 12.0]), Way::Round, 3.5);
+        let out = out.unwrap().done.body;
+        sound(&out);
+        assert_eq!(out.regions().filter(|r| r.is_solid()).count(), 1);
+        let adds = volume_of(&out) - volume_of(body);
+        assert!((adds - 154.203_961_74).abs() < 2e-6, "{adds}");
+    }
+}
+
+/// A boss in the band of a round of the plate's front edge, which takes material away, and in the same call the foot's round
+/// over a hole with a peg out of it: the boss is there again already and is no peg in reach, so the peg is joined.
+#[test]
+fn a_boss_beside_a_round_that_takes_away_does_not_stand_for_the_peg() {
+    let boss = rod([45.0, -17.5], [11.0, 16.0], 1.0, 0.0);
+    let adds = |b: &Brep| {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let ask = |at, size| BlendAsk {
+            edges: vec![pick(b, at)],
+            size: Size::Radius(mm(size)),
+            section: Section::Circle,
+        };
+        let asks = [ask([30.0, 0.0, 12.0], 2.0), ask([30.0, -20.0, 12.0], 4.0)];
+        let out = blend(b, &asks, &mut plain.cx(&doc)).unwrap().done.body;
+        sound(&out);
+        assert_eq!(out.regions().filter(|r| r.is_solid()).count(), 1);
+        volume_of(&out) - volume_of(b)
+    };
+    let short = with(&blind(&rod(HOLE, [5.0, 10.0], 2.5, 0.0), 0.0), &boss);
+    let tall = with(&blind(&rod(HOLE, [5.0, 16.0], 2.5, 0.0), 0.0), &boss);
+    let (short, tall) = (adds(&short), adds(&tall));
+    assert!((short - tall).abs() < 1e-6, "{short}, {tall}");
+}
+
+/// On any budget short of the whole the blend over a peg ends for want of it, and on the whole it is the same.
+#[test]
+fn a_blend_over_a_peg_ends_where_its_budget_does() {
+    let body = blind(&rod(HOLE, [5.0, 16.0], 2.5, 0.0), 0.0);
+    let edge = pick(&body, [30.0, 0.0, 12.0]);
+    let run = |limit: u64| {
+        let doc = Document::default();
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        };
+        blend(&body, &[ask], cx)
+    };
+    let whole = run(u64::MAX).unwrap().done;
+    let all = whole.report.work;
+    let again = run(all).unwrap().done;
+    assert_eq!(volume_of(&whole.body), volume_of(&again.body));
+    for limit in (0..24).map(|k| all * k / 24).chain([all - 1]) {
+        let short = run(limit).unwrap_err();
+        assert_eq!(short.kind(), ErrorKind::Exhausted, "{limit}: {short}");
     }
 }
 
