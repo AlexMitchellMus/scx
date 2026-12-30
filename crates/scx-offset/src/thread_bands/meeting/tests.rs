@@ -199,7 +199,7 @@ fn a_refused_offset_tells_what_its_reading_took() {
     let read = budget.used();
     assert!(read > 0);
     let before = cx.scratch.unreported();
-    let made = crate::join::faces_moved(&rod, &asks, crate::Join::Extend, 0, cx);
+    let made = crate::join::faces_moved(&rod, &asks, crate::Join::Extend, cx);
     assert!(made.is_err());
     let alone = cx.scratch.unreported() - before;
     let before = cx.scratch.unreported();

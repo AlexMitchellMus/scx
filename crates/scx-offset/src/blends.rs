@@ -72,6 +72,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, UseGeom, VertexId};
 use scx_brep::{Changes, Entity};
 use scx_curve::{Curve, Curve2};
 use scx_local::blend::{FilletChain, Identified, NotAFillet, Recognised, RoundKind};
+use scx_local::paid::{self, poles};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -1774,19 +1775,6 @@ fn record(s: &Surface) -> usize {
     }
 }
 
-/// The control points a pcurve is stored with, a chart's those of its curve in space; one for a closed
-/// form.
-fn poles(c: &Curve2) -> usize {
-    match c {
-        Curve2::Nurbs(n) => n.points().len(),
-        Curve2::OnChart(c) => match c.curve() {
-            Curve::Nurbs(n) => n.points().len(),
-            _ => 1,
-        },
-        _ => 1,
-    }
-}
-
 /// The spans of the pcurve that a use's one enclosure reads, a chart's those of its curve in space.
 fn spans(u: &UseGeom) -> usize {
     let UseGeom::Pcurve { curve, interval } = u else {
@@ -1804,30 +1792,6 @@ fn spans(u: &UseGeom) -> usize {
 
 /// Asked for the work of each step before it is done; its error ends the read.
 type Pay<'a> = dyn FnMut(usize) -> Result<(), OffsetError> + 'a;
-
-/// [`scx_brep::Face::uv_box`], paid for: the outline loop by loop, each use with its pcurve's control
-/// points, then the parts of it that are enclosed. One read before costs the same.
-fn paid_uv(g: scx_brep::Face<'_>, pay: &mut Pay<'_>) -> Result<Option<Extent2d>, OffsetError> {
-    for l in g.loops() {
-        pay(1 + l.len())?;
-        for u in l.uses() {
-            if let UseGeom::Pcurve { curve, .. } = u.geom() {
-                pay(poles(curve))?;
-            }
-        }
-    }
-    g.uv_box_by(|n| pay(usize::try_from(n).unwrap_or(usize::MAX)))
-}
-
-/// [`scx_brep::Face::bounding_box`], paid for: [`paid_uv`], and what the surface holds over that. The
-/// loops are paid for before the box asks each use for its accuracy, which a box read before does too.
-fn paid_box(g: scx_brep::Face<'_>, pay: &mut Pay<'_>) -> Result<Option<Extent3d>, OffsetError> {
-    let Some(uv) = paid_uv(g, pay)? else {
-        return Ok(None);
-    };
-    pay(g.surface().box_work(uv))?;
-    Ok(g.bounding_box())
-}
 
 /// The [`Walls`] of the stored blend `f`. The one place the records are compared, in the body's
 /// frame: what is decided from how they matched reads it here, for a second comparison would have to
@@ -1930,10 +1894,10 @@ fn beside(
                     } else {
                         let reach = match reach {
                             Some(reach) => reach,
-                            None => *reach.insert(paid_box(face, pay)?),
+                            None => *reach.insert(paid::bounding_box(face, pay)?),
                         };
                         let all = match reach {
-                            Some(reach) => paid_box(g, pay)?.map(|b| b.union(reach)),
+                            Some(reach) => paid::bounding_box(g, pay)?.map(|b| b.union(reach)),
                             None => None,
                         };
                         *over.insert(all)
@@ -2031,9 +1995,9 @@ fn can_be_on(g: &Surface, support: &Surface) -> bool {
 
 /// A box of the parameters the face `g` runs over, as its uses run: [`scx_brep::Face::uv_box`]
 /// is cut to the ends of the surface's domain and drops what a use runs past them. `pay` is asked for
-/// the box ([`paid_uv`]), and for the spans of each use before it is enclosed.
+/// the box ([`paid::uv_box`]), and for the spans of each use before it is enclosed.
 fn ran_over(g: scx_brep::Face<'_>, pay: &mut Pay<'_>) -> Result<Option<Extent2d>, OffsetError> {
-    let Some(mut all) = paid_uv(g, pay)? else {
+    let Some(mut all) = paid::uv_box(g, pay)? else {
         return Ok(None);
     };
     for u in g.uses() {

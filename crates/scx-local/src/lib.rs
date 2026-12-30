@@ -71,6 +71,8 @@ mod left_standing;
 mod loops;
 mod motion;
 mod net_check;
+mod notched_bevel;
+pub mod paid;
 mod part;
 pub mod passes;
 mod plug;
@@ -138,6 +140,7 @@ pub use motion::{
     replace_faces_unread,
 };
 pub use net_check::{KnotCheck, KnotSkip, NetCheck, RemovedKnot, face_net_check};
+pub use notched_bevel::{Notched, Unbevelled, pay, went, without_notched_bevels};
 pub use project_trim::{
     ProjectTrim, ProjectTrimError, ProjectTrimRefusal, ProjectTrimUnsupported, ProjectTrimmed,
     project_and_trim,
