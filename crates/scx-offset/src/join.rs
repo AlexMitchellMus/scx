@@ -566,14 +566,22 @@ fn past_notches(
     let mut budget = cx.budget();
     budget.record(read);
     within(&mut budget)?;
-    if look
-        && join == Join::Extend
-        && let Some(done) = off_notched_bevels(body, asks, &mut budget, cx)?
-    {
-        return Ok(done);
+    if look && join == Join::Extend {
+        let since = cx.scratch.unreported();
+        let made = off_notched_bevels(body, asks, &mut budget, cx).inspect_err(|_| {
+            // all it charged beside what its failed step has told
+            let told = cx.scratch.unreported() - since;
+            let spent = budget.used() - read;
+            cx.scratch.note_unreported(spent.saturating_sub(told));
+        })?;
+        if let Some(done) = made {
+            return Ok(done);
+        }
     }
     let looked = budget.used();
-    let mut done = cx.metered(&mut budget, |cx| faces_moved(body, asks, join, cx))?;
+    let mut done = cx
+        .metered(&mut budget, |cx| faces_moved(body, asks, join, cx))
+        .inspect_err(|_| cx.scratch.note_unreported(looked - read))?;
     // What the threads' reading and the look for a notched bevel cost is the offset's too.
     let said = &mut done.report;
     said.work = said.work.saturating_add(looked);
