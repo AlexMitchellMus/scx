@@ -284,6 +284,12 @@ impl Reach {
             .all(|share| (1.0 - share).abs() * self.chord + self.off <= ON)
     }
 
+    /// The size of the farthest share from the other foot, which stays: past that foot shares are below
+    /// zero, and a point there is moved as well, the other way.
+    fn farthest(&self, k: usize) -> f64 {
+        self.least(k).abs().max(self.most(k).abs())
+    }
+
     /// The least share of the chord toward support `k`'s foot.
     fn least(&self, k: usize) -> f64 {
         if k == 0 {
@@ -960,7 +966,7 @@ impl<'a> Sheet<'a> {
         };
         // the foot an angle leads to turns with this one, by no length known here
         matches!(self.blend.size(), Size::Chords(_))
-            && ends.iter().all(|&t| r.most(k) * 2.0 * left(t) <= zone)
+            && ends.iter().all(|&t| r.farthest(k) * 2.0 * left(t) <= zone)
     }
 
     /// The face of the part along the foot on support `k`: the one across the boundary there. A stretch
@@ -1144,7 +1150,7 @@ impl<'a> Sheet<'a> {
             return Ok(None);
         };
         let most = match own.size() {
-            Size::Chords(_) => share * 2.0 * left,
+            Size::Chords(_) => share.abs() * 2.0 * left,
             _ => f64::INFINITY,
         };
         Ok(Some(Past { station, by, most }))

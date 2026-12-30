@@ -764,11 +764,8 @@ fn a_run_or_a_chord_too_small_for_its_products_tells_nothing() {
     }
 }
 
-/// Three chamfers that meet at the end of a step: the flats run on past each other's feet, and one's
-/// boundary has a stretch past a foot before the one along it. The wall is the face the foot is on, not
-/// the flat across that stretch, whose edges are no seams of the wall.
-#[test]
-fn a_foots_wall_is_not_the_face_across_a_stretch_past_it() {
+/// Three chamfers of 2 that meet at the end of a step, and the body before them.
+fn mitred() -> (Brep, Blended) {
     let p = Point2::new;
     let corners = [
         (0.0, 0.0),
@@ -801,6 +798,98 @@ fn a_foots_wall_is_not_the_face_across_a_stretch_past_it() {
     );
     let made = made.unwrap();
     assert_eq!(made.made.len(), 3);
+    (body, made)
+}
+
+/// Past the other foot a share is below zero, and a foot past a seam moves the points there as far as
+/// between the feet, the other way: such a stretch is not clear by it. Either foot first.
+#[test]
+fn a_stretch_past_the_other_foot_shifts_too() {
+    let made = on_flat(Some(0.2), false).unwrap();
+    let mut sheet = flat_sheet(&made);
+    // the crossing is past the seam's end, and up to 0.8 of the foot's length left from it
+    let (seam, at) = (diagonal(1.0), [0.2, 0.8]);
+    for (k, feet) in [(1, [Vec3::Z, Vec3::Y]), (0, [Vec3::Y, Vec3::Z])] {
+        let Chart::Flat(f) = along_x() else {
+            panic!("not flat");
+        };
+        sheet.chart = Chart::Flat(Flat { feet, ..f });
+        for (share, clear) in [(-0.5, false), (-1e-6, true), (1e-6, true), (0.5, false)] {
+            let v = [f64::min(share, 0.0), f64::max(share, 0.0)];
+            let v = if k == 0 { [1.0 - v[1], 1.0 - v[0]] } else { v };
+            let got = sheet.cleared(Some(&stretch(at, v, at)), (&seam, k, ZONE), &[]);
+            assert_eq!(got, clear, "{k} {share}");
+        }
+    }
+}
+
+/// The same read at a place, on the flats of [`mitred`], whose mitres go half a chord past a foot: a
+/// seam's line crosses the section halfway to the kept foot, beyond the seam's end.
+#[test]
+fn a_place_past_the_other_foot_shifts_too() {
+    let (_, made) = mitred();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut seen = [0; 2];
+    // each flat's blend, and the same with its two walls in the other order
+    let blends = made.made.iter().flat_map(|m| {
+        let MadeBlend::Rolled(of) = &m.blend else {
+            panic!("no blend");
+        };
+        let [first, second] = of.supports().clone();
+        let turned = Blend::new(
+            [second, first],
+            of.spine().clone(),
+            of.size().clone(),
+            of.section(),
+        );
+        [(m, Blend::clone(of)), (m, turned.unwrap())]
+    });
+    for (m, of) in blends {
+        let face = made.done.body.face(m.face).unwrap();
+        let sheet = Sheet::of(face, &of, &mut budget, &stop).unwrap().unwrap();
+        let Chart::Flat(f) = &sheet.chart else {
+            panic!("not flat");
+        };
+        for u in face.uses() {
+            let EdgeShape::Curve { interval, .. } = u.edge().shape() else {
+                continue;
+            };
+            for (t, k) in [interval.min(), interval.max()]
+                .into_iter()
+                .flat_map(|t| [(t, 0), (t, 1)])
+            {
+                let (station, share) = sheet.read((u, t), k);
+                if share > -0.4 {
+                    continue;
+                }
+                let held = f.feet[k];
+                let [along, over] = [f.run, held].map(|v| v.normalized().unwrap().as_vec());
+                let dir = (along - over) * 0.5_f64.sqrt();
+                let crossing = f.from(station) + held * 0.5;
+                let seam = Seam {
+                    line: Line::new(crossing - dir * 3.0, dir).unwrap(),
+                    into: (along + over) * -(0.5_f64.sqrt()),
+                    length: 1.0,
+                    ..seam(Vec3::X)
+                };
+                let past = sheet.past((u, t), (&seam, k, ZONE), &mut budget, &stop);
+                let past = past.unwrap().unwrap();
+                // half the foot's length is left, and each foot may be as far from the line
+                let most = share.abs() * held.length();
+                assert!((past.most - most).abs() < 1e-4, "{k}: {} {most}", past.most);
+                seen[k] += 1;
+            }
+        }
+    }
+    assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+}
+
+/// Three chamfers that meet at the end of a step: the flats run on past each other's feet, and one's
+/// boundary has a stretch past a foot before the one along it. The wall is the face the foot is on, not
+/// the flat across that stretch, whose edges are no seams of the wall.
+#[test]
+fn a_foots_wall_is_not_the_face_across_a_stretch_past_it() {
+    let (body, made) = mitred();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     for m in &made.made {
         let MadeBlend::Rolled(of) = &m.blend else {
