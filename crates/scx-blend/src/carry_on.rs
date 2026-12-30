@@ -1910,7 +1910,7 @@ impl RunOut {
         for wall in crate::past_wall::walls(body, &run, &reach, budget, stop)? {
             let past = (wall.at, wall.out);
             let taken = (piece, steps);
-            match crate::past_wall::meets(body, taken, &wall.risers, Some(past), budget, stop)? {
+            match crate::past_wall::takes_standing(body, &run, &wall, taken, budget, stop)? {
                 Meets::Yes => cuts.push(past),
                 Meets::No => {}
                 Meets::NotTold => return Ok(Standing::NotTold),
