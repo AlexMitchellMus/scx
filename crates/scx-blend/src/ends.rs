@@ -397,6 +397,9 @@ pub fn blend_ends(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<BlendEnd>, InsertError> {
+    if let Some(read) = crate::touching::read(asks).map_err(InsertError::Plan)? {
+        return blend_ends(body, &read.asks, opts, cx).map_err(|e| read.refused(e));
+    }
     let mut budget = cx.budget();
     // a chamfer by a radius ends as the chamfer of the distances it is built as
     let out = crate::by_radius::read(body, asks, &mut budget, cx).and_then(|read| {

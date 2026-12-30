@@ -90,7 +90,7 @@ pub(crate) struct Read {
     pub(crate) asks: Vec<BlendAsk>,
     /// Each one's index in the asks given.
     given: Vec<usize>,
-    /// The radius and the distance of each edge read so.
+    /// The radius and the distance of each edge read so (the circle and the ball of a lead-in).
     sizes: BTreeMap<EdgeId, [f64; 2]>,
     /// The edges asked and not read so, their sizes in the measure they were asked in.
     others: BTreeSet<EdgeId>,
@@ -102,7 +102,8 @@ pub(crate) struct Read {
 
 /// What the size named for an edge is measured in.
 enum Said {
-    /// The distance of a chamfer read from a radius: the two.
+    /// The distance of a chamfer read from a radius, or the ball of a lead-in read from the circle it
+    /// touches: the size asked and that one.
     Distance([f64; 2]),
     /// As it was asked.
     Own,
@@ -1130,6 +1131,23 @@ impl Read {
         self.given.push(given);
     }
 
+    /// `asks`, each the ask given at its place, whose edges in `sizes` were asked at the first of
+    /// their two sizes and are built at the second ([`crate::touching`]).
+    pub(crate) fn in_ratio(
+        asks: Vec<BlendAsk>,
+        sizes: BTreeMap<EdgeId, [f64; 2]>,
+        others: BTreeSet<EdgeId>,
+    ) -> Self {
+        Self {
+            given: (0..asks.len()).collect(),
+            asks,
+            sizes,
+            others,
+            sampled: BTreeSet::new(),
+            mark: None,
+        }
+    }
+
     /// `made` with each face's ask the index in the asks given, and the debt of the edges read as a
     /// distance on samples on their faces.
     pub(crate) fn made(&self, mut made: Blended, cx: &mut Cx<'_>) -> Blended {
@@ -1192,14 +1210,19 @@ impl Read {
         e
     }
 
+    /// [`Read::refused`] of a plan of asks each at its place.
+    pub(crate) fn plan_refused(&self, mut e: PlanError) -> PlanError {
+        self.plan_radii(&mut e);
+        e
+    }
+
     /// The sizes `e` names, as radii.
     fn radii(&self, e: &mut InsertError) {
         match e {
-            InsertError::TooLarge { edge, fits, .. }
-            | InsertError::TooSmall { edge, fits, .. }
-            | InsertError::Plan(PlanError::IntoThePart { edge, fits, .. }) => {
+            InsertError::TooLarge { edge, fits, .. } | InsertError::TooSmall { edge, fits, .. } => {
                 *fits = self.radius(*edge, *fits);
             }
+            InsertError::Plan(e) => self.plan_radii(e),
             InsertError::Unrolled {
                 why:
                     RollWhy::StripBelowResolution {
@@ -1209,9 +1232,6 @@ impl Read {
                     },
                 ..
             } => *fits = self.radius(*edge, *fits),
-            InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
-                self.trace_radii(cause);
-            }
             InsertError::Geom { cause, .. } => match cause {
                 GeomError::PastSideEdge { edge, fits, .. }
                 | GeomError::OverflowsSideEdge { edge, fits, .. }
@@ -1231,6 +1251,17 @@ impl Read {
                 if let Some(rolled) = rolled {
                     self.radii(rolled);
                 }
+            }
+            _ => {}
+        }
+    }
+
+    /// The sizes a plan's refusal names, as radii.
+    fn plan_radii(&self, e: &mut PlanError) {
+        match e {
+            PlanError::IntoThePart { edge, fits, .. } => *fits = self.radius(*edge, *fits),
+            PlanError::Trace { cause, .. } | PlanError::Read { cause, .. } => {
+                self.trace_radii(cause);
             }
             _ => {}
         }

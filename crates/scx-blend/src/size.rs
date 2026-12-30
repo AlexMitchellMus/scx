@@ -59,6 +59,13 @@
 //! [`Section::Chord`] means the same with a radius that varies: the chord across the feet of the
 //! ball the law gives at each station.
 //!
+//! **A lead-in by the circle it touches** ([`Size::Touches`]): a lead-in starts farther back than the
+//! circular round whose middle it shares, by the factor `1 + 0.91 L` of its length `L`
+//! ([`scx_surface::blend::LeadIn::reach`]) at every wedge. So the ball whose feet its rails are is
+//! that much larger than the circle, and the ask becomes that ball's ([`Size::Radius`]) where the
+//! blend begins (`crate::touching`). No other section shares its middle with a circle of a radius in
+//! one ratio to its ball at every wedge, and any other is [`SizeError::TouchesNeedsLeadIn`].
+//!
 //! **A chamfer by its offsets** ([`Chamfer::Offsets`], row `PF1289`: the pin's constant
 //! round with a second radius, the fork's `pOptSecondRadii`, f653ac9): the point whose feet
 //! are the rails stands `first` off the face `along` and `second` off the other, at every
@@ -96,7 +103,7 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_surface::blend::{
-    ArcLengthMap, LAW_RUN_ON, LAW_VALUES, Law, LawError, LawRound, Measure, Section,
+    ArcLengthMap, Fullness, LAW_RUN_ON, LAW_VALUES, Law, LawError, LawRound, Measure, Section,
     Size as DefSize, Unmapped,
 };
 
@@ -111,6 +118,13 @@ pub enum Size {
     /// radius**, the chord across the ball's feet, whose edges are the round's (module docs, row
     /// `PF11637`).
     Radius(Length),
+    /// The circle of this radius, whose middle a **lead-in** touches
+    /// ([`Fullness::LeadIn`](scx_surface::blend::Fullness::LeadIn), the one section it is asked
+    /// with): the circular round of that radius on the same edges and the lead-in pass through one
+    /// middle. The blend and its plan read it as the ball whose feet the rails are, a larger one
+    /// ([`LeadIn::ball`](scx_surface::blend::LeadIn::ball)); that one is the size of the definition
+    /// the made face keeps, and every size a refusal names is the circle's (module docs).
+    Touches(Length),
     /// The distance between the two feet, the same at every station; the radius follows
     /// from the wedge.
     ChordWidth(Length),
@@ -983,7 +997,10 @@ impl Size {
     pub fn scale(&self) -> Length {
         match *self {
             Self::Law(ref law) => Length::from_mm(law.largest()),
-            Self::Radius(l) | Self::ChordWidth(l) | Self::Chamfer(Chamfer::Equal(l)) => l,
+            Self::Radius(l)
+            | Self::Touches(l)
+            | Self::ChordWidth(l)
+            | Self::Chamfer(Chamfer::Equal(l)) => l,
             Self::Chamfer(
                 Chamfer::Distances { first, second, .. } | Chamfer::Offsets { first, second, .. },
             ) => {
@@ -1019,6 +1036,22 @@ impl Size {
         match *self {
             Self::Radius(r) => Some(r),
             _ => None,
+        }
+    }
+
+    /// The ball whose feet are the rails of a `section` that touches the circle of radius `circle`.
+    pub(crate) fn ball_touching(circle: Length, section: Section) -> Result<Length, SizeError> {
+        let Section::Smooth {
+            fullness: Fullness::LeadIn(lead_in),
+            ..
+        } = section
+        else {
+            return Err(SizeError::TouchesNeedsLeadIn { section });
+        };
+        if circle.mm().is_finite() && circle.mm() > 0.0 {
+            Ok(lead_in.ball(circle))
+        } else {
+            Err(SizeError::NotPositive { size: circle })
         }
     }
 
@@ -1149,6 +1182,10 @@ impl Size {
                 let r = positive(r)?;
                 return Ok(ball(r, DefSize::Constant(Length::from_mm(r))));
             }
+            Self::Touches(circle) => {
+                let r = positive(Self::ball_touching(circle, section)?)?;
+                return Ok(ball(r, DefSize::Constant(Length::from_mm(r))));
+            }
             Self::ChordWidth(w) => {
                 // feet `w` apart at equal setbacks: `w = 2 d sin(a/2)`, `r = d tan(a/2)`
                 let d = chord_setback(w, wedge)?;
@@ -1224,7 +1261,7 @@ impl Size {
         wedge: f64,
     ) -> Result<Option<[f64; 2]>, SizeError> {
         match *self {
-            Self::Radius(_) | Self::Law(_) => Ok(None),
+            Self::Radius(_) | Self::Touches(_) | Self::Law(_) => Ok(None),
             Self::ChordWidth(w) => {
                 let d = chord_setback(w, wedge)?;
                 Ok(Some([d, d]))
@@ -1430,6 +1467,12 @@ pub enum SizeError {
         /// The section asked.
         section: Section,
     },
+    /// A circle to touch ([`Size::Touches`]) was asked with a section that is no lead-in
+    /// ([`Fullness::LeadIn`]).
+    TouchesNeedsLeadIn {
+        /// The section asked.
+        section: Section,
+    },
     /// A chamfer by its offsets ([`Chamfer::Offsets`], the pin's constant round with a second
     /// radius) was asked with a section other than [`Section::Chord`] (module docs).
     OffsetsNeedChord {
@@ -1630,6 +1673,7 @@ impl SizeError {
             Self::NotAlong { .. } => "size_not_along",
             Self::ChamferNeedsChord { .. } => "size_chamfer_needs_chord",
             Self::OffsetsNeedChord { .. } => "size_offsets_need_chord",
+            Self::TouchesNeedsLeadIn { .. } => "size_touches_needs_lead_in",
             Self::Law { .. } => "size_law",
             Self::LawNotOnEdge { .. } => "size_law_not_on_edge",
             Self::LawNotMapped { .. } => "size_law_not_mapped",
@@ -1693,6 +1737,10 @@ impl fmt::Display for SizeError {
                     "two offsets take a chord section, not a {section} section"
                 )
             }
+            Self::TouchesNeedsLeadIn { section } => write!(
+                f,
+                "only a lead-in is asked by the circle it touches, not a {section} section"
+            ),
             Self::Law { cause } => write!(f, "the size law does not build: {cause}"),
             Self::LawNotOnEdge { .. } => write!(
                 f,
@@ -1815,6 +1863,7 @@ impl scx_brep::Located for SizeError {
             | Self::AngleOutOfRange { .. }
             | Self::ChamferNeedsChord { .. }
             | Self::OffsetsNeedChord { .. }
+            | Self::TouchesNeedsLeadIn { .. }
             | Self::Law { .. }
             | Self::LawPinched { .. }
             | Self::LawKnots { .. }

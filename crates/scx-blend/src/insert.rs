@@ -3424,6 +3424,9 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    if let Some(read) = crate::touching::read(asks).map_err(InsertError::Plan)? {
+        return blend_with(body, &read.asks, opts, cx).map_err(|e| read.refused(e));
+    }
     let (read, spent) = by_distance(body, asks, cx)?;
     let Some(read) = read else {
         return after_spending(spent, cx, |cx| blend_said(body, asks, opts, cx));
@@ -3505,6 +3508,9 @@ pub fn blend_step(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    if let Some(read) = crate::touching::read(asks).map_err(InsertError::Plan)? {
+        return blend_step(body, &read.asks, opts, cx).map_err(|e| read.refused(e));
+    }
     let resolved = opts.ends_resolved(body, asks)?;
     let opts = resolved.as_ref().unwrap_or(opts);
     let (read, spent) = by_distance(body, asks, cx)?;
@@ -12754,7 +12760,8 @@ fn edge_sizing<'b>(
                 (FitKind::Scale, 1.0, at.offsets, own)
             }
         }
-        Size::Law(_) => return Ok(None),
+        // a circle touched is read as its ball before any fit is ([`crate::touching`])
+        Size::Law(_) | Size::Touches(_) => return Ok(None),
     };
     // the sides that roll over onto the face beyond, as the plan decided them: the ball
     // rolls on that face, on the side of it the ball is on of the face rolled off, turned

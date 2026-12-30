@@ -37,9 +37,9 @@ use scx_record::{
     WriteError, Writer, WrittenBy,
 };
 use scx_surface::blend::{
-    ArcLengthMap, Blend, BlendNet, ExactRound, Fullness, LAW_RUN_ON, Law, LawRound, Measure,
-    NetError, NetFit, NetParts, PartsCause, Rho, RolledOff, SeamVertex, Section, Side, Size,
-    SmoothOrder, SpanClaim, SpanProof, StationCache, Support, Undecided,
+    ArcLengthMap, Blend, BlendNet, ExactRound, Fullness, LAW_RUN_ON, Law, LawRound, LeadIn,
+    Measure, NetError, NetFit, NetParts, PartsCause, Rho, RolledOff, SeamVertex, Section, Side,
+    Size, SmoothOrder, SpanClaim, SpanProof, StationCache, Support, Undecided,
 };
 use scx_surface::{
     BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, ProceduralError, Sphere, StandIn,
@@ -181,6 +181,13 @@ fn bore_rim() -> Blend {
     .unwrap()
 }
 
+fn lead_in(length: f64) -> Section {
+    Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::LeadIn(LeadIn::new(length).unwrap()),
+    }
+}
+
 fn sections() -> Vec<Section> {
     let rho = |x: f64| Section::Conic(Rho::new(x).unwrap());
     vec![
@@ -206,6 +213,10 @@ fn sections() -> Vec<Section> {
             order: SmoothOrder::G3,
             fullness: Fullness::Unimodal,
         },
+        lead_in(1.0),
+        lead_in(0.2),
+        lead_in(0.1 + 0.2),
+        lead_in(3.0),
         rho(0.5),
         rho(std::f64::consts::SQRT_2 - 1.0),
         rho(1e-300),
@@ -1910,6 +1921,19 @@ fn a_definition_that_does_not_build_is_refused_with_its_cause() {
         assert_eq!(c.name(), "section_rho_out_of_range");
         assert_eq!(e.at, at);
     }
+    // A lead-in whose length is out of range.
+    let b = bin(&square(Size::Constant(mm(1.0)), lead_in(0.5)));
+    let at = b.len() - 8;
+    for bad in [0.0f64, 0.19, 3.01, -1.0] {
+        let mut m = b.clone();
+        m[at..at + 8].copy_from_slice(&bad.to_le_bytes());
+        let e = from_bin::<Blend>(&m).unwrap_err();
+        let ReadCause::Section(c) = &e.cause else {
+            panic!("{e:?}")
+        };
+        assert_eq!(c.name(), "section_lead_in_out_of_range");
+        assert_eq!(e.at, at);
+    }
 }
 
 #[test]
@@ -3506,10 +3530,22 @@ fn rounds_written_before_the_contact_normals_read_back_the_same() {
         let face = Surface::take(&mut TextReader::new(text)).unwrap();
         assert!(txt(&face) == text, "another face");
     }
-    let text = include_str!("data/body_v37_between_cones.txt");
+    same_body(include_str!("data/body_v37_between_cones.txt"));
+}
+
+/// A body of an earlier version, read and written: its own text under this version's header.
+fn same_body(text: &str) {
     let body = scx_record::read_text(text, &Document::default(), Limits::default()).unwrap();
     assert!(
         scx_record::write_text(&body).unwrap() == common::current_text(text),
         "another body"
     );
+}
+
+/// Bodies format version 37 wrote, before the lead-in: the block 40 x 30 x 20 with its edge through
+/// (20, 30, 20) rounded at 3 to the second order, equal-area and unimodal.
+#[test]
+fn smooth_rounds_written_before_the_lead_in_read_back_the_same() {
+    same_body(include_str!("data/body_v37_smooth_equal_area.txt"));
+    same_body(include_str!("data/body_v37_smooth_unimodal.txt"));
 }

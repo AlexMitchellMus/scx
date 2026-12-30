@@ -58,7 +58,7 @@ pub(crate) fn cut(
     let mut at = Vec::new();
     for (i, ask) in asks.iter().enumerate() {
         let reach = match ask.size {
-            Size::Radius(r) | Size::ChordWidth(r) => r,
+            Size::Radius(r) | Size::Touches(r) | Size::ChordWidth(r) => r,
             Size::Chamfer(Chamfer::Equal(d)) => d,
             Size::Chamfer(
                 Chamfer::Distances { first, second, .. } | Chamfer::Offsets { first, second, .. },
