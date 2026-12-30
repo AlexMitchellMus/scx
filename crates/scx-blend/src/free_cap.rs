@@ -7677,6 +7677,94 @@ mod tests {
         ));
     }
 
+    /// A cone from the vertex meets the cap's plane in two lines from there, on the side its face is on. It
+    /// is clear where neither runs into the corner between the spokes, which lie at 0 degrees (x) and
+    /// 90 (z).
+    #[test]
+    fn a_cone_from_the_vertex_is_clear_where_its_lines_leave_the_corner() {
+        let t = tri();
+        // the cone's axis is its frame's z, or in the other sense the opposite; `degrees` below 0 has
+        // the face on the other side of the vertex
+        let cone = |axis: [f64; 3], degrees: f64, off: Vec3, sense: Sense| {
+            let axis = Vec3::from(Vec3::from(axis).normalized().expect("axis"));
+            let half = degrees.to_radians();
+            let at = t.o + off + axis * (1.0 / fmath::tan(half));
+            let x = if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Z };
+            let frame = scx_num::frame::Frame::new(at, axis * sense.sign(), x).expect("frame");
+            let radius = scx_num::units::Length::from_mm(1.0);
+            Surface::Cone(scx_surface::Cone::new(frame, radius, half, sense).expect("cone"))
+        };
+        let near = Extent2d::from_bounds(0.0, -0.1, 1.0, 0.1);
+        let none = Vec3::new(0.0, 0.0, 0.0);
+        for (axis, degrees, clear) in [
+            // about x: lines at 30 and -30, or at 150 and 210
+            ([1.0, 0.0, 0.0], 30.0, false),
+            ([1.0, 0.0, 0.0], -30.0, true),
+            // about the corner's middle: both lines in it, along the spokes, and round it
+            ([1.0, 0.0, 1.0], 30.0, false),
+            ([1.0, 0.0, 1.0], -30.0, true),
+            ([1.0, 0.0, 1.0], 44.0, false),
+            ([1.0, 0.0, 1.0], 45.0, true),
+            ([1.0, 0.0, 1.0], 46.0, true),
+            // the one line in it, or the other: at 15 and -105, at 195 and 75
+            ([1.0, 0.0, -1.0], 60.0, false),
+            ([-1.0, 0.0, 1.0], 60.0, false),
+            ([1.0, 0.0, -1.0], 40.0, true),
+            // the plane is square to the axis, or passes the cone by
+            ([0.0, 1.0, 0.0], 30.0, true),
+            ([1.0, 2.0, 1.0], 30.0, true),
+            // leaning 54.7 degrees off the plane: a wider cone meets it in two lines about the middle
+            ([1.0, 2.0, 1.0], 56.0, false),
+            ([1.0, 2.0, 1.0], -56.0, true),
+            ([1.0, 2.0, 1.0], 80.0, true),
+            // the plane touches the cone along the one line at 45, or at -45
+            ([1.0, std::f64::consts::SQRT_2, 1.0], 45.0, false),
+            ([1.0, std::f64::consts::SQRT_2, -1.0], 45.0, true),
+        ] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let s = cone(axis, degrees, none, sense);
+                let told = t.clear_of(&s, near, 0.0);
+                assert_eq!(told, clear, "{axis:?} {degrees} {sense:?}");
+            }
+        }
+        // not proved where it is not told which side its face is on, or where the apex is not the vertex:
+        // the last one's lines run through the cap
+        let at =
+            |x: f64, z: f64| cone([1.0, 0.0, 0.0], -30.0, Vec3::new(x, 0.0, z), Sense::Forward);
+        assert!(!t.clear_of(&at(0.0, 0.0), None, 0.0));
+        for (x, z, clear) in [(-0.5e-6, 0.0, true), (-2e-6, 0.0, false), (1.0, 0.5, false)] {
+            assert_eq!(t.clear_of(&at(x, z), near, 0.0), clear, "{x} {z}");
+        }
+    }
+
+    /// A sphere is clear off the cap's plane, and where it touches the plane beside the cap. One that
+    /// cuts the plane by more than the tolerance is not proved clear: here its circle runs into the cap.
+    #[test]
+    fn a_sphere_is_clear_off_the_plane_or_where_it_touches_it_beside_the_cap() {
+        let t = tri();
+        let clear = |x: f64, y: f64, z: f64| {
+            let at = Point3::new(x, y, z);
+            let frame = scx_num::frame::Frame::new(at, Vec3::Z, Vec3::X).expect("frame");
+            let radius = scx_num::units::Length::from_mm(5.0);
+            let s = scx_surface::Sphere::new(frame, radius, Sense::Forward).expect("sphere");
+            t.clear_of(&Surface::Sphere(s), None, 0.0)
+        };
+        for side in [1.0, -1.0] {
+            assert!(clear(0.5, side * 9.0, 0.5) && clear(0.5, side * (5.0 + 2e-6), 0.5));
+            assert!(!clear(4.5, side * 3.0, 0.5));
+            assert!(!clear(-0.001, side * (5.0 - 2e-6), 0.5));
+            for near in [-0.5e-6, 0.0, 0.5e-6] {
+                let y = side * (5.0 + near);
+                assert!(!clear(0.5, y, 0.5), "in the cap, {near}");
+                assert!(
+                    clear(1.0, y, 0.0) && clear(1.0, y, 1.0),
+                    "on a side, {near}"
+                );
+                assert!(clear(-1.0, y, -1.0) && clear(3.0, y, 3.0), "beside, {near}");
+            }
+        }
+    }
+
     #[test]
     fn a_cylinder_square_to_the_cap_is_clear_off_its_corner_and_not_around_it() {
         let t = tri();
