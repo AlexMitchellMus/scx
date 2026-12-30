@@ -288,6 +288,7 @@ mod used_up;
 mod vertex_chamfer;
 mod wedge;
 mod whole_rim;
+mod width_held;
 
 pub use band_cut::BAND_CUT_BASIS;
 pub use bend_corner::BendLimit;
