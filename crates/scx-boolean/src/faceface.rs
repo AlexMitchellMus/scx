@@ -3106,6 +3106,34 @@ impl EdgeArcs {
             .map(|(b, _, h)| (b, h))
     }
 
+    /// The first ask of [`EdgeArcs::of`] paid for piece by piece, the stop asked at each
+    /// ([`Curve::as_arc_by`]): what is asked after it is known. Nothing is kept where it ends early.
+    pub(crate) fn prove(
+        &self,
+        (side, e): (Side, EdgeId),
+        edge: &Curve,
+        interval: Extent1d,
+        reach: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        let key = (side, e, reach.to_bits());
+        let known = |arcs: &BTreeMap<_, _>| arcs.contains_key(&key);
+        if known(&self.0.lock().unwrap_or_else(PoisonError::into_inner)) {
+            return Ok(());
+        }
+        let arc = edge.as_arc_by(interval, reach, &mut |work| {
+            stop.check()?;
+            budget.charge(work)?;
+            Ok::<_, BooleanError>(())
+        })?;
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, arc);
+        Ok(())
+    }
+
     /// [`EdgeArcs::of`] with the angle range of the circle the edge runs over.
     pub(crate) fn arc_of(
         &self,
