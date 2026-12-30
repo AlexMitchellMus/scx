@@ -37,7 +37,10 @@ fn vol(b: &Brep) -> f64 {
 }
 
 /// A block `wide` across and 10 long, joined to the loft from its end to a circle of radius `r`, `long` on.
-fn part([wide, long, r]: [f64; 3], proofs: Proofs) -> Brep {
+///
+/// With `loft_first` the join is asked of the loft: the edges between them then lie on the outline of the
+/// loft's section, one curve that turns the corner at each edge's end.
+fn part([wide, long, r]: [f64; 3], loft_first: bool, proofs: Proofs) -> Brep {
     let at = |x: f64| Frame::new(Point3::new(x, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
     let c = [(0.0, 0.0), (wide, 0.0), (wide, HIGH), (0.0, HIGH)].map(|(x, y)| Point2::new(x, y));
     let rect = (c.iter().zip(c.iter().cycle().skip(1)))
@@ -50,7 +53,12 @@ fn part([wide, long, r]: [f64; 3], proofs: Proofs) -> Brep {
         let made = loft(&sections, &Loft::new(), cx).unwrap().body;
         let base = Frame::new(Point3::new(-10.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
         let block = scx_make::block(&base, [10.0, wide, HIGH].map(Length::from_mm), cx).unwrap();
-        scx_boolean::boolean(&block.body, &made, scx_boolean::BooleanOp::Union, cx)
+        let (one, other) = if loft_first {
+            (&made, &block.body)
+        } else {
+            (&block.body, &made)
+        };
+        scx_boolean::boolean(one, other, scx_boolean::BooleanOp::Union, cx)
             .unwrap()
             .body
     })
@@ -58,11 +66,22 @@ fn part([wide, long, r]: [f64; 3], proofs: Proofs) -> Brep {
 
 /// The part `[wide, long, r]` shells with `wall` to the volume `want`, within `off`, and is whole.
 fn shells(size: [f64; 3], proofs: Proofs, wall: f64, want: f64, off: f64) {
-    let name = format!("{size:?} {proofs:?} wall {wall}");
-    let body = part(size, proofs);
+    whole(
+        &part(size, false, proofs),
+        &format!("{size:?}"),
+        proofs,
+        wall,
+        want,
+        off,
+    );
+}
+
+/// `body` shells with `wall` to the volume `want`, within `off`, and is whole.
+fn whole(body: &Brep, name: &str, proofs: Proofs, wall: f64, want: f64, off: f64) {
+    let name = format!("{name} {proofs:?} wall {wall}");
     let wall = Length::from_mm(-wall);
     let made = run(proofs, |cx| {
-        scx_offset::shell(&body, &[], wall, scx_offset::Join::Extend, cx)
+        scx_offset::shell(body, &[], wall, scx_offset::Join::Extend, cx)
     });
     let made = made.unwrap_or_else(|e| panic!("{name}: {e:?}")).body;
     let got = vol(&made);
@@ -97,6 +116,24 @@ fn a_block_and_a_longer_loft_to_a_circle_as_high_are_shelled() {
     for (wide, want) in [(16.0, 1587.6256), (18.0, 1683.0843), (20.0, 1779.6484)] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
             shells([wide, 12.0, 8.0], proofs, 1.0, want, 2e-3);
+        }
+    }
+}
+
+/// The order the join is asked in makes no other shell.
+#[test]
+fn the_loft_joined_to_the_block_is_shelled_alike() {
+    for (wide, want) in [(18.0, 1467.8125), (20.0, 1558.9897)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let body = part([wide, 8.0, 8.0], true, proofs);
+            whole(
+                &body,
+                &format!("{wide}, loft first"),
+                proofs,
+                1.0,
+                want,
+                2e-3,
+            );
         }
     }
 }

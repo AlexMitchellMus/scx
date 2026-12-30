@@ -562,7 +562,8 @@ fn station_meet_from(
     };
     let first_t = lo - back / lo_speed;
     let path = |t: f64| -> Option<(Point3, Vec3)> {
-        if t > hi {
+        // the end itself too: just past it the curve may turn a corner (row PF12506)
+        if t >= hi {
             return Some((curve.point(hi) + hi_d * (t - hi), hi_d));
         }
         if t < lo {
@@ -1316,6 +1317,18 @@ pub(crate) fn creases(
     Ok(out)
 }
 
+/// The derivative of an edge's `(curve, interval)` at its parameter `t`, read from inside the edge:
+/// its curve may run on past its end round a corner (the outline of a loft's section, one curve
+/// over all its sides; row `PF12506`).
+fn edge_tangent((curve, interval): (&Curve, Extent1d), t: f64) -> Option<Vec3> {
+    let side = if t < interval.max() {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    curve.jet::<1>(t, side).d.first().copied()
+}
+
 /// The one point inside the crease `(curve, interval)` between the faces on `[(surface,
 /// pcurve); 2]` where they are tangent (row PF2468): where the crease is concave at one end
 /// and convex at the other, its parameter, found up front from the geometry.
@@ -1347,8 +1360,7 @@ fn interior_touch(
     // the signed turn at `t`, read on the faces' surfaces
     let turn = |t: f64| -> Option<f64> {
         let [na, nb] = faces.map(|(s, pc)| s.normal(pc.point(t), side).map(UnitVec3::as_vec));
-        let d = *curve.jet::<1>(t, Approach::Above).d.first()?;
-        Some(na?.cross(nb?).dot(d))
+        Some(na?.cross(nb?).dot(edge_tangent((curve, interval), t)?))
     };
     let (mut lo, mut hi) = (interval.min(), interval.max());
     let (Some(at_lo), Some(at_hi)) = (turn(lo), turn(hi)) else {
@@ -1966,10 +1978,10 @@ fn parting_gap(
     if !(interval.min() <= t && t <= interval.max()) {
         return 0.0;
     }
-    let (Some((wa, wb)), Some(natural), Some(&d)) = (
+    let (Some((wa, wb)), Some(natural), Some(d)) = (
         moves(t),
         surface.normal(pcurve.point(t), [Approach::Above; 2]),
-        curve.jet::<1>(t, Approach::Above).d.first(),
+        edge_tangent((curve, interval), t),
     ) else {
         return 0.0;
     };
