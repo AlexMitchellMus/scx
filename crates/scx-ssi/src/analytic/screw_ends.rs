@@ -10,7 +10,8 @@
 //!   there, though the distance never changes its sign. One that cannot be held within the
 //!   tolerance [`super::screw::helices`] sends the general way. Farther off than
 //!   [`Asked::told`] there is none, also nearer than [`Asked::clear`]: the profile is the
-//!   definition's own, and only its net may come nearer.
+//!   definition's own, and only its net may come nearer. Where the roundings show a crossing close
+//!   by too that runs the same way, the two are one.
 //! - **It comes from the radius, or runs level:** followed inward it crosses close by, and that
 //!   crossing is the helix. Without one it turns back within the tolerance: a touch, for the
 //!   general way.
@@ -131,6 +132,11 @@ pub(super) fn with_ends(
             return slope.map(|_| false);
         }
         if slope.is_some() && end.heads_out(outward) {
+            // Two crossings in a row run opposite ways. One close by that runs the same way is this
+            // one: the roundings put it short of the end, and the end short of the radius.
+            if next.is_some_and(|(r, way)| way * end.sine > 0.0 && leads(end, r)) {
+                return Some(false);
+            }
             return Some(end.off.abs() <= at.told);
         }
         next.is_some_and(|(r, _)| leads(end, r)).then_some(false)

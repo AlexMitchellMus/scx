@@ -880,3 +880,60 @@ fn a_level_end_that_bends_through_the_radius_crosses_it() {
         assert_starts(got, &[0.5 - near], &format!("degree {degree} at its end"));
     }
 }
+
+/// A quadratic profile that ends on the radius meets it there once, also far from the origin, where the
+/// roundings can put the crossing short of the end and the end short of the radius. Where they leave it open
+/// the pair goes the general way, which few do.
+#[test]
+fn an_end_on_the_radius_is_one_helix_far_from_the_origin() {
+    // places spread evenly, the same at every run
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut any = |from: f64, to: f64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        from + (to - from) * f64::from(u32::try_from(seed >> 32).unwrap()) / f64::from(u32::MAX)
+    };
+    let mut open = 0;
+    let mut told = 0;
+    for i in 0..1500 {
+        let [x, y, z] = [(); 3].map(|()| any(-1e3, 1e3));
+        let o = Point3::new(x, y, z);
+        let [x, y, z] = [(); 3].map(|()| any(-0.5, 0.5));
+        let axis = Vec3::new(x, y, z);
+        let f = Frame::new(o, axis, Vec3::new(y, z, -x)).unwrap();
+        let radius = any(0.5, 20.0);
+        let on = |[out, up]: [f64; 2]| {
+            (o + f.x().as_vec() * (radius + out) + f.z().as_vec() * up).to_array()
+        };
+        // from inside up to the radius, and over it and back
+        for (points, times) in [
+            ([[-0.4, 0.0], [any(-0.15, 0.0), 0.2], [0.0, 0.4]], 1),
+            ([[-0.4, 0.0], [0.6, 0.3], [0.0, 0.5]], 2),
+        ] {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let profile = NurbsCurve::new(knots, points.map(on).to_vec(), None).unwrap();
+            let turn = Extent1d::new(0.0, 1.0).unwrap();
+            let m = Screw::new(o, axis, 2.0, turn, None, res()).unwrap();
+            let range = Extent1d::new(0.0, 1.0).unwrap();
+            let sweep = Sweep::new(&Curve::Nurbs(profile.into()), range, m).unwrap();
+            let wall = Procedural::new(sweep).unwrap();
+            let we = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            let foot = Frame::new(o - f.z().as_vec() * 5.0, axis, f.x().as_vec()).unwrap();
+            let c = Cylinder::new(foot, Length::from_mm(radius), Sense::Forward).unwrap();
+            let ce = Extent2d::from_bounds(0.0, 0.0, TAU * radius, 10.0).unwrap();
+            let c = Surface::Cylinder(c);
+            let met = screw_cylinder_under(Proofs::Prove, (&wall, &we), (&c, &ce), within(), true)
+                .settle_with(|_| ());
+            match met {
+                None => open += 1,
+                Some(Intersection::Pieces { curves, .. }) => {
+                    assert_eq!(curves.len(), times, "place {i}");
+                    told += 1;
+                }
+                other => panic!("place {i}: {other:?}"),
+            }
+        }
+    }
+    assert!(open < 150, "{open} of {}", open + told);
+}
