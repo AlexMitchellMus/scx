@@ -344,16 +344,65 @@ pub(crate) fn only_paid_in_full(b: &Brep, open: &[FaceId]) {
     let less = less.chain((1..=8).map(|k| whole * k / 8));
     for less in less.filter(|&l| l <= whole) {
         let limit = whole - less;
-        for (made, overruns) in [alone(limit), {
-            let (made, overruns, _) = metered(limit);
-            (made, overruns)
-        }] {
+        for made in [alone(limit).0, metered(limit).0] {
             let Err(e) = made else {
                 panic!("{limit} of {whole}: {:?}", made.map(|d| d.report));
             };
             assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {whole}: {e:?}");
-            assert!(overruns > 0, "{limit} of {whole}");
         }
+    }
+}
+
+/// The work a shell of `b` tells, all of it charged and none of it left as in no report.
+fn told_whole(b: &Brep, open: &[FaceId]) -> u64 {
+    let doc = Document::default();
+    let mut p = PlainCx::new();
+    let done = shell(b, open, Length::from_mm(-2.), Join::Extend, &mut p.cx(&doc)).unwrap();
+    let scratch = p.cx(&doc).scratch;
+    let work = done.report.work;
+    assert_eq!((scratch.charged(), scratch.unreported()), (work, 0));
+    work
+}
+
+/// A step whose shell is refused first and then made without the step's pick: the refused one's work is told with the other's and
+/// paid for once, so the last look has what is left and no more. With the block's far side open too, and beside
+/// them a step 2.25 wide, which opens at once (review 1411C).
+#[test]
+fn a_shell_refused_for_a_covered_pick_is_paid_for_with_the_one_made_after_it() {
+    let part = |w: f64| {
+        let block = [[0., 30.], [0., 20.], [0., 20.]];
+        let b = joined(&[], &[block, [[30., 30. + w], [0., 20.], [0., 12.]]]);
+        let step = on(&b, 2, 12.);
+        let both = [step.clone(), on(&b, 0, 0.)].concat();
+        (b, step, both)
+    };
+    for (w, one, two) in [(1.25, 286, 349), (2.25, 434, 554)] {
+        let (b, step, both) = part(w);
+        assert_eq!(told_whole(&b, &step), one, "{w}");
+        assert_eq!(told_whole(&b, &both), two, "{w}");
+        // the grant of all of it and one unit less, alone and for a caller with a balance of its own
+        only_paid_in_full(&b, &step);
+        only_paid_in_full(&b, &both);
+    }
+}
+
+/// Shells made by a route taken after the faces' offset was refused: the refused work is paid for with them. A pin that the wall
+/// fills, on a block; and an L whose step asked open is reached past by the cavity, which the Boolean makes after the direct writer.
+#[test]
+fn a_shell_made_after_a_refused_way_is_paid_for_with_it() {
+    let block = [[-10., 10.], [-10., 10.], [-12., 5.]];
+    let pin = joined(&[(Vec3::Z, 1.5, [0., 15.])], &[block]);
+    let ell = joined(
+        &[],
+        &[
+            [[0., 30.], [0., 20.], [0., 20.]],
+            [[30., 45.], [0., 20.], [0., 12.]],
+        ],
+    );
+    let step = on(&ell, 2, 12.);
+    for (b, open) in [(&pin, &[][..]), (&pin, &on(&pin, 2, -12.)), (&ell, &step)] {
+        told_whole(b, open);
+        only_paid_in_full(b, open);
     }
 }
 

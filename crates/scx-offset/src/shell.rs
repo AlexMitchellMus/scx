@@ -386,6 +386,7 @@ fn shelled(
     // (the pin's `shell_brep_full` takes `shell_by_shell` before `shell_brep`,
     // solidcraft#32524, pin #32578, row `PF4579`). Decided up front from the body's regions
     // and the open faces, not after a refusal.
+    let read = tried.refused(cx);
     let made = match crate::by_shell::shell_by_shell(body, open, thickness, join, cx) {
         Ok(Some(done)) => Ok(done),
         Err(e) => Err(e),
@@ -411,6 +412,7 @@ fn shelled(
             hollowed_once_or_twice(body, open, nets, (thickness, join), cx)
         }
     }
+    .map(|done| read.told(done, cx))
     .and_then(|done| crate::skins::with_lost_pieces(body, open, thickness, join, done, cx))
     .and_then(|done| {
         on_balance(done, cx, |done, budget, cx| {
@@ -452,14 +454,17 @@ fn shelled(
             }
         }
         Err(e) if let Some(face) = covered_pick(&e, open) => {
-            let mut said = Report::empty(0);
+            // the refused shell's work is told with the one that is made, or noted again where none is
+            let spent = tried.work(cx);
+            cx.scratch.take_unreported(lost);
+            let mut said = Report::empty(spent);
             said.warnings.push(Warning {
                 entity: Entity::Face(face),
                 kind: WarningKind::PickNotHonoured {
                     why: NotHonoured::ShellSealed,
                 },
             });
-            let done = as_unpicked(given, open, (thickness, join), said, tried.work(cx), cx)?;
+            let done = as_unpicked(given, open, (thickness, join), said, spent, cx)?;
             // the other pieces of that face have to be covered too
             let (done, shut) = on_balance(done, cx, |done, budget, cx| {
                 let said = &done.report.warnings;
@@ -1735,7 +1740,7 @@ fn seams_tried(
     outer: Option<Outer<'_>>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
-    let mark = cx.scratch.owed_mark();
+    let (mark, tried) = (cx.scratch.owed_mark(), Tried::new(cx));
     cx.rest_on_poles(body);
     let on = |cleared: Option<crate::seams::Cleared>, cx: &mut Cx<'_>| match (cleared, outer) {
         (None, _) => hollow(body, open, thickness, join, outer, cx),
@@ -1768,7 +1773,7 @@ fn seams_tried(
     // The pin's retry with the seams clear of their rims' features (RD51, PF1259): what it
     // builds owes `Owed::PinRetry`.
     if let Some(cleared) = cleared {
-        match on(Some(cleared), cx) {
+        match tried.next(0, cx, |cx| on(Some(cleared), cx)) {
             Err(e) if e.kind() == ErrorKind::Cancelled => return Err(e),
             Err(_) => {}
             Ok(done) => {
@@ -1794,7 +1799,7 @@ fn seams_tried(
     let Some(placed) = crate::seams::poles_placed(body, cx) else {
         return Err(refusal);
     };
-    match on(Some(placed), cx) {
+    match tried.next(0, cx, |cx| on(Some(placed), cx)) {
         Err(e) if e.kind() == ErrorKind::Cancelled => Err(e),
         Err(_) => Err(refusal),
         Ok(done) => {
@@ -1830,17 +1835,76 @@ fn fell_back(
 /// charged in it and what no report carries, and the two overlap: of a stretch that tells no more,
 /// at least the larger was done.
 struct Tried {
+    /// What no report carried at the start.
+    start: u64,
     /// The scratch's two counts at the end of what `done` holds.
     since: (u64, u64),
     done: u64,
 }
 
+/// The work of attempts that were refused ([`Tried::refused`]).
+#[derive(Clone, Copy)]
+struct Refused {
+    spent: u64,
+    /// The part of it that is noted in the scratch as in no report, and what that count was before it.
+    lost: u64,
+    start: u64,
+}
+
+impl Refused {
+    /// `done`, made after them, with their work in its report; the scratch has it no more as in none.
+    fn told(self, mut done: Done<Shelled>, cx: &mut Cx<'_>) -> Done<Shelled> {
+        let all = cx.scratch.take_unreported(self.start);
+        cx.scratch.note_unreported(all.saturating_sub(self.lost));
+        done.report.extend(Report::empty(self.spent));
+        done
+    }
+}
+
 impl Tried {
     fn new(cx: &Cx<'_>) -> Self {
         Self {
+            start: cx.scratch.unreported(),
             since: (cx.scratch.charged(), cx.scratch.unreported()),
             done: 0,
         }
+    }
+
+    /// The attempts up to now, refused all of them.
+    fn refused(&self, cx: &Cx<'_>) -> Refused {
+        Refused {
+            spent: self.work(cx),
+            lost: cx.scratch.unreported().saturating_sub(self.start),
+            start: self.start,
+        }
+    }
+
+    /// `f`, the next attempt after refused ones, on what they and `also`, work that a report `f` starts from tells, left of
+    /// the grant. Where it builds, their work is told with it.
+    ///
+    /// # Errors
+    ///
+    /// `f`'s; [`OffsetError::Exhausted`] where nothing is left. Their work stays noted in the scratch.
+    fn next(
+        &self,
+        also: u64,
+        cx: &mut Cx<'_>,
+        f: impl FnOnce(&mut Cx<'_>) -> Result<Done<Shelled>, OffsetError>,
+    ) -> Result<Done<Shelled>, OffsetError> {
+        let refused = self.refused(cx);
+        let done = on_the_rest(refused.spent.saturating_add(also), cx, f)?;
+        Ok(refused.told(done, cx))
+    }
+
+    /// [`Self::next`] of an attempt that may decline.
+    fn next_if(
+        &self,
+        cx: &mut Cx<'_>,
+        f: impl FnOnce(&mut Cx<'_>) -> Result<Option<Done<Shelled>>, OffsetError>,
+    ) -> Result<Option<Done<Shelled>>, OffsetError> {
+        let refused = self.refused(cx);
+        let done = on_the_rest(refused.spent, cx, f)?;
+        Ok(done.map(|done| refused.told(done, cx)))
     }
 
     /// The work up to now.
@@ -1850,16 +1914,44 @@ impl Tried {
         self.done.saturating_add(charged.max(lost))
     }
 
+    /// [`Self::next_if`] of an attempt that tells all it did ([`Self::told`]).
+    fn next_told(
+        &mut self,
+        cx: &mut Cx<'_>,
+        f: impl FnOnce(&mut u64, &mut Cx<'_>) -> Result<Option<Done<Shelled>>, OffsetError>,
+    ) -> Result<Option<Done<Shelled>>, OffsetError> {
+        let refused = self.refused(cx);
+        let done = on_the_rest(refused.spent, cx, |cx| self.told(cx, f))?;
+        Ok(done.map(|done| refused.told(done, cx)))
+    }
+
     /// `f`, an attempt that tells all it did.
     fn told<T>(&mut self, cx: &mut Cx<'_>, f: impl FnOnce(&mut u64, &mut Cx<'_>) -> T) -> T {
         let mut done = self.work(cx);
         let made = f(&mut done, cx);
         *self = Self {
+            start: self.start,
             done,
             ..Self::new(cx)
         };
         made
     }
+}
+
+/// `f` on what `spent` leaves of the grant.
+///
+/// # Errors
+///
+/// `f`'s; [`OffsetError::Exhausted`], [`OffsetError::Stopped`].
+fn on_the_rest<T>(
+    spent: u64,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<T, OffsetError>,
+) -> Result<T, OffsetError> {
+    let mut budget = cx.budget();
+    budget.record(spent);
+    pay(&mut budget, 0, cx.stop)?;
+    cx.metered(&mut budget, f)
 }
 
 /// `body` with the open faces that meet on one sphere, cylinder or net merged into one, and
@@ -2463,9 +2555,11 @@ pub(crate) fn hollow_on(
         if let Some(done) = pins {
             return Ok(done);
         }
-        let other = (pocket.cavity(body, &opened, thickness, look, cx))
-            .map_err(|e| wall(e, thickness, body))?;
-        return by_boolean(outer, &other, t, Report::empty(0), cx);
+        return tried.next(0, cx, |cx| {
+            let other = (pocket.cavity(body, &opened, thickness, look, cx))
+                .map_err(|e| wall(e, thickness, body))?;
+            by_boolean(outer, &other, t, Report::empty(0), cx)
+        });
     }
     // An open face's step along a round run on past an edge whose offsets part: the cavity's
     // source is the body rewired as the offset's topology stands (the pin's open lens,
@@ -2527,13 +2621,17 @@ pub(crate) fn hollow_on(
         // whatever the offsets do to the topology (research 74 §95, `CO17`).
         Err(e) if join == Join::Round => {
             let route = if reshapes(&e) || collapses(&e) {
-                by_regions(body, &opened, outer, t, Route::Erosion, cx)?
+                tried.next_if(cx, |cx| {
+                    by_regions(body, &opened, outer, t, Route::Erosion, cx)
+                })?
             } else {
                 None
             };
             let made = match route {
                 Some(done) => Ok(done),
-                None => by_features(body, &opened, outer, thickness, join, e, look, cx),
+                None => tried.next(0, cx, |cx| {
+                    by_features(body, &opened, outer, thickness, join, e, look, cx)
+                }),
             };
             return fell_back(made, cx);
         }
@@ -2542,39 +2640,39 @@ pub(crate) fn hollow_on(
             // empty section may as well be walls crossing far past the zone, so neither shows
             // the whole cavity within the zone of gone (zzJN Q1; the band-2 answer is owed
             // where a certificate reads it, `cavity_gone`).
-            let regions = by_regions(
-                body,
-                &opened,
-                outer,
-                t,
-                Route::Sides {
-                    empty_refuses: false,
-                },
-                cx,
-            )?;
+            let sides = Route::Sides {
+                empty_refuses: false,
+            };
+            let regions = tried.next_if(cx, |cx| by_regions(body, &opened, outer, t, sides, cx))?;
             let made = match regions {
                 Some(done) => Ok(done),
                 // A boss the wall reaches through holds no cavity (research 80 `OF9`, `thin`);
                 // a body with a concave edge is read as a union of terms of its sides
                 // (research 80 `OF15`, `terms`).
                 None => {
-                    match shell_without_pins(body, &opened, outer, thickness, None, look, cx)? {
+                    match tried.next_if(cx, |cx| {
+                        shell_without_pins(body, &opened, outer, thickness, None, look, cx)
+                    })? {
                         Some(done) => Ok(done),
                         // A protrusion beyond a shoulder the wall consumes (`consumed`, the pin's
                         // regularized inner source).
                         None => {
-                            match shell_without_consumed(body, &opened, outer, thickness, cx)? {
+                            match tried.next_if(cx, |cx| {
+                                shell_without_consumed(body, &opened, outer, thickness, cx)
+                            })? {
                                 Some(done) => Ok(done),
-                                None => match tried.told(cx, |spent, cx| {
+                                None => match tried.next_told(cx, |spent, cx| {
                                     by_terms(body, &opened, outer, t, spent, cx)
                                 })? {
                                     Some(done) => Ok(done),
                                     // A pocket whose grown walls break through the body's own
                                     // offset (`crate::features`, PF1277).
                                     None => {
-                                        match by_features(
-                                            body, &opened, outer, thickness, join, e, look, cx,
-                                        ) {
+                                        match tried.next(0, cx, |cx| {
+                                            by_features(
+                                                body, &opened, outer, thickness, join, e, look, cx,
+                                            )
+                                        }) {
                                             // Last, so that it changes nothing another route builds:
                                             // bars whose open ends overlap (#905). Only past a refusal
                                             // by name: a stop, a spent budget or a defect is the answer.
@@ -2582,17 +2680,17 @@ pub(crate) fn hollow_on(
                                                 // On one budget with the attempts before.
                                                 let mut budget = cx.budget();
                                                 let looked = look.used().saturating_sub(looked);
-                                                budget
-                                                    .record(tried.work(cx).saturating_add(looked));
-                                                by_more_terms(
+                                                let refused = tried.refused(cx);
+                                                budget.record(refused.spent.saturating_add(looked));
+                                                let made = by_more_terms(
                                                     body,
                                                     &opened,
                                                     outer,
                                                     t,
                                                     &mut budget,
                                                     cx,
-                                                )?
-                                                .ok_or(e)
+                                                )?;
+                                                made.map(|done| refused.told(done, cx)).ok_or(e)
                                             }
                                             made => made,
                                         }
@@ -2612,22 +2710,20 @@ pub(crate) fn hollow_on(
         // A pin the wall collapses holds no cavity: the shell leaves it solid (research 80
         // `OF8`, `thin`).
         Err(e) if collapses(&e) => {
-            let regions = by_regions(
-                body,
-                &opened,
-                outer,
-                t,
-                Route::Sides {
-                    empty_refuses: true,
-                },
-                cx,
-            )?;
+            let sides = Route::Sides {
+                empty_refuses: true,
+            };
+            let regions = tried.next_if(cx, |cx| by_regions(body, &opened, outer, t, sides, cx))?;
             let done = match regions {
                 Some(done) => Some(done),
                 None => {
-                    match shell_without_pins(body, &opened, outer, thickness, None, look, cx)? {
+                    match tried.next_if(cx, |cx| {
+                        shell_without_pins(body, &opened, outer, thickness, None, look, cx)
+                    })? {
                         Some(done) => Some(done),
-                        None => shell_without_consumed(body, &opened, outer, thickness, cx)?,
+                        None => tried.next_if(cx, |cx| {
+                            shell_without_consumed(body, &opened, outer, thickness, cx)
+                        })?,
                     }
                 }
             };
@@ -2638,7 +2734,9 @@ pub(crate) fn hollow_on(
         // shells what is left (`thin_features.rs` `shell_brep`, `refused_for_a_thin_feature`
         // reads `Folds`, #31523, and `NotCertified`, #36335). The pin's own retry: Owed::PinRetry.
         Err(e) if opened.is_empty() && t < 0.0 && screw_may_fold(&e) => {
-            return match shell_without_pins(body, &opened, outer, thickness, None, look, cx)? {
+            return match tried.next_if(cx, |cx| {
+                shell_without_pins(body, &opened, outer, thickness, None, look, cx)
+            })? {
                 Some(done) => {
                     cx.scratch.owe(Owed::PinRetry, None);
                     Ok(done)
@@ -2821,6 +2919,7 @@ pub(crate) fn hollow_on(
     let gated = |made: &Brep| {
         passed.map_or_else(BTreeSet::new, |p| unchanged(made, &other.body, &p, &copies))
     };
+    let gate = Tried::new(cx);
     match gate_new(&mut made, &kept, gated, cx) {
         Ok(()) => {
             // A rim's hole that leaves its open face crosses the face's own loop, which the gate
@@ -2831,6 +2930,8 @@ pub(crate) fn hollow_on(
             // The walk and that Boolean are on one budget with the offset.
             let mut budget = cx.budget();
             let Report { work: before, .. } = other.report;
+            let gate = gate.refused(cx);
+            let before = before.saturating_add(gate.spent);
             budget.record(before);
             let leaves = if t < 0.0 && unsure {
                 a_hole_leaves((body, &made), &rims, &kept, &mut budget, cx.stop)
@@ -2844,6 +2945,7 @@ pub(crate) fn hollow_on(
                 if made.is_err() {
                     cx.scratch.note_unreported(walked);
                 }
+                let made = made.map(|done| gate.told(done, cx));
                 return fell_back(made, cx);
             }
             cx.scratch.note_unreported(walked);
@@ -2855,7 +2957,11 @@ pub(crate) fn hollow_on(
         // direct write's faces pass through each other, and the Boolean is the shell's
         // definition (research 74 §94).
         Err(e) if e.changes_topology() => {
-            fell_back(by_boolean(outer, &other, t, Report::empty(0), cx), cx)
+            let Report { work: offset, .. } = other.report;
+            let made = gate.next(offset, cx, |cx| {
+                by_boolean(outer, &other, t, Report::empty(0), cx)
+            });
+            fell_back(made, cx)
         }
         Err(e) => Err(e),
     }
@@ -5380,6 +5486,55 @@ mod tests {
                 assert!(a != 0.0 || apart >= 0.999 * least, "{y}: {apart}");
             }
         }
+    }
+
+    /// Work of attempts refused one after another is told once, with the one that builds, which had what they left of the grant; one
+    /// refused or declined leaves it noted. What the scratch held before, and what the built one notes itself, stay.
+    #[test]
+    fn the_work_of_refused_attempts_is_told_with_the_one_that_builds() {
+        let doc = Document::default();
+        let body = scx_make::block(
+            &Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+            [Length::from_mm(1.0); 3],
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let run = |grant: u64| {
+            let mut p = PlainCx::with_budget(grant);
+            let cx = &mut p.cx(&doc);
+            cx.scratch.note_unreported(1000);
+            cx.scratch.note_charged(500);
+            let tried = Tried::new(cx);
+            // 30 charged and 7 of them noted, then a decline of 5 noted, of which the larger count is told
+            cx.scratch.note_charged(30);
+            cx.scratch.note_unreported(7);
+            let none = tried.next_if(cx, |cx| {
+                cx.scratch.note_charged(5);
+                cx.scratch.note_unreported(5);
+                Ok(None)
+            });
+            assert!(matches!(none, Ok(None)) || grant < 35);
+            assert_eq!(tried.refused(cx).spent, 30 + 5 * u64::from(grant >= 30));
+            let made = tried.next(4, cx, |cx| {
+                assert_eq!(cx.settings.budget, grant - 39);
+                cx.scratch.note_charged(20);
+                cx.scratch.note_unreported(3);
+                Ok(Done::new(
+                    body.clone(),
+                    Changes::default(),
+                    Report::empty(20),
+                ))
+            });
+            let told = made.map(|d| {
+                let Report { work, .. } = d.report;
+                work
+            });
+            (told, cx.scratch.charged(), cx.scratch.unreported())
+        };
+        assert!(matches!(run(59), (Ok(55), 555, 1003)), "{:?}", run(59));
+        // nothing left for the last: the refused work is noted still
+        assert!(matches!(run(38), (Err(OffsetError::Exhausted), 535, 1012)));
     }
 
     /// What it takes to leave the covered picks out before the second shell is in that shell's report, or with the work no report carries,

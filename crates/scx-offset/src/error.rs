@@ -1197,6 +1197,19 @@ impl OffsetError {
             && matches!(self.kind(), ErrorKind::Exhausted | ErrorKind::Cancelled)
     }
 
+    /// Whether the grant ran out in it: [`Self::spent`], or faces left undecided because the caller's budget ended, not the
+    /// search's own limit. A route that declines on it would have a refusal stand that nothing shows.
+    pub(crate) const fn out_of_work(&self) -> bool {
+        self.spent()
+            || matches!(
+                self,
+                Self::FacesUndecided {
+                    why: Why::Exhausted,
+                    ..
+                }
+            )
+    }
+
     /// Whether this says of the input that it is not to be made this way: a named refusal, or a search
     /// that left faces undecided. Then another construction may be tried. After a stop, a spent budget
     /// or a defect none may.
