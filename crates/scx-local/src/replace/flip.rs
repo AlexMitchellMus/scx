@@ -1108,7 +1108,7 @@ impl Work<'_, '_> {
                 && let Some(v) = far
                 && let Some((s0, off0)) = self.flat_side(around.sides[0])?
                 && let Some((s1, off1)) = self.flat_side(around.sides[1])?
-                && thinner_than_res(v.point(), [s0, s1], off0 + off1, [p0, p1], self.res)
+                && thinner_than_res(v.point(), [s0, s1], [off0, off1], [p0, p1], self.res)
             {
                 out.squeezed.push((e, v0, v1));
                 continue;
@@ -1746,12 +1746,12 @@ type PlaneAt = (Point3, Vec3);
 ///
 /// The planes are read as they are stored and the distance is held against the limit squared, by exact products: a
 /// plane given by another of its points, however far off, by the opposite normal or as the other of the two has
-/// the same answer (PF11477). Surfaces that lie up to `off` from the two planes, both together, move the line by
-/// that over the sine between them, which comes off the limit.
+/// the same answer (PF11477). Surfaces that lie up to `off` from their planes move the line by both together over
+/// the sine between them at most: that comes off the limit, every step of it rounded towards the smaller limit.
 fn thinner_than_res(
     at: Point3,
     planes: [PlaneAt; 2],
-    off: f64,
+    off: [f64; 2],
     ends: [Point3; 2],
     res: Resolution,
 ) -> bool {
@@ -1768,15 +1768,16 @@ fn thinner_than_res(
     if sine.sign() <= 0 {
         return false;
     }
-    let leans = sine.quotient(&nn.mul(&mm)).sqrt();
-    if leans <= TURNS {
+    let leans = (sine.enclosure() / nn.mul(&mm).enclosure()).sqrt();
+    if leans.lo <= TURNS {
         return false;
     }
     // The step from `at` to the line, square to it: `(a n + b m) / sine` meets both planes.
     let (a, b) = (mm.mul(&x).sub(&nm.mul(&y)), nn.mul(&y).sub(&nm.mul(&x)));
     // Its length times `sine`, squared, is `(a x + b y) sine`.
     let far = a.mul(&x).add(&b.mul(&y));
-    if far.sign() == 0 && off == 0.0 {
+    let flat = off == [0.0; 2];
+    if far.sign() == 0 && flat {
         return true;
     }
     let step = |n: &Expansion, m: &Expansion| nearest_ratio(&a.mul(n).add(&b.mul(m)), &sine);
@@ -1793,8 +1794,14 @@ fn thinner_than_res(
     } else {
         least_apart_along(res, to, size)
     };
-    let Some(limit) = least.map(|d| d.mm() - off / leans * (1.0 + TURNS)) else {
+    let Some(least) = least.map(Length::mm) else {
         return false;
+    };
+    let limit = if flat {
+        least
+    } else {
+        let [f, g] = off.map(Ivl::from);
+        (Ivl::from(least) - (f + g) / leans).lo
     };
     let most = Expansion::of(limit.max(0.0));
     far.sub(&most.mul(&most).mul(&sine)).sign() < 0
@@ -1973,6 +1980,8 @@ pub(super) fn place(
 #[cfg(test)]
 mod tests {
     use scx_num::frame::Frame;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
 
     use super::*;
 
@@ -2183,8 +2192,13 @@ mod tests {
                     let deck = (Point3::new(-far, far, 0.0), Vec3::Z);
                     let lid = (Point3::new(-wide, far, 0.0), lean);
                     for planes in [[deck, lid], [lid, deck], [(deck.0, -deck.1), lid]] {
-                        let got =
-                            thinner_than_res(Point3::ORIGIN, planes, 0.0, [Point3::ORIGIN; 2], res);
+                        let got = thinner_than_res(
+                            Point3::ORIGIN,
+                            planes,
+                            [0.0; 2],
+                            [Point3::ORIGIN; 2],
+                            res,
+                        );
                         assert_eq!(got, want, "{angle} {wide} {far}");
                     }
                 }
@@ -2195,7 +2209,7 @@ mod tests {
         assert!(!thinner_than_res(
             Point3::ORIGIN,
             [flat, flat],
-            0.0,
+            [0.0; 2],
             [Point3::ORIGIN; 2],
             res
         ));
@@ -2231,7 +2245,7 @@ mod tests {
                         let turned = (lid.0, -lid.1);
                         let long = (lid.0, lid.1 * 4.0);
                         for planes in [[deck, lid], [lid, deck], [turned, deck], [deck, long]] {
-                            let got = thinner_than_res(at, planes, 0.0, [at; 2], res);
+                            let got = thinner_than_res(at, planes, [0.0; 2], [at; 2], res);
                             assert_eq!(got, want, "{a} {c} {wide} {k} {y}");
                             told += 1;
                         }
@@ -2247,15 +2261,61 @@ mod tests {
             (Vec3::X, true),
             (Vec3::new(1.0, 0.0, 3.0_f64.sqrt()), false),
         ] {
-            let got = thinner_than_res(at, [deck, (Point3::ORIGIN, lean)], 1e-6, [at; 2], res);
+            let got = thinner_than_res(
+                at,
+                [deck, (Point3::ORIGIN, lean)],
+                [1e-6, 0.0],
+                [at; 2],
+                res,
+            );
             assert_eq!(got, want, "{lean:?}");
         }
         // A corner at zero of an edge 10 long: a rounding of the 10 under the resolution is still it.
         let ends = [Point3::ORIGIN, Point3::new(10.0, 0.0, 10.0)];
         for (wide, want) in [(1e-5 - 2e-15, false), (1e-5 - 1e-12, true)] {
             let wall = (Point3::new(wide, 0.0, 0.0), Vec3::X);
-            let got = thinner_than_res(Point3::ORIGIN, [deck, wall], 0.0, ends, res);
+            let got = thinner_than_res(Point3::ORIGIN, [deck, wall], [0.0; 2], ends, res);
             assert_eq!(got, want, "{wide}");
+        }
+    }
+
+    /// What a net may leave its plane by comes off the limit rounded to the safe side: a net waved by 2e-13 beside a
+    /// wall whose distance and that are the resolution but for 1e-22 keeps the strip, though the nearest double of the
+    /// difference is the distance; one clearly thinner goes (PF11477).
+    #[test]
+    fn a_net_beside_a_strip_of_the_resolution_keeps_it() {
+        let res = Resolution::default();
+        let poles = [-1.0, 0.0, 1.0].iter().flat_map(|&i| {
+            [-1.0, 0.0, 1.0].map(|j| [i, j, if i == 0.0 { j * 2e-13 } else { 0.0 }])
+        });
+        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::from_homogeneous(
+            knots(),
+            knots(),
+            Net::new(3, 3, poles.collect()).unwrap(),
+            Net::new(3, 3, vec![1.0; 9]).unwrap(),
+        )
+        .unwrap();
+        let domain = net.domain();
+        let read = Implicit::planar(&Surface::Nurbs(std::sync::Arc::new(net)), &domain);
+        let (o, n, off) = read.and_then(|i| i.plane()).unwrap();
+        assert!(off > 1.9e-13 && off < 2.1e-13, "{off}");
+        let wide = 9.999_999_800_000_001e-6;
+        // The nearest double of the limit is the very distance, and it is too much.
+        assert_eq!(res.zone().mm() - off, wide);
+        for (wall, x, want) in [
+            (wide, 0.0, false),
+            (wide, 1e-22, false),
+            (9.9e-6, 0.0, true),
+            (9.9e-6, 1e-22, true),
+        ] {
+            let at = Point3::new(x, 0.0, 0.0);
+            let ends = [at, Point3::new(x, 0.0, 1.5e-5)];
+            let wall = (Point3::new(wall, 0.0, 0.0), Vec3::X);
+            for (planes, offs) in [([(o, n), wall], [off, 0.0]), ([wall, (o, n)], [0.0, off])] {
+                let got = thinner_than_res(at, planes, offs, ends, res);
+                assert_eq!(got, want, "{wall:?} {x}");
+            }
         }
     }
 
