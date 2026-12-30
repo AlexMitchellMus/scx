@@ -498,7 +498,7 @@ fn apart(ed: Edge<'_>, g: Face<'_>, w: Face<'_>) -> bool {
 
 /// The face `ed` is a seam of: its two uses are that face's, one each way. An open wall's free edge has one use,
 /// and is where the wall ends.
-fn seam_of(ed: Edge<'_>) -> Option<FaceId> {
+pub(crate) fn seam_of(ed: Edge<'_>) -> Option<FaceId> {
     match ed.fins().collect::<Vec<_>>().as_slice() {
         [x, y] if x.face == y.face && x.sense != y.sense => Some(x.face),
         _ => None,

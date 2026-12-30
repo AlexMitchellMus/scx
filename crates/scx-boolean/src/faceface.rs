@@ -1282,8 +1282,13 @@ fn stretch_stands(
 /// So the edge decides, which is known better: both ends of the piece are merged points on it, its stretch between them
 /// is proved to lie on the other face ([`stretch_stands`]), and the piece is proved within the
 /// reach and `off` of that stretch. No other distance is read any wider.
-// perf: nothing for a curve with no error of its own; else a unit an edge of the two faces, and for one that holds both
-// ends three feet, a curve-surface gap search and, where it lies there, a curve-curve one.
+///
+/// Only where a sample of the piece does stand past the reach: a piece within it was kept for another reason
+/// ([`judge`]: walls that cross there), which stands. And never a seam, which is no rim: a section beside one that
+/// passes it is read by rules of its own ([`passes_seam`], [`crate::contact::Apart`]).
+// perf: nothing for a curve with no error of its own; else a unit an edge of the two faces, for one that holds both
+// ends up to seven feet, and where one is past the reach three more, a curve-surface gap search and, where the edge
+// lies there, a curve-curve one.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn along_a_lying_edge(
     ops: Operands<'_>,
@@ -1305,7 +1310,23 @@ fn along_a_lying_edge(
             stop.check()?;
             budget.charge(1)?;
             let e = ed.id();
-            if !ends.iter().all(|q| held_on(ops, q, o.side, e)) || !asked.insert(e) {
+            if !ends.iter().all(|q| held_on(ops, q, o.side, e))
+                || !asked.insert(e)
+                || rim_touch::seam_of(ed).is_some()
+            {
+                continue;
+            }
+            let reach = ops.coincidence(recorded(ed.accuracy()), acc);
+            let mut past = false;
+            for f in fractions() {
+                let p = curve.point(t.min() + f * t.length());
+                let foot = edge_foot(ed, o.side, p, reach + off, budget, stop)?;
+                past = foot.is_some_and(|x| x.distance > reach);
+                if past {
+                    break;
+                }
+            }
+            if !past {
                 continue;
             }
             let stands =
@@ -1314,7 +1335,7 @@ fn along_a_lying_edge(
             else {
                 continue;
             };
-            let within = ops.coincidence(recorded(ed.accuracy()), acc) + off;
+            let within = reach + off;
             match scx_surface::curve_curve_gap(
                 curve,
                 &t,
@@ -12323,6 +12344,31 @@ fn sections(
         ));
         held.push(ends);
     }
+    // PF12366: a traced piece beside a rim that lies on the other wall is the rim's. Asked before
+    // what follows, which takes a piece off an edge again for reasons of its own (a seam that is
+    // apart): that stands.
+    if !(opened || welded) {
+        // How far the curve may stand from the section it is: what its trace states of it, proved or
+        // sampled (the section's record owes the proof then). A pair of walls read as one touch is
+        // left out: its curve is in closed form, and what it (or the nets read as those walls)
+        // states is how far apart the walls stand, not an error by which a piece may be a rim's.
+        let off = if c.near > Length::ZERO {
+            0.0
+        } else {
+            sampled
+                .map_or(0.0, Measured::mm)
+                .max(stated.map_or(0.0, |s| s.curve.to_surfaces().mm()))
+        };
+        for ((t, verdict), &ends) in judged.iter_mut().zip(&held) {
+            if *verdict == Verdict::Keep
+                && let [Some(p), Some(q)] = ends.map(|i| i.and_then(|i| merged(points, i)))
+                && let Some((side, e)) =
+                    along_a_lying_edge(ops, of, &curve, *t, [p, q], off, acc, budget, stop)?
+            {
+                *verdict = Verdict::Along(side, e);
+            }
+        }
+    }
     settle_turns(ops, ix, of, &curve, &mut judged, budget, stop)?;
     // PF6281: a piece read along a seam stage 2 decided is on neither of the two walls it
     // stands between ([`crate::contact::Apart`]) does not run along it: the seam goes with
@@ -12347,21 +12393,7 @@ fn sections(
     // and the other body's wall, which those two read as one touch, runs along the rim
     // ([`along_a_touch`]).
     if !(opened || welded) {
-        // How far the curve may stand from the section it is: what its trace states of it, proved or
-        // sampled (the section's record owes the proof then), or the pair it was read as.
-        let off = sampled
-            .map_or(0.0, Measured::mm)
-            .max(stated.map_or(0.0, |s| s.curve.to_surfaces().mm()))
-            .max(c.near.mm());
         for ((t, verdict), &ends) in judged.iter_mut().zip(&held) {
-            // PF12366
-            if *verdict == Verdict::Keep
-                && let [Some(p), Some(q)] = ends.map(|i| i.and_then(|i| merged(points, i)))
-                && let Some((side, e)) =
-                    along_a_lying_edge(ops, of, &curve, *t, [p, q], off, acc, budget, stop)?
-            {
-                *verdict = Verdict::Along(side, e);
-            }
             if *verdict == Verdict::Keep
                 && let [Some(i), Some(j)] = ends
                 && let Some((side, e)) = shuts_a_crevice(
