@@ -822,9 +822,21 @@ fn runs_out(
         let n = edges.len();
         for (i, &e) in edges.iter().enumerate() {
             // An edge aslant to the face, within the resolution: the face stopped that short of what goes out
-            // beside it, and over the whole of a side there may be no wall left to stay on.
+            // beside it, and over the whole of a side there may be no wall left to stay on. Only where one end
+            // lies further behind the face than the other lies ahead, by more than the places are rounded, is the
+            // face past the place already: the two heights add up to less than nothing, whichever end is first.
             let along = e.end().point() - e.start().point();
-            if along.dot(z).abs() > SMOOTH * along.length() {
+            let (o, ends) = (
+                from.frame().origin(),
+                [e.start(), e.end()].map(Vertex::point),
+            );
+            let largest =
+                |of: fn(Point3) -> f64| ends.iter().fold(of(o).abs(), |m, &p| m.max(of(p).abs()));
+            let rounding =
+                rounding_along(way, [largest(|p| p.x), largest(|p| p.y), largest(|p| p.z)]);
+            let [a, b] = ends.map(|p| height(p, o, way));
+            let past = (a + b).hi < -2.0 * rounding.mm();
+            if along.dot(z).abs() > SMOOTH * along.length() && !past {
                 for &x in [i + 1, i + n - 1].iter().filter_map(|&j| edges.get(j % n)) {
                     meter.spend(looks(x))?;
                     let Some(g) = behind(x, f) else { continue };
@@ -2171,7 +2183,8 @@ fn through<K>(
                 continue;
             };
             let [a, b] = b.span_along(from, z);
-            let deep = b.min(hi) - a.max(lo);
+            let over =
+                |a: f64, b: f64| b.min(hi) - a.max(lo) > if b - a <= zone { -zone } else { zone };
             let level = match g.surface() {
                 Surface::Plane(s) => {
                     let m = s.frame().z().as_vec();
@@ -2201,10 +2214,14 @@ fn through<K>(
                         onto = Some((g.surface().clone(), most));
                     }
                 }
-            } else if deep > if b - a <= zone { -zone } else { zone } {
+            } else if over(a, b) {
                 // Any other face only where the way goes past it, not where it touches: a wall
-                // of no thickness is the replacement's to name.
-                met.insert(g.id());
+                // of no thickness is the replacement's to name. The box of a flat one that stands
+                // askew to the axes reaches past the face, so its own edges are read then.
+                let own = span_of_flat(g, from, z, &mut search.budget, cx.stop)?;
+                if own.is_none_or(|s| over(s.lo, s.hi)) {
+                    met.insert(g.id());
+                }
             }
         }
         let turned = search.turned((body, *f, q), &moved, cx.stop)?;

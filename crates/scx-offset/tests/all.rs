@@ -75,6 +75,7 @@ mod form_box_shell;
 mod gone_by_its_own_walls;
 mod gone_whole;
 mod groove_through_top;
+mod hair_beside_a_round;
 mod half_ball_poles;
 mod high_dome;
 mod hole_through_a_corner;
