@@ -12,8 +12,9 @@
 //!
 //! A turn can take a short piece before it away: from some distance off the edge on, the section at
 //! the turn lies before the joint the piece starts at, and the rounds on either side of the piece
-//! meet there. So a joint the wall does not come to is not the end of the way. The later sections are
-//! asked too, each as far as it lies before the joints passed over.
+//! meet there. So a joint the wall does not come to is not the end of the way. The later rounds are
+//! asked too, each by the section it shares with the last round the wall ended ([`met`]), as far as
+//! that lies before the joints passed over.
 //!
 //! Past a turn it can come close to the edge again without
 //! passing the joint. Nothing of the part ends there, so it cuts nothing.
@@ -23,7 +24,9 @@ use scx_brep::{Brep, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::{Point3, Vec3};
 
-use super::{Check, CreaseError, Cut, Round, at_end, end_hull, ended_on, in_one_piece, on_round};
+use super::{
+    Check, CreaseError, Cut, Round, at_end, end_hull, ended_on, in_one_piece, on_round, unit,
+};
 use crate::InsertError;
 use crate::crease_end::EndWall;
 use crate::overflow::RollWhy;
@@ -62,7 +65,7 @@ pub(super) fn passed(
         if r.turned.is_some() {
             continue;
         }
-        for (k, cut) in cuts.iter().enumerate() {
+        for ((k, cut), &start) in cuts.iter().enumerate().zip(&r.ends) {
             let Some(wall) = cut.and_then(|c| c.end_wall).filter(|w| w.foot().is_none()) else {
                 continue;
             };
@@ -72,6 +75,8 @@ pub(super) fn passed(
                 continue;
             }
             let mut at = (i, 1 - k);
+            // the last round the wall ends, with its end the wall comes from
+            let mut from = (r, start);
             // the joints on the way that the wall does not come to
             let mut clear: Vec<Plane> = Vec::new();
             for _ in 1..rounds.len() {
@@ -112,11 +117,19 @@ pub(super) fn passed(
                     break;
                 };
                 at = (next.0, 1 - next.1);
-                if !stands_in(&wall, &before(&part.near, &clear), tol, &mut pay)? {
-                    clear.push(part.joint);
+                // past a round it does not come to, where the ended one and this one meet
+                let shared = if clear.is_empty() {
+                    None
+                } else {
+                    met(from, (o, v), tol)
+                };
+                let (near, joint) = shared.unwrap_or((part.near, part.joint));
+                if !stands_in(&wall, &before(&near, &clear), tol, &mut pay)? {
+                    clear.push(joint);
                     continue;
                 }
                 clear.clear();
+                from = (o, v);
                 pay(READS)?;
                 if !part.ended_by(&wall, body, o, tol) {
                     return Ok(Err(RollWhy::Crowded { vertex: v }));
@@ -187,6 +200,40 @@ type Plane = (Point3, Vec3);
 fn before(section: &[Point3; 4], joints: &[Plane]) -> Vec<Point3> {
     let whole = section.to_vec();
     joints.iter().fold(whole, |s, &(at, n)| clip(&s, at, -n))
+}
+
+/// Where the straight rounds `a` and `b` would meet if every round between them were gone: the corners
+/// of the section they share, and its plane, the normal into `b`. Each comes with its end nearer to
+/// where the chain starts.
+///
+/// The plane is that of a mitre, through the point the two edges' lines have in common. `None` where
+/// the edges run alike or miss each other, and where the two sections do not agree in that plane, as
+/// those of two sizes.
+fn met(
+    (a, from_a): (&Round, VertexId),
+    (b, from_b): (&Round, VertexId),
+    tol: f64,
+) -> Option<([Point3; 4], Plane)> {
+    let ((da, ha), (db, hb)) = (end_hull(a, from_a)?, end_hull(b, from_b)?);
+    let across = da.cross(db);
+    let square = across.dot(across);
+    let along = unit(across)?;
+    let gap = b.start - a.start;
+    // the lines run through each other
+    if gap.dot(along).abs() > tol {
+        return None;
+    }
+    let at = a.start + da * (gap.cross(db).dot(across) / square);
+    let n = unit(da + db)?;
+    let cut = |start: Point3, d: Vec3, hull: [Vec3; 4]| {
+        hull.map(|q| {
+            let o = start + q;
+            o + d * ((at - o).dot(n) / d.dot(n))
+        })
+    };
+    let (ours, theirs) = (cut(a.start, da, ha), cut(b.start, db, hb));
+    let agree = |p: &Point3| theirs.iter().any(|q| (*p - *q).length() <= tol);
+    ours.iter().all(agree).then_some((ours, (at, n)))
 }
 
 /// The region of a straight round, between the planes it is cut at.

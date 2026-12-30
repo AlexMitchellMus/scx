@@ -408,6 +408,34 @@ fn an_end_face_comes_to_the_last_piece_past_the_short_ones() {
     }
 }
 
+/// The edge turns by 45 degrees at `(3, 0)` and again at `(3.4, 0.4)`, up a slope of 2. From 0.981 off
+/// the edge on the short piece is gone, and the first and the last meet on the mitre they would have at
+/// `(3.2, 0)`. The arc comes to that mitre at 1.5527. It was looked for on the two of the short piece
+/// alone, which it comes to at 1.64, and what lies behind it was taken with sizes in between.
+#[test]
+fn an_end_face_comes_to_the_piece_past_one_that_turns_and_ends() {
+    let p = Point2::new;
+    let line = vec![p(0.0, 0.0), p(3.0, 0.0), p(3.4, 0.4), p(LONG, 3.6)];
+    let without = [p(0.0, 0.0), p(3.2, 0.0), p(LONG, 3.6)];
+    // how far a mitre leans, on the whole for the short piece
+    let half = |a: f64| fmath::tan(0.5 * a);
+    let (first, both) = (std::f64::consts::FRAC_PI_4, fmath::atan2(2.0, 1.0));
+    let gone = 0.4 * 2.0_f64.sqrt() / (half(first) + half(both - first));
+    assert!((gone - 0.981_256).abs() < 1e-6, "{gone}");
+    let there = 1.552_677_417;
+    for (degrees, mirror) in [(0.0, false), (60.0, true)] {
+        let plate = Plate::new(line.clone(), degrees, mirror);
+        for d in [1.0, there - 1e-3, there + 1e-3, 1.56, 1.6, 1.63, 1.65, 2.5] {
+            // up to `gone` the three pieces, from there on the two
+            let truth = taken_under(&line, d, |t| if t < gone { d - t } else { 0.0 })
+                + taken_under(&without, d, |t| if t < gone { 0.0 } else { d - t });
+            for proofs in BOTH {
+                plate.holds(Chamfer::Equal(mm(d)), truth, proofs);
+            }
+        }
+    }
+}
+
 /// The mitre of a sharp turn runs from the end face into it and out again: the middle piece's part
 /// would fall in two.
 #[test]
