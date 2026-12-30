@@ -72,7 +72,7 @@ impl<'b> LeastGap<'b> {
     /// ([`bounds_region`]). Where one corner is near another loop's side, the least gap that stays is
     /// the resolution less the rounding of the body's places along it ([`least_apart_along`]), and the
     /// resolution itself where that is not told. The body's vertices are read for the first such corner of
-    /// any of its faces, a unit a slot, and not again. Loops found to touch are read once more by the error of
+    /// any of its faces, a unit a slot, and not again. Loops that do not hold so are read once more by the error of
     /// each separation alone ([`loops_bound_until`]). The steps of both are paid as they are counted.
     ///
     /// # Errors
@@ -103,8 +103,9 @@ impl<'b> LeastGap<'b> {
                 self.kept += u64::from(asked);
                 Ok(Ok(()))
             }
-            // Any other two segments exactly the resolution apart hold by the error of their own places.
-            Err(Unread::Loops(e @ PlanarError::Touching { .. })) => {
+            // Any other two segments exactly the resolution apart, and an arc of just that radius, hold by the
+            // error of their own places.
+            Err(Unread::Loops(e)) => {
                 let Some(frame) = frame else {
                     return Ok(Err(e));
                 };
@@ -112,7 +113,6 @@ impl<'b> LeastGap<'b> {
                 self.kept += u64::from(read.is_ok());
                 Ok(read)
             }
-            Err(Unread::Loops(e)) => Ok(Err(e)),
             Err(Unread::Halted(e)) => Err(e),
         }
     }
