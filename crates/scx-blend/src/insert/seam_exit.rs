@@ -1993,8 +1993,6 @@ mod tests {
         assert!(!Border::default().stays_clear(owed));
     }
 
-    /// The edges at the vertices are read in one pass over the table, freed places too, each paid for
-    /// before; a stop is heard inside them.
     /// A closed rim's vertex where one seam's pieces past its first are missed by a reading that owes a
     /// proof, and another seam has an exit of its own.
     #[test]
@@ -2090,6 +2088,8 @@ mod tests {
         }
     }
 
+    /// The edges at the vertices are read in one pass over the table, freed places too, each paid for
+    /// before; a stop is heard inside them.
     #[test]
     fn the_edges_at_the_vertices_are_read_in_one_paid_pass() {
         const SPARE: u32 = 10_000;
