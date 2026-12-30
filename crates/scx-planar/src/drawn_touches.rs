@@ -16,7 +16,7 @@
 //!   at.
 //! - **What is a touch.** Its gap is read across itself from the numbers as they are stored
 //!   ([`crate::touch_gap`]), and is a touch where it is at most the rounding of numbers the size
-//!   of the narrower loop ([`limit`]): the last bits a drawing that was turned or scaled has lost.
+//!   of the narrower loop ([`Room`]): the last bits a drawing that was turned or scaled has lost.
 //!   Neither where the drawing lies, nor how long a side is, nor how it is split changes that. A
 //!   gap or an overlap of more is one the drawing has, and is left as it is: to close it would move
 //!   a side, by an amount that hangs on which side. Far from the origin the doubles of a touch that
@@ -24,8 +24,11 @@
 //! - **Which point.** The vertex a loop has there, else a point found on one of the segments: the
 //!   least by `(x, y)` of those every circle on its own there can start at, else of all. Where a
 //!   circle on its own starts is no vertex: neither that nor the order of the loops says which
-//!   point it is. Where loops have different vertices there, or the point is not on every
-//!   segment there as nearly as it can be written, the place is left out.
+//!   point it is. Where loops have different vertices there the place is left out.
+//! - **Writing it.** A point computed is rounded, and a straight side cut there is bent by that over
+//!   the whole of its length. Of the doubles near it the one that bends the sides least is taken, and
+//!   where that is still more than the rounding of the narrower loop's area, the place is left out
+//!   ([`written`]). A vertex the drawing has is not moved.
 //! - **A circle on its own** that meets the rest once starts there instead of at its seam: its
 //!   wall begins and ends at the edge the touch makes, and is one wall wherever the circle was
 //!   drawn from. Where no direction puts its start on the point to the last bit, and where it
@@ -63,9 +66,9 @@ struct Touch {
 /// `loops`, a vertex put where they touch part way along a segment; `None` where they do not.
 /// `zone` is the resolution's.
 pub(crate) fn met(loops: &[Pending], zone: f64) -> Option<Met> {
-    let limits: Vec<f64> = loops.iter().map(|l| limit(&l.segments)).collect();
-    let touches = touches(loops, &limits, zone)?;
-    let places = Places::of(places(loops, &touches, &limits, zone));
+    let rooms: Vec<Room> = loops.iter().map(|l| Room::of(&l.segments)).collect();
+    let touches = touches(loops, &rooms, zone)?;
+    let places = Places::of(places(loops, &touches, &rooms, zone));
     if places.all.is_empty() {
         return None;
     }
@@ -81,7 +84,7 @@ pub(crate) fn met(loops: &[Pending], zone: f64) -> Option<Met> {
 
 /// Every pair of segments that touch away from a joint they share, least pair first.
 /// `None` where that takes more than [`most`].
-fn touches(loops: &[Pending], limits: &[f64], zone: f64) -> Option<Vec<Touch>> {
+fn touches(loops: &[Pending], rooms: &[Room], zone: f64) -> Option<Vec<Touch>> {
     let mut all: Vec<(At, &Segment)> = Vec::new();
     let mut boxes: Vec<Extent2d> = Vec::new();
     for (l, given) in loops.iter().enumerate() {
@@ -117,10 +120,10 @@ fn touches(loops: &[Pending], limits: &[f64], zone: f64) -> Option<Vec<Touch>> {
         let vertex = |s: &Segment, p: Point2| s.start() == p || s.end() == p;
         // where each has a vertex at the one point the loops are drawn as a region holds them
         let drawn = |on: &[Point2; 2]| on[0] == on[1] && vertex(a, on[0]) && vertex(b, on[1]);
-        let (Some(m), Some(n)) = (limits.get(p.0), limits.get(q.0)) else {
+        let (Some(m), Some(n)) = (rooms.get(p.0), rooms.get(q.0)) else {
             continue;
         };
-        let on = pair(a, b, m.min(*n), zone, &mut left).into_iter();
+        let on = pair(a, b, m.least(*n).gap, zone, &mut left).into_iter();
         let on = on.filter(|on| !drawn(on));
         out.extend(on.map(|on| Touch { at: [p, q], on }));
         if left == 0 {
@@ -146,56 +149,138 @@ fn next(segments: &[Segment], i: usize, j: usize, zone: f64) -> bool {
     between.iter().all(short) || round.all(short)
 }
 
-/// The largest gap that is a touch of the loop `segments` with another as wide: the rounding of
-/// numbers the size of the loop's width, `gamma(16)` of it. The width is four times the area over
-/// the length round it, a circle's diameter and near twice a long strip's, so closing such a gap
-/// along any of its sides changes the area by less than `gamma(32)` of the loop's own. It is the
-/// same wherever the loop lies, wherever a circle starts and however a straight side is split.
-fn limit(segments: &[Segment]) -> f64 {
-    let area = crate::winding::signed_area(segments).0.abs();
-    let round: f64 = segments.iter().map(Segment::length_bound).sum();
-    let most = gamma(16) * 4.0 * area / round;
-    if most.is_finite() { most } else { 0.0 }
+/// What a loop leaves for rounding. Two loops that touch have the lesser of each.
+#[derive(Clone, Copy)]
+struct Room {
+    /// The largest gap that is a touch: the rounding of numbers the size of the loop's width,
+    /// `gamma(16)` of it. The width is four times the area over the length round the loop, a
+    /// circle's diameter and near twice a long strip's. It is the same wherever the loop lies,
+    /// wherever a circle starts and however a straight side is split.
+    gap: f64,
+    /// The most a straight side may be bent by the point written into it: `gamma(32)` of the
+    /// loop's area.
+    area: f64,
+    /// The length round the loop.
+    round: f64,
 }
 
-/// Whether `s` goes through `p` by no more than `most`, on the numbers stored
-/// ([`crate::touch_gap`]). Past an end of `s`, only where `p` is that end. `written` where `p` was
-/// computed: what its own two doubles leave across `s` is then allowed beside `most`.
-fn holds(s: &Segment, p: Point2, most: f64, written: bool) -> bool {
-    if [s.start(), s.end()].contains(&p) {
-        return true;
+impl Room {
+    fn of(segments: &[Segment]) -> Self {
+        let area = crate::winding::signed_area(segments).0.abs();
+        let round: f64 = segments.iter().map(Segment::length_bound).sum();
+        let gap = gamma(16) * 4.0 * area / round;
+        Self {
+            gap: if gap.is_finite() { gap } else { 0.0 },
+            area: gamma(32) * area,
+            round,
+        }
     }
-    let (gap, along) = if let Segment::Circle { centre, .. } = *s {
+
+    const fn least(self, o: Self) -> Self {
+        Self {
+            gap: self.gap.min(o.gap),
+            area: self.area.min(o.area),
+            round: self.round.min(o.round),
+        }
+    }
+}
+
+/// How far `s` is from `p`, on the numbers stored ([`crate::touch_gap`]), and its direction there.
+/// `None` past an end of `s`.
+fn apart(s: &Segment, p: Point2) -> Option<(f64, Vec2)> {
+    if let Segment::Circle { centre, .. } = *s {
         let v = p - centre;
-        let gap = Round::of(s).map(|o| o.to_point(Twofold2::between(centre, p)));
-        (gap, Vec2::new(-v.y, v.x))
-    } else {
-        // about `p`, to find where on `s` it is; the gap is read from `s` itself
-        let here = s.translated(Point2::ORIGIN - p);
-        let Some(t) = here
-            .closest_param(Point2::ORIGIN)
-            .filter(|&t| t > 0.0 && t < 1.0)
-        else {
-            return false;
-        };
-        let along = here.derivative_at(t);
-        let gap = match *s {
-            Segment::Line { start, end } => Some(touch_gap::line_to_point([start, end], p)),
-            Segment::Arc { centre, .. } => {
-                Round::of(s).map(|o| o.to_point(Twofold2::between(centre, p)))
-            }
-            _ => touch_gap::at(s, t, p).map(|v| touch_gap::across(along, v)),
-        };
-        (gap, along)
+        let gap = Round::of(s)?.to_point(Twofold2::between(centre, p));
+        return Some((gap, Vec2::new(-v.y, v.x)));
+    }
+    // about `p`, to find where on `s` it is; the gap is read from `s` itself
+    let here = s.translated(Point2::ORIGIN - p);
+    let t = here
+        .closest_param(Point2::ORIGIN)
+        .filter(|&t| t > 0.0 && t < 1.0)?;
+    let along = here.derivative_at(t);
+    let gap = match *s {
+        Segment::Line { start, end } => touch_gap::line_to_point([start, end], p),
+        Segment::Arc { centre, .. } => Round::of(s)?.to_point(Twofold2::between(centre, p)),
+        _ => touch_gap::across(along, touch_gap::at(s, t, p)?),
+    };
+    Some((gap, along))
+}
+
+/// Whether `s` goes through `p` by no more than `most`. Past an end of `s`, only where `p` is that
+/// end.
+fn holds(s: &Segment, p: Point2, most: f64) -> bool {
+    [s.start(), s.end()].contains(&p) || apart(s, p).is_some_and(|(gap, _)| gap <= most)
+}
+
+/// Whether the computed point `p` can be written into the curve `s`: off it by no more than a touch
+/// is and what its own two doubles leave across `s`, and, for a curve longer than the loop `room`
+/// is of, by as much less, so that the length is no lever.
+fn takes(s: &Segment, p: Point2, room: Room) -> bool {
+    let Some((gap, along)) = apart(s, p) else {
+        return false;
     };
     let l = along.length();
-    let of_p = if written && l > 0.0 {
-        gamma(2) * (along.y.abs() * p.x.abs() + along.x.abs() * p.y.abs()) / l
-    } else {
-        0.0
-    };
-    gap.is_some_and(|gap| gap <= most + of_p)
+    let written = gamma(2) * (along.y.abs() * p.x.abs() + along.x.abs() * p.y.abs()) / l;
+    let longer = (s.length_bound() / room.round).max(1.0);
+    l > 0.0 && gap * longer <= room.gap + written
 }
+
+/// The computed point `p` as it is written into every one of `through`: itself where that bends no
+/// straight side, else of it and the doubles near it the one that bends them least, first among
+/// those `starts` holds for (every circle on its own there can start at them). `None` where a
+/// side would still be bent by more than `room` has, or a curve does not take the point.
+///
+/// The doubles are gone through nearest first and then by `(y, x)`, whichever way the sides run.
+/// Along a side they are as good as `p`: a curve that touches it leaves it with the square of a
+/// step.
+fn written(
+    p: Point2,
+    through: &[&Segment],
+    room: Room,
+    starts: impl Fn(Point2) -> bool,
+) -> Option<Point2> {
+    let bent = |p: Point2| -> f64 {
+        let sides = through.iter().filter_map(|s| match **s {
+            Segment::Line { start, end } => Some(touch_gap::bend([start, end], p)),
+            _ => None,
+        });
+        sides.sum()
+    };
+    let takes = |p: Point2| {
+        through.iter().all(|s| match s {
+            // its bend is judged, and here only that the point is between its ends
+            Segment::Line { .. } => apart(s, p).is_some(),
+            _ => takes(s, p, room),
+        })
+    };
+    if bent(p) == 0.0 {
+        return takes(p).then_some(p);
+    }
+    let step = |v: f64, k: i32| {
+        (0..k.abs()).fold(v, |v, _| if k < 0 { v.next_down() } else { v.next_up() })
+    };
+    let mut near: Vec<(i32, i32)> = (-REACH..=REACH)
+        .flat_map(|j| (-REACH..=REACH).map(move |i| (j, i)))
+        .collect();
+    near.sort_by_key(|&(j, i)| i.abs().max(j.abs()));
+    let mut best: Option<((bool, f64), Point2)> = None;
+    for (j, i) in near {
+        let q = Point2::new(step(p.x, i), step(p.y, j));
+        let bend = bent(q);
+        if bend > room.area || !takes(q) {
+            continue;
+        }
+        let key = (!starts(q), bend);
+        if best.is_none_or(|(b, _)| key < b) {
+            best = Some((key, q));
+        }
+    }
+    best.map(|(_, q)| q)
+}
+
+/// How many doubles to either side of a computed one [`written`] looks at.
+const REACH: i32 = 4;
 
 /// The point `by` from `from` towards `to` (away from it, for a `by` below zero).
 fn towards(from: Point2, to: Point2, by: f64) -> Option<Point2> {
@@ -233,7 +318,7 @@ fn pair(a: &Segment, b: &Segment, most: f64, zone: f64, left: &mut usize) -> Vec
         let own = !matches!(s, Segment::Circle { .. });
         [s.start(), s.end()].into_iter().filter(move |_| own)
     };
-    let on = |s: &Segment, p: Point2| holds(s, p, most, false);
+    let on = |s: &Segment, p: Point2| holds(s, p, most);
     out.extend(ends(a).filter(|&p| on(b, p)).map(|p| [p, p]));
     out.extend(ends(b).filter(|&q| on(a, q)).map(|q| [q, q]));
     out
@@ -277,13 +362,14 @@ fn beside(a: &Segment, b: &Segment, most: f64, zone: f64, left: &mut usize) -> V
         }
         (Some(_), None, ..) => return turned(beside(b, a, most, zone, left)),
         (Some((c, r)), Some((d, q)), Some(m), Some(o)) => {
-            let (gap, outside) = m.to_round(o);
             // inside, the smaller's point is away from the larger's centre
-            let by = |own: f64, other: f64| if outside || own > other { own } else { -own };
-            (gap <= most)
-                .then(|| towards(c, d, by(r, q)).zip(towards(d, c, by(q, r))))
-                .flatten()
-                .map(|(p, q)| [p, q])
+            let on = |outside: bool| {
+                let by = |own: f64, other: f64| if outside || own > other { own } else { -own };
+                Some([towards(c, d, by(r, q))?, towards(d, c, by(q, r))?])
+            };
+            m.to_round(o)
+                .filter(|&(gap, _)| gap <= most)
+                .and_then(|(_, outside)| on(outside))
         }
         _ => None,
     };
@@ -325,7 +411,7 @@ impl Places {
 /// They are gathered by the cells, a resolution wide, that their points lie in: those in one cell
 /// or in two that meet are one place. Two real places are never that near, as the region asks more
 /// than that between two joints, and one gathered from such two is left out.
-fn places(loops: &[Pending], touches: &[Touch], limits: &[f64], zone: f64) -> Vec<Place> {
+fn places(loops: &[Pending], touches: &[Touch], rooms: &[Room], zone: f64) -> Vec<Place> {
     let segment = |(l, i): At| loops.get(l).and_then(|l| l.segments.get(i));
     #[allow(clippy::cast_possible_truncation, reason = "at most 1e9 over 1e-7")]
     let cell = |p: Point2| ((p.x / zone).floor() as i64, (p.y / zone).floor() as i64);
@@ -383,21 +469,19 @@ fn places(loops: &[Pending], touches: &[Touch], limits: &[f64], zone: f64) -> Ve
                     _ => true,
                 })
             };
+            let room = through.iter().filter_map(|&(l, _)| rooms.get(l)).copied();
+            let room = room.reduce(Room::least)?;
+            let sides: Vec<&Segment> = through.iter().filter_map(|&at| segment(at)).collect();
+            // a vertex the drawing has is the point as it is given: its gap has passed as a touch
+            if let Some(at) = least(&vertices) {
+                let one = vertices.iter().all(|&v| v == at)
+                    && sides.iter().all(|s| holds(s, at, room.gap));
+                return one.then_some(Place { at, through });
+            }
             let whole: Vec<Point2> = found.iter().copied().filter(starts).collect();
-            let at = least(&vertices)
-                .or_else(|| least(&whole))
-                .or_else(|| least(&found))?;
-            let most = through.iter().filter_map(|&(l, _)| limits.get(l));
-            let most = most.copied().fold(f64::INFINITY, f64::min);
-            // The touches have passed without it: what a computed point's doubles leave is allowed
-            // here alone, where it is written into every segment.
-            let written = vertices.is_empty();
-            let one = vertices.iter().all(|&v| v == at)
-                && through
-                    .iter()
-                    .filter_map(|&at| segment(at))
-                    .all(|s| holds(s, at, most, written));
-            one.then_some(Place { at, through })
+            let at = least(&whole).or_else(|| least(&found))?;
+            let at = written(at, &sides, room, |p| starts(&p))?;
+            Some(Place { at, through })
         })
         .collect()
 }

@@ -168,26 +168,34 @@ impl Round {
     }
 
     /// The gap to another, side by side or the smaller inside the larger, and which: whether they
-    /// lie outside each other. With `d` the distance of the centres, `x = d^2 - r^2 - q^2` is
-    /// `2 r q` where they touch from outside and `-2 r q` from inside, and
-    /// `d^2 - (r +- q)^2 = (x^2 - 4 r^2 q^2) / (x +- 2 r q)`.
-    pub(crate) fn to_round(self, o: Self) -> (f64, bool) {
+    /// lie outside each other. `None` where an arc's two radii do not agree on that. With `d` the
+    /// distance of the centres, `x = d^2 - r^2 - q^2` is `2 r q` where they touch from outside and
+    /// `-2 r q` from inside, and `d^2 - (r +- q)^2 = (x^2 - 4 r^2 q^2) / (x +- 2 r q)`.
+    pub(crate) fn to_round(self, o: Self) -> Option<(f64, bool)> {
         let v = Twofold2::between(o.c, self.c);
         let d2 = v.dot(v);
         let d = d2.value().sqrt();
-        let mut outside = false;
+        let (mut out, mut inside) = (false, false);
         let gaps = self.squared.map(|r2| {
             worst(o.squared.map(|q2| {
                 let x = d2.minus(r2).minus(q2);
-                outside = x.value() > 0.0;
+                let outside = x.value() > 0.0;
+                out |= outside;
+                inside |= !outside;
                 let (r, q) = (r2.value().sqrt(), q2.value().sqrt());
                 let off = x.times(x).minus(r2.times(q2).scaled(4.0)).value().abs();
                 let sum = if outside { r + q } else { (r - q).abs() };
                 quotient(off, (x.value().abs() + 2.0 * r * q) * (d + sum))
             }))
         });
-        (worst(gaps), outside)
+        (out != inside).then(|| (worst(gaps), out))
     }
+}
+
+/// The area between the side from `s` to `e` and the two sides through `p` in its place.
+pub(crate) fn bend([s, e]: [Point2; 2], p: Point2) -> f64 {
+    let det = Twofold2::between(s, e).cross(Twofold2::between(s, p));
+    0.5 * det.value().abs()
 }
 
 /// The gap of `p` from the line through `s` and `e`.

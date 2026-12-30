@@ -347,6 +347,85 @@ fn splitting_a_side_changes_no_answer() {
     }
 }
 
+/// A curve that touches a slanted side where neither coordinate is a double: over the plate and the
+/// hole of `(h, long)` in the directions `u` and `v`, the curve `t = -1 + 3 r + r^3`,
+/// `b = (3 r - 1)^2` with its chord, which meets the side at `t = 1/27` and bounds 5.1. The sides
+/// are split 32 either way or not, and each loop is drawn one way round or the other.
+fn a_touch_between_doubles(
+    (h, long): (f64, f64),
+    (u, v): ([f64; 2], [f64; 2]),
+    split: bool,
+    [outer_back, hole_back]: [bool; 2],
+) -> Result<Drawn, PlanarError> {
+    let at = |t: f64, b: f64| (h + t * u[0] + b * v[0], h + t * u[1] + b * v[1]);
+    let mut outline = vec![at(-long, 0.0)];
+    if split {
+        outline.extend([at(-32.0, 0.0), at(32.0, 0.0)]);
+    }
+    outline.extend([at(long, 0.0), at(long, 24.0), at(-long, 24.0)]);
+    let mut poles = [(-1.0, 1.0), (0.0, -1.0), (1.0, 0.0), (3.0, 4.0)].map(|(t, b)| at(t, b));
+    if outer_back {
+        outline.reverse();
+    }
+    if hole_back {
+        poles.reverse();
+    }
+    let [a, b, c, d] = poles.map(|(x, y)| p(x, y));
+    let hole = vec![Segment::cubic(a, b, c, d), Segment::line(d, a)];
+    Region::drawn(poly(&outline), vec![hole], Resolution::default())
+}
+
+const BOTH_WAYS: [[bool; 2]; 4] = [[false; 2], [true, false], [false, true], [true; 2]];
+
+/// The point written into a side leaves it straight: far out the doubles beside the touch include
+/// one on the side, and that one is taken, however long the side is and whichever way it runs.
+#[test]
+fn a_side_stays_straight_where_a_touch_is_written() {
+    let up = |k: i32| (0..k).fold(1.0, |x, _| 2.0 * x);
+    let way = ([4.0, 3.0], [-3.0, 4.0]);
+    for (h, long) in [(1e8, up(26)), (up(28), up(25)), (0.0, up(26))] {
+        for split in [false, true] {
+            for back in BOTH_WAYS {
+                let what = format!("at {h}, split {split}, {back:?}");
+                let drawn = a_touch_between_doubles((h, long), way, split, back);
+                let drawn = drawn.unwrap_or_else(|e| panic!("{what}: {e}"));
+                let region = drawn.region();
+                assert_eq!(region.pinches().len(), 1, "{what}");
+                let at = region.pinches()[0];
+                let (x, y) = (at.x - h, at.y - h);
+                assert!((x - 4.0 / 27.0).abs() < 1e-6, "{what}: {x}");
+                // The plate's own polygon: half the determinant of the side and the point on it.
+                // The numbers are exact but at the origin, where the product rounds.
+                let side = 0.5 * (2.0 * long) * (3.0 * x - 4.0 * y).abs();
+                let hole = region.holes()[0].signed_area().abs();
+                assert!(side < 1e-12, "{what}: the side bent by {side}");
+                // the hole's curve is cut in two, its controls written to doubles again
+                let cut = 127.5;
+                let most = 1e-9 + 1e-14 * h;
+                assert!((hole - cut).abs() < most, "{what}: hole {hole}");
+                // what is left is the sum's: within the bound the outer loop gives for it
+                let (plate, bound) = region.outer().signed_area_bounded();
+                let off = (plate - 1200.0 * long).abs();
+                assert!(off <= bound, "{what}: plate off by {off}, bound {bound}");
+            }
+        }
+    }
+}
+
+/// Where no double near the touch lies on the side as nearly as the hole's area is known, there is
+/// no vertex to write: refused, the side split or not.
+#[test]
+fn a_touch_that_cannot_be_written_is_refused() {
+    let way = ([1021.0, 769.0], [-769.0, 1021.0]);
+    for split in [false, true] {
+        for back in BOTH_WAYS {
+            let got = a_touch_between_doubles((1e8, 262_144.0), way, split, back);
+            let refused = matches!(got, Err(PlanarError::Touching { .. }));
+            assert!(refused, "split {split} {back:?}: {got:?}");
+        }
+    }
+}
+
 /// An ellipse, a held conic and a curve of degree 4, each touching a slanted side: found where they
 /// touch, and not where a gap of 1e-9 is left.
 #[test]
