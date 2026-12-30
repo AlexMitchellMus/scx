@@ -123,7 +123,7 @@ fn a_section_that_leaves_the_part_is_refused_by_name() {
     }
 }
 
-/// The second-order sections stay inside at every size, on the wall bent towards the ball and with the
+/// The second-order sections stay inside, on the wall bent towards the ball and with the
 /// flat's edge open or sharp. The areas they take off were worked out apart from this code: the feet's
 /// jets by differences of the ball's place in the plane, the area by summing the curve's points.
 #[test]
@@ -133,7 +133,6 @@ fn second_order_sections_stay_between_the_faces() {
         (true, 1.5, [0.139_432, 0.040_105]),
         (true, 3.0, [0.673_625, 0.249_867]),
         (true, 4.5, [2.018_903, 1.190_420]),
-        (true, 6.0, [5.943_775, 6.135_157]),
         (false, 1.0, [0.874_461, 0.628_021]),
         (false, 1.5, [2.311_572, 1.758_934]),
         (false, 2.0, [5.071_827, 4.150_463]),
@@ -165,7 +164,7 @@ fn a_section_meets_both_faces_with_their_curvature() {
     let chain = Chain::new(&body, &[long_edge(&body)]).unwrap();
     let (tol, stop) = (body.resolution().approx(), Stop::new());
     for fullness in [Fullness::EqualArea, Fullness::Unimodal] {
-        for radius in [1.5, 3.0, 6.0] {
+        for radius in [1.5, 3.0, 4.5] {
             let (on, size) = (smooth(SmoothOrder::G2, fullness), Size::Radius(mm(radius)));
             let mut budget = Budget::unlimited();
             let traced = trace(&body, &chain, &size, on, tol, &mut budget, &stop).unwrap();
@@ -194,4 +193,49 @@ fn a_section_meets_both_faces_with_their_curvature() {
             }
         }
     }
+}
+
+/// A round of equal area more than 5 % off the circle's area is refused by name, where a wall bends
+/// towards the ball: how far off was worked out apart from this code, in the plane. The unimodal round
+/// of the same size promises no area and builds, and so does one beside a wall that bends away, off by
+/// more (10 % at 5 there).
+#[test]
+fn an_area_far_off_the_circles_is_refused_by_name() {
+    let equal_area = smooth(SmoothOrder::G2, Fullness::EqualArea);
+    for (larger, radius, want) in [
+        (true, 5.0, 0.0943),
+        (true, 6.0, 0.2916),
+        (false, 2.4, 0.0776),
+    ] {
+        for got in refusals(&bar(larger), radius, equal_area) {
+            let SizeError::AreaNotEqual { more, .. } = got else {
+                panic!("{got:?}");
+            };
+            assert_eq!(got.name(), "size_area_not_equal");
+            assert!((more - want).abs() < 2e-3, "{radius}: {more} for {want}");
+        }
+    }
+    let unimodal = smooth(SmoothOrder::G2, Fullness::Unimodal);
+    let body = bar(true);
+    let off = volume_of(&body) - volume_of(&round(&body, 6.0, unimodal).unwrap().done.body);
+    let want = TALL * 6.135_157;
+    assert!((off - want).abs() < 1e-4 * want, "{off} for {want}");
+    // the bar standing on a flat wall
+    let doc = Document::default();
+    let whole = made::cylinder(&Frame::WORLD, mm(12.0), mm(TALL), &doc)
+        .unwrap()
+        .body;
+    let corner = Frame::new(Point3::new(6.0, -20.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let wall = made::block(&corner, [10.0, 40.0, TALL].map(mm), &doc)
+        .unwrap()
+        .body;
+    let foot = boolean(
+        &wall,
+        &whole,
+        BooleanOp::Union,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    round(&foot, 5.0, equal_area).unwrap();
 }

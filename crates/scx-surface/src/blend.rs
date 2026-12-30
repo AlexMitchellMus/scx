@@ -633,7 +633,12 @@ impl fmt::Display for SmoothOrder {
 #[non_exhaustive]
 pub enum Fullness {
     /// The area between the section and the corner equals the circular round's (04, 11-27:
-    /// the default).
+    /// the default): exactly between flat faces and along rims, whose sections square to the edge are
+    /// straight. The weight is that of such a wedge, so beside a face that bends across the round the
+    /// area differs. Where one bends towards the ball and none away, by up to 5 %: a blend refuses a
+    /// size that would be further off (issue #3382). Where one bends away the section takes more than
+    /// the circle, the more the larger the ball, with no limit: 7 % at a ball of a quarter of a
+    /// round wall's radius standing at 120 degrees.
     #[default]
     EqualArea,
     /// The unique weight at which the symmetric planar section has zero curvature second
