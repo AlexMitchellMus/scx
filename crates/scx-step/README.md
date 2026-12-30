@@ -161,7 +161,8 @@ and are refused without. A fault in one of the other clouds names it by its inde
 
 `WriteOptions::with_scans` takes the scans and a total limit. Three points with all
 three channels cost twelve entries, even if the part occurs twice. All clouds of a
-scan and all files of a split export share the limit. The reader's separate ceiling on points still applies.
+scan and all files of a split export share the limit. The reader's separate ceiling on
+points still applies.
 AP242 editions 2 to 4 hold any combination of these channels in one dataset. Edition
 1 leaves out the entire scan and reports it, or refuses the write in strict mode or
 if no geometry would remain.
