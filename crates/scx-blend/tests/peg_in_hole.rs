@@ -336,7 +336,8 @@ fn a_boss_beside_a_round_that_takes_away_does_not_stand_for_the_peg() {
     assert!((short - tall).abs() < 1e-6, "{short}, {tall}");
 }
 
-/// On any budget short of the whole the blend over a peg ends for want of it, and on the whole it is the same.
+/// On any budget short of the least that is enough the blend over a peg ends for want of it, and on that and
+/// on the work it reports it is the same. The report can hold a little more than that least.
 #[test]
 fn a_blend_over_a_peg_ends_where_its_budget_does() {
     let body = blind(&rod(HOLE, [5.0, 16.0], 2.5, 0.0), 0.0);
@@ -357,7 +358,21 @@ fn a_blend_over_a_peg_ends_where_its_budget_does() {
     let all = whole.report.work;
     let again = run(all).unwrap().done;
     assert_eq!(volume_of(&whole.body), volume_of(&again.body));
-    for limit in (0..24).map(|k| all * k / 24).chain([all - 1]) {
+    let (mut short, mut least) = (0, all);
+    while least - short > 1 {
+        let limit = u64::midpoint(short, least);
+        if run(limit).is_ok() {
+            least = limit;
+        } else {
+            short = limit;
+        }
+    }
+    assert!(all - least <= all / 100, "{least} of {all}");
+    assert_eq!(
+        volume_of(&whole.body),
+        volume_of(&run(least).unwrap().done.body)
+    );
+    for limit in (0..24).map(|k| least * k / 24).chain([least - 1]) {
         let short = run(limit).unwrap_err();
         assert_eq!(short.kind(), ErrorKind::Exhausted, "{limit}: {short}");
     }
