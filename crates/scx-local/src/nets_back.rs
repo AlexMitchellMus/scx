@@ -18,7 +18,6 @@
 //! continued as far as the face now goes, or is not proved to hold its edges. No body is given then:
 //! the edit is refused by its caller.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -201,35 +200,46 @@ impl NetsRead {
     }
 
     /// The face of `near` in the first place: by the corners of its box, then by the middle of its outline's corners,
-    /// which two halves of a square have unlike. Places closer than the resolution are one, so that no rounding
-    /// chooses. `None` where unlike nets are alike in both: no id tells them apart.
+    /// which two halves of a square have unlike ([`foremost`]). `None` where unlike nets are left: no id tells them
+    /// apart.
     fn first(
         &self,
         near: &[FaceId],
         boxes: &mut Boxes,
         meter: &mut Meter<'_>,
     ) -> Result<Option<FaceId>, LocalError> {
-        let &[mut first, ref rest @ ..] = near else {
-            return Ok(None);
-        };
-        let mut alike = false;
-        for &f in rest {
-            let zone = self.body.resolution().zone().mm();
-            let [a, b] = [f, first].map(|f| boxes.of(&self.body, f, meter));
-            let mut way = by_place(a?, b?, zone);
-            if way.is_eq() {
-                let [a, b] = [f, first].map(|f| middle(&self.body, f, meter));
-                way = by_point(a?, b?, zone);
-            }
-            if way.is_lt() {
-                (first, alike) = (f, false);
-            } else if way.is_eq() {
-                let nets = [f, first].map(|f| self.own.get(&f));
-                meter.spend(nets.into_iter().flatten().map(points).sum())?;
-                alike |= nets[0] != nets[1];
+        if let &[only] = near {
+            return Ok(Some(only));
+        }
+        let zone = self.body.resolution().zone().mm();
+        let mut at = Vec::new();
+        for &f in near {
+            meter.spend(1)?;
+            if let Some(over) = boxes.of(&self.body, f, meter)? {
+                let [[a, b, c], [d, e, g]] = [over.min(), over.max()].map(Point3::to_array);
+                at.push((f, [a, b, c, d, e, g]));
             }
         }
-        Ok((!alike).then_some(first))
+        let mut left = foremost(at, zone);
+        if left.len() > 1 {
+            let mut at = Vec::new();
+            for f in left {
+                at.push((f, middle(&self.body, f, meter)?.to_array()));
+            }
+            left = foremost(at, zone);
+        }
+        let Some((&first, rest)) = left.split_first() else {
+            return Ok(None);
+        };
+        let net = self.own.get(&first);
+        for f in rest {
+            let other = self.own.get(f);
+            meter.spend([net, other].into_iter().flatten().map(points).sum())?;
+            if net != other {
+                return Ok(None);
+            }
+        }
+        Ok(Some(first))
     }
 
     /// The faces nearest the face `now`, whose box is `at`, of those read as the surface it is on.
@@ -305,21 +315,16 @@ fn middle(body: &Brep, f: FaceId, meter: &mut Meter<'_>) -> Result<Point3, Local
     Ok(Point3::ORIGIN + sum / count.max(1.0))
 }
 
-/// The order of two points by the first coordinate in which they are more than `zone` apart.
-fn by_point(a: Point3, b: Point3, zone: f64) -> Ordering {
-    let mut axes = a.to_array().into_iter().zip(b.to_array());
-    let apart = axes.find(|(a, b)| (a - b).abs() > zone);
-    apart.map_or(Ordering::Equal, |(a, b)| a.total_cmp(&b))
-}
-
-/// The order of two faces by the corners of their boxes, as [`by_point`].
-fn by_place(a: Option<Extent3d>, b: Option<Extent3d>, zone: f64) -> Ordering {
-    match (a, b) {
-        (Some(a), Some(b)) => {
-            by_point(a.min(), b.min(), zone).then_with(|| by_point(a.max(), b.max(), zone))
-        }
-        (a, b) => a.is_some().cmp(&b.is_some()),
+/// The faces of `left` in the first place: of those left, each coordinate in turn keeps all within `zone` of the
+/// least. Weighed two at a time, places closer than the zone would be one, and which of three came first would hang
+/// on their order: the first may be one with the second and the second with the third, but not the first with the third.
+fn foremost<const N: usize>(mut left: Vec<(FaceId, [f64; N])>, zone: f64) -> Vec<FaceId> {
+    for i in 0..N {
+        let at = |f: &(FaceId, [f64; N])| f.1.get(i).copied().unwrap_or(0.0);
+        let least = left.iter().map(at).fold(f64::INFINITY, f64::min);
+        left.retain(|f| at(f) - least <= zone);
     }
+    left.into_iter().map(|f| f.0).collect()
 }
 
 /// Whether `a` and `b` are one surface over the box `over`: two copies of it apart by their records' rounding
@@ -373,4 +378,42 @@ fn onto(p: &Plane, q: &Plane, over: &Extent3d) -> Option<Affine> {
     let along = axis.cross(m);
     let line = o + along * ((c - o).dot(n) / along.dot(n));
     Affine::rotation(line, axis, atan2(across.length(), m.dot(n))).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+
+    /// The faces of `at` that [`foremost`] keeps, by their number in `at`, given in each order.
+    fn kept<const N: usize>(at: [[f64; N]; 3]) -> [Vec<u32>; 6] {
+        ORDERS.map(|order| {
+            let given = order.map(|i| (FaceId::from_raw(u32::try_from(i).unwrap()), at[i]));
+            let left = foremost(given.to_vec(), 1.0);
+            let mut left: Vec<u32> = left.into_iter().map(FaceId::raw).collect();
+            left.sort_unstable();
+            left
+        })
+    }
+
+    /// Of three places each closer than the zone to the next, and the outer two not, one set is first in whichever
+    /// order they are weighed: the least coordinate drops the third, the next one chooses.
+    #[test]
+    fn the_first_of_three_places_is_the_same_in_every_order() {
+        let chain = [[0.0, 20.0, 0.0], [0.75, 10.0, 0.0], [1.5, 0.0, 0.0]];
+        assert!(kept(chain).iter().all(|k| k == &[1]));
+        // Nothing else tells them apart: the two that are left are both kept, and exactly the zone is one place.
+        let level = [[0.0, 0.0], [0.75, 0.0], [1.5, 0.0]];
+        assert!(kept(level).iter().all(|k| k == &[0, 1]));
+        let edge = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]];
+        assert!(kept(edge).iter().all(|k| k == &[0, 1]));
+    }
 }

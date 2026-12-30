@@ -153,6 +153,69 @@ fn a_new_face_beside_the_halves_of_a_square_takes_the_same_one_in_either_order()
     assert_eq!(orders.len(), 2, "both orders are read");
 }
 
+/// Three posts in a row along y, each 0.75e-5 further along x than the next, their tops nets of 9, 64 and 225 points,
+/// and a frame of their height round all three: its top is a new face as near one net as the others. The third post is
+/// more than the resolution past the first along x, and of the two left the second lies first along y, in whichever
+/// of the six orders the posts were made.
+#[test]
+fn a_new_face_round_three_nets_goes_on_the_same_one_in_every_order() {
+    let plate = block([-10., -10., 0.], [14., 38., 4.]);
+    let post = |i: usize| {
+        let (x, y) = ([0., 0.75e-5, 1.5e-5][i], [20., 10., 0.][i]);
+        block([x, y, 4.], [x + 4., y + 8., 9.])
+    };
+    let hole = block([-2., -2., 2.], [6., 30., 10.]);
+    let frame = block([-3., -3., 3.], [7., 31., 9.]);
+    let frame = run(|cx| boolean(&frame, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let top_at = |b: &Brep, y: f64| {
+        let on = |f: &scx_brep::Face<'_>| {
+            let over = f.bounding_box().unwrap();
+            (over.min().z - 9.).abs() < 1e-3
+                && (over.min().y - y).abs() < 1e-3
+                && over.max().y < y + 9.
+        };
+        b.faces().find(on).unwrap().id()
+    };
+    let mut orders = BTreeSet::new();
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut b = plate.clone();
+        for i in order {
+            b = united(&b, &post(i));
+        }
+        let tops = [20., 10., 0.].map(|y| top_at(&b, y));
+        let mut by_id = [0, 1, 2];
+        by_id.sort_unstable_by_key(|&i: &usize| tops[i]);
+        orders.insert(by_id);
+        for (f, knots) in tops.into_iter().zip([1, 6, 13]) {
+            b = dense(&b, f, knots);
+        }
+        run(|cx| {
+            let mut budget = cx.budget();
+            let nets = NetsRead::of(&b, &mut budget, cx).unwrap().unwrap();
+            let made = boolean(&nets.body, &frame, BooleanOp::Union, cx).unwrap();
+            let made = nets.back(made, &mut budget, cx).unwrap().unwrap().body;
+            let round = |f: &scx_brep::Face<'_>| {
+                let over = f.bounding_box().unwrap();
+                (over.min().z - 9.).abs() < 1e-3 && over.max().y - over.min().y > 30.
+            };
+            let round = made.faces().find(round).unwrap().id();
+            // The net of 64 points, and up to a row more at each side.
+            let of = points(&made, round);
+            assert!((64..=100).contains(&of), "{order:?}: {of}");
+        });
+    }
+    assert_eq!(orders.len(), 6, "every order is read");
+}
+
 /// The way back reads the box of each face it weighs once, and pays for it before: `n` new tops beside a post
 /// come to one box each, not to one for each pair, and an outline of many points costs them.
 #[test]
