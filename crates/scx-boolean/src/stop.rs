@@ -699,6 +699,7 @@ pub fn stop_extension(
             if lines == Lines::Sections || before.is_some() {
                 cx.trace.event(Event::Phase("stop.again"));
             }
+            cx.stop.check().map_err(halted(Phase::Params))?;
             let Some(c) = before else {
                 return stop_extension_on(of, original, seeds, far, along, body, lines, budget, cx);
             };
