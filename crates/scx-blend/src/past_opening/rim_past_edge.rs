@@ -34,8 +34,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind, marked, settle};
-use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, FaceSide, Operand, Origin, VertexId};
+use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind};
+use scx_brep::{
+    Brep, Changes, EdgeId, Entity, FaceId, FaceSide, Operand, Origin, Origins, VertexId,
+};
 use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -46,7 +48,7 @@ use scx_planar::Segment;
 use scx_surface::{Cylinder, Surface};
 
 use super::{Meter, Step};
-use crate::carry_on::{own, stops};
+use crate::carry_on::stops;
 use crate::fill_past_rim::frame_square_to;
 use crate::insert::{Blended, InsertError, MadeFace, OverOpeningWhy};
 use crate::plan::{Character, Earlier, character};
@@ -137,47 +139,69 @@ pub(crate) fn blend_past_edge(
     };
     let mark = cx.scratch.owed_mark();
     let done = cut(body, ask, &rim, opts, &mut m, cx);
-    let Some((done, made)) = done? else {
+    let Some((mut done, made)) = done? else {
         drop(cx.scratch.take_owed(mark));
         return Ok(None);
     };
-    let mut out = done.body;
     let edge = made.first().map(|f| f.edge);
     let mut walk = Walk::default();
     let mut said = Vec::new();
-    for w in done.report.warnings {
+    for w in core::mem::take(&mut done.report.warnings) {
         walk.step(&mut m, cx)?;
-        said.extend(edge.and_then(|edge| told(w, body, &out, edge)));
+        said.extend(edge.and_then(|edge| told(w, body, &done.body, edge)));
     }
     let mut raised: Vec<Raise> = Vec::new();
-    for r in done.report.raised {
+    for r in core::mem::take(&mut done.report.raised) {
         walk.step(&mut m, cx)?;
-        if !gone(&out, r.entity) {
+        if !gone(&done.body, r.entity) {
             raised.push(r);
         }
     }
-    // a second route after the refusal, not one chosen before it: said on each face it makes
+    let changes = core::mem::take(&mut done.changes);
+    done.changes = own(changes, &made, &mut walk, &mut m, cx)?;
+    done.report = Report::new(said, Vec::new(), raised, m.used());
+    // a second route after the refusal, not one chosen before it: said on each face it makes, and settled
+    // with what the Boolean said, in the one walk of the body's records there is here
     for f in &made {
         cx.scratch.owe(Owed::ScxRetry, Some(Entity::Face(f.face)));
     }
-    said.extend(settle(&mut out, cx.scratch, mark));
-    let mut warnings = marked(said, &out);
-    warnings.dedup();
-    // `own` looks each new face up among those made
-    m.pay((done.changes.faces.created.len() * made.len()) as u64, cx)?;
-    let changes = own(done.changes, &made);
-    let report = Report::new(warnings, Vec::new(), raised, m.used());
-    Ok(Some(Blended::new(
-        Done::new(out, changes, report),
-        made,
-        Vec::new(),
-    )))
+    done.settle(cx.scratch, mark);
+    Ok(Some(Blended::new(done.kind(), made, Vec::new())))
+}
+
+/// The last Boolean's changes as the blend's own, as [`crate::carry_on::own`] gives them: each made face is
+/// made from its edge, and what else came of the ring is new. Every entry of the three tables is paid for
+/// before it is read.
+fn own(
+    changes: Changes,
+    made: &[MadeFace],
+    walk: &mut Walk,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Changes, InsertError> {
+    let mut edges: BTreeMap<FaceId, EdgeId> = BTreeMap::new();
+    for f in made {
+        walk.step(m, cx)?;
+        edges.entry(f.face).or_insert(f.edge);
+    }
+    let mut c = changes.map_operand_origins_by(
+        |_, _, _| Ok(Vec::new()),
+        |n| (0..n).try_for_each(|_| walk.step(m, cx)),
+    )?;
+    for (f, origins) in &mut c.faces.created {
+        walk.step(m, cx)?;
+        if let Some(&edge) = edges.get(f) {
+            *origins = Origins::new(vec![Origin::Edge(edge)]);
+        }
+    }
+    Ok(c)
 }
 
 /// `w` of the last Boolean, on `out`, as the blend's own: a feature thinner than the resolution that it left
 /// out is said of the picked edge, as the crease trim says it (row PF10170), for the face named is the
-/// Boolean's own; the removal itself is on the body's record. So is anything else said of an entity that
-/// neither body has, but a raised accuracy: nothing is left that has it.
+/// Boolean's own; the removal itself is on the body's record. So is anything else said of a face,
+/// an edge or a vertex that neither body has, but a raised accuracy: nothing is left that has it. One said of
+/// a region or a shell is as the Boolean said it.
 fn told(w: Warning, body: &Brep, out: &Brep, edge: EdgeId) -> Option<Warning> {
     let nowhere = gone(out, w.entity) && gone(body, w.entity);
     if nowhere && w.kind == WarningKind::AccuracyRaised {
@@ -826,6 +850,49 @@ mod tests {
                 assert!(!step.waits());
                 assert!(made.is_err_and(|e| stops(e.kind())), "{builds} {k} of {n}");
             }
+        }
+    }
+
+    /// The changes of a cut whose one face has thousands of new edges and vertices about it: as the unpaid
+    /// mapping gives them, every entry paid for, and stopped at every payment.
+    #[test]
+    fn the_changes_are_paid_for_and_stop_on_all_three_tables() {
+        const N: u32 = 3000;
+        let ring = |e: Entity| Origin::Operand(Operand::from_raw(1), e);
+        let mut given = Changes::default();
+        let new = FaceId::from_raw(7);
+        given.faces.created.push((
+            new,
+            Origins::new(vec![ring(Entity::Face(FaceId::from_raw(1)))]),
+        ));
+        for i in 0..N {
+            let (e, v) = (EdgeId::from_raw(i), VertexId::from_raw(i));
+            let from = vec![Origin::Edge(EdgeId::from_raw(N + i)), ring(e.into())];
+            given.edges.created.push((e, Origins::new(from)));
+            let from = vec![ring(v.into())];
+            given.vertices.created.push((v, Origins::new(from)));
+        }
+        let mut want = given.clone();
+        want.map_operand_origins(|_, _| Vec::new());
+        let paid = |stop: &Stop| {
+            call(stop, |cx| {
+                let mut m = Meter::new(cx, 0, false, None).unwrap();
+                own(given.clone(), &[], &mut Walk::default(), &mut m, cx)
+            })
+        };
+        let stop = Stop::new();
+        let n = steps(&stop, "pay", || {
+            let (got, charged) = paid(&stop);
+            assert_eq!(got.unwrap(), want);
+            // each entry and each of its origins
+            assert!(charged >= u64::from(5 * N), "{charged}");
+        });
+        for k in 0..n {
+            let stop = Stop::new();
+            let step = fail_after(&stop, ("pay", k));
+            let (got, _) = paid(&stop);
+            assert!(!step.waits());
+            assert!(matches!(got, Err(InsertError::Stopped)), "{k} of {n}");
         }
     }
 
