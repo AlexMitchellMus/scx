@@ -617,3 +617,125 @@ fn arc_certified(
     let lo = angles.iter().copied().fold(f64::INFINITY, f64::min);
     hi - lo <= PI / 6.0 + angular
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STRAIGHT: f64 = 1e-6;
+
+    fn p(x: f64, y: f64) -> Point2 {
+        Point2::new(x, y)
+    }
+
+    fn ring(points: &[(f64, f64)]) -> Vec<Segment> {
+        (points.iter().zip(points.iter().cycle().skip(1)))
+            .map(|(a, b)| Segment::line(p(a.0, a.1), p(b.0, b.1)))
+            .collect()
+    }
+
+    /// The outline taken the other way round.
+    fn back(outline: &[Segment]) -> Vec<Segment> {
+        let turned = |s: Sense| match s {
+            Sense::Forward => Sense::Reversed,
+            Sense::Reversed => Sense::Forward,
+        };
+        (outline.iter().rev())
+            .map(|seg| match *seg {
+                Segment::Line { start, end } => Segment::line(end, start),
+                Segment::Arc {
+                    centre,
+                    start,
+                    end,
+                    sense,
+                } => Segment::arc(centre, end, start, turned(sense)),
+                Segment::Circle {
+                    centre,
+                    radius,
+                    sense,
+                    ..
+                } => Segment::circle(centre, radius, turned(sense)),
+                _ => *seg,
+            })
+            .collect()
+    }
+
+    /// The square of side 10 with its last corner cut by an arc of radius 3, bulging out or in.
+    fn cut_corner(out: bool) -> Vec<Segment> {
+        let mut segments = ring(&[
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (3.0, 10.0),
+            (0.0, 7.0),
+        ]);
+        segments[3] = if out {
+            Segment::arc(p(3.0, 7.0), p(3.0, 10.0), p(0.0, 7.0), Sense::Forward)
+        } else {
+            Segment::arc(p(0.0, 10.0), p(3.0, 10.0), p(0.0, 7.0), Sense::Reversed)
+        };
+        segments
+    }
+
+    /// Outlines that turn one way only, once round, taken either way round.
+    #[test]
+    fn an_outline_that_turns_one_way_once_round_is_convex() {
+        let half = [
+            Segment::line(p(-5.0, 0.0), p(5.0, 0.0)),
+            Segment::arc(p(0.0, 0.0), p(5.0, 0.0), p(-5.0, 0.0), Sense::Forward),
+        ];
+        let slot = [
+            Segment::line(p(0.0, -5.0), p(10.0, -5.0)),
+            Segment::arc(p(10.0, 0.0), p(10.0, -5.0), p(10.0, 5.0), Sense::Forward),
+            Segment::line(p(10.0, 5.0), p(0.0, 5.0)),
+            Segment::arc(p(0.0, 0.0), p(0.0, 5.0), p(0.0, -5.0), Sense::Forward),
+        ];
+        for outline in [
+            ring(&[(0.0, 0.0), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)]),
+            // a side in two pieces, and one bent in by less than counts
+            ring(&[(0.0, 0.0), (3.0, 0.0), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)]),
+            ring(&[(0.0, 0.0), (3.0, 1e-7), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)]),
+            // thin, but with an inside
+            ring(&[(0.0, 0.0), (6.0, 0.0), (3.0, 1e-4)]),
+            cut_corner(true),
+            half.to_vec(),
+            // a slot, one of whose ends goes through half a turn from x
+            slot.to_vec(),
+            vec![Segment::circle(p(1.0, 2.0), 3.0, Sense::Forward)],
+        ] {
+            assert!(convex(&outline, STRAIGHT), "{outline:?}");
+            assert!(convex(&back(&outline), STRAIGHT), "back: {outline:?}");
+        }
+    }
+
+    /// One that turns in somewhere, goes round twice or turns back on itself is not.
+    #[test]
+    fn an_outline_that_turns_in_or_round_again_is_not_convex() {
+        let square = [(0.0, 0.0), (6.0, 0.0), (6.0, 6.0), (0.0, 6.0)];
+        let twice: Vec<_> = square.iter().chain(&square).copied().collect();
+        let circle = Segment::circle(p(1.0, 2.0), 3.0, Sense::Forward);
+        for outline in [
+            ring(&[
+                (0.0, 0.0),
+                (6.0, 0.0),
+                (6.0, 3.0),
+                (3.0, 3.0),
+                (3.0, 6.0),
+                (0.0, 6.0),
+            ]),
+            // bent in by more than counts
+            ring(&[(0.0, 0.0), (3.0, 1e-4), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)]),
+            cut_corner(false),
+            ring(&twice),
+            vec![circle, circle],
+            // out along a line and back
+            ring(&[(0.0, 0.0), (6.0, 0.0), (6.0, 4.0), (6.0, 0.0)]),
+            ring(&[(0.0, 0.0), (6.0, 0.0)]),
+            // and a sliver
+            ring(&[(0.0, 0.0), (6.0, 0.0), (3.0, 1e-6)]),
+        ] {
+            assert!(!convex(&outline, STRAIGHT), "{outline:?}");
+            assert!(!convex(&back(&outline), STRAIGHT), "back: {outline:?}");
+        }
+    }
+}
