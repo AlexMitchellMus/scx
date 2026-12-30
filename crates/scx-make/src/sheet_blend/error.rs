@@ -47,6 +47,16 @@ pub enum SheetBlendRefusal {
         /// How many.
         count: usize,
     },
+    /// Two closed edges whose blend can as well run either way round the second: along it the two
+    /// ways agree with the first as well, and they are as near, to within the resolution.
+    BothWays,
+    /// Closed edge `section` with two faces beside it that the blend can as well leave by: they lead
+    /// as far towards the other edge and stand as square to the edge's plane, to within the
+    /// resolution.
+    BothFaces {
+        /// The operand, 0 or 1.
+        section: usize,
+    },
     /// A point or direction that is not finite, or a polyline of no length.
     NotFinite,
     /// A body with a solid region: the operation takes sheets.
@@ -207,6 +217,8 @@ impl SheetBlendError {
                 SheetBlendRefusal::NoWay => "sheet_blend_no_way",
                 SheetBlendRefusal::Stations { .. } => "sheet_blend_stations",
                 SheetBlendRefusal::RingStations { .. } => "sheet_blend_ring_stations",
+                SheetBlendRefusal::BothWays => "sheet_blend_both_ways",
+                SheetBlendRefusal::BothFaces { .. } => "sheet_blend_both_faces",
                 SheetBlendRefusal::NotFinite => "sheet_blend_not_finite",
                 SheetBlendRefusal::NotSheet { .. } => "sheet_blend_not_sheet",
                 SheetBlendRefusal::OtherDocument { .. } => "sheet_blend_other_document",
@@ -260,6 +272,13 @@ impl fmt::Display for SheetBlendRefusal {
             Self::RingStations { count } => write!(
                 f,
                 "{count} stations round a closed edge; at least 4, the last the first again"
+            ),
+            Self::BothWays => f.write_str(
+                "the closed edges say nothing about which way round the second goes with the first",
+            ),
+            Self::BothFaces { section } => write!(
+                f,
+                "two faces beside closed edge {section} lead as well to the other edge"
             ),
             Self::NotFinite => f.write_str("a point or direction is not finite, or has no length"),
             Self::NotSheet { operand } => write!(f, "operand {operand} is not a sheet"),
@@ -413,6 +432,8 @@ impl scx_brep::Located for SheetBlendRefusal {
             | Self::NoWay
             | Self::Stations { .. }
             | Self::RingStations { .. }
+            | Self::BothWays
+            | Self::BothFaces { .. }
             | Self::NotFinite
             | Self::NotSheet { .. }
             | Self::OtherDocument { .. }

@@ -12,12 +12,16 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use super::chain::{ChainLine, ChainPoint};
 use super::error::SheetBlendError;
+use super::uses::{READ, Work, unpaid};
 
 /// The most steps a ring's start is moved in between its stations.
 const START_STEPS: usize = 40;
 /// How closely that start is found, as a share of the stations' spacing: where a cost smooth
 /// near its least stops telling nearby starts apart (the pin's `f64::EPSILON.sqrt()`).
 const START_SHARE: f64 = 1.5e-8;
+
+/// The distances compared for one unit of work, and between two polls of the stop.
+const COMPARED: usize = 64;
 
 /// Where a blend starts on a chain and which way it runs along it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,9 +77,20 @@ impl ChainLine<'_> {
         way: ChainWay,
         count: usize,
     ) -> Result<Vec<(Point3, Vec3)>, SheetBlendError> {
+        unpaid(|work| self.even_paid(way, count, work))
+    }
+
+    /// [`ChainLine::even`], each point paid for before it is read.
+    pub(super) fn even_paid(
+        &self,
+        way: ChainWay,
+        count: usize,
+        work: &mut Work<'_>,
+    ) -> Result<Vec<(Point3, Vec3)>, SheetBlendError> {
         let sign = if way.backwards { -1.0 } else { 1.0 };
         (0..count)
             .map(|i| {
+                work.charge(READ)?;
                 #[allow(clippy::cast_precision_loss)] // a count of stations
                 let f = if self.closed() && i + 1 == count {
                     0.0
@@ -101,15 +116,33 @@ impl ChainLine<'_> {
         a: &[(Point3, Vec3)],
         ways: &[bool],
     ) -> Result<ChainWay, SheetBlendError> {
+        unpaid(|work| self.nearest_start_paid(a, ways, work))
+    }
+
+    /// [`ChainLine::nearest_start`], paid for as it goes: each point of the ring before it is read,
+    /// while the starts at its stations are tried and while the best is moved between them, and a
+    /// unit for every [`COMPARED`] distances.
+    pub(super) fn nearest_start_paid(
+        &self,
+        a: &[(Point3, Vec3)],
+        ways: &[bool],
+        work: &mut Work<'_>,
+    ) -> Result<ChainWay, SheetBlendError> {
         let from = self.start()?;
         let n = a.len().saturating_sub(1);
         let mut best = (f64::INFINITY, 0usize, false);
         for &backwards in ways {
-            let ring = self.even(ChainWay { from, backwards }, a.len())?;
+            let ring = self.even_paid(ChainWay { from, backwards }, a.len(), work)?;
             for s in 0..n {
-                let c: f64 = (0..n)
-                    .filter_map(|k| Some(a.get(k)?.0.distance(ring.get((s + k) % n)?.0)))
-                    .sum();
+                let mut c = 0.0;
+                for k in 0..n {
+                    if k % COMPARED == 0 {
+                        work.charge(1)?;
+                    }
+                    if let (Some(p), Some(q)) = (a.get(k), ring.get((s + k) % n)) {
+                        c += p.0.distance(q.0);
+                    }
+                }
                 if c < best.0 {
                     best = (c, s, backwards);
                 }
@@ -124,11 +157,12 @@ impl ChainLine<'_> {
             from.along() + if backwards { -d } else { d }
         };
         // the summed distance's derivative with the start moved `d` the way the ring runs
-        let slope = |d: f64| -> Result<f64, SheetBlendError> {
+        let mut slope = |d: f64| -> Result<f64, SheetBlendError> {
             let from = at + if backwards { -d } else { d };
             let sign = if backwards { -1.0 } else { 1.0 };
             let mut sum = 0.0;
             for (k, (p, _)) in a.iter().take(n).enumerate() {
+                work.charge(READ)?;
                 #[allow(clippy::cast_precision_loss)]
                 let (q, t) = self.moving(from + sign * step * k as f64)?;
                 sum += (q - *p).normalized().map_or(0.0, |u| u.dot(t)) * sign;

@@ -30,7 +30,7 @@ use scx_surface::{KeptSide, Surface};
 
 use super::error::{SheetBlendError, SheetBlendRefusal, refused};
 use super::frames::{Leave, Station, Walk, across, frame_and_sides, frame_at};
-use super::uses::Uses;
+use super::uses::{READ, Uses, Work, unpaid};
 use crate::blend::{EndOrder, MIN_STATIONS, SectionFrame};
 
 /// A point of a chain: where it lies along it and the point there.
@@ -231,13 +231,15 @@ impl<'b> ChainLine<'b> {
 
     /// The closed edge `edge` of `body`, left out of its face across it ([`ChainLine::left_by`]
     /// says which face; the first of those beside it until then), for a blend that holds `order`.
+    /// The edge is paid for as [`Walk::paid`] does.
     pub(super) fn ring(
         body: &'b Brep,
         edge: EdgeId,
         order: EndOrder,
         res: Resolution,
+        work: &mut Work<'_>,
     ) -> Result<Self, SheetBlendError> {
-        let walk = Walk::new(body, &[edge])?.holding(order);
+        let walk = Walk::paid(body, &[edge], work)?.holding(order);
         let total = walk.length();
         if !(total.is_finite() && total > 0.0) {
             return Err(refused(SheetBlendRefusal::NotFinite));
@@ -746,6 +748,18 @@ impl<'b> ChainLine<'b> {
         count: usize,
         corners: [Option<&CornerLeave>; 2],
     ) -> Result<Vec<SectionFrame>, SheetBlendError> {
+        unpaid(|work| self.frames_paid([from, to], backwards, count, corners, work))
+    }
+
+    /// [`ChainLine::frames`], each station paid for before it is read.
+    pub(super) fn frames_paid(
+        &self,
+        [from, to]: [&ChainPoint; 2],
+        backwards: bool,
+        count: usize,
+        corners: [Option<&CornerLeave>; 2],
+        work: &mut Work<'_>,
+    ) -> Result<Vec<SectionFrame>, SheetBlendError> {
         if count < MIN_STATIONS {
             return Err(refused(SheetBlendRefusal::Stations { count }));
         }
@@ -761,6 +775,7 @@ impl<'b> ChainLine<'b> {
         let share = |i: usize| i as f64 / (count - 1) as f64;
         (0..count)
             .map(|i| {
+                work.charge(READ)?;
                 let (end, at) = if i == 0 {
                     (corners[0], from)
                 } else if i + 1 == count {

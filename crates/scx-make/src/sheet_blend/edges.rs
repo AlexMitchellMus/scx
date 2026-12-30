@@ -87,10 +87,12 @@ pub struct EdgeBlend {
 /// **Closed edges.** Between two edges that each close on themselves the blend is one band all
 /// the way round, without a crease at its seam. The second runs the way round that the band
 /// carries over from the first, also round a bend back beside it, and from the point nearest the
-/// first's start by all the stations together, so neither where an edge starts nor which way it
-/// runs changes the band. Of several faces beside a closed edge the blend leaves the one that
-/// leads furthest towards the other edge all round; where two lead as far, the one most square to
-/// the edge's own plane.
+/// first's start by all the stations together. Which way the second edge was drawn does not decide
+/// between the two ways round, nor where it starts, unless several starts on it are equally near:
+/// then one of them is taken, and which can depend on where the edge starts. Of several faces beside
+/// a closed edge the blend leaves the one that leads furthest towards the other edge all round;
+/// where two lead as far, the one most square to the edge's own plane. A way round or a face that
+/// this leaves open, to within the resolution, is refused.
 ///
 /// # Errors
 ///
@@ -98,6 +100,8 @@ pub struct EdgeBlend {
 /// refusals; [`SheetBlendError::Blend`] for the blend's;
 /// [`SheetBlendUnsupported::ClosedSection`] for a closed edge with an open one, and
 /// [`SheetBlendUnsupported::ClosedCorner`] for a closed one with a corner at its vertex;
+/// [`SheetBlendRefusal::BothWays`] and [`SheetBlendRefusal::BothFaces`] for closed edges that leave
+/// the way round, or the face, open;
 /// [`SheetBlendError::Make`] when the sheet does not finish; [`SheetBlendError::Surface`] for the
 /// certificate's exhaustion or stop.
 pub fn blend_edges(

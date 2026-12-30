@@ -24,7 +24,8 @@ use scx_curve::Curve;
 use scx_make::loft::{Leave, loft_sheet};
 use scx_make::{
     BlendSide, Bound, EdgeBlend, EndOrder, PatchSide, SeamGap, SectionBlendDefinition,
-    SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, blend_edges, cylinder, face,
+    SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, Turn, blend_edges, cylinder, face,
+    revolve,
 };
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
@@ -908,5 +909,201 @@ fn a_rim_with_itself_or_with_no_edge_is_refused() {
             blended(bodies, rims, EndOrder::G1).unwrap_err(),
             SheetBlendError::Refused(SheetBlendRefusal::NotEdge(none))
         );
+    }
+}
+
+/// Two tubes side by side, their rims in one plane and all but touching at one point, joined by a
+/// band that turns back: the far side of one goes to the far side of the other and the near side to
+/// the near side, whichever way the second was drawn and wherever it starts. The one station where
+/// the rims are closer than, or nearly as close as, the resolution does not decide it.
+#[test]
+fn rims_that_all_but_touch_go_outside_to_outside_however_drawn() {
+    let low = tube(UPRIGHT, 5.0, [-10.0, 0.0], 180.0, false);
+    let from = rim(&low, Point3::ORIGIN, Vec3::Z);
+    let down = |x: f64| Stand {
+        at: p(x, 0.0, 0.0),
+        axis: -Vec3::Z,
+        zero: Vec3::X,
+    };
+    for (r, gap, stations) in [
+        (4.5, 1.01e-5, 33),
+        (4.9, 1.01e-5, 33),
+        (5.0, 9e-6, 65),
+        (5.0, 1.1e-5, 65),
+        (5.0, 1e-9, 65),
+        (4.5, 0.3, 33),
+    ] {
+        let x = 5.0 + r + gap;
+        for back in [false, true] {
+            for turn in TURNS {
+                let what = format!("radius {r}, gap {gap}, back {back}, turned {turn}");
+                let high = tube(down(x), r, [0.0, 10.0], turn, back);
+                let to = rim(&high, p(x, 0.0, 0.0), Vec3::Z);
+                let doc = Document::default();
+                let side = |body, edge| BlendSide {
+                    body,
+                    edge,
+                    order: EndOrder::G1,
+                };
+                let e = blend_edges(
+                    side(&low, from),
+                    side(&high, to),
+                    stations,
+                    [0.0; 2],
+                    &mut PlainCx::new().cx(&doc),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+                for k in 0..97 {
+                    let v = f64::from(k) / 97.0;
+                    let [a, b] = [0.0, 1.0].map(|u| jet(&e, u, v, Approach::Above)[0]);
+                    // the second rim is the first turned over in the plane midway between them
+                    let across = Vec3::new(x - a.x * r / 5.0, a.y * r / 5.0, 0.0);
+                    assert!(
+                        (b - across).length() < 1e-3,
+                        "{what}: {a:?} to {b:?}, not {across:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The flat ring between the circles of radii `r0` and `r1` about `at` in the plane square to
+/// `axis`.
+fn ring_about(at: Point3, axis: Vec3, zero: Vec3, [r0, r1]: [f64; 2]) -> Brep {
+    let doc = Document::default();
+    let round = |r| vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)];
+    let region = Region::new(round(r1), vec![round(r0)], doc.resolution()).unwrap();
+    let plane = Surface::Plane(Plane::new(Frame::new(at, axis, zero).unwrap()));
+    face(&plane, &Bound::Region(region), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// The edge of `b` on the circle of radius `r` about `at`.
+fn circle_about(b: &Brep, at: Point3, r: f64) -> EdgeId {
+    let on = |e: &scx_brep::Edge<'_>| {
+        let [s, t] = e.ends();
+        s == t && (e.start().point().distance(at) - r).abs() < 1e-9
+    };
+    let found: Vec<EdgeId> = b.edges().filter(on).map(scx_brep::Edge::id).collect();
+    assert_eq!(found.len(), 1, "one circle there");
+    found[0]
+}
+
+/// A hole in an upright plate over the middle of a tube: turned over in the plate's own plane the
+/// two are as they were, but for the tube's rim that then runs the other way round. Neither way is
+/// the right one, so neither is taken, wherever the rims start and however they are drawn.
+#[test]
+fn rims_that_go_together_either_way_round_are_refused_by_name() {
+    let at = p(0.0, 0.0, 20.0);
+    let (sin, cos) = fmath::sin_cos(37.0_f64.to_radians());
+    for zero in [Vec3::X, Vec3::new(cos, 0.0, sin)] {
+        for axis in [Vec3::Y, -Vec3::Y] {
+            let plate = ring_about(at, axis, zero, [5.0, 12.0]);
+            let hole = circle_about(&plate, at, 5.0);
+            for (turn, back) in [(0.0, false), (1.3, true), (90.0, false), (263.5, true)] {
+                let low = tube(UPRIGHT, 5.0, [-10.0, 0.0], turn, back);
+                let from = rim(&low, Point3::ORIGIN, Vec3::Z);
+                for order in [EndOrder::G0, EndOrder::G1, EndOrder::G2] {
+                    for (bodies, rims) in [
+                        ([&low, &plate], [from, hole]),
+                        ([&plate, &low], [hole, from]),
+                    ] {
+                        let e = blended(bodies, rims, order).unwrap_err();
+                        assert_eq!(e, SheetBlendError::Refused(SheetBlendRefusal::BothWays));
+                        assert_eq!(e.name(), "sheet_blend_both_ways");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A ring whose inner edge is a ridge, alike above and below, about a flat disc's rim at the same
+/// height: the band could as well leave by the ridge's upper face as by its lower. Refused by name,
+/// the side that is open told, but for a band held in position alone, which is the flat ring
+/// between by either.
+#[test]
+fn a_ridge_whose_two_faces_lead_as_far_is_refused_by_name() {
+    let doc = Document::default();
+    let (o, on) = (Point2::new(10.0, 0.0), Point2::new);
+    let ridge = Region::new(
+        vec![
+            Segment::line(o, on(15.0, -5.0)),
+            Segment::line(on(15.0, -5.0), on(20.0, 0.0)),
+            Segment::line(on(20.0, 0.0), on(15.0, 5.0)),
+            Segment::line(on(15.0, 5.0), o),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    // turned about the frame's y axis, here z
+    let frame = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let ridge = revolve(&ridge, &frame, Turn::Full, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let disc = flat_ring(1.0, 4.0);
+    let (inner, outer) = (
+        circle_about(&disc, Point3::ORIGIN, 4.0),
+        circle_about(&ridge, Point3::ORIGIN, 10.0),
+    );
+    for (bodies, rims, section) in [
+        ([&ridge, &disc], [outer, inner], 0),
+        ([&disc, &ridge], [inner, outer], 1),
+    ] {
+        let e = blended(bodies, rims, EndOrder::G1).unwrap_err();
+        assert_eq!(
+            e,
+            SheetBlendError::Refused(SheetBlendRefusal::BothFaces { section })
+        );
+        assert_eq!(e.name(), "sheet_blend_both_faces");
+        let flat = blended(bodies, rims, EndOrder::G0).unwrap();
+        let got = area_of(&flat.made.body);
+        assert!((got - PI * 84.0).abs() < 1e-3, "{got}");
+    }
+}
+
+/// One grant pays for the whole band: what it charged is enough to make it again and a unit less is
+/// not, at few stations and at many, and any smaller grant ends it soon after it is used up.
+#[test]
+fn one_grant_pays_for_the_whole_band() {
+    let low = tube(UPRIGHT, 5.0, [-10.0, 0.0], 0.0, false);
+    let high = tube(UPRIGHT, 5.0, [5.0, 15.0], 37.0, false);
+    let rims = [
+        rim(&low, Point3::ORIGIN, Vec3::Z),
+        rim(&high, p(0.0, 0.0, 5.0), Vec3::Z),
+    ];
+    let doc = Document::default();
+    let side = |body, edge| BlendSide {
+        body,
+        edge,
+        order: EndOrder::G1,
+    };
+    for stations in [33, 401] {
+        let within = |grant: u64| {
+            let mut plain = PlainCx::with_budget(grant);
+            let (a, b) = (side(&low, rims[0]), side(&high, rims[1]));
+            let made = blend_edges(a, b, stations, [0.0; 2], &mut plain.cx(&doc));
+            (made, plain.charged())
+        };
+        let (made, all) = within(1 << 40);
+        made.unwrap();
+        // both ways round, each start against each station, 64 distances a unit
+        let n = (stations - 1) as u64;
+        assert!(all > 2 * n * n.div_ceil(64), "{stations}: {all}");
+        assert!(within(all).0.is_ok(), "{stations}: {all}");
+        for share in 0..=40 {
+            let grant = (all - 1) * share / 40;
+            let (made, used) = within(grant);
+            let e = made.unwrap_err();
+            assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e}");
+            // the largest charge is the making of the surface, a unit a station of both rims
+            assert!(
+                used > grant && used <= grant + 2 * stations as u64,
+                "{stations}: {used} of {grant}"
+            );
+        }
     }
 }
