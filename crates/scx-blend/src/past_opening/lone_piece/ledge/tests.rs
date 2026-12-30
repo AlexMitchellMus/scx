@@ -37,7 +37,7 @@ fn joined(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
 const DEEP: [f64; 2] = [0.0, 20.0];
 
 /// An upper block 40 by 20 from height 6 to 15 over one that starts at `x`.
-fn stepped(x: f64) -> Brep {
+pub(super) fn stepped(x: f64) -> Brep {
     let under = block([[x, 40.0], DEEP, [0.0, 6.0]]);
     joined(
         &under,
@@ -46,7 +46,7 @@ fn stepped(x: f64) -> Brep {
     )
 }
 
-fn edge_near(body: &Brep, p: [f64; 3]) -> EdgeId {
+pub(super) fn edge_near(body: &Brep, p: [f64; 3]) -> EdgeId {
     let p = Point3::new(p[0], p[1], p[2]);
     let near = |e: &EdgeId| edge_middle(body, *e).is_some_and(|m| m.distance(p) < 1e-9);
     body.edges().map(scx_brep::Edge::id).find(near).unwrap()
@@ -79,7 +79,7 @@ fn overlong() -> (Blended, EdgeId) {
 }
 
 /// The end of the corner of `body`'s upper block at height 6, for a blend made for `edge`.
-fn end_of(body: &Brep, edge: EdgeId) -> Open {
+pub(super) fn end_of(body: &Brep, edge: EdgeId) -> Open {
     let faces = [[20.0, 0.0, 10.0], [0.0, 10.0, 10.0]].map(|p| face_with(body, p));
     let at = Point3::new(0.0, 0.0, 6.0);
     let corner = body.vertices().find(|v| v.point().distance(at) < 1e-9);

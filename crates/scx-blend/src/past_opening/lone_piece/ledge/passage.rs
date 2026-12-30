@@ -6,12 +6,14 @@
 //! piece at a time. A piece is settled where all of it is proved to be
 //! - less than the body's resolution past the plane;
 //! - off the side ([`Side::clear`]);
-//! - or less than the resolution from the side's boundary ([`Side::near_rim`], [`Side::along`]).
+//! - or, each point of it, less than the resolution from some point of the side's boundary
+//!   ([`Side::near_rim`], [`Side::along`]).
 //!
 //! A piece whose middle stands inside the side past the plane is a passage; any other is halved, and one
-//! not settled in [`PIECES`] pieces counts as a passage. So where none is told, no point of those edges is
-//! inside a side by the resolution or more, both past the plane and from the boundary. What is that deep
-//! exactly is told: only what is thinner may be left.
+//! not settled in [`PIECES`] pieces counts as a passage. So where none is told, no point of those edges
+//! that stands on a side is the resolution or more both past the plane and from every point of the side's
+//! boundary; exactly the resolution is told. These are distances straight through space, not depths
+//! measured in the face: along a cylinder the way to its boundary is a little longer.
 //!
 //! This is of the edges alone. A blend's face could meet a small part of a side in its own interior and
 //! have no edge there: that is not looked for.
@@ -105,7 +107,11 @@ fn passes(
     let level = Affine::into_plane_frame(end.at, x, out.cross(x))
         .ok()
         .and_then(|a| curve.transformed_within(&a).ok());
-    let line = strays(curve, over, zone, budget, cx)?;
+    // all of a piece is the segment between its ends only on an exact line: how near the whole edge keeps
+    // to its own chord says nothing of how near a piece keeps to the piece's
+    let line = curve
+        .line_within_paid(over, 0.0, || pay(1, budget, cx))?
+        .is_some();
     let units = 2 * scx_curve::enclosure_units(curve);
     let mut left = vec![(0.0, 1.0)];
     let mut pieces = 0;
@@ -147,9 +153,7 @@ fn passes(
             {
                 continue;
             }
-            if let Some(off) = line
-                && side.along(body, on, (ends, off), (zone, thin), budget, cx)?
-            {
+            if line && side.along(body, on, ends, (zone, thin), budget, cx)? {
                 continue;
             }
             let past = (on - end.at).dot(out) >= zone;
@@ -296,7 +300,7 @@ impl Side {
     }
 
     /// Whether all of the ball of radius `half` about `p` is nearer than `thin` to one point of the
-    /// boundary: what stands inside the face there is no deeper.
+    /// boundary, straight through space.
     fn near_rim(
         &self,
         body: &Brep,
@@ -312,14 +316,14 @@ impl Side {
         Ok(rim.is_some_and(|(d, _)| d + half < thin))
     }
 
-    /// Whether every point of a piece with these `ends` and the middle `on`, no more than `off` from the
-    /// segment between them, is nearer than `thin` to one straight edge of the boundary: how far the ends
-    /// are from that edge's own segment, and how far either curve strays from its segment, are added.
+    /// Whether every point of the segment between these `ends`, `on` its middle, is nearer than `thin` to
+    /// some point of one straight edge of the boundary. The distance from that edge's own segment, past its
+    /// ends too, is greatest at an end; how far the edge strays from its segment is added.
     fn along(
         &self,
         body: &Brep,
         on: Point3,
-        (ends, off): ([Point3; 2], f64),
+        ends: [Point3; 2],
         (zone, thin): (f64, f64),
         budget: &mut Budget,
         cx: &Cx<'_>,
@@ -339,7 +343,59 @@ impl Side {
         let run = b - a;
         Ok(ends.iter().all(|p| {
             let t = ((*p - a).dot(run) / run.dot(run)).clamp(0.0, 1.0);
-            p.distance(a + run * t) + off + own < thin
+            p.distance(a + run * t) + own < thin
         }))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::super::tests::{edge_near, end_of, stepped};
+    use super::*;
+    use crate::past_opening::tests::in_cx;
+
+    /// An edge down beside the boundary x = 3 of the lower block's side, past the plane, on straight pieces
+    /// between 17 poles: as far inside the side at its ends and between as given, in millionths, and at the
+    /// sixth pole by `peak`. Its whole length keeps within a quarter of the resolution to its chord, the
+    /// piece about the peak doesn't.
+    #[test]
+    fn a_peak_is_measured_from_its_own_piece() {
+        let body = stepped(3.0);
+        let end = end_of(&body, edge_near(&body, [0.0, 0.0, 10.5]));
+        let over = Extent1d::new(0.0, 16.0).unwrap();
+        let under = |inside: [f64; 17]| {
+            let poles = inside.iter().zip(0_u32..);
+            let poles = poles
+                .map(|(d, i)| [3.0 + d * 1e-6, 0.0, 5.0 - 5e-5 * f64::from(i)])
+                .collect();
+            let mut knots = vec![0.0];
+            knots.extend((0..17).map(f64::from));
+            knots.push(16.0);
+            let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+            let curve = scx_nurbs::NurbsCurve::new(knots, poles, None).unwrap();
+            let curve = Curve::Nurbs(Arc::new(curve));
+            in_cx(|cx| {
+                let budget = &mut Budget::unlimited();
+                let side = Side::of(&body, end.faces[0], end.forms[0], budget, cx).unwrap();
+                passes(&body, (&curve, over), &end, &[side], budget, cx).unwrap()
+            })
+        };
+        let peaked = |peak: f64| {
+            let mut inside = [6.6; 17];
+            (inside[0], inside[5], inside[16]) = (8.8, peak, 8.8);
+            under(inside)
+        };
+        for peak in [6.6, 9.9] {
+            assert!(!peaked(peak), "{peak}");
+        }
+        for peak in [10.0, 11.0, 11.4, 12.0, 16.0] {
+            assert!(peaked(peak), "{peak}");
+        }
+        // a line, by its poles
+        assert!(!under([9.0; 17]));
+        assert!(under([11.0; 17]));
     }
 }
