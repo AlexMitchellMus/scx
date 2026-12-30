@@ -25,10 +25,10 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_planar::{InnerLine, MAX_BEZIER_DEGREE, STRAIGHT_ULPS, Segment};
-use scx_planar::{InnerLine, PlanarError, Segment};
+use scx_planar::{InnerLine, MAX_BEZIER_DEGREE, PlanarError, STRAIGHT_ULPS, Segment};
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
+
 /// Asked before each step of a reading, with the step's units: the caller's budget and stop.
 pub(crate) type Toll<'t, E> = &'t mut dyn FnMut(usize) -> Result<(), E>;
 
