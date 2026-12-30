@@ -496,6 +496,32 @@ impl Placed {
         (s, w)
     }
 
+    /// A lower bound of the distance from the axis of every point within `reach` of the chord `ends`;
+    /// `None` where none above 0 is proved. Square to the axis, a point is as far from it at least as
+    /// it is along any one direction, which is least over a chord at one of its ends.
+    fn off_axis(&self, ends: [[f64; 3]; 2], reach: f64) -> Option<f64> {
+        let a = self.axis;
+        let out = |[x, y, z]: [f64; 3]| {
+            let w = Vec3::new(
+                Ivl::from(x) - self.centre.x,
+                Ivl::from(y) - self.centre.y,
+                Ivl::from(z) - self.centre.z,
+            );
+            let h = a.dot(w) / a.dot(a);
+            Vec3::new(w.x - h * a.x, w.y - h * a.y, w.z - h * a.z)
+        };
+        let [p, q] = ends.map(out);
+        let mid = |p: Ivl, q: Ivl| Ivl::from(p.mid() + q.mid());
+        let to = Vec3::new(mid(p.x, q.x), mid(p.y, q.y), mid(p.z, q.z));
+        let long = to.norm();
+        if long.lo <= 0.0 {
+            return None;
+        }
+        let along = |v: Vec3<Ivl>| (v.dot(to) / long).lo;
+        let least = (Ivl::from(along(p).min(along(q))) - Ivl::from(reach)).lo;
+        (least > 0.0).then_some(least)
+    }
+
     /// The most `F` changes by over a step of at most `way` from a point of the box `y`: its slopes
     /// over all the way.
     fn change(&self, y: Vec3<Ivl>, way: Ivl) -> Ivl {
@@ -989,6 +1015,50 @@ impl Difference {
         let [y0, y1, y2] = y;
         let d = up(tol + up(self.field.off + delta));
         self.field.past_part(Vec3::new(y0, y1, y2), d)
+    }
+
+    /// Whether a curve of `D`'s zeros on the net side is proved farther than `tol` from the field
+    /// side's part all along, being on its torus's other part. The curve lies within `reach` of the
+    /// chords `line`, each its two ends in the form's frame, one after the other.
+    ///
+    /// On the curve `|F_B|` is at most some `e`, what the net side stands off its own torus by, so
+    /// `S^2 >= 4 R^2 rho^2 - e` there, `rho` the distance from the field side's axis: the two parts
+    /// meet on the axis alone. Where `rho` stays above what makes that positive, `S` keeps along the
+    /// whole curve the sign it is proved to have at its first point, however near the two parts are
+    /// beside it, and `|S|` bounds the distance from the field side's part as in
+    /// [`Self::by_other_part`]. No box is read for `S` but the first point's.
+    pub(super) fn runs_on_other_part(
+        &self,
+        line: &[[[f64; 3]; 2]],
+        reach: f64,
+        tol: f64,
+        delta: f64,
+    ) -> bool {
+        let Some([first, _]) = line.first() else {
+            return false;
+        };
+        let about = Ivl::new(-reach, reach);
+        if !reach.is_finite()
+            || !self.by_other_part(first.map(|x| Ivl::from(x) + about), tol, delta)
+        {
+            return false;
+        }
+        let d = Ivl::from(up(tol + up(self.field.off + delta)));
+        let two = Ivl::from(2.0);
+        let own = Ivl::from(self.net.off) + Ivl::from(delta);
+        line.iter().all(|&[p, q]| {
+            let ([p0, p1, p2], [q0, q1, q2]) = (p, q);
+            let over = |a: f64, b: f64| Ivl::new(a.min(b), a.max(b)) + about;
+            let y = Vec3::new(over(p0, q0), over(p1, q1), over(p2, q2));
+            let Some(rho) = self.field.off_axis([p, q], reach) else {
+                return false;
+            };
+            let (_, w) = self.field.power(y);
+            let e = self.net.change(y, own) + Ivl::from(self.moved) / self.unit;
+            let least = ((two * self.field.big * Ivl::from(rho)).square() - e).lo;
+            let step = ((two * Ivl::from(w.norm().hi) + d) * d).hi;
+            least > 0.0 && step.is_finite() && Ivl::from(least).sqrt().lo > step
+        })
     }
 
     /// An upper bound of `|D|` along the cubic of Bezier points `b` (in the coordinates `D` is

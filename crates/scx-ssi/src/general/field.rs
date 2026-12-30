@@ -7809,6 +7809,46 @@ pub(super) fn trace_spindles(
     .map(Some)
 }
 
+/// Leaves out each of `chains` that is proved to run on the field side's other part the whole way
+/// ([`super::difference::Difference::runs_on_other_part`]): the form vanishes on both parts of a
+/// spindle torus, and the face is on one. The screen drops such a curve square by square
+/// ([`FieldRules::drops`]) only where a square is small beside the parts' distance, so what the
+/// larger squares read of it was left as a piece with an open end, and the pair refused there.
+/// A chain not proved so stays as it is.
+// perf: each chain of two spindles' crossing pays for its chords; one on the face's own part is
+// told by its first point.
+fn off_other_part(
+    chains: &mut Vec<Chain>,
+    d: &super::difference::Difference,
+    [ox, oy, oz]: [f64; 3],
+    ns: &Surface,
+    tol: f64,
+    work: &mut Meter<'_>,
+) -> Result<(), SsiError> {
+    let mut kept = Vec::with_capacity(chains.len());
+    for c in chains.drain(..) {
+        work.pay(c.verts.len())?;
+        let at: Vec<Point3> = c.verts.iter().map(|v| ns.point(v.0)).collect();
+        let size = largest(&at).max(ox.abs()).max(oy.abs()).max(oz.abs());
+        let err = c.verts.iter().fold(0.0_f64, |m, v| m.max(v.1));
+        // The curve is within the sag and the vertices' own distances of the chords, and the
+        // points are evaluated, and moved to the form's origin, to the rounding of their size.
+        let off = up(err + gamma(64) * size);
+        let reach = up(c.sag + off);
+        let y: Vec<[f64; 3]> = at.iter().map(|p| [p.x - ox, p.y - oy, p.z - oz]).collect();
+        let closing = c.ends.is_none().then(|| y.last().zip(y.first())).flatten();
+        let line: Vec<[[f64; 3]; 2]> = (y.iter().zip(y.iter().skip(1)))
+            .chain(closing)
+            .map(|(p, q)| [*p, *q])
+            .collect();
+        if !d.runs_on_other_part(&line, reach, tol, off) {
+            kept.push(c);
+        }
+    }
+    *chains = kept;
+    Ok(())
+}
+
 /// The nodes read on a difference form, each at its saddle with the radius of its ball ([`ball`]),
 /// where every one has just the arms its saddle gives it: of the four ways its two branches leave
 /// it, one chain that ends at the node along each that stays in the net side's extent, and none
@@ -9081,6 +9121,14 @@ pub(super) fn traced(
     let mut chains = if let Some(d) = form.divided() {
         let mut chains = link(ne, &arcs, &ports, &boxes, true)
             .map_err(|s| unresolved_at(ns.point(s.uv), s.size))?;
+        off_other_part(
+            &mut chains,
+            d,
+            form.origin(),
+            ns,
+            tol,
+            &mut Meter { budget, stop },
+        )?;
         balls = node_arms(d, form.origin(), (ns, ne), &ports, &joins, &mut chains, tol)?;
         // A chain that stays in one node's ball lies inside that node: it is no branch.
         chains.retain(|c| {
