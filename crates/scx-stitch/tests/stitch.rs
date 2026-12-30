@@ -742,7 +742,9 @@ fn a_free_edge_beside_the_seams_is_open_whatever_a_share_left() {
         stitch_along(sheets, &[arcs, lines], Length::from_mm(gap), want, &mut cx)
     };
     let mut on_a_share = 0;
-    for limit in [80, 100, 120, 160, 200, 300, 400, 600, 1_000, 4_000] {
+    // the sheets are told from a grant of 72 on, the solid's fault from 81: 60 and 69 before the merging of
+    // two vertices was paid for (#959)
+    for limit in [81, 100, 120, 160, 200, 300, 400, 600, 1_000, 4_000] {
         let Ok(out) = run(&[&a, &b, &beside], Want::Sheets, limit) else {
             continue;
         };
@@ -791,7 +793,7 @@ fn a_free_edge_beside_the_seams_is_open_whatever_a_share_left() {
     let plain: Vec<bool> = (1..=200).map(|limit| told(&a, limit)).collect();
     // spent below one grant, open from there on
     let first = plain.iter().position(|open| *open).unwrap();
-    assert!((1..80).contains(&first), "{first}");
+    assert!((1..=80).contains(&first), "{first}");
     assert!(plain.iter().skip(first).all(|open| *open), "{plain:?}");
     for n in [8_192, 65_536] {
         let a = holed(n);
