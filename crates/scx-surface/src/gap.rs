@@ -1882,10 +1882,18 @@ impl Kind {
             Self::Plane => Dist::Exact(l.z),
             Self::Sphere { r } | Self::Cylinder { r } => Dist::Exact(l.rr.sqrt() - Jet2::lift(r)),
             Self::Torus { major, minor } => {
-                // `(rho - R)^2 + z^2`, not `q - 2 R rho + R^2`: that takes near `R^2` from near
-                // `R^2`, and over a piece is as wide as `R` times the piece, not `r` times.
-                let across = l.rr.sqrt() - Jet2::lift(major);
-                let tube = across * across + l.z * l.z;
+                // Two bounds on the square of the distance from the tube's middle, and what both
+                // allow. `far` subtracts numbers near `R^2`, which hides a thin tube. `near` is
+                // loose on a circle about the ring's centre with `rho > R`, where `q` is constant.
+                let rho = l.rr.sqrt();
+                let across = rho - Jet2::lift(major);
+                let near = across * across + l.z * l.z;
+                let far = l.q - rho.scale(2.0 * major) + Jet2::lift_ivl(sq(Ivl::from(major)));
+                let tube = Jet2::new(
+                    near.f.narrowed(far.f),
+                    near.d1.narrowed(far.d1),
+                    near.d2.narrowed(far.d2),
+                );
                 Dist::Exact(tube.sqrt() - Jet2::lift(minor))
             }
             Self::Cone { r, k } => {
