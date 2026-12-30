@@ -7,7 +7,7 @@
 use core::f64::consts::TAU;
 use std::sync::Arc;
 
-use scx_brep::op::{NoTrace, Scratch, Settings};
+use scx_brep::op::{NoTrace, Report, Scratch, Settings, Warning, WarningKind, deferred};
 use scx_brep::{Document, Merge};
 use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
@@ -273,10 +273,11 @@ fn a_crossing_the_budget_ran_out_on_is_not_told_as_none() {
     }
 }
 
-/// A pair no budget settles is no refusal: both its faces owe the proof on the body.
+/// A pair no budget settles is no refusal: both its faces owe the proof, on the body where a record is
+/// free, else in a warning beside those the blend gave.
 #[test]
 fn a_pair_that_cannot_be_told_is_owed() {
-    let mut body = drum(6);
+    let body = drum(6);
     let edge = edges(&body, |p| p.z > 5.0)[0];
     let [a, b]: [FaceId; 2] = {
         let fins: Vec<FaceId> = body.edge(edge).unwrap().fins().map(|x| x.face).collect();
@@ -286,8 +287,46 @@ fn a_pair_that_cannot_be_told_is_owed() {
     pairs.left(&[Undecided::FacesTangent { a, b, edge }]);
     assert!(!pairs.short);
     assert_eq!(pairs.open, BTreeSet::from([a, b]));
-    in_cx(|cx| owe_open(&mut body, &pairs.open, cx));
-    let owed = scx_brep::op::deferred(&body);
-    assert_eq!(owed.len(), 2, "{owed:?}");
-    assert!(owed.iter().all(|x| x.1 == Owed::CrossPairs));
+    let told = Warning {
+        entity: Entity::Edge(edge),
+        kind: WarningKind::BlendContactsUnread,
+    };
+    let fresh = || {
+        let report = Report::new(vec![told], Vec::new(), Vec::new(), 0);
+        Done::new(body.clone(), scx_brep::Changes::default(), report)
+    };
+    let of_pairs = |done: &Done<NoItems>| {
+        let owed = deferred(&done.body);
+        owed.iter().filter(|x| x.1 == Owed::CrossPairs).count()
+    };
+
+    let mut free = fresh();
+    in_cx(|cx| owe_open(&mut free, &pairs.open, cx));
+    assert_eq!(of_pairs(&free), 2);
+    assert_eq!(free.report.warnings, vec![told]);
+
+    // every edge and vertex owes another proof
+    let mut full = fresh();
+    let records: Vec<Entity> = (body.edges().map(|e| Entity::Edge(e.id())))
+        .chain(body.vertices().map(|v| Entity::Vertex(v.id())))
+        .collect();
+    in_cx(|cx| {
+        let mark = cx.scratch.owed_mark();
+        for &at in &records {
+            cx.defer_at(Owed::OwnEdgeCross, Some(at));
+        }
+        full.settle(cx.scratch, mark);
+    });
+    assert_eq!(deferred(&full.body).len(), records.len());
+    assert_eq!(full.report.warnings, vec![told]);
+    in_cx(|cx| owe_open(&mut full, &pairs.open, cx));
+    assert_eq!(of_pairs(&full), 0);
+    let lost = |w: &Warning| {
+        w.kind
+            == WarningKind::Deferred {
+                owed: Owed::CrossPairs,
+            }
+    };
+    assert!(full.report.warnings.iter().any(lost));
+    assert!(full.report.warnings.contains(&told));
 }

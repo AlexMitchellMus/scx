@@ -38,7 +38,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, record_owed};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, KeptIndex, Vertex, VertexId};
 use scx_check::Undecided;
 use scx_curve::Curve;
@@ -59,7 +59,7 @@ use super::{Feet, Forms, LoneEnd, Side, about, allowance, resolved, stands_off};
 use crate::carry_on::{stopped, stops};
 use crate::insert::{Blended, InsertError};
 use crate::plan::{Character, character};
-use crate::{Bend, BlendAsk, Size};
+use crate::{Bend, BlendAsk, NoItems, Size};
 
 /// An end on one plane near an edge of its end face, not told to be crossed: the blend is made there as it
 /// is, and the end face looked at after ([`held`]; the [module docs](self) say which ends are none of these).
@@ -621,15 +621,16 @@ pub(crate) fn held(
     made.done.report.work += looked;
     match crossed? {
         None => {
-            owe_open(&mut made.done.body, &pairs.open, cx);
+            owe_open(&mut made.done, &pairs.open, cx);
             Ok(made)
         }
         Some(Unread { edge, wall, .. }) => Err(InsertError::EndFaceCrossed { edge, wall }),
     }
 }
 
-/// Notes on `body` that whether the faces `open` cross others is not proved.
-fn owe_open(body: &mut Brep, open: &BTreeSet<FaceId>, cx: &mut Cx<'_>) {
+/// Notes on the finished result that whether the faces `open` cross others is not proved: on an edge or a
+/// vertex of each, or in a warning where every one of them owes a proof already.
+fn owe_open(done: &mut Done<NoItems>, open: &BTreeSet<FaceId>, cx: &mut Cx<'_>) {
     if open.is_empty() {
         return;
     }
@@ -637,8 +638,7 @@ fn owe_open(body: &mut Brep, open: &BTreeSet<FaceId>, cx: &mut Cx<'_>) {
     for &f in open {
         cx.defer_at(Owed::CrossPairs, Some(Entity::Face(f)));
     }
-    // deferrals warn of nothing: the report stands
-    let _ = record_owed(body, cx.scratch, mark);
+    done.settle(cx.scratch, mark);
 }
 
 /// The pairs of faces asked whether they cross, and what was left open of them.
