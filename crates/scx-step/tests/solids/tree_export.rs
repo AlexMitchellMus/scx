@@ -5,6 +5,7 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
+use scx_num::fmath::{cos, sin};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_p21::part42::geom::SolidOperator;
@@ -319,6 +320,32 @@ fn sweeps_are_operands_by_their_faces() {
         let built = written(&body, asked, &kinds, "extruded");
         let volume = (6000.0 - 90.0 * PI) * unit.mm() * unit.mm() * unit.mm();
         near(measure(&built.body).volume, volume, volume, "extruded");
+    }
+}
+
+/// Turned every way and far from the origin, in both units: the numbers of a node are its own, so the
+/// tree is the body to the bit there too, and it is where its formulas say.
+#[test]
+fn a_tree_far_out_and_turned_is_the_same_body() {
+    for unit in [Unit::Mm, Unit::Inch] {
+        for turn in 1..=8 {
+            let (a, b) = (0.6131 * f64::from(turn), 0.4 * f64::from(turn));
+            let z = [sin(b) * cos(a), sin(b) * sin(a), cos(b)];
+            let x = [cos(b) * cos(a), cos(b) * sin(a), -sin(b)];
+            for out in [3., 700., 2e5] {
+                let at = [out, -0.3 * out, 0.1 * out];
+                let place = Place { at, z, x };
+                let what = format!("turned {turn}, {out} out, in {unit:?}");
+                let (body, asked) = of(unit, place, &drilled(place, [5.0, 10.0]));
+                let built = written(&body, asked, &[("BOOLEAN_RESULT", 1)], &what);
+                let (m, mm) = (measure(&built.body), unit.mm());
+                let volume = (6000.0 - 270.0 * PI) * mm * mm * mm;
+                assert!((m.volume - volume).abs() < 1e-7 * volume, "{what}: {m:?}");
+                let centre = Point3::from_array(place.point([5., 10., 15.]).map(|c| c * mm));
+                let off = m.centroid().unwrap().distance(centre);
+                assert!(off < 1e-6 * mm, "{what}: {off:e}");
+            }
+        }
     }
 }
 

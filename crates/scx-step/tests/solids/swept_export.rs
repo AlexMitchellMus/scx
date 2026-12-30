@@ -543,6 +543,50 @@ fn a_sweep_is_written_in_any_plane() {
     assert_eq!(written, 480);
 }
 
+/// Wherever the seam of a hole's wall lies in the turned plane, and where a full turn starts.
+#[test]
+fn a_sweep_is_written_wherever_its_seam_is() {
+    let area = 200. - 9. * PI;
+    for seam in [0., 0.6131, 1.226, PI / 2., 1.9, PI, 4.] {
+        for out in [0., 700., 2e5] {
+            let (x, y) = (
+                TURNED.direction([1., 0., 0.]),
+                TURNED.direction([0., 1., 0.]),
+            );
+            let at = Place {
+                at: [out, -0.3 * out, 0.1 * out],
+                z: TURNED.z,
+                x: [0, 1, 2].map(|k| x[k] * cos(seam) + y[k] * sin(seam)),
+            };
+            for unit in [Unit::Mm, Unit::Inch] {
+                let what = format!("seam at {seam}, {out} out, in {unit:?}");
+                let k = unit.mm();
+                let (body, sweep) = supplied(&part(unit, "#40", &plate(at, 30.)));
+                let got = asked(&body, sweep).unwrap_or_else(|why| panic!("{what}: {why:?}"));
+                only_digits_apart(&got.built[0].body, &body, &what);
+                let m = measure(&got.built[0].body);
+                let volume = 30. * area * powi(k, 3);
+                assert!((m.volume - volume).abs() < 1e-7 * volume, "{what}: {m:?}");
+                let centre = Point3::from_array(at.point([5., 10., 15.]).map(|c| c * k));
+                assert!(m.centroid().unwrap().distance(centre) < 1e-6 * k, "{what}");
+
+                let mut d = Draft::new(at);
+                let of = d.rectangle(5., [5., 20.]);
+                let ring = at.records() + &d.revolved(REVOLVED, of, Y, TAU);
+                let (body, sweep) = supplied(&part(unit, "#40", &ring));
+                let got = asked(&body, sweep).unwrap_or_else(|why| panic!("ring, {what}: {why:?}"));
+                only_digits_apart(&got.built[0].body, &body, &what);
+                // Between the radii 5 and 10, 20 high.
+                let (m, volume) = (measure(&got.built[0].body), 1500. * PI * powi(k, 3));
+                assert!(
+                    (m.volume - volume).abs() < 1e-7 * volume,
+                    "ring, {what}: {m:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A body that is another by more than the last digits keeps its faces, however little that is: moved
 /// by 0.001 mm or by the hundredth part of the zone, or as much thicker.
 #[test]
