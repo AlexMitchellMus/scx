@@ -1036,6 +1036,7 @@ mod tests {
             dir,
             feet,
             circle: None,
+            equal_chamfer: None,
             ends: [edge.start().id(), edge.end().id()],
             faces: [body.faces().next().unwrap().id(); 2],
             blend: None,

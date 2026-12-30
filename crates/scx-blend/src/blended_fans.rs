@@ -466,12 +466,11 @@ fn grazes(
 }
 
 /// `said`, told of the body `joined` made of `from`, and with what that join says but for its work.
-fn after(said: Report<NoItems>, from: &Brep, joined: &Done<NoItems>) -> Report<NoItems> {
+fn after(said: Report<NoItems>, from: &Brep, joined: &Done<scx_local::NoItems>) -> Report<NoItems> {
     let mut said = crate::insert::retold(said, from, &joined.changes, &joined.body);
-    said.extend(Report {
-        work: 0,
-        ..joined.report.clone()
-    });
+    let mut told = joined.report.clone().kind();
+    told.work = 0;
+    said.extend(told);
     said
 }
 
