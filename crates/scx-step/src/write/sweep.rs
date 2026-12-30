@@ -2,6 +2,8 @@
 //! An extrusion or revolution in a CSG shape representation (issue 705).
 //! AP242 takes a swept face here, even when the input swept an area.
 
+mod digits;
+
 use std::sync::Arc;
 
 use scx_num::budget::Budget;
@@ -9,6 +11,7 @@ use scx_num::budget::Budget;
 use super::{Body, Cx, Exchange, Header, Instance, Param, Solid, WriteError, Writer};
 use super::{nets, p42, r, s, topology};
 use crate::{Resolved, SourceSolid, solids};
+use digits::Digits;
 
 /// A sweep and the file that supplies its profile. Keep one shared exchange
 /// for all the bodies read from the same file.
@@ -38,7 +41,8 @@ pub enum SweepCause {
     BoundaryNeeded,
     /// The profile or the proposed records could not be verified.
     Unverified,
-    /// Rebuilding the records gave a different body, for example after an edit.
+    /// Rebuilding the records gave a different body, for example after an edit: one that differs by more
+    /// than the last digits of the written numbers can account for, or by more than the resolution.
     Mismatch,
 }
 
@@ -80,7 +84,7 @@ fn trial(
     sweep: &Sweep,
     uncertainty: f64,
     cx: &mut Cx<'_>,
-) -> Result<(Exchange, u64, super::Brep), SweepCause> {
+) -> Result<(Exchange, u64, (super::Brep, solids::Swung)), SweepCause> {
     let mut w = Writer::new();
     let mut work = cx.budget();
     let from = (&*sweep.exchange, &sweep.context);
@@ -106,7 +110,8 @@ pub(super) fn commit(
     Ok(offset + id)
 }
 
-/// The sweep in place of the faces of `body`, where it is that body to the bit.
+/// The sweep in place of the faces of `body`, where it is that body, to the bit or but for the last
+/// digits of the numbers written ([`digits`]).
 /// In particular no trial changes the numbering of a fallback file.
 pub(super) fn checked(
     w: &mut Writer,
@@ -121,15 +126,18 @@ pub(super) fn checked(
     }
     let stopped = || cx.stop.is_set();
     super::scan::go_on(&stopped)?;
+    let zone = cx.doc.resolution().zone().mm();
     let candidate = trial(body.name, sweep, uncertainty, cx);
     if cx.stop.is_set() {
         return Err(WriteError::Cancelled);
     }
-    let (ex, id, made) = match candidate {
+    let (ex, id, (made, by)) = match candidate {
         Ok(done) => done,
         Err(cause) => return Ok(Err(cause)),
     };
-    if !made.same_content(body.body) {
+    // The work is that of the sweep, however dense the caller's body is.
+    let same = || made.same_content(body.body) || Digits::new(by, zone).same(&made, body.body);
+    if !same() {
         return Ok(Err(SweepCause::Mismatch));
     }
     commit(w, &ex, id, cx).map(Ok)
@@ -455,7 +463,9 @@ ENDSEC;\nDATA;\n#9000=DIRECTION('',(0.,0.,1.));\nENDSEC;\nEND-ISO-10303-21;\n";
         let small = polygon(8);
         let mut own = PlainCx::new();
         let mut work = Budget::unlimited();
-        let body = solids::rebuild_sweep(&small, 8, 1e-5, &mut own.cx(&doc), &mut work).unwrap();
+        let body = solids::rebuild_sweep(&small, 8, 1e-5, &mut own.cx(&doc), &mut work)
+            .unwrap()
+            .0;
         let mut before = 0;
         for n in [128, 256] {
             let pairs = u64::from(n * (n - 1) / 2);

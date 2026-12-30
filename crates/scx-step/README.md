@@ -36,17 +36,18 @@ them.
   its file and the matching `ImportedBody::context`. The profile and trims refer to that
   file. The writer resolves them in their own units and writes one `EXTRUDED_FACE_SOLID`
   or `REVOLVED_FACE_SOLID` in millimetres and radians, even for an input given as an area.
-  Ask only for readers that support those entities. The same boundary check applies here.
-  Converting a profile to a face can change rounding or edge order, and does for most profiles
-  in a plane that is turned against the part's axes. When that changes the
-  rebuilt body, or the profile cannot be verified, the ordinary body goes out and
+  Ask only for readers that support those entities. The same boundary check applies here, but for
+  the rounding of a profile that lies in a plane turned against the part's axes: the topology is the
+  same, and each face, edge and vertex is no farther off than the last digits of the written numbers
+  can move it, never by more than the resolution. Where the rebuilt body differs by more or has other
+  edges or knots, or the profile cannot be verified, the ordinary body goes out and
   `Omitted::Sweep` gives the reason. No sweep is requested by default.
 - For a body made by a tree with operations, or a copy, ask for
   `WriteOptions::with_tree(part, body, Tree { source, exchange, context })` with the same three
   values as for a sweep. The operations go out as one `CSG_SOLID` whose tree has a `BOOLEAN_RESULT`
   for each, a copy as a `SOLID_REPLICA`. A node several operations use is written once. The writer
-  does all operations again and applies the same boundary check, within the limits of the read
-  and the budget of the body. A tree with a solid given by its faces or a swept disc in it, and the copy
+  does all operations again and applies the same boundary check, to the bit also where a profile in it
+  is turned, within the limits of the read and the budget of the body. A tree with a solid given by its faces or a swept disc in it, and the copy
   of a copy, keep their faces: `Omitted::Tree` names the entity. The last request made for a body
   replaces the others.
 - A face that winds round its surface for more than a whole turn, such as the cylinder of a thread, is

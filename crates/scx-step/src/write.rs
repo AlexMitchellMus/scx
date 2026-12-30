@@ -323,6 +323,12 @@ impl WriteOptions {
     /// the profile in the source file and rebuilds the proposed records in mm and radians.
     /// Unless the entire boundary agrees and no other records need it, the ordinary body
     /// is written and [`Omitted::Sweep`] says why, even under [`OnUnwritable::Refuse`].
+    ///
+    /// The profile is written with its points in space, so where its plane is turned against the
+    /// part's axes they are rounded. Then the boundary agrees where all of it has the same topology
+    /// and is no farther off than the last digits of the written numbers can move it, and never by
+    /// more than the document's resolution.
+    ///
     /// Use only with readers known to take swept faces.
     #[must_use]
     pub fn with_sweep(mut self, part: usize, body: usize, sweep: Sweep) -> Self {

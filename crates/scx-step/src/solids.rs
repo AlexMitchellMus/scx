@@ -38,7 +38,7 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_p21::error::{EntityCause, InvalidValue};
 use scx_p21::part42::geom::{Axis1, Placement, Solid, Swept};
 use scx_p21::part42::read::Reader;
@@ -49,7 +49,7 @@ use scx_planar::CurveRegion;
 use crate::assemble::Assembled;
 use crate::curves::near;
 use crate::geom::bounded::Drawn;
-use crate::geom::{default_ref, frame};
+use crate::geom::{default_ref, frame, point, vec};
 use crate::import::{BuildError, Note, SourceSolid};
 use crate::units::Resolved;
 use crate::{ImportedBody, ShellPlan, SolidOrSheet};
@@ -299,6 +299,52 @@ pub(crate) fn sweep_profile(
     Some(made.ok()?.body)
 }
 
+/// A sweep whose records are in the file, by the numbers they have.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Swung {
+    /// The plane of the profile. The y axis is the one it is turned about, if it is.
+    pub frame: Frame,
+    pub way: Way,
+}
+
+/// How far the profile is swept.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Way {
+    Along {
+        direction: UnitVec3,
+        depth: f64,
+    },
+    About {
+        /// 1 where the profile is on the side of the axis that x points to, and -1 on the other.
+        side: f64,
+        angle: f64,
+    },
+}
+
+/// How `solid`, the one sweep of the section `ex`, sweeps its profile in the plane of `frame`.
+fn way(ex: &Exchange, solid: &Solid, frame: &Frame, reader: &Reader) -> Option<Way> {
+    match *solid {
+        Solid::Extruded {
+            direction, depth, ..
+        } => Some(Way::Along {
+            direction: vec(direction).normalized()?,
+            depth,
+        }),
+        Solid::Revolved { angle, .. } => {
+            let corners = ex.instances().filter(|(_, e)| e.name() == "VERTEX_POINT");
+            let out = corners.filter_map(|(_, e)| {
+                let at = reader.point(e.params().get(1)?.as_ref_id()?).ok()?;
+                Some((point(at) - frame.origin()).dot(frame.x().as_vec()))
+            });
+            // It may touch the axis, but is not on both sides.
+            let far = out.max_by(|a, b| a.abs().total_cmp(&b.abs()))?;
+            let side = 1.0_f64.copysign(far);
+            Some(Way::About { side, angle })
+        }
+        _ => None,
+    }
+}
+
 /// Rebuild the writer's swept face in the output context, just as on import.
 pub(crate) fn rebuild_sweep(
     ex: &Exchange,
@@ -306,7 +352,7 @@ pub(crate) fn rebuild_sweep(
     uncertainty: f64,
     cx: &mut Cx<'_>,
     work: &mut Budget,
-) -> Option<Brep> {
+) -> Option<(Brep, Swung)> {
     let mut context =
         crate::units::resolve(ex, None, Some(scx_p21::units::Units::default())).ok()?;
     context.uncertainty = crate::Uncertainty::Stated(uncertainty);
@@ -317,11 +363,13 @@ pub(crate) fn rebuild_sweep(
     let mut count = Count::for_build(id, &mut met, &stopped, work);
     ahead(ex, id, &mut |entries| count.charge(entries)).ok()?;
     let mut plan = planned(ex, id, &solid, &mut reader, &context, &mut count).ok()?;
-    if let Plan::Extruded(area, _) | Plan::Revolved(area, ..) = &mut plan {
-        area.priced = true;
-    }
+    let (Plan::Extruded(area, _) | Plan::Revolved(area, ..)) = &mut plan else {
+        return None;
+    };
+    area.priced = true;
+    let (frame, way) = (area.frame, way(ex, &solid, &area.frame, &reader)?);
     let (body, notes) = made(ex, id, plan, &context, cx, work).ok()?;
-    notes.is_empty().then_some(body)
+    notes.is_empty().then_some((body, Swung { frame, way }))
 }
 
 /// The nodes of the tree or the copy `source`, each after those it is made of, on what is left of
