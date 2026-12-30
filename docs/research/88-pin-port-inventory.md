@@ -178813,6 +178813,11 @@ none. Nothing is sampled. A profile that turns near the radius, runs along it or
 screw's sweep goes the general way as before.
 A move leaves its rounding on the net, about 1e-10 mm here, more than a row's arcs are asked to keep to. So the arcs are proved
 on the net of the sweep read, and what the given net stands from it (`net_screw`'s own bound) is added to the deviation.
+The same rounding moves the crossing, on a steep profile many times its own size (review 1404X: 5e-8 mm on a profile rising
+750 to 1 lifted it 3.75e-5 mm, back inside a cylinder the row had been clipped out of). `Root::stray` bounds how far, by the
+profile's speed over the stretch within the rounding of the radius. The heights and angles of the faces are asked with that
+let out and taken in: the pieces left must be as many, and the bound at most a tenth of the tolerance, else the general way.
+On M6x1 threads of 1.1 and 3 turns it is about 3e-10 mm.
 
 A net whose profile is straight lines, a thread's own flank, keeps the traced meeting. Given the row there, eight threads of the
 Boolean corpus lost a proof: the run of the row along an edge of the thread was only read at samples (`RunAlongSampled`), for
@@ -178822,4 +178827,5 @@ The shell of slice 1's M6x1 body asks 30 such pairs, and none is traced now. Its
 same volume to nine decimals.
 Of slice 1: the cuts read only the spans they meet, but the bound on a net's rounding still reads the whole net's largest
 homogeneous pole, so not all the work of a cut is local to its box. A wall of 0.1, whose turns stay apart, saved no instructions.
-Pinned: `a_flank_stored_as_a_net_meets_a_coaxial_cylinder_along_its_own_row`.
+Pinned: `a_flank_stored_as_a_net_meets_a_coaxial_cylinder_along_its_own_row`,
+`a_crossing_the_nets_rounding_moves_past_a_limit_is_no_miss`.

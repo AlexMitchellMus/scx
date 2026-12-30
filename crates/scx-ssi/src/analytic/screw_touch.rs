@@ -343,6 +343,13 @@ impl Valleys<'_> {
 /// The stretches are read as [`touches`] reads them. Between two that are clear the distance only grows,
 /// or only falls, the same way in all, so it passes the radius no second time. An end of the window
 /// within the clearance of the radius is the crossing where the profile does not reach it.
+///
+/// None of this, nor the sine at the one place, says how far the crossing moves when the surfaces stand
+/// off the profile by their rounding ([`Asked::surfaces`]): on a steep profile many times that.
+/// [`Root::stray`] bounds it. A point of the surfaces on both is at a parameter where the profile is
+/// within the rounding of the radius; those are one stretch about the crossing, for the distance runs
+/// one way there, and the profile's speed over it times its length is how far it gets. Twice the
+/// rounding is taken, which leaves room for the distance's own.
 pub(super) fn crosses_once(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
     let [lo, hi] = at.window;
     if !(lo < hi && at.clear > 0.0 && at.clear < at.radius) {
@@ -383,25 +390,45 @@ pub(super) fn crosses_once(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
     if first > at.clear || last < -at.clear {
         return Some(Vec::new());
     }
-    let v = if first >= 0.0 {
-        lo
-    } else if last <= 0.0 {
-        hi
-    } else {
+    // The neighbouring parameters, or the one end, where the distance passes `level`.
+    let passes = |level: f64| -> Option<[f64; 2]> {
+        if first >= level {
+            return Some([lo; 2]);
+        }
+        if last <= level {
+            return Some([hi; 2]);
+        }
         let (mut a, mut b) = (lo, hi);
         loop {
             let m = 0.5 * (a + b);
             if m <= a || m >= b {
-                break;
+                return Some([a, b]);
             }
-            if ahead(m, Approach::Above)? < 0.0 {
+            if ahead(m, Approach::Above)? < level {
                 a = m;
             } else {
                 b = m;
             }
         }
-        b
     };
+    let [_, v] = passes(0.0)?;
+    let off = 2.0 * at.surfaces;
+    if !(off <= at.clear) {
+        return None;
+    }
+    let ([from, _], [_, to]) = (passes(-off)?, passes(off)?);
+    // It gets to one side or the other.
+    let mut sides = [off; 2];
+    for w in cuts.windows(2) {
+        let &[a, b] = w else { return None };
+        for (side, [p, q]) in sides.iter_mut().zip([[from, v], [v, to]]) {
+            let over = q.min(b) - p.max(a);
+            if over > 0.0 {
+                *side += n.piece_bounds(a, b)?.speed.hi * over;
+            }
+        }
+    }
+    let stray = sides[0].max(sides[1]) * (1.0 + 8.0 * f64::EPSILON);
     let side = if v >= hi {
         Approach::Below
     } else {
@@ -413,6 +440,7 @@ pub(super) fn crosses_once(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
         at: profile.point(v, side)?,
         side,
         touch: false,
+        stray,
     }])
 }
 
@@ -565,6 +593,7 @@ pub(super) fn touches(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
             at: p,
             side: from,
             touch: true,
+            stray: 0.0,
         });
     }
     Some(out)

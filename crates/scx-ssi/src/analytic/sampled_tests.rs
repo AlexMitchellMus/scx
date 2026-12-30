@@ -136,6 +136,7 @@ fn a_flank_stored_as_a_net_meets_a_coaxial_cylinder_along_its_own_row() {
     let net = Surface::Nurbs(net.unwrap().into());
     let acc = [Accuracy::ZERO; 2];
     let (c, ce) = cylinder();
+    let mut top = f64::NAN;
     for wall_first in [true, false] {
         let found = if wall_first {
             intersect(&net, &we, &c, &ce, acc, res())
@@ -159,8 +160,26 @@ fn a_flank_stored_as_a_net_meets_a_coaxial_cylinder_along_its_own_row() {
             assert!(net.point(Point2::new(u, v)).distance(p) < 1e-9, "{t}");
             heights = [heights[0].min(p.z), heights[1].max(p.z)];
         }
+        top = heights[1];
         // two turns at pitch 2
         assert!((heights[1] - heights[0] - 4.0).abs() < 1e-9, "{heights:?}");
+    }
+    // A cylinder that starts part of the way up cuts the row off there.
+    let f = Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
+    let short =
+        Surface::Cylinder(Cylinder::new(f, Length::from_mm(RADIUS), Sense::Forward).unwrap());
+    for found in [
+        intersect(&net, &we, &short, &ce, acc, res()),
+        intersect(&short, &ce, &net, &we, acc, res()),
+    ] {
+        let Closed::Solved(Intersection::Pieces { curves, .. }) = found else {
+            panic!("{found:?}");
+        };
+        assert_eq!(curves.len(), 1);
+        let c = &curves[0];
+        let [a, b] = [c.span.min(), c.span.max()].map(|t| c.curve.point(t).z);
+        assert!((a.min(b) - 1.0).abs() < 2e-5, "{a} {b}");
+        assert!((a.max(b) - top).abs() < 1e-9, "{a} {b} {top}");
     }
     let about = |x: f64, r: f64| {
         let f = Frame::new(Point3::new(x, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
@@ -185,6 +204,112 @@ fn a_flank_stored_as_a_net_meets_a_coaxial_cylinder_along_its_own_row() {
     .unwrap();
     let bent = intersect(&Surface::Nurbs(bent.into()), &we, &c, &ce, acc, res());
     assert!(matches!(bent, Closed::General));
+}
+
+/// A steep flank, 750 high over a radius 5 to 6 at pitch 2, as a plain net whose last row stands `off`
+/// nearer the axis, and its extent. It reaches the radius 5.5 at the height 375 at its start and at
+/// 379 at its end; `off` lifts it there by 750 times as much.
+fn steep(off: f64) -> (Surface, Extent2d) {
+    let turn = Extent1d::new(0.0, 2.0 * TAU).unwrap();
+    let m = Screw::new(Point3::ORIGIN, Vec3::Z, 2.0, turn, None, res()).unwrap();
+    let cubic = NurbsCurve::new(
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+        (0..4)
+            .map(|i| [5.0 + f64::from(i) / 3.0, 0.0, 250.0 * f64::from(i)])
+            .collect(),
+        None,
+    )
+    .unwrap();
+    let range = Extent1d::new(0.0, 1.0).unwrap();
+    let sweep = Sweep::new(&Curve::Nurbs(cubic.into()), range, m).unwrap();
+    let wall = Procedural::new(sweep).unwrap();
+    let n = wall.shared_net();
+    let mut pts = n.points().clone();
+    let last = pts.nrows() - 1;
+    for p in pts.row_mut(last).unwrap() {
+        p[0] -= off;
+    }
+    let net = NurbsSurface::new(
+        n.knot_vector(ParamAxis::U).clone(),
+        n.knot_vector(ParamAxis::V).clone(),
+        pts,
+        n.weights().cloned(),
+    );
+    (
+        Surface::Nurbs(net.unwrap().into()),
+        Extent2d::from_bounds(0.0, 0.0, 2.0 * TAU, 1.0).unwrap(),
+    )
+}
+
+/// What the rounding on a net can move a crossing by reaches the face's own limits (row PF11534): a
+/// net off by 5e-8 mm at its end meets a cylinder that starts 3.75e-5 mm above the row of the sweep it
+/// is read as, and that is not said to be a miss. Where no limit is near, a miss is told.
+#[test]
+fn a_crossing_the_nets_rounding_moves_past_a_limit_is_no_miss() {
+    // The cylinder from the height `h` up, over the angles `around`.
+    let both = |off: f64, h: f64, [a0, a1]: [f64; 2], u1: f64| {
+        let (net, we) = steep(off);
+        let we = Extent2d::from_bounds(we.min().x, we.min().y, u1, we.max().y).unwrap();
+        let f = Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap();
+        let c = Cylinder::new(f, Length::from_mm(RADIUS), Sense::Forward).unwrap();
+        let [x0, x1] = [a0, a1].map(|a| c.from_step(Point2::new(a, 0.0)).x);
+        let ce = Extent2d::from_bounds(x0, 0.0, x1, 10.0).unwrap();
+        let c = Surface::Cylinder(c);
+        let acc = [Accuracy::ZERO; 2];
+        [
+            intersect(&net, &we, &c, &ce, acc, res()),
+            intersect(&c, &ce, &net, &we, acc, res()),
+        ]
+    };
+    let (round, all) = ([0.0, TAU], 2.0 * TAU);
+    // The net's own points on the cylinder, inside both faces by more than the resolution.
+    let (Surface::Nurbs(net), _) = steep(5e-8) else {
+        panic!()
+    };
+    for (u, v) in [
+        (2.0 * TAU, 0.500_000_049_999_999_1),
+        (2.0 * TAU - 1e-5, 0.500_000_049_990_702_7),
+    ] {
+        let p = net.point([u, v], [Approach::Below; 2]).unwrap();
+        assert!((scx_num::fmath::hypot(p[0], p[1]) - RADIUS).abs() < 1e-12);
+        assert!(p[2] > 379.000_02 + 1e-5, "{}", p[2]);
+    }
+    for met in both(5e-8, 379.000_02, round, all) {
+        assert!(matches!(met, Closed::General), "{met:?}");
+    }
+    // A piece the limit cuts off: how far it reaches is not told either.
+    for met in both(5e-8, 378.0, round, all) {
+        assert!(matches!(met, Closed::General), "{met:?}");
+    }
+    // Clear of the limit by more than the rounding can move it, or with none on the net.
+    for met in both(5e-8, 379.01, round, all) {
+        assert!(
+            matches!(met, Closed::Solved(Intersection::Empty)),
+            "{met:?}"
+        );
+    }
+    for met in both(0.0, 379.000_02, round, all) {
+        assert!(
+            matches!(met, Closed::Solved(Intersection::Empty)),
+            "{met:?}"
+        );
+    }
+    // A profile this steep is not held to its height by its own rounding either.
+    for met in both(0.0, 378.0, round, all) {
+        assert!(matches!(met, Closed::General), "{met:?}");
+    }
+    // The same at the sides of a cylinder of part of a turn: the wall ends at the angle `end`.
+    let p = net.point([1.0, 0.5], [Approach::Below; 2]).unwrap();
+    let end = scx_num::fmath::atan2(p[1], p[0]);
+    for met in both(5e-8, 374.0, [end + 1e-7, 3.0], 1.0) {
+        assert!(matches!(met, Closed::General), "{met:?}");
+    }
+    for met in both(5e-8, 374.0, [end + 1e-3, 3.0], 1.0) {
+        assert!(
+            matches!(met, Closed::Solved(Intersection::Empty)),
+            "{met:?}"
+        );
+    }
 }
 
 /// A straight flank's offset (the pin's linear fit, row PF4397) is a screw sweep of straight

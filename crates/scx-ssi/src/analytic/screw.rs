@@ -56,6 +56,10 @@ use super::coaxial::{Form, Revolution};
 use super::screw_touch::{crosses_once, touches};
 use super::{Contact, GivenPcurve, Intersection, IntersectionCurve};
 
+/// How far a crossing read off a net may move by the net's rounding ([`Root::stray`]), as a fraction of
+/// the tolerance: little beside the tolerance the heights are let out by.
+const STEADY: f64 = 0.1;
+
 /// Bisection steps per crossing of a height: enough to reach the last bit of a parameter.
 const BISECTIONS: usize = 128;
 
@@ -131,7 +135,9 @@ pub(super) fn screw_cylinder(
 /// The net `n` over `we`, where it is read as a screw's sweep, cut by the cylinder `cyl` (the surface `c`)
 /// over `ce` on the screw's axis (row `PF11534`): a thread's flank moved off is a face on such a net. The
 /// rows of `n` through the crossings of its profile ([`crosses_once`]), within `tol` mm of the cylinder,
-/// or no meeting. `None` for any other pair (the general intersector answers), and for a profile of
+/// or no meeting. The net's rounding moves the true crossing off that row, along a steep profile much
+/// farther than the rounding itself ([`Root::stray`]): `None` where that could change what the limits of
+/// the faces leave of it, or moves it by more than [`STEADY`] of `tol`. `None` for any other pair (the general intersector answers), and for a profile of
 /// straight lines, a thread's own flank on a net: a Boolean of two such threads proves the traced curve
 /// along the other's edge, and reads a row of the net along it only at samples.
 ///
@@ -149,8 +155,9 @@ pub(super) fn net_cylinder(
         return None;
     };
     // What the net itself may stand from the net of the sweep read: a face moved off carries the
-    // rounding of its move, more than a row's arcs are asked to keep to.
-    let off = (read.gap - wall.bound()).max(0.0) + f64::EPSILON * read.gap;
+    // rounding of its move, more than a row's arcs are asked to keep to. `gap` is the rounded sum of
+    // the two, so what is left has the rounding of the sum and of the difference besides.
+    let off = (read.gap - wall.bound()).max(0.0) + 2.0 * f64::EPSILON * read.gap;
     let on = (tol, wall_first, On::Read(n, off));
     helices(wall, we, (c, cyl), ce, on, |g, at| match g {
         Generator::Nurbs(profile) if profile.degree() > 1 => crosses_once(profile, at),
@@ -169,6 +176,8 @@ pub(super) struct Asked {
     pub(super) range: Extent1d,
     pub(super) window: [f64; 2],
     pub(super) clear: f64,
+    /// How far the wall and the cylinder may stand from what is read here, their rounding included.
+    pub(super) surfaces: f64,
     /// A conic generator's exact rational quadratic arcs in its own parameter, or a NURBS
     /// generator of degree 2 ([`quadratic_crossings`]); `None` for any other.
     pub(super) quadratic: Option<NurbsCurve<3>>,
@@ -252,6 +261,7 @@ pub(super) fn helices(
         range,
         window: [lo, hi],
         clear: tol + surfaces,
+        surfaces,
         quadratic,
     };
     let roots = roots(&generator, &asked)?;
@@ -264,6 +274,7 @@ pub(super) fn helices(
         at: p,
         side,
         touch,
+        stray,
     } in roots
     {
         let q = p - o;
@@ -289,15 +300,17 @@ pub(super) fn helices(
             path.point(t, Approach::Above)
                 .map_or(f64::NAN, |x| rev.axes.local(Point3::from_array(x))[2])
         };
-        let Clipped::Span([t0, t1]) =
-            clip(&path, &height, u, [h_lo - tol, h_hi + tol], &rev.axes.z)?
-        else {
-            continue;
-        };
-        // A face short of a whole turn: the helix's stretches within its angles.
-        let pieces = if whole {
-            vec![[t0, t1]]
-        } else {
+        // The row's stretches within the heights let out by `rise`, and for a face short of a whole
+        // turn within its angles let out by `turn`.
+        let within = |rise: f64, turn: f64| -> Option<Vec<[f64; 2]>> {
+            let Clipped::Span([t0, t1]) =
+                clip(&path, &height, u, [h_lo - rise, h_hi + rise], &rev.axes.z)?
+            else {
+                return Some(Vec::new());
+            };
+            if whole {
+                return Some(vec![[t0, t1]]);
+            }
             let at0 = rev
                 .axes
                 .local(Point3::from_array(path.point(t0, Approach::Above).ok()?));
@@ -307,8 +320,23 @@ pub(super) fn helices(
                 phi_ref: scx_num::fmath::atan2(at0[1], at0[0]),
                 sense: k.dot(rev.axes.x.cross(rev.axes.y)).signum(),
             };
-            turning.within([t0, t1], [a0, a1])?
+            turning.within([t0, t1], [a0 - turn, a1 + turn])
         };
+        let pieces = within(tol, 0.0)?;
+        if stray > 0.0 {
+            // The true crossing is within `stray` of the row at each `u`: the same pieces are left of
+            // both, whatever it is, where the limits let out and taken in by that leave as many (each
+            // window only grows with its limits). A point `stray` off at the distance `radius` from
+            // the axis is less than `2 stray / radius` round it for a `stray` below half of that.
+            if !(stray < 0.25 * radius) {
+                return None;
+            }
+            let turn = 2.0 * stray / radius;
+            let (most, least) = (within(tol + stray, turn)?, within(tol - stray, -turn)?);
+            if most.len() != least.len() || !(most.is_empty() || stray <= STEADY * tol) {
+                return None;
+            }
+        }
         if pieces.is_empty() {
             continue;
         }
@@ -316,7 +344,7 @@ pub(super) fn helices(
         // there (the turn grows with the net's `u`): `k x r` round the axis and the lift.
         // The screw carries the wall and the cylinder into themselves along the helix, so the
         // direction found at one point holds along it.
-        let mid = 0.5 * (t0 + t1);
+        let mid = 0.5 * (pieces.first()?[0] + pieces.last()?[1]);
         let at = Point3::from_array(path.point(mid, Approach::Above).ok()?);
         let r = at - o;
         let r = r - k * r.dot(k);
@@ -598,6 +626,7 @@ pub(super) fn quadratic_crossings(at: &Asked, tol: f64) -> Option<Vec<Root>> {
                 at: p,
                 side,
                 touch: false,
+                stray: 0.0,
             };
             roots.push((root, slope));
             crossed = true;
@@ -641,6 +670,9 @@ pub(super) struct Root {
     /// The profile only touches the radius there ([`super::screw_touch`]): the surfaces are
     /// tangent along the helix.
     pub(super) touch: bool,
+    /// How far from this row, at the same `u`, a crossing of the surfaces themselves may stand, where
+    /// that is asked for ([`super::screw_touch::crosses_once`]); 0 where it is not.
+    pub(super) stray: f64,
 }
 
 /// The profile parameters in `[lo, hi]` where the straight spans cross the cylinder of
@@ -775,6 +807,7 @@ pub(super) fn crossings(
                     Approach::Above
                 },
                 touch: false,
+                stray: 0.0,
             });
         }
     }

@@ -249,6 +249,10 @@ fn a_band_refused_or_out_of_budget_is_the_shell_s_own_answer() {
     let [alone, pinned] = bodies.each_ref().map(|b| refused(b, 3.0, None));
     assert_eq!(alone, pinned);
     assert_eq!(alone.unwrap_err().0, ErrorKind::Unsupported);
+    // what ran out while each turn was traced is enough for a short thread now
+    for body in &bodies {
+        assert_eq!(refused(body, 0.5, Some(200_000)), Ok(()));
+    }
     // the budget of the reading, of a band's local edit and of its Boolean
     for (bodies, w, limit, name) in [
         (&bodies, 0.5, 1_000, "offset_exhausted"),
