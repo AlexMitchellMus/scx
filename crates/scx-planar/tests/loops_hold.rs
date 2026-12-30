@@ -8,7 +8,7 @@ use core::convert::Infallible;
 
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_planar::{PlanarError, Segment, loops_hold};
+use scx_planar::{PlanarError, Segment, loops_hold, loops_hold_as_stored};
 
 fn ring(at: [[f64; 2]; 4], turned: bool) -> Vec<Segment> {
     let at = at.map(|[x, y]| {
@@ -59,6 +59,22 @@ fn a_remote_edge_does_not_let_a_thin_wall_through() {
                 }
             }
         }
+    }
+}
+
+/// A strip between two sides that is a rounding short of the resolution holds by the error of its places, and
+/// not where the stored places alone decide, as the check of a body reads it. One a rounding wider holds in both.
+#[test]
+fn a_strip_a_rounding_short_is_told_by_the_stored_places() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for (g, stored) in [(1e-5_f64.next_down().next_down(), false), (1.000_001e-5, true)] {
+        let strip = || ring([[0.0, 0.0], [10.0, 0.0], [10.0, g], [0.0, g]], false);
+        let error = |_: Point2, _: Vec2| 1e-14;
+        let free = |_| Ok::<(), Infallible>(());
+        let by_error = loops_hold(vec![strip()], res, error, free);
+        let as_stored = loops_hold_as_stored(vec![strip()], res, error, free);
+        assert!(matches!(by_error, Ok(Ok(()))), "{g:e}");
+        assert_eq!(matches!(as_stored, Ok(Ok(()))), stored, "{g:e}");
     }
 }
 

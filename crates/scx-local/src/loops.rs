@@ -1118,7 +1118,8 @@ fn run_on(a: &Segment, b: &Segment) -> Option<Segment> {
 /// Whether `loops`, the outer first, bound a region of the plane of `fr`, whose coordinates they
 /// are in: a verdict only. What is exactly the resolution stays: a wall that thick is one. Every
 /// comparison is at `res`, and two segments exactly that far apart hold by the error of their own
-/// separation ([`scx_planar::loops_hold`], [`place_error`]).
+/// separation ([`place_error`]), but for a strip between two straight sides, which the check of the body reads
+/// as it is stored ([`scx_planar::loops_hold_as_stored`]).
 ///
 /// # Errors
 ///
@@ -1142,7 +1143,7 @@ pub(crate) fn loops_bound_until<E>(
     res: Resolution,
     go_on: impl FnMut(u64) -> Result<(), E>,
 ) -> Result<Result<(), PlanarError>, E> {
-    scx_planar::loops_hold(loops, res, place_error(fr), go_on)
+    scx_planar::loops_hold_as_stored(loops, res, place_error(fr), go_on)
 }
 
 /// How far a place in the coordinates of `fr` may stand off along a direction there by rounding.

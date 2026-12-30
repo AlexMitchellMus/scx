@@ -1481,6 +1481,32 @@ pub fn loops_hold<E>(
     loops: Vec<Vec<Segment>>,
     res: Resolution,
     error: impl Fn(Point2, Vec2) -> f64,
+    go_on: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Result<(), PlanarError>, E> {
+    verdict(loops, res, (error, true), go_on)
+}
+
+/// [`loops_hold`], but two straight sides that run along each other within `res` never hold: the check of a
+/// body reads the width of such a strip from the stored places alone, and finds one that falls short of the
+/// resolution by a rounding.
+///
+/// # Errors
+///
+/// As [`loops_hold`].
+pub fn loops_hold_as_stored<E>(
+    loops: Vec<Vec<Segment>>,
+    res: Resolution,
+    error: impl Fn(Point2, Vec2) -> f64,
+    go_on: impl FnMut(u64) -> Result<(), E>,
+) -> Result<Result<(), PlanarError>, E> {
+    verdict(loops, res, (error, false), go_on)
+}
+
+/// [`loops_hold`], with `strips` or without.
+fn verdict<E>(
+    loops: Vec<Vec<Segment>>,
+    res: Resolution,
+    (error, strips): (impl Fn(Point2, Vec2) -> f64, bool),
     mut go_on: impl FnMut(u64) -> Result<(), E>,
 ) -> Result<Result<(), PlanarError>, E> {
     let mut loops: Vec<Pending> = loops
@@ -1498,7 +1524,7 @@ pub fn loops_hold<E>(
         }));
     }
     let mut from = Vec::with_capacity(loops.len());
-    match held(&mut loops, &mut from, res.zone().mm(), error, &mut go_on) {
+    match held(&mut loops, &mut from, res.zone().mm(), (error, strips), &mut go_on) {
         Ok(()) => Ok(Ok(())),
         Err(Halt::Refused(e)) => Ok(Err(as_given(e, &loops, &from))),
         Err(Halt::Ended(e)) => Err(e),
@@ -1510,7 +1536,7 @@ fn held<E>(
     loops: &mut [Pending],
     from: &mut Vec<Option<Vec<usize>>>,
     r: f64,
-    error: impl Fn(Point2, Vec2) -> f64,
+    (error, strips): (impl Fn(Point2, Vec2) -> f64, bool),
     go_on: &mut impl FnMut(u64) -> Result<(), E>,
 ) -> Result<(), Halt<E>> {
     for l in loops.iter() {
@@ -1538,7 +1564,7 @@ fn held<E>(
         }
         let worst = match c {
             Contact::Crossing => &mut crossing,
-            _ if apart_at_equality(loops, (a, b), r, &error) => continue,
+            _ if apart_at_equality(loops, (a, b), r, (&error, strips)) => continue,
             _ => &mut touching,
         };
         if worst.is_none_or(|w| (a, b) < w) {
@@ -1569,7 +1595,7 @@ fn apart_at_equality(
     loops: &[Pending],
     (a, b): (SegmentRef, SegmentRef),
     r: f64,
-    error: &impl Fn(Point2, Vec2) -> f64,
+    (error, strips): (&impl Fn(Point2, Vec2) -> f64, bool),
 ) -> bool {
     let (Some(la), Some(lb)) = (loop_of(loops, a.in_loop), loop_of(loops, b.in_loop)) else {
         return false;
@@ -1582,7 +1608,7 @@ fn apart_at_equality(
     };
     let less = r - off;
     less > 0.0
-        && !runs_along(sa, sb, r)
+        && (strips || !runs_along(sa, sb, r))
         && contact(
             &Shape::new(sa),
             &Shape::new(sb),
@@ -1593,8 +1619,7 @@ fn apart_at_equality(
 }
 
 /// Whether two straight segments run along each other within `r` for longer than `r`. What is between them is
-/// a strip, and the check of a body reads its width from the stored places alone, with no error of theirs: a
-/// strip that falls short of the resolution by one rounding is a finding there, so it does not hold here.
+/// a strip ([`loops_hold_as_stored`]).
 fn runs_along(a: &Segment, b: &Segment, r: f64) -> bool {
     let (&Segment::Line { start, end }, &Segment::Line { start: p, end: q }) = (a, b) else {
         return false;
