@@ -67,6 +67,7 @@ use scx_surface::blend::{Blend, Section, Side, Size as DefSize, Support};
 use scx_surface::{Surface, pcurve_of};
 
 use crate::insert::{Blended, InsertError, MadeFace, RunOutWhy};
+use crate::past_wall::Meets;
 use crate::plan::{Character, character};
 use crate::pole_fault::unfinished;
 use crate::{BlendAsk, BlendOptions, Chain, Chamfer, Size, trace};
@@ -1846,6 +1847,11 @@ impl RunOut {
                 (e.id(), [a.min(z), a.max(z)])
             })
             .collect();
+        // the first read of a vertex's edges finds them all
+        body.read_stars_by(|n| {
+            stop.check()?;
+            budget.charge(n as u64).map_err(InsertError::Exhausted)
+        })?;
         let mut ends = BTreeSet::new();
         for (side, &end) in self.picks.iter().enumerate() {
             let past = |[a, z]: [f64; 2]| {
@@ -1865,7 +1871,7 @@ impl RunOut {
                 .filter(|v| (at(v.point()) - end).abs() <= zone)
             {
                 for e in v.edges() {
-                    budget.charge(1).map_err(InsertError::Exhausted)?;
+                    crate::past_wall::pay_edge(e, budget, stop)?;
                     ends.extend(e.fins().map(|f| f.face));
                 }
             }
@@ -1894,8 +1900,11 @@ impl RunOut {
         let mut cuts: Vec<(Point3, Vec3)> = Vec::new();
         for wall in crate::past_wall::walls(body, &run, &reach, budget, stop)? {
             let past = (wall.at, wall.out);
-            if crate::past_wall::meets(piece, steps, &wall.risers, Some(past), budget, stop)? {
-                cuts.push(past);
+            let taken = (piece, steps);
+            match crate::past_wall::meets(body, taken, &wall.risers, Some(past), budget, stop)? {
+                Meets::Yes => cuts.push(past),
+                Meets::No => {}
+                Meets::NotTold => return Ok(Standing::NotTold),
             }
         }
         while let Some(id) = todo.pop() {
@@ -1921,13 +1930,16 @@ impl RunOut {
                             continue;
                         }
                         let risers = e.fins().map(|x| x.face).filter(|&f| f != id).collect();
-                        if !crate::past_wall::meets(piece, steps, &risers, plane, budget, stop)? {
-                            continue;
+                        let taken = (piece, steps);
+                        let met =
+                            crate::past_wall::meets(body, taken, &risers, plane, budget, stop)?;
+                        match (met, plane) {
+                            (Meets::No, _) => {}
+                            (Meets::Yes, Some(cut)) => cuts.push(cut),
+                            (Meets::Yes, None) | (Meets::NotTold, _) => {
+                                return Ok(Standing::NotTold);
+                            }
                         }
-                        let Some(cut) = plane else {
-                            return Ok(Standing::NotTold);
-                        };
-                        cuts.push(cut);
                     }
                     Character::Sharp(crate::plan::Bend::Convex) => {}
                     Character::Smooth => {
@@ -1953,7 +1965,8 @@ impl RunOut {
     }
 
     /// The sharp concave edges of `face` that lie over the picks and, in a `band`, less than its width
-    /// along its direction from the run-out's line ([`crate::past_wall::range`]).
+    /// along its direction from the run-out's line ([`crate::past_wall::range`]: one whose range could not be
+    /// enclosed is read by its box, and can be listed though it lies beside them).
     fn rising(
         &self,
         body: &Brep,
@@ -1972,11 +1985,15 @@ impl RunOut {
             .map(scx_brep::Use::edge)
         {
             crate::past_wall::pay_edge(e, budget, stop)?;
-            let clear = |d: Vec3, [from, to]: [f64; 2]| {
-                let [lo, hi] = crate::past_wall::range(e, self.origin, d);
-                lo >= to - zone || hi <= from + zone
+            let mut clear = |d: Vec3, [from, to]: [f64; 2]| {
+                let off = |[lo, hi]: [f64; 2]| lo >= to - zone || hi <= from + zone;
+                crate::past_wall::range(e, (self.origin, d), off, budget, stop).map(off)
             };
-            if clear(along, self.picks) || band.is_some_and(|(into, wide)| clear(into, [0.0, wide]))
+            if clear(along, self.picks)? {
+                continue;
+            }
+            if let Some((into, wide)) = band
+                && clear(into, [0.0, wide])?
             {
                 continue;
             }
@@ -2066,8 +2083,11 @@ impl RunOut {
                         }
                         continue;
                     }
-                    let [lo, hi] = crate::past_wall::range(e, self.origin, along);
-                    if lo < self.picks[0] - zone || hi > self.picks[1] + zone {
+                    let over = |[lo, hi]: [f64; 2]| {
+                        lo >= self.picks[0] - zone && hi <= self.picks[1] + zone
+                    };
+                    let line = (self.origin, along);
+                    if !over(crate::past_wall::range(e, line, over, budget, stop)?) {
                         return Err(InsertError::InTheWay { edge: self.edge });
                     }
                 }

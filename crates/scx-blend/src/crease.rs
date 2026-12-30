@@ -208,6 +208,7 @@ use crate::floor_section::CarriedOn;
 use crate::foot_on_foot::{Beside, Paced};
 use crate::outline::{DIR_TOL, arc_about, arc_covers};
 use crate::overflow::past_cap;
+use crate::past_wall::Meets;
 use crate::region_writer::RegionError;
 use crate::room::touched;
 use crate::set_aside::Way;
@@ -4048,6 +4049,25 @@ fn take(
     Ok((out, changes, made, fills))
 }
 
+/// The Boolean `how` of `a` and `b` for the round of `chain`, on what `budget` has left ([`paid`]): a stop
+/// and a spent budget are the blend's own.
+fn step_of(
+    (a, b): (&Brep, &Brep),
+    how: BooleanOp,
+    chain: usize,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, InsertError> {
+    let made = paid_whole(budget, cx, |cx| {
+        boolean(a, b, how, cx).map_err(CreaseError::Boolean)
+    });
+    made.map_err(|cause| match cause {
+        CreaseError::Exhausted(x) => InsertError::Exhausted(x),
+        cause if crate::carry_on::stops(cause.kind()) => crate::carry_on::stopped(cause.kind(), cx),
+        cause => InsertError::Crease { chain, cause },
+    })
+}
+
 /// `ready` with each region that goes on past a wall something stands on ended at that wall
 /// ([`crate::past_wall`], row `PF8065`). The straight rounds and chamfers of one size, taken away.
 fn short_of_walls(
@@ -4094,35 +4114,34 @@ fn short_of_walls(
             if walls.is_empty() {
                 continue;
             }
-            let failed = |e| InsertError::Crease {
-                chain: r.chain,
-                cause: CreaseError::Boolean(e),
-            };
             // what this cut takes of the part
-            let met = boolean(body, &tool.body, BooleanOp::Intersect, cx).map_err(failed)?;
+            let both = (body, &tool.body);
+            let met = step_of(both, BooleanOp::Intersect, r.chain, budget, cx)?;
             for wall in walls {
                 let (face, at, n) = (wall.face, wall.at, wall.out);
                 let past = Some((at, n));
-                if !crate::past_wall::meets(
-                    &met.body,
-                    &[&met.changes],
-                    &wall.risers,
-                    past,
-                    budget,
-                    cx.stop,
-                )? {
-                    continue;
-                }
                 let blocked = InsertError::Unrolled {
                     overflow: Box::new(ready.overflow),
                     why: RollWhy::Blocked { face },
                 };
+                let taken = (&met.body, &[&met.changes][..]);
+                match crate::past_wall::meets(body, taken, &wall.risers, past, budget, cx.stop)? {
+                    Meets::No => continue,
+                    Meets::Yes => {}
+                    Meets::NotTold => return Err(blocked),
+                }
                 let long = reach.max_length() + size;
                 let line = (r.start, r.dir);
-                let Some(past) = crate::carry_on::beyond((at, n), line, long, r.edge, cx)? else {
+                // the block past the wall: its six faces, twelve edges and eight vertices
+                budget.charge(26)?;
+                let past = cx.metered(budget, |cx| {
+                    crate::carry_on::beyond((at, n), line, long, r.edge, cx)
+                })?;
+                let Some(past) = past else {
                     return Err(blocked);
                 };
-                let done = boolean(&tool.body, &past, BooleanOp::Subtract, cx).map_err(failed)?;
+                let both = (&tool.body, &past);
+                let done = step_of(both, BooleanOp::Subtract, r.chain, budget, cx)?;
                 let mut faces: BTreeMap<FaceId, (usize, bool)> = BTreeMap::new();
                 for (g, owner) in &tool.faces {
                     faces.extend(done.changes.faces.kept(*g).into_iter().map(|f| (f, *owner)));
@@ -12596,6 +12615,15 @@ fn paid(
     cx: &mut Cx<'_>,
     f: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, CreaseError>,
 ) -> Result<Brep, CreaseError> {
+    paid_whole(budget, cx, f).map(|d| d.body)
+}
+
+/// [`paid`], with the changes and the report.
+fn paid_whole(
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>) -> Result<Done<NoItems>, CreaseError>,
+) -> Result<Done<NoItems>, CreaseError> {
     let since = cx.scratch.unreported();
     let made = cx.metered(budget, f);
     let work = match &made {
@@ -12603,7 +12631,7 @@ fn paid(
         Err(_) => cx.scratch.take_unreported(since),
     };
     budget.charge(work).map_err(CreaseError::Exhausted)?;
-    made.map(|d| d.body)
+    made
 }
 
 /// [`keep_side`], with the Boolean's report.
@@ -14552,6 +14580,7 @@ mod tests {
     use super::*;
 
     mod over_supports;
+    mod short_of_walls;
     mod touching_end;
 
     /// A slab under a ball pocket: its lower circle is in two arcs, and one once the rim's chamfer

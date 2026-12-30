@@ -19,6 +19,7 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_num::budget::Stop;
 use scx_num::fmath;
+use scx_planar::Segment;
 use scx_surface::blend::Section;
 
 use crate::sc::{block, cut, edge_at, extrude_xy, frame, mm, polygon, sound, union, vol, with_cx};
@@ -691,6 +692,74 @@ fn a_bridge_from_the_strip_is_in_the_way_and_not_loose() {
             sound(&what, &o);
             let more = vol(&o) - vol(&run(&plain).unwrap());
             assert!((more - 20.8).abs() < 1e-6, "{what}: {more}");
+        }
+    }
+}
+
+/// A pin with a foot of two splines on the strip above the part of its two edges that is rounded, on a part that leans every
+/// way: the box round its foot reaches down over the picks, the foot does not. It stays, and the round is
+/// the one of the part without it.
+#[test]
+fn a_curved_foot_past_a_partial_pick_is_not_in_the_way() {
+    let third = 1.0 / 3.0_f64.sqrt();
+    let (z, x) = ([third; 3], [FRAC_1_SQRT_2, -FRAC_1_SQRT_2, 0.0]);
+    // z cross x
+    let y = [
+        third * FRAC_1_SQRT_2,
+        third * FRAC_1_SQRT_2,
+        -2.0 * third * FRAC_1_SQRT_2,
+    ];
+    let to = |p: [f64; 3]| [0, 1, 2].map(|i| p[0] * x[i] + p[1] * y[i] + p[2] * z[i]);
+    let corners = [
+        [BACK, 0.0],
+        [SIDE, 0.0],
+        [SIDE, SIDE],
+        [0.0, SIDE],
+        [0.0, BACK],
+    ];
+    let at = frame([0.0; 3], z, x);
+    let part = crate::sc::extrude_in(&at, polygon(&corners), Vec::new(), 0.0, HIGH);
+    let part = [[BACK, 0.0, 3.0], [0.0, BACK, 3.0]]
+        .map(to)
+        .iter()
+        .fold(part, |b, &p| {
+            let id = edge_at(&b, p);
+            let scx_brep::EdgeShape::Curve { curve, interval } = b.edge(id).unwrap().shape() else {
+                panic!("a line")
+            };
+            let high = |t: f64| {
+                let p = curve.point(t);
+                third * (p.x + p.y + p.z)
+            };
+            let (a, c) = (interval.min(), interval.max());
+            let t = a + (c - a) * (7.2 - high(a)) / (high(c) - high(a));
+            with_cx(|cx| scx_local::split_edge(&b, id, t, cx).unwrap().done.body)
+        });
+    // two parabola arcs that bow 0.45 up and down over a chord of 1.2
+    let out = to([-FRAC_1_SQRT_2, -FRAC_1_SQRT_2, 0.0]);
+    let pin = frame(to([0.5 * BACK, 0.5 * BACK, 7.75]), out, z);
+    let p = scx_num::vector2d::Point2::new;
+    let lens = vec![
+        Segment::cubic(p(0.0, -0.6), p(0.6, -0.2), p(0.6, 0.2), p(0.0, 0.6)),
+        Segment::cubic(p(0.0, 0.6), p(-0.6, 0.2), p(-0.6, -0.2), p(0.0, -0.6)),
+    ];
+    let b = union(
+        &part,
+        &crate::sc::extrude_in(&pin, lens, Vec::new(), 0.0, 2.0),
+    );
+    let picks = |b: &Brep| [[BACK, 0.0, 3.0], [0.0, BACK, 3.0]].map(|p| edge_at(b, to(p)));
+    for proofs in MODES {
+        for size in [
+            (Kind::Round, 4.0),
+            (Kind::Round, 3.0),
+            (Kind::Chamfer, 1.7),
+            (Kind::Chamfer, 1.2),
+        ] {
+            let bare = blended(&part, &picks(&part), size, proofs).unwrap();
+            let made = blended(&b, &picks(&b), size, proofs).unwrap();
+            sound("a splined foot", &made);
+            let more = vol(&made) - vol(&bare);
+            assert!((more - 1.44).abs() < 1e-6, "{size:?}, {proofs:?}: {more}");
         }
     }
 }
