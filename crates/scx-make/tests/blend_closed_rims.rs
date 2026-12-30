@@ -37,7 +37,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve, fit};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::{Cylinder, Plane, Surface};
 
@@ -1106,4 +1106,70 @@ fn one_grant_pays_for_the_whole_band() {
             );
         }
     }
+}
+
+/// Rims drawn with 64 spans and with 10,000, at 33 stations: the same band, and what the longer one
+/// is charged more follows its spans, not its spans times the stations. A grant used up on the way
+/// ends it there.
+#[test]
+fn a_rim_of_many_spans_is_paid_by_its_spans() {
+    let at = |k: u32| {
+        let a = TAU * f64::from(k) / 64.0;
+        [20.0 * fmath::cos(a), 20.0 * fmath::sin(a), 0.0]
+    };
+    let data: Vec<[f64; 3]> = (0..64).map(at).collect();
+    let t: Vec<f64> = (0..=64).map(|k| f64::from(k) / 64.0).collect();
+    let few = fit::interpolate_periodic(&data, &t, 3).unwrap();
+    let few = few.into_curve().unwrap();
+    // the same curve on more knots
+    let many = (0..10_000 - 64).fold(few.clone(), |c, k| {
+        let u = (f64::from(k) + 0.5) / f64::from(10_000 - 64);
+        c.insert_knot(u, 1).unwrap()
+    });
+    let doc = Document::default();
+    let raised = |c: &NurbsCurve<3>, z: f64| {
+        let up = |q: &[f64; 3]| [[q[0], q[1], z], [q[0], q[1], z + 10.0]];
+        let net = c.points().iter().flat_map(up).collect();
+        let net = Net::new(c.points().len(), 2, net).unwrap();
+        let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let wall = NurbsSurface::new(c.knot_vector().clone(), across, net, None).unwrap();
+        let whole = Bound::Box(wall.domain());
+        let wall = Surface::Nurbs(std::sync::Arc::new(wall));
+        let mut plain = PlainCx::new();
+        face(&wall, &whole, &mut plain.cx(&doc)).unwrap().body
+    };
+    let mut paid = Vec::new();
+    for (spans, c) in [(64, &few), (10_000, &many)] {
+        let (low, high) = (raised(c, 0.0), raised(c, 30.0));
+        let rims = [
+            rim(&low, p(0.0, 0.0, 10.0), Vec3::Z),
+            rim(&high, p(0.0, 0.0, 30.0), Vec3::Z),
+        ];
+        let within = |grant: u64| {
+            let mut plain = PlainCx::with_budget(grant);
+            let side = |body, edge| BlendSide {
+                body,
+                edge,
+                order: EndOrder::G1,
+            };
+            let (a, b) = (side(&low, rims[0]), side(&high, rims[1]));
+            let made = blend_edges(a, b, 33, [0.0; 2], &mut plain.cx(&doc));
+            (made, plain.charged())
+        };
+        let (made, all) = within(1 << 40);
+        let made = made.unwrap();
+        holds_round(&made, &format!("{spans} spans"));
+        let got = area_of(&made.made.body);
+        assert!((got - TAU * 20.0 * 20.0).abs() < 0.1, "{spans}: {got}");
+        for share in 0..8 {
+            let grant = all * share / 8;
+            let (made, used) = within(grant);
+            let e = made.unwrap_err();
+            assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e}");
+            assert!(used <= grant + 66, "{spans}: {used} of {grant}");
+        }
+        paid.push(all);
+    }
+    let more = paid[1] - paid[0];
+    assert!((20_000..3 * 20_000).contains(&more), "{paid:?}");
 }
