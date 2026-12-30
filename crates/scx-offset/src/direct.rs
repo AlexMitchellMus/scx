@@ -2427,8 +2427,11 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     // And the one for a wider part of a post under it: a side of this face is not square to it.
     let end = shoulder::move_end(&cut, id, request, None, &mut scan.cx(&doc)).unwrap();
     assert!(end.is_none());
-    // And the one for a face beside it whose end it runs on past: it goes out of the stock.
     let asks = levels(&cut, &[id], request).unwrap();
+    // And the one for a parallel face it comes flush with.
+    let flush = pull::past_flush(&cut, &asks, &mut scan.cx(&doc)).unwrap();
+    assert!(flush.is_none());
+    // And the one for a face beside it whose end it runs on past: it goes out of the stock.
     assert!(!pull::runs_past(&cut, &asks, &mut scan.cx(&doc)).unwrap());
     // And for its closing on the way, which its neighbours do not make it do.
     let closed = crate::tip::end::closed(&cut, &asks, &mut scan.cx(&doc));
