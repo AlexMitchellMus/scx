@@ -35,7 +35,8 @@ const MAX_PRODUCTS: usize = 65_536;
 // A curve has as many terms as nodes, or about: this is a thousand of each.
 const MAX_CURVE_PRODUCTS: usize = 1 << 20;
 // What long numbers and the steps of a high degree may cost beyond that: functions that all run over
-// most of the grid would take minutes. 1024 functions of degree 31 need three quarters of it.
+// most of the grid would take minutes. 1024 functions of degree 31 side by side need three
+// quarters of it. A valid curve can need more: 850 of them, each on every other knot.
 const MAX_EXTRA: u64 = 1 << 20;
 const KINDS: [&str; 5] = [
     "ANALYSIS_SUITABLE_T_SPLINE",
