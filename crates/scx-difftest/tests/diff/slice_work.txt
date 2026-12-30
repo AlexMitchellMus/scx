@@ -55,7 +55,8 @@ s7-all-union-chain-5-boxes 1996
 # open ends, 2 more to see whether a hole stands in an earlier round
 s7-blend-box-edge 101
 # PF9840: 55 before; the lists walked for a ring between two rims are paid for, a face that is none too
-s7-blend-cylinder-rim 74
+# 81 before issue 2585, 74 when last recorded: 4 more to see that the pick is no rim of a ball (its ask, the edge, two faces)
+s7-blend-cylinder-rim 85
 s7-boolean-union-3-spheres-folded 73
 s7-combine-symmetric-difference 176
 s7-cut-circle-in-top-face 8
