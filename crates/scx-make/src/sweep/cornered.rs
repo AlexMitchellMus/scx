@@ -5456,6 +5456,49 @@ impl CutFace {
         let on = |t: f64, len: f64| (-zone..=len + zone).contains(&t);
         on((p - self.at).dot(self.x), w) && on((p - self.at).dot(self.y), h)
     }
+
+    /// Whether `p`, carried along `piece` from its fraction `first` to `last`, stays within `zone` of
+    /// the plane and comes over the rectangle there; for an arc, whether its whole circle may.
+    fn runs_along(&self, piece: &Piece, p: Point3, (first, last): (f64, f64), zone: f64) -> bool {
+        let [w, h] = self.size;
+        let sides = [(self.x, w), (self.y, h)];
+        match *piece {
+            Piece::Line { .. } => {
+                let [a, b] = [first, last].map(|s| carried(piece, p, s));
+                if self.height(a).abs() > zone || self.height(b).abs() > zone {
+                    return false;
+                }
+                // the part of the line between the rectangle's sides
+                let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+                for (axis, len) in sides {
+                    let (from, way) = ((a - self.at).dot(axis), (b - a).dot(axis));
+                    if way == 0.0 {
+                        if from < -zone || from > len + zone {
+                            return false;
+                        }
+                        continue;
+                    }
+                    let (s, t) = ((-zone - from) / way, (len + zone - from) / way);
+                    lo = lo.max(s.min(t));
+                    hi = hi.min(s.max(t));
+                }
+                lo <= hi
+            }
+            Piece::Arc { centre, axis, .. } => {
+                let (k, v) = (axis.as_vec(), p - centre);
+                let up = k * k.dot(v);
+                let (middle, out) = (centre + up, v - up);
+                let tilt = fmath::hypot(out.dot(self.out), k.cross(out).dot(self.out));
+                self.height(middle).abs() + tilt <= zone
+                    && sides.iter().all(|&(axis, len)| {
+                        let (at, r) = ((middle - self.at).dot(axis), out.length() + zone);
+                        at + r >= 0.0 && at - r <= len
+                    })
+            }
+            // a path with one is not cut at its corners ([`cuts`])
+            Piece::Helix { .. } => false,
+        }
+    }
 }
 
 /// A point of a run's own walls, clear of its mitres (`cuts`: the faces that cut it at its start and
@@ -5468,7 +5511,9 @@ impl CutFace {
 /// A stretch counts only where the point meets neither face inside it: a run that comes back through
 /// one is in more parts than two cuts leave of it, and which of them its middle lies on is not known.
 /// (Past a half turn an arc meets the plane of a face again on its far side, mostly outside the face,
-/// which parts nothing there.) `None` where no point of the chain has one.
+/// which parts nothing there.) Nor where it goes along a face, in its plane, on the way: what the cut
+/// leaves of the walls there is not known. The point taken is off both faces. `None` where no point of
+/// the chain has one.
 ///
 /// `pay` is asked for a unit a piece of the run, and one more for each point of the chain followed
 /// along it, before that is done.
@@ -5512,6 +5557,7 @@ fn core_point(
     let mut stretch = |q: Point2| -> Result<Option<Stretch>, MakeError> {
         let mut met: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
         let mut walls: Vec<AlongWall> = Vec::new();
+        let mut on_face: Vec<(f64, f64)> = Vec::new();
         let mut run = 0.0;
         for (a, st) in pieces.iter().zip(&starts) {
             pay(1)?;
@@ -5527,6 +5573,9 @@ fn core_point(
                 let on = crossings(&a.piece, p, (cut.at, cut.out), (first, last)).into_iter();
                 let on = on.filter(|&s| cut.holds(carried(&a.piece, p, s), zone));
                 met.extend(on.map(along));
+                if cut.runs_along(&a.piece, p, (first, last), zone) {
+                    on_face.push((before, along(last)));
+                }
             }
             run = along(last);
             walls.push((p, first, last, before));
@@ -5550,7 +5599,8 @@ fn core_point(
         };
         let whole = from.zip(to).filter(|&(from, to)| {
             let inside = |f: &f64| *f > from + same && *f < to - same;
-            from < to && !met.iter().flatten().any(inside)
+            let shares = |&(a, b): &(f64, f64)| b.min(to) - a.max(from) > same;
+            from < to && !met.iter().flatten().any(inside) && !on_face.iter().any(shares)
         });
         Ok(whole.map(|(from, to)| (from, to, walls)))
     };
@@ -5587,8 +5637,11 @@ fn core_point(
             let on = |run: f64| (first + (run - before) / share).clamp(first, last);
             let (s0, s1) = (on(from), on(to));
             let long = (s1 - s0) * share;
-            if long > longest.map_or(same, |(most, _)| most) {
-                longest = Some((long, carried(&a.piece, p, 0.5 * (s0 + s1))));
+            let middle = carried(&a.piece, p, 0.5 * (s0 + s1));
+            let mut faces = cuts.iter().flatten();
+            let clear = faces.all(|c| c.height(middle).abs() > zone || !c.holds(middle, zone));
+            if clear && long > longest.map_or(same, |(most, _)| most) {
+                longest = Some((long, middle));
             }
         }
     }
@@ -7407,6 +7460,78 @@ mod tests {
         });
         let p = kept.unwrap().unwrap();
         assert!(cut.height(p) < -zone && p.z > 0.0, "{p:?}");
+    }
+
+    /// A line up and one on, the turn between them such that the point at `x = 3` goes up in the
+    /// cutting plane `x = 3` and leaves it to the far side: the run keeps nothing there, and no point on
+    /// the cut is taken for one it does. Nearer it keeps walls, and a point of them well off the cut.
+    #[test]
+    fn no_point_is_kept_on_the_face_that_cuts() {
+        let res = Resolution::DEFAULT;
+        let zone = res.zone().mm();
+        for high in [6.0, 10.0, 15.0] {
+            let up = Point3::new(0.0, 0.0, high);
+            let last = Point3::new(3.0, 4.0, high);
+            let legs = [(Point3::ORIGIN, up), (up, last)];
+            let legs = legs.map(|(from, to)| Piece::Line { from, to });
+            let core = Path::new(&legs, res).unwrap();
+            for (x, keeps) in [(2.99999, true), (3.0, false), (3.00001, false)] {
+                let mut points = [[x, 0.0], [x, 1.0]].map(Point2::from);
+                for order in ["there", "back"] {
+                    let what = format!("{high} up, x {x}, {order}");
+                    let line = Segment::line(points[0], points[1]);
+                    let chain = Polycurve::new(vec![line], res).unwrap();
+                    let cut = cut_face(last, Vec3::X, Vec3::Y, 20.0);
+                    let start = (Point3::ORIGIN, Vec3::X, Vec3::Y);
+                    let cuts = [None, Some(cut)];
+                    let kept = core_point(&core, &chain, start, cuts, zone, &mut |_| Ok(()));
+                    let p = kept.unwrap();
+                    assert_eq!(p.is_some(), keeps, "{what}: {p:?}");
+                    if let Some(p) = p {
+                        assert!(cut.height(p) < -zone, "{what}: {p:?}");
+                        assert!(p.z > 0.0 && p.z < high, "{what}: {p:?}");
+                    }
+                    points.reverse();
+                }
+            }
+        }
+    }
+
+    /// What goes along a cutting face is what stays in its plane and comes over the rectangle: not
+    /// what passes beside it or past its corner, nor what crosses the plane.
+    #[test]
+    fn a_wall_goes_along_a_face_only_over_its_rectangle() {
+        let zone = Resolution::DEFAULT.zone().mm();
+        let face = cut_face(Point3::ORIGIN, Vec3::Z, Vec3::X, 1.0);
+        let along = |from: [f64; 3], to: [f64; 3]| {
+            let (from, to) = (Point3::from(from), Point3::from(to));
+            face.runs_along(&Piece::Line { from, to }, from, (0.0, 1.0), zone)
+        };
+        assert!(along([-3.0, 0.5, 0.0], [3.0, 0.5, 0.0]));
+        assert!(along([-0.5, 0.5, 0.0], [0.5, 0.2, 0.0]));
+        assert!(along([-3.0, 0.5, 5e-6], [3.0, 0.5, -5e-6]));
+        assert!(!along([-3.0, 1.1, 0.0], [3.0, 1.1, 0.0]));
+        assert!(!along([-3.0, 0.5, 0.0], [-1.1, 0.5, 0.0]));
+        assert!(!along([0.0, 2.5, 0.0], [2.5, 0.0, 0.0]));
+        assert!(!along([-3.0, 0.5, 2e-5], [3.0, 0.5, 2e-5]));
+        assert!(!along([-3.0, 0.5, -1.0], [3.0, 0.5, 1.0]));
+        let round = |centre: [f64; 3], axis: Vec3| {
+            let centre = Point3::from(centre);
+            let start = centre + axis.cross(Vec3::X + Vec3::Y * 0.5);
+            let axis = axis.normalized().unwrap();
+            let angle = 2.0;
+            let arc = Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            };
+            face.runs_along(&arc, start, (0.0, 1.0), zone)
+        };
+        assert!(round([0.0, 0.0, 0.0], Vec3::Z));
+        assert!(!round([5.0, 0.0, 0.0], Vec3::Z));
+        assert!(!round([0.0, 0.0, 1.0], Vec3::Z));
+        assert!(!round([0.0, 0.0, 0.0], Vec3::Y));
     }
 
     /// The choice of route for a section round a closed path of lines is paid for: with nothing to
