@@ -127,7 +127,7 @@ use scx_algo::krawczyk::{
 use scx_algo::solution::SolutionObject;
 use scx_algo::split_tree::{NodeId, SplitTree};
 use scx_base::hash::FixedState;
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Licence, Proofs};
 use scx_num::domain::cut_rounding;
@@ -2546,7 +2546,7 @@ struct Stretch {
     /// [`Search::jobs`] and a box holding the one foot of every `t` in it, for
     /// [`Search::leaves_from_end`].
     foot: Option<(usize, [Ivl; 2])>,
-    /// For a turning stretch whose feet reach a crease: its job's place in [`Search::jobs`] and the box
+    /// For a turning stretch: its job's place in [`Search::jobs`] and the box
     /// proved to hold the feet of every `t` in it, for [`Search::bent_over`].
     sheet: Option<(usize, [Ivl; 2])>,
     /// For a stretch of a monotone piece: the boxes proved about the feet of the piece's low
@@ -2604,6 +2604,13 @@ fn with_next(run: &[Stretch], best: &Stretch) -> (f64, f64) {
                 if at(s.lo, best.hi) { hi.max(s.hi) } else { hi },
             )
         })
+}
+
+/// The stretch of `run` nearest the surface of those that may turn.
+fn nearest_turn(run: &[Stretch]) -> Option<&Stretch> {
+    run.iter()
+        .filter(|s| s.turning)
+        .min_by(|a, b| a.near.total_cmp(&b.near).then(a.at.total_cmp(&b.at)))
 }
 
 /// Whether the curve goes through the surface over `run`: no piece of it turns, and at its two ends
@@ -4878,7 +4885,7 @@ impl<'a> Search<'a> {
                     feet,
                     crease,
                     foot: (feet != Feet::Inside).then_some((job.index, k)),
-                    sheet: crease.is_some().then_some((job.index, k)),
+                    sheet: Some((job.index, k)),
                     ends: None,
                     held: [false; 2],
                     left: [None; 2],
@@ -5099,23 +5106,109 @@ impl<'a> Search<'a> {
         let Some(line @ Some(Crease::Line(axis, _))) = run.first().map(|s| s.crease) else {
             return Ok(false);
         };
+        if run.iter().any(|s| s.crease != line) {
+            return Ok(false);
+        }
+        let along = run
+            .iter()
+            .find(|s| s.turning)
+            .is_some_and(|s| self.runs_along(axis, s.uv, [lo, hi]));
+        Ok(along && self.bends_away(run, (lo, hi), budget)?)
+    }
+
+    /// Whether the curve is proved to leave the surface by the same side past both ends of `run` about
+    /// `(lo, hi)`, and to bend away to that side wherever it may turn ([`Self::bent_over`]): it lies on
+    /// the surface over no length of the run.
+    fn bends_away(
+        &self,
+        run: &[Stretch],
+        (lo, hi): (f64, f64),
+        budget: &mut Budget,
+    ) -> Result<bool, Halt> {
         let Some(side) = self
             .sign_past(lo, true)
             .filter(|&a| self.sign_past(hi, false) == Some(a))
         else {
             return Ok(false);
         };
-        let mut turning = run.iter().filter(|s| s.turning).peekable();
-        let along = turning
-            .peek()
-            .is_some_and(|s| self.runs_along(axis, s.uv, [lo, hi]));
-        if !along || run.iter().any(|s| s.crease != line) || self.corner_within(lo, hi) {
+        if self.corner_within(lo, hi) {
             return Ok(false);
         }
-        for s in turning {
+        for s in run.iter().filter(|s| s.turning) {
             self.tick(budget)?;
             if self.bent_over(s) != Some(side) {
                 return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The touch a run about `(lo, hi)` is that crosses a crease and is one place: it reaches no side of
+    /// the extent and no crease but one line, it is proved to bend away from the surface wherever it may
+    /// turn ([`Self::bends_away`], the one rule for a touch at a crease), and the point given, where it
+    /// turns, is proved within the tolerance of the surface and no part of the run is farther than `tol`
+    /// from it along the curve. Else `None`, and the run stays the overlap it was.
+    ///
+    /// A run along the crease needs no such bound ([`Self::touches_along_crease`]). Across it the surface
+    /// may turn away at the line (row PF1075), and the two sides may each have a touch of their own: the
+    /// bound makes them one place. Row PF12536: a groove's line across a bar's crest, where the net has a
+    /// joint, came within `tol` of it and no nearer, and lay on it over 1.7e-5 mm with no contact at
+    /// either end.
+    // perf: PF12536: for a run that ends at a crease on both sides, a pass over it; for one across one line
+    // what `bends_away` and `tangent` ask, a distance, and two lengths of the curve, paid by the piece.
+    fn one_touch(
+        &self,
+        run: &[Stretch],
+        (lo, hi): (f64, f64),
+        budget: &mut Budget,
+    ) -> Result<Option<CurveSurfaceHit>, Halt> {
+        budget.charge(run.len() as u64).map_err(Halt::Exhausted)?;
+        self.stop.check().map_err(|_| Halt::Stopped)?;
+        let mut lines = run.iter().filter_map(|s| s.crease);
+        let first = lines.next();
+        let one = matches!(first, Some(Crease::Line(..))) && lines.all(|l| Some(l) == first);
+        // the chord first: it is no more than twice the bound, and most overlaps are longer
+        if !one
+            || run.iter().any(Stretch::edge)
+            || self.c.point(lo).distance(self.c.point(hi)) > 2.0 * self.tol
+            || !self.bends_away(run, (lo, hi), budget)?
+        {
+            return Ok(None);
+        }
+        let Some(best) = nearest_turn(run) else {
+            return Ok(None);
+        };
+        let Some(hit) = self.tangent(run, best, budget)? else {
+            return Ok(None);
+        };
+        let CurveSurfaceHit::Point { t, uv, .. } = hit else {
+            return Ok(None);
+        };
+        let near = |k: [f64; 2]| self.foot_within(k.map(Ivl::from), t, self.tol).is_some();
+        if !(lo <= t && t <= hi && near(uv.to_array())) {
+            return Ok(None);
+        }
+        Ok(self.within_of(t, (lo, hi), budget)?.then_some(hit))
+    }
+
+    /// Whether no part of the curve over `(lo, hi)` is farther than `tol` from its point at `t` in there,
+    /// by its length on either side.
+    // perf: PF12536: the two lengths, paid by the piece ([`Curve::length_up_to`]).
+    fn within_of(&self, t: f64, (lo, hi): (f64, f64), budget: &mut Budget) -> Result<bool, Halt> {
+        for (a, b) in [(lo, t), (t, hi)] {
+            // no length on that side of the point
+            let Some(part) = Extent1d::new(a, b).filter(|_| a < b) else {
+                continue;
+            };
+            match self
+                .c
+                .length_up_to(part, self.tol, self.tol, budget, self.stop)
+            {
+                Ok(Some(_)) => {}
+                Err(CurveError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(Halt::Stopped),
+                // longer, or not told
+                Ok(None) | Err(_) => return Ok(false),
             }
         }
         Ok(true)
@@ -6126,6 +6219,21 @@ impl<'a> Search<'a> {
                     && !self.only_a_crossing(run, &roots, inside)
                     && !(self.one_patch() && goes_through(run) && !self.may_fold()))
             {
+                if !whole
+                    && !wraps
+                    && !reaches(run, true)
+                    && !reaches(run, false)
+                    && let Some(hit) = self.one_touch(run, (lo, hi), budget)?
+                {
+                    for (r, a) in roots.iter().zip(absorbed.iter_mut()) {
+                        *a |= inside(r.t);
+                    }
+                    if let Some(open) = open.as_mut().filter(|_| !ends_here) {
+                        open.push(Ivl::new(lo, hi));
+                    }
+                    hits.push(hit);
+                    continue;
+                }
                 let (a, b) = if whole {
                     (lo_end, hi_end)
                 } else {
@@ -6173,11 +6281,7 @@ impl<'a> Search<'a> {
             if let Some(open) = open.as_mut().filter(|_| !ends_here) {
                 open.push(Ivl::new(lo, hi));
             }
-            let turning = run
-                .iter()
-                .filter(|s| s.turning)
-                .min_by(|a, b| a.near.total_cmp(&b.near).then(a.at.total_cmp(&b.at)));
-            if let Some(best) = turning {
+            if let Some(best) = nearest_turn(run) {
                 for (r, a) in roots.iter().zip(absorbed.iter_mut()) {
                     *a |= inside(r.t);
                 }
@@ -7155,6 +7259,53 @@ impl<'a> Search<'a> {
         self.point_hit(t, uv, Contact::Tangent).ok_or(undecided)
     }
 
+    /// The slope `delta'` of the curve against the surface at `t`, with the foot there from `uv`.
+    fn slope_at(&self, t: f64, uv: [f64; 2]) -> Option<(f64, [f64; 2])> {
+        let foot = self.float_foot(t, uv)?;
+        let (n, _) = self.float_normal(foot)?;
+        let d = self.c.jet::<1>(t, Approach::Above);
+        let [dc] = d.d;
+        Some((n.dot(dc), foot)).filter(|(s, _)| s.is_finite())
+    }
+
+    /// Where the curve turns against the surface over `(lo, hi)`: `delta'` bisected by sign, with the foot
+    /// there. `None` where the two ends' signs do not differ, or a foot or a slope on the way is not had:
+    /// a bisection that stops short places nothing.
+    fn turn_in(
+        &self,
+        (lo, hi): (f64, f64),
+        start: [f64; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<(f64, [f64; 2])>, Halt> {
+        self.tick(budget)?;
+        let ends = self.slope_at(lo, start).zip(self.slope_at(hi, start));
+        let Some(((sa, ua), (sb, _))) = ends else {
+            return Ok(None);
+        };
+        if sa == 0.0 || sb == 0.0 || (sa > 0.0) == (sb > 0.0) {
+            return Ok(None);
+        }
+        let (mut a, mut b, mut uv) = (lo, hi, ua);
+        for _ in 0..BISECTIONS {
+            let m = 0.5 * (a + b);
+            if !(m > a && m < b) {
+                break;
+            }
+            self.tick(budget)?;
+            let Some((sm, um)) = self.slope_at(m, uv) else {
+                return Ok(None);
+            };
+            uv = um;
+            if (sm > 0.0) == (sa > 0.0) {
+                a = m;
+            } else {
+                b = m;
+            }
+        }
+        let t = 0.5 * (a + b);
+        Ok(self.float_foot(t, uv).map(|foot| (t, foot)))
+    }
+
     /// The tangent of a run at its nearest possible turning point: `delta'` bisected by sign
     /// over the stretch where its ends' signs differ, or over it and the turning stretches next
     /// to it ([`with_next`]) where theirs do; else, where an end's foot is clamped to a
@@ -7189,56 +7340,31 @@ impl<'a> Search<'a> {
     ) -> Result<Option<CurveSurfaceHit>, Halt> {
         let wrap = |t: f64| if t > self.range.hi { t - TAU } else { t };
         let (lo, hi) = (wrap(best.lo), wrap(best.hi).max(wrap(best.lo)));
-        let slope = |t: f64, uv: [f64; 2]| -> Option<(f64, [f64; 2])> {
-            let foot = self.float_foot(t, uv)?;
-            let (n, _) = self.float_normal(foot)?;
-            let d = self.c.jet::<1>(t, Approach::Above);
-            let [dc] = d.d;
-            Some((n.dot(dc), foot))
-        };
         let start = [best.uv.x, best.uv.y];
         let mut t = wrap(best.at);
         let mut uv = start;
-        let turn = |lo: f64, hi: f64| {
-            let ((sa, ua), (sb, _)) = slope(lo, start).zip(slope(hi, start))?;
-            (sa != 0.0 && sb != 0.0 && (sa > 0.0) != (sb > 0.0)).then_some((lo, hi, sa, ua))
-        };
-        let mut found = turn(lo, hi);
+        let mut found = self.turn_in((lo, hi), start, budget)?;
         if found.is_none() {
             budget.charge(run.len() as u64).map_err(Halt::Exhausted)?;
             let (from, to) = with_next(run, best);
             let (from, to) = (wrap(from), wrap(to));
             if from <= lo && hi <= to && (from < lo || hi < to) {
-                self.tick(budget)?;
-                found = turn(from, to);
+                found = self.turn_in((from, to), start, budget)?;
             }
         }
-        if let Some((mut a, mut b, sa, ua)) = found {
-            uv = ua;
-            for _ in 0..BISECTIONS {
-                let m = 0.5 * (a + b);
-                if !(m > a && m < b) {
-                    break;
-                }
-                self.tick(budget)?;
-                let Some((sm, um)) = slope(m, uv) else { break };
-                uv = um;
-                if (sm > 0.0) == (sa > 0.0) {
-                    a = m;
-                } else {
-                    b = m;
-                }
-            }
-            t = 0.5 * (a + b);
+        if let Some((at, foot)) = found {
+            (t, uv) = (at, foot);
         } else if (self.clamped_at(lo, start) || self.clamped_at(hi, start))
             && let Some((tn, un)) = self.nearest_in(lo, hi, start, budget)?
         {
             t = tn;
             uv = un;
-        } else if let Some(((sa, _), (sb, _))) = slope(lo, start).zip(slope(hi, start)) {
+        } else if let Some(((sa, _), (sb, _))) =
+            self.slope_at(lo, start).zip(self.slope_at(hi, start))
+        {
             // `delta'` halfway is half of what it is at the far end, to a quarter of that
             let evenly = |far: f64| {
-                slope(0.5 * (lo + hi), start)
+                self.slope_at(0.5 * (lo + hi), start)
                     .is_some_and(|(m, _)| (2.0 * m - far).abs() < 0.25 * far.abs())
             };
             if sa.abs() < TURN_AT_END * sb.abs() && evenly(sb) {
@@ -7609,6 +7735,48 @@ mod tests {
             asked(true, true, rows + late),
             (Err(()), rows + late, rows + paid)
         );
+    }
+
+    /// The lengths that hold a run at its touch are paid for by the curve's spans, and end where the budget
+    /// or the stop does: 32768 spans over 1.7e-5 mm, about their middle and about one end.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_run_of_many_spans_is_measured_at_its_price() {
+        const SPANS: usize = 32_768;
+        let at = |i: usize| i as f64 / SPANS as f64;
+        let mut knots = vec![0.0];
+        knots.extend((0..=SPANS).map(at));
+        knots.push(1.0);
+        let points = (0..=SPANS)
+            .map(|i| [0.5 + 1.7e-5 * at(i), 0.5, 0.0])
+            .collect();
+        let c = scx_nurbs::KnotVector::new(1, knots).unwrap();
+        let c = Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(c, points, None).unwrap(),
+        ));
+        let flat = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]].map(|[x, y]| [x, y, 0.0]);
+        let net = scx_nurbs_surface::Net::new(2, 2, points.to_vec()).unwrap();
+        let n = NurbsSurface::new(flat(), flat(), net, None).unwrap();
+        let (ce, hulls) = (
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Hulls::of_net(&n, 0.0).unwrap(),
+        );
+        let asked = |t: f64, budget: &mut Budget, stop: &Stop| {
+            let s = Search::new(&c, &ce, &n, &hulls, n.domain(), 1e-5, stop).unwrap();
+            s.within_of(t, (0.0, 1.0), budget)
+        };
+        let free = Stop::new();
+        let mut budget = Budget::new(4 * SPANS as u64);
+        assert!(matches!(asked(0.5, &mut budget, &free), Ok(true)));
+        assert!(budget.used() >= SPANS as u64);
+        // the whole run is 1.7e-5 from its end
+        assert!(matches!(asked(0.0, &mut budget, &free), Ok(false)));
+        let few = &mut Budget::new(1000);
+        assert!(matches!(asked(0.5, few, &free), Err(Halt::Exhausted(_))));
+        free.set();
+        let budget = &mut Budget::unlimited();
+        assert!(matches!(asked(0.5, budget, &free), Err(Halt::Stopped)));
     }
 
     /// A square tube closed along `axis`, `cells` of its spans in the first `2^-42` of it, one span
