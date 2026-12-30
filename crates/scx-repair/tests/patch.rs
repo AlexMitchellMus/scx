@@ -236,6 +236,11 @@ fn a_curved_hole_is_patched_and_its_joins_recorded() {
     );
     let h = &p.holes[0];
     assert_eq!(h.fill, Fill::Coons);
+    // The same four non-coplanar edges picked explicitly (#2759) close the prism too.
+    let restored = picked(&b, &open_edges(&b), Continuity::G0).unwrap();
+    assert_eq!(restored.holes, p.holes);
+    assert_solid(&restored.done.body, &d);
+    assert!((volume(&restored.done.body) - truth).abs() < 1e-6 * truth);
     assert_eq!(h.faces.len(), 1);
     assert_eq!(h.joins.len(), 4, "{:?}", h.joins);
     let (mut within, mut square) = (0, 0);
@@ -356,9 +361,12 @@ fn work_that_runs_out_is_never_a_fault_of_the_hole() {
     let near = without(&[(&solid, &[corner], Vec3::new(1e-4, 0.0, 0.0))], &d);
     let near_open = open_edges(&near);
     let within = Length::from_mm(1.2e-4);
-    let asks: [Ask<'_>; 2] = [
+    let flat = raised_square(&d, 0.);
+    let rim = open_edges(&flat);
+    let asks: [Ask<'_>; 3] = [
         Box::new(|cx| patch_holes(&b, OnItemFailure::Stop, cx)),
         Box::new(|cx| patch_on_face(&near, &near_open, &solid, corner, within, cx)),
+        Box::new(|cx| patch_loop(&flat, &rim, Continuity::G0, &[], 0., cx)),
     ];
     for (i, ask) in asks.iter().enumerate() {
         let at = |limit: u64| {
@@ -525,6 +533,155 @@ fn picks_that_are_not_one_open_loop_are_refused() {
         .unwrap_err(),
         RepairError::Cause(RepairCause::OtherDocument)
     );
+}
+
+fn square(lo: f64, hi: f64) -> Vec<Segment> {
+    let p = Point2::new;
+    vec![
+        Segment::line(p(lo, lo), p(hi, lo)),
+        Segment::line(p(hi, lo), p(hi, hi)),
+        Segment::line(p(hi, hi), p(lo, hi)),
+        Segment::line(p(lo, hi), p(lo, lo)),
+    ]
+}
+
+fn square_sheet(d: &Document, holes: Vec<Vec<Segment>>) -> Brep {
+    let region = Region::new(square(0., 20.), holes, d.resolution()).unwrap();
+    with_cx(d, |cx| scx_make::sheet(&[region], &Frame::WORLD, cx))
+        .unwrap()
+        .body
+}
+
+fn assert_square_sheet(s: &Brep, d: &Document) {
+    let findings = with_cx(d, |cx| scx_check::check(s, cx, Scope::Full)).unwrap();
+    assert_eq!(findings.class, scx_check::Class::Sheet);
+    assert!(
+        findings.is_clean() && findings.undecided.is_empty(),
+        "{findings:?}"
+    );
+    for face in s.faces() {
+        let scx_surface::Surface::Plane(plane) = face.surface() else {
+            panic!("expected a plane")
+        };
+        assert_eq!(plane.frame().z(), Frame::WORLD.z());
+    }
+    let area = scx_mass::area(
+        s,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((area - 400.).abs() < 1e-9, "{area}");
+}
+
+/// #2759: the patch on the whole boundary of a 20 by 20 sheet has area
+/// 400, with just one face on the original four open edges.
+#[test]
+fn patching_the_whole_rim_of_a_flat_sheet_keeps_one_face() {
+    let d = Document::default();
+    let b = square_sheet(&d, vec![]);
+    let edges = open_edges(&b);
+    assert_eq!(edges.len(), 4);
+    let patch = picked(&b, &edges, Continuity::G0).unwrap();
+    let s = &patch.done.body;
+    assert_eq!(patch.holes.len(), 1);
+    let h = &patch.holes[0];
+    assert_eq!(h.fill, Fill::Plane);
+    assert_eq!(h.edges.first(), edges.iter().min());
+    assert_eq!(s.faces().len(), 1);
+    assert_eq!(h.faces, [s.faces().next().unwrap().id()]);
+    assert_eq!(open_edges(s), edges);
+    assert!(patch.done.report.raised.is_empty());
+    assert_square_sheet(s, &d);
+    let c = &patch.done.changes;
+    assert_eq!(c.faces.removed, [b.faces().next().unwrap().id()]);
+    assert!(c.faces.origins(h.faces[0]).is_some());
+    assert!(c.edges.created.is_empty() && c.edges.removed.is_empty());
+    let shuffled = [edges[2], edges[1], edges[2], edges[3], edges[0]];
+    assert_eq!(
+        picked(&b, &shuffled, Continuity::G0).unwrap().holes,
+        patch.holes
+    );
+    assert!(matches!(
+        patch_cause(picked(&b, &edges[..3], Continuity::G0)),
+        PatchCause::NotALoop { .. }
+    ));
+}
+
+/// One face and four picks too, but this loop borders a real hole in the sheet.
+#[test]
+fn patching_the_inner_square_keeps_the_surrounding_face() {
+    let d = Document::default();
+    let b = square_sheet(&d, vec![square(5., 15.)]);
+    let face = b.faces().next().unwrap();
+    let rim = |outer| {
+        face.record()
+            .loops
+            .iter()
+            .find(|l| l.is_outer(face.surface()) == Some(outer))
+            .unwrap()
+            .uses
+            .iter()
+            .map(|u| u.edge)
+            .collect::<Vec<_>>()
+    };
+    let patch = picked(&b, &rim(false), Continuity::G0).unwrap();
+    let s = &patch.done.body;
+    assert!(patch.done.changes.faces.removed.is_empty());
+    assert_eq!(s.faces().len(), 2);
+    assert!(s.face(face.id()).is_some());
+    assert_eq!(open_edges(s), rim(true));
+    assert_square_sheet(s, &d);
+}
+
+/// The same square as a biquadratic, with only the middle control point lifted.
+fn raised_square(d: &Document, lift: f64) -> Brep {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let knots = KnotVector::new(2, vec![0., 0., 0., 1., 1., 1.]).unwrap();
+    let mut points = Vec::new();
+    for x in [0., 10., 20.] {
+        for y in [0., 10., 20.] {
+            points.push([x, y, 0.]);
+        }
+    }
+    points[4][2] = lift;
+    let net = Net::new(3, 3, points).unwrap();
+    let surface = NurbsSurface::new(knots.clone(), knots, net, None).unwrap();
+    with_cx(d, |cx| scx_make::nurbs_sheet(surface, None, cx))
+        .unwrap()
+        .body
+}
+
+/// A square rim can be flat even when its face is not. Each middle Bernstein
+/// basis function integrates to 1/3, so the plane cap closes 20 * 20 * lift/9.
+#[test]
+fn a_flat_rim_only_replaces_a_flat_net() {
+    let d = Document::default();
+    let flat = raised_square(&d, 0.);
+    let rim = open_edges(&flat);
+    let p = picked(&flat, &rim, Continuity::G0).unwrap();
+    assert_eq!(p.done.body.faces().len(), 1);
+    assert_eq!(open_edges(&p.done.body), rim);
+    assert_square_sheet(&p.done.body, &d);
+    with_cx(&d, |cx| {
+        cx.stop.set();
+        assert_eq!(
+            patch_loop(&flat, &rim, Continuity::G0, &[], 0., cx).unwrap_err(),
+            RepairError::Cancelled
+        );
+    });
+
+    let b = raised_square(&d, 4.);
+    let patch = picked(&b, &open_edges(&b), Continuity::G0).unwrap();
+    let s = &patch.done.body;
+    assert_eq!(patch.holes[0].fill, Fill::Plane);
+    assert_eq!(s.faces().len(), 2);
+    assert_solid(s, &d);
+    assert!((volume(s) - 1600. / 9.).abs() < 1e-8);
 }
 
 /// Row PF2701 (the pin's `patch_edges` on any loop, SolidCraft's Patch dialog on a solid's

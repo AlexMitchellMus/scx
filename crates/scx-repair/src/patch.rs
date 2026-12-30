@@ -61,9 +61,10 @@
 //!
 //! **One hole, G1 or G2** ([`patch_loop`], research 88 PT32). The holes above are each one
 //! loop of every open edge; [`patch_loop`] patches the one loop of the open edges picked,
-//! as the same placing, joining and closing (one path for both). Asked [`Continuity::G0`]
-//! it is the hole above. Asked [`Continuity::G1`] on a loop that stands as a height field
-//! over its plane ([`scx_make::stands_as_height_field`], decided before filling, row PF1792)
+//! with the same placing, joining and closing. At [`Continuity::G0`] without points, a patch
+//! on the whole outline of a single flat sheet replaces its face on the same open edges.
+//! Other open loops are holes as above. Asked [`Continuity::G1`] on a loop that stands as a
+//! height field over its plane ([`scx_make::stands_as_height_field`], row PF1792)
 //! the loop takes the matched fill below with its tangent rows only (no curvature asked);
 //! elsewhere the pin's general fill ([`scx_make::iso_fill`], [`Fill::Iso`], row PF1910: the
 //! pin's `patch_edges_report` sends every spec but the plain G0 one to it) wherever it lays
@@ -443,6 +444,10 @@ pub fn patch_holes(
 /// ([`Fill::Iso`], row PF1848); at G0 with no points by a plane, or else the height field
 /// crowned ([`Fill::Matched`]).
 ///
+/// At G0 without points, the entire boundary of a single flat face with no
+/// holes is the outline of the sheet itself. Where the face is proved to lie
+/// in the patch plane, the patch replaces it, keeping its orientation and open edges.
+///
 /// **A rim** (row PF2701, the pin's `patch_edges`, which fills any closed loop of a body's
 /// edges): picks that are one loop of the body's edges but not all open (the rim of a
 /// solid, or edges between two sheet faces) are not a hole of the body, so the body is not
@@ -489,7 +494,7 @@ pub fn patch_loop(
             points: points.len(),
         });
     }
-    let (loops, host) = one_loop(body, edges, true)?;
+    let (mut loops, host) = one_loop(body, edges, true)?;
     // G1 and up read the one face beside each edge, which a rim edge does not have.
     if let Host::Rim { not_open } = host
         && continuity != Continuity::G0
@@ -501,15 +506,92 @@ pub fn patch_loop(
         points,
         crown,
     };
-    patch(
-        body,
-        &loops,
-        Route::Fill(asked),
-        host,
-        OnItemFailure::Stop,
-        cx.budget(),
-        cx,
-    )
+    let mut budget = cx.budget();
+    let sheet = if host == Host::Holes
+        && continuity == Continuity::G0
+        && points.is_empty()
+        && let [Ok(ring)] = loops.as_mut_slice()
+    {
+        flat_sheet(body, ring, &mut budget, cx.stop)?
+    } else {
+        None
+    };
+    let (route, host) = match &sheet {
+        Some((face, frame)) => (Route::FlatSheet(asked, frame), Host::Sheet { face: *face }),
+        None => (Route::Fill(asked), host),
+    };
+    patch(body, &loops, route, host, OnItemFailure::Stop, budget, cx)
+}
+
+/// A flat sheet's own outline bounds material (#2759). The picks are distinct
+/// open edges of the only face, so their count proves they cover its one loop.
+/// A curved face can have a flat rim too: its cap must still close the body.
+fn flat_sheet(
+    body: &Brep,
+    ring: &mut Ring,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(FaceId, Frame)>, RepairError> {
+    let mut faces = body.faces();
+    let (Some(face), None) = (faces.next(), faces.next()) else {
+        return Ok(None);
+    };
+    let [outline] = face.record().loops.as_slice() else {
+        return Ok(None);
+    };
+    if ring.outline.is_empty()
+        || ring.outline.len() != outline.uses.len()
+        || !matches!(face.surface(), Surface::Plane(_) | Surface::Nurbs(_))
+    {
+        return Ok(None);
+    }
+    let mut pay = |n| {
+        stop.check().map_err(|_| RepairError::Cancelled)?;
+        budget
+            .charge(n)
+            .map_err(|_| RepairError::Exhausted { item: 0, work: 0 })
+    };
+    // Pay for the trim, including the area sign that tells an outline from a hole.
+    for u in &outline.uses {
+        pay(1 + u.geom.stored_points())?;
+    }
+    face.uv_box_by(&mut pay)?;
+    if face.record().is_bounded_region() != Some(true) {
+        return Ok(None);
+    }
+    // A hole runs against its neighbour. Here the patch takes its place,
+    // still starting at the lowest edge.
+    let mut runs = holed::reversed(&ring.outline);
+    runs.rotate_right(1);
+    let zone = body.resolution().zone().mm();
+    let sides = sides_of(body, &runs).map_err(|_| RepairError::Defect(RepairDefect::Draft))?;
+    for (curve, _, _) in &sides {
+        if let Curve::Nurbs(net) = curve {
+            pay(net.points().len() as u64)?;
+        }
+    }
+    let Some(frame) = plane_of(&sides, zone) else {
+        return Ok(None);
+    };
+    let flat = match face.surface() {
+        Surface::Plane(p) => face.surface_box().is_some_and(|b| {
+            scx_surface::plane_bound(p, &Plane::new(frame), &b).is_ok_and(|gap| gap <= zone)
+        }),
+        s @ Surface::Nurbs(_) => {
+            // Include the continuation past any open end reached by the trim.
+            let Some(reach) = face.uv_reach_by(&mut pay)? else {
+                return Ok(None);
+            };
+            let over = [reach.x_interval(), reach.y_interval()].map(|i| Ivl::new(i.min(), i.max()));
+            scx_surface::net_on_plane_by(s, over, (frame.origin(), frame.z().as_vec()), zone, pay)?
+        }
+        _ => false,
+    };
+    if !flat {
+        return Ok(None);
+    }
+    ring.outline = runs;
+    Ok(Some((face.id(), frame)))
 }
 
 /// The one hole of `body` whose open edges are `edges` closed by a cap on `support`'s face
@@ -648,7 +730,7 @@ enum Host {
     /// A loop not all open: the patch alone on its edges; `not_open` is its lowest edge
     /// that is not open.
     Rim { not_open: EdgeId },
-    /// The one loop of the sheet's one face, which the patch replaces ([`crown_sheet`]).
+    /// The one loop of the sheet's one face, which the patch replaces ([`patch_loop`], [`crown_sheet`]).
     Sheet { face: FaceId },
 }
 
@@ -781,6 +863,8 @@ fn rim_draft(body: &Brep, runs: &[Run]) -> Result<(Draft, scx_brep::ShellId), Re
 #[derive(Clone, Copy)]
 enum Route<'a> {
     Fill(Asked<'a>),
+    /// A plane already certified for a flat sheet's own outline.
+    FlatSheet(Asked<'a>, &'a Frame),
     Support(&'a On<'a>),
     /// A sheet's one face made a dome over its loop ([`crown_sheet`]).
     Dome {
@@ -1263,8 +1347,9 @@ fn place(
     stop: &Stop,
 ) -> Result<Placed, Fail> {
     let runs = ring.outline.as_slice();
-    let asked = match route {
-        Route::Fill(asked) => asked,
+    let (asked, plane) = match route {
+        Route::Fill(asked) => (asked, None),
+        Route::FlatSheet(asked, frame) => (asked, Some(frame)),
         Route::Support(on) => return place_on(body, t, runs, on, doc, budget, stop),
         Route::Dome { crown, contact } => {
             let sides = alone.ok_or_else(defect)?;
@@ -1316,7 +1401,11 @@ fn place(
         }
     }
     let plain = continuity == Continuity::G0;
-    if let Some(frame) = plane_of(&sides, zone.mm()).filter(|_| plain) {
+    if let Some(frame) = plane
+        .copied()
+        .or_else(|| plane_of(&sides, zone.mm()))
+        .filter(|_| plain)
+    {
         // Loops grouped with this one are flat with it, so a face with holes is made here.
         holed::join_shells(t, &ring.holes, face_sides[0])?;
         let loops = core::iter::once(&ring.outline)
