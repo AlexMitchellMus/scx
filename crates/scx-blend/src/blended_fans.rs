@@ -74,7 +74,7 @@ pub(crate) struct Touch {
 
 impl Split {
     /// `before`, then the edit of its body that gave `done`.
-    fn then(before: Option<Self>, done: scx_brep::op::Done<scx_local::NoItems>) -> Self {
+    fn then(before: Option<Self>, done: Done<scx_local::NoItems>) -> Self {
         match before {
             None => Self {
                 body: done.body,
@@ -562,7 +562,7 @@ pub(crate) fn join(
     let work = cx.scratch.charged().saturating_sub(began);
     let report = crate::insert::reported(&body, work).then(said);
     Ok(Blended::new(
-        scx_brep::op::Done::new(body, changes, report),
+        Done::new(body, changes, report),
         made,
         corners,
     ))

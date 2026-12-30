@@ -226,7 +226,7 @@ mod tests {
     fn largest_places(body: &Brep) -> [f64; 3] {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let mut meter = Meter::new(&mut budget, &stop);
-        crate::least_gap::largest_places(body, &mut meter).unwrap()
+        crate::least_gap::largest_places(body, &mut |n| meter.pay(n)).unwrap()
     }
 
     const TOL: f64 = 1e-5;

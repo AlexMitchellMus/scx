@@ -2456,8 +2456,9 @@ pub(crate) fn gate(body: &mut Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> 
 /// loops of a shell's rim are the pairs' to settle, whose refusal the shell does not answer with
 /// another construction.
 pub(crate) fn gate_moved(body: &mut Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    all_loops_hold(body, cx)?;
-    pairs_asked(body, Asked::All, cx)
+    let mut budget = cx.budget();
+    all_loops_hold(body, &mut budget, cx)?;
+    pairs_asked(body, Asked::All, &mut budget, cx)
 }
 
 /// The gate of a body made as `offsetting` says: [`gate_moved`] or [`gate`].
@@ -2484,8 +2485,8 @@ pub(crate) fn gate_keeping_contacts(
     clear: BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    all_loops_hold(body, cx)?;
     let mut budget = cx.budget();
+    all_loops_hold(body, &mut budget, cx)?;
     let mut met = prior_pairs_of(body, &mut budget, cx)?;
     met.extend(clear);
     cx.metered(&mut budget, |cx| {
@@ -2516,7 +2517,8 @@ pub(crate) fn gate_since(
     clear: &BTreeSet<(FaceId, FaceId)>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    charged(cx, |budget, stop| {
+    let mut budget = cx.budget();
+    charged_on(&mut budget, cx, |budget, stop| {
         let mut gaps = LeastGap::new(body);
         for f in scx_check::faces_since(body, input) {
             match face_loops_hold(&mut gaps, body, f, budget, stop)? {
@@ -2526,7 +2528,6 @@ pub(crate) fn gate_since(
         }
         Ok(())
     })?;
-    let mut budget = cx.budget();
     let met = prior_pairs_of(body, &mut budget, cx)?;
     let reach = crate::polygons::reach(body);
     let pairs: BTreeSet<(FaceId, FaceId)> = since
@@ -2568,7 +2569,7 @@ pub(crate) fn pairs_cross(
         Finding::FacesCross { a, b, .. } => Some(vec![*a, *b]),
         _ => None,
     }) {
-        charged(cx, |budget, stop| {
+        charged_on(&mut budget, cx, |budget, stop| {
             let mut gaps = LeastGap::new(body);
             for f in scx_check::faces_since(body, input) {
                 if let read @ Loops::Touch(_) = face_loops_hold(&mut gaps, body, f, budget, stop)? {
@@ -2623,11 +2624,12 @@ pub(crate) fn gate_new(
     copied: impl FnOnce(&Brep) -> BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), OffsetError> {
-    charged(cx, |budget, stop| {
+    let mut budget = cx.budget();
+    charged_on(&mut budget, cx, |budget, stop| {
         loops_hold(body, |gaps, f| flat_loops_hold(gaps, body, f, budget, stop))
     })?;
     let copied = copied(body);
-    pairs_asked(body, Asked::New(kept, &copied), cx)
+    pairs_asked(body, Asked::New(kept, &copied), &mut budget, cx)
 }
 
 /// [`gate`] on a body some of whose pairs of faces its maker decided by construction before
@@ -2658,10 +2660,11 @@ enum Asked<'a> {
 
 /// [`gate`], asking the pairs `asked` names.
 fn gated_pairs(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    charged(cx, |budget, stop| {
+    let mut budget = cx.budget();
+    charged_on(&mut budget, cx, |budget, stop| {
         loops_hold(body, |gaps, f| flat_loops_hold(gaps, body, f, budget, stop))
     })?;
-    pairs_asked(body, asked, cx)
+    pairs_asked(body, asked, &mut budget, cx)
 }
 
 /// Check the result against the construction's remaining allowance.
@@ -2713,24 +2716,15 @@ fn loops_hold(
 }
 
 /// [`loops_hold`] by [`face_loops_hold`], one budget over all the faces.
-fn all_loops_hold(body: &Brep, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    charged(cx, |budget, stop| {
+fn all_loops_hold(body: &Brep, budget: &mut Budget, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
+    charged_on(budget, cx, |budget, stop| {
         loops_hold(body, |gaps, f| {
             face_loops_hold(gaps, body, f.id(), budget, stop)
         })
     })
 }
 
-/// Runs `f` on one budget of `cx`'s, the work noted whichever way it ends.
-fn charged<T>(
-    cx: &mut Cx<'_>,
-    f: impl FnOnce(&mut Budget, &Stop) -> Result<T, OffsetError>,
-) -> Result<T, OffsetError> {
-    let mut budget = cx.budget();
-    charged_on(&mut budget, cx, f)
-}
-
-/// [`charged`] on a budget the caller goes on with.
+/// Runs `f` on a budget the caller goes on with, the work noted whichever way it ends.
 fn charged_on<T>(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
@@ -2774,10 +2768,14 @@ fn loop_verdict(face: FaceId, read: &Loops) -> Result<(), OffsetError> {
 /// verdict is marked, the pairs beside a round moved in place left out
 /// ([`sampled::beside_moved`]); the pin has no such gate (it checks the moved body at level 2, which
 /// samples its trims). Prove and Defer, and every other body, ask them proved, as before.
-fn pairs_asked(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
-    let mut budget = cx.budget();
-    let met = prior_pairs_of(body, &mut budget, cx)?;
-    cx.metered(&mut budget, |cx| check_pairs(body, asked, met, None, cx))
+fn pairs_asked(
+    body: &mut Brep,
+    asked: Asked<'_>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    let met = prior_pairs_of(body, budget, cx)?;
+    cx.metered(budget, |cx| check_pairs(body, asked, met, None, cx))
 }
 
 /// [`pairs_asked`] on the pairs `met` leaves to ask, a crossing found between two faces read
@@ -3960,7 +3958,10 @@ mod tests {
                 .with_budget(limit);
             let mut scratch = Scratch::new();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-            let done = all_loops_hold(&made, &mut cx);
+            let done = {
+                let mut budget = cx.budget();
+                all_loops_hold(&made, &mut budget, &mut cx)
+            };
             (done, scratch.charged())
         };
         let (done, work) = gate(u64::MAX, &Stop::new());

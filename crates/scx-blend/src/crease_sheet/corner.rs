@@ -417,7 +417,9 @@ fn past(
     if reached(run, budget)? {
         return Ok(None);
     }
-    let on = match crate::trace::past_end(body, [run, traced], end, Some(cut), tol, budget, stop) {
+    // no crossing of the end faces is known past the run's limit there
+    let at = (end, 0.0);
+    let on = match crate::trace::past_end(body, [run, traced], at, Some(cut), tol, budget, stop) {
         Ok(Some(on)) => on,
         Err(TraceError::Exhausted(x)) => return Err(x.into()),
         Err(TraceError::Stopped) => return Err(InsertError::Stopped),
