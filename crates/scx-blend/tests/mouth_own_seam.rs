@@ -32,11 +32,13 @@ use scx_planar::spline::{Closure, fit_beziers};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
-use crate::sc::{cut, frame, mm, vol, with_cx};
+use crate::sc::{SEAM_ANGLE, cut, frame, mm, union, vol, with_cx};
 
 const HIGH: f64 = 36.0;
 const LEVEL: f64 = 18.0;
 const ROUND: f64 = 1.7;
+/// How far a hole or a peg runs from the post's axis.
+const LONG: f64 = 32.0;
 
 /// The outline's cubics, the first from the point at `start` times 10 degrees.
 struct Outline {
@@ -44,12 +46,14 @@ struct Outline {
     start: i32,
 }
 
-/// A hole of radius `r` along x, its axis at `y`, its seam at `seam` degrees from +z toward +y.
+/// A hole of radius `r` along x, its axis at `y`, its seam at `seam` degrees from +z toward +y; or,
+/// where `peg`, a peg there in its place, [`LONG`] from the post's axis.
 #[derive(Clone, Copy)]
 struct Hole {
     r: f64,
     y: f64,
     through: bool,
+    peg: bool,
     seam: f64,
 }
 
@@ -117,11 +121,14 @@ impl Outline {
     ///
     /// The ball's centre is `ROUND` inside the wall and `r + ROUND` from the hole's axis. Over the
     /// shadow of its feet on the wall, the post's length along x goes; over the shadow of the
-    /// round, the ball's own comes back.
+    /// round, the ball's own comes back. At a peg's foot the ball is outside the wall, and what this
+    /// gives is the post's part under the peg and its round.
     fn taken(&self, hole: Hole, way: f64) -> f64 {
         const STEPS: usize = 1800;
         const PARTS: u32 = 128;
         let far = hole.r + ROUND;
+        // the ball inside the wall, or outside it
+        let side = if hole.peg { -1.0 } else { 1.0 };
         // the outline seen from this side: turned by a half for -x, `y` runs up with `w` on both
         let seen = |w: f64| {
             let (p, n) = self.at(if way > 0.0 { w } else { w + 18.0 });
@@ -138,7 +145,7 @@ impl Outline {
             for _ in 0..60 {
                 let mid = 0.5 * (lo + hi);
                 let (p, n) = seen(mid);
-                if p[1] - ROUND * n[1] < y {
+                if p[1] - side * ROUND * n[1] < y {
                     lo = mid;
                 } else {
                     hi = mid;
@@ -146,8 +153,8 @@ impl Outline {
             }
             let (p, n) = seen(0.5 * (lo + hi));
             feet.push(Vec3::new(p[0], p[1], far * s));
-            centres.push(Vec3::new(p[0] - ROUND * n[0], y, far * s));
-            ways.push([Vec3::new(n[0], n[1], 0.0), Vec3::new(0.0, -c, -s)]);
+            centres.push(Vec3::new(p[0] - side * ROUND * n[0], y, far * s));
+            ways.push([Vec3::new(n[0], n[1], 0.0) * side, Vec3::new(0.0, -c, -s)]);
         }
         // by the step round the mouth, over five of them
         let rate = |of: &[Vec3], k: usize| {
@@ -177,27 +184,32 @@ impl Outline {
                 ball += weight * area * d.x * (centres[k].x + ROUND * d.x);
             }
         }
-        wall - ball
+        wall - side * ball
     }
 
-    /// The volume of the post less the hole and its rounds.
+    /// The volume of the post less the hole and its rounds, or with the peg and its round.
     fn left(&self, hole: Hole) -> f64 {
         let back = if hole.through {
             self.taken(hole, -1.0)
         } else {
             0.0
         };
-        self.whole() - self.taken(hole, 1.0) - back
+        let peg = if hole.peg {
+            core::f64::consts::PI * hole.r * hole.r * LONG
+        } else {
+            0.0
+        };
+        self.whole() - self.taken(hole, 1.0) - back + peg
     }
 }
 
-/// `post` less `hole`, and the edges of its mouths.
+/// `post` less `hole`, or with its peg, and the edges of its mouths.
 fn holed(post: &Brep, hole: Hole) -> (Brep, Vec<EdgeId>) {
     let (s, c) = sin_cos(hole.seam.to_radians());
     let (from, long) = if hole.through {
-        (-32.0, 64.0)
+        (-LONG, 2.0 * LONG)
     } else {
-        (0.0, 32.0)
+        (0.0, LONG)
     };
     let on = frame([from, hole.y, LEVEL], [1.0, 0.0, 0.0], [0.0, s, c]);
     let tool = with_cx(|cx| {
@@ -205,7 +217,11 @@ fn holed(post: &Brep, hole: Hole) -> (Brep, Vec<EdgeId>) {
             .unwrap()
             .body
     });
-    let body = cut(post, &tool);
+    let body = if hole.peg {
+        union(post, &tool)
+    } else {
+        cut(post, &tool)
+    };
     let mouth = |e: &scx_brep::Edge<'_>| {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return false;
@@ -214,7 +230,9 @@ fn holed(post: &Brep, hole: Hole) -> (Brep, Vec<EdgeId>) {
         faces[0] != faces[1]
             && [0.0, 0.3, 0.6, 1.0].iter().all(|&u| {
                 let p = curve.point(interval.evaluate(u));
-                p.x.abs() > 1.0 && (hypot(p.y - hole.y, p.z - LEVEL) - hole.r).abs() < 1e-5
+                p.x.abs() > 1.0
+                    && p.x < LONG - 1.0
+                    && (hypot(p.y - hole.y, p.z - LEVEL) - hole.r).abs() < 1e-5
             })
     };
     let edges = body.edges().filter(mouth).map(scx_brep::Edge::id).collect();
@@ -258,6 +276,7 @@ const HOLE: Hole = Hole {
     r: 5.0,
     y: 0.0,
     through: false,
+    peg: false,
     seam: 0.0,
 };
 
@@ -315,4 +334,21 @@ fn a_mouth_is_rounded_with_the_wall_s_seam_off_its_middle() {
     }
     let aside = Hole { y: 4.5, ..HOLE };
     rounds(&Outline::new(2.0, 0), aside, &[0.0, 90.0, 225.0], false);
+}
+
+/// The seam where `SolidCraft` puts a cylinder's: no round angle from the wall's.
+#[test]
+fn a_mouth_is_rounded_with_the_hole_s_seam_where_solidcraft_puts_it() {
+    let seam = SEAM_ANGLE.to_degrees();
+    rounds(&Outline::new(0.0, 0), HOLE, &[seam], true);
+    rounds(&Outline::new(2.0, 0), HOLE, &[seam], false);
+}
+
+/// The foot of a peg on the wall, where the ball rolls outside it: the same joined trace.
+#[test]
+fn a_peg_s_foot_is_rounded_with_the_peg_s_seam_anywhere() {
+    let peg = Hole { peg: true, ..HOLE };
+    let seams = [10.0, SEAM_ANGLE.to_degrees(), 90.0, 180.0];
+    rounds(&Outline::new(0.0, 0), peg, &seams, true);
+    rounds(&Outline::new(2.0, 0), peg, &seams, false);
 }
