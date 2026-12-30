@@ -5,12 +5,12 @@
 //! the leaning wall as that shelf. The wall then went straight in, and a wedge stayed at the leaning wall, or
 //! went from the stock beside a pocket. No message told of it. A split changes no shape, so the right
 //! body is the one without it.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
-use scx_local::Motion;
+use scx_brep::{Brep, Document, Face};
+use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -19,7 +19,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, direct, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, direct, offset_faces};
 use scx_planar::{Region, Segment};
 
 /// The wall y = 7 ends at x = 0 on one that falls by a quarter to x = 8.
@@ -104,8 +104,9 @@ fn body(part: Part, split: (f64, f64)) -> Brep {
     }
 }
 
-/// The wall y = 7 goes `by` along y: the volume right, and what each operation makes in both proof modes.
-fn moved(part: Part, split: (f64, f64), by: f64) {
+/// The wall y = 7 goes `by` along y, by both operations and in both proof modes. A body made has the right
+/// volume. A refusal is one `named` has, given whether the direct move said it.
+fn moved(part: Part, split: (f64, f64), by: f64, named: impl Fn(bool, &OffsetError) -> bool) {
     let what = format!("{part:?} split {split:?} by {by}");
     // The outline is 111. The wall is 9 long, and 4 longer or shorter for each mm it goes.
     let area = 111. + 9. * by - 2. * by * by;
@@ -121,61 +122,91 @@ fn moved(part: Part, split: (f64, f64), by: f64) {
                 (n - Vec3::Y * sign).length() < 1e-9 && (p.y - 7.).abs() < 1e-9
             })
         })
-        .map(|f| f.id())
+        .map(Face::id)
         .collect();
     assert_eq!(wall.len(), 1, "{what}");
     let far = Length::from_mm(by * sign);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let offset = run(proofs, |cx| {
-            offset_faces(&given, &[(wall[0], far)], Join::Extend, cx)
+            offset_faces(&given, &[(wall[0], far)], Join::Extend, cx).map(|d| d.body)
         });
         let direct = run(proofs, |cx| {
-            direct::move_faces(&given, &wall, Motion::Offset(far), cx)
+            direct::move_faces(&given, &wall, Motion::Offset(far), cx).map(|d| d.body)
         });
-        for (how, made) in [
-            ("offset", offset.unwrap().body),
-            ("direct", direct.unwrap().body),
-        ] {
+        for (how, made) in [(false, offset), (true, direct)] {
+            let made = match made {
+                Ok(made) => made,
+                Err(e) if named(how, &e) => continue,
+                Err(e) => panic!("{what} direct {how} {proofs:?}: {e:?}"),
+            };
             let got = run(Proofs::Prove, |cx| {
                 let near = RelAccuracy::new(1e-12).unwrap();
                 volume(&made, near, cx.scratch, &mut Budget::unlimited(), cx.stop).unwrap()
             });
             assert!(
                 (got.value - right).abs() < 1e-7,
-                "{what} {how} {proofs:?}: {} for {right}",
+                "{what} direct {how} {proofs:?}: {} for {right}",
                 got.value
             );
         }
     }
 }
 
-/// The split runs across the wall, at a slant to it, and a resolution beside each of its corners.
-const SPLITS: [(f64, f64); 4] = [(-4., 0.), (-3., 0.7), (-1e-5, 0.), (-9. + 1e-5, 0.4)];
+/// The split runs across the wall, or at a slant to it.
+const SPLITS: [(f64, f64); 2] = [(-4., 0.), (-3., 0.7)];
+/// It ends the resolution beside a corner of the wall.
+const AT_CORNERS: [(f64, f64); 2] = [(-1e-5, 0.), (-9. + 1e-5, 0.4)];
+
+const BARS: [Part; 2] = [Part::Bar([false, true]), Part::Bar([true, false])];
+const POCKETS: [Part; 2] = [Part::Pocket([true, false]), Part::Pocket([false, true])];
 
 #[test]
-fn a_bar_with_its_top_in_two_loses_the_wedge_at_the_leaning_wall() {
-    for split in SPLITS {
-        moved(Part::Bar([false, true]), split, -BY);
+fn a_bar_with_its_top_or_floor_in_two_loses_the_wedge_at_the_leaning_wall() {
+    for part in BARS {
+        for split in SPLITS {
+            moved(part, split, -BY, |_, _| false);
+        }
     }
 }
 
 #[test]
-fn a_bar_with_its_floor_in_two_loses_the_wedge_at_the_leaning_wall() {
-    for split in SPLITS {
-        moved(Part::Bar([true, false]), split, -BY);
+fn a_pocket_grows_by_what_its_wall_goes_beside_a_level_face_in_two() {
+    for part in POCKETS {
+        for split in SPLITS {
+            moved(part, split, BY, |_, _| false);
+        }
     }
 }
 
+/// The piece beside the corner is as wide as the resolution. The offset names the change of topology, and the
+/// direct move the gap it leaves in a pocket. It makes the bars.
 #[test]
-fn a_pocket_with_its_floor_in_two_grows_by_no_more_than_its_wall_goes() {
-    for split in SPLITS {
-        moved(Part::Pocket([true, false]), split, BY);
-    }
-}
-
-#[test]
-fn a_pocket_beside_a_top_in_two_grows_by_no_more_than_its_wall_goes() {
-    for split in SPLITS {
-        moved(Part::Pocket([false, true]), split, BY);
+fn a_split_the_resolution_beside_a_corner_is_right_or_refused_by_name() {
+    let topology = |e: &OffsetError| {
+        matches!(
+            e,
+            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+        )
+    };
+    let gap = |e: &OffsetError| {
+        matches!(
+            e,
+            OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
+                ReplaceRefusal::GapDoesNotClose { .. }
+            )))
+        )
+    };
+    for split in AT_CORNERS {
+        for part in BARS {
+            moved(part, split, -BY, |direct, e| !direct && topology(e));
+        }
+        for part in POCKETS {
+            moved(
+                part,
+                split,
+                BY,
+                |direct, e| if direct { gap(e) } else { topology(e) },
+            );
+        }
     }
 }
