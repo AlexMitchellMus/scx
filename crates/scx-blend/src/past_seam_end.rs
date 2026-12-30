@@ -478,7 +478,12 @@ impl Flat {
 
     /// How far the station `s` of such a place may be off.
     fn slack(&self, size: f64, s: f64) -> f64 {
-        self.blur(size) / self.run.length() + 8.0 * f64::EPSILON * (self.t.abs() + s.abs())
+        self.blur(size) / self.run.length() + self.added_to(s)
+    }
+
+    /// How far the station `s` may be off by its counting from this one's own, which may be far from zero.
+    fn added_to(&self, s: f64) -> f64 {
+        8.0 * f64::EPSILON * (self.t.abs() + s.abs())
     }
 
     /// The edge's point at `station`.
@@ -697,11 +702,13 @@ impl<'a> Sheet<'a> {
             return Ok(false);
         };
         let rate = -f.run.dot(seam.into);
-        let over = f.t + seam.behind(f.on + *held) / rate;
+        // from this one's own point: a station far from zero has no room for a small step
+        let step = seam.behind(f.on + *held) / rate;
+        let over = f.t + step;
         if !over.is_finite() {
             return Ok(false);
         }
-        let crossing = f.from(over) + *held;
+        let crossing = f.on + *held + f.run * step;
         // the crossing's own rounding, more the flatter the foot comes to the line
         let size = added(crossing - Point3::ORIGIN) + seam.size();
         let flat = rate.abs() / f.run.length();
@@ -713,7 +720,7 @@ impl<'a> Sheet<'a> {
         if !(at >= sure && at <= seam.length - sure) {
             return Ok(false);
         }
-        let round = off / f.run.length();
+        let round = off / f.run.length() + f.added_to(over);
         let i = covered.partition_point(|c| c[0] <= over - round);
         let last = i.checked_sub(1).and_then(|i| covered.get(i));
         if last.is_some_and(|c| over + round <= c[1]) {
@@ -725,15 +732,20 @@ impl<'a> Sheet<'a> {
                 continue;
             };
             let [mut a, mut b] = [interval.min(), interval.max()];
-            let [s, e] = [a, b].map(|t| self.read((u, t), k).0);
+            // likewise a step from there
+            let before = |t: f64| {
+                let q = self.face.surface().point(u.uv_at(t));
+                (q - f.on).dot(f.run) / f.run.dot(f.run) <= step
+            };
+            let first = before(a);
             let leaves = self.stands((u, a), k) || self.stands((u, b), k);
-            if !leaves || (s <= over) == (e <= over) {
+            if !leaves || first == before(b) {
                 continue;
             }
             pay(u64::from(PLACED), budget, stop)?;
             for _ in 0..PLACED {
                 let mid = 0.5 * (a + b);
-                if (self.read((u, mid), k).0 <= over) == (s <= over) {
+                if before(mid) == first {
                     a = mid;
                 } else {
                     b = mid;
@@ -791,8 +803,8 @@ impl<'a> Sheet<'a> {
         let blur = f.blur(seam.size());
         let lean = turn.abs() / f.run.length();
         if lean <= blur / seam.length && lean * held.length() <= ON {
-            // square to the edge as far as it can be told: no section comes to the line, however far it is
-            // carried on
+            // where it is exactly square to the edge no section comes to the line, however far it is carried
+            // on. By no more than the rounding off square, the foot passes the line by no more than `ON`
             return true;
         }
         let at = |t: f64| (f.from(t) - seam.line.origin()).dot(f.run) / turn;
@@ -801,6 +813,11 @@ impl<'a> Sheet<'a> {
         };
         if self.is_covered(r, k, covered) {
             return true;
+        }
+        // stations so far from zero that they do not tell the places apart: to be measured
+        let [a, b] = r.station.map(|t| f.added_to(t) * f.run.length());
+        if a.max(b) > ON {
+            return false;
         }
         // where the edge is short of the line and the foot past it
         let ends = open_in(r.station, covered);

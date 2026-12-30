@@ -641,6 +641,65 @@ fn a_boundary_that_leaves_a_foot_is_told_by_its_distance() {
         assert_eq!(covered.len(), usize::from(inside), "{q}: {covered:?}");
         let got = sheet.passes_inside((&seam, 1), &covered, &mut budget, &stop);
         assert_eq!(got.unwrap(), inside, "{q}");
+        // and by the boundary alone, at stations far from zero as well
+        for t in [0.0, 1_099_511_627_776.0] {
+            let far = sheet_at(&sheet, t);
+            let got = far.passes_inside((&seam, 1), &[], &mut budget, &stop);
+            assert_eq!(got.unwrap(), inside, "{q} {t}");
+        }
+    }
+}
+
+/// `sheet`, flat, with its own point counted as station `t`.
+fn sheet_at<'a>(sheet: &Sheet<'a>, t: f64) -> Sheet<'a> {
+    let Chart::Flat(f) = &sheet.chart else {
+        panic!("not flat");
+    };
+    Sheet {
+        face: sheet.face,
+        blend: sheet.blend.clone(),
+        chart: Chart::Flat(Flat { t, ..*f }),
+    }
+}
+
+/// t2's 1397V: a foot comes to a seam's line a step `d` on from a station that may be far from zero. A
+/// quarter of `d` past the seam's end it is on no seam, and the stretch is asked; as much before the end
+/// it is. A known stretch whose stations do not tell the places apart is asked as well.
+#[test]
+fn a_crossing_is_told_at_stations_far_from_zero() {
+    let made = on_flat(Some(0.2), false).unwrap();
+    let mut sheet = flat_sheet(&made);
+    sheet.chart = along_x();
+    for t in [0.0, 536_870_912.0, 1_099_511_627_776.0] {
+        let sheet = sheet_at(&sheet, t);
+        for d in [5e-5, 4e-8] {
+            for (by, reaches) in [(0.75, false), (1.25, true)] {
+                let a = Point3::new(by * d, 1.0 + (by - 1.0) * d, 0.0);
+                let ends = [a, a - Vec3::new(1.0, 1.0, 0.0)];
+                for [a, b] in [ends, [ends[1], ends[0]]] {
+                    let dir = (b - a).normalized().unwrap().as_vec();
+                    let seam = Seam {
+                        line: Line::new(a, dir).unwrap(),
+                        into: Vec3::new(dir.y, -dir.x, 0.0),
+                        length: a.distance(b),
+                        ..seam(Vec3::X)
+                    };
+                    let covered = [[t - 0.1, t + 1.1]];
+                    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                    let what = format!("{t} {d} {by}");
+                    let inside = sheet.passes_inside((&seam, 1), &covered, &mut budget, &stop);
+                    assert_eq!(inside.unwrap(), reaches, "{what}");
+                    let of = (&seam, 1, ZONE);
+                    let shown = sheet.shown((&[None], &covered), of, &mut budget, &stop);
+                    assert_eq!(shown.unwrap(), [reaches], "{what}");
+                }
+            }
+        }
+        // short of the line all along
+        let seam = diagonal(1.0);
+        let at = [t - 3.0, t - 2.0];
+        let clear = sheet.cleared(Some(&stretch(at, [0.4, 0.6], at)), (&seam, 1, ZONE), &[]);
+        assert_eq!(clear, t == 0.0, "{t}");
     }
 }
 
