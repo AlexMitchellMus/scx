@@ -7715,7 +7715,9 @@ fn collapse_runs(
             .map(scx_brep::Edge::id)
             .collect())
     };
+    // perf: PF10639: a unit a spoke, for any number of runs.
     let mut spokes: Vec<(EdgeId, Curve)> = Vec::new();
+    let mut seen_spokes: BTreeSet<EdgeId> = BTreeSet::new();
     // A ridge junction's second edge, which slides with the spoke, and the face the two
     // ridge edges bound.
     let mut riders: Vec<(EdgeId, Curve)> = Vec::new();
@@ -7790,7 +7792,8 @@ fn collapse_runs(
             return Err(junction_at(&carried, r.junction));
         };
         // Round a wrapping face, one rim edge may be the spoke at both its ends.
-        let again = spokes.iter().any(|(e, _)| *e == s) && !wraps && !stack;
+        interrupted::pay(work)?;
+        let again = !seen_spokes.insert(s) && !wraps && !stack;
         if !pair || again || !shared_ok(body, plan, s, r.junction)? {
             return Err(junction_at(&carried, r.junction));
         }
@@ -8218,6 +8221,8 @@ fn met_only_at(
 /// boundary, PF1527): a distance in space, from the old edges rather than the whole old face,
 /// so never less than the face's own growth. Where one does not, [`DeleteRefusal::InsufficientReach`] names every run face with
 /// a reach, each with an upper bound of how far it grows (its own reach where that is enough).
+// perf: PF10639: a unit a run, a part each time it is taken and a use of a measured face's
+// old boundary.
 fn collapse_reach(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
@@ -8226,31 +8231,62 @@ fn collapse_reach(
     edges: &[NewEdge],
     reach: &BTreeMap<FaceId, Length>,
 ) -> Result<(), LocalError> {
+    // Only faces given a reach are measured.
     if !runs.iter().any(|r| reach.contains_key(&r.face)) {
         return Ok(());
     }
-    let mut each = Vec::with_capacity(runs.len());
-    for (i, r) in runs.iter().enumerate() {
-        let mut pieces: Vec<(Curve, f64, f64)> = Vec::new();
-        for (e, curve, lo, hi) in grown {
-            if work.fins(*e)?.contains(&r.face) {
-                pieces.push((curve.clone(), *lo, *hi));
+    // What each face grows to, its spokes' parts before its new edges'.
+    let mut along: BTreeMap<FaceId, Pieces> = BTreeMap::new();
+    for (e, curve, lo, hi) in grown {
+        interrupted::pay(work)?;
+        let [f, g] = work.fins(*e)?;
+        for f in core::iter::once(f).chain((g != f).then_some(g)) {
+            if reach.contains_key(&f) {
+                let of = along.entry(f).or_default();
+                of.push((curve.clone(), *lo, *hi));
             }
         }
-        for ne in edges.iter().filter(|ne| ne.runs.contains(&i)) {
-            for cut in &ne.cuts {
-                pieces.push((ne.curve.clone(), cut.ivl.min(), cut.ivl.max()));
+    }
+    let mut across: BTreeMap<usize, Pieces> = BTreeMap::new();
+    for ne in edges {
+        let [i, j] = ne.runs;
+        for cut in &ne.cuts {
+            interrupted::pay(work)?;
+            for i in core::iter::once(i).chain((j != i).then_some(j)) {
+                let of = across.entry(i).or_default();
+                of.push((ne.curve.clone(), cut.ivl.min(), cut.ivl.max()));
             }
+        }
+    }
+    let mut each = Vec::with_capacity(runs.len());
+    for (i, r) in runs.iter().enumerate() {
+        interrupted::pay(work)?;
+        if !reach.contains_key(&r.face) {
+            continue;
+        }
+        // Two runs of one face (a flat round which it closes) each grow along all its spokes.
+        let grown = along.get(&r.face).map_or(&[][..], Vec::as_slice);
+        pay(work, grown.len())?;
+        let mut pieces = grown.to_vec();
+        pieces.extend(across.remove(&i).into_iter().flatten());
+        let face = work
+            .body
+            .face(r.face)
+            .ok_or_else(|| absent(r.face.into()))?;
+        for lp in &face.record().loops {
+            pay(work, lp.uses.len())?;
         }
         each.push((r.face, face_curves(work.body, r.face)?, pieces));
     }
     grown_reach(work, faces, &each, reach)
 }
 
+/// Parts of curves, each between two parameters.
+type Pieces = Vec<(Curve, f64, f64)>;
+
 /// A face, the old edges it grows from (each curve with its interval: the face's whole old
-/// boundary, [`face_curves`]), and the parts it grows to (each curve between two parameters):
-/// what [`grown_reach`] measures.
-type Grown = (FaceId, Vec<(Curve, Extent1d)>, Vec<(Curve, f64, f64)>);
+/// boundary, [`face_curves`]), and the parts it grows to: what [`grown_reach`] measures.
+type Grown = (FaceId, Vec<(Curve, Extent1d)>, Pieces);
 
 /// The curves of every edge face `f`'s loops use in `body`, each with its interval (a
 /// collapsed edge has none).

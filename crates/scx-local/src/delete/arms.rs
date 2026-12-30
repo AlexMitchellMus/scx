@@ -214,13 +214,17 @@ pub(super) fn close(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+    use std::collections::BTreeMap;
+    use std::f64::consts::TAU;
 
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
     use scx_brep::{Brep, Document, FaceId};
     use scx_mass::{RelAccuracy, volume};
     use scx_num::budget::{Budget, Stop};
+    use scx_num::fmath;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
@@ -333,6 +337,125 @@ mod tests {
         for e in [LocalError::from(LocalDefect::Boundary), LocalError::Stopped] {
             let out = run(&body, &gone, u64::MAX, vec![(Step::Closure, e.clone())]).0;
             assert_eq!(out.unwrap_err(), e);
+        }
+    }
+
+    /// A pyramid of `n` walls to a point 10 over its base, cut off at 7, its upright edges bevelled:
+    /// narrowing fast up to 2, evenly from there; with its top and the bevels above 2.
+    fn pyramid(n: usize) -> (Brep, Vec<FaceId>) {
+        let dir = |i: usize| {
+            let a = TAU * (i % n) as f64 / n as f64;
+            Vec3::new(fmath::cos(a), fmath::sin(a), 0.0)
+        };
+        let mut corners = Vec::new();
+        for (z, b) in [(0.0, 1.3), (2.0, 0.4), (7.0, 0.4)] {
+            for i in 0..n {
+                for v in [i + n - 1, i + 1] {
+                    let p = dir(i) * (10.0 - z - b) + dir(v) * b;
+                    corners.push(Point3::new(p.x, p.y, z));
+                }
+            }
+        }
+        // Corner `i` at the height `k`, on the wall before it or the one after.
+        let at = |k: usize, i: usize, after: usize| 2 * (k * n + i % n) + after;
+        let mut rings: Vec<Vec<usize>> = vec![(4 * n..6 * n).collect()];
+        for i in 0..n {
+            let j = i + 1;
+            rings.push(vec![at(1, i, 0), at(1, i, 1), at(2, i, 1), at(2, i, 0)]);
+            rings.push(vec![at(0, i, 0), at(0, i, 1), at(1, i, 1), at(1, i, 0)]);
+            let left = [at(2, i, 1), at(1, i, 1)];
+            let right = [at(0, i, 1), at(0, j, 0), at(1, j, 0), at(2, j, 0)];
+            rings.push([&right[..], &left].concat());
+        }
+        rings.push((0..2 * n).rev().collect());
+        let (doc, mut cx) = (Document::default(), PlainCx::new());
+        let made = scx_make::polyhedron(&corners, &rings, &mut cx.cx(&doc)).unwrap();
+        let of = &made.faces.faces;
+        let gone = (0..=n).map(|i| of[if i == 0 { 0 } else { 3 * i - 2 }]);
+        let gone = gone.collect();
+        (made.body, gone)
+    }
+
+    /// Deletes `gone`, every other face given `reach` where there is one.
+    fn within(
+        body: &Brep,
+        gone: &[FaceId],
+        reach: Option<f64>,
+        limit: u64,
+        stop: Option<u64>,
+    ) -> Ran {
+        let (doc, settings) = (Document::default(), Settings::new());
+        let reach: BTreeMap<FaceId, Length> = body
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|f| !gone.contains(f))
+            .filter_map(|f| Some((f, Length::from_mm(reach?))))
+            .collect();
+        let (mut scratch, ask, mut budget) = (Scratch::new(), Stop::new(), Budget::new(limit));
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &ask, &NoTrace);
+        let steps = stop.map(|k| (Step::Paid(k), LocalError::Stopped));
+        let out = with_errors(&ask, steps.into_iter().collect(), || {
+            cx.metered(&mut budget, |cx| {
+                crate::delete_faces_within(body, gone, &reach, cx)
+            })
+        });
+        (out.map(|d| d.body), budget.used())
+    }
+
+    /// One corner of up to 48 arms, with a reach for each neighbour and without: the walls run on
+    /// to their point and the lower bevels to theirs, each arm at the same cost; a shorter grant
+    /// is spent and a stop is heard to the end.
+    #[test]
+    fn a_corner_of_many_arms_costs_by_the_arm() {
+        for reach in [None, Some(50.0)] {
+            let mut used = Vec::new();
+            for n in [3, 4, 6, 12, 24, 48] {
+                let (body, gone) = pyramid(n);
+                assert_eq!(gone.len(), n + 1);
+                let (made, full) = within(&body, &gone, reach, u64::MAX, None);
+                let made = made.unwrap_or_else(|e| panic!("{n} {reach:?}: {e:?}"));
+                assert_eq!(made.faces().len(), 2 * n + 1, "{n}");
+                let (s, c) = (fmath::sin(TAU / n as f64), fmath::cos(TAU / n as f64));
+                // The pyramid less what each bevel takes, up to where it closes.
+                let bevel = s * (1.0 - c) * 1.3 * 1.3 * 1.3 / (3.0 * 0.45);
+                let want = n as f64 * (0.5 * s * 1000.0 / 3.0 - bevel);
+                let rel = RelAccuracy::new(1e-11).unwrap();
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let v = volume(&made, rel, &mut scratch, &mut Budget::unlimited(), &stop);
+                let v = v.unwrap().value;
+                assert!((v - want).abs() < 1e-9 * want, "{n}: {v} against {want}");
+                assert!(within(&body, &gone, reach, full, None).0.is_ok(), "{n}");
+                for limit in [full / 2, full - full / n as u64, full - 1] {
+                    let e = within(&body, &gone, reach, limit, None).0.unwrap_err();
+                    assert!(e.spent(), "{n}, {limit} of {full}: {e:?}");
+                }
+                let stopped = |k: u64| {
+                    let (out, at) = within(&body, &gone, reach, u64::MAX, Some(k));
+                    let e = out.err()?;
+                    assert_eq!(e, LocalError::Stopped, "{n} {k}");
+                    Some(at)
+                };
+                if n <= 12 {
+                    // A spoke at each of the two junctions of an arm; with a reach its growth, the
+                    // arm's new edge and its two runs.
+                    let each = if reach.is_some() { 7 } else { 2 };
+                    assert_eq!((0..full).filter_map(stopped).count(), each * n, "{n}");
+                }
+                // The last such step, past the middle of the work, and nothing charged after it.
+                let last = (0..full).rev().find_map(|k| Some((k, stopped(k)?)));
+                let (k, at) = last.unwrap();
+                assert!(2 * k > full && at < full, "{n}: {k}, {at} of {full}");
+                used.push(full);
+            }
+            // By the arm: less and less each with a reach, measured in blocks, and else the same.
+            for (two, one) in used[3..].iter().skip(1).zip(&used[3..]) {
+                assert!(*two <= 2 * one, "{reach:?}: {used:?}");
+            }
+            if reach.is_none() {
+                let by = used[1] - used[0];
+                let line = [3, 4, 6, 12, 24, 48].map(|n| used[0] + (n - 3) * by);
+                assert_eq!(used, line);
+            }
         }
     }
 }
