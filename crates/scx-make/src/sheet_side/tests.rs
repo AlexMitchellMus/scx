@@ -111,3 +111,42 @@ fn it_builds_on_the_work_it_reports_and_on_no_less() {
         }
     });
 }
+
+/// A closed sheet that records its inside has the outside for its up side whichever way its faces
+/// look, so neither maker's rule turns one that looks in (row `PF12274`).
+#[test]
+fn a_sheet_that_records_its_inside_is_left_as_it_is() {
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let plane = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ten = scx_num::units::Length::from_mm(10.0);
+    let solid = crate::block(&plane, [ten; 3], &mut cx).unwrap().body;
+    let faces: Vec<FaceId> = solid.faces().map(scx_brep::Face::id).collect();
+    let mut draft = solid.edit();
+    for r in solid.regions().filter(|r| r.is_solid()) {
+        draft.region_mut(r.id()).unwrap().solid = false;
+    }
+    assert!(draft.turn_over(&doc, &faces).unwrap().is_some());
+    let looks_in = draft.finish(&doc).unwrap().0;
+    let at = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]].map(|[x, y]| Point2::new(x, y));
+    let sides = at.iter().zip(at.iter().cycle().skip(1));
+    let sides = sides.map(|(a, b)| Segment::line(*a, *b)).collect();
+    let profile = Polycurve::new(sides, doc.resolution()).unwrap();
+    let by_profile = face_by_profile(&looks_in, &plane, &profile, &mut cx).unwrap();
+    let out = |along| (along, 0.0);
+    let up = closed_walls_face_out(looks_in.clone(), &profile, &plane, out(Vec3::Z), &mut cx);
+    let down = closed_walls_face_out(looks_in.clone(), &profile, &plane, out(-Vec3::Z), &mut cx);
+    for (name, got) in [
+        ("profile", by_profile),
+        ("up", up.unwrap()),
+        ("down", down.unwrap()),
+    ] {
+        let same = looks_in
+            .faces()
+            .map(scx_brep::Face::record)
+            .eq(got.faces().map(scx_brep::Face::record));
+        assert!(same, "{name}");
+    }
+}

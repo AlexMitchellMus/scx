@@ -19,7 +19,9 @@
 //!
 //! Each segment is sampled at its middle (its parameter's, [`Segment::point_at`]`(0.5)`), and
 //! the faces through each sample vote ([`scx_bodyq::faces_against`]); a face no sample lies on
-//! keeps its side, and a body with a solid region (a closed shell) is left as it is.
+//! keeps its side, and a body with a region besides the outside is left as it is: a solid, and a
+//! closed sheet that records its inside, whose up side is the outside whichever way its faces look
+//! (row `PF12274`).
 //!
 //! [`closed_walls_face_out`] is the side of a swept sheet that closes on itself: outward.
 
@@ -86,8 +88,8 @@ impl core::error::Error for SideError {}
 
 /// `body`, a sheet swept or lofted from `profile` drawn in `frame`'s `x, y` plane (where it
 /// lies on the sheet: a revolve's frame turned to the revolve's start, see [`turned_about_y`]),
-/// with each face turned over where it faces against the side its curves give it
-/// ([module](self)). Face ids are kept; a turned face's surface is reversed.
+/// with each face turned over where it faces against the side its curves give it, a body with a
+/// region besides the outside left as it is ([module](self)). Face ids are kept; a turned face's surface is reversed.
 ///
 /// # Errors
 ///
@@ -99,7 +101,7 @@ pub fn face_by_profile(
     profile: &Polycurve,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, SideError> {
-    if body.regions().any(scx_brep::Region::is_solid) {
+    if body.regions().any(|r| !r.is_outside()) {
         return Ok(body.clone());
     }
     let backwards = profile.closed() && profile.signed_area() < 0.0;
@@ -132,8 +134,8 @@ const CROSSING_ROUNDING: f64 = 1e-12;
 /// `body`, the walls a sweep made of `profile` drawn in `plane`, turned over where they close and
 /// look into what they enclose (`PF11954`): a sheet closed on itself looks outward as made,
 /// whichever way its profile and path run, as the pin's does (its closed walls come out as a
-/// solid's skin). Face ids are kept. An open profile's walls, and a sheet with a free edge, are
-/// left as they are.
+/// solid's skin). Face ids are kept. An open profile's walls, a sheet with a free edge, and a body
+/// with a region besides the outside ([module](self)) are left as they are.
 ///
 /// `along` is the unit direction in which the path carries the middle of the profile's area as it
 /// leaves `plane`, and an allowance for how far off that direction is. Profile, plane and direction are to be
@@ -188,7 +190,7 @@ fn face_out(
     pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
 ) -> Result<Brep, MakeError> {
     pay(profile.segments().len() + body.regions().len())?;
-    if body.regions().any(scx_brep::Region::is_solid) {
+    if body.regions().any(|r| !r.is_outside()) {
         return Ok(body);
     }
     let count = body.edges().len();
