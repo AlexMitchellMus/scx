@@ -132,6 +132,7 @@ mod consumed;
 mod contact_turns;
 mod convex_turn_walls;
 mod corner;
+mod corner_between_coves;
 mod corner_face_taken;
 mod corner_flat;
 mod corner_names;

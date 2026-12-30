@@ -27332,19 +27332,7 @@ impl Insert<'_> {
                 budget,
                 self.stop,
             )?;
-            if again.is_empty() {
-                continue;
-            }
-            self.draft
-                .edit_face(face, |rec| {
-                    for ([i, k], geom, bound) in again {
-                        if let Some(u) = rec.loops.get_mut(i).and_then(|l| l.uses.get_mut(k)) {
-                            u.geom = geom;
-                            u.bound = bound;
-                        }
-                    }
-                })
-                .ok_or(bad)?;
+            self.take_images(face, again).ok_or(bad)?;
         }
         Ok(())
     }
@@ -35205,7 +35193,65 @@ impl Insert<'_> {
                 self.past_last_arc(x, f, budget)?;
             }
         }
+        self.images_on_rounds(x, budget)
+    }
+
+    /// Edge `x`'s images on the rounds it bounds, each fitted again where `x` was run on past its
+    /// end ([`run_on_image`]).
+    ///
+    /// A round's surface goes on past the corner its rim ended at, and so does the rim's curve, but
+    /// the rim's image there is a cubic fitted up to that corner: past it, it is its last span's own
+    /// polynomial, which leaves the rim (5.3e-5 after 0.07 of a parameter in issue 2599). An image
+    /// that is a line or an angle is the rim's all along and is left as it is. So is one that has no
+    /// fit: whether it still holds the rim is asked when the draft is finished.
+    // perf: one certified gap search and one fit for each image of a rim run on past it
+    fn images_on_rounds(&mut self, x: EdgeId, budget: &mut Budget) -> Result<(), InsertError> {
+        let Some(edge) = self.draft.edge(x) else {
+            return Ok(());
+        };
+        let EdgeShape::Curve { curve, interval } = edge.geometry().shape.clone() else {
+            return Ok(());
+        };
+        let mut on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        on.sort_unstable();
+        on.dedup();
+        for face in on {
+            let bad = InsertError::Loop { face };
+            let rec = self.draft.face(face).ok_or_else(|| bad.clone())?.record();
+            if !matches!(rec.surface, Surface::Procedural(_)) {
+                continue;
+            }
+            let again = run_on_image::images_again(
+                &rec.surface,
+                &rec.loops,
+                |id| (id == x).then(|| (curve.clone(), interval)),
+                self.res,
+                &bad,
+                budget,
+                self.stop,
+            );
+            match again {
+                Ok(again) => self.take_images(face, again).ok_or(bad)?,
+                Err(InsertError::Loop { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
         Ok(())
+    }
+
+    /// Puts the images `again` in `face`'s loops. `None` where `face` is not in the draft.
+    fn take_images(&mut self, face: FaceId, again: Vec<run_on_image::Again>) -> Option<()> {
+        if again.is_empty() {
+            return Some(());
+        }
+        self.draft.edit_face(face, |rec| {
+            for ([i, k], geom, bound) in again {
+                if let Some(u) = rec.loops.get_mut(i).and_then(|l| l.uses.get_mut(k)) {
+                    u.geom = geom;
+                    u.bound = bound;
+                }
+            }
+        })
     }
 
     /// Whether the draft's edge `x` and all its uses may be read over `new` as they are stored
@@ -38186,6 +38232,7 @@ impl Insert<'_> {
                 for f in again {
                     self.past_last_arc(x, f, budget)?;
                 }
+                self.images_on_rounds(x, budget)?;
                 collapsed.retain(|&c| c != x);
             }
         }

@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The uses on a grown side that run on past their own images (row `PF6495`), each fitted again
 //! on the side as it is now, as the gap's face fits it where the gap is one
-//! ([`Insert::gap_patch`](super::Insert::gap_patch)).
+//! ([`Insert::gap_patch`](super::Insert::gap_patch)). The images of a rim run on over a round
+//! past the corner it ended at are fitted again by the same rule
+//! ([`Insert::images_on_rounds`](super::Insert::images_on_rounds), issue 2599).
 //!
 //! A small round's side rail runs on over the gap along its curve continued, its image traced
 //! only to the sharp edge ([`crate::turn::net_side_turn`]). Read on past that end, the image is
