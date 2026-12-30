@@ -295,6 +295,9 @@ fn by_winding(
             stages::Split::At(at) => return Ok(Some(Planar::Closes { at })),
             stages::Split::Unordered => return Err(topology(asks)),
         }
+        if soup.past_slope {
+            return Err(topology(asks));
+        }
         // Beside a face that stands, one that moves may be turned over with nothing closed: a slot's floor,
         // where the corner of a deeper slot comes out past the shallower one's side, is the roof there.
         if !all_grow(&ins, tol) {
@@ -1324,6 +1327,8 @@ struct Soup {
     welded: Option<Join>,
     /// Each polygon on its way, as solved, before the weld, where every face moves.
     swept: Vec<stages::Swept>,
+    /// Whether a corner runs along a slope that cuts a rim, and an edge has turned round.
+    past_slope: bool,
     /// Each face's loops on their way, as solved, before the weld.
     ways: Vec<(FaceId, Way)>,
     /// The body as given, where the move goes one way and turns an edge round.
@@ -1611,8 +1616,9 @@ impl Soup {
         // The corner runs along the slope only while everything beside it stays. Where an edge has
         // turned round, the end has gone past a part that stood beyond a wall, there or at another
         // wall, and with it what the wall is to be drawn from: wound on, that part turns inside out
-        // and leaves a hollow under the slope.
-        if cut_rim && !turns.is_empty() {
+        // and leaves a hollow under the slope. Where what closes on the way is looked for, that comes first.
+        let past_slope = cut_rim && !turns.is_empty();
+        if past_slope && !every {
             return Err(topology(asks));
         }
         // Step faces where two coplanar sides move apart.
@@ -1740,6 +1746,7 @@ impl Soup {
             joined: BTreeMap::new(),
             welded: None,
             swept,
+            past_slope,
             ways,
             given,
             looks,
@@ -5186,6 +5193,7 @@ mod tests {
             joined: BTreeMap::new(),
             welded: None,
             swept: Vec::new(),
+            past_slope: false,
             ways: Vec::new(),
             given: None,
             over: Vec::new(),
