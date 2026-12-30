@@ -207,6 +207,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`rail-sized-leaning-walls-cross`](#rail-sized-leaning-walls-cross): a leaning profile beside its path, sized fast by a rail, is built though its walls run through each other.
 - [`rail-corner-one-wall`](#rail-corner-one-wall): a sweep sized by a guide rail with a corner has one wall across the corner, which rounds it off.
 - [`leaning-sweep-folds-unread`](#leaning-sweep-folds-unread): a leaning profile whose walls run back through its own sections is built and called clean.
+- [`flat-sweep-meets-itself-unread`](#flat-sweep-meets-itself-unread): a profile square to a flat path that runs back over itself in a bend, or into the path's next turn, is built and called clean.
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
 - [`coons-spline-fold-missed-by-grid`](#coons-spline-fold-missed-by-grid): a control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.
 - [`net-edit-through-a-wall-kept`](#net-edit-through-a-wall-kept): a face's control point moved so the face passes a little through another builds a body that crosses itself, and the check calls it valid.
@@ -2110,6 +2111,13 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
   where it turns by the angle of tangent 1/8 (7.1 degrees).
 - Pin 6fc7c8262c: 6 faces, one wall across the corner, volume 13.32282 (7.9e-4 short).
 - scx: 10 faces, cut at the corner, the closed form.
+
+### `flat-sweep-meets-itself-unread`
+
+- Input: (a) the cubic (0, 0), (4, 0), (8, -4), (8, -8), tightest radius 6 at both ends, bending right; a rectangle square to its start from 15 on the right, the bend's inside, to 2 on the left, 8 high. (b) Six quarter turns (cubics) to the left of radii 10, 12, 14, 16, 18, 20, one after the other; a rectangle from 9 on the right to 1 on the left, 18 high, and one from 14 to 1, 4 high.
+- Truth: none of them is a solid. (a) The far side runs backwards all along the bend and covers the same ground again. (b) The fifth quarter starts at (0, -8), so the second turn runs 8 outside the first, less than the 10 and 15 the profiles span.
+- solidcore (97225bb2a3): builds all three, `check_kept` passes them, and the volume is area times length less the first moment times the turn, which counts what is covered twice twice. The same rectangle bending the other way with 6.5 inside, and a path that ends over its own start, its check does refuse.
+- scx: refuses (a) `TightArc`, (b) `MeetsItself`. Row PF11780. Tests: `the_side_facing_the_bend_counts` and `a_bar_that_meets_its_own_next_turn_is_refused` in crates/scx-paths/tests/issue_sweeps.rs.
 
 ### `leaning-sweep-folds-unread`
 - Input (PF6917): a square of half width 1.2 leaning 70 degrees, kept upright to (0, 1, 1), on a line of 3 into a cubic
