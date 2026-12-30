@@ -3210,6 +3210,14 @@ impl Read {
             }
             Ok(Some(p))
         };
+        // A vertex on the way of one crease, two edges of it between the same two faces: it ends
+        // nothing, and its offset is where the plane square to the crease there crosses the image
+        // (row `PF10683`).
+        if first.is_none()
+            && let Some(square) = self.on_the_way(body, vertex, e, [f, g])
+        {
+            return on_target(&square)?.ok_or_else(fail);
+        }
         if let Some(first) = first {
             if let Some(p) = on_target(first)? {
                 return Ok(p);
@@ -3246,6 +3254,45 @@ impl Read {
             }
         }
         Ok(p)
+    }
+
+    /// The plane through `v` square to the crease `e` between the faces `of`, where `v` is met by that
+    /// and one other edge alone, a crease between the same two that goes on from it the same way.
+    fn on_the_way(
+        &self,
+        body: &Brep,
+        v: scx_brep::Vertex<'_>,
+        e: EdgeId,
+        of: [FaceId; 2],
+    ) -> Option<Surface> {
+        let leaves = |e: scx_brep::Edge<'_>| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            match e.ends() {
+                [a, b] if a == b => None,
+                [a, _] if a == v.id() => curve.tangent_dir(interval.min(), Approach::Above),
+                _ => (curve.tangent_dir(interval.max(), Approach::Below)).map(|t| -t),
+            }
+        };
+        let mut others = v.edges().filter(|o| o.id() != e);
+        let (Some(next), None) = (others.next(), others.next()) else {
+            return None;
+        };
+        let Some(Kind::Crease([f, g])) = self.kinds.get(&next.id()) else {
+            return None;
+        };
+        if ![[*f, *g], [*g, *f]].contains(&of) {
+            return None;
+        }
+        let (a, b) = (leaves(body.edge(e)?)?, leaves(next)?);
+        if a.as_vec().dot(b.as_vec()) > -scx_num::fmath::cos(scx_surface::sweep_along::SMOOTH_ANGLE)
+        {
+            return None;
+        }
+        let (_, up) = *self.ups.get(&v.id())?.first()?;
+        let square = Frame::new(v.point(), a.as_vec(), up)?;
+        Some(Surface::Plane(Plane::new(square)))
     }
 
     /// The faces `faces` whose offsets collapse whole, mated across (the pin's executive,

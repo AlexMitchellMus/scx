@@ -14,9 +14,10 @@ use scx_check::{Class, Scope, check};
 use scx_num::fmath::{atan2, cos, sin, tan};
 use scx_num::vector3d::Point3;
 use scx_offset::{OffsetError, OffsetUnsupported, SharedWhy, SheetWhy, Thicken};
+use scx_planar::Region;
 
 use crate::blunt_end::with;
-use crate::sc_b11::{mm, solid_shells, vol, with_cx};
+use crate::sc_b11::{frame, mm, polygon, solid_shells, vol, with_cx};
 use crate::thicken_mixed::flat;
 use crate::thicken_shared_edge::{BOTH, arc, both, made, rect, stitched};
 
@@ -400,6 +401,74 @@ fn the_side_does_not_go_by_the_way_the_walls_look() {
                 .collect();
             let name = format!("turned {turned:04b}");
             found.extend(wrong(&name, &stitched(&all), how, right, solids));
+        }
+    }
+    none(&found);
+}
+
+/// Two bends of one height each: what goes on past the lower one is one bend, and it stays one
+/// below, by whatever angle.
+#[test]
+fn bends_of_two_heights_are_built() {
+    let walls = [(0.0, 20.0), (80.0, 15.0), (170.0, 12.0), (230.0, 14.0)];
+    let mut found = Vec::new();
+    for (tall, low) in [([0, 1], [2, 3]), ([2, 3], [0, 1]), ([1, 2], [3, 0])] {
+        let high = |i: usize| if tall.contains(&i) { 10.0 } else { 6.0 };
+        for order in orders(4) {
+            let all: Vec<Brep> = order.iter().map(|&i| standing(walls[i], high(i))).collect();
+            let sheet = stitched(&all);
+            for (k, (how, span)) in ways(1.0).into_iter().enumerate() {
+                let right = 6.0 * section(&walls, &[tall, low], span)
+                    + 4.0 * section(&walls, &[tall], span);
+                let solids = if k == 0 { 2 } else { 1 };
+                found.extend(wrong(
+                    &format!("{tall:?} {order:?}"),
+                    &sheet,
+                    how,
+                    right,
+                    solids,
+                ));
+            }
+        }
+    }
+    none(&found);
+}
+
+/// An L whose crease has a vertex on its way (row `PF10683`) is the L whose crease has none.
+#[test]
+fn a_crease_in_two_edges_thickens_as_one() {
+    let mut found = Vec::new();
+    for (long, short, high, at) in [(30.0, 25.0, 20.0, 10.0), (30.0, 20.0, 10.0, 5.0)] {
+        for deg in [40.0, 90.0, 150.0] {
+            let walls = [(0.0, long), (deg, short)];
+            // the crease's side of the first wall has a corner at `at`
+            let first = with_cx(|cx| {
+                let outline = polygon(&[
+                    [0.0, 0.0],
+                    [long, 0.0],
+                    [long, high],
+                    [0.0, high],
+                    [0.0, at],
+                ]);
+                let r = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
+                let on = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+                scx_make::sheet(&[r], &on, cx).unwrap().body
+            });
+            let sheet = stitched(&[first, standing(walls[1], high)]);
+            assert_eq!(sheet.edges().filter(|e| e.fins().len() == 2).count(), 2);
+            // one bend looks as the first wall does, so either side may be the inside
+            let sides = [[0.0, 1.0], [-1.0, 0.0]].map(|s| high * section(&walls, &[[0, 1]], s));
+            let out = made(&sheet, Thicken::Out(mm(1.0)), BOTH[0]).map(|d| vol(&d.body));
+            let inner = out.is_ok_and(|v| (v - sides[0]).abs() < (v - sides[1]).abs());
+            let [out, back] = if inner { sides } else { [sides[1], sides[0]] };
+            let middle = high * section(&walls, &[[0, 1]], [-0.5, 0.5]);
+            for (how, right) in [
+                (Thicken::Out(mm(1.0)), out),
+                (Thicken::In(mm(1.0)), back),
+                (both(0.5), middle),
+            ] {
+                found.extend(wrong(&format!("{high} high, {deg}"), &sheet, how, right, 1));
+            }
         }
     }
     none(&found);
