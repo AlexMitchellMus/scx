@@ -501,6 +501,40 @@ fn ellipse_on_arc_bounds_a_short_piece_by_its_ends_and_sagittas() {
     ));
 }
 
+/// #649: a spline that climbs off a rim of radius 5 at a slope of 0.1, along the rim's tangent. Over
+/// 5e-5 it is 5e-6 up, which is within 1e-5 and not within 4e-6; over 2e-4 it is 2e-5 up. A rim that
+/// ends before the piece does not hold it, and one of the size of the reach holds nothing.
+#[test]
+fn piece_on_arc_bounds_a_short_spline_by_its_tube() {
+    use scx_curve::circle_gap::piece_on_arc;
+    use scx_curve::{Circle, Curve};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+
+    let rim = |r: f64| {
+        let axes = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(pt([0.0; 3]), axes.0, axes.1).unwrap();
+        Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()
+    };
+    // `(5, t, t / 10)`, the parameter the length along the tangent
+    let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![[5.0, 0.0, 0.0], [5.0, 1.0, 0.1]];
+    let net = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
+    let curve = Curve::Nurbs(std::sync::Arc::new(net));
+    let q = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let on = |to: f64, r: f64, arc: Extent1d, reach: f64| {
+        piece_on_arc(&curve, q(0.0, to), &rim(r), arc, reach)
+    };
+    let whole = q(0.0, TAU);
+    assert!(on(5e-5, 5.0, whole, 1e-5));
+    assert!(!on(5e-5, 5.0, whole, 4e-6));
+    assert!(!on(2e-4, 5.0, whole, 1e-5));
+    assert!(on(5e-5, 5.0, q(-0.1, 0.1), 1e-5));
+    assert!(!on(5e-5, 5.0, q(1e-4, 1.0), 1e-5));
+    assert!(!on(5e-5, 5.0, q(-1.0, 0.0), 1e-5));
+    assert!(!on(5e-5, 1e-5, whole, 1e-5));
+}
+
 /// PF6779 (t2, 1222rI): an ellipse of semi-axes 1e12 and 1e6, its centre 1e12 to the side, that passes
 /// 5e-6 inside a rim of radius 10. Its cosine is 1 to rounding a hundred-millionth of a turn on, where it
 /// is truly 4.5e-5 inside: the place is lost, so it is not on the rim. The same ellipse a million times

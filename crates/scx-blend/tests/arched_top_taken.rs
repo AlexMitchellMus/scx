@@ -15,11 +15,14 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use scx_blend::{InsertError, Size};
 use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_make::Turn;
 use scx_num::cert::Proofs;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
 use crate::sc::{block, common, cut, mm, rel, sound, union, vol, with_cx};
@@ -949,6 +952,62 @@ fn crossing_rim_rounds_in_either_pick_order() {
         check([0.2, 0.8], 3_136.615_446_198);
         if seams == (200., 27.6) {
             check([0.5, 0.5], 3_135.087_086_227);
+        }
+    }
+}
+
+/// #649. The same body by hand: the disc's rim is rounded by 0.8 first, then a turned ring takes the
+/// bore's rim off by 0.2. The first round runs down the bore's wall, along an edge stored as a
+/// spline about 5e-6 off it, and that edge crosses the ring's foot at a shallow angle. At some places
+/// of the seams the Boolean lost the piece between the two (`LooseSpan`).
+#[test]
+fn a_ring_cut_across_the_edge_of_a_round_builds_at_any_seam() {
+    let (d, radii) = (9.9, [0.8, 0.2]);
+    let ring = |x: f64, rim: f64, r: f64, seam: f64| {
+        // the region between the rim, its two feet and the round, turned about the rim's axis
+        let (s, c) = fmath::sin_cos(seam.to_radians());
+        let out = Vec3::new(c, s, 0.);
+        let frame = Frame::new(Point3::new(x, 0., HIGH), out.cross(Vec3::Z), out).unwrap();
+        let (corner, top) = (Point2::new(rim, 0.), Point2::new(rim - r, 0.));
+        let (side, centre) = (Point2::new(rim, -r.abs()), Point2::new(rim - r, -r.abs()));
+        let sense = if r > 0. {
+            Sense::Reversed
+        } else {
+            Sense::Forward
+        };
+        let section = vec![
+            Segment::line(corner, top),
+            Segment::arc(centre, top, side, sense),
+            Segment::line(side, corner),
+        ];
+        let section = Region::new(section, vec![], Document::default().resolution()).unwrap();
+        with_cx(|cx| {
+            scx_make::revolve(&section, &frame, Turn::Full, cx)
+                .unwrap()
+                .body
+        })
+    };
+    let want = unequal_volume(d, radii);
+    for (outer, inner) in [(200., 27.6), (199.7, 27.6), (200., 27.9), (0., 0.)] {
+        for proofs in BOTH {
+            let case = format!("seams {outer}/{inner}, {proofs:?}");
+            let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+            let less = |a: &Brep, b: &Brep| {
+                let (mut scratch, stop) = (Scratch::new(), scx_num::budget::Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Subtract, &mut cx)
+                    .unwrap_or_else(|e| panic!("{case}: {e}"))
+                    .body
+            };
+            // a disc's round is taken from inside its rim, a bore's from outside it
+            let first = less(
+                &bored_disc(d, outer, inner),
+                &ring(0., 15., radii[0], outer),
+            );
+            let out = less(&first, &ring(d, 5., -radii[1], inner));
+            sound(&case, &out);
+            let got = vol(&out);
+            assert!((got - want).abs() < 1e-5, "{case}: {got} {want}");
         }
     }
 }

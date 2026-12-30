@@ -593,16 +593,48 @@ pub fn ellipse_on_arc(
     if !within(turned.mag(), FRAC_PI_2) {
         return false;
     }
-    let sagitta = |r: Ivl, sweep: Ivl| {
-        let (s, _) = (sweep * Ivl::from(0.25)).sin_cos();
-        Ivl::from(2.0) * r * s.square()
-    };
     let longer = Ivl::from(a.semi_x().mm().max(a.semi_y().mm())) * near(1.0);
     let ends = on.off(first).hi.max(on.off(last).hi);
     let gap =
         Ivl::from(ends) + sagitta(longer, sweep) + sagitta(Ivl::from(rb), Ivl::from(turned.mag()));
     let left = Ivl::from(reach) - Ivl::from(gap.hi);
     left.lo >= 0.0 && on.holds(first, turned, (left / Ivl::from(rb)).lo)
+}
+
+/// Whether every point of `a` over `t`, a short piece of any curve with a tube ([`Curve::piece_tube`]:
+/// a spline's control hull), is within `reach` of the circle `b` over `interval`. As
+/// [`ellipse_on_arc`], with the tube's radius for the sagitta: a point of the piece is within that of
+/// the tube's segment, the segment within its further end's distance from `b` of the chord between its
+/// ends' feet, and that chord within `b`'s own sagitta of `b`. What the sum leaves of `reach` may be
+/// spent past the arc's ends. `false` for a piece with no tube, or whose ends stand more than a
+/// quarter turn apart on `b`.
+#[must_use]
+pub fn piece_on_arc(a: &Curve, t: Extent1d, b: &Circle, interval: Extent1d, reach: f64) -> bool {
+    let rb = b.radius().mm();
+    if rb <= reach {
+        return false;
+    }
+    let Some((ends, rho)) = a.piece_tube(t.min(), t.max()) else {
+        return false;
+    };
+    let on = Arc { b, interval };
+    let [first, last] = ends.map(|p| on.place(p));
+    let turned = turn(first, last);
+    // (written so that a bound that is not a number refuses)
+    let short = turned.mag() <= FRAC_PI_2;
+    if !short {
+        return false;
+    }
+    let far = on.off(first).hi.max(on.off(last).hi);
+    let gap = Ivl::from(far) + Ivl::from(rho) + sagitta(Ivl::from(rb), Ivl::from(turned.mag()));
+    let left = Ivl::from(reach) - Ivl::from(gap.hi);
+    left.lo >= 0.0 && on.holds(first, turned, (left / Ivl::from(rb)).lo)
+}
+
+/// How far an arc of radius `r` over `sweep`, at most half a turn, strays from its chord.
+fn sagitta(r: Ivl, sweep: Ivl) -> Ivl {
+    let (s, _) = (sweep * Ivl::from(0.25)).sin_cos();
+    Ivl::from(2.0) * r * s.square()
 }
 
 /// `x`, a coordinate of a frame's axis, as an enclosure of that of an exact orthonormal frame the
@@ -649,14 +681,26 @@ impl Arc<'_> {
             ),
             _ => return Vec3::from([Ivl::whole(); 3]),
         };
-        let on = self.b.frame();
         let (sin, cos) = direction(t);
         let (x, y) = (frame.x().as_vec().map(near), frame.y().as_vec().map(near));
-        let (c, o) = (
-            frame.origin().to_vec().map(Ivl::from),
-            on.origin().to_vec().map(Ivl::from),
-        );
-        let d = (c - o) + x * (Ivl::from(rx) * cos) + y * (Ivl::from(ry) * sin);
+        self.framed(
+            self.centred(frame.origin()) + x * (Ivl::from(rx) * cos) + y * (Ivl::from(ry) * sin),
+        )
+    }
+
+    /// The point `p` in the circle's frame, as [`Self::local`] gives a curve's.
+    fn place(&self, p: Point3) -> Vec3<Ivl> {
+        self.framed(self.centred(p))
+    }
+
+    /// `p` from the circle's centre, in the world's axes.
+    fn centred(&self, p: Point3) -> Vec3<Ivl> {
+        p.to_vec().map(Ivl::from) - self.b.frame().origin().to_vec().map(Ivl::from)
+    }
+
+    /// `d`, from the circle's centre, in the circle's frame.
+    fn framed(&self, d: Vec3<Ivl>) -> Vec3<Ivl> {
+        let on = self.b.frame();
         let along = |axis: Vec3| d.dot(axis.map(near));
         Vec3::from([
             along(on.x().as_vec()),
