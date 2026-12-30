@@ -2261,9 +2261,9 @@ fn recut(
 }
 
 /// The request as offsets along the faces' outward normals, or `None` where it is not one: an
-/// offset itself, or planes translated or given parallel supports.
+/// offset itself, or flat faces, on planes or on nets, translated or given parallel supports.
 fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceId, Length)>> {
-    let plane = |id| crate::thin::outward_plane(b.face(id)?);
+    let plane = |id| b.face(id)?.outward_flat();
     match request {
         Request::Motion(Motion::Offset(d)) => Some(faces.iter().map(|&f| (f, d)).collect()),
         Request::Motion(Motion::Translate(v)) => faces

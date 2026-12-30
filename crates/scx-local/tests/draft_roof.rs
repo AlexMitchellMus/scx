@@ -5,7 +5,8 @@
 //! over the sine of the draft, since every roof face has the same slope), to the check and to
 //! a second run's bytes; a prism whose top survives is still the replacement's frustum, and
 //! one whose ridges pass the top stays refused. Sides that close exactly on the top (task
-//! `PF3214`) end in their apex or ridge there, the top gone.
+//! `PF3214`) end in their apex or ridge there, the top gone. All of it alike where the prism's flat
+//! faces are stored as nets, by exact proofs and by sampled ones (issue #1241).
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use crate::common;
@@ -14,10 +15,10 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use common::{class, doc, mm, plain, total_area, with_cx};
-use scx_brep::op::{Done, Ended, Mm, WarningKind};
+use scx_brep::op::{Cx, Done, Ended, Mm, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Entity, FaceId};
-use scx_check::Class;
-use scx_local::{Drafted, LocalError, LocalRefusal, ReplaceRefusal, draft_faces};
+use scx_check::{Class, Scope};
+use scx_local::{DraftAngle, Drafted, LocalError, LocalRefusal, ReplaceRefusal, draft_faces};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -26,7 +27,7 @@ use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_surface::Plane;
+use scx_surface::{Plane, Surface};
 
 const DEG: f64 = PI / 180.0;
 
@@ -34,7 +35,7 @@ fn vol(b: &Brep) -> f64 {
     volume(
         b,
         RelAccuracy::new(1e-12).unwrap(),
-        &mut scx_brep::op::Scratch::new(),
+        &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -57,7 +58,7 @@ fn draft(b: &Brep, faces: &[FaceId], angle: f64) -> Result<Done<Drafted>, LocalE
             faces,
             &floor(),
             UnitVec3::Z,
-            scx_local::DraftAngle::FromPull(angle),
+            DraftAngle::FromPull(angle),
             cx,
         )
     })
@@ -93,8 +94,96 @@ fn floor_area(pts: &[[f64; 2]]) -> f64 {
         / 2.0
 }
 
+/// The prism `b` with sides `sides` with its flat faces stored as nets: every one, the two ends alone and the
+/// sides alone.
+fn copies(b: &Brep, sides: &[FaceId]) -> [(&'static str, Brep); 3] {
+    let ends: Vec<FaceId> = (b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !sides.contains(f)))
+    .collect();
+    [("all", &[][..]), ("the ends", sides), ("the sides", &ends)].map(|(what, keep)| {
+        let twin = scx_bodyq::nurbs_twin(b, keep).unwrap();
+        assert_eq!(twin.rewritten.len() + keep.len(), b.faces().len(), "{what}");
+        (what, twin.body)
+    })
+}
+
+fn draft_by(b: &Brep, faces: &[FaceId], angle: f64, proofs: Proofs) -> Done<Drafted> {
+    let (doc, settings) = (doc(), Settings::new().with_proofs(proofs));
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    draft_faces(
+        b,
+        faces,
+        &floor(),
+        UnitVec3::Z,
+        DraftAngle::FromPull(angle),
+        &mut cx,
+    )
+    .unwrap()
+}
+
+fn is_net(b: &Brep, f: FaceId) -> bool {
+    matches!(b.face(f).unwrap().surface(), Surface::Nurbs(_))
+}
+
+/// Holds the draft of `sides` of each of [`copies`] to `made`, the draft of the prism `b` itself: the volume, the
+/// faces and what is said, a full check with nothing found, and every face left on the kind of surface it had.
+fn as_on_nets(b: &Brep, sides: &[FaceId], angle: f64, made: &Done<Drafted>) {
+    let said = |w: &Warning| match w.kind {
+        WarningKind::EndedShort {
+            at,
+            reached: Some(h),
+            asked,
+            lost,
+            what: Ended::Part,
+        } => ("short", at, h, asked, lost, None),
+        WarningKind::FaceUsedUp {
+            at,
+            after: Some(h),
+            clear: Some(clear),
+            others: 0,
+        } => ("used up", at, h, clear, None, Some(w.entity)),
+        _ => panic!("{w:?}"),
+    };
+    let near = |a: Mm, b: Mm| (a.mm() - b.mm()).abs() < 1e-9;
+    for (which, copy) in copies(b, sides) {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let what = format!("{which}, {proofs:?}");
+            let done = draft_by(&copy, sides, angle, proofs);
+            close(vol(&done.body), vol(&made.body));
+            let check = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap());
+            assert!(check.is_clean(), "{what}: {:?}", check.list);
+            assert_eq!(check.class, Class::Solid, "{what}");
+            let faces = |b: &Brep| b.faces().map(scx_brep::Face::id).collect::<Vec<_>>();
+            assert_eq!(faces(&done.body), faces(&made.body), "{what}");
+            for f in faces(&done.body) {
+                assert_eq!(is_net(&done.body, f), is_net(&copy, f), "{what}: {f:?}");
+            }
+            assert_eq!(
+                done.changes.faces.removed, made.changes.faces.removed,
+                "{what}"
+            );
+            // sampled proofs also name what they leave owed
+            let mut got = done.report.warnings.clone();
+            got.retain(|w| !matches!(w.kind, WarningKind::Decided { .. }));
+            let want = &made.report.warnings;
+            assert_eq!(got.len(), want.len(), "{what}: {got:?}");
+            for (g, w) in got.iter().map(said).zip(want.iter().map(said)) {
+                assert_eq!((g.0, g.4, g.5), (w.0, w.4, w.5), "{what}");
+                let places = g.1.iter().zip(w.1).all(|(&a, b)| near(a, b));
+                assert!(
+                    places && near(g.2, w.2) && near(g.3, w.3),
+                    "{what}: {g:?} {w:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Drafts every side of the prism over `pts` by `angle`, and holds the roof to `want`, to its
-/// area, to `faces` faces, to the check and to a second run's bytes.
+/// area, to `faces` faces, to the check and to a second run's bytes, and its spline copies' to it.
 fn roof(pts: &[[f64; 2]], h: f64, angle: f64, want: f64, faces: usize) -> Done<Drafted> {
     let (b, sides) = prism(pts, h);
     let done = draft(&b, &sides, angle).unwrap();
@@ -108,6 +197,7 @@ fn roof(pts: &[[f64; 2]], h: f64, angle: f64, want: f64, faces: usize) -> Done<D
         scx_record::encode(&done.body).unwrap(),
         scx_record::encode(&again.body).unwrap()
     );
+    as_on_nets(&b, &sides, angle, &done);
     done
 }
 
@@ -394,5 +484,68 @@ fn a_lost_top_over_a_ridge_that_turns_is_shown_on_it() {
         close(z, 5.0);
         let on = |x: f64, y: f64| (x - 20.0).abs() < 1e-9 && (y - 5.0).abs() < 1e-9;
         assert!(on(x, y) || on(y, x), "{high}: {at:?}");
+    }
+}
+
+/// A 10 x 10 block about the z axis, its sides leaned in by 20 degrees about the floor (issue #1241). They meet
+/// at 5 / tan 20 = 13.737387: a block 50 high is a pyramid of 100 / 3 times that, 457.912903, with its top lost
+/// under its end; one just that high has its top used up. One 0.001 lower keeps a top 2 * 0.001 * tan 20 wide.
+#[test]
+fn a_block_s_walls_meet_alike_on_planes_and_on_nets() {
+    let square = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
+    let peak = 5.0 / fmath::tan(20.0 * DEG);
+    for (high, short) in [(50.0, true), (peak, false)] {
+        let done = roof(&square, high, 20.0 * DEG, 100.0 * peak / 3.0, 5);
+        close(vol(&done.body), 457.912_903_242_437);
+        let [w] = done.report.warnings[..] else {
+            panic!("{:?}", done.report.warnings)
+        };
+        let (at, reached) = match w.kind {
+            WarningKind::EndedShort {
+                at,
+                reached: Some(reached),
+                ..
+            } if short => (at, reached),
+            WarningKind::FaceUsedUp {
+                at,
+                after: Some(after),
+                ..
+            } if !short => (at, after),
+            _ => panic!("{high}: {w:?}"),
+        };
+        close(reached.mm(), peak);
+        for (x, y) in at.iter().zip([0.0, 0.0, peak]) {
+            assert!((x.mm() - y).abs() < 1e-9, "{at:?}");
+        }
+        assert_eq!(done.changes.faces.removed.len(), 1);
+    }
+    let (b, sides) = prism(&square, peak - 0.001);
+    let done = draft(&b, &sides, 20.0 * DEG).unwrap();
+    let top = 2.0 * 0.001 * fmath::tan(20.0 * DEG);
+    close(vol(&done.body), (100.0 * peak - top * top * 0.001) / 3.0);
+    assert_eq!(
+        (done.body.faces().len(), done.report.warnings.len()),
+        (6, 0)
+    );
+    as_on_nets(&b, &sides, 20.0 * DEG, &done);
+}
+
+/// Sides that end the resolution, 0.00001, under where they meet keep the top they leave, twice that times the
+/// tangent wide: as much as the resolution stays, and only a thinner one goes (ruling D190).
+#[test]
+fn a_top_the_resolution_under_the_meeting_stays() {
+    let square = [[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]];
+    for angle in [30.0 * DEG, 45.0 * DEG] {
+        let peak = 5.0 / fmath::tan(angle);
+        for (gap, faces) in [(0.000_01, 6), (0.000_001, 5)] {
+            let (b, sides) = prism(&square, peak - gap);
+            let done = draft(&b, &sides, angle).unwrap();
+            close(vol(&done.body), 100.0 * peak / 3.0);
+            assert_eq!(done.body.faces().len(), faces, "{angle} {gap}");
+            let used = |w: &Warning| matches!(w.kind, WarningKind::FaceUsedUp { .. });
+            let said = done.report.warnings.iter().filter(|w| used(w)).count();
+            assert_eq!((said, done.report.warnings.len()), (6 - faces, 6 - faces));
+            as_on_nets(&b, &sides, angle, &done);
+        }
     }
 }

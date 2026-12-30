@@ -1660,6 +1660,10 @@ pub enum WarningKind {
     /// Also said by a deletion, of a face that was not picked and has nothing left of it once its
     /// neighbours close the gap (a flat at an end of a bevel across a round's end arc, rows
     /// `PF9798` and `PF9761`): one warning each, `after` `None`, as nothing moved.
+    ///
+    /// And by a tapered extrusion whose walls meet just at the end asked for, once: it has no face
+    /// there. It is made new and no operand's face is lost, so the entity is the vertex of the result
+    /// where they meet, as [`EndedShort`](WarningKind::EndedShort)'s is (issue #1241).
     FaceUsedUp {
         /// Where the finished body closes over it, x, y and z.
         at: [Mm; 3],

@@ -95,7 +95,7 @@ pub use pcurve::{
 };
 pub use pinch::{Pinch, pinched};
 pub use proof::{Contacts, ContractProof};
-pub use query::CellSides;
+pub use query::{CellSides, flat_surface};
 pub use record::{
     CrossingRun, CrossingRuns, EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin,
     LoopRecord, MadeOver, RegionRecord, ShellRecord, UseGeom, VertexRecord,

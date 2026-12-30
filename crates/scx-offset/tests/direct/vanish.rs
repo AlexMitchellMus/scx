@@ -1639,10 +1639,14 @@ fn separate_strips_keep_a_bore_between_them() {
             .0;
         let mut ids: Vec<_> = cut.faces().filter(sloped).map(scx_brep::Face::id).collect();
         assert_eq!(ids.len(), sides - sides / period);
-        for _ in 0..2 {
+        // and with its flat faces stored as nets (issue #1241)
+        let round = |f: &scx_brep::Face<'_>| !matches!(f.surface(), Surface::Plane(_));
+        let keep: Vec<_> = cut.faces().filter(round).map(scx_brep::Face::id).collect();
+        let nets = scx_bodyq::nurbs_twin(&cut, &keep).unwrap().body;
+        for body in [&cut, &cut, &nets, &nets] {
             ids.reverse();
             let out =
-                direct::move_faces(&cut, &ids, Motion::Offset(mm(0.8 / 2f64.sqrt())), cx).unwrap();
+                direct::move_faces(body, &ids, Motion::Offset(mm(0.8 / 2f64.sqrt())), cx).unwrap();
             assert!((valid(&out.body, cx) - want).abs() < 1e-6);
             assert_eq!(out.body.faces().len(), blank.faces().len());
             no_tool(&out.changes);

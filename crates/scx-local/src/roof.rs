@@ -5,9 +5,11 @@
 //!
 //! **Where it applies.** [`draft_faces`](crate::draft_faces) reads the front below on every draft
 //! of a body that is a right prism over its floor, before anything is built, and takes this route
-//! where the front has closed by the top: two planar faces not drafted, the floor in the neutral
+//! where the front has closed by the top: two flat faces not drafted, the floor in the neutral
 //! plane facing against the pull and the top parallel to it, one loop each, every other face a
-//! drafted vertical side with one edge on the floor, every vertex on the floor or the top. The
+//! drafted vertical side with one edge on the floor, every vertex on the floor or the top. A net is
+//! flat where [`Face::outward_flat`](scx_brep::Face::outward_flat) reads it so, a side by the net it
+//! is drafted to, which its face keeps (issue #1241). The
 //! prism is a lump: what else the body holds is not read and stays as it is, and a draft of
 //! several lumps' sides reads each by itself (row `PF8395`). Any
 //! other prism or draft is the replacement's, and so is a prism whose ridges pass the top (the top
@@ -69,10 +71,10 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Ended, Mm, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, Ended, Mm, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Origin, RegionId, VertexId,
-    VertexRecord,
+    VertexRecord, flat_surface,
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::Stop;
@@ -1034,10 +1036,11 @@ pub(crate) fn roof_draft(
         return Ok(Roof::No { work: 0 });
     }
     for (f, want) in [(floor, -1.0), (top, 1.0)] {
-        let (Surface::Plane(p), Some(s)) = (f.surface(), out_side(body, f.id())?) else {
+        // perf: an end's control points read once, and so are a side's below.
+        let Some((_, out)) = f.outward_flat() else {
             return Ok(Roof::No { work: 0 });
         };
-        if (p.frame().z().as_vec().dot(z) * s - want).abs() > 1e-9 {
+        if (out.dot(z) - want).abs() > 1e-9 {
             return Ok(Roof::No { work: 0 });
         }
     }
@@ -1082,7 +1085,8 @@ pub(crate) fn roof_draft(
         let Some(&side) = fs.iter().find(|&&f| f != floor.id()) else {
             return Ok(Roof::No { work: 0 });
         };
-        let Some(Surface::Plane(p)) = drafted.get(&side) else {
+        let to = drafted.get(&side);
+        let Some((o, m)) = to.and_then(|s| flat_surface(s, body.resolution())) else {
             return Ok(Roof::No { work: 0 });
         };
         let (p0, p1) = (
@@ -1095,9 +1099,8 @@ pub(crate) fn roof_draft(
             return Ok(Roof::No { work: 0 });
         }
         let inward = [-t[1] / len, t[0] / len];
-        let m = p.frame().z().as_vec();
         let (pa, pb, pc) = (m.dot(fl.x), m.dot(fl.y), m.dot(fl.z));
-        let pd = m.dot(p.frame().origin() - fl.o);
+        let pd = m.dot(o - fl.o);
         let g = fmath::hypot(pa, pb);
         if g <= 1e-9 {
             return Ok(Roof::No { work: 0 });
@@ -1224,6 +1227,7 @@ pub(crate) fn roof_draft(
         return Err(refuse(top.id()));
     }
     // Write the body.
+    let mut budget = cx.budget();
     let mut d = body.edit();
     d.remove_face(top.id()).ok_or_else(defect)?;
     let mut vid: Vec<VertexId> = corners.clone();
@@ -1315,9 +1319,34 @@ pub(crate) fn roof_draft(
                 };
             }
         }
-        let loops = d
-            .exact_loops(&surface, &[uses], cx.doc)
-            .map_err(LocalDefect::Pcurves)?;
+        let loops = if matches!(surface, Surface::Plane(_)) {
+            d.exact_loops(&surface, &[uses], cx.doc)
+                .map_err(LocalDefect::Pcurves)?
+        } else {
+            // An edge that runs aslant over a net has no exact pcurve there: a line on a flat one,
+            // it is fitted and proved, as the replacement's is.
+            let (doc, stop) = (cx.doc, cx.stop);
+            let (loops, fits) = d
+                .fitted_loops(
+                    &surface,
+                    &[uses],
+                    &[],
+                    doc,
+                    Proofs::Prove,
+                    &mut budget,
+                    stop,
+                )
+                .map_err(|e| match stop.check() {
+                    Err(_) => LocalError::Stopped,
+                    Ok(()) => LocalDefect::Pcurves(e).into(),
+                })?;
+            if fits.iter().any(|u| !u.proved || u.raise.is_some()) {
+                return Ok(Roof::No {
+                    work: sk.work.saturating_add(budget.used()),
+                });
+            }
+            loops
+        };
         d.edit_face(side, |f| {
             f.surface = surface;
             f.loops = loops;
@@ -1332,7 +1361,7 @@ pub(crate) fn roof_draft(
     }
     let warning = lost_top((&sk, n, &vid), (top.id(), big_h), |q| fl.world(q));
     let (made, changes) = d.finish(cx.doc).map_err(|u| LocalDefect::Finish(u.cause))?;
-    let mut report = Report::empty(sk.work);
+    let mut report = Report::empty(sk.work.saturating_add(budget.used()));
     report.warnings.extend(warning);
     Ok(Roof::Built(Box::new(Done::new(made, changes, report))))
 }
