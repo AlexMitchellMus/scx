@@ -5312,7 +5312,7 @@ mod tests {
         };
         for k in 1..14 {
             // a quarter of the way there on either side
-            let s = 0.5_f64.powi(k);
+            let s = scx_num::fmath::powi(0.5, k);
             let (apart, on) = beside_line(&circle, [0.75 * s, 1.25 * s], &line, 1e-9);
             let nearest = 5.0 * (1.0 - scx_num::fmath::cos(0.75 * s));
             assert!(
