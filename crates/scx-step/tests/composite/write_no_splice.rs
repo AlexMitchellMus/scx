@@ -19,12 +19,12 @@ use scx_step::write::{
 
 use super::write::{UP, four, parts, sheet, strict};
 
-const Q: PlyShapeId = PlyShapeId(57);
-const FRAME: Placement = Placement {
+pub(super) const Q: PlyShapeId = PlyShapeId(57);
+pub(super) const FRAME: Placement = Placement {
     origin: [80., 0., 0.],
     ..UP
 };
-const RECTANGLE: [[f64; 3]; 5] = [
+pub(super) const RECTANGLE: [[f64; 3]; 5] = [
     [2., 1., 0.],
     [6., 1., 0.],
     [6., 4., 0.],
@@ -53,7 +53,7 @@ fn outline(points: [[f64; 3]; 5]) -> Outline {
     }
 }
 
-fn plate(b: &[Brep]) -> Composite<'_> {
+pub(super) fn plate(b: &[Brep]) -> Composite<'_> {
     let mut c = four(b);
     let mut q = c.plies[1].clone();
     q.name = "Q";
@@ -299,7 +299,6 @@ fn both_instructions_link_directly_to_the_same_representation() {
 
 #[test]
 fn an_overlap_area_on_q_is_not_a_second_owner() {
-    // Requires the reader correction in the integration of #2337.
     assert_q(&with_overlap(), ["Q", "P"], 1);
 }
 

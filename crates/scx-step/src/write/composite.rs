@@ -67,7 +67,8 @@ pub struct Composite<'a> {
     pub plies: Vec<Ply<'a>>,
     /// The tables.
     pub tables: Vec<Table<'a>>,
-    /// No-splice areas keyed to their ply shapes independently of table and ply order.
+    /// The no-splice areas, each naming its ply's shape by [`PlyShape::key`], so that the order
+    /// of the plies does not matter.
     pub no_splice_areas: Vec<NoSpliceArea<'a>>,
 }
 
@@ -154,7 +155,8 @@ pub struct Angle<'a> {
 /// One shape of a ply, in the part's coordinates.
 #[derive(Clone, Debug)]
 pub struct PlyShape<'a> {
-    /// A caller's stable key for this shape, required only when an area targets it.
+    /// The caller's own key for this shape, by which a [`NoSpliceArea`] names it. The file does
+    /// not have it. A shape that no area names needs none.
     pub key: Option<PlyShapeId>,
     /// What it shows. [`ShapeKind::Other`], [`ShapeKind::BaseSurface`] and
     /// [`ShapeKind::ResultingSurface`] are no ply's.
@@ -1052,7 +1054,7 @@ struct Writing<'a, 'w> {
     category: BTreeMap<String, usize>,
     /// The faces written of each body of a shape, by the ply and the shape's place in it.
     faces: BTreeMap<(usize, usize), Vec<Faces>>,
-    /// The ply and actual representation emitted for each keyed shape.
+    /// The ply of each shape with a key, and the representation written for it.
     targets: BTreeMap<PlyShapeId, (usize, u64)>,
 }
 

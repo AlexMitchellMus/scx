@@ -11,28 +11,36 @@ use super::{
     has_form, joinable, r, refs, s, writable,
 };
 
-/// A caller-assigned identity of one shape of one ply. Keep it with the shape across edits.
-/// Do not reuse the key of a deleted shape. It is not a sequence number or a STEP entity id.
+/// The caller's key for one shape of one ply, kept with it across edits. It is no place in a list
+/// and no STEP entity id, and the key of a deleted shape should not be given to another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PlyShapeId(pub u64);
 
-/// An edition 4 no-splice area. Missing links may be supplied as `None` to have planning
-/// and writing report them individually. Other areas and the laminate can still be written.
+/// A no-splice area, which edition 4 holds. One without its ply, outline or frame is left out with
+/// a cause for each that is missing; the laminate and the other areas are written.
+///
+/// The outline and the frame are items of one representation in the part's coordinates, as the
+/// ply's shapes are, and are written as given: the frame does not move the outline.
 #[derive(Clone, Debug)]
 pub struct NoSpliceArea<'a> {
     /// The area's product definition id.
     pub id: &'a str,
-    /// The key of the exact [`PlyShape`](super::PlyShape) to which the area applies.
+    /// The key of the [`PlyShape`](super::PlyShape) the area is on. A key that two shapes have
+    /// names neither, also where one of them is left out of the file. A ply made of pieces and a
+    /// piece can each be named. A ply in the tables of two parts cannot: the area would be of one of
+    /// them, and nothing says of which.
     pub target: Option<PlyShapeId>,
-    /// The local boundary in mm. Its input entity number is not used.
+    /// Its boundary in mm. The practice does not ask for a closed or a flat one (a ply can be
+    /// curved), so neither is checked. The entity id in it is not used.
     pub outline: Option<Outline>,
-    /// The area's own spatial frame in the part, before any assembly placement.
+    /// The area's own frame, before any placement of the part in an assembly.
     pub frame: Option<Placement>,
 }
 
 impl Held {
-    /// Check once table omissions have propagated, before choosing the edition. Count
-    /// duplicate keys even on omitted plies: dropping one must never disambiguate another.
+    /// Checks the areas, once it is known which tables are written and before the edition is
+    /// chosen. A key counts on a ply that is left out too: leaving out one of two plies must not
+    /// move the area to the other.
     pub(crate) fn check_areas(&mut self, c: &Composite<'_>) {
         if c.no_splice_areas.is_empty() {
             return;
@@ -75,8 +83,8 @@ impl Held {
 }
 
 impl Writing<'_, '_> {
-    /// Use the same representation as the ply, even if another ply looks identical.
-    /// The location belongs to an aspect of the area's shape, not the ply's.
+    /// Writes the areas: the shape of each is its ply's own representation, by which a reader
+    /// finds the ply, and its outline and frame are an aspect of the area's shape.
     pub(super) fn no_splice_areas(
         &mut self,
         owner: &BTreeMap<usize, Option<usize>>,

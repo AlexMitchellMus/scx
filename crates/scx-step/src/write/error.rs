@@ -604,7 +604,8 @@ impl std::error::Error for AttributeCause {}
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum CompositeCause {
-    /// The no-splice area does not target exactly one shape of a retained ply.
+    /// The no-splice area does not name exactly one shape of a ply that is written. Its ply may
+    /// have been left out with its table, which is then listed too.
     NoSplicePly {
         /// The area.
         area: usize,
@@ -760,7 +761,10 @@ impl fmt::Display for CompositeCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Edition { first } => write!(f, "it needs edition {} of AP242", first.number()),
-            Self::NoSplicePly { area } => write!(f, "no-splice area {area} has no unique ply"),
+            Self::NoSplicePly { area } => write!(
+                f,
+                "no-splice area {area} does not name one shape of one ply in the file"
+            ),
             Self::NoSpliceOutline { area } => {
                 write!(f, "no-splice area {area} has no writable outline")
             }

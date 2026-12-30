@@ -26,4 +26,5 @@ mod composite {
     mod write;
     mod write_land;
     mod write_no_splice;
+    mod write_no_splice_again;
 }
