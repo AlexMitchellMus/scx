@@ -87,7 +87,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{Halt, Job, Search, TOUCH_REL, a_turn_on, end_reach, order};
+use super::{Halt, Job, Search, TOUCH_REL, a_turn_on, order};
 use crate::gap::{CurveGapSamples, sampled_curve_curve_gap};
 use crate::intersect::{Contact, CurveSurfaceHit};
 
@@ -1635,9 +1635,7 @@ impl Search<'_> {
                     self.beside(last, Approach::Above, after),
                 )
                 && let Some((at, uv)) = self.turn_in((lo, hi), r.uv.to_array(), budget)?
-                && self
-                    .foot_within(uv.map(Ivl::from), at, end_reach(self.tol))
-                    .is_some()
+                && self.foot_within(uv.map(Ivl::from), at, self.tol).is_some()
                 && self.gap(Point2::new(uv[0], uv[1]), at) < r.gap
             {
                 let at = if self.closed && at < lo_end {

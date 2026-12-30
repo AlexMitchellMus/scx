@@ -1560,6 +1560,8 @@ pub(crate) fn interferences(
     let mut readings = Readings::promoting(sampling.promotes);
     for (held, faces) in crate::flat_dip::seams(ops, &touched, pairs, &mut readings, budget, stop)?
     {
+        budget.charge(1)?;
+        stop.check()?;
         touched.2.hold(held, faces);
     }
     for (side, v, f) in net_corners(ops, pairs, &mut readings, budget, stop)? {

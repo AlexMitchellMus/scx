@@ -107,6 +107,9 @@ pub(crate) struct OwnCrossings {
     vertices: BTreeMap<(Side, VertexId), Vec<usize>>,
     /// The edges held apart from the other side's face of a pair of faces, of `a` and of `b` ([`Self::hold`]).
     held: BTreeMap<[FaceId; 2], Vec<(Side, EdgeId)>>,
+    /// Each such edge, and each end of one, with the face of the other side it is held apart from.
+    held_edges: BTreeSet<(Side, EdgeId, FaceId)>,
+    held_ends: BTreeSet<(Side, VertexId, FaceId)>,
     /// A wall's rim, with the faces past the other wall's rim at its level ([`Past`]).
     rims: BTreeMap<(Side, EdgeId), Vec<FaceId>>,
     /// A corner on such a rim, off the lines, with the same faces; and one where a net ring's seams
@@ -288,16 +291,10 @@ struct Asked {
 impl Asked {
     /// Adds the pair of the walls of `faces`, and gives its index.
     fn add(&mut self, faces: &[Vec<Face<'_>>; 2]) -> usize {
-        self.put(
-            faces
-                .each_ref()
-                .map(|w| w.iter().map(|f| f.id()).collect::<BTreeSet<_>>()),
-        )
-    }
-
-    /// Adds the pair of the walls of the faces `walls`, and gives its index.
-    fn put(&mut self, walls: [BTreeSet<FaceId>; 2]) -> usize {
         let i = self.walls.len();
+        let walls = faces
+            .each_ref()
+            .map(|w| w.iter().map(|f| f.id()).collect::<BTreeSet<_>>());
         for (of, wall) in self.of.iter_mut().zip(&walls) {
             for &f in wall {
                 of.entry(f).or_default().push(i);
@@ -884,6 +881,7 @@ impl OwnCrossings {
             && self.vertices.is_empty()
             && self.rims.is_empty()
             && self.tips.is_empty()
+            && self.held.is_empty()
     }
 
     /// Whether the seam `e` of `side` is apart from one of `faces`, faces of the other side:
@@ -894,7 +892,12 @@ impl OwnCrossings {
         e: EdgeId,
         faces: impl IntoIterator<Item = FaceId>,
     ) -> bool {
-        self.meets(side, self.edges.get(&(side, e)), faces)
+        let pairs = self.edges.get(&(side, e));
+        if self.held_edges.is_empty() {
+            return self.meets(side, pairs, faces);
+        }
+        let mut faces = faces.into_iter();
+        faces.any(|f| self.held_edges.contains(&(side, e, f)) || self.meets(side, pairs, [f]))
     }
 
     /// Holds the edge `e` of `side`, and its ends, apart from the other side's face of the pair `faces`
@@ -904,15 +907,13 @@ impl OwnCrossings {
         (side, e, ends): (Side, EdgeId, [VertexId; 2]),
         [fa, fb]: [FaceId; 2],
     ) {
-        let i = self.asked.find(fa, fb).unwrap_or_else(|| {
-            let [a, b] = [fa, fb].map(|f| BTreeSet::from([f]));
-            self.asked.put([a, b])
-        });
-        self.edges.entry((side, e)).or_default().push(i);
+        let across = match side {
+            Side::A => fb,
+            Side::B => fa,
+        };
+        self.held_edges.insert((side, e, across));
+        self.held_ends.extend(ends.map(|v| (side, v, across)));
         self.held.entry([fa, fb]).or_default().push((side, e));
-        for v in ends {
-            self.vertices.entry((side, v)).or_default().push(i);
-        }
     }
 
     /// The edges of the faces `faces`, of `a` and of `b`, held apart from the other of them ([`Self::hold`]).
@@ -934,11 +935,15 @@ impl OwnCrossings {
         faces: impl IntoIterator<Item = FaceId>,
     ) -> bool {
         let (tip, pairs) = (self.tips.get(&(side, v)), self.vertices.get(&(side, v)));
-        if tip.is_none() {
+        if tip.is_none() && self.held_ends.is_empty() {
             return self.meets(side, pairs, faces);
         }
         let mut faces = faces.into_iter();
-        faces.any(|f| tip.is_some_and(|x| x.contains(&f)) || self.meets(side, pairs, [f]))
+        faces.any(|f| {
+            self.held_ends.contains(&(side, v, f))
+                || tip.is_some_and(|x| x.contains(&f))
+                || self.meets(side, pairs, [f])
+        })
     }
 
     /// Whether one of `faces` is of the wall across `side`'s in one of `pairs`.

@@ -249,7 +249,7 @@ pub(crate) fn seams(
                 // edge is a ridge towards the plane, a contact of its own; where one does the wall
                 // goes on nearer over it.
                 let (mut clear, mut all) = (true, Lines::default());
-                let own: BTreeSet<FaceId> = ed.fins().map(|fin| fin.face).collect();
+                let own = beside(ed, budget, stop)?;
                 for f in own {
                     let Some(own) = ops.of(side).face(f) else {
                         clear = false;
@@ -285,6 +285,20 @@ pub(crate) fn seams(
         }
     }
     Ok(found)
+}
+
+/// The faces beside the edge `ed`, each once, paid by its fins.
+fn beside(
+    ed: Edge<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, BooleanError> {
+    let mut out = BTreeSet::new();
+    for fin in ed.fins() {
+        pay(budget, stop, 1)?;
+        out.insert(fin.face);
+    }
+    Ok(out)
 }
 
 /// The ends of the straight edge `ed` where both stand off `plane` on one side of it, by no more than `reach`
@@ -868,7 +882,7 @@ fn across_the_dip(
         return Ok(line.map(|x| at + x));
     };
     let mut beyond = None;
-    let beside: BTreeSet<FaceId> = ed.fins().map(|fin| fin.face).collect();
+    let beside = beside(ed, budget, stop)?;
     for f in beside {
         let Some(f) = ops.of(side).face(f) else {
             continue;

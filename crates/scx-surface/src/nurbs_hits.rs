@@ -5183,10 +5183,7 @@ impl<'a> Search<'a> {
         let CurveSurfaceHit::Point { t, uv, .. } = hit else {
             return Ok(None);
         };
-        let near = |k: [f64; 2]| {
-            self.foot_within(k.map(Ivl::from), t, end_reach(self.tol))
-                .is_some()
-        };
+        let near = |k: [f64; 2]| self.foot_within(k.map(Ivl::from), t, self.tol).is_some();
         if !(lo <= t && t <= hi && near(uv.to_array())) {
             return Ok(None);
         }

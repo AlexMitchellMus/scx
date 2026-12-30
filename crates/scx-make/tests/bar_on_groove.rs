@@ -24,6 +24,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 
 const HALF: [f64; 2] = [1.2, 0.65];
 const WIDE: [f64; 2] = [1.57, 0.53];
@@ -241,4 +242,35 @@ fn a_wide_bar_joins_wherever_its_seam_is() {
         }
     }
     joins(WIDE, 0.0, 1e-5, 17.0, Proofs::Sample);
+}
+
+/// Just under the resolution, at it and just over it: under it the flat ends of the cap are gone, with the
+/// warning, and from it on both are faces of the body. 1e-8 under it they were kept, though the check found
+/// the two edges of each to be one.
+#[test]
+fn the_flat_ends_of_the_cap_stay_from_the_resolution_on() {
+    for half in [HALF, WIDE] {
+        for (d, stay) in [(9.99e-6, false), (1e-5, true), (1.001e-5, true)] {
+            joins(half, 0.0, d, 0.0, Proofs::Sample);
+            let doc = Document::default();
+            let body = boolean(
+                &grooved(0.0),
+                &bar(half, 0.0, d, 0.0),
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap()
+            .body;
+            for x in [3.0, 36.0] {
+                let flat = body.faces().filter(|f| {
+                    let Surface::Plane(p) = f.surface() else {
+                        return false;
+                    };
+                    let (o, z) = (p.frame().origin(), p.frame().z().as_vec());
+                    z.x.abs() > 0.5 && (o.x - x).abs() < 1e-9
+                });
+                assert_eq!(flat.count(), usize::from(stay), "{half:?} d {d:e} x {x}");
+            }
+        }
+    }
 }
