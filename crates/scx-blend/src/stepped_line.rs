@@ -101,7 +101,9 @@ pub(crate) fn passes(
             && steps_at(body, v, [a, b], tol, &mut walk)?
         {
             steps.push([i, j]);
-            ledges.insert(v);
+            if square_ledge(body, v, [a, b], tol, &mut walk)? {
+                ledges.insert(v);
+            }
             continue;
         }
         for w in here.windows(2) {
@@ -218,6 +220,44 @@ fn steps_at(
     Ok(false)
 }
 
+/// Whether every ledge at the step `v` of the asked edges `a` and `b` is a plane square to their line,
+/// within `tol` as far off it as a blend of their sizes reaches. Only there does neither blend pass the
+/// vertex: on a leaning ledge one of them goes on past it, the farther the deeper it is.
+fn square_ledge(
+    body: &Brep,
+    v: VertexId,
+    [a, b]: [&Pick<'_>; 2],
+    tol: f64,
+    walk: &mut Walk<'_>,
+) -> Result<bool, InsertError> {
+    let (Some(vertex), Some([(_, from), (_, to)])) =
+        (body.vertex(v), chord(body, a.edge, tol, walk)?)
+    else {
+        return Ok(false);
+    };
+    let along = (to - from) / (to - from).length();
+    let mut outward: Outward = BTreeMap::new();
+    let mut reach = 0.0_f64;
+    for p in [a, b] {
+        let Some(wide) = setback(body, p, tol, &mut outward, walk)? else {
+            return Ok(false);
+        };
+        reach = reach.max(wide);
+    }
+    let mut own = faces(body, a.edge, walk)?;
+    own.extend(faces(body, b.edge, walk)?);
+    for e in vertex.edges() {
+        for f in faces(body, e.id(), walk)?.difference(&own) {
+            let square = normal_of(body, *f, tol, &mut outward, walk)?
+                .is_some_and(|n| n.cross(along).length() * reach <= tol * n.dot(along).abs());
+            if !square {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// The faces of edge `e`, each use of it paid for.
 fn faces(body: &Brep, e: EdgeId, walk: &mut Walk<'_>) -> Result<BTreeSet<FaceId>, InsertError> {
     let mut out = BTreeSet::new();
@@ -274,7 +314,7 @@ fn in_line(
 }
 
 /// Joins in `run` the picks whose bands are not shown apart on a face they share, but for the pieces of
-/// one line that `steps` part, at the vertices `ledges`.
+/// one line that `steps` part; `ledges` are the steps' vertices whose ledge is square to the line.
 // perf: PF11986: read at a step only; on a face with picks of more than one line, each two of them,
 // each paid for
 fn join_near(
@@ -350,7 +390,7 @@ type Outward = BTreeMap<FaceId, Option<Vec3>>;
 /// line through `ends`, which stand in the order of their coordinates, whichever way the edge runs.
 struct Band {
     ends: [Point3; 2],
-    /// Which of the ends are at a step, whose ledge the blend does not pass.
+    /// Which of the ends are at a step whose ledge is square to the edge: the blend does not pass it.
     stepped: [bool; 2],
     wide: f64,
 }
@@ -399,11 +439,12 @@ impl Band {
                     let t = (c - from).dot(along);
                     [lo.min(t), hi.max(t)]
                 });
+        // the vertex within `tol`, and as much for a ledge hardly out of square
         if self.stepped[0] {
-            lo = -tol;
+            lo = -2.0 * tol;
         }
         if self.stepped[1] {
-            hi = long + tol;
+            hi = long + 2.0 * tol;
         }
         let way = other.ends[1] - other.ends[0];
         let across = normal.cross(way / way.length());

@@ -442,3 +442,49 @@ fn a_blend_round_a_shallow_plate_is_right_or_refused() {
         assert_eq!(e.kind(), ErrorKind::Refused, "{deep} deep: {e}");
     }
 }
+
+/// The ledge leans: the wall's front falls back by `lean` for each unit it rises, or comes forward. A blend up to it
+/// then passes the vertex below or above it, so its strip is not read as ending there, and the seven edges
+/// are refused by name, as they were before strips were read to their ends. The wall upright, they build.
+#[test]
+fn a_blend_round_a_plate_before_a_leaning_front_is_refused_by_name() {
+    let leaning = |lean: f64| {
+        let plate = [[-45.0, -20.0], [45.0, -20.0], [45.0, 20.0], [-45.0, 20.0]];
+        let plate = extrude_xy(polygon(&plate), vec![], 0.0, 12.0);
+        let back = frame([0.0, 20.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let ends = [[-45.0, 12.0], [45.0, 12.0], [30.0, 32.0], [-30.0, 32.0]];
+        let side = frame([-60.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let front = -12.0 + 20.0 * lean;
+        let front = [[-12.0, 12.0], [20.0, 12.0], [20.0, 32.0], [front, 32.0]];
+        let wall = common(
+            &extrude_in(&back, polygon(&ends), vec![], 0.0, 60.0),
+            &extrude_in(&side, polygon(&front), vec![], 0.0, 120.0),
+        );
+        union(&plate, &wall)
+    };
+    for lean in [1.0, 0.4, 0.0, -0.4, -1.0] {
+        let body = leaning(lean);
+        let at = [
+            [0.0, -20.0, 12.0],
+            [-45.0, -20.0, 6.0],
+            [45.0, -20.0, 6.0],
+            [45.0, -16.0, 12.0],
+            [-45.0, -16.0, 12.0],
+            [-45.0, 4.0, 12.0],
+            [45.0, 4.0, 12.0],
+        ];
+        let picks = at.map(|p| edge_at(&body, p)).to_vec();
+        for ask in [round_ask(picks.clone(), 5.0), chamfer_ask(picks, 5.0)] {
+            let made = asked(&body, &[ask], Proofs::Sample).0;
+            if lean == 0.0 {
+                sound("upright", &made.unwrap().done.body);
+                continue;
+            }
+            let Err(e) = made else {
+                panic!("{lean}: built");
+            };
+            let named = matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported);
+            assert!(named, "{lean}: {e}");
+        }
+    }
+}
