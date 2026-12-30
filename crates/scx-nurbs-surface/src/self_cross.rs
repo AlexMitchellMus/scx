@@ -217,39 +217,60 @@ mod tests {
     /// it before anything more is charged.
     #[test]
     fn a_stop_during_the_search_ends_it_there() {
+        let strip = |degree: usize, u: Vec<f64>, points: Vec<[f64; 3]>| {
+            NurbsSurface::new(
+                KnotVector::new(degree, u).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(points.len() / 2, 2, points).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
         // A flat strip that goes out, round and back through itself.
-        let points = [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [2.0, 3.0], [2.0, -2.0]]
+        let back = [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [2.0, 3.0], [2.0, -2.0]]
             .into_iter()
             .flat_map(|[x, z]| [[x, 0.0, z], [x, 1.0, z]])
             .collect();
-        let s = NurbsSurface::new(
-            KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap(),
-            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-            Net::new(5, 2, points).unwrap(),
-            None,
-        )
-        .unwrap();
-        let run = |stopped_at: u64| {
-            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let mut work = Work {
-                budget: &mut budget,
-                stop: &stop,
-                steps: 0,
-                pieces: PIECES,
-                stopped_at,
+        // One that all faces up, its two ends through each other round a turn.
+        let round = [
+            [[-2.0, 0.0], [1.0, 1.0]],
+            [[-12.0, 20.0], [-8.0, 16.0]],
+            [[12.0, 20.0], [8.0, 16.0]],
+            [[2.0, 0.0], [-1.0, 1.0]],
+        ]
+        .into_iter()
+        .flat_map(|[[x, y], [far, up]]| [[x, y, 0.0], [far, up, 0.5]])
+        .collect();
+        let made = [
+            (
+                strip(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0], back),
+                false,
+            ),
+            (strip(3, [[0.0; 4], [1.0; 4]].concat(), round), true),
+        ];
+        for (s, any) in made {
+            let run = |stopped_at: u64| {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let mut work = Work {
+                    budget: &mut budget,
+                    stop: &stop,
+                    steps: 0,
+                    pieces: PIECES,
+                    stopped_at,
+                };
+                let found = s.searched(1.0e-5, any, &mut work);
+                (found, budget.used())
             };
-            let found = s.searched(1.0e-5, false, &mut work);
-            (found, budget.used())
-        };
-        let (found, used) = run(u64::MAX);
-        assert!(found.unwrap().is_some());
-        // The most charged at once is a line of the mesh.
-        let line = 4;
-        assert!(used > 20, "{used}");
-        for at in 0..used - line {
-            let (found, charged) = run(at);
-            assert_eq!(found, Err(NurbsSurfaceError::Stopped(Stopped)), "{at}");
-            assert!((at..at + line).contains(&charged), "{at}: {charged}");
+            let (found, used) = run(u64::MAX);
+            assert!(found.unwrap().is_some(), "{any}");
+            // The most charged at once is a line of the mesh.
+            let line = 4;
+            assert!(used > 20, "{any}: {used}");
+            for at in 0..used - line {
+                let (found, charged) = run(at);
+                assert_eq!(found, Err(NurbsSurfaceError::Stopped(Stopped)), "{at}");
+                assert!((at..at + line).contains(&charged), "{at}: {charged}");
+            }
         }
     }
 }
