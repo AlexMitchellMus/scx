@@ -16,7 +16,7 @@ use scx_num::vector3d::{UnitVec3, Vec3};
 use scx_offset::{Join, OffsetError, draft_faces, offset_faces};
 use scx_surface::Plane;
 
-use crate::sc_b11::{extrude_in, extrude_xy, face_at, frame, mm, polygon, with_cx};
+use crate::sc_b11::{extrude_in, extrude_xy, face_at, frame, mm, polygon, vol, with_cx};
 
 /// The full check of a body built at the knife: a solid with nothing found and nothing left
 /// undecided (before PF3449 the riser's and the column's edges left `DegenerateEdge`
@@ -92,6 +92,107 @@ fn a_riser_the_zone_tall_to_one_ulp_builds_decided() {
             "move {name}"
         );
         assert_eq!(mv.report.warnings.is_empty(), stands, "move {name}");
+    }
+}
+
+/// A ridge one millimetre wide and high on a 20 by 10 bar, 10 deep (#2683).
+/// Moving both flanks at x = 10 used to lose the ridge with `FeatureRemoved`
+/// even at the resolution. Moving just one could lose it with `FaceUsedUp`.
+#[test]
+fn a_ridge_left_exactly_the_resolution_wide_stays() {
+    use scx_brep::op::{Removal, WarningKind};
+    use scx_brep::{Document, Entity};
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Point3;
+
+    let bar = extrude_xy(
+        polygon(&[
+            [0., 0.],
+            [20., 0.],
+            [20., 10.],
+            [11., 10.],
+            [11., 11.],
+            [10., 11.],
+            [10., 10.],
+            [0., 10.],
+        ]),
+        0.,
+        10.,
+    );
+    let left = face_at(&bar, [10., 10.5, 5.]);
+    let right = face_at(&bar, [11., 10.5, 5.]);
+    let zone = bar.resolution().zone().mm();
+    let turn = Affine::rotation(Point3::new(0., 0., 0.), Vec3::new(1., 2., 3.), 0.7).unwrap();
+    let shift = |x| Affine::translation(Vec3::new(x, 0., 0.));
+    for (name, map, share) in [
+        ("both", Affine::IDENTITY, 0.5),
+        ("right at zero", shift(-10.), 0.),
+        ("left turned far out", turn * shift(810.), 1.),
+        ("both turned", turn, 0.25),
+    ] {
+        let doc = Document::default();
+        let mut edit = bar.edit();
+        edit.transform(&map, &doc).unwrap();
+        let b = edit.finish(&doc).unwrap().0;
+        for k in [0.99, 1., 1.01] {
+            let case = format!("{name} at {k} zones");
+            let width = k * zone;
+            let (a, b_move) = (share * (1. - width), (1. - share) * (1. - width));
+            let asks: Vec<_> = [(left, mm(-a)), (right, mm(-b_move))]
+                .into_iter()
+                .filter(|(_, d)| d.mm() != 0.)
+                .collect();
+            let made = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            let out = &made.body;
+            decided(&case, out);
+            let want = 2000. + if k < 1. { 0. } else { 10. * width };
+            let got = vol(out);
+            assert!((got - want).abs() < 1e-9, "{case}: {got} vs {want}");
+            if k < 1. {
+                assert_eq!(out.faces().len(), 6, "{case}");
+                for wall in [left, right] {
+                    assert!(
+                        made.report.warnings.iter().any(|w| {
+                            w.entity == Entity::Face(wall)
+                                && w.kind
+                                    == WarningKind::FeatureRemoved {
+                                        how: Removal::Collapsed,
+                                    }
+                        }),
+                        "{case}: {:?}",
+                        made.report.warnings
+                    );
+                }
+                let [loss] = out.removed() else {
+                    panic!("{case}: {:?}", out.removed())
+                };
+                assert_eq!(loss.how, Removal::Collapsed);
+                assert!(loss.bound >= 10. * width, "{case}: {loss:?}");
+            } else {
+                assert_eq!(out.faces().len(), 10, "{case}");
+                assert!(
+                    made.report.warnings.is_empty(),
+                    "{case}: {:?}",
+                    made.report.warnings
+                );
+                assert!(out.removed().is_empty(), "{case}");
+                // Each end of the crest has its own edge, in the requested place.
+                for z in [0., 10.] {
+                    let p = map.apply(Point3::new(10. + a, 11., z));
+                    let q = map.apply(Point3::new(11. - b_move, 11., z));
+                    let spans =
+                        |u: Point3, v: Point3| (u - p).length() < 1e-11 && (v - q).length() < 1e-11;
+                    assert!(
+                        out.edges().any(|e| {
+                            let (u, v) = (e.start().point(), e.end().point());
+                            (spans(u, v) || spans(v, u)) && ((u - v).length() - width).abs() < 1e-11
+                        }),
+                        "{case} at z = {z}"
+                    );
+                }
+            }
+        }
     }
 }
 

@@ -58,6 +58,8 @@ use scx_curve::Curve;
 use scx_local::{GapCause, LocalDefect, LocalError, LocalRefusal, MoveRefusal, Offsetting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::expansion::{Expansion, difference3, dot3, vec3};
+use scx_num::tol::least_apart_along;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -155,6 +157,8 @@ pub(crate) struct Closings {
     slit: bool,
     /// Those that would close within the zone past the end, and of which something is left there.
     pub(crate) hairs: Vec<FaceId>,
+    /// Opposite flanks of a strip which closes just past the end of the move.
+    ridge: Option<[FaceId; 2]>,
 }
 
 impl Closings {
@@ -279,6 +283,7 @@ fn first_held(
         None => 1.0,
     };
     let (mut shut, mut hairs, mut turns) = (Vec::new(), Vec::new(), None);
+    let mut ridge = None;
     for f in near.into_iter().filter_map(|f| body.face(f)) {
         read(budget, 1, stop)?;
         goes.read_plane(f, budget, stop)?;
@@ -327,6 +332,18 @@ fn first_held(
             continue;
         };
         if n.cross(m).length() <= scx_local::TANGENT_ANGLE {
+            // The rails of a strip which the move of one or both flanks leaves
+            // just short of closing. Read its width before rounding the two planes.
+            if n == -m
+                && over > 0.0
+                && asks.len() <= 2
+                && moved.len() == asks.len()
+                && moved
+                    .iter()
+                    .all(|(&id, &d)| (id == p || id == q) && d < 0.0)
+            {
+                ridge = Some([p, q]);
+            }
             let short = at < 1.0 && !together(f.id(), at, 1.0);
             if n.dot(m) > 0.0 && moved.contains_key(&f.id()) && short {
                 turns = turns.or_else(|| Some(f.id()));
@@ -389,6 +406,7 @@ fn first_held(
                 all,
                 hairs,
                 slit,
+                ridge,
             });
         }
         left = later;
@@ -400,6 +418,7 @@ fn first_held(
         all,
         hairs,
         slit,
+        ridge,
     })
 }
 
@@ -1372,6 +1391,83 @@ fn closes_together(closings: &[Shut], gone: &BTreeMap<FaceId, Length>) -> BTreeS
     closings.iter().filter_map(pair).flatten().collect()
 }
 
+/// How a planar ridge left a resolution wide or less ends (#2683).
+enum Ridge {
+    /// The winding join records the lost strip on both flanks.
+    Thin,
+    /// The fraction of the travel that stores the flanks at the wide end of the
+    /// rounding interval for a width of exactly the resolution.
+    At(f64),
+}
+
+/// The strip between the two rails of [`Closings::ridge`]. The outward normals
+/// have opposite senses: a positive signed width is stock, a negative one a slot.
+/// Read the difference and both travels together, even for plane origins far
+/// apart along the planes. Rounding each moved plane first can lose the strip.
+fn ridge(
+    body: &Brep,
+    sides: [FaceId; 2],
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Ridge>, OffsetError> {
+    let [a, b] = sides.map(|id| body.face(id).and_then(crate::thin::outward_plane));
+    let (Some((p, n)), Some((q, m))) = (a, b) else {
+        return Ok(None);
+    };
+    let res = body.resolution();
+    let zone = res.zone().mm();
+    let travel = asks.iter().fold(Expansion::default(), |sum, &(_, d)| {
+        sum.sub(&Expansion::of(d.mm()))
+    });
+    let width = dot3(&difference3(p, q), &vec3(n)).sub(&travel);
+    if n != -m || width.sign() <= 0 || width.enclosure().lo > zone * (1.0 + HELD) {
+        return Ok(None);
+    }
+    let mut meter = scx_local::Meter::new(budget, stop);
+    if !crate::planar::all_flat(body, &mut meter).map_err(OffsetError::of_read)? {
+        return Ok(None);
+    }
+    // At least one flank runs into a tread. A whole block is not a ridge.
+    let mut step = false;
+    for wall in sides.into_iter().filter_map(|id| body.face(id)) {
+        for u in wall.uses() {
+            read(budget, 1, stop)?;
+            step |= matches!(
+                scx_bodyq::convex_mid(body, u.edge().id(), scx_local::TANGENT_ANGLE),
+                Ok(scx_bodyq::Convexity::Concave)
+            );
+        }
+    }
+    if !step {
+        return Ok(None);
+    }
+    let mut at = [0.0_f64; 3];
+    for v in body.vertices() {
+        read(budget, 1, stop)?;
+        let r = v.point();
+        for (c, x) in at.iter_mut().zip([r.x, r.y, r.z]) {
+            *c = c.max(x.abs());
+        }
+    }
+    let Some(least) = least_apart_along(res, n, at) else {
+        return Ok(None);
+    };
+    if width.sub(&Expansion::of(least.mm())).sign() < 0 {
+        return Ok(Some(Ridge::Thin));
+    }
+    // D190 counts a rounding of both places under the resolution as equality.
+    // Store equality on the other side of that same interval: the join reads
+    // the stored planes and merges them through the resolution. Use one fraction
+    // for both moves, so neither changes direction and their order cannot matter.
+    let high = zone + (zone - least.mm());
+    let short = Expansion::of(high).sub(&width);
+    if short.sign() <= 0 || short.sub(&travel).sign() >= 0 {
+        return Ok(None);
+    }
+    Ok(Some(Ridge::At(1.0 - short.quotient(&travel))))
+}
+
 /// [`staged`], each body made by `by`.
 fn staged_by(
     by: &Makes<'_>,
@@ -1385,6 +1481,17 @@ fn staged_by(
     let mut next = first(body, asks, budget, cx.stop)?;
     hairs.append(&mut next.hairs);
     if !next.walked(body, asks, budget, cx)? {
+        if let Some(sides) = next.ridge
+            && let Some(left) = ridge(body, sides, asks, budget, cx.stop)?
+        {
+            return match left {
+                Ridge::Thin => {
+                    let wound = |cx: &mut Cx<'_>| crate::join::wound(body, asks, cx);
+                    counted(budget, cx, wound, |d| Some(&d.report))?.map(Some)
+                }
+                Ridge::At(k) => (by.step)(body, own, &share(asks, k), budget, cx).map(Some),
+            };
+        }
         return Ok(None);
     }
     // An end alone that its walls close goes through its own space in one cut (`crate::tip::end`), where all
