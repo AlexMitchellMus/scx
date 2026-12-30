@@ -6152,13 +6152,15 @@ fn planes_cut(a: &Plane, b: &Plane, at: Point3) -> Option<Curve> {
 ///
 /// The meetings are the roots of `a t² + 2 b t + c`, however short the line's way through the
 /// cylinder is beside its run (row `PF12713`: a round of 0.06 on an edge of 30). Whether there
-/// are any, which is the nearer and whether it is past the other end are read off the signs of
-/// expansions of the stored line and cylinder, so they are exact; the root itself is enclosed.
+/// are any, which is the nearer, whether it is past the other end and whether the end is midway
+/// between them are read off the signs of expansions of the stored line and cylinder, so they
+/// are exact; the root itself is enclosed.
 ///
 /// # Errors
 ///
 /// [`CornerError::Contenders`] where the end lies between two meetings more than `res`'s zone
 /// apart and as far from both within it: as [`nearest_of`], neither is taken.
+/// [`CornerError::Shape`] where the meeting has no finite enclosure.
 fn line_on_cylinder(
     rail: &FaceRail,
     k: usize,
@@ -6200,18 +6202,28 @@ fn line_on_cylinder(
     if !reached {
         return Ok(None);
     }
-    let a = a.enclosure();
-    let (middle, half) = (b.neg().enclosure() / a, disc.enclosure().sqrt() / a);
-    // in mm: how far apart the two meetings are, and by how much the nearer one is nearer
-    let (speed, zone) = (l.direction().length(), res.zone().mm());
-    let between = 2.0 * half.mid() * speed;
-    let margin = between.min(2.0 * (middle - Ivl::from(from)).mag() * speed);
-    if between > zone && margin <= zone {
+    // twice a length in mm along the line, `x / a` in its parameter, against the zone: the
+    // squares of both, by `a^2`
+    let d = expansion::vec3(l.direction());
+    let four = Expansion::of(4.0).mul(&expansion::dot3(&d, &d));
+    let zone = Expansion::of(res.zone().mm()).mul(&a);
+    let zone = zone.mul(&zone);
+    let off = Expansion::of(from).mul(&a).add(&b);
+    let apart = four.mul(&disc).sub(&zone).sign() > 0;
+    let tied = four.mul(&off.mul(&off)).sub(&zone).sign() <= 0;
+    let speed = l.direction().length();
+    if apart && tied {
+        let margin = 2.0 * off.quotient(&a).abs() * speed;
         return Err(CornerError::Contenders { margin });
     }
+    let a = a.enclosure();
+    let (middle, half) = (b.neg().enclosure() / a, disc.enclosure().sqrt() / a);
     let root = if upper { middle + half } else { middle - half };
-    let known = (root - Ivl::from(root.mid())).mag() * speed <= res.approx().mm();
-    Ok(Some((turn * root.mid(), known)))
+    let (t, error) = (root.mid(), (root - Ivl::from(root.mid())).mag());
+    if !(t.is_finite() && error.is_finite()) {
+        return Err(CornerError::Shape);
+    }
+    Ok(Some((turn * t, error * speed <= res.approx().mm())))
 }
 
 /// `over`, line `l`'s run, continued past its end `k` to where the line leaves the ball of
@@ -9006,12 +9018,60 @@ mod section_tests {
                 );
             }
         }
+        // far along the line, where a double of the root is coarser than the zone, and a margin
+        // of 9.9996e-6 or of the zone itself
+        for (m, off) in [
+            (1e10, 0.0),
+            (2e10, 0.0),
+            (1e6, 4.9998e-6),
+            (0.0, 5e-6),
+            (0.0, -5e-6),
+        ] {
+            let o = Point3::new(-m, 8.0, 0.0);
+            for got in [
+                met(o, Vec3::X, 10.0, [m + off, m + 20.0], 0),
+                met(o, -Vec3::X, 10.0, [-m - 20.0, -m - off], 1),
+            ] {
+                assert!(
+                    matches!(got, Err(CornerError::Contenders { margin }) if margin <= 1.000_001e-5),
+                    "{m} {off}: {got:?}"
+                );
+            }
+        }
         for (off, want) in [(1e-5, 6.0), (-1e-5, -6.0)] {
             let (t, _) = met(o, Vec3::X, 10.0, [off, 20.0], 0).unwrap().unwrap();
             assert!((t - want).abs() < 1e-14);
             let (t, _) = met(o, -Vec3::X, 10.0, [-20.0, -off], 1).unwrap().unwrap();
             assert!((t + want).abs() < 1e-14);
         }
+    }
+
+    /// The zone is a length in mm, whatever the length of the line's direction; two meetings no
+    /// farther apart than it are one place, taken; and a meeting beyond the doubles' range is
+    /// refused.
+    #[test]
+    fn a_tie_is_told_in_mm() {
+        let o = Point3::new(0.0, 8.0, 0.0);
+        for scale in [1e-3, 1e3] {
+            let d = Vec3::X * scale;
+            let run = |x: f64| [x / scale, 20.0 / scale];
+            let got = met(o, d, 10.0, run(4.9e-6), 0);
+            assert!(
+                matches!(got, Err(CornerError::Contenders { .. })),
+                "{got:?}"
+            );
+            let (t, _) = met(o, d, 10.0, run(5.1e-6), 0).unwrap().unwrap();
+            assert!((t * scale - 6.0).abs() < 1e-12, "{t}");
+        }
+        // meetings at x = -4e-6 and 4e-6, then -6e-6 and 6e-6, on a radius of 1e-3
+        for (half, tie) in [(4e-6, false), (6e-6, true)] {
+            let r: f64 = 1e-3;
+            let o = Point3::new(0.0, (r * r - half * half).sqrt(), 0.0);
+            let got = met(o, Vec3::X, r, [0.0, 1.0], 0);
+            assert_eq!(got.is_err(), tie, "{half}: {got:?}");
+        }
+        let got = met(Point3::ORIGIN, Vec3::X, 1e200, [0.0, 1.0], 1);
+        assert!(matches!(got, Err(CornerError::Shape)), "{got:?}");
     }
 
     /// Lines so nearly tangent, or tangent so far along, that a difference of squares in doubles
