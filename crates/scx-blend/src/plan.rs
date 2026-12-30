@@ -3374,7 +3374,7 @@ struct Rest {
     /// each with whether that face is a plane as written (no net, row `PF7438`, and no
     /// cylinder, row `PF9698`).
     beyond: Vec<(usize, usize, Leave, bool)>,
-    /// Row `PF7421`: the ends read on a cylinder whose arc turned back from a rail
+    /// Row `PF7421`: the ends read on a round end face whose arc turned back from a rail
     /// ([`crate::runout::turned_away`]): the vertex, the end face and its side edge there.
     turned: Vec<(VertexId, FaceId, EdgeId)>,
     /// Row `BL16u`: whether a run lies off its edge's own faces (on a smooth neighbour) or a
@@ -3549,7 +3549,7 @@ impl Plan {
         self.rest.rolls_owed
     }
 
-    /// Whether a blend's end at `v` was read on `face`, a cylinder whose arc, side edge `x`,
+    /// Whether a blend's end at `v` was read on `face`, a round one whose arc, side edge `x`,
     /// turned back (row `PF7421`).
     pub(crate) fn turned(&self, v: VertexId, face: FaceId, x: EdgeId) -> bool {
         self.rest.turned.contains(&(v, face, x))
@@ -5487,8 +5487,8 @@ fn plan_body(
                             continue;
                         }
                         let v = at.filter(|_| !l.smooth());
-                        // rows PF7421, PF7728: one behind a cylinder whose arc turned back runs
-                        // out at its near side, whichever face it leaves onto
+                        // rows PF7421, PF7728: one behind a round end face whose arc turned back
+                        // runs out at its near side, whichever face it leaves onto
                         let behind = match v {
                             Some(v) => crate::runout::turned_away(body, run, l, v, budget, stop)?,
                             None => None,
@@ -8726,8 +8726,8 @@ enum Past {
     Cylinder,
     /// Past a tangent seam's continuation on its support ([`past_tangent_seam`], row `PF1160`).
     Seam,
-    /// On the far side of a cylinder whose arc turned back ([`crate::runout::turned_away`], row
-    /// `PF7421`): the rail runs out there instead. The end face and its side edge there.
+    /// On the far side of a round end face whose arc turned back
+    /// ([`crate::runout::turned_away`], row `PF7421`): the rail runs out there instead. The end face and its side edge there.
     Turned(FaceId, EdgeId),
     /// Past the end face's surface carried on, on a support split at the vertex ([`past_split`]).
     Split,
