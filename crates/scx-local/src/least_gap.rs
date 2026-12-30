@@ -6,8 +6,6 @@
 //! the body's own places counts as at the resolution. How large those places are is read once a body,
 //! when a gap first asks it.
 
-use core::cell::RefCell;
-
 use scx_brep::{Brep, Face, VertexId};
 use scx_num::tol::least_apart_along;
 use scx_num::units::Length;
@@ -27,13 +25,16 @@ const BLOCK: usize = 64;
 ///
 /// # Errors
 ///
-/// The meter's.
-pub(crate) fn largest_places(body: &Brep, meter: &mut Meter<'_>) -> Result<[f64; 3], LocalError> {
+/// What `pay` answers.
+pub(crate) fn largest_places<E>(
+    body: &Brep,
+    pay: &mut dyn FnMut(u64) -> Result<(), E>,
+) -> Result<[f64; 3], E> {
     let mut at = [0.0_f64; 3];
     let slots = body.vertex_slots();
     for from in (0..slots).step_by(BLOCK) {
         let block = from..slots.min(from + BLOCK);
-        meter.spend(block.len())?;
+        pay(block.len() as u64)?;
         for slot in block {
             let id = u32::try_from(slot).ok().map(VertexId::from_raw);
             let Some(v) = id.and_then(|id| body.vertex(id)) else {
@@ -87,20 +88,15 @@ impl<'b> LeastGap<'b> {
         let frame = plane_frame(face);
         let mut asked = false;
         // the region's own steps and the walk over the vertices are paid from the one meter
-        let meter = RefCell::new(meter);
-        let pay = |units: u64| {
-            let units = usize::try_from(units).unwrap_or(usize::MAX);
-            meter.borrow_mut().spend(units).map_err(Unread::Halted)
-        };
+        let pay = |units: u64| meter.pay(units).map_err(Unread::Halted);
         let again: Vec<Vec<Segment>> = core::iter::once(&outer).chain(&holes).cloned().collect();
-        let read = bounds_region(outer, holes, res, pay, |n: Vec2| {
+        let read = bounds_region(outer, holes, res, pay, |n: Vec2, pay| {
             asked = true;
             let Some(frame) = frame else {
                 return Ok(res.zone());
             };
             let way = frame.x().as_vec() * n.x + frame.y().as_vec() * n.y;
-            self.along(way, &mut meter.borrow_mut())
-                .map_err(Unread::Halted)
+            self.along(way, pay)
         });
         match read {
             Ok(()) => {
@@ -112,9 +108,7 @@ impl<'b> LeastGap<'b> {
                 let Some(frame) = frame else {
                     return Ok(Err(e));
                 };
-                let mut meter = meter.borrow_mut();
-                let pay = |units: u64| meter.spend(usize::try_from(units).unwrap_or(usize::MAX));
-                let read = loops_bound_until(again, frame, res, pay)?;
+                let read = loops_bound_until(again, frame, res, |units| meter.pay(units))?;
                 self.kept += u64::from(read.is_ok());
                 Ok(read)
             }
@@ -130,10 +124,14 @@ impl<'b> LeastGap<'b> {
         self.kept
     }
 
-    fn along(&mut self, way: Vec3, meter: &mut Meter<'_>) -> Result<Length, LocalError> {
+    fn along<E>(
+        &mut self,
+        way: Vec3,
+        pay: &mut dyn FnMut(u64) -> Result<(), E>,
+    ) -> Result<Length, E> {
         let at = match self.places {
             Some(at) => at,
-            None => *self.places.insert(largest_places(self.body, meter)?),
+            None => *self.places.insert(largest_places(self.body, pay)?),
         };
         let res = self.body.resolution();
         Ok(least_apart_along(res, way, at).unwrap_or_else(|| res.zone()))
@@ -346,7 +344,7 @@ mod tests {
         assert_eq!(slots, 10 + u64::from(empty) + 3);
         let walk = |grant: u64, stop: &Stop| {
             let mut budget = Budget::new(grant);
-            let read = largest_places(&body, &mut Meter::new(&mut budget, stop));
+            let read = largest_places(&body, &mut |n| Meter::new(&mut budget, stop).pay(n));
             (read, budget.used())
         };
         // The last vertex, past the empty slots, counts.

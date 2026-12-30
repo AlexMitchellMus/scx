@@ -6148,7 +6148,9 @@ impl Work<'_, '_> {
             at
         } else {
             let mut meter = Meter::new(self.budget, self.stop);
-            *self.largest.insert(largest_places(self.body, &mut meter)?)
+            *self
+                .largest
+                .insert(largest_places(self.body, &mut |n| meter.pay(n))?)
         };
         let moving = self.touching_line(v);
         Ok(moving.is_some_and(|m| m.parts(self.res, largest)))

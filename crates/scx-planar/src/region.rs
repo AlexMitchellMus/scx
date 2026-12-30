@@ -1322,7 +1322,8 @@ fn candidate_pairs_until<E>(
 /// The gap is compared exactly, as the places are given, with `least` of the direction it lies along:
 /// `res` where the places are meant to the last digit, and for places read off a body
 /// [`scx_num::tol::least_apart_along`], which knows how they were rounded. It is asked only where a
-/// corner is that near, once for each of the corner's sides that is.
+/// corner is that near, once for each of the corner's sides that is, and is given `pay` for what it reads
+/// itself.
 ///
 /// `pay` is asked for the units of each step before it is taken, as [`Region::new_until`]'s work is
 /// counted: a unit for each pair of segments whose boxes meet, once when it is found and once when it is
@@ -1336,7 +1337,7 @@ pub fn bounds_region<E: From<PlanarError>>(
     holes: Vec<Vec<Segment>>,
     res: Resolution,
     mut pay: impl FnMut(u64) -> Result<(), E>,
-    mut least: impl FnMut(Vec2) -> Result<Length, E>,
+    mut least: impl FnMut(Vec2, &mut dyn FnMut(u64) -> Result<(), E>) -> Result<Length, E>,
 ) -> Result<(), E> {
     let mut loops = pending(outer, holes);
     let r = res.zone().mm();
@@ -1356,7 +1357,7 @@ pub fn bounds_region<E: From<PlanarError>>(
         check_degenerate(l, r).map_err(given)?;
     }
     let near = contacts_until(&loops, r, &[], || pay(1))?;
-    if !one_corner_at(&loops, &near, r, &mut least)? {
+    if !one_corner_at(&loops, &near, r, &mut |n| least(n, &mut pay))? {
         worst_contact(near).map_err(given)?;
     }
     check_nesting(&loops, &[], &[], &mut pay).map_err(|halt| match halt {

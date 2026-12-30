@@ -244,7 +244,7 @@ fn joined(
         return Err(FanRefusal::Apart.into());
     }
     // perf: a unit an edge at `other` here, one for it and each of its uses as they are measured, and one as
-    // its end is moved
+    // its end is moved; then what the merge of the vertices reads
     let pay = |budget: &mut Budget| {
         budget.charge(1).map_err(|e| LocalError::Stitch(e.into()))?;
         cx.stop.check().map_err(|_| LocalError::Stopped)
@@ -289,8 +289,9 @@ fn joined(
             geom.ends = to;
         }
     }
-    let mut budget = cx.budget();
-    crate::merge::pairs(&mut draft, &[(other, survivor)], &mut budget, cx.stop)?;
+    draft
+        .merge_vertex_pairs(&[(other, survivor)], &mut || pay(budget))?
+        .ok_or_else(|| absent(other.into()))?;
     let (out, changes) = draft
         .finish(cx.doc)
         .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))?;

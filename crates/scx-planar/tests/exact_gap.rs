@@ -43,7 +43,7 @@ fn held(outer: [[f64; 2]; 4], holes: &[[[f64; 2]; 4]], zone: f64) -> [bool; 2] {
             holes,
             res,
             |_| Ok(()),
-            |_| Ok(res.zone()),
+            |_, _| Ok(res.zone()),
         )),
     ]
 }
@@ -119,7 +119,7 @@ fn a_gap_short_by_what_the_caller_knows_of_rounding_stays() {
             vec![ring(hole)],
             res,
             |_| Ok(()),
-            |n| {
+            |n, _| {
                 assert_eq!(n.x, 0.0);
                 Ok(Length::from_mm(less(off)))
             },
@@ -155,7 +155,9 @@ fn a_region_that_holds_by_the_resolution_is_paid_for() {
                 }
                 None => Err(End::Spent),
             };
-            let r = bounds_region(ring(SQUARE), vec![ring(hole)], res, pay, |_| Ok(res.zone()));
+            let r = bounds_region(ring(SQUARE), vec![ring(hole)], res, pay, |_, _| {
+                Ok(res.zone())
+            });
             (r, grant - left)
         };
         let (whole, all) = read(u64::MAX);
