@@ -329,6 +329,12 @@
 //! meet only at the vertex from the sign of their radial partials across that plane, and is
 //! taken out (the `opposite` module doc, row `PF7206`).
 //!
+//! Where two faces turn tangent at a place inside an edge they share whose bands are not proved,
+//! their surfaces cross in a second curve through that place, off the faces, and the intersector
+//! stalls there or knows its curve to several times the allowance only. No vertex is there. A ball
+//! about the place is proved from the edge's band read over the ball alone (`band::graze`, row
+//! `PF12572`), and its hole taken out as a corner's.
+//!
 //! **Asks apart** (row SD47). Cutting the boxes by bands and corner holes leaves many small
 //! asks (1207 after-boss round: 2,348 for the boss cylinder against the round), most of
 //! them over parts of the faces far from each other, where the intersector finds nothing
@@ -3560,6 +3566,8 @@ fn pair<'n, 'b: 'n>(
     // Whether an ask whose surfaces are proved apart in direction is left with a shared piece
     // and no curve known (module doc, "Narrow asks across a crossing").
     let mut unsettled = false;
+    // The balls proved about places inside a shared edge ([`band::graze`]).
+    let mut grazes: Vec<Local> = Vec::new();
     let (traced, runs, trims): (Vec<Traced>, Vec<f64>, band::Trims) = if closed.is_some() {
         (Vec::new(), Vec::new(), band::Trims::of(body, &shared))
     } else {
@@ -4238,6 +4246,51 @@ fn pair<'n, 'b: 'n>(
             });
             cuts.push(CornerCut::Holes(holes));
         }
+        // The places inside a shared edge its bands do not decide where the faces turn tangent
+        // (module `band::graze`, row PF12572): a ball proved there is taken out as a corner's is.
+        // perf: PF12572: 64 readings of the two normals along each such edge, and a proof a place
+        // found, in place of the intersector's stall there.
+        if !refused_at_once && pads == [0.0; 2] {
+            let [on_a, on_b] = charted;
+            let [per_a, per_b] = periods;
+            let one = (a, ea, on_a, ia_box, per_a);
+            let two = (b, eb, on_b, ib_box, per_b);
+            for e in shared.iter().filter(|&&e| !banded(e)) {
+                let Some(edge) = body.edge(*e) else { continue };
+                let read = band::graze::balls(
+                    edge,
+                    [one, two].map(|(face, uv, surface, _, _)| band::graze::Side {
+                        face,
+                        surface,
+                        uv,
+                    }),
+                    allowed,
+                    budget,
+                    stop,
+                );
+                let read = match read {
+                    Ok(read) => read,
+                    Err(h) => return halt(h, open, out),
+                };
+                for ball in read {
+                    balls.push((ball.at, ball.r));
+                    grazes.push(Local::Ball {
+                        at: ball.at,
+                        r: ball.r,
+                        inner: allowed,
+                    });
+                    let [p, q] = ball.feet;
+                    let holes = [(one, p), (two, q)].map(|((f, uv, on, asked, turns), foot)| {
+                        let hole =
+                            corner::hole_at(f, on, uv, foot, ball.at, ball.r, &[], kept_speeds);
+                        let mut hs = Vec::from_iter(hole);
+                        hs.extend(band::laps(&hs, uv, asked, turns));
+                        hs
+                    });
+                    cuts.push(CornerCut::Holes(holes));
+                }
+            }
+        }
         for (j, &bx) in [ia_box, ib_box].iter().enumerate() {
             corner::levelled(
                 bx,
@@ -4678,6 +4731,7 @@ fn pair<'n, 'b: 'n>(
             .map(|(_, _, c)| claim_of(*c))
             .fold(0.0, f64::max),
         locals: OnceCell::new(),
+        grazes,
         flat,
     };
     let shared_bounds: Vec<&Bound<'_>> = pair.bounds[0]
@@ -7307,6 +7361,9 @@ struct Pair<'a> {
     /// What the geometry at each corner proves ([`corner::local`]), found the first time a
     /// piece near one is not settled.
     locals: OnceCell<Vec<Local>>,
+    /// The balls proved about places inside a shared edge where the faces turn tangent
+    /// ([`band::graze`]), read with `locals`.
+    grazes: Vec<Local>,
     /// Each NURBS face read as its plane (module doc, "Flat faces as their planes"): that
     /// plane's unit normal, and the face's normal and trim bounds ([`Self::flat_bounds`]),
     /// found the first time a piece asks ([`Self::beyond_flat`]). None for any other face.
@@ -8310,6 +8367,7 @@ impl Pair<'_> {
                         stop,
                     )
                 })
+                .chain(self.grazes.iter().copied())
                 .collect()
         })
     }
@@ -10640,6 +10698,7 @@ mod tests {
                 trims: band::Trims::default(),
                 claim: 0.0,
                 locals: OnceCell::new(),
+                grazes: Vec::new(),
                 flat: [None, None],
             };
             let curve = |&k: &usize| Item::on(&self.lines[k], 0.0, 0.2);
@@ -10792,6 +10851,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let near = |v: f64| {
@@ -11038,6 +11098,7 @@ mod tests {
                 trims: band::Trims::default(),
                 claim: item.claim,
                 locals: OnceCell::new(),
+                grazes: Vec::new(),
                 flat: [None, None],
             }
         };
@@ -11119,6 +11180,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: item.claim,
             locals: OnceCell::from(Vec::new()),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -11204,6 +11266,7 @@ mod tests {
                 // no local ball: the seam vertex is a ring's, which proves its own ball (PF2850);
                 // this reads what the record alone holds
                 locals: OnceCell::from(Vec::new()),
+                grazes: Vec::new(),
                 flat: [None, None],
             }
         };
@@ -11770,6 +11833,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let line = scx_curve::Line::through(edge.start().point(), edge.end().point()).unwrap();
@@ -11854,6 +11918,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let bound = |c: &Curve| {
@@ -11929,6 +11994,7 @@ mod tests {
                         trims: band::Trims::default(),
                         claim: 0.0,
                         locals: OnceCell::new(),
+                        grazes: Vec::new(),
                         flat: [None, None],
                     };
                     let it = Item {
@@ -12204,6 +12270,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.01,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let a = over.min() + quarter;
@@ -12298,6 +12365,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -12386,6 +12454,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -12496,6 +12565,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let Some([t1, t2]) = pair.rims_at(0, q, rv - allowed) else {
@@ -12771,6 +12841,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -12906,6 +12977,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let Surface::Cylinder(c) = wall.surface() else {
@@ -13006,6 +13078,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let line = |from: Point3, d: Vec3| {
@@ -13083,6 +13156,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let Some(uv) = wall.uv_box() else {
@@ -13206,6 +13280,7 @@ mod tests {
             trims: band::Trims::default(),
             claim,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let items = [
@@ -13284,6 +13359,7 @@ mod tests {
             trims: band::Trims::default(),
             claim,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let tp = over.min() + 0.625 * (over.max() - over.min());
@@ -13883,6 +13959,7 @@ mod tests {
             trims: band::Trims::default(),
             claim,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let tp = over.min() + 0.25 * (over.max() - over.min());
@@ -14225,6 +14302,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat,
         };
         let items = [Item {
@@ -14359,6 +14437,7 @@ mod tests {
             trims: band::Trims::default(),
             claim: 0.0,
             locals: OnceCell::new(),
+            grazes: Vec::new(),
             flat: [None, None],
         };
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());

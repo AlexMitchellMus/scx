@@ -568,6 +568,7 @@ use unrolled::{Unrolled, may_step, over_cuts, unrolled};
 
 pub(super) mod both;
 pub(super) mod crease;
+pub(super) mod graze;
 mod tube;
 mod unrolled;
 pub(super) use tube::KeptBoxes;
