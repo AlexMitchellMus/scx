@@ -2652,6 +2652,48 @@ fn a_mirrored_rod_on_the_roof_stays_and_one_through_it_does_not() {
     }
 }
 
+/// A solid in the space under a hood, half a hundredth from its wall, its corners known to a
+/// hundredth: they do not say that it is clear of the wall, but it is in the space all the same, and
+/// the space stays unfilled. Outside the wall it may reach into the space, and does not only stand
+/// against it.
+#[test]
+fn a_solid_with_loose_corners_by_the_wall_leaves_the_space_unfilled() {
+    for at in At::all() {
+        for x in [6.995, 10.005] {
+            let b = at.block([x, 3.0, 11.0], [3.0; 3]);
+            let mut d = b.edit();
+            for v in b.vertices() {
+                d.vertex_mut(v.id()).unwrap().accuracy = Some(recorded(0.01));
+            }
+            free_beside_the_cap(&at, &d.finish(&doc()).unwrap().0, true, false);
+        }
+    }
+}
+
+/// A block three resolutions under the roof of the space, first in the list, last, and between the
+/// hood's sheets and the cube: the space stays unfilled.
+#[test]
+fn a_block_under_the_roof_is_found_wherever_it_is_given() {
+    let at = At::all()[1];
+    let zone = doc().resolution().zone().mm();
+    let (cube, cap) = (at.cube(), at.cap(10.0));
+    let block = at.block([3.0, 3.0, 12.0], [4.0, 4.0, 3.0 - 3.0 * zone]);
+    let others = refs(&cube, &cap);
+    for turn in 0..others.len() {
+        for place in 0..=others.len() {
+            let mut sheets = others.clone();
+            sheets.rotate_left(turn);
+            sheets.insert(place, &block);
+            let got = sewn(&sheets, Want::Solid);
+            let Err(StitchError::Unsupported(StitchUnsupported::Nesting { operand, .. })) = got
+            else {
+                panic!("{turn}, {place}: {got:?}")
+            };
+            assert_eq!(operand.index(), place);
+        }
+    }
+}
+
 /// Two closed sets that touch and two that cross, on every budget from none up to what they take: out
 /// of budget is said as such, and so is a stop.
 #[test]

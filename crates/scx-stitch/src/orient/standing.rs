@@ -24,12 +24,13 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, Draft, EdgeShape, Face, FaceId, FaceSide, Finished, RegionId, ShellId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 
 use super::crossed::{How, Met, insides};
 use super::fill::{is_sheet, is_solid, region_of};
-use super::{Plan, Unit, lost, unit_alone};
+use super::{Plan, Unit, lost, pay, unit_alone};
 use crate::error::StitchError;
 use crate::stitch::Build;
 
@@ -45,6 +46,8 @@ pub(super) struct Lumps<'a> {
     gone: BTreeSet<FaceId>,
     /// Each face's connected set, by [`union_find`].
     set: Vec<usize>,
+    /// The faces of each set that stay, ascending; empty until a set is asked for.
+    staying: BTreeMap<usize, Vec<FaceId>>,
     /// Each set's solid once it is asked; `None` where it is none.
     solids: BTreeMap<usize, Option<Brep>>,
     /// Whether two sets, the lesser first, are proved to stand apart.
@@ -64,6 +67,7 @@ impl<'a> Lumps<'a> {
             made,
             gone: gone.iter().copied().collect(),
             set,
+            staying: BTreeMap::new(),
             solids: BTreeMap::new(),
             apart: BTreeMap::new(),
         }
@@ -93,11 +97,11 @@ impl<'a> Lumps<'a> {
                 self.solids.insert(k, solid);
             }
         }
+        let zone = cx.doc.resolution().zone();
         let told = match [i, j].map(|k| self.solids.get(&k).and_then(Option::as_ref)) {
             // Faces clear of each other are not enough: one solid may lie in the other.
-            [Some(a), Some(b)] => {
-                insides(a, b, cx.doc.resolution().zone(), budget, cx.stop)?.told
-                    == Interiors::Disjoint
+            [Some(a), Some(b)] if known_near(a, b, zone, budget)? => {
+                insides(a, b, zone, budget, cx.stop)?.told == Interiors::Disjoint
             }
             _ => false,
         };
@@ -115,11 +119,17 @@ impl<'a> Lumps<'a> {
         budget: &mut Budget,
     ) -> Result<Option<Brep>, StitchError> {
         let (mut skin, mut sheets) = (Vec::new(), Vec::new());
-        for f in self.body.faces().map(Face::id) {
-            budget.charge(1)?;
-            if union_find::root(&mut self.set, f.index()) != k || self.gone.contains(&f) {
-                continue;
+        if self.staying.is_empty() {
+            for f in self.body.faces().map(Face::id) {
+                pay(1, budget, cx.stop)?;
+                if !self.gone.contains(&f) {
+                    let of = union_find::root(&mut self.set, f.index());
+                    self.staying.entry(of).or_default().push(f);
+                }
             }
+        }
+        for f in self.staying.remove(&k).unwrap_or_default() {
+            pay(1, budget, cx.stop)?;
             let mut solid = [false; 2];
             for (solid, side) in solid.iter_mut().zip(FaceSide::BOTH) {
                 let region = region_of(self.made, (f, side))?;
@@ -211,6 +221,25 @@ impl<'a> Lumps<'a> {
         };
         is_solid(self.made, region_of(self.made, (sheet, toward))?)
     }
+}
+
+/// Whether what `a` and `b` have near each other is known to the zone. A face, an edge or a corner
+/// known less well may reach into the other, whatever its curves and surfaces say.
+fn known_near(a: &Brep, b: &Brep, zone: Length, budget: &mut Budget) -> Result<bool, StitchError> {
+    for (x, y) in [(a, b), (b, a)] {
+        let Some(bx) = y.bounding_box() else {
+            return Ok(false);
+        };
+        for f in x.faces() {
+            budget.charge(1)?;
+            if f.rim_accuracy().is_some_and(|r| r.length() > zone)
+                && f.bounding_box().is_none_or(|f| f.intersect(bx).is_some())
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// A bound below `d . p` over every point `p` of `face`, `d` a unit, by what its records allow past
