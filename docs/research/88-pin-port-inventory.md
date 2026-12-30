@@ -180053,3 +180053,30 @@ Under Sample all ten build with nothing open. With the more accurate walls that 
 - Tests: `width_corner.rs`; `corner.rs` (`three widths at a vertex`, changed to the ball).
 
 **A width that is not held is refused** (`width_held.rs`). A round at a corner wider than a face beside it has room for has no foot there: the ball rests on the face's far edge, or a wall cuts the round off. Two versions built such bodies without a word, and the outside reviewer found the second. The first had no check: a plate 40 x 30 x 3, width 4.5 on two top edges, 3452.082912, where no two feet stand 4.5 apart. The second compared directions, within 1e-4 rad: beside a post 3 from the edge of a block, width 3.00025 √2, it kept rails 4.242817460 apart for 4.242994241, as a cut 2.5e-4 inside the foot leans 8.3e-5 only. Every table had taken sizes well past the wall. Now lengths are asked: an edge of the round is a foot where it lies within the resolution of the place the ball touches the face, and the ball's two feet stand the width asked apart. What the two sides take off the width is added up, the worst of each, and may come to the resolution and no more. An edge that is no foot must lie on another round or a corner's face that meets the run at its end, or on a face at the run's ends. Else `blend_too_large`, naming no size. A wall nearer to the foot than the resolution counts as standing at it, so there a width may be off by up to the resolution, both sides together. The look runs on what the blend left of its budget and its work is in the report.
+
+## PF12774 as built (2026-12-30): walls that meet in one line are thickened as bends
+
+`scx_offset::thicken` takes a sheet with an edge of an even number of faces none of which runs on into another (issue 3492); before, it
+was refused (`SharedWhy::NoneRunsOn`). The module docs of `crates/scx-offset/src/shared_edge.rs` hold the rule.
+
+- **Pairs.** Neighbours round the edge make bends. Of the two ways to pair a ring the one with the smaller sum of angles is taken, the
+  angles read between the faces' tangents where the edge starts, at its middle and where it ends. Those places are the rule, so nothing is
+  sampled; where they do not agree it is `Unclear`. Two sums
+  within half a degree (`SMOOTH_ANGLE`) are refused, `SharedWhy::PairsAlike`. The order round the edge is its fins', which the body's check holds.
+- **One part already.** Two walls joined past the end of the edge, as two that are higher than the others and go on as one bend, are a pair at the
+  edge whatever their angle: any other pairing makes a part that stands on itself. Where they are no neighbours it is `OnItself`.
+- **The side.** `Out` is inside the bends, less than a half turn between the walls, whichever way the faces look; `In` is outside. A part whose
+  bends open to different sides has no such side: `SideNotSaid`, and only a wall equal on both sides is built. `Toward` is `SideNotSaid` too.
+  Two walls alone are as before: `Out` is the side the faces look to.
+- **The body.** Each bend is thickened alone with its mitre, its faces turned to look one way in the copy, and the union joins them. To the inside the
+  bends touch along the line alone: two solids of one body, with an edge of four faces. To the outside and to both sides they overlap, counted once.
+- **A crease in two edges of one line** (PF10683; first box of issue 1410) was refused as `Corner`: a vertex met by two edges of one crease and by nothing else goes to
+  where the plane square to the crease there crosses the crease's image. Two bends of different heights need it.
+- **Still refused:** an odd number (`NoneRunsOn`); a bend of two walls of different heights, by itself as among others (`Corner`).
+- **solidcore** sews such walls two by two in the order given, so which make a bend, and the side, go by that order.
+- **Table**, volumes from the section by hand (areas of four-sided figures, less what they share), full check, exact and sampled proofs: the issue's walls in 24 orders and
+  with each of the 16 choices of faces turned; 57 drawn fans of four and six walls, walls 0.05, 0.5 and 3, sizes 1/100, 1 and 100, 1,848 tries. None wrong, none refused.
+  Walls too thick for the mitre to end before the shorter wall does were left out.
+- sampled: none. retries: none. slow-downs: none; the new reading is behind the old refusal. splits: none.
+- Tests: `crates/scx-offset/tests/thicken_walls_on_a_line.rs`; `thicken_shared_edge.rs` (four slants that were refused now build, so the refusal is
+  shown on four whose pairings are alike, and the grant on a fan of 41).
