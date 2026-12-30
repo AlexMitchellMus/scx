@@ -105,17 +105,19 @@ fn a_low_step_of_nets_rounds_as_its_planes_do() {
 #[test]
 fn a_hole_in_the_way_of_the_fill_is_not_filled_unseen() {
     let b = part([-4.0, 44.0]);
-    for (what, at, axis) in [
-        ("wall", [20.0, 10.0, 3.0], [0.0, 1.0, 0.0]),
-        ("floor", [20.0, 13.0, -13.0], [0.0, 0.0, 1.0]),
-        ("top round", [20.0, 10.0, 6.2], [0.0, 1.0, 0.0]),
+    // the fill is thin where the hole comes out of the top round: what stays open of it there is .00791, by
+    // integration
+    for (what, at, axis, open) in [
+        ("wall", [20.0, 10.0, 3.0], [0.0, 1.0, 0.0], 0.1),
+        ("floor", [20.0, 13.0, -13.0], [0.0, 0.0, 1.0], 0.1),
+        ("top round", [20.0, 10.0, 6.2], [0.0, 1.0, 0.0], 0.0079),
     ] {
         let holed = cut(&b, &cylinder(at, axis, 0.5, 30.0));
         let foot = [8.0, 16.0, 0.0];
         for proofs in [Proofs::Prove, Proofs::Sample] {
             if let Ok(done) = round(&holed, foot, 8.0, proofs) {
                 let gained = vol(&done) - vol(&holed);
-                assert!(gained < 40.0 * section(8.0) - 0.1, "{what}: {gained}");
+                assert!(gained < 40.0 * section(8.0) - open, "{what}: {gained}");
                 sound(what, &done);
             }
         }
