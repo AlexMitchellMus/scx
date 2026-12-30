@@ -76,7 +76,9 @@ use core::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Fin, Use, UseGeom, UseProof};
+use scx_brep::{
+    Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, Fin, Use, UseGeom, UseProof, Vertex,
+};
 use scx_curve::{ChartKind, Circle, Curve, Curve2, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, Licence, Owed, Recorded};
@@ -714,43 +716,42 @@ fn each_edge(
 /// short of the limit whose curve ends off its vertex past the zone, [`Finding::LooseEdge`]
 /// (`PF3406`, [`bridged`]: the pin has no such test, its tolerances being raised freely).
 fn wide(body: &Brep, res: Resolution, out: &mut Found) {
+    out.list
+        .extend(body.vertices().filter_map(|v| wide_vertex(v, res)));
+    out.list
+        .extend(body.edges().filter_map(|e| wide_edge(e, res)));
+}
+
+/// [`wide`]'s finding on the vertex `v`, if it has one.
+pub(crate) fn wide_vertex(v: Vertex<'_>, res: Resolution) -> Option<Finding> {
+    let past = crate::tube::PAST_RATIO * crate::tube::limit(res);
+    let accuracy = v.accuracy().map(|r| r.acc.length())?;
+    (accuracy.mm() > past).then(|| Finding::WideVertex {
+        vertex: v.id(),
+        accuracy,
+        limit: Length::from_mm(past),
+    })
+}
+
+/// [`wide`]'s finding on the edge `e`, if it has one.
+pub(crate) fn wide_edge(e: Edge<'_>, res: Resolution) -> Option<Finding> {
     let limit = crate::tube::limit(res);
-    let over = |r: Option<&Recorded>| {
-        r.map(|r| r.acc.length())
-            .filter(|acc| acc.mm().partial_cmp(&limit) != Some(Ordering::Less))
-    };
-    let past = crate::tube::PAST_RATIO * limit;
-    for v in body.vertices() {
-        if let Some(accuracy) = v.accuracy().map(|r| r.acc.length())
-            && accuracy.mm() > past
-        {
-            out.list.push(Finding::WideVertex {
-                vertex: v.id(),
-                accuracy,
-                limit: Length::from_mm(past),
-            });
-        }
-    }
     let zone = res.zone();
-    for e in body.edges() {
-        if let Some(accuracy) = over(e.accuracy()) {
-            out.list.push(Finding::WideEdge {
-                edge: e.id(),
-                accuracy,
-                limit: Length::from_mm(limit),
-            });
-        } else if let Some(accuracy) = e
-            .accuracy()
-            .map(|r| r.acc.length())
-            .filter(|acc| acc.mm() > zone.mm() && constructed(e) && bridged(e, zone.mm()))
-        {
-            out.list.push(Finding::LooseEdge {
-                edge: e.id(),
-                accuracy,
-                zone,
-            });
-        }
+    let accuracy = e.accuracy().map(|r| r.acc.length())?;
+    if accuracy.mm().partial_cmp(&limit) != Some(Ordering::Less) {
+        return Some(Finding::WideEdge {
+            edge: e.id(),
+            accuracy,
+            limit: Length::from_mm(limit),
+        });
     }
+    (accuracy.mm() > zone.mm() && constructed(e) && bridged(e, zone.mm())).then(|| {
+        Finding::LooseEdge {
+            edge: e.id(),
+            accuracy,
+            zone,
+        }
+    })
 }
 
 /// Whether `e`'s record is its construction's, not an importer's statement: a `Stated`
