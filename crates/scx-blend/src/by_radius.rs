@@ -1375,12 +1375,12 @@ impl Read {
                 *point_size = self.radius(*edge, *point_size);
             }
             TraceError::RailPastAxis { edge, fits }
-            | TraceError::OffsetCollapses { edge, fits, .. }
-            | TraceError::RollsPastEnd {
-                edge,
-                fits: Some(fits),
-                ..
-            } => *fits = self.radius(*edge, *fits),
+            | TraceError::OffsetCollapses { edge, fits, .. } => {
+                *fits = self.radius(*edge, *fits);
+            }
+            TraceError::RollsPastEnd { edge, fits, .. } => {
+                *fits = fits.map(|f| self.radius(*edge, f)).filter(|&f| f > 0.0);
+            }
             _ => {}
         }
     }

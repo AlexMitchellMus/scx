@@ -310,3 +310,79 @@ fn an_open_rim_runs_its_own_angle_whatever_its_parameter() {
         }
     }
 }
+
+/// A lead-in on a circle of 2 is planned as its ball of 3.82. A refusal names the circle again,
+/// whatever it is of, and a size it can't name stays unnamed.
+#[test]
+fn a_refusal_of_a_lead_in_names_the_circle_touched() {
+    use scx_surface::blend::{Fullness, LeadIn, SmoothOrder};
+
+    let (edge, face) = (EdgeId::from_raw(1), FaceId::from_raw(2));
+    let lead_in = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::LeadIn(LeadIn::new(1.0).unwrap()),
+    };
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Touches(Length::from_mm(2.0)),
+        section: lead_in,
+    };
+    let read = crate::touching::read(&[ask], &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .unwrap();
+    let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} {want}");
+    let traced = |cause: TraceError| match read.plan_refused(PlanError::Trace { ask: 0, cause }) {
+        PlanError::Trace { cause, .. } => cause,
+        e => panic!("{e:?}"),
+    };
+
+    for (ball, circle) in [(Some(1.91), Some(1.0)), (None, None)] {
+        let TraceError::BallFolds { radius, fits, .. } = traced(TraceError::BallFolds {
+            edge,
+            radius: 3.82,
+            fits: ball,
+        }) else {
+            panic!("another refusal");
+        };
+        near(radius, 2.0);
+        assert_eq!(fits.is_some(), circle.is_some());
+        near(fits.unwrap_or(0.0), circle.unwrap_or(0.0));
+
+        let TraceError::RollsPastEnd { fits, .. } = traced(TraceError::RollsPastEnd {
+            edge,
+            at: Point3::new(0.0, 0.0, 0.0),
+            fits: ball,
+        }) else {
+            panic!("another refusal");
+        };
+        assert_eq!(fits.is_some(), circle.is_some());
+        near(fits.unwrap_or(0.0), circle.unwrap_or(0.0));
+    }
+    for (ball, circle) in [(1.91, 1.0), (0.0, 0.0)] {
+        let TraceError::OffsetCollapses { fits, .. } = traced(TraceError::OffsetCollapses {
+            edge,
+            face,
+            fits: ball,
+        }) else {
+            panic!("another refusal");
+        };
+        near(fits, circle);
+        let InsertError::Geom {
+            cause: GeomError::Grazes { gap, fits, .. },
+            ..
+        } = read.refused(InsertError::Geom {
+            chain: 0,
+            cause: GeomError::Grazes {
+                edge,
+                face,
+                gap: 0.25,
+                fits: ball,
+            },
+        })
+        else {
+            panic!("another refusal");
+        };
+        near(gap, 0.25);
+        near(fits, circle);
+    }
+}
