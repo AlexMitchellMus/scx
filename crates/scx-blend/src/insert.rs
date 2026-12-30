@@ -3642,6 +3642,10 @@ pub(crate) fn step_within(
         // no style asked: the rule before D166, at its own cost, its ends recorded for the caller
         let before = cx.scratch.charged();
         let done = blend_unplaced(body, asks, opts, cx)?;
+        // a route may tell steps that it did not charge: they are spent all the same
+        let spent = cx.scratch.charged().saturating_sub(before);
+        cx.scratch
+            .note_charged(done.done.report.work.saturating_sub(spent));
         let mut done = placed_whole(body, asks, opts, done, before, cx)?;
         within_budget(before, cx)?;
         done.ends = crate::ends::records_as_before(body, asks, &done.made, cx.stop);
@@ -4322,16 +4326,11 @@ fn placed_whole(
     {
         return Err(InsertError::InTheWay { edge });
     }
-    // the larger of what the scratch was charged and what the blend reports: a route may tell steps that
-    // it did not charge there
-    let since = |done: &Blended, cx: &Cx<'_>| {
-        (cx.scratch.charged().saturating_sub(before)).max(done.done.report.work)
-    };
-    let spent = since(&done, cx);
+    let spent = cx.scratch.charged().saturating_sub(before);
     done.done.report.work += crate::gap_under::refused(body, asks, opts, &done, spent, cx)?;
     done.corners = made_corner::as_asked(body, asks, done.corners, cx)?;
     // a boss left loose, all it stands on taken (row `PF8065`)
-    let spent = since(&done, cx);
+    let spent = cx.scratch.charged().saturating_sub(before);
     done.done.report.work += crate::came_apart::refused(body, asks, &done, spent, cx)?;
     // a cavity or a loose solid the blend took or filled whole (row `PF7378`)
     done.done.report.work += crate::nested::placed(body, &done, cx)?;

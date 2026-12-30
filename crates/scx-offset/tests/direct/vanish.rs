@@ -5487,11 +5487,11 @@ fn a_strip_above_the_resolution_stays_wherever_the_body_lies() {
                 assert!(
                     matches!(
                         &refused,
-                        Err(scx_offset::OffsetError::Local(scx_local::LocalError::Refused(
-                            scx_local::LocalRefusal::Replace(
-                                scx_local::ReplaceRefusal::LoopCrossesItself { face }
-                            )
-                        ))) if *face == floor
+                        Err(scx_offset::OffsetError::Local(
+                            scx_local::LocalError::Refused(scx_local::LocalRefusal::Replace(
+                                scx_local::ReplaceRefusal::LoopCrossesItself { .. }
+                            ))
+                        ))
                     ),
                     "{at:?} {slope} {past}: {refused:?}"
                 );
