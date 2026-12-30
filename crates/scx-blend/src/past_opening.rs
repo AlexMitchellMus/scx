@@ -3351,6 +3351,48 @@ fn inside(body: &Brep, p: Point3, m: &mut Meter, cx: &mut Cx<'_>) -> Step<bool> 
     Ok(at.map(|c| matches!(c, PointClass::In(r) if r != RegionId::OUTSIDE)))
 }
 
+/// Places of an edge to both sides of its middle, the nearest first, asked where the middle only touches:
+/// a short piece of a line leaves an arc by more than the resolution near its ends alone.
+const BESIDE_MIDDLE: [[f64; 2]; 3] = [[0.4375, 0.5625], [0.25, 0.75], [0.0625, 0.9375]];
+
+/// Whether the edge `e` of `body`, whose middle lies on one of the edges `at` of `filled` in its direction,
+/// goes on along them: a pocket's straight rim that only touches a round foot is no piece of it. It is not
+/// where it is farther than `tol` from them all to both sides of the middle; to one side alone it may have
+/// come to their end. `None` where that is not read.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn stays_on(
+    body: &Brep,
+    e: EdgeId,
+    (filled, at): (&Brep, &[EdgeId]),
+    tol: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<bool>, InsertError> {
+    let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
+        body.edge(e).map(scx_brep::Edge::shape)
+    else {
+        return Ok(None);
+    };
+    for pair in BESIDE_MIDDLE {
+        let mut off = true;
+        for part in pair {
+            let p = curve.point(interval.evaluate(part));
+            match closest_to_point(filled, &[], at, p, budget, cx.stop) {
+                Ok(Some(n)) => off &= n.distance.mm() > tol,
+                Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
+                Ok(None) | Err(_) => return Ok(None),
+            }
+        }
+        if off {
+            return Ok(Some(false));
+        }
+    }
+    Ok(Some(true))
+}
+
 /// What [`built`] builds from.
 struct Made<'a> {
     /// The picked edges.
@@ -3529,6 +3571,10 @@ fn lying_on(
             };
             #[cfg(test)]
             let on = tests::unread_along(cx.stop, on);
+            let on = match on {
+                Some(true) => stays_on(body, e, (filled, at), tol, budget, cx)?,
+                other => other,
+            };
             match on {
                 Some(true) => return Ok(Unpicked::Piece { edge: e, on: f }),
                 Some(false) => {}

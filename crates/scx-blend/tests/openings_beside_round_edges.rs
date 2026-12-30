@@ -349,3 +349,51 @@ fn a_ceiling_that_sags_nearly_to_the_foot_is_read_at_its_lowest() {
     }
     assert!(out.is_empty(), "{out:#?}");
 }
+
+/// The far side of a pocket touches the boss: exactly in the middle of the gap, where neither the touching
+/// side is a piece of the foot nor the foot's short piece outside the pocket, and beside it. The blend goes
+/// on past it as where the two are a hair apart, and where the boss is held as splines too.
+#[test]
+fn a_blend_goes_on_past_a_far_side_that_touches_the_boss() {
+    let mut out = Vec::new();
+    for (half, aside) in [
+        (5.0, 0.0),
+        (10.0, 0.0),
+        (5.0, 4.0),
+        (15.0, 0.0),
+        (0.05, 0.0),
+    ] {
+        let win = block([10.0, aside - half, -1.0], [10.0, 2.0 * half, 60.0]);
+        for deg in [0.0, 35.1280, 180.0, 270.0] {
+            let whole = boss(20.0, deg);
+            let case = format!("{half} {aside}, seam {deg}");
+            let asks = [(ROUND, 2.0), (CHAMFER, 2.0), (ROUND, 4.0), (CHAMFER, 0.4)];
+            out.extend(faults(&case, (&whole, &win), FOOT, &asks));
+            let net = scx_testkit::relations::arcs_as_nets(&cut(&whole, &win)).unwrap();
+            for (round, size) in [(ROUND, 4.0), (CHAMFER, 2.0)] {
+                let ask = |b: &Brep| {
+                    let edges = circle_at(b, FOOT[0], FOOT[1]);
+                    if round {
+                        round_ask(edges, size)
+                    } else {
+                        chamfer_ask(edges, size)
+                    }
+                };
+                let first = blended(&whole, ask(&whole), Proofs::Prove).unwrap();
+                let truth = vol(&cut(&first.done.body, &win));
+                match blended(&net, ask(&net), Proofs::Sample) {
+                    Ok(done) => {
+                        let off = vol(&done.done.body) - truth;
+                        if off.abs() > 1e-6 {
+                            out.push(format!(
+                                "splines {case}, round {round} {size}: off by {off}"
+                            ));
+                        }
+                    }
+                    Err(e) => out.push(format!("splines {case}, round {round} {size}: {e:?}")),
+                }
+            }
+        }
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}
