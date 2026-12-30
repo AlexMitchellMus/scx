@@ -439,7 +439,9 @@ pub enum Unsupported {
     /// [`sweep_open`](crate::sweep_open) fills the gap where the two runs' cuts part (module
     /// `sweep::gap`, PF1536) and returns it only where that fill is not made: a segment whose
     /// crossings of the mitre plane the certified arithmetic leaves undecided, or a run's cut
-    /// that is not one path through the ends found for the gap.
+    /// that is not one path through the ends found for the gap; and where no point of the chain
+    /// goes once from one corner's cut to the next, so that which part of the run is kept is not
+    /// known.
     /// Corner `j` is [`Stop::Corner`](crate::Stop::Corner)`(j)`; a closed path's closing
     /// corner is the one after the path's last.
     CornerOnArc {

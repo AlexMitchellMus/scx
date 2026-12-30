@@ -3271,7 +3271,8 @@ pub(super) fn open(
     path: &Path,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    // a sheet's pieces are not asked whether they meet: it pays for reading where its faces went
+    // a sheet's pieces are not asked whether they meet: it pays for the points its runs are kept
+    // by ([`core_point`]) and for reading where its faces went
     let mut budget = cx.budget();
     let mut asks = Asks::new(&mut budget);
     let chain = Profile::Chain(profile);
@@ -4921,7 +4922,16 @@ fn swept(
                         .transpose()
                 };
                 let cuts = [cut_at(entry, false)?, cut_at(exit, true)?];
-                let mut keep = vec![core_point(&core, chain, start, cuts, zone)?];
+                // (the boxes are the entry's and then the exit's)
+                let mut cutters = boxes.iter().map(CutFace::of);
+                let faces = [entry, exit].map(|m| m.and_then(|_| cutters.next()));
+                let mut pay = |n: usize| crossing::charge(asks, n as u64, cx.stop);
+                let kept = core_point(&core, chain, start, faces, zone, &mut pay)?;
+                let Some(kept) = kept else {
+                    let corner = exit.or(entry).map_or(0, |m| m.corner);
+                    return Err(MakeError::Unsupported(Unsupported::CornerOnArc { corner }));
+                };
+                let mut keep = vec![kept];
                 // and, at the run's free rim (an open path's end), each vertex of the chain
                 // standing on the kept side of the mitre plane: where the plane cuts the
                 // walls out to the rim and back (a stretch reaching the plane past the
@@ -5410,80 +5420,233 @@ fn corner_faces(
     Ok(by.into_values().collect())
 }
 
-/// A point of a run's own walls, clear of its mitres (`cuts`: at its start and at its end, a point
-/// of the mitre plane and its normal to the side cut away): the chain's first segment's middle
-/// placed halfway along the run's given pieces, where that point of the chain has passed the first
-/// plane by then and not yet reached the second. A chain that reaches farther to a corner's inner
-/// side than half the run is long has not there, so then it is the middle of the longest stretch
-/// between the planes that any of the chain's segment middles and ends has.
+/// The face a cutter box cuts a sheet's run with ([`mitre_face`]): a rectangle of the mitre plane,
+/// `out` to the side cut away.
+#[derive(Clone, Copy)]
+struct CutFace {
+    at: Point3,
+    x: Vec3,
+    y: Vec3,
+    out: Vec3,
+    size: [f64; 2],
+}
+
+impl CutFace {
+    fn of((frame, [w, h, _]): &(Frame, [Length; 3])) -> Self {
+        Self {
+            at: frame.origin(),
+            x: frame.x().as_vec(),
+            y: frame.y().as_vec(),
+            out: frame.z().as_vec(),
+            size: [w.mm(), h.mm()],
+        }
+    }
+
+    fn height(&self, p: Point3) -> f64 {
+        (p - self.at).dot(self.out)
+    }
+
+    /// Whether `p`, a point of the plane, lies on the rectangle or within `zone` of it.
+    fn holds(&self, p: Point3, zone: f64) -> bool {
+        let [w, h] = self.size;
+        let on = |t: f64, len: f64| (-zone..=len + zone).contains(&t);
+        on((p - self.at).dot(self.x), w) && on((p - self.at).dot(self.y), h)
+    }
+}
+
+/// A point of a run's own walls, clear of its mitres (`cuts`: the faces that cut it at its start and
+/// at its end): the chain's first segment's middle placed halfway along the run's given pieces, where
+/// that point of the chain has passed the first face by then and not yet reached the second. A chain
+/// that reaches farther to a corner's inner side than half the run is long has not there, so then it
+/// is the middle of the longest part of one piece that any of the chain's segment middles and ends
+/// goes along a wall of on its stretch between the faces.
+///
+/// A stretch counts only where the point meets neither face inside it: a run that comes back through
+/// one is in more parts than two cuts leave of it, and which of them its middle lies on is not known.
+/// (Past a half turn an arc meets the plane of a face again on its far side, mostly outside the face,
+/// which parts nothing there.) `None` where no point of the chain has one.
+///
+/// `pay` is asked for a unit a piece of the run, and one more for each point of the chain followed
+/// along it, before that is done.
 fn core_point(
     core: &Path,
     chain: &Polycurve,
     (_, px, py): (Point3, Vec3, Vec3),
-    cuts: [Option<(Point3, Vec3)>; 2],
+    cuts: [Option<CutFace>; 2],
     zone: f64,
-) -> Result<Point3, MakeError> {
-    let pieces: Vec<(Piece, f64)> = core.joints().map(|(p, f, _)| (*p, f)).collect();
+    pay: &mut dyn FnMut(usize) -> Result<(), MakeError>,
+) -> Result<Option<Point3>, MakeError> {
+    let mut pieces: Vec<Along> = Vec::new();
+    for (piece, from, corner) in core.joints() {
+        pay(1)?;
+        // (a run keeps a corner between two lines uncut: its walls turn on the plane halving it)
+        let turn = corner.map(|c| (ends(piece).0, c.from.as_vec() + c.to.as_vec()));
+        if let Some(last) = pieces.last_mut() {
+            last.to = from;
+            last.out_of = turn;
+        }
+        pieces.push(Along {
+            piece: *piece,
+            from,
+            to: 1.0,
+            into: turn,
+            out_of: None,
+        });
+    }
     let at =
         |stops: Vec<Stop>| frames(core, &stops).map_err(|e| MakeError::Defect(Defect::Station(e)));
     let placed =
         |st: &Station, q: Point2| st.at + st.turn.apply(px) * q.x + st.turn.apply(py) * q.y;
     let absent = MakeError::Defect(Defect::Interval);
-    let starts = at(pieces.iter().map(|&(_, f)| Stop::At(f)).collect())?;
-    let [half, end] = at(vec![Stop::At(0.5), Stop::At(1.0)])?[..] else {
-        return Err(absent);
-    };
-    let height = |p: Point3, (at, cut): (Point3, Vec3)| (p - at).dot(cut);
-    // where along the run, by its fraction, `q` meets a plane
-    let meets = |q: Point2, plane: (Point3, Vec3)| {
-        let ends = pieces.iter().skip(1).map(|&(_, f)| f).chain([1.0]);
-        let runs = pieces.iter().zip(ends).zip(&starts);
-        runs.flat_map(move |((&(piece, from), to), st)| {
-            let on = crossings(&piece, placed(st, q), plane);
-            on.into_iter().map(move |s| from + (to - from) * s)
-        })
-    };
-    let stretch = |q: Point2| {
-        let [entry, exit] = cuts;
-        let from = match (entry, starts.first()) {
-            (Some(m), Some(st)) if height(placed(st, q), m) > zone => {
-                meets(q, m).min_by(f64::total_cmp)?
+    let starts = at(pieces.iter().map(|a| Stop::At(a.from)).collect())?;
+    let end = at(vec![Stop::At(1.0)])?;
+    // nearer along the run than this two meetings are one, found at the end of one piece and at the
+    // start of the next
+    let same = zone / core.length().max(zone);
+    // the stretch that `q` goes from the first face to the second, along the walls it carries: where
+    // each piece's begins and ends, by the fractions of the piece, and how much lies before it
+    let mut stretch = |q: Point2| -> Result<Option<Stretch>, MakeError> {
+        let mut met: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+        let mut walls: Vec<AlongWall> = Vec::new();
+        let mut run = 0.0;
+        for (a, st) in pieces.iter().zip(&starts) {
+            pay(1)?;
+            let p = placed(st, q);
+            let (first, last) = a.walls(p);
+            if first > last {
+                return Ok(None);
             }
-            _ => 0.0,
+            let before = run;
+            let along = |s: f64| before + (s - first) * (a.to - a.from);
+            for (cut, met) in cuts.iter().zip(&mut met) {
+                let Some(cut) = cut else { continue };
+                let on = crossings(&a.piece, p, (cut.at, cut.out), (first, last)).into_iter();
+                let on = on.filter(|&s| cut.holds(carried(&a.piece, p, s), zone));
+                met.extend(on.map(along));
+            }
+            run = along(last);
+            walls.push((p, first, last, before));
+        }
+        let past = |cut: &Option<CutFace>, st: Option<&Station>| {
+            let (Some(cut), Some(st)) = (cut, st) else {
+                return false;
+            };
+            cut.height(placed(st, q)) > zone
         };
-        let to = match exit {
-            Some(m) if height(placed(&end, q), m) > zone => meets(q, m).max_by(f64::total_cmp)?,
-            _ => 1.0,
+        let ([entry, exit], [first, last]) = (&cuts, &met);
+        let from = if past(entry, starts.first()) {
+            first.iter().copied().min_by(f64::total_cmp)
+        } else {
+            Some(0.0)
         };
-        (from < to).then_some((from, to))
+        let to = if past(exit, end.first()) {
+            last.iter().copied().max_by(f64::total_cmp)
+        } else {
+            Some(run)
+        };
+        let whole = from.zip(to).filter(|&(from, to)| {
+            let inside = |f: &f64| *f > from + same && *f < to - same;
+            from < to && !met.iter().flatten().any(inside)
+        });
+        Ok(whole.map(|(from, to)| (from, to, walls)))
     };
     let middles = chain.segments().iter().map(|s| s.point_at(0.5));
-    let ends = chain.segments().iter().flat_map(|s| [s.start(), s.end()]);
+    let tips = chain.segments().iter().flat_map(|s| [s.start(), s.end()]);
     let q = middles.clone().next().ok_or(absent)?;
-    let halfway = placed(&half, q);
-    let clear = cuts
-        .iter()
-        .flatten()
-        .all(|&m| height(halfway, m).abs() > zone);
-    if clear && stretch(q).is_some_and(|(from, to)| from < 0.5 && 0.5 < to) {
-        return Ok(halfway);
+    // the piece the run's middle is on, and where on it
+    let k = pieces.partition_point(|a| a.from <= 0.5).saturating_sub(1);
+    let half = pieces.get(k).zip(starts.get(k));
+    let half = half.map(|(a, st)| (a, placed(st, q), (0.5 - a.from) / (a.to - a.from)));
+    let clear = half.filter(|&(a, p, s)| {
+        let there = carried(&a.piece, p, s);
+        let mut on_cut = cuts.iter().flatten();
+        on_cut.all(|m| m.height(there).abs() > zone)
+    });
+    if let Some((a, p, s)) = clear
+        && let Some((from, to, walls)) = stretch(q)?
+        && let Some(&(_, first, last, before)) = walls.get(k)
+        && (first..=last).contains(&s)
+    {
+        let at = before + (s - first) * (a.to - a.from);
+        if from < at && at < to {
+            return Ok(Some(carried(&a.piece, p, s)));
+        }
     }
-    let longest = middles
-        .chain(ends)
-        .filter_map(|q| stretch(q).map(|(from, to)| (to - from, 0.5 * (from + to), q)))
-        .max_by(|a, b| a.0.total_cmp(&b.0));
-    // no point of the chain has one: nothing of the run is known to be left
-    let Some((_, f, q)) = longest else {
-        return Ok(halfway);
-    };
-    Ok(at(vec![Stop::At(f)])?
-        .first()
-        .map_or(halfway, |st| placed(st, q)))
+    let mut longest: Option<(f64, Point3)> = None;
+    for q in middles.chain(tips) {
+        let Some((from, to, walls)) = stretch(q)? else {
+            continue;
+        };
+        for (a, (p, first, last, before)) in pieces.iter().zip(walls) {
+            // the part of the stretch on this piece
+            let share = a.to - a.from;
+            let on = |run: f64| (first + (run - before) / share).clamp(first, last);
+            let (s0, s1) = (on(from), on(to));
+            let long = (s1 - s0) * share;
+            if long > longest.map_or(same, |(most, _)| most) {
+                longest = Some((long, carried(&a.piece, p, 0.5 * (s0 + s1))));
+            }
+        }
+    }
+    Ok(longest.map(|(_, p)| p))
+}
+
+/// A piece of a run: the fractions of the run it goes from and to, and the plane its walls turn on at
+/// a corner at its start and at its end, by a point and the normal on along the run.
+struct Along {
+    piece: Piece,
+    from: f64,
+    to: f64,
+    into: Option<(Point3, Vec3)>,
+    out_of: Option<(Point3, Vec3)>,
+}
+
+impl Along {
+    /// Where the wall of `p`, a point of the section at the piece's start, begins and ends, by the
+    /// fractions of the piece: at a corner on the plane that halves it, short of the line's end on the
+    /// inner side and past it on the outer.
+    fn walls(&self, p: Point3) -> (f64, f64) {
+        let Piece::Line { from, to } = self.piece else {
+            return (0.0, 1.0);
+        };
+        let turn = |plane: Option<(Point3, Vec3)>, end: f64| {
+            plane.map_or(end, |(at, n)| -(p - at).dot(n) / (to - from).dot(n))
+        };
+        (turn(self.into, 0.0), turn(self.out_of, 1.0))
+    }
+}
+
+/// The wall of a point of the section along one piece of a run: the point at the piece's start, the
+/// fractions of the piece the wall begins and ends at, and how much of the point's walls lies before.
+type AlongWall = (Point3, f64, f64, f64);
+
+/// Where a point of the section is between a run's two cuts, by how far it has come along its walls,
+/// and those walls.
+type Stretch = (f64, f64, Vec<AlongWall>);
+
+/// Where a point carried along `piece` from `p` is at the fraction `s` of the piece run.
+fn carried(piece: &Piece, p: Point3, s: f64) -> Point3 {
+    match *piece {
+        Piece::Line { from, to } => p + (to - from) * s,
+        Piece::Arc {
+            centre,
+            axis,
+            angle,
+            ..
+        } => centre + Rotation::about(axis, angle * s).apply(p - centre),
+        // ([`crossings`] finds none on one)
+        Piece::Helix { .. } => p,
+    }
 }
 
 /// Where a point carried along `piece` from `p` meets the plane through `at` square to `normal`, by
-/// the fraction of the piece run, in no order.
-fn crossings(piece: &Piece, p: Point3, (at, normal): (Point3, Vec3)) -> Vec<f64> {
+/// the fraction of the piece run, in no order, from `first` to `last`.
+fn crossings(
+    piece: &Piece,
+    p: Point3,
+    (at, normal): (Point3, Vec3),
+    (first, last): (f64, f64),
+) -> Vec<f64> {
     let mut on = match *piece {
         Piece::Line { from, to } => {
             let (h, way) = ((p - at).dot(normal), (to - from).dot(normal));
@@ -5512,7 +5675,8 @@ fn crossings(piece: &Piece, p: Point3, (at, normal): (Point3, Vec3)) -> Vec<f64>
         // a path with one is not cut at its corners ([`cuts`])
         Piece::Helix { .. } => Vec::new(),
     };
-    on.retain(|s| (0.0..=1.0).contains(s));
+    // (as little as a rounding past an end is on it: the next piece may miss it as narrowly)
+    on.retain(|s| (first - 1e-9..=last + 1e-9).contains(s));
     on
 }
 
@@ -7125,6 +7289,175 @@ mod tests {
         assert!(whole > 0);
         for limit in 0..whole {
             assert!(read(limit).0.is_none(), "{limit} of {whole}");
+        }
+    }
+
+    /// The square of half width `half` about `at`, square to `out`, one side along `along`.
+    fn cut_face(at: Point3, out: Vec3, along: Vec3, half: f64) -> CutFace {
+        let [out, x] = [out, along].map(|v| v.normalized().unwrap().as_vec());
+        let y = out.cross(x);
+        CutFace {
+            at: at - x * half - y * half,
+            x,
+            y,
+            out,
+            size: [2.0 * half; 2],
+        }
+    }
+
+    /// An arc well past half a turn whose end is cut by a plane near its axis meets that plane once
+    /// more, on its far side. A face that ends short of there cuts it once, and the kept point is on
+    /// the run. One that reaches there leaves three parts, and none of them is picked.
+    #[test]
+    fn no_point_is_kept_of_a_run_that_comes_back_through_its_cut() {
+        let res = Resolution::DEFAULT;
+        let from = Point3::ORIGIN + Vec3::X * 5.0;
+        for turn in [230.0_f64, 270.0, 350.0].map(f64::to_radians) {
+            let arc = Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: Vec3::Y.normalized().unwrap(),
+                start: from,
+                angle: turn,
+            };
+            let core = Path::new(&[arc], res).unwrap();
+            let way = Rotation::about(Vec3::Y.normalized().unwrap(), turn);
+            let (end, out) = (
+                Point3::ORIGIN + way.apply(Vec3::X * 5.0),
+                way.apply(-Vec3::Z),
+            );
+            // the chain straddles the arc, and the plane leans so that its outer end is past it
+            for lean in [0.0, 0.2, -0.2] {
+                let lean = Rotation::about(Vec3::Y.normalized().unwrap(), lean).apply(out);
+                for reversed in [false, true] {
+                    let mut points = [-1.0, 1.0].map(|x| Point2::new(x, 0.0));
+                    if reversed {
+                        points.reverse();
+                    }
+                    let chain = Polycurve::new(vec![Segment::line(points[0], points[1])], res);
+                    let kept = |half: f64| {
+                        let start = (from, Vec3::X, Vec3::Y);
+                        let face = Some(cut_face(end, lean, Vec3::Y, half));
+                        let zone = res.zone().mm();
+                        let chain = chain.as_ref().unwrap();
+                        core_point(&core, chain, start, [None, face], zone, &mut |_| Ok(()))
+                            .unwrap()
+                    };
+                    let p = kept(3.0).unwrap();
+                    let off = (p - Point3::ORIGIN).length();
+                    assert!(
+                        (4.0 - 1e-9..=6.0 + 1e-9).contains(&off) && p.y == 0.0,
+                        "{p:?}"
+                    );
+                    assert_eq!(kept(15.0), None, "{turn} {lean:?}");
+                }
+            }
+        }
+    }
+
+    /// Up 4 and on 4 along `x` through a corner the run keeps, cut at its start by the plane
+    /// `x + 1.5 z = 3.25`. The point at `x = 2.5` goes up to `z = 1.5` and on from there, and meets
+    /// the face once, at `z = 0.5`. Carried along the whole second leg it would meet it again at
+    /// `x = 1`, short of where that leg's wall begins: that parts nothing.
+    #[test]
+    fn a_runs_own_corner_is_no_way_back_through_its_cut() {
+        let res = Resolution::DEFAULT;
+        let up = Point3::new(0.0, 0.0, 4.0);
+        let legs = [(Point3::ORIGIN, up), (up, Point3::new(4.0, 0.0, 4.0))];
+        let legs = legs.map(|(from, to)| Piece::Line { from, to });
+        let core = Path::new(&legs, res).unwrap();
+        let ends = [[2.5, 0.0], [2.5, 1.0]].map(Point2::from);
+        let chain = Polycurve::new(vec![Segment::line(ends[0], ends[1])], res).unwrap();
+        let out = Vec3::new(-1.0, 0.0, -1.5);
+        let cut = cut_face(Point3::new(1.0, 0.0, 1.5), out, Vec3::Y, 9.0);
+        let start = (Point3::ORIGIN, Vec3::X, Vec3::Y);
+        let zone = res.zone().mm();
+        let kept = core_point(&core, &chain, start, [Some(cut), None], zone, &mut |_| {
+            Ok(())
+        });
+        let p = kept.unwrap().unwrap();
+        assert!(cut.height(p) < -zone, "{p:?}");
+        let on_first = (p.x - 2.5).abs() < 1e-9 && p.z < 1.5 + 1e-9;
+        let on_second = (p.z - 1.5).abs() < 1e-9 && p.x > 2.5 - 1e-9;
+        assert!(on_first || on_second, "{p:?}");
+    }
+
+    /// Up 1 and on 1 leaning away from `x`, cut by a plane the point at `x = 2.75` meets before the
+    /// second line begins: on the wall that goes on past the first line's end to the corner's plane.
+    #[test]
+    fn a_wall_goes_on_past_its_line_on_the_outer_side_of_a_corner() {
+        let res = Resolution::DEFAULT;
+        let up = Point3::new(0.0, 0.0, 1.0);
+        let way = Vec3::new(-fmath::sin(0.5), 0.0, fmath::cos(0.5));
+        let legs = [(Point3::ORIGIN, up), (up, up + way)];
+        let legs = legs.map(|(from, to)| Piece::Line { from, to });
+        let core = Path::new(&legs, res).unwrap();
+        let ends = [[2.5, 0.0], [3.0, 0.0]].map(Point2::from);
+        let chain = Polycurve::new(vec![Segment::line(ends[0], ends[1])], res).unwrap();
+        // the plane that halves the turn back by 0.8 at the path's end
+        let out = Vec3::new(-fmath::sin(0.1), 0.0, fmath::cos(0.1));
+        let cut = cut_face(up + way, out, Vec3::Y, 9.0);
+        let start = (Point3::ORIGIN, Vec3::X, Vec3::Y);
+        let zone = res.zone().mm();
+        let kept = core_point(&core, &chain, start, [None, Some(cut)], zone, &mut |_| {
+            Ok(())
+        });
+        let p = kept.unwrap().unwrap();
+        assert!(cut.height(p) < -zone && p.z > 0.0, "{p:?}");
+    }
+
+    /// The point a sheet's run is kept by is paid for, a piece of the run for each point of the chain
+    /// followed along it, before that is done: with less to pay from there is no point.
+    #[test]
+    fn a_kept_point_is_paid_for_as_it_is_sought() {
+        let res = Resolution::DEFAULT;
+        let at = |k: u32| Point3::ORIGIN + Vec3::Z * f64::from(k);
+        let up: Vec<Piece> = (0..4)
+            .map(|k| Piece::Line {
+                from: at(k),
+                to: at(k + 1),
+            })
+            .collect();
+        let core = Path::new(&up, res).unwrap();
+        // along `x` from 1, and a mitre plane `x + z = 4`: every point of it but the last few reaches
+        // past the plane halfway up
+        let points = [1.0, 2.5, 3.0, 3.5].map(|x| Point2::new(x, 0.0));
+        let drawn = |order: [usize; 4]| {
+            let lines = order
+                .windows(2)
+                .map(|w| Segment::line(points[w[0]], points[w[1]]));
+            Polycurve::new(lines.collect(), res).unwrap()
+        };
+        let cuts = [
+            None,
+            Some(cut_face(at(4), Vec3::new(1.0, 0.0, 1.0), Vec3::Y, 10.0)),
+        ];
+        let asked = |chain: &Polycurve, limit: usize| {
+            let mut paid = 0;
+            let mut pay = |n: usize| {
+                paid += n;
+                if paid > limit {
+                    return Err(MakeError::Defect(Defect::Interval));
+                }
+                Ok(())
+            };
+            let start = (Point3::ORIGIN, Vec3::X, Vec3::Y);
+            let zone = res.zone().mm();
+            let kept = core_point(&core, chain, start, cuts, zone, &mut pay);
+            (kept.ok().map(Option::unwrap), paid)
+        };
+        // drawn from the plane's near side the first point does: read for the run and for it
+        let (near, paid) = asked(&drawn([0, 1, 2, 3]), usize::MAX);
+        assert_eq!(paid, 8);
+        // from the far side each middle and end is followed
+        let far = drawn([3, 2, 1, 0]);
+        let (kept, whole) = asked(&far, usize::MAX);
+        assert_eq!(whole, 4 * (2 + 3 + 6));
+        for p in [near, kept] {
+            let p = p.unwrap();
+            assert!(p.z > 0.0 && p.x + p.z < 4.0, "{p:?}");
+        }
+        for limit in 0..whole {
+            assert!(asked(&far, limit).0.is_none(), "{limit}");
         }
     }
 
