@@ -31,8 +31,8 @@ use crate::InsertError;
 use crate::crease_end::EndWall;
 use crate::overflow::RollWhy;
 
-/// The steps of a search along one line: the last is `0.618^40`, under `1e-8`, of its length, and
-/// what is searched is flat at its least.
+/// The steps of a search along one line: the last is `0.618^40`, under `1e-8`, of its length.
+/// It is a search by numbers: where the depth is just the resolution it encloses nothing.
 const STEPS: usize = 40;
 /// The points such a search reads.
 const READS: usize = STEPS + 4;
@@ -44,9 +44,9 @@ const READS: usize = STEPS + 4;
 ///
 /// Refused as [`RollWhy::Crowded`] where such a wall does not end that region alone: it stands on
 /// the round's edge too, or the round turns.
-// perf: one search by arithmetic over a section for each joint a wall comes to and the next one, and a
-// clip of four points for each after that; a chain of one round, or without a curved end face, pays
-// nothing
+// perf: a unit for each round, and as many again for each wall; then one search by arithmetic over a section
+// for each joint a wall comes to and the next one, and a clip of four points for each after that; a chain of
+// one round, or without a curved end face, pays the first only
 pub(super) fn passed(
     body: &Brep,
     rounds: &[Round],
