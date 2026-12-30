@@ -58,7 +58,7 @@ use scx_num::units::Length;
 use crate::error::{Broken, Quantity, Result, Sought, ThreadError};
 use crate::num::{py_round, two_figures};
 use crate::ratio::{Ratio, Tie};
-use crate::text::single_spaced;
+use crate::text::{single_spaced, up_to_three_digits};
 use crate::types::{Inches, KeptAsPrinted, Limits, Provenance, Side, checked_in_range};
 
 #[cfg(test)]
@@ -1518,15 +1518,12 @@ fn parse_eighths(text: &str) -> Option<u16> {
 }
 
 /// The number of `2BA`, `2 BA`, `BA 2`, `BA2` (upper case, single spaces).
-fn ba_number(text: &str) -> Option<u32> {
+fn ba_number(text: &str) -> Option<u16> {
     let digits = text
         .strip_suffix("BA")
         .or_else(|| text.strip_prefix("BA"))?
         .trim();
-    if digits.is_empty() || digits.len() > 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
+    up_to_three_digits(digits)
 }
 
 #[cfg(test)]

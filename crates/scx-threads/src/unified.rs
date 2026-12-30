@@ -22,7 +22,7 @@ use core::fmt;
 use scx_num::fmath;
 
 use crate::error::{Broken, Quantity as Number, Result, Sought, ThreadError};
-use crate::num::{Decimal, Rounding, inch_decimal_label, inch_fraction_label};
+use crate::num::{Decimal, Rounding, inch_decimal_label, inch_fraction_label, py_max};
 use crate::text::single_spaced;
 use crate::types::{Inches, Limits, Provenance, Side, checked_in_range};
 
@@ -1454,25 +1454,26 @@ fn minor_tolerance_internal(d: f64, tpi: f64, class: Class) -> f64 {
     match class {
         Class::B1 | Class::B2 => {
             if d < 0.25 {
-                python_max(fine_minor_tolerance(d, p), 0.25 * p - 0.4 * p * p)
+                py_max(fine_minor_tolerance(d, p), 0.25 * p - 0.4 * p * p)
             } else if tpi < 4.0 {
                 0.15 * p
             } else {
                 0.25 * p - 0.4 * p * p
             }
         }
-        _ => minor_tolerance_3b(d, p, tpi),
+        _ => minor_tolerance_3b(d, tpi),
     }
 }
 
-/// [`minor_tolerance_internal`] of class 3B, for the pitch `p` of `tpi` threads per inch.
-pub(crate) fn minor_tolerance_3b(d: f64, p: f64, tpi: f64) -> f64 {
+/// [`minor_tolerance_internal`] of class 3B. The holes for inserts take it for class 2B too, below 1/4 in.
+pub(crate) fn minor_tolerance_3b(d: f64, tpi: f64) -> f64 {
+    let p = 1.0 / tpi;
     let low = if tpi >= 13.0 {
         0.23 * p - 1.5 * p * p
     } else {
         0.120 * p
     };
-    python_max(fine_minor_tolerance(d, p), low)
+    py_max(fine_minor_tolerance(d, p), low)
 }
 
 /// The rule for small sizes, at most `0.394 p`.
@@ -1480,11 +1481,6 @@ fn fine_minor_tolerance(d: f64, p: f64) -> f64 {
     let small = 0.05 * fmath::powf(p, 2.0 / 3.0) + 0.03 * p / d - 0.002;
     // as Python's min(small, 0.394 * p), which keeps the first unless the second is beyond it
     if 0.394 * p < small { 0.394 * p } else { small }
-}
-
-/// Python's `max(a, b)`, which keeps the first argument unless the second is strictly beyond it.
-fn python_max(a: f64, b: f64) -> f64 {
-    if b > a { b } else { a }
 }
 
 /// The values of one class as exact decimals (`h28_unified.construction`, for one class).

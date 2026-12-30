@@ -851,7 +851,7 @@ fn minor_tolerance(dn: f64, p: f64, tpi: f64, class: Class) -> f64 {
         }
         return 0.25 * p - 0.4 * p * p;
     }
-    unified::minor_tolerance_3b(dn, p, tpi)
+    unified::minor_tolerance_3b(dn, tpi)
 }
 
 fn amount_off(tpi: f64) -> f64 {
