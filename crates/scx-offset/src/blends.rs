@@ -453,7 +453,11 @@ fn found_each(
                         supports,
                         size,
                         section,
-                        route: Route::Exact(None),
+                        route: if split.contains(&f) {
+                            parted::route(f, supports, None, &asked)?
+                        } else {
+                            Route::Exact(None)
+                        },
                         linked: linked.contains(&f),
                         picked: false,
                         stretches: None,
@@ -480,9 +484,10 @@ fn found_each(
             }
             let d = Length::from_mm(d1);
             match (section, &size) {
-                (Section::Circle, AskSize::Radius(_)) => {
-                    Route::Exact(exact_radius(body, f, d, cx)?)
-                }
+                (Section::Circle, AskSize::Radius(_)) => match exact_radius(body, f, d, cx)? {
+                    None if split.contains(&f) => parted::route(f, supports, None, &asked)?,
+                    to => Route::Exact(to),
+                },
                 // asked itself (at `d`, the distance check above): offset on its net, as
                 // the pin's (module docs)
                 // perf: #24797 at y 45 now reaches the replacement and its later checks and is

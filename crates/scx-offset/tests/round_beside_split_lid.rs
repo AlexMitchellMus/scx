@@ -560,6 +560,9 @@ fn a_round_beside_a_split_lid_that_closes_up_leaves_the_edge_sharp() {
     }
     let with = asks(&b, &[(LID, 3.0), (ROUND, 3.0)]);
     none(&refused("with the lid", &b, &with, supports));
+    // all three moved in by the radius: the round closes up too, and no piece is named as missing
+    let all = asks(&b, &[(LID, -3.0), (WALL, -3.0), (ROUND, -3.0)]);
+    none(&refused("with the lid and the wall", &b, &all, supports));
 }
 
 /// A strip of 2 beside the round, in two pieces: the round grown to 4 stays on it, and to 5 and 6 it
