@@ -1737,12 +1737,26 @@ pub(crate) fn hollow_on(
             return fell_back(made, cx);
         }
         Err(e) if reshapes(&e) => {
-            // Outwards, a boss grown past the face it stands on is grown apart (`crate::bosses`).
-            if t > 0.0
-                && join == Join::Extend
-                && let Some(other) = crate::bosses::grown(source, &asks, &opened, &e, cx)?
-            {
-                return fell_back(by_boolean(outer, &other, t, Report::empty(0), cx), cx);
+            // Outwards, where every route below declines, a boss grown past the face it stands on is
+            // grown apart (`crate::bosses`), on one budget with the offset before.
+            if t > 0.0 && join == Join::Extend {
+                let mut budget = cx.budget();
+                let looked = look.used().saturating_sub(looked);
+                budget.record(tried.work(cx).saturating_add(looked));
+                let grown = crate::bosses::grown(source, &asks, &opened, &e, &mut budget, cx)?;
+                if let Some(other) = grown {
+                    let nothing = Report::empty(0);
+                    let made =
+                        cx.metered(&mut budget, |cx| by_boolean(outer, &other, t, nothing, cx));
+                    match made {
+                        // The offset's refusal names the faces; the Boolean's would name nothing asked.
+                        Err(e) if e.declines() => {
+                            let Done { report, .. } = other;
+                            cx.scratch.note_unreported(report.work);
+                        }
+                        made => return fell_back(made, cx),
+                    }
+                }
             }
             // An empty cavity is refused (`NoSolid`): the offset's touch is local, and an
             // empty section may as well be walls crossing far past the zone, so neither shows

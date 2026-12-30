@@ -11,12 +11,15 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, Size, blend};
-use scx_brep::{Brep, FaceId};
+use scx_brep::op::{Cx, Event, NoTrace, Scratch, Settings, Trace};
+use scx_brep::{Brep, Document, FaceId};
+use scx_num::budget::Stop;
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{acos, asin, cos, sin};
 use scx_offset::{Join, OffsetError, OffsetUnsupported, TopologyCause, shell};
 
 use crate::issue_walls::issue_kit::{
-    BOTH, Kit, Wrong, X, Y, Z, edge_at, face_at, frame, mm, short,
+    BOTH, Kit, Wrong, X, Y, Z, edge_at, face_at, frame, mm, short, volume,
 };
 
 /// The disc's radius.
@@ -287,7 +290,8 @@ fn a_post_runs_on_as_a_pipe_does() {
     for k in BOTH.map(Kit) {
         let post = k.block([x - half, 0.0, z - half], [2.0 * half, LONG, 2.0 * half]);
         let b = k.union(&disc(k, Rims::Both, 0.0), &post);
-        for w in [1.0, 2.1, 4.0] {
+        // its upper wall lies along the upper rim by 2, and past it by the resolution after that
+        for w in [1.0, 1.99999, 2.0, 2.000001, 2.00001, 2.00002, 2.1, 4.0] {
             let made = hollowed(k, &b, &[[x, LONG, z]], w).map_err(|e| short(&e));
             let want = whole(w) - whole(0.0);
             wrong.solid((&format!("by {w}"), k), made, (want, 1e-5), None);
@@ -392,4 +396,66 @@ fn a_wall_that_would_close_an_open_stub_is_refused_by_name() {
         refused(&mut wrong, ("by 2.5", k), made, wall);
     }
     wrong.done();
+}
+
+/// The issue's body, its shell on `limit` units of work, and what that has to be by 4.
+fn on_a_limit(
+    b: &Brep,
+    limit: u64,
+    stop: &Stop,
+    trace: &dyn Trace,
+) -> Result<(Brep, u64), OffsetError> {
+    let settings = Settings::new().with_budget(limit);
+    let (doc, mut scratch) = (Document::default(), Scratch::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, stop, trace);
+    let open = [face_at(b, end(ISSUE))];
+    shell(b, &open, mm(4.0), Join::Extend, cx).map(|d| (d.body, d.report.work))
+}
+
+/// On a short grant the shell is the right one or the budget's refusal, never another body, and a stop
+/// set at any step of the split is heard.
+#[test]
+fn a_short_grant_or_a_late_stop_ends_the_split() {
+    struct StopAt<'a>(&'a Stop, &'static str);
+    impl Trace for StopAt<'_> {
+        fn event(&self, event: Event) {
+            if event == Event::Phase(self.1) {
+                self.0.set();
+            }
+        }
+    }
+    let k = Kit(scx_brep::op::Proofs::Prove);
+    let b = k.union(&disc(k, Rims::Both, 0.0), &rod(k, ISSUE));
+    let want = Rims::Both.wall(&[ISSUE], 4.0);
+    let (_, work) = on_a_limit(&b, u64::MAX, &Stop::new(), &NoTrace).unwrap();
+    let mut built = 0;
+    for part in 0..24 {
+        let limit = (work / 256) * (2 + part % 2) * (1 << (part / 2)) / 2;
+        match on_a_limit(&b, limit, &Stop::new(), &NoTrace) {
+            Ok((made, _)) => {
+                built += 1;
+                let got = volume(&made);
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "{limit} of {work}: {got} for {want}"
+                );
+            }
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit} of {work}: {e:?}"),
+        }
+    }
+    assert!(built > 0 && built < 24, "{work}: {built}");
+    for phase in [
+        "boss split: rest",
+        "boss split: boss",
+        "boss split: openings",
+    ] {
+        let stop = Stop::new();
+        let made = on_a_limit(&b, u64::MAX, &stop, &StopAt(&stop, phase));
+        assert!(stop.is_set(), "{phase}");
+        assert!(
+            matches!(&made, Err(e) if e.kind() == ErrorKind::Cancelled),
+            "{phase}: {:?}",
+            made.err()
+        );
+    }
 }

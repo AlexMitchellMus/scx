@@ -45,14 +45,15 @@
 //! offset's refusal stands: so it is for a boss whose deletion refuses, as with another boss on it that
 //! reaches over the rest of the body.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{ConvexAlong, convex_along};
-use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, Origin, Use};
+use scx_boolean::{BooleanOp, NoItems};
+use scx_brep::op::{Cx, Done, Event, Report};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, Origin, Use};
 use scx_local::Replaced;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
@@ -60,41 +61,83 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Plane, Surface};
 
-use crate::error::{OffsetError, OffsetUnsupported};
+use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
 use crate::features::{came_of, kept, parted};
-use crate::join::{Join, Offset, offset_faces_opened};
+use crate::join::{Join, Offset, counted, offset_faces_opened};
 use crate::shell::{offset_origins, operands_as, solid_boolean};
+use crate::terms::pay;
+
+/// The steps told to the trace: before the rest is grown, before each boss is, and before the union's
+/// openings are read.
+const REST: &str = "boss split: rest";
+const BOSS: &str = "boss split: boss";
+const READ: &str = "boss split: openings";
 
 /// `body` grown by `asks`, its faces' own distances, all outwards and joined by [`Join::Extend`], open
 /// through `opened`, where the offset was refused with `refused`: the bosses on the faces that names are
 /// grown apart and united with the rest (module docs). `None` where there is no such boss or a step
 /// refuses.
 ///
+/// The searches and every step are on `budget`, a step having what is left of it. The report of what is
+/// made says all that was done here, the attempts that came to nothing too; where nothing is made it is
+/// noted in the scratch, as no report carries it.
+///
 /// # Errors
 ///
 /// [`OffsetError::Stopped`], an exhausted budget and a defect from any step.
-// perf: only on an offset already refused: a deletion, two Booleans and an offset for the rest, and for
-// each boss an offset and a Boolean.
+// perf: only on an offset already refused: the faces are walked once for each face named, and where a
+// boss stands there, a deletion, two Booleans and an offset for the rest, and for each boss an offset and
+// a Boolean.
 pub(crate) fn grown(
     body: &Brep,
     asks: &[(FaceId, Length)],
     opened: &BTreeSet<FaceId>,
     refused: &OffsetError,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError> {
+    let before = budget.used();
+    let made = split_off(body, asks, opened, refused, budget, cx);
+    let work = budget.used().saturating_sub(before);
+    match made {
+        Ok(Some(mut made)) => {
+            made.report = Report {
+                work,
+                ..made.report
+            };
+            Ok(Some(made))
+        }
+        declined => {
+            cx.scratch.note_unreported(work);
+            declined
+        }
+    }
+}
+
+/// [`grown`], its work left on `budget` alone.
+fn split_off(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    opened: &BTreeSet<FaceId>,
+    refused: &OffsetError,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }) = refused else {
         return Ok(None);
     };
+    pay(budget, cx.stop, asks.len())?;
+    let by: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
     let mut tried = BTreeSet::new();
-    for &(on, by) in asks {
-        if by.mm() <= 0.0 || !faces.contains(&on) || !tried.insert(on) {
+    for &on in faces {
+        if !tried.insert(on) || by.get(&on).is_none_or(|by| by.mm() <= 0.0) {
             continue;
         }
-        let bosses = on_face(body, on, cx)?;
+        let bosses = on_face(body, on, budget, cx.stop)?;
         if bosses.is_empty() {
             continue;
         }
-        let made = match apart(body, asks, opened, &bosses, cx) {
+        let made = match apart(body, &by, opened, &bosses, budget, cx) {
             Err(e) => kept(e)?,
             Ok(made) => made,
         };
@@ -105,18 +148,36 @@ pub(crate) fn grown(
     Ok(None)
 }
 
+/// The faces across the edges of `f`, itself across a seam, each with the edge. Every use and every face
+/// at it takes a unit.
+fn across(
+    body: &Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(EdgeId, FaceId)>, OffsetError> {
+    let mut found = Vec::new();
+    for u in body.face(f).into_iter().flat_map(Face::uses) {
+        let fins = u.edge().fins();
+        pay(budget, stop, 1)?;
+        for x in fins {
+            pay(budget, stop, 1)?;
+            found.push((u.edge().id(), x.face));
+        }
+    }
+    Ok(found)
+}
+
 /// The faces of every boss of `body` on its face `on` (module docs, **The bosses**).
-fn on_face(body: &Brep, on: FaceId, cx: &Cx<'_>) -> Result<BTreeSet<FaceId>, OffsetError> {
+fn on_face(
+    body: &Brep,
+    on: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeSet<FaceId>, OffsetError> {
     let mut found = BTreeSet::new();
     let mut seen = BTreeSet::from([on]);
-    let mut budget = Budget::unlimited();
-    let beside = |f: FaceId| {
-        (body.face(f).into_iter())
-            .flat_map(Face::uses)
-            .flat_map(|u| u.edge().fins().map(move |x| (u.edge().id(), x.face)))
-            .collect::<Vec<_>>()
-    };
-    for (_, start) in beside(on) {
+    for (_, start) in across(body, on, budget, stop)? {
         if !seen.insert(start) {
             continue;
         }
@@ -124,7 +185,7 @@ fn on_face(body: &Brep, on: FaceId, cx: &Cx<'_>) -> Result<BTreeSet<FaceId>, Off
         let mut stack = vec![start];
         let mut foot = BTreeSet::new();
         while let Some(f) = stack.pop() {
-            for (e, next) in beside(f) {
+            for (e, next) in across(body, f, budget, stop)? {
                 if next == on {
                     foot.insert(e);
                 } else if seen.insert(next) {
@@ -133,19 +194,34 @@ fn on_face(body: &Brep, on: FaceId, cx: &Cx<'_>) -> Result<BTreeSet<FaceId>, Off
                 }
             }
         }
-        let concave = foot.iter().all(|&e| {
-            let along = convex_along(body, e, EFF_ZERO_RAD, &mut budget, cx.stop);
-            matches!(along, Ok(ConvexAlong::Concave))
-        });
-        // A stop reads as an edge that is not concave.
-        if cx.stop.is_set() {
-            return Err(OffsetError::Stopped);
-        }
-        if concave {
+        if concave_all_along(body, &foot, budget, stop)? {
             found.extend(piece);
         }
     }
     Ok(found)
+}
+
+/// Whether every edge of `foot` is proved concave along its whole length. One not read is not.
+fn concave_all_along(
+    body: &Brep,
+    foot: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    for &e in foot {
+        pay(budget, stop, 1)?;
+        match convex_along(body, e, EFF_ZERO_RAD, budget, stop) {
+            Ok(ConvexAlong::Concave) => {}
+            Ok(_) => return Ok(false),
+            Err(e) => match e.kind() {
+                ErrorKind::Refused | ErrorKind::Unsupported => return Ok(false),
+                ErrorKind::Exhausted => return Err(OffsetError::Exhausted),
+                ErrorKind::Cancelled => return Err(OffsetError::Stopped),
+                ErrorKind::Defect => return Err(OffsetError::Defect(OffsetDefect::Query(e))),
+            },
+        }
+    }
+    Ok(true)
 }
 
 /// `body` grown by `asks`, open through `opened`: without the faces `bosses`, and what those took away,
@@ -157,48 +233,55 @@ fn on_face(body: &Brep, on: FaceId, cx: &Cx<'_>) -> Result<BTreeSet<FaceId>, Off
 /// Those of the steps.
 fn apart(
     body: &Brep,
-    asks: &[(FaceId, Length)],
+    asks: &BTreeMap<FaceId, Length>,
     opened: &BTreeSet<FaceId>,
     bosses: &BTreeSet<FaceId>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let faces: Vec<FaceId> = bosses.iter().copied().collect();
-    let rest = scx_local::delete_picks_alone(body, &faces, cx).map_err(OffsetError::Local)?;
+    let rest = |cx: &mut Cx<'_>| scx_local::delete_picks_alone(body, &faces, cx);
+    let rest = counted(budget, cx, rest, |d| Some(&d.report))?.map_err(OffsetError::Local)?;
     let mut read = Report::empty(0);
-    if !within(&rest.body, body, &mut read, cx)? {
+    if !within(&rest.body, body, &mut read, budget, cx)? {
         return Ok(None);
     }
-    let took = solid_boolean(body, &rest.body, BooleanOp::Subtract, cx);
-    let took = took.map_err(OffsetError::Boolean)?;
-    let Some(asked) = moved(&rest.body, asks, opened, &BTreeSet::new()) else {
+    let took = joined(body, &rest.body, BooleanOp::Subtract, budget, cx)?;
+    cx.trace.event(Event::Phase(REST));
+    let none = BTreeSet::new();
+    let Some(asked) = moved(&rest.body, asks, opened, &none, budget, cx.stop)? else {
         return Ok(None);
     };
-    let grown = outward(&rest.body, &asked, cx)?;
+    let grown = outward(&rest.body, &asked, budget, cx)?;
     let mut made = rest.kind().then(grown);
     made.report.extend(took.report.kind());
     let lumps: Vec<_> = took.body.lumps().collect();
     for lump in lumps {
+        cx.trace.event(Event::Phase(BOSS));
+        // (the lumps are copied out of one body, all of it read for each)
+        pay(budget, cx.stop, took.body.faces().len())?;
         let (boss, _) = took.body.part(&[lump], cx.doc).map_err(parted)?;
         // What came of the rest's faces: the boss itself keeps the body's.
         let caps: BTreeSet<FaceId> = (boss.faces().map(Face::id))
             .filter(|&f| came_of(&took.changes, f).any(|o| matches!(o, Origin::Operand(..))))
             .collect();
-        let Some(asked) = moved(&boss, asks, opened, &caps) else {
+        let Some(asked) = moved(&boss, asks, opened, &caps, budget, cx.stop)? else {
             return Ok(None);
         };
         // perf: a second growth of the boss, and two steps before it, where the first is not taken.
-        let both = match united(&made.body, &boss, &asked, &caps, cx) {
+        let both = match united(&made.body, &boss, &asked, &caps, budget, cx) {
             Ok(Some(both)) => both,
             Err(e) if !e.declines() => return Err(e),
             Ok(None) | Err(_) => {
-                let Some(deep) = deepened(&boss, &caps, &asked, cx)? else {
+                let Some(deep) = deepened(&boss, &caps, &asked, budget, cx)? else {
                     return Ok(None);
                 };
-                if !within(&deep.body, body, &mut read, cx)? {
+                if !within(&deep.body, body, &mut read, budget, cx)? {
                     return Ok(None);
                 }
                 read.extend(deep.report.kind());
-                let Some(both) = united(&made.body, &deep.body, &asked, &caps, cx)? else {
+                let both = united(&made.body, &deep.body, &asked, &caps, budget, cx)?;
+                let Some(both) = both else {
                     return Ok(None);
                 };
                 both
@@ -206,56 +289,106 @@ fn apart(
         };
         made = made.then(both);
     }
-    if !openings_stay(body, opened, &made) || !in_one_piece(bosses, &made) {
+    cx.trace.event(Event::Phase(READ));
+    let came = faces_of(&made, budget, cx.stop)?;
+    if !in_one_piece(bosses, &came)
+        || !openings_stay(body, opened, &made.body, &came, budget, cx.stop)?
+    {
         return Ok(None);
     }
     made.report.extend(read);
     Ok(Some(made))
 }
 
-/// The faces of the body the offset was made of that its face `f` came of; `None` where it came of
-/// something else as well.
-fn faces_of(made: &Done<Offset>, f: FaceId) -> Option<BTreeSet<FaceId>> {
-    came_of(&made.changes, f)
-        .map(|o| match o {
-            Origin::Face(x) | Origin::Offset(Entity::Face(x)) => Some(x),
-            _ => None,
-        })
-        .collect()
+/// Each face of a body made, with the faces of the body it was made of that it came of; `None` where it
+/// came of something else as well.
+type Came = BTreeMap<FaceId, Option<BTreeSet<FaceId>>>;
+
+/// [`Came`] of `made`. Every face and every origin takes a unit.
+fn faces_of(made: &Done<Offset>, budget: &mut Budget, stop: &Stop) -> Result<Came, OffsetError> {
+    let mut came = Came::new();
+    for f in made.body.faces().map(Face::id) {
+        pay(budget, stop, 1)?;
+        let mut of = Some(BTreeSet::new());
+        for o in came_of(&made.changes, f) {
+            pay(budget, stop, 1)?;
+            match (o, &mut of) {
+                (Origin::Face(x) | Origin::Offset(Entity::Face(x)), Some(of)) => {
+                    of.insert(x);
+                }
+                _ => of = None,
+            }
+        }
+        came.insert(f, of);
+    }
+    Ok(came)
 }
 
-/// Whether each face of `body` that is `opened` is there in `made` with no neighbour it had not before
-/// (module docs, **What the union may not do**).
-fn openings_stay(body: &Brep, opened: &BTreeSet<FaceId>, made: &Done<Offset>) -> bool {
-    let beside = |b: &Brep, f: FaceId| -> BTreeSet<FaceId> {
-        (b.face(f).into_iter().flat_map(Face::uses))
-            .flat_map(|u| u.edge().fins().map(|x| x.face))
-            .filter(|&n| n != f)
-            .collect()
-    };
-    opened.iter().all(|&open| {
-        let before = beside(body, open);
-        let mut left = (made.body.faces().map(Face::id))
-            .filter(|&f| faces_of(made, f).is_none_or(|of| of.contains(&open)))
-            .peekable();
-        left.peek().is_some()
-            && left.all(|f| {
-                let own = faces_of(made, f).is_some_and(|of| of.is_subset(opened));
-                own && (beside(&made.body, f).into_iter())
-                    .all(|n| faces_of(made, n).is_some_and(|of| of.is_subset(&before)))
-            })
-    })
+/// Whether each face of `body` that is `opened` is there in `made`, whose faces `came` of the body's,
+/// with no neighbour it had not before (module docs, **What the union may not do**).
+fn openings_stay(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    made: &Brep,
+    came: &Came,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, OffsetError> {
+    if opened.is_empty() {
+        return Ok(true);
+    }
+    let mut left: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    for (&f, of) in came {
+        let Some(of) = of else { return Ok(false) };
+        pay(budget, stop, 1 + of.len())?;
+        let open: Vec<FaceId> = of.intersection(opened).copied().collect();
+        if !open.is_empty() && open.len() < of.len() {
+            return Ok(false);
+        }
+        for o in open {
+            left.entry(o).or_default().push(f);
+        }
+    }
+    for &open in opened {
+        let Some(left) = left.get(&open) else {
+            return Ok(false);
+        };
+        let before: BTreeSet<FaceId> = across(body, open, budget, stop)?
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        for &f in left {
+            for (_, n) in across(made, f, budget, stop)? {
+                let of = came.get(&n).and_then(Option::as_ref);
+                pay(budget, stop, of.map_or(1, BTreeSet::len))?;
+                if n != f && !of.is_some_and(|of| of.is_subset(&before)) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
-/// Whether no face of the `bosses` is in `made` more than once (module docs, **What the union may not
-/// do**).
-fn in_one_piece(bosses: &BTreeSet<FaceId>, made: &Done<Offset>) -> bool {
+/// Whether no face of the `bosses` is in more than one of the faces that `came` (module docs, **What the
+/// union may not do**).
+fn in_one_piece(bosses: &BTreeSet<FaceId>, came: &Came) -> bool {
     let mut seen = BTreeSet::new();
-    (made.body.faces())
-        .filter_map(|f| faces_of(made, f.id()))
-        .flatten()
+    (came.values().flatten().flatten())
         .filter(|f| bosses.contains(f))
         .all(|f| seen.insert(f))
+}
+
+/// The Boolean `a op b` ([`solid_boolean`]) on `budget`.
+fn joined(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, OffsetError> {
+    let made = |cx: &mut Cx<'_>| solid_boolean(a, b, op, cx);
+    counted(budget, cx, made, |d| Some(&d.report))?.map_err(OffsetError::Boolean)
 }
 
 /// Whether nothing of `part` lies outside `body`; the Boolean's report goes to `read`.
@@ -263,9 +396,10 @@ fn within(
     part: &Brep,
     body: &Brep,
     read: &mut Report<Offset>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<bool, OffsetError> {
-    let past = solid_boolean(part, body, BooleanOp::Subtract, cx).map_err(OffsetError::Boolean)?;
+    let past = joined(part, body, BooleanOp::Subtract, budget, cx)?;
     read.extend(past.report.kind());
     Ok(past.body.lumps().next().is_none())
 }
@@ -281,22 +415,25 @@ fn united(
     boss: &Brep,
     asked: &Asked,
     caps: &BTreeSet<FaceId>,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let grown = outward(boss, asked, cx)?;
-    let both = solid_boolean(rest, &grown.body, BooleanOp::Union, cx);
-    let mut both = both.map_err(OffsetError::Boolean)?;
+    let grown = outward(boss, asked, budget, cx)?;
+    let mut both = joined(rest, &grown.body, BooleanOp::Union, budget, cx)?;
     let of = |x: Entity| offset_origins(&grown.changes, x);
     let capped = |x: Entity| {
         of(x)
             .iter()
             .any(|o| matches!(o, Origin::Offset(Entity::Face(c)) if caps.contains(c)))
     };
-    let left = both.body.faces().any(|f| {
-        came_of(&both.changes, f.id()).any(|o| matches!(o, Origin::Operand(_, x) if capped(x)))
-    });
-    if left {
-        return Ok(None);
+    for f in both.body.faces() {
+        pay(budget, cx.stop, 1)?;
+        for o in came_of(&both.changes, f.id()) {
+            pay(budget, cx.stop, 1)?;
+            if matches!(o, Origin::Operand(_, x) if capped(x)) {
+                return Ok(None);
+            }
+        }
     }
     // Each face the boss brought is the offset of the body's face it was.
     both.changes = operands_as(both.changes, of);
@@ -316,18 +453,23 @@ fn deepened(
     boss: &Brep,
     caps: &BTreeSet<FaceId>,
     asked: &Asked,
+    budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Replaced>>, OffsetError> {
+    pay(budget, cx.stop, asked.faces.len())?;
     let by = asked.faces.iter().map(|a| a.1.mm()).fold(0.0, f64::max);
     let mut with = Vec::new();
     for cap in caps.iter().filter_map(|&f| boss.face(f)) {
+        // (read here once, and once more for its neighbours and its deepest point)
+        across(boss, cap.id(), budget, cx.stop)?;
         let Some(plane) = square_to_walls(boss, cap, caps, by) else {
             return Ok(None);
         };
         with.push((cap.id(), plane));
     }
-    let made = scx_local::replace_faces(boss, &with, cx).map_err(OffsetError::Local)?;
-    Ok(Some(made))
+    let made = |cx: &mut Cx<'_>| scx_local::replace_faces(boss, &with, cx);
+    let made = counted(budget, cx, made, |d| Some(&d.report))?;
+    Ok(Some(made.map_err(OffsetError::Local)?))
 }
 
 /// The plane [`deepened`] puts the face `cap` of `boss` on, `by` further in than the cap's deepest point,
@@ -412,22 +554,30 @@ struct Asked {
 /// another face is in neither.
 fn moved(
     part: &Brep,
-    asks: &[(FaceId, Length)],
+    asks: &BTreeMap<FaceId, Length>,
     opened: &BTreeSet<FaceId>,
     caps: &BTreeSet<FaceId>,
-) -> Option<Asked> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Asked>, OffsetError> {
     let mut asked = Asked {
         faces: Vec::new(),
         open: BTreeSet::new(),
     };
-    for f in part.faces().map(Face::id).filter(|f| !caps.contains(f)) {
+    for f in part.faces().map(Face::id) {
+        pay(budget, stop, 1)?;
+        if caps.contains(&f) {
+            continue;
+        }
         if opened.contains(&f) {
             asked.open.insert(f);
+        } else if let Some(&by) = asks.get(&f) {
+            asked.faces.push((f, by));
         } else {
-            asked.faces.push(*asks.iter().find(|a| a.0 == f)?);
+            return Ok(None);
         }
     }
-    Some(asked)
+    Ok(Some(asked))
 }
 
 /// `part` grown as `asked`: by its faces' offset, or by the split of its own bosses where that is refused.
@@ -435,10 +585,87 @@ fn moved(
 /// # Errors
 ///
 /// The offset's refusal; [`grown`]'s errors.
-fn outward(part: &Brep, asked: &Asked, cx: &mut Cx<'_>) -> Result<Done<Offset>, OffsetError> {
+fn outward(
+    part: &Brep,
+    asked: &Asked,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
     let Asked { faces, open } = asked;
-    match offset_faces_opened(part, faces, open, Join::Extend, cx) {
-        Ok(made) => crate::apex::capped(part, faces, Join::Extend, made.done, cx),
-        Err(e) => grown(part, faces, open, &e, cx)?.ok_or(e),
+    let made = |cx: &mut Cx<'_>| {
+        let made = offset_faces_opened(part, faces, open, Join::Extend, cx)?;
+        crate::apex::capped(part, faces, Join::Extend, made.done, cx)
+    };
+    match counted(budget, cx, made, |d| Some(&d.report))? {
+        Ok(made) => Ok(made),
+        Err(e) => split_off(part, faces, open, &e, budget, cx)?.ok_or(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+
+    use super::*;
+
+    /// A plate with `n` pins on its top, or with `n` holes through it, and its top.
+    fn plate(n: u32, holes: bool) -> (Brep, FaceId) {
+        let mm = Length::from_mm;
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let size = [10.0 * f64::from(n), 10.0, 5.0].map(mm);
+        let mut b = scx_make::block(&Frame::WORLD, size, cx).unwrap().body;
+        for i in 0..n {
+            let at = Point3::new(
+                5.0 + 10.0 * f64::from(i),
+                5.0,
+                if holes { -1.0 } else { 3.0 },
+            );
+            let at = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let tool = scx_make::cylinder(&at, mm(2.0), mm(7.0), cx).unwrap().body;
+            let op = if holes {
+                BooleanOp::Subtract
+            } else {
+                BooleanOp::Union
+            };
+            b = scx_boolean::boolean(&b, &tool, op, cx).unwrap().body;
+        }
+        let top = b.faces().find(|f| {
+            (f.outward_flat()).is_some_and(|(o, n)| (4.0..6.0).contains(&o.z) && n.z > 0.5)
+        });
+        let top = top.unwrap().id();
+        (b, top)
+    }
+
+    /// The search for bosses, that of a face with none too, takes work in step with the faces walked,
+    /// ends as exhausted on one unit less than it takes, and hears a stop.
+    #[test]
+    fn the_search_for_bosses_is_paid_found_or_not() {
+        for holes in [false, true] {
+            let [few, more, most] = [4, 16, 28].map(|n| {
+                let (b, top) = plate(n, holes);
+                let mut budget = Budget::unlimited();
+                let found = on_face(&b, top, &mut budget, &Stop::new()).unwrap();
+                // a pin's side and its end
+                let bosses = if holes { 0 } else { 2 * n as usize };
+                assert_eq!(found.len(), bosses, "{n} pins, holes {holes}");
+                let used = budget.used();
+                assert!(on_face(&b, top, &mut Budget::new(used), &Stop::new()).is_ok());
+                let short = on_face(&b, top, &mut Budget::new(used - 1), &Stop::new());
+                assert!(matches!(short, Err(OffsetError::Exhausted)), "{short:?}");
+                let stop = Stop::new();
+                stop.set();
+                let stopped = on_face(&b, top, &mut Budget::unlimited(), &stop);
+                assert!(matches!(stopped, Err(OffsetError::Stopped)), "{stopped:?}");
+                used
+            });
+            // each pin or hole costs what the one before it did
+            assert_eq!(most - more, more - few, "{few}, {more}, {most}");
+            assert!(more > few);
+        }
     }
 }

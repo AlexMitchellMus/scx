@@ -2668,21 +2668,27 @@ fn gated_pairs(body: &mut Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(),
     pairs_asked(body, asked, &mut budget, cx)
 }
 
-/// No two edges of a face the planar read leaves are proved to cross ([`loops_apart`]). The faces of a
+/// No two edges of a face the planar read leaves are proved to cross ([`loops_apart`]), and none of its
+/// loops to lie outside its outline ([`scx_check::loops_unnested`]). The faces of a
 /// body offset whole keep their neighbours, and where one of them grows further than the face it stands
 /// on, their common edge runs out over that face's other edges: a pipe on the side of a disc, over the
 /// rounds of the disc's rims (issue 2622). The pairs of faces need not tell: the pipe's wall ends on the
 /// surface of the disc's side, which runs on outside the rounds, so it stays clear of them.
 // perf: issue 2622: the edges of each such face are searched in pairs where their boxes meet.
-fn curved_loops_hold(
-    body: &Brep,
-    budget: &mut Budget,
-    cx: &mut Cx<'_>,
-) -> Result<(), OffsetError> {
+fn curved_loops_hold(body: &Brep, budget: &mut Budget, cx: &mut Cx<'_>) -> Result<(), OffsetError> {
     charged_on(budget, cx, |budget, stop| {
-        loops_hold(body, |_, f| match in_plane(f) {
-            Some(_) => Ok(Loops::Hold),
-            None => loops_apart(body, f, budget, stop),
+        loops_hold(body, |_, f| {
+            if in_plane(f).is_some() {
+                return Ok(Loops::Hold);
+            }
+            // An edge that lies past another by no more than their accuracy is not proved to cross it,
+            // but its loop is then proved to lie outside the outline.
+            let loops = f.loops().count();
+            crate::terms::pay(budget, stop, loops * loops)?;
+            if loops > 1 && scx_check::loops_unnested(f) {
+                return Ok(Loops::Fail);
+            }
+            loops_apart(body, f, budget, stop)
         })
     })
 }
