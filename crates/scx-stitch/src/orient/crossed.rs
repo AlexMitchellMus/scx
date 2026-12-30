@@ -102,9 +102,10 @@ impl Build<'_> {
         let mut met = answers(
             scx_check::faces_cross_pairs(body, &cross, budget, cx.stop),
             zone,
+            budget.limit(),
         )?;
         let touch = scx_check::faces_touch_pairs(body, &touch, budget, cx.stop);
-        met.extend(answers(touch, zone)?);
+        met.extend(answers(touch, zone, budget.limit())?);
         // a crossing first, then what touches, then what is not settled
         met.sort_by_key(|m| (m.how, m.a, m.b));
         for m in &met {
@@ -186,7 +187,7 @@ impl Build<'_> {
         let mut sets: BTreeMap<(usize, usize), Vec<Met>> = BTreeMap::new();
         let zone = cx.doc.resolution().zone();
         let touch = scx_check::faces_touch_pairs(body, &pairs, budget, cx.stop);
-        for m in answers(touch, zone)? {
+        for m in answers(touch, zone, budget.limit())? {
             let [Some(&i), Some(&j)] = [m.a, m.b].map(|f| of.get(&f)) else {
                 return Err(lost());
             };
@@ -445,15 +446,23 @@ impl Met {
 }
 
 /// What the pairs' tests answer, the found first: `zone` is the allowance of what they leave open.
+/// Where no two cross and a pair was left open for want of budget, the budget's `limit` ran out.
 fn answers(
     answer: Result<(Vec<Finding>, Vec<Undecided>), CheckError>,
     zone: Length,
+    limit: u64,
 ) -> Result<Vec<Met>, StitchError> {
     let (found, open) = answer.map_err(|e| match e {
         CheckError::Exhausted { limit } => StitchError::Exhausted { limit },
         CheckError::Cancelled => StitchError::Cancelled,
         _ => lost(),
     })?;
+    let crossed = found
+        .iter()
+        .any(|f| matches!(f, Finding::FacesCross { .. }));
+    if !crossed && open.iter().any(Undecided::ran_short) {
+        return Err(StitchError::Exhausted { limit });
+    }
     let found = found.iter().map(|f| match *f {
         Finding::FacesCross { a, b, allowed, .. } => Some((a, b, How::Cross, allowed)),
         Finding::ShellsTouch { a, b, allowed, .. } => Some((a, b, How::Touch, allowed)),

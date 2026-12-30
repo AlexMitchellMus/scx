@@ -2568,9 +2568,9 @@ fn a_ball_in_its_own_socket_owes_the_proof_that_it_only_touches() {
     }
 }
 
-/// A search of the two insides that runs out of budget says so, and is not taken for one that settles
-/// nothing, which would name the body beside the space: a rod on the roof of a filled hood, on every
-/// 400th of what the whole takes.
+/// A search that runs out of budget says so, of two faces or of two insides, and is not taken for one
+/// that settles nothing, which would name the body beside the space: a rod on the roof of a filled
+/// hood, on every 400th of what the whole takes.
 #[test]
 fn a_search_of_the_insides_out_of_budget_is_not_a_touch() {
     let at = At::all()[1];
