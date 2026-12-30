@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! Which walls beside a plate's rim let the rim stand for a run of the other body's edge
-//! ([`walls_part`], PF11935): only those whose way is known all along their edge, and on the other
-//! side of the plate's own wall. Each answer by hand: the plate is under `z = 0` with its side `y = 0`,
-//! that side goes down, a foot's walls go up, a pocket's go down.
+//! ([`walls_part`], PF11935): only those that stay out of the plate with the whole of their face,
+//! and on the other side of the plate's own wall. Each answer by hand: the plate is under `z = 0`
+//! with its side `y = 0`, that side goes down, a foot's walls go up, a pocket's go down.
 
 use scx_brep::{
     Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, RegionId,
@@ -239,6 +239,51 @@ fn a_hollow_that_leaves_the_rim_level_is_not() {
     let foot = foot.unwrap().body;
     let at = edge_at(&foot, Point3::new(0.5 * LONG, 0.0, 0.0));
     assert!(!stands(&plate, rim, &foot, at));
+}
+
+/// The boxes joined.
+fn joined(a: &Brep, b: &Brep) -> Brep {
+    let (doc, settings) = (Document::default(), Settings::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, BooleanOp::Union, &mut cx).unwrap().body
+}
+
+/// A foot 3 long with a leg beside it that goes 1 down, or up. Its wall leaves the edge upwards all
+/// along, and with the leg down the same plane face comes back past the edge's end, 1 into the plate.
+/// So too where the leg is the plate's own, and its side comes up over the plate there.
+#[test]
+fn a_wall_that_comes_back_past_the_end_of_the_edge_is_not() {
+    let (whole, rim) = plate();
+    let foot = boxed([0.0, -5.0, 0.0], [LONG, 5.0, 2.0]);
+    let middle = Point3::new(1.5, 0.0, 0.0);
+    let leg = joined(&foot, &boxed([3.0, -5.0, -1.0], [1.0, 5.0, 2.0]));
+    assert!(!stands(&whole, rim, &leg, edge_at(&leg, middle)));
+
+    let short = boxed([0.0, -5.0, 0.0], [3.0, 5.0, 2.0]);
+    let up = joined(&short, &boxed([3.0, -5.0, 1.0], [1.0, 5.0, 2.0]));
+    assert!(stands(&whole, rim, &up, edge_at(&up, middle)));
+
+    let raised = joined(&whole, &boxed([3.0, -20.0, -1.0], [1.0, 20.0, 2.0]));
+    let own = edge_at(&raised, middle);
+    assert!(!stands(&raised, own, &short, edge_at(&short, middle)));
+}
+
+/// A wall that bends away upwards from a straight edge is out of the plate, whatever way it leaves by.
+#[test]
+fn a_round_wall_up_from_the_rim_is_a_touch() {
+    let (plate, rim) = plate();
+    let stock = boxed([0.0, -2.0, 0.0], [LONG, 2.0, 2.0]);
+    // about y = -2, z = 0: straight up at the rim, and in over the plate from there
+    let f = Frame::new(Point3::new(-1.0, -2.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let round = cylinder(&f, mm(2.0), mm(LONG + 2.0), &Document::default());
+    let (doc, settings) = (Document::default(), Settings::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let foot = boolean(&stock, &round.unwrap().body, BooleanOp::Intersect, &mut cx);
+    let foot = foot.unwrap().body;
+    let at = edge_at(&foot, Point3::new(0.5 * LONG, 0.0, 0.0));
+    assert!(stands(&plate, rim, &foot, at));
 }
 
 /// Nothing is read before it is paid for, nor once a stop is asked, also where the answer is no.

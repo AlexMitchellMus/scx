@@ -17918,46 +17918,21 @@ fn to_own_end(
 }
 
 /// How deep a wall may go into the other body and still count as leaving it, as a part of the
-/// approximation tolerance: what rounding leaves of a true right angle, over the body's reach.
+/// approximation tolerance: what rounding leaves of a true right angle.
 const SQUARE_PART: f64 = 0.01;
 
-/// The ways a face goes from its edge, known for all of the edge at once.
-#[derive(Clone, Copy)]
-enum Ways {
-    /// A plane beside a line: this unit direction, square to the line.
-    One(Vec3),
-    /// A plane beside any other edge: any direction square to its unit normal.
-    Flat(Vec3),
-    /// A cylinder beside a circle round its axis: this unit direction along the axis, and any
-    /// chord square to it.
-    Round(Vec3),
-}
-
-impl Ways {
-    /// The most the face gains towards the unit direction `to` for each millimetre away from its
-    /// edge, or a bound over it.
-    fn gain(self, to: Vec3) -> f64 {
-        match self {
-            Self::One(w) => w.dot(to),
-            Self::Flat(n) => n.cross(to).length(),
-            Self::Round(w) => w.dot(to).max(0.0) + w.cross(to).length(),
-        }
-    }
-}
-
-/// [`Ways`] of the face of `body` the use `fin` of its edge `ed` bounds; `None` for any the three do
-/// not say. A cylinder beside a ruling is none of them: it leaves its edge one way and bends off it.
-/// A circle counts as round the axis where it leaves a cut square to it by at most `slight` over
-/// `reach`.
-fn ways_into(
+/// The one unit direction the face of `body` that the use `fin` of its edge `ed` bounds leaves that
+/// edge by, all along it: a plane beside a line, or a cylinder beside a circle round its axis, square
+/// to it to within `slight` over the circle. `None` for any other.
+fn way_into(
     body: &scx_brep::Brep,
     ed: Edge<'_>,
     fin: scx_brep::Fin,
     side: Side,
-    (reach, slight): (f64, f64),
+    slight: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Ways>, BooleanError> {
+) -> Result<Option<Vec3>, BooleanError> {
     let (Some(face), EdgeShape::Curve { curve, interval }) = (body.face(fin.face), ed.shape())
     else {
         return Ok(None);
@@ -17968,12 +17943,12 @@ fn ways_into(
     match (s, curve) {
         (Surface::Plane(p), Curve::Line(_)) => {
             let way = p.frame().z().as_vec().cross(run).normalized();
-            Ok(way.map(|w| Ways::One(w.as_vec())))
+            Ok(way.map(scx_num::math::UnitVec3::as_vec))
         }
-        (Surface::Plane(p), _) => Ok(Some(Ways::Flat(p.frame().z().as_vec()))),
         (Surface::Cylinder(k), Curve::Circle(c)) => {
             let axis = k.frame().z().as_vec();
-            if axis.cross(c.frame().z().as_vec()).length() * reach > slight {
+            let off = axis.cross(c.frame().z().as_vec()).length();
+            if off * c.radius().mm() > slight {
                 return Ok(None);
             }
             let foot = s
@@ -17993,24 +17968,72 @@ fn ways_into(
             };
             // the middle says only which of the axis' two ways it is
             let up = n.as_vec().cross(run).dot(axis);
-            Ok((up != 0.0).then(|| Ways::Round(axis * up.signum())))
+            Ok((up != 0.0).then(|| axis * up.signum()))
         }
         _ => Ok(None),
     }
 }
 
+/// Whether nothing of the face `on` of `body` lies farther along any of `ways` than its edge `ed`
+/// does, by more than `slight`. All of the face counts, a part that comes back past an end of `ed`
+/// too. A plane's or a cylinder's point has a straight line of the surface through it, along which it
+/// goes at least as far until it meets the trim, so the edges' curves say how far the face goes; any
+/// other surface is not told, which is no.
+fn none_past(
+    body: &scx_brep::Brep,
+    (side, ed): (Side, Edge<'_>),
+    on: FaceId,
+    ways: &[Vec3],
+    slight: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(face), EdgeShape::Curve { curve, interval }) = (body.face(on), ed.shape()) else {
+        return Ok(false);
+    };
+    if !matches!(face.surface(), Surface::Plane(_) | Surface::Cylinder(_)) {
+        return Ok(false);
+    }
+    let about = curve.point(interval.mid());
+    let mut far = |e: Edge<'_>, way: Vec3| -> Result<Option<Ivl>, BooleanError> {
+        stop.check()?;
+        budget.charge(1).map_err(BooleanError::of_budget)?;
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            // a point, no farther than what is round it
+            return Ok(Some(Ivl::from(f64::NEG_INFINITY)));
+        };
+        let over = (interval.min(), interval.max());
+        let reach = curve
+            .reach_along_within(over, way, about, budget, stop)
+            .map_err(|err| curve_failed(err, e.id(), side))?;
+        Ok(reach.map(|[_, most]| most))
+    };
+    for &way in ways {
+        let Some(own) = far(ed, way)? else {
+            return Ok(false);
+        };
+        for u in face.loops().flat_map(scx_brep::Loop::uses) {
+            match far(u.edge(), way)? {
+                Some(most) if most.hi - own.lo <= slight => {}
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Whether every face of the edge `ed` stays out of the other body beside its rim `rim`, an edge of
-/// its plane face `on`: none goes under `on`, nor towards the rim's other wall, by more than a part
-/// ([`SQUARE_PART`]) of the approximation tolerance over the whole of its body, and that other wall
-/// does not come up over `on`.
+/// its plane face `on`: nothing of either goes under `on`, nor on the way the rim's other wall goes,
+/// farther than `ed` itself by more than a part ([`SQUARE_PART`]) of the approximation tolerance; and
+/// nothing of that other wall comes up over `on` past the rim by more.
 ///
 /// A foot set down on a plate has its walls going up from the plate's rim, and the rim may stand for
 /// a run of the foot's edge beside it. A pocket's wall goes down beside the plate's side: the run
 /// parts the strip left between them, and with it dropped the pocket opened the side all along at its
 /// foot and not at the top, two faces through each other. A foot turned a hair goes as deep as it is
-/// wide times the turn, and the edges alone, which agree, say nothing of that. A wall may lean out at
-/// one end of its edge and back at the other, so only ways known for all of an edge count ([`Ways`]).
-/// Not told is no; so is an edge without two faces, one on each side.
+/// wide times the turn, a wall may lean out at one end of its edge and back at the other, and one that
+/// goes up from all of its edge may come down again beside it, so the faces are read whole
+/// ([`none_past`]). Not told is no; so is an edge without two faces, one on each side.
 pub(crate) fn walls_part(
     ops: Operands<'_>,
     (side, ed): (Side, Edge<'_>),
@@ -18019,9 +18042,9 @@ pub(crate) fn walls_part(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BooleanError> {
-    // the six fins read next, three walls and what they are held against
+    // the six fins read next
     stop.check()?;
-    budget.charge(12).map_err(BooleanError::of_budget)?;
+    budget.charge(6).map_err(BooleanError::of_budget)?;
     let two = |e: Edge<'_>| {
         let mut fins = e.fins();
         match [fins.next(), fins.next(), fins.next()] {
@@ -18041,29 +18064,35 @@ pub(crate) fn walls_part(
         Surface::Plane(p) => outward(f, p),
         _ => None,
     });
-    let across = |b: &scx_brep::Brep| b.bounding_box().map(|e| (e.max() - e.min()).length());
-    let (Some(top), Some(a), Some(b)) = (top, across(ops.a), across(ops.b)) else {
+    let Some(top) = top else {
         return Ok(false);
     };
-    let reach = a.max(b);
     let slight = SQUARE_PART * ops.a.resolution().approx().mm();
-    let told = (reach, slight);
-    let past = ways_into(ops.of(far), rim, past, side.other(), told, budget, stop)?;
-    let Some(past @ (Ways::One(down) | Ways::Round(down))) = past else {
+    let Some(down) = way_into(ops.of(far), rim, past, far, slight, budget, stop)? else {
         return Ok(false);
     };
-    if past.gain(top) * reach > slight {
-        return Ok(false);
-    }
+    let mut clear = none_past(
+        ops.of(far),
+        (far, rim),
+        past.face,
+        &[top],
+        slight,
+        budget,
+        stop,
+    )?;
     for fin in walls {
-        let Some(way) = ways_into(ops.of(side), ed, fin, side, told, budget, stop)? else {
-            return Ok(false);
-        };
-        if [-top, down].iter().any(|to| way.gain(*to) * reach > slight) {
-            return Ok(false);
-        }
+        clear = clear
+            && none_past(
+                ops.of(side),
+                (side, ed),
+                fin.face,
+                &[-top, down],
+                slight,
+                budget,
+                stop,
+            )?;
     }
-    Ok(true)
+    Ok(clear)
 }
 
 /// The kept pieces of one stage-2 span, into `out`.
