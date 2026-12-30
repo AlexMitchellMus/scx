@@ -34,24 +34,30 @@
 //! sides, or the face's edges, reaches further. Straight edges need no search, as the angle runs one way
 //! along a line.
 //!
-//! **At the start** that last rule fails, since the angle falls from a whole turn to 0 there. The
-//! edges are read first. If none of them comes into the sector of `d` before the start, a face with an
-//! edge on the start is handled so: its parts with a slope of one sign are dropped at the start
-//! too, and those that hold the half plane at `d` before the start are not. If the face has a point between
-//! the two, going down from it along the slope ends at a least angle inside, which is a part that
-//! was not dropped, or at that half plane. So both are looked for, whatever other faces reach. Where
-//! neither is found there is no such point; where one is found, the answer is the whole turn, which is
-//! no more than `d` too much. Without this a half ball that stands on the start is cut into parts of
-//! the size of coincidence all along its rim.
+//! **Where the kept part of the body ends.** What lies within coincidence of the axis, or behind the start by no
+//! more than coincidence, is left out, so the rest also ends at a cylinder about the axis and at a
+//! plane just behind the start, and may reach furthest there. A part that may meet either is not dropped
+//! by its slope. A straight edge is read at its cuts with both.
+//!
+//! **At the start** the angle falls from a whole turn to 0. A face that comes up to the start from behind
+//! has points in the sector of `d` before the start, further behind it than coincidence. The edges are read
+//! first, and `d` is taken so that none of them comes into that sector. Then the point of the face in
+//! there that is furthest behind the start's plane is either on the half plane at `d` before the start,
+//! or a place inside the face where the height square to the start does not change. So a part in that sector is
+//! dropped only where this height has a slope of one sign and the part does not meet that half plane; any
+//! other is halved until it is shown to be off the face, or a point of the face is found there, and then the
+//! answer is the whole turn, which is no more than `d` too much. A half ball that stands on the start is
+//! cut into few parts so, where the angle alone would take parts of the size of coincidence all along
+//! its rim.
 
 use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::collections::BinaryHeap;
 
-use scx_brep::{Brep, CellSides, Edge, EdgeShape, Face, UvSide};
+use scx_brep::{Brep, CellSides, Edge, EdgeShape, Face, UvSide, Vertex};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::extent1d::Extent1d;
+use scx_num::expansion::{Expansion, cross3, difference3, dot3, vec3};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
@@ -86,8 +92,15 @@ const MANY: usize = 1 << 24;
 const UNCOUNTED: usize = 16;
 /// The most halvings of one piece: past them its bound stands as it is.
 const MAX_DEPTH: u32 = 100;
-/// The rounding of a direction and of a height along it, as a share of the largest coordinate.
-const ROUND: f64 = 1.0 / (1_u64 << 49) as f64;
+/// The rounding of a direction and of a height along it, as a share of the largest coordinate. The
+/// directions of the frame are within about 10 units of `2^-53` ([`start_frame`]), and a point is at most 3.5
+/// times that coordinate from the origin.
+const ROUND: f64 = 1.0 / (1_u64 << 47) as f64;
+/// How many roundings coincidence must hold for angles to be told beside the axis.
+const ROUNDS: f64 = 64.0;
+/// How many slots or uses are gone through for one unit, and how many between two looks at the stop.
+const READ_PER_UNIT: usize = 16;
+const BLOCK: usize = 1 << 12;
 /// The rounding of an angle put into one turn: a few ulps of a turn.
 const ANGLE_ROUND: f64 = 4e-15;
 
@@ -137,9 +150,11 @@ impl AngleReached {
 /// edges that cross it count by their corners: a block from 315 degrees on, across 0 and up to 20 degrees
 /// answers with its greatest corner and not with 360 degrees. One that ends on the half plane, coming up
 /// to it from behind, reaches the whole turn. Points on the axis are left out, and a body with no other
-/// points answers 0.
+/// points answers 0. Left out is what lies within coincidence of the axis: the body's resolution and the
+/// recorded accuracy of the vertex, edge or face it lies on. A body so far off or so large that rounding
+/// comes near to the resolution answers the whole turn.
 ///
-/// `budget` counts the pieces looked at, about a microsecond each: `1 << 20` is ample for a body of
+/// `budget` counts the parts of the body read and the steps of the search: `1 << 22` is ample for a body of
 /// some thousand faces. A caller that must have an angle may take the whole turn where it runs out.
 ///
 /// # Errors
@@ -154,7 +169,13 @@ pub fn greatest_angle(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<AngleReached, BodyqError> {
-    let Some(about) = About::new(body, turn, budget, stop)? else {
+    let mut pay = |n: usize| {
+        stop.check()?;
+        budget.charge(n as u64)?;
+        Ok::<(), BodyqError>(())
+    };
+    let parts = Parts::read(body, &mut pay)?;
+    let Some(about) = About::new(body, &parts, turn)? else {
         return Ok(AngleReached {
             at_most: TAU,
             at_least: 0.0,
@@ -162,6 +183,7 @@ pub fn greatest_angle(
     };
     Search {
         body,
+        parts,
         about,
         budget,
         stop,
@@ -235,6 +257,11 @@ struct Place {
     rates: [f64; 2],
     /// How near its bound is to come to an angle that is reached.
     close: f64,
+    /// No point of it is nearer to the axis; 0 where that is not known.
+    least_r: f64,
+    /// Its heights square to the start, and their slopes; `None` for one that has no point close behind the
+    /// start.
+    start: Option<Heights>,
 }
 
 impl Place {
@@ -244,65 +271,124 @@ impl Place {
         let turns = ((lo - angle) / TAU).ceil();
         angle + turns * TAU <= hi
     }
+
+    /// Whether the piece may hold a point within `before` of a whole turn.
+    fn holds_before(&self, before: f64) -> bool {
+        let [lo, hi] = self.sector;
+        let turns = (lo / TAU).floor() + 1.0;
+        hi >= turns * TAU - before
+    }
+
+    /// Whether it may hold points further behind the start than `near`.
+    fn behind(&self, near: f64) -> bool {
+        self.start.is_some_and(|(y, _)| -y.lo >= near)
+    }
+
+    /// Whether it may hold points at `near` behind the start, where the points left out begin.
+    fn at_slab(&self, near: f64) -> bool {
+        self.start
+            .is_some_and(|(y, _)| -y.lo >= near && -y.hi <= near)
+    }
+}
+
+/// What the scans of a body found.
+struct Parts<'a> {
+    vertices: Vec<Vertex<'a>>,
+    edges: Vec<Edge<'a>>,
+    faces: Vec<Face<'a>>,
+}
+
+/// The directions of the start and of a quarter turn on, both unit and square to the axis `z` (unit)
+/// of the direction `axis`, each within a few units in the last place. The part of `towards` across the
+/// axis is formed exactly, so that how far along the axis it lies does not matter. `None` for one within
+/// `least` of the axis.
+fn start_frame(turn: &TurnFrom, z: Vec3, least: f64) -> Result<Option<[Vec3; 2]>, BodyqError> {
+    let axis = vec3(turn.axis);
+    let across = cross3(&axis, &difference3(turn.towards, turn.origin));
+    let square = dot3(&across, &across);
+    let far = square.quotient(&dot3(&axis, &axis)).sqrt();
+    if square.sign() <= 0 || far <= least {
+        return Ok(None);
+    }
+    let part = |c: &Expansion| f64::from(c.sign()) * c.mul(c).quotient(&square).sqrt();
+    let [a, b, c] = &across;
+    let y = unit3(Vec3::new(part(a), part(b), part(c)))?;
+    Ok(Some([unit3(y.cross(z))?, y]))
+}
+
+impl<'a> Parts<'a> {
+    /// Pays for the body's boxes and builds them, and lists its live parts, so that the walks after it pass no
+    /// freed slot.
+    fn read(
+        body: &'a Brep,
+        pay: &mut impl FnMut(usize) -> Result<(), BodyqError>,
+    ) -> Result<Self, BodyqError> {
+        body.read_boxes_by(&mut *pay)?;
+        in_blocks(
+            body.vertex_slots() + body.edge_slots() + body.face_slots(),
+            pay,
+        )?;
+        Ok(Self {
+            vertices: body.vertices().collect(),
+            edges: body.edges().collect(),
+            faces: body.faces().collect(),
+        })
+    }
+}
+
+/// Pays from `budget`, with a look at `stop` first.
+fn charge<'b>(
+    stop: &'b Stop,
+    budget: &'b mut Budget,
+) -> impl FnMut(u64) -> Result<(), BodyqError> + 'b {
+    move |n| {
+        stop.check()?;
+        budget.charge(n)?;
+        Ok(())
+    }
+}
+
+/// Pays for a pass over `n` stored things, with a look at the stop for every [`BLOCK`] of them.
+fn in_blocks(
+    n: usize,
+    pay: &mut impl FnMut(usize) -> Result<(), BodyqError>,
+) -> Result<(), BodyqError> {
+    for _ in 0..n / BLOCK {
+        pay(BLOCK / READ_PER_UNIT)?;
+    }
+    pay((n % BLOCK).div_ceil(READ_PER_UNIT))
 }
 
 impl About {
-    /// `None` for a body with a face that has no box.
-    fn new(
-        body: &Brep,
-        turn: &TurnFrom,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<Self>, BodyqError> {
+    /// `None` for a body with a face that has no box, or so large that coincidence is lost in rounding.
+    fn new(body: &Brep, parts: &Parts<'_>, turn: &TurnFrom) -> Result<Option<Self>, BodyqError> {
         let origin = finite_point(turn.origin)?;
-        let towards = finite_point(turn.towards)?;
+        finite_point(turn.towards)?;
         let z = unit3(turn.axis)?;
-        let arm = towards - origin;
-        // Twice, so that `x` is square to `z` to rounding where `towards` is far along the axis.
-        let across = arm - z * arm.dot(z);
-        let across = across - z * across.dot(z);
-        if across.length() <= body.resolution().zone().mm() {
+        let zone = body.resolution().zone().mm();
+        let Some([x, y]) = start_frame(turn, z, zone)? else {
             return Err(BodyqError::Refused(BodyqRefusal::OnAxis));
-        }
-        let x = unit3(across)?;
-        let y = unit3(z.cross(x))?;
+        };
         let mut size = largest(origin);
-        for f in body.faces() {
-            stop.check()?;
-            budget.charge(1)?;
-            let Some(b) = f.bounding_box() else {
-                return Ok(None);
-            };
-            size = size.max(largest(b.min())).max(largest(b.max()));
-        }
-        for v in body.vertices() {
-            stop.check()?;
-            budget.charge(1)?;
+        for v in &parts.vertices {
             size = size.max(largest(v.point()));
         }
-        for e in body.edges() {
-            stop.check()?;
-            // Its box reads all of its curve, here and in the search.
-            let spans = match e.shape() {
-                EdgeShape::Curve { curve, interval } => {
-                    curve.spans_over(interval.min(), interval.max())
-                }
-                EdgeShape::Collapsed => 1,
-            };
-            budget.charge(spans as u64)?;
-            let Some(b) = e.bounding_box() else {
+        let boxes = parts.faces.iter().map(|f| f.surface_box());
+        for b in boxes.chain(parts.edges.iter().map(|e| e.bounding_box())) {
+            let Some(b) = b else {
                 return Ok(None);
             };
             size = size.max(largest(b.min())).max(largest(b.max()));
         }
-        if !size.is_finite() {
+        let round = size * ROUND;
+        if !(round.is_finite() && round * ROUNDS <= zone) {
             return Ok(None);
         }
         Ok(Some(Self {
             origin,
             x,
             y,
-            round: size * ROUND,
+            round,
         }))
     }
 
@@ -332,6 +418,7 @@ impl About {
         let mut slopes = whole;
         let mut rates = [f64::INFINITY; 2];
         let mut from_axis = FromAxis::Meets;
+        let mut least_r = 0.0;
         let middle = self.flat(look.middle - self.origin);
         if let Some(d) = unit2(middle) {
             let (x, dx) = read(d)?;
@@ -346,10 +433,13 @@ impl About {
                     slopes,
                     rates,
                     close: CLOSE,
+                    least_r: 0.0,
+                    start: None,
                 });
             }
             let base = Ivl::atan2(Ivl::from(d[1]), Ivl::from(d[0]));
             if x.lo > 0.0 {
+                least_r = x.lo;
                 from_axis = if x.lo > look.near {
                     FromAxis::Clear
                 } else {
@@ -380,8 +470,8 @@ impl About {
                 sectors.extend(half_turn(d, read(d)?.0, look.near));
             }
         }
-        // How far the piece goes behind the start's plane, read where that matters.
-        let mut behind: Option<f64> = None;
+        // The piece against the start's plane, read where that matters.
+        let mut start: Option<Heights> = None;
         let mut best: Option<Place> = None;
         if sectors.is_empty() {
             sectors.push([0.0, TAU]);
@@ -390,11 +480,12 @@ impl About {
             let mut turned = in_one_turn(sector);
             // A piece on the start, but for rounding, has its angles just under a whole turn too.
             if meets || turned.is_none_or(|[_, hi]| hi > 1.5 * PI) {
-                let depth = match behind {
-                    Some(b) => b,
-                    None => (-read([0.0, 1.0])?.0.lo).max(0.0),
+                let heights = match start {
+                    Some(h) => h,
+                    None => read([0.0, 1.0])?,
                 };
-                behind = Some(depth);
+                start = Some(heights);
+                let depth = (-heights.0.lo).max(0.0);
                 if depth <= look.near {
                     let past = ahead(sector, depth, look.near);
                     turned = Some(turned.map_or(
@@ -415,6 +506,8 @@ impl About {
                 slopes,
                 rates,
                 close,
+                least_r,
+                start: None,
             };
             // The narrower of two sectors that both hold it: a piece not across in one is not.
             best = Some(best.map_or(p, |b: Place| {
@@ -425,7 +518,7 @@ impl About {
                 }
             }));
         }
-        best
+        best.map(|p| Place { start, ..p })
     }
 
     /// The point `at`, known within `off`.
@@ -552,6 +645,35 @@ struct Arc<'a> {
     off: f64,
 }
 
+/// A straight edge.
+struct Leg {
+    ends: [Point3; 2],
+    /// Points this near to the axis, or behind the start, are left out.
+    near: f64,
+    /// How far the edge may be from the line.
+    off: f64,
+}
+
+impl Leg {
+    fn at(&self, f: f64) -> Point3 {
+        let [a, b] = self.ends;
+        if f <= 0.5 {
+            a + (b - a) * f
+        } else {
+            b + (a - b) * (1.0 - f)
+        }
+    }
+
+    /// A distance from the axis, or behind the start, just past `near`, at which a point read is kept for
+    /// sure.
+    fn clear_of(&self, slack: f64) -> f64 {
+        self.near * (1.0 + 1e-6) + 2.0 * (slack + self.off)
+    }
+}
+
+/// How many roundings the place of a cut of a straight edge is widened by.
+const CUT_ROUNDS: f64 = 4.0;
+
 /// A face that is searched.
 struct Patch<'a> {
     face: Face<'a>,
@@ -565,13 +687,15 @@ struct Patch<'a> {
 struct Open<'a> {
     uv: Extent2d,
     sides: CellSides<'a>,
-    /// An edge of the face comes near to the start from in front.
-    at_start: bool,
+    /// The sector before the start that is searched for points of the face that come up from behind. No
+    /// edge comes into it.
+    before: f64,
 }
 
 /// One call.
 struct Search<'a> {
     body: &'a Brep,
+    parts: Parts<'a>,
     about: About,
     budget: &'a mut Budget,
     stop: &'a Stop,
@@ -589,7 +713,11 @@ struct Search<'a> {
 
 impl<'a> Search<'a> {
     fn run(mut self) -> Result<AngleReached, BodyqError> {
-        for v in self.body.vertices() {
+        for i in 0..self.parts.vertices.len() {
+            self.pay(1)?;
+            let Some(v) = self.parts.vertices.get(i) else {
+                continue;
+            };
             let acc = recorded(v.accuracy());
             let off = acc.map_or(0.0, mm);
             let near = coincidence(self.body, acc) + off;
@@ -637,9 +765,17 @@ impl<'a> Search<'a> {
         let p = self.about.point(at, near, off)?;
         if p.from_axis != FromAxis::On {
             self.floor = self.floor.max(p.top);
-            self.least = self.least.max(p.low);
+            // One that may be left out shows nothing.
+            if p.from_axis == FromAxis::Clear && !p.at_slab(near) {
+                self.least = self.least.max(p.low);
+            }
         }
         Some(p)
+    }
+
+    /// Pays for a pass over `n` stored things.
+    fn pass(&mut self, n: usize) -> Result<(), BodyqError> {
+        in_blocks(n, &mut |n| self.pay(n))
     }
 
     /// Keeps a piece to be looked at, or takes its bound as it is where that is close enough.
@@ -664,11 +800,14 @@ impl<'a> Search<'a> {
     /// Takes the straight edges, and lists the others for the search.
     fn edges(&mut self) -> Result<Vec<Arc<'a>>, BodyqError> {
         let mut arcs = Vec::new();
-        for e in self.body.edges() {
+        for e in core::mem::take(&mut self.parts.edges) {
+            self.pay(1)?;
+            self.pass(e.uses().len())?;
             // A collapsed edge is its vertex.
             let EdgeShape::Curve { curve, interval } = e.shape() else {
                 continue;
             };
+            self.pay(curve.spans_over(interval.min(), interval.max()))?;
             // The face's own image of the edge is its true side, so an edge stands off by both records.
             let on_faces = e
                 .uses()
@@ -683,7 +822,12 @@ impl<'a> Search<'a> {
             let round = self.about.round;
             let line = curve.line_within_paid(*interval, round, || self.pay(1))?;
             if line.is_some() {
-                self.straight(e, curve, *interval, near)?;
+                self.straight(
+                    e,
+                    [interval.min(), interval.max()].map(|t| curve.point(t)),
+                    near,
+                    off,
+                )?;
                 continue;
             }
             let top = e.bounding_box().map_or(TAU, |b| {
@@ -707,36 +851,126 @@ impl<'a> Search<'a> {
         Ok(arcs)
     }
 
-    /// A straight edge: the angle runs one way along it, so its ends say all but whether it crosses the
-    /// start.
+    /// A straight edge from `ends[0]` to `ends[1]`: the angle runs one way along it, so what is kept of it
+    /// reaches furthest at an end, at a cut with the cylinder about the axis or with the plane just
+    /// behind the start, or it crosses the start.
     fn straight(
         &mut self,
         e: Edge<'_>,
-        curve: &Curve,
-        over: Extent1d,
+        ends: [Point3; 2],
         near: f64,
+        off: f64,
     ) -> Result<(), BodyqError> {
-        let [p, q] = [over.min(), over.max()].map(|t| self.about.plan(curve.point(t)));
-        let (behind, front) = match (p[1] < -near, q[1] < -near) {
-            (true, false) => (p, q),
-            (false, true) => (q, p),
+        let leg = Leg { ends, near, off };
+        self.cuts_at_axis(&leg)?;
+        let [p, q] = ends.map(|p| self.about.plan(p));
+        let (behind, front, turned) = match (p[1] < -near, q[1] < -near) {
+            (true, false) => (p, q, false),
+            (false, true) => (q, p, true),
             _ => return Ok(()),
         };
+        let rise = front[1] - behind[1];
         if front[1] <= near {
             // It ends in the plane of the start: on the start, on the axis or on the far side.
-            self.whole |= front[0] > near;
+            if front[0] > near {
+                self.whole = true;
+                return Ok(());
+            }
+        } else {
+            let at = behind[0] + (front[0] - behind[0]) * (-behind[1] / rise);
+            // Past the axis on the far side the angle runs through half a turn.
+            if at > near {
+                self.pass(e.uses().len())?;
+                for u in e.uses() {
+                    if !self.is_flat(u.face())? {
+                        self.whole = true;
+                        break;
+                    }
+                }
+                return Ok(());
+            }
+        }
+        // Where it comes within coincidence of the start's plane from behind, not on the start.
+        let slack = CUT_ROUNDS * self.about.round;
+        let share = |depth: f64| {
+            let f = (-depth - behind[1]) / rise;
+            if turned { 1.0 - f } else { f }
+        };
+        let (a, b) = (share(near + slack), share(near - slack));
+        self.cut(&leg, [a.min(b), a.max(b)])?;
+        self.shown(&leg, share(leg.clear_of(slack)))
+    }
+
+    /// The cuts of a straight edge with the cylinder within which points have no angle.
+    fn cuts_at_axis(&mut self, leg: &Leg) -> Result<(), BodyqError> {
+        let near = leg.near;
+        let [p, q] = leg.ends.map(|p| self.about.plan(p));
+        let slack = CUT_ROUNDS * self.about.round;
+        let d = [q[0] - p[0], q[1] - p[1]];
+        let len = fmath::hypot(d[0], d[1]);
+        let Some(u) = unit2(d).filter(|_| len > near) else {
+            // It hardly moves across the axis: its place as it is.
+            if fmath::hypot(p[0], p[1]) <= near + len + slack {
+                self.cut(leg, [0.0, 1.0])?;
+            }
+            return Ok(());
+        };
+        let foot = -(p[0] * u[0] + p[1] * u[1]);
+        let height = (p[0] * u[1] - p[1] * u[0]).abs();
+        let half = |r: f64, h: f64| ((r - h) * (r + h)).max(0.0).sqrt();
+        let (least, most) = ((height - slack).max(0.0), height + slack);
+        if least > near + slack {
             return Ok(());
         }
-        let share = -behind[1] / (front[1] - behind[1]);
-        let at = behind[0] + (front[0] - behind[0]) * share;
-        // Past the axis on the far side the angle runs through half a turn.
-        if at > near {
-            for u in e.uses() {
-                if !self.is_flat(u.face())? {
-                    self.whole = true;
-                    break;
-                }
+        let (from, to) = (half(near - slack, most), half(near + slack, least));
+        let clear = leg.clear_of(slack);
+        for way in [-1.0, 1.0] {
+            let (a, b) = (foot + way * from, foot + way * to);
+            let over = [(a.min(b) - slack) / len, (a.max(b) + slack) / len];
+            self.cut(leg, over)?;
+            if clear > height {
+                self.shown(leg, (foot + way * half(clear, height)) / len)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Bounds what the stretch `over` of a straight edge reaches, as far as it lies on it.
+    fn cut(&mut self, leg: &Leg, over: [f64; 2]) -> Result<(), BodyqError> {
+        let [a, b] = over.map(|f| f.clamp(0.0, 1.0));
+        // One past an end misses the edge; `a` and `b` are the same end then.
+        if over[1] < 0.0 || over[0] > 1.0 {
+            return Ok(());
+        }
+        self.pay(1)?;
+        let [from, to] = [a, b].map(|f| leg.at(f).map(Ivl::from));
+        let place = self.about.place(&Look {
+            along: &|w| {
+                Some((
+                    along_point(from, w).hull(along_point(to, w)),
+                    [Ivl::whole(); 2],
+                ))
+            },
+            middle: leg.at(0.5 * (a + b)),
+            normal: None,
+            near: leg.near,
+            off: leg.off + self.about.round,
+        });
+        let top = match place {
+            Some(p) if p.from_axis == FromAxis::On => 0.0,
+            Some(p) => p.top,
+            None => TAU,
+        };
+        self.settled = self.settled.max(top);
+        Ok(())
+    }
+
+    /// Reads the point at `f` of a straight edge, if it is on it: one beside a cut shows what is reached there.
+    fn shown(&mut self, leg: &Leg, f: f64) -> Result<(), BodyqError> {
+        if (0.0..=1.0).contains(&f) {
+            self.pay(1)?;
+            let off = leg.off + self.about.round;
+            self.reached(leg.at(f).map(Ivl::from), leg.near, off);
         }
         Ok(())
     }
@@ -779,10 +1013,15 @@ impl<'a> Search<'a> {
     /// The faces that may reach further than the edges.
     fn faces(&mut self) -> Result<Vec<Patch<'a>>, BodyqError> {
         let mut patches = Vec::new();
-        for face in self.body.faces() {
+        for face in core::mem::take(&mut self.parts.faces) {
+            self.pay(1)?;
             // On a plane the angle has no greatest value inside.
             if matches!(face.surface(), Surface::Plane(_)) {
                 continue;
+            }
+            // Its records are read of each use, for its accuracy and for its box.
+            for l in face.loops() {
+                self.pass(2 * l.uses().len())?;
             }
             let near = coincidence(self.body, face.accuracy());
             let look = |b, off| {
@@ -894,9 +1133,10 @@ impl<'a> Search<'a> {
                 self.whole = true;
                 return Ok(());
             }
-            // The ends of every piece were read where it was cut. Across the start they do not say all.
+            // The ends of every piece were read where it was cut. Across the start, or where the points left
+            // out behind it begin, they do not say all.
             let one_way = p.slopes.first().is_some_and(|s| excludes_zero(*s));
-            if one_way && p.from_axis == FromAxis::Clear && !p.across {
+            if one_way && p.from_axis == FromAxis::Clear && !p.across && !p.at_slab(arc.near) {
                 return Ok(());
             }
         }
@@ -919,7 +1159,8 @@ impl<'a> Search<'a> {
         let uv = face
             .uv_box()
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-        // This only chooses between two ways that both hold, so samples do.
+        // This only chooses how wide the sector is: any width up to `before` holds, but a narrow one is
+        // costly along an edge on the start. So samples do.
         let mut at_start = false;
         for u in face.uses() {
             self.pay(1)?;
@@ -934,7 +1175,11 @@ impl<'a> Search<'a> {
         Ok(Open {
             uv,
             sides: face.cell_sides(),
-            at_start,
+            before: if at_start {
+                before
+            } else {
+                before.min(NEARLY_WHOLE)
+            },
         })
     }
 
@@ -993,17 +1238,30 @@ impl<'a> Search<'a> {
                 read.told(ParamAxis::V, p.slopes[1]),
             ];
             let one_way = p.from_axis == FromAxis::Clear && told.into_iter().any(excludes_zero);
-            let kept_at_start = if open.at_start {
-                p.holds(TAU - before)
-            } else {
-                p.across
-            };
-            if one_way && !kept_at_start {
-                return Ok(());
+            // It may hold a point that comes up to the start from behind.
+            let mut open_end = false;
+            if p.behind(near)
+                && let Some((_, rise)) = p.start
+            {
+                let far = near / fmath::sin(open.before);
+                if p.holds_before(open.before) {
+                    let rises = [
+                        read.told(ParamAxis::U, rise[0]),
+                        read.told(ParamAxis::V, rise[1]),
+                    ];
+                    let searched =
+                        p.holds(TAU - open.before) || !rises.into_iter().any(excludes_zero);
+                    open_end = searched;
+                    if searched {
+                        // Asked whatever other faces reach.
+                        top = TAU;
+                    }
+                }
+                // This near to the axis the points left out behind the start begin before that sector.
+                open_end |= p.least_r <= far;
             }
-            if open.at_start && p.top >= TAU - before {
-                // Whether the face has a point there is asked whatever other faces reach.
-                top = TAU;
+            if one_way && !open_end {
+                return Ok(());
             }
             if top <= self.floor {
                 return Ok(());
@@ -1011,10 +1269,12 @@ impl<'a> Search<'a> {
             rates = p.rates;
             across = p.across;
             flat = p.sector[1] - p.sector[0] <= CLOSE;
-        } else if open.at_start {
+        } else {
             top = TAU;
         }
-        let side = open.sides.side_of(cell);
+        let side = open
+            .sides
+            .side_of_by(cell, charge(self.stop, self.budget))?;
         if side == Some(UvSide::Outside) {
             return Ok(());
         }
@@ -1033,7 +1293,12 @@ impl<'a> Search<'a> {
                 return Ok(());
             }
         }
-        if inside || open.sides.side_of_point(mid) == Some(UvSide::Inside) {
+        if inside
+            || open
+                .sides
+                .side_of_point_by(mid, charge(self.stop, self.budget))?
+                == Some(UvSide::Inside)
+        {
             let at = s
                 .along_form(Extent2d::from_corners(mid, mid).unwrap_or(cell))
                 .and_then(|f| {
@@ -1046,11 +1311,11 @@ impl<'a> Search<'a> {
                     Some(Point3::new(x?, y?, z?))
                 });
             if let Some(p) = at.and_then(|at| self.reached(at, near, off))
-                && open.at_start
-                && p.from_axis != FromAxis::On
-                && p.low >= TAU - before
+                && p.from_axis == FromAxis::Clear
+                && !p.at_slab(near)
+                && p.low >= TAU - open.before
             {
-                // A point in the sector no edge comes into, on a face that has an edge on the start.
+                // A point in the sector no edge comes into.
                 self.whole = true;
                 return Ok(());
             }

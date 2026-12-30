@@ -5,7 +5,7 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 822 (822 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 824 (824 with a doc comment)
 
 ### Entry-point functions
 
@@ -147,6 +147,8 @@
 | `scx_brep::CellSides` | `struct CellSides<'a>` | [query.rs](../../crates/scx-brep/src/query.rs) | A face's `Face::side_of_cell` asked of many cells (`Face::cell_sides`): each answer the same, bit for bit, as `Face::side_of_cell`'s, the pcurves' enclosures its halvings work out kept for the next query (a quadtree's cells near one point halve the same pieces down the same ranges). |
 | `CellSides::side_of` | `fn side_of(&mut self, cell: Extent2d) -> Option<UvSide>` | [query.rs](../../crates/scx-brep/src/query.rs) | `Face::side_of_cell` of `cell`. |
 | `CellSides::side_of_point` | `fn side_of_point(&mut self, p: Point2) -> Option<UvSide>` | [query.rs](../../crates/scx-brep/src/query.rs) | `Face::contains_uv` of `p`, the enclosures kept as for cells: points and cells asked near one stretch of the boundary halve the same pieces down the same ranges. |
+| `CellSides::side_of_by` | `fn side_of_by<E>(&mut self, cell: Extent2d, mut charge: impl FnMut(u64) -> Result<(), E>) -> Result<Option<UvSide>, E>` | [query.rs](../../crates/scx-brep/src/query.rs) | `CellSides::side_of` for a caller that pays for it or may stop it: `charge` is told before each step of the look what it comes to, and the answer is the same. |
+| `CellSides::side_of_point_by` | `fn side_of_point_by<E>(&mut self, p: Point2, mut charge: impl FnMut(u64) -> Result<(), E>) -> Result<Option<UvSide>, E>` | [query.rs](../../crates/scx-brep/src/query.rs) | `CellSides::side_of_point`, paid for as `CellSides::side_of_by` is. |
 | `CellSides::is_of` | `fn is_of<S: Stage>(&self, face: Face<'_, S>) -> bool` | [query.rs](../../crates/scx-brep/src/query.rs) | Whether these are the queries of `face` (the same face record). |
 | `scx_brep::Changes` | `struct Changes` | [changes.rs](../../crates/scx-brep/src/changes.rs) | What an edit changed, by kind. |
 | `Changes::made` | `fn made(body: &crate::Brep) -> Self` | [changes.rs](../../crates/scx-brep/src/changes.rs) | What building `body` from nothing changed: every live face, edge and vertex created, with no origin (a maker's or a loader's first edit of the empty body). |
