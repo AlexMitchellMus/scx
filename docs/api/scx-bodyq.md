@@ -5,7 +5,7 @@
 
 **Purpose:** Queries of a finished body: which region a point lies in, or which face, edge or vertex it lies on (research 72 §3, as ruled in §12.4 row 2).
 
-**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 605 (605 with a doc comment)
+**Layer:** 5 · **Path:** `scx_bodyq` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-forms`](scx-forms.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-planar`](scx-planar.md), [`scx-ssi`](scx-ssi.md), [`scx-surface`](scx-surface.md) · **Public items:** 606 (606 with a doc comment)
 
 ### Entry-point functions
 
@@ -69,6 +69,7 @@
 | `scx_bodyq::edge_beside` | `fn edge_beside(body: &Brep, edge: EdgeId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Option<EdgeBeside>, BodyqError>` | [edge_beside.rs](../../crates/scx-bodyq/src/edge_beside.rs) | How edge `edge` of `body` runs beside `p`: which way, how far off across it and how far past its end (`scx_curve::datum::beside`). |
 | `scx_bodyq::edge_closest_point` | `fn edge_closest_point(body: &Brep, edge: EdgeId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<EdgeClosest, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The point of edge `edge`'s curve over its interval nearest `p`, with its parameter. |
 | `scx_bodyq::edge_comb` | `fn edge_comb(body: &Brep, edge: EdgeId, teeth: usize, budget: &mut Budget, stop: &Stop) -> Result<Vec<Tooth>, BodyqError>` | [comb.rs](../../crates/scx-bodyq/src/comb.rs) | The curvature comb of `edge`: `Tooth`s at `teeth` even steps of its curve's interval. |
+| `scx_bodyq::edge_curve_closest_point` | `fn edge_curve_closest_point(body: &Brep, edge: EdgeId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<EdgeClosest, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | `edge_closest_point` on the curve alone: its ends are the curve's own points at the ends of the edge's interval, and where the end vertices are stored says nothing. |
 | `scx_bodyq::edge_distance` | `fn edge_distance(body: &Brep, edge: EdgeId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Length, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | How far `p` is from edge `edge`: the least distance to its curve over its interval, the foot and the two end vertices (a collapsed edge is its vertex). Work as for `edge_closest_point`. |
 | `scx_bodyq::edge_end` | `fn edge_end(body: &Brep, point: Point3, direction: Vec3, tolerance: Length, budget: &mut Budget, stop: &Stop) -> Result<EdgeEnd, BodyqError>` | [edge_end.rs](../../crates/scx-bodyq/src/edge_end.rs) | What `point`, picked for the end of an extrusion along `direction`, stands for when it lies on or near an edge of `body` within `tolerance` (module notes). |
 | `scx_bodyq::edge_has_parallel_projection` | `fn edge_has_parallel_projection(body: &Brep, edge: EdgeId, target: &Frame, cx: &mut Cx<'_>) -> Result<bool, SketchProjectionError>` | [edge_projection.rs](../../crates/scx-bodyq/src/edge_projection.rs) | Whether edge `edge` is proved to lie in a plane parallel to `target` within the body's zone (`scx_planar::has_parallel_projection`). |
@@ -974,6 +975,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_bodyq::edge_beside` | `edge_beside` | [edge_beside.rs](../../crates/scx-bodyq/src/edge_beside.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::edge_closest_point` | `edge_closest_point` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::edge_comb` | `edge_comb` | [comb.rs](../../crates/scx-bodyq/src/comb.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::edge_curve_closest_point` | `edge_curve_closest_point` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::edge_distance` | `edge_distance` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::edge_end` | `edge_end` | [edge_end.rs](../../crates/scx-bodyq/src/edge_end.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 | `scx_bodyq::edge_has_parallel_projection` | `edge_has_parallel_projection` | [edge_projection.rs](../../crates/scx-bodyq/src/edge_projection.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |

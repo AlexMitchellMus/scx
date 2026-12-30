@@ -20,7 +20,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_bodyq::{BodyqError, edge_curve_closest_point};
 use scx_brep::{Brep, Edge, EdgeShape, FaceId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::frame::Frame;
@@ -31,7 +33,7 @@ use scx_surface::Surface;
 use crate::contact::On;
 use crate::error::{BooleanError, BooleanUnsupported};
 use crate::faceface::{FaceFace, Lying, Section};
-use crate::geom::{Operands, Side, edge_foot_by_span, recorded};
+use crate::geom::{Operands, Side, edge_foot_by_span, hull_beyond_by_span, recorded};
 use crate::mouth::Pinch;
 use crate::points::Point;
 
@@ -402,8 +404,8 @@ pub(crate) fn fold(
 /// recorded past the resolution is asked, whatever the operands' own are: a loose edge of theirs says nothing of the
 /// ones beside this one.
 // perf: a unit for up to 64 edges, then for each edge recorded past the resolution a unit for up to 64 uses of its
-// faces, and for each edge there four feet, and three to six more where a run joins two ends; a unit a span on a
-// spline.
+// faces, and for each edge there four feet, and three to six more where a run joins two ends. A foot is a unit
+// or two; on a spline or on the cut-away side of a parabola or hyperbola its search, once no bound puts it past reach.
 fn too_loose(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Option<Loose>, BooleanError> {
     let mut looks = Looks {
         left: 0,
@@ -451,7 +453,7 @@ fn runs_beside(
             }
             // the wider record of the two, as the full check reads them
             let own = recorded(beside.accuracy()).map_or(0.0, |a| a.length().mm());
-            if runs_along([e, beside], accuracy.max(own), looks)? {
+            if runs_along(body, [e, beside], accuracy.max(own), looks)? {
                 return Ok(true);
             }
         }
@@ -468,10 +470,17 @@ type Mark = ([f64; 2], bool);
 
 /// Whether the two edges `pair` may lie along each other within `same` over more than [`LONG`] times that: a run
 /// from an end of either to another end, each within `same` of the other edge, and the run too at three places of
-/// it. The full check asks no less of an overlap, and proves the whole run and what follows past its ends besides:
-/// so this holds wherever it finds one, and may where it finds none. A corner the two share is one end of a run like
-/// any other; between two such corners the full check finds no fault for sure, and nothing is said.
-fn runs_along(pair: [Edge<'_>; 2], same: f64, looks: &mut Looks<'_>) -> Result<bool, BooleanError> {
+/// it. These are the first steps of the full check, which then proves the whole run and reads what follows past its
+/// ends: so this may hold where it finds no overlap. It is no proof the other way: where an end is within `same` of
+/// the other edge at two places, each reads the one it finds nearest, and those need not be the same. A nearest
+/// place that cannot be settled counts as a run. A corner the two share is one end of a run like any other; between
+/// two such corners the full check finds no fault for sure, and nothing is said.
+fn runs_along(
+    body: &Brep,
+    pair: [Edge<'_>; 2],
+    same: f64,
+    looks: &mut Looks<'_>,
+) -> Result<bool, BooleanError> {
     let [a, b] = pair;
     let (Some(ta), Some(tb)) = (limits(a), limits(b)) else {
         return Ok(false);
@@ -486,17 +495,23 @@ fn runs_along(pair: [Edge<'_>; 2], same: f64, looks: &mut Looks<'_>) -> Result<b
         }
     }
     for (v, t) in ta.into_iter().enumerate() {
-        if !(joint(v, 0) || joint(v, 1))
-            && let Some(s) = place(b, a, t, same, looks)?
-        {
-            marks.push(([t, s], false));
+        if joint(v, 0) || joint(v, 1) {
+            continue;
+        }
+        match place(body, b, a, t, same, looks)? {
+            Nearest::On(s) => marks.push(([t, s], false)),
+            Nearest::Off => {}
+            Nearest::Unread => return Ok(true),
         }
     }
     for (w, s) in tb.into_iter().enumerate() {
-        if !(joint(0, w) || joint(1, w))
-            && let Some(t) = place(a, b, s, same, looks)?
-        {
-            marks.push(([t, s], false));
+        if joint(0, w) || joint(1, w) {
+            continue;
+        }
+        match place(body, a, b, s, same, looks)? {
+            Nearest::On(t) => marks.push(([t, s], false)),
+            Nearest::Off => {}
+            Nearest::Unread => return Ok(true),
         }
     }
     // the furthest two apart along the one, then along the other (where the first is closed)
@@ -509,18 +524,18 @@ fn runs_along(pair: [Edge<'_>; 2], same: f64, looks: &mut Looks<'_>) -> Result<b
             continue;
         };
         let [lo, hi] = [from, to].map(|m| if on.id() == a.id() { m.0[0] } else { m.0[1] });
-        if !(from.1 && to.1) && lies_along(on, other, [lo, hi], same, looks)? {
+        if !(from.1 && to.1) && lies_along(body, [on, other], [lo, hi], same, looks)? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// Whether `on` over `[lo, hi]` is longer than [`LONG`] times `same`, and within `same` of `other` in the middle and
-/// an eighth from each end.
+/// Whether `on` over `[lo, hi]` is longer than [`LONG`] times `same`, and not found farther than `same` from `other`
+/// in the middle and an eighth from each end.
 fn lies_along(
-    on: Edge<'_>,
-    other: Edge<'_>,
+    body: &Brep,
+    [on, other]: [Edge<'_>; 2],
     [lo, hi]: [f64; 2],
     same: f64,
     looks: &mut Looks<'_>,
@@ -537,7 +552,7 @@ fn lies_along(
         return Ok(false);
     }
     for k in [4, 1, 7] {
-        if place(other, on, at(k), same, looks)?.is_none() {
+        if place(body, other, on, at(k), same, looks)? == Nearest::Off {
             return Ok(false);
         }
     }
@@ -552,32 +567,56 @@ fn limits(e: Edge<'_>) -> Option<[f64; 2]> {
     }
 }
 
-/// Where on `e` the point of `from` at `t` is within `same` of it: its foot, else the nearer end, which no foot
-/// stands for ([`edge_foot_by_span`]); `None` where it is not.
+/// Where on an edge a point's nearest place is, as [`place`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Nearest {
+    /// Within the allowance, at this parameter.
+    On(f64),
+    /// Farther than the allowance.
+    Off,
+    /// The search could not settle it.
+    Unread,
+}
+
+/// The nearest place on `e`, over its interval alone, to the point of `from` at `t`, against `same`. The nearest of
+/// the whole curve is not enough: on a trimmed conic it may be on the part cut away, and another inside.
 fn place(
+    body: &Brep,
     e: Edge<'_>,
     from: Edge<'_>,
     t: f64,
     same: f64,
     looks: &mut Looks<'_>,
-) -> Result<Option<f64>, BooleanError> {
-    let (EdgeShape::Curve { curve, .. }, EdgeShape::Curve { curve: own, .. }) =
-        (from.shape(), e.shape())
+) -> Result<Nearest, BooleanError> {
+    let (
+        EdgeShape::Curve { curve, .. },
+        EdgeShape::Curve {
+            curve: own,
+            interval,
+        },
+    ) = (from.shape(), e.shape())
     else {
-        return Ok(None);
+        return Ok(Nearest::Off);
     };
     looks.take(1)?;
     let p = curve.point(t);
-    let foot = edge_foot_by_span(e, Side::A, p, same, &mut *looks.budget, looks.stop)?;
-    if let Some(f) = foot.filter(|f| f.distance <= same) {
-        return Ok(Some(f.t));
+    let far = match own {
+        Curve::Nurbs(n) => hull_beyond_by_span(n, *interval, p, same, looks.budget, looks.stop)?,
+        // no part of the curve is nearer than the whole, and that is a closed form
+        Curve::Parabola(c) => c.invert(p, None).foot().distance > same,
+        Curve::Hyperbola(c) => c.invert(p, None).foot().distance > same,
+        _ => false,
+    };
+    if far {
+        return Ok(Nearest::Off);
     }
-    let ends = limits(e).into_iter().flatten();
-    Ok(ends
-        .map(|s| (s, own.point(s).distance(p)))
-        .filter(|(_, d)| *d <= same)
-        .min_by(|x, y| x.1.total_cmp(&y.1))
-        .map(|(s, _)| s))
+    match edge_curve_closest_point(body, e.id(), p, looks.budget, looks.stop) {
+        Ok(near) if near.distance.mm() <= same => Ok(Nearest::On(near.parameter)),
+        Ok(_) => Ok(Nearest::Off),
+        Err(BodyqError::Exhausted { limit }) => Err(BooleanError::Exhausted { limit }),
+        Err(BodyqError::Cancelled) => Err(BooleanError::Cancelled),
+        Err(_) => Ok(Nearest::Unread),
+    }
 }
 
 /// An edge of a result known too loosely: its middle, and what it is recorded to.
@@ -626,20 +665,28 @@ pub(crate) fn guard(
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
+    use std::f64::consts::PI;
     use std::sync::Arc;
 
+    use scx_base::hash::Rng;
     use scx_brep::op::PlainCx;
-    use scx_brep::{Brep, Document, EdgeShape, FaceId, Vertex};
+    use scx_brep::{
+        Brep, Document, Draft, EdgeGeom, EdgeShape, FaceId, FaceRecord, RegionId, ShellRecord,
+        Vertex, VertexRecord,
+    };
     use scx_check::{Finding, Scope, check};
-    use scx_curve::Curve;
+    use scx_curve::{Curve, Ellipse, Hyperbola, Line, Parabola};
     use scx_num::budget::{Budget, Stop};
     use scx_num::cert::{Basis, Recorded};
     use scx_num::error::ErrorKind;
-    use scx_num::frame::Frame;
+    use scx_num::extent1d::Extent1d;
+    use scx_num::fmath::{acos, acosh, sinh_cosh};
+    use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Accuracy, Length};
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Plane, Surface};
     use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
     use super::{Looks, Loose, Spot, dangling, guard, too_loose, way};
@@ -868,11 +915,13 @@ mod tests {
         }
     }
 
-    /// Whether the full check finds an edge along another on `body`, and whether the guard finds one.
+    /// Whether the full check finds an edge along another on `body`, one of the two known to 0.002 or so, and whether
+    /// the guard finds one. Two edges known to the resolution are none of the guard's.
     fn along(body: &Brep) -> [bool; 2] {
         let doc = Document::default();
         let full = check(body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-        let overlaps = |f: &Finding| matches!(f, Finding::EdgesOverlap { .. });
+        let overlaps =
+            |f: &Finding| matches!(f, Finding::EdgesOverlap { allowed, .. } if allowed.mm() > 1e-3);
         let found = too_loose(body, &mut Budget::unlimited(), &Stop::new()).unwrap();
         [full.list.iter().any(overlaps), found.is_some()]
     }
@@ -957,6 +1006,158 @@ mod tests {
         };
         let body = d.finish(&Document::default()).unwrap().0;
         assert_eq!(along(&body), [true; 2]);
+    }
+
+    /// The plane sheet under `arc` over `[lo, hi]`, which runs right to left, and over the level line at `y` from `x0`
+    /// to `x1`. Where the line stops short of the arc's end the sheet hangs down beside it there, and where it goes
+    /// past the end the sheet stands up beside the arc. The arc (`true`) or the line is known to 0.002.
+    fn sheet(arc: &Curve, [lo, hi]: [f64; 2], [x0, x1]: [f64; 2], y: f64, loose: bool) -> Brep {
+        let doc = Document::default();
+        let (right, left) = (arc.point(lo), arc.point(hi));
+        let side = |past: bool| if past { 0.05 } else { -0.05 };
+        let (l, r) = (side(x0 < left.x), side(x1 > right.x));
+        let flat = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let ring = [
+            right,
+            left,
+            flat(left.x, l),
+            flat(x0, l),
+            flat(x0, y),
+            flat(x1, y),
+            flat(x1, r),
+            flat(right.x, r),
+        ];
+        let mut d = Draft::new();
+        let at = ring.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+        let next = |i: usize| (i + 1) % ring.len();
+        let uses = (0..ring.len())
+            .map(|i| {
+                let (p, q) = (ring[i], ring[next(i)]);
+                let (curve, over) = if i == 0 {
+                    (arc.clone(), [lo, hi])
+                } else {
+                    (Curve::Line(Line::new(p, q - p).unwrap()), [0.0, 1.0])
+                };
+                let interval = Extent1d::new(over[0], over[1]).unwrap();
+                let shape = EdgeShape::Curve { curve, interval };
+                let mut e = EdgeGeom::new(shape, [at[i], at[next(i)]]);
+                e.accuracy = (i == if loose { 0 } else { 4 }).then(|| {
+                    Arc::new(Recorded {
+                        acc: Accuracy::new(Length::from_mm(2e-3)).unwrap(),
+                        basis: Basis::Measured,
+                    })
+                });
+                (d.add_edge(e).unwrap(), Sense::Forward)
+            })
+            .collect();
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let loops = d.exact_loops(&plane, &[uses], &doc).unwrap();
+        d.add_face(FaceRecord::new(plane, [shell, shell], loops))
+            .unwrap();
+        d.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// The upper half of an ellipse with these half axes, its angle running right to left.
+    fn ellipse(a: f64, b: f64) -> Curve {
+        let [a, b] = [a, b].map(Length::from_mm);
+        Curve::Ellipse(Ellipse::new(Frame::WORLD, a, b, Sense::Forward).unwrap())
+    }
+
+    /// The upper branch of `y^2 = 4 focal x`, right to left over parameters below 0.
+    fn parabola(focal: f64) -> Curve {
+        let focal = Length::from_mm(focal);
+        Curve::Parabola(Parabola::new(Frame::WORLD, focal, Sense::Reversed).unwrap())
+    }
+
+    /// A trimmed arc within 0.002 of a line that is on the other side of its axis: the whole curve's nearest place to
+    /// the line is on the half cut away, for the marks and for the places between them. On the arc's own side, and
+    /// too far off, as controls.
+    #[test]
+    fn a_run_is_found_where_the_whole_conic_is_nearest_on_the_part_cut_away() {
+        let from = acos(0.8);
+        let e = (ellipse(0.1, 1e-3), [from, PI - from], [-0.03, 0.03]);
+        let p = (parabola(1e-6), [-400.0, -100.0], [0.05, 0.12]);
+        for (arc, over, line) in [e, p] {
+            for (y, runs) in [(-2e-4, true), (2e-4, true), (-1.5e-3, false)] {
+                for loose in [false, true] {
+                    let body = sheet(&arc, over, line, y, loose);
+                    assert_eq!(along(&body), [runs; 2], "{arc:?} {y} {loose}");
+                }
+            }
+        }
+    }
+
+    /// The arcs of the table below.
+    #[derive(Debug, Clone, Copy)]
+    enum Arcs {
+        Ellipse,
+        Parabola,
+        Hyperbola,
+        Spline,
+    }
+
+    /// Of `n` sheets under random arcs of a kind, each the upper side of a curve less than 0.004 thick whose lower side
+    /// is cut away, beside random lines: those with an overlap to the full check and to the guard, to the full check
+    /// alone, to the guard alone, and to neither.
+    fn trims(kind: Arcs, n: usize) -> [usize; 4] {
+        let mut rng = Rng::new(12_521);
+        let mut told = [0; 4];
+        for k in 0..n {
+            let mut between = |lo: f64, hi: f64| lo + (hi - lo) * rng.next_f64();
+            let (far, h) = (between(0.05, 0.5), between(1e-4, 2e-3));
+            let near = far * between(0.05, 0.5);
+            let (arc, over) = match kind {
+                Arcs::Ellipse => {
+                    let over = [between(0.1, 1.2), PI - between(0.1, 1.2)];
+                    (ellipse(far, h), over)
+                }
+                Arcs::Parabola => {
+                    let focal = h * h / (4.0 * far);
+                    let over = [far, near].map(|x| -(x / focal).sqrt());
+                    (parabola(focal), over)
+                }
+                Arcs::Hyperbola => {
+                    let a = near * between(0.2, 0.9);
+                    let over = [far, near].map(|x| -acosh(x / a));
+                    let b = h / -sinh_cosh(over[0]).0;
+                    let [a, b] = [a, b].map(Length::from_mm);
+                    let c = Hyperbola::new(Frame::WORLD, a, b, Sense::Reversed).unwrap();
+                    (Curve::Hyperbola(c), over)
+                }
+                Arcs::Spline => {
+                    let points = [(far, h), (near, h), (-0.01, 0.0), (near, -h), (far, -h)];
+                    let points = points.map(|(x, y)| [x, y, 0.0]).to_vec();
+                    let knots = vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0];
+                    let knots = KnotVector::new(2, knots).unwrap();
+                    let c = NurbsCurve::new(knots, points, None).unwrap();
+                    let over = [between(0.0, 0.2), between(0.4, 1.2)];
+                    (Curve::Nurbs(Arc::new(c)), over)
+                }
+            };
+            let [right, left] = over.map(|t| arc.point(t).x);
+            let wide = right - left;
+            let x0 = left + wide * between(-0.2, 0.8);
+            let x1 = x0 + 0.01 + wide * between(0.0, 1.0);
+            let y = arc.point(0.5 * (over[0] + over[1])).y - between(-1e-3, 3e-3);
+            let [full, guard] = along(&sheet(&arc, over, [x0, x1], y, k % 2 == 0));
+            told[usize::from(!guard) + 2 * usize::from(!full)] += 1;
+        }
+        // both, full alone, guard alone, neither
+        told
+    }
+
+    /// The guard finds each overlap the full check does under random trims of each kind, and refuses few beside them.
+    #[test]
+    fn the_guard_finds_what_the_full_check_does_under_random_trims() {
+        for kind in [Arcs::Ellipse, Arcs::Parabola, Arcs::Hyperbola, Arcs::Spline] {
+            let [both, full, guard, neither] = trims(kind, 60);
+            assert_eq!(full, 0, "{kind:?}");
+            assert!(
+                both >= 10 && neither >= 10 && guard <= 6,
+                "{kind:?} {both} {guard} {neither}"
+            );
+        }
     }
 
     /// The guard pays for each use before it looks at it and hears the stop, on a face of many sides. One edge at the
