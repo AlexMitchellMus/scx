@@ -327,9 +327,11 @@ fn a_union_keeps_a_dip_whichever_way_the_pair_is_moved() {
 }
 
 /// A rod on the diagonal beside the ring's equator, `s` steps of `2^-22` out on both axes: in the ring by
-/// `28 - sqrt(2) s`, `4.19e-6` at 83042970, and off it by `2e-7` at 83042983. Moved along itself it keeps both.
+/// `28 - sqrt(2) s`, `4.19e-6` at 83042970, and off it by `2e-7` at 83042983. The dip is no part of the numbers'
+/// rounding, so the walls are traced, and their lens is found to be thinner than the resolution all over: the two
+/// share a vertex there, as at a contact, which stands off each wall by half the dip. The same wherever the pair is moved along the rod.
 #[test]
-fn a_union_of_a_diagonal_rod_moved_along_itself_keeps_its_dip() {
+fn a_union_of_a_diagonal_rod_moved_along_itself_is_told_alike() {
     let step = |s: f64| s / 4_194_304.0;
     // Forty along the rod, to the step.
     let back = step(118_632_828.0);
@@ -340,7 +342,7 @@ fn a_union_of_a_diagonal_rod_moved_along_itself_keeps_its_dip() {
             contact(&ring, &rod, &format!("{k} {s}"))
         };
         for s in [83_042_966.0, 83_042_970.0, 83_042_974.0] {
-            assert_eq!(told(s), None, "{k} {s}");
+            assert_eq!(told(s), Some(false), "{k} {s}");
         }
         assert_eq!(told(83_042_983.0), Some(false), "{k}");
     }
