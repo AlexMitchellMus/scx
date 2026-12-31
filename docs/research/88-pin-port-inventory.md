@@ -181309,3 +181309,12 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 - **What the choice reads** is paid for first: both loops' uses, the fins of the edges, and a spline edge's poles. A face with several loops is left out by its record. The faces beside the opening come from the fins alone: asking for a fin's use on a face of more than 64 builds a table over all the body's face slots.
 - **Flats that touch at a corner.** Two openings on one plane that share only a corner, or one flat whose loop passes a corner twice, are refused, as the cavity would touch itself along a line. With only one of the two open a solid exists, and the offset refuses it all the same, before the rim is chosen; so it does two openings on planes tilted apart.
 - Tests: `rounded_foot_open`. sampled: none new. retries: none.
+
+## PF13599 as built (12-31): a saved loft's end angle by the normals of the control points
+
+`LeaveRule::ControlNormals`, a third value beside `AlongEnd` (the default, for new lofts) and `ControlPoints`. It is what solidcore's `turned_field` does since 0.72.0 (#37908): on an end whose weights differ, a control point off the curve turns by `M = N + κ (P − X)` in place of the unit normal `N`, and a smooth joint takes the change its two neighbours make there. Corners, joints on the curve and ends of equal weights are as under `ControlPoints`; equal weights give the same body bit for bit.
+
+- Whether an end's weights differ is asked of the end's own section after matching, not of the loft: a square under a circle is turned as before.
+- Being a value of `LeaveRule`, it can't be asked for together with another way to hold the angle. It goes with every `LoftRules` and with `Swell::Limited`. Nothing is refused for a combination.
+- As under `ControlPoints`, the drift off the angle is not reported.
+- Tests: `scx-make/tests/loft_control_normals.rs` (eight solids and a sheet against the rule integrated by hand, both senses, both orders of the sections, a leaning place, both proof modes, Full check) and `loft/leave.rs::control_normals_keep_a_leaning_wall_smooth_at_its_knots`.

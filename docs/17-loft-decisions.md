@@ -125,6 +125,12 @@ at some places along each edge and drifted in between. With the square's sides b
 (`LeaveRule::AlongEnd`), even where a very narrow corner then makes the loft fail. A saved one asks for
 `LeaveRule::ControlPoints` and keeps its shape.
 
+solidcore has turned the control points in another way since its 0.72.0 where an end holds arcs or other
+curves with unequal weights. A 26 by 26 square with its sides bowed in by 3, lofted to a circle of 8 at a
+height of 17, at 12 and 25 degrees, is 7,276.2 by that way and 7,086.2 by the older one. A loft whose saved
+walls solidcore 0.72.0 or later made asks for `LeaveRule::ControlNormals` and keeps its shape too. It isn't
+for new lofts: between its control points the angle still drifts.
+
 ## Corners that swell
 
 2026-12-22. A 20 by 20 square with its sides bowed in by 4, lofted to a circle at 15 and 30 degrees: its

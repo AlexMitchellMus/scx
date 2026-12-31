@@ -393,8 +393,8 @@ impl Loft {
     }
 
     /// Holding the angle of its [`Leave`]s by `rule`: [`LeaveRule::AlongEnd`] unless this says
-    /// otherwise, [`LeaveRule::ControlPoints`] for a loft that is to come out as it did before
-    /// that rule.
+    /// otherwise, [`LeaveRule::ControlPoints`] or [`LeaveRule::ControlNormals`] for a loft that is
+    /// to come out as it did before that rule; each says for which.
     #[must_use]
     pub fn with_leave_rule(self, rule: LeaveRule) -> Self {
         Self {

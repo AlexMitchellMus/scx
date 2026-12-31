@@ -78,6 +78,7 @@ mod loft_check_since;
 mod loft_circle_start;
 mod loft_cone_kept;
 mod loft_connectors;
+mod loft_control_normals;
 mod loft_corners;
 mod loft_crossing_depth;
 mod loft_cut_rejoined;
