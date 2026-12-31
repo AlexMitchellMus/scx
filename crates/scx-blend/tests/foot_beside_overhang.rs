@@ -238,8 +238,8 @@ fn short_of_its_work_the_blend_is_exhausted() {
     let (gain, work) = run(None, &go).unwrap();
     assert!((gain - part.chamfer()).abs() < 1e-5, "{gain}");
     let mut built = false;
-    let limits = std::iter::successors(Some(0_u64), |l| Some(l + 1 + l / 24));
-    for limit in limits.take_while(|&l| l < 1 << 22) {
+    let limits = std::iter::successors(Some(0_u64), |l| Some(l + 1 + l / 6));
+    for limit in limits.take_while(|&l| l < work).chain([work - 1, work]) {
         match run(Some(limit), &go) {
             Ok((gained, w)) => {
                 // the blend's last reading, of what it made, is left out where the grant ends in it
