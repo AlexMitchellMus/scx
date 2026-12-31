@@ -79,7 +79,7 @@ pub(super) fn one_way(
     Ok(way.filter(|_| inside))
 }
 
-/// The rounds an offset of the faces `moved` would tear where one stands on a net, that read as the surface
+/// The rounds an offset of the flats among `moved` would tear where one stands on a net, that read as the surface
 /// it is; none where there is no net beside them.
 ///
 /// # Errors
@@ -91,10 +91,13 @@ pub(super) fn torn_on_nets(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<FaceId>, LocalError> {
-    match read_beside(body, moved, budget, cx)? {
-        Some(read) => touches_blend(&read, (moved, &BTreeSet::new()), (&[], false), budget, cx),
-        None => Ok(Vec::new()),
-    }
+    let Some(read) = read_beside(body, moved, budget, cx)? else {
+        return Ok(Vec::new());
+    };
+    // (a round grown itself keeps its tangent walls)
+    let round = |f: &FaceId| read.face(*f).and_then(outward).is_none();
+    let still: BTreeSet<FaceId> = moved.iter().copied().filter(round).collect();
+    touches_blend(&read, (moved, &still), (&[], false), budget, cx)
 }
 
 /// `body` with its nets read as the surfaces they are, where one of `moved` or a face beside one is a net;
