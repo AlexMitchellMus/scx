@@ -3218,7 +3218,7 @@ impl<'a> Assembler<'a> {
         } else {
             Vec::new()
         };
-        let places = hollows::places(&body, &closed, budget, stop)?;
+        let places = hollows::places(&body, &closed, budget, cx)?;
         let entity = |i: usize| closed.get(i).map(|s| self.shell_entity(s.plan));
         let mut hollow = BTreeSet::new();
         let mut within = Vec::new();

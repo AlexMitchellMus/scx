@@ -10,6 +10,7 @@
 //! module lists the steps), and the body is checked under `Scope::Import`: a body with findings
 //! is given with them.
 
+use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,21 +43,23 @@ use crate::assemble::{
 use crate::geom::trims::Trims;
 use crate::geom::{self, NotMade};
 use crate::import::{
-    AsSurfaces, Blocked, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
+    AsSurfaces, Blocked, BuildError, Built, BuiltBodies, GeomCause, Import, Note, Recognition,
+    Unbuilt, Waits,
 };
 use crate::read::{Whole, read_with};
 use crate::skeleton::{
-    Faults, Loop, boolean, each_ref, flat, get, is_own_plane, reference, refs, wrong,
+    self, Faults, Loop, boolean, each_ref, flat, get, is_own_plane, reference, refs, wrong,
 };
 use crate::solids;
 use crate::tessellated::Reads;
 use crate::{
-    FacePlan, GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole, SolidOrSheet,
-    StepError,
+    FacePlan, GapKind, ImportWarning, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole,
+    SolidOrSheet, StepError,
 };
 
 mod curveless;
 mod ellipsoid;
+mod nested;
 mod no_length;
 mod slivers;
 mod turned;
@@ -379,6 +382,15 @@ fn exploded(body: &ImportedBody, mut keep: impl FnMut(&FacePlan) -> bool) -> Imp
             .map(|(s, f)| alone_in(s, f))
             .collect(),
     )
+}
+
+/// Whether `faces`, all that one body lists, have few enough uses to be walked one by one
+/// ([`uses`]): a body with more is refused before any work.
+pub(crate) fn few_enough_uses<'a>(
+    ex: &Exchange,
+    faces: impl IntoIterator<Item = &'a FacePlan>,
+) -> bool {
+    uses::bounded(ex, 0, faces).is_ok()
 }
 
 /// The faces of `body` as its shells list them.
@@ -1324,7 +1336,9 @@ fn run_under(
 /// [`read`](crate::read)'s [`bodies`](crate::Imported::bodies); the report's
 /// [`raised`](crate::ImportReport::raised) is the caller's to collect from
 /// [`Built::raised`], as `import` does. Stopping is the caller's: a build that sees
-/// `cx.stop` returns [`BuildError::Cancelled`].
+/// `cx.stop` returns [`BuildError::Cancelled`]. A surface model whose closed shells
+/// touch along edges they share is one body here, and refused: [`build_bodies`] makes a body of
+/// each.
 ///
 /// # Errors
 ///
@@ -1341,17 +1355,70 @@ pub fn build_body(
     } else {
         build(ex, body, cx)
     };
-    let made = match made {
-        Err(refused) if opts.surfaces_of_refused => build_as_surfaces(ex, body, refused, cx),
-        made => made,
-    };
-    made.map(|b| {
-        if opts.heal {
-            crate::heal::healed(b, cx)
-        } else {
-            b
-        }
-    })
+    match made {
+        Err(refused) => instead(ex, body, refused, opts, cx),
+        Ok(b) => Ok(healed(b, opts, cx)),
+    }
+}
+
+/// What `opts` asks for in place of `body`, refused for `why`: its faces as surfaces, or nothing.
+fn instead(
+    ex: &Exchange,
+    body: &ImportedBody,
+    why: BuildError,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Built> {
+    if !opts.surfaces_of_refused {
+        return Err(why);
+    }
+    build_as_surfaces(ex, body, why, cx).map(|b| healed(b, opts, cx))
+}
+
+fn healed(b: Built, opts: &ReadOptions, cx: &mut Cx<'_>) -> Built {
+    if opts.heal {
+        crate::heal::healed(b, cx)
+    } else {
+        b
+    }
+}
+
+/// `body` built as [`import`] builds it, where that may be several bodies: a surface model whose
+/// closed shells touch along edges they share has one of each, and any other body is given as
+/// [`build_body`] makes it. For callers that build body by body.
+///
+/// A shell that lies in another and is written the other way round is that one's hollow. The two are
+/// one body, which is refused where they share an edge ([`Waits::NonManifold`]), or comes in as
+/// surfaces where [`ReadOptions::surfaces_of_refused`] asks for them. Where they share none, and only
+/// a third shell ties them together, the inner one is taken out if its faces point inward and those
+/// of the shell round it outward. Written the other way, both inside out, they are a solid each in
+/// one body, and nothing is taken out ([`Note::ClosedShellWithin`]). Whether one shell lies in
+/// another that faces the same way, or crosses it, is not told: the bodies may hold the same space
+/// twice, and [`BuiltBodies::warnings`] says so.
+///
+/// Where the budget ends before each shell is built and the hollows among them are found, no shell is
+/// a body of its own, as it may be another's hollow: the model is one body, refused as [`ErrorKind::Exhausted`], or its faces as
+/// surfaces. So it is, as [`BuildError::Cancelled`], where `cx.stop` is set meanwhile. A shell
+/// refused for what the file says of it is left out, and the others are built.
+///
+/// Of several bodies the first has `body`'s number and the others are
+/// [`ImportedBody::UNNUMBERED`]; `import` numbers them past all others. The model's placements are
+/// those of each.
+pub fn build_bodies<'a>(
+    ex: &Exchange,
+    body: &'a ImportedBody,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+) -> BuiltBodies<'a> {
+    if skeleton::touching(ex, body, cx.stop) {
+        let number = |k: usize| match k {
+            0 => body.number,
+            _ => ImportedBody::UNNUMBERED,
+        };
+        return nested::split(ex, body, number, opts, cx);
+    }
+    let made = build_body(ex, body, opts, cx);
+    BuiltBodies::one(body, made)
 }
 
 /// Reads `ex`, builds each body it lists, once, those of the layers of composite parts
@@ -1409,33 +1476,40 @@ fn import_on(
         ..
     } = read_with(ex, opts, None, used)?;
     let mut raised = Vec::new();
+    let said = read.report.warnings.iter();
+    let apart: BTreeSet<u64> = said
+        .filter_map(|w| match w {
+            ImportWarning::ClosedShellsApart { model, .. } => Some(*model),
+            _ => None,
+        })
+        .collect();
+    let mut said = Vec::new();
+    let lists = [&read.bodies, &read.layers, &read.construction];
+    let numbers = lists.into_iter().flatten().map(|b| b.number + 1);
+    let mut past = numbers.max().unwrap_or_default();
     let mut all = |bodies: &[ImportedBody]| {
-        let (mut built, mut unbuilt) = (Vec::new(), Vec::new());
-        let mut collect = |body: &ImportedBody, made: Result<Built>| match made {
-            Ok(b) => {
-                raised.extend(b.raised.iter().copied());
-                built.push(b);
-            }
-            Err(why) => unbuilt.push(Unbuilt {
-                entity: body.entity,
-                why,
-            }),
-        };
-        let build_one = |body: &ImportedBody, ctx: &mut Cx<'_>| {
-            if ctx.stop.is_set() {
-                Err(BuildError::Cancelled)
-            } else {
-                build_body(ex, body, opts, ctx)
-            }
-        };
-        if let Some(pool) = executor.filter(|_| bodies.len() > 1 && !cx.stop.is_set()) {
+        // The number of the second shell of each model whose shells touch, past all others: no
+        // other body's number changes, and a shell's does not depend on what is made of it.
+        let work: Vec<(&ImportedBody, Option<usize>)> = bodies
+            .iter()
+            .map(|b| {
+                let second = skeleton::touching(ex, b, cx.stop).then(|| {
+                    let second = past;
+                    past += b.shells.len() - 1;
+                    second
+                });
+                (b, second)
+            })
+            .collect();
+        let mut every: Vec<BuiltBodies<'_>> = Vec::with_capacity(work.len());
+        if let Some(pool) = executor.filter(|_| work.len() > 1 && !cx.stop.is_set()) {
             // perf: no shared mutable assembler or caches. Each slot is
             // consumed exactly once, including with a partial executor.
             let limits = cx.scratch.limits();
-            let make = |body: &ImportedBody| {
+            let make = |&(body, second): &(_, Option<usize>)| {
                 let mut scratch = scx_brep::op::Scratch::with_limits(limits);
                 let mut local = Cx::new(cx.doc, cx.settings, &mut scratch, cx.stop, cx.trace);
-                let made = build_one(body, &mut local);
+                let made = build_one(ex, body, second, opts, &mut local);
                 (
                     made,
                     scratch.charged(),
@@ -1443,30 +1517,55 @@ fn import_on(
                     scratch.overruns(),
                 )
             };
-            let slots: Vec<_> = bodies.iter().map(|_| std::sync::OnceLock::new()).collect();
-            pool.scope(bodies.len(), &|i| {
-                if let Some((slot, body)) = slots.get(i).zip(bodies.get(i)) {
+            let slots: Vec<_> = work.iter().map(|_| std::sync::OnceLock::new()).collect();
+            pool.scope(work.len(), &|i| {
+                if let Some((slot, body)) = slots.get(i).zip(work.get(i)) {
                     slot.get_or_init(|| make(body));
                 }
             });
-            for (slot, body) in slots.into_iter().zip(bodies) {
+            for (slot, body) in slots.into_iter().zip(&work) {
                 let (made, charged, unreported, overruns) =
                     slot.into_inner().unwrap_or_else(|| make(body));
                 cx.scratch.note_charged(charged);
                 cx.scratch.note_unreported(unreported);
                 cx.scratch.note_overruns(overruns);
-                collect(body, made);
+                every.push(made);
             }
         } else {
-            for body in bodies {
-                collect(body, build_one(body, cx));
+            for (body, second) in work {
+                every.push(build_one(ex, body, second, opts, cx));
             }
         }
-        (built, unbuilt)
+        let mut each = Vec::with_capacity(every.len());
+        for of_one in every {
+            said.extend(of_one.warnings);
+            each.extend(of_one.bodies);
+        }
+        each.sort_by_key(|(body, _)| body.number);
+        let (mut built, mut unbuilt, mut pieces) = (Vec::new(), Vec::new(), Vec::new());
+        for (body, made) in each {
+            if apart.contains(&body.entity) {
+                said.extend(nested::left_out(&body, &made));
+            }
+            match made {
+                Ok(b) => {
+                    raised.extend(b.raised.iter().copied());
+                    built.push(b);
+                }
+                Err(why) => unbuilt.push(Unbuilt {
+                    entity: body.entity,
+                    why,
+                }),
+            }
+            if let Cow::Owned(piece) = body {
+                pieces.push(piece);
+            }
+        }
+        (built, unbuilt, pieces)
     };
-    let (built, unbuilt) = all(&read.bodies);
-    let (layers, layers_unbuilt) = all(&read.layers);
-    let (construction, construction_unbuilt) = all(&read.construction);
+    let (built, unbuilt, of_parts) = all(&read.bodies);
+    let (layers, layers_unbuilt, of_layers) = all(&read.layers);
+    let (construction, construction_unbuilt, of_construction) = all(&read.construction);
     raised.sort_by_key(|r: &Raise| r.entity);
     let mut meshes = Vec::new();
     if !read.meshes.is_empty() {
@@ -1477,9 +1576,27 @@ fn import_on(
         }
         meshes = reads.of(&read.meshes);
     }
+    if !of_construction.is_empty() {
+        let mut numbers: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+        for b in &of_construction {
+            numbers.entry(b.entity).or_default().push(b.number);
+        }
+        // One list for every use of an entity, as the read has them.
+        let numbers: BTreeMap<u64, std::sync::Arc<[usize]>> =
+            numbers.into_iter().map(|(e, n)| (e, n.into())).collect();
+        for item in &mut read.products.construction {
+            if let Some(numbers) = numbers.get(&item.entity) {
+                item.numbers = std::sync::Arc::clone(numbers);
+            }
+        }
+    }
+    put_apart(&mut read.bodies, of_parts);
+    put_apart(&mut read.layers, of_layers);
+    put_apart(&mut read.construction, of_construction);
     read.report.raised = raised;
     let (curves, left_out) = crate::curves::make(ex, &read.curves, cx);
     read.report.warnings.extend(left_out);
+    read.report.warnings.extend(said);
     Ok(Import {
         read,
         presentation,
@@ -1492,6 +1609,38 @@ fn import_on(
         construction_unbuilt,
         curves,
     })
+}
+
+/// The body or bodies of `body` for [`import_on`], none started once `cx.stop` is set. Where its
+/// shells touch, `second` is the number of the second.
+fn build_one<'a>(
+    ex: &Exchange,
+    body: &'a ImportedBody,
+    second: Option<usize>,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+) -> BuiltBodies<'a> {
+    if let Some(second) = second {
+        let number = |k: usize| k.checked_sub(1).map_or(body.number, |k| second + k);
+        return nested::split(ex, body, number, opts, cx);
+    }
+    let made = if cx.stop.is_set() {
+        Err(BuildError::Cancelled)
+    } else {
+        build_body(ex, body, opts, cx)
+    };
+    BuiltBodies::one(body, made)
+}
+
+/// Puts the bodies `pieces` in `list` for those of the same models, in the order of the numbers.
+fn put_apart(list: &mut Vec<ImportedBody>, pieces: Vec<ImportedBody>) {
+    if pieces.is_empty() {
+        return;
+    }
+    let models: BTreeSet<u64> = pieces.iter().map(|b| b.entity).collect();
+    list.retain(|b| !models.contains(&b.entity));
+    list.extend(pieces);
+    list.sort_by_key(|b| b.number);
 }
 
 /// The first id past every entity of `ex` (one past the largest; `u64::MAX` where the largest

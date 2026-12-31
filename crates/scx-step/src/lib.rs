@@ -151,7 +151,7 @@ pub mod views;
 pub mod write;
 
 pub use build::{
-    MAX_BOUNDS, build, build_as_surfaces, build_body, build_closing_gaps, import,
+    MAX_BOUNDS, build, build_as_surfaces, build_bodies, build_body, build_closing_gaps, import,
     import_with_executor,
 };
 pub use construction::{ConstructionItem, ConstructionKind, MAX_CONSTRUCTION};
@@ -160,9 +160,9 @@ pub use curves::{
 };
 pub use error::StepError;
 pub use import::{
-    Apart, AreaFault, AsSurfaces, Blocked, BuildError, Built, Curveless, DirectrixFault, GeomCause,
-    HollowDoubt, Import, LocalSplineFault, Note, Recognition, SourceSolid, TreeFault, Unbuilt,
-    Waits,
+    Apart, AreaFault, AsSurfaces, Blocked, BuildError, Built, BuiltBodies, Curveless,
+    DirectrixFault, GeomCause, HollowDoubt, Import, LocalSplineFault, Note, Recognition,
+    SourceSolid, TreeFault, Unbuilt, Waits,
 };
 pub use products::{
     BodiesCut, DanglingItem, Instance, LackingShape, LackingUses, LeftOutUse, MAX_PLACED,

@@ -72,7 +72,9 @@ pub struct Shape {
     pub representations: Vec<u64>,
     /// Its solids and sheets, planned as [`read`](crate::read) plans a part's: build them with
     /// [`build_body`](crate::build_body). They are [`ImportedBody::UNNUMBERED`]; the import has
-    /// the same ones, with their numbers, in [`Imported::layers`](crate::Imported::layers).
+    /// the same ones, with their numbers, in [`Imported::layers`](crate::Imported::layers), but
+    /// that it has closed shells of one surface model that touch as a body each: build with
+    /// [`build_bodies`](crate::build_bodies) to get those.
     pub bodies: Vec<Arc<ImportedBody>>,
     /// Its surfaces outside those bodies, each with its entity id.
     pub surfaces: Vec<(u64, Arc<Surface>)>,

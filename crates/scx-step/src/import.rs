@@ -26,7 +26,7 @@ use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
 use scx_surface::{Bracket, GapError, OffsetError, Short, Surface, SurfaceError};
 
-use crate::{CurveSet, GapKind, Imported, Raise, SolidOrSheet};
+use crate::{CurveSet, GapKind, ImportWarning, Imported, ImportedBody, Raise, SolidOrSheet};
 
 /// What the analytic build leaves to a later task, by name (research 74 analytic first).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1592,6 +1592,26 @@ impl Recognition {
             surface,
             built_on,
             deviation,
+        }
+    }
+}
+
+/// What [`build_bodies`](crate::build_bodies) makes of one body of the read.
+#[derive(Debug)]
+pub struct BuiltBodies<'a> {
+    /// Each body, planned, and what was built of it: the body asked for, or one for each closed
+    /// shell that touches the others, in the order of the model's list.
+    pub bodies: Vec<(Cow<'a, ImportedBody>, Result<Built, BuildError>)>,
+    /// Where there are several, [`ImportWarning::ClosedShellsApart`], as they may hold the same
+    /// space twice, and a [`ImportWarning::ShellLeftOut`] for each shell that is in none.
+    pub warnings: Vec<ImportWarning>,
+}
+
+impl<'a> BuiltBodies<'a> {
+    pub(crate) fn one(body: &'a ImportedBody, made: Result<Built, BuildError>) -> Self {
+        Self {
+            bodies: vec![(Cow::Borrowed(body), made)],
+            warnings: Vec::new(),
         }
     }
 }
