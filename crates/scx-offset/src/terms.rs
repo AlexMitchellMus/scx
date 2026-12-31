@@ -129,29 +129,36 @@ pub(crate) fn pay(budget: &mut Budget, stop: &Stop, units: usize) -> Result<(), 
     budget.charge(units).map_err(|_| OffsetError::Exhausted)
 }
 
-/// The payments of [`pay`] on this thread, counted for tests, and a stop set at one of them.
+/// A stop set at one of the payments of [`pay`], for tests.
 #[cfg(test)]
 pub(crate) mod payments {
-    use core::cell::Cell;
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, PoisonError};
 
     use scx_num::budget::Stop;
 
-    std::thread_local! {
-        static LEFT: Cell<Option<u64>> = const { Cell::new(None) };
+    /// How many more payments each stop, by its place, lets by.
+    static LEFT: Mutex<BTreeMap<usize, u64>> = Mutex::new(BTreeMap::new());
+
+    fn key(stop: &Stop) -> usize {
+        core::ptr::from_ref(stop).addr()
     }
 
-    /// `f` with its stop set at the payment after `left` more.
-    pub(crate) fn stopped_after<T>(left: u64, f: impl FnOnce() -> T) -> T {
-        LEFT.set(Some(left));
-        let got = f();
-        LEFT.set(None);
+    /// `f` with a stop that is set at the payment after `left` more.
+    pub(crate) fn stopped_after<T>(left: u64, f: impl FnOnce(&Stop) -> T) -> T {
+        let stop = Stop::new();
+        let all = || LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+        all().insert(key(&stop), left);
+        let got = f(&stop);
+        all().remove(&key(&stop));
         got
     }
 
     pub(super) fn made(stop: &Stop) {
-        match LEFT.get() {
+        let mut all = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+        match all.get_mut(&key(stop)) {
             Some(0) => stop.set(),
-            Some(n) => LEFT.set(Some(n - 1)),
+            Some(n) => *n -= 1,
             None => {}
         }
     }

@@ -598,19 +598,16 @@ impl Parted {
         let none = BTreeSet::new();
         let mut made = whole;
         // A narrow boss holds nothing of its own. A mixed term still may: each is asked below.
-        match part.narrow(&alone, budget, cx.stop)? {
-            Some(left) => {
-                if let (Some(film), Some(&f)) = (left, boss.faces.first()) {
-                    films.push((f, film));
-                }
-            }
-            None => {
-                let own = part.moved_in(&alone, &none, 0.0, budget, cx)?;
-                let Some(both) = part.united(&made.body, own, &none, budget, cx)? else {
-                    return Ok(None);
-                };
-                made = made.then(both);
-            }
+        let left = part.narrow(&alone, budget, cx.stop)?;
+        if let (Left::Film(film), Some(&f)) = (left, boss.faces.first()) {
+            films.push((f, film));
+        }
+        if matches!(left, Left::Room) {
+            let own = part.moved_in(&alone, &none, 0.0, budget, cx)?;
+            let Some(both) = part.united(&made.body, own, &none, budget, cx)? else {
+                return Ok(None);
+            };
+            made = made.then(both);
         }
         let far = 2.0 * wall + size(&alone, budget, cx.stop)?;
         for (mine, others) in &terms {
@@ -628,13 +625,13 @@ impl Parted {
             read.extend(reaching.report.kind());
             let reaching = &reaching.body;
             let left = match part.narrow(reaching, budget, cx.stop)? {
-                None => part.shut_off(reaching, rest_body, others, budget, cx.stop)?,
+                Left::Room => part.shut_off(reaching, rest_body, others, budget, cx.stop)?,
                 left => left,
             };
-            if let Some(left) = left {
-                if let (Some(film), Some(&f)) = (left, mine.first()) {
-                    films.push((f, film));
-                }
+            if let (Left::Film(film), Some(&f)) = (left, mine.first()) {
+                films.push((f, film));
+            }
+            if !matches!(left, Left::Room) {
                 continue;
             }
             let mut up = 0.0_f64;
@@ -693,6 +690,17 @@ impl Parted {
     }
 }
 
+/// What two walls leave between them (module docs, **A term passed over**).
+#[derive(Clone, Copy)]
+enum Left {
+    /// The resolution or more, or it is not told.
+    Room,
+    /// Nothing but rounding.
+    Nothing,
+    /// A hollow thinner than the resolution everywhere.
+    Film(Removed),
+}
+
 /// What the parts are made for.
 struct Part<'a> {
     opened: &'a BTreeSet<FaceId>,
@@ -745,8 +753,8 @@ impl Part<'_> {
     }
 
     /// Whether the plane faces of one hollow among `others` of `rest`, moved in, leave nothing of
-    /// `reaching`, moved in, or a film (module docs, **A term passed over**): `None` where they may leave
-    /// more, `Some(None)` where nothing but rounding. An open face does not move, and an open face of
+    /// `reaching`, moved in, or a film (module docs, **A term passed over**): an open
+    /// question is [`Left::Room`]. An open face does not move, and an open face of
     /// `reaching` may let the ball out.
     fn shut_off(
         &self,
@@ -755,15 +763,15 @@ impl Part<'_> {
         others: &BTreeSet<FaceId>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<Option<Removed>>, OffsetError> {
+    ) -> Result<Left, OffsetError> {
         for &f in self.opened {
             pay(budget, stop, 1)?;
             if reaching.face(f).is_some() {
-                return Ok(None);
+                return Ok(Left::Room);
             }
         }
         // Material lies inside any face of a hollow, so each that the term keeps has to leave nothing.
-        let mut left: BTreeMap<Option<usize>, Option<Option<Removed>>> = BTreeMap::new();
+        let mut left: BTreeMap<Option<usize>, Left> = BTreeMap::new();
         for a in others {
             pay(budget, stop, 1)?;
             let film = match rest.face(*a).and_then(outward_plane) {
@@ -773,60 +781,57 @@ impl Part<'_> {
                             let (inside, off) = span.inside(o);
                             self.film(reaching, n, inside, off, budget, stop)?
                         }
-                        None => None,
+                        None => Left::Room,
                     }
                 }
-                _ => None,
+                _ => Left::Room,
             };
             let hollow = left
                 .entry(self.hollow_of.get(a).copied())
-                .or_insert(Some(None));
+                .or_insert(Left::Nothing);
             *hollow = match (*hollow, film) {
-                (Some(x), Some(y)) => Some(x.or(y)),
-                _ => None,
+                (Left::Room, _) | (_, Left::Room) => Left::Room,
+                (Left::Film(x), _) | (_, Left::Film(x)) => Left::Film(x),
+                _ => Left::Nothing,
             };
         }
-        Ok(left.into_values().flatten().next())
+        let shut = left.into_values().find(|x| !matches!(x, Left::Room));
+        Ok(shut.unwrap_or(Left::Room))
     }
 
     /// What `part`, moved in, holds where it is no wider than twice the wall and less than the resolution
     /// along the normal of one of its flat faces or across the axis of a round one, with no open face at
     /// which the way out along it could end (module docs): as [`Self::shut_off`] answers.
-    fn narrow(
-        &self,
-        part: &Brep,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<Option<Removed>>, OffsetError> {
+    fn narrow(&self, part: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Left, OffsetError> {
         let mut ways: Vec<Vec3> = Vec::new();
         for f in ids(part.face_slots()).map(FaceId::from_raw) {
             pay(budget, stop, 1)?;
             let Some(face) = part.face(f) else { continue };
             if self.opened.contains(&f) {
-                return Ok(None);
+                return Ok(Left::Room);
             }
             let way = match face.surface() {
                 Surface::Plane(p) => p.frame().z().as_vec(),
                 Surface::Cylinder(c) => c.frame().z().any_perp().as_vec(),
                 Surface::Cone(c) => c.frame().z().any_perp().as_vec(),
-                _ => return Ok(None),
+                _ => return Ok(Left::Room),
             };
             if ways.len() < MAX_WAYS && !ways.iter().any(|w| w.is_parallel_to(way, EFF_ZERO_RAD)) {
                 ways.push(way);
             }
         }
         for way in ways {
-            if let Some(span) = extent(part, way, budget, stop)?
-                && let Some(film) = self.film(part, way, span.wide(), span.off, budget, stop)?
-            {
-                return Ok(Some(film));
+            if let Some(span) = extent(part, way, budget, stop)? {
+                match self.film(part, way, span.wide(), span.off, budget, stop)? {
+                    Left::Room => {}
+                    left => return Ok(left),
+                }
             }
         }
-        Ok(None)
+        Ok(Left::Room)
     }
 
-    /// What is left between two walls of `part` that is `wide` along the unit `way`, but for `off`: `None`
-    /// where that may be the resolution or more, `Some(None)` where nothing but rounding. The area of a
+    /// What is left between two walls of `part` that is `wide` along the unit `way`, but for `off`. The area of a
     /// film is at most `part`'s box in its plane, no way longer than the body.
     fn film(
         &self,
@@ -836,15 +841,15 @@ impl Part<'_> {
         off: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<Option<Removed>>, OffsetError> {
+    ) -> Result<Left, OffsetError> {
         let zone = self.body.resolution().zone().mm();
         let left = wide - 2.0 * self.wall;
         // One exactly as thick as the resolution is made (D190).
         if left + off >= zone {
-            return Ok(None);
+            return Ok(Left::Room);
         }
         if left <= off {
-            return Ok(Some(None));
+            return Ok(Left::Nothing);
         }
         let longest = size(self.body, budget, stop)?;
         let mut area = 1.0;
@@ -857,12 +862,12 @@ impl Part<'_> {
         } else {
             area = longest * longest;
         }
-        Ok(Some(Some(Removed {
+        Ok(Left::Film(Removed {
             how: Removal::Closed,
             area,
             bound: area * zone,
             owed: None,
-        })))
+        }))
     }
 
     /// `made` with `term`, a part moved in, whose changes are the body's; `None` where some of the offset
@@ -1414,7 +1419,7 @@ mod tests {
             // from the start, among the spare ids of the faces, and near the end
             for after in [0, few + 10_000, all - 20_000] {
                 let mut budget = Budget::unlimited();
-                let got = stopped_after(after, || walk(&many, &mut budget, &Stop::new()));
+                let got = stopped_after(after, |stop| walk(&many, &mut budget, stop));
                 assert!(matches!(got, Err(OffsetError::Stopped)), "{name}: {got:?}");
                 assert!(budget.used() < all, "{name}");
             }
@@ -1461,8 +1466,11 @@ mod tests {
             let got = part
                 .narrow(&slab, &mut Budget::unlimited(), &Stop::new())
                 .unwrap();
-            assert_eq!(got.is_none(), made, "{left}: {got:?}");
-            let film = got.flatten();
+            assert_eq!(matches!(got, Left::Room), made, "{left}");
+            let film = match got {
+                Left::Film(film) => Some(film),
+                _ => None,
+            };
             assert_eq!(film.is_some(), said, "{left}: {film:?}");
             if let Some(film) = film {
                 assert_eq!(film.how, Removal::Closed);
