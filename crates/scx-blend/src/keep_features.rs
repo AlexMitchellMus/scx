@@ -3888,8 +3888,7 @@ fn stands_over(
     };
     let top = high.hi;
     let mut found = Vec::new();
-    for face in body.faces() {
-        walk.step()?;
+    for face in body.faces_by(|n| walk.pay(n as u64))? {
         if face.id() == support || but.contains(&face.id()) {
             continue;
         }
@@ -4451,7 +4450,11 @@ fn opposite(
         }));
     }
     let mut found: BTreeSet<(FaceId, usize)> = BTreeSet::new();
-    for w in body.faces().filter(|w| !walls.contains(&w.id())) {
+    let all = {
+        let mut walk = Walk::new(budget, cx.stop);
+        body.faces_by(|n| walk.pay(n as u64))?
+    };
+    for w in all.into_iter().filter(|w| !walls.contains(&w.id())) {
         budget.charge(1)?;
         if w.bounding_box().is_some_and(|b| !on_line(b)) {
             continue;
@@ -6949,7 +6952,14 @@ fn opened_void(
         })
         .map_err(|e| refuse(KeepError::Mouth(e)))?;
         spent += next.report.work;
-        to = to.then(next.changes, &next.body, |o| o);
+        to = reading(since, cx, |budget, cx| {
+            then_paid(
+                to,
+                next.changes,
+                &next.body,
+                &mut Walk::new(budget, cx.stop),
+            )
+        })?;
         moved = Some(next.body);
     }
     let moved = moved.unwrap_or_else(|| void.body.clone());
@@ -6969,7 +6979,9 @@ fn opened_void(
     let filled = round.adds_in(without, boxes.as_deref(), cx)?;
     let mut open = Void {
         work: void.report.work + spent,
-        changes: void.changes.then(to, &moved, |o| o),
+        changes: reading(since, cx, |budget, cx| {
+            then_paid(void.changes, to, &moved, &mut Walk::new(budget, cx.stop))
+        })?,
         body: moved,
     };
     if clear && !filled {
@@ -6985,10 +6997,9 @@ fn opened_void(
         open = noted(
             since,
             cx,
-            |cx| clear_of(open, &run.body, part, cx),
+            |cx| clear_of(open, &run.body, part, refuse, cx),
             |v| v.work,
-        )
-        .map_err(|e| refuse(KeepError::Boolean(e)))?;
+        )?;
     }
     Ok(open)
 }
@@ -7018,8 +7029,7 @@ fn ends_beside(
 ) -> Result<Option<Vec<FaceId>>, InsertError> {
     let zone = low.resolution().zone().mm();
     let mut ends = Vec::new();
-    for g in low.faces() {
-        walk.step()?;
+    for g in low.faces_by(|n| walk.pay(n as u64))? {
         if let Surface::Plane(p) = g.surface()
             && Vec3::from(p.frame().z()).cross(up).length() <= SQUARE
             && ((p.frame().origin() - o).dot(up) - rise).abs() <= zone
@@ -7098,10 +7108,11 @@ fn open_beside(
     let (own, others) = reading(since, cx, |budget, cx| {
         let mut walk = Walk::new(budget, cx.stop);
         let own = mouths(&void.body, &void.changes, &f.faces, &mut walk)?;
-        walk.steps(own.len() + void.body.regions().len())?;
+        walk.steps(own.len())?;
         let sides = own.iter().filter_map(|&m| void.body.face(m));
         let held = sides.flat_map(solids).collect();
-        Ok((own, apart_from(&void.body, &held)))
+        let others = apart_from(&void.body, &held, &mut walk)?;
+        Ok((own, others))
     })?;
     let cut = less_solids(since, &void.body, &others, cx)?.ok_or_else(not_told)?;
     // the mouths on the support alone: the cut's other ends stay where they are
@@ -7181,11 +7192,7 @@ fn open_beside(
     // what of the body stands in the way hangs over the mouth: how far the cut goes up is not told
     let met = op(since, &open.body, body, BooleanOp::Intersect, cx)
         .map_err(|e| refuse(KeepError::Boolean(e)))?;
-    let hit = reading(since, cx, |budget, cx| {
-        Walk::new(budget, cx.stop).steps(met.body.regions().len())?;
-        Ok(met.body.regions().any(scx_brep::Region::is_solid))
-    })?;
-    if hit {
+    if solids_in(since, &met.body, cx)? > 0 {
         return Err(in_the_way());
     }
     Ok(Void {
@@ -7385,8 +7392,7 @@ fn mouths(
     let mut held = BTreeSet::new();
     // the faces that come from `without` alone, each with its piece
     let mut open = Vec::new();
-    for f in void.faces() {
-        walk.step()?;
+    for f in void.faces_by(|n| walk.pay(n as u64))? {
         let (mut of_cut, mut of_body) = (false, false);
         for o in c.faces.origins(f.id()).into_iter().flatten() {
             walk.step()?;
@@ -7413,19 +7419,31 @@ fn mouths(
 /// `open` less what of `part` stands in its `run` past the mouths, by the Boolean, so exactly: a
 /// shelf over the mouth nearer than the run is long, another solid, a wall beside a mouth the
 /// cut's walls lean towards.
-fn clear_of(open: Void, run: &Brep, part: &Brep, cx: &mut Cx<'_>) -> Result<Void, BooleanError> {
+fn clear_of(
+    open: Void,
+    run: &Brep,
+    part: &Brep,
+    refuse: impl Fn(KeepError) -> InsertError,
+    cx: &mut Cx<'_>,
+) -> Result<Void, InsertError> {
     let since = cx.scratch.charged();
-    let met = op(since, run, part, BooleanOp::Intersect, cx)?;
+    let met = op(since, run, part, BooleanOp::Intersect, cx)
+        .map_err(|e| refuse(KeepError::Boolean(e)))?;
     let work = open.work + met.report.work;
-    if !met.body.regions().any(scx_brep::Region::is_solid) {
+    if solids_in(since, &met.body, cx)? == 0 {
         return Ok(Void { work, ..open });
     }
-    let less = op(since, &open.body, &met.body, BooleanOp::Subtract, cx)?;
+    let less = op(since, &open.body, &met.body, BooleanOp::Subtract, cx)
+        .map_err(|e| refuse(KeepError::Boolean(e)))?;
     // the faces the part leaves on it are no face of a cut
-    let left = operand_origins(less.changes, |_| vec![Origin::Free]);
+    let changes = reading(since, cx, |budget, cx| {
+        let walk = &mut Walk::new(budget, cx.stop);
+        let left = tool_is_new(less.changes, walk)?;
+        then_paid(open.changes, left, &less.body, walk)
+    })?;
     Ok(Void {
         work: work + less.report.work,
-        changes: open.changes.then(left, &less.body, |o| o),
+        changes,
         body: less.body,
     })
 }
@@ -7551,7 +7569,9 @@ fn less_filled(
     let step = op(since, at, &filled.body, BooleanOp::Subtract, cx)
         .map_err(|e| refuse(KeepError::Boolean(e)))?;
     let work = filled.report.work + step.report.work;
-    let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
+    let mapped = reading(since, cx, |budget, cx| {
+        tool_is_new(step.changes, &mut Walk::new(budget, cx.stop))
+    })?;
     Ok(Some((step.body, mapped, work)))
 }
 
@@ -7592,7 +7612,7 @@ fn standing_out(
         face: support,
         cause: KeepError::Boolean(e),
     })?;
-    if !out.body.regions().any(scx_brep::Region::is_solid) {
+    if solids_in(since, &out.body, cx)? == 0 {
         return Ok(None);
     }
     let out = Kit {
@@ -7698,6 +7718,38 @@ fn solid_regions(body: &Brep, walk: &mut Walk<'_>) -> Result<Vec<scx_brep::Regio
     Ok(solid)
 }
 
+/// How many solids `body` has ([`solid_regions`]).
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn solids_in(since: u64, body: &Brep, cx: &mut Cx<'_>) -> Result<usize, InsertError> {
+    reading(since, cx, |budget, cx| {
+        Ok(solid_regions(body, &mut Walk::new(budget, cx.stop))?.len())
+    })
+}
+
+/// The solid region `held` of `within` as a body of its own, as [`crate::carry_on::piece`] gives it, all it reads
+/// paid for.
+///
+/// # Errors
+///
+/// As there; a spent budget and a stop.
+fn piece_paid(
+    within: &Brep,
+    held: scx_brep::RegionId,
+    walk: &mut Walk<'_>,
+    cx: &Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let solid = solid_regions(within, walk)?;
+    walk.steps(solid.len())?;
+    if !solid.contains(&held) {
+        return Ok(None);
+    }
+    let others: Vec<_> = solid.into_iter().filter(|&r| r != held).collect();
+    crate::carry_on::without(within, &others, &mut |n| walk.steps(n), cx)
+}
+
 /// `within` less its solid regions `others` ([`crate::carry_on::without`]), all it reads paid for.
 ///
 /// # Errors
@@ -7766,7 +7818,7 @@ fn reached_by(
     if rounds.is_empty() {
         return Ok(None);
     }
-    for f in out.faces() {
+    for f in out.faces_by(|n| walk.pay(n as u64))? {
         let held = [paid_box(f, true, walk)?];
         for one in &rounds {
             walk.step()?;
@@ -7906,7 +7958,10 @@ fn kept_in_steps(
             .map_err(|e| refuse(first)(KeepError::Delete(e)))?;
             Bare {
                 changes: match taken {
-                    Some((_, first)) => first.then(done.changes, &done.body, |o| o),
+                    Some((_, first)) => reading(since, cx, |budget, cx| {
+                        let walk = &mut Walk::new(budget, cx.stop);
+                        then_paid(first, done.changes, &done.body, walk)
+                    })?,
                     None => done.changes,
                 },
                 body: done.body,
@@ -7935,7 +7990,10 @@ fn kept_in_steps(
     for w in done.report.warnings.iter().filter(|w| of_pick(w)) {
         cx.scratch.note_warning(*w);
     }
-    let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
+    let mut changes = reading(since, cx, |budget, cx| {
+        let walk = &mut Walk::new(budget, cx.stop);
+        then_paid(deleted.changes, done.changes, &done.body, walk)
+    })?;
     let mut at = done.body;
     let live = |r0: &Brep, e: Entity| -> Origin {
         let here = match e {
@@ -7995,28 +8053,32 @@ fn kept_in_steps(
         let step = op(since, &at, &void, BooleanOp::Subtract, cx)
             .map_err(|e| refuse(face)(KeepError::Boolean(e)))?;
         // the void's entities stand for the body's they came from, where the round left them
-        let of_body = |e: Entity| -> Vec<Origin> {
+        let named = |e: Entity, pay: &mut dyn FnMut(usize) -> Result<(), InsertError>| {
             let created = match e {
                 Entity::Face(x) => of_void.faces.origins(x),
                 Entity::Edge(x) => of_void.edges.origins(x),
                 Entity::Vertex(x) => of_void.vertices.origins(x),
                 _ => None,
             };
-            created.map_or_else(
-                || vec![Origin::Free],
-                |os| {
-                    os.iter()
-                        .map(|o| match *o {
-                            Origin::Operand(op, x) if op.raw() == 1 => live(&at, x),
-                            _ => Origin::Free,
-                        })
-                        .collect()
-                },
-            )
+            let Some(os) = created else {
+                pay(1)?;
+                return Ok(vec![Origin::Free]);
+            };
+            pay(os.as_slice().len())?;
+            let of_body = os.iter().map(|o| match *o {
+                Origin::Operand(op, x) if op.raw() == 1 => live(&at, x),
+                _ => Origin::Free,
+            });
+            Ok(of_body.collect())
         };
-        let mapped = operand_origins(step.changes, of_body);
-        carry_made(&mut made, &mut shaped, &mapped, &step.body);
-        changes = changes.then(mapped, &step.body, |o| o);
+        changes = reading(since, cx, |budget, cx| {
+            carried_over(
+                (changes, &mut made, &mut shaped),
+                (step.changes, &step.body),
+                named,
+                &mut Walk::new(budget, cx.stop),
+            )
+        })?;
         at = step.body;
     }
     // the bosses: each with the column under its footprint
@@ -8097,9 +8159,15 @@ fn kept_in_steps(
             body: boss,
             changes: own,
         };
-        let mapped = operand_origins(step.changes, |e| tool.stands_for(body, e, |e| live(&at, e)));
-        carry_made(&mut made, &mut shaped, &mapped, &step.body);
-        changes = changes.then(mapped, &step.body, |o| o);
+        changes = reading(since, cx, |budget, cx| {
+            joined(
+                (changes, &mut made, &mut shaped),
+                (step.changes, &step.body),
+                (&tool, body),
+                |e| live(&at, e),
+                &mut Walk::new(budget, cx.stop),
+            )
+        })?;
         let before = core::mem::replace(&mut at, step.body);
         rounded.get_or_insert(before);
     }
@@ -8246,7 +8314,7 @@ fn kept_in_steps(
                     |_| 0,
                 )?),
             };
-            let (tool, _) = noted(
+            let (under, [grown, met], _) = noted(
                 since,
                 cx,
                 |cx| {
@@ -8257,9 +8325,17 @@ fn kept_in_steps(
                         cx,
                     )
                 },
-                |r| r.1,
+                |r| r.2,
             )
             .map_err(refuse(f.support))?;
+            let changes = reading(since, cx, |budget, cx| {
+                let walk = &mut Walk::new(budget, cx.stop);
+                then_paid(tool_is_new(grown, walk)?, met, &under, walk)
+            })?;
+            let tool = Kit {
+                body: under,
+                changes,
+            };
             let (told, _) = noted(
                 since,
                 cx,
@@ -8271,9 +8347,13 @@ fn kept_in_steps(
                 (Some(held), Some(plugs)) => {
                     let open = op(since, &held, plugs, BooleanOp::Subtract, cx)
                         .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-                    let bored = operand_origins(open.changes, |_| vec![Origin::Free]);
+                    let changes = reading(since, cx, |budget, cx| {
+                        let walk = &mut Walk::new(budget, cx.stop);
+                        let bored = tool_is_new(open.changes, walk)?;
+                        then_paid(tool.changes, bored, &open.body, walk)
+                    })?;
                     Some(Kit {
-                        changes: tool.changes.then(bored, &open.body, |o| o),
+                        changes,
                         body: open.body,
                     })
                 }
@@ -8287,7 +8367,7 @@ fn kept_in_steps(
                 changes: done.changes,
             };
             // past a gap in the part the column holds nothing of what the boss stands on
-            if tool.body.regions().filter(|r| r.is_solid()).count() > 1 {
+            if solids_in(since, &tool.body, cx)? > 1 {
                 with_boss(&tool.body, walls, &tool.changes, since, cx)?.map(|body| {
                     tool.body = body;
                     tool
@@ -8322,12 +8402,19 @@ fn kept_in_steps(
                 at_rim(body, &foot, &past.body, f.support, budget, cx)
             })?;
             held.joined.extend(above(&past.body, o, up));
-            let apart = held.apart(&past.body).ok_or_else(not_told)?;
+            let apart = reading(since, cx, |budget, cx| {
+                held.apart(&past.body, &mut Walk::new(budget, cx.stop))
+            })?;
+            let apart = apart.ok_or_else(not_told)?;
             if !apart.is_empty() {
                 let piece = less_solids(since, &past.body, &apart, cx)?.ok_or_else(not_told)?;
-                let parted = operand_origins(past.changes, |_| vec![Origin::Free]);
+                let changes = reading(since, cx, |budget, cx| {
+                    let walk = &mut Walk::new(budget, cx.stop);
+                    let parted = tool_is_new(past.changes, walk)?;
+                    then_paid(tool.changes, parted, &piece, walk)
+                })?;
                 tool = Kit {
-                    changes: tool.changes.then(parted, &piece, |o| o),
+                    changes,
                     body: piece,
                 };
             }
@@ -8341,10 +8428,15 @@ fn kept_in_steps(
                 return Err(refuse(f.support)(s.open(f.support, None)));
             }
         }
-        let of_tool = |e| tool.stands_for(body, e, |e| live(&at, e));
-        let mapped = operand_origins(step.changes, of_tool);
-        carry_made(&mut made, &mut shaped, &mapped, &step.body);
-        changes = changes.then(mapped, &step.body, |o| o);
+        changes = reading(since, cx, |budget, cx| {
+            joined(
+                (changes, &mut made, &mut shaped),
+                (step.changes, &step.body),
+                (&tool, body),
+                |e| live(&at, e),
+                &mut Walk::new(budget, cx.stop),
+            )
+        })?;
         let before = core::mem::replace(&mut at, step.body);
         rounded.get_or_insert(before);
     }
@@ -8402,8 +8494,7 @@ fn kept_in_steps(
         let (held, others) = reading(since, cx, |budget, cx| {
             let mut walk = Walk::new(budget, cx.stop);
             let held = solids_of(&bosses.body, &f.faces, &bosses.changes, &mut walk)?;
-            walk.steps(bosses.body.regions().len())?;
-            let others = apart_from(&bosses.body, &held);
+            let others = apart_from(&bosses.body, &held, &mut walk)?;
             Ok((held, others))
         })?;
         let told = if held.is_empty() {
@@ -8436,8 +8527,13 @@ fn kept_in_steps(
         |cx| less_filled(body, &deleted.body, &at, kept, Plug::Before, cx),
         |r| r.as_ref().map_or(0, |r| r.2),
     )? {
-        carry_made(&mut made, &mut shaped, &mapped, &less);
-        changes = changes.then(mapped, &less, |o| o);
+        changes = reading(since, cx, |budget, cx| {
+            let mut walk = Walk::new(budget, cx.stop);
+            carry_made_by(&mut made, &mut shaped, &mapped, &less, &mut |n| {
+                walk.steps(n)
+            })?;
+            then_paid(changes, mapped, &less, &mut walk)
+        })?;
         at = less;
     }
     // the cuts under a fill: the round less its fill in each cut's prism, `R0 \ (C \ B)`
@@ -8557,7 +8653,7 @@ fn kept_in_steps(
         let taken = op(since, &tool.body, &at, BooleanOp::Intersect, cx)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
         let mut near = None;
-        if taken.body.regions().filter(|r| r.is_solid()).count() > 1 {
+        if solids_in(since, &taken.body, cx)? > 1 {
             let not_told = || {
                 refuse(f.support)(KeepError::SidesNotTold {
                     support: f.support,
@@ -8590,7 +8686,10 @@ fn kept_in_steps(
                     .filter_map(|w| taken.body.face(w))
                     .flat_map(solids),
             );
-            let apart = held.apart(&taken.body).ok_or_else(not_told)?;
+            let apart = reading(since, cx, |budget, cx| {
+                held.apart(&taken.body, &mut Walk::new(budget, cx.stop))
+            })?;
+            let apart = apart.ok_or_else(not_told)?;
             if !apart.is_empty() {
                 let piece = less_solids(since, &taken.body, &apart, cx)?.ok_or_else(not_told)?;
                 near = Some(piece);
@@ -8605,9 +8704,17 @@ fn kept_in_steps(
         )
         .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
         // the cut's walls continued through the fill are new faces
-        let mapped = operand_origins(step.changes, |_| vec![Origin::Free]);
-        carry_made(&mut made, &mut shaped, &mapped, &step.body);
-        changes = changes.then(mapped, &step.body, |o| o);
+        changes = reading(since, cx, |budget, cx| {
+            carried_over(
+                (changes, &mut made, &mut shaped),
+                (step.changes, &step.body),
+                |_, pay| {
+                    pay(1)?;
+                    Ok(vec![Origin::Free])
+                },
+                &mut Walk::new(budget, cx.stop),
+            )
+        })?;
         at = step.body;
     }
     // and where one cut opens another, after them: that mouth may cross the line the round ends on
@@ -8618,8 +8725,13 @@ fn kept_in_steps(
         |cx| less_filled(body, &deleted.body, &at, kept, Plug::After, cx),
         |r| r.as_ref().map_or(0, |r| r.2),
     )? {
-        carry_made(&mut made, &mut shaped, &mapped, &less);
-        changes = changes.then(mapped, &less, |o| o);
+        changes = reading(since, cx, |budget, cx| {
+            let mut walk = Walk::new(budget, cx.stop);
+            carry_made_by(&mut made, &mut shaped, &mapped, &less, &mut |n| {
+                walk.steps(n)
+            })?;
+            then_paid(changes, mapped, &less, &mut walk)
+        })?;
         at = less;
     }
     // what stands in a cut and out of its mouth went with the cut's faces, and is no part of the body the
@@ -8651,7 +8763,7 @@ fn kept_in_steps(
             let missing = op(since, &out.body, &at, BooleanOp::Subtract, cx)
                 .map_err(|e| refuse(support)(KeepError::Boolean(e)))?
                 .body;
-            missed = missing.regions().any(scx_brep::Region::is_solid);
+            missed = solids_in(since, &missing, cx)? > 0;
             if missed && let Some(face) = reached(&missing, cx)? {
                 return Err(refuse(support)(KeepError::StandsInCut { support, face }));
             }
@@ -8777,7 +8889,9 @@ fn with_boss(
     })?;
     let mut held = held.into_iter();
     match (held.next(), held.next()) {
-        (Some(one), None) => crate::carry_on::piece(part, one, cx),
+        (Some(one), None) => reading(since, cx, |budget, cx| {
+            piece_paid(part, one, &mut Walk::new(budget, cx.stop), cx)
+        }),
         _ => Ok(None),
     }
 }
@@ -8966,8 +9080,8 @@ fn without_bosses(
 }
 
 /// The boss `carried` ([`carried_boss`]) above its support and, below it, what of `part` (the body
-/// less its bosses) lies inside its sides, with the changes from `part`: `carried` met with `part`
-/// grown by a block above the support that holds the boss. The block hides nothing of `carried`, and
+/// less its bosses) lies inside its sides, with the changes of its two steps from `part`, one after the other:
+/// `carried` met with `part` grown by a block above the support that holds the boss. The block hides nothing of `carried`, and
 /// the two operands share no wall, so where the drawing cut the boss's outline does not matter
 /// (row `PF7357`). `held` holds `carried`.
 ///
@@ -8979,7 +9093,7 @@ fn boss_and_under(
     (carried, held): (&Brep, Extent3d),
     frame: &Frame,
     cx: &mut Cx<'_>,
-) -> Result<(Kit, u64), KeepError> {
+) -> Result<(Brep, [Changes; 2], u64), KeepError> {
     let since = cx.scratch.charged();
     // as little of the part beside the boss as its box leaves
     let spare = held.max_length() / 8.0;
@@ -9009,15 +9123,7 @@ fn boss_and_under(
     let met =
         op(since, &grown.body, carried, BooleanOp::Intersect, cx).map_err(KeepError::Boolean)?;
     let work = grown.report.work + met.report.work;
-    let changes =
-        operand_origins(grown.changes, |_| vec![Origin::Free]).then(met.changes, &met.body, |o| o);
-    Ok((
-        Kit {
-            body: met.body,
-            changes,
-        },
-        work,
-    ))
+    Ok((met.body, [grown.changes, met.changes], work))
 }
 
 /// How many solids `round` leaves of `tool`, and the work of telling. Two that touch along a line or
@@ -9079,12 +9185,21 @@ struct Reached<'a> {
 impl Reached<'_> {
     /// The solid regions of `piece` that are not joined, `None` where one of them may be, or where none is
     /// known to be joined.
-    fn apart(&self, piece: &Brep) -> Option<Vec<scx_brep::RegionId>> {
-        let apart = apart_from(piece, &self.joined);
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn apart(
+        &self,
+        piece: &Brep,
+        walk: &mut Walk<'_>,
+    ) -> Result<Option<Vec<scx_brep::RegionId>>, InsertError> {
+        let apart = apart_from(piece, &self.joined, walk)?;
+        walk.steps(apart.len())?;
         let told = !self.joined.is_empty()
             && !self.unread
             && !apart.iter().any(|r| self.unsure.contains(r));
-        (apart.is_empty() || told).then_some(apart)
+        Ok((apart.is_empty() || told).then_some(apart))
     }
 
     /// Whether `solid` holds all of the rim: another question than whether it is joined, which one stretch
@@ -9217,6 +9332,12 @@ fn at_rim<'a>(
         reach: near(Accuracy::ZERO, Accuracy::ZERO),
         ..Reached::default()
     };
+    // read once for all the rim, freed slots paid for
+    let (edges, faces) = {
+        let mut walk = Walk::new(budget, cx.stop);
+        let edges = piece.edges_by(|n| walk.pay(n as u64))?;
+        (edges, piece.faces_by(|n| walk.pay(n as u64))?)
+    };
     for g in rim.iter().filter_map(|&g| body.edge(g)) {
         let EdgeShape::Curve { curve, interval } = g.shape() else {
             continue;
@@ -9226,7 +9347,7 @@ fn at_rim<'a>(
         let mut shared: Vec<(Extent1d, Vec<scx_brep::RegionId>)> = Vec::new();
         // the edges that may meet this one elsewhere too
         let mut doubted: BTreeSet<scx_brep::EdgeId> = BTreeSet::new();
-        for e in piece.edges() {
+        for &e in &edges {
             cx.stop
                 .check()
                 .map_err(|s| crate::carry_on::stopped(s.kind(), cx))?;
@@ -9282,7 +9403,7 @@ fn at_rim<'a>(
                 }
             }
         }
-        for f in piece.faces() {
+        for &f in &faces {
             cx.stop
                 .check()
                 .map_err(|s| crate::carry_on::stopped(s.kind(), cx))?;
@@ -9525,12 +9646,18 @@ fn above(past: &Brep, o: Point3, up: Vec3) -> BTreeSet<scx_brep::RegionId> {
 }
 
 /// The solid regions of `piece` that are none of `joined`.
-fn apart_from(piece: &Brep, joined: &BTreeSet<scx_brep::RegionId>) -> Vec<scx_brep::RegionId> {
-    piece
-        .regions()
-        .filter(|r| r.is_solid() && !joined.contains(&r.id()))
-        .map(scx_brep::Region::id)
-        .collect()
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn apart_from(
+    piece: &Brep,
+    joined: &BTreeSet<scx_brep::RegionId>,
+    walk: &mut Walk<'_>,
+) -> Result<Vec<scx_brep::RegionId>, InsertError> {
+    let solid = solid_regions(piece, walk)?;
+    walk.steps(solid.len())?;
+    Ok(solid.into_iter().filter(|r| !joined.contains(r)).collect())
 }
 
 /// The solid regions beside `face`.
@@ -9590,18 +9717,21 @@ fn piece_at_foot(
     support: FaceId,
     cx: &mut Cx<'_>,
 ) -> Result<(Option<Brep>, u64), InsertError> {
-    if tool.regions().filter(|r| r.is_solid()).count() < 2 {
-        return Ok((Some(tool.clone()), 0));
-    }
     let mut budget = cx.budget();
+    if solid_regions(tool, &mut Walk::new(&mut budget, cx.stop))?.len() < 2 {
+        return Ok((Some(tool.clone()), budget.used()));
+    }
     let rim = rim.iter().copied().collect();
     let foot = at_rim(body, &rim, tool, support, &mut budget, cx)?;
     let mut held = foot.joined.iter();
     let one = match (held.next(), held.next()) {
         (Some(&one), None)
-            if foot.apart(tool).is_some() && foot.covers(one, &mut budget, cx)? =>
+            if foot
+                .apart(tool, &mut Walk::new(&mut budget, cx.stop))?
+                .is_some()
+                && foot.covers(one, &mut budget, cx)? =>
         {
-            crate::carry_on::piece(tool, one, cx)?
+            piece_paid(tool, one, &mut Walk::new(&mut budget, cx.stop), cx)?
         }
         _ => None,
     };
@@ -9691,7 +9821,7 @@ fn foot_filled(
         .map_err(|e| refuse(KeepError::Boolean(e)))?;
     let cap = filled.changes.faces.kept(cap).first().copied();
     match cap {
-        Some(cap) if !lost.body.regions().any(scx_brep::Region::is_solid) => {
+        Some(cap) if solids_in(since, &lost.body, cx)? == 0 => {
             let plugs = op(since, &filled.body, &boss, BooleanOp::Subtract, cx)
                 .map_err(|e| refuse(KeepError::Boolean(e)))?;
             Ok((filled.body, cap, Some(plugs.body)))
@@ -10384,6 +10514,12 @@ mod tests {
         (below, rim, top, piece.unwrap())
     }
 
+    /// [`Reached::apart`] with all the budget it asks for.
+    fn apart_of(got: &Reached<'_>, piece: &Brep) -> Option<Vec<scx_brep::RegionId>> {
+        let (mut free, stop) = (Budget::unlimited(), Stop::new());
+        got.apart(piece, &mut Walk::new(&mut free, &stop)).unwrap()
+    }
+
     /// The solid of `piece` whose box holds `x`.
     fn solid_at(piece: &Brep, x: f64) -> scx_brep::RegionId {
         let holds = |f: &scx_brep::Face<'_>| {
@@ -10439,11 +10575,11 @@ mod tests {
             for own in [&[][..], &[9.0], &[8.8, 9.1]] {
                 let (got, piece) = ask(rim, split_box([8.75, 9.25], y, z, own));
                 assert_eq!(got.joined.len(), 2, "{rim:?} {own:?}");
-                assert_eq!(got.apart(&piece), Some(vec![]), "{rim:?} {own:?}");
+                assert_eq!(apart_of(&got, &piece), Some(vec![]), "{rim:?} {own:?}");
             }
             let (got, piece) = ask(rim, split_box([8.75, 9.25], y, [0.5, 1.0], &[]));
             assert_eq!(
-                got.apart(&piece),
+                apart_of(&got, &piece),
                 Some(vec![solid_at(&piece, 9.0)]),
                 "{rim:?}"
             );
@@ -10452,8 +10588,8 @@ mod tests {
                 unread: true,
                 ..got
             };
-            assert_eq!(unread.apart(&piece), None);
-            assert_eq!(Reached::default().apart(&piece), None);
+            assert_eq!(apart_of(&unread, &piece), None);
+            assert_eq!(apart_of(&Reached::default(), &piece), None);
             // its corner alone on the rim, from outside the mouth
             let (got, piece) = ask(rim, split_box([10.0, 11.0], [4.0, 5.0], z, &[]));
             let other = solid_at(&piece, 10.5);
@@ -10461,7 +10597,7 @@ mod tests {
                 got.unsure.contains(&other) && !got.joined.contains(&other),
                 "{rim:?}"
             );
-            assert_eq!(got.apart(&piece), None, "{rim:?}");
+            assert_eq!(apart_of(&got, &piece), None, "{rim:?}");
         }
     }
 
@@ -10491,7 +10627,7 @@ mod tests {
                 let other = solid_at(&piece, x);
                 assert_eq!(got.joined.contains(&other), joins, "{x} {at:?} {got:?}");
                 assert!(joins || got.unsure.contains(&other), "{x} {at:?} {got:?}");
-                let apart = got.apart(&piece);
+                let apart = apart_of(&got, &piece);
                 assert_eq!(apart, joins.then(Vec::new), "{x} {at:?} {got:?}");
             }
         }
@@ -10542,7 +10678,7 @@ mod tests {
                 let cx = plain.cx(&doc);
                 let got = at_rim(&below, &rim, &piece, top, &mut cx.budget(), &cx).unwrap();
                 let joined = got.joined.contains(&solid_at(&piece, x));
-                told.push((joined, got.apart(&piece)));
+                told.push((joined, apart_of(&got, &piece)));
             }
         }
         // the floor is joined and nothing apart; of the bar neither is told
