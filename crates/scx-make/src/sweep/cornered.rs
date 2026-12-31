@@ -41,7 +41,8 @@
 //!   FIX 1): the box's face on one mitre plane reaches across the next mitre into the other
 //!   piece's sweep (the sector's arc ends' mitres past its apex); a piece split by where a
 //!   closed path starts (two lines, or two arcs of one circle, `one_piece`) is one piece
-//!   here. Where a corner's mitre line misses the circle the section's nearest point sweeps
+//!   here, and an arc beside a cut corner is whole however the path divides it
+//!   (`planned::whole_arc`). Where a corner's mitre line misses the circle the section's nearest point sweeps
 //!   about an arc of more than a half turn, the section reaches that arc's axis, or a mitre
 //!   cut would reach a third piece's sweep where that piece keeps it (on its side of its own
 //!   ends' planes, by more than a touch), the mitre does not say how far it cuts. The cutter
@@ -184,6 +185,7 @@ use crate::sheet::sheet;
 mod planned;
 mod routed;
 
+use planned::whole_arc;
 use planned::{Planned, RunEnd};
 use routed::{Routed, Router, Settled, own_pieces};
 
@@ -4106,11 +4108,13 @@ impl<'a> Cornered<'a> {
                     };
                     let sec = self.placed(i)?;
                     // a line runs on through a joint inside it (a path started inside it): its
-                    // ends are the run's next joints either way that are not
-                    let (lo, hi) = if let Piece::Line { .. } = piece {
-                        own_pieces(&p.given, k, self.zone)
+                    // ends are the run's next joints either way that are not; an arc in parts
+                    // is asked whole, for a wall gone from all of it is gone from each part
+                    let (whole, (lo, hi)) = if let Piece::Line { .. } = piece {
+                        (*piece, own_pieces(&p.given, k, self.zone))
                     } else {
-                        (k, k)
+                        whole_arc(&p.given, k, self.zone)
+                            .ok_or(MakeError::Defect(Defect::Interval))?
                     };
                     let joint = |start: bool| {
                         joint_bound(&p.given, if start { lo } else { hi }, start)
@@ -4155,7 +4159,12 @@ impl<'a> Cornered<'a> {
                     .filter_map(|(m, side, k)| Some((located.get(&m?.corner)?, side, k)))
                     .collect();
                     let gone = if cut_at.is_empty() {
-                        behind_walls(&sec, &loops, piece, &ends)?
+                        let from = if let Piece::Line { .. } = piece {
+                            k
+                        } else {
+                            lo
+                        };
+                        behind_walls(&self.placed(p.piece(from))?, &loops, &whole, &ends)?
                     } else {
                         behind_locus(&sec, &loops, &cut_at, (piece, piece.length()))
                     };

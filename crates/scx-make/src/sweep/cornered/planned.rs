@@ -11,10 +11,11 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use super::{
     Cornered, Cuts, Located, Mitre, Run, Section, arc_of, carried, crossings, in_plane, locus,
-    meets, one_piece, runs,
+    meets, one_piece, own_pieces, runs,
 };
 use crate::error::{Defect, MakeError};
 use crate::frames::{Path, Piece, Rotation};
+use crate::sweep::started::joined;
 use crate::sweep::walls::Profile;
 use crate::sweep::walls::crossing::{self, Asks};
 use crate::sweep::within::{led, part as part_of};
@@ -46,9 +47,11 @@ pub(super) struct RunEnd {
     pub(super) tangent: UnitVec3,
     /// How far the run goes on past the corner it is cut at, else 0.
     pub(super) lead: f64,
-    /// The given piece here, and its place in the run.
+    /// The piece here, an arc whole where the path gives it in parts ([`whole_arc`]), the place in
+    /// the run of the given piece here, and those of the first and the last part.
     pub(super) piece: Piece,
     pub(super) own: usize,
+    pub(super) parts: (usize, usize),
     /// The run's free rim, at the path's own end ([`gap::Rim`]).
     pub(super) rim: Option<gap::Rim>,
 }
@@ -104,6 +107,24 @@ impl RunEnd {
             rim,
         }
     }
+}
+
+/// The piece `own` of the run `given`, and the places of its first and its last part: an arc given in
+/// parts, one after the other on one circle ([`own_pieces`]), is the arc they make, so that a
+/// corner beside it is cut the same however the arc is divided. As given are a line, and arcs that
+/// make a whole turn or more together, which is no one arc a sweep takes. `None` where there is no
+/// such piece.
+pub(super) fn whole_arc(given: &[Piece], own: usize, zone: f64) -> Option<(Piece, (usize, usize))> {
+    let piece = *given.get(own)?;
+    let (first, last) = own_pieces(given, own, zone);
+    let (head, rest) = given.get(first..=last)?.split_first()?;
+    let whole = rest
+        .iter()
+        .try_fold(*head, |arc, part| joined(&arc, part, zone));
+    Some(match (piece, whole) {
+        (Piece::Arc { .. }, Some(arc)) => (arc, (first, last)),
+        _ => (piece, (own, own)),
+    })
 }
 
 impl Planned {
@@ -354,8 +375,8 @@ impl Cornered<'_> {
         let end = (tail.end(), turn.apply(px), turn.apply(py));
         let parted = self.parts_at_exit(&run, &self.section(end))?;
         Ok(Planned {
-            start: self.run_end(false, run.entry, (start, t0), (head, 0))?,
-            end: self.run_end(true, run.exit, (end, t1), (tail, given.len() - 1))?,
+            start: self.run_end(false, run.entry, (start, t0), (&given, 0))?,
+            end: self.run_end(true, run.exit, (end, t1), (&given, given.len() - 1))?,
             pieces: run.pieces,
             given,
             core,
@@ -364,7 +385,7 @@ impl Cornered<'_> {
     }
 
     /// The end of a run at `corner`, or at the path's own end where that is none: its section
-    /// and tangent there `(at, tangent)`, its piece there and that one's place in the run.
+    /// and tangent there `(at, tangent)`, the run's given pieces and the place of the one there.
     ///
     /// A chain's section lying in a mitre plane (along the corner's axis) ends its run
     /// there as it is: no lead and no cut, its edge the neighbour's (the turn through the
@@ -374,8 +395,10 @@ impl Cornered<'_> {
         exit: bool,
         corner: Option<Mitre>,
         (at, tangent): ((Point3, Vec3, Vec3), UnitVec3),
-        (piece, own): (Piece, usize),
+        (given, own): (&[Piece], usize),
     ) -> Result<RunEnd, MakeError> {
+        let (piece, parts) =
+            whole_arc(given, own, self.zone).ok_or(MakeError::Defect(Defect::Interval))?;
         let sec = self.section(at);
         let cut = match (self.profile, corner) {
             (Profile::Chain(_), Some(m)) if in_plane(&m, &sec, tangent.as_vec())? => None,
@@ -392,6 +415,7 @@ impl Cornered<'_> {
             },
             piece,
             own,
+            parts,
             rim: None,
         };
         if !self.closed && corner.is_none() {
@@ -423,5 +447,59 @@ impl Cornered<'_> {
         let start = self.placed(next)?;
         let is_arc = |i: usize| matches!(self.pieces.get(i), Some((Piece::Arc { .. }, _)));
         Ok(!meets(&m, end, &start, is_arc(last), is_arc(next))?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::f64::consts::PI;
+
+    use scx_num::fmath;
+
+    use super::*;
+
+    /// An arc of the circle of radius 2 about the `z` axis, from the angle `from` on.
+    fn arc(from: f64, angle: f64) -> Piece {
+        let out = Vec3::new(fmath::cos(from), fmath::sin(from), 0.0);
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: UnitVec3::Z,
+            start: Point3::ORIGIN + out * 2.0,
+            angle,
+        }
+    }
+
+    /// An arc in three parts is one arc from any of them; a line, an arc of another circle and
+    /// arcs that go round more than once stay as they are.
+    #[test]
+    fn an_arc_in_parts_is_one_arc() {
+        let parts = [arc(0.0, 1.0), arc(1.0, 2.0), arc(3.0, 1.5)];
+        let start = parts[0].start();
+        let line = Piece::Line {
+            from: start - Vec3::new(0.0, 5.0, 0.0),
+            to: start,
+        };
+        let given = [&[line], &parts[..]].concat();
+        for own in 1..4 {
+            let (whole, places) = whole_arc(&given, own, 1e-6).unwrap();
+            assert_eq!(places, (1, 3), "{own}");
+            assert_eq!(whole, arc(0.0, 4.5), "{own}");
+        }
+        assert_eq!(whole_arc(&given, 0, 1e-6), Some((line, (0, 0))));
+        assert_eq!(whole_arc(&given, 4, 1e-6), None);
+        // on along a circle of twice the radius, touching the first where they meet
+        let joint = parts[0].end();
+        let wider = Piece::Arc {
+            centre: joint - (joint - Point3::ORIGIN) * 2.0,
+            axis: UnitVec3::Z,
+            start: joint,
+            angle: 1.0,
+        };
+        assert_eq!(
+            whole_arc(&[parts[0], wider], 1, 1e-6),
+            Some((wider, (1, 1)))
+        );
+        let round = [arc(0.0, 1.5 * PI), arc(1.5 * PI, PI)];
+        assert_eq!(whole_arc(&round, 1, 1e-6), Some((round[1], (1, 1))));
     }
 }
