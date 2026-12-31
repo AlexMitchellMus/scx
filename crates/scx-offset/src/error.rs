@@ -597,6 +597,14 @@ pub enum BlendWhy {
     /// The round or chamfer round a boss's foot would be left hanging over the edge of the moved
     /// face or of a round that follows it (the pin's `hanging_feet`, row `PF10364`).
     Hanging,
+    /// Two rounds that run into each other in an S, with both their flats or both of them asked, would
+    /// have to shift sideways, and nothing says which of the two holds its place (#3771).
+    WhichHolds,
+    /// The round runs into the next one in an S, and would roll past the end of that one (#3771).
+    PastEnd,
+    /// The round runs into the next one in an S, and the body stands so far from the origin that rounding hides
+    /// whether a wall as high as the resolution opens between them (#3771).
+    InDoubt,
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
@@ -1617,6 +1625,9 @@ impl scx_brep::Located for BlendWhy {
             | Self::OtherPatch
             | Self::Chain
             | Self::WhichEdge
+            | Self::WhichHolds
+            | Self::PastEnd
+            | Self::InDoubt
             | Self::Supports
             | Self::Size
             | Self::NoEdge

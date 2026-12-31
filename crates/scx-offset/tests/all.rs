@@ -269,6 +269,7 @@ mod rounded_foot_open;
 mod rounded_slot;
 mod ruled_extension;
 mod run_reach;
+mod s_step_rounds;
 mod sc911_rim_mitre;
 mod sc911_tube_swept;
 mod sc_b11;
