@@ -178460,6 +178460,7 @@ place of the floor) and what the order of the parts can change.
 - **An odd number, none running on** (box 4 of issue 1410): each face stands on the edge as a rib does, with a square end. Two neighbours more than a half
   turn apart, one pair at most, are a bend, as their ends would leave a notch between them; so are neighbours that are one part above the edge.
   Volumes by hand for three and five walls: `thicken_walls_on_a_line.rs`. Before, this was `SharedWhy::NoneRunsOn`, which is gone.
+  On which side of the half turn two neighbours are is proved along the whole edge (`scx_bodyq::opens_under_half_turn`); one that passes it is `Unclear`.
 - **Refused, naming the edge** (`SheetWhy::Shared`): it is not clear which faces run on (`Unclear`), a part
   comes back to the edge (`OnItself`), the wall is not the same on both sides (`SideNotSaid`).
 - **Said:** `PartInsideWall`, no face of the body comes from the rib: it lies in the floor's wall, or stands out by no more than the

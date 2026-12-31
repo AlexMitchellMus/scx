@@ -55,7 +55,9 @@
 //! wall is not on the edge and the line to it is square to the wall: the point is within `h` over it,
 //! of a curved wall as of a flat one, where it does not bend tighter than `h`. Two that are
 //! more than a half turn apart, and there is one such pair at most, would leave a notch between their
-//! ends, so they are a bend, whose mitre fills it. So are neighbours that are one part already, as
+//! ends, so they are a bend, whose mitre fills it. Which of the two a pair is is proved over the
+//! whole edge ([`scx_bodyq::opens_under_half_turn`]): a pair that passes the half turn on the way, or is
+//! not proved, is not clear. So are neighbours that are one part already, as
 //! where two of the walls go on higher than the third.
 //!
 //! **Not joined** ([`SheetWhy::Shared`], naming the edge): two pairings alike; it is not clear which
@@ -70,7 +72,7 @@ use core::f64::consts::{PI, TAU};
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_base::union_find;
-use scx_bodyq::{AtEdge, BodyqError, Partner, partners};
+use scx_bodyq::{AtEdge, BodyqError, Partner, opens_under_half_turn, partners};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Became, Cx, Done, Mm, Raise, Report, Warning, WarningKind};
 use scx_brep::{
@@ -330,6 +332,9 @@ struct Ring {
     edge: EdgeId,
     walls: Vec<Wall>,
     gaps: [Vec<f64>; 3],
+    /// Where the number of walls is odd, whether each is less than a half turn from the next, proved all
+    /// along the edge.
+    under: Vec<bool>,
 }
 
 impl Ring {
@@ -346,6 +351,7 @@ impl Ring {
             edge: e.id(),
             walls,
             gaps,
+            under: Vec::new(),
         })
     }
 
@@ -360,7 +366,14 @@ impl Ring {
         let pairs = self.walls.iter().zip(next);
         let gaps = start.iter().zip(middle).zip(end);
         (pairs.zip(gaps).skip(first).step_by(2))
-            .map(|((&a, &b), ((s, m), e))| Ok(Bend::new(self.edge, [a, b], less([*s, *m, *e])?)))
+            .map(|((&a, &b), ((s, m), e))| {
+                // Which side is inside turns where the walls open past a half turn on the way.
+                let less = *m < PI;
+                if (*s < PI) != less || (*e < PI) != less {
+                    return Err(SharedWhy::Unclear);
+                }
+                Ok(Bend::new(self.edge, [a, b], less))
+            })
             .collect()
     }
 
@@ -368,15 +381,12 @@ impl Ring {
     /// neighbours more than a half turn apart, and those `one` says are one part already.
     fn fan(&self, one: impl Fn(usize, usize) -> bool) -> Result<Vec<Bend>, SharedWhy> {
         let n = self.walls.len();
-        let [start, middle, end] = &self.gaps;
         let next = self.walls.iter().cycle().skip(1);
-        let pairs = self.walls.iter().zip(next);
-        let gaps = start.iter().zip(middle).zip(end);
+        let pairs = self.walls.iter().zip(next).zip(&self.under);
         let mut bends = Vec::new();
         let mut taken = BTreeSet::new();
-        for (i, ((&a, &b), ((s, m), e))) in pairs.zip(gaps).enumerate() {
+        for (i, ((&a, &b), &less)) in pairs.enumerate() {
             let j = (i + 1) % n;
-            let less = less([*s, *m, *e])?;
             if less && !one(i, j) {
                 continue;
             }
@@ -387,16 +397,6 @@ impl Ring {
             bends.push(Bend::new(self.edge, [a, b], less));
         }
         Ok(bends)
-    }
-}
-
-/// Whether two walls with these angles between them, at three places along their edge, are less than a
-/// half turn apart: which side of them is inside turns where they open past it on the way.
-fn less(gaps: [f64; 3]) -> Result<bool, SharedWhy> {
-    match gaps.map(|g| g < PI) {
-        [true, true, true] => Ok(true),
-        [false, false, false] => Ok(false),
-        _ => Err(SharedWhy::Unclear),
     }
 }
 
@@ -491,6 +491,15 @@ impl Bend {
     }
 }
 
+/// The refusal for faces at an edge that were not read.
+fn unread(e: BodyqError) -> OffsetError {
+    match e {
+        BodyqError::Cancelled => OffsetError::Stopped,
+        BodyqError::Exhausted { .. } => OffsetError::Exhausted,
+        _ => defect(),
+    }
+}
+
 /// The sheet's parts (module docs), each by its faces, in the order of their lowest face.
 fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, OffsetError> {
     pay(body.face_slots() + body.edge_slots(), budget, stop)?;
@@ -546,11 +555,7 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
             })
             .collect();
         let read = partners(curve, *interval, &on, each, budget, stop);
-        let read = read.map_err(|e| match e {
-            BodyqError::Cancelled => OffsetError::Stopped,
-            BodyqError::Exhausted { .. } => OffsetError::Exhausted,
-            _ => defect(),
-        })?;
+        let read = read.map_err(unread)?;
         if read.contains(&Partner::Unclear) {
             return Err(refused(SharedWhy::Unclear));
         }
@@ -574,7 +579,21 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
             });
             // no normal there: which are neighbours is not read
             let ring = Ring::new(e, walls.collect());
-            rings.push(ring.ok_or_else(|| refused(SharedWhy::Unclear))?);
+            let mut ring = ring.ok_or_else(|| refused(SharedWhy::Unclear))?;
+            if !on.len().is_multiple_of(2) {
+                for (a, b) in on.iter().zip(on.iter().cycle().skip(1)) {
+                    let under = opens_under_half_turn(curve, *interval, [a, b], budget, stop);
+                    let under = match under {
+                        Ok(Some(under)) => under,
+                        Ok(None) | Err(BodyqError::Unsupported(_)) => {
+                            return Err(refused(SharedWhy::Unclear));
+                        }
+                        Err(e) => return Err(unread(e)),
+                    };
+                    ring.under.push(under);
+                }
+            }
+            rings.push(ring);
             continue;
         }
         through_at = through_at.or_else(|| Some(e.id()));
@@ -632,8 +651,14 @@ fn parts(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Part>, Off
         }
     };
     for (ring, made) in fans {
+        pay(ring.walls.len() * (1 + made.len()), budget, stop)?;
         let mut begins: Vec<FaceId> = ring.walls.iter().map(|w| w.face).collect();
-        begins.retain(|f| made.iter().all(|b| b.faces[1] != *f));
+        // one of a bend's two: a face both of whose sides are here is there twice
+        for b in &made {
+            if let Some(at) = begins.iter().position(|f| *f == b.faces[1]) {
+                begins.remove(at);
+            }
+        }
         through_at = through_at.or(Some(ring.edge));
         there.push((ring.edge, begins));
         bends.extend(made);
