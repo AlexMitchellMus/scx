@@ -22,7 +22,9 @@ use core::f64::consts::FRAC_PI_2;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, CellSides, Changes, EdgeId, Face, FaceId, FaceSide, UvSide, VertexId};
+use scx_brep::{
+    Brep, CellSides, Changes, EdgeId, Face, FaceId, FaceSide, KeptIndex, UvSide, VertexId,
+};
 use scx_curve::CurveError;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -31,6 +33,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{NormalPast, PaidTrim, Surface, SurfaceError};
 
+use super::past_plate::blocks;
 use crate::opposite::pay;
 use crate::plan::{Bend, Character, Plan};
 use crate::room::touched;
@@ -251,8 +254,8 @@ impl CameFrom {
     ///
     /// # Errors
     ///
-    /// A spent budget or a stop: a unit for each entry of `so_far`, each face of `body` and each it went
-    /// to, before it is read.
+    /// A spent budget or a stop: a unit for each entry of `so_far`, each slot of `body`'s faces, one left
+    /// empty too, and each face one went to, before it is read ([`blocks`]).
     pub(crate) fn read(
         body: &Brep,
         so_far: Option<&Changes>,
@@ -263,12 +266,26 @@ impl CameFrom {
             return Ok(Self(None));
         };
         let index = c.faces.kept_index(|n| pay(budget, stop, n))?;
+        let live = |i: u32| body.face(FaceId::from_raw(i)).map(Face::id);
+        Self::over(body.face_slots(), live, &index, budget, stop)
+    }
+
+    /// The faces in `slots` slots, `live` the one in each, and where `index` says they went.
+    fn over(
+        slots: usize,
+        mut live: impl FnMut(u32) -> Option<FaceId>,
+        index: &KeptIndex<FaceId>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, InsertError> {
         let mut from: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
-        for f in body.faces().map(Face::id) {
-            pay(budget, stop, 1)?;
-            for now in index.of(f) {
-                pay(budget, stop, 1)?;
-                from.entry(now).or_default().push(f);
+        for block in blocks(slots) {
+            pay(budget, stop, block.len())?;
+            for f in block.filter_map(&mut live) {
+                for now in index.of(f) {
+                    pay(budget, stop, 1)?;
+                    from.entry(now).or_default().push(f);
+                }
             }
         }
         Ok(Self(Some(from)))
@@ -676,6 +693,79 @@ mod tests {
         for left in 0..questions - 1 {
             let (got, after, ..) = run(left);
             assert_eq!((got, after), (Err(SurfaceError::Stopped), 0), "{left}");
+        }
+    }
+
+    /// The slots of faces taken away are paid for as those of live ones, a block at a time, whether they
+    /// end the table or a live face comes after: a grant that ends among them is spent there, a stop set
+    /// there is heard before the next block, and the faces read are the same.
+    #[test]
+    fn the_empty_slots_of_a_bodys_faces_are_paid_for() {
+        use crate::crease::past_plate::BLOCK;
+        let gap = 65_536_u32;
+        let doc = scx_brep::Document::default();
+        let one = twisted(1.0);
+        let far = Point3::new(100.0, 0.0, 0.0);
+        let far = Frame::new(far, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let size = [2.0; 3].map(scx_num::units::Length::from_mm);
+        let mut own = PlainCx::new();
+        let other = scx_make::block(&far, size, &mut own.cx(&doc)).unwrap().body;
+        // `skip` empty slots after the first body's faces, then the other's
+        let of = |skip: u32, more: bool| {
+            let mut draft = one.edit();
+            draft.skip(scx_brep::EntityKind::Face, skip).unwrap();
+            if more {
+                draft.append(&other).unwrap();
+            }
+            draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+        };
+        let so_far = Changes::default();
+        let go = Stop::new();
+        for more in [false, true] {
+            let read = |b: &Brep, grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                let got = CameFrom::read(b, Some(&so_far), &mut budget, stop);
+                (got.map(|c| c.0.unwrap()), budget.used())
+            };
+            let (dense, sparse) = (of(0, more), of(gap, more));
+            let live = sparse.faces().len();
+            assert_eq!(live, dense.faces().len());
+            assert_eq!(sparse.face_slots(), live + gap as usize);
+            let last = sparse.faces().next_back().unwrap().id();
+            assert_eq!(
+                last == FaceId::from_raw(sparse.face_slots() as u32 - 1),
+                more
+            );
+            let (few, all) = (
+                read(&dense, u64::MAX, &go).1,
+                read(&sparse, u64::MAX, &go).1,
+            );
+            // each slot, and the one face each face went to
+            assert_eq!((few, all), (2 * live as u64, few + u64::from(gap)));
+            let own: BTreeMap<_, _> = sparse.faces().map(|f| (f.id(), vec![f.id()])).collect();
+            assert_eq!(read(&sparse, all, &go).0.unwrap(), own);
+            for grant in [0, few, few + 1, all / 2, all - 1] {
+                let (got, used) = read(&sparse, grant, &go);
+                assert!(matches!(got, Err(InsertError::Exhausted(_))), "{grant}");
+                assert!(used <= grant + BLOCK as u64, "{grant}: {used}");
+            }
+            // a stop set as a slot in the middle of the gap is read
+            let index = so_far
+                .faces
+                .kept_index(|_| Ok::<_, InsertError>(()))
+                .unwrap();
+            let (stop, mut seen) = (Stop::new(), 0);
+            let live = |i: u32| {
+                seen = i;
+                if i == gap / 2 {
+                    stop.set();
+                }
+                sparse.face(FaceId::from_raw(i)).map(Face::id)
+            };
+            let free = &mut Budget::unlimited();
+            let got = CameFrom::over(sparse.face_slots(), live, &index, free, &stop);
+            assert!(matches!(got, Err(InsertError::Stopped)));
+            assert!(seen < gap / 2 + BLOCK as u32, "{seen}");
         }
     }
 
