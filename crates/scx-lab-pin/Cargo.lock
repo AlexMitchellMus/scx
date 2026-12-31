@@ -537,6 +537,7 @@ name = "scx-lab"
 version = "0.1.0"
 dependencies = [
  "rhai",
+ "scx-base",
  "scx-blend",
  "scx-bodyq",
  "scx-boolean",

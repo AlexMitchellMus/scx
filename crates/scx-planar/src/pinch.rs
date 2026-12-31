@@ -37,6 +37,7 @@
 
 use core::cmp::Ordering;
 
+use scx_base::union_find::{join, root};
 use scx_num::certified::{Verdict, gamma};
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
@@ -429,15 +430,6 @@ pub(crate) fn ring<E>(
 ) -> Result<Option<Point2>, E> {
     let all = loops.iter().map(|l| l.len()).sum();
     let mut parent: Vec<usize> = (0..loops.len()).collect();
-    let root = |parent: &[usize], mut k: usize| {
-        while let Some(&p) = parent.get(k) {
-            if p == k {
-                break;
-            }
-            k = p;
-        }
-        k
-    };
     for &p in pinches {
         pay(scan(all))?;
         let through: Vec<usize> = loops
@@ -450,13 +442,10 @@ pub(crate) fn ring<E>(
             continue;
         };
         for &other in rest {
-            let (a, b) = (root(&parent, first), root(&parent, other));
-            if a == b {
+            if root(&mut parent, first) == root(&mut parent, other) {
                 return Ok(Some(p));
             }
-            if let Some(slot) = parent.get_mut(a.max(b)) {
-                *slot = a.min(b);
-            }
+            join(&mut parent, first, other);
         }
     }
     Ok(None)
