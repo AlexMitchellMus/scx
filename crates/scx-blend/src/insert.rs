@@ -31303,7 +31303,9 @@ impl Insert<'_> {
                 found.extend(at_ends);
             }
         }
+        self.place_neighbours(&mut found, coincide, budget)?;
         let mut joints: BTreeMap<(VertexId, FaceId), Touch> = BTreeMap::new();
+        let mut farthest = None;
         for mut touch in found {
             // a touch where two rails join, once each has found it: at the edge's own vertex, where
             // either has it on its stretch
@@ -31330,6 +31332,7 @@ impl Insert<'_> {
             {
                 touch.on_edge = Place::At(v);
             }
+            self.at_the_touch_made(&mut touch, coincide, &mut farthest, budget)?;
             // both pieces before either is split
             let mut pieces = [None; 2];
             let mut stands = true;
@@ -32013,6 +32016,230 @@ impl Insert<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Row `PF12884`: of `found`, those that split one edge within twice the resolution of each other,
+    /// placed on the face across the edge ([`touch_across`]) before any is made. The curves' own meeting,
+    /// proved or not, is where the two are nearest to a rounding, and at a touch that is flat: a rounding
+    /// of 4e-16 moves it 1e-7 along the edge, and how long the edge between two of them is, against the
+    /// resolution, was told by that. One that is not placed so stays where it was read.
+    // perf: a sort of the touches, and for each with a neighbour that near one crease and some 60 feet
+    fn place_neighbours(
+        &self,
+        found: &mut [Touch],
+        coincide: impl Fn(f64, &Point3) -> bool,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let shape = |e: EdgeId| match self.draft.edge(e).map(|g| &g.geometry().shape) {
+            Some(EdgeShape::Curve { curve, interval }) => Some((curve, *interval)),
+            _ => None,
+        };
+        let mut on: Vec<(EdgeId, f64, usize)> = Vec::with_capacity(found.len());
+        for (k, touch) in found.iter().enumerate() {
+            spend(budget, self.stop)?;
+            if let Place::Split(te) = touch.on_edge {
+                on.push((touch.edge, te, k));
+            }
+        }
+        on.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let zone = self.body.resolution().zone().mm();
+        let mut near = BTreeSet::new();
+        for w in on.windows(2) {
+            let &[(e, a, i), (f, b, j)] = w else { continue };
+            let Some((curve, _)) = shape(e).filter(|_| e == f) else {
+                continue;
+            };
+            if curve.point(a).distance(curve.point(b)) <= 2.0 * zone {
+                near.extend([i, j]);
+            }
+        }
+        for k in near {
+            spend(budget, self.stop)?;
+            let Some(touch) = found.get_mut(k) else {
+                continue;
+            };
+            let (Place::Split(tr), Place::Split(te), None) =
+                (touch.on_rail, touch.on_edge, touch.joint)
+            else {
+                continue;
+            };
+            let (Some((rail, ri)), Some((curve, interval))) =
+                (shape(touch.rail), shape(touch.edge))
+            else {
+                continue;
+            };
+            let Some(across) = self.crease_across(touch.edge, touch.support, budget)? else {
+                continue;
+            };
+            let hit = Hit {
+                tr,
+                te,
+                edge: touch.edge,
+                curve: curve.clone(),
+                interval,
+                gap: touch.gap,
+                proved: touch.proved,
+                inside: true,
+                along: [[tr; 2], [te; 2]],
+                sampled: None,
+            };
+            // from a resolution to a thousand on either side
+            let out = 1024.0 * zone / run_of(rail, tr).1.length();
+            let between = [ri.min().max(tr - out), ri.max().min(tr + out)];
+            let jet = |t: f64| run_of(rail, t);
+            let placed = touch_across((&jet, 0.0), between, &hit, &across, budget, self.stop)?;
+            if let Some([tr, te, gap]) = placed
+                && coincide(gap, &curve.point(te))
+                && ri.min() < tr
+                && tr < ri.max()
+                && interval.min() < te
+                && te < interval.max()
+            {
+                (touch.on_rail, touch.on_edge) = (Place::Split(tr), Place::Split(te));
+                touch.gap = touch.gap.max(gap);
+            }
+        }
+        Ok(())
+    }
+
+    /// Row `PF11409`: `touch` put at the vertex an earlier one has given its edge, where another rail
+    /// touches that from its other face and the two places are one point (`coincide`). The rail is then
+    /// split at its foot of that vertex, or its own vertex there made that one. Split once more beside
+    /// it, the edge would have a piece shorter than the resolution, and at the very parameter none that
+    /// holds it: that touch would be left out, and its face whole.
+    ///
+    /// Only where that piece is proved shorter ([`Self::shorter_than_an_edge`]): one exactly the
+    /// resolution long is an edge (Brett's D190), though its two ends coincide as a contact is read.
+    // perf: per touch that splits its edge, a unit for each piece split off any so far, the length of the
+    // edge from it to each vertex within the coincidence, the draft's vertices once for all touches of
+    // a call, and one inversion on the rail where it is put at a vertex
+    fn at_the_touch_made(
+        &self,
+        touch: &mut Touch,
+        coincide: impl Fn(f64, &Point3) -> bool,
+        farthest: &mut Option<[f64; 3]>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let shape = |e: EdgeId| match self.draft.edge(e).map(|g| &g.geometry().shape) {
+            Some(EdgeShape::Curve { curve, interval }) => Some((curve, interval)),
+            _ => None,
+        };
+        let place = |v: VertexId| self.draft.vertex(v).map(scx_brep::Vertex::point);
+        let ends_of = |e: EdgeId| {
+            let ends = self.draft.edge(e).map(scx_brep::Edge::ends);
+            let (ends, (_, over)) = ends.zip(shape(e))?;
+            Some(ends.into_iter().zip([over.min(), over.max()]))
+        };
+        let (Place::Split(te), Some((curve, _))) = (touch.on_edge, shape(touch.edge)) else {
+            return Ok(());
+        };
+        let p = curve.point(te);
+        let mut made: Option<(f64, VertexId, Point3)> = None;
+        let mut tied = false;
+        for &(of, x) in &self.pieces {
+            spend(budget, self.stop)?;
+            for (v, tv) in (of == touch.edge)
+                .then_some(x)
+                .and_then(ends_of)
+                .into_iter()
+                .flatten()
+            {
+                let Some(q) = place(v).filter(|q| coincide(q.distance(p), q)) else {
+                    continue;
+                };
+                // a closed edge's vertex is at either end of its range, on the first piece at the other
+                let round = ends_of(touch.edge).into_iter().flatten();
+                let round = round.filter(|&(w, t)| w == v && t != tv).map(|(_, t)| t);
+                let mut short = false;
+                for tv in core::iter::once(tv).chain(round) {
+                    short = short
+                        || self.shorter_than_an_edge(x, curve, [te, tv], v, farthest, budget)?;
+                }
+                if !short {
+                    continue;
+                }
+                let d = q.distance(p);
+                match made {
+                    Some((least, w, _)) if d > least || w == v => {}
+                    Some((least, ..)) if d == least => tied = true,
+                    _ => (made, tied) = (Some((d, v, q)), false),
+                }
+            }
+        }
+        // of two as near neither is the one: the order they were made in says nothing
+        let Some((_, v, q)) = made.filter(|_| !tied) else {
+            return Ok(());
+        };
+        let (on_rail, gap) = match touch.on_rail {
+            Place::At(w) => (Place::At(w), place(w).map(|w| w.distance(q))),
+            Place::Split(tr) => {
+                let piece = self.piece_at(touch.rail, tr, budget)?;
+                let Some((rail, over)) = piece.and_then(shape) else {
+                    return Ok(());
+                };
+                match rail.invert_within(q, Some(over), budget, self.stop) {
+                    Ok(Inversion::Inside(f)) => (Place::Split(f.at), Some(f.distance)),
+                    Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                    Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                    _ => return Ok(()),
+                }
+            }
+        };
+        if let Some(gap) = gap.filter(|g| coincide(*g, &q)) {
+            (touch.on_rail, touch.on_edge) = (on_rail, Place::At(v));
+            touch.gap = touch.gap.max(gap);
+        }
+        Ok(())
+    }
+
+    /// Whether the stretch of `curve` between the parameters `at`, the second of them vertex `v`'s, is
+    /// proved shorter than an edge may be that is split off there from `x`: by its length and not by the
+    /// distance of its ends, against the bar the finished body is held to ([`scx_brep::shortest_edge`]:
+    /// the resolution less the rounding along the stretch). `farthest` keeps the draft's largest
+    /// coordinates, read at the first such stretch.
+    fn shorter_than_an_edge(
+        &self,
+        x: EdgeId,
+        curve: &Curve,
+        at: [f64; 2],
+        v: VertexId,
+        farthest: &mut Option<[f64; 3]>,
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        spend(budget, self.stop)?;
+        let [a, b] = at;
+        if a == b {
+            return Ok(true);
+        }
+        let Some(over) = Extent1d::new(a.min(b), a.max(b)) else {
+            return Ok(false);
+        };
+        let res = self.body.resolution();
+        let zone = res.zone().mm();
+        let reach = (self.draft.edge(x))
+            .and_then(|g| g.geometry().accuracy.as_ref())
+            .map_or(zone, |r| r.acc.length().mm().max(zone));
+        let chord = curve.point(over.max()) - curve.point(over.min());
+        // no rounding makes the bar longer: the draft's vertices are read for a stretch about that long
+        if chord.length() > reach {
+            return Ok(false);
+        }
+        let far = match *farthest {
+            Some(far) => far,
+            None => *farthest.insert(self.draft.farthest_vertex(|n| {
+                spend_units(budget, self.stop, u64::try_from(n).unwrap_or(u64::MAX))
+            })?),
+        };
+        let own = self.draft.vertex(v).and_then(scx_brep::Vertex::accuracy);
+        let known = scx_brep::ends_rounding([own, None], res);
+        let least = scx_brep::shortest_edge(res, reach, chord, far, known);
+        // a length nearer the bar than the bracket is wide is in doubt, and an edge
+        match curve.length_up_to(over, least, 1e-6 * zone, budget, self.stop) {
+            Ok(b) => Ok(b.is_some_and(|b| b.upper < least)),
+            Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+            Err(CurveError::Stopped) => Err(InsertError::Stopped),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Whether `v` is an end of edge `e` or of a piece split off it.
@@ -51640,6 +51867,7 @@ mod fit_named {
         use crate::plan::Earlier;
         use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
         use scx_num::budget::Stop;
+        use scx_num::vector3d::Vec3;
         let doc = scx_brep::Document::default();
         let opts = BlendOptions::default();
         let run = |limit: Option<u64>, stop: &Stop, f: &mut dyn FnMut(&mut Cx<'_>)| {
@@ -51652,9 +51880,15 @@ mod fit_named {
         run(None, &go, &mut |cx| {
             let hole = ([9.9, 0.0], 5.0, 1.0);
             bodies.push(bored(-1.0, &[hole], cx));
-            // a third hole 0.1 from the disc's rim, which the disc's chamfer runs over: at these seams
-            // the pair is not cut
-            bodies.push(bored(1.0, &[hole, ([-12.9, 0.0], 2.0, 1.0)], cx));
+            // a third hole 0.1 from the disc's rim and less deep than the chamfer that runs over it:
+            // the pair is not cut, wherever the seams lie
+            let disc = bored(1.0, &[hole], cx);
+            let at = Point3::new(-12.9, 0.0, 4.7);
+            let at = scx_num::frame::Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let [r, high] = [2.0, 1.0].map(scx_num::units::Length::from_mm);
+            let pit = scx_make::cylinder(&at, r, high, cx).unwrap().body;
+            let cut = scx_boolean::boolean(&disc, &pit, scx_boolean::BooleanOp::Subtract, cx);
+            bodies.push(cut.unwrap().body);
         });
         for (body, builds) in bodies.iter().zip([true, false]) {
             let asks = [(0.0, 15.0), (9.9, 5.0)].map(|(x, r)| equal(top_rim(body, x, r), 0.5));
@@ -51674,15 +51908,13 @@ mod fit_named {
                 };
                 let before = cx.scratch.charged();
                 let made = super::blend_after(body, &asks, &opts, earlier, cx);
-                // the third hole's rim, which the disc's rail runs out over
+                // the third hole's rim, which the disc's rail leaves the top over
                 let over = matches!(
-                    made,
-                    Err(InsertError::Geom {
-                        cause: GeomError::RunOut { .. },
-                        ..
-                    })
+                    &made,
+                    Err(InsertError::Unrolled { overflow, .. })
+                        if matches!(**overflow, Overflow::Leaves { chain: 0, .. })
                 );
-                assert_eq!((made.is_ok(), over), (builds, !builds));
+                assert_eq!((made.is_ok(), over), (builds, !builds), "{:?}", made.err());
                 trim = cx.scratch.charged() - before;
                 match super::blend(body, &asks, cx) {
                     Ok(_) => assert!(builds),

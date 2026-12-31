@@ -553,6 +553,7 @@ mod rim_chamfer_past_wall;
 mod rim_curved_away;
 mod rim_from_a_nets_seam;
 mod rim_full_width;
+mod rim_middle_over_edge;
 mod rim_middle_over_round;
 mod rim_near_axis;
 mod rim_of_nets;
