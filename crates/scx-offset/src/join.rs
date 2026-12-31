@@ -93,6 +93,7 @@ use crate::moved_round;
 use crate::planar::{BETWEEN, Planar, planar_offset};
 use crate::reach::{Reach, convex_reach};
 use crate::read_nets::OwnSurfaces;
+use crate::revolved::Images;
 
 /// How the offsets of two faces across an edge are joined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -785,8 +786,13 @@ fn offset_faces_as(
     }
     // Closed groups of revolutions are offset whole first (research 74 §104, `CO22`); the
     // join takes the rest on the carried body, whose face ids stand.
-    let made = match crate::revolved::carry(body, asks, cx) {
+    let made = match crate::revolved::carry(body, asks, Images::Closed, cx) {
         Err(e) => Err(e),
+        Ok(Some(c)) if c.rest.is_empty() => on_carried(c, own, offsetting, join, cx),
+        Ok(Some(c)) => match on_carried(c, own, offsetting, join, cx) {
+            Err(e) if !e.spent() => fitted(body, own, asks, offsetting, join, e, cx),
+            made => made,
+        },
         // A smooth body of closed-form faces asked whole at one distance keeps its topology
         // (row `PT16`, `crate::smooth`): read only where the face-by-face join refuses it.
         Ok(None) => match joined(body, own, asks, offsetting, join, cx) {
@@ -798,15 +804,10 @@ fn offset_faces_as(
                     cx.scratch.owe(Owed::ScxRetry, None);
                     Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))
                 }),
-                None => Err(e),
+                None => fitted(body, own, asks, offsetting, join, e, cx),
             },
             made => made,
         },
-        Ok(Some(mut c)) if c.rest.is_empty() => gate_as(&mut c.body, offsetting, cx)
-            .map(|()| Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))),
-        Ok(Some(c)) => joined(&c.body, own, &c.rest, offsetting, join, cx).map(|g| {
-            g.after(|done| Done::new(c.body, c.changes, Report::empty(c.work)).then(done))
-        }),
     };
     match made {
         // A ball offset inward by its radius or more leaves no solid (research 80 `OF10`).
@@ -828,6 +829,51 @@ fn offset_faces_as(
             None => Err(e),
         },
         made => made,
+    }
+}
+
+/// What [`crate::revolved::carry`] carried through the gate, or the asks it left joined on it.
+fn on_carried(
+    mut c: crate::revolved::Carried,
+    own: &OwnSurfaces,
+    offsetting: Offsetting<'_>,
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    if c.rest.is_empty() {
+        gate_as(&mut c.body, offsetting, cx)?;
+        let done = Done::new(c.body, c.changes, Report::empty(c.work));
+        return Ok(Gated::passed(done));
+    }
+    let done = joined(&c.body, own, &c.rest, offsetting, join, cx)?;
+    Ok(done.after(|done| Done::new(c.body, c.changes, Report::empty(c.work)).then(done)))
+}
+
+/// The offset the join refused with `e`, its closed groups of revolutions on nets carried with their edges
+/// fitted (issue #1252: a ring on one spline, or one cut beside its axis). `e` stands where none is, or where
+/// what is carried is not to be made this way either.
+///
+/// scx's own retry (RD54, PF1221): what it builds owes `Owed::ScxRetry`. Removal: decide the carry up front
+/// from the body's faces, and from what is loose beside them.
+fn fitted(
+    body: &Brep,
+    own: &OwnSurfaces,
+    asks: &[(FaceId, Length)],
+    offsetting: Offsetting<'_>,
+    join: Join,
+    e: OffsetError,
+    cx: &mut Cx<'_>,
+) -> Result<Gated, OffsetError> {
+    let Some(c) = crate::revolved::carry(body, asks, Images::Fitted, cx)? else {
+        return Err(e);
+    };
+    match on_carried(c, own, offsetting, join, cx) {
+        Ok(made) => {
+            cx.scratch.owe(Owed::ScxRetry, None);
+            Ok(made)
+        }
+        Err(later) if later.declines() => Err(e),
+        Err(later) => Err(later),
     }
 }
 
