@@ -472,6 +472,10 @@ pub fn offset_sheets(
 /// two walls that lean together, moved far enough, are refused under [`SheetCorners::Extended`]. Each
 /// face takes a distance of its own, zero and below zero included.
 ///
+/// Under [`SheetCorners::Extended`] a face on a spline that is a plane, cylinder, cone or sphere is moved
+/// as that surface, where the document lets geometry be promoted. Every edge two asked faces share is one
+/// edge of the result, smooth ones too, or the call is refused: no sheet comes back half joined.
+///
 /// # Errors
 ///
 /// As [`offset_sheets`], and [`OffsetSheetsError::Corner`] for a sharp edge the two offsets can't

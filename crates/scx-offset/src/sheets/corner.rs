@@ -11,6 +11,11 @@
 //! The two needn't end at the same places: a floor and a wall that meet along a slanted line slide
 //! along it by different lengths. Each is then cut where the other ends, the part both have is
 //! joined, and what one has past it stays an edge of that face alone (solidcraft#37149).
+//!
+//! A closed rim is one edge on each, begun where a seam lies on one and somewhere else on the other: it
+//! is begun anew, or cut, so that both begin at one place (`closed_cuts`). A face on a spline that is
+//! a plane, cylinder, cone or sphere is read as that surface first, so a copy is joined as what it copies.
+//! A wall that is no such surface isn't joined to a flat face yet, nor at more than one edge.
 
 use std::collections::{BTreeMap, BTreeSet};
 
