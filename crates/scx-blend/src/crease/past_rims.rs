@@ -219,7 +219,7 @@ struct Floor<'a> {
     /// Its other corners.
     corners: Vec<Vec3<Ivl>>,
     /// Its rims that are no lines, each with a point on it.
-    bent: Vec<(&'a Curve, Extent1d, Point3)>,
+    bent: Vec<(EdgeId, &'a Curve, Extent1d, Point3)>,
     /// Whether every rim was read.
     whole: bool,
     walls: Vec<Wall>,
@@ -261,7 +261,9 @@ impl<'a> Floor<'a> {
             match rim.shape() {
                 EdgeShape::Curve { curve, interval } => {
                     if !matches!(curve, Curve::Line(_)) {
-                        floor.bent.push((curve, *interval, rim.start().point()));
+                        floor
+                            .bent
+                            .push((rim.id(), curve, *interval, rim.start().point()));
                     }
                 }
                 EdgeShape::Collapsed => floor.whole = false,
@@ -315,11 +317,15 @@ impl<'a> Floor<'a> {
             // (one that is no number is not behind)
             behind = wall.side.height(*off).hi <= tol;
         }
-        for (curve, over, on) in &self.bent {
+        for (rim, curve, over, on) in &self.bent {
             if !behind {
                 break;
             }
-            pay(1, budget, stop)?;
+            pay(1 + wall.rims.len(), budget, stop)?;
+            // (its own rim lies on it)
+            if wall.rims.contains(rim) {
+                continue;
+            }
             behind = wall
                 .side
                 .bulge(self.from, curve, (*over, *on), tol, budget, stop)?

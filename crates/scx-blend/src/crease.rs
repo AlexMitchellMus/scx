@@ -4920,7 +4920,7 @@ fn taken(
         // round's region lies against it, and is read as soon as it does ([`sides`])
         if let Some(beside) = &beside {
             let step = (&done.changes, &done.body);
-            let free = sides::lips(step, tool, beside, tol, budget, cx.stop)?;
+            let free = sides::lips(step, tool, (beside, &walls_of), tol, budget, cx.stop)?;
             let new = (&tool.members[..], &tool.sides);
             if !waiting.added(step, new, &free, budget, cx.stop)? {
                 return Err(refuse(RollWhy::Concave));
@@ -14346,6 +14346,42 @@ impl Continued {
             tan,
             inside: dot > 0.0,
         })
+    }
+
+    /// Whether `s` is this wall's surface carried on, within `tol` and a direction's rounding.
+    fn is_on(&self, s: &Surface, tol: f64) -> bool {
+        let along = |a: Vec3, b: Vec3| a.cross(b).length() <= crate::fill_past_rim::SQUARE;
+        match (*self, s) {
+            (Self::Plane { at, normal }, Surface::Plane(p)) => {
+                along(normal, p.frame().z().into())
+                    && (p.frame().origin() - at).dot(normal).abs() <= tol
+            }
+            (
+                Self::Cone {
+                    origin,
+                    axis,
+                    radius,
+                    tan,
+                    ..
+                },
+                Surface::Cylinder(_) | Surface::Cone(_),
+            ) => {
+                let (frame, r, slope) = match s {
+                    Surface::Cylinder(c) => (*c.frame(), c.radius().mm(), 0.0),
+                    Surface::Cone(c) => (*c.frame(), c.radius().mm(), c.slope() * c.sense().sign()),
+                    _ => return false,
+                };
+                let (own, w) = (Vec3::from(frame.z()), frame.origin() - origin);
+                let far = w.dot(axis);
+                // (the slope is read along this wall's axis)
+                let slope = slope * own.dot(axis).signum();
+                along(axis, own)
+                    && (w - axis * far).length() <= tol
+                    && (radius + tan * far - r).abs() <= tol
+                    && (slope - tan).abs() <= crate::fill_past_rim::SQUARE
+            }
+            _ => false,
+        }
     }
 
     /// Whether the wall is ruled along its axis (a plane or a cylinder, not a cone): what a

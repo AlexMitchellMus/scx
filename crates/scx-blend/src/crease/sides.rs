@@ -374,11 +374,13 @@ impl<'a> Beside<'a> {
 /// alone, no round's: the sides of a region the body does not cover. A side on one of the body's
 /// net faces lies on the body's own band ([`super::band_cap`]), and one on the cylinder a net end
 /// face stands for where that cylinder ended its round (row PF6974) runs on from the body's own
-/// face: on an end face that is no net the two are one face.
+/// face: on an end face that is no net the two are one face. Nor is one on a wall the region was kept
+/// behind (`walls`): that is the body's own side carried on, a face apart from it where the round comes
+/// between the two (row PF13512). What hangs over has a side on the round's support as well.
 pub(super) fn lips(
     (changes, made): (&Changes, &Brep),
     tool: &Tool,
-    beside: &Beside<'_>,
+    (beside, walls): (&Beside<'_>, &[Vec<super::FillWall>]),
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -405,6 +407,11 @@ pub(super) fn lips(
             }
         }
         let mut ended = false;
+        for m in &tool.members {
+            let walls = walls.get(*m).map_or(&[][..], Vec::as_slice);
+            pay(walls.len(), budget, stop)?;
+            ended |= walls.iter().any(|w| w.wall.is_on(face.surface(), tol));
+        }
         if !beside.ends.is_empty() {
             for m in &tool.members {
                 let ends = beside.ends.get(m).map_or(&[][..], Vec::as_slice);

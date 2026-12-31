@@ -1,5 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! Row PF13512 (#4219): the joints between a pyramid and a disc a little wider than its corners.
+//!
+//! Below the disc the walls lean out, so the bands of two walls meet farther out than the pyramid's corner. The
+//! disc's side, carried on down, ends them. The volume is one integral over the band's height, each slice as
+//! long as the pyramid's corners and the disc let it be.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -20,7 +24,7 @@ use scx_planar::{Corner, Region};
 use scx_surface::blend::Section;
 use scx_taper::{Span, Taper, extrude};
 
-use crate::sc::{cylinder, edge_at, frame, mm, polygon, union, vol};
+use crate::sc::{edge_at, frame, mm, polygon, union, vol};
 
 fn under<T>(proofs: Proofs, run: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
@@ -34,6 +38,11 @@ fn wall(n: usize, z: f64) -> f64 {
 }
 
 fn pyramid(n: usize, disc: f64) -> Brep {
+    turned(n, disc, 0.0)
+}
+
+/// The pyramid with a disc whose seam stands `turn` round from a corner.
+fn turned(n: usize, disc: f64, turn: f64) -> Brep {
     let pts: Vec<[f64; 2]> = (0..n)
         .map(|i| TAU / n as f64 * i as f64)
         .map(|a| [24.0 * cos(a), 24.0 * sin(a)])
@@ -46,10 +55,15 @@ fn pyramid(n: usize, disc: f64) -> Brep {
             .unwrap()
             .body
     });
-    union(
-        &bare,
-        &cylinder([0.0, 0.0, 10.0], [0.0, 0.0, 1.0], disc, 4.0),
-    )
+    let at = frame(
+        [0.0, 0.0, 10.0],
+        [0.0, 0.0, 1.0],
+        [cos(turn), sin(turn), 0.0],
+    );
+    let disc = under(Proofs::Prove, |cx| {
+        scx_make::cylinder(&at, mm(disc), mm(4.0), cx).unwrap().body
+    });
+    union(&bare, &disc)
 }
 
 /// Every edge between the pyramid and the disc.
@@ -165,53 +179,106 @@ fn made(
     })
 }
 
-fn look(n: usize, disc: f64, r: f64, chamfer: bool, low: bool, proofs: Proofs) {
-    let b = pyramid(n, disc);
-    let mut e = joints(&b, n, disc);
-    if low {
-        e.retain(|e| {
-            let v = b.edge(*e).unwrap().ends();
-            v.iter().all(|v| b.vertex(*v).unwrap().point().z < 13.9)
-        });
-    }
-    let by = fills(n, disc, r, 10.0, false, chamfer)
-        + if low {
-            0.0
-        } else {
-            fills(n, disc, r, 14.0, true, chamfer)
-        };
-    let name = format!("n{n} R{disc} r{r} chamfer={chamfer} low={low} {proofs:?}");
-    match made(&b, e, r, chamfer, proofs) {
-        Ok(d) => {
-            let c = under(proofs, |cx| {
-                scx_check::check(&d, cx, Scope::Full).unwrap().is_clean()
-            });
-            let v = vol(&d) - vol(&b);
-            println!(
-                "{name}: adds {v:.9} hand {by:.9} diff {:.2e} clean={c} faces {}",
-                v - by,
-                d.faces().count()
-            );
-        }
-        Err(e) => {
-            let w: String = format!("{e}").chars().take(230).collect();
-            println!("{name}: REFUSED {w} (hand {by:.6})");
+fn clean(b: &Brep, proofs: Proofs) -> bool {
+    under(proofs, |cx| {
+        scx_check::check(b, cx, Scope::Full).unwrap().is_clean()
+    })
+}
+
+/// The joints below the disc (`up` over it).
+fn ring(b: &Brep, n: usize, up: bool) -> Vec<EdgeId> {
+    let z = if up { 14.0 } else { 10.0 };
+    (0..n)
+        .map(|i| TAU / n as f64 * (i as f64 + 0.5))
+        .map(|a| edge_at(b, [wall(n, z) * cos(a), wall(n, z) * sin(a), z]))
+        .collect()
+}
+
+const CORNER: f64 = 52.0 / 3.0;
+
+/// The body is clean and holds `by` more than `b`, to what its volume is read to.
+fn right(name: &str, b: &Brep, d: Result<Brep, scx_blend::InsertError>, by: f64, proofs: Proofs) {
+    let d = d.unwrap_or_else(|e| panic!("{name} {proofs:?}: {e}"));
+    let off = vol(&d) - vol(b) - by;
+    assert!(off.abs() < 1e-7, "{name} {proofs:?}: off by {off}");
+    assert!(clean(&d, proofs), "{name} {proofs:?}: not clean");
+}
+
+/// Discs a thousandth to 2 wider than the corners, the joints below: the bands of two walls meet past the
+/// rim up to 1.035 over, and stand bare of the wall there up to 0.49 over. From 0.447 to 0.49 the round
+/// comes between two pieces of the disc's side.
+#[test]
+fn every_disc_wider_than_the_corners() {
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for over in [
+            0.001, 0.0067, 0.4, 0.447, 0.4667, 0.487, 0.4907, 0.5, 0.667, 1.03, 1.035, 1.04, 2.0,
+        ] {
+            let (disc, b) = (CORNER + over, pyramid(5, CORNER + over));
+            for chamfer in [false, true] {
+                let by = fills(5, disc, 0.5, 10.0, false, chamfer);
+                let d = made(&b, ring(&b, 5, false), 0.5, chamfer, proofs);
+                right(&format!("{disc} chamfer {chamfer}"), &b, d, by, proofs);
+            }
         }
     }
 }
 
+/// Three to eight sides and sizes that take the whole band past the rim in places.
 #[test]
-fn zz_pyramid_disc_table() {
-    for disc in [
-        17.2, 17.3, 17.334, 17.34, 17.4, 17.6, 17.8, 17.83, 17.9, 18.0, 18.2, 18.36, 18.4, 20.0,
-    ] {
-        look(5, disc, 0.5, false, false, Proofs::Prove);
-        look(5, disc, 0.5, false, true, Proofs::Prove);
-        look(5, disc, 0.5, true, true, Proofs::Prove);
+fn other_numbers_of_sides_and_sizes() {
+    for n in 3..=8 {
+        for over in [0.05, 0.4, 1.0] {
+            let b = pyramid(n, CORNER + over);
+            for r in [0.1, 0.5, 1.0] {
+                for chamfer in [false, true] {
+                    let by = fills(n, CORNER + over, r, 10.0, false, chamfer);
+                    let d = made(&b, ring(&b, n, false), r, chamfer, Proofs::Sample);
+                    right(
+                        &format!("{n} sides, {over} over, {r}, chamfer {chamfer}"),
+                        &b,
+                        d,
+                        by,
+                        Proofs::Sample,
+                    );
+                }
+            }
+        }
     }
-    for n in [3, 4, 6, 8] {
-        for disc in [17.34, 17.6, 18.0, 20.0] {
-            look(n, disc, 0.5, false, true, Proofs::Prove);
+}
+
+/// The joints on both sides of the disc in one call and one ring after the other, and the disc's seam at a
+/// corner, beside it and between two.
+#[test]
+fn both_rings_in_any_order_and_the_seam_anywhere() {
+    let by = |disc: f64, up| fills(5, disc, 0.5, if up { 14.0 } else { 10.0 }, up, false);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for disc in [17.34, 17.8, 18.0] {
+            let b = pyramid(5, disc);
+            let all = by(disc, false) + by(disc, true);
+            for first in [false, true] {
+                let one = made(&b, ring(&b, 5, first), 0.5, false, proofs).unwrap();
+                let two = made(&one, ring(&one, 5, !first), 0.5, false, proofs);
+                right(
+                    &format!("{disc}, above first {first}"),
+                    &b,
+                    two,
+                    all,
+                    proofs,
+                );
+            }
+            let both = made(&b, joints(&b, 5, disc), 0.5, false, proofs);
+            right(&format!("{disc}, both"), &b, both, all, proofs);
+            for turn in [0.005, 0.6131, PI / 5.0, 1.226, 1.9] {
+                let b = turned(5, disc, turn);
+                let d = made(&b, ring(&b, 5, false), 0.5, false, proofs);
+                right(
+                    &format!("{disc}, seam at {turn}"),
+                    &b,
+                    d,
+                    by(disc, false),
+                    proofs,
+                );
+            }
         }
     }
 }
