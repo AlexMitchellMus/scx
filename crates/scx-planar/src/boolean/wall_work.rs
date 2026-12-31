@@ -46,7 +46,8 @@ fn chain(n: usize) -> Vec<Kept> {
 fn wandering(n: usize, a: f64) -> Vec<Kept> {
     let (r, h) = (10.0, PI / n as f64);
     let on = |at: f64, t: f64| Point2::new(at * fmath::cos(t), at * fmath::sin(t));
-    let out = a * fmath::cos(h) + (r * r - (a * fmath::sin(h)).powi(2)).sqrt();
+    let across = a * fmath::sin(h);
+    let out = a * fmath::cos(h) + (r * r - across * across).sqrt();
     let vtx = |i: usize| Vtx {
         id: i % n,
         at: on(out, (2 * (i % n)) as f64 * h - h),

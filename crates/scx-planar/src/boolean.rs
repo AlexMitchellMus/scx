@@ -3612,6 +3612,10 @@ struct Reach {
     about: Point2,
     least: f64,
     most: f64,
+    /// The radius of the first arc's circle, how far its ends are off it, and how far any arc
+    /// after it can be.
+    head: (f64, f64),
+    out: f64,
     /// Whether they are all of one circle, as written.
     same: bool,
 }
@@ -3627,6 +3631,8 @@ impl Reach {
             about: c,
             least: r - off,
             most: r + off,
+            head: (r, off),
+            out: 0.0,
             same: true,
         })
     }
@@ -3647,15 +3653,18 @@ impl Reach {
         Some(Self {
             least: self.least.min(r - out),
             most: self.most.max(r + out),
+            out: self.out.max(out + (r - self.head.0).abs()),
             same: self.same && k.geo == head,
             ..self
         })
     }
 
-    /// Whether they all are within `fit` of the circle of radius `r` about the centre, or are of
-    /// one circle anyway.
+    /// Whether they all are within `fit` of the circle of radius `r` about the centre, and of the
+    /// first arc's with what its own ends are off it counted too: the walls below end where the
+    /// arcs do, and are as far off their circles as the ends are. Arcs of one circle always are.
     fn on(self, r: f64, fit: f64) -> bool {
-        self.same || (self.most - r <= fit && r - self.least <= fit)
+        let held = self.most - r <= fit && r - self.least <= fit;
+        self.same || (held && self.head.1 + self.out <= fit)
     }
 }
 
