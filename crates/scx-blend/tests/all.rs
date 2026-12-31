@@ -232,6 +232,7 @@ mod fit_exact_bound;
 mod flat_nut_groove_rounds;
 mod flat_run;
 mod flat_side_pocket;
+mod follow_spline_post;
 mod foot_beside_slot;
 mod foot_features;
 mod foot_in_arcs_past_sides;
