@@ -27,15 +27,33 @@ fn proved<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 }
 
 fn rounded(ask: fn(Vec<scx_brep::EdgeId>, f64) -> BlendAsk, big: f64, small: f64) -> Brep {
+    rounded_at([0.0; 3], ask, big, small)
+}
+
+fn moved([x, y, z]: [f64; 3], [a, b, c]: [f64; 3]) -> [f64; 3] {
+    [x + a, y + b, z + c]
+}
+
+/// The rounded block with its corner at `at`.
+fn rounded_at(
+    at: [f64; 3],
+    ask: fn(Vec<scx_brep::EdgeId>, f64) -> BlendAsk,
+    big: f64,
+    small: f64,
+) -> Brep {
     let round = |b: &Brep, ask: BlendAsk| {
         proved(|cx| blend_with(b, &[ask], &BlendOptions::default(), cx))
             .unwrap()
             .done
             .body
     };
-    let b = block([0.0, 0.0, 0.0], [100.0, 80.0, 20.0]);
-    let b = round(&b, ask(edges_at(&b, &[p3(50.0, 80.0, 20.0)]), big));
-    let b = round(&b, round_ask(chain(&b, &[p3(0.0, 32.0, 20.0)]), small));
+    let on = |q: [f64; 3]| {
+        let [x, y, z] = moved(q, at);
+        p3(x, y, z)
+    };
+    let b = block(at, moved([100.0, 80.0, 20.0], at));
+    let b = round(&b, ask(edges_at(&b, &[on([50.0, 80.0, 20.0])]), big));
+    let b = round(&b, round_ask(chain(&b, &[on([0.0, 32.0, 20.0])]), small));
     assert_eq!(faces(&b), 10);
     b
 }
@@ -102,4 +120,18 @@ fn a_pad_whose_side_stands_on_the_edge_between_the_rounds() {
 fn a_pad_over_the_corner_of_two_circular_rounds() {
     let b = rounded(round_ask, 5.0, 2.0);
     stands_on_the_top(&b, PAD[0], PAD[1], "circular");
+}
+
+/// Ten metres from the origin along each axis, where the last place of a coordinate is three times the
+/// fall allowed beside the edge for the edge's own height: the rounding of the coordinates counts too.
+#[test]
+fn a_part_over_the_corner_ten_metres_out() {
+    let at = [10_000.0; 3];
+    for (big, small, parts) in [(5.0, 2.0, &[PAD, COVER][..]), (12.0, 5.0, &[PAD])] {
+        let b = rounded_at(at, g2_ask, big, small);
+        for [lo, hi] in parts {
+            let what = format!("{big} and {small}, {hi:?} at 10,000");
+            stands_on_the_top(&b, moved(*lo, at), moved(*hi, at), &what);
+        }
+    }
 }

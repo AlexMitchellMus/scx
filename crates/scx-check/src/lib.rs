@@ -147,7 +147,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
-pub use curves::radius_run_ends;
+pub use curves::{passes_as_an_edge, radius_run_ends};
 pub use error::{Breach, CheckError, ContractError};
 pub use findings::{
     FacePair, FeatureScope, Finding, Findings, PAIRS_OWED, Scope, ShapeOpen, Spent, Taken,

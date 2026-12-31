@@ -33,6 +33,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::tol::rounding_along;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Plane, Surface};
@@ -54,9 +55,6 @@ const PATCHES: usize = 256;
 /// Most times a strip is widened to reach as far out as asked, where the surface runs slower past the
 /// edge than at it.
 const WIDENINGS: u32 = 4;
-
-/// How many last places of its largest coordinate a face stored by rounded numbers may be out by.
-const PLACES: f64 = 16.0;
 
 /// What reading one patch's partials is charged, about four of a curve piece's enclosures.
 const PATCH_UNITS: u64 = 4;
@@ -95,11 +93,12 @@ pub(crate) fn leaves_with_its_faces(
         return Ok(false);
     }
     let corner = curve.point(from);
+    let width = corner.distance(curve.point(to));
     let strip = Strip {
         run: [from, to],
-        width: corner.distance(curve.point(to)),
+        width,
         up: up.as_vec() * if start.above { 1.0 } else { -1.0 },
-        most: off.max(rounding_at(corner)),
+        most: off.max(rounding_beside(corner, width, up)),
     };
     for u in uses {
         let UseGeom::Pcurve { curve: image, .. } = u.geom() else {
@@ -118,9 +117,12 @@ pub(crate) fn leaves_with_its_faces(
     Ok(true)
 }
 
-/// What the numbers a surface about `p` is stored by may be rounded by, together.
-fn rounding_at(p: Point3) -> f64 {
-    PLACES * f64::EPSILON * p.x.abs().max(p.y.abs()).max(p.z.abs())
+/// What the height along `up` of a face within `width` of `corner` may be out by, for the rounding of the
+/// numbers it is stored by and of what is read off them ([`rounding_along`], which counts the roundings).
+/// A point of a net is a mean of its control points, so it is out by no more than they are.
+fn rounding_beside(corner: Point3, width: f64, up: UnitVec3) -> f64 {
+    let at = [corner.x, corner.y, corner.z].map(|x| x.abs() + width);
+    rounding_along(up.as_vec(), at).mm()
 }
 
 /// Whether `line`, a face's own under the edge, comes nowhere over the run nearer to `plane` than

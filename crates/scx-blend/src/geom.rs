@@ -7555,10 +7555,11 @@ impl Ctx<'_> {
     /// With it the certified distance between the two over `over`, at the same parameter on the
     /// round's face `net`, where the row is `on_net`. `None` where the row's image on the support
     /// is no such line or `over` leaves its domain, where the line has no fewer pieces than the row,
-    /// and where the two are not proved within the fit's tolerance.
+    /// where it is not proved to pass the body check's own tests of an edge's curve
+    /// ([`scx_check::passes_as_an_edge`]), and where the two are not proved within the fit's tolerance.
     ///
-    /// perf: a closed-form pcurve per net rail, asked again by [`Self::on_support`]; a gap search
-    /// only where that is a line along the support's net.
+    /// perf: a closed-form pcurve per net rail, asked again by [`Self::on_support`]; the line's rows of the
+    /// support's net, a shape check and a gap search only where that is a line along the support's net.
     fn support_line(
         &self,
         support: &Surface,
@@ -7587,21 +7588,46 @@ impl Ctx<'_> {
         } else {
             return Ok(None);
         };
+        // the net's rows the line is made of, the first 64 points in the unit above
+        let other = match axis {
+            ParamAxis::U => ParamAxis::V,
+            ParamAxis::V => ParamAxis::U,
+        };
+        let rows = grid.knot_vector(axis).degree() + 1;
+        budget.charge((rows * grid.knot_vector(other).knots().len() / 64) as u64)?;
+        self.stop.check()?;
         let Some(own) = (grid.iso(axis, across).ok())
             .and_then(|c| by_rate(&if rate < 0.0 { c.reversed() } else { c }, from, rate, over))
         else {
             return Ok(None);
         };
-        let pieces = |c: &Curve| match c {
-            Curve::Nurbs(n) => n.knots().len(),
-            _ => 0,
-        };
         let dom = own.domain();
-        if !(over.min() >= dom.min() && over.max() <= dom.max()) || own.knots().len() >= pieces(row)
-        {
+        if !(over.min() >= dom.min() && over.max() <= dom.max()) {
             return Ok(None);
         }
-        let own = Curve::Nurbs(Arc::new(own));
+        // no more of the support's line than the row runs over: an edge's curve is judged by whole pieces,
+        // and past the round's end a wall may bend as no edge may
+        let Curve::Nurbs(fit) = row else {
+            return Ok(None);
+        };
+        let Some(own) = (fit.domain().intersect(dom)).and_then(|part| own.trimmed(part).ok())
+        else {
+            return Ok(None);
+        };
+        if own.knots().len() >= fit.knots().len() {
+            return Ok(None);
+        }
+        let own = Arc::new(own);
+        // under the round too it may, where the row's fit has it rounder
+        match scx_check::passes_as_an_edge(&own, over, self.res, budget, self.stop) {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(scx_check::CheckError::Exhausted { limit }) => {
+                return Err(GeomError::Exhausted(Exhausted { limit }));
+            }
+            Err(_) => return Err(GeomError::Stopped),
+        }
+        let own = Curve::Nurbs(own);
         match within(net, on_net, &own, over, &[self.tol], budget, self.stop) {
             Ok((_, gap)) => Ok(Some((own, gap))),
             Err(Off::Gap(_)) => Ok(None),
