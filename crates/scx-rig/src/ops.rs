@@ -1179,7 +1179,11 @@ fn loft(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         _ => None,
     };
     if let Some(out) = planar {
-        return made(scx_make::loft::loft_piecewise(&out, cx));
+        return made(scx_make::loft::loft_piecewise(
+            &out,
+            scx_make::loft::LoftRules::as_saved(),
+            cx,
+        ));
     }
     let loops = looped?;
     if !one_loop {
@@ -1188,11 +1192,21 @@ fn loft(p: &Json, cx: &mut Cx<'_>) -> Result<Brep, Land> {
         if !cap {
             return Err(Land::Unsupported("loft open with holes".into()));
         }
-        return made(scx_make::loft::loft_capped_loops(&loops, degree, cx));
+        return made(scx_make::loft::loft_capped_loops(
+            &loops,
+            degree,
+            scx_make::loft::LoftRules::as_saved(),
+            cx,
+        ));
     }
     let sides: Vec<_> = loops.into_iter().flatten().collect();
     if cap {
-        made(scx_make::loft::loft_capped(&sides, degree, cx))
+        made(scx_make::loft::loft_capped(
+            &sides,
+            degree,
+            scx_make::loft::LoftRules::as_saved(),
+            cx,
+        ))
     } else {
         let free = [scx_make::loft::Leave::default(); 2];
         made(scx_make::loft::loft_sheet(&sides, degree, free, cx))

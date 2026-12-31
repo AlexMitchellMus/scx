@@ -3,7 +3,7 @@
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::loft::{Loft, LoftError, loft};
+use scx_make::loft::{Loft, LoftError, LoftRules, loft};
 use scx_make::{MakeError, PathFrame, Shape, Spread};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -637,7 +637,7 @@ fn a_second_wall_is_not_opened_past_a_stop() {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let outline = polygon(6);
     let placed = sections(&outline, &stack(3), None, &mut |_| Ok(())).unwrap();
-    let made = loft(&placed, &Loft::new(), &mut cx).unwrap();
+    let made = loft(&placed, &Loft::new(LoftRules::as_saved()), &mut cx).unwrap();
     assert_eq!(made.body.faces().len(), 8);
     let walls = [(made.clone(), [true, false]), (made, [false, true])];
     let open = |limits: (u64, usize)| {

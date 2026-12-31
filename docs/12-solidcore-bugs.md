@@ -179,6 +179,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-wall-of-no-area-on-a-shared-side`](#loft-wall-of-no-area-on-a-shared-side): a loft between sections that share a side, or part of one, fails outright or builds a face of no area that its own check fails.
 - [`loft-folds-back-on-its-cap`](#loft-folds-back-on-its-cap): a loft whose section starts inside the first section's plane, or of three sections of which two share a side, is built with its wall on its own cap or on itself; its own check fails it.
 - [`loft-to-point-spaced-by-centres`](#loft-to-point-spaced-by-centres): a loft through sections to a point bulges far outside its sections or dents between them, and the same circles give another body when each is drawn in two halves.
+- [`loft-follows-a-factor-of-the-weights`](#loft-follows-a-factor-of-the-weights): circles written with all the weights of one section times a number give another loft, or none.
 - [`loft-walls-cross-between-sections`](#loft-walls-cross-between-sections): a loft whose wall comes back through its own end face between the sections, or whose neighbouring walls change places, is built and mostly called valid, some with a negative volume.
 - [`edge-sweep-overlaps-its-own-face`](#edge-sweep-overlaps-its-own-face): an edge turned in place over its own face gives a body with two faces lying on each other.
 - [`ring-joined-on-its-seam-refused`](#ring-joined-on-its-seam-refused): a whole ring joined to an extrusion of its own profile circle, the extrusion's start rim on the ring's seam, is refused with an internal status.
@@ -2314,7 +2315,20 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx depends on the drawing too, by less: a curve's control points move with the way it is written. Circles of radius 15 and 10 at z 0 and 20, to the point (0, 0, 30), give 12836.357 drawn whole, in halves or in quarters, but 12932.350 in thirds or sixths; solidcore gives 13001.331 whole and 13960.452 in halves, quarters, thirds or sixths. So (c) says only that whole circles and halves agree. Without a point it is the same: circles of radius 12, 10 and 3 at z 0, 0.3 and 30 give 1006.916 drawn whole, in halves or in quarters, 855.521 in three arcs and 783.137 in twelve, where solidcore gives 761.301 for whole circles, three arcs and twelve. Row `PF7220`.
 - Three choices make a loft: which points of the sections are joined (matching), how far apart the sections are placed (spacing, this entry), and which skin is kept (at these distances, at the planes' heights, or with its ends turned toward their neighbours). This entry is about the second alone.
 - Evidence: scx-make `tests/loft_to_point.rs` `sections_up_a_dome_loft_into_it_however_they_are_drawn`; research 88 "PF6992 as built".
-- Row: `PF7220` for scx's own spacing; none for solidcore's rule, which is not ported. Seen: pin 6fc7c8262c; the circles of radius 15 and 10 at bce254529d.
+- Between free ends without a point a new loft is spaced by points on the curves since `PF7220` (`LoftRules::curve_spacing`), as solidcore spaces it, and through circles on one axis it no longer depends on how they are drawn; off one axis, and to a point, it still does. Read [17-loft-decisions.md](17-loft-decisions.md) before you change how a loft is spaced.
+- Row: `PF7220` for scx's own spacing; none for solidcore's rule for a point, which is not ported. Seen: pin 6fc7c8262c; the circles of radius 15 and 10 at bce254529d.
+
+### `loft-follows-a-factor-of-the-weights`
+
+**A loft through curved sections depends on a number common to all the weights of a section, which draws the same curve: it gives another wall, or no loft.**
+
+- Input: circles of radius 20, 10 and 20 at z 0, 5 and 40, each in four quarters written as rational quadratics of weights 1, `sqrt(1/2)` and 1, and all the weights of section `i` times `f_i`.
+- Truth: the number cancels from every point of a section, so the sections are the same circles. The parabola through the three radii and heights, at parameters as far apart as the points on the circles, turned about the axis has the volume 16624.367010, which is solidcore's own answer for factors of 1.
+- solidcore (pin ad0b97bd24): 16624.367010 for the factors 1, 1, 1; 23859.479806 for 1, 2, 3, called valid; refused (status 1001) for 1, 0.62, 1 and for 2, 0.5, 8.
+- Cause: the sections are spaced by points on their curves (`skin_sample_grid`), which the number does not change, but the skin is then fitted to the weights as they are written. Between sections the fitted weight can fall below 0, and there is no surface.
+- scx: 16624.367010 for all of them with `LoftRules::curve_spacing`: each section's weights are brought to a mean of 1 at the joints of its pieces before the fit. Without the rule, as lofts saved before are made, the number still counts. Lofts along rails, to a point or with an end condition are fitted to the weights as written too, with the rule or without (read in the code, not measured).
+- Evidence: scx-make `tests/loft_new_rules.rs` `a_factor_common_to_the_weights_of_a_section_changes_nothing`.
+- Row: `PF7220`. Seen: pin ad0b97bd24.
 
 ### `loft-walls-cross-between-sections`
 

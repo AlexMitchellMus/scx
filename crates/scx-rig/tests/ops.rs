@@ -2081,7 +2081,7 @@ fn natural(p: &[scx_num::vector3d::Point3]) -> scx_nurbs::NurbsCurve<3> {
 #[test]
 fn a_half_nose_lofted_along_rails_joins_its_mirror_image_on_x_0() {
     use scx_make::RailFit;
-    use scx_make::loft::{Loft, Section, loft_rails};
+    use scx_make::loft::{Loft, LoftRules, Section, loft_rails};
     use scx_num::frame::Frame;
     use scx_num::units::{Accuracy, Length};
     use scx_num::vector2d::Point2;
@@ -2124,7 +2124,7 @@ fn a_half_nose_lofted_along_rails_joins_its_mirror_image_on_x_0() {
     let doc = Document::default();
     let half = loft_rails(
         &sections,
-        &Loft::new(),
+        &Loft::new(LoftRules::as_saved()),
         &[natural(&top), natural(&side)],
         RailFit::Scale,
         Accuracy::new(Length::from_mm(1e-3)).unwrap(),

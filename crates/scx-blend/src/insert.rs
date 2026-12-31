@@ -55348,7 +55348,11 @@ mod turn_orders {
             scx_make::loft::Section::new(at(Point3::new(0.0, 0.0, z)), sides.collect())
         };
         let sections = [section(0.0, base), section(12.0, top)];
-        let above = scx_make::loft::loft(&sections, &scx_make::loft::Loft::new(), &mut cx);
+        let above = scx_make::loft::loft(
+            &sections,
+            &scx_make::loft::Loft::new(scx_make::loft::LoftRules::as_saved()),
+            &mut cx,
+        );
         let size = [20.0, 20.0, 10.0].map(Length::from_mm);
         let below = scx_make::block(&at(Point3::new(-10.0, -10.0, -10.0)), size, &mut cx);
         let (below, above) = (below.unwrap().body, above.unwrap().body);
