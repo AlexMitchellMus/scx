@@ -19,7 +19,11 @@ use super::file::{FOUR, File, plate};
 type P = [f64; 3];
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
-    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    on(Settings::new(), f)
+}
+
+fn on<R>(settings: Settings, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let (doc, stop) = (Document::default(), Stop::new());
     let mut scratch = Scratch::default();
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
@@ -204,6 +208,19 @@ fn a_hollow_that_touches_its_solid_is_refused_in_a_ply_built_body_by_body() {
             };
             assert!(b.surfaces.is_some() && b.kind == SolidOrSheet::Sheet);
             assert_eq!(b.body.faces().len(), 10);
+            // Nor on a grant that holds the tetrahedron's build and not the box's.
+            for grant in (0..=2000).step_by(100) {
+                for opts in [&opts, &kept] {
+                    let with = Settings::new().with_budget(grant);
+                    let made = on(with, |cx| build_bodies(&ex, body, opts, cx));
+                    let [(_, one)] = &made.bodies[..] else {
+                        panic!("grant {grant}: {} bodies", made.bodies.len())
+                    };
+                    assert!(one.as_ref().map_or(true, |b| b.surfaces.is_some()));
+                    let whole = on(with, |cx| import(&ex, opts, cx)).unwrap();
+                    assert!(whole.layers.iter().all(|b| b.surfaces.is_some()));
+                }
+            }
             continue;
         }
         let mut want = [1056.0, 56.0 / 3.0];

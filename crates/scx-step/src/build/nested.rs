@@ -9,6 +9,9 @@
 //! others is no such shell, and one that lies in another and faces the same way is a solid as read,
 //! as in a model whose shells share nothing
 //! ([`Note::ClosedShellWithin`]).
+//!
+//! That is told from the solids of all the shells. Where the budget ends before one of them is made,
+//! or the build is stopped, nothing comes apart: the model is one body, refused for that reason.
 
 use std::borrow::Cow;
 
@@ -17,19 +20,20 @@ use scx_base::union_find::Sets;
 use scx_bodyq::{PointClass, classify_point_under};
 use scx_brep::op::{Cx, Proofs};
 use scx_brep::{Brep, EdgeShape, Region};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 use scx_p21::Exchange;
 
-use super::{Result, build_body};
-use crate::import::{BuildError, Built, BuiltBodies, Note};
-use crate::{ImportWarning, ImportedBody, ReadOptions, ShellPlan};
+use super::{Result, build_body, instead};
+use crate::import::{BuildError, Built, BuiltBodies, HollowDoubt, Note};
+use crate::{ImportWarning, ImportedBody, ReadOptions, ShellPlan, SolidOrSheet};
 
 /// The bodies of `body`, whose closed shells touch ([`crate::skeleton::touching`]): one of each
 /// shell, but one of all those that hollows tie together ([`opposed`]). `number` gives the number of
-/// the shell at a place in the list, and a body has that of its first.
+/// the shell at a place in the list, and a body has that of its first. One body of all of them where
+/// a build ends for want of budget ([`short`]) or is stopped.
 pub(super) fn split<'a>(
     ex: &Exchange,
     body: &ImportedBody,
@@ -55,10 +59,30 @@ pub(super) fn split<'a>(
         };
         (plan, made)
     };
-    let shells = body.shells.iter().enumerate();
-    let mut every: Vec<(ImportedBody, Result<Built>)> = shells
-        .map(|(k, s)| build(of(k, vec![s.clone()]), cx))
-        .collect();
+    // The model as one body, which is never a solid: its shells share edges.
+    let together = |why: BuildError, cx: &mut Cx<'_>| {
+        let whole = of(0, body.shells.clone());
+        let made = match why {
+            BuildError::Cancelled => Err(why),
+            why => instead(ex, &whole, why, opts, cx),
+        };
+        BuiltBodies {
+            bodies: vec![(Cow::Owned(whole), made)],
+            warnings: Vec::new(),
+        }
+    };
+    let mut every: Vec<(ImportedBody, Result<Built>)> = Vec::with_capacity(body.shells.len());
+    for (k, shell) in body.shells.iter().enumerate() {
+        let before = cx.scratch.overruns();
+        let (plan, made) = build(of(k, vec![shell.clone()]), cx);
+        if cx.stop.is_set() {
+            return together(BuildError::Cancelled, cx);
+        }
+        if let Some(why) = short(&made, cx.scratch.overruns() > before, cx) {
+            return together(why, cx);
+        }
+        every.push((plan, made));
+    }
     let (at, solids): (Vec<usize>, Vec<Piece<'_>>) = every
         .iter()
         .enumerate()
@@ -94,16 +118,21 @@ pub(super) fn split<'a>(
                     }
                 }
                 let shells = of_one.iter().filter_map(|&k| body.shells.get(k).cloned());
+                let before = cx.scratch.overruns();
+                let (plan, mut made) = build(of(first, shells.collect()), cx);
+                // One of these is another's hollow, or may be: a body that leaves it a solid for
+                // want of budget is none.
+                if cx.scratch.overruns() > before && made.as_ref().is_ok_and(untold) {
+                    made = instead(ex, &plan, exhausted(cx), opts, cx);
+                }
                 if let Some(slot) = every.get_mut(first) {
-                    *slot = build(of(first, shells.collect()), cx);
+                    *slot = (plan, made);
                 }
             }
             let mut gone = gone.into_iter();
             every.retain(|_| !gone.next().unwrap_or_default());
         }
-        Err(_) => every
-            .iter_mut()
-            .for_each(|(_, made)| *made = Err(BuildError::Cancelled)),
+        Err(why) => return together(why, cx),
     }
     let model = body.entity;
     let mut warnings = Vec::new();
@@ -116,6 +145,43 @@ pub(super) fn split<'a>(
     }
     let bodies = every.into_iter().map(|(p, m)| (Cow::Owned(p), m)).collect();
     BuiltBodies { bodies, warnings }
+}
+
+/// Why nothing is known of a shell that was `made` no solid: work or room ran out, in its own
+/// build or in that of a face its sheet leaves out. With more it may be a solid, and another shell
+/// its hollow. `None` for a solid, and for a shell refused for what the file says.
+///
+/// `ran_out` tells that a step's budget ended meanwhile ([`scx_brep::op::Scratch::overruns`]): what
+/// a step answers then may name another cause.
+fn short(made: &Result<Built>, ran_out: bool, cx: &Cx<'_>) -> Option<BuildError> {
+    let ended = |why: &&BuildError| why.kind() == ErrorKind::Exhausted;
+    let own = match made {
+        Ok(b) => match &b.surfaces {
+            Some(sheet) => {
+                let faces = sheet.left_out.iter().map(|u| &u.why);
+                core::iter::once(&sheet.refused).chain(faces).find(ended)
+            }
+            None if b.kind == SolidOrSheet::Solid => return None,
+            None => None,
+        },
+        Err(why) => Some(why).filter(ended),
+    };
+    if ran_out {
+        return Some(exhausted(cx));
+    }
+    own.cloned()
+}
+
+fn exhausted(cx: &Cx<'_>) -> BuildError {
+    let limit = cx.settings.budget().limit();
+    BuildError::Exhausted(Exhausted { limit })
+}
+
+/// Whether a shell of `built` is a solid only as nobody could tell whether it is a hollow.
+fn untold(built: &Built) -> bool {
+    let open = [HollowDoubt::Open, HollowDoubt::AroundUntold];
+    let mut notes = built.notes.iter();
+    notes.any(|n| matches!(n, Note::ClosedShellWithin { why, .. } if open.contains(why)))
 }
 
 /// The shells of `body`, one of several bodies of its model, where it was `made` none: not said of
@@ -140,12 +206,12 @@ struct Piece<'a> {
 }
 
 /// The `pieces`, each by its place in the list, with those that lie in another written the other way
-/// round in one set with that other. So is a pair the budget does not settle. Pieces that all face
-/// one way ask nothing.
+/// round in one set with that other. Pieces that all face one way ask nothing.
 ///
 /// # Errors
 ///
-/// [`BuildError::Cancelled`].
+/// [`BuildError::Cancelled`], and [`BuildError::Exhausted`] where the budget ends before every pair is
+/// settled: which pairs are by then depends on the order of the list.
 fn opposed(pieces: &[Piece<'_>], cx: &mut Cx<'_>) -> Result<Sets<usize>> {
     let turned = pieces.iter().filter(|p| p.turned).count();
     if turned == 0 || turned == pieces.len() {
@@ -160,45 +226,32 @@ fn opposed(pieces: &[Piece<'_>], cx: &mut Cx<'_>) -> Result<Sets<usize>> {
     })
 }
 
-/// [`opposed`] on `budget`; where it does not hold the search for pairs, all of `pieces` in one set.
+/// [`opposed`] on `budget`.
 fn look(
     pieces: &[Piece<'_>],
     proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Sets<usize>> {
-    let all = || {
-        let mut one = Sets::default();
-        (1..pieces.len()).for_each(|k| {
-            one.join(0, k);
-        });
-        one
-    };
     let faces: usize = pieces.iter().map(|p| p.body.faces().len()).sum();
-    if budget.charge((pieces.len() + faces) as u64).is_err() {
-        return Ok(all());
-    }
+    charge(budget, (pieces.len() + faces) as u64)?;
     let (at, boxes): (Vec<usize>, Vec<Extent3d>) = pieces
         .iter()
         .enumerate()
         .filter_map(|(k, p)| Some((k, p.body.bounding_box()?)))
         .unzip();
     // A body with no box may lie in any and any in it.
+    let mut out = Sets::default();
     if at.len() < pieces.len() {
-        return Ok(all());
+        (1..pieces.len()).for_each(|k| {
+            out.join(0, k);
+        });
+        return Ok(out);
     }
     let met = BoxTree::new(&boxes).self_pairs_until(0.0, || {
-        stop.check().map_err(|_| Some(BuildError::Cancelled))?;
-        budget.charge(1).map_err(|_| None)
-    });
-    let met = match met {
-        Ok(met) => met,
-        Err(Some(cancelled)) => return Err(cancelled),
-        Err(None) => return Ok(all()),
-    };
-    let mut out = Sets::default();
-    // Once the budget has ended nothing more is asked: an unsettled pair stays together.
-    let mut spent = false;
+        stop.check().map_err(|_| BuildError::Cancelled)?;
+        charge(budget, 1)
+    })?;
     for (a, b) in met {
         stop.check().map_err(|_| BuildError::Cancelled)?;
         let (Some(x), Some(y)) = (pieces.get(a), pieces.get(b)) else {
@@ -210,19 +263,7 @@ fn look(
         // That the box of one is in the other's is not asked: a slanted face's box is wider than
         // the face.
         for (x, y) in [(x, y), (y, x)] {
-            let apart = if spent {
-                false
-            } else {
-                match outside(x.body, y.body, proofs, budget, stop)? {
-                    Found::Outside => true,
-                    Found::Not => false,
-                    Found::Spent => {
-                        spent = true;
-                        false
-                    }
-                }
-            };
-            if !apart {
+            if !outside(x.body, y.body, proofs, budget, stop)? {
                 out.join(a, b);
             }
         }
@@ -230,50 +271,41 @@ fn look(
     Ok(out)
 }
 
-/// What [`outside`] finds.
-enum Found {
-    Outside,
-    Not,
-    /// The budget ended first.
-    Spent,
+fn charge(budget: &mut Budget, work: u64) -> Result<()> {
+    budget.charge(work).map_err(BuildError::Exhausted)
 }
 
 /// Whether a point of `x` is found outside `y`, a point in each face, and the middles of the edges
 /// where every face's is on `y`: then `x` does not lie in `y`.
-fn outside(x: &Brep, y: &Brep, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<Found> {
+fn outside(x: &Brep, y: &Brep, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<bool> {
     let mut within = false;
     for f in x.faces() {
         stop.check().map_err(|_| BuildError::Cancelled)?;
-        let Ok(point) = f.inner_point_by(|n| budget.charge(1 + n)) else {
-            return Ok(Found::Spent);
-        };
+        let point = f.inner_point_by(|n| budget.charge(1 + n));
+        let point = point.map_err(BuildError::Exhausted)?;
         match side(y, point, proofs, budget, stop)? {
-            Side::Out => return Ok(Found::Outside),
+            Side::Out => return Ok(true),
             Side::In => within = true,
             Side::Open => {}
-            Side::Spent => return Ok(Found::Spent),
         }
     }
     if within {
-        return Ok(Found::Not);
+        return Ok(false);
     }
     for e in x.edges() {
         stop.check().map_err(|_| BuildError::Cancelled)?;
-        if budget.charge(1).is_err() {
-            return Ok(Found::Spent);
-        }
+        charge(budget, 1)?;
         let point = match e.shape() {
             EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
             EdgeShape::Collapsed => None,
         };
         match side(y, point, proofs, budget, stop)? {
-            Side::Out => return Ok(Found::Outside),
-            Side::In => return Ok(Found::Not),
-            Side::Spent => return Ok(Found::Spent),
+            Side::Out => return Ok(true),
+            Side::In => return Ok(false),
             Side::Open => {}
         }
     }
-    Ok(Found::Not)
+    Ok(false)
 }
 
 /// Where a point lies against a solid.
@@ -282,8 +314,6 @@ enum Side {
     Out,
     /// On it, or not told of this point: another may tell.
     Open,
-    /// The budget is spent.
-    Spent,
 }
 
 fn side(
@@ -300,7 +330,10 @@ fn side(
         Ok(PointClass::In(r)) if y.region(r).is_some_and(Region::is_solid) => Ok(Side::In),
         Ok(PointClass::In(_)) => Ok(Side::Out),
         Err(e) if e.kind() == ErrorKind::Cancelled => Err(BuildError::Cancelled),
-        Err(e) if e.kind() == ErrorKind::Exhausted => Ok(Side::Spent),
+        Err(e) if e.kind() == ErrorKind::Exhausted => {
+            let limit = budget.limit();
+            Err(BuildError::Exhausted(Exhausted { limit }))
+        }
         Ok(_) | Err(_) => Ok(Side::Open),
     }
 }

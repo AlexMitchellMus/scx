@@ -1277,17 +1277,32 @@ pub fn build_body(
     } else {
         build(ex, body, cx)
     };
-    let made = match made {
-        Err(refused) if opts.surfaces_of_refused => build_as_surfaces(ex, body, refused, cx),
-        made => made,
-    };
-    made.map(|b| {
-        if opts.heal {
-            crate::heal::healed(b, cx)
-        } else {
-            b
-        }
-    })
+    match made {
+        Err(refused) => instead(ex, body, refused, opts, cx),
+        Ok(b) => Ok(healed(b, opts, cx)),
+    }
+}
+
+/// What `opts` asks for in place of `body`, refused for `why`: its faces as surfaces, or nothing.
+fn instead(
+    ex: &Exchange,
+    body: &ImportedBody,
+    why: BuildError,
+    opts: &ReadOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Built> {
+    if !opts.surfaces_of_refused {
+        return Err(why);
+    }
+    build_as_surfaces(ex, body, why, cx).map(|b| healed(b, opts, cx))
+}
+
+fn healed(b: Built, opts: &ReadOptions, cx: &mut Cx<'_>) -> Built {
+    if opts.heal {
+        crate::heal::healed(b, cx)
+    } else {
+        b
+    }
 }
 
 /// `body` built as [`import`] builds it, where that may be several bodies: a surface model whose
@@ -1296,9 +1311,17 @@ pub fn build_body(
 ///
 /// A shell that lies in another and is written the other way round is that one's hollow. The two are
 /// one body, which is refused where they share an edge ([`Waits::NonManifold`]), or comes in as
-/// surfaces where [`ReadOptions::surfaces_of_refused`] asks for them. Whether one shell lies in
+/// surfaces where [`ReadOptions::surfaces_of_refused`] asks for them. Where they share none, and only
+/// a third shell ties them together, the inner one is taken out if its faces point inward and those
+/// of the shell round it outward. Written the other way, both inside out, they are a solid each in
+/// one body, and nothing is taken out ([`Note::ClosedShellWithin`]). Whether one shell lies in
 /// another that faces the same way, or crosses it, is not told: the bodies may hold the same space
 /// twice, and [`BuiltBodies::warnings`] says so.
+///
+/// Where the budget ends before each shell is built and the hollows among them are found, no shell is
+/// a body of its own, as it may be another's hollow: the model is one body, refused as [`ErrorKind::Exhausted`], or its faces as
+/// surfaces. So it is, as [`BuildError::Cancelled`], where `cx.stop` is set meanwhile. A shell
+/// refused for what the file says of it is left out, and the others are built.
 ///
 /// Of several bodies the first has `body`'s number and the others are
 /// [`ImportedBody::UNNUMBERED`]; `import` numbers them past all others. The model's placements are

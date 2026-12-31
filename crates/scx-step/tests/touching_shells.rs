@@ -21,11 +21,15 @@ use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_step::{
     BuildError, Built, ClosedModels, Executor, Import, ImportWarning, ImportedBody, Note,
-    ReadOptions, Waits, build_bodies, build_body, import, import_with_executor,
+    ReadOptions, SolidOrSheet, Waits, build_bodies, build_body, import, import_with_executor,
 };
 
 fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
-    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    on(Settings::new(), f)
+}
+
+fn on<R>(settings: Settings, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let (doc, stop) = (Document::default(), Stop::new());
     let mut scratch = Scratch::default();
     f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
 }
@@ -813,4 +817,212 @@ fn other_models_stay_one_body() {
     let imp = read(&f, &solids);
     assert_eq!((imp.built.len(), apart(&imp)), (1, vec![]));
     assert!((sound(&imp.built[0].body).0 - 232.0).abs() < 1e-9 * 232.0);
+}
+
+/// What came of a model, in few words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Came {
+    /// Nothing, as the grant was too short.
+    Short,
+    /// One sheet, for the same reason.
+    ShortSheet,
+    /// Nothing, as more than two faces use an edge.
+    Refused,
+    /// One sheet, for the same reason.
+    RefusedSheet,
+    /// The solids it is of.
+    Solids,
+}
+
+/// What came of a model of the solids `want` or, where that is `None`, of no solid; anything else
+/// fails.
+fn came(made: Vec<Result<&Built, &BuildError>>, want: Option<&[f64]>, at: &str) -> Came {
+    let short = |why: &BuildError| match why {
+        BuildError::Exhausted(_) => true,
+        why => {
+            assert!(non_manifold(why) && want.is_none(), "{at}: {why:?}");
+            false
+        }
+    };
+    match made[..] {
+        [Err(why)] if short(why) => return Came::Short,
+        [Err(_)] => return Came::Refused,
+        [Ok(b)] if b.surfaces.is_some() => {
+            assert_eq!(b.kind, SolidOrSheet::Sheet, "{at}");
+            let why = &b.surfaces.as_ref().unwrap().refused;
+            return if short(why) {
+                Came::ShortSheet
+            } else {
+                Came::RefusedSheet
+            };
+        }
+        _ => {}
+    }
+    let got = volumes(made.into_iter().map(|b| b.expect(at)));
+    let want = want.unwrap_or_else(|| panic!("{at}: solids of {got:?}"));
+    assert_eq!(got.len(), want.len(), "{at}: {got:?}");
+    for (v, volume) in got.iter().zip(want) {
+        assert!((v - volume).abs() < 1e-9 * volume, "{at}: {got:?}");
+    }
+    Came::Solids
+}
+
+/// `file` built on each of `grants` by every public way that gives several bodies, with and without
+/// the surfaces of what is refused, the shells in both orders: `want` in the file's order. What came
+/// of each, which is the same by each way.
+fn on_grants(mut file: File, want: Option<&[f64]>, grants: &[u64], surfaces: bool) -> Vec<Came> {
+    let mut opts = ReadOptions::default();
+    if surfaces {
+        opts = opts.keeping_refused_as_surfaces();
+    }
+    let mut want = want.map(<[f64]>::to_vec);
+    let mut all = Vec::new();
+    for reversed in [false, true] {
+        let ex = scx_p21::parse(&file.text()).unwrap().exchange;
+        let plan = scx_step::read(&ex, &opts).unwrap();
+        for &grant in grants {
+            let at = format!("grant {grant}, surfaces {surfaces}, reversed {reversed}");
+            let with = Settings::new().with_budget(grant);
+            let want = want.as_deref();
+            let made = on(with, |cx| build_bodies(&ex, &plan.bodies[0], &opts, cx));
+            let bodies = made.bodies.iter().map(|(_, b)| b.as_ref()).collect();
+            let first = came(bodies, want, &at);
+            assert_eq!(made.warnings.is_empty(), first != Came::Solids, "{at}");
+            let whole = [
+                on(with, |cx| import(&ex, &opts, cx)).unwrap(),
+                on(with, |cx| import_with_executor(&ex, &opts, cx, &Backwards)).unwrap(),
+            ];
+            for imp in whole {
+                let bad = imp.unbuilt.iter().map(|u| Err(&u.why));
+                let bodies = imp.built.iter().map(Ok).chain(bad).collect();
+                assert_eq!(came(bodies, want, &at), first, "{at}");
+                assert_eq!(imp.read.bodies.len(), made.bodies.len(), "{at}");
+            }
+            all.push(first);
+        }
+        file.shells.reverse();
+        if let Some(want) = &mut want {
+            want.reverse();
+        }
+    }
+    all
+}
+
+/// A box of 12 * 11 * 8 = 1056 and a tetrahedron of 8 * (4 * 4 - 2 * 1) / 6 = 56 / 3 on its upright
+/// edge at 0, written inside out: in the box, its hollow, or outside.
+fn box_and_tetrahedron(inside: bool) -> File {
+    let mut f = File::default();
+    f.boxed([0.0; 3], [12.0, 11.0, 8.0], false, 0);
+    let s = if inside { 1.0 } else { -1.0 };
+    let tips = [[s * 4.0, 2.0, 4.0], [s, 4.0, 5.0]];
+    f.tetrahedron([[0.0; 3], [0.0, 0.0, 8.0], tips[0], tips[1]], true);
+    f
+}
+
+/// The hollow has fewer faces than the box, so there are grants on which it alone is built. On none
+/// does it come in as a solid: the two are one body, which a short grant refuses as such. Nor does one
+/// of two solids come in alone.
+#[test]
+fn a_short_grant_makes_no_solid_of_a_hollow() {
+    let grants: Vec<u64> = (0..=3000).step_by(50).chain([1_000_000]).collect();
+    for inside in [true, false] {
+        for surfaces in [false, true] {
+            let want = [1056.0, 56.0 / 3.0];
+            let want = (!inside).then_some(&want[..]);
+            let mut got = on_grants(box_and_tetrahedron(inside), want, &grants, surfaces);
+            let enough = match (inside, surfaces) {
+                (true, false) => Came::Refused,
+                (true, true) => Came::RefusedSheet,
+                (false, _) => Came::Solids,
+            };
+            assert_eq!(got[grants.len() - 1], enough);
+            assert_eq!(got.last(), Some(&enough));
+            got.sort_unstable();
+            got.dedup();
+            let mut all = vec![Came::Short, enough];
+            if surfaces {
+                all.insert(1, Came::ShortSheet);
+            }
+            assert_eq!(got, all, "{inside}");
+        }
+    }
+}
+
+/// So it is with a hollow that only a third shell ties to its solid: it is taken out, or nothing
+/// comes in.
+#[test]
+fn a_short_grant_leaves_no_hollow_in_a_solid() {
+    // close by each other where the two are first made one body
+    let near = (1700..2200).step_by(4);
+    let grants: Vec<u64> = (0..=4000)
+        .step_by(200)
+        .chain(near)
+        .chain([1_000_000])
+        .collect();
+    for surfaces in [false, true] {
+        let mut f = File::default();
+        f.boxed([0.0; 3], [10.0; 3], false, 0);
+        let (a, b) = ([3.0; 3], [5.0, 3.0, 3.0]);
+        f.tetrahedron([a, b, [3.0, 5.0, 3.0], [3.0, 3.0, 5.0]], true);
+        f.tetrahedron([[0.0; 3], [0.0, 0.0, 10.0], a, b], false);
+        let ex = scx_p21::parse(&f.text()).unwrap().exchange;
+        let mut opts = ReadOptions::default();
+        if surfaces {
+            opts = opts.keeping_refused_as_surfaces();
+        }
+        let mut last = Vec::new();
+        for &grant in &grants {
+            let with = Settings::new().with_budget(grant);
+            let imp = on(with, |cx| import(&ex, &opts, cx)).unwrap();
+            let solids = imp.built.iter().filter(|b| b.surfaces.is_none());
+            last = volumes(solids);
+            let known = [1000.0 - 4.0 / 3.0, 10.0];
+            for v in &last {
+                let one = known.iter().any(|k| (v - k).abs() < 1e-9 * k);
+                assert!(one, "grant {grant}, surfaces {surfaces}: {last:?}");
+            }
+        }
+        assert_eq!(last.len(), 2);
+    }
+}
+
+/// A stop set while the shells are built stops the whole model, however many of them are built by
+/// then: the hollow, built first here, is no solid.
+#[test]
+fn a_stop_between_the_shells_leaves_none_of_them() {
+    let opts = [
+        ReadOptions::default(),
+        ReadOptions::default().keeping_refused_as_surfaces(),
+    ];
+    for inside in [true, false] {
+        let mut f = box_and_tetrahedron(inside);
+        f.shells.reverse();
+        let ex = scx_p21::parse(&f.text()).unwrap().exchange;
+        for opts in &opts {
+            let plan = scx_step::read(&ex, opts).unwrap();
+            for wait in 0..100 {
+                let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+                let made = std::thread::scope(|s| {
+                    s.spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_micros(20 * wait));
+                        stop.set();
+                    });
+                    let mut scratch = Scratch::default();
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    build_bodies(&ex, &plan.bodies[0], opts, &mut cx)
+                });
+                match &made.bodies[..] {
+                    [(_, Err(why))] => {
+                        let refused = inside && !opts.surfaces_of_refused && non_manifold(why);
+                        assert!(matches!(why, BuildError::Cancelled) || refused, "{why:?}");
+                    }
+                    [(_, Ok(b))] => assert!(inside && b.surfaces.is_some()),
+                    both => {
+                        assert!(!inside && both.len() == 2, "{both:?}");
+                        assert!(both.iter().all(|(_, b)| b.is_ok()), "{both:?}");
+                    }
+                }
+            }
+        }
+    }
 }
