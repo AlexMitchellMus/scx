@@ -78,9 +78,11 @@ pub struct LoftRules {
     /// points on their curves, in place of their control points. **A new loft should ask for it.**
     ///
     /// The control points of an arc lie off it, by more the wider it turns, so without this rule the
-    /// spacing depends on how a circle was drawn: whole, or in three arcs. With it it doesn't. (Where
+    /// spacing depends on how a circle was drawn: whole, or in three arcs. With it
+    /// it doesn't for circles on one axis. Off one axis it still goes by where the circles start and
+    /// into how many arcs they are cut, as without the rule and as in solidcore. (And where
     /// the wall so spaced would leave the space between the end planes, which wall is taken instead
-    /// can still depend on where a circle starts.)
+    /// can depend on where a circle starts, on one axis too.)
     ///
     /// It is for a loft between free ends on parallel planes, solid or walls alone, whose sections
     /// are closed. Two sections are at 0 and 1 either way, sections of straight lines and splines

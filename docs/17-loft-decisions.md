@@ -53,7 +53,7 @@ The cases:
 | circles 20, 14, 18 at 0, 152, 160 | 37,221.923, a neck 0.14 wide where 28 is drawn | 133,806.714, 28 wide |
 | circles 20, 10, 20 at 0, 5, 40, an ordinary loft | 17,876.631, 13.8 wide | 16,624.367, 12.2 wide |
 | circles 20, 16, 20 at 0, 8, 160 | 45,279.915, 3.3 wide | 42,972.987, 1.9 wide |
-| one stack drawn whole and in thirds | up to 2.8 times the volume | the same, in all 13 stacks tried |
+| one stack of circles on one axis, drawn whole and in thirds | up to 2.8 times the volume | the same, in all 13 stacks tried |
 
 In the third case both are sound. That is why this is a choice and not only a repair.
 
@@ -88,6 +88,21 @@ An open surface loft of degree 2 keeps the degree it is asked for.
 alone between two whole circles (`loft_uncapped`) is written. It is a cone with either of the two new rules and with no rule at all, and
 a spline when only an older rule such as `steady_halves` is stored, because those lofts were written so. The
 shape is the same.
+
+**Circles off one axis** still give another wall when they start elsewhere or are cut into another number of arcs.
+The spacing is a mean over points round the sections, the joint before the start counts twice in it, and the points
+go by the arcs. That is solidcore's rule, kept with the rest of its spacing. On one axis every point gives the same,
+so it makes no difference there. Circles 20, 10, 20 at 0, 5, 40, the middle one moved by (8, 3), each in quarters:
+
+| First quarter from | By control points | By the curves, as in solidcore |
+|---|---|---|
+| 0 degrees | 18,743.553 | 17,818.196 |
+| 90 degrees | 17,923.579 | 17,341.842 |
+| 180 degrees | 18,457.946 | 17,649.414 |
+| 270 degrees | 18,889.560 | 17,905.767 |
+
+All begun at 0 degrees, by the curves: whole 17,341.842, halves 17,905.767, thirds 17,820.830, quarters 17,818.196,
+sixths 17,698.569. Solidcore gives the same volume in every one of these cases.
 
 **Not settled by it.** Where a wall would leave the space between the end planes, scx compares it with the
 wall at the planes' heights, by the control points of both. That comparison still goes by where a circle
