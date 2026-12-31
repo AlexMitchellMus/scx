@@ -189,15 +189,18 @@ pub enum BetweenError {
     },
     /// A side that is neither a boss wall nor a flat wall that goes with one: another surface
     /// than a cylinder, a cone or a plane, a cylinder or cone with the material outside (a bore),
-    /// a plane square to the other side's axis, or one beside a flat wall whose plane does not cross
-    /// its own.
+    /// a plane square to the other side's axis, one beside a flat wall whose plane does not cross
+    /// its own, or a cone in a side of several faces or beside one.
     Wall {
         /// The face.
         face: FaceId,
     },
-    /// The faces of one side do not lie on one cylinder, cone or plane.
+    /// The faces of one side neither lie on one cylinder, cone or plane nor run smoothly into each
+    /// other along one axis, as those of a side with a sharp corner in it or two parts of it that
+    /// do not meet.
     SeveralWalls {
-        /// The first face off the surface of the side's first.
+        /// The first face off the surface of the side's first, or one that does not run into the
+        /// most of them.
         face: FaceId,
     },
     /// The two walls' axes are not parallel.
@@ -504,12 +507,14 @@ impl fmt::Display for BetweenError {
             ),
             Self::Wall { .. } => write!(
                 f,
-                "a side is neither the round wall of a boss nor a flat wall beside one"
+                "a side is neither the round wall of a boss nor a flat wall beside one, and a side \
+                 of several faces goes with straight walls only"
             ),
             Self::SeveralWalls { .. } => {
                 write!(
                     f,
-                    "the faces of one side do not lie on one cylinder, cone or plane"
+                    "the faces of one side neither lie on one cylinder, cone or plane nor run \
+                     smoothly into each other"
                 )
             }
             Self::AxesLean { angle } => write!(
