@@ -6525,17 +6525,12 @@ fn all_into_walls(
             filled.push(above);
         }
     }
-    let mut before = cuts.unwrap_or_default();
     // a side of a box may have cut a pick in pieces (issue 4101): one edge again where they join, and
     // every piece blended where they do not
-    let one = reading(since, cx, |b, cx| {
-        crate::pick_pieces::joined(body, &without, &before, &picked, b, cx)
+    let (without, before, mut out_faces) = reading(since, cx, |b, cx| {
+        let now = (without, cuts.unwrap_or_default(), out_faces);
+        crate::pick_pieces::one_again(body, now, &picked, b, cx)
     })?;
-    if let Some((one, joins)) = one {
-        out_faces = followed(&out_faces, &joins, &one);
-        before = before.then(joins, &one, |o| o);
-        without = one;
-    }
     // the picked edges again, through their middles
     let mut found: Vec<Vec<EdgeId>> = Vec::with_capacity(mids.len());
     let beside = edges_beside(&without, cx)?;
@@ -6556,9 +6551,16 @@ fn all_into_walls(
     }
     // each pick's own ask carried on (t2's 1218zz91: never the first ask's section and size
     // for every edge)
-    let Some((moved, mut moved_opts)) = carried(
-        body, &without, &before, asks, opts, &each, &found, tolerance,
-    ) else {
+    let on = reading(since, cx, |b, cx| {
+        carried_by(
+            (body, &without, &before),
+            (asks, opts),
+            (&each, &found),
+            tolerance,
+            |n| crate::opposite::pay(b, cx.stop, n),
+        )
+    })?;
+    let Some((moved, mut moved_opts)) = on else {
         return Ok(None);
     };
     if over {
