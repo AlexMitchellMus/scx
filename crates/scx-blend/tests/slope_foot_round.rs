@@ -457,6 +457,22 @@ fn a_round_between_shallow_slopes_ends_where_the_foot_crosses_it() {
     pocket(0.4, 0.5).holds(&[Cut::Round(0.5)], Proofs::Prove);
 }
 
+/// Chamfers far wider on the top than they are deep, beside a turned wall (scx #3881).
+#[test]
+fn a_wide_low_chamfer_between_slopes_ends_on_both_rounds() {
+    let cuts = [[5.0, 2.0], [5.0, 1.0], [2.0, 0.8]].map(Cut::Chamfer);
+    let pocket = |falls, turn| Pocket {
+        falls,
+        foot: 0.5,
+        turn,
+    };
+    for turn in [0.77, -0.77] {
+        pocket([0.5, 0.6], turn).holds(&cuts, Proofs::Sample);
+        pocket([0.5, 0.5], turn).holds(&cuts, Proofs::Sample);
+    }
+    pocket([0.5, 0.5], 0.77).holds(&[Cut::Chamfer([5.0, 2.0])], Proofs::Prove);
+}
+
 /// A short budget and a stop come out as themselves, wherever the budget ends.
 #[test]
 fn a_short_budget_is_said_at_a_slopes_foot() {

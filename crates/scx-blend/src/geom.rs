@@ -3191,7 +3191,10 @@ struct Crossed {
     away: bool,
     /// The edge's end points.
     tips: [Point3; 2],
-    /// How far past an end an away edge's crossing may lie: the round's width.
+    /// The rails' ends.
+    rails: [Point3; 2],
+    /// How far from an end of its own an away edge's crossing may lie past it, or from a rail's end where it
+    /// lies between the rails: the round's width.
     slack: f64,
     /// Which side of the corner the edge's line meets the round on.
     side: MeetsAt,
@@ -3328,13 +3331,20 @@ impl Crossed {
             }
             for (t, point) in at {
                 let past = self.away && !self.interval.contains_value(t, 0.0);
-                if past
-                    && !self
-                        .tips
-                        .iter()
-                        .any(|w| (point - *w).length() <= self.slack)
-                {
-                    continue;
+                let near = |w: &Point3| (point - *w).length() <= self.slack;
+                if past && !self.tips.iter().any(near) {
+                    // a blend far wider on one face than on the other: the edge ends on the narrow side,
+                    // and the cuts meet beside the wide side's rail, farther off than the round is wide
+                    // (scx #3881)
+                    let on = match rails {
+                        Some(rails) if self.rails.iter().any(near) => {
+                            cx.between(point, rails, budget)?
+                        }
+                        _ => false,
+                    };
+                    if !on {
+                        continue;
+                    }
                 }
                 found.push((past, (point - mid).length(), t, point));
             }
@@ -10935,6 +10945,7 @@ impl Ctx<'_> {
             interval,
             away,
             tips,
+            rails: q,
             slack: (q[1] - q[0]).length(),
             side,
         })
