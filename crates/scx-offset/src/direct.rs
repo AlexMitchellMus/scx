@@ -437,36 +437,56 @@ fn edit(
                 }
             }
         }
-        if let Request::Motion(by) = request
-            && let Some(done) = cx.metered(&mut budget, |cx| s_step::s_step(body, faces, by, cx))?
-        {
-            return Ok(done);
-        }
-        // A rigid motion of a plane and a round on it is the same edit as the two surfaces it
-        // puts them on, and takes the same route (row PF9433).
-        let carried = match request {
-            Request::Motion(by) => with_round(body, faces, by),
-            Request::Supports(_) => None,
-        };
-        let (with, by) = match request {
-            Request::Supports(with) => (Some(with), None),
-            Request::Motion(by) => (carried.as_deref(), Some(by)),
-        };
-        if let Some(with) = with {
-            let corner = corner.as_ref().map_or(&[][..], |(ids, _)| ids.as_slice());
-            match cx.metered(&mut budget, |cx| {
-                replace_chain(body, (with, by), corner, noted, cx)
-            })? {
-                Chain::Built(out) => return Ok(*out),
-                Chain::Faces(hair) => {
-                    return cx
-                        .metered(&mut budget, |cx| each(body, (faces, with), hair, noted, cx));
-                }
-                Chain::Not => {}
+        let corner = corner.as_ref().map_or(&[][..], |(ids, _)| ids.as_slice());
+        let mut across = None;
+        if let Request::Motion(by) = request {
+            match cx.metered(&mut budget, |cx| s_step::s_step(body, faces, by, cx))? {
+                s_step::Answer::Made(done) => return Ok(done),
+                s_step::Answer::Other => {}
+                s_step::Answer::Across(round) => across = Some(round),
             }
         }
-        cx.metered(&mut budget, |cx| as_faces(body, faces, request, noted, cx))
+        cx.metered(&mut budget, |cx| {
+            general(body, (faces, corner), request, noted, cx)
+        })
+        .map_err(|e| match across {
+            Some(round) => s_step::torn(round, e),
+            None => e,
+        })
     })
+}
+
+/// [`edit`] of `faces`, the rounds named with a corner in `corner`, that no corner and no S answers for.
+fn general(
+    body: &Brep,
+    (faces, corner): (&[FaceId], &[FaceId]),
+    request: Request<'_>,
+    noted: &mut Vec<Relied>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    let mut budget = cx.budget();
+    // A rigid motion of a plane and a round on it is the same edit as the two surfaces it
+    // puts them on, and takes the same route (row PF9433).
+    let carried = match request {
+        Request::Motion(by) => with_round(body, faces, by),
+        Request::Supports(_) => None,
+    };
+    let (with, by) = match request {
+        Request::Supports(with) => (Some(with), None),
+        Request::Motion(by) => (carried.as_deref(), Some(by)),
+    };
+    if let Some(with) = with {
+        match cx.metered(&mut budget, |cx| {
+            replace_chain(body, (with, by), corner, noted, cx)
+        })? {
+            Chain::Built(out) => return Ok(*out),
+            Chain::Faces(hair) => {
+                return cx.metered(&mut budget, |cx| each(body, (faces, with), hair, noted, cx));
+            }
+            Chain::Not => {}
+        }
+    }
+    cx.metered(&mut budget, |cx| as_faces(body, faces, request, noted, cx))
 }
 
 /// `faces` changed as `request` says, no run of rounds among them: the rounds beside them follow.

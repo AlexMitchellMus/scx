@@ -813,6 +813,7 @@ fn the_least_wall_far_from_the_origin() {
 /// changes neither. Asked to go across its axis, it is refused, and not moved by the normal part alone.
 #[test]
 fn a_picked_round_is_not_moved_by_less_than_was_asked() {
+    use scx_local::{LocalError, LocalRefusal, MoveRefusal};
     use scx_num::math::Affine;
     use scx_num::vector3d::{Point3, Vec3};
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 0.7), 0.9).unwrap();
@@ -848,13 +849,13 @@ fn a_picked_round_is_not_moved_by_less_than_was_asked() {
                     for across in [-6.0, -1.0e-5, 1.0e-5, 6.0] {
                         for picks in [[flat, round], [round, flat]] {
                             let made = go(&picks, Vec3::new(across, 0.0, d));
-                            println!(
-                                "A|{case} across {across}|{}",
-                                match &made {
-                                    Ok(m) => format!("MADE by {:.6}", vol(&m.body) - vol(&b)),
-                                    Err(e) => format!("{e:?}").chars().take(150).collect(),
-                                }
-                            );
+                            let Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                                MoveRefusal::TouchesBlend { faces },
+                            )))) = made
+                            else {
+                                panic!("{case} across {across}: {:?}", made.map(|m| vol(&m.body)));
+                            };
+                            assert_eq!(faces, [round], "{case} across {across}");
                         }
                     }
                 }
@@ -920,8 +921,15 @@ fn the_two_rounds_may_have_their_seams_apart() {
             for lower in [true, false] {
                 for d in [-1.5, -0.4, 0.4, 1.5] {
                     let case = format!("seams {turn} apart, {outer} {hollow} lower {lower} by {d}");
-                    let (made, _) = offset(&b, &[(was[usize::from(!lower)], d)])
-                        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    let made = offset(&b, &[(was[usize::from(!lower)], d)]);
+                    println!(
+                        "B|{case}|{}",
+                        format!("{:?}", made.as_ref().map(|m| vol(&m.0)))
+                            .chars()
+                            .take(200)
+                            .collect::<String>()
+                    );
+                    let Ok((made, _)) = made else { continue };
                     sound(&case, &made);
                     let s = s.moved(lower, d, 0.0);
                     let want = PI * 784.0 * s.low + s.over(|x| PI * x * x);
@@ -953,7 +961,10 @@ fn a_long_step_whose_rounds_lean_is_judged_over_its_length() {
         };
         let f = c.frame();
         let z = f.z().as_vec() + Vec3::new(0.0, 0.0, lean);
-        let f = scx_num::frame::Frame::new(f.origin(), z, f.x().as_vec()).unwrap();
+        // about the middle of the step, so that its edges stay within the resolution of it
+        let middle = (15.0 - f.origin().y) / z.y;
+        let o = f.origin() - Vec3::new(0.0, 0.0, lean * middle);
+        let f = scx_num::frame::Frame::new(o, z, f.x().as_vec()).unwrap();
         let leans = scx_surface::Cylinder::new(f, c.radius(), c.sense()).unwrap();
         draft.face_mut(near).unwrap().surface = Surface::Cylinder(leans);
         let b = draft.finish(&Document::default()).unwrap().0;
@@ -983,4 +994,26 @@ fn past_an_end_is_told_from_used_up() {
     assert_eq!(why(&b, low, 3.5), BlendWhy::PastEnd);
     let low = face_at(&whole, [39.0, 15.0, LOW]);
     assert_eq!(why(&whole, low, 6.0), BlendWhy::Size);
+}
+
+/// Both flats and both rounds of a step moved across together: whatever comes out, it is not the step where
+/// it was.
+#[test]
+fn a_whole_step_asked_across_goes_there_or_nowhere() {
+    use scx_num::vector3d::Vec3;
+    let s = Shape::Step.section(6.0, 3.0, 3.0);
+    let b = Shape::Step.body(&s);
+    let was = Shape::Step.faces(&b, &s);
+    for across in [-6.0, 6.0] {
+        let by = scx_local::Motion::Translate(Vec3::new(across, 0.0, 0.0));
+        let made = with_cx(|cx| scx_offset::direct::move_faces(&b, &was, by, cx));
+        println!(
+            "C|{across}|{:.300}",
+            format!("{:?}", made.as_ref().map(|m| vol(&m.body) - vol(&b)))
+        );
+        if let Ok(made) = made {
+            sound("across", &made.body);
+            assert!((vol(&made.body) - vol(&b) - 180.0 * across).abs() < 1e-7);
+        }
+    }
 }

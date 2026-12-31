@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Face, FaceId};
 use scx_local::{LocalError, Meter, Motion, MoveRefusal, Moved, edge_look};
+use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
@@ -23,8 +24,33 @@ use crate::error::OffsetError;
 use crate::join::{Join, offset_unsaid};
 use crate::thin::outward_plane;
 
+/// What [`s_step`] makes of a pick.
+pub(super) enum Answer {
+    /// The move, made.
+    Made(Done<Moved>),
+    /// It is no move of a flat beside an S: the general way.
+    Other,
+    /// This picked round of an S is asked to go across its axis: the general way puts it there, and what it
+    /// can't is this round's to refuse ([`torn`]).
+    Across(FaceId),
+}
+
+/// The error `e` of the general way for the round `r` asked across ([`Answer::Across`]): a refusal says that
+/// the round would part from the one it runs into. A stop, the budget's end and a defect stay as they are.
+pub(super) fn torn(r: FaceId, e: OffsetError) -> OffsetError {
+    match e.kind() {
+        ErrorKind::Refused | ErrorKind::Unsupported => {
+            OffsetError::Local(LocalError::from(MoveRefusal::TouchesBlend {
+                faces: vec![r],
+            }))
+        }
+        _ => e,
+    }
+}
+
 /// The move `by` of `faces`, flats and rounds beside them, where one of the flats rests on a round of an S;
-/// `None` for any other pick, and where a picked round is asked to go across its axis too.
+/// [`Answer::Other`] for any other pick, and [`Answer::Across`] where a picked round is asked to go across its
+/// axis too.
 ///
 /// **Cost.** A step for each use of a picked flat and of a round beside it.
 ///
@@ -37,10 +63,10 @@ pub(super) fn s_step(
     faces: &[FaceId],
     by: Motion,
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<Moved>>, OffsetError> {
+) -> Result<Answer, OffsetError> {
     // a turned flat makes no S
     if !matches!(by, Motion::Offset(_)) && by.translation().is_none() {
-        return Ok(None);
+        return Ok(Answer::Other);
     }
     let mut budget = cx.budget();
     let read = crate::blends::read_in_s(body, faces.iter().copied(), &mut budget, cx)?;
@@ -48,13 +74,22 @@ pub(super) fn s_step(
     let before = budget.used();
     let asks = asked(body, faces, by, &mut Meter::new(&mut budget, cx.stop));
     cx.scratch.note_charged(budget.used() - before);
-    let Some(asks) = asks? else {
-        return Ok(None);
+    let asks = match asks? {
+        Asked::These(asks) => asks,
+        Asked::Not => return Ok(Answer::Other),
+        Asked::Across(r) => return Ok(Answer::Across(r)),
     };
     let made = cx.metered(&mut budget, |cx| {
         offset_unsaid(body, &asks, Join::Extend, cx)
     })?;
-    Ok(Some(made.kind()))
+    Ok(Answer::Made(made.kind()))
+}
+
+/// The flats [`asked`] finds, each with its own way, or why it finds none.
+enum Asked {
+    These(Vec<(FaceId, Length)>),
+    Not,
+    Across(FaceId),
 }
 
 /// The flats of [`s_step`] with how far each goes out of the material.
@@ -63,7 +98,7 @@ fn asked(
     faces: &[FaceId],
     by: Motion,
     meter: &mut Meter<'_>,
-) -> Result<Option<Vec<(FaceId, Length)>>, OffsetError> {
+) -> Result<Asked, OffsetError> {
     // how far a flat with this normal goes out of the material
     let out = |n: Vec3| match by {
         Motion::Offset(d) => Some(d),
@@ -82,7 +117,7 @@ fn asked(
         match body.face(f).and_then(outward_plane) {
             Some((_, n)) => match out(n) {
                 Some(d) => asks.push((f, d)),
-                None => return Ok(None),
+                None => return Ok(Asked::Not),
             },
             None if round(f) => {
                 picked.insert(f);
@@ -111,7 +146,7 @@ fn asked(
     }
     // (offset, a round picked goes the general move's way)
     if others || matches!(by, Motion::Offset(_)) && !picked.is_empty() {
-        return Ok(None);
+        return Ok(Asked::Not);
     }
     let flats: BTreeSet<FaceId> = asks.iter().map(|a| a.0).collect();
     // the rounds of an S beside a picked flat, and the pairs read
@@ -144,7 +179,7 @@ fn asked(
                         if s.is_some_and(|s| s.rests_on(face).is_some()) {
                             // (the general move answers for a round it asks elsewhere)
                             if picked.contains(&r) && across(body, r, face, by) {
-                                return Ok(None);
+                                return Ok(Asked::Across(r));
                             }
                             near.insert(r);
                         }
@@ -154,7 +189,7 @@ fn asked(
         }
     }
     let ours = !near.is_empty() && picked.is_subset(&near);
-    Ok(ours.then_some(asks))
+    Ok(if ours { Asked::These(asks) } else { Asked::Not })
 }
 
 /// Whether the translation `by` takes the round `r` elsewhere than the move of `flat` along its normal does:
