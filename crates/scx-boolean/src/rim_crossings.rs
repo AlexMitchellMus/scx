@@ -34,13 +34,14 @@
 use core::f64::consts::{PI, TAU};
 
 use scx_brep::{Brep, Edge, EdgeShape, Face, UvSide};
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, CurveError, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{
@@ -300,7 +301,7 @@ pub(crate) fn seam_past_a_rim(
         else {
             continue;
         };
-        if fc.contains_uv(uv) != Some(UvSide::Outside) {
+        if side_of(fc, uv, budget, stop)? != Some(UvSide::Outside) {
             continue;
         }
         // Each side is read from the reach off the touch, so that the turn there is not in its run.
@@ -327,7 +328,7 @@ pub(crate) fn seam_past_a_rim(
             ) = nearest
                 // one that is a hit of the whole seam is another run's
                 && !hits.iter().any(near(point))
-                && fc.contains_uv(uv) == Some(UvSide::Inside)
+                && side_of(fc, uv, budget, stop)? == Some(UvSide::Inside)
             {
                 inside.push((h, point));
             }
@@ -354,6 +355,29 @@ pub(crate) fn seam_past_a_rim(
     }
     out.retain(|(_, _, p)| ends.iter().all(|e| e.distance(*p) > reach));
     Ok(out.into_iter().map(|(t, h, _)| (t, h)).collect())
+}
+
+/// Where `uv` lies against the region of `f`, its boundary and the look paid for before they are read.
+///
+/// # Errors
+///
+/// The budget's exhaustion and a stop.
+fn side_of(
+    f: Face<'_>,
+    uv: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<UvSide>, SurfaceError> {
+    match f.read_region_within(budget, stop) {
+        Ok(()) => {}
+        Err(CurveError::Exhausted(x)) => return Err(SurfaceError::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(SurfaceError::Stopped),
+        Err(_) => return Ok(None),
+    }
+    f.contains_uv_by(uv, |units| {
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(units).map_err(SurfaceError::Exhausted)
+    })
 }
 
 /// Whether `a` and `b` are cylinders that lean to each other and lie no deeper than `reach` in each other, one

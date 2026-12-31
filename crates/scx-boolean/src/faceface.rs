@@ -17424,10 +17424,11 @@ fn wall_passes(
     });
     Ok(passes
         || crosses.is_some_and(|q| {
-            walls.iter().all(|(w, own)| {
-                let reads = (reach, gap + own);
-                crate::contact::beside_a_crossing(w, &other, (at, q), reads, budget, stop)
-            })
+            !walls.is_empty()
+                && walls.iter().all(|(w, own)| {
+                    let reads = (reach, gap + own);
+                    crate::contact::beside_a_crossing(w, &other, (at, q), reads, budget, stop)
+                })
         }))
 }
 

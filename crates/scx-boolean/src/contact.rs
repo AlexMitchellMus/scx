@@ -5544,7 +5544,8 @@ fn on_face(
                 else {
                     continue;
                 };
-                let mut none_comes = true;
+                // unread where the edge has no wall: nothing says then what is near its end
+                let mut none_comes = None;
                 for wall in ed.fins().filter_map(|fin| ops.of(side).face(fin.face)) {
                     let own = Readings::default()
                         .of(ops, side, wall, budget, stop)?
@@ -5557,9 +5558,12 @@ fn on_face(
                         *slot = true;
                         break;
                     }
-                    none_comes = none_comes && crosses_past(own, &surface, p, reads, budget, stop);
+                    none_comes = Some(
+                        none_comes != Some(false)
+                            && crosses_past(own, &surface, p, reads, budget, stop),
+                    );
                 }
-                *off = !*slot && none_comes;
+                *off = !*slot && none_comes == Some(true);
             }
             for (apart, crossing) in [(past, false), (off, true)] {
                 if !apart.contains(&true) {
