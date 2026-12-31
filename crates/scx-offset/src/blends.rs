@@ -636,17 +636,14 @@ fn found_each(
     // Rounds of any sizes that end on each other in a mitre come off together and go back in
     // one blend, each at its own size (the pin's `with_rounds_at_their_ends`, row `PF9762`).
     // `identify` does not take such a mitre of unequal rounds into one chain.
-    // Beside an oval or a spline wall such a round has no closed form and is stored as rolled
-    // (issue 2830).
     let round = |c: &Carried| {
         c.section == Section::Circle
             && matches!(c.size, AskSize::Radius(_))
             && !matches!(c.route, Route::Moved(_) | Route::Stays(_))
-            && (divided::stored(body, c)
-                || matches!(
-                    body.face(c.face).map(scx_brep::Face::surface),
-                    Some(Surface::Cylinder(_) | Surface::Torus(_))
-                ))
+            && matches!(
+                body.face(c.face).map(scx_brep::Face::surface),
+                Some(Surface::Cylinder(_) | Surface::Torus(_))
+            )
     };
     let stop = cx.stop;
     let mut step = || {
@@ -4144,7 +4141,7 @@ fn rebuild<K>(
         (moved, changes, report) = (done.body, done.changes, done.report);
     }
     was.ended = tallied(cx, &mut budget, &mut styling, |budget, stop| {
-        ended::Ended::read(body, (&moved, &changes.edges), carried, (budget, stop))
+        ended::Ended::read(body, (&moved, &changes), carried, (budget, stop))
     })?;
     let mut blend_asks: Vec<BlendAsk> = Vec::with_capacity(carried.len());
     let mut rounds = Vec::new();
@@ -4997,7 +4994,6 @@ fn left_by(
 ) -> Option<Vec<EdgeId>> {
     let mut told = true;
     let mut edges = made_between(was.body, moved, changes, supports);
-    let pieces = end_to_end(moved, &edges)?;
     edges.retain(|&e| {
         let own: Vec<_> = was
             .carried
@@ -5005,7 +5001,7 @@ fn left_by(
             .zip(&was.stretches)
             .filter(|(c, _)| c.supports.iter().all(|s| supports.contains(s)))
             .map(|(c, runs)| {
-                let by_seam = || was.ended.left(c.face, &pieces, e);
+                let by_seam = || was.ended.left(c.face, e);
                 at_own_end(was, moved, changes, (c, runs), e).or_else(by_seam)
             })
             .collect();
@@ -5349,6 +5345,7 @@ fn own_piece(
                 .collect()
         })
         .collect();
+    let by_seam = was.ended.among(pieces.iter().map(|(of, _)| of.as_slice()));
     let left = |round: FaceId| -> Option<usize> {
         let caps: BTreeSet<FaceId> = was
             .body
@@ -5358,7 +5355,7 @@ fn own_piece(
             .filter(|f| !c.supports.contains(f) && !was.gone.contains(f))
             .collect();
         if caps.is_empty() {
-            return was.ended.piece(round, &pieces);
+            return by_seam.get(&was.ended.piece(round)?).copied().flatten();
         }
         let mut on =
             (0..ends.len()).filter(|&i| ends.get(i).is_some_and(|faces| caps.is_subset(faces)));
