@@ -21,6 +21,7 @@ use scx_num::fmath::{cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 
 fn with<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
@@ -55,6 +56,7 @@ fn closed_again(lean: f64) -> Result<Brep, LocalError> {
             .all(|u| on(u.start().point()) && on(u.end().point()))
     };
     let caps: Vec<FaceId> = (cut.faces())
+        .filter(|f| matches!(f.surface(), Surface::Plane(_)))
         .filter(|f| lies(f, 1, 0.0) || lies(f, 2, 20.0))
         .map(|f| f.id())
         .collect();
