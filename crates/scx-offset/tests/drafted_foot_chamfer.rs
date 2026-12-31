@@ -54,6 +54,17 @@ fn holds(degrees: f64, wall: f64, top_open: bool, want: f64) {
 /// Prove and in Sample, and the body is a clean solid, but that under Prove an open foot may
 /// leave [`run_on_pairs`] open.
 fn shelled(of: &Tapered, degrees: f64, wall: f64, top_open: bool, want: f64) {
+    shelled_from(
+        &made(of, degrees),
+        of.height,
+        (degrees, wall, top_open),
+        &[Proofs::Prove, Proofs::Sample],
+        want,
+    );
+}
+
+/// The box `of`, its walls leaning out by `degrees`, its uprights rounded and its foot chamfered.
+fn made(of: &Tapered, degrees: f64) -> Brep {
     let ([x, y], h) = (of.half, of.height);
     let lean = fmath::tan(degrees * (PI / 180.0));
     let boxed = with_cx(|cx| {
@@ -69,14 +80,24 @@ fn shelled(of: &Tapered, degrees: f64, wall: f64, top_open: bool, want: f64) {
     let (a, b) = (x + lean * middle, y + lean * middle);
     let uprights = [[-a, -b], [a, -b], [a, b], [-a, b]].map(|[p, q]| [p, q, middle]);
     let rounded = fillet(&boxed, &uprights, of.round);
-    let body = chamfer(&rounded, &[[0.0, -y, 0.0]], of.chamfer);
-    let open = face_at(&body, [0.0, 0.0, if top_open { h } else { 0.0 }]);
-    for proofs in [Proofs::Prove, Proofs::Sample] {
+    chamfer(&rounded, &[[0.0, -y, 0.0]], of.chamfer)
+}
+
+/// [`shelled`] of a box of the height `h` as it was made, or as a copy of it, in `modes`.
+fn shelled_from(
+    body: &Brep,
+    h: f64,
+    (degrees, wall, top_open): (f64, f64, bool),
+    modes: &[Proofs],
+    want: f64,
+) {
+    let open = face_at(body, [0.0, 0.0, if top_open { h } else { 0.0 }]);
+    for &proofs in modes {
         let case = format!("{degrees} degrees, wall {wall}, top {top_open}, {proofs:?}");
         let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let made = shell(&body, &[open], mm(-wall), Join::Extend, &mut cx);
+        let made = shell(body, &[open], mm(-wall), Join::Extend, &mut cx);
         let made = made.unwrap_or_else(|e| panic!("{case}: {e:?}")).body;
         let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
         assert!(
@@ -84,7 +105,7 @@ fn shelled(of: &Tapered, degrees: f64, wall: f64, top_open: bool, want: f64) {
             "{case}: {report:?}"
         );
         if proofs == Proofs::Prove && !top_open {
-            run_on_pairs(&case, (&body, &made), &report);
+            run_on_pairs(&case, (body, &made), &report);
         } else {
             assert!(report.is_clean(), "{case}: {report:?}");
         }
@@ -155,8 +176,8 @@ fn a_thick_wall_is_shelled_over_a_foot_chamfer() {
 /// Leaning out by a fraction of a degree, the chamfer under each wall ends in a piece of the
 /// uprights' cones a hundredth of a millimetre wide, at whose edge the chamfer's rulings begin to
 /// turn (row `PF12647`). The offset's net has a knot for that turn, however narrow the piece, or
-/// it is refined toward the edge without end. With a wall of 2 the chamfer's net would go on past
-/// the apex of those cones, or past that of their offsets: it stops short of both.
+/// it is refined toward the edge without end. With a wall of 2 at 0.3 degrees the chamfer's net
+/// would go on past the apex of those cones: it stops short of there.
 #[test]
 fn a_box_that_leans_out_a_little_is_shelled_over_a_foot_chamfer() {
     for (degrees, wall, want) in [
@@ -195,4 +216,23 @@ fn a_wall_as_thick_as_the_foot_chamfer_is_shelled() {
     };
     shelled(&of, 3.0, 0.8, true, 1_527.449_64);
     shelled(&of, 3.0, 0.8, false, 1_638.717_66);
+}
+
+/// Boxes whose chamfer's nets go on past the apex of their offsets and not past their own (row `PF12647`,
+/// review 1419E): such an offset is made as it is. Cut a thousandth of the way short of that apex, the
+/// narrow pieces beside the uprights were less than the resolution wide at the net's end: a corner
+/// of the first was not found under Prove, and whether two pieces of the second meet twice was left
+/// open. The third, open at its foot, needs its nets as far as that apex. The first is a copy
+/// on exact nets, which is to give what the box itself gives.
+#[test]
+fn a_foot_chamfer_past_its_offsets_apex_alone_is_not_cut() {
+    let both = [Proofs::Prove, Proofs::Sample];
+    let leaning_out = made(&LARGE, 2.0);
+    let copy = scx_bodyq::nurbs_twin(&leaning_out, &[]).unwrap().body;
+    shelled_from(&copy, LARGE.height, (2.0, 1.0, true), &both, 5_831.799_14);
+    shelled(&LARGE, -1.0, 3.0, true, 15_950.455_12);
+    // under Prove whether two pieces that run on past the foot meet again there is not decided
+    let leaning_in = made(&LARGE, -1.0);
+    let ask = (-1.0, 2.0, false);
+    shelled_from(&leaning_in, LARGE.height, ask, &both[1..], 11_550.826_20);
 }

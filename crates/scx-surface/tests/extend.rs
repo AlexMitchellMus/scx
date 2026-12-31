@@ -3531,14 +3531,21 @@ fn short_of(
     ruled: [bool; 4],
 ) -> Arc<NurbsSurface<3>> {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    offset_short_of_crossing(Arc::clone(grown), own, d, ruled, &mut budget, &stop)
-        .unwrap()
-        .unwrap()
+    offset_short_of_crossing(
+        Arc::clone(grown),
+        own,
+        (d, mm(1e-5)),
+        ruled,
+        &mut budget,
+        &stop,
+    )
+    .unwrap()
+    .unwrap()
 }
 
 /// Row PF12647 (review 1417U): a flat net between two lines that come together, their ends weighted 1
 /// and `w`. The lines do not run at one speed, so the width at `v` is `(2 + (w - 2) v) / (1 + (w - 1) v)`
-/// and they meet at `2 / (2 - w)`, not at 2. The net stops a thousandth short of there, whichever way
+/// and they meet at `2 / (2 - w)`, not at 2. The net stops where it is a thousandth as wide as at its side, whichever way
 /// it is moved, on the side of the high parameters and of the low ones. What a section needs short of the
 /// apex is still there, and a net that does not come as far as the apex is left whole.
 #[test]
@@ -3579,7 +3586,9 @@ fn a_rational_net_stops_short_of_where_its_lines_do_meet() {
         for (d, low) in [(0.1, false), (-0.1, false), (0.1, true), (-0.1, true)] {
             let cut = short_of(&grow(w, low, 2.8), own, d, [false; 4]).domain();
             let end = if low { 1.0 - cut.y_min() } else { cut.y_max() };
-            let want = 1.0 + 0.999 * (apex - 1.0);
+            // where it is a thousandth as wide as at 1
+            let least = 1e-3;
+            let want = (2.0 - least) / (2.0 - w + least * (w - 1.0));
             assert!((end - want).abs() < 1e-8, "{w} {d} {low}: {end} {want}");
             let wide = (2.0 + (w - 2.0) * end) / (1.0 + (w - 1.0) * end);
             assert!(wide > 0.0, "{w}: {wide}");
@@ -3591,7 +3600,14 @@ fn a_rational_net_stops_short_of_where_its_lines_do_meet() {
     }
     let (grown, ruled) = (grow(0.8, false, 2.8), [false; 4]);
     let ask = |budget: &mut Budget, stop: &Stop| {
-        offset_short_of_crossing(Arc::clone(&grown), own, 0.1, ruled, budget, stop)
+        offset_short_of_crossing(
+            Arc::clone(&grown),
+            own,
+            (0.1, mm(1e-5)),
+            ruled,
+            budget,
+            stop,
+        )
     };
     let said = ask(&mut Budget::new(3), &Stop::new());
     assert!(matches!(said, Err(SurfaceError::Exhausted(_))), "{said:?}");
@@ -3599,6 +3615,191 @@ fn a_rational_net_stops_short_of_where_its_lines_do_meet() {
     stop.set();
     let said = ask(&mut Budget::unlimited(), &stop);
     assert!(matches!(said, Err(SurfaceError::Stopped)), "{said:?}");
+}
+
+/// A flat ruled net of degree 1 both ways: at the parameter `knots[j]` its line runs from `far` to
+/// `far + wide[j]` along x, at `y[j]`. `across` exchanges the parameters.
+fn closing_lines(
+    knots: &[f64],
+    wide: &[f64],
+    y: &[f64],
+    far: f64,
+    across: bool,
+) -> NurbsSurface<3> {
+    let (first, last) = (knots[0], knots[knots.len() - 1]);
+    let along = [&[first][..], knots, &[last][..]].concat();
+    let along = KnotVector::new(1, along).unwrap();
+    let over = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let rows = wide.iter().zip(y);
+    let ends = rows.map(|(w, y)| [[far, *y, 0.0], [far + w, *y, 0.0]]);
+    if across {
+        let net = Net::new(knots.len(), 2, ends.flatten().collect()).unwrap();
+        return NurbsSurface::new(along, over, net, None).unwrap();
+    }
+    let ends: Vec<_> = ends.collect();
+    let points = [0, 1]
+        .into_iter()
+        .flat_map(|i| ends.iter().map(move |e| e[i]));
+    let net = Net::new(2, knots.len(), points.collect()).unwrap();
+    NurbsSurface::new(over, along, net, None).unwrap()
+}
+
+/// Row PF12647 (review 1419E): two lines that come together `x` spans past the start of a span of 2^-46,
+/// the net going on to 3 spans. At 0 every parameter is there; at 1 they stand 1/64 of the span apart, so
+/// a share short of the place there may be no parameter, and the nearest one lay on the place or past it. The
+/// net as returned is still open at its end, on either side, along either parameter, moved either way, and
+/// goes on as far as there is a parameter for it. One whose lines meet 1/300 of the span past it does
+/// not go on at 1.
+#[test]
+fn a_net_far_from_zero_stops_short_of_its_turn_on_its_own_parameters() {
+    let h = f64::from_bits(977 << 52);
+    // the end in spans, where the parameters stand 1/64 of a span apart
+    let cases = [
+        (2.0, 127.0 / 64.0),
+        (1.999, 127.0 / 64.0),
+        (1.98, 126.0 / 64.0),
+        (1.02, 1.0 + 1.0 / 64.0),
+        (1.0 + 1.0 / 300.0, 1.0),
+    ];
+    for (x, coarse) in cases {
+        for (b, low, across, d) in [0.0, 1.0]
+            .into_iter()
+            .flat_map(|b| [false, true].map(|low| (b, low)))
+            .flat_map(|(b, low)| [false, true].map(|across| (b, low, across)))
+            .flat_map(|(b, low, across)| [0.1, -0.1].map(|d| (b, low, across, d)))
+        {
+            // the low side is the high one mirrored
+            let place = |t: f64| if low { -(b + t * h) } else { b + t * h };
+            let (mut knots, mut wide) = ([place(0.0), place(1.0)], [x, x - 1.0]);
+            let mut y = [0.0, 1.0];
+            if low {
+                (knots, wide, y) = ([knots[1], knots[0]], [wide[1], wide[0]], [1.0, 0.0]);
+            }
+            let net = |far: f64| closing_lines(&knots, &wide, &y, far, across);
+            let boxed = |v0: f64, v1: f64| {
+                let (v0, v1) = (v0.min(v1), v0.max(v1));
+                if across {
+                    boxed(v0, 0.0, v1, 1.0)
+                } else {
+                    boxed(0.0, v0, 1.0, v1)
+                }
+            };
+            let own = boxed(place(0.0), place(1.0));
+            let cut = |far: f64| {
+                let s = Surface::Nurbs(Arc::new(net(far)));
+                let grown = extend(&s, boxed(place(0.0), place(3.0))).unwrap().surface;
+                let Surface::Nurbs(grown) = grown else {
+                    panic!()
+                };
+                let cut = short_of(&grown, own, d, [false; 4]);
+                let ends = cut.domain();
+                let ends = if across {
+                    ends.x_interval()
+                } else {
+                    ends.y_interval()
+                };
+                let end = if low { ends.min() } else { ends.max() };
+                let at = |u: f64| {
+                    if across {
+                        Point2::new(end, u)
+                    } else {
+                        Point2::new(u, end)
+                    }
+                };
+                let s = Surface::Nurbs(cut);
+                let wide = s.point(at(1.0)).x - s.point(at(0.0)).x;
+                ((end - place(0.0)).abs() / h, wide)
+            };
+            let said = format!("{x} {b} low {low} across {across} {d}");
+            let (t, wide) = cut(0.0);
+            let want = if b == 0.0 {
+                // a thousandth of the width, and 4e-5 for each of its four legs
+                x - (1e-3 * (x - 1.0)).max(1.6e-4)
+            } else {
+                coarse
+            };
+            assert!((t - want).abs() < 1e-9, "{said}: {t} {want}");
+            assert!((wide - (x - want)).abs() < 1e-9, "{said}: {wide}");
+            assert!(t < x && wide > 0.0, "{said}: {t} {wide}");
+            // and with points that stand 1/256 apart
+            let (t, wide) = cut(f64::from(1u32 << 22) * f64::from(1u32 << 22));
+            assert!(t < x && wide > 0.0, "{said}, far out: {t} {wide}");
+        }
+    }
+}
+
+/// Row PF12647 (review 1419E): the knots of a net are paid as they are walked. Two lines that come together
+/// 1.8 on, of `n` spans within `[0, 1]`, go on to 3: the grant it uses is enough, each smaller one runs
+/// out, and the work grows with the points read. So it is with the knots along the end instead, each a
+/// span with legs of its own.
+#[test]
+fn stopping_short_of_a_turn_pays_for_the_knots_it_walks() {
+    let used = |grown: &Arc<NurbsSurface<3>>, own: Extent2d, every: bool| {
+        let ask = |budget: &mut Budget| {
+            offset_short_of_crossing(
+                Arc::clone(grown),
+                own,
+                (0.1, mm(1e-5)),
+                [false; 4],
+                budget,
+                &Stop::new(),
+            )
+        };
+        let mut budget = Budget::unlimited();
+        let cut = ask(&mut budget).unwrap().unwrap();
+        let used = budget.used();
+        let same = ask(&mut Budget::new(used)).unwrap().unwrap();
+        assert_eq!(same.domain(), cut.domain());
+        for grant in if every { 0..used } else { used - 1..used } {
+            let said = ask(&mut Budget::new(grant));
+            assert!(
+                matches!(said, Err(SurfaceError::Exhausted(_))),
+                "{grant} of {used}"
+            );
+        }
+        (cut, used)
+    };
+    let own = boxed(0.0, 0.0, 1.0, 1.0);
+    let inside = |n: u32| {
+        let knots: Vec<f64> = (0..=n).map(|i| f64::from(i) / f64::from(n)).collect();
+        let wide: Vec<f64> = knots.iter().map(|v| 1.8 - v).collect();
+        let s = Surface::Nurbs(Arc::new(closing_lines(&knots, &wide, &knots, 0.0, false)));
+        let to = boxed(0.0, 0.0, 1.0, 3.0);
+        let Surface::Nurbs(grown) = extend(&s, to).unwrap().surface else {
+            panic!()
+        };
+        let (cut, used) = used(&grown, own, n < 200);
+        let end = cut.domain().y_max();
+        assert!((end - 1.7992).abs() < 1e-9, "{n}: {end}");
+        used
+    };
+    // the two sides that went on read the net's 2 n points: the span that went on, the cut, and the cut's last span
+    let (few, many) = (inside(64), inside(4096));
+    assert!(many >= few + 3 * 2 * (4096 - 64) / 64, "{few} {many}");
+    // the knots along the end: a leg's work for each
+    let along = |n: u32| {
+        let knots: Vec<f64> = (0..=n).map(|i| f64::from(i) / f64::from(n)).collect();
+        let whole = [&[0.0][..], &knots, &[1.0][..]].concat();
+        let rows = [0.0, 1.0, 3.0].map(|v: f64| (v, 1.0 - v / 1.8));
+        let points = knots
+            .iter()
+            .flat_map(|u| rows.map(|(v, w)| [u * w, v, 0.0]));
+        let net = NurbsSurface::new(
+            KnotVector::new(1, whole).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 3.0, 3.0]).unwrap(),
+            Net::new(knots.len(), 3, points.collect()).unwrap(),
+            None,
+        )
+        .unwrap();
+        let (cut, used) = used(&Arc::new(net), own, n < 50);
+        let end = cut.domain().y_max();
+        // each of the 4 n legs keeps 4e-5, more than a thousandth of itself
+        let want = 1.8 * (1.0 - 1.6e-4 * f64::from(n));
+        assert!((end - want).abs() < 1e-9, "{n}: {end} {want}");
+        used
+    };
+    let (few, many) = (along(16), along(256));
+    assert!(many >= few + 4 * 3 * (256 - 16), "{few} {many}");
 }
 
 /// Row PF12647: half a turn of a torus net, taken for the continuation of a twentieth of one: the
