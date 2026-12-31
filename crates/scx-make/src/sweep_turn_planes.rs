@@ -149,6 +149,11 @@ fn turned(
     // one wall inside it; a face or piece left alone sweeps by itself.
     // The front may fall into parts no edge joins: each is a sheet of its own.
     for fronts in joined(fronts, zone, budget, cx.stop)? {
+        if let [alone] = &fronts[..]
+            && slips_back(alone, k, zone, budget, cx.stop)?
+        {
+            continue;
+        }
         let sheet = front_sheet(&fronts, zone, cx)?;
         let faces: Vec<(Face<'_>, f64)> = sheet
             .faces
@@ -498,6 +503,119 @@ fn joined<'a>(
             .push(front);
     }
     Ok(out.into_values().collect())
+}
+
+/// Whether a cut face's front part leaves the face by less than the zone and comes back into it, so
+/// that it sweeps nothing the solid is without. It is left out then, as a face that leads by less
+/// than the zone is ([`front_parts`]): what it sweeps is a lens thinner than the zone, which the
+/// union would refuse as a wall.
+///
+/// **How far out.** A point `x` stands `sin(t) a - (1 - cos(t)) b` outside the face's plane after a
+/// turn by `t`, where `a = (x - o) . (n x k)` and `b = (x - o) . (n - (n . k) k)`. The most of that
+/// over all `t` is `|(a, b)| - b`. It is convex in `x`, `a` and `b` being affine and a length convex,
+/// so over the part it is greatest at a corner: the corners bound every point.
+///
+/// **Back in.** The point is in the plane again at its mirror image across the characteristic. Where
+/// the mirrored part lies on the face, every path goes into the body there; what it sweeps when it
+/// leaves the body again is swept by the front it leaves across. The mirrored part has one side on the
+/// characteristic, where the face goes on behind it, so it lies on the face unless the rest of the
+/// face's loop runs into it. That is read for a convex part alone.
+///
+/// Paid as [`joined`] is: a step for each corner, and for each side of the part with each stretch of the
+/// rest of the loop.
+fn slips_back(
+    front: &Front<'_>,
+    k: Vec3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SweepSolidError> {
+    let Some(cut) = &front.cut else {
+        return Ok(false);
+    };
+    let mut walk = Walk {
+        budget,
+        stop,
+        left: 0,
+    };
+    let n = front.n;
+    // the part's corners in the loop's order, and the rest of the loop
+    let (mut part, mut rest) = (Vec::new(), Vec::new());
+    let next = cut.signs.iter().cycle().skip(1);
+    for (u, (&a, &b)) in front.face.uses().zip(cut.signs.iter().zip(next)) {
+        walk.step()?;
+        let (p, q) = (u.start().point(), u.end().point());
+        let x = (a != b).then(|| cut.crossing(p, q));
+        if a {
+            let d = p - cut.origin;
+            let (lead, inward) = (d.dot(cut.m), d.dot(n) - n.dot(k) * d.dot(k));
+            let most = fmath::hypot(lead, inward);
+            // `most - inward`, without the loss of digits where the lead is small
+            let out = if inward > 0.0 {
+                lead * lead / (most + inward)
+            } else {
+                most - inward
+            };
+            if out >= zone {
+                return Ok(false);
+            }
+            part.push(p);
+        } else {
+            rest.push((p, x.unwrap_or(q)));
+        }
+        if let Some(x) = x {
+            part.push(x);
+            if a {
+                rest.push((x, q));
+            }
+        }
+    }
+    let m2 = cut.m.dot(cut.m);
+    let mirrored: Vec<Point3> = part
+        .iter()
+        .map(|&p| p - cut.m * (2.0 * (p - cut.origin).dot(cut.m) / m2))
+        .collect();
+    // each side of the mirrored part: a point on it and its normal in the plane, inward
+    let after = mirrored.iter().cycle().skip(1);
+    let sides: Vec<(Point3, Vec3)> = mirrored
+        .iter()
+        .zip(after)
+        .map(|(&p, &q)| (p, n.cross(q - p)))
+        .collect();
+    let turns = |sign: f64| {
+        let after = mirrored.iter().cycle().skip(2);
+        (sides.iter().zip(after)).all(|(&(p, v), &q)| sign * (q - p).dot(v) > 0.0)
+    };
+    let sign = if turns(1.0) {
+        1.0
+    } else if turns(-1.0) {
+        -1.0
+    } else {
+        return Ok(false);
+    };
+    // no stretch of the rest of the loop inside the mirrored part, but for the rounding at the two
+    // points on the characteristic they share
+    for (p, q) in rest {
+        let (mut from, mut to) = (0.0_f64, 1.0_f64);
+        let mut beside = false;
+        for &(at, v) in &sides {
+            walk.step()?;
+            let (a, b) = (sign * (p - at).dot(v), sign * (q - at).dot(v));
+            if a < 0.0 && b < 0.0 {
+                beside = true;
+                break;
+            }
+            if a < 0.0 {
+                from = from.max(a / (a - b));
+            } else if b < 0.0 {
+                to = to.min(a / (a - b));
+            }
+        }
+        if !beside && (to - from) * p.distance(q) > 1e-3 * zone {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A part of the front ([`joined`]) as one sheet: each of `fronts` (in order) a face of it, a
@@ -1110,6 +1228,56 @@ mod tests {
         crate::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc))
             .unwrap()
             .body
+    }
+
+    /// A small leading part is left out where its mirror image across the characteristic lies on the
+    /// face ([`slips_back`]). The cube of #3500: the face x = 14 leads at its corner (14, 0.29, 2)
+    /// alone, and that corner comes back at (14, 0.3096, 1.9971). A notch from y = 0.305 on, 0.1 deep,
+    /// takes that place from the face, so the part stays in the front; the same notch from y = 0.5 on
+    /// does not reach it.
+    #[test]
+    fn a_small_leading_part_whose_way_back_misses_the_face_is_kept() {
+        let doc = Document::default();
+        let zone = doc.resolution().zone().mm();
+        let (o, k) = (
+            Point3::ORIGIN,
+            Vec3::new(-0.05, 0.15, 1.0).normalized().unwrap().as_vec(),
+        );
+        for (notch, left_out) in [(None, true), (Some(0.305), false), (Some(0.5), true)] {
+            let mut outline = vec![[0.29, -1.0], [3.29, -1.0], [3.29, 2.0]];
+            if let Some(y) = notch {
+                outline.extend([[1.0, 2.0], [1.0, 1.9], [y, 1.9], [y, 2.0]]);
+            }
+            outline.push([0.29, 2.0]);
+            let n = outline.len();
+            let corners: Vec<Point3> = [11.0, 14.0]
+                .iter()
+                .flat_map(|&x| outline.iter().map(move |&[y, z]| Point3::new(x, y, z)))
+                .collect();
+            let mut rings = vec![(0..n).rev().collect::<Vec<_>>(), (n..2 * n).collect()];
+            rings.extend((0..n).map(|i| vec![i, (i + 1) % n, (i + 1) % n + n, i + n]));
+            let body = crate::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+            let (fronts, _) = front_parts(&body, o, k, zone).unwrap();
+            let on: Vec<_> = fronts.iter().filter(|f| f.n.x > 0.5).collect();
+            assert_eq!(on.len(), 1, "{notch:?}");
+            assert!(on[0].cut.is_some(), "{notch:?}");
+            let asked = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let out = slips_back(on[0], k, zone, &mut budget, stop);
+                (budget.used(), out)
+            };
+            let (work, out) = asked(u64::MAX, &Stop::new());
+            assert_eq!(out.unwrap(), left_out, "{notch:?}");
+            // a unit too few ends it as exhausted, and a stop as stopped
+            let short = asked(work - 1, &Stop::new()).1.unwrap_err();
+            assert_eq!(short.kind(), ErrorKind::Exhausted, "{notch:?}");
+            let set = Stop::new();
+            set.set();
+            let stopped = asked(u64::MAX, &set).1.unwrap_err();
+            assert_eq!(stopped.kind(), ErrorKind::Cancelled, "{notch:?}");
+        }
     }
 
     /// The refusing branch of [`meets_once`]: the creased bar's whole front about `z` (its
