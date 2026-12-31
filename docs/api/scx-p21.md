@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 1: STEP's exchange structure (ISO 10303-21, "Part 21") read and written, the geometry entities of ISO 10303-42 as plain data, units (ISO 10303-41) and product structure.
 
-**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 257 (257 with a doc comment)
+**Layer:** 1 · **Path:** `scx_p21` · **Depends on:** [`scx-base`](scx-base.md), [`scx-num`](scx-num.md) · **Public items:** 258 (258 with a doc comment)
 
 ### Entry-point functions
 
@@ -27,7 +27,8 @@
 | `scx_p21::part42::write::placement` | `fn placement(w: &mut Writer, p: &Placement) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | An `AXIS2_PLACEMENT_3D` in millimetres. |
 | `scx_p21::part42::write::point` | `fn point(w: &mut Writer, p: P3) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A `CARTESIAN_POINT` in millimetres. |
 | `scx_p21::part42::write::surface` | `fn surface(w: &mut Writer, sf: &Surface) -> Result<u64>` | [write.rs](../../crates/scx-p21/src/part42/write.rs) | A surface. |
-| `scx_p21::product::body_kind` | `fn body_kind(name: &str) -> Option<BodyKind>` | [product.rs](../../crates/scx-p21/src/product.rs) | The kind of body an entity type names, if it is one a representation lists as a body. |
+| `scx_p21::product::body_kind` | `fn body_kind(name: &str) -> Option<BodyKind>` | [product.rs](../../crates/scx-p21/src/product.rs) | The kind of body an entity type names, if it is one a representation lists as a body. That of an instance, which may be of several types, is `body_of`'s. |
+| `scx_p21::product::body_of` | `fn body_of(e: &Instance) -> Option<BodyKind>` | [product.rs](../../crates/scx-p21/src/product.rs) | The kind of body the instance `e` is, if it is one a representation lists as a body. |
 | `scx_p21::product::is_construction` | `fn is_construction(e: &Instance) -> bool` | [construction.rs](../../crates/scx-p21/src/product/construction.rs) | Whether `e` is a representation of construction geometry, simple or complex. |
 | `scx_p21::product::is_definition` | `fn is_definition(name: &str) -> bool` | [product.rs](../../crates/scx-p21/src/product.rs) | Whether an entity type is a product definition, as `read` takes them (`ProductStructure::definitions`). |
 | `scx_p21::product::occurrence_kind` | `fn occurrence_kind(name: &str) -> Option<OccurrenceKind>` | [product.rs](../../crates/scx-p21/src/product.rs) | The kind of assembly occurrence an entity type names, if it is one `read` takes. That of an instance, which may be of several types, is `occurrence_of`'s. |

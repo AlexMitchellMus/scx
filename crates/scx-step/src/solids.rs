@@ -42,7 +42,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_p21::error::{EntityCause, InvalidValue};
 use scx_p21::part42::geom::{Axis1, Placement, Solid, Swept};
 use scx_p21::part42::read::Reader;
-use scx_p21::product::{BodyKind, body_kind};
+use scx_p21::product::{BodyKind, body_of};
 use scx_p21::{Exchange, P21Error};
 use scx_planar::CurveRegion;
 
@@ -66,7 +66,7 @@ type Planned = (SolidOrSheet, Vec<ShellPlan>);
 
 /// Whether the body `#id` is given by its construction.
 pub(crate) fn is_constructed(ex: &Exchange, id: u64) -> bool {
-    let kind = ex.get(id).and_then(|e| body_kind(e.name()));
+    let kind = ex.get(id).and_then(body_of);
     kind.is_some_and(BodyKind::is_constructed)
 }
 

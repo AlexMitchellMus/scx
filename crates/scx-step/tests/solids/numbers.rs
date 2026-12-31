@@ -227,6 +227,159 @@ fn no_kind_takes_the_places_of_another() {
 const SHELL: &str =
     "#190=SHELL_BASED_SURFACE_MODEL('shell',(#191));\n#191=OPEN_SHELL('',(#202));\n";
 
+/// Two more models of the shell #191, an ordinary one and one written as several types, which 0.8.0
+/// skipped: its first type is no body's.
+const SEVERAL: &str = "#180=SHELL_BASED_SURFACE_MODEL('second',(#191));
+#300=(GEOMETRIC_REPRESENTATION_ITEM()REPRESENTATION_ITEM('several')\
+SHELL_BASED_SURFACE_MODEL((#191)));
+";
+
+/// A body of several types was skipped by 0.8.0 and had no place: it is numbered after all others,
+/// also those of the kinds that came to be read later, which keep theirs, wherever it is listed.
+#[test]
+fn a_body_of_several_types_is_numbered_last() {
+    let records = format!("{}{BLOCK}{SHEET}{SHELL}{SEVERAL}{TWICE}", PLAIN.records());
+    for items in [
+        "#300,#190,#180,#200,#40",
+        "#190,#300,#180,#200,#40",
+        "#190,#180,#200,#40,#300",
+    ] {
+        let listed = [190, 180, 200, 40, 300];
+        let got = as_0_8(&part(Unit::Mm, items, &records), &listed);
+        let (bodies, placed) = numbers(&got);
+        let names = ["shell", "second", "sheet", "block", "several"];
+        assert_eq!(bodies, names.into_iter().zip(0..).collect::<Vec<_>>());
+        let places = [190, 180, 190, 180, 200, 200, 40, 40, 300, 300];
+        let places: Vec<_> = places.into_iter().zip(0..).collect();
+        assert_eq!(placed, places, "{items}");
+    }
+}
+
+/// One whose first type is a body's was skipped too, but had a place where it is listed, as every
+/// solid that does not read: the places after it stay. One whose first record has all the
+/// attributes was read by it, and keeps its number.
+#[test]
+fn a_body_known_by_its_first_type_keeps_its_place() {
+    let own = "#310=(SHELL_BASED_SURFACE_MODEL((#191))GEOMETRIC_REPRESENTATION_ITEM()\
+REPRESENTATION_ITEM('own'));
+#320=(SHELL_BASED_SURFACE_MODEL('whole',(#191)));
+";
+    let records = format!("{}{SHEET}{SHELL}{own}", PLAIN.records());
+    for (items, names) in [
+        ("#310,#190", ["shell", "own"]),
+        ("#320,#190", ["whole", "shell"]),
+    ] {
+        let got = as_0_8(&part(Unit::Mm, items, &records), &ids(items));
+        let (bodies, placed) = numbers(&got);
+        assert_eq!(bodies, [(names[0], 0), (names[1], 1)], "{items}");
+        let places: Vec<_> = ids(items).into_iter().zip(0..).collect();
+        assert_eq!(placed, places, "{items}");
+    }
+}
+
+/// One whose first record has all the attributes, but whose types are not one body, was read by the
+/// first and is skipped now: under the rule of 0.8.0 its number stays unused, in the turn of its
+/// first type, and so does its place in the tree.
+#[test]
+fn a_body_left_out_for_its_types_leaves_its_number_unused() {
+    let shell = "SHELL_BASED_SURFACE_MODEL('left out',(#191))";
+    let faces = "FACE_BASED_SURFACE_MODEL('left out',(#201))";
+    for (left_out, items, bodies, places) in [
+        // The numbers without a turn of a later kind, and with one.
+        (
+            format!("{shell}FACE_BASED_SURFACE_MODEL((#201))"),
+            "#330,#190",
+            vec![("shell", 1)],
+            vec![(330, 0), (190, 1)],
+        ),
+        (
+            format!("{shell}FACE_BASED_SURFACE_MODEL((#201))"),
+            "#200,#330,#190",
+            vec![("shell", 1), ("sheet", 2)],
+            vec![(330, 0), (190, 1), (200, 2)],
+        ),
+        (
+            format!("{faces}SHELL_BASED_SURFACE_MODEL((#191))"),
+            "#330,#200,#190",
+            vec![("shell", 0), ("sheet", 2)],
+            vec![(190, 0), (330, 1), (200, 2)],
+        ),
+        // Of its own records alone it was not read, and has none.
+        (
+            "SHELL_BASED_SURFACE_MODEL((#191))FACE_BASED_SURFACE_MODEL((#201))".to_owned(),
+            "#330,#190",
+            vec![("shell", 0)],
+            vec![(330, 0), (190, 1)],
+        ),
+    ] {
+        let records = format!("{}{SHEET}{SHELL}#330=({left_out});\n", PLAIN.records());
+        let ex = exchange(&part(Unit::Mm, items, &records));
+        let old = ReadOptions::default().numbering_by(Numbering::V0_8);
+        let got = run(|cx| import(&ex, &old, cx)).unwrap();
+        assert_eq!(numbers(&got), (bodies, places), "{left_out} {items}");
+        let skipped: Vec<_> = got.read.skipped.iter().map(|s| s.entity).collect();
+        assert_eq!(skipped, [330], "{left_out}");
+    }
+}
+
+/// Nor does one in an alternative shape or in construction geometry take a number of the others.
+#[test]
+fn a_body_of_several_types_beside_the_main_shape_is_numbered_last() {
+    let shapes = "#170=SHELL_BASED_SURFACE_MODEL('third',(#191));
+#400=SHAPE_REPRESENTATION('',(#300,#180),#14);
+#402=PRODUCT_DEFINITION_SHAPE('','',#7);
+#403=SHAPE_DEFINITION_REPRESENTATION(#402,#400);
+#404=NAME_ATTRIBUTE('alternative shape representation',#403);
+#410=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#330,#170),#14);
+#411=SHAPE_REPRESENTATION_RELATIONSHIP('','',#20,#410);
+#330=(GEOMETRIC_REPRESENTATION_ITEM()REPRESENTATION_ITEM('')SHELL_BASED_SURFACE_MODEL((#191)));
+";
+    let records = format!("{}{SHEET}{SHELL}{SEVERAL}{shapes}", PLAIN.records());
+    let text = part(Unit::Mm, "#190", &records);
+    // As 0.8.0 took the two: for no bodies.
+    let without = text.replace("(#300,#180)", "(#180)");
+    let without = without.replace("(#330,#170)", "(#170)");
+    let all = |text: &str| {
+        let old = ReadOptions::default().numbering_by(Numbering::V0_8);
+        let got = scx_step::read(&exchange(text), &old).unwrap();
+        let bodies = got.bodies.iter().chain(&got.construction);
+        let mut bodies: Vec<_> = bodies.map(|b| (b.entity, b.number)).collect();
+        bodies.sort_by_key(|b| b.1);
+        let tree = &got.products;
+        let placed = tree.placed.iter().chain(&tree.alternatives);
+        let placed = placed.chain(&tree.placed_construction);
+        let mut placed: Vec<_> = placed.map(|p| (p.body, p.number)).collect();
+        placed.sort_by_key(|p| p.1);
+        (bodies, placed)
+    };
+    let (bodies, placed) = all(&text);
+    let (old_bodies, old_placed) = all(&without);
+    assert_eq!((old_bodies.len(), old_placed.len()), (3, 3));
+    for (now, old) in [(bodies, old_bodies), (placed, old_placed)] {
+        let (same, last) = now.split_at(3);
+        assert_eq!(same, old);
+        let mut last = last.to_vec();
+        last.sort_unstable_by_key(|b| b.0);
+        assert_eq!(last.iter().map(|b| b.0).collect::<Vec<_>>(), [300, 330]);
+        let numbers: std::collections::BTreeSet<_> = last.iter().map(|b| b.1).collect();
+        assert_eq!(numbers.into_iter().collect::<Vec<_>>(), [3, 4]);
+    }
+}
+
+/// The unlisted topology of a file is read as before where all it lists is a body of several types,
+/// and numbered before it, as before one that is not listed either.
+#[test]
+fn unlisted_topology_is_numbered_before_a_body_of_several_types() {
+    let several = "#150=(GEOMETRIC_REPRESENTATION_ITEM()REPRESENTATION_ITEM('')\
+SHELL_BASED_SURFACE_MODEL((#191)));\n";
+    let records = format!("{SHEET}{SHELL}{several}");
+    for items in ["", "#150"] {
+        let got = as_0_8(&part(Unit::Mm, items, &records), &[190, 150]);
+        let bodies: Vec<_> = got.built.iter().map(|b| (b.entity, b.number)).collect();
+        assert_eq!(bodies, [(190, 0), (150, 1)], "{items}");
+    }
+}
+
 /// What a part lacks is told by the walk that places the bodies it has, where an earlier one met its
 /// limit before it came to the part: here a copy of the tree #500, whose placement is none, and an
 /// item that is not in the file, both of the part used after one that has more places than there

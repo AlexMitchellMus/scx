@@ -9,8 +9,8 @@ use scx_num::budget::Stop;
 use scx_num::error::ErrorKind;
 use scx_p21::error::EntityCause;
 use scx_p21::exchange::InIdOrder;
-use scx_p21::product::BodyKind;
-use scx_p21::{Exchange, Instance, P21Error, Param};
+use scx_p21::product::{BodyKind, body_kind, body_of};
+use scx_p21::{Exchange, Instance, P21Error, Param, Record};
 
 use crate::build::few_enough_uses;
 use crate::complete::is_new;
@@ -482,17 +482,56 @@ fn shell(
     plain(ex, id, role, costs, each)
 }
 
-/// The shells that the body `e` lists, each without the `ORIENTED_*_SHELL` that turns it, and the list
-/// of its faces: what a plan of the body holds, told before there is one.
+/// Refuses `e`, `#id`, a body by its shells written as several types that are not one body: the plan
+/// is made of one kind, so what the other types list would be lost. A `BREP_WITH_VOIDS` and a
+/// `FACETED_BREP` are both a `MANIFOLD_SOLID_BREP`, so these three stand together. No other two
+/// types of a body do, and none stands twice.
+fn one_body(e: &Instance, id: u64) -> Result<()> {
+    let by_shells = body_of(e).filter(|k| e.is_complex() && !k.is_constructed());
+    let Some(kind) = by_shells else {
+        return Ok(());
+    };
+    let is_solid = |k: BodyKind| {
+        matches!(
+            k,
+            BodyKind::ManifoldSolidBrep | BodyKind::BrepWithVoids | BodyKind::FacetedBrep
+        )
+    };
+    let mut met = Vec::new();
+    for of in e.records().iter().filter_map(|r| body_kind(&r.name)) {
+        if of != kind && !(is_solid(of) && is_solid(kind)) {
+            return Err(wrong(e, id, "a body of one kind"));
+        }
+        if met.contains(&of) {
+            return Err(wrong(e, id, "a body with each of its types once"));
+        }
+        met.push(of);
+    }
+    Ok(())
+}
+
+/// The shells that the body `e`, `#id`, lists, each without the `ORIENTED_*_SHELL` that turns it, and
+/// the list of its faces: what a plan of the body holds, told before there is one. A body whose types
+/// are not one is refused first ([`one_body`]).
 pub(crate) fn listed<'a>(
     ex: &'a Exchange,
+    id: u64,
     e: &'a Instance,
-) -> impl Iterator<Item = (u64, &'a [Param])> + 'a {
-    let of = e.params().iter().skip(1).flat_map(|p| match p {
+) -> Result<impl Iterator<Item = (u64, &'a [Param])> + 'a> {
+    one_body(e, id)?;
+    // Of a complex instance, what each of its types that lists shells has; a simple one has the name first.
+    let lists = |r: &&Record| body_kind(&r.name).is_some();
+    let skip = usize::from(!e.is_complex());
+    let records = e
+        .records()
+        .iter()
+        .filter(move |r| !e.is_complex() || lists(r));
+    let of = records.flat_map(move |r| r.params.iter().skip(skip));
+    let of = of.flat_map(|p| match p {
         Param::List(l) => l.as_slice(),
         p => core::slice::from_ref(p),
     });
-    of.filter_map(Param::as_ref_id).map(|shell| {
+    Ok(of.filter_map(Param::as_ref_id).map(|shell| {
         let inner = |e: &Instance| {
             let turned = ["ORIENTED_CLOSED_SHELL", "ORIENTED_OPEN_SHELL"];
             turned.iter().find_map(|n| e.record(n)?.get(2)?.as_ref_id())
@@ -503,7 +542,7 @@ pub(crate) fn listed<'a>(
             p?.get(1)?.as_list()
         });
         (shell, faces.unwrap_or_default())
-    })
+    }))
 }
 
 /// The face that a shell lists as `id`, without the `ORIENTED_FACE` that turns it, and how many bounds
@@ -584,6 +623,30 @@ pub(crate) fn body_while(
     body_at(ex, id, (kind, closed_models), Costs::Body, each)
 }
 
+/// Whether `e` is a body by its shells of several types that has the attributes of each in the
+/// record of that type. A simple one has them all in one, and so has one whose first record has more
+/// than its own, which was always read by that.
+pub(crate) fn is_apart(e: &Instance) -> bool {
+    let whole = body_kind(e.name()).is_some() && e.params().len() > 1;
+    e.is_complex() && !whole && body_of(e).is_some_and(|k| !k.is_constructed())
+}
+
+/// Where the own attributes of `e`'s type `name` are: its parameters, and which is the first of them.
+/// They come after the `inherited` ones, or alone in the record of that type where `e` is of several
+/// ([`is_apart`]).
+pub(crate) fn own<'a>(
+    e: &'a Instance,
+    id: u64,
+    name: &'static str,
+    inherited: usize,
+) -> Result<(&'a [Param], usize)> {
+    match e.record(name) {
+        Some(p) if e.is_complex() => Ok((p, if p.len() > inherited { inherited } else { 0 })),
+        None if is_apart(e) => Err(wrong(e, id, name)),
+        _ => Ok((e.params(), inherited)),
+    }
+}
+
 /// [`body`]'s shells, which end with what `each` gives.
 #[cfg(test)]
 pub(crate) fn body_sparing(
@@ -602,14 +665,39 @@ fn body_at(
     costs: Costs,
     each: Each<'_>,
 ) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
+    one_body(get(ex, id)?, id)?;
+    by_kind(ex, id, (kind, closed_models), costs, each)
+}
+
+/// How many bodies 0.8.0 made of `#id` where it is refused only for types that are not one body
+/// ([`one_body`]): it read such a one by its first type, where that has all the attributes.
+pub(crate) fn once_read(ex: &Exchange, id: u64, closed_models: ClosedModels) -> usize {
+    let refused = |e: &&Instance| !is_apart(e) && one_body(e, id).is_err();
+    let first = ex.get(id).filter(refused).and_then(|e| body_kind(e.name()));
+    let read = first.and_then(|kind| {
+        let of = (kind, closed_models);
+        by_kind(ex, id, of, Costs::Itself, &mut || Ok(())).ok()
+    });
+    read.map_or(0, |plan| pieces(plan).len())
+}
+
+/// [`body_at`] by `kind`, whatever else `#id` is.
+fn by_kind(
+    ex: &Exchange,
+    id: u64,
+    (kind, closed_models): (BodyKind, ClosedModels),
+    costs: Costs,
+    each: Each<'_>,
+) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
     let e = get(ex, id)?;
-    let p = e.params();
     let (kind, mut shells) = match kind {
         BodyKind::ManifoldSolidBrep | BodyKind::FacetedBrep | BodyKind::BrepWithVoids => {
-            let outer = shell(ex, reference(id, p, 1)?, ShellRole::Outer, costs, each);
+            let (p, at) = own(e, id, "MANIFOLD_SOLID_BREP", 1)?;
+            let outer = shell(ex, reference(id, p, at)?, ShellRole::Outer, costs, each);
             let mut shells = vec![outer.map_err(|x| x.within(id))?];
             if kind == BodyKind::BrepWithVoids {
-                for v in refs_while(id, p, 2, &mut *each)? {
+                let (p, at) = own(e, id, "BREP_WITH_VOIDS", 2)?;
+                for v in refs_while(id, p, at, &mut *each)? {
                     shells.push(
                         shell(ex, v, ShellRole::Void, costs, each).map_err(|x| x.within(id))?,
                     );
@@ -618,7 +706,8 @@ fn body_at(
             (SolidOrSheet::Solid, shells)
         }
         BodyKind::ShellBasedSurfaceModel => {
-            let mut shells = refs_while(id, p, 1, &mut *each)?
+            let (p, at) = own(e, id, "SHELL_BASED_SURFACE_MODEL", 1)?;
+            let mut shells = refs_while(id, p, at, &mut *each)?
                 .into_iter()
                 .map(|s| shell(ex, s, ShellRole::Model, costs, each).map_err(|x| x.within(id)))
                 .collect::<Result<Vec<_>>>()?;
@@ -643,7 +732,8 @@ fn body_at(
                 faces: Vec::new(),
                 place: 0,
             };
-            for set in refs_while(id, p, 1, &mut *each)? {
+            let (p, at) = own(e, id, "FACE_BASED_SURFACE_MODEL", 1)?;
+            for set in refs_while(id, p, at, &mut *each)? {
                 let set =
                     shell(ex, set, ShellRole::Surface, costs, each).map_err(|x| x.within(id))?;
                 all.faces.extend(set.faces.into_iter().map(|mut f| {
@@ -849,8 +939,9 @@ pub(crate) fn unlisted(ex: &Exchange) -> Vec<(u64, Unlisted)> {
             }
         }
     }
-    let kind = |name: &str| {
-        scx_p21::product::body_kind(name)
+    let kind = |e: &Instance| {
+        let name = e.name();
+        body_of(e)
             .filter(|k| !is_new(*k))
             .map(Unlisted::Body)
             .or_else(|| SHELL_ITEMS.contains(&name).then_some(Unlisted::Shell))
@@ -859,7 +950,7 @@ pub(crate) fn unlisted(ex: &Exchange) -> Vec<(u64, Unlisted)> {
     let mut out: Vec<(u64, Unlisted)> = ex
         .instances()
         .filter(|(id, _)| !referenced.contains(id))
-        .filter_map(|(id, e)| kind(e.name()).map(|k| (id, k)))
+        .filter_map(|(id, e)| kind(e).map(|k| (id, k)))
         .collect();
     let rank = |k: &Unlisted| match k {
         Unlisted::Body(_) => 0,
