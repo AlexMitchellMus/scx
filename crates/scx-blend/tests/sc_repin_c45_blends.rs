@@ -4,6 +4,7 @@
 //!
 //! - #34413: the edge where a round wall touches a flat one and the air between them closes to
 //!   nothing, rounded.
+//! - #45260: a round or chamfer of an edge that bends a little at both ends stops square there.
 //!
 //! scx built every one of these before the pin moved: tests alone.
 
@@ -12,7 +13,9 @@
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
 
-use crate::sc::b3::{block, fillet, frame, mm, p3, union, with_cx};
+use crate::sc::b3::{
+    block, chamfer, extrude_on, fillet, frame, mm, p3, plane_xy, polygon, union, with_cx,
+};
 use crate::sc_repin_c41_blends::holds;
 
 /// The area between a flat line, a circle of radius `big` that touches it and a circle of radius
@@ -57,5 +60,37 @@ fn a_round_fills_the_air_cusp_beside_a_boss() {
                 holds(&two, plain + 2.0 * fill, &what);
             }
         }
+    }
+}
+
+/// A bar 5 deep and 4 high whose front bends by a few degrees at both ends of a straight middle of
+/// 50, forward or back, the middle's top edge rounded or chamfered. The blend stops square at both
+/// ends of the picked edge (ruling D166): it takes its corner section over the edge's own length.
+#[test]
+fn a_blend_that_ends_at_a_slight_bend_stops_square() {
+    let (deep, tall, long, wing, size) = (5.0, 4.0, 50.0, 8.0, 2.0);
+    for bend in [3.0_f64, 5.0, 8.0, -3.0, -5.0, -8.0] {
+        let (c, s) = (
+            wing * fmath::cos(bend.to_radians()),
+            wing * fmath::sin(bend.to_radians()),
+        );
+        let outline = polygon(&[
+            [-c, -s],
+            [0.0, 0.0],
+            [long, 0.0],
+            [long + c, -s],
+            [long + c, deep],
+            [-c, deep],
+        ]);
+        let bar = extrude_on(&plane_xy(), outline, vec![], 0.0, tall);
+        let plain = ((long + 2.0 * c) * deep + c * s) * tall;
+        holds(&bar, plain, &format!("bend {bend}"));
+        let edge = p3(0.5 * long, 0.0, tall);
+        let what = format!("bend {bend}");
+        let round = fillet(&bar, &[edge], size).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let corner = (1.0 - 0.25 * core::f64::consts::PI) * size * size;
+        holds(&round, plain - corner * long, &what);
+        let flat = chamfer(&bar, &[edge], size).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        holds(&flat, plain - 0.5 * size * size * long, &what);
     }
 }

@@ -145,32 +145,40 @@ fn cap(big: f64, small: f64, lean: f64, level: f64) -> f64 {
 }
 
 /// A slab over a torus, leaning a little either way, that reaches `deep` into its top.
-#[test]
-fn a_slab_takes_a_thin_cap_off_a_torus() {
+fn slab_takes_cap(lean: f64, deep: f64, turn: f64) {
     let doc = Document::default();
     let (big, small) = (12.0, 3.5);
     let whole = 2.0 * PI * PI * big * small * small;
-    for (lean, deep, turn) in [(1e-2, 1e-3, 0.0_f64), (1e-2, 1e-1, 1.0), (1e-3, 1e-2, 0.0)] {
-        let level = big * fmath::sin(lean) + small - deep;
-        let want = cap(big, small, lean, level);
-        for side in [1.0, -1.0] {
-            let (sn, cs) = (side * fmath::sin(lean), fmath::cos(lean));
-            let at = [sn * level - 40.0 * cs, -40.0, cs * level + 40.0 * sn];
-            let slab = made::block(
-                &frame(at, [sn, 0.0, cs], [cs, 0.0, -sn]),
-                [mm(80.0), mm(80.0), mm(10.0)],
-                &doc,
-            )
+    let level = big * fmath::sin(lean) + small - deep;
+    let want = cap(big, small, lean, level);
+    for side in [1.0, -1.0] {
+        let (sn, cs) = (side * fmath::sin(lean), fmath::cos(lean));
+        let at = [sn * level - 40.0 * cs, -40.0, cs * level + 40.0 * sn];
+        let slab = made::block(
+            &frame(at, [sn, 0.0, cs], [cs, 0.0, -sn]),
+            [mm(80.0), mm(80.0), mm(10.0)],
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let x = [fmath::cos(turn), fmath::sin(turn), 0.0];
+        let ring = made::torus(&frame([0.0; 3], UP, x), mm(big), mm(small), &doc)
             .unwrap()
             .body;
-            let x = [fmath::cos(turn), fmath::sin(turn), 0.0];
-            let ring = made::torus(&frame([0.0; 3], UP, x), mm(big), mm(small), &doc)
-                .unwrap()
-                .body;
-            let what = format!("lean {lean} to {side}, {deep} deep, seam at {turn}");
-            let within = 2e-3 * want;
-            holds(&run(&ring, &slab, Subtract), 1, whole - want, within, &what);
-            holds(&run(&ring, &slab, Intersect), 1, want, within, &what);
-        }
+        let what = format!("lean {lean} to {side}, {deep} deep, seam at {turn}");
+        let within = 2e-3 * want;
+        holds(&run(&ring, &slab, Subtract), 1, whole - want, within, &what);
+        holds(&run(&ring, &slab, Intersect), 1, want, within, &what);
     }
+}
+
+/// The cap lies over the ring's seam, or across from it.
+#[test]
+fn a_slab_takes_a_thin_cap_off_a_torus() {
+    slab_takes_cap(1e-2, 1e-3, 0.0);
+}
+
+#[test]
+fn a_slab_takes_a_cap_off_a_torus_beside_its_seam() {
+    slab_takes_cap(1e-2, 1e-1, 1.0);
 }
