@@ -5,6 +5,7 @@
 //! what was read before (row PF12146).
 
 use std::fmt::Write as _;
+use std::sync::atomic::Ordering;
 
 use scx_num::budget::{Budget, Stop};
 
