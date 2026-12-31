@@ -641,7 +641,8 @@ pub enum PatchRefusal {
         largest: f64,
     },
     /// No Gordon surface was proved within the zone of every curve, the refit at its most
-    /// points included: the largest bound reached.
+    /// points included: the largest bound reached. Or a held loft whose curves were brought to
+    /// one weight isn't proved within the zone of a curve as it was given: that curve's bound.
     PastTolerance {
         /// The bound.
         bound: SpanBound,
@@ -750,12 +751,15 @@ pub enum PatchUnsupported {
         curve: usize,
     },
     /// The curves of a held loft, one with a kink in its weight (an arc of more pieces than
-    /// one), have too many different weights to be brought to one: built as they are, the
-    /// surface would have a crease where the kink is. Their one weight is the product of all
-    /// the different ones, and the derivatives across are cubics times that product: with `n`
-    /// arcs' weights, of degree 2 each, the surface has the degree `2 n + 3` along the curves.
-    /// A curve's degree is at most 31 ([`scx_nurbs::MAX_DEGREE`]), so 14 are the most. Arcs of
-    /// the same angle cut in the same places have one weight together, and count once.
+    /// one), have different weights of too high a degree together to be brought to one: built as
+    /// they are, the surface could have a crease where the kink is. Their one weight is the
+    /// product of all the different ones, and the derivatives across are cubics times that
+    /// product. So the surface's degree along the curves is 3 and the degrees of all the
+    /// different weights, or more, and it is at most 31 ([`scx_nurbs::MAX_DEGREE`]). A weight has
+    /// its curve's degree: 14 arcs, of degree 2 each, are the most. Beside one arc a spline
+    /// with uneven weights is refused from degree 27 on, and from 26 on with a line among the
+    /// curves, whose own degree comes on top. Arcs of the same angle cut in the same
+    /// places have one weight together, and count once; a spline without weights has none.
     HeldWeights {
         /// The curve whose weight is one too many.
         curve: usize,

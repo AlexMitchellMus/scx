@@ -89,7 +89,8 @@ use scx_surface::{KeptSide, NoSide, Surface};
 
 use super::folds::{FOLD_EXTRA_CELLS, FoldCheck, check_folds};
 use super::gordon::{
-    CROSS_DEGREE, Strand, loft_curves_within, loft_face_of, loft_strands, met_ends, skin_surface,
+    CROSS_DEGREE, LOFT_NODES, Strand, loft_curves_within, loft_face_of, loft_strands, met_ends,
+    skin_surface,
 };
 use super::{PatchError, PatchRefusal, PatchSide, PatchUnsupported, defect};
 use crate::Made;
@@ -170,7 +171,11 @@ const FIT_SHARE: f64 = 1e-4;
 /// runs along it, [`PatchRefusal::NoSide`] where which side of a knot the face lies on is not
 /// determined, [`PatchRefusal::TurnsBack`] where the tangent across would turn back over
 /// the face; [`PatchUnsupported::AcrossOrder`] for [`EndOrder::G3`],
-/// [`PatchUnsupported::AcrossFit`] where the derivatives cannot be fitted in 512 spans.
+/// [`PatchUnsupported::AcrossFit`] where the derivatives cannot be fitted in 512 spans. Where the
+/// curves are brought to one weight (one has more pieces than one, and a kink in its weight):
+/// [`PatchUnsupported::HeldWeights`], [`PatchUnsupported::HeldSpeed`], and
+/// [`PatchRefusal::PastTolerance`] where a curve as given isn't proved within the resolution of
+/// the surface.
 pub fn loft_curves_across(
     sides: &[PatchSide],
     across: [Option<AcrossFace<'_>>; 2],
@@ -215,7 +220,7 @@ fn loft_curves_across_within(
         }
     }
     let zone = doc.resolution().zone().mm();
-    let HeldSkin { skin, tols, gap } = held_skin(&strands, &v_at, &across, zone, budget, stop)?;
+    let HeldSkin { skin, tols, joined } = held_skin(&strands, &v_at, &across, zone, budget, stop)?;
     let surface = met_ends(skin_surface(&skin)?, &strands, [true; 2], zone)?;
     let mut checks = Vec::new();
     for (e, (a, tol)) in across.iter().zip(tols).enumerate() {
@@ -244,10 +249,14 @@ fn loft_curves_across_within(
         };
         check_folds(&surface, &checks, &mut at_one, FOLD_EXTRA_CELLS, stop)?;
     }
-    if let Some(gap) = gap {
-        smooth_at_joints(&surface, &strands, gap, budget, stop)?;
-    }
-    let made = loft_face_of(surface, &strands, &v_at, cx, budget, stop)?;
+    let nodes = if let Some(joined) = &joined {
+        let corners = corners_of(&strands, joined, budget, stop)?;
+        smooth_at_joints(&surface, corners.into_iter(), joined.gap, budget, stop)?;
+        Some(joined.nodes())
+    } else {
+        None
+    };
+    let made = loft_face_of(surface, &strands, &v_at, nodes.as_deref(), cx, budget, stop)?;
     Ok(Made {
         body: made.body,
         faces: HeldLoftFaces {
@@ -260,29 +269,72 @@ fn loft_curves_across_within(
     })
 }
 
-/// The homogeneous curves `plain` of a held loft, and, where they were brought to one weight, how
-/// near to each other joints are one ([`joint_gap`]).
+/// What became of the breaks of a loft's curves that were brought to one weight ([`one_weight`]).
+struct Joined {
+    /// How near to each other joints are one ([`joint_gap`]).
+    gap: f64,
+    /// For each curve, each of its breaks as `[x, s]`: where it is now, and where it was in the
+    /// curve as given, both rising. Those of the pieces left out at an end are at that end.
+    places: Vec<Vec<[f64; 2]>>,
+}
+
+impl Joined {
+    /// The nodes each curve as given is bounded between ([`loft_face_of`]), as `(x, s)`: every
+    /// eighth of the surface, and where breaks of the curve were moved all of them, so that each
+    /// piece is compared with what became of it.
+    fn nodes(&self) -> Vec<Vec<(f64, f64)>> {
+        let whole = [[0.0, 0.0], [1.0, 1.0]];
+        self.places
+            .iter()
+            .map(|places| {
+                let moved = places.iter().any(|[x, s]| x.to_bits() != s.to_bits());
+                let places = if moved { places.as_slice() } else { &whole };
+                let mut out = Vec::with_capacity(places.len() + LOFT_NODES);
+                for w in places.windows(2) {
+                    let &[[x0, s0], [x1, s1]] = w else { continue };
+                    out.push((x0, s0));
+                    out.extend(
+                        (1..LOFT_NODES)
+                            .map(|i| i as f64 / LOFT_NODES as f64)
+                            .filter(|&x| x0 < x && x < x1)
+                            .map(|x| (x, s0 + (x - x0) / (x1 - x0) * (s1 - s0))),
+                    );
+                }
+                out.extend(places.last().map(|&[x, s]| (x, s)));
+                out
+            })
+            .collect()
+    }
+}
+
+/// The homogeneous curves `plain` of a held loft, and, where they were brought to one weight, what
+/// became of their breaks.
 /// That is done where the weight of one has a kink ([`weight_kinks`]): each is multiplied by the
 /// weights of the others that are not its own. The surface blends numerators and weights apart,
 /// so a kink that only one curve's weight has is a crease between them. An arc drawn to end where
 /// its circle starts can end in a piece no longer than a rounding: ends shorter than half the
 /// resolution `zone` are left out first ([`without_crumbs`]).
 ///
+/// What is limited is the degrees of the different weights together, not the number of arcs: each
+/// weight has its curve's degree, a spline with uneven weights included ([`WEIGHT_DEGREES`]).
+///
 /// A curve of so high a degree that its product with the others' weights, or the derivatives
 /// across it, would pass the most a curve may have leaves all of them as they are: such a loft is
-/// made as if no weight had a kink, and has the crease.
+/// made as if no weight had a kink, and has the crease, which the full check can miss (scx#3934).
+/// That takes a high degree without a weight of its own, a polynomial spline: a weight of that
+/// degree is refused.
 ///
 /// # Errors
 ///
 /// [`PatchUnsupported::AcrossFit`] where a piece next to none long is left ([`SHORT_PIECE`]);
 /// [`PatchUnsupported::HeldWeights`] where the weights are too many together
-/// ([`WEIGHT_DEGREES`]): the surface would have the crease.
+/// ([`WEIGHT_DEGREES`]): the surface could have the crease.
 fn one_weight(
     plain: Vec<NurbsCurve<4>>,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<NurbsCurve<4>>, Option<f64>), PatchError> {
+) -> Result<(Vec<NurbsCurve<4>>, Option<Joined>), PatchError> {
     let mut kinks = false;
     for c in &plain {
         stop.check().map_err(|_| PatchError::Stopped)?;
@@ -303,8 +355,10 @@ fn one_weight(
     // each from the weight 1: two arcs that start at other places of their pieces have weights
     // of other sizes, and the heavier would draw the surface between them to it
     let mut curves = Vec::with_capacity(plain.len());
+    let mut fronts = Vec::with_capacity(plain.len());
     for (curve, c) in plain.iter().enumerate() {
-        let c = without_crumbs(c, 0.5 * zone)?;
+        let (c, front) = without_crumbs(c, 0.5 * zone)?;
+        fronts.push(front);
         if short(&c) {
             let refused = PatchUnsupported::AcrossFit { curve };
             return Err(PatchError::Unsupported(refused));
@@ -315,6 +369,21 @@ fn one_weight(
         curves.push(c.scaled([1.0 / w; 4]).ok_or(defect("a curve's weight"))?);
     }
     one_knot_for_each_break(&mut curves, gap)?;
+    let places = plain
+        .iter()
+        .zip(&curves)
+        .zip(fronts)
+        .map(|((given, c), front)| {
+            let now: Vec<f64> = c.knot_vector().breakpoints().map(|(t, _)| t).collect();
+            let last = now.len().saturating_sub(1);
+            let at = |i: usize| now.get(i.saturating_sub(front).min(last)).copied();
+            let given = given.knot_vector().breakpoints().enumerate();
+            given
+                .map(|(i, (s, _))| Some([at(i)?, s]))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(defect("a curve's breaks"))
+        })
+        .collect::<Result<_, _>>()?;
     // the weights there are, each by the first curve that has it, but for a constant one
     let mut weights: Vec<&NurbsCurve<4>> = Vec::new();
     let mut degrees = 0;
@@ -369,20 +438,26 @@ fn one_weight(
         let mut c = c.clone();
         for (i, w) in weights.iter().enumerate() {
             if own != Some(i) {
-                c = times_weight(&c, w, gap, budget, stop)?;
+                // joints that are one have one value by now: a knot that stayed beside one is
+                // a break of its own
+                c = times_weight(&c, w, BREAK_GAP, budget, stop)?;
             }
         }
         out.push(c);
     }
-    Ok((out, Some(gap)))
+    Ok((out, Some(Joined { gap, places })))
 }
 
 /// The homogeneous curve `c` on `[0, 1]` without the pieces at its two ends that are shorter than
-/// `least` together at an end: the piece beside them runs on to the curve's own end. That moves
-/// the curve by less than `least`, and its distance from the surface is bounded after.
-fn without_crumbs(c: &NurbsCurve<4>, least: f64) -> Result<NurbsCurve<4>, PatchError> {
+/// `least` together at an end: the piece beside them runs on to the curve's own end. Also how many
+/// pieces are left out at its start. How far that moves the curve is bounded after, with its
+/// distance from the surface.
+fn without_crumbs(c: &NurbsCurve<4>, least: f64) -> Result<(NurbsCurve<4>, usize), PatchError> {
     let mut out = c.clone();
+    let mut left_out = 0;
     for _ in 0..2 {
+        // the second time it is the start's
+        left_out = 0;
         let kv = out.knot_vector();
         let (p, mut knots, mut points) = (kv.degree(), kv.knots().to_vec(), out.points().to_vec());
         // each end in turn is the last: the curve is turned round after each
@@ -404,6 +479,7 @@ fn without_crumbs(c: &NurbsCurve<4>, least: f64) -> Result<NurbsCurve<4>, PatchE
                 break;
             }
             kept -= p;
+            left_out += 1;
         }
         if kept < points.len() {
             let end = points.last().copied().ok_or(defect("a curve's end"))?;
@@ -429,9 +505,9 @@ fn without_crumbs(c: &NurbsCurve<4>, least: f64) -> Result<NurbsCurve<4>, PatchE
     }
     // turned round twice for nothing, a curve would have other roundings in its knots
     Ok(if out.points().len() == c.points().len() {
-        c.clone()
+        (c.clone(), 0)
     } else {
-        out
+        (out, left_out)
     })
 }
 
@@ -439,8 +515,10 @@ fn without_crumbs(c: &NurbsCurve<4>, least: f64) -> Result<NurbsCurve<4>, PatchE
 /// apart meet their pieces a little apart, and a span that short is none: the check calls one
 /// whose control points lie within a tenth of the resolution a flaw of the edge
 /// ([`scx_curve::ShapeTest::InnerPoles`]). So it is a quarter of the resolution `zone` on the
-/// shortest curve, and at most half of it on the longest: moving a knot moves the curve by no
-/// more, and the curves' distances from the surface are bounded after.
+/// shortest curve, and at most half of it on the longest, by their whole lengths. That says
+/// nothing of how far a curve moves that runs faster in one place than on the whole, and nor does
+/// the least gap ([`JOINT_GAP`]): what holds is the bound of each curve as given from the surface
+/// ([`loft_face_of`]).
 fn joint_gap(curves: &[NurbsCurve<4>], zone: f64) -> f64 {
     let (mut least, mut most) = (f64::INFINITY, 0.0_f64);
     for c in curves {
@@ -462,28 +540,54 @@ fn polygon(points: &[[f64; 4]]) -> f64 {
     points.windows(2).map(side).sum()
 }
 
-/// Gives the knots of `curves` that are one break (within `gap`) one value, the least of them.
+/// Gives the joints of `curves` that are one break (within `gap`) one value.
+///
+/// Only joints move, where a curve's pieces meet with full knots. Another inner knot of a smooth
+/// curve stays where it is, since the curve would change its shape with it. Between two joints a
+/// piece is its own control points alone, and only the parameter moves. So the joints take the
+/// place of a knot that stays, else of one whose neighbours are not both joints, else the least.
 fn one_knot_for_each_break(curves: &mut [NurbsCurve<4>], gap: f64) -> Result<(), PatchError> {
-    let mut all: Vec<f64> = curves
-        .iter()
-        .flat_map(|c| c.knot_vector().breakpoints().map(|(t, _)| t))
-        .collect();
-    all.sort_by(f64::total_cmp);
-    all.dedup_by(|b, a| *b - *a <= gap);
+    let mut all: Vec<(f64, u8)> = Vec::new();
+    for c in &*curves {
+        let p = c.knot_vector().degree();
+        let own: Vec<(f64, bool)> = c
+            .knot_vector()
+            .breakpoints()
+            .map(|(t, m)| (t, m >= p))
+            .collect();
+        let joint = |i: usize| own.get(i).is_none_or(|&(_, full)| full);
+        all.extend(own.iter().enumerate().map(|(i, &(t, full))| {
+            let end = i == 0 || i + 1 == own.len();
+            let stays = match (end, full) {
+                (true, _) => 3,
+                (_, false) => 2,
+                _ => u8::from(!(joint(i - 1) && joint(i + 1))),
+            };
+            (t, stays)
+        }));
+    }
+    all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // each break: its first knot, and the value it takes with how much that one stays
+    let mut breaks: Vec<(f64, (f64, u8))> = Vec::new();
+    for (t, stays) in all {
+        match breaks.last_mut() {
+            Some((first, to)) if t - *first <= gap => {
+                if stays > to.1 {
+                    *to = (t, stays);
+                }
+            }
+            _ => breaks.push((t, (t, stays))),
+        }
+    }
     for c in curves {
         let old = c.knot_vector();
-        let knots: Vec<f64> = old
-            .knots()
-            .iter()
-            .map(|&t| {
-                let i = all.partition_point(|&a| a <= t);
-                i.checked_sub(1)
-                    .and_then(|i| all.get(i))
-                    .copied()
-                    .unwrap_or(t)
-            })
-            .map(|t| if 1.0 - t <= gap { 1.0 } else { t })
-            .collect();
+        let mut knots = Vec::with_capacity(old.knots().len());
+        for (t, m) in old.breakpoints() {
+            let i = breaks.partition_point(|b| b.0 <= t);
+            let one = i.checked_sub(1).and_then(|i| breaks.get(i));
+            let to = one.filter(|_| m >= old.degree()).map_or(t, |b| b.1.0);
+            knots.extend(core::iter::repeat_n(to, m));
+        }
         if knots
             .iter()
             .zip(old.knots())
@@ -535,38 +639,61 @@ fn same_weight(
     Ok(true)
 }
 
-/// Refuses a held loft of curves brought to one weight ([`one_weight`]) that still has a crease
-/// where pieces of its curves meet: one curve runs on there at another speed, as a spline whose
-/// knots don't go by its pieces' lengths, and another curve doesn't. The normals on both sides are
-/// compared at 31 places across, by the check's own limit of one degree: a sample, which can miss
-/// a crease and proves none away. At a corner of a curve the crease is the curve's.
-fn smooth_at_joints(
-    surface: &NurbsSurface<3>,
+/// Where along a loft's surface a curve of it has a corner of its own, rising.
+fn corners_of(
     strands: &[Strand],
-    gap: f64,
+    joined: &Joined,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), PatchError> {
+) -> Result<Vec<f64>, PatchError> {
     let mut corners = Vec::new();
-    for c in strands.iter().map(|s| &s.work) {
+    for (c, places) in strands.iter().map(|s| &s.work).zip(&joined.places) {
         stop.check().map_err(|_| PatchError::Stopped)?;
         let read = c.points().len() as u64;
         budget.charge(read).map_err(PatchError::Exhausted)?;
-        for j in joints_of(c) {
+        let kv = c.knot_vector();
+        for ((j, m), &[x, _]) in kv.breakpoints().zip(places) {
+            if m < kv.degree() || x <= 0.0 || x >= 1.0 {
+                continue;
+            }
             let along = |side| -> Result<Vec3, PatchError> {
                 let [h, d] = c.derivs::<2>(j, side).map_err(PatchError::Compatible)?;
                 let ([x, y, z, w], [dx, dy, dz, dw]) = (h, d);
                 Ok(Vec3::new(dx * w - x * dw, dy * w - y * dw, dz * w - z * dw))
             };
             if turned(along(Approach::Below)?, along(Approach::Above)?) {
-                corners.push(j);
+                corners.push(x);
             }
         }
     }
+    corners.sort_by(f64::total_cmp);
+    Ok(corners)
+}
+
+/// Refuses a held loft of curves brought to one weight ([`one_weight`]) that still has a crease
+/// where pieces of its curves meet: one curve runs on there at another speed, as a spline whose
+/// knots don't go by its pieces' lengths, and another curve doesn't. The normals on both sides are
+/// compared at 31 places across, by the check's own limit of one degree: a sample, which can miss
+/// a crease and proves none away. At a corner of a curve (`corners`, rising) the crease is the
+/// curve's.
+pub(super) fn smooth_at_joints(
+    surface: &NurbsSurface<3>,
+    corners: impl Iterator<Item = f64>,
+    gap: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PatchError> {
+    let mut corners = corners.peekable();
     let kv = surface.knot_vector(ParamAxis::U);
-    let full = |&(t, m): &(f64, usize)| t > 0.0 && t < 1.0 && m >= kv.degree();
-    for (at, _) in kv.breakpoints().filter(full) {
-        if corners.iter().any(|c| (c - at).abs() <= gap) {
+    // both rise: the corners before a knot are passed once
+    for (at, m) in kv.breakpoints() {
+        stop.check().map_err(|_| PatchError::Stopped)?;
+        budget.charge(1).map_err(PatchError::Exhausted)?;
+        while corners.next_if(|c| *c < at - gap).is_some() {}
+        if at <= 0.0 || at >= 1.0 || m < kv.degree() {
+            continue;
+        }
+        if corners.peek().is_some_and(|c| *c <= at + gap) {
             continue;
         }
         for i in 1..32 {
@@ -604,8 +731,8 @@ struct HeldSkin {
     skin: NurbsSurface<4>,
     /// The tolerance each held end's derivatives were fitted to.
     tols: [Option<f64>; 2],
-    /// Where the curves were brought to one weight, how near joints are one ([`one_weight`]).
-    gap: Option<f64>,
+    /// Where the curves were brought to one weight, what became of their breaks ([`one_weight`]).
+    joined: Option<Joined>,
 }
 
 /// The skin of a loft's `strands` at `v_at`, held against `across`.
@@ -644,8 +771,8 @@ fn held_skin(
             strength: a.strength,
             fix: None,
         };
-        let (fits, tol) = if let Some(gap) = one {
-            fields_across(&h, &[0.0, 1.0], k, gap, budget, stop)?
+        let (fits, tol) = if let Some(one) = &one {
+            fields_across(&h, &[0.0, 1.0], k, one.gap, budget, stop)?
         } else {
             fit_across(&h, &[0.0, 1.0], k, None, budget, stop)?
         };
@@ -665,7 +792,7 @@ fn held_skin(
     Ok(HeldSkin {
         skin,
         tols,
-        gap: one,
+        joined: one,
     })
 }
 
@@ -1008,14 +1135,17 @@ fn point_of(c: &NurbsCurve<4>, x: f64) -> Result<Point3, PatchError> {
 /// Breaks closer than this are one break (the pin's `BREAK_GAP`): the parameters carry about
 /// 1e-13 of rounding, so finer breaks resolve nothing.
 pub(super) const BREAK_GAP: f64 = 1e-12;
-/// The least share of a loft's curves within which their joints are one ([`joint_gap`]).
+/// The least share of a loft's curves within which their joints are one ([`joint_gap`]): for the
+/// roundings of the parameters. It bounds no distance.
 const JOINT_GAP: f64 = 1e-9;
 /// A curve with a piece shorter than this share of it can't be brought to the others' weight
 /// ([`one_weight`]): what its values say of so short a span is lost in their rounding.
 const SHORT_PIECE: f64 = 1e-7;
 /// The most the degrees of the different weights of a loft's curves come to for them to be
 /// brought to one ([`one_weight`]): the cubics of the derivatives across are multiplied by all of
-/// them, and a curve's degree has a limit. It is enough for 14 arcs cut in as many ways.
+/// them, and a curve's degree has a limit. A curve's own degree (3 at most counts) comes on top of
+/// the weights that are not its own. It is enough for 14 arcs cut in as many ways, or for one arc
+/// and one weighted spline of degree 26 (25 with a line beside them).
 /// The rounding grows about tenfold with each arc past six: at 14 the held edge was seen moved by
 /// 4e-9 mm, and creases of 0.01 degrees.
 const WEIGHT_DEGREES: usize = scx_nurbs::MAX_DEGREE - FIELD_DEGREE;

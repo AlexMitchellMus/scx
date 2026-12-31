@@ -10,7 +10,10 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_curve::{Circle, Curve};
-use scx_make::{Bound, EndOrder, PatchError, PatchSide, PatchUnsupported};
+use scx_make::{
+    AcrossFace, Bound, EndOrder, PatchError, PatchRefusal, PatchSide, PatchUnsupported,
+    loft_curves_across,
+};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -22,6 +25,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_planar::{Region, Segment};
+use scx_surface::certificate::SpanBound;
 use scx_surface::{Cylinder, Sphere, Surface};
 use scx_surfacing::bridge::{BoundaryCurve, BridgeError, CurveSource, boundary_surface};
 
@@ -512,26 +516,61 @@ fn straight_edge(order: EndOrder) -> BoundaryCurve {
 
 /// A sheet's straight edge, a spline of the degree `n` and an arc of two pieces. Brought to the
 /// arc's weight the spline's degree rises by 2, and the derivatives across are cubics times that:
-/// 26 is the most. A spline of a higher degree is built as it is, with the crease (found by
-/// Brennen Herbruck, whose cure this is).
+/// 26 is the most for a spline without weights. One of a higher degree is built as it is, with the
+/// crease (found by Brennen Herbruck, whose cure this is). With uneven weights the spline's own
+/// weight has its degree, and the line takes both: 25 is the most, and from 26 on it is refused.
+/// Over the rim of half a pipe, without the line, 26 is the most.
 #[test]
 fn a_spline_of_a_high_degree() {
-    let curves = |n: usize, order| {
+    let curves = |n: usize, order, uneven: f64| {
         let points = (0..=n).map(|i| {
             let t = i as f64 / n as f64;
             [9.0 + 2.0 * t * (1.0 - t), -5.0 + 10.0 * t, 7.5]
         });
         let knots = [vec![0.0; n + 1], vec![1.0; n + 1]].concat();
         let knots = KnotVector::new(n, knots).unwrap();
-        let c = NurbsCurve::new(knots, points.collect(), None).unwrap();
+        let weights = (0..=n).map(|i| 1.0 + uneven * i as f64 / n as f64);
+        let weights = (uneven > 0.0).then(|| weights.collect());
+        let c = NurbsCurve::new(knots, points.collect(), weights).unwrap();
         let spline = free(Curve::Nurbs(Arc::new(c)), extent(0.0, 1.0));
         [straight_edge(order), spline, top(0.35)]
     };
     for order in [EndOrder::G1, EndOrder::G2] {
-        clean_area(&curves(26, order), &[], &format!("degree 26, {order:?}"));
+        let [_, spline, _] = curves(26, order, 0.1);
+        clean_area(&[rim(0.5 * PI, order), spline], &[], "degree 26 over a rim");
+        let [_, spline, _] = curves(27, order, 0.1);
+        let u = [rim(0.5 * PI, order), spline];
+        let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&Document::default()));
+        assert!(
+            matches!(
+                made,
+                Err(BridgeError::Patch(PatchError::Unsupported(
+                    PatchUnsupported::HeldWeights { .. }
+                )))
+            ),
+            "degree 27 over a rim, {order:?}"
+        );
+        let what = format!("degree 26, {order:?}");
+        clean_area(&curves(26, order, 0.0), &[], &what);
+        for n in 24..=31 {
+            let what = format!("degree {n} with weights, {order:?}");
+            let u = curves(n, order, 0.1);
+            if n < 26 {
+                clean_area(&u, &[], &what);
+                continue;
+            }
+            let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&Document::default()));
+            let Err(BridgeError::Patch(PatchError::Unsupported(e))) = made else {
+                panic!("{what}: built");
+            };
+            assert!(
+                matches!(e, PatchUnsupported::HeldWeights { .. }),
+                "{what}: {e:?}"
+            );
+        }
         for n in [27, 30, 31] {
             let doc = Document::default();
-            let made = boundary_surface(&curves(n, order), &[], &mut PlainCx::new().cx(&doc));
+            let made = boundary_surface(&curves(n, order, 0.0), &[], &mut PlainCx::new().cx(&doc));
             let made = made.unwrap_or_else(|e| panic!("degree {n}, {order:?}: {e:?}"));
             let surface = made.body.face(made.faces.face).unwrap().surface();
             let Surface::Nurbs(net) = surface else {
@@ -629,5 +668,202 @@ fn a_wall_between_two_flat_arcs() {
             (got - want).abs() < 1e-5 * want,
             "{what}: {got}, not {want}"
         );
+    }
+}
+
+/// The interval's half angle, the free arc's radius and height, and the plain spline over them.
+const STEEP: (f64, f64, f64) = (0.35, 8.0, 7.5);
+
+/// A smooth curve without weights, 15 up, that runs out from x = 6 to a peak and back beside the
+/// parameter 1/2: its control points and its inner knots.
+fn steep(points: Vec<[f64; 2]>, inner: &[f64]) -> Arc<NurbsCurve<3>> {
+    let points = points.into_iter().map(|[x, y]| [x, y, UP]).collect();
+    let knots = [&[0.0; 3][..], inner, &[1.0; 3]].concat();
+    let knots = KnotVector::new(2, knots).unwrap();
+    Arc::new(NurbsCurve::new(knots, points, None).unwrap())
+}
+
+/// The largest x that `at` gives from `lo` to `hi`, where it has one peak.
+fn largest(at: impl Fn(f64) -> f64, mut lo: f64, mut hi: f64) -> f64 {
+    for _ in 0..200 {
+        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if at(a) < at(b) {
+            lo = a;
+        } else {
+            hi = b;
+        }
+    }
+    at(0.5 * (lo + hi))
+}
+
+/// A smooth curve keeps its place where its knots lie beside the place where an arc's pieces meet
+/// (the reviewer's curves). Only the middle control point draws it out, so its peak is
+/// `6 + 4 h (top - 6) / (5 h + d)` by hand; with the knot `1/2 + d` moved to 1/2 it was 1.06e-5
+/// further out for d = 3.3e-7, h = 0.0025, and 0.0016 for d = 1e-7, h = 1e-5. Through both makers;
+/// the lower one's own bounds are finished and within the resolution.
+#[test]
+fn a_smooth_curve_beside_a_joint_keeps_its_place() {
+    let doc = Document::default();
+    let (half, r, z) = STEEP;
+    for (h, beside, top, d) in [
+        (0.0025, 0.25, 6.5, 0.0),
+        (0.0025, 0.25, 6.5, 1e-13),
+        (0.0025, 0.25, 6.5, 1e-9),
+        (0.0025, 0.25, 6.5, 3.3e-7),
+        (0.0025, 0.25, 6.5, 5e-7),
+        (0.0025, 0.25, 6.5, -3.3e-7),
+        (1e-5, 1.0, 7.0, 1e-7),
+    ] {
+        let what = format!("h {h}, d {d}");
+        let points = vec![
+            [6.0, -3.0],
+            [6.0, -2.0],
+            [6.0, -beside],
+            [top, 0.0],
+            [6.0, beside],
+            [6.0, 2.0],
+            [6.0, 3.0],
+        ];
+        let c = steep(points, &[0.5 - 3.0 * h, 0.5 - h, 0.5 + d, 0.5 + h]);
+        let want = 6.0 + 4.0 * h * (top - 6.0) / (5.0 * h + d);
+        let on = |t: f64| c.point(t, Approach::Above).unwrap()[0];
+        let (lo, hi) = (0.5 - h, 0.5 + h);
+        assert!(d < 0.0 || (largest(on, lo, hi) - want).abs() < 1e-9);
+        let want = largest(on, lo, hi);
+
+        let arc = Circle::new(frame(z), Length::from_mm(r), Sense::Forward).unwrap();
+        let held = rim(half, EndOrder::G1);
+        let over = [extent(-half, half), extent(0.0, 1.0)];
+        let u = [
+            held.clone(),
+            free(Curve::Circle(arc), over[0]),
+            free(Curve::Nurbs(c.clone()), over[1]),
+        ];
+        let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&doc)).unwrap();
+        let peak = |s: &Surface| largest(|x| s.point(Point2::new(x, 1.0)).x, lo, hi);
+        let got = peak(made.body.face(made.faces.face).unwrap().surface());
+        assert!((got - want).abs() < 1e-9, "{what}: {got}, not {want}");
+        if h > 1e-3 {
+            let check = scx_check::check(&made.body, &mut PlainCx::new().cx(&doc), Scope::Full);
+            let check = check.unwrap();
+            assert!(
+                check.list.is_empty() && check.undecided.is_empty(),
+                "{what}: {check:?}"
+            );
+        }
+
+        let CurveSource::Edge { body, edge } = &held.source else {
+            panic!("the rim is an edge");
+        };
+        let EdgeShape::Curve {
+            curve, interval, ..
+        } = body.edge(*edge).unwrap().shape()
+        else {
+            panic!("the rim has a curve");
+        };
+        let sides = [
+            PatchSide::new(curve.clone(), *interval),
+            PatchSide::new(Curve::Circle(arc), over[0]),
+            PatchSide::new(Curve::Nurbs(c.clone()), over[1]),
+        ];
+        let edges = [*edge];
+        let across = AcrossFace {
+            body,
+            edges: &edges,
+            order: EndOrder::G1,
+            strength: 1.0,
+        };
+        let made = loft_curves_across(&sides, [Some(across), None], &mut PlainCx::new().cx(&doc));
+        let made = made.unwrap();
+        for bound in &made.faces.curves {
+            assert!(
+                matches!(bound, SpanBound::Bounded(x) if x.mm() < 1e-6),
+                "{what}: {bound:?}"
+            );
+        }
+        let got = peak(made.body.face(made.faces.face).unwrap().surface());
+        assert!((got - want).abs() < 1e-9, "{what}: {got}, not {want}");
+    }
+}
+
+/// Two splines that are smooth over full knots 3e-7 of them apart, close beside simple ones: they
+/// can't have one joint without one of them changing its shape by more than the resolution. That
+/// is refused, with the distance proved, and not built.
+#[test]
+fn a_curve_that_would_be_moved_is_refused() {
+    // the middle three control points are in one line, the joint on the middle one
+    let curve = |d: f64| {
+        let points = vec![
+            [6.0, -4.0],
+            [6.0, -3.0],
+            [6.0, -2.0],
+            [6.5, -1.0],
+            [6.0, 0.0],
+            [5.5, 1.0],
+            [6.0, 2.0],
+            [6.0, 3.0],
+            [6.0, 4.0],
+        ];
+        let (h, j) = (1e-4, 0.5 + d);
+        steep(
+            points,
+            &[0.5 - 2.0 * h, 0.5 - h, j, j, 0.5 + h, 0.5 + 2.0 * h],
+        )
+    };
+    let arc = Circle::new(frame(STEEP.2), Length::from_mm(STEEP.1), Sense::Forward).unwrap();
+    let mut u = vec![
+        rim(STEEP.0, EndOrder::G1),
+        free(Curve::Circle(arc), extent(-STEEP.0, STEEP.0)),
+    ];
+    for (i, d) in [0.0, 3e-7].into_iter().enumerate() {
+        let c = curve(d);
+        let lower = c.points().iter().map(|p| [p[0], p[1], UP + 5.0 * i as f64]);
+        let c = NurbsCurve::new(c.knot_vector().clone(), lower.collect(), None).unwrap();
+        u.push(free(Curve::Nurbs(Arc::new(c)), extent(0.0, 1.0)));
+    }
+    let made = boundary_surface(&u, &[], &mut PlainCx::new().cx(&Document::default()));
+    let made = made.map(|_| ());
+    let Err(BridgeError::Patch(PatchError::Refused(e))) = made else {
+        panic!("{made:?}");
+    };
+    assert!(
+        matches!(e, PatchRefusal::PastTolerance { bound: SpanBound::Bounded(x) } if x.mm() > 1e-5),
+        "{e:?}"
+    );
+}
+
+/// An arc as a spline of three pieces, the last 1e-8 rad long and yet three tenths of the
+/// parameters: without it the other two meet where the rim's pieces do, and the neck is the same.
+#[test]
+fn a_piece_next_to_none_long_over_many_parameters() {
+    let half = 0.25 * PI;
+    let want = turned(2.0 * half, |t| neck(EndOrder::G1, t));
+    let cuts = [-half, 0.0, half - 1e-8, half];
+    for turned_round in [false, true] {
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        let mut put = |a: f64, w: f64| {
+            let a = if turned_round { -a } else { a };
+            points.push([TOP * a.cos() / w, TOP * a.sin() / w, UP]);
+            weights.push(w);
+        };
+        put(cuts[0], 1.0);
+        for w in cuts.windows(2) {
+            put(0.5 * (w[0] + w[1]), (0.5 * (w[1] - w[0])).cos());
+            put(w[1], 1.0);
+        }
+        let knots = vec![0.0, 0.0, 0.0, 0.35, 0.35, 0.7, 0.7, 1.0, 1.0, 1.0];
+        let knots = KnotVector::new(2, knots).unwrap();
+        let c = NurbsCurve::new(knots, points, Some(weights)).unwrap();
+        let u = [
+            rim(half, EndOrder::G1),
+            free(Curve::Nurbs(Arc::new(c)), extent(0.0, 1.0)),
+        ];
+        let what = format!("turned round: {turned_round}");
+        let got = clean_area(&u, &[], &what);
+        assert!(
+            (got - want).abs() < 2e-5 * want,
+            "{what}: {got}, not {want}"
+        );
+        runs_on_from_the_pipe(&u, &[], &what);
     }
 }
