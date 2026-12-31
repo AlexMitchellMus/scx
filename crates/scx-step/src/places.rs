@@ -554,6 +554,10 @@ pub struct FaceOrigin {
 
 /// `origins` after `changes`: a face kept, cut, merged or made anew of others is followed to every
 /// face that has a share of it.
+///
+/// Where the body was made anew of `changes`' operands ([`Origin::Operand`]), as sewing does, a new face
+/// may have the id another one had before: it is that one only where its origins say so. An id that no
+/// new face has is not told from a kept one there: the caller drops those the body has not.
 pub(crate) fn followed(changes: &EntityChanges<FaceId>, origins: &[FaceOrigin]) -> Vec<FaceOrigin> {
     // Each face before, and those it is in now.
     let mut onto: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
@@ -589,10 +593,12 @@ pub(crate) fn followed(changes: &EntityChanges<FaceId>, origins: &[FaceOrigin]) 
         .collect();
     let mut out = Vec::with_capacity(origins.len());
     for &o in origins {
+        let is_new = changes.origins(o.face).is_some();
         match onto.get_mut(&o.face) {
+            None if is_new => {}
             None => out.push(o),
             Some(now) => {
-                if !gone.contains(&o.face) {
+                if !is_new && !gone.contains(&o.face) {
                     now.push(o.face);
                 }
                 now.sort_unstable();
@@ -927,6 +933,27 @@ mod tests {
         assert_eq!(followed(&changes, &before), want);
         let touched: Vec<FaceId> = touched(&changes).into_iter().collect();
         assert_eq!(touched, [0, 1, 2, 3, 4, 5].map(id));
+    }
+
+    /// Four faces sewn without the second: the others are made anew, with the ids 0, 1 and 2. None of
+    /// them is the face that had its id before, and the second is no face.
+    #[test]
+    fn a_new_face_is_not_the_one_that_had_its_id() {
+        let mut changes = EntityChanges::<FaceId>::default();
+        changes.created = [0, 2, 3]
+            .into_iter()
+            .zip(0..)
+            .map(|(old, new)| {
+                let of = Origin::Operand(Operand::from_raw(0), Entity::Face(id(old)));
+                (id(new), Origins::new(vec![of]))
+            })
+            .collect();
+        let before: Vec<FaceOrigin> = (0..4).map(|k| whole(k as usize, k)).collect();
+        let want = [(0, 0), (2, 1), (3, 2)].map(|(place, face)| whole(place, face));
+        let mut got = followed(&changes, &before);
+        // The body has no fourth face.
+        got.retain(|o| o.face != id(3));
+        assert_eq!(got, want);
     }
 
     /// Following faces costs a unit for each origin, each change and each face a change names: that
