@@ -383,6 +383,109 @@ fn a_wall_that_curves_along_the_pull_stays_refused() {
     }
 }
 
+/// Whether [`draft_picks`] refuses the face `f` as one the pull does not lie in.
+fn not_swept(b: &Brep, f: FaceId) -> bool {
+    let (doc, settings) = (doc(), Settings::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let neutral = Plane::new(Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap());
+    let angle = DraftAngle::FromPull(ANGLE);
+    match draft_picks(b, &[f], &neutral, UnitVec3::Z, angle, &mut cx) {
+        Err(LocalError::Refused(LocalRefusal::Draft(DraftRefusal::NotSweptAlongPull { face }))) => {
+            assert_eq!(face, f);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The net of `m` by `n` points `[x, y, z, w]`, their weights times `by`.
+fn grid(
+    [m, n]: [usize; 2],
+    degrees: [usize; 2],
+    by: f64,
+    at: impl Fn(usize, usize) -> [f64; 4],
+) -> NurbsSurface<3> {
+    let all: Vec<[f64; 4]> = (0..m)
+        .flat_map(|i| (0..n).map(move |j| (i, j)))
+        .map(|(i, j)| at(i, j))
+        .collect();
+    let places = all.iter().map(|q| [q[0], q[1], q[2]]).collect();
+    let weights: Vec<f64> = all.iter().map(|q| q[3] * by).collect();
+    let rational = weights.iter().any(|w| *w != 1.0);
+    NurbsSurface::new(
+        knots(degrees[0], m),
+        knots(degrees[1], n),
+        Net::new(m, n, places).unwrap(),
+        rational.then(|| Net::new(m, n, weights).unwrap()),
+    )
+    .unwrap()
+}
+
+/// A wall whose net goes further off its section than the zone is not picked, whatever factor the net's
+/// weights share: bowed half way up, by a point or by a weight, or moved at a crease alone.
+#[test]
+fn a_net_off_its_section_is_not_picked() {
+    let (b, sides) = block(5.0);
+    let (round, bulge) = bulged(5.0);
+    for by in [1.0, 1.4, 1e-81, 1.3e-81, 1e-200, 1e200] {
+        for (out, refused) in [(0.04, true), (0.0, false)] {
+            let net = grid([3, 3], [2, 2], by, |i, j| {
+                let x = if (i, j) == (1, 1) { 10.0 + out } else { 10.0 };
+                [x, 5.0 * i as f64, 2.5 * j as f64, 1.0]
+            });
+            assert_eq!(
+                not_swept(&onto(&b, sides[1], net), sides[1]),
+                refused,
+                "point {out} {by}"
+            );
+        }
+        for (w, refused) in [(2.0, true), (1.0, false)] {
+            let net = grid([3, 3], [2, 2], by, |i, j| {
+                let w = if (i, j) == (1, 1) { w } else { 1.0 };
+                [[10.0, 14.0, 10.0][i], 5.0 * i as f64, 2.5 * j as f64, w]
+            });
+            assert_eq!(
+                not_swept(&onto(&round, bulge, net), bulge),
+                refused,
+                "weight {w} {by}"
+            );
+        }
+        // the wall in one leg of a V 20 long, whose joint moves along that leg by `shift` half way up
+        for (shift, refused) in [(3e-5, true), (0.0, false)] {
+            let net = grid([3, 3], [1, 1], by, |i, j| {
+                let [x, y] = [[10.0, -1.0], [10.0, 20.0], [8.0, 0.0]][i];
+                let y = if (i, j) == (1, 1) { y - shift } else { y };
+                [x, y, 2.5 * j as f64, 1.0]
+            });
+            assert_eq!(
+                not_swept(&onto(&b, sides[1], net), sides[1]),
+                refused,
+                "joint {shift} {by}"
+            );
+        }
+    }
+}
+
+/// A factor common to a net's weights says nothing of its wall: it drafts as without.
+#[test]
+fn a_flat_wall_drafts_alike_whatever_factor_its_weights_share() {
+    let want = 500.0 - 10.0 * 12.5 * TAN20;
+    let (b, sides) = block(5.0);
+    for by in [1.4, 1e-81, 1e-200, 1e200] {
+        // all the same; and one of its own
+        for odd in [1.0, 1.5] {
+            let net = flat(1, 5.0, [3, 3], [2, 2], |j, k| {
+                let w = if (j, k) == (1, 1) { odd } else { 1.0 };
+                [j as f64 / 2.0, k as f64 / 2.0, w * by]
+            });
+            let one = onto(&b, sides[1], net);
+            let said = format!("{odd} by {by}");
+            drafts_to(&one, &[sides[1]], (0.0, ANGLE), want, &said);
+        }
+    }
+}
+
 /// The reading of a net is paid for by its size, and a stop or a spent budget ends it as that.
 #[test]
 fn the_reading_of_a_net_is_paid_for() {

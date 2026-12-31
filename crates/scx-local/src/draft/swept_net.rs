@@ -4,7 +4,7 @@
 //! What the draft needs of a wall is that the pull lies in it everywhere: seen along the pull, the
 //! whole surface is one curve, its section. Neither the degrees nor where the control points stand
 //! say that, and a flat net is not asked for as such: the section may bend. Seen along the pull,
-//! with `T(u, v)` the surface so flattened, it is read in one of two ways, by the net alone:
+//! with `T(s, t)` the surface so flattened, it is read in one of two ways, by the net alone:
 //!
 //! - **Rows that stand along the pull** ([`by_rows`]). Every control point of a row flattens onto the
 //!   row's first and the weights are a product, so `T` is the curve of those points with the
@@ -13,27 +13,53 @@
 //!   are off a product.
 //! - **Rows that do not** ([`by_side`]): a trapezoid's or parallelogram's net, or one with points moved
 //!   within the wall. The section is the net's longest side, `s` along it and `t` away from it. A
-//!   point goes back to that side along the path that keeps it in place on the section: there `T`
-//!   moves only by the part of `T_t` square to `T_s`, `|T_s x T_t| / |T_s|`. The Bernstein
-//!   coefficients of the two, piece by piece, bound it, and the bounds add up over `t`. A path may
-//!   leave through one of the two ends instead; those then have to lie on the side's end tangent,
-//!   and the section goes on along it as far as they do.
+//!   point goes back to that side along the path that keeps it in place on the section, and what it
+//!   moves on the way is bounded in each span of `t`, the bounds added up:
+//!   - within a piece, by the part of `T_t` square to `T_s`, `|T_s x T_t| / |T_s|`, from the
+//!     Bernstein coefficients of the two;
+//!   - at a knot of `s` the path may be held, where the piece on either side sends it into the other.
+//!     It then moves by all of `T_t`. With `T_s` turning by the angle `a` across the knot, `T_t` points
+//!     back on one side and on along the other, and its part square to one of the two is at least
+//!     `cos(a / 2)` of it: it moves by no more than the pieces' bound over `cos(a / 2)`. So a crease
+//!     that nearly turns back on itself is held to a small part of the zone;
+//!   - at one of the two ends the path may leave. The end then has to lie on the side's end tangent,
+//!     and the section goes on along it as far as it does.
 //!
 //! The bound is held to the zone. A wall that curves along the pull fails both.
+//!
+//! **Numbers.** Weights are taken over the net's greatest and places from a point of the net, before
+//! anything is multiplied, so neither a factor common to the weights nor where the net stands
+//! changes the answer. The rounding of what follows is counted into the bound ([`Bounded`]). What is not
+//! finite, or not decided with its rounding, is not shown.
 
-use scx_algo::bernstein::Bernstein2;
+use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::NurbsCurve;
 use scx_nurbs::extend_by::{Continuation, Reach};
 use scx_nurbs::proportion::CurveEnd;
-use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use crate::crossing::pay;
 use crate::error::LocalError;
 
+#[cfg(test)]
+mod tests;
+
+/// The control points read between two looks at the stop.
+const BLOCK: usize = 256;
+
+/// Past the rounding of the few operations that put a bound together.
+const SLACK: f64 = 1.0 + 1e-14;
+
+/// The rounding of a flattened difference of two points, over its length: the subtraction, three
+/// products and their sum, the unit length of the pull.
+const FLATTENED: usize = 16;
+
 /// A net read as swept along the pull.
+#[derive(Debug)]
 pub(super) struct Swept {
     /// Its section, each point at some height of the wall.
     pub section: NurbsCurve<3>,
@@ -47,7 +73,7 @@ pub(super) struct Swept {
 /// # Errors
 ///
 /// [`LocalError::Stopped`], and a spent budget.
-// perf: a net whose rows stand along the pull costs one look at each control point. Any other costs
+// perf: a net whose rows stand along the pull costs two looks at each control point. Any other costs
 // the products of its pieces' coefficients, once.
 pub(super) fn swept(
     net: &NurbsSurface<3>,
@@ -56,22 +82,15 @@ pub(super) fn swept(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Swept>, LocalError> {
-    let count = net.points().points().len();
-    pay(budget, stop, units(count))?;
-    if let Some(s) = [ParamAxis::V, ParamAxis::U]
-        .into_iter()
-        .find_map(|along| by_rows(net, along, p, zone))
-    {
-        return Ok(Some(s));
+    let Some(grid) = Grid::new(net, budget, stop)? else {
+        return Ok(None);
+    };
+    for along in [ParamAxis::V, ParamAxis::U] {
+        if let Some(s) = by_rows(&grid, along, p, zone, budget, stop)? {
+            return Ok(Some(s));
+        }
     }
-    // Each piece takes a few products of forms of up to four times its degrees.
-    let [m, n] = [ParamAxis::U, ParamAxis::V].map(|a| net.degree(a) + 1);
-    pay(
-        budget,
-        stop,
-        units(count.saturating_mul(m * n).saturating_mul(4)),
-    )?;
-    Ok(by_side(net, p, zone))
+    by_side(&grid, p, zone, budget, stop)
 }
 
 const fn other(axis: ParamAxis) -> ParamAxis {
@@ -90,42 +109,154 @@ fn flat(x: Vec3, p: Vec3) -> Vec3 {
     x - p * x.dot(p)
 }
 
-/// The net read by its rows along `along` (module docs).
-fn by_rows(net: &NurbsSurface<3>, along: ParamAxis, p: Vec3, zone: f64) -> Option<Swept> {
-    let across = other(along);
-    let pts = net.points();
-    let (rows, cols) = match along {
-        ParamAxis::V => (pts.nrows(), pts.ncols()),
-        ParamAxis::U => (pts.ncols(), pts.nrows()),
-    };
-    let at = |i: usize, j: usize| {
+/// At least the length of the difference `x` of two points seen along `p`.
+fn seen(x: Vec3, p: Vec3) -> f64 {
+    flat(x, p).length() + gamma(FLATTENED) * x.length()
+}
+
+/// Reads to come, paid for a [`BLOCK`] at a time before they are made.
+struct Reads {
+    ahead: usize,
+    paid: usize,
+}
+
+impl Reads {
+    const fn new(n: usize) -> Self {
+        Self { ahead: n, paid: 0 }
+    }
+
+    /// Before one read.
+    fn one(&mut self, budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+        if self.paid == 0 {
+            self.paid = self.ahead.clamp(1, BLOCK);
+            self.ahead = self.ahead.saturating_sub(self.paid);
+            pay(budget, stop, units(self.paid))?;
+        }
+        self.paid -= 1;
+        Ok(())
+    }
+}
+
+/// The net's control points, their weights over the greatest of them.
+struct Grid<'a> {
+    net: &'a NurbsSurface<3>,
+    /// The greatest weight; `None` where all are the same.
+    top: Option<f64>,
+}
+
+impl<'a> Grid<'a> {
+    /// `None` for a weight that is not positive, or too small beside the greatest to keep its digits.
+    fn new(
+        net: &'a NurbsSurface<3>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, LocalError> {
+        let Some(weights) = net.weights() else {
+            return Ok(Some(Self { net, top: None }));
+        };
+        let weights = weights.points();
+        let mut reads = Reads::new(weights.len());
+        let (mut least, mut top) = (f64::INFINITY, 0.0_f64);
+        for &w in weights {
+            reads.one(budget, stop)?;
+            if !(w > 0.0 && w.is_finite()) {
+                return Ok(None);
+            }
+            (least, top) = (least.min(w), top.max(w));
+        }
+        Ok((least / top >= f64::MIN_POSITIVE).then_some(Self {
+            net,
+            top: (least < top).then_some(top),
+        }))
+    }
+
+    /// How many lines of control points run along `along`, and how many points each has.
+    fn lines(&self, along: ParamAxis) -> [usize; 2] {
+        let pts = self.net.points();
+        match along {
+            ParamAxis::V => [pts.nrows(), pts.ncols()],
+            ParamAxis::U => [pts.ncols(), pts.nrows()],
+        }
+    }
+
+    /// Point `j` of line `i` along `along`, and its weight.
+    fn at(&self, along: ParamAxis, i: usize, j: usize) -> Option<(Point3, f64)> {
         let (r, c) = match along {
             ParamAxis::V => (i, j),
             ParamAxis::U => (j, i),
         };
-        let w = net
-            .weights()
-            .map_or(Some(1.0), |w| w.get(r, c).copied())
-            .filter(|w| *w > 0.0)?;
-        Some((Point3::from(*pts.get(r, c)?), w))
-    };
-    let (origin, first) = at(0, 0)?;
-    // How far the points stand off their rows' first, how far from one another they are at most, and
+        let w = match (self.top, self.net.weights()) {
+            (Some(top), Some(w)) => *w.get(r, c)? / top,
+            _ => 1.0,
+        };
+        Some((Point3::from(*self.net.points().get(r, c)?), w))
+    }
+
+    /// Line `i` along `along`.
+    fn line(&self, along: ParamAxis, i: usize) -> Option<Vec<(Point3, f64)>> {
+        let [_, n] = self.lines(along);
+        (0..n).map(|j| self.at(along, i, j)).collect()
+    }
+
+    /// The curve of `line` over the knots along `along`, with no weights where they are all the same.
+    // perf: a wall over a section with weights is fitted, which takes far longer than one without.
+    fn curve(&self, along: ParamAxis, line: &[(Point3, f64)]) -> Option<NurbsCurve<3>> {
+        let (least, top) = line
+            .iter()
+            .fold((f64::INFINITY, 0.0_f64), |(a, b), &(_, w)| {
+                (a.min(w), b.max(w))
+            });
+        let weights = (least < top).then(|| line.iter().map(|(_, w)| w / top).collect());
+        let points = line.iter().map(|(x, _)| x.to_array()).collect();
+        NurbsCurve::new(self.net.knot_vector(along).clone(), points, weights).ok()
+    }
+}
+
+/// The net read by its rows along `along` (module docs).
+fn by_rows(
+    grid: &Grid<'_>,
+    along: ParamAxis,
+    p: Vec3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Swept>, LocalError> {
+    let [rows, cols] = grid.lines(along);
+    let mut reads = Reads::new(rows.saturating_mul(cols));
+    // How far the points stand off their rows' first, how far those are from one another at most, and
     // how far the weights are off a product.
     let (mut off, mut reach, mut uneven) = (0.0_f64, 0.0_f64, 0.0_f64);
     // The rows' rises: whether one goes up and whether one goes down.
     let (mut up, mut down) = (false, false);
-    let ends = net.knot_vector(along).is_clamped();
-    let mut section = Vec::with_capacity(rows);
-    let mut weights = Vec::with_capacity(rows);
+    let ends = grid.net.knot_vector(along).is_clamped();
+    let mut section: Vec<(Point3, f64)> = Vec::with_capacity(rows);
+    // The first row's weights over its first.
+    let mut shares: Vec<f64> = Vec::with_capacity(cols);
     for i in 0..rows {
-        let (a, wa) = at(i, 0)?;
-        reach = reach.max(flat(a - origin, p).length());
+        reads.one(budget, stop)?;
+        let Some((a, wa)) = grid.at(along, i, 0) else {
+            return Ok(None);
+        };
+        if i == 0 {
+            shares.push(1.0);
+        }
+        reach = reach.max(section.first().map_or(0.0, |(o, _)| seen(a - *o, p)));
         let mut before = a;
         for j in 1..cols {
-            let (b, w) = at(i, j)?;
-            off = off.max(flat(b - a, p).length());
-            uneven = uneven.max((w * first / (wa * at(0, j)?.1) - 1.0).abs());
+            reads.one(budget, stop)?;
+            let Some((b, w)) = grid.at(along, i, j) else {
+                return Ok(None);
+            };
+            if i == 0 {
+                shares.push(w / wa);
+            }
+            let share = shares.get(j).copied().unwrap_or(f64::NAN);
+            let (apart, odd) = (seen(b - a, p), ((w / wa) / share - 1.0).abs());
+            // what is not a number is refused too
+            if !(apart <= zone && odd < 0.5) {
+                return Ok(None);
+            }
+            (off, uneven) = (off.max(apart), uneven.max(odd));
             // A clamped row starts and ends at its end points; any other rises as they do one by one.
             if !ends || j + 1 == cols {
                 let rise = (b - if ends { a } else { before }).dot(p);
@@ -134,266 +265,419 @@ fn by_rows(net: &NurbsSurface<3>, along: ParamAxis, p: Vec3, zone: f64) -> Optio
             }
             before = b;
         }
-        section.push(a.to_array());
-        weights.push(wa);
+        section.push((a, wa));
     }
-    if uneven >= 0.5 || off + uneven / (1.0 - uneven) * 2.0 * reach > zone || up == down {
-        return None;
+    // two weights taken over the greatest, three quotients and a difference
+    let uneven = if grid.top.is_some() {
+        uneven + 2.0 * gamma(16)
+    } else {
+        0.0
+    };
+    let bound = (off + uneven / (1.0 - uneven) * 2.0 * reach) * SLACK;
+    if !(bound <= zone && uneven < 0.5) || up == down {
+        return Ok(None);
     }
-    let weights = net.weights().map(|_| weights);
-    let section = NurbsCurve::new(net.knot_vector(across).clone(), section, weights).ok()?;
     // The net's normal is `G' x e` with the rows along v, `e x G'` with them along u.
     let rise = if up { 1.0 } else { -1.0 };
     let turn = match along {
         ParamAxis::V => -rise,
         ParamAxis::U => rise,
     };
-    Some(Swept { section, turn })
+    Ok(grid
+        .curve(other(along), &section)
+        .map(|section| Swept { section, turn }))
 }
 
 /// One piece of the net seen along the pull, `s` along the section's side: the partials of its two
 /// flattened coordinates and its height, each times the weight's square, and the weight's least value.
 struct Piece {
-    s: [Bernstein2; 3],
-    t: [Bernstein2; 3],
+    s: [Bounded; 3],
+    t: [Bounded; 3],
     weight: f64,
 }
 
+/// What a piece tells of the paths through it.
+struct Told {
+    /// How far a path may drift off the section, the piece's height through.
+    drift: f64,
+    /// How far it may slide out past the piece's low and its high end.
+    slides: [f64; 2],
+    /// The way of the net's normal, as [`Swept::turn`] with `s` along u.
+    turn: f64,
+    /// `T_s` along the low and the high end, up to factors, by the coefficients.
+    ends: [Vec<[f64; 2]>; 2],
+    /// How far those may be out.
+    err: f64,
+}
+
+/// `num / den`, both bounds, `None` where that is not a finite one.
+fn over(num: f64, den: f64) -> Option<f64> {
+    let q = num / den * SLACK;
+    (den > 0.0 && q.is_finite()).then_some(q)
+}
+
 impl Piece {
-    fn new(xyz: &[Bernstein2], w: Option<&Bernstein2>, frame: [Vec3; 3], o: Vec3) -> Option<Self> {
-        let [x, y, z] = xyz else { return None };
-        let coordinate = |e: Vec3| {
-            let c = x
-                .scale(e.x)
-                .add_scaled(y, e.y)
-                .ok()?
-                .add_scaled(z, e.z)
-                .ok()?;
-            match w {
-                Some(w) => c.add_scaled(w, -e.dot(o)).ok(),
-                None => Some(c),
-            }
-        };
-        let partial = |c: &Bernstein2, d: fn(&Bernstein2) -> Bernstein2| match w {
+    fn new([a, b, h]: &[Bounded; 3], w: Option<&Bounded>) -> Option<Self> {
+        let partial = |c: &Bounded, d: fn(&Bounded) -> Bounded| match w {
             Some(w) => d(c).mul(w).ok()?.sub(&c.mul(&d(w)).ok()?).ok(),
             None => Some(d(c)),
         };
-        let [a, b, h] = frame.map(coordinate);
-        let (a, b, h) = (a?, b?, h?);
-        let all = |d| Some([partial(&a, d)?, partial(&b, d)?, partial(&h, d)?]);
-        Some(Self {
-            s: all(Bernstein2::deriv_u)?,
-            t: all(Bernstein2::deriv_v)?,
-            weight: w.map_or(1.0, Bernstein2::min_coefficient),
-        })
+        let all = |d| Some([partial(a, d)?, partial(b, d)?, partial(h, d)?]);
+        let (s, t) = (all(Bounded::deriv_u)?, all(Bounded::deriv_v)?);
+        let weight = w.map_or(1.0, |w| w.f.min_coefficient() - w.err);
+        let finite = s.iter().chain(&t).chain(w).all(Bounded::is_finite);
+        (finite && weight > 0.0).then_some(Self { s, t, weight })
     }
 
-    /// The least and greatest speed-weighted slide `T_s . T_t` over the piece's side `s = 0`, or `s = 1`
-    /// where `far`.
-    fn slide(&self, far: bool) -> Option<(f64, f64)> {
-        let [s0, s1, _] = &self.s;
-        let [t0, t1, _] = &self.t;
-        let dot = s0.mul(t0).ok()?.add(&s1.mul(t1).ok()?).ok()?;
-        let (du, dv) = dot.degrees();
-        let from = if far { du * (dv + 1) } else { 0 };
-        Some(
-            dot.coefficients()
-                .iter()
-                .skip(from)
-                .take(dv + 1)
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| {
-                    (lo.min(x), hi.max(x))
-                }),
-        )
-    }
-}
-
-/// The net read from its longest side (module docs).
-fn by_side(net: &NurbsSurface<3>, p: Vec3, zone: f64) -> Option<Swept> {
-    let axes = [ParamAxis::U, ParamAxis::V];
-    if !axes.iter().all(|&a| net.knot_vector(a).is_clamped())
-        || net
-            .weights()
-            .is_some_and(|w| w.points().iter().any(|w| *w <= 0.0))
-    {
-        return None;
-    }
-    // The four sides, each by the direction held and its value, and the longest seen along the pull.
-    let sides = axes.map(|held| {
-        let (lo, hi) = net.knot_vector(held).ends();
-        [lo, hi].map(|at| Some((held, net.iso(held, at).ok()?, at == hi)))
-    });
-    let mut longest: Option<(f64, (ParamAxis, NurbsCurve<3>, bool))> = None;
-    for side in sides.into_iter().flatten() {
-        let side = side?;
-        let len: f64 = (side.1.points().windows(2))
-            .map(|w| match w {
-                [a, b] => flat(Point3::from(*b) - Point3::from(*a), p).length(),
-                _ => 0.0,
-            })
-            .sum();
-        if longest.as_ref().is_none_or(|(l, _)| len > *l) {
-            longest = Some((len, side));
-        }
-    }
-    let (len, (held, side, high)) = longest?;
-    if len <= zone {
-        return None;
-    }
-    let o = Point3::from(*side.points().first()?);
-    let e = [Vec3::X, Vec3::Y, Vec3::Z]
-        .into_iter()
-        .min_by(|a, b| a.dot(p).abs().total_cmp(&b.dot(p).abs()))?;
-    let e1 = flat(e, p).normalized()?.as_vec();
-    let frame = [e1, p.cross(e1), p];
-
-    // By span away from the side: how far a path may drift off the section, and how far it may
-    // slide out past either end.
-    let mut spans: Vec<(f64, [f64; 3])> = Vec::new();
-    let mut turn = 0.0_f64;
-    let (first, last) = net.knot_vector(other(held)).ends();
-    for (uv, form) in net.bernstein_patches().ok()? {
-        let turned = |f: &Bernstein2| match held {
-            ParamAxis::V => f.clone(),
-            ParamAxis::U => f.transpose_uv(),
-        };
-        let (lo, hi, from) = match held {
-            ParamAxis::V => (uv.x_min(), uv.x_max(), uv.y_min()),
-            ParamAxis::U => (uv.y_min(), uv.y_max(), uv.x_min()),
-        };
-        let xyz: Vec<Bernstein2> = form.coordinates().iter().map(turned).collect();
-        let w = form.weight().map(turned);
-        let origin = if w.is_some() {
-            Vec3::from(o.to_array())
-        } else {
-            Vec3::ZERO
-        };
-        let piece = Piece::new(&xyz, w.as_ref(), frame, origin)?;
-        let [s0, s1, sh] = &piece.s;
-        let [t0, t1, th] = &piece.t;
+    /// `None` where the piece does not run one way along the section, or its normal's side is not shown.
+    /// `away` is `+1` where `t` rises away from the side and `-1` where it falls.
+    fn told(&self, away: f64) -> Option<Told> {
+        let ([s0, s1, sh], [t0, t1, th]) = (&self.s, &self.t);
         // The piece's own way along the section: every `T_s` in it is to go that way.
-        let sum = |f: &Bernstein2| f.coefficients().iter().sum::<f64>();
+        let sum = |f: &Bounded| f.f.coefficients().iter().sum::<f64>();
         let (x, y) = (sum(s0), sum(s1));
         let size = fmath::hypot(x, y);
-        if size.is_nan() || size <= 0.0 {
+        if !(size > 0.0 && size.is_finite()) {
             return None;
         }
         let (x, y) = (x / size, y / size);
-        let on = |[a, b]: [&Bernstein2; 2]| a.scale(x).add_scaled(b, y).ok();
-        let (along_s, along_t) = (on([s0, s1])?, on([t0, t1])?);
-        let speed = along_s.min_coefficient();
-        if speed.is_nan() || speed <= 0.0 {
+        let on = |a: &Bounded, b: &Bounded| a.scale(x).add_scaled(b, y).ok();
+        let (along_s, along_t) = (on(s0, s1)?, on(t0, t1)?);
+        let least = self.weight * self.weight * (along_s.f.min_coefficient() - along_s.err);
+        let cross = s0.mul(t1).ok()?.sub(&s1.mul(t0).ok()?).ok()?;
+        let dot = s0.mul(t0).ok()?.add(&s1.mul(t1).ok()?).ok()?;
+        // The normal `S_s x S_t` against `p x T_s`: one sign in all of the net.
+        let k = th.mul(&along_s).ok()?.sub(&sh.mul(&along_t).ok()?).ok()?;
+        if ![&along_s, &cross, &dot, &k]
+            .into_iter()
+            .all(Bounded::is_finite)
+        {
             return None;
         }
-        let least = piece.weight * piece.weight * speed;
-        let cross = s0.mul(t1).ok()?.sub(&s1.mul(t0).ok()?).ok()?;
-        let drift = cross.max_abs_coefficient() / least;
-        // Away from the side `t` rises, or falls where the side is the high one.
-        let away = if high { -1.0 } else { 1.0 };
-        let slides = |far: bool, out: f64| -> Option<f64> {
-            let (lo, hi) = piece.slide(far)?;
-            Some((lo * away * out).max(hi * away * out).max(0.0) / least)
-        };
-        let past = [
-            if lo == first {
-                slides(false, -1.0)?
-            } else {
-                0.0
-            },
-            if hi == last { slides(true, 1.0)? } else { 0.0 },
-        ];
-        // The normal `S_s x S_t` against `p x T_s`: one sign in all of the net.
-        let k = (th.mul(&along_s).ok()?).sub(&sh.mul(&along_t).ok()?).ok()?;
-        let sign = if k.min_coefficient() > 0.0 {
+        let drift = over(cross.f.max_abs_coefficient() + cross.err, least)?;
+        let turn = if k.f.min_coefficient() > k.err {
             -1.0
-        } else if k.max_coefficient() < 0.0 {
+        } else if k.f.max_coefficient() < -k.err {
             1.0
         } else {
             return None;
         };
-        if turn != 0.0 && turn != sign {
-            return None;
-        }
-        turn = sign;
-        let found = [drift, past[0], past[1]];
-        match spans.iter_mut().find(|(t, _)| *t == from) {
-            Some((_, most)) => {
-                for (m, x) in most.iter_mut().zip(found) {
-                    *m = m.max(x);
-                }
-            }
-            None => spans.push((from, found)),
-        }
+        // `T_s . T_t` along the low end counts against `s`, along the high end with it.
+        let (du, dv) = dot.f.degrees();
+        let slide = |from: usize, out: f64| {
+            let row = dot.f.coefficients().iter().skip(from).take(dv + 1);
+            let most = row.fold(0.0_f64, |m, x| m.max(x * away * out));
+            over(most + dot.err, least)
+        };
+        let slides = [slide(0, -1.0)?, slide(du * (dv + 1), 1.0)?];
+        let (du, dv) = s0.f.degrees();
+        let end = |from: usize| -> Vec<[f64; 2]> {
+            let row = |f: &Bounded| {
+                let c = f.f.coefficients().iter().skip(from).take(dv + 1);
+                c.copied().collect::<Vec<_>>()
+            };
+            (row(s0).into_iter().zip(row(s1)))
+                .map(|(a, b)| [a, b])
+                .collect()
+        };
+        Some(Told {
+            drift,
+            slides,
+            turn,
+            ends: [end(0), end(du * (dv + 1))],
+            err: s0.err.max(s1.err),
+        })
     }
-    let [drift, below, above] = spans.iter().fold([0.0; 3], |a: [f64; 3], (_, b)| {
-        [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-    });
-    if drift.is_nan() || drift > zone {
-        return None;
-    }
-    let mut section = side;
-    for (slid, end, at) in [
-        (below, CurveEnd::Start, first),
-        (above, CurveEnd::End, last),
-    ] {
-        if drift + slid <= zone {
-            continue;
-        }
-        let beside = net.iso(other(held), at).ok()?;
-        section = onward(&section, &beside, end, p, zone - drift)?;
-    }
-    // With the side along v the pieces were read with their directions exchanged.
-    let turn = match held {
-        ParamAxis::V => turn,
-        ParamAxis::U => -turn,
-    };
-    Some(Swept { section, turn })
 }
 
-/// `section` continued past `end` along its end tangent as far as the net's side `beside` there goes,
-/// every control point of which has to lie on that tangent within `room` seen along the pull. Points
-/// back over the section are taken only where the section is straight.
+/// At most how far a path held at the knot between `low` and `high` moves, the two pieces' height
+/// through (module docs); `None` where `T_s` may turn right round there.
+fn held_between(low: &Told, high: &Told) -> Option<f64> {
+    let (ends, starts) = (&low.ends[1], &high.ends[0]);
+    let way = |of: &[[f64; 2]]| {
+        let [x, y] = of.iter().fold([0.0; 2], |[x, y], [a, b]| [x + a, y + b]);
+        let size = fmath::hypot(x, y);
+        [x / size, y / size]
+    };
+    let ([a, b], [c, d]) = (way(ends), way(starts));
+    let (x, y) = (a + c, b + d);
+    let size = fmath::hypot(x, y);
+    let (x, y) = (x / size, y / size);
+    // Every `T_s` on either side is a mean of the coefficients, up to a factor, so it is no farther from
+    // the middle way than they are, and the angle between two of them is at most twice that.
+    let of = |c: &[[f64; 2]], err: f64| {
+        c.iter()
+            .map(|[a, b]| (a * x + b * y - 2.0 * err) / (fmath::hypot(*a, *b) + 2.0 * err))
+            .fold(1.0, |m: f64, q| if q >= m { m } else { q })
+    };
+    let half = of(ends, low.err).min(of(starts, high.err)) - gamma(16);
+    // a value that is no number fails this
+    over(low.drift.max(high.drift), half)
+}
+
+/// The net read from its longest side (module docs).
+fn by_side(
+    grid: &Grid<'_>,
+    p: Vec3,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Swept>, LocalError> {
+    let [nu, nv] = [ParamAxis::U, ParamAxis::V].map(|a| grid.lines(other(a))[0]);
+    let count = nu.saturating_mul(nv);
+    pay(budget, stop, units(nu.saturating_add(nv).saturating_mul(2)))?;
+    let Some(side) = Side::longest(grid, p, zone) else {
+        return Ok(None);
+    };
+    // Every control point once more, for the net in the side's own frame.
+    let mut reads = Reads::new(count);
+    let mut placed = Vec::with_capacity(count);
+    for i in 0..nu {
+        for j in 0..nv {
+            reads.one(budget, stop)?;
+            placed.extend(grid.at(ParamAxis::V, i, j));
+        }
+    }
+    let Some((local, err)) = side.local(grid, &placed, p) else {
+        return Ok(None);
+    };
+    // The refinement into pieces, then for each the products of its forms, of four times the net's
+    // coefficients where it has weights.
+    let spans = [ParamAxis::U, ParamAxis::V].map(|a| {
+        let kv = grid.net.knot_vector(a);
+        let (lo, hi) = kv.ends();
+        kv.breakpoints()
+            .filter(|(k, _)| lo <= *k && *k < hi)
+            .count()
+    });
+    let forms = (grid.net.degree(ParamAxis::U) + 1) * (grid.net.degree(ParamAxis::V) + 1);
+    let pieces = spans[0].saturating_mul(spans[1]);
+    pay(
+        budget,
+        stop,
+        units(count.saturating_add(pieces.saturating_mul(forms))),
+    )?;
+    let Ok(patches) = local.bernstein_patches() else {
+        return Ok(None);
+    };
+    if patches.len() != pieces {
+        return Ok(None);
+    }
+    let size = if grid.top.is_some() { 4 * forms } else { forms };
+    // The pieces come with those along v together.
+    let (along, away) = match side.run {
+        ParamAxis::U => (spans[0], spans[1]),
+        ParamAxis::V => (spans[1], spans[0]),
+    };
+    // By span away from the side: how far a path may drift off the section and slide out past either
+    // end, and the last piece read there.
+    let mut told: Vec<([f64; 3], Option<Told>)> = Vec::with_capacity(away);
+    told.resize_with(away, || ([0.0; 3], None));
+    let mut turn = None;
+    for (at, (_, form)) in patches.into_iter().enumerate() {
+        pay(budget, stop, units(size.saturating_mul(size)))?;
+        let (s, t) = match side.run {
+            ParamAxis::U => (at / away, at % away),
+            ParamAxis::V => (at % along, at / along),
+        };
+        let bounded = |f: &Bernstein2| Bounded {
+            f: match side.run {
+                ParamAxis::U => f.clone(),
+                ParamAxis::V => f.transpose_uv(),
+            },
+            err,
+        };
+        let [x, y, h] = form.coordinates() else {
+            return Ok(None);
+        };
+        let w = form.weight().map(bounded);
+        let Some(now) = Piece::new(&[x, y, h].map(bounded), w.as_ref())
+            .and_then(|piece| piece.told(if side.high { -1.0 } else { 1.0 }))
+        else {
+            return Ok(None);
+        };
+        if *turn.get_or_insert(now.turn) != now.turn {
+            return Ok(None);
+        }
+        let Some((most, before)) = told.get_mut(t) else {
+            return Ok(None);
+        };
+        most[0] = most[0].max(now.drift);
+        if let Some(before) = before {
+            let Some(held) = held_between(before, &now) else {
+                return Ok(None);
+            };
+            most[0] = most[0].max(held);
+        }
+        if s == 0 {
+            most[1] = now.slides[0];
+        }
+        if s + 1 == along {
+            most[2] = now.slides[1];
+        }
+        *before = Some(now);
+    }
+    // perf: one rounding a span, counted at one unit roundoff each.
+    let sum = 1.0 + gamma(away);
+    let [drift, below, above] = told
+        .iter()
+        .fold([0.0; 3], |a: [f64; 3], (b, _)| {
+            [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+        })
+        .map(|x| x * sum);
+    let (true, Some(turn)) = (drift <= zone, turn) else {
+        return Ok(None);
+    };
+    let Some(mut section) = grid.curve(side.run, &side.line) else {
+        return Ok(None);
+    };
+    let held = other(side.run);
+    for (slid, end, at) in [
+        (below, CurveEnd::Start, 0),
+        (above, CurveEnd::End, side.line.len() - 1),
+    ] {
+        if (drift + slid) * SLACK <= zone {
+            continue;
+        }
+        let [_, n] = grid.lines(held);
+        pay(budget, stop, units(n.saturating_add(side.line.len())))?;
+        let Some(longer) = grid
+            .line(held, at)
+            .and_then(|beside| onward(&section, &side.line, &beside, end, p, zone - drift))
+        else {
+            return Ok(None);
+        };
+        section = longer;
+    }
+    // With the side along v the pieces were read with their directions exchanged.
+    let turn = match side.run {
+        ParamAxis::U => turn,
+        ParamAxis::V => -turn,
+    };
+    Ok(Some(Swept { section, turn }))
+}
+
+/// The side of a net its section is read from.
+struct Side {
+    /// The direction it runs along, and whether it is the high one across that.
+    run: ParamAxis,
+    high: bool,
+    line: Vec<(Point3, f64)>,
+}
+
+impl Side {
+    /// The longest of the four, seen along the pull; `None` where that is no longer than the zone, or
+    /// the net is not clamped or comes apart at a knot.
+    fn longest(grid: &Grid<'_>, p: Vec3, zone: f64) -> Option<Self> {
+        for a in [ParamAxis::U, ParamAxis::V] {
+            let kv = grid.net.knot_vector(a);
+            let (lo, hi) = kv.ends();
+            let whole = |(k, times): (f64, usize)| k <= lo || k >= hi || times <= kv.degree();
+            if !kv.is_clamped() || !kv.breakpoints().all(whole) {
+                return None;
+            }
+        }
+        let mut longest: Option<(f64, Self)> = None;
+        for run in [ParamAxis::U, ParamAxis::V] {
+            let [lines, _] = grid.lines(run);
+            for (high, i) in [(false, 0), (true, lines.checked_sub(1)?)] {
+                let line = grid.line(run, i)?;
+                let len: f64 = (line.windows(2))
+                    .map(|w| match w {
+                        [(a, _), (b, _)] => flat(*b - *a, p).length(),
+                        _ => 0.0,
+                    })
+                    .sum();
+                if longest.as_ref().is_none_or(|(l, _)| len > *l) {
+                    longest = Some((len, Self { run, high, line }));
+                }
+            }
+        }
+        longest.filter(|(len, _)| *len > zone).map(|(_, s)| s)
+    }
+
+    /// The net of `placed` from the side's first point, in two directions across the pull and one along
+    /// it, and how far a coefficient of its pieces may be out, weights and weighted places alike.
+    fn local(
+        &self,
+        grid: &Grid<'_>,
+        placed: &[(Point3, f64)],
+        p: Vec3,
+    ) -> Option<(NurbsSurface<3>, f64)> {
+        let o = self.line.first()?.0;
+        let e = [Vec3::X, Vec3::Y, Vec3::Z]
+            .into_iter()
+            .min_by(|a, b| a.dot(p).abs().total_cmp(&b.dot(p).abs()))?;
+        let e = flat(e, p).normalized()?.as_vec();
+        let frame = [e, p.cross(e), p];
+        let mut size = 1.0_f64;
+        let mut points = Vec::with_capacity(placed.len());
+        for (x, _) in placed {
+            let r = *x - o;
+            size = size.max(r.length());
+            points.push(frame.map(|e| r.dot(e)));
+        }
+        let (nu, nv) = (grid.net.points().nrows(), grid.net.points().ncols());
+        let weights = match grid.top {
+            Some(_) => Some(Net::new(nu, nv, placed.iter().map(|(_, w)| *w).collect()).ok()?),
+            None => None,
+        };
+        let [ku, kv] = [ParamAxis::U, ParamAxis::V].map(|a| grid.net.knot_vector(a).clone());
+        // A coefficient of a piece goes through at most `degree^2` means along each direction, of eight
+        // roundings each; before them the change of frame, the weight and their product.
+        let [m, n] = [ku.degree(), kv.degree()];
+        let err = gamma(8 * (m * m + n * n) + 32) * size;
+        let net = NurbsSurface::new(ku, kv, Net::new(nu, nv, points).ok()?, weights).ok()?;
+        err.is_finite().then_some((net, err))
+    }
+}
+
+/// `section`, on the control points `line`, continued past `end` along its end tangent as far as the
+/// net's side `beside` there goes: `beside` has to stay within `room` of the section so continued, seen
+/// along the pull. Points back over the section are taken only where the section is straight.
 fn onward(
     section: &NurbsCurve<3>,
-    beside: &NurbsCurve<3>,
+    line: &[(Point3, f64)],
+    beside: &[(Point3, f64)],
     end: CurveEnd,
     p: Vec3,
     room: f64,
 ) -> Option<NurbsCurve<3>> {
-    let (lo, hi) = section.knot_vector().ends();
-    let (at, side, out) = match end {
-        CurveEnd::Start => (lo, Approach::Above, -1.0),
-        CurveEnd::End => (hi, Approach::Below, 1.0),
+    let (tip, next) = match end {
+        CurveEnd::Start => (line.first()?.0, line.get(1)?.0),
+        CurveEnd::End => (line.last()?.0, line.get(line.len().checked_sub(2)?)?.0),
     };
-    let tip = Point3::from(section.point(at, side).ok()?);
-    let d = section_tangent(section, at, side)? * out;
     // The continuation runs along the section's own tangent, which may climb.
+    let d = tip - next;
     let level = flat(d, p);
     let way = level.normalized()?.as_vec();
-    let seen = |q: &[f64; 3]| {
-        let r = flat(Point3::from(*q) - tip, p);
+    // Along the tangent, and at least how far off it.
+    let place = |q: Point3| {
+        let r = flat(q - tip, p);
         let along = r.dot(way);
-        (along, (r - way * along).length())
+        let off = (r - way * along).length() + 2.0 * gamma(FLATTENED) * (q - tip).length();
+        (along, off)
     };
-    let straight = section.points().iter().all(|q| seen(q).1 <= room);
+    // How far the section itself is off that line.
+    let bend = line.iter().fold(0.0_f64, |m, (q, _)| m.max(place(*q).1));
     let mut far = 0.0_f64;
-    for q in beside.points() {
-        let (along, off) = seen(q);
-        if off > room || (along < -room && !straight) {
+    for (q, _) in beside {
+        let (along, off) = place(*q);
+        // Back over a bent section only the tip itself is known to be near.
+        let near = along >= 0.0 && off <= room
+            || off + bend <= room
+            || fmath::hypot(along, off) * SLACK <= room;
+        if !near {
             return None;
         }
         far = far.max(along);
     }
+    if far <= 0.0 {
+        return Some(section.clone());
+    }
     // A length asked is met to a small part of it.
-    let by = 1.01 * far / level.length();
+    let by = 1.01 * far * (d.length() / level.length());
     section
         .extended_by_length(Reach::Absolute(by), end, Continuation::Tangent)
         .ok()
-}
-
-/// The unit tangent of `section` at `at`.
-fn section_tangent(section: &NurbsCurve<3>, at: f64, side: Approach) -> Option<Vec3> {
-    let c = scx_curve::Curve::Nurbs(std::sync::Arc::new(section.clone()));
-    let d = *c.jet::<1>(at, side).d.first()?;
-    Some(d.normalized()?.as_vec())
 }
