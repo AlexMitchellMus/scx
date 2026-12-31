@@ -93,11 +93,12 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::bezier::patches_within;
+use scx_nurbs_surface::bezier::{patch_on, spans_within};
 use scx_nurbs_surface::hull::Hull;
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Aim, Bracket, Definition, Motion, PastSteps, RadialLaw, Short, Surface};
 
+use crate::along::{Pay, metered};
 use crate::classify::classify_point;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::{coincidence, edge_foot, face_foot};
@@ -149,6 +150,9 @@ const GAIN: f64 = 1.0 / 64.0;
 
 /// The relative rounding allowed for on a coordinate or a distance: a few ulps.
 const ROUND: f64 = 8.0 * f64::EPSILON;
+
+/// The control points of a net read between two looks at the stop.
+const NET_BLOCK: usize = 256;
 
 /// Newton's steps toward the deepest point of a witness face under the other face
 /// ([`deepest`]); each converges quadratically, and the start is on the lens's rim.
@@ -3170,15 +3174,18 @@ fn on_at_reach(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BodyqError> {
+    // a stop since the vertex was classified is not answered with an overlap
+    stop.check()?;
     let own = p.to_vec().max_dimension();
     let far = y.bounding_box().map_or(own, |bx| own.max(scale(&bx)));
     let Some(near) = Extent3d::from_point(p).and_then(|q| q.expanded(coincident_at([x, y], far)))
     else {
         return Ok(false);
     };
-    for face in y.faces_meeting(near) {
-        stop.check()?;
-        budget.charge(1 + face.uses().count() as u64)?;
+    let faces = faces_near(y, near, &mut metered(budget, stop))?;
+    for face in faces {
+        // the outline is read for the face's box
+        pay_outline(face, &mut metered(budget, stop))?;
         let size = face.bounding_box().map_or(own, |bx| own.max(scale(&bx)));
         let foot = face_foot(face, p, budget, stop)?;
         if matches!(foot.side, Some(UvSide::Inside | UvSide::Near))
@@ -3188,6 +3195,31 @@ fn on_at_reach(
         }
     }
     Ok(false)
+}
+
+/// The faces of `body` whose box meets `near`, and those with no box, in id order, so that what is paid
+/// for them doesn't hang on the tree. `pay` is asked before each box of the walk, those that turn out not
+/// to meet `near` too, and once more when it is over. The search for the nearest points has read the
+/// body's tree before.
+fn faces_near<'a>(
+    body: &'a Brep,
+    near: Extent3d,
+    pay: Pay<'_>,
+) -> Result<Vec<Face<'a>>, BodyqError> {
+    let mut ids = Vec::new();
+    body.walk_faces_meeting(near, &mut *pay, |f| ids.push(f.id()))?;
+    pay(ids.len())?;
+    ids.sort_unstable();
+    Ok(ids.into_iter().filter_map(|id| body.face(id)).collect())
+}
+
+/// Pays for the loops and uses of `face`, each loop asked for before its length is read.
+fn pay_outline(face: Face<'_>, pay: Pay<'_>) -> Result<(), BodyqError> {
+    for l in face.loops() {
+        pay(1)?;
+        pay(l.uses().len())?;
+    }
+    Ok(())
 }
 
 /// A point of the witness on a face of its body: the face, the foot's uv on it and the
@@ -3414,8 +3446,8 @@ fn separated(
     for (x, y) in [(a, b), (b, a)] {
         let near = y.bounding_box().and_then(|bx| bx.expanded(tol));
         let faces: Vec<Face<'_>> = match near {
-            Some(bx) => x.faces_meeting(bx).collect(),
-            None => x.faces().collect(),
+            Some(bx) => faces_near(x, bx, &mut metered(budget, stop))?,
+            None => x.faces_by(metered(budget, stop))?,
         };
         for f in faces {
             stop.check()?;
@@ -3432,10 +3464,15 @@ fn separated(
                 continue;
             };
             let n = n.as_vec();
-            let flat = net.is_none_or(|s| {
-                let reach = [n, -n].map(|n| hull_reach(s, uv, n));
-                matches!(reach, [Some(up), Some(down)] if up + down <= tol)
-            });
+            let flat = match net {
+                None => true,
+                Some(s) => {
+                    let up = hull_reach(s, uv, n);
+                    stop.check()?;
+                    let down = hull_reach(s, uv, -n);
+                    matches!((up, down), (Some(up), Some(down)) if up + down <= tol)
+                }
+            };
             if flat {
                 dirs.push(n);
             }
@@ -3473,6 +3510,8 @@ fn separated(
                 || (over <= 2.0 * tol
                     && at_reach([a, b], n, [hi_a, lo_b], (from, tol), budget, stop)?)
             {
+                // a stop during the last reading is not answered with a separation
+                stop.check()?;
                 return Ok(true);
             }
         }
@@ -3520,16 +3559,17 @@ fn at_reach(
         })?;
         let mut top = f64::NEG_INFINITY;
         for f in past {
-            stop.check()?;
-            // the outline is read for the face's box
             let poles = match f.surface() {
                 Surface::Nurbs(s) => s.points().points().len(),
                 _ => 1,
             };
-            budget.charge((poles + f.uses().count()) as u64)?;
+            let mut pay = metered(budget, stop);
+            pay(poles)?;
+            // the outline is read for the face's box
+            pay_outline(f, &mut pay)?;
             // a face with no box says nothing of how far out it is
             size = size.max(f.bounding_box().map_or(0.0, |bx| scale(&bx)));
-            top = top.max(top_from(f, n, from));
+            top = top.max(top_from(f, n, from, &mut pay)?);
         }
         // the heights of the rest are within `tol` of all the other body's
         if top == f64::NEG_INFINITY {
@@ -3543,16 +3583,16 @@ fn at_reach(
 /// A certified upper bound on `n . (p - from)` over `face`. A plane's is the greatest of its box's
 /// corners, summed exactly; a net's is [`net_top_from`]; a cylinder's or a cone's is by its axis
 /// ([`round_range_from`]); any other face's is its height ([`top_of`]) less that of `from`.
-fn top_from(face: Face<'_>, n: Vec3, from: Point3) -> f64 {
+fn top_from(face: Face<'_>, n: Vec3, from: Point3, pay: Pay<'_>) -> Result<f64, BodyqError> {
     let far = || {
         let at = [n.x * from.x, n.y * from.y, n.z * from.z];
         let round = ROUND * at.map(f64::abs).iter().sum::<f64>();
         top_of(face, n) - at.iter().sum::<f64>() + round
     };
     let Some(uv) = face.uv_box() else {
-        return f64::INFINITY;
+        return Ok(f64::INFINITY);
     };
-    match face.surface() {
+    Ok(match face.surface() {
         Surface::Plane(p) => {
             let (f, n) = (p.frame(), vec3(n));
             let foot = dot3(&difference3(f.origin(), from), &n);
@@ -3568,39 +3608,81 @@ fn top_from(face: Face<'_>, n: Vec3, from: Point3) -> f64 {
                 .into_iter()
                 .fold(f64::NEG_INFINITY, |top, (u, v)| top.max(at(u, v)))
         }
-        Surface::Nurbs(s) => net_top_from(s, uv, n, from).unwrap_or_else(far),
+        Surface::Nurbs(s) => {
+            if let Some(top) = net_top_from(s, uv, n, from, pay)? {
+                top
+            } else {
+                pay(1)?;
+                far()
+            }
+        }
         _ => round_range_from(face, n, from).map_or_else(far, |r| r.hi.min(far())),
-    }
+    })
 }
 
 /// [`top_from`] over the net `s` on `uv`: `from` is taken off its control points first, and the patches
 /// are cut at `uv`'s own ends, so what they are rounded by goes with how far the points lie from
 /// `from` and not from the origin, and nothing of the net past the face counts. `None` where `uv`
-/// reaches past the net or a patch has no hull.
-fn net_top_from(s: &NurbsSurface<3>, uv: Extent2d, n: Vec3, from: Point3) -> Option<f64> {
+/// reaches past the net or a patch has no hull. The caller has paid for the control points; `pay` is asked
+/// between blocks of them, and for the points of each patch before it is cut.
+fn net_top_from(
+    s: &NurbsSurface<3>,
+    uv: Extent2d,
+    n: Vec3,
+    from: Point3,
+    pay: Pay<'_>,
+) -> Result<Option<f64>, BodyqError> {
+    if !uv.is_contained_by(&s.domain(), 0.0) {
+        return Ok(None);
+    }
     let (n, from) = (n.to_array(), from.to_array());
     let along = |p: [f64; 3]| -> f64 { p.iter().zip(n).map(|(p, n)| (p * n).abs()).sum() };
     let mut round: f64 = 0.0;
-    let near = s.points().map(|p| {
-        let [x, y, z] = *p;
-        let [a, b, c] = from;
-        let q = [x - a, y - b, z - c];
-        // each difference, and its product with a weight, is rounded once; a rational net's own
-        // point is its weighted one, divided by the weight
-        let own = if s.weights().is_some() {
-            along(*p)
-        } else {
-            0.0
-        };
-        round = round.max(f64::EPSILON * (along(q) + own));
-        q
-    });
-    let near = s.with_points(near).ok()?;
-    let mut top = f64::NEG_INFINITY;
-    for patch in patches_within(&near, &uv)? {
-        top = top.max(Hull::of(&patch, 0.0)?.range_along(Vec3::from_array(n)).hi);
+    let poles = s.points();
+    let mut near = Vec::with_capacity(poles.points().len());
+    for block in poles.points().chunks(NET_BLOCK) {
+        pay(0)?;
+        for &p in block {
+            let [x, y, z] = p;
+            let [a, b, c] = from;
+            let q = [x - a, y - b, z - c];
+            // each difference, and its product with a weight, is rounded once; a rational net's own
+            // point is its weighted one, divided by the weight
+            let own = if s.weights().is_some() { along(p) } else { 0.0 };
+            round = round.max(f64::EPSILON * (along(q) + own));
+            near.push(q);
+        }
     }
-    Some(top + round)
+    let Some(near) = Net::new(poles.nrows(), poles.ncols(), near)
+        .ok()
+        .and_then(|near| s.with_points(near).ok())
+    else {
+        return Ok(None);
+    };
+    let spans = |axis: ParamAxis, lo: f64, hi: f64| {
+        spans_within(&near, axis, lo, hi, near.knots(axis).len())
+    };
+    let (Some(us), Some(vs)) = (
+        spans(ParamAxis::U, uv.x_min(), uv.x_max()),
+        spans(ParamAxis::V, uv.y_min(), uv.y_max()),
+    ) else {
+        return Ok(None);
+    };
+    let size = (near.degree(ParamAxis::U) + 1) * (near.degree(ParamAxis::V) + 1);
+    let mut top = f64::NEG_INFINITY;
+    for &(su, a, b) in &us {
+        for &(sv, c, d) in &vs {
+            pay(size)?;
+            let hull = patch_on(&near, su, sv, Point2::new(a, c), Point2::new(b, d))
+                .and_then(|patch| Hull::of(&patch, 0.0));
+            let Some(hull) = hull else {
+                return Ok(None);
+            };
+            top = top.max(hull.range_along(Vec3::from_array(n)).hi);
+        }
+    }
+    // no span of any width holds nothing to bound
+    Ok((top > f64::NEG_INFINITY).then_some(top + round))
 }
 
 /// A certified upper bound on `n . p` over the boundary of `body`: the greatest of its
@@ -3749,11 +3831,134 @@ mod tests {
     use scx_num::math::Affine;
     use scx_num::units::{Accuracy, Length};
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_nurbs_surface::Net;
     use scx_surface::{Cylinder, Procedural, Revolution, Torus};
     use scx_testkit::bodies::made::{block, cylinder};
+    use scx_testkit::bodies::{Kind, generate};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A corner in the middle of a box is near none of its faces: the search that finds none asks the stop
+    /// and pays for the box it looked at all the same (issue 3991).
+    #[test]
+    fn a_corner_near_no_face_is_paid_for_and_stopped() {
+        let up = |o: f64| Frame::new(Point3::new(o, o, o), Vec3::Z, Vec3::X).unwrap();
+        let boxed = |o: f64, size: f64| {
+            let size = [Length::from_mm(size); 3];
+            block(&up(o), size, &Document::default()).unwrap().body
+        };
+        let (x, y) = (boxed(10.0, 30.0), boxed(0.0, 20.0));
+        let p = Point3::new(10.0, 10.0, 10.0);
+        let ask = |limit: u64, stop: &Stop| {
+            let mut budget = Budget::new(limit);
+            let got = on_at_reach([&x, &y], p, &mut budget, stop);
+            (got, budget.used())
+        };
+        let (got, used) = ask(1000, &Stop::new());
+        assert!(!got.unwrap());
+        assert!(used > 0);
+        assert!(!ask(used, &Stop::new()).0.unwrap());
+        for grant in 0..used {
+            let got = ask(grant, &Stop::new()).0;
+            assert!(matches!(got, Err(BodyqError::Exhausted { .. })), "{grant}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let got = ask(1000, &stop).0;
+        assert!(matches!(got, Err(BodyqError::Cancelled)));
+        let mut budget = Budget::new(5_000_000);
+        let got = vertices_in(&x, &y, &mut budget, &stop);
+        assert!(matches!(got, Err(BodyqError::Cancelled)));
+    }
+
+    /// Where many faces meet in one point, each is paid for before it is listed: with no grant none is come
+    /// to, four times the faces cost about four times the work, and a stop set within the walk ends it at
+    /// the next box (issue 3991).
+    #[test]
+    fn a_crowd_of_faces_at_a_point_is_paid_for_as_it_is_walked() {
+        let mut work = Vec::new();
+        for n in [64, 256] {
+            let made = generate(Kind::Cone, 0, n).unwrap();
+            let doc = Document::default();
+            let y = made.draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let tip = Point3::new(0.0, 0.0, 1.0);
+            let near = Extent3d::from_point(tip).unwrap().expanded(1e-5).unwrap();
+            // the tree is read before, as the search for the nearest points does
+            assert_eq!(y.faces_meeting(near).len(), n);
+
+            let mut asked = 0;
+            let found = faces_near(&y, near, &mut |units| {
+                asked += units;
+                Ok(())
+            });
+            let ids: Vec<FaceId> = found.unwrap().iter().map(|f| f.id()).collect();
+            assert_eq!(ids.len(), n);
+            assert!(ids.is_sorted());
+            assert!(asked >= 2 * n, "{asked} for {n}");
+            work.push(asked);
+
+            let mut budget = Budget::new(0);
+            let got = on_at_reach([&y, &y], tip, &mut budget, &Stop::new());
+            assert!(matches!(got, Err(BodyqError::Exhausted { .. })));
+
+            // the stop is set at the `at`th look: the walk asks once more and no further
+            for at in [1, n / 2, n] {
+                let (stop, mut looks) = (Stop::new(), 0);
+                let got = faces_near(&y, near, &mut |_| {
+                    stop.check()?;
+                    looks += 1;
+                    if looks == at {
+                        stop.set();
+                    }
+                    Ok(())
+                });
+                assert!(matches!(got, Err(BodyqError::Cancelled)), "{at} of {n}");
+                assert_eq!(looks, at);
+            }
+        }
+        let [few, many] = work[..] else {
+            panic!("{work:?}")
+        };
+        assert!(3 * few < many && many < 5 * few, "{few} and {many}");
+    }
+
+    /// A net measured again asks between blocks of its points and before each patch, and a stop there comes
+    /// out as itself: it is no height (issue 3991).
+    #[test]
+    fn a_stop_while_a_net_is_measured_again_is_no_height() {
+        let n = 40;
+        let points = (0..n * n).map(|k| [f64::from(k / n), f64::from(k % n), 2.0]);
+        let size = usize::try_from(n).unwrap();
+        let points = Net::new(size, size, points.collect()).unwrap();
+        let knots = || {
+            let inner = (0..n).map(f64::from);
+            let ends = [0.0, f64::from(n - 1)];
+            let all = std::iter::once(ends[0]).chain(inner).chain([ends[1]]);
+            KnotVector::new(1, all.collect()).unwrap()
+        };
+        let net = NurbsSurface::new(knots(), knots(), points, None).unwrap();
+        let uv = net.domain();
+        let from = Point3::new(0.0, 0.0, 1.0);
+        let mut looks = 0;
+        let whole = net_top_from(&net, uv, Vec3::Z, from, &mut |_| {
+            looks += 1;
+            Ok(())
+        });
+        let whole = whole.unwrap().unwrap();
+        assert!((1.0..1.0 + 1e-12).contains(&whole), "{whole}");
+        let blocks = (size * size).div_ceil(NET_BLOCK);
+        assert_eq!(looks, blocks + (size - 1) * (size - 1));
+        for at in [1, blocks, blocks + 1, looks] {
+            let mut left = at;
+            let got = net_top_from(&net, uv, Vec3::Z, from, &mut |_| {
+                left -= 1;
+                if left == 0 {
+                    return Err(BodyqError::Cancelled);
+                }
+                Ok(())
+            });
+            assert!(matches!(got, Err(BodyqError::Cancelled)), "look {at}");
+        }
+    }
 
     /// A circle of radius 10 in a frame turned 35 degrees about z and tipped, run either
     /// way: over whole turns and over arcs, its box holds every sampled point, and its
