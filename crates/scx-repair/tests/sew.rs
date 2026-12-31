@@ -545,3 +545,54 @@ fn flush_boxes_in_each_other_are_told_as_a_crossing() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Two boxes that run through each other and, 60 beside them, two that stand flush: the refusal names
+/// a face of the crossing ones, and the edge beside it is the first by id of all that stay open. Those
+/// are the flush pair's, so it is no place of the crossing, whichever pair comes first.
+#[test]
+fn the_edge_of_a_refusal_is_the_first_open_one_and_not_its_place() {
+    let d = Document::default();
+    let through = [
+        ([0.0; 3], [20.0, 20.0, 10.0]),
+        ([3.0, 4.0, 5.0], [24.0, 11.0, 17.0]),
+    ];
+    let flush = [
+        ([60.0, 0.0, 0.0], [20.0, 20.0, 10.0]),
+        ([65.0, 0.0, 10.0], [10.0; 3]),
+    ];
+    for order in [[flush, through], [through, flush]] {
+        let mut all = Vec::new();
+        for ([x, y, z], sizes) in order.into_iter().flatten() {
+            let at = scx_num::vector3d::Point3::new(x, y, z);
+            let frame = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let made = made::block(&frame, sizes.map(Length::from_mm), &d).unwrap();
+            all.extend(sheets(&made.body, made.faces.top, 0.0, &d));
+        }
+        let faces: Vec<&Brep> = all.iter().map(|(_, b)| b).collect();
+        let body = with_cx(&d, |cx| gather(&faces, cx)).unwrap().body;
+        let done = run(&body, 0.001, OnItemFailure::Skip).unwrap();
+        let causes: Vec<&SewCause> = done.report.skipped.iter().map(|s| &s.cause).collect();
+        let SewCause::Flush { edge, why } = causes[0] else {
+            panic!("{causes:?}");
+        };
+        let StitchError::Refused(StitchRefusal::NotSolid { at, why, .. }) = **why else {
+            panic!("{why}");
+        };
+        assert_eq!(why, SolidFault::Crossing);
+        let Entity::Face(f) = at else {
+            panic!("{at}");
+        };
+        let x = |b: scx_num::extent3d::Extent3d| b.x_interval().mid();
+        assert!(x(body.face(f).unwrap().bounding_box().unwrap()) < 30.0);
+        assert!(x(body.edge(*edge).unwrap().bounding_box().unwrap()) > 50.0);
+        let mut open = Vec::new();
+        for c in &causes[1..] {
+            let SewCause::Ambiguous { edge, partners } = c else {
+                panic!("{c}");
+            };
+            open.push(*edge);
+            open.extend(partners);
+        }
+        assert_eq!(open.iter().min(), Some(edge));
+    }
+}

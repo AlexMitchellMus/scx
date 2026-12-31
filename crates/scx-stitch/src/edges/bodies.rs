@@ -12,11 +12,12 @@
 //! 3. Where that settles nothing more, two faces that lie on each other with the same outline are
 //!    told apart by choice ([`Lines::twins`]): whichever body gets which, the bodies are the same
 //!    within coincidence ([`Build::one_surface`]), or one way round is nearer by more. Each face
-//!    goes to the body whose edges it is proved to lie nearer to, and where it lies on both to
-//!    rounding, to the one it is turned as ([`Build::sided`]), so that a body gets its own face
-//!    back. Lines that tell different ways, or an edge between the two, are in doubt: nothing is
-//!    chosen there. Only where the edges are in one place and the faces were turned over before
-//!    does the order of the sheets settle it. One line is chosen at, and step 2 follows from it.
+//!    goes to the body whose edges are proved the nearer ones all along its own ([`nearer`]), and
+//!    where its edges lie on both to rounding, proved all along too, to the one it is turned as
+//!    ([`Build::sided`]), so that a body gets its own face back. Lines that tell different ways, an
+//!    edge nearer to one here and to the other there, or an edge between the two, are in doubt:
+//!    nothing is chosen there. Only where the edges are in one place and the faces were turned over
+//!    before does the order of the sheets settle it. One line is chosen at, and step 2 follows from it.
 //!
 //! A body inside another with an edge on one of its lines would be a cavity open to the outside there:
 //! that is no solid, and the sheets are not told apart ([`Build::solid`]).
@@ -30,17 +31,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_base::union_find;
 use scx_bodyq::{BodyqError, FaceGap, face_surface_gap};
 use scx_brep::{Coincident, Entity, Face, FinOrderError, Operand};
-use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
 use scx_num::extent3d::Extent3d;
 use scx_num::invert::Inversion;
-use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Length, Resolution};
-use scx_num::vector3d::Point3;
 use scx_surface::{Short, Surface, same_surface};
 
-use super::{Crowd, Piece, SheetEdge, Test, foot, pair_test, paired, share};
+use super::nearer::{Nearer, nearer};
+use super::{Crowd, Piece, SheetEdge, Test, foot, paired, share};
 use crate::error::{StitchDefect, StitchError};
 use crate::stitch::Build;
 
@@ -437,8 +435,8 @@ impl Build<'_> {
     /// at every line. `None` where it is in doubt.
     ///
     /// Only the lines that have an edge of all four count, each by itself ([`nearer`]). One
-    /// that tells the way decides it, and no other may tell the opposite or be in doubt. Where the
-    /// edges of all four are in one place at every such line, the faces are told by the side they
+    /// that tells the way decides it, and no other may tell the opposite or be in doubt. Only where
+    /// the edges of all four are proved in one place at every such line, the faces are told by the side they
     /// have their material on, and where that says nothing, faces turned over before, the first
     /// goes to the first.
     fn sided(
@@ -481,7 +479,13 @@ impl Build<'_> {
             };
             let mut by = 0.0;
             for (twin, own, others) in [(x, p, q), (y, q, p)] {
-                match nearer(known, twin, [own, others], (edges, pieces), budget, stop)? {
+                let part = |k: usize| {
+                    let p = pieces.get(k).ok_or_else(lost)?;
+                    let e = edges.get(p.edge).ok_or_else(lost)?;
+                    Ok::<_, StitchError>((e.curve, &p.interval))
+                };
+                let to = [part(own)?, part(others)?];
+                match nearer(part(twin)?, to, &mut known.mine, budget, stop)? {
                     Nearer::First(d) if way != Some(false) => (way, by) = (Some(true), by + d),
                     Nearer::Second(d) if way != Some(true) => (way, by) = (Some(false), by + d),
                     Nearer::Alike => {}
@@ -536,82 +540,6 @@ impl Build<'_> {
     }
 }
 
-/// Which of the pieces `to` of its line the piece `k` lies nearer to.
-///
-/// Both distances are read from the same places of `k`, [`PLACES`] of them, and count as
-/// different only by more than their own rounding. Where one is nearer, `k` is proved to lie
-/// within half the other's distance of it all along, both ways ([`pair_test`]): so its
-/// largest distance from the one is less than from the other. Without that proof, and where
-/// the places tell different ways, or `k` is as far from both but not on them, it is in doubt.
-/// [`Nearer::Alike`] is read at the places: that settles two lines, circles or conics, not two
-/// splines between them. Faces told alike are one surface within coincidence besides
-/// ([`Build::one_surface`]).
-fn nearer(
-    known: &mut Alike,
-    k: usize,
-    to: [usize; 2],
-    (edges, pieces): (&[SheetEdge<'_>], &[Piece]),
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Nearer, StitchError> {
-    let piece = |k: usize| {
-        let p = pieces.get(k).ok_or_else(lost)?;
-        Ok::<_, StitchError>((edges.get(p.edge).ok_or_else(lost)?, p))
-    };
-    let (it, first, second) = (piece(k)?, piece(to[0])?, piece(to[1])?);
-    let (lo, len) = (it.1.interval.min(), it.1.interval.length());
-    // The largest differences either way, and half the farther one's least distance there.
-    let mut most: [Option<(f64, f64)>; 2] = [None; 2];
-    let mut on_both = true;
-    for n in 1..=PLACES {
-        stop.check()?;
-        budget.charge(2)?;
-        let t = lo + len * f64::from(n) / f64::from(PLACES + 1);
-        let at = it.0.curve.point(t);
-        let own = size(at).max(reach(it.0.curve, t));
-        let mut far = [(0.0, 0.0); 2];
-        for ((e, p), slot) in [first, second].into_iter().zip(&mut far) {
-            let mine = &mut known.mine;
-            let Ok(foot) = foot(e.curve, at, &p.interval, mine, budget, stop)? else {
-                return Ok(Nearer::Doubt);
-            };
-            // past an end of an open conic the end is not the nearest
-            if !foot.is_inside() && matches!(e.curve, Curve::Parabola(_) | Curve::Hyperbola(_)) {
-                return Ok(Nearer::Doubt);
-            }
-            budget.charge(1)?;
-            let f = e.curve.foot_within(&p.interval, at, foot);
-            let scale = own.max(size(f.point)).max(reach(e.curve, f.at));
-            *slot = (f.distance, rounding(f.distance, scale));
-        }
-        let [(a, ea), (b, eb)] = far;
-        if !(a.is_finite() && b.is_finite()) {
-            return Ok(Nearer::Doubt);
-        }
-        on_both &= a <= ea && b <= eb;
-        for ((near, away, e), slot) in [(a, b, eb), (b, a, ea)].into_iter().zip(&mut most) {
-            let by = away - near - ea - eb;
-            if by > 0.0 && slot.is_none_or(|(d, _)| by > d) {
-                *slot = Some((by, 0.5 * (away - e)));
-            }
-        }
-    }
-    let (by, within, own) = match most {
-        [None, None] if on_both => return Ok(Nearer::Alike),
-        [Some((by, within)), None] => (by, within, first),
-        [None, Some((by, within))] => (by, within, second),
-        [None, None] | [Some(_), Some(_)] => return Ok(Nearer::Doubt),
-    };
-    let mine = &mut known.mine;
-    let (test, _) = pair_test(Proofs::Prove, it, own, within, mine, budget, stop)?;
-    Ok(match test {
-        Test::Within(_) if core::ptr::eq(own.1, first.1) => Nearer::First(by),
-        Test::Within(_) => Nearer::Second(by),
-        Test::Open(_, _, Some(spent)) => return Err(spent.into()),
-        Test::Beyond | Test::Open(_, _, None) => Nearer::Doubt,
-    })
-}
-
 /// Whether the faces `a` and `b` lie on one surface by the numbers stored for the two: the same
 /// ones, or two of one analytic kind within `zone` over `over`. `pay` is asked before each read.
 ///
@@ -640,44 +568,6 @@ fn same_numbers(
     }
     pay(1 + read)?;
     Ok(same_surface(a.surface(), b.surface(), over, zone))
-}
-
-/// The places of an edge [`nearer`] reads, evenly apart and none at an end.
-const PLACES: u32 = 7;
-
-/// Which of two pieces another lies nearer to ([`nearer`]).
-#[derive(Debug, Clone, Copy)]
-enum Nearer {
-    /// The first, by this much more than rounding where the two differ most.
-    First(f64),
-    /// The second, by this much.
-    Second(f64),
-    /// On both, to rounding.
-    Alike,
-    /// Not told.
-    Doubt,
-}
-
-/// The largest coordinate of `p`.
-fn size(p: Point3) -> f64 {
-    p.x.abs().max(p.y.abs()).max(p.z.abs())
-}
-
-/// The size of the terms `curve`'s point at `t` is the sum of, a spline's left out: they are as
-/// large as its points, unless its weights differ widely.
-fn reach(curve: &Curve, t: f64) -> f64 {
-    match curve {
-        Curve::Line(l) => size(l.origin()).max(t.abs() * l.direction().length()),
-        Curve::Circle(c) => size(c.frame().origin()).max(c.radius().mm()),
-        Curve::Ellipse(e) => size(e.frame().origin()).max(e.semi_x().mm().max(e.semi_y().mm())),
-        _ => 0.0,
-    }
-}
-
-/// What a distance `d` read between points of terms as large as `scale` may be off by: the
-/// rounding of the point and of the foot, and the certified foot search's own `1e-12` of it.
-fn rounding(d: f64, scale: f64) -> f64 {
-    2.0 * rounding_of_copies(scale).mm() + 1.0e-12 * d
 }
 
 /// The pairs of pieces read by [`Build::alike`], and what it reads them with.

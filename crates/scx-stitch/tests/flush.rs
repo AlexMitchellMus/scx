@@ -17,6 +17,7 @@ use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{
@@ -475,6 +476,42 @@ fn faces_half_the_resolution_apart_go_to_the_nearer_box() {
             let mut of = sources(&got, &from);
             of.sort();
             assert_eq!(of, [[0], [1]], "turned {turned}, order {order:?}");
+        }
+    }
+}
+
+/// The upper box leans by a hair, so that its floor touches the lower's lid along one side, or
+/// crosses it: the edges come together where the boxes meet, and each still lies on its own box all
+/// along. Each box keeps its own faces.
+#[test]
+fn a_box_that_leans_on_another_keeps_its_own_faces() {
+    let upper = block(([0.0, 0.0, 10.0], [20.0, 20.0, 10.0]));
+    let mid = Point3::new(10.0, 10.0, 10.0);
+    for [near, far] in [[4.0e-6, 0.0], [-4.0e-6, 0.0], [4.0e-6, -4.0e-6]] {
+        for axis in [Vec3::X, Vec3::Y] {
+            let mut d = upper.edit();
+            let doc = Document::default();
+            let lean = Affine::rotation(mid, axis, (far - near) / 20.0).unwrap();
+            d.transform(&lean, &doc).unwrap();
+            let lift = Vec3::new(0.0, 0.0, 0.5 * (near + far));
+            d.transform(&Affine::translation(lift), &doc).unwrap();
+            let leaning = d.finish(&doc).unwrap().0;
+            let sheets: Vec<(usize, Brep)> = [&block(LOWER), &leaning]
+                .into_iter()
+                .enumerate()
+                .flat_map(|(k, b)| explode(b, |_| false).into_iter().map(move |s| (k, s)))
+                .collect();
+            for order in orders(sheets.len(), 4) {
+                let list: Vec<&Brep> = order.iter().map(|&k| &sheets[k].1).collect();
+                let from: Vec<usize> = order.iter().map(|&k| sheets[k].0).collect();
+                let got = stitched(&list, Want::Solid, Proofs::Prove).unwrap();
+                let mut of = sources(&got, &from);
+                of.sort();
+                assert_eq!(of, [[0], [1]], "{near} {far} {axis:?} {order:?}");
+                for s in solids(&got.done.body) {
+                    assert!((vol(&s) - 4000.0).abs() < 1.0e-6, "{}", vol(&s));
+                }
+            }
         }
     }
 }

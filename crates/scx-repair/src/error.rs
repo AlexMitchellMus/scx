@@ -349,7 +349,8 @@ pub enum SewCause {
     /// refused, two that run through each other for instance: the lines between them stay open,
     /// each an [`SewCause::Ambiguous`] of its own.
     Flush {
-        /// The lowest edge left open there.
+        /// The first by id of all the edges the sew leaves open. It is no place of the refusal: it
+        /// can be an edge of bodies that have nothing to do with it. `why` names the place refused.
         edge: EdgeId,
         /// What the stitch of the bodies was refused for, in the input body's ids.
         why: Box<scx_stitch::StitchError>,

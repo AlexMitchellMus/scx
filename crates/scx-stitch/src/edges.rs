@@ -49,6 +49,7 @@ use crate::report::{Joined, Left, Split, Want};
 use crate::stitch::{Build, Index, Seam};
 
 pub(crate) mod bodies;
+mod nearer;
 mod wide;
 
 use wide::{Meter, Wide, WideCut, choose};
