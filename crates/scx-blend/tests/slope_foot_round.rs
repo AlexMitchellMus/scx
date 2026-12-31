@@ -439,6 +439,24 @@ fn a_blend_between_two_slopes_ends_on_both_rounds() {
     pocket(0.77).holds(&[Cut::Chamfer([5.0, 5.0])], Proofs::Prove);
 }
 
+/// Shallow slopes beside a turned wall (scx #3881): the edge between a slope and the round at its foot crosses
+/// the blend's round between its rails, and once more on the round carried on past the rail on the top. The
+/// second is nearer to the middle of the rails' ends, and was taken for the place where the two cuts meet.
+#[test]
+fn a_round_between_shallow_slopes_ends_where_the_foot_crosses_it() {
+    let cuts = [0.1, 0.5, 1.0, 2.0].map(Cut::Round);
+    let pocket = |turn, foot| Pocket {
+        falls: [0.2, 0.2],
+        foot,
+        turn,
+    };
+    for turn in [0.4, -0.4] {
+        pocket(turn, 0.5).holds(&cuts, Proofs::Sample);
+        pocket(turn, 2.0).holds(&cuts, Proofs::Sample);
+    }
+    pocket(0.4, 0.5).holds(&[Cut::Round(0.5)], Proofs::Prove);
+}
+
 /// A short budget and a stop come out as themselves, wherever the budget ends.
 #[test]
 fn a_short_budget_is_said_at_a_slopes_foot() {
