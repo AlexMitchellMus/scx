@@ -71,6 +71,7 @@ them.
   name in their own file. Each takes a budget and a stop. Keep the
   findings and pass the working exchange to `read` or `import`, which checks each use.
   Points take their units from the representation using them. Direction ratios have no units.
+  A supplying file that states another length unit is read the same way and named in `other_units`.
   The application chooses and limits the files. `write::Written::into_point_files` splits
   out only the points, in memory.
 - Tessellated shapes, kept as meshes beside the bodies.
