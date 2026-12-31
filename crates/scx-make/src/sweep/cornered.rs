@@ -230,6 +230,9 @@ struct Cuts {
     opened: Option<usize>,
 }
 
+/// How often [`Section::axis_along`] reads the section.
+const AXIS_READS: u64 = 6;
+
 /// Whether pieces `a` and `b`, one after the other, are one piece split (a path started
 /// inside it): two lines, or two arcs of one circle, joined within the frames' G1 rule.
 fn one_piece(a: &Piece, b: &Piece, zone: f64) -> bool {
@@ -545,6 +548,8 @@ fn behind_walls(
                 || sec.joint_half(&m0, false, piece).is_none()
                 || sec.joint_half(&m1, true, piece).is_none()
             {
+                // (or a stop came as the section was read)
+                sec.halted()?;
                 return Ok(none());
             }
             let k = axis.as_vec();
@@ -1630,17 +1635,31 @@ impl Section<'_> {
     }
 
     /// Whether an arc about `axis` through `centre` turns in the corner's plane at the mitre
-    /// `m` (`u` the corner's axis): the two axes apart by no more than the zone over the
-    /// farthest the section placed at the joint reaches from the arc's axis (the turn between
-    /// them moves no point of the section's sweep near the joint by more than that).
+    /// `m` (`u` the corner's axis): turning the one axis onto the other, about the line through
+    /// `centre` square to both, moves no point of the section's sweep about the arc's axis by more
+    /// than the zone. A point `r` from that axis and `h` along it moves by no more than the chord of
+    /// the angle between the axes times `sqrt(r^2 + h^2)`; the arc changes neither, so the farthest
+    /// `r` and `h` of the section at the joint stand for all of its sweep.
+    ///
+    /// It reads the section [`AXIS_READS`] times: the caller pays, and asks [`Self::halted`] after.
     fn axis_along(&self, m: &Mitre, u: Vec3, centre: Point3, axis: UnitVec3) -> bool {
+        let a = axis.as_vec();
         let off = m.at - centre;
-        let out = off.normalized().map_or(Vec3::ZERO, UnitVec3::as_vec);
-        let reach = [out, -out, u, -u]
-            .iter()
-            .map(|&d| self.reach(m.at, d))
-            .fold(0.0, f64::max);
-        axis.as_vec().cross(u).length() * (off.length() + reach) <= self.zone
+        let up = off.dot(a);
+        let Some(out) = (off - a * up).normalized() else {
+            return false;
+        };
+        let out = out.as_vec();
+        let radius = off.dot(out);
+        let side = a.cross(out);
+        let far = |d: Vec3| self.reach(m.at, d);
+        let radial = (radius + far(out)).max(far(-out) - radius);
+        let beside = far(side).max(far(-side));
+        let along = (up + far(a)).abs().max((far(-a) - up).abs());
+        let reach = (radial * radial + beside * beside + along * along).sqrt();
+        // the chord 2 sin(t / 2) from the sine and the cosine of t, the axes taken the same way
+        let chord = a.cross(u).length() * (2.0 / (1.0 + a.dot(u).abs())).sqrt();
+        chord * reach <= self.zone
     }
 
     /// The mitre's cut of a run kept to the half of its own arc `arc` at the mitre `m`: the
@@ -1742,13 +1761,19 @@ impl Section<'_> {
     /// lead's and its arc's, one body overlapping itself, which no cut by a tool can be made
     /// on: [`FarEnd::Crosses`], the arc's radius at the joint and the section's reach towards
     /// its axis, for the caller's `TightArc` (decided here, before any sweep).
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop: the section is paid for before it is read, and again edge by edge
+    /// where each of its corners is set against all of its edges.
     fn short_of_far_end(
         &self,
         c: &mut LeadCut,
         m: &Mitre,
         (exit, dir, lead): (bool, Vec3, f64),
         arc: &Piece,
-    ) -> FarEnd {
+        asks: &mut Asks<'_>,
+    ) -> Result<FarEnd, MakeError> {
         let Piece::Arc {
             centre,
             axis,
@@ -1756,31 +1781,35 @@ impl Section<'_> {
             ..
         } = *arc
         else {
-            return FarEnd::Whole;
+            return Ok(FarEnd::Whole);
         };
         if angle.abs() <= core::f64::consts::PI {
-            return FarEnd::Whole;
+            return Ok(FarEnd::Whole);
         }
         let Ok((normal, u, _, _)) = m.frame() else {
-            return FarEnd::Whole;
+            return Ok(FarEnd::Whole);
         };
         let (begin, end) = ends(arc);
         let far = if exit { begin } else { end };
         let n = if exit { normal } else { -normal };
         let v = n.cross(u);
         let off = m.at - centre;
+        let edges = self.outer.len() as u64;
         // the arc in the corner's plane
-        if !self.axis_along(m, u, centre, axis) {
-            return FarEnd::Whole;
+        crossing::charge(asks, AXIS_READS * edges, self.stop)?;
+        let along = self.axis_along(m, u, centre, axis);
+        self.halted()?;
+        if !along {
+            return Ok(FarEnd::Whole);
         }
         let Some(side) = u.cross(far - centre).normalized() else {
-            return FarEnd::Whole;
+            return Ok(FarEnd::Whole);
         };
         let side = side.as_vec();
         let side = if off.dot(side) < 0.0 { -side } else { side };
         let lift = off.dot(side);
         if lift <= self.zone {
-            return FarEnd::Whole;
+            return Ok(FarEnd::Whole);
         }
         let (a, b) = (v.dot(side), n.dot(side));
         // the cutter's part beyond the plane, within the lead's length (`dir` from the joint)
@@ -1795,21 +1824,22 @@ impl Section<'_> {
             (d - u * d.dot(u)).length()
         };
         let Some(e) = off.normalized() else {
-            return FarEnd::Whole;
+            return Ok(FarEnd::Whole);
         };
         let e = e.as_vec();
-        // the section's vertices: distance out from the axis and height along it
+        // the section's vertices: distance out from the axis and height along it, read four times over
+        crossing::charge(asks, 4 * edges, self.stop)?;
         let mut corners = Vec::with_capacity(self.outer.len());
         for g in self.outer {
             let Segment::Line { .. } = g else {
-                return FarEnd::Whole;
+                return Ok(FarEnd::Whole);
             };
             let q = g.start();
             let p = self.origin + self.x * q.x + self.y * q.y - centre;
             corners.push((p.dot(e), p.dot(u)));
         }
         if corners.iter().any(|&(s, _)| s < -self.zone) {
-            return FarEnd::Whole;
+            return Ok(FarEnd::Whole);
         }
         // monotone along the axis: its height turns at most twice round the loop
         let k = corners.len();
@@ -1827,7 +1857,7 @@ impl Section<'_> {
             })
             .count();
         if turns > 2 {
-            return FarEnd::Whole;
+            return Ok(FarEnd::Whole);
         }
         // each slice's far end (one interval, the loop monotone), linear between the vertices'
         // heights: its least and greatest there
@@ -1848,7 +1878,11 @@ impl Section<'_> {
                 })
                 .fold(f64::NEG_INFINITY, f64::max)
         };
-        let ends_at: Vec<f64> = corners.iter().map(|&(_, h)| reach_at(h)).collect();
+        let mut ends_at = Vec::with_capacity(k);
+        for &(_, h) in &corners {
+            crossing::charge(asks, edges, self.stop)?;
+            ends_at.push(reach_at(h));
+        }
         let least = ends_at.iter().copied().fold(f64::INFINITY, f64::min);
         let most = ends_at.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         // a lead point at a height whose slice ends at `end` stands no farther out along the
@@ -1867,29 +1901,30 @@ impl Section<'_> {
             .chain(at_corners)
             .any(|end| excess(end) > 0.0)
         {
-            return FarEnd::Whole;
+            return Ok(FarEnd::Whole);
         }
         // the lead's own points beyond the plane: the section's reach back across it at the
         // joint, and at the lead's end where the lead runs towards it (the section moved by
         // `dir * lead` reaches from the joint as the joint section does from `at - dir * lead`)
+        crossing::charge(asks, 3 * edges, self.stop)?;
         let back = self
             .reach(m.at, -side)
             .max(self.reach(m.at - dir * lead, -side));
+        self.halted()?;
         if back - lift > self.zone {
             let across = off - axis.as_vec() * off.dot(axis.as_vec());
             let radius = across.length();
-            return FarEnd::Crosses {
-                radius,
-                reach: self.reach(m.at, -across / radius),
-            };
+            let reach = self.reach(m.at, -across / radius);
+            self.halted()?;
+            return Ok(FarEnd::Crosses { radius, reach });
         }
         let short = clipped(&c.cut, a, b, lift);
         if short.len() < 3 {
-            return FarEnd::Whole;
+            return Ok(FarEnd::Whole);
         }
         c.cut = short;
         c.short = true;
-        FarEnd::Short { a, b, lift }
+        Ok(FarEnd::Short { a, b, lift })
     }
 }
 
@@ -1910,6 +1945,7 @@ enum FarEnd {
 /// A lead's cutter ([`Section::lead_cutter`]): in `frame` (`z` the corner's axis), the outline
 /// `cut` takes from the run, the outline `kept` bounding what the lead keeps and its unpadded
 /// `wedge`, each extruded `height` along `z`.
+#[derive(Clone)]
 struct LeadCut {
     frame: Frame,
     cut: Vec<Point2>,
@@ -4915,7 +4951,7 @@ fn swept(
         return whole_path(profile, joins, plane, path, asks, cx);
     };
     cuts.opened = job.opened(&cuts, &located, way_round, asks, cx.stop)?;
-    let settled = Router::new(&job, way_round, &located).settled(cuts, meet);
+    let settled = Router::new(&job, way_round, &located).settled(cuts, meet, asks);
     cx.stop.check()?;
     let settled = settled?;
     // a route taken only on that condition (PF4361, [`Taken::IfMitred`]): where a run keeps
@@ -6248,12 +6284,13 @@ mod tests {
 
     /// A corner after an arc of 300 degrees about `+z`, the line out of it climbing off the arc's
     /// plane, so that the two axes are `tilt` apart. The cutter is kept short of the arc's far end
-    /// where that moves no point of the section by more than the zone, 1e-5: `tilt` times the
-    /// radius and the section's farthest reach from the joint, in the plane or along the axis.
+    /// where that moves no point of the section by more than the zone, 1e-5: the chord of `tilt`
+    /// times the distance from the arc's centre to the section's farthest corner.
     #[test]
     fn a_cutter_is_kept_short_by_the_sections_own_reach_from_the_axis() {
         let (sin, cos) = (3.0_f64.sqrt() / 2.0, 0.5);
-        let stop = Halt::new();
+        let (stop, set) = (Halt::new(), Halt::new());
+        set.set();
         let mut wrong = Vec::new();
         for (radius, reach, high, tilt, short) in [
             (100.0, 5.0, 1.0, 0.0, true),
@@ -6268,6 +6305,11 @@ mod tests {
             (0.1, 0.05, 0.01, 8e-5, false),
             // a high section: 1.1 * 2e-5 = 2.2e-5
             (0.1, 0.05, 1.0, 2e-5, false),
+            // its corner, 4 out and 1 up: sqrt(17) * 2.4e-6 = 9.9e-6, and 1.02e-5
+            (3.0, 1.0, 1.0, 2.4e-6, true),
+            (3.0, 1.0, 1.0, 2.48e-6, false),
+            // sqrt(105^2 + 5^2) * 9.52e-8 = 1.0007e-5
+            (100.0, 5.0, 5.0, 9.52e-8, false),
         ] {
             let arc = Piece::Arc {
                 centre: Point3::ORIGIN,
@@ -6318,7 +6360,21 @@ mod tests {
                 run_cut: None,
                 locus: None,
             };
-            let far = sec.short_of_far_end(&mut c, &m, (true, from, reach), &arc);
+            let asked = |c: &mut LeadCut, limit: u64, stop: &Halt| {
+                let mut budget = Budget::new(limit);
+                let mut asks = Asks::new(&mut budget);
+                let sec = Section { stop, ..sec };
+                let far = sec.short_of_far_end(c, &m, (true, from, reach), &arc, &mut asks);
+                (far, budget.used())
+            };
+            // paid for before it is read: one unit short is a spent budget, a stop a stop
+            let (_, work) = asked(&mut c.clone(), u64::MAX, &stop);
+            assert_eq!(work, if short { 68 } else { 24 }, "{radius} {high} {tilt}");
+            let spent = asked(&mut c.clone(), work - 1, &stop).0;
+            assert_eq!(spent.err().map(|e| e.kind()), Some(ErrorKind::Exhausted));
+            let halted = asked(&mut c.clone(), work, &set).0;
+            assert_eq!(halted.err(), Some(MakeError::Stopped(Stopped)));
+            let far = asked(&mut c, work, &stop).0.unwrap();
             let as_said = if short {
                 matches!(far, FarEnd::Short { .. })
             } else {
@@ -7718,7 +7774,7 @@ mod tests {
         let job =
             Cornered::new(profile, &joins, (&plane, &path), taken.every, (doc, &stop)).unwrap();
         let (located, _) = job.locate(&taken.meet, None, &mut asks, &stop).unwrap();
-        let settled = Router::new(&job, None, &located).settled(all, taken.meet);
+        let settled = Router::new(&job, None, &located).settled(all, taken.meet, &mut asks);
         let runs = settled.unwrap().routed;
         let run = runs.iter().find(|r| r.leads_past.len() == 2).unwrap();
         let made = |limit: u64, stop: &Halt| {
