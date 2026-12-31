@@ -1595,6 +1595,14 @@ fn every_turn_of_a_circle_is_paid() {
         assert_eq!(got, Err(HeightError::Exhausted(Exhausted { limit })));
         assert_eq!(used, limit + 1);
     }
+    // 1.2 billion half turns, each count under a billion: refused before any is listed, by the sweep
+    // that takes no budget too.
+    let wide = [round(Vec3::Z, -6e8 * PI, 6e8 * PI)];
+    let reach = boxed(p(-9.0, -9.0, -9.0), p(9.0, 9.0, 9.0));
+    assert_eq!(
+        sweep(&wide, UnitVec3::Y, &reach, RES),
+        Err(SweepRefusal::NotFinite(0).into())
+    );
     // From 2^53 quarter or half turns on, one more is the same number.
     let far = 9_007_199_254_740_992.0 * PI;
     for (z, dir) in [(Vec3::Z, tilted), (Vec3::Z, Vec3::Y)] {
@@ -1714,4 +1722,58 @@ fn the_rest_of_a_spline_does_not_count_for_its_plane() {
         between(&over(2.0), Vec3::X, 1.0, 1.0).map(|s| s.len()),
         Ok(2)
     );
+}
+
+/// Straight lines from point to point as one spline, over the knots `knots` between its ends.
+fn drawn_as_one(points: Vec<[f64; 3]>, inner: &[f64], last: f64) -> Piece {
+    let mut knots = vec![0.0; 2];
+    knots.extend(inner);
+    knots.extend([last; 2]);
+    let knots = KnotVector::new(1, knots).unwrap();
+    Piece {
+        curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap())),
+        span: span(0.0, last),
+    }
+}
+
+/// How fast a spline runs over each of its spans does not change whether it is in a plane with the
+/// sweep: neither where a far corner is passed quickly, nor where even steps all meet one point.
+#[test]
+fn a_spline_s_plane_does_not_depend_on_its_speed() {
+    for (y, own) in [(4e-6, true), (8e-6, true), (1.7e-5, true), (3e-5, false)] {
+        for k in [0.5, 0.98, 0.999_99] {
+            let points = [[0.0, 0.0], [1.0, y], [1.01, y], [1000.0, 0.0], [0.0, 0.0]];
+            let points = points.map(|[x, y]| [x, y, 0.0]).to_vec();
+            let thin = drawn_as_one(points, &[0.3, k, 0.5 * (k + 1.0)], 1.0);
+            let want = if own {
+                Err(SweepRefusal::OwnPlane.into())
+            } else {
+                Ok(1)
+            };
+            let got = between(&[thin], Vec3::Z, 1.0, 2.0).map(|s| s.len());
+            assert_eq!(got, want, "{y} off, knot {k}");
+        }
+    }
+    // Sixteen times out from the z axis to a corner of a regular polygon and back, climbing.
+    let mut points = Vec::new();
+    for i in 0..16 {
+        let (sin, cos) = fmath::sin_cos(TAU * f64::from(i) / 16.0);
+        let z = 10.0 * f64::from(i);
+        points.extend([[0.0, 0.0, z], [cos, sin, z + 5.0]]);
+    }
+    points.push([0.0; 3]);
+    for early in [0.0, 0.1] {
+        let inner: Vec<f64> = (1..32).map(|k| f64::from(k) - early).collect();
+        let star = drawn_as_one(points.clone(), &inner, 32.0);
+        let got = between(&[star], Vec3::Z, 1.0, 2.0).map(|s| s.len());
+        assert_eq!(got, Ok(1), "knots {early} early");
+    }
+    // A line along the sweep and back is in a plane with it, at any speed.
+    for k in [0.5, 0.9] {
+        let up = drawn_as_one(vec![[0.0; 3], [0.0, 0.0, 5.0], [0.0; 3]], &[k], 1.0);
+        assert_eq!(
+            between(&[up], Vec3::Z, 1.0, 2.0).map(|s| s.len()),
+            Err(SweepRefusal::OwnPlane.into())
+        );
+    }
 }

@@ -32,6 +32,7 @@ use std::sync::Arc;
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_algo::bernstein::{Bernstein2, RootLimits, bernstein_roots};
+use scx_algo::geom::least_width::{Facing, NoWidth, least_width};
 use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, CurveError, HeightReach, enclosure_units};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -356,7 +357,7 @@ pub fn sweep_between(
     if !(below >= 0.0 && above >= 0.0 && tall.is_finite() && tall >= zone) {
         return Err(SweepRefusal::Heights.into());
     }
-    if in_own_plane(pieces, dir.as_vec(), zone, budget, stop)? {
+    if in_own_plane(pieces, dir, zone, budget, stop)? {
         return Err(SweepRefusal::OwnPlane.into());
     }
     let mut pay = |units: u64| charged(budget, stop, units);
@@ -410,77 +411,145 @@ fn chain_ends(pieces: &[Piece]) -> Result<(&Piece, &Piece), SweepRefusal> {
     Ok((first, last))
 }
 
-/// How many steps [`in_own_plane`] reads a curved piece at, to choose its plane.
-const PLANE_STEPS: u32 = 16;
+/// How many steps [`plane_points`] reads an arc at, over its span or one turn of it.
+const ARC_STEPS: u32 = 32;
 
-/// Whether every point of `pieces` lies within `zone` of one plane that holds the unit `dir`.
+/// Points of the piece `p` (index `i`) that tell how thick it is, whatever way that is asked: a
+/// line's ends, an arc's [`ARC_STEPS`] even steps, and of each span of a spline between two knots
+/// its ends and `4 d` Chebyshev points (`d` its degree; the ends alone of a straight one). They
+/// belong to the spans, so how fast the spline runs over each changes nothing.
 ///
-/// The plane's direction across `dir` is that from the point farthest from the chain's start to
-/// the point farthest from that one, of the points read (the ends, and [`PLANE_STEPS`] steps of a
-/// curved piece). Square to it the whole of each piece is read, over its span
-/// ([`Curve::heights_over`]). So the chain is said to lie in a plane only where it does. The two far
-/// points give the direction of the best plane to within its thickness over their distance: a chain
-/// up to half as thick is always found, and a thicker one may be missed.
+/// A height of the points along any way is a polynomial of degree `d` over a span whose weights are
+/// equal, and one no larger than 1 at those points is no larger than `1 / cos(pi / 8) = 1.083`
+/// anywhere on the span. An arc reaches past its steps by less than a hundredth.
+fn plane_points(
+    p: &Piece,
+    i: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+    points: &mut Vec<Point3>,
+) -> Result<(), HeightError> {
+    let (t0, t1) = (p.span.min(), p.span.max());
+    let from = points.len();
+    points.extend([p.start(), p.end()]);
+    match &p.curve {
+        Curve::Line(_) => {}
+        Curve::Nurbs(n) => {
+            let nodes = if n.degree() < 2 { 0 } else { 4 * n.degree() };
+            let units = enclosure_units(&p.curve).saturating_mul(nodes as u64 + 1);
+            let mut read = |a: f64, b: f64| -> Result<(), HeightError> {
+                charged(budget, stop, units)?;
+                let (mid, half) = (0.5 * a + 0.5 * b, 0.5 * b - 0.5 * a);
+                points.push(p.curve.point(b));
+                points.extend((0..nodes).map(|k| {
+                    let x = fmath::cos((k as f64 + 0.5) * PI / nodes as f64);
+                    p.curve.point((mid + half * x).clamp(a, b))
+                }));
+                Ok(())
+            };
+            let mut a = t0;
+            for (b, _) in n.knot_vector().breakpoints_from(t0) {
+                if b >= t1 {
+                    break;
+                }
+                if b > a {
+                    read(a, b)?;
+                    a = b;
+                }
+            }
+            read(a, t1)?;
+        }
+        curve => {
+            charged(budget, stop, ARC_STEPS.into())?;
+            // A conic's points are all met in one turn; over more, steps could fall on one point.
+            let long = if conic_axes(curve).is_some() {
+                (t1 - t0).min(TAU)
+            } else {
+                t1 - t0
+            };
+            points.extend((1..ARC_STEPS).map(|k| {
+                let t = t0 + long * f64::from(k) / f64::from(ARC_STEPS);
+                curve.point(t.min(t1))
+            }));
+        }
+    }
+    if points.iter().skip(from).all(|q| q.is_finite()) {
+        Ok(())
+    } else {
+        Err(SweepRefusal::NotFinite(i).into())
+    }
+}
+
+/// Whether every point of `pieces` lies within `zone` of one plane that holds the unit `dir`: the
+/// chain lies between two planes along `dir` no more than twice `zone` apart.
+///
+/// - **No** is said where points of the chain ([`plane_points`]) are proved to fit between no such
+///   planes, whatever way they face ([`least_width`]).
+/// - **Yes** is said only of the whole chain: each piece is read over its span, enclosed, square to
+///   the narrowest planes of those points ([`Curve::heights_over`]). Never of the points alone, also
+///   where they all fall on one.
+/// - The planes facing that way may be too near for a chain that others would just hold. That takes
+///   one more than nine tenths of twice `zone` thick, by [`plane_points`]'s bounds, or a spline with
+///   unequal weights; it is then said not to lie in a plane.
 fn in_own_plane(
     pieces: &[Piece],
-    dir: Vec3,
+    dir: UnitVec3,
     zone: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, HeightError> {
     let mut points: Vec<Point3> = Vec::new();
-    for p in pieces {
-        points.extend([p.start(), p.end()]);
-        if matches!(p.curve, Curve::Line(_)) {
-            continue;
-        }
-        charged(
-            budget,
-            stop,
-            enclosure_units(&p.curve).saturating_mul(PLANE_STEPS.into()),
-        )?;
-        // A conic is read over one turn at most: over more its steps could fall on one point.
-        let long = p.span.max() - p.span.min();
-        let long = if conic_axes(&p.curve).is_some() {
-            long.min(TAU)
-        } else {
-            long
-        };
-        points.extend((1..PLANE_STEPS).map(|k| {
-            let t = p.span.min() + long * f64::from(k) / f64::from(PLANE_STEPS);
-            p.curve.point(t.min(p.span.max()))
-        }));
+    for (i, p) in pieces.iter().enumerate() {
+        plane_points(p, i, budget, stop, &mut points)?;
     }
     let Some(&first) = points.first() else {
-        return Ok(true);
+        return Ok(false);
     };
-    let farthest = |from: Point3| {
+    let d = dir.as_vec();
+    // Three readings of the points, and what they are read again for costs its own.
+    charged(budget, stop, (points.len() as u64 * 3).div_ceil(64))?;
+    let farthest = |far: &dyn Fn(Point3) -> f64| {
         points
             .iter()
-            .map(|q| (*q, (*q - from).cross(dir).length()))
+            .map(|q| (*q, far(*q)))
             .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map_or(from, |(q, _)| q)
+            .unwrap_or((first, 0.0))
     };
-    let one = farthest(first);
-    // Square to `dir` and to the way across it from one far point to the other.
-    let Some(n) = (farthest(one) - one).cross(dir).normalized() else {
-        // No point across the sweep: the chain runs along it.
-        return Ok(true);
+    let (one, _) = farthest(&|q| (q - first).cross(d).length());
+    let (two, _) = farthest(&|q| (q - one).cross(d).length());
+    let any = if d.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    // Square to `dir`, and to the way across it between the two; any such way where all the points
+    // are on one line along `dir`.
+    let Some(square) = (two - one)
+        .cross(d)
+        .normalized()
+        .or_else(|| any.cross(d).normalized())
+    else {
+        return Ok(false);
     };
-    let (lo, hi) = points
-        .iter()
-        .map(|q| (*q - first).dot(n.as_vec()))
-        .fold((0.0_f64, 0.0_f64), |(l, h), x| (l.min(x), h.max(x)));
-    // perf: the points read are the chain's own, so most chains are told here.
-    if hi - lo > 2.0 * zone {
+    let (_, off) = farthest(&|q| (q - one).dot(square.as_vec()).abs());
+    // perf: planes along `dir` that hold three points are no nearer than the least height of their
+    // triangle seen along it: twice its area, `long off`, over its longest side. No point is further
+    // from `one` than `two` is, so that side is at most `2 long`. Most chains are told here.
+    if off > 4.0 * zone * (1.0 + 1e-9) {
         return Ok(false);
     }
+    let fine = 1e-3 * zone;
+    let facing = match least_width(&points, square, Facing::About(dir), fine, budget, stop) {
+        Ok(narrow) if narrow.at_least > 2.0 * zone => return Ok(false),
+        Ok(narrow) => narrow.normal,
+        // On one line along `dir`, planes facing any way hold them.
+        Err(NoWidth::OnOneLine) => square,
+        Err(NoWidth::Exhausted { budget, .. }) => return Err(HeightError::Exhausted(budget)),
+        Err(NoWidth::Stopped) => return Err(HeightError::Stopped(Stopped)),
+        Err(_) => return Err(SweepRefusal::NotFinite(0).into()),
+    };
     let mut held: Option<HeightReach> = None;
     for (i, p) in pieces.iter().enumerate() {
         charged(budget, stop, 1)?;
         let reach = p
             .curve
-            .heights_over(p.span, first, n, 1e-3 * zone, budget, stop)
+            .heights_over(p.span, first, facing, fine, budget, stop)
             .map_err(|e| match e {
                 CurveError::Exhausted(e) => HeightError::Exhausted(e),
                 CurveError::Stopped => HeightError::Stopped(Stopped),
@@ -905,8 +974,8 @@ fn conic_axes(curve: &Curve) -> Option<(Point3, Vec3, Vec3)> {
 /// # Errors
 ///
 /// [`SweepRefusal::AlongSweep`] when no part has area, or a part with area has a chord
-/// within 1e-9 radians of `dir` ([`line_strip`]); [`SweepRefusal::NotFinite`] for a span that
-/// reaches a billion folds from the angle 0, where an angle is no longer known well enough.
+/// within 1e-9 radians of `dir` ([`line_strip`]); [`SweepRefusal::NotFinite`] for a span of
+/// a billion folds or more, or one that reaches that many from the angle 0, where an angle is no longer known well enough.
 fn flat_strips(
     p: &Piece,
     mut parts: Vec<(f64, f64, f64)>,
@@ -972,8 +1041,8 @@ fn conic_parts<E: Halts>(
         ((t0 - fold) / PI).floor() + 1.0,
         ((t1 - fold) / PI).ceil() - 1.0,
     );
-    // Both counts are bounded, not only how many lie between: from 2^53 on, `k + 1` is `k`.
-    if !(r.is_finite() && k0.abs() < 1e9 && k1.abs() < 1e9) {
+    // How many lie between is bounded, and both counts: from 2^53 on, `k + 1` is `k`.
+    if !(r.is_finite() && k0.abs() < 1e9 && k1.abs() < 1e9 && k1 - k0 < 1e9) {
         return Err(SweepRefusal::NotFinite(i).into());
     }
     // g(to) - g(from) = -2 r sin(mid - fold) sin(half), exact near a fold.
