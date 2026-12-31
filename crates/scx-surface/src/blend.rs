@@ -209,7 +209,7 @@ impl RolledOff {
 /// The knots of `n` along `u` whose spans `over` meets, ends included, in one run or two: by halving,
 /// so the spans beside them are not read. A range past the ends of a net without a period is on its end
 /// spans; along a period it is on the copies it runs over, and on every span where it runs round or
-/// they cannot be told.
+/// they cannot be told. An end on the cut is on the spans at both sides of it, on every copy.
 fn spans_met(
     n: &scx_nurbs_surface::NurbsSurface<3>,
     [lo, hi]: [f64; 2],
@@ -221,7 +221,7 @@ fn spans_met(
     let (a, b) = n.knot_vector(ParamAxis::U).ends();
     let degree = n.degree(ParamAxis::U);
     let inside = degree..ks.len().saturating_sub(degree);
-    if n.period(ParamAxis::U).is_some() && !(a <= lo && hi <= b) {
+    if n.period(ParamAxis::U).is_some() && !(a < lo && hi < b) {
         use scx_nurbs::Approach;
         let on = |t: f64, side: Approach| n.row_span(ParamAxis::U, t, side);
         return match (on(lo, Approach::Below), on(hi, Approach::Above)) {
@@ -424,8 +424,10 @@ impl Support {
         walk::whole(self.turns_across_walked(axis, knot, at, over, (reach, tol), |_| Ok(())))
     }
 
-    /// [`Support::turns_across`], telling `poll` of the net's spans before they are read, and of the
-    /// points read where a side's normals are.
+    /// [`Support::turns_across`], telling `poll` what it reads of a blend's own net: each span is an
+    /// item, and where a span turns, so are the points of the net's four sides, read for its normals.
+    /// `poll` is asked at every 64th span, before the points where they make a batch, and at the end;
+    /// it is not asked between the points.
     fn turns_across_walked<E>(
         &self,
         axis: ParamAxis,

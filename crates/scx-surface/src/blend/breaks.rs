@@ -962,8 +962,9 @@ impl Blend {
     /// net of all it sweeps, this of the middle of the joint's box, or of all the box. They ask of one
     /// span where the step crosses no knot of the other parameter; beside such a knot they may differ.
     ///
-    /// `poll` is told of the spans of a blend's net before they are read, in batches; the knots are
-    /// searched by halving.
+    /// `poll` is told how many spans of a blend's net are read, and points of its sides where one
+    /// turns: at each 64th span, before the points and not between them, and at the end. On any other
+    /// support nothing is told: its knots are searched by halving.
     ///
     /// # Errors
     ///

@@ -600,9 +600,10 @@ fn march_joined(
     Ok(Some(out))
 }
 
-/// Those of `joints` at which `blend`'s support turns ([`Blend::turns_at_joint`]). A unit each, and
-/// one for each [`SPANS`] spans read of a blend's own net, before they are read; the stop is asked with
-/// each.
+/// Those of `joints` at which `blend`'s support turns ([`Blend::turns_at_joint`]). A unit each before
+/// it is asked, and one for each [`ITEMS`] items read of a blend's own net (its spans, and the points
+/// of its sides where a span turns), counted over all the joints together. The stop is asked at each
+/// joint and each time the reading is told of; the points of one turning span are read without it.
 fn turning_joints(
     blend: &Blend,
     joints: &[NetJoint],
@@ -617,17 +618,24 @@ fn turning_joints(
         budget.charge(units).map_err(TraceError::Exhausted)
     };
     let mut kept = Vec::new();
+    let mut read = 0;
     for j in joints {
         pay(1)?;
-        if blend.turns_at_joint(j, tol, |n| pay((n / SPANS) as u64))? {
+        let told = |n: usize| {
+            read += n;
+            let units = read / ITEMS;
+            read %= ITEMS;
+            pay(units as u64)
+        };
+        if blend.turns_at_joint(j, tol, told)? {
             kept.push(*j);
         }
     }
     Ok(kept)
 }
 
-/// The spans of a net read for a unit of work ([`turning_joints`]).
-const SPANS: usize = 64;
+/// The items of a net read for a unit of work ([`turning_joints`]).
+const ITEMS: usize = 64;
 
 /// A later link's map onto the joined spine ([`JoinedRun`]) and its support's leads.
 type Later<'a> = ((f64, f64, f64), &'a [RolledOff]);
@@ -1161,8 +1169,8 @@ mod tests {
     }
 
     /// The joints of a proved link on a wall of many smooth lines are read for a unit each, however many
-    /// lines there are, and none is kept. On a blend's own net a joint's box over many spans costs a
-    /// unit more for each 64 of them. A grant one short is exhausted, and a stop ends the reading.
+    /// lines there are, and none is kept. On a blend's own net each 64 spans read cost a unit more, one
+    /// joint's or many joints' together. A grant one short is exhausted, and a stop ends the reading.
     #[test]
     fn the_turn_tests_of_a_link_s_joints_are_paid() {
         use scx_num::interval::Ivl;
@@ -1250,6 +1258,9 @@ mod tests {
             let b = blend(net.unwrap(), true);
             let narrow = joint(ParamAxis::V, 0.0, [0.4, 0.4]);
             check(&b, &[narrow; 5], 5);
+            // a span each: the 64th joint's makes up the unit
+            check(&b, &[narrow; 63], 63);
+            check(&b, &[narrow; 64], 65);
             let wide = joint(ParamAxis::V, 0.0, [0.0, 1.0]);
             check(&b, &[wide; 3], 3 * (1 + u64::from(n) / 64));
         }

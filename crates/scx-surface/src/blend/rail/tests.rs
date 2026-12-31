@@ -801,42 +801,15 @@ fn a_joint_beside_a_knot_across_is_told_by_its_own_span() {
 
 /// A line down a blend's net of many spans is asked on the spans the joint's box meets alone, found
 /// by halving: past an end on the end span, and along a period on each copy as on the net's own. The
-/// net is folded on its last eighth only. A box over all of it is read in batches, each told before
-/// it is read, and a stop set on the way ends it within the batch.
+/// net is folded on its last eighth only. A box over all of it is told of in batches, and a stop set
+/// on the way ends it within the batch; a span that turns is told with the points of the net's sides.
 #[test]
 fn a_line_down_a_long_net_is_asked_where_the_joint_is() {
     use super::super::walk::{BATCH, seen};
     use scx_num::budget::Stop;
     let (ridge, line, _) = ridge_round_down(1e-3, true);
     let line = KnotLine { knot: 0.0, ..line };
-    let net = |n: usize, closed: bool| {
-        // a ring where it closes, a strip where not
-        let points = (0..=n)
-            .flat_map(|k| {
-                let a = core::f64::consts::TAU * (k % n) as f64 / n as f64;
-                let (s, c) = scx_num::fmath::sin_cos(a);
-                let fold = if 8 * k > 7 * n && k < n { 0.1 } else { 0.0 };
-                [(-1.0, -fold), (0.0, 0.0), (1.0, -fold)].map(|(v, d)| {
-                    if closed {
-                        [(9.0 + d) * c, (9.0 + d) * s, v]
-                    } else {
-                        [v, k as f64 / n as f64, d]
-                    }
-                })
-            })
-            .collect();
-        let mut ku = vec![0.0];
-        ku.extend((0..=n).map(|k| k as f64 / n as f64));
-        ku.push(1.0);
-        let ku = KnotVector::new(1, ku).unwrap();
-        let kv = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
-        let s = NurbsSurface::new(ku, kv, Net::new(n + 1, 3, points).unwrap(), None).unwrap();
-        if closed {
-            s.with_period(ParamAxis::U).unwrap()
-        } else {
-            s
-        }
-    };
+    let net = |n: usize, closed: bool| long_net(n, closed, |k| 8 * k > 7 * n);
     for closed in [false, true] {
         for n in [256, 4096] {
             let b = on_net(&ridge, net(n, closed), true);
@@ -869,6 +842,12 @@ fn a_line_down_a_long_net_is_asked_where_the_joint_is() {
 
     let n = 4096;
     let b = on_net(&ridge, net(n, false), true);
+    let mut items = 0;
+    let folded = b.turns_at_joint(&header(line, [0.95, 0.95]), 1e-5, |k| {
+        items += k;
+        Ok::<_, ()>(())
+    });
+    assert_eq!((folded, items), (Ok(true), 1 + 2 * (n + 1 + 3)));
     let all = header(line, [0.0, 0.8]);
     let flat = 4 * n / 5;
     let mut batches = Vec::new();
@@ -888,6 +867,64 @@ fn a_line_down_a_long_net_is_asked_where_the_joint_is() {
     });
     assert!(said.is_err());
     assert_eq!(spans, 2 * BATCH - 1);
+}
+
+/// A joint at the cut of a closed blend's net, or with an end of its box there, is on the spans at both
+/// sides of it: one fold beside the cut, on either side, is met on the net's own copy as on the
+/// others, and none away from it.
+#[test]
+fn a_joint_at_the_cut_of_a_closed_net_is_told_alike_on_every_copy() {
+    let (ridge, line, _) = ridge_round_down(1e-3, true);
+    let line = KnotLine { knot: 0.0, ..line };
+    for n in [256, 4096] {
+        let h = 0.2 / n as f64;
+        let last = long_net(n, true, |k| 8 * k > 7 * n);
+        let first = long_net(n, true, |k| 8 * k < n);
+        let middle = long_net(n, true, |k| 8 * k > 3 * n && 8 * k < 5 * n);
+        for (fold, net, turns) in [
+            ("last", last, true),
+            ("first", first, true),
+            ("middle", middle, false),
+        ] {
+            let b = on_net(&ridge, net, true);
+            for lap in [-1.0, 0.0, 1.0, 2.0] {
+                for over in [[lap, lap], [lap, lap + h], [lap - h, lap]] {
+                    let said = told(&b, &header(line, over), 1e-5);
+                    assert_eq!(said, turns, "{n} {fold} {over:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A blend's net of `n` spans along `u`, a ring where `closed` and a strip where not, its section
+/// folded at `v = 0` on the rows `fold` names, the two at the ends apart.
+fn long_net(n: usize, closed: bool, fold: impl Fn(usize) -> bool) -> NurbsSurface<3> {
+    let points = (0..=n)
+        .flat_map(|k| {
+            let a = core::f64::consts::TAU * (k % n) as f64 / n as f64;
+            let (s, c) = scx_num::fmath::sin_cos(a);
+            let fold = if k > 0 && k < n && fold(k) { 0.1 } else { 0.0 };
+            [(-1.0, -fold), (0.0, 0.0), (1.0, -fold)].map(|(v, d)| {
+                if closed {
+                    [(9.0 + d) * c, (9.0 + d) * s, v]
+                } else {
+                    [v, k as f64 / n as f64, d]
+                }
+            })
+        })
+        .collect();
+    let mut ku = vec![0.0];
+    ku.extend((0..=n).map(|k| k as f64 / n as f64));
+    ku.push(1.0);
+    let ku = KnotVector::new(1, ku).unwrap();
+    let kv = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+    let s = NurbsSurface::new(ku, kv, Net::new(n + 1, 3, points).unwrap(), None).unwrap();
+    if closed {
+        s.with_period(ParamAxis::U).unwrap()
+    } else {
+        s
+    }
 }
 
 /// Issue 3391: a joint is told to turn where a sampled step to the same tolerance, on one span of the
