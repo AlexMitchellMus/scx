@@ -640,6 +640,7 @@ mod sc_repin_c31_booleans;
 mod sc_repin_c36_blends;
 mod sc_repin_c41_blends;
 mod sc_repin_c42_blends;
+mod sc_repin_c44_blends;
 mod sc_round_fit;
 mod sc_sides;
 mod sc_size;
