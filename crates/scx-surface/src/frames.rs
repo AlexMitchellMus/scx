@@ -161,6 +161,9 @@ pub enum Piece {
 /// best given as it is known: a unit vector's own rounding turns it by about 1e-16, which moves
 /// the axis by 1e-4 at the start of a centre 1e12 out.
 ///
+/// About a coordinate axis, however long, it is the start's own differences from the centre, exact but
+/// for the rounding of each.
+///
 /// An axis with no length gives a vector that is not finite.
 #[must_use]
 pub fn radial_from_axis(centre: Point3, axis: Vec3, start: Point3) -> Vec3 {
@@ -168,6 +171,13 @@ pub fn radial_from_axis(centre: Point3, axis: Vec3, start: Point3) -> Vec3 {
     let largest = axis.x.abs().max(axis.y.abs()).max(axis.z.abs());
     let exponent = (largest.to_bits() >> 52) & 0x7ff;
     let n = axis * f64::from_bits(2046_u64.saturating_sub(exponent).max(1) << 52);
+    // A coordinate axis is its unit vector, exactly, so its length rounds nothing.
+    let n = match [n.x, n.y, n.z].map(|c| c != 0.0) {
+        [true, false, false] => Vec3::X * n.x.signum(),
+        [false, true, false] => Vec3::Y * n.y.signum(),
+        [false, false, true] => Vec3::Z * n.z.signum(),
+        _ => n,
+    };
     let x = two_sum(start.x, -centre.x);
     let y = two_sum(start.y, -centre.y);
     let z = two_sum(start.z, -centre.z);

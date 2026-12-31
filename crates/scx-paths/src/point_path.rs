@@ -186,9 +186,7 @@ impl PointPath {
                                 angle,
                                 rise,
                             } => Piece::Helix {
-                                // the point of the axis beside the start: the piece's axis is a unit
-                                // vector, whose rounding a point far along it would take with it
-                                centre: a - radial_from_axis(centre, axis, a),
+                                centre: beside(centre, axis, a),
                                 axis: (axis * angle.signum())
                                     .normalized()
                                     .ok_or(PathCause::Interval)?,
@@ -229,6 +227,19 @@ impl PointPath {
     pub fn path(&self, res: Resolution) -> Result<Path, PathCause> {
         Ok(Path::new(&self.pieces()?, res)?)
     }
+}
+
+/// The point beside `start` of the axis through `centre` along `axis`. A sweep's piece holds its axis
+/// as a unit vector, whose rounding a point far along it would take with it.
+fn beside(centre: Point3, axis: Vec3, start: Point3) -> Point3 {
+    let foot = start - radial_from_axis(centre, axis, start);
+    // where the axis does not leave a coordinate, its every point has the centre's
+    let of = |along: f64, centre: f64, foot: f64| if along == 0.0 { centre } else { foot };
+    Point3::new(
+        of(axis.x, centre.x, foot.x),
+        of(axis.y, centre.y, foot.y),
+        of(axis.z, centre.z, foot.z),
+    )
 }
 
 /// Where a piece ends.

@@ -780,6 +780,63 @@ fn a_far_point_on_a_tilted_axis_costs_no_digits() {
     }
 }
 
+/// About a coordinate axis nothing is rounded on the way: the piece a helix is swept on keeps the
+/// centre's own coordinates beside the axis, and the axis' length moves no digit.
+#[test]
+fn a_helix_about_a_coordinate_axis_keeps_its_centre() {
+    let helix = |along: f64, length: f64| PathSeg::Helix {
+        a: Point3::new(5.3, 0.2, 0.1),
+        centre: Point3::new(0.1, 0.7, along),
+        axis: Vec3::Z * length,
+        angle: TAU,
+        rise: 1.0,
+    };
+    let near = helix(0.0, 1.0);
+    for along in [0.0, 0.3, -1e12] {
+        for length in [1.0, 3.0, 0.1] {
+            let seg = helix(along, length);
+            for f in [0.0, 0.3, 1.0] {
+                assert_eq!(seg.along(f), near.along(f), "{along} {length}");
+            }
+            let path = PointPath {
+                pieces: vec![PathPiece::Segs(vec![seg])],
+            };
+            let [Piece::Helix { centre, .. }] = path.pieces().unwrap()[..] else {
+                panic!("no helix")
+            };
+            assert_eq!(centre, Point3::new(0.1, 0.7, 0.1));
+        }
+    }
+}
+
+/// A circle swept along a helix about a tilted axis is the same tube wherever the axis point lies:
+/// `pi` times the length, nothing found by the Full check.
+#[test]
+fn a_far_axis_point_sweeps_the_same_tube() {
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let k = axis.normalized().unwrap().as_vec();
+    let a = Point3::new(5.0, 0.0, 0.1);
+    let d = a - Point3::ORIGIN;
+    let r = (d - k * k.dot(d)).length();
+    for along in [0.0, 1e6, -1e12] {
+        let seg = PathSeg::Helix {
+            a,
+            centre: Point3::ORIGIN + axis * along,
+            axis,
+            angle: 1.5 * TAU,
+            rise: 1.0,
+        };
+        let path = PointPath {
+            pieces: vec![PathPiece::Segs(vec![seg])],
+        };
+        let (body, _) = swept(&path, &plane(a, seg.tangents().unwrap().0));
+        full(&body);
+        let length = 1.5 * TAU * scx_num::fmath::hypot(r, 1.0);
+        near(volume(&body), PI * length, 1e-8, "pi L");
+        assert_eq!(body.faces().count(), 3, "{along}");
+    }
+}
+
 /// The radius the chords are held to does not depend on where on the axis its point lies either: the
 /// tolerance at which the most chords there are just suffice is the same.
 #[test]

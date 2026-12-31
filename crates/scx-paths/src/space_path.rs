@@ -886,9 +886,13 @@ impl PathSeg {
                 angle,
                 rise,
             } => {
-                let r = Winding::of(a, centre, axis, rise)?.radial(angle * f.clamp(0.0, 1.0));
+                let w = Winding::of(a, centre, axis, rise)?;
+                let r = w.radial(angle * f.clamp(0.0, 1.0));
                 let k = r * (-1.0 / (r.dot(r) + rise * rise));
-                Bend::of_radius(k, r.length(), centre.to_vec().length())
+                // read from the foot: of the centre's own distance only the square of a rounding
+                // is left ([`radial_from_axis`])
+                let world = w.foot.to_vec().length() + f64::EPSILON * (a - centre).length();
+                Bend::of_radius(k, r.length(), world)
             }
         }
     }
@@ -1407,6 +1411,29 @@ pub mod catmull_rom {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How far a helix's bend may be off does not grow with the distance of its axis point.
+    #[test]
+    fn a_far_axis_point_leaves_the_bends_error() {
+        let axis = Vec3::new(1.0, 2.0, 3.0);
+        let bend = |along: f64| {
+            let seg = PathSeg::Helix {
+                a: Point3::new(5.0, 0.0, 0.1),
+                centre: Point3::ORIGIN + axis * along,
+                axis,
+                angle: 1.0,
+                rise: 1.0,
+            };
+            seg.bends().unwrap()[1]
+        };
+        let near = bend(0.0);
+        for along in [1e6, -1e12] {
+            let far = bend(along);
+            assert!((far.k - near.k).length() <= near.off, "{far:?} {near:?}");
+            assert!(far.off <= 1.1 * near.off, "{far:?} {near:?}");
+            assert!(far.along_off <= 1.1 * near.along_off, "{far:?} {near:?}");
+        }
+    }
 
     /// The inversion as it was before PF4917: sixty halvings of the table's piece.
     fn by_halving(b: &SpaceBezier, f: f64) -> f64 {

@@ -129,3 +129,20 @@ fn a_radial_is_read_from_any_point_of_the_axis() {
     let up = radial_from_axis(Point3::new(1.0, 2.0, -1e12), Vec3::Z, start);
     assert_eq!(up, Vec3::new(4.0, -2.0, 0.0));
 }
+
+/// About a coordinate axis the radial is the start's own differences from the centre, to the bit,
+/// whatever the axis' length and sign.
+#[test]
+fn a_radial_from_a_coordinate_axis_rounds_nothing_more() {
+    let (centre, start) = (Point3::new(0.1, 0.7, -1.3), Point3::new(5.3, 0.2, 0.9));
+    let d = start - centre;
+    for scale in [1.0, 3.0, -2.5, 0.1, 1e200, -1e-200] {
+        for (axis, want) in [
+            (Vec3::X, Vec3::new(0.0, d.y, d.z)),
+            (Vec3::Y, Vec3::new(d.x, 0.0, d.z)),
+            (Vec3::Z, Vec3::new(d.x, d.y, 0.0)),
+        ] {
+            assert_eq!(radial_from_axis(centre, axis * scale, start), want);
+        }
+    }
+}
