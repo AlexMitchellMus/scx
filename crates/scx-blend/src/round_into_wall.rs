@@ -6423,8 +6423,8 @@ fn all_into_walls(
         // every column read on the part before any is filled: a filled column stands past an end
         // of the edge, and the next read on it would answer by the columns' order (row PF6593)
         // a side whose readings leave a fill undecided is the route not taken, never an unfilled one
-        let Some(past) = crate::past_part::runs_past_part(&without, &aboves, &each, asks, cx)?
-        else {
+        let parts = (start, &without);
+        let Some(past) = crate::past_part::runs_past_part(parts, &aboves, &each, asks, cx)? else {
             return Ok(None);
         };
         for (above, _) in aboves.iter().zip(past).filter(|&(_, past)| past) {
