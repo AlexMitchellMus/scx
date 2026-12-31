@@ -220,7 +220,7 @@ fn resolved_within(
 }
 
 /// Charges `n` units and polls the stop, before the work they stand for.
-fn pay(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), LocalError> {
+pub(crate) fn pay(budget: &mut Budget, stop: &Stop, n: u64) -> Result<(), LocalError> {
     #[cfg(test)]
     paid::told(stop, n);
     stop.check().map_err(|_| LocalError::Stopped)?;
@@ -1465,7 +1465,7 @@ fn crossing_side(
 
 /// What is paid under one stop, and the payment that sets it.
 #[cfg(test)]
-mod paid {
+pub(crate) mod paid {
     use scx_num::budget::Stop;
 
     /// By a stop's address: the payments to come before the one that sets it, the payments told
@@ -1479,7 +1479,7 @@ mod paid {
 
     /// `f` with `stop` set at the payment after the first `after`: its answer, and how many
     /// payments and units were told.
-    pub(super) fn with<T>(stop: &Stop, after: usize, f: impl FnOnce() -> T) -> (T, [u64; 2]) {
+    pub(crate) fn with<T>(stop: &Stop, after: usize, f: impl FnOnce() -> T) -> (T, [u64; 2]) {
         STOPS.lock().unwrap().push((key(stop), after, [0; 2]));
         let out = f();
         let mut stops = STOPS.lock().unwrap();
