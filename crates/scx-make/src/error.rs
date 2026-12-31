@@ -388,8 +388,9 @@ pub enum Unsupported {
         /// An input region of the second.
         second: usize,
     },
-    /// The planar union of a prism's regions was not decided ([`scx_planar::boolean_chorded`]'s
-    /// cause, other than its stop and its defect).
+    /// The planar union of a prism's regions, or of the two cutters of one run of a sweep between
+    /// its corners, was not decided: the planar Boolean's cause, other than its stop and its
+    /// defect. The kind is the cause's.
     RegionUnion(RegionBooleanError),
     /// A face on a NURBS surface whose boundary meets itself (a seam of a closed surface), or
     /// that has an end of its domain no knot insertion reaches.
@@ -510,7 +511,7 @@ pub enum Unsupported {
     SideWork(Exhausted),
     /// The cut of a sweep's profile along the axis of a bend it reaches past (module
     /// `sweep::bent`, KC-1) was not decided: the planar Boolean's cause, other than its
-    /// stop.
+    /// stop. The kind is the cause's.
     BendCut(RegionBooleanError),
     /// A wall of a plain sweep through a corner next to an arc piece has no face left after
     /// its run is cut back to its mitre planes and the runs are united (the mitre takes it
@@ -582,8 +583,8 @@ pub enum Defect {
     /// which can put the arc's end farther from the next piece than either half's was. Its `index`
     /// is still the given path's piece after the gap.
     Station(FrameError),
-    /// The planar union of a prism's regions did not close its kept pieces into loops
-    /// ([`RegionBooleanError::Defect`]).
+    /// The planar union of a prism's regions, or of the two cutters of one run of a sweep, did
+    /// not close its kept pieces into loops ([`RegionBooleanError::Defect`]).
     RegionUnion,
     /// A cornered sweep named a face at a cut corner that no run leaves: the corner's runs
     /// were found without it.
@@ -799,8 +800,7 @@ impl MakeError {
             ) => *kind,
             // a spent budget or a set stop met in a surface or curve is a limit, not a fault
             Self::Unsupported(
-                Unsupported::EndsOverlap(RegionBooleanError::Exhausted(_))
-                | Unsupported::ObliqueTrim(ParameterLineError::Exhausted(_))
+                Unsupported::ObliqueTrim(ParameterLineError::Exhausted(_))
                 | Unsupported::CrossingWork(_)
                 | Unsupported::SideWork(_),
             )
@@ -809,12 +809,9 @@ impl MakeError {
                 | Defect::Curve(CurveError::Exhausted(_)),
             )
             | Self::Full(_) => ErrorKind::Exhausted,
-            Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Stopped)) => {
-                ErrorKind::Cancelled
-            }
-            Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Defect)) => {
-                ErrorKind::Defect
-            }
+            Self::Unsupported(
+                Unsupported::EndsOverlap(e) | Unsupported::RegionUnion(e) | Unsupported::BendCut(e),
+            ) => planar_kind(e),
             // where a cavity lies was not answered: the question's own kind
             Self::SplineBody(SplineBodyFault::Cavity {
                 cause: CavityCause::Query(e),
@@ -1327,6 +1324,27 @@ impl From<PlanarError> for MakeError {
             ErrorKind::Unsupported => Self::Unsupported(Unsupported::Profile(e)),
             _ => Self::Refused(Refusal::Profile(e)),
         }
+    }
+}
+
+/// The kind of a planar Boolean's error.
+const fn planar_kind(e: &RegionBooleanError) -> ErrorKind {
+    match e {
+        RegionBooleanError::Exhausted(_) => ErrorKind::Exhausted,
+        RegionBooleanError::Stopped => ErrorKind::Cancelled,
+        RegionBooleanError::Defect => ErrorKind::Defect,
+        _ => ErrorKind::Unsupported,
+    }
+}
+
+/// The error of a planar union that a body needs: a stop is the caller's, pieces that do not
+/// close are [`Defect::RegionUnion`], and any other cause is held by
+/// [`Unsupported::RegionUnion`], a spent budget too.
+pub(crate) const fn region_union(e: RegionBooleanError) -> MakeError {
+    match e {
+        RegionBooleanError::Stopped => MakeError::Stopped(Stopped),
+        RegionBooleanError::Defect => MakeError::Defect(Defect::RegionUnion),
+        e => MakeError::Unsupported(Unsupported::RegionUnion(e)),
     }
 }
 

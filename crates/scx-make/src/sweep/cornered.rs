@@ -171,7 +171,7 @@ use super::walls::{self, CornerFaces, Profile, SweepFaces, crossing, reach};
 use super::within::{Within, part as part_of};
 use crate::Made;
 use crate::block::block;
-use crate::error::{Defect, MakeError, Refusal, Unsupported};
+use crate::error::{Defect, MakeError, Refusal, Unsupported, region_union};
 use crate::extrude::{Span, extrude};
 use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Station, Stop, corner_turn, frames};
 use crate::revolve::Wall;
@@ -4295,7 +4295,7 @@ impl<'a> Cornered<'a> {
                 &mut budget,
                 cx.stop,
             )
-            .map_err(|e| MakeError::Unsupported(Unsupported::RegionUnion(e)))?;
+            .map_err(region_union)?;
             let span = Span::new(Length::ZERO, Length::from_mm(p.height));
             for piece in one {
                 blocks.push(extrude(&piece.region, &frame, span, cx)?.body);
@@ -7354,6 +7354,70 @@ mod tests {
             Err(MakeError::Defect(Defect::Interval))
         });
         assert!(matches!(refused, Err(MakeError::Defect(Defect::Interval))));
+    }
+
+    /// A line, an arc of 185 degrees and a line, whose corners turn towards the arc's axis: the two
+    /// cutters of the arc's run overlap and go in as one prism of their outlines' union. A stop and
+    /// a budget that runs out in that union are told as themselves, not as a sweep that is not
+    /// made. Nothing in the step polls the stop before the union does, so one set beforehand is met
+    /// there.
+    #[test]
+    fn a_stop_and_a_spent_budget_in_the_union_of_two_cutters_are_told_as_themselves() {
+        let doc = Document::default();
+        let res = doc.resolution();
+        let turned = |v: Vec3, degrees: f64| {
+            let (sin, cos) = fmath::sin_cos(degrees.to_radians());
+            Vec3::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos, 0.0)
+        };
+        let from = Point3::ORIGIN + Vec3::X * 3.0;
+        let to = Point3::ORIGIN + turned(Vec3::X * 3.0, 185.0);
+        let (into, out) = (turned(Vec3::Y, -85.0), turned(Vec3::Y, 185.0 + 85.0));
+        let start = from - into * 20.0;
+        let legs = [
+            Piece::Line {
+                from: start,
+                to: from,
+            },
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: UnitVec3::Z,
+                start: from,
+                angle: 185.0_f64.to_radians(),
+            },
+            Piece::Line {
+                from: to,
+                to: to + out * 20.0,
+            },
+        ];
+        let path = Path::new(&legs, res).unwrap();
+        let bar = [[0.0, 0.0], [2.8, 0.0], [2.8, 1.0], [0.0, 1.0]].map(|[x, y]| Point2::new(x, y));
+        let region = outline_of(&bar, res).unwrap();
+        let plane = Frame::new(start, into, turned(into, 90.0)).unwrap();
+        let (joins, profile) = ([vec![false; 4]], Profile::Region(&region));
+        let (mut unlimited, stop) = (Budget::unlimited(), Halt::new());
+        let mut asks = Asks::new(&mut unlimited);
+        let taken = taking(profile, &plane, (&path, None), res, false, &mut asks, &stop).unwrap();
+        let all = cuts(&path, res, &taken.meet, taken.every).unwrap();
+        let job = Cornered::new(profile, &joins, (&plane, &path), taken.every, doc).unwrap();
+        let (located, _) = job.locate(&taken.meet, None, &mut asks, &stop).unwrap();
+        let settled = Router::new(&job, None, &located).settled(all, taken.meet);
+        let runs = settled.unwrap().routed;
+        let run = runs.iter().find(|r| r.leads_past.len() == 2).unwrap();
+        let made = |limit: u64, stop: &Halt| {
+            let mut plain = PlainCx::with_budget(limit);
+            job.cutting_blocks(run, &located, &mut plain.cx_stopping(&doc, stop))
+        };
+        // the sweep is made this way, one block of the two cutters
+        let (path, mut plain) = ((&path, None), PlainCx::new());
+        let cx = &mut plain.cx(&doc);
+        let whole = swept(profile, &joins, &plane, path, false, &mut asks, cx);
+        assert!(matches!(whole, Ok(Swept::Made(_))));
+        assert_eq!(made(u64::MAX, &stop).unwrap().len(), 1);
+        let spent = made(0, &stop).unwrap_err().kind();
+        stop.set();
+        let halted = made(u64::MAX, &stop).unwrap_err();
+        let told = (ErrorKind::Exhausted, MakeError::Stopped(Stopped));
+        assert_eq!((spent, halted), told);
     }
 
     /// Whether a closed path turns one way is the same from every corner it is started at. In one
