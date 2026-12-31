@@ -43,7 +43,7 @@ use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 
 use super::{ContinueAs, extend_by_distance_at};
 use crate::itself::{Itself, ItselfError, Parts, Verdict};
-use crate::one_to_one::{Halted, less, settled};
+use crate::one_to_one::{Halted, less, paid, settled};
 use crate::{Definition, Surface, SurfaceError};
 
 /// The sides, in the order every array here is in.
@@ -157,7 +157,8 @@ impl From<NotCarried> for CarryError {
 /// that ends inside `across` (or on it, or within `tol` of it) until it reaches across (module docs). A plane, cylinder, cone, sphere or torus
 /// has no such side, and comes back as it is. Two places nearer than `tol` count as one.
 ///
-/// `budget` is charged for each point of a net grown or halved and each piece proved, before it is.
+/// The stop is asked first. `budget` is charged for each point of a net converted, grown or halved and
+/// each piece proved, before it is.
 ///
 /// # Errors
 ///
@@ -172,6 +173,7 @@ pub fn carry_across(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Carried, CarryError> {
+    paid(0, budget, stop)?;
     let as_it_is = || Carried {
         surface: surface.clone(),
         past: [None; 4],
@@ -182,7 +184,7 @@ pub fn carry_across(
         .expanded(tol)
         .filter(|_| tol.is_finite() && tol > 0.0)
         .ok_or(NotCarried::BadInput)?;
-    let Some(net) = net_of(surface)? else {
+    let Some(net) = net_of(surface, budget, stop)? else {
         return Ok(as_it_is());
     };
     let from = net.domain();
@@ -305,8 +307,13 @@ fn grown(
     }
 }
 
-/// The exact net of `surface` over its whole domain; `None` for a kind with no side to carry.
-fn net_of(surface: &Surface) -> Result<Option<Arc<NurbsSurface<3>>>, NotCarried> {
+/// The exact net of `surface` over its whole domain; `None` for a kind with no side to carry. An
+/// extrusion's or a revolution's is worked out from the net it holds, paid for by its points.
+fn net_of(
+    surface: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Arc<NurbsSurface<3>>>, CarryError> {
     let p = match surface {
         Surface::Nurbs(n) => return Ok(Some(Arc::clone(n))),
         Surface::Procedural(p) => p,
@@ -316,7 +323,7 @@ fn net_of(surface: &Surface) -> Result<Option<Arc<NurbsSurface<3>>>, NotCarried>
         p.definition(),
         Definition::Extrusion(_) | Definition::Revolution(_)
     ) {
-        return Err(NotCarried::HeldByDefinition);
+        return Err(NotCarried::HeldByDefinition.into());
     }
     let range = |d: &ParamDomain| match *d {
         ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
@@ -325,21 +332,16 @@ fn net_of(surface: &Surface) -> Result<Option<Arc<NurbsSurface<3>>>, NotCarried>
     };
     let d = surface.domain();
     let (Some(u), Some(v)) = (range(&d.u), range(&d.v)) else {
-        return Err(NotCarried::NoNet);
+        return Err(NotCarried::NoNet.into());
     };
+    paid(p.net().points().points().len(), budget, stop)?;
     let net = p.to_nurbs(&Extent2d::from_intervals(u, v));
     net.map(|n| Some(Arc::new(n)))
-        .map_err(|_| NotCarried::NoNet)
+        .map_err(|_| NotCarried::NoNet.into())
 }
 
 const fn is_v(side: Boundary) -> bool {
     matches!(side, Boundary::VMin | Boundary::VMax)
-}
-
-/// Pays for `points` points of a net, before they are read.
-fn paid(points: usize, budget: &mut Budget, stop: &Stop) -> Result<(), Halted> {
-    stop.check().map_err(|_| Halted::Stopped)?;
-    budget.charge(points as u64).map_err(Halted::Exhausted)
 }
 
 /// The box of `points`, `None` where one is not finite.
@@ -502,7 +504,7 @@ fn clear_of_itself(
     let mut cells = strips;
     cells.push(from);
     let cells = parted(cells, closed);
-    match Itself::new(s, to, tol).verdict(&cells, &mut parts, budget, stop) {
+    match Itself::new(s, to, tol, budget, stop)?.verdict(&cells, &mut parts, budget, stop) {
         Ok(Verdict::Clear) => Ok(true),
         Ok(Verdict::Undecided) => Ok(false),
         Ok(Verdict::Crosses) => Err(NotCarried::RunsIntoItself.into()),

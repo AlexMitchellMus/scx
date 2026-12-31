@@ -22,7 +22,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::Surface;
-use crate::one_to_one::{Halted, injective, injective_over};
+use crate::one_to_one::{Halted, injective, injective_over, paid};
 
 /// Cells and pairs of cells looked at for one face at most.
 const PIECES: usize = 1 << 14;
@@ -114,19 +114,35 @@ pub struct Itself<'a> {
 
 impl<'a> Itself<'a> {
     /// `s` over `to`; two places nearer than `zone` are one.
-    #[must_use]
-    pub fn new(s: &'a Surface, to: Extent2d, zone: f64) -> Self {
-        let joins = [ParamAxis::U, ParamAxis::V].map(|axis| joined(s, to, axis));
-        Self { s, to, joins, zone }
-    }
-
-    /// Whether the surface meets itself over `cells`, which cover the box of parameters asked, where
-    /// `parts` counts it. At most `1 << 14` cells and pairs of cells are looked at.
     ///
     /// # Errors
     ///
-    /// [`ItselfError::Halted`]: a unit is charged for each piece and pair read. [`ItselfError::NoBox`]
-    /// for a cell with no box, which is a defect.
+    /// [`Halted`]: a unit is charged for each point of the four sides of a net, before they are read.
+    pub fn new(
+        s: &'a Surface,
+        to: Extent2d,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, Halted> {
+        let ends = match s {
+            Surface::Nurbs(n) => 2 * (n.points().nrows() + n.points().ncols()),
+            _ => 0,
+        };
+        paid(ends, budget, stop)?;
+        let joins = [ParamAxis::U, ParamAxis::V].map(|axis| joined(s, to, axis));
+        Ok(Self { s, to, joins, zone })
+    }
+
+    /// Whether the surface meets itself over `cells`, which cover the box of parameters asked, where
+    /// `parts` counts it. At most `1 << 14` cells and pairs of cells are looked at, `cells` and their
+    /// pairs first; no more than three times as many are held at once, however many `cells` there are.
+    ///
+    /// # Errors
+    ///
+    /// [`ItselfError::Halted`]: before `parts` is asked of a cell or a pair the stop is polled and a unit
+    /// charged, whether or not it is then passed over; and a unit for each piece read and each crossing
+    /// searched for. [`ItselfError::NoBox`] for a cell with no box, which is a defect.
     pub fn verdict(
         &self,
         cells: &[Extent2d],
@@ -134,18 +150,21 @@ impl<'a> Itself<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Verdict, ItselfError> {
-        // the largest first, so that a crossing is searched for all over the face
+        paid(0, budget, stop)?;
+        // the largest first, so that a crossing is searched for all over the face: the cells given and
+        // their pairs, each made as it is reached, then what is cut from them in the order it was cut
+        let mut given = cells.iter().enumerate().flat_map(|(i, &a)| {
+            let after = cells.iter().skip(i + 1);
+            core::iter::once(Ask::One(a)).chain(after.map(move |&b| Ask::Two(a, b)))
+        });
         let mut asks: VecDeque<Ask> = VecDeque::new();
-        for (i, &a) in cells.iter().enumerate() {
-            asks.push_back(Ask::One(a));
-            asks.extend(cells.iter().skip(i + 1).map(|&b| Ask::Two(a, b)));
-        }
         let (mut looked, mut searches) = (0, 0);
-        while let Some(ask) = asks.pop_front() {
+        while let Some(ask) = given.next().or_else(|| asks.pop_front()) {
             looked += 1;
             if looked > PIECES {
                 return Ok(Verdict::Undecided);
             }
+            paid(1, budget, stop)?;
             let cells = match ask {
                 Ask::One(c) => [c, c],
                 Ask::Two(a, b) => [a, b],
@@ -164,10 +183,6 @@ impl<'a> Itself<'a> {
                 Ask::Two(a, b) => {
                     let touching = self.touch(a, b);
                     if touching.is_empty() {
-                        budget.charge(1).map_err(Halted::Exhausted)?;
-                        if stop.is_set() {
-                            return Err(Halted::Stopped.into());
-                        }
                         match self.apart(a, b) {
                             Apart::Far => continue,
                             // either side of a thin cell of one sheet, or a sheet back at itself
@@ -180,7 +195,7 @@ impl<'a> Itself<'a> {
                         }
                         if searches < SEARCHES {
                             searches += 1;
-                            budget.charge(1).map_err(Halted::Exhausted)?;
+                            paid(1, budget, stop)?;
                             if self.crossing([a.mid(), b.mid()], parts).is_some() {
                                 return Ok(Verdict::Crosses);
                             }

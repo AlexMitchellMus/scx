@@ -159,7 +159,8 @@ impl<'a> Grown<'a> {
             }
             None => vec![to],
         };
-        let found = Itself::new(&s, to, res.zone().mm()).verdict(&cells, &mut faces, budget, stop);
+        let itself = Itself::new(&s, to, res.zone().mm(), budget, stop)?;
+        let found = itself.verdict(&cells, &mut faces, budget, stop);
         found.map_err(|e| match e {
             ItselfError::Halted(h) => h.into(),
             ItselfError::NoBox => super::LocalDefect::NoBox.into(),

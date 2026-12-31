@@ -18,16 +18,22 @@ use scx_boolean::{
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, RegionId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{Extrusion, NotCarried, Procedural, Revolution, Surface};
+use scx_surface::blend::{Blend, NetFit, Section, Side, Size, Support};
+use scx_surface::{
+    BlendSurface, CarryError, Definition, Extrusion, NotCarried, Plane, Procedural, Revolution,
+    Screw, Surface, Sweep,
+};
 use scx_testkit::bodies::made;
 
 /// Where a case stands: its sizes times `scale`, in `frame`.
@@ -310,9 +316,7 @@ fn the_carry_is_paid_for_and_stops() {
     assert!(matches!(
         run(u64::MAX, &stop),
         (
-            Err(scx_surface::CarryError::Halted(
-                scx_surface::one_to_one::Halted::Stopped
-            )),
+            Err(CarryError::Halted(scx_surface::one_to_one::Halted::Stopped)),
             0
         )
     ));
@@ -343,7 +347,7 @@ fn a_rational_net_with_uneven_weights_moves_no_farther_than_it_says() {
     assert!(made.source <= 0.25e-5, "{}", made.source);
     for i in 0..=8 {
         for j in 0..=8 {
-            let at = scx_num::vector2d::Point2::new(f64::from(i) / 8.0, f64::from(j) / 8.0);
+            let at = Point2::new(f64::from(i) / 8.0, f64::from(j) / 8.0);
             let moved = by.point(at).distance(made.surface.point(at));
             assert!(
                 moved <= made.source + 1e-12,
@@ -466,4 +470,185 @@ fn an_extrusion_and_a_revolution_that_end_inside_the_block_split_it() {
         &of(Procedural::new(r)),
         [inside, 4320.0 - inside],
     );
+}
+
+/// [`splits`], and what the split owes.
+fn splits_owing(body: &Brep, by: &Surface, want: [f64; 2], owing: &[Owed]) {
+    splits(at_origin(), body, by, want);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let owed: Vec<Owed> = under(proofs, |cx| {
+            let mark = cx.scratch.owed_mark();
+            split_carried(body, by, cx).unwrap();
+            let owed = cx.scratch.take_owed(mark);
+            owed.into_iter().map(|o| o.owed).collect()
+        });
+        assert_eq!(owed, owing, "{proofs:?}");
+    }
+}
+
+/// The round of radius 6 between the planes x = 0 and y = 0, its ball about (6, 6), over `z`.
+fn round(z: [f64; 2]) -> Surface {
+    let plane = |x: Vec3, n: Vec3| {
+        let frame = Frame::new(Point3::ORIGIN, n, x).unwrap();
+        Arc::new(Surface::Plane(Plane::new(frame)))
+    };
+    let (x, y, up) = (
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    // on each plane, its foot 6 from the edge and along z
+    let rail = |at: [f64; 2], along: [f64; 2]| {
+        let (at, along) = (Point2::new(at[0], at[1]), Vec2::new(along[0], along[1]));
+        Curve2::Line(Line2::new(at, along).unwrap())
+    };
+    let blend = Blend::new(
+        [
+            // u = y, v = z
+            Support::new(plane(y, x), Side::Front, rail([6.0, 0.0], [0.0, 1.0])),
+            // u = x, v = -z
+            Support::new(plane(x, y), Side::Front, rail([6.0, 0.0], [0.0, -1.0])),
+        ],
+        Curve::Line(Line::new(Point3::new(6.0, 6.0, 0.0), up).unwrap()),
+        Size::Constant(Length::from_mm(6.0)),
+        Section::Circle,
+    )
+    .unwrap();
+    let over = Extent1d::new(z[0], z[1]).unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let net = blend.to_nurbs(over, 1e-6, NetFit::Exact, &mut budget, &stop);
+    let def = Definition::Blend(BlendSurface::from(net.unwrap()));
+    Surface::Procedural(Arc::new(Procedural::new(def).unwrap()))
+}
+
+#[test]
+fn a_round_past_the_body_splits_it_and_one_that_ends_in_it_is_refused() {
+    // The block x and y 1 to 9: the quarter circle about (6, 6) leaves it at (1, 6 - sqrt 11) and
+    // (6 - sqrt 11, 1), and cuts off the corner at (1, 1).
+    let block = at_origin().block([1.0, 1.0, 0.0], [8.0, 8.0, 10.0]);
+    let root = 11.0_f64.sqrt();
+    let turn = fmath::asin(5.0 / 6.0) - fmath::asin(root / 6.0);
+    let corner = 10.0 * (25.0 - 5.0 * root - 18.0 * turn);
+    let want = [corner, 640.0 - corner];
+    splits_owing(&block, &round([-2.0, 12.0]), want, &[]);
+    refuses(&block, &round([3.0, 7.0]), NotCarried::HeldByDefinition);
+}
+
+/// The winding ramp z = 5 + 8 a / (2 pi) over the angles `a` from `-turn` to `turn` (radians) about
+/// the z axis, from 9 to 16 off it.
+fn ramp(turn: f64) -> Surface {
+    let screw = Screw::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        8.0,
+        Extent1d::new(-turn, turn).unwrap(),
+        None,
+        Resolution::default(),
+    )
+    .unwrap();
+    let out = Line::new(Point3::new(0.0, 0.0, 5.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let from = Extent1d::new(9.0, 16.0).unwrap();
+    let sweep = Sweep::new(&Curve::Line(out), from, screw).unwrap();
+    let made = Procedural::new(Definition::Sweep(sweep)).unwrap();
+    Surface::Procedural(Arc::new(made))
+}
+
+#[test]
+fn a_swept_ramp_past_the_body_splits_it_and_one_that_ends_in_it_is_refused() {
+    // The block x 10 to 14, y -3 to 3, z 0 to 12 reaches 0.3 radians either way. What the ramp
+    // rises above z = 5 on one side of y = 0 it falls below on the other: 24 x 5 under it.
+    let block = at_origin().block([10.0, -3.0, 0.0], [4.0, 6.0, 12.0]);
+    splits_owing(&block, &ramp(0.6), [120.0, 168.0], &[Owed::FitNetRead]);
+    refuses(&block, &ramp(0.1), NotCarried::HeldByDefinition);
+}
+
+#[test]
+fn a_long_extrusion_or_revolution_is_paid_for_before_it_is_worked_out() {
+    let across = at_origin()
+        .block([0.0; 3], [24.0, 18.0, 10.0])
+        .bounding_box()
+        .unwrap();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    // A flat or a round wall whose generator has `n` points.
+    let walls = |n: u32| {
+        let (last, count) = (f64::from(n - 1), n as usize);
+        let inner = (1..n - 3).map(|i| f64::from(i) / f64::from(n - 3));
+        let knots = [0.0; 4].into_iter().chain(inner).chain([1.0; 4]).collect();
+        let line = |p: &dyn Fn(f64) -> [f64; 3]| {
+            let poles: Vec<_> = (0..n).map(|i| p(f64::from(i) / last)).collect();
+            assert_eq!(poles.len(), count);
+            let c = NurbsCurve::new(
+                KnotVector::new(3, Clone::clone(&knots)).unwrap(),
+                poles,
+                None,
+            );
+            Curve::Nurbs(Arc::new(c.unwrap()))
+        };
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        let flat = line(&|t| [6.0 + 12.0 * t, 9.0, 0.0]);
+        let turned = line(&|t| [16.0, 9.0, 3.0 + 4.0 * t]);
+        let e = Extrusion::new(&flat, whole, up, Extent1d::new(3.0, 7.0).unwrap()).unwrap();
+        let r = Revolution::new(&turned, whole, Point3::new(12.0, 9.0, 0.0), up).unwrap();
+        [Procedural::new(e).unwrap(), Procedural::new(r).unwrap()]
+    };
+    let run = |s: &Surface, limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let proofs = Proofs::Sample;
+        // no side is named: the conversion and the reading of its net alone
+        let made =
+            scx_surface::carry_across(s, [false; 4], &across, 1e-5, proofs, &mut budget, stop);
+        (made.map(|c| c.past), budget.used())
+    };
+    let used = |p: Procedural| {
+        let points = p.net().points().points().len() as u64;
+        let s = Surface::Procedural(Arc::new(p));
+        let (made, used) = run(&s, u64::MAX, &Stop::new());
+        assert_eq!(made, Ok([None; 4]));
+        assert!(used >= 2 * points, "{used} for {points}");
+        assert_eq!(run(&s, used, &Stop::new()), (Ok([None; 4]), used));
+        // one short of the net held it ends before the conversion, one short of all of it after
+        for limit in [0, points - 1, used - 1] {
+            let (made, _) = run(&s, limit, &Stop::new());
+            assert!(
+                matches!(
+                    made,
+                    Err(CarryError::Halted(
+                        scx_surface::one_to_one::Halted::Exhausted(_)
+                    ))
+                ),
+                "{limit} of {used}: {made:?}"
+            );
+        }
+        let stop = Stop::new();
+        stop.set();
+        let stopped = Err(CarryError::Halted(scx_surface::one_to_one::Halted::Stopped));
+        assert_eq!(run(&s, u64::MAX, &stop), (stopped, 0));
+        used
+    };
+    let ([e, r], [long_e, long_r]) = (walls(100), walls(400));
+    assert_eq!(4 * used(e), used(long_e));
+    assert_eq!(4 * used(r), used(long_r));
+}
+
+#[test]
+fn a_split_given_less_than_it_needs_runs_out_as_itself() {
+    let block = at_origin().block([0.0; 3], [24.0, 18.0, 10.0]);
+    let by = at_origin().wall(&STEP, [3.0, 7.0]);
+    let run = |limit: u64| {
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        split_carried(&block, &by, &mut cx).map(|s| s.done.report.work)
+    };
+    let used = run(u64::MAX).unwrap();
+    assert_eq!(run(used), Ok(used));
+    let parts = (0..32).map(|i| used * i / 32);
+    for limit in parts.chain([1, used - 1]) {
+        // a stage given what is left names that as its limit
+        let got = run(limit);
+        assert!(
+            matches!(got, Err(BooleanError::Exhausted { .. })),
+            "{limit} of {used}: {got:?}"
+        );
+    }
 }
