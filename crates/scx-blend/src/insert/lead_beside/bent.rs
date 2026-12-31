@@ -2,10 +2,12 @@
 //! What a chamfer takes of a flat beside an edge that bends, or whose other face does (row
 //! `PF13305`): no point of it further from the edge than the chamfer's foot there, so a piece of a
 //! ring along an arc. Past an end where the flat's next side leans outward the chamfer runs on to
-//! that side; what it takes there is held by the edge's circle of curvature carried on.
+//! that side; what it takes there is held by the edge's own line or circle carried on. How another
+//! curve would run on is not read: such an edge is clear only where nothing lies past its ends.
 
 use scx_curve::{Circle, CurveError, Line};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_nurbs::Approach;
 
@@ -19,12 +21,11 @@ use crate::{PlanError, TraceError};
 /// How closely the angle between an edge's faces is bounded, in its cosine.
 const WEDGE_GAP: f64 = 1e-3;
 
-/// The greatest radius of curvature read as a circle's: past it the edge is carried on straight.
-const NEARLY_STRAIGHT: f64 = 1e7;
-
 /// The points of a flat within a distance of the edge a chamfer is asked on.
 pub(super) struct Band<'a> {
     along: Vec<Piece<'a>>,
+    /// Whether it may take more, past an end, than those hold.
+    open: bool,
 }
 
 /// A curve, and how near it the chamfer's foot may come.
@@ -76,27 +77,39 @@ impl<'a> Band<'a> {
                 pay(1 + l.len() as u64, budget, stop)?;
             }
         }
-        if let Some(own) = edge.uses_on(|x| x.id() == f).next() {
+        // one without a bound takes any place
+        let mut open = !foot.is_finite();
+        if !open
+            && let Some(own) = edge.uses_on(|x| x.id() == f).next()
+            // a rim whole has no end
+            && own.next().position() != own.position()
+        {
             for on in [false, true] {
                 pay(scx_curve::enclosure_units(curve), budget, stop)?;
-                let Some(guide) = Guide::of(own, curve, *interval, on) else {
-                    continue;
+                let past = match Guide::of(own, curve, *interval, on) {
+                    Some(guide) => {
+                        let picked = (on, ask.edges.as_slice());
+                        let edge = (own, curve, *interval);
+                        match guide.past(edge, (foot, tol), picked, budget, stop)? {
+                            Beyond::Ends => continue,
+                            Beyond::To(past) => guide.carried_on(past),
+                            Beyond::Open => None,
+                        }
+                    }
+                    None => None,
                 };
-                let past = guide.past(own, (foot, tol), on, budget, stop)?;
-                if past > tol
-                    && let Some((curve, over)) = guide.carried_on(past)
-                {
-                    // another curve than a line or a circle leaves its circle of curvature further on
-                    let reach = if guide.exact { foot } else { 2.0 * foot };
-                    along.push(Piece {
+                match past {
+                    Some((curve, over)) => along.push(Piece {
                         curve: std::borrow::Cow::Owned(curve),
                         over,
-                        near: reach - within,
-                    });
+                        near: foot - within,
+                    }),
+                    // what it takes there is not known
+                    None => open = true,
                 }
             }
         }
-        Ok(Some(Self { along }))
+        Ok(Some(Self { along, open }))
     }
 
     /// Whether `rail` over `over` may come inside by more than the resolution: `true` wherever it is
@@ -110,12 +123,12 @@ impl<'a> Band<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, InsertError> {
+        if self.open {
+            return Ok(true);
+        }
         for p in &self.along {
             if p.near <= 0.0 {
                 continue;
-            }
-            if !p.near.is_finite() {
-                return Ok(true);
             }
             let near = Length::from_mm(p.near);
             let apart = p
@@ -169,23 +182,66 @@ fn foot_at_most(
     })
 }
 
-/// An edge at one of its ends, carried on along its circle of curvature, or straight.
+/// What a chamfer takes past an end of its edge.
+enum Beyond {
+    /// Nothing: the flat's boundary goes back there, or out.
+    Ends,
+    /// No point further on than this along the edge's own line or circle.
+    To(f64),
+    /// Not bounded.
+    Open,
+}
+
+/// How far a side of the flat is followed, in pieces.
+const PIECES: usize = 4096;
+
+/// The sine of the angle up to which a side runs on smoothly from an edge.
+const SMOOTH: f64 = 1e-3;
+
+/// An edge at one of its ends. The coordinates of `local`: for a circle about its centre, `x` out to the
+/// end and `y` ahead; else from the end, `x` ahead and `y` into the face.
 struct Guide {
-    end: Point3,
-    /// Out of the edge.
-    ahead: Vec3,
-    /// Into the face.
-    into: Vec3,
-    /// The circle's centre and radius.
-    round: Option<(Point3, f64)>,
-    /// Whether the edge's own curve runs on so.
+    local: Affine,
+    frame: Frame,
+    /// The circle's radius, and whether the face lies outside it.
+    round: Option<(f64, bool)>,
+    /// Whether the edge's own curve runs on so. For another the coordinates are the end's tangent and
+    /// normal, and nothing is said of what lies ahead.
     exact: bool,
+    ahead: Vec3,
+    into: Vec3,
+}
+
+/// A side of the flat in the coordinates of a guide, a line's by its ends.
+struct Side {
+    curve: Curve,
+    over: Extent1d,
+    /// Whether it is run from the greater end of `over`.
+    back: bool,
+    units: u64,
+}
+
+/// What the boundary did up to a place.
+#[derive(Default)]
+struct Walked {
+    /// The furthest place ahead so far.
+    past: f64,
+    /// Whether it has been inside.
+    inside: bool,
+    pieces: usize,
+}
+
+/// What a side says of the band.
+enum Seen {
+    /// It is over: here the boundary is a foot in, or away.
+    Done(Beyond),
+    On,
 }
 
 impl Guide {
     /// The edge of `own` at the end that the use runs to for `on`, else at its start.
     fn of(own: scx_brep::Use<'_>, curve: &Curve, over: Extent1d, on: bool) -> Option<Self> {
-        let with = own.sense() == scx_num::frame::Sense::Forward;
+        let with = own.sense() == Sense::Forward;
         let (t, side, out) = if on == with {
             (over.max(), Approach::Below, 1.0)
         } else {
@@ -202,150 +258,312 @@ impl Guide {
             .as_vec();
         // the face lies to the left of its use
         let into = n.cross(if on { ahead } else { -ahead });
-        let d = curve.jet::<2>(t, side).d;
-        let speed2 = d[0].dot(d[0]);
-        let bend = (d[1] - ahead * d[1].dot(ahead)) * (1.0 / speed2);
-        let end = (if on { own.end() } else { own.start() }).point();
-        let k2 = bend.dot(bend);
-        let round = (k2 * NEARLY_STRAIGHT * NEARLY_STRAIGHT > 1.0)
-            .then(|| (end + bend * (1.0 / k2), 1.0 / k2.sqrt()));
+        let end = curve.point(t);
+        let (exact, circle) = match curve {
+            Curve::Line(_) => (true, None),
+            Curve::Circle(c) => (true, Some(c)),
+            _ => (false, None),
+        };
+        let (frame, round) = if let Some(c) = circle {
+            let out = end - c.frame().origin();
+            let frame = Frame::new(c.frame().origin(), out.cross(ahead), out)?;
+            (frame, Some((c.radius().mm(), out.dot(into) > 0.0)))
+        } else {
+            (Frame::new(end, ahead.cross(into), ahead)?, None)
+        };
         Some(Self {
-            end,
+            local: frame.to_affine().inverse()?,
+            frame,
+            round,
+            exact,
             ahead,
             into,
-            round,
-            exact: matches!(curve, Curve::Line(_) | Curve::Circle(_)),
         })
     }
 
-    /// How far on from the end a point is, along the curve carried on, and how far into the face.
-    fn place(&self, p: Point3) -> [f64; 2] {
-        let Some((c, r)) = self.round else {
-            let v = p - self.end;
-            return [v.dot(self.ahead), v.dot(self.into)];
-        };
-        let v = p - c;
-        let out = (self.end - c) * (1.0 / r);
-        let turn = scx_num::fmath::atan2(v.dot(self.ahead), v.dot(out));
-        let off = v.length() - r;
-        [r * turn, if out.dot(self.into) > 0.0 { off } else { -off }]
-    }
-
-    /// The place on the straight side from `a` to `b` where it is first `foot` into the face; `b`
-    /// where it is not.
-    fn leaves(&self, a: Point3, b: Point3, foot: f64) -> Point3 {
-        let d = b - a;
-        let at = match self.round {
-            None => {
-                let ([_, w0], [_, w1]) = (self.place(a), self.place(b));
-                (w1 > foot && w1 > w0).then(|| (foot - w0) / (w1 - w0))
-            }
-            Some((c, r)) => {
-                let far = if (self.end - c).dot(self.into) > 0.0 {
-                    r + foot
-                } else {
-                    r - foot
-                };
-                let v = a - c;
-                let (dd, dv) = (d.dot(d), d.dot(v));
-                let off = v.dot(v) - far * far;
-                let root = dv * dv - dd * off;
-                (far > 0.0 && root >= 0.0 && dd > 0.0)
-                    .then(|| {
-                        let s = root.sqrt();
-                        [(-dv - s) / dd, (-dv + s) / dd]
-                    })
-                    .and_then(|at| at.into_iter().find(|t| (0.0..=1.0).contains(t)))
-            }
-        };
-        at.map_or(b, |t| a + d * t.clamp(0.0, 1.0))
-    }
-
-    /// How far past the end the face's boundary comes before it is `foot` into the face or back at the
-    /// edge carried on. A curved side counts by its box, so for no less than it takes.
-    // perf: a unit a side walked, and an enclosure of each curved one
-    fn past(
+    /// The side `u`, run as the boundary is for `on`. `None` where it can't be read.
+    // perf: a unit a pole and the enclosure of it whole
+    fn side(
         &self,
-        own: scx_brep::Use<'_>,
-        (foot, tol): (f64, f64),
+        u: scx_brep::Use<'_>,
         on: bool,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<f64, InsertError> {
-        let far = |u: scx_brep::Use<'_>| (if on { u.end() } else { u.start() }).point();
-        // no further than half round
-        let most = self.round.map_or(f64::INFINITY, |(_, r)| {
-            r * core::f64::consts::PI * (1.0 - 1e-9)
-        });
-        let mut past = 0.0_f64;
-        let mut from = self.end;
-        let mut u = if on { own.next() } else { own.prev() };
+    ) -> Result<Option<Side>, InsertError> {
+        let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+            return Ok(None);
+        };
+        let poles = match curve {
+            Curve::Nurbs(n) => n.points().len() as u64,
+            _ => 1,
+        };
+        pay(poles, budget, stop)?;
+        Ok((|| {
+            let (curve, shift) = curve.transformed(&self.local).ok()?;
+            let over = Extent1d::new(shift.apply(interval.min()), shift.apply(interval.max()))?;
+            Some(Side {
+                units: scx_curve::enclosure_units(&curve),
+                curve,
+                over,
+                back: (u.sense() == Sense::Forward) != on,
+            })
+        })())
+    }
+
+    /// The furthest that a piece of a side comes ahead, and between what depths in the face it lies.
+    /// `None` where it may go round behind the circle's centre.
+    fn place(&self, side: &Side, [a, b]: [f64; 2], walked: &Walked, tol: f64) -> Option<Placed> {
+        let held = side.curve.enclose_over(a, b);
+        let (x, y) = (held.x, held.y);
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let wide = (x.hi - x.lo).max(y.hi - y.lo);
+        let Some((r, outside)) = self.round else {
+            return Some(Placed {
+                ahead: x.hi,
+                deep: y,
+                wide,
+            });
+        };
+        let turn = |x: f64, y: f64| r * scx_num::fmath::atan2(y, x);
+        let mut ahead = if x.lo > 0.0 {
+            turn(if y.hi > 0.0 { x.lo } else { x.hi }, y.hi)
+        } else if y.lo > 0.0 {
+            turn(x.lo, y.lo)
+        } else if y.hi < 0.0 && walked.past <= tol {
+            // behind the end from the first
+            -r
+        } else {
+            return None;
+        };
+        let mut from = (x.square() + y.square()).sqrt();
+        match &side.curve {
+            Curve::Line(_) => {
+                // the turn about a point only grows or only falls along a line, and the distance from it
+                // falls and then grows
+                let [p, q] = [a, b].map(|t| side.curve.point(t)).map(|p| [p.x, p.y]);
+                ahead = ahead.min(turn(p[0], p[1]).max(turn(q[0], q[1])));
+                let d = [q[0] - p[0], q[1] - p[1]];
+                let long = d[0] * d[0] + d[1] * d[1];
+                if long > 0.0 {
+                    let t = (-(p[0] * d[0] + p[1] * d[1]) / long).clamp(0.0, 1.0);
+                    let far = |x: f64, y: f64| (x * x + y * y).sqrt();
+                    let least = far(p[0] + t * d[0], p[1] + t * d[1]);
+                    let most = far(p[0], p[1]).max(far(q[0], q[1]));
+                    let slack = 1e-12 * most;
+                    from = from.narrowed(Ivl::new(least - slack, most + slack));
+                }
+            }
+            Curve::Circle(c) => {
+                // near one centre
+                let o = c.frame().origin();
+                let off = (o.x * o.x + o.y * o.y).sqrt() + 1e-12 * r;
+                let s = c.radius().mm();
+                from = from.narrowed(Ivl::new((s - off).max(0.0), s + off));
+            }
+            _ => {}
+        }
+        let deep = if outside {
+            from - Ivl::from(r)
+        } else {
+            Ivl::from(r) - from
+        };
+        Some(Placed { ahead, deep, wide })
+    }
+
+    /// Follows `side` in the band `foot` deep, piece by piece from where the boundary comes to it, and
+    /// says where that first leaves the band. Every place in between is held by an enclosure; one that
+    /// is not read apart from an edge of the band counts as within it, by less than the resolution.
+    // perf: at most `PIECES` pieces an end, each paid before it is read
+    fn follow(
+        &self,
+        side: &Side,
+        walked: &mut Walked,
+        (foot, tol): (f64, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Seen, InsertError> {
+        let open = Ok(Seen::Done(Beyond::Open));
+        let mut left = vec![[side.over.min(), side.over.max()]];
+        while let Some([a, b]) = left.pop() {
+            walked.pieces += 1;
+            if walked.pieces > PIECES {
+                return open;
+            }
+            let spans = side.curve.spans_over(a, b) as u64;
+            pay(side.units.saturating_mul(spans), budget, stop)?;
+            let mid = a + 0.5 * (b - a);
+            let least = !(a < mid && mid < b);
+            let read = self.place(side, [a, b], walked, tol);
+            let small = least || read.as_ref().is_some_and(|p| p.wide < 0.25 * tol);
+            if let Some(Placed { ahead, deep, wide }) = read {
+                if !self.exact {
+                    // behind the end is all that can be told
+                    if ahead <= tol {
+                        continue;
+                    }
+                    if small {
+                        return open;
+                    }
+                } else if deep.lo >= foot {
+                    return Ok(Seen::Done(walked.ends(tol)));
+                } else if deep.hi <= tol {
+                    if walked.inside {
+                        // back at the edge carried on: the flat goes on beyond it
+                        return open;
+                    }
+                    if deep.hi < -tol {
+                        return Ok(Seen::Done(Beyond::Ends));
+                    }
+                    continue;
+                } else if small
+                    || deep.lo > tol
+                        && deep.hi < foot
+                        && (ahead <= walked.past.max(tol) || wide < 0.125 * foot)
+                {
+                    walked.inside |= deep.lo > tol;
+                    walked.past = walked.past.max(ahead);
+                    continue;
+                }
+            } else if small || least {
+                return open;
+            }
+            let [near, far] = if side.back {
+                [[mid, b], [a, mid]]
+            } else {
+                [[a, mid], [mid, b]]
+            };
+            left.extend([far, near]);
+        }
+        Ok(Seen::On)
+    }
+
+    /// How a side leaves the end: ahead and into the face, a direction. `None` where it has none.
+    fn sets_out(&self, u: scx_brep::Use<'_>, on: bool) -> Option<[f64; 2]> {
+        let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+            return None;
+        };
+        let d = if (u.sense() == Sense::Forward) == on {
+            Vec3::from(curve.tangent_dir(interval.min(), Approach::Above)?)
+        } else {
+            -Vec3::from(curve.tangent_dir(interval.max(), Approach::Below)?)
+        };
+        Some([d.dot(self.ahead), d.dot(self.into)])
+    }
+
+    /// What of the band lies past the end, by the flat's boundary from there on: where that is a foot
+    /// into the face the chamfer is out of it.
+    ///
+    /// Behind the end, or out over the edge, nothing lies past. For an edge that is no line or circle
+    /// only that much is read, and the boundary has left once it is proved a foot from the edge itself.
+    // perf: `follow` for each side, and for an edge that is no line or circle one proof a side
+    fn past(
+        &self,
+        (own, curve, over): (scx_brep::Use<'_>, &Curve, Extent1d),
+        (foot, tol): (f64, f64),
+        (on, picked): (bool, &[EdgeId]),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Beyond, InsertError> {
+        let first = next(own, on);
+        pay(1 + picked.len() as u64, budget, stop)?;
+        let Some([ahead, into]) = self.sets_out(first, on) else {
+            return Ok(Beyond::Open);
+        };
+        if into < -SMOOTH || (into <= SMOOTH && ahead > 0.0 && picked.contains(&first.edge().id()))
+        {
+            // out over the edge, or on to an edge of the same chamfer
+            return Ok(Beyond::Ends);
+        }
+        let mut walked = Walked::default();
+        let mut u = first;
         while u.position() != own.position() {
             pay(1, budget, stop)?;
-            let to = far(u);
-            let [_, deep] = self.place(to);
-            match u.edge().shape() {
-                EdgeShape::Curve {
-                    curve: Curve::Line(_),
-                    ..
-                } => {
-                    if deep > tol || self.place(from)[1] > tol {
-                        past = past.max(self.place(self.leaves(from, to, foot))[0]);
-                    }
+            if !matches!(u.edge().shape(), EdgeShape::Collapsed) {
+                let Some(side) = self.side(u, on, budget, stop)? else {
+                    return Ok(Beyond::Open);
+                };
+                if let Seen::Done(end) =
+                    self.follow(&side, &mut walked, (foot, tol), budget, stop)?
+                {
+                    return Ok(end);
                 }
-                EdgeShape::Curve { curve, interval } => {
-                    let units = scx_curve::enclosure_units(curve);
-                    let spans = curve.spans_over(interval.min(), interval.max()) as u64;
-                    pay(units.saturating_mul(spans), budget, stop)?;
-                    past = past.max(
-                        self.box_ahead(curve.enclose_over(interval.min(), interval.max()), most),
-                    );
+                if !self.exact && self.is_away(&side, (curve, over), foot, budget, stop)? {
+                    return Ok(Beyond::Ends);
                 }
-                EdgeShape::Collapsed => {}
             }
-            if deep >= foot || deep <= tol {
-                break;
-            }
-            from = to;
-            u = if on { u.next() } else { u.prev() };
+            u = next(u, on);
         }
-        Ok(past.min(most))
+        Ok(walked.ends(tol))
     }
 
-    /// How far on from the end a box comes at most; `most` where it holds the centre or goes round
-    /// behind it.
-    fn box_ahead(&self, b: Point3<Ivl>, most: f64) -> f64 {
-        let corners = [b.x.lo, b.x.hi].into_iter().flat_map(|x| {
-            [b.y.lo, b.y.hi]
-                .into_iter()
-                .flat_map(move |y| [b.z.lo, b.z.hi].map(|z| Point3::new(x, y, z)))
-        });
-        let mut far = 0.0_f64;
-        for p in corners {
-            if let Some((c, _)) = self.round
-                && (p - c).dot(self.end - c) <= 0.0
-            {
-                return most;
-            }
-            far = far.max(self.place(p)[0]);
+    /// Whether the far end of `side` is proved a foot from the edge.
+    // perf: one proof of a point and a curve
+    fn is_away(
+        &self,
+        side: &Side,
+        (curve, over): (&Curve, Extent1d),
+        foot: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        if !foot.is_finite() {
+            return Ok(false);
         }
-        far
+        let end = if side.back {
+            side.over.min()
+        } else {
+            side.over.max()
+        };
+        let p = self.frame.to_world(side.curve.point(end));
+        // a line through the point, shorter than a rail may come inside unseen
+        let Some((line, bit)) = Line::new(p, self.ahead).ok().zip(Extent1d::new(0.0, 1e-9)) else {
+            return Ok(false);
+        };
+        let line = Curve::Line(line);
+        match curve.proved_apart_within(over, &line, bit, Length::from_mm(foot), budget, stop) {
+            Ok(away) => Ok(away),
+            Err(CurveError::Stopped) => Err(InsertError::Stopped),
+            Err(CurveError::Exhausted(x)) => Err(x.into()),
+            Err(_) => Ok(false),
+        }
     }
 
-    /// The curve carried on by `past`.
+    /// The edge's line or circle carried on by `past`. `None` for half a turn and more.
     fn carried_on(&self, past: f64) -> Option<(Curve, Extent1d)> {
-        match self.round {
-            None => Some((
-                Curve::Line(Line::new(self.end, self.ahead).ok()?),
-                Extent1d::new(0.0, past)?,
-            )),
-            Some((c, r)) => {
-                let out = self.end - c;
-                let frame = Frame::new(c, out.cross(self.ahead), out)?;
-                let circle =
-                    Circle::new(frame, Length::from_mm(r), scx_num::frame::Sense::Forward).ok()?;
-                Some((Curve::Circle(circle), Extent1d::new(0.0, past / r)?))
-            }
+        let Some((r, _)) = self.round else {
+            let line = Line::new(self.frame.origin(), self.ahead).ok()?;
+            return Some((Curve::Line(line), Extent1d::new(0.0, past)?));
+        };
+        let turn = past / r;
+        if turn >= core::f64::consts::PI * (1.0 - 1e-9) {
+            return None;
+        }
+        let circle = Circle::new(self.frame, Length::from_mm(r), Sense::Forward).ok()?;
+        Some((Curve::Circle(circle), Extent1d::new(0.0, turn)?))
+    }
+}
+
+/// The use after `u`, the way the boundary is run for `on`.
+fn next(u: scx_brep::Use<'_>, on: bool) -> scx_brep::Use<'_> {
+    if on { u.next() } else { u.prev() }
+}
+
+/// A piece of a side: the furthest it comes ahead, its depths in the face, and its size.
+struct Placed {
+    ahead: f64,
+    deep: Ivl,
+    wide: f64,
+}
+
+impl Walked {
+    /// What lies past the end where the boundary has left the band.
+    fn ends(&self, tol: f64) -> Beyond {
+        if self.past > tol {
+            Beyond::To(self.past)
+        } else {
+            Beyond::Ends
         }
     }
 }
@@ -355,7 +573,6 @@ impl Guide {
 mod tests {
     use scx_brep::Document;
     use scx_brep::op::PlainCx;
-    use scx_num::frame::Sense;
     use scx_num::vector2d::Point2;
     use scx_surface::blend::Section;
 
@@ -509,6 +726,88 @@ mod tests {
         // past where that side is a foot inside the circle
         let (rail, over) = straight([6.9, -4.0], [5.0, -4.0]);
         assert!(!held(&half_disc(-6.0), equal(1.5), &rail, over));
+    }
+
+    /// A side may go into the band in its middle and out of it again before its far end. The chamfer
+    /// runs on to where it first is a foot in, wherever that end is.
+    #[test]
+    fn a_side_that_goes_in_and_out_again() {
+        for out in [-3.8, -3.9999, -4.0, -4.0001, -4.2] {
+            let half = |x: f64| {
+                let (rail, over) = straight([x * 9.46, -1.0], [x * 9.475, -1.0]);
+                let part = half_disc(out);
+                // the rail's radii are 9.5127 to 9.5277, and the side beside it is at 9.577
+                [0.35, 0.5, 0.6].map(|foot| {
+                    let edge = Point3::new(x * 10.0, 0.0, 2.0);
+                    assert!(
+                        part.0
+                            .vertices()
+                            .any(|v| (v.point() - edge).length() < 1e-9)
+                    );
+                    let back = straight([x * 9.475, -1.0], [x * 9.46, -1.0]);
+                    let read = held(&part, equal(foot), &rail, over);
+                    assert_eq!(held(&part, equal(foot), &back.0, back.1), read);
+                    let copied = copy(&rail, over);
+                    assert_eq!(held(&part, equal(foot), &copied, over), read);
+                    read
+                })
+            };
+            for x in [1.0, -1.0] {
+                assert_eq!(half(x), [false, true, true], "{out} {x}");
+            }
+        }
+    }
+
+    /// Where the side comes back to the edge carried on before it is a foot in, what the chamfer takes is
+    /// not known, and any round beside it is carried.
+    #[test]
+    fn a_side_that_never_is_a_foot_in() {
+        // at most 0.967 inside
+        let part = half_disc(-3.8);
+        let (rail, over) = straight([-1.0, -5.0], [1.0, -5.0]);
+        assert!(!held(&part, equal(0.9), &rail, over));
+        assert!(held(&part, equal(1.0), &rail, over));
+    }
+
+    /// [`half_disc`] with a spline of the same ends for its arc, 6.75 high.
+    fn half_spline(out: f64, lean: f64) -> (Brep, EdgeId, FaceId) {
+        let line = scx_planar::Segment::line;
+        let high = 9.0;
+        plate(
+            vec![
+                scx_planar::Segment::Cubic {
+                    start: p(10.0, 0.0),
+                    c1: p(10.0 - lean, high),
+                    c2: p(-10.0 + lean, high),
+                    end: p(-10.0, 0.0),
+                },
+                line(p(-10.0, 0.0), p(-10.0 - out, -8.0)),
+                line(p(-10.0 - out, -8.0), p(10.0 + out, -8.0)),
+                line(p(10.0 + out, -8.0), p(10.0, 0.0)),
+            ],
+            [0.0, 6.75],
+        )
+    }
+
+    /// How a spline runs on past its end is not known: a rail anywhere on the flat may be under the
+    /// foot, unless the sides go back or out at both ends.
+    #[test]
+    fn past_the_end_of_a_spline() {
+        let (rail, over) = straight([-1.0, -5.0], [1.0, -5.0]);
+        for (out, lean, want) in [
+            // the sides turn in by less than a right angle to the edge's run
+            (-2.0, 0.9, true),
+            (0.0, 0.9, true),
+            // on smoothly
+            (0.8, 0.9, true),
+            // out
+            (3.0, 0.9, false),
+            // back: more than a right angle
+            (-8.0, 12.0, false),
+        ] {
+            let part = half_spline(out, lean);
+            assert_eq!(held(&part, equal(1.0), &rail, over), want, "{out} {lean}");
+        }
     }
 
     /// A chamfer by its width or by a radius sets its foot back as one by that distance does.
