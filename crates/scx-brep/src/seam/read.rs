@@ -4019,8 +4019,9 @@ mod tests {
                 assert!(e.t.abs() < 1e-8, "{gap} {c}: {}", e.t);
             }
             assert_eq!(at(4.0 * gap, gap), Ok(Met::Miss), "{gap}");
-            // Never farther off it than what counts as on the line, it is on it from the one crossing to the
-            // other, 5 zones, and that is one meeting, however its knots cut it.
+            // The lens between two crossings half a zone apart, no deeper than what counts as on the line:
+            // the curve is on it all the way for more than the reach, and that is one meeting,
+            // however its knots cut it.
             let one = 4.0 * gap <= FLAT * REACH;
             let met = proved(at(-4.0 * gap, gap));
             assert_eq!(met.events.len(), if one { 1 } else { 2 }, "{gap}");
