@@ -84,7 +84,8 @@ pub(crate) fn places(
 /// How a cut of `faces`, over `extents`, asks for their section where it is no join or common part of them
 /// ([`joined_by_a_cut`]): as stored, but for two rods that touch, one inside the other, in a corner of both their
 /// walls and no farther off than the faces allow ([`touch_in_a_corner`]). There no two branches of the section
-/// run from the touch, so the cut cannot be pinched at it (PF12295). A wall is every face of its body on the
+/// run from the touch, so the two walls do not pinch the cut at it (PF12295). Flat sides that end at the touch still
+/// may, and the result then says so, as it does where the walls are taken as stored. A wall is every face of its body on the
 /// cylinder, so faces it is divided into are asked for alike. A net that reaches the
 /// touch and bends there as the wall does may be a part of it, and leaves the pair as stored.
 ///

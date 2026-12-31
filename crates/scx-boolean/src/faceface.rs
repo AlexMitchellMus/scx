@@ -9699,7 +9699,7 @@ fn pairs<'o>(
         // touch, so past that a gap the stored numbers do hold would be told as a pinch, and no
         // reading of the numbers tells it from a touch (PF10301, PF10309). A cut whose operands lie on
         // unlike sides of two rods' walls is a join or a common part there, and is read as one. So is any
-        // cut in a corner of both walls, where none is pinched, within the opening its faces allow (PF12295).
+        // cut in a corner of both walls, where they pinch none, within the opening its faces allow (PF12295).
         let joined = match found.pinch {
             Some(p) if p.cuts() => crate::read_touch::joined_by_a_cut(ops, [face_a, face_b])?,
             Some(p) => !p.parts(),

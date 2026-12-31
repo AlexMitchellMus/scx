@@ -1434,7 +1434,7 @@ pub fn touches_as_placed(
 
 /// The touch of two cylinders that touch only as they were placed ([`touches_as_placed`]), where it is a corner of
 /// their walls: over the whole of either wall no more than one branch of their section runs from the touch into both.
-/// A cut may then ask for them as touching too, as it takes two branches to be pinched there. The first of either
+/// A cut may then ask for them as touching too, as it takes two branches for the walls to pinch it there. The first of either
 /// list is the wall asked about. The rest are its body's other faces, of which those that go on along the same
 /// cylinder are parts of the wall: a wall divided through the touch has one branch in each pair of its parts.
 /// The answer goes by neither list's order: every pair of the parts has to be near enough its touch, and where the

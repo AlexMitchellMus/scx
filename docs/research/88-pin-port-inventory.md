@@ -180274,10 +180274,11 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 - **Material on unlike sides.** A round's tool has its material outside the round, and the corner's post has it within its wall. What is left is the
   common part of post and rod, which no touch pinches, whatever faces the walls are divided into (`read_touch::joined_by_a_cut`).
 - **A corner of both walls.** The rounded wall is then trimmed along the corner's own cylinder, and both have their material within. Such a cut is
-  pinched where two branches of the section run from the touch into both walls. In a corner one runs there or none
+  pinched by its walls where two branches of the section run from the touch into both. In a corner one runs there or none
   (`analytic::touch_in_a_corner`), counted over every face of either body on the same cylinder: two bars divided through their touch have
   one branch in each pair of faces and four in all. A net (NURBS or procedural) that reaches the touch and bends there as the wall
-  does may be a part of it, and the walls stay as stored.
+  does may be a part of it, and the walls stay as stored. Flat sides that end at the touch may still pinch the cut there: half a post less half a
+  bar, both halved through the touch, is built with that vertex told, as it is where the walls are taken as stored.
 - **How far off a corner may be.** Faces that end at the corner may lie over each other between the touch's lines and where the stored walls cross,
   in a strip no wider than `sqrt(2 r g) / sin`, `r` the smaller radius: by up to half of that. Past the tolerance the corner is not read as a touch. A post of 9 less a rod of 4 that ends at the touch came with crossing faces from 8 last places
   of 1e5 on, and with none at 2.
