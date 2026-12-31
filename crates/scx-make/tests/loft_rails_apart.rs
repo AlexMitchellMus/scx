@@ -10,7 +10,7 @@
 use scx_brep::op::{Outcome, PlainCx, Scratch, Warning, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
-    CurveSection, Loft, LoftError, LoftRefusal, LoftRules, Section, SpaceEnds, loft_rails,
+    CurveSection, Loft, LoftError, LoftRefusal, LoftRules, Section, SpaceEnds, loft, loft_rails,
     loft_rails_space,
 };
 use scx_make::{MakeError, RailFit};
@@ -100,7 +100,7 @@ fn built_by(
     let tolerance = Accuracy::new(Length::from_mm(1e-3)).unwrap();
     let made = loft_rails(
         sections,
-        &Loft::new(LoftRules::as_saved()).with_rules(rules),
+        &Loft::new(rules),
         rails,
         fit,
         tolerance,
@@ -1040,4 +1040,67 @@ fn the_rule_changes_only_lofts_that_leave_the_walls_their_rails_lie_on() {
     let quarter = [helix(0.0, 90.0), helix(180.0, 90.0)];
     let (body, _) = built(&circles(), &quarter, RailFit::Stretch).unwrap();
     assert!((volume(&body) - 4895.548).abs() < 1e-2);
+}
+
+/// Rails on the walls that the loft without rails has by the same rules leave that loft as it is.
+/// Circles of 20, 10 and 20 at 0, 5 and 40 are spaced by their control points in a loft made before
+/// and by points on them in a new one, and the two walls differ by far more than the tolerance: each
+/// loft is compared with its own.
+#[test]
+fn rails_on_the_walls_of_three_curved_sections_keep_the_loft_of_the_same_rules() {
+    let sections = [(0.0, 20.0), (5.0, 10.0), (40.0, 20.0)].map(|(z, r)| {
+        let circle = Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward);
+        Section::new(level(z), vec![circle])
+    });
+    let free = |rules: LoftRules| {
+        let doc = Document::with_resolution(Resolution::default());
+        loft(&sections, &Loft::new(rules), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    };
+    let saved = LoftRules::as_saved().with_own_walls(true);
+    let bodies = [LoftRules::for_new_loft(), saved].map(|rules| (rules, free(rules)));
+    let volumes = [volume(&bodies[0].1), volume(&bodies[1].1)];
+    assert!((volumes[0] - volumes[1]).abs() > 1.0, "{volumes:?}");
+    for ((rules, body), want) in bodies.iter().zip(volumes) {
+        // a wall round one axis: a line up it gives its radius by height
+        let wall = (body.faces())
+            .find_map(|f| match f.surface() {
+                Surface::Nurbs(wall) => Some(wall.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let d = wall.domain();
+        let up: Vec<[f64; 2]> = (0..=800)
+            .map(|i| {
+                let v = d.y_min() + (d.y_max() - d.y_min()) * f64::from(i) / 800.0;
+                let p = wall.point([d.x_min(), v], [Approach::Above; 2]).unwrap();
+                [fmath::hypot(p[0], p[1]), p[2]]
+            })
+            .collect();
+        let round = |from: f64, by: f64| {
+            let at = |&[r, z]: &[f64; 2]| {
+                let a = (from + by * z / 40.0).to_radians();
+                [r * fmath::cos(a), r * fmath::sin(a), z]
+            };
+            polyline(up.iter().map(at).collect())
+        };
+        for (a, b) in [
+            ((0.0, 0.0), (120.0, 0.0)),
+            ((10.0, 135.0), (100.0, 0.0)),
+            ((0.0, 225.0), (100.0, 0.0)),
+        ] {
+            for (fit, rails) in FITS
+                .into_iter()
+                .zip(orders(&round(a.0, a.1), &round(b.0, b.1)))
+            {
+                let what = format!("{a:?} {b:?} {fit:?} new {}", rules.curve_spacing);
+                let (made, _) = built_by(*rules, &sections, &rails, fit)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                full_clean(&made, &what);
+                let v = volume(&made);
+                assert!((v - want).abs() < 1e-7 * want, "{what}: {v} for {want}");
+            }
+        }
+    }
 }

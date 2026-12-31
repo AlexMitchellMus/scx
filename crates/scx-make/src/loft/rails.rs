@@ -174,6 +174,8 @@ pub(super) fn loft_rails_within(
     let crossed = crossed(rails);
     let to = |unguided| Holds {
         unguided,
+        // (with the rule the loft without rails is meant, and that one is looked at)
+        again: unguided && how.rules.own_walls && how.folds.iter().all(core::ops::Range::is_empty),
         connectors: &how.connectors,
         corners: &how.corners,
         rails: &crossed,
@@ -232,7 +234,8 @@ fn along(
 /// on the walls the sections have by themselves don't lie on those. So where two rails so guided would
 /// be refused, the loft of the sections as they are matched without rails is asked for first
 /// ([`on_own_walls`]): if all of them run along it, it is the loft. Else the refusal stands. With
-/// [`LoftRules::own_walls`] every loft is asked, the plain loft the rails turned first.
+/// [`LoftRules::own_walls`] every loft is asked, and if it isn't that one, the plain loft of the
+/// sections as the rails turned them.
 // perf: the sections matched and skinned once more where two rails would be refused, before any
 // station is made; with the rule, for every loft whose rails are not on its plain walls.
 #[allow(clippy::too_many_arguments)] // the plan, the rails' and the run's
@@ -252,21 +255,20 @@ fn laid_along(
     let asked = plan.rules.own_walls && rails.len() > 1;
     let mut own = None;
     if asked {
-        let along = Railed::new(
-            plan,
-            rails,
-            crossed.to_vec(),
-            fit,
-            reach,
-            true,
-            budget,
-            stop,
-        )?;
-        if along.plainly() {
-            own = Some((None, along));
-        } else if rails.len() == 2 {
-            // (three rails or more turn nothing: their plan is the sections' own)
-            own = on_own_walls(planned, rails, crossed, fit, reach, tolerance, budget, stop)?;
+        own = on_own_walls(planned, rails, crossed, fit, reach, tolerance, budget, stop)?;
+        if own.is_none() {
+            // (rails that pair the sections' points in another way run along the loft so paired)
+            let along = Railed::new(
+                plan,
+                rails,
+                crossed.to_vec(),
+                fit,
+                reach,
+                true,
+                budget,
+                stop,
+            )?;
+            own = along.plainly().then_some((None, along));
         }
     }
     if own.is_none() {
@@ -320,7 +322,10 @@ fn on_own_walls<'a>(
     stop: &Stop,
 ) -> Result<Option<(Option<Plan>, Railed<'a>)>, LoftError> {
     let own = planned(true, budget).and_then(|mut own| {
-        ready(&mut own, rails, tolerance, budget, stop)?;
+        // (by the rule it is the loft made without rails, spaced and ended as that one)
+        if !own.rules.own_walls {
+            ready(&mut own, rails, tolerance, budget, stop)?;
+        }
         let along = Railed::new(
             &own,
             rails,
@@ -2208,6 +2213,10 @@ impl<'a> Railed<'a> {
     /// ([`Railed::wound`]); where that says nothing, which way's guided points lie nearer the rail
     /// ([`Railed::nearer`]). Every rail is asked against the others, so with three or more one
     /// pair may pass and another not.
+    ///
+    /// The short way may be the wrong one too: a helix of 225 degrees past a straight rail at 100 keeps
+    /// its side of it when it is sent 135 back. With [`LoftRules::own_walls`] every rail is asked, also
+    /// where none is sent half round ([`Railed::astray`]).
     fn way_round(
         &mut self,
         span: usize,
@@ -2220,7 +2229,9 @@ impl<'a> Railed<'a> {
         let Some(ways) = self.ways.get(span).filter(|_| span + 1 < self.sections) else {
             return Ok(false);
         };
-        if ways.iter().all(|d| d.abs() <= SAME) {
+        // (a rail that ends where it began may have gone a whole round)
+        let every = self.rules.own_walls;
+        if !every && ways.iter().all(|d| d.abs() <= SAME) {
             return Ok(false);
         }
         let ways = ways.clone();
@@ -2262,7 +2273,15 @@ impl<'a> Railed<'a> {
             }
         }
         if !half.contains(&true) {
-            return Ok(false);
+            let Some(about) = about.filter(|_| every) else {
+                return Ok(false);
+            };
+            let ways = self.astray(span, &ways, &rounds, &about, runs, budget, stop)?;
+            let asked = ways.is_some();
+            if let (Some(ways), Some(at)) = (ways, self.ways.get_mut(span)) {
+                *at = ways;
+            }
+            return Ok(asked);
         }
         let told = match &about {
             Some(about) => self.wound(span, &ways, &rounds, about, runs, budget, stop)?,
@@ -2342,6 +2361,127 @@ impl<'a> Railed<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(Vec<f64>, bool)>, LoftError> {
+        let Some(mut more) = self.rounds_more(span, rounds, about, runs, budget, stop)? else {
+            return Ok(None);
+        };
+        if more.iter().any(|&by| by != 0.0) {
+            let (least, tied) = self.least(ways, &more);
+            if tied {
+                return Err(LoftError::Refused(LoftRefusal::TurnUndecided { span }));
+            }
+            for by in &mut more {
+                *by += least;
+            }
+        }
+        let n = self.pieces as f64;
+        let owed = rounds.iter().zip(&more).any(|(x, by)| half_round(x + by));
+        let ways = ways.iter().zip(&more).map(|(d, by)| d + n * by).collect();
+        Ok(Some((ways, owed)))
+    }
+
+    /// How many whole rounds on, for all rails alike, moves rails that go `more` rounds than `ways`
+    /// least (the least sum of squares), and whether one fewer moves them as little.
+    fn least(&self, ways: &[f64], more: &[f64]) -> (f64, bool) {
+        let n = self.pieces as f64;
+        let sum: f64 = ways.iter().zip(more).map(|(d, by)| d / n + by).sum();
+        let least = 0.5 - sum / ways.len() as f64;
+        if (least - least.round()).abs() <= SAME {
+            (least.round(), true)
+        } else {
+            (least.floor(), false)
+        }
+    }
+
+    /// The ways round `span`, none of them half a round, asked of the rails: `None` where their own
+    /// turns ([`Railed::rounds_more`]) say the same, or nothing.
+    ///
+    /// Where they say another way, that is not yet the rails' way round the loft: the turns are about
+    /// a straight line, and two rails that both bow far out to one side take the sections with them,
+    /// off that line. So the way is taken whose guided points stand off the rails most alike, at the
+    /// inner of [`FOLLOWED`] parts of the span: a station that only moves has no part in it, and one
+    /// that a rail is sent wrong on is drawn together or turned. Samples, so owed whichever it is.
+    // perf: the turns of two outlines and of every rail, once for a loft; a row and a point of it for
+    // each rail and way at 15 places, only where the turns say another way.
+    #[allow(clippy::too_many_arguments)] // the span's, the rails' and the run's
+    fn astray(
+        &self,
+        span: usize,
+        ways: &[f64],
+        rounds: &[f64],
+        about: &About,
+        runs: &mut Option<Vec<Option<Pieces>>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<f64>>, LoftError> {
+        let Some(more) = self.rounds_more(span, rounds, about, runs, budget, stop)? else {
+            return Ok(None);
+        };
+        if more.iter().all(|&by| by == 0.0) {
+            return Ok(None);
+        }
+        let n = self.pieces as f64;
+        let on = |by: f64| -> Vec<f64> {
+            (ways.iter().zip(&more).map(|(d, more)| d + n * (more + by))).collect()
+        };
+        let (least, tied) = self.least(ways, &more);
+        let mut asked = vec![(ways.to_vec(), 0.0), (on(least), 0.0)];
+        if tied {
+            asked.push((on(least - 1.0), 0.0));
+        }
+        let mut read = 0_u32;
+        for i in 1..FOLLOWED {
+            pay(self.net(), budget, stop)?;
+            let f = f64::from(i) / f64::from(FOLLOWED);
+            let p = match self.placing_by(span, f, &mut |n| pay(n, budget, stop)) {
+                Ok(p) => p,
+                // (as in `nearer`)
+                Err(LoftError::Refused(LoftRefusal::RailCrossing {
+                    fault: RailFault::Twice,
+                    ..
+                })) => continue,
+                Err(e) => return Err(e),
+            };
+            read += 1;
+            for (ways, sum) in &mut asked {
+                pay(ways.len(), budget, stop)?;
+                let mut off = Vec::with_capacity(ways.len());
+                for ((&d, a), &q) in ways.iter().zip(&self.anchors).zip(&p.targets) {
+                    let from = a.get(span).map_or(0.0, |a| a.u);
+                    off.push(q - point_at(&p.row, (from + f * d).rem_euclid(n))?);
+                }
+                let mean = off.iter().fold(Vec3::ZERO, |s, &o| s + o) * (1.0 / off.len() as f64);
+                *sum += off.iter().map(|&o| (o - mean).dot(o - mean)).sum::<f64>();
+            }
+        }
+        if read == 0 {
+            return Ok(None);
+        }
+        for (ways, sum) in &mut asked {
+            *sum = (*sum / (f64::from(read) * ways.len() as f64)).sqrt();
+        }
+        asked.sort_by(|(_, a), (_, b)| a.total_cmp(b));
+        // (no nearer than two points can be told apart)
+        let [(best, off), (_, next), ..] = asked.as_slice() else {
+            return Ok(None);
+        };
+        let apart = next - off;
+        if apart.is_nan() || apart <= self.res {
+            return Err(LoftError::Refused(LoftRefusal::TurnUndecided { span }));
+        }
+        Ok(Some(best.clone()))
+    }
+
+    /// How many whole rounds each rail goes more than its guided point's `rounds`, against the first
+    /// rail's; `None` where the turns don't tell.
+    fn rounds_more(
+        &self,
+        span: usize,
+        rounds: &[f64],
+        about: &About,
+        runs: &mut Option<Vec<Option<Pieces>>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Vec<f64>>, LoftError> {
         let runs = if let Some(runs) = runs {
             runs
         } else {
@@ -2350,7 +2490,7 @@ impl<'a> Railed<'a> {
                 .collect();
             runs.insert(made?)
         };
-        let mut more = Vec::with_capacity(ways.len());
+        let mut more = Vec::with_capacity(rounds.len());
         let mut first = None;
         for ((&round, a), run) in rounds.iter().zip(&self.anchors).zip(runs.iter()) {
             let (Some(a0), Some(a1), Some(run)) = (a.get(span), a.get(span + 1), run) else {
@@ -2366,25 +2506,7 @@ impl<'a> Railed<'a> {
             }
             more.push(by.round());
         }
-        if more.len() != ways.len() {
-            return Ok(None);
-        }
-        if more.iter().any(|&by| by != 0.0) {
-            // (all of them whole rounds on: the least sum of squares)
-            let n = self.pieces as f64;
-            let sum: f64 = ways.iter().zip(&more).map(|(d, by)| d / n + by).sum();
-            let least = 0.5 - sum / ways.len() as f64;
-            if (least - least.round()).abs() <= SAME {
-                return Err(LoftError::Refused(LoftRefusal::TurnUndecided { span }));
-            }
-            for by in &mut more {
-                *by += least.floor();
-            }
-        }
-        let n = self.pieces as f64;
-        let owed = rounds.iter().zip(&more).any(|(x, by)| half_round(x + by));
-        let ways = ways.iter().zip(&more).map(|(d, by)| d + n * by).collect();
-        Ok(Some((ways, owed)))
+        Ok((more.len() == rounds.len()).then_some(more))
     }
 
     /// Of each rail that goes half round `span` or more by `ways` (`rounds`, `half`), that way or the other,
