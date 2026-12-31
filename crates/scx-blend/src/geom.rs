@@ -10000,6 +10000,28 @@ impl Ctx<'_> {
         })
     }
 
+    /// Whether both faces the blend lies on go on past its end `end` into faces that bend away from it
+    /// ([`crate::free_cap::FallsAway`], row `PF12587`).
+    ///
+    /// # Errors
+    ///
+    /// A spent budget and a stop.
+    fn over_foot(&self, end: usize, budget: &mut Budget) -> Result<bool, GeomError> {
+        let ends = self.run.pieces().ends(self.body);
+        let Some(v) = ends.and_then(|x| x.get(end).copied()) else {
+            return Ok(false);
+        };
+        let bend = if self.fills {
+            crate::Bend::Concave
+        } else {
+            crate::Bend::Convex
+        };
+        let at = (v, self.run.at_vertex(self.body, v), bend);
+        let faces = self.run.faces();
+        let found = crate::free_cap::FallsAway::at(self.body, at, faces, budget, self.stop)?;
+        Ok(found.is_some())
+    }
+
     /// The round cut by end faces in turn (row `BL14h`, two that meet along `x`): `P`, where
     /// `x` crosses the round nearest the vertex, then rail 0's face's cut from rail 0's end
     /// to `P` and rail 1's face's from `P` to rail 1's end. Three faces (row `BL16-cove`)
@@ -10131,8 +10153,10 @@ impl Ctx<'_> {
             }
             // a chamfer's plane that runs on over the faces past the vertex meets their edges farther
             // aside than its own width where the faces flare (row `PF12587`: a post's filled foot):
-            // as far as those edges reach
-            if let Surface::Plane(p) = surface {
+            // as far as those edges reach. There alone: elsewhere a crossing so far off is another one
+            if let Surface::Plane(p) = surface
+                && self.over_foot(end, budget)?
+            {
                 budget.charge(along.len() as u64)?;
                 for tip in along.iter().filter(|a| a.away).flat_map(|a| a.tips) {
                     let d = tip - p.frame().origin();
