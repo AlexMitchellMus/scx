@@ -27,6 +27,7 @@ fn remaining(other: usize) -> usize {
 /// Requests with a minimum angle or a size field always run from scratch.
 #[derive(Clone, Debug, Default)]
 pub struct DisplayCache {
+    pub(crate) wires: crate::edge::Wires,
     last: Option<Arc<Snapshot>>,
     other: Option<(Arc<Snapshot>, SampleGrids)>,
     reused: usize,
@@ -126,6 +127,7 @@ impl DisplayCache {
         body: &Brep,
         spec: &'a TessSpec,
         grids: &'a crate::grid::Grids,
+        executor: Option<&dyn scx_algo::executor::Executor>,
     ) -> impl FnMut(Face<'_>) + 'a {
         self.select(body, spec);
         self.reused_grids = 0;
@@ -136,17 +138,53 @@ impl DisplayCache {
             .as_ref()
             .filter(|s| s.body.resolution() == body.resolution());
         let (kept, next) = (&mut self.reused_grids, &mut self.grids);
-        move |f| {
-            if !eligible || !matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
-                return;
-            }
+        let can_plan =
+            |f: Face<'_>| matches!(f.surface(), Surface::Nurbs(_) | Surface::Procedural(_));
+        let build = move |f: Face<'_>| {
             let prev = prior
                 .and_then(|s| s.body.face(f.id()))
-                // Grid::sampled rechecks the trimmed parameter box. A
-                // different inner loop need not invalidate the net itself.
                 .filter(|before| f.same_surface(*before))
                 .and_then(|_| old.get(&f.id()));
-            if let Some((grid, reused)) = grids.prepare(f, spec, prev) {
+            grids.prepare(f, spec, prev)
+        };
+        // Full control nets are independent. Prime them once with their
+        // old grid, then publish the results in face order. A dropped
+        // task falls back to the ordinary walk for its own empty slot.
+        if eligible && let Some(exec) = executor {
+            let jobs: Vec<_> = body.faces().filter(|&f| can_plan(f)).collect();
+            if jobs.len() >= 2 {
+                let ready: Vec<_> = jobs.iter().map(|_| std::sync::OnceLock::new()).collect();
+                // Submit large support nets early but keep all results in
+                // input order and in individual once-initialised slots.
+                let mut rank: Vec<_> = (0..jobs.len()).collect();
+                rank.sort_unstable_by_key(|&i| {
+                    let weight = match jobs.get(i).map(|f| f.surface()) {
+                        Some(Surface::Nurbs(n)) => n.points().points().len(),
+                        _ => 0,
+                    };
+                    (core::cmp::Reverse(weight), i)
+                });
+                exec.scope(jobs.len(), &|j| {
+                    if let Some(&i) = rank.get(j)
+                        && let Some(slot) = ready.get(i)
+                        && let Some(&job) = jobs.get(i)
+                    {
+                        slot.get_or_init(|| build(job));
+                    }
+                });
+                for (face, slot) in jobs.into_iter().zip(ready) {
+                    if let Some(Some((grid, reused))) = slot.into_inner() {
+                        *kept += usize::from(reused);
+                        Arc::make_mut(next).insert(face.id(), grid);
+                    }
+                }
+            }
+        }
+        move |f| {
+            if eligible
+                && can_plan(f)
+                && let Some((grid, reused)) = build(f)
+            {
                 *kept += usize::from(reused);
                 Arc::make_mut(next).insert(f.id(), grid);
             }
@@ -154,6 +192,7 @@ impl DisplayCache {
     }
 
     pub(crate) fn start_wire(&mut self, body: &Brep, spec: &TessSpec) {
+        self.wires.advance();
         self.reused_edges = 0;
         self.reused_edge_points = 0;
         if spec.min_angle().is_some()
@@ -510,6 +549,14 @@ fn ordered_on(boundary: &mut Vec<u32>, moved: &[Option<u32>]) -> bool {
         };
         y != u32::MAX && prev.replace(y).is_none_or(|p| p < y)
     })
+}
+
+impl DisplayCache {
+    pub(crate) fn absorb_samples(&mut self, job: &Self) {
+        self.wires.absorb(&job.wires);
+        self.reused_edges += job.reused_edges;
+        self.reused_edge_points += job.reused_edge_points;
+    }
 }
 
 #[cfg(test)]
