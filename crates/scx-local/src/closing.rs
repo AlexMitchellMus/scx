@@ -262,7 +262,8 @@ fn closed(
     };
     let mut closed = with(body, &del, &whole, budget, cx)?
         .map_err(|_| open(WhyOpen::WholeStaysOpen, refused))?;
-    // retry: the pin's own (`delete_faces_grown`), one larger set after the picks were refused
+    // Owed::PinRetry (RD114): the pin's own (`delete_faces_grown`), one larger set after the picks
+    // were refused
     let mark = cx.scratch.owed_mark();
     cx.scratch.owe(Owed::PinRetry, None);
     closed.healed.settle(cx.scratch, mark);
