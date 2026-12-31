@@ -12458,6 +12458,7 @@ mod gap_tests {
 
 #[cfg(test)]
 mod ends_widening;
+mod lead_beside;
 mod pole_seat;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
@@ -17479,6 +17480,7 @@ pub(crate) fn after_lead(
             pieces
         }
     };
+    let mut beside = lead_beside::LeadBeside::of(body, &first, budget, cx.stop)?;
     let (mut second, mut places) = (Vec::new(), Vec::new());
     // each piece the second pass blends, with the asked edge it is of ([`MadeFace::edge`])
     // and its ask's place
@@ -17493,6 +17495,11 @@ pub(crate) fn after_lead(
         for &e in of_ask {
             if carried.contains(&e) {
                 // row PF3326: carried whole, `A ∩ B`, whatever the lead left of it
+                swallowed.push((i, e));
+                continue;
+            }
+            if beside.reached(body, &first, (e, a), budget, cx.stop)? {
+                // row PF13219: what is left of it is no longer the edge that was picked
                 swallowed.push((i, e));
                 continue;
             }
@@ -18521,6 +18528,9 @@ fn left_of(done: &Done<NoItems>, e: EdgeId) -> Vec<EdgeId> {
 /// one radius ([`ball_of`]: a law, a chamfer, a chord), supports other than planes, or a far
 /// rail not so read, are carried.
 ///
+/// Only a round has such a successor. A chamfer that took `e` away leaves an edge between flat
+/// sides, a corner of its own that nobody picked, so `e` is carried (row `PF13219`).
+///
 /// Empty where `e` is not found, where no face the pass made has such rails, or where the
 /// ball does not fit: `e` is then carried ([`carry_swallowed`], row `PF2798`).
 ///
@@ -18560,6 +18570,10 @@ fn along_of(body: &Brep, first: &Blended, e: EdgeId, ask: &BlendAsk) -> Vec<Edge
         return Vec::new();
     };
     for m in &first.made {
+        // a chamfer has no cylinder for the ball to run on (row PF13219)
+        if m.blend.section() == scx_surface::blend::Section::Chord {
+            continue;
+        }
         let Some(spine) = m.blend.rolled().and_then(|b| b.spine().single()) else {
             continue;
         };
