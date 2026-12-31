@@ -571,6 +571,16 @@ fn middle_equation(
     (speed2 * speed2 * speed2 - T::lift(want) * T::lift(want) * cross.dot(cross)).c
 }
 
+/// The jets of both feet with the first foot as the origin.
+fn about_the_first(jets: &[[Vec3; feet::JETS]; 2]) -> [[Vec3; feet::JETS]; 2] {
+    let [[origin, ..], _] = *jets;
+    jets.map(|mut foot| {
+        let [at, ..] = &mut foot;
+        *at -= origin;
+        foot
+    })
+}
+
 /// The spans of weights looked at for one middle radius at most.
 const MIDDLE_SPANS: usize = 4096;
 
@@ -622,6 +632,10 @@ fn middle_bracket(
 
 /// The smaller weight giving the middle radius. Between planes the radius falls all
 /// the way to the top weight, so keep the cheap bracket there.
+///
+/// Beside a round wall the radius is flat about its least value, where the rounding of a place far
+/// out would choose the weight (at 1e8 it moved the section's middle by 2.4e-5). There the trial
+/// curves are drawn about the first foot.
 /// The Illinois method halves a kept end's value when the same end moves twice.
 fn middle_weight(
     n: usize,
@@ -633,18 +647,20 @@ fn middle_weight(
     if !(want.is_finite() && want > 0.0) {
         return Err(unreachable);
     }
-    // the radius less the one asked for, at w
-    let gap = |w: f64| -> Result<f64, SectionError> {
-        let curve = smooth_curve(n, form::Crossing::Plain, w, jets)?;
-        let r = middle_radius(&curve).ok_or(unreachable)?;
-        Ok(r - want)
-    };
     let flat = jets.iter().all(|foot| {
         foot.iter()
             .take(n + 1)
             .skip(2)
             .all(|c| *c == Vec3::splat(0.0))
     });
+    let near = if flat { *jets } else { about_the_first(jets) };
+    let jets = &near;
+    // the radius less the one asked for, at w
+    let gap = |w: f64| -> Result<f64, SectionError> {
+        let curve = smooth_curve(n, form::Crossing::Plain, w, jets)?;
+        let r = middle_radius(&curve).ok_or(unreachable)?;
+        Ok(r - want)
+    };
     let (mut lo, mut hi) = if flat {
         (-1.0, MIDDLE_TOP)
     } else {

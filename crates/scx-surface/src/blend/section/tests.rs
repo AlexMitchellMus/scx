@@ -697,6 +697,64 @@ fn between_cylinders(
 
 const LEAST: f64 = 15.328_520_185_333_032;
 
+/// Two upright cylinders of radius 20 about (x - 15, 0) and (x + 15, 0), the ball of radius 5 beside
+/// them at (x, 20): both feet, (x - 3, 16) and (x + 3, 16), and the centre are floats at every x here.
+fn beside_the_origin(x: f64, want: f64) -> Result<SectionCurve, SectionError> {
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let centre = Point3::new(x, 20.0, 15.0);
+    let walls = [(-15.0, -3.0), (15.0, 3.0)].map(|(axis, foot)| {
+        let axis = Point3::new(x + axis, 0.0, 15.0);
+        let frame = Frame::new(axis, up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let cylinder = Cylinder::new(frame, mm(20.0), Sense::Forward).unwrap();
+        let uv = cylinder
+            .invert(Point3::new(x + foot, 16.0, 15.0), None)
+            .into_foot()
+            .at;
+        let seed = rail(uv, Vec2::new(0.0, 1.0));
+        Support::new(Arc::new(Surface::Cylinder(cylinder)), Side::Front, seed)
+    });
+    let blend = Blend::new(
+        walls,
+        Curve::Line(Line::new(centre, up).unwrap()),
+        Size::Constant(mm(5.0)),
+        Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::MiddleRadius(mm(want)),
+        },
+    )
+    .unwrap();
+    let station = blend
+        .station_in(0.0, &mut crate::blend::StationCache::new())
+        .unwrap();
+    blend.section_at(&station, &mut SectionMemo::new())
+}
+
+/// The left foot is (-15 + 300 / d, 20 sqrt(1 - 225 / d²)), d = 25 + 5 e: its coefficients are
+/// (-2.4, 1.8) and, along the normal, (-0.135, -0.18). With u = 1 / (2 - w) the middle stands at
+/// 16 - 1.8 u - 0.18 u². The smaller weight, in decimal arithmetic, gives the ordinates below; the
+/// least radius is 3.504385921127889. The radius alone does not show a weight chosen by the rounding
+/// far out: near its least value it hardly moves with it.
+#[test]
+fn middle_radius_is_the_same_section_far_from_the_origin() {
+    for x in [0.0, 1e4, -1e6, 1e8] {
+        for (want, middle) in [
+            (3.504_385_922_127_889_2, 14.312_633_033_561_858),
+            (3.505, 14.319_234_584_177_267),
+            (3.6, 14.403_565_272_375_925),
+        ] {
+            let section = beside_the_origin(x, want).unwrap();
+            let radius = middle_radius(section.curve()).unwrap();
+            // drawn in place, so to the floats there
+            let round = 1e-9 + 4.0 * f64::EPSILON * x.abs();
+            assert!((radius - want).abs() < round, "{x} {want}: {radius}");
+            let [_, got, _] = section.curve().point(0.5, Approach::Above).unwrap();
+            assert!((got - middle).abs() < 1e-9, "{x} {want}: {got}");
+        }
+        let error = beside_the_origin(x, 3.504_385_911_127_889).unwrap_err();
+        assert_eq!(error.name(), "section_middle_radius_unreachable", "{x}");
+    }
+}
+
 /// For the left foot take F = (-14, 0) + 15 (14, y) / d, d = 25 + 10 e,
 /// y = sqrt(d² - 14²). Keep only the normal part of the quadratic coefficient.
 /// At e = -t/(1-w+wt), mix that quadratic with its reflection at 1-t in the ratio
