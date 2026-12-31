@@ -2490,7 +2490,7 @@ impl<'a> Railed<'a> {
         runs: &mut Option<Vec<Option<Pieces>>>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<(Vec<f64>, Option<f64>)>, LoftError> {
+    ) -> Result<Option<RoundsMore>, LoftError> {
         let runs = if let Some(runs) = runs {
             runs
         } else {
@@ -3674,6 +3674,10 @@ impl Outline {
         self.before(u + d) - self.before(u)
     }
 }
+
+/// How many whole rounds each rail goes more than its guided point, against the first rail's, and how many
+/// the first does where its turn tells ([`Railed::rounds_more`]).
+type RoundsMore = (Vec<f64>, Option<f64>);
 
 /// Two rails whose guided points meet: how far across the span, and which.
 #[derive(Clone, Copy, Debug)]
