@@ -75,6 +75,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind, record_owed};
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide, Fin,
@@ -491,7 +492,7 @@ fn side_of(
         return Err(OffsetError::SideOnPlane { distance: f64::NAN });
     }
     let near = scx_bodyq::closest_to_point(body, faces, &[], point, budget, stop)
-        .map_err(|_| OffsetError::Exhausted)?
+        .map_err(side_unread)?
         .ok_or_else(defect)?;
     let Entity::Face(f) = near.member else {
         return Err(defect());
@@ -509,6 +510,17 @@ fn side_of(
         Ok(Thicken::Out(thickness))
     } else {
         Ok(Thicken::In(thickness))
+    }
+}
+
+/// Why the side was not read: the query's stop and budget as they are, a face or edge it cannot measure as the
+/// sheet's own reason, and all else a defect, as the query was asked of the sheet's own faces.
+fn side_unread(e: BodyqError) -> OffsetError {
+    match e {
+        BodyqError::Cancelled => OffsetError::Stopped,
+        BodyqError::Exhausted { .. } => OffsetError::Exhausted,
+        BodyqError::Unsupported(why) => sheet(SheetWhy::Side(why)),
+        e => OffsetError::Defect(OffsetDefect::Query(e)),
     }
 }
 
@@ -5763,5 +5775,39 @@ mod tests {
         let stop = Stop::new();
         stop.set();
         assert_eq!(on(&s, p, 1e-9, budget, &stop), Err(OffsetError::Stopped));
+    }
+
+    /// The side a point lies on, read under a stop, is stopped, and past the budget exhausted.
+    #[test]
+    fn a_side_read_under_a_stop_is_stopped() {
+        let sheet = ringed(4);
+        let faces: Vec<FaceId> = sheet.faces().map(scx_brep::Face::id).collect();
+        let how = Thicken::Toward {
+            point: Point3::new(0.2, 0.1, 3.0),
+            thickness: Length::from_mm(0.5),
+        };
+        let stop = Stop::new();
+        let short = side_of(&sheet, &faces, how, &mut Budget::new(0), &stop);
+        assert_eq!(short.unwrap_err(), OffsetError::Exhausted);
+        stop.set();
+        let stopped = side_of(&sheet, &faces, how, &mut Budget::unlimited(), &stop);
+        assert_eq!(stopped.unwrap_err(), OffsetError::Stopped);
+    }
+
+    /// A face the query cannot measure is named and no defect; a face the sheet does not have is one.
+    #[test]
+    fn a_side_not_read_keeps_the_querys_class() {
+        use scx_brep::Located;
+        let at = Entity::Face(FaceId::from_raw(3));
+        let unread = side_unread(BodyqError::Unsupported(
+            scx_bodyq::BodyqUnsupported::Nurbs { at },
+        ));
+        assert_eq!(unread.kind(), ErrorKind::Unsupported);
+        assert_eq!(unread.loci(), at.loci());
+        let absent = BodyqError::Refused(scx_bodyq::BodyqRefusal::NoEntity { entity: at });
+        assert_eq!(side_unread(absent).kind(), ErrorKind::Defect);
+        assert_eq!(side_unread(BodyqError::Cancelled), OffsetError::Stopped);
+        let spent = side_unread(BodyqError::Exhausted { limit: 7 });
+        assert_eq!(spent, OffsetError::Exhausted);
     }
 }

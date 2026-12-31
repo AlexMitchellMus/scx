@@ -834,6 +834,9 @@ pub enum SheetWhy {
         /// The face.
         face: FaceId,
     },
+    /// The side of the sheet the point of [`Thicken::Toward`](crate::Thicken::Toward) lies on is not read: the
+    /// nearest point of a face or edge is not found.
+    Side(scx_bodyq::BodyqUnsupported),
 }
 
 /// A stage the shell or thicken builds through refused what it was given: the
@@ -1724,6 +1727,7 @@ impl scx_brep::Located for SheetWhy {
             | Self::Wall { edge } => edge.loci(),
             Self::FacingApart { faces } => faces.loci(),
             Self::Corner { vertex } => vertex.loci(),
+            Self::Side(why) => why.loci(),
             Self::Faces { .. } | Self::Pieces { .. } => Vec::new(),
         }
     }
