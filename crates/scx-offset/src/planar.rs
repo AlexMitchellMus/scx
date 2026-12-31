@@ -1058,13 +1058,42 @@ pub(crate) fn all_flat(body: &Brep, meter: &mut scx_local::Meter<'_>) -> Result<
 /// Each face's outward plane and distance, or `None` when a face is not a plane with solid
 /// on one side, or an edge is not a line between two faces.
 fn inputs(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Vec<In>> {
+    inputs_ticked(body, asks, || Some(()))
+}
+
+/// [`inputs`], with each asked distance, each face and each edge paid for before it is looked at.
+///
+/// # Errors
+///
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`]: neither says anything of the body.
+fn inputs_paid(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<In>>, OffsetError> {
+    let mut ended = Ok(());
+    let ins = inputs_ticked(body, asks, || {
+        ended = read(budget, 1, stop);
+        ended.is_ok().then_some(())
+    });
+    ended.map(|()| ins)
+}
+
+/// [`inputs`], ended where `tick`, asked before each thing read, gives `None`.
+fn inputs_ticked(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    mut tick: impl FnMut() -> Option<()>,
+) -> Option<Vec<In>> {
     let mut far = BTreeMap::new();
     for (f, d) in asks {
+        tick()?;
         far.entry(*f).or_insert_with(|| d.mm());
     }
-    let mut ins = Vec::with_capacity(body.faces().len());
+    let mut ins = Vec::new();
     let far = |f| far.get(&f).copied().unwrap_or(0.0);
-    visit_inputs(body, far, || Some(()), |item| ins.push(item))?;
+    visit_inputs(body, far, tick, |item| ins.push(item))?;
     Some(ins)
 }
 

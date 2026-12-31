@@ -2045,7 +2045,7 @@ fn without_corners(
         .kind();
         return Ok(include(followed(made), prior));
     }
-    // A wall that goes in past several folds of a roof or a floor beside it passes them one by one (row `PF11636`).
+    // A wall that goes in past several folds of a roof or a floor beside it passes them one by one (row `PF11566`).
     if let Some(asks) = &asks
         && let Some(made) = past_folds(body, asks, remaining, cx)?
     {
@@ -2774,6 +2774,9 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     let go = scx_num::budget::Stop::new();
     let nothing = crate::between::first(&cut, &asks, &mut walk, &go);
     assert!(nothing.unwrap().shut.is_empty());
+    // And for the folds of a roof beside it: a face of the post that is not flat ends that look, paid for so far.
+    let folds = crate::planar::folds::first(&cut, &asks, &mut walk, &go);
+    assert!(folds.unwrap().is_none());
     let prior = scan.charged() + walk.used();
     assert!(prior > vanishing);
     let mut edit = PlainCx::new();

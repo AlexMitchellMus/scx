@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The direct move of a wall that goes in past several folds of the roof or the floor beside it (issue #2613, row
-//! PF11636): the wall leaves the folds behind one after the other as its corner with the next wall goes along.
+//! PF11566): the wall leaves the folds behind one after the other as its corner with the next wall goes along.
 //!
 //! In one go a lip could stay past the wall, of up to 37 mm3. The volumes are by hand: every face keeps its plane, so
 //! the height times the width is integrated over x, or strip by strip over the plan. What Offset Face makes of such
