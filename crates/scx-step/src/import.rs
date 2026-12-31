@@ -5,7 +5,7 @@
 use core::fmt;
 use scx_brep::op::Outcome;
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_boolean::BooleanError;
@@ -27,6 +27,7 @@ use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
 use scx_surface::{Bracket, GapError, OffsetError, Short, Surface, SurfaceError};
 
+use crate::places::{NOT_OF_0_8, OldFace, OldFaces, Unresolved};
 use crate::{
     BodySource, CurveSet, FaceOrigin, GapKind, ImportWarning, Imported, ImportedBody, Numbering,
     Raise, SolidOrSheet,
@@ -1712,8 +1713,12 @@ pub struct Built {
     /// The face before each one whose number is unused ([`Self::face_numbers`]), `None` for the
     /// first of the body: in the order of the ids.
     pub(crate) unused_numbers: Vec<Option<FaceId>>,
-    /// The faces 0.8.0 could not read ([`Self::face_numbers`]).
-    pub(crate) read_since: BTreeSet<FaceId>,
+    /// Whether a rule that came after 0.8.0 had a part in the body.
+    pub(crate) read_since_0_8: bool,
+    /// Whether a curve or surface asked for was nested past the reader's limit.
+    pub(crate) met_nesting_limit: bool,
+    /// Which faces 0.8.0 numbered ([`Self::face_of_0_8`]).
+    pub(crate) old_faces: OldFaces,
     /// Where the body stands in the file's lists: its numbers, and the rule they are given by.
     pub source: Arc<BodySource>,
     /// The face the file lists that each face came of ([`Self::source_faces`]): one for each it has
@@ -1741,18 +1746,31 @@ impl Built {
     ///
     /// Under [`Numbering::V0_8`] it is its place in that order, counting also the faces that were
     /// left out as one edge and a chain of others along it ([`Note::SliverDropped`]) where 0.8.0 had
-    /// them in the body. Such a face leaves its number unused, so the faces after it have the
-    /// numbers they had in 0.8.0. Not counted are the ones 0.8.0 did not have either: in a sewn body
+    /// them in the body, and those of a void outside its solid ([`Note::OutsideVoidLeftOut`]). Such a
+    /// face leaves its number unused, so the faces after it have the numbers they had in 0.8.0. Not counted are the ones 0.8.0 did not have either: in a sewn body
     /// ([`stitch`](Self::stitch)), one with no area at all, and the faces left out by the other
     /// rules. Without an unused number these are 0, 1, 2 and so on. Nothing is said of the numbers
     /// of other versions.
     ///
-    /// A `FACE` of polygons, which names no surface, was not read by 0.8.0. Beside faces it did
-    /// read, which it could give as a sheet ([`surfaces`](Self::surfaces)), its number there comes
-    /// after all of theirs.
+    /// Some bodies that 0.8.0 refused, and could give as a sheet ([`surfaces`](Self::surfaces)) of
+    /// those of their faces that it could build, are read whole now:
     ///
-    /// A body that 0.8.0 could only give as a sheet of some of its faces and that is built whole
-    /// since 0.9.0 is numbered as a whole, so its old numbers can name other faces.
+    /// * one with an edge a wide gap off its faces ([`Note::WideGap`]);
+    /// * one with a cone placed from past its apex;
+    /// * one with a `FACE` of polygons, which names no surface, beside other faces;
+    /// * one with a face of no area between an edge and a chain;
+    /// * one with an edge over the gap of a curve that closes only within the allowance;
+    /// * one with a wall of no width along a spline that closes on itself; or
+    /// * one with a face on a scaled `SURFACE_REPLICA`, whose parent is read within another
+    ///   accuracy.
+    ///
+    /// Closed shells of one model that touch were one body, and are a body each.
+    ///
+    /// In all of these each face 0.8.0 gave has its number, and the others come after all of them. So
+    /// it is with a body that is surfaces now. A number is unused where its face is not found again.
+    /// Where it is not known which faces 0.8.0 gave, no face has a number below 1,073,741,824, so that
+    /// a saved one names none.
+    /// [`face_of_0_8`](Self::face_of_0_8) says which it is.
     #[must_use]
     pub fn face_numbers(&self) -> Vec<usize> {
         match self.source.numbering() {
@@ -1761,11 +1779,65 @@ impl Built {
         }
     }
 
+    /// The face that 0.8.0 gave the number `number`, under [`Numbering::V0_8`]; `None` under
+    /// [`Numbering::File`], where [`find_face`](Self::find_face) answers.
+    ///
+    /// `number` has to be one that 0.8.0 gave a face of this body, read from the same file with the
+    /// same import settings ([`ReadOptions`](crate::ReadOptions), but for the numbering, and the
+    /// document's and the operation's settings). Whether it was cannot be seen from it: a made-up
+    /// number may name a face too. The numbers that [`face_numbers`](Self::face_numbers) gives to faces
+    /// 0.8.0 did not have name none here.
+    ///
+    /// Only [`OldFace::Face`] is the face saved: for every other answer let the user pick again, and
+    /// don't take the next face or ask under another rule.
+    ///
+    /// Where 0.8.0 did not build the body as this version does, its faces are those the reader's rules of
+    /// 0.8.0 give. A change to the kernel below the reader is not seen.
+    #[must_use]
+    pub fn face_of_0_8(&self, number: usize) -> Option<OldFace> {
+        if self.source.numbering() != Numbering::V0_8 {
+            return None;
+        }
+        let left_out = OldFace::Unresolved(Unresolved::LeftOut);
+        Some(match &self.old_faces {
+            OldFaces::Counted if number < self.body.faces().len() + self.unused_numbers.len() => {
+                let mut numbered = self.body.faces().zip(self.counted());
+                let face = numbered.find(|(_, n)| *n == number);
+                face.map_or(left_out, |(face, _)| OldFace::Face(face.id()))
+            }
+            OldFaces::Unknown(why) if number < NOT_OF_0_8 => OldFace::Unresolved(why.clone()),
+            OldFaces::Given { count, faces } if number < *count => {
+                faces.get(&number).cloned().unwrap_or(left_out)
+            }
+            _ => OldFace::None,
+        })
+    }
+
     /// [`face_numbers`](Self::face_numbers) under [`Numbering::V0_8`].
     fn numbers_of_0_8(&self) -> Vec<usize> {
+        let (of, first) = match &self.old_faces {
+            OldFaces::Counted => return self.counted(),
+            OldFaces::Unknown(_) => (BTreeMap::new(), NOT_OF_0_8),
+            OldFaces::Given { count, faces } => {
+                let of = faces.iter().filter_map(|(&number, f)| match f {
+                    OldFace::Face(face) => Some((*face, number)),
+                    _ => None,
+                });
+                (of.collect(), *count)
+            }
+        };
+        let mut others = first..;
+        (self.body.faces())
+            .filter_map(|f| of.get(&f.id()).copied().or_else(|| others.next()))
+            .collect()
+    }
+
+    /// [`numbers_of_0_8`](Self::numbers_of_0_8) of a body 0.8.0 read with the same faces, but for
+    /// those left out.
+    fn counted(&self) -> Vec<usize> {
         let mut unused = self.unused_numbers.iter().peekable();
         let mut next = 0;
-        let mut numbers: Vec<Option<usize>> = Vec::with_capacity(self.body.faces().len());
+        let mut numbers = Vec::with_capacity(self.body.faces().len());
         for face in self.body.faces() {
             while unused
                 .next_if(|before| before.is_none_or(|b| b < face.id()))
@@ -1773,15 +1845,10 @@ impl Built {
             {
                 next += 1;
             }
-            let counted = !self.read_since.contains(&face.id());
-            numbers.push(counted.then_some(next));
-            next += usize::from(counted);
+            numbers.push(next);
+            next += 1;
         }
-        next += unused.count();
-        let mut last = next..;
-        (numbers.into_iter())
-            .filter_map(|n| n.or_else(|| last.next()))
-            .collect()
+        numbers
     }
 }
 

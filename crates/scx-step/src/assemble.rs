@@ -494,6 +494,23 @@ pub struct Assembled {
     /// Which of the faces given each face of the body came of: one for each it has a share of. A
     /// piece or wall is told from the face itself, which [`faces`](Self::faces) does not say.
     pub origins: Vec<FaceOrigin>,
+    /// Whether a rule that came after 0.8.0 had a part in the body
+    /// ([`Assembler::read_since_0_8`], or an edge of [`Self::kept_wide`]).
+    pub(crate) read_since_0_8: bool,
+    /// Whether a curve or surface asked for was nested past the reader's limit: the caller's to say.
+    pub(crate) met_nesting_limit: bool,
+}
+
+/// Which version's rules a body is assembled by.
+///
+/// A rule that changes which faces, edges or vertices a body has is asked of [`Rules::Current`]
+/// alone, and where it has a part in a body says so ([`Assembler::read_since_0_8`]). What
+/// `build/old.rs` says of it holds here too.
+#[derive(Clone, Copy, PartialEq)]
+enum Rules {
+    Current,
+    /// Those of 0.8.0 ([`Assembler::by_rules_of_0_8`]).
+    Of0_8,
 }
 
 /// An edge as the build holds it.
@@ -623,6 +640,10 @@ pub struct Assembler<'a> {
     unused_numbers: Vec<usize>,
     /// How many faces were given.
     given: usize,
+    /// The rules it is read by ([`Self::by_rules_of_0_8`]).
+    rules: Rules,
+    /// [`Assembled::read_since_0_8`].
+    read_since_0_8: bool,
 }
 
 /// A piece of an edge split at a pole it passes off it, on a sphere face: the sphere's
@@ -720,6 +741,8 @@ impl<'a> Assembler<'a> {
             turned_rims: BTreeSet::new(),
             unused_numbers: Vec::new(),
             given: 0,
+            rules: Rules::Current,
+            read_since_0_8: false,
             kept_past: None,
             kept_on_one: Vec::new(),
             kept_wide: Vec::new(),
@@ -778,6 +801,20 @@ impl<'a> Assembler<'a> {
     pub fn within_body(mut self, outer: Extent3d) -> Self {
         self.body = Some(outer);
         self
+    }
+
+    /// This assembly by the rules of 0.8.0: an edge with a wide gap ([`wide`]) refuses the body, one
+    /// over the gap of its curve is the whole curve ([`Self::over_the_gap`]), and a void outside
+    /// its solid stays ([`Self::outside_voids`]).
+    #[must_use]
+    pub(crate) const fn by_rules_of_0_8(mut self) -> Self {
+        self.rules = Rules::Of0_8;
+        self
+    }
+
+    /// Says that a rule that came after 0.8.0 had a part in how the faces given were read.
+    pub(crate) const fn read_since_0_8(&mut self) {
+        self.read_since_0_8 = true;
     }
 
     /// Whether a face of the body is a spline's or a procedural surface's (where
@@ -925,8 +962,10 @@ impl<'a> Assembler<'a> {
     /// the ends meet but for a rounding, a foot there may be at either of them and tells nothing,
     /// so the two points must also be no farther apart than twice the gap. Two points closer than
     /// that are read as the gap, as the file says, even where the gap is only a rounding.
+    ///
+    /// 0.8.0 did not ask: by its rules none is, and one that is now was read since.
     pub(crate) fn over_the_gap(
-        &self,
+        &mut self,
         curve: &Curve,
         [t0, t1]: [f64; 2],
         ends: [Point3; 2],
@@ -942,12 +981,18 @@ impl<'a> Assembler<'a> {
                     matches!(short, Ok(Some(true)))
                 })
         };
-        beside(t0, whole.max()) && beside(whole.min(), t1)
+        let over = beside(t0, whole.max()) && beside(whole.min(), t1);
+        self.read_since_0_8 |= over;
+        over
     }
 
     /// The domain of a bounded `curve` that closes within the allowance, where the two points are no
-    /// farther apart than twice the gap it leaves ([`Self::over_the_gap`]).
+    /// farther apart than twice the gap it leaves ([`Self::over_the_gap`]); `None` by the rules of
+    /// 0.8.0.
     fn gap_between(&self, curve: &Curve, ends: [Point3; 2]) -> Option<Extent1d> {
+        if self.rules == Rules::Of0_8 {
+            return None;
+        }
         let ParamDomain::Bounded(whole) = curve.domain() else {
             return None;
         };
@@ -958,7 +1003,7 @@ impl<'a> Assembler<'a> {
     /// [`Self::over_the_gap`] of an edge from `ends[0]` to `ends[1]`, its feet charged to
     /// `budget`: none is asked for where the curve or the two points already say no.
     pub(crate) fn is_over_the_gap(
-        &self,
+        &mut self,
         curve: &Curve,
         ends: [Point3; 2],
         curve_entity: u64,
@@ -1571,6 +1616,8 @@ impl<'a> Assembler<'a> {
             })
             .collect();
         let parts = Assembled {
+            read_since_0_8: self.read_since_0_8 || !self.kept_wide.is_empty(),
+            met_nesting_limit: false,
             recognized: self.recognized,
             raised: self.raised,
             notes: self.notes,
@@ -1928,6 +1975,7 @@ impl<'a> Assembler<'a> {
                 {
                     self.kept_on_one.push(past);
                 } else if gap > allowance
+                    && self.rules == Rules::Current
                     && self.keeps_wide(
                         &per,
                         (&curve, interval),
@@ -3444,7 +3492,9 @@ impl<'a> Assembler<'a> {
 
     /// The plan shells of a solid's voids that lie wholly outside it ([`hollows::voids`]), each with
     /// its note, and a note for each void that is kept in doubt. `turn` has the shells whose faces
-    /// are the other way round than their role asks, ascending.
+    /// are the other way round than their role asks, ascending. By the rules of 0.8.0 there are none
+    /// to leave out. The body is not marked as [read since](Self::read_since_0_8): 0.8.0 read it with
+    /// the void's faces, whose numbers stay unused.
     fn outside_voids(
         &mut self,
         body: &Brep,
@@ -3454,7 +3504,7 @@ impl<'a> Assembler<'a> {
         cx: &mut Cx<'_>,
     ) -> Result<BTreeSet<usize>> {
         // Read as a sheet, the shells of a solid enclose nothing.
-        if self.kind == SolidOrSheet::Sheet {
+        if self.kind == SolidOrSheet::Sheet || self.rules == Rules::Of0_8 {
             return Ok(BTreeSet::new());
         }
         let (mut outer, mut voids) = (Vec::new(), Vec::new());
