@@ -352,13 +352,13 @@ fn a_bar_across_an_edge_is_shelled_where_its_hollow_meets_the_blocks() {
 #[test]
 fn a_hollow_thinner_than_the_resolution_is_left_out_and_said() {
     let b = op(&pocketed(), &pin(23.0, 0.3), BooleanOp::Union);
-    for (left, shells) in [(0.0, 2), (5e-6, 2), (1e-3, 3)] {
+    for (left, shells) in [(0.0, 2), (5e-6, 2), (1e-3, 4)] {
         let wall = 2.0 - left / 2.0;
         with_cx(Proofs::Sample, |cx| {
             let t = Length::from_mm(-wall);
             let front = on(&b, 1, 0.0);
             let made = shell(&b, &front, t, Join::Extend, cx).unwrap();
-            // the block's hollow opens to the front, so the pin's is the one void
+            // the block's hollow opens to the front, and the pin's, a void, has a shell on either side
             assert_eq!(made.body.shells().count(), shells, "{left}");
             let said = (made.report.warnings.iter())
                 .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
