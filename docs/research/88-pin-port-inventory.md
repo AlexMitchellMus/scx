@@ -181029,3 +181029,23 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 **Pin.** Builds it.
 
 **Not covered.** Walls from the uprights' radius up: the patch folds, and the shell is refused with the top open too. A three-cornered outline with a foot of 4 and a wall of 0.5 (`FacesUndecided`; 1.5 builds). Spline copies with geometry promotion off, refused with the top open too.
+
+## PF12559 as built (12-31, issue #2630): a round on a hollowed oval post's crease, wherever the oval starts
+
+**Seen.** The round of PF12341 was still refused where the post's ellipse started at 90 degrees (`trace_stalled`, `trace_rail`), and in Sample at other starts too.
+
+**Cause.** The wall's net is fitted with one tangent across a knot where the offset is smooth, and `fit::interpolate_level` finds that knot by its value among the fit's parameters. The parameter there was the mean of the knot's three copies, which may be a rounding off it. The knot was then passed over and the net kept its ridge.
+
+**Cure.** `approximate::greville` gives a knot taken as often as the degree as itself. No seam is turned and the march is unchanged.
+
+**Measured** against 0.10.0 (43f17deb8b), Prove and Sample, 153 points: half axes 20 and 16, both seams in steps of 15 degrees and at 35.128, both together, the quarters, radii 0.02 to 9.4, both creases, inner and outer, circle, ellipse and closed spline; and issue #2630's body at five pairs of seams. 33 points more build under Prove and 52 more under Sample; no body is lost. Where both build the volume moves by 1.1e-4 mm3 at most. For one shape and radius the volumes at all seam places lie within 7.3e-4, and those held against the integral within 1.5e-3 of it (the walls' fit error).
+
+**One tangent, a wider error.** The elliptic NURBS tube of `offset_closed_net.rs` offset by 1 stops refining sooner, up to 4.9e-6 off where it was 5.9e-7: within the fit's aim of 5e-6. Its test held the volume to the face's accuracy, which leaves the net's own error out (issue #2304); it now holds the wall to the aim, point by point, and the volume to the aim over the area.
+
+**Left.**
+- Prove, issue #2630's body, ellipse at 45, ring at 0, radius 0.1, 0.12 and 0.2: the Full check now leaves one pair undecided, which 0.10.0 decided. The volume is right. Other small and large radii are undecided on both. The pairs looked at (half axes 20 and 16) are a refused intersection of the wall and the round (`SsiRefused`, `Unresolved`).
+- Prove, NURBS copy with its seams at two places (90 and 0, 45 and 0): `trace_rail`, as on 0.10.0. The crossing refused lies where both walls have a knot line.
+- The shell itself is refused while the ring's seam lies between the places of the oval's seam outside and inside the wall (`EdgeVanishes`), as on 0.10.0.
+- PF12341's `blend_corner` with both seams at 45 degrees was its case's pick: the two seams are two places there, and the case picked one of the crease's two edges. With both picked it builds.
+
+Tests: scx-offset `ring_groove_post.rs` (two more) and `offset_closed_net.rs`; scx-surface `the_offset_of_an_ellipse_does_not_turn_at_its_axes`, at knots whose mean is off them. sampled: none new. retries: none. splits: none. slow-downs: not measured.
