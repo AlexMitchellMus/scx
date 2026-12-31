@@ -360,13 +360,17 @@ impl Strip {
         Ok(false)
     }
 
-    /// Whether `curve` has a point over `over` that lies inside by more than the resolution.
+    /// Whether `curve` has a point over `over` that lies inside by more than the resolution, or cannot
+    /// be told not to: the pick is then carried, which gives the body the two blends alone do.
     ///
-    /// Decided on enclosures: a piece whose box stays out is dropped, one with its middle inside
-    /// answers, and any other is halved. So a curve that only touches the strip, or ends on its edge
-    /// to within rounding on either side, is not in it. One that comes inside by less than an eighth
-    /// of the resolution more than that may be read either way.
-    // perf: what an enclosure costs at the curve's degree, a span and a piece
+    /// Read in the strip's own coordinates, where a side of it is one number. The curve is cut into
+    /// Bezier pieces; one of two control points is a segment and is clipped. Of any other, a piece whose
+    /// control points are all past one side is out, one with an end inside answers, and what is left is
+    /// halved by its control points, not by a parameter, which may have no float between its ends. So a
+    /// curve that only touches the strip, or ends on its edge to within rounding on either side, is not in
+    /// it. One that comes inside by less than an eighth of the resolution more than that may be read
+    /// either way.
+    // perf: a unit a hull break, then what an enclosure costs at the curve's degree a piece and a halving
     fn holds_some_of(
         &self,
         curve: &Curve,
@@ -374,33 +378,123 @@ impl Strip {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, InsertError> {
-        let sides = [self.reach, [0.0, self.foot]];
+        let (a, b) = (over.min(), over.max());
+        // the knots there may be inside, or the quarters of a turn
+        crate::flat::pay(4 + curve.spans_over(a, b) as u64, budget, stop)?;
+        let Some(cuts) = curve.hull_breaks(a, b) else {
+            return Ok(true);
+        };
         let units = scx_curve::enclosure_units(curve);
-        let mut open = vec![(over.min(), over.max())];
-        while let Some((a, b)) = open.pop() {
-            crate::flat::pay(1, budget, stop)?;
-            let spans = curve.spans_over(a, b) as u64;
-            crate::flat::pay(units.saturating_mul(spans), budget, stop)?;
-            let out = 1.125 * self.tol;
-            let held = self.hold(curve.enclose_over(a, b));
-            if (held.iter().zip(sides)).any(|(r, [lo, hi])| r.hi <= lo + out || r.lo >= hi - out) {
-                continue;
-            }
-            let c = a + 0.5 * (b - a);
-            if !(a < c && c < b) {
-                continue;
-            }
-            let at = self.hold(curve.point_over(Ivl::from(c)));
-            let tol = self.tol;
-            if (at.iter().zip(sides)).all(|(r, [lo, hi])| r.lo > lo + tol && r.hi < hi - tol) {
+        for (&x, &y) in cuts.iter().zip(cuts.iter().skip(1)) {
+            crate::flat::pay(units, budget, stop)?;
+            let Some(piece) = curve.hull_controls(x, y, self.from) else {
+                return Ok(true);
+            };
+            let piece = piece.iter().map(|&(p, w)| {
+                let [t, v] = [self.along, self.across]
+                    .map(|a| crate::flat::dot(p, [a.x, a.y, a.z].map(Ivl::from)));
+                [t, v, w]
+            });
+            if self.holds_some_of_piece(piece.collect(), units, budget, stop)? {
                 return Ok(true);
             }
-            open.push((c, b));
-            open.push((a, c));
         }
         Ok(false)
     }
+
+    /// [`Self::holds_some_of`] of one Bezier piece, its control points weighted places
+    /// ([`Self::place`]) and weights above zero.
+    ///
+    /// It ends: the control points of a halved piece close on its end, and once they are all within an
+    /// eighth of the resolution of an end that is not inside, they are past the side that end is past.
+    fn holds_some_of_piece(
+        &self,
+        piece: Vec<Placed>,
+        units: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        if let [p, q] = piece.as_slice() {
+            return Ok(self.clips(*p, *q));
+        }
+        let half = Ivl::from(0.5);
+        let mut open = vec![(piece, 0)];
+        while let Some((piece, depth)) = open.pop() {
+            crate::flat::pay(units, budget, stop)?;
+            if self.is_past(&piece) {
+                continue;
+            }
+            let ends = [piece.first(), piece.last()];
+            if depth == MOST_HALVINGS || ends.into_iter().flatten().any(|&p| self.is_inside(p)) {
+                return Ok(true);
+            }
+            let halves = scx_num::de_casteljau::split_by(&piece, |&[t, v, w], &[x, y, z]| {
+                [(t + x) * half, (v + y) * half, (w + z) * half]
+            });
+            open.extend(halves.map(|h| (h, depth + 1)));
+        }
+        Ok(false)
+    }
+
+    /// Whether all of `piece` lies past one side of the strip, or inside it by at most an eighth more
+    /// than the resolution.
+    fn is_past(&self, piece: &[Placed]) -> bool {
+        let out = Ivl::from(1.125 * self.tol);
+        let [low, high] = self.reach.map(Ivl::from);
+        let foot = Ivl::from(self.foot);
+        piece
+            .iter()
+            .all(|[t, _, w]| (*t - (low + out) * *w).hi <= 0.0)
+            || piece
+                .iter()
+                .all(|[t, _, w]| (*t - (high - out) * *w).lo >= 0.0)
+            || piece.iter().all(|[_, v, w]| (*v - out * *w).hi <= 0.0)
+            || piece
+                .iter()
+                .all(|[_, v, w]| (*v - (foot - out) * *w).lo >= 0.0)
+    }
+
+    /// Whether `p` lies inside by more than the resolution.
+    fn is_inside(&self, [t, v, w]: Placed) -> bool {
+        let tol = Ivl::from(self.tol);
+        let [low, high] = self.reach.map(Ivl::from);
+        (t - (low + tol) * w).lo > 0.0
+            && (t - (high - tol) * w).hi < 0.0
+            && (v - tol * w).lo > 0.0
+            && (v - (Ivl::from(self.foot) - tol) * w).hi < 0.0
+    }
+
+    /// Whether some of the segment from `p` to `q` lies inside by more than the resolution, to
+    /// rounding: it is clipped by one side after the other. At any weights above zero the piece between
+    /// two control points is that segment.
+    fn clips(&self, p: Placed, q: Placed) -> bool {
+        let at = |[t, v, w]: Placed| [t / w, v / w].map(Ivl::mid);
+        let ([p, u], [q, v]) = (at(p), at(q));
+        // between what is read as out and what as inside on a piece that is halved
+        let tol = 1.0625 * self.tol;
+        let (mut from, mut to) = (0.0_f64, 1.0_f64);
+        for (a, b, [low, high]) in [(p, q, self.reach), (u, v, [0.0, self.foot])] {
+            let (low, high, d) = (low + tol, high - tol, b - a);
+            if low >= high || (d == 0.0 && !(low < a && a < high)) {
+                return false;
+            }
+            if d != 0.0 {
+                let (x, y) = ((low - a) / d, (high - a) / d);
+                from = from.max(x.min(y));
+                to = to.min(x.max(y));
+            }
+        }
+        from < to
+    }
 }
+
+/// A control point in a strip: its place along the edge and into the flat, each times its weight, and
+/// the weight.
+type Placed = [Ivl; 3];
+
+/// How often a piece is halved before it counts as inside. A piece of ordinary weights takes some
+/// twenty; weights that differ by `2^k` take about `k` more.
+const MOST_HALVINGS: u32 = 1100;
 
 /// Whether the face `g` of the body the pass `first` made is `f` of the body it was asked on, or
 /// a piece of it.
@@ -659,5 +753,145 @@ mod tests {
         };
         let (one, four) = (used(64), used(256));
         assert!(one > 64 && four < 7 * one, "{one} {four}");
+    }
+
+    fn net(
+        degree: usize,
+        ends: [f64; 2],
+        pts: &[[f64; 2]],
+        w: Option<Vec<f64>>,
+    ) -> (Curve, Extent1d) {
+        let knots = ends.iter().flat_map(|&k| vec![k; degree + 1]).collect();
+        let knots = scx_nurbs::KnotVector::new(degree, knots).unwrap();
+        let pts = pts.iter().map(|&[x, y]| [x, y, 0.0]).collect();
+        let net = scx_nurbs::NurbsCurve::new(knots, pts, w).unwrap();
+        let over = Extent1d::new(ends[0], ends[1]).unwrap();
+        (Curve::Nurbs(std::sync::Arc::new(net)), over)
+    }
+
+    /// A spline whose parameter has no float inside is read like any other: 0.55 inside at its middle,
+    /// touching the foot there, and clear of it. Both ways round.
+    #[test]
+    fn a_rail_over_one_step_of_the_floats() {
+        let next = f64::next_up;
+        for end in [next(1.0), next(next(1.0)), 2.0] {
+            for (mid, want) in [(0.0, true), (1.099, true), (1.1, false), (1.3, false)] {
+                for flip in [false, true] {
+                    let mut pts = [[1.0, 1.9], [15.0, mid], [29.0, 1.9]];
+                    if flip {
+                        pts.reverse();
+                    }
+                    let (c, over) = net(2, [1.0, end], &pts, None);
+                    assert_eq!(holds(&c, over), want, "{end:?} {mid} {flip}");
+                }
+            }
+        }
+    }
+
+    /// One segment under any weights: with its end inside, and with its end on the foot. As a quadratic
+    /// too, where the piece is halved, also with only its middle inside.
+    #[test]
+    fn a_rail_of_very_unlike_weights() {
+        for w in [1.0, 1e-12, 1e-16, 1e-17, 1e-18, 1e-19, 1e-100, 1e19] {
+            for flip in [false, true] {
+                let read = |pts: &[[f64; 2]], w: &[f64]| {
+                    let (mut pts, mut w) = (pts.to_vec(), w.to_vec());
+                    if flip {
+                        pts.reverse();
+                        w.reverse();
+                    }
+                    let (c, over) = net(pts.len() - 1, [0.0, 1.0], &pts, Some(w));
+                    holds(&c, over)
+                };
+                assert!(read(&[[1.0, 1.6], [29.0, 1.0]], &[1.0, w]), "{w} {flip}");
+                assert!(!read(&[[1.0, 1.6], [29.0, 1.5]], &[1.0, w]), "{w} {flip}");
+                let ends = [1.0, w.sqrt(), w];
+                assert!(
+                    read(&[[1.0, 1.6], [15.0, 1.3], [29.0, 1.0]], &ends),
+                    "{w} {flip}"
+                );
+                assert!(
+                    !read(&[[1.0, 1.6], [15.0, 1.55], [29.0, 1.5]], &ends),
+                    "{w} {flip}"
+                );
+                assert!(
+                    read(&[[1.0, 1.9], [15.0, 0.0], [29.0, 1.9]], &ends),
+                    "{w} {flip}"
+                );
+                assert!(
+                    !read(&[[1.0, 1.9], [15.0, 1.1], [29.0, 1.9]], &ends),
+                    "{w} {flip}"
+                );
+            }
+        }
+    }
+
+    /// The strip turned, and moved far off. A rail exactly on the foot costs the same at every length,
+    /// a line and its spline copy; so does one just under it.
+    #[test]
+    fn a_turned_rail_on_the_foot_costs_what_a_straight_one_does() {
+        let (along, across) = (Vec3::new(0.8, 0.6, 0.0), Vec3::new(-0.6, 0.8, 0.0));
+        for from in [Point3::ORIGIN, Point3::new(700.0, -300.0, 40.0)] {
+            for (in_by, want) in [(0.0, false), (1e-5, false), (1.2e-5, true)] {
+                let mut costs = std::collections::BTreeSet::new();
+                for long in [0.03, 0.12, 0.48, 3.0, 30.0] {
+                    let strip = Strip {
+                        from,
+                        along,
+                        across,
+                        reach: [0.0, long],
+                        ..STRIP
+                    };
+                    let a = from + across * (1.5 - in_by);
+                    let line = scx_curve::Line::through(a, a + along * long).unwrap();
+                    let line = Curve::Line(line);
+                    let over = Extent1d::new(0.0, 1.0).unwrap();
+                    let copy = Curve::Nurbs(std::sync::Arc::new(line.nurbs_over(over).unwrap()));
+                    for (kind, rail) in [&line, &copy].into_iter().enumerate() {
+                        let mut all = Budget::unlimited();
+                        let got = strip.holds_some_of(rail, over, &mut all, &Stop::new());
+                        assert_eq!(got.unwrap(), want, "{long} {in_by} {rail:?}");
+                        assert!(all.used() < 16, "{long} {in_by}: {}", all.used());
+                        costs.insert((kind, all.used()));
+                    }
+                }
+                assert_eq!(costs.len(), 2, "{costs:?}");
+            }
+        }
+    }
+
+    /// A curved rail that touches the foot, turned: the halvings are few and their number hardly grows
+    /// with the length. The least grant answers and one unit less does not.
+    #[test]
+    fn a_turned_curve_that_touches_the_foot_is_cheap() {
+        let (along, across) = (Vec3::new(0.8, 0.6, 0.0), Vec3::new(-0.6, 0.8, 0.0));
+        for long in [0.03, 0.48, 30.0, 3000.0] {
+            let strip = Strip {
+                along,
+                across,
+                reach: [0.0, long],
+                ..STRIP
+            };
+            // a parabola through the foot at its middle
+            let at = |t: f64, v: f64| (Point3::ORIGIN + along * (t * long) + across * v).to_array();
+            let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let pts = vec![at(0.0, 1.9), at(0.5, 1.1), at(1.0, 1.9)];
+            let c = scx_nurbs::NurbsCurve::new(knots, pts, None).unwrap();
+            let c = Curve::Nurbs(std::sync::Arc::new(c));
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            let read = |b: &mut Budget| strip.holds_some_of(&c, over, b, &Stop::new());
+            let mut all = Budget::unlimited();
+            assert!(!read(&mut all).unwrap());
+            let least = all.used();
+            assert!(least < 100, "{long}: {least}");
+            assert!(!read(&mut Budget::new(least)).unwrap());
+            for k in 0..least {
+                let short = read(&mut Budget::new(k));
+                assert!(
+                    matches!(short, Err(InsertError::Exhausted(_))),
+                    "{k}: {short:?}"
+                );
+            }
+        }
     }
 }
