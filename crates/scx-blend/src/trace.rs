@@ -5400,6 +5400,27 @@ fn flat_rim(body: &Brep, e: EdgeId) -> bool {
         )
 }
 
+/// Whether every one of `edges` is a [`flat_rim`] and none is `not`, in one walk, each paid for before it
+/// is read.
+///
+/// # Errors
+///
+/// The one `pay` gives.
+fn flat_rims_but(
+    body: &Brep,
+    edges: impl Iterator<Item = EdgeId>,
+    not: Option<EdgeId>,
+    mut pay: impl FnMut() -> Result<(), TraceError>,
+) -> Result<bool, TraceError> {
+    for e in edges {
+        pay()?;
+        if Some(e) == not || !flat_rim(body, e) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The stations between `tv` a closed edge alone is tried from where the foot of `ask`'s middle off
 /// `face` is past an edge the face ends at ([`middle_past`]): past a smooth one its quarters
 /// ([`lone_starts`], row `PF8638`), past a sharp convex one all of [`ring_starts`] (issue 3605).
@@ -5435,15 +5456,14 @@ fn past_the_end(
         return Ok(Some(lone_starts(tv)));
     }
     let round = matches!((&ask.size, ask.section), (Size::Radius(_), Section::Circle));
-    if round && ask.rims.is_asked(x) {
-        return Ok(None);
-    }
-    for e in [ask.e.at_end(0)].iter().chain(ask.rims.asked_edges()) {
+    let asked = [ask.e.at_end(0)].into_iter();
+    let asked = asked.chain(ask.rims.asked_edges().iter().copied());
+    let pay = || {
         ask.stop.check()?;
-        budget.charge(1)?;
-        if !flat_rim(ask.body, *e) {
-            return Ok(None);
-        }
+        Ok(budget.charge(1)?)
+    };
+    if !flat_rims_but(ask.body, asked, round.then_some(x), pay)? {
+        return Ok(None);
     }
     let convex = |e: EdgeId, budget: &mut Budget| {
         match crate::plan::convex(ask.body, e, ask.size.scale().mm(), budget, ask.stop) {
@@ -20401,6 +20421,65 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// The one walk over the asked edges ([`flat_rims_but`]): each is paid for before it is read, whether
+    /// the edge looked for is the last, is not among them, or the budget or a stop ends the walk inside it.
+    #[test]
+    fn the_walk_over_the_asked_rims_pays_for_each_it_reads() {
+        let doc = scx_brep::Document::default();
+        let one = Length::from_mm(1.0);
+        let post = scx_testkit::bodies::made::cylinder(&Frame::WORLD, one, one, &doc);
+        let body = post.unwrap().body;
+        let (rims, rest): (Vec<_>, Vec<_>) = body
+            .edges()
+            .map(scx_brep::Edge::id)
+            .partition(|e| flat_rim(&body, *e));
+        let (&[a, b], &[side]) = (rims.as_slice(), rest.as_slice()) else {
+            panic!("{rims:?} {rest:?}");
+        };
+        for n in [1_usize, 2, 9, 33] {
+            // `n` reads of one rim, and then the other
+            let edges = || core::iter::repeat_n(a, n).chain([b]);
+            let all = u64::try_from(n).unwrap() + 1;
+            let read = |not: Option<EdgeId>, grant: u64, stop_at: u64| {
+                let (mut budget, stop) = (Budget::new(grant), Stop::new());
+                let mut asked = 0;
+                let got = flat_rims_but(&body, edges(), not, || {
+                    asked += 1;
+                    if asked == stop_at {
+                        stop.set();
+                    }
+                    stop.check()?;
+                    Ok(budget.charge(1)?)
+                });
+                (got, asked)
+            };
+            for (what, not, want) in [
+                ("a late hit", Some(b), false),
+                ("a miss", Some(side), true),
+                ("none looked for", None, true),
+            ] {
+                let (got, asked) = read(not, all, u64::MAX);
+                assert_eq!((got.unwrap(), asked), (want, all), "{what}, {n}");
+                let (got, asked) = read(not, all - 1, u64::MAX);
+                assert!(
+                    matches!(got, Err(TraceError::Exhausted(_))),
+                    "{what}, {n}: {got:?}"
+                );
+                assert_eq!(asked, all, "{what}, {n}");
+                for at in [1, all / 2 + 1, all] {
+                    let (got, asked) = read(not, all, at);
+                    assert!(
+                        matches!(got, Err(TraceError::Stopped)),
+                        "{what}, {n}: {got:?}"
+                    );
+                    assert_eq!(asked, at, "{what}, {n}");
+                }
+            }
+            let (got, asked) = read(Some(a), all, u64::MAX);
+            assert_eq!((got.unwrap(), asked), (false, 1), "an early hit, {n}");
+        }
+    }
 
     /// Row `PF9744`: a creeping march's span (as printed on the elbow) holds the next step down; a short
     /// legitimate one at a break has only rounding for its bound and does not, nor one whose bound is
