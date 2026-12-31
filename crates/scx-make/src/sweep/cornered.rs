@@ -4475,8 +4475,7 @@ impl<'a> Cornered<'a> {
                 continue;
             }
             let of = (outside(last), outside(i));
-            let met =
-                crossing::Back::neighbours(&whole.body, (last, i), of, |_, _| true, asks, cx.stop)?;
+            let met = crossing::Back::neighbours(&whole.body, (last, i), of, asks, cx.stop)?;
             if let Asked::Meet(_) = met {
                 return Ok(met);
             }

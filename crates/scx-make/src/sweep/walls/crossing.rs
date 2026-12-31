@@ -126,7 +126,8 @@ pub(in crate::sweep) enum Asked {
 pub(in crate::sweep) struct Asks<'b> {
     /// The caller's: one allowance over every run and both ways of building the sweep.
     budget: &'b mut Budget,
-    /// The most a pair of walls may take on average ([`PAIR_WORK`], [`SHEET_PAIR_WORK`]).
+    /// The most a pair of walls may take: on average ([`PAIR_WORK`]), or each of them
+    /// ([`SHEET_PAIR_WORK`]).
     pair: u64,
 }
 
@@ -282,24 +283,68 @@ pub(in crate::sweep) fn turned_back(
             let mut other = wall_faces(walls(beside));
             other.extend(between);
             boxed(&made.body, own.iter().chain(&other), &mut boxes, asks, stop)?;
-            // perf: of two long chains nearly every pair is far apart, and two whose boxes are
-            // apart don't cross; a wall that has no box is asked against every other
-            let near = |a: FaceId, b: FaceId| match (boxes.get(&a), boxes.get(&b)) {
-                (Some(Some(a)), Some(Some(b))) => !Extent3d::are_disjoint(a, b, 0.0),
-                _ => true,
-            };
-            let of = (&own[..], &other[..]);
-            let asked = Back::neighbours(&made.body, (piece, beside), of, near, asks, stop)?;
-            if let Asked::Meet(Met { at, .. }) = asked {
-                let Some(at) = at else {
-                    decided = false;
-                    continue;
-                };
-                return Err(MakeError::Refused(Refusal::TurnsBack { piece, beside, at }));
+            match sheet_crossing(&made.body, (&own, &other), &boxes, asks, stop)? {
+                Ok(clear) => decided &= clear,
+                Err(at) => {
+                    return Err(MakeError::Refused(Refusal::TurnsBack { piece, beside, at }));
+                }
             }
         }
     }
     Ok(decided)
+}
+
+/// Whether no face of `own` crosses one of `other`, each asked of its pairs with the share of `asks` and
+/// no more, whatever the balance: so the answer is the same on every balance that pays for it, and
+/// the work paid is the balance to do it again on. `false` where a pair is not decided, and a point
+/// where two cross as the `Err` within.
+///
+/// perf: of two long chains nearly every pair is far apart, and two whose boxes are apart don't
+/// cross. So the pairs are looked up by box, a unit for each face of `own` and each pair found; a wall that
+/// has no box is asked against every other.
+///
+/// # Errors
+///
+/// [`Unsupported::CrossingWork`] when `asks` is spent; [`MakeError::Stopped`].
+fn sheet_crossing(
+    body: &Brep,
+    (own, other): (&[FaceId], &[FaceId]),
+    boxes: &BTreeMap<FaceId, Option<Extent3d>>,
+    asks: &mut Asks<'_>,
+    stop: &Stop,
+) -> Result<Result<bool, Point3>, MakeError> {
+    let box_of = |f: &FaceId| boxes.get(f).copied().flatten();
+    let near = Near::new(other.iter().map(box_of).collect());
+    let mut clear = true;
+    let mut asked = BTreeSet::new();
+    for (i, f) in own.iter().enumerate() {
+        let met = near.meeting(box_of(f).as_ref(), 0.0);
+        charge(asks, 1 + met.len() as u64, stop)?;
+        let met = met.iter().filter_map(|&k| other.get(k));
+        asked.extend(met.filter(|&g| g != f).map(|&g| (g.min(*f), g.max(*f))));
+        if asked.is_empty() || (asked.len() < ASKED_AT_ONCE && i + 1 < own.len()) {
+            continue;
+        }
+        let found = scx_check::faces_cross_each(body, &asked, asks.pair, asks.budget, stop);
+        let (list, open, owed) = match found {
+            Ok(found) => found,
+            Err(CheckError::Cancelled) => return Err(MakeError::Stopped(Stopped)),
+            Err(_) => {
+                let limit = asks.budget.limit();
+                let spent = Unsupported::CrossingWork(Exhausted { limit });
+                return Err(MakeError::Unsupported(spent));
+            }
+        };
+        if let Some(at) = list.into_iter().find_map(|f| match f {
+            Finding::FacesCross { witness, .. } => Some(witness),
+            _ => None,
+        }) {
+            return Ok(Err(at));
+        }
+        clear &= open.is_empty() && owed.is_empty();
+        asked.clear();
+    }
+    Ok(Ok(clear))
 }
 
 /// The box of each of `faces` that `boxes` does not hold yet ([`wall_box`]), a unit for the look and one
@@ -863,14 +908,14 @@ pub(in crate::sweep) struct Back<'s> {
     zone: f64,
 }
 
-/// The stretches whose boxes meet a given one's.
+/// The stretches, or the walls of a piece, whose boxes meet a given one's.
 struct Near {
     tree: BoxTree<Extent3d>,
-    /// Each stretch's box.
+    /// Each one's box.
     boxes: Vec<Option<Extent3d>>,
-    /// The stretch of each box in the tree.
+    /// Whose each box in the tree is.
     placed: Vec<usize>,
-    /// The stretches with no box (a number not finite): near every other.
+    /// Those with no box (a number not finite): near every other.
     unplaced: Vec<usize>,
 }
 
@@ -898,18 +943,25 @@ impl Near {
 
     /// The stretches after `i` whose boxes are not apart from its by more than `zone`, in order.
     fn after(&self, i: usize, zone: f64) -> Vec<usize> {
-        let Some(Some(b)) = self.boxes.get(i) else {
-            return (i + 1..self.boxes.len()).collect();
+        let own = self.boxes.get(i).and_then(Option::as_ref);
+        let mut after = self.meeting(own, zone);
+        after.retain(|&j| j > i);
+        after
+    }
+
+    /// Those whose boxes are not apart from `b` by more than `zone`, in order; all of them for none.
+    fn meeting(&self, b: Option<&Extent3d>, zone: f64) -> Vec<usize> {
+        let Some(b) = b else {
+            return (0..self.boxes.len()).collect();
         };
         let met = self.tree.overlapping(b, zone);
-        let mut after: Vec<usize> = met
+        let mut met: Vec<usize> = met
             .iter()
             .filter_map(|&k| self.placed.get(k).copied())
             .chain(self.unplaced.iter().copied())
-            .filter(|&j| j > i)
             .collect();
-        after.sort_unstable();
-        after
+        met.sort_unstable();
+        met
     }
 }
 
@@ -1067,8 +1119,7 @@ impl<'s> Back<'s> {
 
     /// Whether the faces of the pieces `a` and `b`, neighbours at a corner, cross in `body` past
     /// the joint they share: the path comes back near itself behind a sharp corner, which
-    /// [`Self::crossed`] does not ask of neighbours. `of_a` and `of_b` are the faces of the two;
-    /// a pair `near` turns away is known not to cross, and what it might have taken is no other's.
+    /// [`Self::crossed`] does not ask of neighbours. `of_a` and `of_b` are the faces of the two.
     ///
     /// # Errors
     ///
@@ -1077,14 +1128,12 @@ impl<'s> Back<'s> {
         body: &Brep,
         (a, b): (usize, usize),
         (of_a, of_b): (&[FaceId], &[FaceId]),
-        near: impl Fn(FaceId, FaceId) -> bool,
         asks: &mut Asks<'_>,
         stop: &Stop,
     ) -> Result<Asked, MakeError> {
         let mut pairs = Pairs::of(of_a, of_b);
         let mut doubt = false;
-        while let Some(mut asked) = pairs.next(asks, stop)? {
-            asked.retain(|&(a, b)| near(a, b));
+        while let Some(asked) = pairs.next(asks, stop)? {
             let (found, decided) = asked_of(body, &asked, asks, stop)?;
             doubt |= !decided;
             if let Some(at) = found.into_iter().find_map(|f| match f {
@@ -1606,9 +1655,9 @@ mod tests {
     }
 
     /// A sheet of `n` slopes in a row, all past the place where the arc after the line carries them
-    /// back, and what its question takes: every wall of one piece is listed against every wall of the
-    /// other for a unit, and beside that the work grows with the chain. A stop set once the sheet is
-    /// made ends it as a stop, and a grant one short of the lists as the budget's end.
+    /// back, and what its question takes: it grows with the chain, not with its square. The work told is
+    /// the grant to ask it again on, and one unit less is too few; a stop set once the sheet is made
+    /// ends it as a stop.
     #[test]
     fn a_long_leaning_chain_pays_for_what_is_read() {
         let doc = Document::default();
@@ -1653,22 +1702,22 @@ mod tests {
             };
             let (told, used) = ask(u64::MAX, &Stop::new());
             assert!(told.unwrap());
-            let listed = (n * n) as u64;
-            assert!(used > listed);
-            let short = ask(listed, &Stop::new()).0;
-            assert!(
-                matches!(
-                    short,
-                    Err(MakeError::Unsupported(Unsupported::CrossingWork(_)))
-                ),
-                "{short:?}"
-            );
+            let (told, again) = ask(used, &Stop::new());
+            assert!(told.unwrap());
+            assert_eq!(again, used);
+            for short in [used - 1, used / 2, n as u64] {
+                let e = ask(short, &Stop::new()).0;
+                assert!(
+                    matches!(e, Err(MakeError::Unsupported(Unsupported::CrossingWork(_)))),
+                    "{short}: {e:?}"
+                );
+            }
             let stop = Stop::new();
             stop.set();
             assert!(matches!(ask(u64::MAX, &stop).0, Err(MakeError::Stopped(_))));
-            used - listed
+            used
         };
-        let (few, many) = (took(12), took(48));
-        assert!(many < 6 * few, "{few} {many}");
+        let (few, many) = (took(25), took(200));
+        assert!(many < 10 * few, "{few} {many}");
     }
 }

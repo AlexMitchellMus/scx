@@ -351,6 +351,48 @@ fn a_leaning_chain_carried_back_is_the_same_sheet_on_any_budget_that_pays() {
     assert!(matches!(e, Err(MakeError::Stopped(_))));
 }
 
+/// The work a sweep reports is the grant to do it again on: the sheet comes out sound on it, and the two
+/// chains that cross are refused at the same place. One unit less is the budget's end, never another answer.
+/// The first chain's two walls cost unlike amounts, so a share of what is left would starve one of them.
+#[test]
+fn a_leaning_chain_carried_back_takes_the_work_it_reports() {
+    let two = [[15.0, 0.0], [16.5, 0.6], [18.0, 1.0]];
+    for (points, crosses) in [(two, false), (PARTLY, true), (PAST, true)] {
+        let on = |own: &mut PlainCx| {
+            let made = swept(&points, &leaning(), &line_and_arc(), own);
+            made.map(|m| (area_of(&m.body).to_bits(), m.body.noted().len()))
+        };
+        let mut own = PlainCx::new();
+        let first = on(&mut own);
+        match &first {
+            Ok((_, owed)) => assert!(!crosses && *owed == 0),
+            Err(MakeError::Refused(Refusal::TurnsBack { .. })) => assert!(crosses),
+            Err(e) => panic!("{e:?}"),
+        }
+        let work = own.charged();
+        for grant in [work, work + 1, 2 * work] {
+            let mut again = PlainCx::with_budget(grant);
+            assert_eq!(format!("{:?}", on(&mut again)), format!("{first:?}"));
+            assert_eq!(again.charged(), work);
+        }
+        for grant in [work - 1, work / 2] {
+            let e = on(&mut PlainCx::with_budget(grant)).unwrap_err();
+            let spent = matches!(e, MakeError::Unsupported(Unsupported::CrossingWork(_)));
+            assert!(spent, "{grant} of {work}: {e:?}");
+        }
+        let (doc, stop) = (doc(), Stop::new());
+        stop.set();
+        let e = sweep_open(
+            &chain(&points),
+            &leaning(),
+            &Path::new(&line_and_arc(), doc.resolution()).unwrap(),
+            &PathFrame::Shaped(Shape::PLAIN),
+            &mut PlainCx::new().cx_stopping(&doc, &stop),
+        );
+        assert!(matches!(e, Err(MakeError::Stopped(_))));
+    }
+}
+
 /// The answer is the shape's: with the chain drawn from its other end, its plane facing back, all of it
 /// turned and 7 m off, the same two pieces are refused, at a place on the line's walls, and the sound sheet
 /// keeps its area.
