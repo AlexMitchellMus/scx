@@ -1219,7 +1219,7 @@ fn beside_one_wall(
 }
 
 /// The edges of `b` at the place `on` of it: the edge, or those that end at the vertex.
-fn edges_at(b: &Brep, on: On) -> impl Iterator<Item = scx_brep::Edge<'_>> {
+pub(crate) fn edges_at(b: &Brep, on: On) -> impl Iterator<Item = scx_brep::Edge<'_>> {
     let (edge, vertex) = match on {
         On::Edge { edge, .. } => (b.edge(edge), None),
         On::Vertex(u) => (None, b.vertex(u)),
