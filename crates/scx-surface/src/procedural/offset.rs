@@ -3158,7 +3158,7 @@ fn fit_within(
     };
     match first {
         Some(fit) if fit.ended != Ended::Cap => return Ok((fit, aimed.within)),
-        Some(fit) if had_within(&fit, coarser.aim, sampled) => {
+        Some(fit) if had_within(&fit, coarser.aim, sampled, budget, stop)? => {
             let ended = Ended::Within;
             return Ok((Approximation { ended, ..fit }, coarser.aim));
         }
@@ -3175,11 +3175,21 @@ fn fit_within(
 }
 
 /// Whether `fit`, whose search ended short of its own aim, is within `aim`: every cell of it, and
-/// each by a proof unless the fit is `sampled`. An unproven bound within it proves nothing.
-fn had_within(fit: &Approximation<3>, aim: f64, sampled: bool) -> bool {
-    fit.cells
+/// each by a proof unless the fit is `sampled`. An unproven bound within it proves nothing. The
+/// cells are paid for before they are read, one unit each.
+fn had_within(
+    fit: &Approximation<3>,
+    aim: f64,
+    sampled: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, ApproximateError> {
+    stop.check()?;
+    budget.charge(fit.cells.len() as u64)?;
+    Ok(fit
+        .cells
         .iter()
-        .all(|c| c.bound.value() <= aim && (sampled || c.bound.is_certified()))
+        .all(|c| c.bound.value() <= aim && (sampled || c.bound.is_certified())))
 }
 
 /// `bound` and `apart`, two certified distances, added and rounded up (`bound` as it is for 0).

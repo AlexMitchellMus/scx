@@ -181029,3 +181029,24 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 **Pin.** Builds it.
 
 **Not covered.** Walls from the uprights' radius up: the patch folds, and the shell is refused with the top open too. A three-cornered outline with a foot of 4 and a wall of 0.5 (`FacesUndecided`; 1.5 builds). Spline copies with geometry promotion off, refused with the top open too.
+
+## Issue #4013 as built (12-31, PR #4054): a spline face of many spans whose offset's fit ends at the search's cap
+
+- **Before:** an operation allows an offset's fit a coarser aim, a ten-thousandth of the distance. It was tried only where the
+  fine search was given up, past 8 knots a span. A net without joints holds 65,536 points, about 256 a side, so with more than
+  32 spans a side the search ended at that cap first, and its last fit was refused though it was within the coarser aim.
+- **Now** (`fit_within`, `had_within`): the last fit of a search ended at its cap is taken where every cell of it is within the
+  coarser aim, under Prove by proved bounds alone. Else the source is fitted again at the coarser aim, on the same budget.
+  Its cells are paid for before they are read. A fit within its own aim, and a search given up, go the way they went.
+- **What is said:** the face's accuracy is raised to the net's own bound, and the body owes `PinRetry`, as for a refit.
+- **Who else changes:** `thicken`, and `offset_faces` and `shell` through `meets.rs`. Both refused such a fit before.
+- The retry with the plain holes of a moved flat filled first (`holes::without_holes`) meets the same face over the same box, so
+  it was refused too. A block with such a top and a blind hole in the floor moves now without it.
+- Still refused: a fit whose last net is past the coarser aim. Under Sample that is a wavy sheet of 64 spans a side, and
+  the block below shelled 0.25 thick.
+- Tests: scx-offset `many_spans.rs` (a rippled dome of 48 spans a side, 2 thick to either side, as in issue #2654; a block
+  40 x 40 under a wave of 56 spans a side: moved with its drilled floor, shelled 0.5 to either side; against integrals of a
+  program apart), `thicken_spline.rs` (the wall within what it says at 161 x 161 places);
+  scx-surface `a_fit_ended_at_its_cap_*` (the grant, one unit short, a stop, an unproven bound).
+- sampled: `Owed::OffsetFit`, as before. retries: `Owed::PinRetry`, the fit at the coarser aim after one that ended at its cap.
+  slow-downs: a refusal after both fits takes about twice as long under Sample.

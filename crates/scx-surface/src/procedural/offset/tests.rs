@@ -2964,6 +2964,57 @@ fn a_fit_ended_at_its_cap_is_taken_where_it_is_within_the_coarser_aim() {
     }
 }
 
+/// The fit taken from the search's cap is paid for once: a grant of what it charged gives it again,
+/// and one unit less, or a stop, ends it as such and never as a fit past its aim. Where the last
+/// fit is past the coarser aim too, the source is fitted a second time on the same grant.
+#[test]
+fn a_fit_ended_at_its_cap_is_paid_for_and_hears_a_stop() {
+    let (d, aim, zone) = (0.5, 1e-9, 1e-5);
+    let over = boxed(0.0, 0.0, 210.0, 1.0);
+    let base = wavy_strip(2_100);
+    let fit = |coarser: Coarser, budget: &mut Budget, stop: &Stop| {
+        Offset::regular_within(
+            base.clone(),
+            Length::from_mm(d),
+            over,
+            (over, &WholeBox),
+            (aim, coarser, Proofs::Sample),
+            budget,
+            stop,
+        )
+    };
+    let work = |coarser: Coarser| {
+        let mut budget = Budget::unlimited();
+        let made = fit(coarser, &mut budget, &Stop::new()).unwrap();
+        (made.bound(), budget.used())
+    };
+    let allowed = Coarser::allowed(aim, d, (211.0, zone));
+    let (bound, once) = work(Coarser::none(aim));
+    let (taken, paid) = work(allowed);
+    assert_eq!(bound, taken);
+    // its cells are read once more, one unit each: fewer than the points it was sampled at
+    assert!(once < paid && paid - once < once / 4, "{once} {paid}");
+    let again = fit(allowed, &mut Budget::new(paid), &Stop::new()).unwrap();
+    assert_eq!(again.bound(), taken);
+    let short = fit(allowed, &mut Budget::new(paid - 1), &Stop::new());
+    assert!(matches!(
+        short,
+        Err(ProceduralError::Fit(ApproximateError::Exhausted(_)))
+    ));
+    let stop = Stop::new();
+    stop.set();
+    let stopped = fit(allowed, &mut Budget::unlimited(), &stop).unwrap_err();
+    assert_eq!(stopped.kind(), ErrorKind::Cancelled);
+    // a coarser aim under the last fit's bound: both fits are made and paid for
+    let tight = Coarser {
+        aim: 0.5 * bound,
+        ..allowed
+    };
+    assert!(tight.aim > aim);
+    let (_, both) = work(tight);
+    assert!(both > paid, "{both} for both, {paid} for the first");
+}
+
 /// Issue #4013: under Prove a fit ended at its cap is taken by proved bounds alone. One cell known
 /// only at its samples, though within the coarser aim, is no proof; under Sample it is enough. A
 /// cell past the aim is never within it.
@@ -2990,15 +3041,25 @@ fn a_fit_ended_at_its_cap_is_not_taken_by_an_unproven_bound() {
             ended: Ended::Cap,
         }
     };
+    let within = |fit: &Approximation<3>, aim: f64, sampled: bool| {
+        had_within(fit, aim, sampled, &mut Budget::new(2), &Stop::new()).unwrap()
+    };
     let sampled = bounds(Bound::Unproven { sampled: 2e-6 });
-    assert!(!had_within(&sampled, 1e-5, false));
-    assert!(had_within(&sampled, 1e-5, true));
+    assert!(!within(&sampled, 1e-5, false));
+    assert!(within(&sampled, 1e-5, true));
     let proved = bounds(Bound::Certified {
         bound: 2e-6,
         method: Method::Interval,
     });
-    assert!(had_within(&proved, 1e-5, false));
-    assert!(!had_within(&proved, 1.5e-6, false) && !had_within(&proved, 1.5e-6, true));
+    assert!(within(&proved, 1e-5, false));
+    assert!(!within(&proved, 1.5e-6, false) && !within(&proved, 1.5e-6, true));
+    // the two cells are paid for before they are read, and a stop is heard first
+    let short = had_within(&proved, 1e-5, false, &mut Budget::new(1), &Stop::new());
+    assert!(matches!(short, Err(ApproximateError::Exhausted(_))));
+    let stop = Stop::new();
+    stop.set();
+    let stopped = had_within(&proved, 1e-5, false, &mut Budget::new(0), &stop);
+    assert!(matches!(stopped, Err(ApproximateError::Stopped(_))));
 }
 
 /// The pin's `a_base_patch_on_its_sample_grid_is_its_points_one_by_one` (#35100): a net base's
