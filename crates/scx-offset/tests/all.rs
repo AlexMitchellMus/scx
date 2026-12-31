@@ -103,6 +103,7 @@ mod issue_walls;
 mod kept_contact;
 mod leaned_sector;
 mod leaned_twice_the_round;
+mod leaning_chamfered_end;
 mod leaves_touch;
 mod ledge_wall;
 mod left_standing;
