@@ -60,8 +60,8 @@
 //! lens where they cross at a shallow angle: half way between the deepest point of one
 //! witness face under the other and its foot there (PF3010, a rod sunk into a plate; the
 //! pin leaves these undecided). A plane that the two
-//! boundaries' certified ranges keep apart to within coincidence ([`AT_LIMIT`]) proves them disjoint, as
-//! does a cylinder of a cylindrical face of either body that keeps one body inside it and
+//! boundaries' certified ranges keep apart to within coincidence, and the rounding of the
+//! coordinates there, proves them disjoint, as does a cylinder of a cylindrical face of either body that keeps one body inside it and
 //! the other outside to within coincidence (a peg flush in its bore, the pin's #23563;
 //! `contact/cylinder.rs`). Last, where every face near the overlap is a plane with straight
 //! edges, an exact polygon proof decides either way (the pin's #22050; `contact/planar.rs`);
@@ -83,21 +83,25 @@ use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Claim, Decision, DecisionSite, MarkSampled, Proofs, Site};
 use scx_num::certified::boxes_apart;
 use scx_num::domain::ParamDomain;
+use scx_num::expansion::{Expansion, difference3, dot3, vec3};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::units::Length;
+use scx_num::tol::coincidence_reach_3d;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::bezier::patches_within;
+use scx_nurbs_surface::hull::Hull;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{Aim, Bracket, Definition, Motion, PastSteps, RadialLaw, Short, Surface};
 
 use crate::classify::classify_point;
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::{coincidence, edge_foot, face_foot};
-use crate::range_along::round_range_along;
+use crate::range_along::{round_range_along, round_range_from};
 use crate::reads::{class_material, outward_normal};
 use trim::{Rim, Trim};
 
@@ -145,10 +149,6 @@ const GAIN: f64 = 1.0 / 64.0;
 
 /// The relative rounding allowed for on a coordinate or a distance: a few ulps.
 const ROUND: f64 = 8.0 * f64::EPSILON;
-/// How far past the coincidence, as a share of it, two bodies sunk into each other by just that much
-/// may read ([`separated`]): more than the rounding of their heights, and of the hulls a net's are
-/// read from, a few metres from the origin.
-const AT_LIMIT: f64 = 1e-4;
 
 /// Newton's steps toward the deepest point of a witness face under the other face
 /// ([`deepest`]); each converges quadratically, and the start is on the lens's rim.
@@ -3077,7 +3077,8 @@ fn interiors(
     {
         return Ok(Interiors::Overlap);
     }
-    if separated(a, b, normals, tol, budget, stop)? {
+    let from = closest.witness.map_or(Point3::ORIGIN, |w| w.a.point);
+    if separated(a, b, normals, (from, tol), budget, stop)? {
         return Ok(Interiors::Disjoint);
     }
     // A peg flush in its bore: the bore's cylinder keeps the peg in and the plate out.
@@ -3152,7 +3153,37 @@ fn face_point(face: Face<'_>) -> Option<Point3> {
 /// Whether a vertex of `x` is in `y`'s material.
 fn vertices_in(x: &Brep, y: &Brep, budget: &mut Budget, stop: &Stop) -> Result<bool, BodyqError> {
     for v in x.vertices() {
-        if material(y, v.point(), budget, stop)? == Some(true) {
+        let p = v.point();
+        if material(y, p, budget, stop)? == Some(true) && !on_at_reach([x, y], p, budget, stop)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `p` of the first body is within the reach at which two places are one ([`coincident_at`])
+/// of a face of the second, at the largest coordinate of the two: a corner drawn exactly the
+/// resolution under a face is on it, though it reads a rounding deeper.
+fn on_at_reach(
+    [x, y]: [&Brep; 2],
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let own = p.to_vec().max_dimension();
+    let far = y.bounding_box().map_or(own, |bx| own.max(scale(&bx)));
+    let Some(near) = Extent3d::from_point(p).and_then(|q| q.expanded(coincident_at([x, y], far)))
+    else {
+        return Ok(false);
+    };
+    for face in y.faces_meeting(near) {
+        stop.check()?;
+        budget.charge(1 + face.uses().count() as u64)?;
+        let size = face.bounding_box().map_or(own, |bx| own.max(scale(&bx)));
+        let foot = face_foot(face, p, budget, stop)?;
+        if matches!(foot.side, Some(UvSide::Inside | UvSide::Near))
+            && foot.distance <= coincident_at([x, y], size)
+        {
             return Ok(true);
         }
     }
@@ -3367,14 +3398,15 @@ fn deepest(
     Ok(last)
 }
 
-/// Whether a plane keeps the two boundaries apart to within `tol` and [`AT_LIMIT`] of it: tried along the
+/// Whether a plane keeps the two boundaries apart to within `tol`, or to within the reach at which two
+/// places are one ([`at_reach`], measured from `from`) where they are past it by a rounding: tried along the
 /// witness's normals, then the normals of the flat faces of each body near the other, a net in a plane
 /// among them: which faces hold the witness depends on the order the pairs were searched in.
 fn separated(
     a: &Brep,
     b: &Brep,
     normals: Option<[Vec3; 2]>,
-    tol: f64,
+    (from, tol): (Point3, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, BodyqError> {
@@ -3419,9 +3451,11 @@ fn separated(
         .fold(0.0, f64::max);
     let mut tried: Vec<Vec3> = Vec::new();
     for n in dirs {
+        stop.check()?;
         let Some(n) = n.normalized().map(UnitVec3::as_vec) else {
             continue;
         };
+        budget.charge(tried.len() as u64)?;
         if tried
             .iter()
             .any(|t| (n - *t).length().min((n + *t).length()) * reach <= tol)
@@ -3430,9 +3464,15 @@ fn separated(
         }
         tried.push(n);
         for n in [n, -n] {
-            let hi_a = support(a, n, budget)?;
-            let lo_b = -support(b, -n, budget)?;
-            if hi_a <= lo_b + tol * (1.0 + AT_LIMIT) {
+            let hi_a = support(a, n, budget, stop)?;
+            let lo_b = -support(b, -n, budget, stop)?;
+            let over = hi_a - lo_b;
+            // read from the origin the heights may be out by more than the reach allows, so any pair
+            // that reads less than twice `tol` in is measured again
+            if over <= tol
+                || (over <= 2.0 * tol
+                    && at_reach([a, b], n, [hi_a, lo_b], (from, tol), budget, stop)?)
+            {
                 return Ok(true);
             }
         }
@@ -3440,47 +3480,165 @@ fn separated(
     Ok(false)
 }
 
-/// A certified upper bound on `n . p` over the boundary of `body`: the greatest of its
-/// faces' [`Surface::range_along`] over their uv boxes, the face tree skipping what cannot
-/// raise it. Infinite when a face cannot be ranged.
-fn support(body: &Brep, n: Vec3, budget: &mut Budget) -> Result<f64, BodyqError> {
-    let mut best = f64::NEG_INFINITY;
-    let range = |face: Face<'_>, budget: &mut Budget| -> Result<f64, BodyqError> {
-        budget.charge(1)?;
-        let hi = face
-            .uv_box()
-            .and_then(|uv| face.surface().range_along(n, uv))
-            .map_or(f64::INFINITY, |r| r.hi);
-        // a sphere's face reaches no further along `n` than its sphere, and a NURBS face no
-        // further than its patches' control hulls: tighter than the range over the whole
-        // uv box, which is first order (a rational NURBS cylinder's quarter arcs range a
-        // whole radius past the circle: PF2999's rod lying on a plate)
-        let round = match face.surface() {
-            Surface::Sphere(s) => {
-                let o = n.dot(s.frame().origin().to_vec());
-                let r = s.radius().mm() * n.length();
-                o + r + ROUND * (o.abs() + r)
+/// How far apart two places of `bodies` may stand and be one, their largest coordinate `size`: the
+/// reach the Full check reads a crossing past ([`coincidence_reach_3d`]).
+fn coincident_at(bodies: [&Brep; 2], size: f64) -> f64 {
+    let [x, y] = bodies
+        .map(|b| coincidence_reach_3d(b.resolution(), Accuracy::ZERO, Accuracy::ZERO, size).mm());
+    x.max(y)
+}
+
+/// Whether two bodies whose heights along `n` read more than `tol` into each other, the first up to
+/// `hi_a` and the second down to `lo_b`, are no further in than the reach at which two places are one
+/// ([`coincident_at`]) at the largest coordinate of the faces that do it: those of the first past
+/// `lo_b` by more than `tol`, and those of the second below `hi_a` by more. Two bodies drawn exactly
+/// the resolution into each other are that and a rounding of these coordinates; how far out the rest
+/// of either body lies has no part in it. The Full check asks at the largest coordinate of the whole
+/// body, so it allows this much and may allow more.
+///
+/// The faces are measured again from `from`, a point near them, each difference taken before it is
+/// multiplied ([`top_from`]): read from the origin their heights are rounded by about as much as is
+/// asked. What a net's hull is rounded by still counts against it, and a pair it leaves past the reach
+/// is not told.
+fn at_reach(
+    [a, b]: [&Brep; 2],
+    n: Vec3,
+    [hi_a, lo_b]: [f64; 2],
+    (from, tol): (Point3, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BodyqError> {
+    let mut size: f64 = 0.0;
+    let mut over = Ivl::from(0.0);
+    for (x, n, floor) in [(a, n, lo_b + tol), (b, -n, tol - hi_a)] {
+        let mut past = Vec::new();
+        each_height(x, n, floor, budget, stop, |f, hi| {
+            if hi > floor {
+                past.push(f);
             }
-            Surface::Nurbs(s) => face
-                .uv_box()
-                .and_then(|uv| hull_reach(s, uv, n))
-                .unwrap_or(f64::INFINITY),
-            // a cylinder's or a cone's by its axis: along it the range over the uv box is loose
-            // where the body lies at an angle to the coordinates
-            _ => round_range_along(face, n).map_or(f64::INFINITY, |r| r.hi),
+            floor
+        })?;
+        let mut top = f64::NEG_INFINITY;
+        for f in past {
+            stop.check()?;
+            // the outline is read for the face's box
+            let poles = match f.surface() {
+                Surface::Nurbs(s) => s.points().points().len(),
+                _ => 1,
+            };
+            budget.charge((poles + f.uses().count()) as u64)?;
+            // a face with no box says nothing of how far out it is
+            size = size.max(f.bounding_box().map_or(0.0, |bx| scale(&bx)));
+            top = top.max(top_from(f, n, from));
+        }
+        // the heights of the rest are within `tol` of all the other body's
+        if top == f64::NEG_INFINITY {
+            return Ok(true);
+        }
+        over = over + Ivl::from(top);
+    }
+    Ok(over.hi <= coincident_at([a, b], size))
+}
+
+/// A certified upper bound on `n . (p - from)` over `face`. A plane's is the greatest of its box's
+/// corners, summed exactly; a net's is [`net_top_from`]; a cylinder's or a cone's is by its axis
+/// ([`round_range_from`]); any other face's is its height ([`top_of`]) less that of `from`.
+fn top_from(face: Face<'_>, n: Vec3, from: Point3) -> f64 {
+    let far = || {
+        let at = [n.x * from.x, n.y * from.y, n.z * from.z];
+        let round = ROUND * at.map(f64::abs).iter().sum::<f64>();
+        top_of(face, n) - at.iter().sum::<f64>() + round
+    };
+    let Some(uv) = face.uv_box() else {
+        return f64::INFINITY;
+    };
+    match face.surface() {
+        Surface::Plane(p) => {
+            let (f, n) = (p.frame(), vec3(n));
+            let foot = dot3(&difference3(f.origin(), from), &n);
+            let along = |x: UnitVec3| dot3(&vec3(x.as_vec()), &n);
+            let (x, y) = (along(f.x()), along(f.y()));
+            let at = |u: f64, v: f64| {
+                let out = Expansion::of(u).mul(&x).add(&Expansion::of(v).mul(&y));
+                let top = foot.add(&out).enclosure().hi;
+                if top.is_nan() { f64::INFINITY } else { top }
+            };
+            let (lo, hi) = (uv.min(), uv.max());
+            [(lo.x, lo.y), (lo.x, hi.y), (hi.x, lo.y), (hi.x, hi.y)]
+                .into_iter()
+                .fold(f64::NEG_INFINITY, |top, (u, v)| top.max(at(u, v)))
+        }
+        Surface::Nurbs(s) => net_top_from(s, uv, n, from).unwrap_or_else(far),
+        _ => round_range_from(face, n, from).map_or_else(far, |r| r.hi.min(far())),
+    }
+}
+
+/// [`top_from`] over the net `s` on `uv`: `from` is taken off its control points first, and the patches
+/// are cut at `uv`'s own ends, so what they are rounded by goes with how far the points lie from
+/// `from` and not from the origin, and nothing of the net past the face counts. `None` where `uv`
+/// reaches past the net or a patch has no hull.
+fn net_top_from(s: &NurbsSurface<3>, uv: Extent2d, n: Vec3, from: Point3) -> Option<f64> {
+    let (n, from) = (n.to_array(), from.to_array());
+    let along = |p: [f64; 3]| -> f64 { p.iter().zip(n).map(|(p, n)| (p * n).abs()).sum() };
+    let mut round: f64 = 0.0;
+    let near = s.points().map(|p| {
+        let [x, y, z] = *p;
+        let [a, b, c] = from;
+        let q = [x - a, y - b, z - c];
+        // each difference, and its product with a weight, is rounded once; a rational net's own
+        // point is its weighted one, divided by the weight
+        let own = if s.weights().is_some() {
+            along(*p)
+        } else {
+            0.0
         };
-        Ok(hi.min(round))
+        round = round.max(f64::EPSILON * (along(q) + own));
+        q
+    });
+    let near = s.with_points(near).ok()?;
+    let mut top = f64::NEG_INFINITY;
+    for patch in patches_within(&near, &uv)? {
+        top = top.max(Hull::of(&patch, 0.0)?.range_along(Vec3::from_array(n)).hi);
+    }
+    Some(top + round)
+}
+
+/// A certified upper bound on `n . p` over the boundary of `body`: the greatest of its
+/// faces' ([`each_height`]). Infinite when a face cannot be ranged.
+fn support(body: &Brep, n: Vec3, budget: &mut Budget, stop: &Stop) -> Result<f64, BodyqError> {
+    let mut best = f64::NEG_INFINITY;
+    each_height(body, n, best, budget, stop, |_, hi| {
+        best = best.max(hi);
+        best
+    })?;
+    Ok(best)
+}
+
+/// A certified upper bound on `n . p` over each face of `body` that may reach past `floor`, by
+/// [`Surface::range_along`] over its uv box, told to `each` with the face. `each` gives the floor from there on; the face tree skips what cannot reach past it.
+fn each_height<'a>(
+    body: &'a Brep,
+    n: Vec3,
+    mut floor: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut each: impl FnMut(Face<'a>, f64) -> f64,
+) -> Result<(), BodyqError> {
+    let range = |face: Face<'a>, budget: &mut Budget| -> Result<f64, BodyqError> {
+        stop.check()?;
+        budget.charge(1)?;
+        Ok(top_of(face, n))
     };
     let tree = body.face_tree();
     for &id in tree.unboxed() {
         if let Some(f) = body.face(id) {
-            best = best.max(range(f, budget)?);
+            floor = each(f, range(f, budget)?);
         }
     }
     let reach = |bx: &Extent3d| bx.span_along(Point3::ORIGIN, n)[1] + ROUND * scale(bx);
     let mut stack: Vec<FaceNode<'_>> = tree.root().into_iter().collect();
     while let Some(node) = stack.pop() {
-        if reach(&node.bounding_box()) <= best {
+        if reach(&node.bounding_box()) <= floor {
             continue;
         }
         if let Some(kids) = node.children() {
@@ -3488,15 +3646,42 @@ fn support(body: &Brep, n: Vec3, budget: &mut Budget) -> Result<f64, BodyqError>
             continue;
         }
         for &(id, bx) in node.faces() {
-            if reach(&bx) <= best {
+            if reach(&bx) <= floor {
                 continue;
             }
             if let Some(f) = body.face(id) {
-                best = best.max(range(f, budget)?);
+                floor = each(f, range(f, budget)?);
             }
         }
     }
-    Ok(best)
+    Ok(())
+}
+
+/// A certified upper bound on `n . p` over `face`; infinite where it cannot be ranged.
+fn top_of(face: Face<'_>, n: Vec3) -> f64 {
+    let hi = face
+        .uv_box()
+        .and_then(|uv| face.surface().range_along(n, uv))
+        .map_or(f64::INFINITY, |r| r.hi);
+    // a sphere's face reaches no further along `n` than its sphere, and a NURBS face no
+    // further than its patches' control hulls: tighter than the range over the whole
+    // uv box, which is first order (a rational NURBS cylinder's quarter arcs range a
+    // whole radius past the circle: PF2999's rod lying on a plate)
+    let round = match face.surface() {
+        Surface::Sphere(s) => {
+            let o = n.dot(s.frame().origin().to_vec());
+            let r = s.radius().mm() * n.length();
+            o + r + ROUND * (o.abs() + r)
+        }
+        Surface::Nurbs(s) => face
+            .uv_box()
+            .and_then(|uv| hull_reach(s, uv, n))
+            .unwrap_or(f64::INFINITY),
+        // a cylinder's or a cone's by its axis: along it the range over the uv box is loose
+        // where the body lies at an angle to the coordinates
+        _ => round_range_along(face, n).map_or(f64::INFINITY, |r| r.hi),
+    };
+    hi.min(round)
 }
 
 /// A certified upper bound on `n . p` over NURBS surface `s` on `uv`: the greatest of the
@@ -3560,7 +3745,6 @@ mod tests {
     use scx_curve::{Circle, Circle2, Curve2, Line, Line2};
     use scx_num::budget::Exhausted;
     use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
-    use scx_num::expansion::Expansion;
     use scx_num::frame::{Frame, Sense};
     use scx_num::math::Affine;
     use scx_num::units::{Accuracy, Length};
