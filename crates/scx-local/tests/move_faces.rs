@@ -1773,7 +1773,8 @@ fn the_parallel_ends_use_the_replacement_budget() {
                 assert!(err.spent());
                 assert_eq!(budget.used(), work);
                 assert_eq!(cx.scratch.unreported(), work);
-                assert_eq!(cx.scratch.overruns(), 1);
+                // The budget of the turn and that of the move around it.
+                assert_eq!(cx.scratch.overruns(), 2);
             }
             let mut pc = PlainCx::with_budget(work);
             let mut cx = pc.cx(&d);
