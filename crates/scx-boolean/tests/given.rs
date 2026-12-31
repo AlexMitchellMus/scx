@@ -607,3 +607,52 @@ fn a_lone_vertex_is_kept_or_taken_alike_by_both_calls() {
         }
     }
 }
+
+/// Lone vertices that all go into the tool are paid for by both calls: the work said buys the answer
+/// again, one unit less does not.
+#[test]
+fn lone_vertices_that_all_go_are_in_the_work() {
+    let (cube, _) = block([0.0; 3], [10.0; 3]);
+    let (corner, _) = block([8.0; 3], [4.0; 3]);
+    let with = |n: u32| {
+        let mut d = cube.edit();
+        for i in 0..n {
+            let at = Point3::new(11.0, 10.5 + 0.001 * f64::from(i), 11.0);
+            let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+            let v = d.add_vertex(VertexRecord::new(at)).unwrap();
+            shell.lone_vertices.push(v);
+            d.add_shell(shell).unwrap();
+        }
+        d.finish(&Document::default()).unwrap().0
+    };
+    for stated in [false, true] {
+        let cut = |body: &Brep, limit: Option<u64>| {
+            let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+            let mut settings = Settings::new();
+            if let Some(limit) = limit {
+                settings = settings.with_budget(limit);
+            }
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let op = BooleanOp::Subtract;
+            if stated {
+                boolean_given(body, &corner, op, &Incidences::NONE, &mut cx)
+            } else {
+                boolean(body, &corner, op, &mut cx)
+            }
+        };
+        let mut took = Vec::new();
+        for n in [0, 16, 128] {
+            let body = with(n);
+            let work = cut(&body, None).unwrap().report.work;
+            let made = cut(&body, Some(work)).unwrap();
+            assert_eq!((made.report.work, points(&made.body)), (work, vec![]));
+            let short = cut(&body, Some(work - 1));
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { limit }) if limit == work - 1),
+                "{stated}, {n}: {short:?}"
+            );
+            took.push(work);
+        }
+        assert!(took[0] < took[1] && took[1] < took[2], "{took:?}");
+    }
+}

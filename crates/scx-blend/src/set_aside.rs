@@ -19,7 +19,7 @@ use scx_boolean::{BooleanDefect, BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceSide, Origin, Origins, PartError,
-    RegionId, ShellRecord, VertexId, VertexRecord,
+    RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::CurveError;
 use scx_num::budget::{Budget, Exhausted};
@@ -397,7 +397,8 @@ pub(crate) struct Points {
 /// there is none. A tool that cuts goes on past the material into that space, and a vertex there
 /// bounds none of it.
 ///
-/// perf: a unit for each shell of the body, and one for each vertex taken out and for the copy.
+/// perf: a unit for each shell of the body and for each [`SLOTS`] ids of one, removed ones too, one for
+/// each vertex taken out, and the copy ([`copied`]).
 ///
 /// # Errors
 ///
@@ -408,7 +409,14 @@ pub(crate) fn points(
     cx: &Cx<'_>,
 ) -> Result<Option<Points>, InsertError> {
     let mut shells = Vec::new();
-    for s in body.shells() {
+    for slot in 0..body.shell_slots() {
+        if slot % SLOTS == 0 {
+            cx.stop.check()?;
+            budget.charge(1)?;
+        }
+        let Some(s) = body.shell(ShellId::from_raw(slot as u32)) else {
+            continue;
+        };
         cx.stop.check()?;
         budget.charge(1)?;
         if !s.region().is_solid() && s.lone_vertices().len() != 0 {
@@ -497,11 +505,24 @@ impl Points {
     }
 }
 
-/// Pays for a copy of `body`'s tables, by its faces, edges and vertices.
+/// The slots of a table one unit pays for: one whose entity was removed is only passed over.
+const SLOTS: usize = 64;
+
+/// Pays for a copy of `body`'s tables and the check of what is made of them: a unit for each entity, and
+/// for each [`SLOTS`] ids, removed ones too.
 fn copied(body: &Brep, budget: &mut Budget, cx: &Cx<'_>) -> Result<(), InsertError> {
-    cx.stop.check()?;
-    let n = body.faces().len() + body.edges().len() + body.vertices().len();
-    Ok(budget.charge(n as u64)?)
+    let tables = [
+        (body.regions().len(), body.region_slots()),
+        (body.shells().len(), body.shell_slots()),
+        (body.faces().len(), body.face_slots()),
+        (body.edges().len(), body.edge_slots()),
+        (body.vertices().len(), body.vertex_slots()),
+    ];
+    for (live, slots) in tables {
+        cx.stop.check()?;
+        budget.charge((live + slots.div_ceil(SLOTS)) as u64)?;
+    }
+    Ok(())
 }
 
 /// The region with no material that `p` lies in, or that a face it lies on bounds; `None` in material

@@ -70,3 +70,47 @@ fn lone_vertices_set_aside_are_paid_for_one_by_one() {
     let (few, many) = (cost(8), cost(32));
     assert!(many > 2 * few && many < 5 * few, "{few} {many}");
 }
+
+/// Ids of removed shells are paid for and polled in blocks, before the last shell and behind it: with a
+/// lone vertex behind them in the pass over the shells and in both copies, with none in the pass alone.
+#[test]
+fn removed_shells_are_paid_for_wherever_they_were() {
+    const BLOCKS: usize = 4096;
+    let cost = |blocks: usize, vertex: bool| {
+        let doc = Document::default();
+        let mut draft = hollow_with(0).edit();
+        for _ in 0..blocks * SLOTS {
+            let empty = draft.add_shell(ShellRecord::new(RegionId::OUTSIDE));
+            draft.remove_shell(empty.unwrap());
+        }
+        if vertex {
+            let record = VertexRecord::new(Point3::new(30.0, 30.0, 30.0));
+            let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+            shell.lone_vertices.push(draft.add_vertex(record).unwrap());
+            draft.add_shell(shell).unwrap();
+        }
+        let body = draft.finish(&doc).unwrap().0;
+        assert!(body.shell_slots() >= blocks * SLOTS);
+        let walk = |budget: &mut Budget, stop: &scx_num::budget::Stop| {
+            let settings = Settings::new();
+            let mut scratch = Scratch::new();
+            let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let aside = points(&body, budget, &cx).map_err(|e| e.kind())?;
+            assert_eq!(aside.is_some(), vertex);
+            if let Some(aside) = aside {
+                let part = aside.part.clone();
+                let back = aside.put_back(&part, &mut Changes::default(), 0, budget, &cx);
+                back.map_err(|e| e.kind())?.unwrap();
+            }
+            Ok(())
+        };
+        if blocks > 0 {
+            return paid_and_polled(&walk);
+        }
+        let mut budget = Budget::unlimited();
+        walk(&mut budget, &scx_num::budget::Stop::new()).unwrap();
+        budget.used()
+    };
+    assert_eq!(cost(BLOCKS, false) - cost(0, false), BLOCKS as u64);
+    assert_eq!(cost(BLOCKS, true) - cost(0, true), 3 * BLOCKS as u64);
+}

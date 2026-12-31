@@ -149,7 +149,9 @@ impl Wires {
         done: Done<NoItems>,
         cx: &mut scx_brep::op::Cx<'_>,
     ) -> Result<Done<NoItems>, BooleanError> {
+        // one grant for the cut and the selection: what the stages took is spent already
         let mut budget = cx.budget();
+        budget.charge(done.report.work)?;
         let mut kept: Vec<Kept<'_>> = Vec::new();
         let mut lone: Vec<(usize, VertexId, VertexRecord, RegionId)> = Vec::new();
         let widest = self
@@ -247,12 +249,14 @@ impl Wires {
                 }
             }
         }
+        let selecting = budget.used() - done.report.work;
         if kept.is_empty() && lone.is_empty() {
-            return Ok(done);
+            let report = done.report.plus_work(selecting);
+            return Ok(Done::new(done.body, done.changes, report));
         }
         let (body, changes) = write(&kept, lone, &done.body, &corners, cx)?;
         // what the stages said stands, on what each thing it names became
-        let mut report = done.report.plus_work(budget.used());
+        let mut report = done.report.plus_work(selecting);
         report.warnings = carried(&report.warnings, None, &changes, &body);
         let changes = done.changes.then(changes, &body, |o| o);
         Ok(Done::new(body, changes, report))
