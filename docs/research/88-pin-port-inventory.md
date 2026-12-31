@@ -180555,7 +180555,9 @@ between the two places, the section's and the seam's, and a face between them th
   corners are tori, and with a foot no larger than the wall they shrink to nothing, so neither came here.
 - **Now** such a net's largest sampled distance, doubled as the pin doubles its own, stands for the bound there
   (`BlendSurface::gap_estimate`, worked out once where the face is made). It is read for this choice only; `BlendSurface::bound` stays infinite. Where the reading is within
-  the estimate of folding, the ball is solved as before. Prove is not touched: its nets have a bound.
+  the estimate of folding, the ball is solved as before; where that is depends on the estimate. A net made with proofs
+  has a bound and is read as before. The reading follows how the net is stored and not the call: a body made by samples and
+  then used under Prove is read by the estimate too.
 | Shell alone, Sample | Before | Now | The pin |
 |---|---|---|---|
 | 60 x 40 x 20, -2 degrees, uprights 5, foot 2, wall 1.5 | 57.5 G | 10.5 G | 10.4 G |
