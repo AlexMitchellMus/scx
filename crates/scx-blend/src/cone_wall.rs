@@ -121,6 +121,8 @@ struct Tool {
     turns: Vec<Mitred>,
     /// The faces of `body` on the mitres nothing may be left of ([`Alike::Taken`]).
     met: Vec<FaceId>,
+    /// The ends it runs on past, their faces more than one, each with the first of them.
+    over: Vec<(VertexId, FaceId)>,
     /// What a held chamfer's sampled rails owe, and how far they are off (row `PF1992`).
     sampled: Option<(Basis, f64)>,
 }
@@ -178,7 +180,7 @@ pub(crate) fn cone_wall(
         }
         tools.push(made);
     }
-    take(body, plan, &tools, budget, cx)
+    take(body, plan, asks, &tools, budget, cx)
 }
 
 /// Whether the regions of two edges are proved more than `zone` apart: by their boxes, or by the
@@ -277,13 +279,14 @@ fn foot_past_smooth(
 fn take(
     body: &Brep,
     plan: &Plan,
+    asks: &[BlendAsk],
     tools: &[Tool],
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
     let mut at = body.clone();
     let mut changes: Option<Changes> = None;
-    for (step, (t, planned)) in tools.iter().zip(plan.chains()).enumerate() {
+    for (chain, (t, planned)) in tools.iter().zip(plan.chains()).enumerate() {
         budget.charge(1)?;
         cx.stop.check()?;
         // perf: the op is 1.7-2.7x the pin's on the cone-wall rounds and chamfers (5.2x at turn
@@ -312,6 +315,22 @@ fn take(
         ) {
             return Err(refused);
         }
+        // nor may a region run on past its end change a face farther off, or a piece of the edge
+        // there that nobody picked
+        if !t.over.is_empty()
+            && crate::crease::strays_past(
+                body,
+                (&at, changes.as_ref()),
+                (plan, chain, asks),
+                (t.edge, &t.over),
+                &done,
+                cx.doc.resolution().approx().mm(),
+                budget,
+                cx.stop,
+            )?
+        {
+            return Ok(None);
+        }
         // what the Boolean states of the edges it made is of the surfaces it met them on
         let result = match t.carried {
             Some((carried, rests)) => {
@@ -324,7 +343,7 @@ fn take(
             }
             None => done.body,
         };
-        let k = u32::try_from(step + 1).unwrap_or(u32::MAX);
+        let k = u32::try_from(chain + 1).unwrap_or(u32::MAX);
         let renumber = |o: Operand| {
             if o.raw() == 1 {
                 Operand::from_raw(k)
@@ -529,6 +548,8 @@ fn tool(
     let mut turns = Vec::new();
     // the ends capped where the edge runs on smoothly
     let mut smooth_at = Vec::new();
+    // the ends `W` runs on past, their faces more than one
+    let mut over: Vec<Over> = Vec::new();
     for (v, t, way) in [(v0, ts, -1.0), (v1, te, 1.0)] {
         if plan.corner(v).map(crate::Corner::kind) == Some(CornerKind::Turn) {
             let Some(m) = mitred(body, plan, planned, whole, (v, tol), budget, cx.stop)? else {
@@ -605,6 +626,29 @@ fn tool(
                 };
                 run_on.push((t, way, sheet.map(|s| s.cut)));
                 cap
+            }
+            // an end on several faces, every edge there convex or smooth (row PF13001): the part
+            // lies behind all of them, so `W` runs on past the part, and the Boolean cuts the
+            // round at each face
+            None if planned.bend() == Bend::Convex => {
+                let size = ask.size.scale().mm();
+                match crate::crease::faces_ended_on(body, edge, v) {
+                    Some(face) if crate::crease::convex_end(body, v, edge, size, budget, cx)? => {
+                        let within = if way < 0.0 { lo } else { hi };
+                        let cap = past_body(body, &spine, (t, way, within), size);
+                        if let Some((to, _)) = cap {
+                            let vertex = v;
+                            over.push(Over {
+                                vertex,
+                                face,
+                                way,
+                                to,
+                            });
+                        }
+                        cap
+                    }
+                    _ => None,
+                }
             }
             None => None,
         };
@@ -780,6 +824,29 @@ fn tool(
         };
         end_cuts.push((cut, (spine.point(cap), out.as_vec())));
     }
+    // where `W` runs on past several faces its cap is proved past the body
+    for o in &over {
+        let (Some(out), Some(held)) = (spine.tangent_dir(o.to, Approach::Above), w.bounding_box())
+        else {
+            return Ok(None);
+        };
+        let at = |back: f64| {
+            let size = ask.size.scale().mm();
+            let [run] = spine.jet::<1>(o.to, Approach::Above).d;
+            o.to - o.way * back * CAP_ROOM * size / run.length()
+        };
+        let end = (spine.point(at(0.5)), out.as_vec() * o.way);
+        let m = at(0.25);
+        let e = spine.point(m);
+        let chord = r0.curve().point(m) + (r1.curve().point(m) - r0.curve().point(m)) * 0.5;
+        let inside = e + (chord - e) * 0.2;
+        let near = if o.way < 0.0 { capped[0] } else { capped[1] };
+        if !(cap_past(&w, near, end, budget, cx)?
+            && nothing_past(body, &held, end, inside, budget, cx)?)
+        {
+            return Ok(None);
+        }
+    }
     // the rails' distances from the supports the body has: each continuation's and each rail's
     // own share the tolerance with the ends', the rails' as they are read. The edges state all that
     // the trace states of the rails, as their uses in `W` do: more than they are off
@@ -874,6 +941,7 @@ fn tool(
         run: tips[1] - tips[0],
         turns,
         met,
+        over: over.iter().map(|o| (o.vertex, o.face)).collect(),
         sampled,
     }))
 }
@@ -1461,6 +1529,47 @@ fn past_end(spine: &Curve, end: &End) -> Option<(f64, Cut)> {
         return None;
     }
     let normal = spine.tangent_dir(t, Approach::Above)?.as_vec() * -end.way;
+    let at = spine.point(t);
+    Some((t, Cut { at, normal }))
+}
+
+/// An end of the edge that `W` runs on past ([`past_body`]).
+struct Over {
+    vertex: VertexId,
+    /// The first of the faces the edge ends on there.
+    face: FaceId,
+    way: f64,
+    /// The cap's station.
+    to: f64,
+}
+
+/// How far past the body [`past_body`] sets its cap, in sizes of the blend: a choice, proved by
+/// [`cap_past`] and [`nothing_past`] at half of it.
+const CAP_ROOM: f64 = 0.25;
+
+/// The cap of `W` past an end at `t` on several faces (row `PF13001`): square to the edge, past
+/// the box of `body`, or as far as the band runs (`within`) where that is less. `None` where the
+/// band ends too short of the end for it.
+fn past_body(
+    body: &Brep,
+    spine: &Curve,
+    (t, way, within): (f64, f64, f64),
+    size: f64,
+) -> Option<(f64, Cut)> {
+    let at = spine.point(t);
+    let out = spine.tangent_dir(t, Approach::Above)?.as_vec() * way;
+    let [run] = spine.jet::<1>(t, Approach::Above).d;
+    let b = body.bounding_box()?;
+    let far = (b.mid() - at).dot(out)
+        + 0.5 * (b.size().x * out.x.abs() + b.size().y * out.y.abs() + b.size().z * out.z.abs());
+    let room = CAP_ROOM * size;
+    let most = (within - t) * way * run.length() - 0.5 * room;
+    let go = (far.max(0.0) + room).min(most);
+    if go.partial_cmp(&room) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    let t = t + way * go / run.length();
+    let normal = spine.tangent_dir(t, Approach::Above)?.as_vec() * -way;
     let at = spine.point(t);
     Some((t, Cut { at, normal }))
 }

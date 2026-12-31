@@ -108,6 +108,8 @@ pub enum NoRoomWhy {
     /// side edges share its convexity, where the pin's end corner hands the end to its global
     /// merge (`make_nx1_corner_topology`): the pin's `OverflowWithGlobalMerge`, "the fillet
     /// ends on more than one face (not supported together)".
+    /// The blend runs on past such faces and is cut at each (row `PF13001`, pin #39523); this is
+    /// the answer where that is not built.
     OverflowWithGlobalMerge {
         /// The end's vertex.
         vertex: VertexId,

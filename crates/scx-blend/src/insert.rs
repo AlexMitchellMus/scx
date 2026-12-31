@@ -22941,6 +22941,122 @@ fn with_ends_cut(
         .collect()
 }
 
+/// The first end of a convex blend of one straight edge on three faces or more,
+/// every edge there convex or smooth, in a plan no rail of which leaves its face.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn many_faces_end(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<(VertexId, Overflow)>, InsertError> {
+    if !plan.overflows().is_empty() {
+        return Ok(None);
+    }
+    let tol = cx.doc.resolution().approx().mm();
+    for (chain, planned) in plan.chains().iter().enumerate() {
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        let ([link], Some(ask)) = (planned.chain().links(), asks.get(planned.ask())) else {
+            continue;
+        };
+        let Some(edge) = link.one().ok().and_then(|e| body.edge(e)) else {
+            continue;
+        };
+        let straight = matches!(edge.shape(), EdgeShape::Curve { curve, interval }
+            if crate::flat::line_of(curve, *interval, tol).is_some());
+        if planned.bend() != Bend::Convex || !straight {
+            continue;
+        }
+        for v in edge.ends() {
+            let Some(c) = plan.corner(v) else { continue };
+            if c.kind() != CornerKind::End(EndKind::OnEndFace) || c.others().len() < 4 {
+                continue;
+            }
+            if let Some(face) = crate::crease::faces_ended_on(body, edge.id(), v)
+                && crate::crease::convex_end(body, v, edge.id(), ask.size.scale().mm(), budget, cx)?
+            {
+                let end = Overflow::End {
+                    chain,
+                    vertex: v,
+                    face,
+                    met: None,
+                };
+                return Ok(Some((v, end)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether every other edge at the end `v` of a blend of one edge is convex or smooth, so that the
+/// part lies behind all the faces there and the blend's region may run on past them.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn convex_past(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    v: VertexId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(&[e]) = plan.corner(v).map(crate::Corner::blended) else {
+        return Ok(false);
+    };
+    match asks.iter().find(|a| a.edges.contains(&e)) {
+        Some(ask) => crate::crease::convex_end(body, v, e, ask.size.scale().mm(), budget, cx),
+        None => Ok(false),
+    }
+}
+
+/// The ends of the overflow the crease trim takes that no corner route closes, as they lie on three
+/// faces or more, with every edge there convex or smooth (row PF13001: three bevels that meet over an
+/// upright edge): the trim runs on past them and cuts at each face, as at an end on two.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn ends_on_many(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<VertexId>, InsertError> {
+    let crowded = |r: &CornerRoute| {
+        matches!(
+            r,
+            CornerRoute::ViaSetback {
+                event: CornerEvent::End(EndKind::OnEndFace),
+                why: SetbackWhy::Crowded,
+                ..
+            }
+        )
+    };
+    let mut ends = Vec::new();
+    if !routes.iter().any(|(_, r)| crowded(r)) {
+        return Ok(ends);
+    }
+    let Some(o) = crate::crease::leaves(body, plan, budget, cx.stop)? else {
+        return Ok(ends);
+    };
+    for (v, r) in routes {
+        budget.charge(1).map_err(InsertError::Exhausted)?;
+        if crowded(r) && off_ends_at(plan, &o, *v) && convex_past(body, plan, asks, *v, budget, cx)?
+        {
+            ends.push(*v);
+        }
+    }
+    Ok(ends)
+}
+
 /// Whether a convex ask's rail leaving its face across a concave edge is judged into the
 /// material ([`into_material`]): every section but a chord (the pin's `RoundIntoMaterial`), and
 /// under [`WallFoot::Stop`] every chamfer too (row PF5612, [`wall_judged`]).
@@ -23249,6 +23365,19 @@ fn once_made(
             return Ok(made);
         }
     }
+    // an end on three faces or more, where a rail leaves its face: the crease trim's too
+    let cut;
+    let routes = match ends_on_many(body, plan, asks, routes, budget, cx)? {
+        ends if ends.is_empty() => routes,
+        ends => {
+            let built = CornerRoute::Built(CornerEvent::End(EndKind::OnEndFace));
+            cut = routes
+                .iter()
+                .map(|(v, r)| (*v, if ends.contains(v) { &built } else { r }.clone()))
+                .collect::<Vec<_>>();
+            &cut
+        }
+    };
     refuse_corners(body, plan, asks, opts, routes, budget, cx.stop)?;
     // a rim's blend that stops on the floor past a short face (rows PF7856, PF8766): the crease trim
     // alone cuts its section there, so no other route is asked; a plan it is not for is refused
@@ -23289,11 +23418,14 @@ fn once_made(
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
-    let two = plan.corners().iter().zip(routes).find_map(|(c, (v, r))| {
-        let end = CornerEvent::End(EndKind::OnEndFace);
-        let takes = || crate::crease::takes_corner(body, c.blended(), c.others(), *v);
-        (*r == CornerRoute::Built(end) && !takes()).then_some(*v)
-    });
+    let ends_on_two = || {
+        plan.corners().iter().zip(routes).filter_map(|(c, (v, r))| {
+            let end = CornerEvent::End(EndKind::OnEndFace);
+            let takes = || crate::crease::takes_corner(body, c.blended(), c.others(), *v);
+            (*r == CornerRoute::Built(end) && !takes()).then_some(*v)
+        })
+    };
+    let two = ends_on_two().next();
     // a rail leaving partway, or a round off its face that the analytic roll does not take:
     // the rounds continued and cut at the creases (rows BL36c, BL36d), on plans whose corners
     // are all built here (a setback corner keeps the routed path). The roll answered here is
@@ -23309,11 +23441,32 @@ fn once_made(
     // a rail run on past a short side edge that a curved end face's surface holds (row PF6974):
     // the crease trim ends the round on that surface, whatever the outline is split into
     let short = crate::free_cap::past_short_side(body, plan);
+    // an end on several faces the trim is asked for since row PF13001: its refusal names that end
+    let mut several = None;
     let leaving = match short.map(|s| s.overflow) {
         _ if !built => None,
         Some(o) => Some(o),
-        None => crate::crease::leaves(body, plan, budget, cx.stop)?
-            .filter(|o| two.is_none_or(|v| off_ends_at(body, plan, o, v))),
+        None => match crate::crease::leaves(body, plan, budget, cx.stop)? {
+            // admitted before that row, by the first such end alone
+            Some(o) if two.is_none_or(|v| off_its_face_at(body, plan, &o, v)) => Some(o),
+            Some(o) => {
+                let mut all = true;
+                for v in ends_on_two() {
+                    budget.charge(1).map_err(InsertError::Exhausted)?;
+                    if off_its_face_at(body, plan, &o, v) {
+                        continue;
+                    }
+                    if !(off_ends_at(plan, &o, v) && convex_past(body, plan, asks, v, budget, cx)?)
+                    {
+                        all = false;
+                        break;
+                    }
+                    several = Some(v);
+                }
+                all.then_some(o)
+            }
+            None => None,
+        },
     };
     // a boss's foot of any smooth outline whose round runs past the rims of the flat floor (row
     // PF10786), there too where it touches one more, which no leave tells; a foot that only touches
@@ -23408,11 +23561,22 @@ fn once_made(
                     }
                     _ => false,
                 };
-                if !plate && !dished {
+                // nor of a blend that ends on more than one face: it runs on past them and the trim
+                // cuts it where it meets each, as the pin's does since #39523 (row PF13001). The
+                // class is the answer where the trim does not build it
+                // perf: PF13001: where the trim then refuses, its work is spent before this answer
+                let merged = matches!(
+                    refused,
+                    InsertError::NoRoom {
+                        why: crate::NoRoomWhy::OverflowWithGlobalMerge { .. },
+                        ..
+                    }
+                );
+                if !plate && !dished && !merged {
                     return Err(refused);
                 }
-                if dished {
-                    held = Some(refused);
+                if dished || merged {
+                    held = Some((refused, merged));
                 }
                 drop(cx.scratch.take_owed(judged));
             }
@@ -23464,9 +23628,23 @@ fn once_made(
                         held: true,
                     });
                 }
+                // a Boolean of the trim that does not finish is no answer to the size either
+                // (one that was stopped or ran out of its budget is no refusal)
+                Err(e @ InsertError::Crease { .. })
+                    if matches!(held, Some((_, true))) && crate::opposite::refuses(e.kind()) =>
+                {
+                    return Err(held.map_or(InsertError::Full, |(refused, _)| refused));
+                }
                 Err(refused @ InsertError::Unrolled { .. }) => {
-                    if let Some(held) = held {
+                    if let Some((held, _)) = held {
                         return Err(held);
+                    }
+                    if let Some(vertex) = several {
+                        return Err(InsertError::EndFaces {
+                            vertex,
+                            cause: Box::new(refused),
+                            held: false,
+                        });
                     }
                     return Err(
                         off_retried(body, plan, asks, &overflow, budget, cx)?.unwrap_or(refused)
@@ -23513,6 +23691,29 @@ fn once_made(
     // refusal the answer
     if built && let Some(o) = crate::end_fits::open_ledge(body, plan, asks) {
         let made = crate::crease::crease(body, plan, asks, o, budget, cx)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
+    // a blend whose edge ends on three faces or more, all convex there: a flat cap at the vertex would
+    // leave what stands under those faces past it, so it runs on and is cut at each, as where two
+    // faces end it (row PF13001); the crease trim's refusal the answer, naming the end
+    if built
+        && short.is_none()
+        && let Some((vertex, o)) = many_faces_end(body, plan, asks, budget, cx)?
+    {
+        let made = match crate::crease::crease(body, plan, asks, o, budget, cx) {
+            Err(refused @ (InsertError::Unrolled { .. } | InsertError::Crease { .. }))
+                if crate::opposite::refuses(refused.kind()) =>
+            {
+                return Err(InsertError::EndFaces {
+                    vertex,
+                    cause: Box::new(refused),
+                    held: false,
+                });
+            }
+            made => made?,
+        };
+        budget.charge(0).map_err(InsertError::Exhausted)?;
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
@@ -23872,9 +24073,8 @@ fn off_curved(body: &Brep, plan: &Plan, asks: &[BlendAsk], overflow: &Overflow) 
 }
 
 /// Whether `overflow` is a round off its face, on an open chain of one edge, whose edge ends
-/// at `v` (row PF824): the roll refuses such an end only as crowded. A longer chain the roll
-/// refuses as a chain, as the pin refuses it, and keeps the routed path.
-fn off_ends_at(body: &Brep, plan: &Plan, overflow: &Overflow, v: VertexId) -> bool {
+/// at `v` (row PF824): the roll refuses such an end only as crowded.
+fn off_its_face_at(body: &Brep, plan: &Plan, overflow: &Overflow, v: VertexId) -> bool {
     let Overflow::Off { chain, edge, .. } = overflow else {
         return false;
     };
@@ -23883,6 +24083,23 @@ fn off_ends_at(body: &Brep, plan: &Plan, overflow: &Overflow, v: VertexId) -> bo
         .get(*chain)
         .is_some_and(|c| c.chain().links().len() == 1 && !c.chain().is_closed());
     single && body.edge(*edge).is_some_and(|e| e.ends().contains(&v))
+}
+
+/// Whether the end at `v` of a plan whose `overflow` is a round off its face (row PF824), or one whose
+/// rail leaves it partway (row PF13001), is an open chain's of one edge: the roll refuses such an end
+/// only as crowded, whichever chain of the plan the overflow is of. A longer chain the roll refuses as
+/// a chain, as the pin refuses it, and keeps the routed path.
+fn off_ends_at(plan: &Plan, overflow: &Overflow, v: VertexId) -> bool {
+    if !matches!(overflow, Overflow::Off { .. } | Overflow::Leaves { .. }) {
+        return false;
+    }
+    let Some(&[e]) = plan.corner(v).map(crate::Corner::blended) else {
+        return false;
+    };
+    plan.chains().iter().any(|c| {
+        let chain = c.chain();
+        matches!(chain.links(), [l] if l.covers(e)) && !chain.is_closed()
+    })
 }
 
 /// The analytic roll ([`plan_overflow`]) of a plan with an [`Overflow::Off`], where it takes
