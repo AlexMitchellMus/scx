@@ -20,7 +20,7 @@ use super::losses::{
 use super::modifier::is_word;
 use super::{
     AffectedPlane, DatumModifier, DatumValue, FileItem, PerUnit, Projection, Reader, Skip,
-    ToleranceModifier, Why, Zone,
+    ToleranceModifier, UnitSize, Why, Zone,
 };
 
 /// The most modifiers, projections and planes one record holds, more than the tables have: a
@@ -158,18 +158,47 @@ impl Reader<'_> {
         1 + modifiers + letters.len() / MAX_TEXT
     }
 
+    /// `measure` checks the typed value against its unit. Those two suffice for a
+    /// plain length. An explicit length or angle type must agree with them.
+    fn area_size(&self, p: &Param) -> Option<UnitSize> {
+        let id = p.as_ref_id()?;
+        let e = self.find(id)?;
+        let plain = !e.is_complex()
+            && matches!(
+                e.name(),
+                "MEASURE_WITH_UNIT" | "MEASURE_REPRESENTATION_ITEM"
+            );
+        let length = plain
+            || e.has("LENGTH_MEASURE_WITH_UNIT")
+            || e.has("POSITIVE_LENGTH_MEASURE_WITH_UNIT");
+        let angle = e.has("PLANE_ANGLE_MEASURE_WITH_UNIT")
+            || e.has("POSITIVE_PLANE_ANGLE_MEASURE_WITH_UNIT");
+        let (v, _, angular) = self.measure(id).ok()?;
+        if !v.is_finite() || v <= 0.0 {
+            return None;
+        }
+        match (length, angle, angular) {
+            (true, false, false) => Some(UnitSize::Length(v)),
+            (false, true, true) => Some(UnitSize::Angle(v)),
+            _ => None,
+        }
+    }
+
     /// The unit the value of the tolerance `e` holds for; none for no unit, and for one that
     /// cannot be read whole.
     pub(super) fn per_unit(&self, e: &Instance) -> Option<PerUnit> {
-        let size = self.size(e.record("GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT")?.first())?;
+        let unit = e.record("GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT")?;
         let Some(area) = e.record("GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT") else {
-            return PerUnit::of(None, size, None);
+            return self.size(unit.first()).map(PerUnit::Length);
         };
-        let second = match area.get(1) {
-            None | Some(Param::Unset | Param::Derived) => None,
-            p => Some(self.size(p)?),
+        let [first] = unit else { return None };
+        // Only a circle or square can have no second size, as checked by from_area.
+        let (kind, second) = match area {
+            [kind] | [kind, Param::Unset | Param::Derived] => (kind, None),
+            [kind, p] => (kind, Some(self.area_size(p)?)),
+            _ => return None,
         };
-        PerUnit::of(Some(area.first()?.as_enum()?), size, second)
+        PerUnit::from_area(kind.as_enum()?, self.area_size(first)?, second)
     }
 
     /// The shift of the unequally disposed zone of the tolerance `e`.
@@ -223,9 +252,24 @@ impl Reader<'_> {
         Ok((items, sizes))
     }
 
-    /// The `TOLERANCE_ZONE` the record of the tolerance `id` holds: its last.
+    /// The last zone of this tolerance. A spherical area needs its oriented zone
+    /// even if a plain zone follows it. The other zones still go to the losses.
     pub(super) fn held_zone(&self, id: u64) -> Option<u64> {
-        self.zones.get(&id)?.last().copied()
+        let zones = self.zones.get(&id)?;
+        if zones.len() > 1
+            && self
+                .find(id)?
+                .record("GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT")
+                .and_then(|a| a.first()?.as_enum())
+                == Some("SPHERICAL")
+            && let Some(&oriented) = zones.iter().rev().find(|&&z| {
+                self.find(z)
+                    .is_some_and(|e| e.has("ORIENTED_TOLERANCE_ZONE"))
+            })
+        {
+            return Some(oriented);
+        }
+        zones.last().copied()
     }
 
     /// The shape of the `TOLERANCE_ZONE` `zone`; none where it leads to no form, to one that
