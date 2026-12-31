@@ -177,6 +177,7 @@ mod tests;
 
 use core::f64::consts::{PI, TAU};
 use core::ops::Range;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::bend::Reach;
@@ -184,13 +185,13 @@ use crate::fold::{Fold, SweepFold};
 use crate::turned_back::Standing;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Warning};
-use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeShape, FaceId, Voids};
 use scx_curve::{
     Circle, Curve, CurveError, EndSupport, Line, PropertyError, ShapeCheck, ShapeVerdict,
 };
 use scx_make::loft::{
-    Leave, Loft, LoftError, Motion, Section, StationEnds, loft, loft_sheet, loft_sheet_round,
-    loft_sheet_with_corners, sweep_stations,
+    Leave, Loft, LoftEnd, LoftError, LoftFaces, Motion, Section, StationEnds, loft, loft_sheet,
+    loft_sheet_round, loft_sheet_with_corners, sweep_stations,
 };
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
@@ -221,6 +222,7 @@ use scx_surface::frames::{CurveStation, frame_rotation, reflect, spread_closing}
 use crate::crease::{JointTurn, Outline, Rate, wall_turn};
 use crate::error::Caused;
 use crate::kink::{self, Held, Kink, Meter};
+use crate::path_ends::{Ends, SweepEnd, SweepEndFault};
 use crate::point_path::{PathCause, PointPath};
 use crate::space_path::{ArcTable, Bend, PathSeg};
 
@@ -258,8 +260,11 @@ pub enum PathSweepCause {
     Make(MakeError),
     /// Subtracting a hole's sweep failed.
     Boolean(BooleanError),
-    /// Stitching a closed or cornered path's sheets into a solid failed.
+    /// Stitching a closed or cornered path's sheets into a solid failed, or a shrinking end's
+    /// walls onto the rest.
     Stitch(StitchError),
+    /// The sweep has no such shrinking end ([`sweep_point_path_ended`]).
+    End(SweepEndFault),
     /// An open cornered path's end cap, the region carried by the end section's map, the
     /// region with its circles cut in halves for rails that stretch it, or the region moved
     /// onto the path's start in its plane, is not a region at the resolution.
@@ -292,7 +297,10 @@ impl Caused for PathSweepCause {
         match self {
             Self::Path(c) => c.kind(),
             Self::Segments(_) | Self::Folds(_) => ErrorKind::Refused,
-            Self::Segment | Self::Shrink(_) | Self::HelixOblique { .. } => ErrorKind::Unsupported,
+            Self::End(e) if e.by_length() => ErrorKind::Refused,
+            Self::Segment | Self::Shrink(_) | Self::HelixOblique { .. } | Self::End(_) => {
+                ErrorKind::Unsupported
+            }
             Self::Station => ErrorKind::Defect,
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
@@ -311,6 +319,7 @@ impl Caused for PathSweepCause {
             Self::Make(e) => e.name(),
             Self::Boolean(e) => e.name(),
             Self::Stitch(e) => e.name(),
+            Self::End(e) => e.name(),
             Self::Cap(e) => e.name(),
             Self::Bend(e) => e.name(),
             Self::Folds(_) => "folds",
@@ -407,6 +416,7 @@ pub fn sweep_point_path(
         path,
         frame,
         SweepFold::Refuse,
+        [SweepEnd::Square; 2],
         cx,
         budget,
     )
@@ -445,6 +455,39 @@ pub fn sweep_point_path_joined(
         path,
         frame,
         SweepFold::Refuse,
+        [SweepEnd::Square; 2],
+        cx,
+        budget,
+    )
+}
+
+/// [`sweep_point_path`] with `ends`, the path's start's and its end's, each square or shrinking to
+/// a point on the path (module `path_ends`): a weld bead's run-out. Two square ends are
+/// [`sweep_point_path`]. With one that shrinks the walls are skinned along lines and arcs too, and
+/// cut where an end begins. [`PathSwept::placed`] is the profile as it would lie with square ends.
+///
+/// # Errors
+///
+/// As [`sweep_point_path`], and [`PathSweepCause::End`] for an end's length that is no more than the
+/// resolution, two ends together longer than the path, a closed path or one with a corner, a region
+/// with a hole, guide rails, a twist or an end scale.
+pub fn sweep_point_path_ended(
+    region: &Region,
+    plane: &Frame,
+    path: &PointPath,
+    frame: &PathFrame,
+    ends: [SweepEnd; 2],
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<PathSwept>, PathSweepCause> {
+    swept(
+        Carried::Region(region),
+        &[],
+        plane,
+        path,
+        frame,
+        SweepFold::Refuse,
+        ends,
         cx,
         budget,
     )
@@ -479,6 +522,7 @@ pub fn sweep_point_path_with(
         path,
         frame,
         fold,
+        [SweepEnd::Square; 2],
         cx,
         budget,
     )
@@ -513,6 +557,7 @@ pub fn sweep_point_path_open(
         path,
         frame,
         SweepFold::Refuse,
+        [SweepEnd::Square; 2],
         cx,
         budget,
     )
@@ -544,6 +589,7 @@ pub fn sweep_point_path_open_joined(
         path,
         frame,
         SweepFold::Refuse,
+        [SweepEnd::Square; 2],
         cx,
         budget,
     )
@@ -604,6 +650,7 @@ fn swept(
     path: &PointPath,
     frame: &PathFrame,
     fold: SweepFold,
+    kinds: [SweepEnd; 2],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<PathSwept>, PathSweepCause> {
@@ -614,6 +661,20 @@ fn swept(
     }
     let res = doc.resolution();
     let zone = res.zone().mm();
+    let shrinks = kinds != [SweepEnd::Square; 2];
+    if shrinks {
+        let holes = matches!(profile, Carried::Region(r) if !r.holes().is_empty());
+        let none = match frame {
+            _ if holes => Some(SweepEndFault::Hole),
+            PathFrame::Railed { .. } => Some(SweepEndFault::Rails),
+            PathFrame::Shaped(shape) if shape.twist != 0.0 => Some(SweepEndFault::Twist),
+            PathFrame::Shaped(shape) if shape.end_scale != 1.0 => Some(SweepEndFault::Scale),
+            PathFrame::Shaped(_) => None,
+        };
+        if let Some(fault) = none {
+            return Err(PathSweepCause::End(fault));
+        }
+    }
     if let Carried::Region(region) = profile {
         // as `scx_make::sweep` asks (PF10945)
         region
@@ -708,6 +769,8 @@ fn swept(
     let turned =
         |p: &scx_make::Path| scx_make::comes_back_turned(p, frame, plane, profile.reach(), res);
     let exact = match (free, profile) {
+        // a shrinking end is skinned
+        _ if shrinks => None,
         (false, Carried::Region(region)) => {
             let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
             (scx_make::has_region_walls(&p, frame, res) && !turned(&p)).then_some(p)
@@ -802,7 +865,11 @@ fn swept(
         PathFrame::Shaped(shape) => shape.end_scale.max(1.0),
         PathFrame::Railed { .. } => 1.0,
     };
-    let walk = Walk::new(&segs, res, reach * most)?;
+    let mut walk = Walk::new(&segs, res, reach * most)?;
+    if shrinks {
+        walk.ends = Some(walk.shrinking(kinds, zone).map_err(PathSweepCause::End)?);
+    }
+    let walk = walk;
     let lean = walk.lean(plane, start, frame, (&profile.loops(), zone, reach))?;
     // a profile square to the path must not reach a bend's centre of curvature (PF1091),
     // as `scx_make::sweep` reads its arcs: decided up front, certified (module `bend`); an
@@ -1224,7 +1291,11 @@ fn swept(
                     Some(a) if walk.corners.is_empty() => walk.motions(run, &a, budget, cx.stop)?,
                     _ => Vec::new(),
                 };
-                lofted(region, run, &kept, (cut, &folding, &motions), cx, budget)?
+                let how = (cut, folding.as_slice(), motions.as_slice());
+                match &walk.ends {
+                    Some(ends) => ended(region, run, &kept, ends, how, cx, budget)?,
+                    None => lofted(region, run, &kept, how, cx, budget)?,
+                }
             } else {
                 stitched(
                     region,
@@ -1454,18 +1525,7 @@ fn lofted(
                     joins: Option<&[bool]>,
                     cx: &mut Cx<'_>|
      -> Result<Brep, PathSweepCause> {
-        let sections = run
-            .iter()
-            .map(|p| {
-                let (f, map) = p.local()?;
-                let section = Section::new(f, mapped(segments, &map)?);
-                // a joined run is one curve of each section, lofted into one wall (PF2618)
-                Ok(match joins {
-                    Some(j) => section.with_joins(j.to_vec()),
-                    None => section,
-                })
-            })
-            .collect::<Result<Vec<_>, PathSweepCause>>()?;
+        let sections = sections(segments, run, joins)?;
         // each loop's loft has the motions for its own
         paid(motions.len(), budget, cx.stop)?;
         Ok(cx
@@ -1486,6 +1546,124 @@ fn lofted(
             .body;
     }
     Ok(body)
+}
+
+/// The loft's sections of `segments` placed by `run`, `joins` its runs as one curve each (PF2618).
+fn sections<'a>(
+    segments: &[Segment],
+    run: impl IntoIterator<Item = &'a Placed>,
+    joins: Option<&[bool]>,
+) -> Result<Vec<Section>, PathSweepCause> {
+    run.into_iter()
+        .map(|p| {
+            let (f, map) = p.local()?;
+            let section = Section::new(f, mapped(segments, &map)?);
+            Ok(match joins {
+                Some(j) => section.with_joins(j.to_vec()),
+                None => section,
+            })
+        })
+        .collect()
+}
+
+/// An open path with no corner whose `ends` shrink (module `path_ends`), in pieces stitched on the
+/// sections they share: each such end lofted to its point on the path from the crease nearest to
+/// it, or from where it begins; what is left lofted as [`lofted`] does it, cut where an end begins and
+/// at its `creases`.
+fn ended(
+    region: &Region,
+    run: &[Placed],
+    kept: &[Option<Vec<bool>>],
+    ends: &Ends,
+    (creases, folds, motions): (&[usize], &[Range<usize>], &[Motion]),
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Brep, PathSweepCause> {
+    let (segments, joins) = (region.outer().segments(), kept_at(kept, 0));
+    let place = |u: f64| run.iter().position(|p| p.u == u);
+    let [from, to] = ends.cuts;
+    let (Some(from), Some(to), Some(last)) = (place(from), place(to), run.len().checked_sub(1))
+    else {
+        return Err(PathSweepCause::Station);
+    };
+    let run: Vec<Placed> = run.iter().map(|p| p.sized(ends.scale(p.u))).collect();
+    // the sections the two points are lofted from
+    let crease = |k: Option<&usize>| k.copied();
+    let head = ends
+        .shrinks(0)
+        .then(|| crease(creases.first()).unwrap_or(from).min(from));
+    let tail = ends
+        .shrinks(1)
+        .then(|| crease(creases.last()).unwrap_or(to).max(to));
+    let mut walls = Vec::new();
+    // a cap stays where the whole section ends the path
+    let capped = |k: usize| k == 0 || k == last;
+    for (base, end) in [(head, 0), (tail, last)] {
+        let Some(base) = base else { continue };
+        // from its base on to its point
+        let mut along: Vec<&Placed> = (run.get(base.min(end)..=base.max(end)))
+            .into_iter()
+            .flatten()
+            .collect();
+        if end == 0 {
+            along.reverse();
+        }
+        let Some((tip, along)) = along.split_last() else {
+            return Err(PathSweepCause::Station);
+        };
+        let sections = sections(segments, along.iter().copied(), joins)?;
+        let made = cx.metered(budget, |cx| {
+            scx_make::loft::loft_to_point(&sections, tip.origin, LoftEnd::Free, cx)
+        })?;
+        walls.push((made, [!capped(base), false]));
+    }
+    let mut breaks = vec![head.unwrap_or(0), from, to, tail.unwrap_or(last)];
+    breaks.dedup();
+    for w in breaks.windows(2) {
+        let [a, b] = *w else { continue };
+        let part = run.get(a..=b).ok_or(PathSweepCause::Station)?;
+        let sections = sections(segments, part, joins)?;
+        let cuts = creases.iter().filter(|&&k| k > a && k < b);
+        let folds = folds.iter().filter(|f| f.start >= a && f.end <= b);
+        // the motion that is known is the whole section's
+        let motions = if a >= from && b <= to {
+            motions.get(a..=b).unwrap_or_default()
+        } else {
+            &[]
+        };
+        paid(motions.len(), budget, cx.stop)?;
+        let how = Loft::new()
+            .with_corners(cuts.map(|k| k - a).collect())
+            .with_folds(folds.map(|f| f.start - a..f.end - a).collect())
+            .with_motions(motions.to_vec());
+        let made = cx.metered(budget, |cx| loft(&sections, &how, cx))?;
+        walls.push((made, [a, b].map(|k| !capped(k))));
+    }
+    if let [(made, [false, false])] = walls.as_mut_slice() {
+        return Ok(made.body.clone());
+    }
+    let walls = (walls.iter())
+        .map(|(made, drop)| open(made, *drop, cx))
+        .collect::<Result<Vec<_>, _>>()?;
+    let refs: Vec<&Brep> = walls.iter().collect();
+    let stitched = cx
+        .metered(budget, |cx| stitch(&refs, Want::Solid, cx))
+        .map_err(PathSweepCause::Stitch)?;
+    Ok(stitched.done.body)
+}
+
+/// The loft `made` without its cap on the first section, on the last, or both, as `drop` says.
+fn open(made: &Made<LoftFaces>, drop: [bool; 2], cx: &Cx<'_>) -> Result<Brep, PathSweepCause> {
+    let caps = [made.faces.start, made.faces.end];
+    let gone: BTreeSet<FaceId> = (caps.into_iter().zip(drop))
+        .filter_map(|(cap, drop)| cap.filter(|_| drop))
+        .collect();
+    let mut draft = made.body.edit();
+    draft
+        .remove_faces(&gone, &BTreeSet::new(), &BTreeSet::new(), Voids::Joined)
+        .map_err(|_| PathSweepCause::Station)?;
+    let (walls, _) = draft.finish(cx.doc).map_err(|_| PathSweepCause::Station)?;
+    Ok(walls)
 }
 
 /// A closed smooth path whose last section lands on the first shifted round its loops
@@ -2155,6 +2333,8 @@ struct Walk<'a> {
     /// closing join (the last segment to the first) last, as `segs.len() - 1`.
     corners: Vec<usize>,
     closed: bool,
+    /// Its ends, where one shrinks to a point.
+    ends: Option<Ends>,
 }
 
 /// A place that only goes on along a path's segments.
@@ -2243,7 +2423,19 @@ impl<'a> Walk<'a> {
             total,
             corners,
             closed,
+            ends: None,
         })
+    }
+
+    /// The ends `kinds` of this path.
+    fn shrinking(&self, kinds: [SweepEnd; 2], zone: f64) -> Result<Ends, SweepEndFault> {
+        if self.closed {
+            return Err(SweepEndFault::Closed);
+        }
+        if let Some(&piece) = self.corners.first() {
+            return Err(SweepEndFault::Corner { piece });
+        }
+        Ends::new(kinds, self.total, &self.joints(), zone)
     }
 
     /// How far a plain profile drawn oblique to the path at its start leans (PF2693): `1 /
@@ -3053,19 +3245,26 @@ impl<'a> Walk<'a> {
             } else {
                 here.sides[0]
             };
-            let rates = before.zip(here.sides[1]);
+            let mut rates = before.zip(here.sides[1]);
+            let mut axes = (here.section.x, here.section.y);
+            // within a shrinking end the section grows as it moves on
+            if let Some([size, grows]) = self.ends.as_ref().and_then(|e| e.rate(u)) {
+                rates = rates.map(|(before, after)| {
+                    let by = |r: Rate| r.sized((size, grows), axes);
+                    (by(before), by(after))
+                });
+                axes = (axes.0 * size, axes.1 * size);
+            }
             // no jump: nothing creases, also where a section turns back (PF6369), whose walls run
             // along the outline somewhere and tell no turn there
             if rates.is_some_and(|(before, after)| before.runs_on(&after)) {
                 continue;
             }
-            let turn =
-                rates
-                    .zip(outline)
-                    .map_or(JointTurn::Untold, |((before, after), outline)| {
-                        let axes = (here.section.x, here.section.y);
-                        wall_turn(outline, axes, [&before, &after], smooth)
-                    });
+            let turn = rates
+                .zip(outline)
+                .map_or(JointTurn::Untold, |((before, after), outline)| {
+                    wall_turn(outline, axes, [&before, &after], smooth)
+                });
             // also where the turn is not told: a cut there is no proof of a crease
             let JointTurn::Under(turn) = turn else {
                 untold += usize::from(turn == JointTurn::Untold);
@@ -3085,6 +3284,35 @@ impl<'a> Walk<'a> {
         })
     }
 
+    /// The sections of `run` its skin is cut at ([`creases`]), with shrinking ends each stretch read on
+    /// its own: where an end begins the skin is cut whatever is beside it.
+    fn creases(&self, run: &[Placed], cut: &[f64], round: bool) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        let begun = self.begun().chain(core::iter::once(1.0));
+        for end in begun {
+            let stop = run.iter().position(|p| p.u == end);
+            let stop = stop.unwrap_or_else(|| run.len().saturating_sub(1));
+            let part = run.get(start..=stop).unwrap_or_default();
+            // a cut at the stretch's own ends is made already
+            let inner: Vec<f64> = (cut.iter().copied())
+                .filter(|&u| {
+                    let at_end = |p: Option<&Placed>| p.is_some_and(|p| p.u == u);
+                    self.ends.is_none() || !(at_end(part.first()) || at_end(part.last()))
+                })
+                .collect();
+            out.extend(creases(part, &inner, round).into_iter().map(|k| k + start));
+            start = stop;
+        }
+        out
+    }
+
+    /// Where the shrinking ends begin, each a break of the skin; none where the sweep has none.
+    fn begun(&self) -> impl Iterator<Item = f64> {
+        let cuts = self.ends.as_ref().map(|e| e.cuts);
+        cuts.into_iter().flatten().filter(|&u| u > 0.0 && u < 1.0)
+    }
+
     /// The stations `at` and the breaks of the skin (`cut`, the pin's `run_cuts` and the corners)
     /// by the path's length, for [`crate::kink`].
     fn pieces(&self, at: &[f64], cut: &[f64], run_cuts: &[f64]) -> (Vec<f64>, Vec<f64>, bool) {
@@ -3095,6 +3323,7 @@ impl<'a> Walk<'a> {
             .chain(run_cuts)
             .copied()
             .chain(self.corners.iter().filter_map(|&j| joints.get(j).copied()))
+            .chain(self.begun())
             .map(|u| u * self.total)
             .collect();
         (at.iter().map(|u| u * self.total).collect(), cuts, round)
@@ -3123,9 +3352,11 @@ impl<'a> Walk<'a> {
             let mut ends: Vec<f64> = core::iter::once(0.0)
                 .chain(cut.iter().copied().filter(|&u| u > 0.0))
                 .chain(self.corners.iter().filter_map(|&j| joints.get(j).copied()))
+                .chain(self.begun())
                 .chain(core::iter::once(1.0))
                 .collect();
             ends.sort_by(f64::total_cmp);
+            ends.dedup();
             let mut placed = at.clone();
             if !cut.is_empty() {
                 for w in ends.windows(2) {
@@ -3421,6 +3652,9 @@ impl<'a> Walk<'a> {
         at = scx_make::cover_helices(at, &self.helices(), zone)
             .map_err(|r| PathSweepCause::Make(MakeError::Refused(r)))?;
         at.dedup();
+        if let Some(ends) = &self.ends {
+            ends.place(&mut at, &joints, n, zone);
+        }
         // The walls crease where the rate the section is carried at jumps (PF2847, PF6801,
         // [`Walk::creased`]): at the path's joints, where a path closes smoothly, and at the
         // rails' own corners. A profile kept parallel moves on along the path's tangent,
@@ -3437,6 +3671,13 @@ impl<'a> Walk<'a> {
                     .enumerate()
                     .filter(|(j, _)| !self.corners.contains(j))
                     .map(|(_, &u)| u),
+            );
+        } else if let Some(ends) = &self.ends {
+            // a section that shrinks moves off the path's tangent
+            read.extend(
+                joints
+                    .iter()
+                    .filter(|&&u| u < 1.0 && ends.rate(u).is_some()),
             );
         }
         let lay = |at: &[f64], read: &[f64], knots: Option<Vec<Knot>>, meter: &mut Meter<'_>| {
@@ -3559,14 +3800,18 @@ impl<'a> Walk<'a> {
                 if cut.is_empty() {
                     Vec::new()
                 } else {
-                    creases(run, &cut, round && runs.len() == 1)
+                    self.creases(run, &cut, round && runs.len() == 1)
                 }
             })
             .collect();
         // a crease whose piece has too few sections to be cut is left whole, and counted
         for (run, cuts) in runs.iter().zip(&creases) {
             let inner = run.get(1..run.len().saturating_sub(1)).unwrap_or_default();
-            let asked = inner.iter().filter(|p| creased.contains(&p.u)).count();
+            // one where a shrinking end begins is cut there
+            let begun: Vec<f64> = self.begun().collect();
+            let asked = (inner.iter())
+                .filter(|p| creased.contains(&p.u) && !begun.contains(&p.u))
+                .count();
             let made = cuts
                 .iter()
                 .filter_map(|&k| run.get(k))
@@ -4559,6 +4804,15 @@ impl Placed {
             x: self.x + t * (slide.sx * by),
             y: self.y + t * (slide.sy * by),
             ..self
+        }
+    }
+
+    /// The section `scale` times as large, about the path.
+    fn sized(&self, scale: f64) -> Self {
+        Self {
+            x: self.x * scale,
+            y: self.y * scale,
+            ..*self
         }
     }
 
