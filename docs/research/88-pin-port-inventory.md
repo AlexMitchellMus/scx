@@ -180259,3 +180259,14 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## PF13051 as built (2026-12-31): a chamfered foot that a move makes again keeps its name
+
+A plate's side moved while a boss's chamfered foot runs over the plate's rounded corner came out up to 1.4 mm3 too large, with a clean check (issue #3779). `blends::hanging` was there to refuse it, and found no foot to ask.
+
+- **Cause.** The corner's upright edge ends on the foot's cone, so the blend takes it for an edge beside an opening (`past_opening::lone_piece`): a notch is cut off the part, the corner is rounded, and what the notch took is joined on again. That piece is the second operand of a Boolean, and `own` tells whatever of an operand is no blend's as new. The foot lay in the notch whole, so it came back with the origin `Free`, and the history had nothing for the old foot.
+- **Rule.** What a notch took is the part's. `past_opening::put_back` reads what of the part each face, edge and vertex of the piece is, from the history of the cut that made it, marks it through the edits that follow, and names it at the end. The hanging check is unchanged: it follows the foot as any other.
+- The moves are refused, `BlendWhy::Hanging`, naming the foot. The right body needs the foot to come off with its corner and go back last.
+- A foot that hung before the move is not asked, as before.
+- sampled: none. retries: none. slow-downs: on this route only, one history composed for each notch and two walks of the names, charged.
+- **Tests.** `scx-offset/tests/chamfered_foot_corner.rs`; `what_is_put_back_gets_the_parts_own_names_in_paid_steps`.
