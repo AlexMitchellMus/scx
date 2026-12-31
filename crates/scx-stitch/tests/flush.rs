@@ -361,7 +361,7 @@ fn sources(got: &Stitched, from: &[usize]) -> Vec<Vec<usize>> {
 }
 
 fn rod(z: f64, radius: f64, height: f64, seam: f64) -> Brep {
-    let x = Vec3::new(seam.cos(), seam.sin(), 0.0);
+    let x = Vec3::new(scx_num::fmath::cos(seam), scx_num::fmath::sin(seam), 0.0);
     let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, x).unwrap();
     let (r, h) = (Length::from_mm(radius), Length::from_mm(height));
     made::cylinder(&frame, r, h, &Document::default())

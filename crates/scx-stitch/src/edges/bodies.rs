@@ -390,11 +390,11 @@ impl Build<'_> {
                     Ok(FaceGap::Undecided {
                         why: Short::Stopped,
                         ..
-                    }) => return Err(StitchError::Cancelled),
+                    })
+                    | Err(BodyqError::Cancelled) => return Err(StitchError::Cancelled),
                     Err(BodyqError::Exhausted { limit }) => {
                         return Err(StitchError::Exhausted { limit });
                     }
-                    Err(BodyqError::Cancelled) => return Err(StitchError::Cancelled),
                     Err(BodyqError::Defect(_)) => {
                         return Err(StitchError::Defect(StitchDefect::Query {
                             operand: Operand::from_raw(s as u32),
