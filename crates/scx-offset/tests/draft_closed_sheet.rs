@@ -180,21 +180,26 @@ fn a_rings_walls_draft_and_move_as_the_ring() {
     }
 }
 
-/// A move the solid is refused, the sheet is refused for the same cause: the top of a rounded box
-/// alone and with each side, taken up and across.
+/// The box with its top edge at x = 20 and its upright edge at (20, 20) rounded by 2, and its mirror
+/// image; and the move that takes a face up by 9 and across by 7.
+fn rounded() -> ([(Brep, f64); 2], Motion) {
+    let rounds = [[20.0, 10.0, 10.0], [20.0, 20.0, 5.0]];
+    let solid = fillet(&cube(), &rounds, 2.0);
+    let twin = mirrored(&solid);
+    let by = Motion::Translate(Vec3::new(-7.0, 0.0, 9.0));
+    ([(solid, 1.0), (twin, -1.0)], by)
+}
+
+/// A move the solid is refused, the sheet is refused for the same cause: the floor of a rounded box
+/// taken up into its rounds, alone and with the side at x = 0 or the one between the rounds.
 #[test]
 fn a_refused_move_names_the_solids_cause() {
-    let rounds = [[20.0, 10.0, 10.0], [20.0, 20.0, 5.0]];
-    let box_ = fillet(&cube(), &rounds, 2.0);
-    let by = Motion::Translate(Vec3::new(-7.0, 0.0, 9.0));
-    for (solid, side) in [(&box_, 1.0), (&mirrored(&box_), -1.0)] {
+    let (solids, by) = rounded();
+    for (solid, side) in &solids {
         let sheet = hollowed(solid);
-        let top = face_at(solid, [side * 9.0, 9.0, 10.0]);
-        let walls = [[0.0, 9.0], [20.0, 9.0], [9.0, 0.0], [9.0, 20.0]]
-            .map(|[x, y]| face_at(solid, [side * x, y, 4.0]));
-        let picks = walls.map(|wall| vec![top, wall]);
-        let mut refused = 0;
-        for picks in picks.into_iter().chain([vec![top]]) {
+        let [floor, plain, round] = [[9.0, 9.0, 0.0], [0.0, 9.0, 4.0], [20.0, 9.0, 4.0]]
+            .map(|[x, y, z]| face_at(solid, [side * x, y, z]));
+        for picks in [vec![floor], vec![floor, plain], vec![floor, round]] {
             for proofs in BOTH {
                 let offset = |b: &Brep| {
                     with(proofs, |cx| {
@@ -203,15 +208,40 @@ fn a_refused_move_names_the_solids_cause() {
                 };
                 let local =
                     |b: &Brep| with(proofs, |cx| scx_local::move_faces(b, &picks, by, cx).err());
+                let case = format!("{side} {picks:?} {proofs:?}");
                 let (own, twin) = (offset(&sheet), offset(solid));
-                assert_eq!(format!("{own:?}"), format!("{twin:?}"), "{side} {picks:?}");
-                refused += usize::from(twin.is_some());
+                assert!(twin.is_some(), "{case}: scx-offset moves the solid");
+                assert_eq!(format!("{own:?}"), format!("{twin:?}"), "{case}");
                 let (own, twin) = (local(&sheet), local(solid));
-                assert_eq!(own, twin, "{side} {picks:?}");
-                refused += usize::from(twin.is_some());
+                assert!(twin.is_some(), "{case}: scx-local moves the solid");
+                assert_eq!(own, twin, "{case}");
             }
         }
-        assert!(refused > 0, "{side}: nothing refused");
+    }
+}
+
+/// The top of the same box goes up by 9: `scx-offset` takes the round along, `scx-local` leaves it
+/// and the top's own 18 x 20 stands on the box.
+#[test]
+fn a_rounded_boxs_top_moves_as_the_box() {
+    // a round of radius 2 cuts this from a unit of its edge, and the two cut this both
+    let (cut, both) = (4.0 - PI, 40.0 / 3.0 - 4.0 * PI);
+    let taken = 400.0 * 19.0 - cut * 39.0 + both;
+    let left = 4000.0 - cut * 30.0 + both + 9.0 * 360.0;
+    let (solids, by) = rounded();
+    for (solid, side) in &solids {
+        let sheet = hollowed(solid);
+        let top = face_at(solid, [side * 9.0, 9.0, 10.0]);
+        for proofs in BOTH {
+            let moved = made(&sheet, top, Step::Move(by), proofs);
+            for (own, right) in moved.into_iter().zip([taken, left]) {
+                let case = format!("{side} {proofs:?} {right}");
+                let full = with_cx(|cx| own.unwrap().0.fill_closed_shells(cx.doc).unwrap());
+                sound(&case, &full);
+                let got = vol(&full);
+                assert!((got - right).abs() < 1e-8 * right, "{case}: {got}");
+            }
+        }
     }
 }
 
