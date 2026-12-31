@@ -119,6 +119,15 @@ pub(super) struct Met {
     faces: [FaceId; 2],
 }
 
+/// What [`meet`] brought together.
+#[derive(Default)]
+pub(super) struct Meetings {
+    /// Every edge that is to be one edge of the result, with the middle of the part its sheets share.
+    pub(super) met: Vec<(Met, Point3)>,
+    /// The second pieces of closed edges cut in two.
+    pub(super) halves: Vec<Seam>,
+}
+
 /// `body` as its faces are read to be joined: one on a net that is a plane, cylinder, cone or sphere is
 /// that surface, every id kept, so that a spline copy is joined as the face it copies. `None` where it
 /// stays as given: nothing is to be joined, no net is such a surface, or geometry isn't to be promoted.
@@ -141,8 +150,7 @@ pub(super) fn read_as(
 /// Brings the sheets of each sharp edge's two faces to meet there. An edge whose `images` lie within
 /// `sew` of each other at both ends and the middle is left to the stitch, which joins it. On return
 /// `images` names the parts the two then share. What comes back is every edge two images of which are
-/// to be one edge of the result, sharp or not, with the middle of the part they share:
-/// [`all_joined`] looks for each. With them, the second pieces of closed edges cut in two.
+/// to be one edge of the result, sharp or not: [`all_joined`] looks for each.
 pub(super) fn meet(
     body: &Brep,
     sheets: &mut [Brep],
@@ -151,7 +159,7 @@ pub(super) fn meet(
     sew: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<(Vec<(Met, Point3)>, Vec<Seam>), OffsetSheetsError> {
+) -> Result<Meetings, OffsetSheetsError> {
     // Read before any is moved: a corner's edges are told by where the offsets put them.
     let (mut sharp, mut joined) = (Vec::new(), Vec::new());
     for (&edge, on) in images.iter() {
@@ -312,7 +320,10 @@ pub(super) fn meet(
             all.push((met, middle));
         }
     }
-    Ok((all, more))
+    Ok(Meetings {
+        met: all,
+        halves: more,
+    })
 }
 
 /// Pays for `n` records before they are read, and heeds the stop.

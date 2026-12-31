@@ -522,8 +522,8 @@ pub fn offset_sheets_with(
         sheets.push(written.sheet);
         sheet_faces.push((written.face, written.caps));
     }
-    let (met, halves) = match corners {
-        SheetCorners::Apart => (Vec::new(), Vec::new()),
+    let meetings = match corners {
+        SheetCorners::Apart => corner::Meetings::default(),
         SheetCorners::Extended => corner::meet(
             body,
             &mut sheets,
@@ -545,7 +545,7 @@ pub fn offset_sheets_with(
             }));
         }
     }
-    seams.extend(halves);
+    seams.extend(meetings.halves);
     let refs: Vec<&Brep> = sheets.iter().collect();
     let (stitched, closed) = match stitch_along(&refs, &seams, sew, Want::Solid, cx) {
         Ok(s) => (s, true),
@@ -573,7 +573,14 @@ pub fn offset_sheets_with(
     }
     let mut done = stitched.done;
     if corners == SheetCorners::Extended {
-        corner::all_joined(&met, &faces, &done.body, sew.mm(), &mut budget, cx.stop)?;
+        corner::all_joined(
+            &meetings.met,
+            &faces,
+            &done.body,
+            sew.mm(),
+            &mut budget,
+            cx.stop,
+        )?;
         let mark = cx.scratch.owed_mark();
         for owed in corner::none_cross(&faces, &done.body, cx)? {
             cx.scratch.owe(owed, None);
