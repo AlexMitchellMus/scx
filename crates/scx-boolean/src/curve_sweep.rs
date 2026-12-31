@@ -27,14 +27,16 @@
 //! same point set, exact. The sheet is not assembled into a body here: a caller writes the
 //! surfaces as a sheet's faces and splits with it ([`split_faces`](crate::split_faces)).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_algo::bernstein::{Bernstein2, RootLimits, bernstein_roots};
+use scx_algo::bernstein::{Bernstein2, MAX_DEGREE, RootLimits, bernstein_roots};
 use scx_algo::geom::least_width::{Facing, NoWidth, least_width};
 use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, CurveError, HeightReach, enclosure_units};
+use scx_num::binomial::binomial;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -45,7 +47,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::bezier::{HomogeneousSpan, bezier_spans, split};
-use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve, weights_near_one};
 use scx_planar::{PlanarError, Region, Segment, nurbs_segments};
 use scx_surface::{Cylinder, Extrusion, Plane, Procedural, ProceduralError, Surface};
 
@@ -109,8 +111,9 @@ pub enum SweepUnsupported {
     Generator(usize),
     /// A NURBS piece (by index) lying in a plane that holds the sweep has places where its
     /// tangent runs along the sweep (folds) that are not told apart: two closer than the root
-    /// finder resolves, a tangent along the sweep where the curve does not turn back, or a
-    /// degree past the root finder's.
+    /// finder resolves, a tangent along the sweep where the curve does not turn back, a
+    /// degree past the root finder's, or weights so far apart that a float does not hold what
+    /// their products say.
     Folds(usize),
     /// A curved piece (by index) lying in a plane that holds the sweep has a form no planar
     /// region's side takes (a rational curve past degree 2, a degree past
@@ -1155,12 +1158,21 @@ fn nurbs_piece<E: Halts>(
     let Curve::Nurbs(whole) = &p.curve else {
         return extruded(p, dir, run, i, pay, out);
     };
-    pay(net_units(whole))?;
+    // The net read, and written again where its weights are scaled.
+    pay(net_units(whole).saturating_mul(2))?;
+    // One factor of all the weights changes no point of the curve: a power of two brings the
+    // largest near one.
+    let near = whole.weights_near_one();
+    let in_range = near.is_some();
+    let whole = match near {
+        Some(Cow::Owned(n)) => Arc::new(n),
+        _ => Arc::clone(whole),
+    };
     // The net over the span: the whole curve's where the span is its domain.
     let form = if whole.domain() == p.span {
-        Arc::clone(whole)
+        whole
     } else {
-        match p.curve.restrict(p.span) {
+        match Curve::Nurbs(whole).restrict(p.span) {
             Ok(Curve::Nurbs(n)) => n,
             Ok(_) => return extruded(p, dir, run, i, pay, out),
             Err(CurveError::Degenerate(_)) => return Err(SweepRefusal::AlongSweep(i).into()),
@@ -1170,6 +1182,14 @@ fn nurbs_piece<E: Halts>(
     pay(net_units(&form))?;
     match flat_across(&form, dir, i)? {
         Some(w) => {
+            // A weight below the normal numbers beside the largest keeps too few digits.
+            if !in_range
+                || form
+                    .weights()
+                    .is_some_and(|w| w.iter().any(|w| !w.is_normal()))
+            {
+                return Err(SweepError::Unsupported(SweepUnsupported::Folds(i)).into());
+            }
             // From here on the curve is read, cut and measured on its own even knots only.
             let (even, parts) = net_parts(&form, w, res, i, pay)?;
             match run {
@@ -1245,8 +1265,8 @@ fn flat_across(net: &NurbsCurve<3>, dir: Vec3, i: usize) -> Result<Option<Vec3>,
 /// which its run across, `g(t) = C(t).w`, is monotone, as [`flat_strips`] for a conic.
 ///
 /// Why: on each Bezier span `g = N / W` (`N` the weighted points' runs across, `W` the
-/// weights), so `g'` has the sign of `N' W - N W'`, a polynomial whose Bernstein coefficients
-/// are exact products of the net's; its roots in the span ([`bernstein_roots`]) and the knots
+/// weights), so `g'` has the sign of a polynomial whose Bernstein coefficients are products of the
+/// net's ([`slope_across`]); its roots in the span ([`bernstein_roots`]) and the knots
 /// (where a curve of no more than C0 may turn back) part the span into pieces on each of which
 /// `g` is monotone. Consecutive pieces running across the same way make one part, monotone
 /// too; each part sweeps its chord's strip, front and all. A piece whose run across is within
@@ -1261,7 +1281,7 @@ fn flat_across(net: &NurbsCurve<3>, dir: Vec3, i: usize) -> Result<Option<Vec3>,
 /// [`SweepRefusal::AlongSweep`] when no piece runs across, or a part's chord lies within
 /// 1e-9 radians of `dir` ([`line_strip`]); [`SweepRefusal::NotFinite`] for a net not cut into
 /// Bezier spans or points that do not evaluate; [`SweepUnsupported::Folds`] where a span's
-/// roots are not isolated or its degree is past the root finder's.
+/// roots are not isolated, its degree is past the root finder's or its weights are too far apart.
 fn fold_strips(
     net: &NurbsCurve<3>,
     w: Vec3,
@@ -1297,6 +1317,73 @@ fn fold_strips(
         ));
     }
     Ok(())
+}
+
+/// What a span's weights, the largest in `[1, 2)`, are multiplied by before products of two are
+/// formed: `2^400`. The products then stay finite with their binomials and lengths.
+const LIFT: f64 = f64::from_bits((1023 + 400) << 52);
+
+/// The least of a coefficient's largest term, its weights lifted ([`LIFT`]), that is read: `2^-800`.
+/// What underflow takes from the terms, under `2^-1000`, is then far below its rounding.
+const LEAST: f64 = f64::from_bits((1023 - 800) << 52);
+
+/// The Bernstein coefficients of a polynomial with the sign, on the Bezier piece `span` (positive
+/// weights), of how its run across along `w` changes: `N'`, or `N' W - N W'` where a weight is not 1
+/// (`N` the weighted runs across, `W` the weights).
+///
+/// With `g_i` the control points' runs across, `w_i` their weights and `n` the degree, the
+/// coefficient `k` of the second, of degree `2 n - 2`, is
+///
+/// ```text
+/// sum over i < j, i + j = k + 1 of (j - i) C(n, i) C(n, j) w_i w_j (g_j - g_i) / C(2 n - 2, k)
+/// ```
+///
+/// Formed so, and not from the products of `N`, `W` and their slopes: those hold `w_i^2 g_i`, which
+/// cancels, and beside which nothing is left of `w_i w_j` for weights far apart. The weights are
+/// brought to one scale first, a power of two, so a factor of all of them changes nothing. `None`
+/// where they lie so far apart that a coefficient would still be lost to underflow, for numbers too
+/// large, or for a degree past the root finder's.
+fn slope_across(span: &HomogeneousSpan<3>, w: Vec3) -> Option<Vec<f64>> {
+    let degree = span.len().checked_sub(1)?;
+    let across = |q: &[f64; 3]| Vec3::new(q[0], q[1], q[2]).dot(w);
+    if span.iter().all(|(_, wt)| *wt == 1.0) {
+        let run = span.iter().map(|(q, _)| across(q)).collect();
+        let n = Bernstein2::new(degree, 0, run).ok()?;
+        return Some(n.deriv_u().coefficients().to_vec());
+    }
+    if degree == 0 || 2 * degree > MAX_DEGREE {
+        return None;
+    }
+    let weights: Vec<f64> = span.iter().map(|(_, wt)| *wt).collect();
+    let weights = weights_near_one(&weights)?;
+    // Each control point's place in the net, its run across, and its lifted weight.
+    let points: Vec<(usize, f64, f64)> = span
+        .iter()
+        .zip(weights.iter())
+        .enumerate()
+        .map(|(i, ((q, wt), scaled))| (i, across(&q.map(|x| x / wt)), scaled * LIFT))
+        .collect();
+    // Each coefficient, and the size of its largest term: 0 where no term has a run across.
+    let mut sums = vec![(0.0_f64, 0.0_f64); 2 * degree - 1];
+    for &(i, from, a) in &points {
+        for &(j, to, b) in points.iter().skip(i + 1) {
+            let run = to - from;
+            if run == 0.0 {
+                continue;
+            }
+            let ways = binomial(degree, i) * binomial(degree, j) * (j - i) as f64;
+            let term = a * b * run;
+            let (sum, most) = sums.get_mut(i + j - 1)?;
+            *sum += ways * term;
+            // One lost altogether still counts.
+            *most = most.max(term.abs()).max(f64::MIN_POSITIVE);
+        }
+    }
+    let told = |(k, (sum, most)): (usize, &(f64, f64))| {
+        let c = sum / binomial(2 * degree - 2, k);
+        (c.is_finite() && (*most == 0.0 || *most >= LEAST)).then_some(c)
+    };
+    sums.iter().enumerate().map(told).collect()
 }
 
 /// How much of the resolution a flat curve may run back at a knot: `1e-4`. Where the whole of the
@@ -1428,27 +1515,13 @@ fn net_parts<E: Halts>(
     let spans = bezier_spans(net).ok_or(SweepRefusal::NotFinite(i))?;
     let mut pieces: Vec<HomogeneousSpan<3>> = Vec::with_capacity(spans.len());
     for span in spans {
-        // Its turns are looked for from its start, and where one is near its end from there too.
-        pay(order.saturating_mul(order).saturating_mul(2))?;
-        let degree = span.len().saturating_sub(1);
-        let run: Vec<f64> = span
-            .iter()
-            .map(|(q, _)| Vec3::new(q[0], q[1], q[2]).dot(w))
-            .collect();
-        let n = Bernstein2::new(degree, 0, run).map_err(|_| unsupported())?;
-        let slope = if span.iter().all(|(_, wt)| *wt == 1.0) {
-            n.deriv_u()
-        } else {
-            let wt = Bernstein2::new(degree, 0, span.iter().map(|(_, wt)| *wt).collect())
-                .map_err(|_| unsupported())?;
-            let nw = n.deriv_u().mul(&wt).map_err(|_| unsupported())?;
-            nw.sub(&n.mul(&wt.deriv_u()).map_err(|_| unsupported())?)
-                .map_err(|_| unsupported())?
-        };
-        let c = slope.coefficients();
+        // Its slope across, and its turns: looked for from its start, and where one is near its end
+        // from there too.
+        pay(order.saturating_mul(order).saturating_mul(3))?;
+        let c = slope_across(&span, w).ok_or_else(unsupported)?;
         // A span running exactly along the sweep has no turn: its piece is left out below.
         let turns = if c.iter().any(|x| *x != 0.0) {
-            turns(c).ok_or_else(unsupported)?
+            turns(&c).ok_or_else(unsupported)?
         } else {
             Vec::new()
         };

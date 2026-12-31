@@ -2074,6 +2074,180 @@ fn a_turn_near_a_knot_by_its_parameter_only_is_cut() {
     }
 }
 
+/// The arch of [`a_turn_near_a_knot_by_its_parameter_only_is_cut`], 1/3 and 4/3 across, by the weights
+/// `f (1, K, K^2)`, closed off its plane.
+fn arch(k: f64, f: f64, back: bool) -> Vec<Piece> {
+    let mut net = vec![[0.0, 0.0, 0.0], [1.0, 0.0, -1.0], [2.0, 0.0, 1.0]];
+    let mut weights = vec![f, f * k, f * (k * k)];
+    if back {
+        net.reverse();
+        weights.reverse();
+    }
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let curve = NurbsCurve::new(knots, net, Some(weights)).unwrap();
+    closed_off_plane(Piece {
+        curve: Curve::Nurbs(Arc::new(curve)),
+        span: span(0.0, 1.0),
+    })
+}
+
+/// One factor of all the weights of a curve changes no point of it, nor its strips: not where the
+/// products of two weights are too small for a float, nor where they are too large.
+#[test]
+fn a_factor_of_all_weights_changes_no_strip() {
+    let reach = Extent3d::from_corners(p(-10.0, -10.0, -10.0), p(10.0, 10.0, 10.0)).unwrap();
+    let two_to = |e: i64| scx_num::rational::scale_by_pow2(1.0, e);
+    for k in [1.0, 2.0, 6e8] {
+        for back in [false, true] {
+            let both = |f: f64| {
+                let chain = arch(k, f, back);
+                let swept = sweep(&chain, UnitVec3::X, &reach, RES).unwrap();
+                (swept, between(&chain, Vec3::X, 1.0, 2.0).unwrap())
+            };
+            let want = both(1.0);
+            // The powers of two next to the others, which scale without rounding: bit for bit.
+            for f in [
+                two_to(-950),
+                two_to(-559),
+                two_to(-532),
+                two_to(524),
+                two_to(900),
+            ] {
+                assert!(both(f) == want, "K {k:e}, back {back}, factor {f:e}");
+            }
+            for f in [1.0, 1e-280, 1e-168, 1e-160, 1e-155, 1e150, 1e158, 1e280] {
+                let (swept, strips) = both(f);
+                let case = format!("K {k:e}, back {back}, factor {f:e}");
+                assert_eq!((swept.len(), strips.len()), (4, 4), "{case}");
+                let mut across = [1.0 / 3.0, 4.0 / 3.0];
+                if back {
+                    across.reverse();
+                }
+                for (j, across) in across.into_iter().enumerate() {
+                    let near = |x: Option<Extent1d>| (x.unwrap().length() - across).abs() < 1e-9;
+                    assert!(near(swept[j].v), "{case}: {:?}", swept[j]);
+                    assert!(near(strips[j].swept.v), "{case}: {:?}", strips[j].swept);
+                    let area = strips[j].region.as_ref().unwrap().area();
+                    assert!((area - 3.0 * across).abs() < 1e-8, "{case}: area {area}");
+                }
+            }
+        }
+    }
+}
+
+/// So too where only the weights of one span are that small, between spans that lead down to it.
+#[test]
+fn a_factor_of_one_span_s_weights_changes_no_strip() {
+    let reach = Extent3d::from_corners(p(-10.0, -10.0, -10.0), p(10.0, 10.0, 10.0)).unwrap();
+    // A straight run to the arch, the arch, and a straight run on from it.
+    let net = [
+        [-2.0, 2.0],
+        [-1.0, 1.0],
+        [0.0, 0.0],
+        [1.0, -1.0],
+        [2.0, 1.0],
+        [2.5, 2.0],
+        [3.0, 3.0],
+    ];
+    let both = |f: f64, back: bool| {
+        let mut net = net.map(|[x, z]| [x, 0.0, z]).to_vec();
+        let mut weights = vec![1.0, f.sqrt(), f, 2.0 * f, 4.0 * f, (4.0 * f).sqrt(), 1.0];
+        if back {
+            net.reverse();
+            weights.reverse();
+        }
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 3.0];
+        let curve = NurbsCurve::new(KnotVector::new(2, knots).unwrap(), net, Some(weights));
+        let chain = closed_off_plane(Piece {
+            curve: Curve::Nurbs(Arc::new(curve.unwrap())),
+            span: span(0.0, 3.0),
+        });
+        let swept = sweep(&chain, UnitVec3::X, &reach, RES).unwrap();
+        (swept, between(&chain, Vec3::X, 1.0, 2.0).unwrap())
+    };
+    for f in [1.0, 1e-80, 1e-155, 1e-160, 1e-162, 1e-168, 1e-250] {
+        for back in [false, true] {
+            let (swept, strips) = both(f, back);
+            let case = format!("factor {f:e}, back {back}");
+            assert_eq!((swept.len(), strips.len()), (4, 4), "{case}");
+            let mut across = [2.0 + 1.0 / 3.0, 2.0 + 4.0 / 3.0];
+            if back {
+                across.reverse();
+            }
+            for (j, across) in across.into_iter().enumerate() {
+                let near = |x: Option<Extent1d>| (x.unwrap().length() - across).abs() < 1e-9;
+                assert!(near(swept[j].v), "{case}: {:?}", swept[j]);
+                assert!(near(strips[j].swept.v), "{case}: {:?}", strips[j].swept);
+                let area = strips[j].region.as_ref().unwrap().area();
+                assert!((area - 3.0 * across).abs() < 1e-8, "{case}: area {area}");
+            }
+        }
+    }
+}
+
+/// Another parabola by the weights 1, K and K^2, that starts away from 0 across the sweep and turns 9/14
+/// from there, however large or small K is.
+#[test]
+fn a_turn_by_weights_of_any_power_is_cut_where_it_is() {
+    let reach = Extent3d::from_corners(p(-20.0, -20.0, -20.0), p(20.0, 20.0, 20.0)).unwrap();
+    for k in [1.0, 1e8, 1e14, 1e17, 1e20, 1e30, 1e50, 1e100, 1e150] {
+        for (k, back) in [(k, false), (k, true), (1.0 / k, false), (1.0 / k, true)] {
+            let mut net = vec![[1.0, 0.0, -7.0], [-7.0, 0.0, -10.0], [1.0, 0.0, 1.0]];
+            let mut weights = vec![1.0, k, k * k];
+            if back {
+                net.reverse();
+                weights.reverse();
+            }
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let curve = NurbsCurve::new(knots, net, Some(weights)).unwrap();
+            let chain = closed_off_plane(Piece {
+                curve: Curve::Nurbs(Arc::new(curve)),
+                span: span(0.0, 1.0),
+            });
+            let mut across = [9.0 / 14.0, 8.0 + 9.0 / 14.0];
+            if back {
+                across.reverse();
+            }
+            let swept = sweep(&chain, UnitVec3::X, &reach, RES).unwrap();
+            let strips = between(&chain, Vec3::X, 1.0, 2.0).unwrap();
+            let case = format!("K {k:e}, back {back}");
+            assert_eq!((swept.len(), strips.len()), (4, 4), "{case}");
+            for (j, across) in across.into_iter().enumerate() {
+                let near = |x: Option<Extent1d>| (x.unwrap().length() - across).abs() < 1e-9;
+                assert!(near(swept[j].v), "{case}: {:?}", swept[j]);
+                assert!(near(strips[j].swept.v), "{case}: {:?}", strips[j].swept);
+            }
+        }
+    }
+}
+
+/// Weights so far apart that no one scale holds what their products say are refused by name, by both
+/// calls, whatever factor they have.
+#[test]
+fn weights_too_far_apart_for_a_turn_are_refused() {
+    let reach = Extent3d::from_corners(p(-10.0, -10.0, -10.0), p(10.0, 10.0, 10.0)).unwrap();
+    // The product of the first two is lost; the middle one is no normal number beside the others.
+    for (weights, factors) in [
+        ([1e-290, 1e-290, 1.0], [1.0, 1e-10, 1e200]),
+        ([1.0, 1e-310, 1.0], [1.0, 1e10, 1e200]),
+    ] {
+        for f in factors {
+            let net = vec![[0.0, 0.0, 0.0], [1.0, 0.0, -1.0], [2.0, 0.0, 1.0]];
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let curve = NurbsCurve::new(knots, net, Some(weights.map(|w| w * f).to_vec())).unwrap();
+            let chain = closed_off_plane(Piece {
+                curve: Curve::Nurbs(Arc::new(curve)),
+                span: span(0.0, 1.0),
+            });
+            let folds = SweepError::Unsupported(SweepUnsupported::Folds(0));
+            let swept = sweep(&chain, UnitVec3::X, &reach, RES);
+            assert_eq!(swept, Err(folds), "{weights:?} by {f:e}");
+            let strips = between(&chain, Vec3::X, 1.0, 2.0);
+            assert_eq!(strips, Err(folds), "{weights:?} by {f:e}");
+        }
+    }
+}
+
 /// A smooth spline that turns at a knot, or a rounding beside it, is cut at the knot: its strips
 /// meet there.
 #[test]
