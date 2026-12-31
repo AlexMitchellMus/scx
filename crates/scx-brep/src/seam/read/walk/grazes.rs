@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! A few zones on the seam's line are one meeting ([`Walk::grazes`]).
 //!
 //! How a curve is cut into stretches hangs on its knots and on which end it is read from, and so does
