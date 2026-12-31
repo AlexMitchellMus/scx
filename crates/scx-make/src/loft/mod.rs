@@ -51,6 +51,7 @@ mod slices;
 mod space;
 mod space_points;
 mod spiral;
+mod stack;
 mod stations;
 mod strip;
 mod tangent;

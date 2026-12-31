@@ -106,7 +106,7 @@ use super::rolled::Rolled;
 use super::rules::LoftRules;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
-use super::slab::{At, ChordEnds, SectionPlane, skinned};
+use super::slab::{At, FreeEnds, SectionPlane, skinned};
 use super::slices::stored;
 use super::touches::touches;
 use super::warp::{points_of, with_points};
@@ -688,6 +688,7 @@ fn uncapped_within(
         corners: &how.corners,
         motions: &how.motions,
         uncapped: true,
+        again: how.folds.iter().all(Range::is_empty),
         rules: how.rules,
         ..Holds::default()
     };
@@ -771,6 +772,8 @@ fn loft_searched(
         motions: &how.motions,
         way,
         piecewise,
+        // A loft asked for with its folds may cross itself where they are.
+        again: how.folds.iter().all(Range::is_empty),
         rules: how.rules,
         ..Holds::default()
     };
@@ -1557,7 +1560,8 @@ impl Plan {
         let sources = super::section::sources(sections, &placed, joins.as_deref())?;
         let (v, plain, by_height) = if to.motions.is_empty() {
             plain_loft(
-                &curves, &placed, apex, ends, &drafts, to.corners, across, to.rules, res, stop,
+                &curves, &placed, apex, ends, &drafts, to.corners, across, to.again, to.rules, res,
+                stop,
             )?
         } else if apex.is_none() && !across && ends.iter().all(LoftEnd::is_free) {
             skin_moving(&curves, to.motions, to.corners, budget, stop)?
@@ -1663,6 +1667,7 @@ impl Plan {
             self.ends,
             &drafts,
             &[],
+            false,
             false,
             self.rules,
             self.res,
@@ -2150,6 +2155,7 @@ fn plain_loft(
     drafts: &[Option<DraftEnd>; 2],
     corners: &[usize],
     across: bool,
+    again: bool,
     rules: LoftRules,
     res: f64,
     stop: &Stop,
@@ -2162,7 +2168,7 @@ fn plain_loft(
     // Free ends (no condition, corner or apex) may leave toward their neighbours where the
     // free skin goes behind an end plane (#29644); not where the walls close on themselves.
     let free = !across && ends.iter().all(LoftEnd::is_free) && corners.is_empty() && apex.is_none();
-    let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(curves, v, ends, MAX_DEGREE);
+    let mut leave = |v: &[f64], ends: [bool; 2], degree| skin_chord_ends(curves, v, ends, degree);
     skinned(
         curves,
         Some(&planes),
@@ -2181,7 +2187,11 @@ fn plain_loft(
                 res,
             )
         },
-        free.then_some(&mut leave as &mut ChordEnds<'_>),
+        free.then_some(FreeEnds {
+            leave: &mut leave,
+            degree: MAX_DEGREE,
+            again,
+        }),
         stop,
     )
 }

@@ -70,7 +70,7 @@ use super::runs::{RunSection, end, moved, strip_runs, whole};
 use super::section::{
     Kept, Piece, Placed, Section, carried, connectors_on, faces_back, nearest, pieces_in, stations,
 };
-use super::slab::{ChordEnds, SectionPlane, skinned};
+use super::slab::{FreeEnds, SectionPlane, skinned};
 use super::two_rails::unit;
 use super::warp::points_of;
 use crate::assembly::Assembly;
@@ -2262,6 +2262,8 @@ fn free_sheet(
         }
     };
     stop.check()?;
+    // (the walls made again are cubic: only for a caller that lets them be)
+    let again = degree >= MAX_DEGREE;
     let degree = degree.min(rows.len() - 1);
     let planes = planes(rows, round);
     let drafts = match square {
@@ -2270,7 +2272,7 @@ fn free_sheet(
         }
         _ => [None, None],
     };
-    let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(&wires, v, ends, degree);
+    let mut leave = |v: &[f64], ends: [bool; 2], degree| skin_chord_ends(&wires, v, ends, degree);
     let (v, made, owed) = skinned(
         &wires,
         planes.as_deref(),
@@ -2300,8 +2302,11 @@ fn free_sheet(
             ),
             None => Ok(skin(&wires, v, degree, &free)?),
         },
-        (chord_ends && !across && square.is_none() && corners.is_empty())
-            .then_some(&mut leave as &mut ChordEnds<'_>),
+        (chord_ends && !across && square.is_none() && corners.is_empty()).then_some(FreeEnds {
+            leave: &mut leave,
+            degree,
+            again,
+        }),
         stop,
     )?;
     Ok(FreeSheet {

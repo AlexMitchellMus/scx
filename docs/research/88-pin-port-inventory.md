@@ -180259,3 +180259,16 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## PF12910 as built (12-31): a loft's wall that runs back past a section or through itself is made again
+
+- **What was missing.** solidcore's step after the skin (#38783, `sweep/skin_through_stack.rs`, `through_stack` in `p3/construct.rs`), unported since repin-c36. Squares 14, 44, 10 and 16 wide at z 0, 3, 6 and 12 came out as 4406.764863, clean and with nothing said, the wall dipping back; solidcore gives 7752.447143, and so does scx now.
+- **The rule** (`loft/stack.rs`, asked in `slab.rs` `skinned`). Closed walls, free ends, three or more sections on parallel planes in order, cubic. The wall is read on a grid, and on a finer one where that shows it wrong: past an end plane, folded through an inner one, shrunk through a point, or with contours that cross themselves or bound no solid. It is then made of cubics from section to section at the planes' heights. If that one is wrong too it meets the planes square, and if that is, the loft is refused, `WallsCross` with `Crossed::However`.
+- **Left out:** rails, a centre line, a loft to a point, ends with a condition, open sheets. Lobes that the sections ask for (PF7206) stay lobes.
+- **Curved sections.** solidcore spaces sections with weights by points on the curves, scx by control points (PF7220, D130). So scx's wall can be wrong where solidcore's is not. There scx leaves its wall as it was, sound, refused or not: the test makes the skin at solidcore's spacing once more and reads it. Of 1,623 generated lofts from sections this holds back 11, all of circles; 9 of them stay refused and 2 built.
+- **A rim too sharp.** A wide section a hair from its neighbour is made again with a rim whose radius the check of a body refuses. Such a loft is refused by name; solidcore refuses some and builds others.
+- **Two alike sections** (5 and 5 in 30, 5, 5, 30) stand still, and rounding there chose how long the slope is: a turned part gave 4037.948 in place of 3910.348. A step under 1e-9 of the one beside it is no lean now.
+- `perf:` every free loft through three sections or more is read on the coarse grid; the finer one, the second spacing and the new walls only where that shows it wrong.
+- sampled: which wall is taken, never that one is sound; a wall made again that is not proved apart owes `HeightSlices`. retries: the second wall, square to the planes. splits: none.
+- Not cured: a closed wall given curve by curve leaves a free end that dips by a quadratic through three sections, where `loft` and solidcore use a cubic.
+- Tests: `loft_stack.rs`, `loft_neck.rs`, `loft_walls_reverse.rs`, `loft_walls_through.rs`, `loft_slab_tp.rs`.

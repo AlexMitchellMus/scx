@@ -49762,7 +49762,7 @@ solidcore::nurbs::b_spline_curve::trim_image::radius_clears_in_space_on	solidcor
 solidcore::nurbs::b_spline_curve::trim_image::memo::key	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	1262	35	surface	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #33378, PF10447
 solidcore::nurbs::b_spline_curve::trim_image::memo::get	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	1303	13	surface	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #33378, PF10447
 solidcore::nurbs::b_spline_curve::trim_image::memo::put	solidcore-kernel	nurbs/b_spline_curve/trim_image.rs	1318	12	surface	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #33378, PF10447
-solidcore::primitive::primitive_creation::p3::construct::through_stack	solidcore-kernel	primitive/primitive_creation/p3/construct.rs	850	40	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
+solidcore::primitive::primitive_creation::p3::construct::through_stack	solidcore-kernel	primitive/primitive_creation/p3/construct.rs	850	40	make	ported	scx_make::loft::slab::skinned	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
 solidcore::prism::profile::line_family::clip::sweep::merge_sort	solidcore-kernel	prism/profile/line_family/clip/sweep.rs	24	59	planar	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #40265, PF10447
 solidcore::prism::profile::line_family::clip::sweep::ActiveTree::new	solidcore-kernel	prism/profile/line_family/clip/sweep.rs	139	6	planar	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #40265, PF10447
 solidcore::prism::profile::line_family::clip::sweep::ActiveTree::height	solidcore-kernel	prism/profile/line_family/clip/sweep.rs	146	3	planar	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #40265, PF10447
@@ -49836,33 +49836,33 @@ solidcore::surface::recognise::torus_of	solidcore-kernel	surface/recognise.rs	28
 solidcore::surface::recognise::proved_torus	solidcore-kernel	surface/recognise.rs	346	50	surface	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #39117, PF10446
 solidcore::surface::recognise::circles_at_degree_two	solidcore-kernel	surface/recognise.rs	409	53	surface	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #39117, PF10446
 solidcore::surface::recognise::lowered	solidcore-kernel	surface/recognise.rs	466	10	surface	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #39117, PF10446
-solidcore::sweep::skin_through_stack::turn	solidcore-kernel	sweep/skin_through_stack.rs	108	3	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::sides	solidcore-kernel	sweep/skin_through_stack.rs	113	6	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::cross	solidcore-kernel	sweep/skin_through_stack.rs	120	3	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::area	solidcore-kernel	sweep/skin_through_stack.rs	124	6	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::extent	solidcore-kernel	sweep/skin_through_stack.rs	132	11	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::place	solidcore-kernel	sweep/skin_through_stack.rs	145	17	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::crosses_itself	solidcore-kernel	sweep/skin_through_stack.rs	165	59	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::run_through	solidcore-kernel	sweep/skin_through_stack.rs	226	17	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::contours_are_wrong	solidcore-kernel	sweep/skin_through_stack.rs	247	44	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::basis_at	solidcore-kernel	sweep/skin_through_stack.rs	293	12	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::combined	solidcore-kernel	sweep/skin_through_stack.rs	306	15	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::stations	solidcore-kernel	sweep/skin_through_stack.rs	323	13	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::columns_of	solidcore-kernel	sweep/skin_through_stack.rs	341	72	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::pinches	solidcore-kernel	sweep/skin_through_stack.rs	417	26	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::contours_at_each	solidcore-kernel	sweep/skin_through_stack.rs	449	36	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::stack_skin_is_wrong	solidcore-kernel	sweep/skin_through_stack.rs	492	12	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::is_wrong_on	solidcore-kernel	sweep/skin_through_stack.rs	506	78	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::at_once	solidcore-kernel	sweep/skin_through_stack.rs	587	10	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::stack_skins_cross	solidcore-kernel	sweep/skin_through_stack.rs	603	15	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::nesting	solidcore-kernel	sweep/skin_through_stack.rs	628	19	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::cross_on	solidcore-kernel	sweep/skin_through_stack.rs	649	67	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::eased	solidcore-kernel	sweep/skin_through_stack.rs	718	7	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::sideways	solidcore-kernel	sweep/skin_through_stack.rs	746	5	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::skinned_surfaces_through_stack	solidcore-kernel	sweep/skin_through_stack.rs	765	58	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::layer_of	solidcore-kernel	sweep/skin_through_stack.rs	825	71	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::inner_slopes	solidcore-kernel	sweep/skin_through_stack.rs	899	14	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
-solidcore::sweep::skin_through_stack::skin_of	solidcore-kernel	sweep/skin_through_stack.rs	916	88	make	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783
+solidcore::sweep::skin_through_stack::turn	solidcore-kernel	sweep/skin_through_stack.rs	108	3	make	ported	scx_make::loft::stack::turn	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::sides	solidcore-kernel	sweep/skin_through_stack.rs	113	6	make	ported	scx_make::loft::stack::sides	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::cross	solidcore-kernel	sweep/skin_through_stack.rs	120	3	make	ported	scx_make::loft::stack::cross	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::area	solidcore-kernel	sweep/skin_through_stack.rs	124	6	make	ported	scx_make::loft::stack::area	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::extent	solidcore-kernel	sweep/skin_through_stack.rs	132	11	make	ported	scx_make::loft::stack::extent	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::place	solidcore-kernel	sweep/skin_through_stack.rs	145	17	make	ported	scx_make::loft::stack::place	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::crosses_itself	solidcore-kernel	sweep/skin_through_stack.rs	165	59	make	ported	scx_make::loft::stack::crosses_itself	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::run_through	solidcore-kernel	sweep/skin_through_stack.rs	226	17	make	ported	scx_make::loft::stack::run_through	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::contours_are_wrong	solidcore-kernel	sweep/skin_through_stack.rs	247	44	make	ported	scx_make::loft::stack::no_solid	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::basis_at	solidcore-kernel	sweep/skin_through_stack.rs	293	12	make	ported	scx_make::loft::stack::bases	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::combined	solidcore-kernel	sweep/skin_through_stack.rs	306	15	make	ported	scx_make::loft::stack::mixed	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::stations	solidcore-kernel	sweep/skin_through_stack.rs	323	13	make	ported	scx_make::loft::stack::places	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::columns_of	solidcore-kernel	sweep/skin_through_stack.rs	341	72	make	ported	scx_make::loft::stack::columns_of	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::pinches	solidcore-kernel	sweep/skin_through_stack.rs	417	26	make	ported	scx_make::loft::stack::pinched	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::contours_at_each	solidcore-kernel	sweep/skin_through_stack.rs	449	36	make	ported	scx_make::loft::stack::contours_at	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::stack_skin_is_wrong	solidcore-kernel	sweep/skin_through_stack.rs	492	12	make	ported	scx_make::loft::stack::wrong	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::is_wrong_on	solidcore-kernel	sweep/skin_through_stack.rs	506	78	make	ported	scx_make::loft::stack::wrong_on	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::at_once	solidcore-kernel	sweep/skin_through_stack.rs	587	10	make	ported	scx_make::loft::stack::wrong_on	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::stack_skins_cross	solidcore-kernel	sweep/skin_through_stack.rs	603	15	make	not-ported		JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; walls of one loft read against each other: scx makes each wall again by itself (PF12910)
+solidcore::sweep::skin_through_stack::nesting	solidcore-kernel	sweep/skin_through_stack.rs	628	19	make	not-ported		JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; walls of one loft read against each other: scx makes each wall again by itself (PF12910)
+solidcore::sweep::skin_through_stack::cross_on	solidcore-kernel	sweep/skin_through_stack.rs	649	67	make	not-ported		JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; walls of one loft read against each other: scx makes each wall again by itself (PF12910)
+solidcore::sweep::skin_through_stack::eased	solidcore-kernel	sweep/skin_through_stack.rs	718	7	make	ported	scx_make::loft::stack::eased	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::sideways	solidcore-kernel	sweep/skin_through_stack.rs	746	5	make	ported	scx_make::loft::stack::sideways	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::skinned_surfaces_through_stack	solidcore-kernel	sweep/skin_through_stack.rs	765	58	make	ported	scx_make::loft::stack::remade	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::layer_of	solidcore-kernel	sweep/skin_through_stack.rs	825	71	make	ported	scx_make::loft::stack::cubics	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::inner_slopes	solidcore-kernel	sweep/skin_through_stack.rs	899	14	make	ported	scx_make::loft::stack::cubics	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
+solidcore::sweep::skin_through_stack::skin_of	solidcore-kernel	sweep/skin_through_stack.rs	916	88	make	ported	scx_make::loft::stack::cubics	JUDGED	PI-ledger	new at pin 58b1877ee3 (repin-c36): #38783; one wall at a time (PF12910)
 solidcore::blend::band_islands::beside_wall	solidcore-blend	blend/band_islands.rs	371	29	blend	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #41256, PF10446
 solidcore::blend::band_islands::open_over	solidcore-blend	blend/band_islands.rs	658	9	blend	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #41256, PF10446
 solidcore::blend::band_islands::left_open	solidcore-blend	blend/band_islands.rs	674	8	blend	unmapped			PI-ledger	new at pin 58b1877ee3 (repin-c36): #41256, PF10446

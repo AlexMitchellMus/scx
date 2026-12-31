@@ -91,6 +91,9 @@ pub enum Crossed {
     /// The whole wall, which runs through its own centre between two sections and back through
     /// it: a lobe between that no section asks for (PF7644).
     Centre,
+    /// The wall between free ends on parallel planes, in every way it is made: seen on samples of
+    /// it, not proved.
+    However,
 }
 
 /// An end angle to try for a loft refused as [`LoftRefusal::WallsCross`], everything else as asked
@@ -524,7 +527,7 @@ pub enum LoftRefusal {
         /// About where, in space.
         place: Point3,
         /// About by how much, in mm: how far one wall gets past the other before they part again,
-        /// or how wide what is turned round is.
+        /// or how wide what is turned round is. 0, as not measured, of [`Crossed::However`].
         by: f64,
         /// What crosses.
         how: Crossed,
@@ -1385,6 +1388,10 @@ impl fmt::Display for LoftError {
                     (Crossed::Centre, _) => write!(
                         f,
                         "the loft wall runs through its own centre and back between sections, near ({x}, {y}, {z}), by about {by} mm"
+                    ),
+                    (Crossed::However, _) => write!(
+                        f,
+                        "the loft walls cross between sections however they are made, near ({x}, {y}, {z}): a wider narrow section, or one more section between, may keep them apart"
                     ),
                 }
             }

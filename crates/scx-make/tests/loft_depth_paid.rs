@@ -4,7 +4,7 @@
 //!
 //! **Truth.** The shapes are refused for what they are: a flat side that runs back over itself between
 //! two level sections, by the 1 mm worked out in `loft_crossing_depth`, and three squares whose middle
-//! is so small that the parabola through the three widths, 40, 8 and 36, goes below 0. The strip is
+//! is so small that the parabola through the three widths, 40, 1 and 36, goes below 0. The strip is
 //! 10 x 5, one column of it a corner drawn twice.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -135,9 +135,19 @@ fn the_place_and_the_depth_of_a_fold_are_paid_for() {
 #[test]
 fn the_depth_of_a_wall_through_its_centre_is_paid_for() {
     let doc = Document::default();
-    let waist = [square(0.0, 40.0), square(2.0, 8.0), square(40.0, 36.0)];
+    // As a sheet: a solid's walls would be made again.
+    let ring = |z: f64, width: f64| {
+        let h = 0.5 * width;
+        let p = [[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]];
+        let next = p.iter().cycle().skip(1);
+        p.iter()
+            .zip(next)
+            .map(|(&a, &b)| line(a, b))
+            .collect::<Vec<_>>()
+    };
+    let waist = [ring(0.0, 40.0), ring(8.0, 1.0), ring(40.0, 36.0)];
     let run = |cx: &mut PlainCx| {
-        loft(&waist, &Loft::new(), &mut cx.cx(&doc)).map(|m| m.body.faces().count())
+        loft_sheet(&waist, 3, Leaves::default(), &mut cx.cx(&doc)).map(|m| m.body.faces().count())
     };
     let text = said(&run, None).0.unwrap_err().to_string();
     assert!(text.contains("through its own centre"), "{text}");
