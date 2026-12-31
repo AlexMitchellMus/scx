@@ -1151,13 +1151,13 @@ mod tests {
                 .all(|u| (u.start().point().z - 2.0).abs() < 1e-9)
         };
         assert!(high(&body.face(*f).unwrap()));
-        let all: Vec<_> = body.faces().map(|x| x.id()).collect();
+        let all: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
         let out = scx_bodyq::nurbs_twin_of(body, &all).unwrap().body;
         let top = out.faces().find(high).unwrap().id();
         let at = middle(body, *e);
         let edge = out
             .edges()
-            .map(|x| x.id())
+            .map(scx_brep::Edge::id)
             .find(|&x| (middle(&out, x) - at).length() < 1e-6)
             .unwrap();
         (out, edge, top)
