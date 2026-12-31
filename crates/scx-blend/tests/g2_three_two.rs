@@ -418,9 +418,48 @@ fn check_3x2_seams(label: &str, blended: &scx_blend::Blended) {
                 min_dot_fv0 = min_dot_fv0.min(n0.dot(n));
             }
         }
+        let sense_sign = nrm_at(0.5, 0.5).map_or(1.0, |n| if n.z < 0.0 { -1.0 } else { 1.0 });
+        let mut worst_nz = f64::INFINITY;
+        let mut worst_uv = (0.0, 0.0);
+        let mut worst_pt = p(0.0, 0.0, 0.0);
+        for iu in 0..=40 {
+            let u = iu as f64 / 40.0;
+            for iv in 0..=39 {
+                let v = iv as f64 / 40.0;
+                if let Some(n) = nrm_at(u, v) {
+                    let nz = n.z * sense_sign;
+                    if nz < worst_nz {
+                        worst_nz = nz;
+                        worst_uv = (u, v);
+                        worst_pt = surf.point(Point2::new(u, v));
+                    }
+                }
+            }
+        }
         eprintln!(
-            "  3x2 patch {pfid:?}: flat_corners=0 max_grid_step={max_step_deg:.2}° fv0_min_dot={min_dot_fv0:.4}"
+            "  3x2 patch {pfid:?}: flat_corners=0 max_grid_step={max_step_deg:.2}° fv0_min_dot={min_dot_fv0:.4} worst_nz={worst_nz:.5} ({:.2}°) @ uv=({:.3},{:.3}) pt=({:.3},{:.3},{:.3})",
+            worst_nz.clamp(-1.0, 1.0).asin().to_degrees(),
+            worst_uv.0,
+            worst_uv.1,
+            worst_pt.x,
+            worst_pt.y,
+            worst_pt.z,
         );
+        // Regression guard against Coons recoil/undercut near the collapsed fv0 tip:
+        // on the tilted tower all three bounding faces have nz >= 0, so a fair 3x2 patch
+        // must never recoil past -0.5° (and pure G2 variants stay >= -1e-4).
+        if label.starts_with("tower_") {
+            let limit = if label.starts_with("tower_G2_") {
+                -1e-4
+            } else {
+                -0.01
+            };
+            assert!(
+                worst_nz >= limit,
+                "{label}: 3x2 patch recoiled near fv0: worst_nz={worst_nz:.5} ({:.2}°) @ uv={worst_uv:?} < {limit}",
+                worst_nz.clamp(-1.0, 1.0).asin().to_degrees()
+            );
+        }
     }
     assert_eq!(
         seam_count, 3,

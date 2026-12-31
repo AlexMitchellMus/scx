@@ -57,10 +57,10 @@ impl AffineFactor {
         }
         let mut rows = vec![0.0_f64; m * n];
         let mut row_scales = vec![1.0_f64; m];
-        for (i, src) in a.as_slice().chunks(n).enumerate() {
+        for (i, (src, scale_slot)) in a.as_slice().chunks(n).zip(&mut row_scales).enumerate() {
             let size = src.iter().fold(0.0_f64, |mx, x| mx.max(x.abs()));
             let by = if size > 0.0 { size } else { 1.0 };
-            row_scales[i] = by;
+            *scale_slot = by;
             let dst = rows.get_mut(i * n..(i + 1) * n)?;
             for (d, &x) in dst.iter_mut().zip(src) {
                 *d = x / by;
@@ -109,7 +109,9 @@ impl AffineFactor {
                 if ri == rank || f == 0.0 {
                     continue;
                 }
-                f_col[ri] = f;
+                if let Some(slot) = f_col.get_mut(ri) {
+                    *slot = f;
+                }
                 for (x, &p) in row.get_mut(rank..)?.iter_mut().zip(piv_tail) {
                     *x -= f * p;
                 }
@@ -127,8 +129,8 @@ impl AffineFactor {
         let mut directions = Vec::with_capacity(n - rank);
         for f in rank..n {
             let mut z = vec![0.0_f64; n];
-            for i in 0..rank {
-                *z.get_mut(*unknowns.get(i)?)? = -rows.get(i * n + f)? / leads[i];
+            for (i, &lead) in leads.iter().enumerate() {
+                *z.get_mut(*unknowns.get(i)?)? = -rows.get(i * n + f)? / lead;
             }
             *z.get_mut(*unknowns.get(f)?)? = 1.0;
             if !finite(&z) {
@@ -174,16 +176,15 @@ impl AffineFactor {
         for (dst, (&bv, &by)) in rhs.iter_mut().zip(b.iter().zip(&self.row_scales)) {
             *dst = bv / by;
         }
-        for r in 0..self.rank {
-            let swap_i = self.row_swaps[r];
+        for (r, &swap_i) in self.row_swaps.iter().enumerate().take(self.rank) {
             if swap_i != r {
                 rhs.swap(r, swap_i);
             }
-            let piv = rhs[r];
+            let piv = *rhs.get(r)?;
             if piv == 0.0 {
                 continue;
             }
-            let f_col = &self.f_cols[r * self.m..(r + 1) * self.m];
+            let f_col = self.f_cols.get(r * self.m..(r + 1) * self.m)?;
             for (dst, &f) in rhs.iter_mut().zip(f_col) {
                 if f != 0.0 {
                     *dst -= f * piv;
@@ -196,8 +197,8 @@ impl AffineFactor {
             }
         }
         let mut origin = vec![0.0_f64; self.n];
-        for i in 0..self.rank {
-            *origin.get_mut(*self.unknowns.get(i)?)? = rhs[i] / self.leads[i];
+        for (i, (&rv, &lead)) in rhs.iter().zip(&self.leads).enumerate().take(self.rank) {
+            *origin.get_mut(*self.unknowns.get(i)?)? = rv / lead;
         }
         finite(&origin).then_some(origin)
     }
