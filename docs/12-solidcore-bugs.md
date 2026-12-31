@@ -1286,10 +1286,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - Input: the rig case `shell/616-shell-open-a-rib-side-face-of-a-lid`: a lid of boxes with a 3 mm skirt, a rib's outer side open 0.15 in from the skirt's side, wall 0.5.
 - Truth: the skirt's wall is 0.5 up to the ledge at its top. The volume is 3984.604465599, summed over the grid of the lid's boxes.
-- solidcore (the case's recorded run): 3983.7295, less by the missing 0.35 x 0.5 x 5. By the source its later #41960 builds the whole wall; that was not run.
+- solidcore: 3983.7295 in the case's older recorded run, less by the missing 0.35 x 0.5 x 5. The record of the pin 1cc827a823, which has its #41960, gives 3984.604465598642, the whole wall.
 - scx: up to 0.9.0 the same thin wall. Now the whole one, or `FaceCloses` by the ledge's name (row PF13047).
 - Evidence: `crates/scx-offset/tests/ledge_wall.rs`; the case above in scx-difftest `t_rig.rs`.
-- Seen: the recorded run of the case.
+- Seen: the older recorded run of the case. Cured in solidcore by the pin 1cc827a823.
 
 ### `thin-step-shell-cavity-too-big`
 
