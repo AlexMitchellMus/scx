@@ -516,6 +516,30 @@ mod tests {
         }
     }
 
+    /// The faces a pass created are paid for before they are read, misses included, and a stop comes out
+    /// as itself.
+    #[test]
+    fn the_scan_of_the_created_faces_is_paid() {
+        let (body, first, _) = rounded(false);
+        let faces = &first.done.changes.faces;
+        // a face the pass kept, so none of the created ones is a piece of it
+        let kept = (body.faces().map(scx_brep::Face::id))
+            .find(|&f| !faces.created.iter().any(|(p, _)| piece_of(&first, *p, f)))
+            .unwrap();
+        let n = faces.created.len() as u64;
+        assert!(n > 0);
+        let mut all = Budget::unlimited();
+        assert!(!left_a_piece(&first, kept, &mut all, &Stop::new()).unwrap());
+        assert_eq!(all.used(), n);
+        assert!(!left_a_piece(&first, kept, &mut Budget::new(n), &Stop::new()).unwrap());
+        let short = left_a_piece(&first, kept, &mut Budget::new(n - 1), &Stop::new());
+        assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+        let stop = Stop::new();
+        stop.set();
+        let stopped = left_a_piece(&first, kept, &mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
+    }
+
     /// Beside an edge of 30 along x, 1.5 into the flat along y.
     const STRIP: Strip = Strip {
         from: Point3::ORIGIN,
