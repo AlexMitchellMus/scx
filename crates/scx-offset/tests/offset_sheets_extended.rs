@@ -22,6 +22,7 @@ use scx_offset::{
     NotJoined, OffsetSheets, OffsetSheetsError, SheetCorners, offset_sheets, offset_sheets_with,
 };
 use scx_planar::{Polycurve, Region, Segment};
+use scx_surface::{Plane, Surface};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -640,4 +641,217 @@ fn a_short_grant_or_a_stop_is_told_as_itself() {
     stop.set();
     let e = run(&Settings::new(), &stop).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Cancelled, "{e}");
+}
+
+/// The prism `h` high over the polygon `at`: its bottom, top and walls.
+fn prism(at: &[[f64; 2]], h: f64) -> (Brep, FaceId, FaceId, Vec<FaceId>) {
+    let doc = Document::default();
+    let corner = |i: usize| Point2::new(at[i % at.len()][0], at[i % at.len()][1]);
+    let sides = (0..at.len())
+        .map(|i| Segment::line(corner(i), corner(i + 1)))
+        .collect();
+    let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+    let part = scx_make::extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(0.0), mm(h)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let walls = part.faces.walls[0].clone();
+    (part.body, part.faces.start, part.faces.end, walls)
+}
+
+/// `body` with every face on its exact spline image, and `body` itself: both are joined alike.
+fn as_made_and_as_splines(body: &Brep) -> [(&'static str, Brep); 2] {
+    let splines = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    [("as made", body.clone()), ("as splines", splines)]
+}
+
+/// An L of legs 30 long and 10 wide, 12 high: five outer corners and an inner one. Moved by `d` its
+/// outline is an L of legs `30 + 2 d` with the notch 20 by 20 as it was, until at -5 the legs are used up.
+#[test]
+fn an_ls_outer_and_inner_corners_meet() {
+    let at = [
+        [0.0, 0.0],
+        [30.0, 0.0],
+        [30.0, 10.0],
+        [10.0, 10.0],
+        [10.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let (body, bottom, top, walls) = prism(&at, 12.0);
+    let inner = [walls[2], walls[3]];
+    for (how, b) in as_made_and_as_splines(&body) {
+        for d in [1.0, -1.0, -4.9, 8.0] {
+            let long = 30.0 + 2.0 * d;
+            let (flat, round) = (long * long - 400.0, 4.0 * long);
+            let mut faces = walls.clone();
+            for (what, more, want, counts) in [
+                ("walls", None, round * 12.0, [6, 18, 12]),
+                ("and top", Some(top), round * (12.0 + d) + flat, [7, 18, 12]),
+                (
+                    "and bottom",
+                    Some(bottom),
+                    round * (12.0 + 2.0 * d) + 2.0 * flat,
+                    [8, 18, 12],
+                ),
+            ] {
+                faces.extend(more);
+                let mut turned = faces.clone();
+                turned.reverse();
+                for asked in [&faces, &turned] {
+                    let made =
+                        moved(&b, asked, d).unwrap_or_else(|e| panic!("{how} {what} {d}: {e}"));
+                    check(&format!("{how} {what} by {d}"), &made, want, counts);
+                }
+            }
+            // the two walls of the notch, each shorter by `d` at the corner between them
+            let made = moved(&b, &inner, d).unwrap();
+            check(
+                &format!("{how} notch by {d}"),
+                &made,
+                12.0 * (40.0 - 2.0 * d),
+                [2, 7, 6],
+            );
+        }
+        corner(moved(&b, &walls, -5.0).unwrap_err());
+    }
+}
+
+/// A round bar of radius 10 cut at a slant of one in two, 30 up on its axis: the rim is an ellipse. Its
+/// seam lies wherever the bar was turned to. Moved by `d` the bar is `10 + d` thick and its flat stands
+/// `d` further along its own normal.
+#[test]
+fn a_slanted_cuts_rim_is_joined_wherever_the_bars_seam_lies() {
+    let doc = Document::default();
+    let slant = 1.25_f64.sqrt();
+    for turn in [0.0, 0.6131, 1.226, PI / 2.0, 1.9, PI, 4.0] {
+        let (s, c) = fmath::sin_cos(turn);
+        let (at, up) = (Point3::new(5.0, 7.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let frame = Frame::new(at, up, Vec3::new(c, s, 0.0)).unwrap();
+        let bar =
+            scx_make::cylinder(&frame, mm(10.0), mm(60.0), &mut PlainCx::new().cx(&doc)).unwrap();
+        let lean = Frame::new(
+            Point3::new(5.0, 7.0, 30.0),
+            Vec3::new(-0.5, 0.0, 1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let by = Surface::Plane(Plane::new(lean));
+        let sides = scx_boolean::split(
+            &bar.body,
+            &scx_boolean::Tool::Surface(&by),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        let body = sides.done.body.part(&sides.back, &doc).unwrap().0;
+        let find = |want: &dyn Fn(&Surface) -> bool| {
+            body.faces().find(|f| want(f.surface())).unwrap().id()
+        };
+        let wall = find(&|s| matches!(s, Surface::Cylinder(_)));
+        let flat =
+            find(&|s| matches!(s, Surface::Plane(p) if p.frame().z().as_vec().x.abs() > 0.1));
+        for (how, b) in as_made_and_as_splines(&body) {
+            for d in [2.0, -2.0, -6.0] {
+                let r = 10.0 + d;
+                let want = PI * r * r * slant + 2.0 * PI * r * (30.0 + d * slant);
+                for faces in [[wall, flat], [flat, wall]] {
+                    let made =
+                        moved(&b, &faces, d).unwrap_or_else(|e| panic!("{how} {turn} {d}: {e}"));
+                    check(
+                        &format!("{how} turned {turn} by {d}"),
+                        &made,
+                        want,
+                        [2, 3, 2],
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A cone's side of radius 20 to 10 over 20 with both its flats, and a ball of 10 cut flat at 4, moved
+/// by `d`.
+#[test]
+fn a_cone_and_a_ball_meet_their_flats() {
+    let doc = Document::default();
+    let slant = 1.25_f64.sqrt();
+    let m = scx_make::cone(
+        &Frame::WORLD,
+        [mm(20.0), mm(10.0)],
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let faces = [m.faces.wall, m.faces.top.unwrap(), m.faces.bottom.unwrap()];
+    for (how, b) in as_made_and_as_splines(&m.body) {
+        for d in [2.0, -2.0, -5.0] {
+            let r = |z: f64| 20.0 + d * slant - z / 2.0;
+            let (low, high) = (r(-d), r(20.0 + d));
+            let side = PI * (low + high) * (20.0 + 2.0 * d) * slant;
+            let made = moved(&b, &faces, d).unwrap_or_else(|e| panic!("{how} {d}: {e}"));
+            assert!(made.closed);
+            let want = side + PI * (low * low + high * high);
+            check(&format!("cone {how} by {d}"), &made, want, [3, 3, 2]);
+        }
+    }
+    let ball = scx_make::sphere(&Frame::WORLD, mm(10.0), &mut PlainCx::new().cx(&doc)).unwrap();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let level = Frame::new(Point3::new(0.0, 0.0, 4.0), up, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let by = Surface::Plane(Plane::new(level));
+    let sides = scx_boolean::split(
+        &ball.body,
+        &scx_boolean::Tool::Surface(&by),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let body = sides.done.body.part(&sides.back, &doc).unwrap().0;
+    let all: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+    for d in [2.0, -2.0, -5.0] {
+        let (r, h) = (10.0 + d, 4.0 + d);
+        let made = moved(&body, &all, d).unwrap();
+        assert!(made.closed);
+        let want = 2.0 * PI * r * (r + h) + PI * (r * r - h * h);
+        check(&format!("ball by {d}"), &made, want, [2, 3, 2]);
+    }
+}
+
+/// A plate 20 by 20 by 10 with a hole of radius 3 through its middle: its top and one side, the side
+/// moved in. The hole's own wall isn't asked for, so its rim stays; once the side reaches it the call is
+/// refused by the edge, also where the side has passed the hole altogether.
+#[test]
+fn a_side_moved_into_a_hole_is_refused() {
+    let doc = Document::default();
+    let at = Point2::new;
+    let square = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+    let sides = (0..4)
+        .map(|i| {
+            let (a, b): ([f64; 2], [f64; 2]) = (square[i], square[(i + 1) % 4]);
+            Segment::line(at(a[0], a[1]), at(b[0], b[1]))
+        })
+        .collect();
+    let o = at(0.0, 0.0);
+    let hole = vec![
+        Segment::arc(o, at(3.0, 0.0), at(-3.0, 0.0), Sense::Forward),
+        Segment::arc(o, at(-3.0, 0.0), at(3.0, 0.0), Sense::Forward),
+    ];
+    let region = Region::new(sides, vec![hole], doc.resolution()).unwrap();
+    let part = scx_make::extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(0.0), mm(10.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let (top, side) = (part.faces.end, part.faces.walls[0][1]);
+    for d in [2.0, -6.0, -6.99] {
+        let made = moved_by(&part.body, &[(top, -1.0), (side, d)]).unwrap();
+        let want = 20.0 * (20.0 + d) - 9.0 * PI + 20.0 * 9.0;
+        check(&format!("side by {d}"), &made, want, [2, 9, 8]);
+    }
+    for d in [-7.0, -8.0, -10.0, -13.0, -15.0] {
+        let (_, named, _) = corner(moved_by(&part.body, &[(top, -1.0), (side, d)]).unwrap_err());
+        assert_eq!(named, [top, side], "by {d}");
+    }
 }
