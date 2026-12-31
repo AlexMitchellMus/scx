@@ -79,7 +79,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Draft, Drafting, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face, FaceId, FaceRecord,
-    FirstUses, LoopRecord, Origin, UseGeom, VertexId,
+    LoopRecord, Origin, ShellId, UseGeom, VertexId,
 };
 use scx_curve::{Curve, CurveError, Meeting};
 use scx_num::budget::{Budget, Stop};
@@ -207,16 +207,58 @@ fn resolved_within(
         let Some(next) = resolve_face(now, f, moved, cut.contains(&f), budget, cx)? else {
             continue;
         };
-        made = Some(match made {
-            None => next,
-            Some(was) => {
-                let changes = was.changes.then(next.changes, &next.body, |o| o);
-                let work = was.report.work.saturating_add(next.report.work);
-                Done::new(next.body, changes, Report::empty(work))
-            }
-        });
+        made = Some(combine_done(made, next));
     }
     Ok((made, seen))
+}
+
+/// Appends `next` onto an earlier resolved step, chaining changes and summing work.
+fn combine_done(made: Option<Done<Resolved>>, next: Done<Resolved>) -> Done<Resolved> {
+    match made {
+        None => next,
+        Some(was) => {
+            let changes = was.changes.then(next.changes, &next.body, |o| o);
+            let work = was.report.work.saturating_add(next.report.work);
+            Done::new(next.body, changes, Report::empty(work))
+        }
+    }
+}
+
+/// Adds a new face to `draft` derived from `origin`; `Ok(None)` if lineage derivation fails.
+fn add_derived_face(
+    draft: &mut Draft,
+    surface: Surface,
+    sides: [ShellId; 2],
+    loops: Vec<LoopRecord>,
+    origin: FaceId,
+) -> Result<Option<FaceId>, LocalError> {
+    let new = draft.add_face(FaceRecord::new(surface, sides, loops))?;
+    if draft.derive(new, Origin::Face(origin)).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(new))
+}
+
+/// Writes fitted pcurves on `face`, mapping cancellation to [`LocalError::Stopped`].
+fn write_fitted_pcurves(
+    draft: &mut Draft,
+    face: FaceId,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), LocalError> {
+    draft
+        .write_pcurves_fitting(face, cx.doc, cx.settings.proofs, budget, stop)
+        .map_err(|e| match stop.check() {
+            Err(_) => LocalError::Stopped,
+            Ok(()) => LocalDefect::Pcurves(e).into(),
+        })?;
+    Ok(())
+}
+
+/// Converts a stretch into an unwritten [`EdgeUse`].
+fn stretch_use(s: &Stretch) -> EdgeUse {
+    EdgeUse::new(s.edge, s.sense, unwritten())
 }
 
 /// Charges `n` units and polls the stop, before the work they stand for.
@@ -651,69 +693,39 @@ struct Stretch {
     end: VertexId,
 }
 
+/// A lens whose walls are cut along their meet. The two stretches, each with its walls (in its
+/// own run's order, one or more, #26597) and the side it leaves the face on, in the face's loop
+/// order (the first runs from `ends[0]` to `ends[1]`).
+struct CutLens {
+    walls: [Vec<FaceId>; 2],
+    stretches: [Vec<EdgeId>; 2],
+    ends: [VertexId; 2],
+    sides: [f64; 2],
+}
+
 /// How the walls of a lens leave the face.
 enum Lens {
     /// On opposite sides: the lens is kept, turned over.
     Turned,
-    /// On one side, or walled: the walls are cut along their meet. The two stretches, each
-    /// with its walls (in its own run's order, one or more, #26597) and the side it leaves
-    /// the face on, in the face's loop order (the first runs from `ends[0]` to `ends[1]`).
-    Cut {
-        walls: [Vec<FaceId>; 2],
-        stretches: [Vec<EdgeId>; 2],
-        ends: [VertexId; 2],
-        sides: [f64; 2],
-    },
+    /// On one side, or walled: the walls are cut along their meet.
+    Cut(CutLens),
 }
 
-/// One face's crossing loops rebuilt, or `None` for a kind not built (module docs).
-#[allow(clippy::too_many_lines)]
-fn resolve_face(
+/// Finds transversal crossings between distinct loops of a plane face. Where the walls are known
+/// to cut each other (`cut`), edges that overlap by less than the resolution cross too: a touch
+/// is one only by the error of that pair's own separation.
+#[allow(clippy::too_many_arguments)]
+fn find_crossings(
     body: &Brep,
-    f: FaceId,
-    moved: &BTreeSet<FaceId>,
+    fr: &Frame,
+    pieces: &[Vec<Vec<Segment>>],
+    uses: &[Vec<EdgeId>],
     cut: bool,
+    zone: f64,
     budget: &mut Budget,
-    cx: &mut Cx<'_>,
-) -> Result<Option<Done<Resolved>>, LocalError> {
-    let res = body.resolution();
-    let zone = res.zone().mm();
-    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-    let Surface::Plane(plane) = face.surface() else {
-        return Ok(None);
-    };
-    let fr = *plane.frame();
-    let Some(out) = out_side(body, f)? else {
-        return Ok(None);
-    };
-    let outward = fr.z().as_vec() * out;
-    // Each use as its plane pieces: one for a line or an arc, more for a whole ellipse or a
-    // spline's spans.
-    let Some(pieces) = plane_use_pieces(face, None) else {
-        return Ok(None);
-    };
-    let segs: Vec<Vec<Segment>> = pieces
-        .iter()
-        .map(|lp| lp.iter().flatten().copied().collect())
-        .collect();
-    // Each loop alone, for its winding: `+1` inside a counter-clockwise loop, `-1` a clockwise.
-    let mut alone = Vec::with_capacity(segs.len());
-    for l in &segs {
-        let Ok(r) = Region::new(l.clone(), Vec::new(), res) else {
-            return Ok(None);
-        };
-        let turn = if r.outer_reversed() { -1 } else { 1 };
-        alone.push((r, turn, disc_band(l, zone)));
-    }
-    let uses: Vec<Vec<EdgeId>> = face
-        .loops()
-        .map(|l| l.uses().map(|u| u.edge().id()).collect())
-        .collect();
-    let stop = cx.stop;
-
-    // 1. Crossings. Where the walls are known to cut each other, edges that overlap by less than
-    // the resolution cross too: a touch is one only by the error of that pair's own separation.
-    let error = place_error(&fr);
+    stop: &Stop,
+) -> Result<Option<Vec<Crossing>>, LocalError> {
+    let error = place_error(fr);
     let mut found: Vec<Crossing> = Vec::new();
     for (i, li) in pieces.iter().enumerate() {
         for (j, lj) in pieces.iter().enumerate().skip(i + 1) {
@@ -775,21 +787,46 @@ fn resolve_face(
             }
         }
     }
-    if found.len() < 2 {
-        return Ok(None);
-    }
+    Ok(Some(found))
+}
 
-    let mut draft = body.edit();
-    let Some(crossing_vertices) = cut_at(&mut draft, &found, budget, stop)? else {
-        return Ok(None);
-    };
+/// One loop of a face read on its own, for its winding contribution.
+struct LoopWinding {
+    region: Region,
+    turn: i32,
+    disc: Option<(Point2, f64)>,
+}
 
-    // 2. Stretches, by the winding just left of each.
-    let record = draft
-        .face(f)
-        .ok_or_else(|| absent(f.into()))?
-        .record()
-        .clone();
+/// Stretches of a face partitioned by winding: those bounding the face (winding 1) and those
+/// bounding lenses (winding 0).
+struct ClassifiedStretches {
+    bounding: Vec<Stretch>,
+    lens: Vec<Stretch>,
+}
+
+/// Counter-clockwise outer loops of a rebuilt face, each paired with its enclosed clockwise holes.
+struct FaceLoops {
+    outers: Vec<Vec<Stretch>>,
+    holes_of: Vec<Vec<Vec<Stretch>>>,
+}
+
+/// Vertex chain along a cut lens's meet path and the hanging edge parts cut off along it.
+struct JoinedChain {
+    chain: Vec<VertexId>,
+    cut_off: BTreeSet<EdgeId>,
+}
+
+/// Classifies each cut use of `record` by the winding just left of it into bounding stretches
+/// (winding 1) and lens stretches (winding 0).
+fn classify_stretches(
+    draft: &Draft,
+    record: &FaceRecord,
+    fr: &Frame,
+    alone: &[LoopWinding],
+    crossing_vertices: &[VertexId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<ClassifiedStretches>, LocalError> {
     // perf: each split rim contributes several stretches. Index the uses
     // leaving a crossing once instead of looking through the other loop
     // for every stretch, retaining its first use if the loop returns.
@@ -814,33 +851,31 @@ fn resolve_face(
             let EdgeShape::Curve { curve, interval } = &g.shape else {
                 return Ok(None);
             };
-            let mid = plane_point(&fr, curve.point(interval.mid()));
+            let mid = plane_point(fr, curve.point(interval.mid()));
             let at = [g.start(u.sense), g.end(u.sense)]
                 .map(|v| starts.get(&v).map_or(&[][..], Vec::as_slice));
-            let mut wind = alone
-                .get(from)
-                .map_or(0, |(_, turn, _)| i32::from(*turn > 0));
-            for (j, (r, turn, disc)) in alone.iter().enumerate() {
+            let mut wind = alone.get(from).map_or(0, |w| i32::from(w.turn > 0));
+            for (j, w) in alone.iter().enumerate() {
                 if j == from {
                     continue;
                 }
-                pay(budget, stop, units(r.outer().segments().len()))?;
+                pay(budget, stop, units(w.region.outer().segments().len()))?;
                 // At a crossing with loop `j`, the side the use leaves it on (or comes into it
                 // from) decides, as the pin's `side_left_at_crossing` reads it: a stretch a
                 // hair from the other loop has no middle its region places (#18301's rim).
-                let inside = match crossing_side(&draft, &fr, at, u, j) {
-                    Some(left) => left == (*turn > 0),
+                let inside = match crossing_side(draft, fr, at, u, j) {
+                    Some(left) => left == (w.turn > 0),
                     // perf: a distant circular hole contributes no winding.
                     // The sides at a crossing still take precedence.
-                    None if disc.is_some_and(|(c, reach)| beyond(mid, c, reach)) => false,
-                    None => match r.classify(mid) {
+                    None if w.disc.is_some_and(|(c, reach)| beyond(mid, c, reach)) => false,
+                    None => match w.region.classify(mid) {
                         Ok(Place::Inside) => true,
                         Ok(Place::Outside) => false,
                         _ => return Ok(None),
                     },
                 };
                 if inside {
-                    wind += turn;
+                    wind += w.turn;
                 }
             }
             let s = Stretch {
@@ -857,9 +892,17 @@ fn resolve_face(
             }
         }
     }
-    let (Some(kept), Some(lenses)) = (chained(&bounding), chained(&lens)) else {
-        return Ok(None);
-    };
+    Ok(Some(ClassifiedStretches { bounding, lens }))
+}
+
+/// Splits `kept` loops into counter-clockwise outer loops and their enclosed clockwise holes,
+/// validating each outer-plus-holes region.
+fn group_face_loops(
+    draft: &Draft,
+    fr: &Frame,
+    kept: Vec<Vec<Stretch>>,
+    res: Resolution,
+) -> Option<FaceLoops> {
     // The face's loops: its counter-clockwise loops, each with the holes inside it. A face
     // that comes apart is one face per counter-clockwise loop (the pin's one face per outer
     // loop); a hole goes with the one loop round it (the pin refuses holes then,
@@ -867,12 +910,8 @@ fn resolve_face(
     let mut outers: Vec<(Vec<Stretch>, Vec<Segment>)> = Vec::new();
     let mut holes: Vec<(Vec<Stretch>, Vec<Segment>)> = Vec::new();
     for lp in kept {
-        let Some(s) = segments(&draft, &fr, &lp) else {
-            return Ok(None);
-        };
-        let Ok(r) = Region::new(s.clone(), Vec::new(), res) else {
-            return Ok(None);
-        };
+        let s = segments(draft, fr, &lp)?;
+        let r = Region::new(s.clone(), Vec::new(), res).ok()?;
         if r.outer_reversed() {
             holes.push((lp, s));
         } else {
@@ -880,7 +919,7 @@ fn resolve_face(
         }
     }
     if outers.is_empty() {
-        return Ok(None);
+        return None;
     }
     // Each outer loop's holes, as stretches and as plane segments.
     let mut holes_of: Vec<Vec<Vec<Stretch>>> = vec![Vec::new(); outers.len()];
@@ -889,36 +928,544 @@ fn resolve_face(
         let slot = if outers.len() == 1 {
             0
         } else {
-            let Some(mid) = lp.first().and_then(|st| stretch_mid(&draft, &fr, st)) else {
-                return Ok(None);
-            };
+            let mid = lp.first().and_then(|st| stretch_mid(draft, fr, st))?;
             let mut round = Vec::new();
             for (k, (_, os)) in outers.iter().enumerate() {
-                let Ok(r) = Region::new(os.clone(), Vec::new(), res) else {
-                    return Ok(None);
-                };
+                let r = Region::new(os.clone(), Vec::new(), res).ok()?;
                 match r.classify(mid) {
                     Ok(Place::Inside) => round.push(k),
                     Ok(Place::Outside) => {}
-                    _ => return Ok(None),
+                    _ => return None,
                 }
             }
             let [k] = round[..] else {
-                return Ok(None);
+                return None;
             };
             k
         };
-        let (Some(hs), Some(ss)) = (holes_of.get_mut(slot), segs_of.get_mut(slot)) else {
-            return Ok(None);
-        };
-        hs.push(lp);
-        ss.push(s);
+        holes_of.get_mut(slot)?.push(lp);
+        segs_of.get_mut(slot)?.push(s);
     }
     for (ss, (_, os)) in segs_of.into_iter().zip(&outers) {
-        if face_region(&fr, os.clone(), ss, res).is_err() {
-            return Ok(None);
+        if face_region(fr, os.clone(), ss, res).is_err() {
+            return None;
         }
     }
+    let outers = outers.into_iter().map(|(lp, _)| lp).collect();
+    Some(FaceLoops { outers, holes_of })
+}
+
+/// Writes the rebuilt loops onto `f` and adds derived faces for any split-off outer loops.
+fn write_face_loops(
+    draft: &mut Draft,
+    f: FaceId,
+    record: &FaceRecord,
+    outers: &[Vec<Stretch>],
+    holes_of: &[Vec<Vec<Stretch>>],
+    written: &mut BTreeSet<FaceId>,
+) -> Result<bool, LocalError> {
+    for (k, (outer, holes)) in outers.iter().zip(holes_of).enumerate() {
+        let loops: Vec<LoopRecord> = core::iter::once(outer)
+            .chain(holes)
+            .map(|lp| LoopRecord::new(lp.iter().map(stretch_use).collect()))
+            .collect();
+        if k == 0 {
+            draft
+                .edit_face(f, |rec| rec.loops = loops)
+                .ok_or_else(|| absent(f.into()))?;
+        } else {
+            let Some(new) =
+                add_derived_face(draft, record.surface.clone(), record.sides, loops, f)?
+            else {
+                return Ok(false);
+            };
+            written.insert(new);
+        }
+    }
+    Ok(true)
+}
+
+/// Resolves a `Met::NoRun` cut lens via the through-face ([`through`]) or chained-wall ([`chain`])
+/// routes; returns `Ok(false)` when neither builds the lens.
+#[allow(clippy::too_many_arguments)]
+fn resolve_no_run_lens(
+    work: &mut Work<'_, '_>,
+    draft: &mut Draft,
+    f: FaceId,
+    walls: [FaceId; 2],
+    named: EdgeId,
+    ends: [VertexId; 2],
+    sides: [f64; 2],
+    outward: Vec3,
+    lens: &BTreeSet<EdgeId>,
+    inner: &BTreeSet<VertexId>,
+    written: &mut BTreeSet<FaceId>,
+    fitted: &mut BTreeSet<FaceId>,
+) -> Result<bool, LocalError> {
+    let [side, other] = sides;
+    // One side, the walls passing through each other from this face through to another
+    // (#32203, the pin's `cut_passing_walls` walking the meeting on past the walls): each wall
+    // cut along both walks, the far face's lens going with them (`through`). Read from where
+    // the walls' meet leaves them, on meet's decided answer, not as a retry of it.
+    let through = if side == other {
+        through::meet_through(work, draft, f, walls, named, ends, side, outward, lens)?
+    } else {
+        through::Walked::Not
+    };
+    if matches!(through, through::Walked::Undecided) {
+        return Ok(false);
+    }
+    if let through::Walked::Found(th) = through {
+        let Some((faces, g)) = through::cut_through(work, draft, lens, inner, ends, walls, &th)?
+        else {
+            return Ok(false);
+        };
+        work.note_traces(draft);
+        fitted.extend(faces);
+        written.insert(g);
+        return Ok(true);
+    }
+    // One side, the walls passing through each other along more than one face of one of them
+    // (PF1283): the meet carried along that chain. Tried only on meet's decided answer, not as
+    // a retry of it.
+    let chained = if side == other {
+        chain::meet_chain(work, draft, f, walls, named, ends, side, outward)?
+    } else {
+        None
+    };
+    let Some(ch) = chained else {
+        return Ok(false);
+    };
+    let Some(faces) = chain::cut_chain(draft, lens, inner, ends, ch)? else {
+        return Ok(false);
+    };
+    work.note_traces(draft);
+    fitted.extend(faces);
+    Ok(true)
+}
+
+/// Edges hanging into a lens from vertices inside its stretches (e.g. a wall's seam ending on the
+/// cut-off rim).
+fn hanging_edges(
+    draft: &Draft,
+    inner: &BTreeSet<VertexId>,
+    lens: &BTreeSet<EdgeId>,
+) -> Result<Vec<(EdgeId, VertexId)>, LocalError> {
+    let mut hanging: Vec<(EdgeId, VertexId)> = Vec::new();
+    for &v in inner {
+        let vx = draft.vertex(v).ok_or_else(|| absent(v.into()))?;
+        for e in vx.edges() {
+            if !lens.contains(&e.id()) && !hanging.iter().any(|h| h.0 == e.id()) {
+                hanging.push((e.id(), v));
+            }
+        }
+    }
+    Ok(hanging)
+}
+
+/// Parts any piece of `path` that a hanging edge crosses strictly inside itself (e.g. #26597's
+/// chamfer cone seam ending on the cut-off rim).
+fn split_hanging_on_path(
+    draft: &Draft,
+    path: &mut Vec<Piece>,
+    hanging: &[(EdgeId, VertexId)],
+    work: &mut Work<'_, '_>,
+) -> Result<bool, LocalError> {
+    // A hanging edge the meet crosses inside one of its pieces (the single wall's seam:
+    // #26597's chamfer cone moved out past the side, its seam vertex on the cut-off rim): the
+    // piece is parted there, a junction of its own. An edge met nowhere inside a piece, or at
+    // more than one point, is left to the count of the cut edges below.
+    // perf: one meeting search per hanging edge and piece of a cut lens's meet.
+    for &(e, _) in hanging {
+        let g = draft.edge(e).ok_or_else(|| absent(e.into()))?.geometry();
+        let EdgeShape::Curve {
+            curve: c,
+            interval: iv,
+        } = &g.shape
+        else {
+            continue;
+        };
+        let mut inside: Vec<(usize, f64)> = Vec::new();
+        for (k, (pc, piv, _)) in path.iter().enumerate() {
+            let found = match c.meetings(*iv, pc, *piv, work.tol, work.budget, work.stop) {
+                Ok(m) => m,
+                Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => return Err(e.into()),
+                Err(_) => return Ok(false),
+            };
+            for m in &found.meets {
+                let Meeting::Point { t: [_, t], .. } = *m else {
+                    continue;
+                };
+                let p = pc.point(t);
+                if [piv.min(), piv.max()]
+                    .iter()
+                    .all(|&s| pc.point(s).distance(p) > work.tol)
+                {
+                    inside.push((k, t));
+                }
+            }
+        }
+        let [(k, t)] = inside[..] else {
+            continue;
+        };
+        let Some((pc, piv, forward)) = path.get(k).cloned() else {
+            return Ok(false);
+        };
+        let (Some(lo), Some(hi)) = (Extent1d::new(piv.min(), t), Extent1d::new(t, piv.max()))
+        else {
+            return Ok(false);
+        };
+        let parted = if forward { [lo, hi] } else { [hi, lo] };
+        path.splice(k..=k, parted.map(|iv| (pc.clone(), iv, forward)));
+    }
+    Ok(true)
+}
+
+/// Joins the interior junctions of `path` with `hanging` edges (splitting or carrying each hanging
+/// edge onto its junction), returning the full vertex chain from `ends[0]` to `ends[1]` and the
+/// set of cut-off edge parts.
+fn join_hanging_edges(
+    draft: &mut Draft,
+    path: &[Piece],
+    hanging: &[(EdgeId, VertexId)],
+    ends: [VertexId; 2],
+    sides: [f64; 2],
+    work: &mut Work<'_, '_>,
+) -> Result<Option<JoinedChain>, LocalError> {
+    let count = path.len();
+    let mut chain: Vec<VertexId> = vec![ends[0]];
+    let mut cut_off: BTreeSet<EdgeId> = BTreeSet::new();
+    // Walled: a wall carried on past its stretch carries its hanging edges on with it (a seam),
+    // each to the junction on its curve's own continuation.
+    let mut carried: BTreeSet<EdgeId> = BTreeSet::new();
+    for (curve, interval, forward) in path.iter().take(count.saturating_sub(1)) {
+        let p = curve.point(if *forward {
+            interval.max()
+        } else {
+            interval.min()
+        });
+        let mut at = None;
+        for &(e, v) in hanging {
+            let g = draft.edge(e).ok_or_else(|| absent(e.into()))?;
+            let EdgeShape::Curve {
+                curve: c,
+                interval: iv,
+            } = &g.geometry().shape
+            else {
+                continue;
+            };
+            let ends_e = g.geometry().ends;
+            let foot = match work.feet.invert(c, p, Some(iv), work.budget, work.stop)? {
+                Inversion::Inside(foot) if foot.distance <= work.tol => foot,
+                _ if sides[0] != sides[1] => {
+                    let Some(t) = carried_to(work, c, iv, p, ends_e[0] == v)? else {
+                        continue;
+                    };
+                    let (lo, hi) = if ends_e[0] == v {
+                        (t, iv.max())
+                    } else {
+                        (iv.min(), t)
+                    };
+                    let Some(span) = Extent1d::new(lo, hi) else {
+                        continue;
+                    };
+                    let c = c.clone();
+                    let g = draft.edge_mut(e).ok_or_else(|| absent(e.into()))?;
+                    g.shape = EdgeShape::Curve {
+                        curve: c,
+                        interval: span,
+                    };
+                    draft.vertex_mut(v).ok_or_else(|| absent(v.into()))?.point = p;
+                    carried.insert(e);
+                    match at {
+                        None => at = Some(v),
+                        Some(keep) => {
+                            merge_into(draft, [v, keep], work.budget, work.stop)?;
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            // The far end of the edge at the junction (the pin's `vertex_on`, a vertex of the
+            // walls at the point): the whole edge goes, and the junction is that vertex.
+            let far = if ends_e[0] == v { ends_e[1] } else { ends_e[0] };
+            let j = match draft.vertex(far) {
+                Some(x) if far != v && (x.record().point - p).length() <= work.tol => {
+                    cut_off.insert(e);
+                    far
+                }
+                _ => {
+                    let Ok((j, rest)) = draft.split_edge(e, foot.at) else {
+                        return Ok(None);
+                    };
+                    // The part reaching `v` goes; seams of both walls may meet there.
+                    cut_off.insert(if ends_e[0] == v { e } else { rest });
+                    j
+                }
+            };
+            match at {
+                None => at = Some(j),
+                Some(keep) => {
+                    merge_into(draft, [j, keep], work.budget, work.stop)?;
+                }
+            }
+        }
+        let j = if let Some(j) = at {
+            j
+        } else {
+            let j = draft.add_vertex(scx_brep::VertexRecord::new(p))?;
+            if draft.derive(j, Origin::Free).is_err() {
+                return Ok(None);
+            }
+            j
+        };
+        chain.push(j);
+    }
+    chain.push(ends[1]);
+    if cut_off.len() + carried.len() != hanging.len() {
+        return Ok(None);
+    }
+    Ok(Some(JoinedChain { chain, cut_off }))
+}
+
+/// Reroutes each wall's loops through `along` instead of `lens`/`cut_off`, then removes the gone
+/// edges and any orphaned interior lens vertices.
+#[allow(clippy::too_many_arguments)]
+fn reroute_walls_and_prune(
+    draft: &mut Draft,
+    walls: &[Vec<FaceId>; 2],
+    lens: &BTreeSet<EdgeId>,
+    inner: &BTreeSet<VertexId>,
+    cut_off: &BTreeSet<EdgeId>,
+    chain: &[VertexId],
+    along: &[(EdgeId, bool)],
+    fitted: &mut BTreeSet<FaceId>,
+) -> Result<bool, LocalError> {
+    let gone: BTreeSet<EdgeId> = lens.iter().chain(cut_off).copied().collect();
+    // Each side's walls together run along every meet edge once: a wall of a run along several
+    // walls (`meet_along`) along its own legs.
+    for side in walls {
+        let mut used = 0;
+        for &wall in side {
+            let rec = draft.face(wall).ok_or_else(|| absent(wall.into()))?;
+            let Some((loops, n)) = rerouted(draft, &rec.record().loops, &gone, chain, along) else {
+                return Ok(false);
+            };
+            used += n;
+            draft
+                .edit_face(wall, |rec| rec.loops = loops)
+                .ok_or_else(|| absent(wall.into()))?;
+            fitted.insert(wall);
+        }
+        if used != along.len() {
+            return Ok(false);
+        }
+    }
+    // The lens's edges, the cut-off parts and the vertices inside the stretches go.
+    for e in &gone {
+        if draft.edge(*e).is_some_and(|x| !x.is_wire()) {
+            return Ok(false);
+        }
+        draft.remove_edge(*e);
+    }
+    for &v in inner {
+        if draft.vertex(v).is_some_and(|x| x.edges().next().is_none()) {
+            draft.remove_vertex(v);
+        }
+    }
+    Ok(true)
+}
+
+/// Cuts the walls of a [`CutLens`] along their meet and updates `draft`, returning the section
+/// call count added or `Ok(None)` when the lens is not built.
+#[allow(clippy::too_many_arguments)]
+fn resolve_cut_lens(
+    body: &Brep,
+    res: Resolution,
+    draft: &mut Draft,
+    f: FaceId,
+    lp: &[Stretch],
+    cut_lens: CutLens,
+    outward: Vec3,
+    written: &mut BTreeSet<FaceId>,
+    fitted: &mut BTreeSet<FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<u64>, LocalError> {
+    let CutLens {
+        walls,
+        stretches,
+        ends,
+        sides,
+    } = cut_lens;
+    let mut work = Work::new(body, res, budget, stop);
+    let Some(&named) = stretches.first().and_then(|s| s.first()) else {
+        return Ok(None);
+    };
+    let lens: BTreeSet<EdgeId> = lp.iter().map(|s| s.edge).collect();
+    let inner: BTreeSet<VertexId> = lp
+        .iter()
+        .flat_map(|s| [s.start, s.end])
+        .filter(|v| !ends.contains(v))
+        .collect();
+    // A stretch along several walls (one side only, `lens_kind`): the walls met pair by pair,
+    // the second stretch's walls turned to run from `ends[0]` as the first's do.
+    let met = match (walls[0].as_slice(), walls[1].as_slice()) {
+        (&[x], &[y]) => meet(&mut work, draft, [x, y], named, ends, sides, outward)?,
+        (one, two) => {
+            let two: Vec<FaceId> = two.iter().rev().copied().collect();
+            let along = Along {
+                runs: [one, &two],
+                inner: &inner,
+                lens: &lens,
+            };
+            meet_along(&mut work, draft, &along, named, ends, sides[0], outward)?
+        }
+    };
+    let mut path = match met {
+        Met::Run(path) => path,
+        Met::Undecided => return Ok(None),
+        Met::NoRun if walls.iter().any(|w| w.len() > 1) => return Ok(None),
+        Met::NoRun => {
+            let (Some(&wa), Some(&wb)) = (walls[0].first(), walls[1].first()) else {
+                return Ok(None);
+            };
+            let ok = resolve_no_run_lens(
+                &mut work,
+                draft,
+                f,
+                [wa, wb],
+                named,
+                ends,
+                sides,
+                outward,
+                &lens,
+                &inner,
+                written,
+                fitted,
+            )?;
+            return Ok(ok.then_some(work.calls));
+        }
+    };
+    let calls = work.calls;
+    work.note_traces(draft);
+    let hanging = hanging_edges(draft, &inner, &lens)?;
+    if !split_hanging_on_path(draft, &mut path, &hanging, &mut work)? {
+        return Ok(None);
+    }
+    let Some(JoinedChain { chain, cut_off }) =
+        join_hanging_edges(draft, &path, &hanging, ends, sides, &mut work)?
+    else {
+        return Ok(None);
+    };
+    let mut along: Vec<(EdgeId, bool)> = Vec::with_capacity(path.len());
+    for (k, (curve, interval, forward)) in path.into_iter().enumerate() {
+        let (Some(&a), Some(&b)) = (chain.get(k), chain.get(k + 1)) else {
+            return Ok(None);
+        };
+        let m = draft.add_edge(EdgeGeom::new(
+            EdgeShape::Curve { curve, interval },
+            if forward { [a, b] } else { [b, a] },
+        ))?;
+        if draft.derive(m, Origin::Free).is_err() {
+            return Ok(None);
+        }
+        along.push((m, forward));
+    }
+    if !reroute_walls_and_prune(
+        draft, &walls, &lens, &inner, &cut_off, &chain, &along, fitted,
+    )? {
+        return Ok(None);
+    }
+    Ok(Some(calls))
+}
+
+/// One face's crossing loops rebuilt, or `None` for a kind not built (module docs).
+fn resolve_face(
+    body: &Brep,
+    f: FaceId,
+    moved: &BTreeSet<FaceId>,
+    cut: bool,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Resolved>>, LocalError> {
+    let res = body.resolution();
+    let zone = res.zone().mm();
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let Surface::Plane(plane) = face.surface() else {
+        return Ok(None);
+    };
+    let fr = *plane.frame();
+    let Some(out) = out_side(body, f)? else {
+        return Ok(None);
+    };
+    let outward = fr.z().as_vec() * out;
+    // Each use as its plane pieces: one for a line or an arc, more for a whole ellipse or a
+    // spline's spans.
+    let Some(pieces) = plane_use_pieces(face, None) else {
+        return Ok(None);
+    };
+    let segs: Vec<Vec<Segment>> = pieces
+        .iter()
+        .map(|lp| lp.iter().flatten().copied().collect())
+        .collect();
+    // Each loop alone, for its winding: `+1` inside a counter-clockwise loop, `-1` a clockwise.
+    let mut alone = Vec::with_capacity(segs.len());
+    for l in &segs {
+        let Ok(r) = Region::new(l.clone(), Vec::new(), res) else {
+            return Ok(None);
+        };
+        let turn = if r.outer_reversed() { -1 } else { 1 };
+        alone.push(LoopWinding {
+            region: r,
+            turn,
+            disc: disc_band(l, zone),
+        });
+    }
+    let uses: Vec<Vec<EdgeId>> = face
+        .loops()
+        .map(|l| l.uses().map(|u| u.edge().id()).collect())
+        .collect();
+    let stop = cx.stop;
+
+    // 1. Crossings.
+    let Some(found) = find_crossings(body, &fr, &pieces, &uses, cut, zone, budget, stop)? else {
+        return Ok(None);
+    };
+    if found.len() < 2 {
+        return Ok(None);
+    }
+
+    let mut draft = body.edit();
+    let Some(crossing_vertices) = cut_at(&mut draft, &found, budget, stop)? else {
+        return Ok(None);
+    };
+
+    // 2. Stretches, by the winding just left of each.
+    let record = draft
+        .face(f)
+        .ok_or_else(|| absent(f.into()))?
+        .record()
+        .clone();
+    let Some(ClassifiedStretches { bounding, lens }) = classify_stretches(
+        &draft,
+        &record,
+        &fr,
+        &alone,
+        &crossing_vertices,
+        budget,
+        stop,
+    )?
+    else {
+        return Ok(None);
+    };
+    let (Some(kept), Some(lenses)) = (chained(&bounding), chained(&lens)) else {
+        return Ok(None);
+    };
+    let Some(FaceLoops { outers, holes_of }) = group_face_loops(&draft, &fr, kept, res) else {
+        return Ok(None);
+    };
 
     // 3. Lenses, by how their walls leave the face.
     let mut kinds: Vec<(Vec<Stretch>, Lens)> = Vec::with_capacity(lenses.len());
@@ -930,25 +1477,9 @@ fn resolve_face(
     }
 
     // 4. Join.
-    let to_use = |s: &Stretch| EdgeUse::new(s.edge, s.sense, unwritten());
     let mut written: BTreeSet<FaceId> = BTreeSet::from([f]);
-    for (k, ((outer, _), holes)) in outers.iter().zip(&holes_of).enumerate() {
-        let loops: Vec<LoopRecord> = core::iter::once(outer)
-            .chain(holes)
-            .map(|lp| LoopRecord::new(lp.iter().map(to_use).collect()))
-            .collect();
-        if k == 0 {
-            draft
-                .edit_face(f, |rec| rec.loops = loops)
-                .ok_or_else(|| absent(f.into()))?;
-        } else {
-            let rec = FaceRecord::new(record.surface.clone(), record.sides, loops);
-            let new = draft.add_face(rec)?;
-            if draft.derive(new, Origin::Face(f)).is_err() {
-                return Ok(None);
-            }
-            written.insert(new);
-        }
+    if !write_face_loops(&mut draft, f, &record, &outers, &holes_of, &mut written)? {
+        return Ok(None);
     }
     let mut fitted: BTreeSet<FaceId> = BTreeSet::new();
     let mut calls = 0;
@@ -959,369 +1490,37 @@ fn resolve_face(
                 else {
                     return Ok(None);
                 };
-                let rec = FaceRecord::new(
+                let loops = vec![LoopRecord::new(lp.iter().map(stretch_use).collect())];
+                let Some(new) = add_derived_face(
+                    &mut draft,
                     Surface::Plane(Plane::new(turned)),
                     record.sides,
-                    vec![LoopRecord::new(lp.iter().map(to_use).collect())],
-                );
-                let new = draft.add_face(rec)?;
-                if draft.derive(new, Origin::Face(f)).is_err() {
+                    loops,
+                    f,
+                )?
+                else {
                     return Ok(None);
-                }
+                };
                 written.insert(new);
             }
-            Lens::Cut {
-                walls,
-                stretches,
-                ends,
-                sides,
-            } => {
-                let mut work = Work {
+            Lens::Cut(cut_lens) => {
+                let Some(added) = resolve_cut_lens(
                     body,
-                    new: BTreeMap::new(),
                     res,
-                    tol: res.xsect().mm(),
+                    &mut draft,
+                    f,
+                    &lp,
+                    cut_lens,
+                    outward,
+                    &mut written,
+                    &mut fitted,
                     budget,
                     stop,
-                    calls: 0,
-                    off_trims: BTreeMap::new(),
-                    balls: BTreeMap::new(),
-                    largest: None,
-                    carry: None,
-                    given: BTreeMap::new(),
-                    images: BTreeMap::new(),
-                    touching: BTreeMap::new(),
-                    moves: crate::replace::Moves::default(),
-                    wide: BTreeMap::new(),
-                    no_wide: false,
-                    owed: Vec::new(),
-                    traced: Vec::new(),
-                    feet: crate::feet::Feet::default(),
-                    first: FirstUses::default(),
-                    sampled: None,
-                    fits: BTreeMap::new(),
-                    definitions: Vec::new(),
-                    reaches: BTreeMap::new(),
-                    walls: BTreeMap::new(),
-                    proposed: None,
-                    grown: None,
-                    riding: BTreeMap::new(),
-                    rounds: BTreeMap::new(),
-                    noded: Vec::new(),
-                    unplaced: None,
-                    doubted: BTreeSet::new(),
-                    barred: crate::replace::same_sense::Barred::default(),
-                    turns: BTreeMap::new(),
-                    node_runs: Vec::new(),
-                    cone_pairs: crate::replace::cone_pair::ConePairs::default(),
-                    held: crate::delete::Held::WORLD,
-                    open: BTreeSet::new(),
-                    inverts: false,
-                    passing: false,
-                    stage: crate::replace::Stage::Final,
-                    cut: BTreeSet::new(),
-                    distances: crate::delete::Distances::Automatic,
-                };
-                let Some(&named) = stretches.first().and_then(|s| s.first()) else {
+                )?
+                else {
                     return Ok(None);
                 };
-                let lens: BTreeSet<EdgeId> = lp.iter().map(|s| s.edge).collect();
-                let inner: BTreeSet<VertexId> = lp
-                    .iter()
-                    .flat_map(|s| [s.start, s.end])
-                    .filter(|v| !ends.contains(v))
-                    .collect();
-                // A stretch along several walls (one side only, `lens_kind`): the walls met
-                // pair by pair, the second stretch's walls turned to run from `ends[0]` as
-                // the first's do.
-                let met = match (walls[0].as_slice(), walls[1].as_slice()) {
-                    (&[x], &[y]) => meet(&mut work, &draft, [x, y], named, ends, sides, outward)?,
-                    (one, two) => {
-                        let two: Vec<FaceId> = two.iter().rev().copied().collect();
-                        let along = Along {
-                            runs: [one, &two],
-                            inner: &inner,
-                            lens: &lens,
-                        };
-                        meet_along(&mut work, &draft, &along, named, ends, sides[0], outward)?
-                    }
-                };
-                let path = match met {
-                    Met::Run(path) => path,
-                    Met::Undecided => return Ok(None),
-                    Met::NoRun if walls.iter().any(|w| w.len() > 1) => return Ok(None),
-                    Met::NoRun => {
-                        let (Some(&wa), Some(&wb)) = (walls[0].first(), walls[1].first()) else {
-                            return Ok(None);
-                        };
-                        let walls = [wa, wb];
-                        let [side, other] = sides;
-                        // One side, the walls passing through each other from this face
-                        // through to another (#32203, the pin's `cut_passing_walls` walking
-                        // the meeting on past the walls): each wall cut along both walks, the
-                        // far face's lens going with them (`through`). Read from where the
-                        // walls' meet leaves them, on meet's decided answer, not as a retry of
-                        // it.
-                        let through = if side == other {
-                            through::meet_through(
-                                &mut work, &draft, f, walls, named, ends, side, outward, &lens,
-                            )?
-                        } else {
-                            through::Walked::Not
-                        };
-                        if matches!(through, through::Walked::Undecided) {
-                            return Ok(None);
-                        }
-                        if let through::Walked::Found(th) = through {
-                            calls += work.calls;
-                            let Some((faces, g)) = through::cut_through(
-                                &mut work, &mut draft, &lens, &inner, ends, walls, &th,
-                            )?
-                            else {
-                                return Ok(None);
-                            };
-                            work.note_traces(&mut draft);
-                            fitted.extend(faces);
-                            written.insert(g);
-                            continue;
-                        }
-                        // One side, the walls passing through each other along more than one
-                        // face of one of them (PF1283): the meet carried along that chain. Tried
-                        // only on meet's decided answer, not as a retry of it.
-                        let chained = if side == other {
-                            chain::meet_chain(
-                                &mut work, &draft, f, walls, named, ends, side, outward,
-                            )?
-                        } else {
-                            None
-                        };
-                        calls += work.calls;
-                        let Some(ch) = chained else {
-                            return Ok(None);
-                        };
-                        let Some(faces) = chain::cut_chain(&mut draft, &lens, &inner, ends, ch)?
-                        else {
-                            return Ok(None);
-                        };
-                        work.note_traces(&mut draft);
-                        fitted.extend(faces);
-                        continue;
-                    }
-                };
-                calls += work.calls;
-                work.note_traces(&mut draft);
-                // Edges hanging into the lens from a vertex inside its stretches (a wall's
-                // seam ending on the cut-off rim): the meet must cross each at a junction of
-                // its pieces, where the edge is cut and its far part goes with the lens.
-                let mut hanging: Vec<(EdgeId, VertexId)> = Vec::new();
-                for &v in &inner {
-                    let vx = draft.vertex(v).ok_or_else(|| absent(v.into()))?;
-                    for e in vx.edges() {
-                        if !lens.contains(&e.id()) && !hanging.iter().any(|h| h.0 == e.id()) {
-                            hanging.push((e.id(), v));
-                        }
-                    }
-                }
-                // A hanging edge the meet crosses inside one of its pieces (the single wall's
-                // seam: #26597's chamfer cone moved out past the side, its seam vertex on the
-                // cut-off rim): the piece is parted there, a junction of its own. An edge met
-                // nowhere inside a piece, or at more than one point, is left to the count of
-                // the cut edges below.
-                // perf: one meeting search per hanging edge and piece of a cut lens's meet.
-                let mut path = path;
-                for &(e, _) in &hanging {
-                    let g = draft.edge(e).ok_or_else(|| absent(e.into()))?.geometry();
-                    let EdgeShape::Curve {
-                        curve: c,
-                        interval: iv,
-                    } = &g.shape
-                    else {
-                        continue;
-                    };
-                    let mut inside: Vec<(usize, f64)> = Vec::new();
-                    for (k, (pc, piv, _)) in path.iter().enumerate() {
-                        let found =
-                            match c.meetings(*iv, pc, *piv, work.tol, work.budget, work.stop) {
-                                Ok(m) => m,
-                                Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => {
-                                    return Err(e.into());
-                                }
-                                Err(_) => return Ok(None),
-                            };
-                        for m in &found.meets {
-                            let Meeting::Point { t: [_, t], .. } = *m else {
-                                continue;
-                            };
-                            let p = pc.point(t);
-                            if [piv.min(), piv.max()]
-                                .iter()
-                                .all(|&s| pc.point(s).distance(p) > work.tol)
-                            {
-                                inside.push((k, t));
-                            }
-                        }
-                    }
-                    let [(k, t)] = inside[..] else {
-                        continue;
-                    };
-                    let Some((pc, piv, forward)) = path.get(k).cloned() else {
-                        return Ok(None);
-                    };
-                    let (Some(lo), Some(hi)) =
-                        (Extent1d::new(piv.min(), t), Extent1d::new(t, piv.max()))
-                    else {
-                        return Ok(None);
-                    };
-                    let parted = if forward { [lo, hi] } else { [hi, lo] };
-                    path.splice(k..=k, parted.map(|iv| (pc.clone(), iv, forward)));
-                }
-                // The meet's pieces as edges along the chain `ends[0]`, junctions, `ends[1]`.
-                let count = path.len();
-                let mut chain: Vec<VertexId> = vec![ends[0]];
-                let mut cut_off: BTreeSet<EdgeId> = BTreeSet::new();
-                // Walled: a wall carried on past its stretch carries its hanging edges on with
-                // it (a seam), each to the junction on its curve's own continuation.
-                let mut carried: BTreeSet<EdgeId> = BTreeSet::new();
-                for (curve, interval, forward) in path.iter().take(count.saturating_sub(1)) {
-                    let p = curve.point(if *forward {
-                        interval.max()
-                    } else {
-                        interval.min()
-                    });
-                    let mut at = None;
-                    for &(e, v) in &hanging {
-                        let g = draft.edge(e).ok_or_else(|| absent(e.into()))?;
-                        let EdgeShape::Curve {
-                            curve: c,
-                            interval: iv,
-                        } = &g.geometry().shape
-                        else {
-                            continue;
-                        };
-                        let ends_e = g.geometry().ends;
-                        let foot = match work.feet.invert(c, p, Some(iv), work.budget, work.stop)? {
-                            Inversion::Inside(foot) if foot.distance <= work.tol => foot,
-                            _ if sides[0] != sides[1] => {
-                                let Some(t) = carried_to(&mut work, c, iv, p, ends_e[0] == v)?
-                                else {
-                                    continue;
-                                };
-                                let (lo, hi) = if ends_e[0] == v {
-                                    (t, iv.max())
-                                } else {
-                                    (iv.min(), t)
-                                };
-                                let Some(span) = Extent1d::new(lo, hi) else {
-                                    continue;
-                                };
-                                let c = c.clone();
-                                let g = draft.edge_mut(e).ok_or_else(|| absent(e.into()))?;
-                                g.shape = EdgeShape::Curve {
-                                    curve: c,
-                                    interval: span,
-                                };
-                                draft.vertex_mut(v).ok_or_else(|| absent(v.into()))?.point = p;
-                                carried.insert(e);
-                                match at {
-                                    None => at = Some(v),
-                                    Some(keep) => {
-                                        merge_into(&mut draft, [v, keep], work.budget, work.stop)?;
-                                    }
-                                }
-                                continue;
-                            }
-                            _ => continue,
-                        };
-                        // The far end of the edge at the junction (the pin's `vertex_on`, a
-                        // vertex of the walls at the point): the whole edge goes, and the
-                        // junction is that vertex.
-                        let far = if ends_e[0] == v { ends_e[1] } else { ends_e[0] };
-                        let j = match draft.vertex(far) {
-                            Some(x) if far != v && (x.record().point - p).length() <= work.tol => {
-                                cut_off.insert(e);
-                                far
-                            }
-                            _ => {
-                                let Ok((j, rest)) = draft.split_edge(e, foot.at) else {
-                                    return Ok(None);
-                                };
-                                // The part reaching `v` goes; seams of both walls may meet
-                                // there.
-                                cut_off.insert(if ends_e[0] == v { e } else { rest });
-                                j
-                            }
-                        };
-                        match at {
-                            None => at = Some(j),
-                            Some(keep) => {
-                                merge_into(&mut draft, [j, keep], work.budget, work.stop)?;
-                            }
-                        }
-                    }
-                    let j = if let Some(j) = at {
-                        j
-                    } else {
-                        let j = draft.add_vertex(scx_brep::VertexRecord::new(p))?;
-                        if draft.derive(j, Origin::Free).is_err() {
-                            return Ok(None);
-                        }
-                        j
-                    };
-                    chain.push(j);
-                }
-                chain.push(ends[1]);
-                if cut_off.len() + carried.len() != hanging.len() {
-                    return Ok(None);
-                }
-                let mut along: Vec<(EdgeId, bool)> = Vec::with_capacity(count);
-                for (k, (curve, interval, forward)) in path.into_iter().enumerate() {
-                    let (Some(&a), Some(&b)) = (chain.get(k), chain.get(k + 1)) else {
-                        return Ok(None);
-                    };
-                    let m = draft.add_edge(EdgeGeom::new(
-                        EdgeShape::Curve { curve, interval },
-                        if forward { [a, b] } else { [b, a] },
-                    ))?;
-                    if draft.derive(m, Origin::Free).is_err() {
-                        return Ok(None);
-                    }
-                    along.push((m, forward));
-                }
-                // Each wall's runs through the lens now run along the meet.
-                let gone: BTreeSet<EdgeId> = lens.iter().chain(&cut_off).copied().collect();
-                // Each side's walls together run along every meet edge once: a wall of a run
-                // along several walls (`meet_along`) along its own legs.
-                for side in &walls {
-                    let mut used = 0;
-                    for &wall in side {
-                        let rec = draft.face(wall).ok_or_else(|| absent(wall.into()))?;
-                        let Some((loops, n)) =
-                            rerouted(&draft, &rec.record().loops, &gone, &chain, &along)
-                        else {
-                            return Ok(None);
-                        };
-                        used += n;
-                        draft
-                            .edit_face(wall, |rec| rec.loops = loops)
-                            .ok_or_else(|| absent(wall.into()))?;
-                        fitted.insert(wall);
-                    }
-                    if used != along.len() {
-                        return Ok(None);
-                    }
-                }
-                // The lens's edges, the cut-off parts and the vertices inside the stretches go.
-                for e in &gone {
-                    if draft.edge(*e).is_some_and(|x| !x.is_wire()) {
-                        return Ok(None);
-                    }
-                    draft.remove_edge(*e);
-                }
-                for v in inner {
-                    if draft.vertex(v).is_some_and(|x| x.edges().next().is_none()) {
-                        draft.remove_vertex(v);
-                    }
-                }
+                calls += added;
             }
         }
     }
@@ -1331,12 +1530,7 @@ fn resolve_face(
             .map_err(LocalDefect::Pcurves)?;
     }
     for g in &fitted {
-        draft
-            .write_pcurves_fitting(*g, cx.doc, cx.settings.proofs, budget, stop)
-            .map_err(|e| match stop.check() {
-                Err(_) => LocalError::Stopped,
-                Ok(()) => LocalDefect::Pcurves(e).into(),
-            })?;
+        write_fitted_pcurves(&mut draft, *g, cx, budget, stop)?;
     }
     let (made, changes) = draft
         .finish(cx.doc)
@@ -1880,7 +2074,7 @@ fn lens_kind(
     let (Some(s0), Some(s1)) = (one.first(), two.first()) else {
         return Ok(None);
     };
-    Ok(Some(Lens::Cut {
+    Ok(Some(Lens::Cut(CutLens {
         walls,
         stretches: [
             one.iter().map(|s| s.edge).collect(),
@@ -1888,7 +2082,7 @@ fn lens_kind(
         ],
         ends: [s0.start, s1.start],
         sides: [a, b],
-    }))
+    })))
 }
 
 /// The side of the face's plane, along `outward`, that `surface` leaves it on from `uv` in
