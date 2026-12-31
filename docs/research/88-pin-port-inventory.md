@@ -181795,3 +181795,31 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - **Cost**, build plus Full check, instructions, on b8ab11d29e4 over 43f17deb8bf, compared with 59431e369b4 (0.10.0) and 6a39924916 (0.9.0), the corpus case counted again on the rebase, 14.914 G on main 493fba0be02 and 1.310 G with the seam readers' change too. 0.9.0 / 0.10.0 / now: the corpus case `15858-round-spline-loft-equal-sections-rim` 1.326 G / 14.944 G / 1.307 G; four more rims 1.145 / 10.64 / 1.109, 1.435 / 15.5 / 1.416, 3.432 / 17.5 / 3.407, 1.534 / 17.1 / 1.516. The 1,047 cases of the cost list: 0.999 of 0.9.0 in all, every status as on 0.10.0; against 0.10.0 two move by more than 2 %, both down.
 - **Left.** A body that 0.10.0 made and that was saved keeps the bound it was given, and its check stays slow. `wall_copy` and `foot_copy` add their distance to the support's use in the same way; not looked into.
 - Tests: scx-blend `tests/rail_on_own_net_line.rs`: five rims, both ways up; the bounds under Sample and Prove, the volume by hand, the check within 20,000 units. `insert/seam_rail/tests.rs`: both rails above, the grant and the stop, the end reach. `insert/seam_foot/tests.rs`: on a cylinder and on a spline tube, a rail across the seam and one along it with the pcurve beside, another link's passage in both orders, a rail clear of the seam in space, the grant and the stop. `tests/split_seam.rs`, `a_seam_ends_at_one_rail_with_another_beside_it`: the post above. sampled: none new. retries: none. slow-downs: where a seam's foot goes, one gap search and one more reading for a rail its own gap leaves open, and one search in space where that does not decide it.
+
+## PF13234 as built (12-31): a plate's side moved on a spline copy (#3968)
+
+- **Transform Face, offset.** What #3968 names was cured by PF13173 for nets that are written as the part's surfaces are. A side
+  stored as a net of a higher degree was still read as no plane, and its rounds were left behind in silence.
+  `offset_foot::torn_on_nets` now asks each net it could not read whether it is a plane (`RecognizeKinds::Plane`),
+  for the question alone.
+- **Transform Face, straight move in.** A flat side on a net beside plain rounds came out wrong with a clean check: the net
+  was not run on past the old edge, so of the two places where it cuts a round only the wrong one was found.
+  - The net of a flat that ran smoothly into a round that stays is now sized to reach it
+    (`replace/reach.rs::reach_into_round`). The faces stay nets; no other surface takes their place.
+  - One crossing alone beside a wall that is no plane is taken only where it lies on the round's side of its axis, or
+    where the round's two crossings are one place (`replace/beside.rs::keep`). How shallow the side stands in the round
+    says nothing: 0.00003 deep in a round of 10 the two are 0.049 apart. Nor does how far off the side it reads, where
+    the wall bends almost like the round: that they are one place is worked out for parallel cylinders and planes, and
+    a small negative reading beside any other wall is not told. Beside a plane a round's net is asked too. Where the side is not told, and where
+    several crossings all lie off it, the vertex is refused. The estimate that sizes the net has no part in it.
+  - Two pieces of one cylinder, and its two sides at the seam, have no side: they never cross.
+  - A net that is not run on, such as one of a higher degree, reaches the wrong crossing alone and is refused.
+- **The drag.** A round on a net that ends on a net was taken to end on a second blend and refused
+  (`BlendWhy::Chain`). A net proved a plane is no blend (`blends.rs::ends_on_a_blend`), so a plate's top and bottom
+  on nets no longer stop the drag.
+- **Open:** a side moved straight out, with any of these faces on a net, is refused (`GapDoesNotClose`) where the part
+  steps off its rounds. A side whose corner comes under a boss's foot is refused on nets by the face offset and the
+  drag (`EndFaceCrossed`), where the part builds.
+- Tests: scx-offset `tests/twin_side.rs`, volumes and the corners' places by hand. sampled: none. retries: none. slow-downs: a plane's certificate for
+  each net beside a moved side or across the end of a round on a net; three feet at each station of a smooth edge of a moved
+  flat net; one foot for a lone crossing beside a wall that is no plane.
