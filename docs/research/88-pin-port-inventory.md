@@ -180489,10 +180489,11 @@ A block with a hole near its long top edge, the hole's top rim and the edge roun
   round follows it under every choice. A crease between them: another wall, and what was asked stands. A post level with the plate as drawn has no foot
   there, so nothing changes at it.
 - Two surfaces count as tangent only as far as the end needs it: their tilt at the common line comes to no more than the body's zone over
-  the reach of the blend's cut. More is a crease, however slight, and what was asked stands. Where the recorded accuracy of the edge or its faces
-  could hide a crease, it is not told. Faces read from nets as one surface are one wall whatever their nets' tilt.
-- Two tangent surfaces: read as planes and cylinders by how each bends beside the common line. The asked end stands where it lies
-  within the wall over the face to the zone; else the round follows the lower wall where that one does. Where neither does (a flat or a flatter
+  the reach of the blend's cut. More is a crease, however slight, and what was asked stands. The recorded accuracy of the edge and its faces is
+  asked only after the ordinary crease test and the test within the zone: where it could hide a tilt between the two, the join is not told. An
+  ordinary crease stays one whatever accuracy is recorded. Faces read from nets as one surface are one wall whatever their nets' tilt.
+- Two tangent surfaces: read as planes and cylinders by how each bends beside the common line. That is an estimate to second order over the
+  reach, no enclosure of the surfaces carried on. The asked end stands where by it the end lies within the wall over the face to the zone; else the round follows the lower wall where that one does. Where neither does (a flat or a flatter
   front that runs on into a rounder wall), or a surface is no plane or cylinder, or the join is not told, this route is not taken. The
   routes after it answer as they did; in the tests they refuse. An asked `Follow` stands where the surfaces are not told.
 - Where the front wall is cut away too, its own surface is carried on past the common line. The route is not taken where that comes to lie

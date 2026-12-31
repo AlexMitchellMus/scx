@@ -25,8 +25,11 @@
 //!
 //! **Tangent** is by what the end needs: the bends alone tell two surfaces apart only where their
 //! tilt at the common line comes to no more than the body's zone over the reach of the blend's cut. More is a
-//! crease, and where the edge's or the faces' own accuracy could hide it, it is not told. Faces read from
-//! nets as one surface are one, whatever their nets' tilt.
+//! crease. The recorded accuracy of the edge and the faces is asked only of a tilt that is neither an
+//! ordinary crease nor within that zone: where it could hide such a tilt, the join is not told. An
+//! ordinary crease stays one whatever accuracy is recorded. Faces read from nets as one surface are one,
+//! whatever their nets' tilt. How far two bends part over the reach is estimated to second order, which
+//! doesn't enclose the surfaces carried on.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -377,7 +380,7 @@ fn beside(
         return Ok(untold);
     }
     // where the end bends less than the wall it lies out of it by half the difference times the square
-    // of how far it reaches
+    // of how far it reaches: an estimate to second order, no enclosure of the surfaces carried on
     let lies = |end: f64, wall: f64| 0.5 * (wall - end) * at.reach * at.reach;
     let within = |end: f64, wall: f64| lies(end, wall) <= zone;
     let foot = super::leaving(body, foot, at.vertex).and_then(Vec3::normalized);
