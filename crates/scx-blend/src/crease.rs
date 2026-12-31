@@ -16597,6 +16597,59 @@ mod tests {
         }
     }
 
+    /// #649. The search for a sharp rim the bore's rail reaches: one unit a use of the flat, the stop
+    /// polled before each, and a spent budget or a stop comes out as itself, on a hit and on a miss.
+    #[test]
+    fn the_search_for_a_sharp_rim_pays_each_edge_it_reads() {
+        let mm = Length::from_mm;
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let disc = scx_make::cylinder(&Frame::WORLD, mm(15.0), mm(5.0), &mut cx).unwrap();
+        let low = Frame::new(Point3::new(9.9, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let bore = scx_make::cylinder(&low, mm(5.0), mm(7.0), &mut cx).unwrap();
+        let body = minus(&disc.body, &bore.body).0;
+        let top = |f: &scx_brep::Face<'_>| {
+            matches!(f.surface(), Surface::Plane(_)) && f.bounding_box().unwrap().min().z > 4.0
+        };
+        let face = body.faces().find(top).unwrap();
+        let own = |u: scx_brep::Use<'_>| match u.edge().shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => c.radius() == mm(5.0),
+            _ => false,
+        };
+        let own = face.uses().find(|&u| own(u)).unwrap().edge().id();
+        let uses = face.uses().count() as u64;
+        // the wall is 0.1 thick: a rail 0.5 out is off the flat over the disc's rim, one 0.05 out is not
+        for (size, meets) in [(0.5, true), (0.05, false)] {
+            let rim = FlatRim {
+                centre: Point3::new(9.9, 0.0, 5.0),
+                radius: 5.0,
+                size,
+                outer: false,
+                off: true,
+            };
+            let search = |budget: &mut Budget, stop: &Stop| {
+                over_sharp_rim(&body, &rim, (face.id(), 1e-5), |e| e != own, budget, stop)
+            };
+            let mut free = Budget::unlimited();
+            assert_eq!(search(&mut free, &stop), Ok(meets));
+            let paid = free.used();
+            assert!(paid > 0 && if meets { paid <= uses } else { paid == uses });
+            assert_eq!(search(&mut Budget::new(paid), &stop), Ok(meets));
+            for grant in 0..paid {
+                let short = search(&mut Budget::new(grant), &stop);
+                assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            }
+            let (set, mut none) = (Stop::new(), Budget::unlimited());
+            set.set();
+            assert_eq!(search(&mut none, &set), Err(InsertError::Stopped));
+            assert_eq!(none.used(), 0);
+        }
+    }
+
     /// A hole whose wall is two faces, the disc's rail touching its rim at `(14.5, 0)`: with the
     /// walls split fore and aft of it only the wall the rail touches may change, with the split
     /// at the touch both. A cut into the remote wall is named, one into the touched wall is not,
