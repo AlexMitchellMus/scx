@@ -1299,7 +1299,7 @@ fn run_under(
                     None => asm,
                 };
                 if body.source.is_as_in_0_8() {
-                    asm.refusing_wide_gaps()
+                    asm.by_rules_of_0_8()
                 } else {
                     asm
                 }
@@ -2056,6 +2056,9 @@ impl Reading<'_> {
         }
     }
 
+    /// What the file's edges and faces are before any is made. A rule added here changes which faces
+    /// the body has, so 0.8.0 must not have it: see `old`.
+    ///
     /// The vertices of `body` made one before any edge is made, decided over the whole body so
     /// that the order in which faces use them does not matter, each join noted:
     ///
@@ -2092,7 +2095,9 @@ impl Reading<'_> {
         stop: &Stop,
     ) -> Result<()> {
         let edges = body_edges(self.ex, body);
-        self.whole_rims(&edges, budget, stop)?;
+        if !body.source.is_as_in_0_8() {
+            self.whole_rims(&edges, budget, stop)?;
+        }
         for (edge, [a, z], same) in edges {
             if a == z {
                 if no_length::on_line(self.ex, edge) {

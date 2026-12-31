@@ -1746,8 +1746,8 @@ impl Built {
     ///
     /// Under [`Numbering::V0_8`] it is its place in that order, counting also the faces that were
     /// left out as one edge and a chain of others along it ([`Note::SliverDropped`]) where 0.8.0 had
-    /// them in the body. Such a face leaves its number unused, so the faces after it have the
-    /// numbers they had in 0.8.0. Not counted are the ones 0.8.0 did not have either: in a sewn body
+    /// them in the body, and those of a void outside its solid ([`Note::OutsideVoidLeftOut`]). Such a
+    /// face leaves its number unused, so the faces after it have the numbers they had in 0.8.0. Not counted are the ones 0.8.0 did not have either: in a sewn body
     /// ([`stitch`](Self::stitch)), one with no area at all, and the faces left out by the other
     /// rules. Without an unused number these are 0, 1, 2 and so on. Nothing is said of the numbers
     /// of other versions.
@@ -1758,7 +1758,9 @@ impl Built {
     /// * one with an edge a wide gap off its faces ([`Note::WideGap`]);
     /// * one with a cone placed from past its apex;
     /// * one with a `FACE` of polygons, which names no surface, beside other faces;
-    /// * one with a face of no area between an edge and a chain; or
+    /// * one with a face of no area between an edge and a chain;
+    /// * one with an edge over the gap of a curve that closes only within the allowance;
+    /// * one with a wall of no width along a spline that closes on itself; or
     /// * one with a face on a scaled `SURFACE_REPLICA`, whose parent is read within another
     ///   accuracy.
     ///

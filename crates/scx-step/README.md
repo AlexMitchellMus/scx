@@ -183,8 +183,10 @@ are the same.
 
 0.8.0 refused some bodies that are read now, and gave them as a sheet of some of their
 faces where the caller asked for that: one with a wide gap, with a cone placed from past
-its apex, with a `FACE` of polygons beside other faces, or with a face on a scaled
-`SURFACE_REPLICA`. A surface model whose closed shells touch was one body. To find which
+its apex, with a `FACE` of polygons beside other faces, with a face on a scaled
+`SURFACE_REPLICA`, with an edge over the gap of a rim that is not quite closed, or with a
+wall of no width along a closed spline. A void outside its solid was kept: the numbers of its
+faces name none now. A surface model whose closed shells touch was one body. To find which
 faces the sheet had, such a body or model is built again by the reader's rules of 0.8.0,
 and so is each body that is surfaces now. That is under this rule only: up to two more builds, each with the
 work allowed for one, as the search for the faces has. The body you get is the same as

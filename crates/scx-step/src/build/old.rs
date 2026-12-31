@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The faces 0.8.0 kept of a body it did not build as this version does, for
 //! [`Numbering::V0_8`]. 0.8.0 refused some bodies that are read now: an edge with a wide gap, a
-//! cone written from past its apex, a `FACE` of polygons, a face of no area beside a chain, closed
-//! shells of one model that touch. Read as surfaces, such a body was the sheet of those of its
+//! cone written from past its apex, a `FACE` of polygons, a face of no area beside a chain, an edge
+//! over the gap of an open rim, a wall of no width along a closed spline, closed shells of one model
+//! that touch. Read as surfaces, such a body was the sheet of those of its
 //! faces that build alone, and they had the numbers 0, 1, 2 and so on. Which ones these are only a
 //! build says. So the body is built a second time by the reader's rules of 0.8.0
 //! ([`BodySource::as_in_0_8`](crate::BodySource)), and each face it then has is found again by its
@@ -12,6 +13,20 @@
 //! surfaces: which rule refused a face, and so which others were left out with it, may have changed.
 //!
 //! The rules are those of the reader. What the kernel below it makes of them is today's.
+//!
+//! **A new rule of the reader** that changes which bodies are read, or which faces, edges or
+//! vertices they have, needs three things here:
+//!
+//! 1. It is off where the body is built by the rules of 0.8.0
+//!    ([`BodySource::is_as_in_0_8`](crate::BodySource), in the assembler `Rules::Of0_8`), also
+//!    where it only takes back what an older rule did.
+//! 2. Where it has a part in a body it says so (`Assembler::read_since_0_8`), unless 0.8.0 read
+//!    the body with the same faces, or with more, each of which leaves its number unused, as those
+//!    of a void outside its solid do.
+//! 3. A file of its own in `tests/numbers_of_0_8.rs`, with the faces 0.8.0 was seen to give.
+//!
+//! The test `each_note_is_placed_before_or_after_0_8` asks this of each new
+//! [`Note`](crate::Note). A rule without one of its own has only this list.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -405,7 +420,7 @@ mod tests {
     use scx_brep::op::{NoTrace, Scratch, Settings, Trace};
 
     use super::*;
-    use crate::{FaceOrigin, read};
+    use crate::{FaceOrigin, Note, read};
 
     /// A rod of radius 3 and height 7, listed as wall, floor and top. The wall and the top stand 0.09
     /// off the rims.
@@ -679,6 +694,94 @@ mod tests {
                     "{at} of {steps}"
                 );
             }
+        });
+    }
+
+    /// What a reader's note says of the numbers of 0.8.0.
+    #[derive(Debug, PartialEq)]
+    enum Since {
+        /// 0.8.0 gave the note too. What it is given for may be more now.
+        Before,
+        /// 0.8.0 read the body otherwise: it is built again by its rules.
+        Again,
+        /// 0.8.0 had more faces in the body, and their numbers stay unused.
+        Unused,
+        /// The body is the same as in 0.8.0. The note is new.
+        Told,
+    }
+
+    /// No wildcard: a new note doesn't compile here before it has its place, and then the three
+    /// things in the module's documentation are to be done for its rule.
+    fn since(note: &Note) -> Since {
+        match note {
+            Note::WideGap { .. } => Since::Again,
+            Note::OutsideVoidLeftOut { .. } => Since::Unused,
+            Note::VoidNotInside { .. } | Note::VoidsNotPlaced { .. } => Since::Told,
+            Note::LocalRefinementLost { .. }
+            | Note::CurveRefinementLost { .. }
+            | Note::TurnedFace { .. }
+            | Note::NarrowerLune { .. }
+            | Note::TurnedEdge { .. }
+            | Note::TrimsDisagree { .. }
+            | Note::TrimsUnread { .. }
+            | Note::SegmentBetweenVertices { .. }
+            | Note::TurnedShell { .. }
+            | Note::ClosedShellWithin { .. }
+            | Note::FaceAndShellTurned { .. }
+            | Note::RestUnsettled { .. }
+            | Note::SideInDoubt { .. }
+            | Note::LoopsJoined { .. }
+            | Note::CopiesJoined { .. }
+            | Note::SheetEdgeCopied { .. }
+            | Note::SheetSplit { .. }
+            | Note::ClosedShellOpen { .. }
+            | Note::PatchContinued { .. }
+            | Note::ProvedFinerThanStated { .. }
+            | Note::KnotsJoined { .. }
+            | Note::Recognized { .. }
+            | Note::Projected { .. }
+            | Note::Fitted { .. }
+            | Note::OntoSeam { .. }
+            | Note::UnusedControlPoints { .. }
+            | Note::AssociatedUnread { .. }
+            | Note::EndsJoined { .. }
+            | Note::JoinedAtPole { .. }
+            | Note::EdgeCollapsed { .. }
+            | Note::CollapsedWithinAccuracy { .. }
+            | Note::AxisIntoPlane { .. }
+            | Note::TurnClosed { .. }
+            | Note::PinchedOnAxis { .. }
+            | Note::OperandUndecided { .. }
+            | Note::DirectrixMoved { .. }
+            | Note::SliverDropped { .. }
+            | Note::LensDropped { .. }
+            | Note::SlitDropped { .. }
+            | Note::SeamMarkLeft { .. }
+            | Note::HairpinDropped { .. }
+            | Note::HairpinCapDropped { .. }
+            | Note::CurveFromFaces { .. }
+            | Note::BandsSplit { .. }
+            | Note::RimTurned { .. }
+            | Note::InnerLoopTurned { .. }
+            | Note::WallsRebuilt { .. }
+            | Note::FlatVoidLeftOut { .. }
+            | Note::ExteriorVoidsKept { .. }
+            | Note::ImportedAsSurfaces { .. }
+            | Note::PastRatio { .. }
+            | Note::Healed { .. }
+            | Note::CuspsHealed { .. } => Since::Before,
+        }
+    }
+
+    /// Each note has its place, and the one of a rule that came since 0.8.0 goes with a body that is
+    /// built again.
+    #[test]
+    fn each_note_is_placed_before_or_after_0_8() {
+        with(|ex, body, opts, cx, _| {
+            let made = crate::build_body(ex, body, opts, cx).unwrap();
+            let again = |n: &Note| since(n) == Since::Again;
+            assert!(made.notes.iter().any(again), "{:?}", made.notes);
+            assert!(made.read_since_0_8);
         });
     }
 }
