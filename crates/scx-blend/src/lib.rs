@@ -136,6 +136,7 @@ mod edge_reach;
 mod end_face;
 mod end_fits;
 mod end_notes;
+mod end_past_corner;
 mod end_read;
 mod end_sheet;
 mod end_solid;

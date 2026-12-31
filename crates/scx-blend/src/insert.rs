@@ -3652,7 +3652,9 @@ fn blend_said(
     let before = cx.scratch.charged();
     let made = step_within(body, asks, opts, cx)?;
     let spent = cx.scratch.charged().saturating_sub(before);
-    let mut made = crate::past_seam_end::checked(body, made, spent, cx)?;
+    let made = crate::past_seam_end::checked(body, made, spent, cx)?;
+    let spent = cx.scratch.charged().saturating_sub(before);
+    let mut made = crate::end_past_corner::checked(body, asks, opts, made, spent, cx)?;
     // a foot passed and not kept (row PF7858) is said, whatever route built the blend; the
     // read is the operation's own, so a budget that ends in it does not drop what it would say
     let mut budget = cx.budget();
@@ -3727,7 +3729,7 @@ fn step_with_balls(
     })
 }
 
-/// [`step_within`], its feet past a seam's end read.
+/// [`step_within`], its feet past a seam's end read, and its end faces past a corner.
 fn step_checked(
     body: &Brep,
     asks: &[BlendAsk],
@@ -3737,7 +3739,9 @@ fn step_checked(
     let before = cx.scratch.charged();
     let made = step_within(body, asks, opts, cx)?;
     let spent = cx.scratch.charged().saturating_sub(before);
-    crate::past_seam_end::checked(body, made, spent, cx)
+    let made = crate::past_seam_end::checked(body, made, spent, cx)?;
+    let spent = cx.scratch.charged().saturating_sub(before);
+    crate::end_past_corner::checked(body, asks, opts, made, spent, cx)
 }
 
 /// The request as given, checked before any route is chosen and whatever style its ends have: each corner
