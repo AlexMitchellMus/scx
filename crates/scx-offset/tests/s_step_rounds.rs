@@ -22,6 +22,7 @@ use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported};
 use scx_planar::spline::{Closure, fit_beziers};
 use scx_planar::{Region, Segment, Sense};
 use scx_surface::Surface;
+use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -609,6 +610,76 @@ fn a_flat_dragged_past_a_short_wall_rolls_its_round_on_the_next() {
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
 
+/// The same drag with the rounds, the flats, the wall or all faces on spline copies: the body the planes, cylinders
+/// and tori give, with its faces under the same ids. Before the wall is used up
+/// the general move makes it, or refuses it where the flats or the wall are on nets.
+#[test]
+fn a_short_wall_on_nets_is_used_up_as_on_the_surfaces() {
+    let mut wrong = Vec::new();
+    for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
+        let s = shape.section(7.0, 3.0, 3.0);
+        let plain = shape.body(&s);
+        let was = shape.faces(&plain, &s);
+        let across = |f: FaceId| -> BTreeSet<FaceId> {
+            let uses = plain.face(f).unwrap().uses();
+            uses.flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+                .collect()
+        };
+        // (a step's ends lie beside both rounds too)
+        let level = |&f: &FaceId| match plain.face(f).unwrap().surface() {
+            Surface::Plane(p) => p.frame().z().as_vec().x.abs() > 0.5,
+            s => matches!(s, Surface::Cylinder(_)),
+        };
+        let both = across(was[2]);
+        let wall: Vec<FaceId> = both.intersection(&across(was[3])).copied().collect();
+        let wall: Vec<FaceId> = wall
+            .into_iter()
+            .filter(|f| !was.contains(f) && level(f))
+            .collect();
+        assert_eq!(wall.len(), 1, "{shape:?}");
+        let all: Vec<FaceId> = plain.faces().map(scx_brep::Face::id).collect();
+        let forms = [&was[..2], &was[2..3], &was[3..4], &was[2..4], &wall, &all];
+        let ids = |m: &Brep| m.faces().map(scx_brep::Face::id).collect::<Vec<_>>();
+        for (form, nets) in forms.into_iter().enumerate() {
+            let b = on_nets(&plain, nets);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for (lower, by) in [(true, 1.5), (false, -1.5), (true, 0.5), (false, -0.5)] {
+                    let case = format!("{shape:?} form {form} {proofs:?} low {lower} by {by}");
+                    let to = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, by));
+                    let want = shape.volume(&s.moved(lower, by, 0.0));
+                    let run = |b: &Brep| {
+                        let doc = Document::default();
+                        let settings = Settings::new().with_proofs(proofs);
+                        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                        let pick = [was[usize::from(!lower)]];
+                        scx_offset::direct::move_faces(b, &pick, to, &mut cx)
+                    };
+                    let known = ids(&run(&plain).unwrap().body);
+                    match run(&b) {
+                        Ok(m) => {
+                            sound(&case, &m.body);
+                            let off = vol(&m.body) - want;
+                            // (a flat's net is fitted by the general move)
+                            let (stays, near) = (by.abs() < 1.0, off.abs() <= 1e-6);
+                            let fitted = stays && form == 0 && off.abs() < 1e-5;
+                            if !(near || fitted) || !stays && ids(&m.body) != known {
+                                wrong.push(format!("{case}: off {off:e}, {:?}", counts(&m.body)));
+                            }
+                        }
+                        // (beside a wall that stays the general move refuses some flats and walls on nets so far)
+                        Err(e) if [0, 4, 5].contains(&form) && by.abs() < 1.0 => {
+                            assert_ne!(e.kind(), ErrorKind::Defect, "{case}: {e:?}");
+                        }
+                        Err(e) => wrong.push(format!("{case}: {e:?}")),
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
+}
+
 /// Both flats moved alike keep the wall between their rounds, however far they go.
 #[test]
 fn a_short_wall_moved_with_both_flats_stays() {
@@ -738,73 +809,79 @@ impl Trace for StopAt<'_> {
 
 /// On any grant each move is the right body or the budget's refusal: what it reports is enough, and one unit
 /// less is not. (Transform Face's replacement sets more aside than it reports: there twice that is enough.)
-/// A stop set before a move or at any of its events is heard.
+/// A stop set before a move or at any of its events is heard. The drag also where it uses a short wall up.
 #[test]
 fn a_short_grant_and_a_stop_come_out_as_themselves() {
-    let shape = Shape::Boss;
-    let s = shape.section(6.0, 3.0, 3.0);
-    let plain = shape.body(&s);
-    let was = shape.faces(&plain, &s);
-    let want = shape.volume(&s.moved(true, -1.5, 0.0));
-    let by = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, -1.5));
-    let ops: [(&str, Op<'_>); 3] = [
-        ("offset", &|b, cx| {
-            let asks = [(was[0], mm(-1.5))];
-            scx_offset::offset_faces(b, &asks, Join::Extend, cx).map(|d| (d.body, d.report.work))
-        }),
-        ("direct", &|b, cx| {
-            let done = scx_offset::direct::move_faces(b, &[was[0]], by, cx);
-            done.map(|d| (d.body, d.report.work))
-        }),
-        ("transform", &|b, cx| {
-            let done = scx_local::move_faces(b, &[was[0]], by, cx);
-            done.map(|d| (d.body, d.report.work))
-                .map_err(OffsetError::Local)
-        }),
-    ];
-    for b in [&plain, &on_nets(&plain, &was[2..4])] {
-        for (name, op) in ops {
-            let on = |grant: u64, stop: &Stop, trace: &dyn Trace| {
-                let doc = Document::default();
-                let settings = Settings::new().with_budget(grant);
-                let mut scratch = Scratch::new();
-                op(b, &mut Cx::new(&doc, &settings, &mut scratch, stop, trace))
-            };
-            let (_, work) = on(1 << 40, &Stop::new(), &NoTrace).unwrap();
-            let grants = (0..=40).chain((1..40).map(|i| work * i / 40));
-            let enough = if name == "transform" { 2 * work } else { work };
-            for grant in grants.chain([work - 1, enough]) {
-                match on(grant, &Stop::new(), &NoTrace) {
-                    Ok((made, spent)) => {
-                        assert!(
-                            spent <= grant && grant == enough,
-                            "{name} {grant} of {work}"
-                        );
-                        assert!((vol(&made) - want).abs() < 1e-7, "{name} {grant}");
-                    }
-                    Err(e) => {
-                        assert_eq!(e.kind(), ErrorKind::Exhausted, "{name} {grant}: {e:?}");
-                        assert!(grant < work, "{name} {grant} of {work}");
-                    }
+    for (high, d) in [(6.0, -1.5), (7.0, 1.5)] {
+        let shape = Shape::Boss;
+        let s = shape.section(high, 3.0, 3.0);
+        let plain = shape.body(&s);
+        let was = shape.faces(&plain, &s);
+        let want = shape.volume(&s.moved(true, d, 0.0));
+        let by = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, d));
+        let ops: [(&str, Op<'_>); 3] = [
+            ("offset", &|b, cx| {
+                let asks = [(was[0], mm(d))];
+                scx_offset::offset_faces(b, &asks, Join::Extend, cx)
+                    .map(|d| (d.body, d.report.work))
+            }),
+            ("direct", &|b, cx| {
+                let done = scx_offset::direct::move_faces(b, &[was[0]], by, cx);
+                done.map(|d| (d.body, d.report.work))
+            }),
+            ("transform", &|b, cx| {
+                let done = scx_local::move_faces(b, &[was[0]], by, cx);
+                done.map(|d| (d.body, d.report.work))
+                    .map_err(OffsetError::Local)
+            }),
+        ];
+        for b in [&plain, &on_nets(&plain, &was[2..4])] {
+            for (name, op) in ops {
+                if high > 6.0 && name != "direct" {
+                    continue;
                 }
-            }
-            let stop = Stop::new();
-            stop.set();
-            let early = on(1 << 40, &stop, &NoTrace).unwrap_err();
-            assert_eq!(early.kind(), ErrorKind::Cancelled, "{name}: {early:?}");
-            for at in 0.. {
-                let stop = Stop::new();
-                let trace = StopAt {
-                    stop: &stop,
-                    at,
-                    seen: AtomicUsize::new(0),
+                let on = |grant: u64, stop: &Stop, trace: &dyn Trace| {
+                    let doc = Document::default();
+                    let settings = Settings::new().with_budget(grant);
+                    let mut scratch = Scratch::new();
+                    op(b, &mut Cx::new(&doc, &settings, &mut scratch, stop, trace))
                 };
-                let made = on(1 << 40, &stop, &trace);
-                if !stop.is_set() {
-                    break;
+                let (_, work) = on(1 << 40, &Stop::new(), &NoTrace).unwrap();
+                let grants = (0..=40).chain((1..40).map(|i| work * i / 40));
+                let enough = if name == "transform" { 2 * work } else { work };
+                for grant in grants.chain([work - 1, enough]) {
+                    match on(grant, &Stop::new(), &NoTrace) {
+                        Ok((made, spent)) => {
+                            assert!(
+                                spent <= grant && grant == enough,
+                                "{name} {grant} of {work}"
+                            );
+                            assert!((vol(&made) - want).abs() < 1e-7, "{name} {grant}");
+                        }
+                        Err(e) => {
+                            assert_eq!(e.kind(), ErrorKind::Exhausted, "{name} {grant}: {e:?}");
+                            assert!(grant < work, "{name} {grant} of {work}");
+                        }
+                    }
                 }
-                if let Err(e) = made {
-                    assert_eq!(e.kind(), ErrorKind::Cancelled, "{name} event {at}: {e:?}");
+                let stop = Stop::new();
+                stop.set();
+                let early = on(1 << 40, &stop, &NoTrace).unwrap_err();
+                assert_eq!(early.kind(), ErrorKind::Cancelled, "{name}: {early:?}");
+                for at in 0.. {
+                    let stop = Stop::new();
+                    let trace = StopAt {
+                        stop: &stop,
+                        at,
+                        seen: AtomicUsize::new(0),
+                    };
+                    let made = on(1 << 40, &stop, &trace);
+                    if !stop.is_set() {
+                        break;
+                    }
+                    if let Err(e) = made {
+                        assert_eq!(e.kind(), ErrorKind::Cancelled, "{name} event {at}: {e:?}");
+                    }
                 }
             }
         }

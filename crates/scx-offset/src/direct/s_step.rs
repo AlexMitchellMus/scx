@@ -11,13 +11,15 @@
 //! would part from that; as beside a wall, where it would part from the wall, that is refused by name.
 //!
 //! A flat moved until the wall between its round and the next is used up ends in the same S (#3892): that move is
-//! the offset too, told from the wall's height before anything is made.
+//! the offset too, told from the wall's height before anything is made. Flats, rounds and walls on nets are read
+//! as the surfaces they are for that.
 
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Face, FaceId};
 use scx_local::{LocalError, Meter, Motion, MoveRefusal, Moved, edge_look};
+use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
@@ -55,7 +57,8 @@ pub(super) fn torn(r: FaceId, e: OffsetError) -> OffsetError {
 /// [`Answer::Other`] for any other pick, and [`Answer::Across`] where a picked round is asked to go across its
 /// axis too.
 ///
-/// **Cost.** A step for each use of a picked flat and of a round beside it.
+/// **Cost.** A step for each use of a picked flat, of a round beside it and of a wall beside that; where one of
+/// those is a net, the reading of the body, and the look once more on what was read.
 ///
 /// # Errors
 ///
@@ -77,7 +80,24 @@ pub(super) fn s_step(
     let before = budget.used();
     let asks = asked(body, faces, by, &mut Meter::new(&mut budget, cx.stop));
     cx.scratch.note_charged(budget.used() - before);
-    let asks = match asks? {
+    let (mut asks, mut body) = (asks?, body);
+    // a wall used up on nets is told as one on the surfaces they are
+    let walls = if matches!(asks, Asked::Not) && read.is_none() && cx.promotes() {
+        cx.counted(|cx| {
+            let before = budget.used();
+            let made = read_at_walls(body, faces, &mut budget, cx);
+            (made, budget.used() - before)
+        })?
+    } else {
+        None
+    };
+    if let Some(read) = &walls {
+        let before = budget.used();
+        let again = asked(read, faces, by, &mut Meter::new(&mut budget, cx.stop));
+        cx.scratch.note_charged(budget.used() - before);
+        (asks, body) = (again?, read);
+    }
+    let asks = match asks {
         Asked::These(asks) => asks,
         Asked::Not => return Ok(Answer::Other),
         Asked::Across(r) => return Ok(Answer::Across(r)),
@@ -86,6 +106,69 @@ pub(super) fn s_step(
         offset_unsaid(body, &asks, Join::Extend, cx)
     })?;
     Ok(Answer::Made(Box::new(made.kind())))
+}
+
+/// `body` with its nets read as the planes and rounds they are ([`scx_boolean::with_rounds`]), where a wall beside
+/// a round of one of `faces` has another round across it and one of them is a net; `None` where there is none.
+///
+/// perf: a step for each use of one of `faces`, of a round beside it and of a wall beside that, each walked once; then
+/// the reading of the body.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]; those of the reading.
+fn read_at_walls(
+    body: &Brep,
+    faces: &[FaceId],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
+    let surface = |f: FaceId| body.face(f).map(Face::surface);
+    let net = |f: FaceId| matches!(surface(f), Some(Surface::Nurbs(_)));
+    let curved =
+        |f: FaceId| net(f) || matches!(surface(f), Some(Surface::Cylinder(_) | Surface::Torus(_)));
+    let across = |f: FaceId, budget: &mut Budget| {
+        let mut found: BTreeSet<FaceId> = BTreeSet::new();
+        for u in body.face(f).into_iter().flat_map(Face::uses) {
+            Meter::new(budget, cx.stop)
+                .spend(edge_look(u.edge()))
+                .map_err(OffsetError::of_read)?;
+            found.extend(u.edge().fins().map(|n| n.face).filter(|&n| n != f));
+        }
+        Ok::<_, OffsetError>(found)
+    };
+    let mut nets: BTreeSet<FaceId> = BTreeSet::new();
+    let mut found = false;
+    let mut rounds: BTreeSet<FaceId> = BTreeSet::new();
+    for &f in faces {
+        Meter::new(budget, cx.stop)
+            .spend(1)
+            .map_err(OffsetError::of_read)?;
+        nets.extend(Some(f).filter(|&f| net(f)));
+        rounds.extend(across(f, budget)?.into_iter().filter(|&r| curved(r)));
+    }
+    let mut walls: BTreeSet<FaceId> = BTreeSet::new();
+    for &r in &rounds {
+        for wall in across(r, budget)? {
+            if !walls.insert(wall) {
+                continue;
+            }
+            let ends = across(wall, budget)?;
+            let ends: Vec<FaceId> = ends.into_iter().filter(|&g| curved(g)).collect();
+            if ends.len() > 1 {
+                found = true;
+                nets.extend(ends.into_iter().chain([r, wall]).filter(|&g| net(g)));
+            }
+        }
+    }
+    if !found || nets.is_empty() {
+        return Ok(None);
+    }
+    let proofs = cx.settings.proofs;
+    scx_boolean::with_rounds(body, &nets, cx.doc, proofs, budget, cx.stop).map_err(|e| match e {
+        scx_boolean::BooleanError::Cancelled => OffsetError::Stopped,
+        e => OffsetError::of_read(LocalError::Boolean(e)),
+    })
 }
 
 /// The flats [`asked`] finds, each with its own way, or why it finds none.
