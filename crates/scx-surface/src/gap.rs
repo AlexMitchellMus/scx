@@ -484,7 +484,7 @@ pub enum GapError {
         why: Short,
     },
     /// The range is not finite, or the geometry over it cannot be enclosed (a value
-    /// overflows).
+    /// overflows, or two brackets of one gap do not meet).
     NotFinite,
     /// The aim's value is not finite, or not above zero (a width) or negative (an
     /// allowance).
@@ -2282,11 +2282,13 @@ pub fn curve_surface_gap(
 /// A thin torus ([`THIN`]) is searched twice where the first search, past its first points, does
 /// not end within [`FAR_FIRST`] units: then it is given up and the gap searched afresh by both
 /// of the tube's bounds ([`by_both`]), for both brackets. Both searches are charged. A budget
-/// that does not cover two such searches is spent on the first alone.
+/// that does not cover two such searches is spent on the first alone. `carry_on` may be asked in
+/// each search, of a bracket of its own: it answers the same for the same bracket.
 ///
 /// # Errors
 ///
-/// As [`curve_surface_gap`], for either aim.
+/// As [`curve_surface_gap`], for either aim. [`GapError::NotFinite`] too where a thin torus's two
+/// searches both end short with brackets that do not meet: one gap is in both.
 #[allow(clippy::too_many_arguments)]
 pub fn curve_surface_gap_then(
     curve: &Curve,
@@ -2463,10 +2465,13 @@ pub fn curve_surface_gap_then(
         stop,
     )
     .map_err(|e| match e {
-        // Each holds the gap; rounding apart, they meet.
+        // Each holds the gap, so they meet.
         GapError::Undecided { reached, why } => {
             let upper = reached.upper.min(by_far.upper);
-            let lower = reached.lower.max(by_far.lower).min(upper);
+            let lower = reached.lower.max(by_far.lower);
+            if lower > upper {
+                return GapError::NotFinite;
+            }
             let reached = Bracket { lower, upper };
             GapError::Undecided { reached, why }
         }
