@@ -722,3 +722,32 @@ fn an_s_round_a_corner_of_the_plan() {
         }
     }
 }
+
+/// The foot round runs into the outer one for half its length and stands against a flat wall for the other
+/// half: no one place leaves it smooth to both, so its flat does not move, by any call.
+#[test]
+fn a_round_that_also_rests_on_a_wall_does_not_roll() {
+    let s = Shape::Step.section(6.0, 3.0, 3.0);
+    // the outer round squared off beyond the middle
+    let post = block([17.0, 15.0, 13.0], [3.0, 15.0, 3.0]);
+    let b = union(&Shape::Step.body(&s), &post);
+    let q = 3.0 * (1.0 - FRAC_1_SQRT_2);
+    let low = face_at(&b, [39.0, 15.0, LOW]);
+    let near = face_at(&b, [20.0 + q, 7.0, LOW + q]);
+    assert_eq!(near, face_at(&b, [20.0 + q, 22.0, LOW + q]));
+    for d in [-1.5, -0.4, 0.4, 1.5] {
+        let case = format!("by {d}");
+        assert!(offset(&b, &[(low, d)]).is_err(), "{case}");
+        let by = scx_local::Motion::Translate(scx_num::vector3d::Vec3::new(0.0, 0.0, d));
+        let direct = with_cx(|cx| scx_offset::direct::move_faces(&b, &[low], by, cx));
+        assert!(direct.is_err(), "{case}");
+        let made = with_cx(|cx| scx_local::move_faces(&b, &[low], by, cx));
+        let Err(scx_local::LocalError::Refused(scx_local::LocalRefusal::Move(
+            scx_local::MoveRefusal::TouchesBlend { faces },
+        ))) = made
+        else {
+            panic!("{case}: {made:?}");
+        };
+        assert_eq!(faces, [near], "{case}");
+    }
+}
