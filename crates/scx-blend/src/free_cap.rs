@@ -4110,8 +4110,8 @@ pub(crate) fn end_plane(
 /// **What is asked.** The underside is flat ([`is_flat`]) and its plane is the landing's within the
 /// pin's tangency, and the wall's side edge runs on through the plane of the landing's end face, off
 /// it by more than that tangency. Nothing is asked of the faces' kind, nor whether the edges and
-/// faces are square to one another: a net, a leaning wall and a leaning end are read alike. The pin
-/// closes such an end on the landing's end face too (`finish_nx1_end`'s `squarest_end_face`).
+/// faces are square to one another: a net, a leaning wall and a leaning end are read alike. The pin's
+/// bodies (`finish_nx1_end`) end on the landing's end face there too.
 ///
 /// An underside that sinks from the vertex is taken at any angle. One that rises by more than the
 /// tangency leaves a gap over it that the round fills, cut by both end faces, as the pin's round does.
