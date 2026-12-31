@@ -535,3 +535,117 @@ fn the_perforated_cap_keeps_its_rim_and_its_budget() {
         }
     }
 }
+
+/// A plate of `side` by `side` holes, 10 apart.
+fn perforated(side: u32) -> Brep {
+    use scx_testkit::bodies::made::{Hole, plate};
+
+    let at = |i: u32| 5.0 + f64::from(i) * 10.0;
+    let holes: Vec<_> = (0..side * side)
+        .map(|i| Hole {
+            centre: [at(i % side), at(i / side)],
+            radius: 2.0,
+        })
+        .collect();
+    let size = f64::from(side) * 10.0;
+    let depth = Length::from_mm(6.0);
+    let doc = Document::default();
+    plate(&Frame::WORLD, [size; 2], depth, &holes, &doc)
+        .unwrap()
+        .body
+}
+
+/// The tree over a large rim is paid for by its size, the same on a body that has it already; a
+/// grant that ends within it leaves nothing behind, and a stop is no refusal of another name.
+#[test]
+fn a_large_rim_is_paid_for_warm_and_cold() {
+    use scx_num::cert::Proofs;
+
+    type Read = fn(&Brep, &mut Budget, &Stop) -> Result<PointClass, BodyqError>;
+    let witness_on: Read = |b, budget, stop| {
+        let p = Point3::new(10.0, 10.0, 6.0);
+        scx_bodyq::classify_witness_under(b, p, Proofs::Prove, budget, stop)
+    };
+    let ray: Read = |b, budget, stop| {
+        let p = Point3::new(10.0, 10.0, 3.0);
+        classify_point(b, p, budget, stop)
+    };
+    let stop = Stop::new();
+    for read in [witness_on, ray] {
+        let mut spent = Vec::new();
+        for side in [6, 12, 24] {
+            let body = perforated(side);
+            let mut cold = Budget::unlimited();
+            let answer = read(&body, &mut cold, &stop).unwrap();
+            let used = cold.used();
+            for _ in 0..2 {
+                let mut warm = Budget::new(used);
+                assert_eq!(read(&body, &mut warm, &stop), Ok(answer));
+                assert_eq!(warm.used(), used);
+            }
+            for grant in [0, used / 2, used - 1] {
+                let fresh = perforated(side);
+                let mut over = Vec::new();
+                for b in [&fresh, &fresh, &body] {
+                    let mut short = Budget::new(grant);
+                    let got = read(b, &mut short, &stop);
+                    assert!(matches!(got, Err(BodyqError::Exhausted { .. })), "{got:?}");
+                    over.push(short.used());
+                }
+                assert!(over.iter().all(|&o| o == over[0]), "{over:?}");
+                let mut whole = Budget::new(used);
+                assert_eq!(read(&fresh, &mut whole, &stop), Ok(answer));
+                assert_eq!(whole.used(), used);
+            }
+            let set = Stop::new();
+            set.set();
+            for b in [&perforated(side), &body] {
+                for grant in [0, u64::MAX] {
+                    let mut budget = Budget::new(grant);
+                    assert_eq!(read(b, &mut budget, &set), Err(BodyqError::Cancelled));
+                    assert_eq!(budget.used(), 0);
+                }
+            }
+            spent.push(used);
+        }
+        // Four times the holes: about four times the charge.
+        assert!(
+            spent[1] > 2 * spent[0] && spent[2] > 3 * spent[1],
+            "{spent:?}"
+        );
+        assert!(spent[2] < 6 * spent[1], "{spent:?}");
+    }
+}
+
+/// Every edge whose box holds the point is a candidate, on each face and at the threshold; a small
+/// rim charges nothing.
+#[test]
+fn rim_candidates_miss_no_edge_and_a_small_rim_is_free() {
+    let stop = Stop::new();
+    for side in [2, 5, 6, 9] {
+        let body = perforated(side);
+        for face in body.faces() {
+            let large = face.uses().count() >= 32 || face.loops().count() >= 32;
+            for at in [
+                [3.0, 5.0, 0.0],
+                [7.0, 5.0, 6.0],
+                [0.0, 0.0, 0.0],
+                [5.0, 5.0, 3.0],
+            ] {
+                let p = Point3::new(at[0], at[1], at[2]);
+                let keep = |b: &scx_num::extent3d::Extent3d| b.contains_point(p, 0.0);
+                let mut out = Vec::new();
+                let mut budget = Budget::unlimited();
+                face.rim_candidates::<BodyqError>(&mut out, keep, &mut budget, &stop)
+                    .unwrap();
+                assert_eq!(budget.used() > 0, large);
+                for u in face.uses() {
+                    let e = u.edge();
+                    if e.bounding_box().is_none_or(|b| keep(&b)) {
+                        assert!(out.contains(&e.id()));
+                    }
+                }
+            }
+        }
+    }
+}

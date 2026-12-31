@@ -62,7 +62,8 @@ pub(crate) fn on_kinds(
         }
         if asked == Asked::Witness {
             // Only this read does not need the end vertices on their own records.
-            face.rim_candidates(&mut edges, |b| b.contains_point(p, 0.0));
+            let holds = |b: &Extent3d| b.contains_point(p, 0.0);
+            face.rim_candidates::<BodyqError>(&mut edges, holds, budget, stop)?;
         } else {
             edges.extend(face.uses().map(|u| u.edge().id()));
         }

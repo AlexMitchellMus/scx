@@ -302,8 +302,8 @@ fn cast_read(
     // the same horizon and retain the individual test and id order below.
     let mut edges: Vec<EdgeId> = Vec::new();
     for (_, face) in faces.iter().filter(|(t0, _)| *t0 <= horizon) {
-        face.rim_candidates(&mut edges, |b| slab(b, p, d, horizon).is_some());
-        stop.check()?;
+        let enters = |b: &Extent3d| slab(b, p, d, horizon).is_some();
+        face.rim_candidates::<BodyqError>(&mut edges, enters, budget, stop)?;
     }
     edges.sort_unstable();
     edges.dedup();
