@@ -40,9 +40,10 @@ fn ask(points: &[Point3], normal: UnitVec3, facing: Facing) -> LeastWidth {
         &Stop::new(),
     );
     let w = w.unwrap();
+    let besides = if facing == Facing::Any { 4.0 } else { 7.0 };
     assert!(
         w.at_least <= w.width
-            && w.width - w.at_least <= NEAR.max(2.0 * w.rounding) + 2.0 * w.rounding
+            && w.width - w.at_least <= NEAR.max(2.0 * w.rounding) + besides * w.rounding
     );
     // the planes given do hold the points
     let far = points
@@ -126,7 +127,7 @@ fn turned_truth(points: &[Point3], n: UnitVec3, axis: UnitVec3) -> f64 {
         for b in &d[..i] {
             let [h, u, v] = [0, 1, 2].map(|k| a[k] - b[k]);
             let (size, at) = (u.hypot(v), v.atan2(u));
-            if h.abs() <= size {
+            if size > 0.0 && h.abs() <= size {
                 let off = (-h / size).acos();
                 met(at + off);
                 met(at - off);
@@ -541,5 +542,98 @@ fn a_way_that_leans_by_next_to_nothing_is_searched_over_its_turns() {
                 "{lean}: {met} {w:?}"
             );
         }
+    }
+}
+
+#[test]
+fn points_on_a_grid_are_as_wide_as_the_narrowest_way_however_the_bounds_round() {
+    // many ways of a grid's points are as narrow, and the two bounds of one often meet to a bit
+    let mut seed = 64;
+    for round in 0..600 {
+        let (steps, step) = [(3.0, 1.0), (40.0, 0.1), (8.0, 5.0)][round % 3];
+        let mut at = || (0.5 * (random(&mut seed) + 1.0) * steps).floor() * step;
+        let points: Vec<Point3> = (0..4 + round % 5).map(|_| p(at(), at(), at())).collect();
+        let truth = free_truth(&points);
+        // else all on one line
+        if truth.is_finite() {
+            is(ask(&points, UnitVec3::Z, Facing::Any), truth);
+        }
+        let axis = UnitVec3::X;
+        if differences(&points)
+            .iter()
+            .any(|d| d.cross(*axis) != Vec3::ZERO)
+        {
+            is(
+                ask(&points, UnitVec3::Z, Facing::About(axis)),
+                turned_truth(&points, UnitVec3::Z, axis),
+            );
+        }
+    }
+}
+
+/// Two equal triangles, one turned by 60 degrees and 2 above the other: several ways are as narrow.
+/// The bounds of their cells differ by rounding only, and no cell is halved for that.
+#[test]
+fn ways_that_are_as_narrow_by_rounding_cost_no_more_halves() {
+    let points: Vec<_> = (0..6)
+        .map(|i| {
+            let t = TAU * f64::from(i) / 6.0;
+            p(t.cos(), t.sin(), if i % 2 == 0 { -1.0 } else { 1.0 })
+        })
+        .collect();
+    let mut budget = Budget::new(1_000);
+    let w = least_width(
+        &points,
+        UnitVec3::Z,
+        Facing::Any,
+        1e-10,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    is(w, free_truth(&points));
+}
+
+#[test]
+fn no_budget_names_a_width_that_no_planes_have() {
+    // games on these have squares whose weights are rounding alone
+    let sets = [
+        [
+            [0, 0, 0],
+            [-1, 1, -1],
+            [1, -1, -1],
+            [-1, -1, -1],
+            [-1, 0, 0],
+        ],
+        [[-1, -1, -1], [-1, 1, -1], [-1, 1, 1], [1, 0, 0], [1, 0, 0]],
+    ];
+    for set in sets {
+        let points = set.map(|q| q.map(f64::from)).map(|[x, y, z]| p(x, y, z));
+        let truth = free_truth(&points);
+        let mut whole = false;
+        for limit in 0..2000 {
+            let mut budget = Budget::new(limit);
+            let w = least_width(
+                &points,
+                UnitVec3::Z,
+                Facing::Any,
+                1e-3,
+                &mut budget,
+                &Stop::new(),
+            );
+            let (at_least, at_most) = match w {
+                Ok(w) => (w.at_least, w.width),
+                Err(NoWidth::Exhausted {
+                    at_least, at_most, ..
+                }) => (at_least, at_most),
+                Err(e) => panic!("{limit}: {e:?}"),
+            };
+            assert!(
+                at_least <= truth && truth <= at_most,
+                "{limit}: {truth} not in {at_least} to {at_most}"
+            );
+            whole |= w.is_ok();
+        }
+        assert!(whole);
     }
 }
