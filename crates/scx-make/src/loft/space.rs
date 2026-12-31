@@ -737,6 +737,7 @@ fn held(
             held,
             free: true,
             rules,
+            plainly: false,
         },
         &compatible,
         &lay,

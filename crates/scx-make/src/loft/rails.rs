@@ -168,7 +168,8 @@ pub(super) fn loft_rails_within(
     }
     check_tolerance(tolerance, *doc)?;
     let crossed = crossed(rails);
-    let to = Holds {
+    let to = |unguided| Holds {
+        unguided,
         connectors: &how.connectors,
         corners: &how.corners,
         rails: &crossed,
@@ -176,15 +177,20 @@ pub(super) fn loft_rails_within(
         rules: how.rules,
         ..Holds::default()
     };
-    let plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
-    along(plan, rails, crossed, fit, tolerance, cx, budget)
+    let plan = |unguided, budget: &mut Budget| {
+        Plan::build(sections, how.ends, to(unguided), *doc, budget, stop)
+    };
+    along(&plan, rails, &crossed, fit, tolerance, cx, budget)
 }
 
-/// The loft of `plan` along `rails`, the same as `crossed`.
+/// Makes a rail loft's sections matched, as the rails turn them or, asked for `true`, as without rails.
+type Planned<'p> = dyn Fn(bool, &mut Budget) -> Result<Plan, LoftError> + 'p;
+
+/// The loft of the `planned` sections along `rails`, the same as `crossed`.
 fn along(
-    mut plan: Plan,
+    planned: &Planned<'_>,
     rails: &[NurbsCurve<3>],
-    crossed: Vec<Rail>,
+    crossed: &[Rail],
     fit: RailFit,
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
@@ -192,9 +198,11 @@ fn along(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let stop = cx.stop;
     let res = cx.doc.resolution().zone().mm();
+    let mut plan = planned(false, budget)?;
     lay_in(&mut plan, rails, tolerance, res, budget, stop)?;
-    plan.owe(cx);
-    let made = laid_along(&mut plan, rails, crossed, fit, tolerance, cx, budget);
+    let made = laid_along(
+        &mut plan, planned, rails, crossed, fit, tolerance, cx, budget,
+    );
     let Some(rows) = &plan.rows else {
         return made;
     };
@@ -215,10 +223,20 @@ fn along(
 }
 
 /// [`along`] of a plan that has its sections, laid in ones too.
+///
+/// One or two rails turn smooth sections and circles so that each begins where the first rail meets
+/// it. The walls between two that begin a part of a round apart draw in half way, and rails that lie
+/// on the walls the sections have by themselves don't lie on those. So where the rails so guided would
+/// be refused, the loft of the sections as they are matched without rails is asked for first: if all
+/// of them run along it, it is the loft ([`Railed::runs_along`]). Else the refusal stands.
+// perf: the sections matched and skinned once more where two rails would be refused, before any
+// station is made.
+#[allow(clippy::too_many_arguments)] // the plan, the rails' and the run's
 fn laid_along(
     plan: &mut Plan,
+    planned: &Planned<'_>,
     rails: &[NurbsCurve<3>],
-    crossed: Vec<Rail>,
+    crossed: &[Rail],
     fit: RailFit,
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
@@ -227,7 +245,41 @@ fn laid_along(
     let stop = cx.stop;
     ready(plan, rails, tolerance, budget, stop)?;
     let reach = Reach::new(cx.doc.resolution().zone().mm(), tolerance);
-    let guides = Railed::new(plan, rails, crossed, fit, reach, budget, stop)?;
+    let mut guides = Railed::new(
+        plan,
+        rails,
+        crossed.to_vec(),
+        fit,
+        reach,
+        false,
+        budget,
+        stop,
+    )?;
+    if rails.len() == 2 && guides.apart.iter().any(Option::is_some) {
+        let own = planned(true, budget).and_then(|mut own| {
+            ready(&mut own, rails, tolerance, budget, stop)?;
+            let guides = Railed::new(
+                &own,
+                rails,
+                crossed.to_vec(),
+                fit,
+                reach,
+                true,
+                budget,
+                stop,
+            )?;
+            Ok((own, guides))
+        });
+        match own {
+            Ok((own, along)) if along.plainly.iter().all(|&p| p) => {
+                (*plan, guides) = (own, along);
+            }
+            // (sections that have no loft of their own have none the rails could run along)
+            Ok(_) | Err(LoftError::Refused(_)) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    plan.owe(cx);
     let mut made = guided(plan, &guides, tolerance, cx, budget)?;
     guides.owe(&mut made.body, cx);
     Ok(made)
@@ -469,21 +521,18 @@ fn loft_rails_to_point_within(
     }
     check_tolerance(tolerance, *doc)?;
     let crossed = crossed(rails);
-    let plan = Plan::build(
-        sections,
-        [LoftEnd::Free; 2],
-        Holds {
+    let plan = |unguided, budget: &mut Budget| {
+        let to = Holds {
             apex: Some(apex),
             rails: &crossed,
+            unguided,
             within: tolerance.length().mm(),
             rules,
             ..Holds::default()
-        },
-        *doc,
-        budget,
-        stop,
-    )?;
-    along(plan, rails, crossed, fit, tolerance, cx, budget)
+        };
+        Plan::build(sections, [LoftEnd::Free; 2], to, *doc, budget, stop)
+    };
+    along(&plan, rails, &crossed, fit, tolerance, cx, budget)
 }
 
 /// Records on `body`, a rail loft's finished result, the sampled choices it was built on
@@ -1123,6 +1172,9 @@ pub(super) struct Parts<'a> {
     pub(super) free: bool,
     /// The rules the loft is made by.
     pub(super) rules: LoftRules,
+    /// Whether it is asked only if the rails run along the plain loft in every span
+    /// ([`Railed::runs_along`]): nothing else is settled then.
+    pub(super) plainly: bool,
 }
 
 /// What a span's stations turn about.
@@ -1243,12 +1295,14 @@ struct Placing {
 }
 
 impl<'a> Railed<'a> {
+    #[allow(clippy::too_many_arguments)] // the plan, the rails', what is asked and the run's
     fn new(
         plan: &Plan,
         rails: &'a [NurbsCurve<3>],
         crossed: Vec<Rail>,
         fit: RailFit,
         reach: Reach,
+        plainly: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, LoftError> {
@@ -1349,6 +1403,7 @@ impl<'a> Railed<'a> {
                 held,
                 free: plan.ends.iter().all(LoftEnd::is_free),
                 rules: plan.rules,
+                plainly,
             },
             &plan.curves,
             &lay,
@@ -1386,6 +1441,7 @@ impl<'a> Railed<'a> {
             legs,
             free,
             rules,
+            plainly,
         } = parts;
         for (r, a) in anchors.iter().enumerate() {
             for b in anchors.iter().skip(r + 1) {
@@ -1497,6 +1553,17 @@ impl<'a> Railed<'a> {
             kept_built: OnceLock::new(),
         };
         let spans = railed.v.len().saturating_sub(1);
+        if plainly {
+            railed.ways = (0..spans).map(|span| railed.shorter(span)).collect();
+            railed.plainly = (0..spans)
+                .map(|span| railed.runs_along(span, &[], budget, stop))
+                .collect::<Result<_, _>>()?;
+            railed.apart = vec![None; spans];
+            railed.round = vec![false; spans];
+            railed.axes = vec![Axis::Own; spans];
+            railed.keeps = vec![None; spans];
+            return Ok(railed);
+        }
         if railed.closed {
             railed.ways = (0..spans)
                 .map(|span| railed.ways(span))
@@ -1566,6 +1633,15 @@ impl<'a> Railed<'a> {
                 Err(LoftError::Refused(LoftRefusal::TurnUndecided { span }))
             }
         }
+    }
+
+    /// Each rail's shorter way round `span`.
+    fn shorter(&self, span: usize) -> Vec<f64> {
+        let way = |a: &Vec<Anchor>| {
+            let (a, b) = (a.get(span)?, a.get(span + 1)?);
+            Some(around(a.u, b.u, self.pieces as f64))
+        };
+        self.anchors.iter().filter_map(way).collect()
     }
 
     /// How far the `u` of a rail meeting section `k` at `u` may be off: the resolution over
@@ -3664,6 +3740,7 @@ mod tests {
             crossed.clone(),
             RailFit::Scale,
             reach,
+            false,
             budget,
             stop,
         )

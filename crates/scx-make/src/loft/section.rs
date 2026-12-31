@@ -908,6 +908,9 @@ pub(super) struct Holds<'a> {
     pub(super) motions: &'a [super::build::Motion],
     /// The rails the loft runs along.
     pub(super) rails: &'a [Rail],
+    /// Whether the rails leave the sections as they would be matched without any: a smooth section
+    /// begins, and a circle is split, where it is then, not where the rails meet it.
+    pub(super) unguided: bool,
     /// How far from a section a rail meeting its plane more than once may meet it
     /// ([`Reach::within`](super::rails::Reach)): the loft's tolerance; below the resolution
     /// (as by default), the resolution.
@@ -1010,7 +1013,7 @@ pub(super) fn matched(
     loops.piecewise = to.piecewise;
     let crossings = crossings(&loops.placed, to.rails, res, res.max(to.within), to.apex)?;
     // One or two rails turn the smooth sections and circles of the loft.
-    let guides: Vec<Vec<Point2>> = if (1..=2).contains(&to.rails.len()) {
+    let guides: Vec<Vec<Point2>> = if !to.unguided && (1..=2).contains(&to.rails.len()) {
         let on = loops.placed.iter().enumerate();
         on.map(|(k, p)| {
             let hits = crossings.iter().filter_map(|r| r.get(k));
