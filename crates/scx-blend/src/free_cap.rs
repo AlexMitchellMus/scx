@@ -220,7 +220,8 @@ fn unwalked_cap(
             };
             let cap = corner::cap_by(body, plan, v, e, corner::Next::One, cap_on);
             return Ok(match cap.filter(|cap| sections_straight(body, cap)) {
-                Some(cap) if proved_by(body, e, &cap, true, meter)? => {
+                Some(mut cap) if proved_by(body, e, &cap, true, meter)? => {
+                    cap.beside = cap.on.is_none().then_some(on.face);
                     let walked = (!net_round(body, e, supports)).then_some(on.face);
                     Ok(Some((cap, walked)))
                 }

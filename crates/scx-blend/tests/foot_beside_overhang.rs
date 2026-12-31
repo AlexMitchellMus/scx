@@ -129,7 +129,11 @@ fn a_leaning_wall_and_a_leaning_end_close_alike() {
         under,
     };
     for s in [-1.0, 1.0] {
-        for part in [some(2.0 * s, 0.0, 0.0), some(0.0, 3.0 * s, 0.0), some(0.0, 0.0, 3.0 * s)] {
+        for part in [
+            some(2.0 * s, 0.0, 0.0),
+            some(0.0, 3.0 * s, 0.0),
+            some(0.0, 0.0, 3.0 * s),
+        ] {
             let b = part.body();
             let what = format!("{part:?}");
             gains(&what, &b, |b| chamfer_ask(foot(b), 3.0), part.chamfer());
@@ -165,7 +169,10 @@ fn a_hole_in_the_overhang_changes_nothing() {
         past: [0.0, 4.0],
         ..Part::default()
     };
-    let b = cut(&part.body(), &cylinder([32.0, 20.0, -1.0], [0.0, 0.0, 1.0], 0.7, 20.0));
+    let b = cut(
+        &part.body(),
+        &cylinder([32.0, 20.0, -1.0], [0.0, 0.0, 1.0], 0.7, 20.0),
+    );
     gains("hole", &b, |b| chamfer_ask(foot(b), 3.0), part.chamfer());
 }
 

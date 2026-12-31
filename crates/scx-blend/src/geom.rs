@@ -4071,6 +4071,7 @@ fn ready(
                     // PF6137)
                     Some(cap)
                         if cap.on.is_none()
+                            && cap.beside.is_none()
                             && crate::free_cap::ledge_plane(body, plan, v, e).is_none()
                             && chained(v, end) =>
                     {
