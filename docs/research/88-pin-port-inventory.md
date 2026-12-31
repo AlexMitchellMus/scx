@@ -181169,3 +181169,11 @@ A plate's side moved in until its rounded corner lay under a boss's foot blend, 
 - **Counted work.** Coming to a pair is now paid for (its loops, uses and poles), so these operations tell a little more: 344166 to 352051 and 1758471 to 1798555 on two leaning shells. What is searched without a limit is the same.
 - **Untold work.** An offset that ran out in its gate did not tell what the join before it had taken: up to 86 units on a leaning pocket, at 85 of its 1514 limits. `join::gated` now notes its budget where it ends out of budget or stopped. A way that is refused for another reason still does not tell all it took.
 - Tests: `the_work_it_tells_is_the_work_it_needs` (eight bodies, two of them spline copies), `a_shell_needs_the_work_it_tells`, `a_short_budget_and_a_stop_come_out_as_themselves`. sampled: none new. retries: none. slow-downs: none known.
+
+## PF12362 as built, part 1 (12-31), PR #4032 (bherbruck), issue #2674: several rims over one foot round in one call
+
+- **Cause.** `Passed::creased` held the first closed rim with the edges its round crosses. A second rim of the same call was not cut in there, and the call was refused, often with a small size named as the largest that fits.
+- **Now** it holds every such rim. `Insert::creased_ring` cuts them in one after the other; `notch_left` finds what the ones before left of an edge, in one part or over the edge's vertex in two. A face that several of the rims lie on is chained once, by the way each rail runs. A rim alone takes the steps it took.
+- **Ours on top.** The rails' pieces are dealt to their rims in one pass, a face's place and whether a blend face is of such a rim are looked up, and each reading of a face's loops is charged before it is made. The test of short grants in `rim_over_foot.rs` read 0 as the work used and so tried only a grant of 0; it reads the work charged now.
+- **Open, neither row is finished by this:** the post's own seam under the round (PF12362 itself, PR #4033); a boss's seam towards the rim, `Proofs::Prove` on a post, sizes just past touching, a block's spline copy (PF12363).
+- Tests: `two_rims_over_foot.rs`. sampled: no new kind. retries: none. slow-downs: none known.
