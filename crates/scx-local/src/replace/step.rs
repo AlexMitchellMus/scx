@@ -1842,7 +1842,7 @@ impl Work<'_, '_> {
                 if g != faces[0] {
                     return Ok(None);
                 }
-                return self.point_end(v, corner, planes, wall, at);
+                return self.point_end(v, &corner, planes, wall, at);
             }
             return self.four_edge_end(v, [x, y, z], faces, planes, wall, at);
         }
@@ -2687,12 +2687,12 @@ impl Work<'_, '_> {
     fn point_end(
         &self,
         v: VertexId,
-        corner: ArcEnd,
+        corner: &ArcEnd,
         [p0, p1]: [(Point3, Vec3); 2],
         wall: Wall,
         at: [Point3; 2],
     ) -> Result<Option<End>, LocalError> {
-        let ArcEnd::Mitre { x, y, h, own, .. } = corner else {
+        let &ArcEnd::Mitre { x, y, h, own, .. } = corner else {
             return Ok(None);
         };
         let old = self.body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
