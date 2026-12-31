@@ -1232,6 +1232,7 @@ fn join_hanging_edges(
     sides: [f64; 2],
     work: &mut Work<'_, '_>,
 ) -> Result<Option<JoinedChain>, LocalError> {
+    pay(work.budget, work.stop, units(path.len()))?;
     let junctions: Vec<Point3> = path
         .iter()
         .take(path.len().saturating_sub(1))
@@ -1243,11 +1244,13 @@ fn join_hanging_edges(
             })
         })
         .collect();
-    // Every edge read whole, before one of them is cut or carried.
-    let mut joins: Vec<(usize, EdgeId, VertexId, Join)> = Vec::with_capacity(hanging.len());
+    // Every edge read whole, before one of them is cut or carried. The joins stand by junction,
+    // each junction's in the order of `hanging`.
+    let mut joins: Vec<Vec<(EdgeId, VertexId, Join)>> = vec![Vec::new(); junctions.len()];
     for &(e, v) in hanging {
         let mut found = Vec::new();
         for (k, &p) in junctions.iter().enumerate() {
+            pay(work.budget, work.stop, 1)?;
             if let Some(join) = join_at(draft, (e, v), p, sides[0] != sides[1], work)? {
                 found.push((k, join));
             }
@@ -1255,14 +1258,19 @@ fn join_hanging_edges(
         let Some((k, join)) = farthest_join(draft, path, (e, v), found, work)? else {
             return Ok(None);
         };
-        joins.push((k, e, v, join));
+        let Some(at) = joins.get_mut(k) else {
+            return Ok(None);
+        };
+        at.push((e, v, join));
     }
     let mut chain: Vec<VertexId> = vec![ends[0]];
     let mut cut_off: BTreeSet<EdgeId> = BTreeSet::new();
-    for (k, &p) in junctions.iter().enumerate() {
+    for (&p, joins) in junctions.iter().zip(joins) {
+        pay(work.budget, work.stop, 1)?;
         let mut at = None;
-        for &(_, e, v, ref join) in joins.iter().filter(|x| x.0 == k) {
-            let j = match *join {
+        for (e, v, join) in joins {
+            pay(work.budget, work.stop, 1)?;
+            let j = match join {
                 Join::Carried(span) => {
                     let g = draft.edge_mut(e).ok_or_else(|| absent(e.into()))?;
                     if let EdgeShape::Curve { interval, .. } = &mut g.shape {
@@ -1932,18 +1940,25 @@ fn carrier_meets(
     zone: f64,
 ) -> Option<Vec<Point2>> {
     enum Carrier {
-        Line(Point2, Vec2),
+        /// Both ends as they are stored: one rebuilt from the other and the step between them is
+        /// off by its rounding, and the answer would turn with the segment.
+        Line([Point2; 2]),
         Circle(Point2, f64),
     }
     let carrier = |s: &Segment, curve: &Curve| match (*s, curve) {
-        (Segment::Line { start, end }, _) => Some(Carrier::Line(start, end - start)),
+        (Segment::Line { start, end }, _) => Some(Carrier::Line([start, end])),
         (Segment::Arc { centre, .. }, Curve::Circle(c)) => {
             Some(Carrier::Circle(centre, c.radius().mm()))
         }
         (Segment::Circle { centre, radius, .. }, _) => Some(Carrier::Circle(centre, radius)),
         _ => None,
     };
-    let line_circle = |p: Point2, d: Vec2, c: Point2, r: f64| {
+    // The rounding of a distance between places no farther out than `size`, and of a projection
+    // onto a segment there: two segments are clear of each other where they are over `zone` apart
+    // by more than that.
+    let rounding = |size: f64| rounding_of_copies(size).mm();
+    let line_circle = |[p, q]: [Point2; 2], c: Point2, r: f64| {
+        let d = q - p;
         let len = d.length();
         let u = d * (1.0 / len);
         let proj = (c - p).dot(u);
@@ -1953,16 +1968,19 @@ fn carrier_meets(
             return Some(Vec::new());
         }
         if (h - r).abs() <= zone {
-            // The infinite line is tangent to the circle at `foot`; if the segment itself stays
-            // strictly outside the circle's `zone` band, they do not touch.
-            let near_end = if proj < 0.0 {
+            // The infinite line is tangent to the circle at `foot`. A segment that ends before
+            // `foot` is nearest to the circle at that end: where the end is clear of the circle,
+            // so is the segment.
+            let size = [p, q, c].map(Point2::max_dimension);
+            let slack = rounding(size.into_iter().fold(r, f64::max));
+            let nearest = if proj < -slack {
                 Some(p)
-            } else if proj > len {
-                Some(p + d)
+            } else if proj > len + slack {
+                Some(q)
             } else {
                 None
             };
-            if near_end.is_some_and(|ep| ep.distance(c) > r + zone) {
+            if nearest.is_some_and(|end| end.distance(c) > r + zone + slack) {
                 return Some(Vec::new());
             }
             return None;
@@ -1971,7 +1989,8 @@ fn carrier_meets(
         Some(vec![foot - u * s, foot + u * s])
     };
     match (carrier(a, ca)?, carrier(b, cb)?) {
-        (Carrier::Line(p, d), Carrier::Line(q, e)) => {
+        (Carrier::Line([p, p1]), Carrier::Line([q, q1])) => {
+            let (d, e) = (p1 - p, q1 - q);
             let cross = d.x * e.y - d.y * e.x;
             if cross == 0.0 {
                 let n = d.length();
@@ -1980,20 +1999,19 @@ fn carrier_meets(
                     return Some(Vec::new());
                 }
                 // Collinear segments that do not overlap along their shared line within `zone`
-                // do not run along each other. The gap has to be over `zone` by more than the
-                // rounding of its reading.
-                let size = [p, p + d, q, q + e].map(Point2::max_dimension);
-                let apart = zone + rounding_of_copies(size.into_iter().fold(0.0, f64::max)).mm();
+                // do not run along each other.
+                let size = [p, p1, q, q1].map(Point2::max_dimension);
+                let apart = zone + rounding(size.into_iter().fold(0.0, f64::max));
                 let u = d * (1.0 / n);
                 let t0 = (q - p).dot(u);
-                let t1 = (q + e - p).dot(u);
+                let t1 = (q1 - p).dot(u);
                 return (t0.max(t1) < -apart || t0.min(t1) > n + apart).then(Vec::new);
             }
             let t = ((q - p).x * e.y - (q - p).y * e.x) / cross;
             Some(vec![p + d * t])
         }
-        (Carrier::Line(p, d), Carrier::Circle(c, r))
-        | (Carrier::Circle(c, r), Carrier::Line(p, d)) => line_circle(p, d, c, r),
+        (Carrier::Line(ends), Carrier::Circle(c, r))
+        | (Carrier::Circle(c, r), Carrier::Line(ends)) => line_circle(ends, c, r),
         (Carrier::Circle(c, r), Carrier::Circle(k, s)) => {
             let d = c.distance(k);
             if d <= zone && (r - s).abs() <= zone {
@@ -2929,6 +2947,74 @@ mod tests {
         assert_eq!(meets(0.999e-6), Some(Vec::new()));
     }
 
+    /// [`carrier_meets`] for the segment between `a` and `b` and the unit circle about the origin,
+    /// asked in both orders of the two and with the segment run both ways: the one answer.
+    fn beside_the_unit_circle(a: [f64; 2], b: [f64; 2], zone: f64) -> Option<Vec<Point2>> {
+        let circle = Segment::circle(Point2::new(0.0, 0.0), 1.0, Sense::Forward);
+        let round = ring([0.0, 0.0], 1.0, 0.0);
+        let answers = [[a, b], [b, a]].map(|ends| {
+            let [p, q] = ends.map(|[x, y]| Point3::new(x, y, 0.0));
+            let line = Curve::Line(scx_curve::Line::new(p, q - p).unwrap());
+            let [p, q] = ends.map(|[x, y]| Point2::new(x, y));
+            let segment = Segment::line(p, q);
+            let forth = carrier_meets((&segment, &line), (&circle, &round), zone);
+            let back = carrier_meets((&circle, &round), (&segment, &line), zone);
+            assert_eq!(forth, back, "{a:?} {b:?}: the order of the two");
+            forth
+        });
+        let [one, other] = answers;
+        assert_eq!(one, other, "{a:?} {b:?}: the way the segment runs");
+        one
+    }
+
+    /// A segment on a tangent of the circle whose nearer end stands off it by the zone, or by more
+    /// only through rounding, is not clear of it, whichever way it runs: the other end is far out,
+    /// and the nearer one, worked out from there, would come out past the zone. One that ends
+    /// clearly outside is clear, on either side of the tangent's foot.
+    #[test]
+    fn a_segment_that_ends_in_the_zone_of_a_circle_is_not_clear_of_it() {
+        for (zone, near, far) in [
+            (1e-5, 0.004_472_147_135_315_491_6, 2000.0),
+            (1e-6, 0.001_414_213_915_916_441_5, 1000.0),
+        ] {
+            for side in [1.0, -1.0] {
+                let ask = |x: f64| beside_the_unit_circle([side * x, 1.0], [side * far, 1.0], zone);
+                assert_eq!(ask(near), None, "{zone} {side}");
+                assert_eq!(ask(0.5 * near), None, "{zone} {side}");
+                assert_eq!(ask(1.01 * near), Some(Vec::new()), "{zone} {side}");
+                assert_eq!(ask(9.0), Some(Vec::new()), "{zone} {side}");
+            }
+        }
+    }
+
+    /// Ends at every rounding step about the edge of the zone, on tangents turned all round the
+    /// circle: the answer is the same whichever way the segment runs, and no segment whose nearer
+    /// end is in the zone is clear.
+    #[test]
+    fn the_edge_of_a_circles_zone_reads_the_same_both_ways() {
+        let (zone, far) = (1e-5, 2000.0);
+        let near = 0.004_472_147_135_315_491_6_f64;
+        let (mut clear, mut asked) = (0, 0);
+        for turn in 0..64 {
+            let (s, c) = {
+                let a = 0.1 * f64::from(turn);
+                (fmath::sin(a), fmath::cos(a))
+            };
+            let on = |x: f64| [x * c - s, x * s + c];
+            for step in -30..=30 {
+                let end = on(near + 1e-10 * f64::from(step));
+                let off = Point2::new(end[0], end[1]).distance(Point2::new(0.0, 0.0)) - 1.0;
+                let got = beside_the_unit_circle(end, on(far), zone);
+                assert!(got.is_none() || off > zone, "{turn} {step}: {off}");
+                clear += usize::from(got.is_some());
+                asked += 1;
+            }
+            assert!(beside_the_unit_circle(on(1.01 * near), on(far), zone).is_some());
+        }
+        // The steps reach over the band of rounding, so both answers come up.
+        assert!(0 < clear && clear < asked, "{clear} of {asked}");
+    }
+
     /// A hanging edge on `curve` over `over`, whose end at the greater parameter goes, or the one
     /// at the lesser (`starts`), joined to the inner corners of `path`: the vertices of the chain,
     /// the part cut off and the part that stays.
@@ -3110,6 +3196,146 @@ mod tests {
                     let got = joined_upright(&path, starts, sides);
                     assert_eq!(got, None, "{name} {starts}");
                 }
+            }
+        }
+    }
+
+    /// A draft with the ends of `path` and an upright edge for each of `edges`, from the end that
+    /// stays to the one that goes, or run the other way (`starts`): the ends, and the edges each
+    /// with its vertex that goes.
+    fn hung(
+        path: &[Piece],
+        edges: &[([f64; 2], [f64; 2])],
+        starts: bool,
+    ) -> (Draft, [VertexId; 2], Vec<(EdgeId, VertexId)>) {
+        let mut d = Draft::new();
+        let tip = |(c, iv, forward): &Piece, last: bool| {
+            c.point(if *forward == last { iv.max() } else { iv.min() })
+        };
+        let ends = [tip(&path[0], false), tip(&path[path.len() - 1], true)]
+            .map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+        let mut hanging = Vec::new();
+        for &(stays, goes) in edges {
+            let run = if starts { [goes, stays] } else { [stays, goes] };
+            let at = run.map(|[x, y]| Point3::new(x, y, 0.0));
+            let span = at.map(|p| d.add_vertex(VertexRecord::new(p)).unwrap());
+            let shape = EdgeShape::Curve {
+                curve: Curve::Line(scx_curve::Line::new(at[0], at[1] - at[0]).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            let e = d.add_edge(EdgeGeom::new(shape, span)).unwrap();
+            hanging.push((e, span[usize::from(!starts)]));
+        }
+        (d, ends, hanging)
+    }
+
+    /// [`join_hanging_edges`] on a draft of [`hung`].
+    fn join_hung(
+        d: &mut Draft,
+        path: &[Piece],
+        hanging: &[(EdgeId, VertexId)],
+        ends: [VertexId; 2],
+        sides: [f64; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<JoinedChain>, LocalError> {
+        let doc = Document::default();
+        let (body, _) = Draft::new().finish(&doc).unwrap();
+        let mut work = Work::new(&body, doc.resolution(), budget, stop);
+        join_hanging_edges(d, path, hanging, ends, sides, &mut work)
+    }
+
+    /// Joining is paid before it is done: a unit for each piece of the path, for each edge read
+    /// against each junction, and for each junction and each edge joined. A budget one short runs
+    /// out and a stop set at any payment stops it, and until the last edge is read none is cut.
+    #[test]
+    fn joining_hanging_edges_is_paid_for_and_stops_at_every_payment() {
+        for n in [4_u32, 16] {
+            let xs: Vec<f64> = (1..=n).map(f64::from).collect();
+            let corners: Vec<[f64; 2]> = (0..=n + 1).map(|x| [f64::from(x), 0.0]).collect();
+            let path = polyline(&corners, true);
+            // Against the path's order.
+            let edges: Vec<_> = xs.iter().rev().map(|&x| ([x, -5.0], [x, 1.0])).collect();
+            let n = u64::from(n);
+            let read = (n + 1) + n * n;
+            let total = read + 2 * n;
+            let run = |budget: &mut Budget, after: usize| {
+                let (mut d, ends, hanging) = hung(&path, &edges, false);
+                let stop = Stop::new();
+                let (got, told) = paid::with(&stop, after, || {
+                    join_hung(&mut d, &path, &hanging, ends, [1.0; 2], budget, &stop)
+                });
+                let whole = hanging.iter().all(|&(e, _)| {
+                    let EdgeShape::Curve { interval, .. } = d.edge(e).unwrap().geometry().shape
+                    else {
+                        panic!("a point");
+                    };
+                    interval.max() == 1.0
+                });
+                let at = got.map(|j| {
+                    let chain = j.unwrap().chain;
+                    let x = |v: &VertexId| d.vertex(*v).unwrap().record().point.x;
+                    chain.iter().map(x).collect::<Vec<f64>>()
+                });
+                (at, told, whole)
+            };
+            let mut exact = Budget::new(total);
+            let (at, [payments, units], whole) = run(&mut exact, usize::MAX);
+            assert_eq!((units, exact.used(), whole), (total, total, false));
+            for (got, want) in at.unwrap().iter().zip(&corners) {
+                assert!((got - want[0]).abs() < 1e-12, "{got} {want:?}");
+            }
+            let (short, ..) = run(&mut Budget::new(total - 1), usize::MAX);
+            let ran_out = |e: &LocalError| {
+                matches!(
+                    e,
+                    LocalError::Defect(LocalDefect::Curve(CurveError::Exhausted(_)))
+                )
+            };
+            assert!(ran_out(&short.unwrap_err()));
+            // The path is one payment, each reading one.
+            let planned = 1 + n * n;
+            assert_eq!(payments, planned + 2 * n);
+            for after in 0..payments {
+                let after_n = usize::try_from(after).unwrap();
+                let (got, _, whole) = run(&mut Budget::unlimited(), after_n);
+                assert!(matches!(got, Err(LocalError::Stopped)), "{n} {after}");
+                // The first cut comes after the first junction's payment and its edge's.
+                assert_eq!(whole, after <= planned + 1, "{n} {after}");
+            }
+        }
+    }
+
+    /// A hanging edge that would be carried on to two junctions, one past the other, with the walls on
+    /// opposite sides, is refused whichever way the edge and the path run: its end would move to the
+    /// one and then to the other. Carried on to either alone it is joined there.
+    #[test]
+    fn a_hanging_edge_carried_on_to_two_junctions_is_refused() {
+        let line = |ys: &[f64]| {
+            let inner = ys.iter().map(|&y| [1.0, y]);
+            let corners: Vec<[f64; 2]> = std::iter::once([0.0, 0.0])
+                .chain(inner)
+                .chain([[3.0, 0.0]])
+                .collect();
+            polyline(&corners, true)
+        };
+        for starts in [false, true] {
+            let ask = |ys: &[f64], turned: bool| {
+                let path = if turned { back(&line(ys)) } else { line(ys) };
+                let (mut d, ends, hanging) = hung(&path, &[([1.0, -5.0], [1.0, 1.0])], starts);
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let sides = [1.0, -1.0];
+                let got = join_hung(&mut d, &path, &hanging, ends, sides, &mut budget, &stop);
+                got.unwrap().map(|j| {
+                    let at = d.vertex(hanging[0].1).unwrap().record().point;
+                    (j.chain.len(), j.cut_off.len(), at.y)
+                })
+            };
+            for turned in [false, true] {
+                assert_eq!(ask(&[2.0, 3.0], turned), None, "{starts} {turned}");
+                assert_eq!(ask(&[3.0, 2.0], turned), None, "{starts} {turned}");
+                assert_eq!(ask(&[2.0], turned), Some((3, 0, 2.0)), "{starts} {turned}");
+                assert_eq!(ask(&[3.0], turned), Some((3, 0, 3.0)), "{starts} {turned}");
             }
         }
     }
