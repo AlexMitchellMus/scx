@@ -9,8 +9,8 @@ use super::{
     FaceId, InsertError, Length, Origin, Rim, Section, Size, Surface, one,
 };
 use scx_brep::{
-    FaceSide, VertexId,
-    op::{Done, Report},
+    Changes, Entity, FaceSide, RegionId, VertexId,
+    op::{Done, Report, Warning, WarningKind, carried},
 };
 use scx_make::{Span, extrude};
 use scx_num::{
@@ -294,7 +294,7 @@ fn sew(
     patch: &Brep,
     made: &mut [super::super::MadeFace],
     cx: &Cx<'_>,
-) -> Option<(Brep, scx_brep::Changes)> {
+) -> Option<(Brep, Changes, Sewn)> {
     let mut d = b.edit();
     let mut vertices = BTreeMap::new();
     let mut runs = BTreeMap::new();
@@ -431,8 +431,10 @@ fn sew(
     for &id in &c.chain {
         d.remove_edge(id)?;
     }
+    let mut placed = BTreeMap::new();
     for m in made {
-        let f = patch.face(m.face)?;
+        let from = m.face;
+        let f = patch.face(from)?;
         let mut r = f.record().clone();
         r.sides = shell?;
         if f.shell(FaceSide::Front).region().is_solid() {
@@ -442,9 +444,74 @@ fn sew(
             u.edge = *edges.get(&u.edge)?;
         }
         m.face = d.add_face(r).ok()?;
+        placed.insert(from, m.face);
         d.derive(m.face, Origin::Edge(m.edge)).ok()?;
     }
-    d.finish(cx.doc).ok()
+    let (body, changes) = d.finish(cx.doc).ok()?;
+    let sewn = Sewn {
+        faces: placed,
+        edges,
+        vertices,
+    };
+    Some((body, changes, sewn))
+}
+
+/// Where the wedge's entities are in the body it was sewn into.
+struct Sewn {
+    faces: BTreeMap<FaceId, FaceId>,
+    edges: BTreeMap<EdgeId, EdgeId>,
+    vertices: BTreeMap<VertexId, VertexId>,
+}
+
+impl Sewn {
+    /// `n` on what its entity became. The wedge's own walls are not sewn in: a note on one of
+    /// them, or on an edge of theirs, is the whole body's.
+    fn note(&self, n: Warning) -> Warning {
+        let entity = match n.entity {
+            Entity::Face(f) => self.faces.get(&f).copied().map(Entity::Face),
+            Entity::Edge(e) => self.edges.get(&e).copied().map(Entity::Edge),
+            Entity::Vertex(v) => self.vertices.get(&v).copied().map(Entity::Vertex),
+            Entity::Region(_) | Entity::Shell(_) => None,
+        };
+        Warning {
+            entity: entity.unwrap_or(Entity::Region(RegionId::OUTSIDE)),
+            kind: n.kind,
+        }
+    }
+}
+
+/// The proofs one roll of the wedge still owes (a sampled one, or one put off): they are carried
+/// into the result's report. `None` where it says anything else, a pick left out or a body not as
+/// asked, which the splice is not made for.
+fn owed<K>(r: &Report<K>) -> Option<Vec<Warning>> {
+    let proof = |w: &Warning| {
+        matches!(
+            w.kind,
+            WarningKind::Sampled { .. }
+                | WarningKind::Decided { .. }
+                | WarningKind::Deferred { .. }
+        )
+    };
+    let only = r.skipped.is_empty() && r.raised.is_empty() && r.warnings.iter().all(proof);
+    only.then(|| r.warnings.clone())
+}
+
+/// `notes` after the next roll. [`carried`] drops one whose entity is gone: a proof still owed is
+/// kept, on the whole body.
+fn followed(notes: &[Warning], changes: &Changes, out: &Brep) -> Vec<Warning> {
+    notes
+        .iter()
+        .flat_map(|n| {
+            let now = carried(std::slice::from_ref(n), None, changes, out);
+            if !now.is_empty() {
+                return now;
+            }
+            vec![Warning {
+                entity: Entity::Region(RegionId::OUTSIDE),
+                kind: n.kind,
+            }]
+        })
+        .collect()
 }
 
 fn roll(
@@ -557,7 +624,10 @@ pub(super) fn over(
         cx,
         budget,
     )?;
-    if !first.done.report.is_clean() || first.corners.iter().any(crate::MadeCorner::is_filled) {
+    let Some(notes) = owed(&first.done.report) else {
+        return Err(lost());
+    };
+    if first.corners.iter().any(crate::MadeCorner::is_filled) {
         return Err(lost());
     }
     let [wall] = first.made.as_slice() else {
@@ -606,9 +676,14 @@ pub(super) fn over(
         });
     }
     let last = roll(support, &asks, opts, cx, budget)?;
-    if !last.done.report.is_clean() || last.corners.iter().any(crate::MadeCorner::is_filled) {
+    let Some(more) = owed(&last.done.report) else {
+        return Err(lost());
+    };
+    if last.corners.iter().any(crate::MadeCorner::is_filled) {
         return Err(lost());
     }
+    let mut notes = followed(&notes, &last.done.changes, &last.done.body);
+    notes.extend(more);
     let Some(id) = one(last.done.changes.faces.kept(wall.face).into_iter()) else {
         return Err(lost());
     };
@@ -625,10 +700,14 @@ pub(super) fn over(
         return Err(lost());
     }
     cx.stop.check()?;
-    let Some((body, changes)) = sew(b, &c, &last.done.body, &mut made, cx) else {
+    let Some((body, changes, sewn)) = sew(b, &c, &last.done.body, &mut made, cx) else {
         return Err(lost());
     };
     cx.stop.check()?;
-    let done = Done::new(body, changes, Report::empty(budget.used()));
+    let mut report = Report::empty(budget.used());
+    report.warnings = notes.into_iter().map(|n| sewn.note(n)).collect();
+    report.warnings.sort();
+    report.warnings.dedup();
+    let done = Done::new(body, changes, report);
     Ok(Blended::new(done, made, Vec::new()))
 }
