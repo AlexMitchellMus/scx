@@ -287,9 +287,10 @@ pub enum MoveRefusal {
         /// The faces moved. After an end that went round two faces beside it, those two in the order come to.
         faces: Vec<FaceId>,
     },
-    /// A moved face, or one beside it, is a net, the move passes other faces, and the nets the faces have to
-    /// keep (all with geometry promotion off, [`Cx::promotes`]) do not go back on the body made: the space
-    /// it sweeps is made only of analytic faces, and the plain move would leave a wrong body.
+    /// A moved face, or one beside it, is a net, the move passes other faces, and a net that a face has to
+    /// keep does not go back on the body made: the space it sweeps is made only of analytic faces, and the
+    /// plain move would leave a wrong body. With geometry promotion off ([`Cx::promotes`]) every net is
+    /// kept, and with it on a flat one that a Boolean does not read as a plane.
     PassesAsNet {
         /// The faces moved.
         faces: Vec<FaceId>,
@@ -321,8 +322,9 @@ pub enum MoveUnsupported {
         face: FaceId,
     },
     /// The top of a block turned or drafted below the face of the plate it stands on, asked to stop
-    /// there ([`AtPlate::Stop`]): only a rectangular block alone on a block-like plate is clipped, about
-    /// a line along one of its sides. [`AtPlate::CutIn`] may make the tilt.
+    /// there ([`AtPlate::Stop`]). The clip takes a rectangular block about a line along one side,
+    /// alone on its plate or beside a separate rectangular block or through hole. Alone, it can also
+    /// lose one wall to a hinge oblique to its sides. [`AtPlate::CutIn`] may make the tilt.
     StopAtPlate {
         /// The block's top.
         face: FaceId,
