@@ -199,3 +199,46 @@ fn a_trim_through_the_chart_along_a_cylinder_s_seam_encloses_nothing() {
         }
     }
 }
+
+/// Off that line and back to it by a billionth, and by a millionth to both sides in turn.
+fn beside_the_plane<const FAR: bool>(ends: [Point3; 2], round: Vec3) -> NurbsCurve<3> {
+    let n = if FAR { 24 } else { 7 };
+    let off = move |i: usize| match (FAR, i % 4) {
+        _ if i == 0 || i == n => 0.0,
+        (false, _) => 1e-9,
+        (true, 1) => 1e-6,
+        (true, 3) => -1e-6,
+        (true, _) => 0.0,
+    };
+    spans(ends, |i| round * off(i), n)
+}
+
+/// A seam that is not the line itself: the cells under it take in a little, once each way round the
+/// wall, and the factors may not call that nothing. What one use takes in the other gives back.
+#[test]
+fn a_seam_beside_a_cylinder_s_line_is_enclosed_with_what_it_takes_in() {
+    for (name, along) in [
+        ("a billionth", beside_the_plane::<false> as Along),
+        ("a millionth", beside_the_plane::<true>),
+    ] {
+        for angle in [0.0, 1.1, 2.5] {
+            let ((b, exact), stop) = (bar(along, 0, false), Stop::new());
+            let b = leaning(&b, angle);
+            let what = format!("{name}, {angle}");
+            let mut budget = Budget::new(3_000_000);
+            let v = enclose_volume(&b, 1e-4 * exact, &mut budget, &stop).unwrap();
+            assert_eq!(v.settle, Settle::Reached, "{what}: {v:?}");
+            assert!(v.holds(exact), "{what}: {v:?} misses {exact}");
+            for s in b.shells() {
+                let mut budget = Budget::new(3_000_000);
+                let sign = volume_sign(&b, s.id(), &mut Scratch::new(), &mut budget, &stop);
+                let want = if s.region().is_solid() {
+                    Sign::Positive
+                } else {
+                    Sign::Negative
+                };
+                assert_eq!(sign.unwrap(), want, "{what}");
+            }
+        }
+    }
+}
