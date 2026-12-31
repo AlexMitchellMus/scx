@@ -10129,6 +10129,18 @@ impl Ctx<'_> {
                 let x = Extent1d::new(x.min().min(u), x.max().max(u)).ok_or(general)?;
                 grown = grown.with_x_interval(x);
             }
+            // a chamfer's plane that runs on over the faces past the vertex meets their edges farther
+            // aside than its own width where the faces flare (row `PF12587`: a post's filled foot):
+            // as far as those edges reach
+            if let Surface::Plane(p) = surface {
+                budget.charge(along.len() as u64)?;
+                for tip in along.iter().filter(|a| a.away).flat_map(|a| a.tips) {
+                    let d = tip - p.frame().origin();
+                    let uv =
+                        Point2::new(d.dot(p.frame().x().as_vec()), d.dot(p.frame().y().as_vec()));
+                    grown = grown.union(Extent2d::from_point(uv).ok_or(general)?);
+                }
+            }
             // a blend round an arc turns about its tube, and a box more than once round it names
             // each point twice: one turn at most, the same each side of the rails (row `PF9234`)
             if self.run.stops()

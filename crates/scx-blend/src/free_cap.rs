@@ -86,6 +86,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::piece_bounds::enclosed_piece;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
+use scx_surface::blend::Section;
 use scx_surface::{
     Aim, Definition, GapError, OnSurface, Short, Surface, SurfaceError, curve_on_surface,
     curve_surface_gap,
@@ -194,8 +195,12 @@ fn unwalked_cap(
     // PF976); and not where both side edges bend as the round's or meet their end faces
     // smoothly (the plan's [`crate::Corner::both_sides_same`]): the pin cuts that round by
     // both end faces, running it on past the vertex (row PF982)
+    // But a section tangent to its supports is never cut by end faces that run on from both of them
+    // and fall away from it: it ends on the plane of the two side lines (row PF12587)
     if c.both_sides_same() {
-        return Ok(Ok(None));
+        return Ok(Ok(
+            falling_away(body, plan, (v, e), supports, meter)?.map(|cap| (cap, None))
+        ));
     }
     // both side edges cliffs between two end faces, a curved one of which holds the other side
     // edge: the pin closes the round on that face's surface (`finish_nx1_end`, its
@@ -262,6 +267,204 @@ fn unwalked_cap(
         Some(cap) if proved_by(body, e, &cap, net || cap.on.is_some(), meter)? => Some((cap, None)),
         _ => None,
     }))
+}
+
+/// Where the supports of a blend tangent to them run on past its end, each tangent along a line side
+/// edge, into a face that bends away from the ball (row `PF12587`): an upright edge of a post whose
+/// foot was filled before, or of a pocket whose rim was rounded.
+///
+/// **Why no face there ends it.** Each such face touches its support's plane along the side line and
+/// bends off it on the side the blend is not on, so near the vertex the blend, inside both supports,
+/// meets it at no point but its rail's own end. There is no cut by both faces to take, and nothing to
+/// roll on to. A chord section is not tangent to its supports and does cross faces that fall away, so it
+/// keeps that cut.
+///
+/// **The plane** is the one the two side lines span, as at [`SideLines::Leaning`]: each rail ends where
+/// its support does. It is square to the edge where the lines are, and leans by as much as they do: at a
+/// post whose walls lean, the plane square to the edge is crossed by the rails past their supports'
+/// ends, or leaves a stub of the sharp edge.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FallsAway {
+    /// The plane's unit normal, out along the edge.
+    normal: Vec3,
+    /// Whether that plane is square to the edge.
+    square: bool,
+    /// The larger sine between a support and the face it runs on into.
+    turn: f64,
+}
+
+impl FallsAway {
+    /// [`FallsAway`] at the end `v` of the blend of `e` (of bend `bend`) between `supports`, `None`
+    /// where the end is not of that class or a face or edge there is not read.
+    ///
+    /// # Errors
+    ///
+    /// [`Halt`] where the budget runs out or the call is stopped.
+    pub(crate) fn at(
+        body: &Brep,
+        (v, e, bend): (VertexId, EdgeId, Bend),
+        supports: [FaceId; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, Halt> {
+        let mut meter = Meter { budget, stop };
+        meter.unit()?;
+        if !(corner::plane_round(body, e) || net_round(body, e, supports)) {
+            return Ok(None);
+        }
+        let (Some(out), Some(sides)) = (
+            leaving(body, e, v).map(|d| -d),
+            side_edges(body, v, e, supports),
+        ) else {
+            return Ok(None);
+        };
+        let away = match bend {
+            Bend::Convex => 1.0,
+            Bend::Concave => -1.0,
+        };
+        let tol = body.resolution().approx().mm();
+        let mut turn = 0.0_f64;
+        for (s, (side, tau)) in supports.into_iter().zip(sides) {
+            meter.unit()?;
+            let (Some(g), Some(n), Some(into)) = (
+                body.edge(side),
+                outward_at(body, s, v),
+                into_support(body, s, e, v),
+            ) else {
+                return Ok(None);
+            };
+            let Some(end) = g.fins().map(|f| f.face).find(|&f| f != s) else {
+                return Ok(None);
+            };
+            if !is_line(g, tol) || tau.dot(into) <= ALONG {
+                return Ok(None);
+            }
+            meter.pay(flat_work(body, [end]))?;
+            let Some((m, falls)) = bend_across(body, end, v, n.cross(tau), &mut meter)? else {
+                return Ok(None);
+            };
+            if n.dot(m) <= 0.0 || falls * away <= ALONG {
+                return Ok(None);
+            }
+            turn = turn.max(n.cross(m).length());
+        }
+        let [(_, a), (_, b)] = sides;
+        let Some(n) = a.cross(b).normalized().map(scx_num::math::UnitVec3::as_vec) else {
+            return Ok(None);
+        };
+        let normal = if n.dot(out) < 0.0 { -n } else { n };
+        Ok((normal.dot(out) > ALONG).then(|| Self {
+            normal,
+            square: normal.cross(out).length() <= corner::FLUSH,
+            turn,
+        }))
+    }
+
+    /// Whether the faces run on tangent to the supports over a cap `wide` across: one that leaves its
+    /// support at a slope, carried back over it, may cut the blend. To half the accuracy.
+    pub(crate) fn over(&self, body: &Brep, wide: f64) -> bool {
+        self.turn * wide <= 0.5 * body.resolution().approx().mm()
+    }
+}
+
+/// The cap at an end of the class [`FallsAway`]. `None` where the end is not of it, or the cap is not
+/// proved clear of the body's faces: the end is then the cut by both faces, as before.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn falling_away(
+    body: &Brep,
+    plan: &Plan,
+    (v, e): (VertexId, EdgeId),
+    supports: [FaceId; 2],
+    meter: &mut Meter<'_>,
+) -> Result<Option<Cap>, Halt> {
+    let (Some(bend), Some((run, _))) = (
+        corner::bend_of(plan, e),
+        corner::planned_of(plan, e).and_then(|p| p.run_ending(e, v)),
+    ) else {
+        return Ok(None);
+    };
+    // the rule before Brett's D166 runs a chamfer on; asked to stop, it ends where a round does
+    if run.blend().section() == Section::Chord && !plan.stops_at(e, v) {
+        return Ok(None);
+    }
+    let at = FallsAway::at(body, (v, e, bend), supports, meter.budget, meter.stop)?;
+    let Some(at) = at else {
+        return Ok(None);
+    };
+    let on = if at.square {
+        corner::CapOn::Square
+    } else {
+        corner::CapOn::Tangent(at.normal)
+    };
+    let Some(cap) = corner::cap_by(body, plan, v, e, corner::Next::One, on)
+        .filter(|cap| sections_straight(body, cap))
+    else {
+        return Ok(None);
+    };
+    let wide = cap
+        .spokes
+        .iter()
+        .map(|s| (s.foot - cap.point).length())
+        .fold(0.0, f64::max);
+    Ok((at.over(body, wide) && proved_by(body, e, &cap, true, meter)?).then_some(cap))
+}
+
+/// The unit normal of face `f` at its vertex `v`, away from the solid, and how `f` bends there along
+/// `across`: its normal curvature about that normal, above zero where it bends toward it. `None` where
+/// the foot is not found or the surface has neither there.
+///
+/// # Errors
+///
+/// [`Halt`] where the budget runs out or the call is stopped.
+fn bend_across(
+    body: &Brep,
+    f: FaceId,
+    v: VertexId,
+    across: Vec3,
+    meter: &mut Meter<'_>,
+) -> Result<Option<(Vec3, f64)>, Halt> {
+    let (Some(face), Some(vertex)) = (body.face(f), body.vertex(v)) else {
+        return Ok(None);
+    };
+    let (s, at) = (face.surface(), vertex.point());
+    let foot = match s.invert(at, None, None, meter.budget, meter.stop) {
+        Ok(found) => found.into_foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
+        Err(_) => return Ok(None),
+    };
+    if (s.point(foot) - at).length() > body.resolution().approx().mm() {
+        return Ok(None);
+    }
+    // at a net's upper end the piece before it is the only one
+    let side = match s {
+        Surface::Nurbs(net) => {
+            let d = net.domain();
+            [(foot.x, d.x_max()), (foot.y, d.y_max())].map(|(t, end)| {
+                if t >= end {
+                    Approach::Below
+                } else {
+                    Approach::Above
+                }
+            })
+        }
+        _ => [Approach::Above; 2],
+    };
+    let Some(n) = s.normal(foot, side).map(scx_num::math::UnitVec3::as_vec) else {
+        return Ok(None);
+    };
+    let Some(bend) = s.normal_curvature(foot, side, across - n * n.dot(across)) else {
+        return Ok(None);
+    };
+    let out = if face.shell(FaceSide::Front).region().is_solid() {
+        -1.0
+    } else {
+        1.0
+    };
+    Ok(Some((n * out, bend.along * out)))
 }
 
 /// The points, knots or sides of one scan read for a unit of work.
@@ -7552,7 +7755,7 @@ mod tests {
                 let ask = crate::BlendAsk {
                     edges: vec![e.id()],
                     size: Size::Radius(Length::from_mm(3.0)),
-                    section: scx_surface::blend::Section::Circle,
+                    section: Section::Circle,
                 };
                 let asks = [ask];
                 let planned = plan(&b, &asks, tol, &mut budget, &stop).unwrap();
@@ -8905,7 +9108,7 @@ mod tests {
             let ask = BlendAsk {
                 edges: vec![e],
                 size: Size::Radius(Length::from_mm(radius)),
-                section: scx_surface::blend::Section::Circle,
+                section: Section::Circle,
             };
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let tol = b.resolution().approx();
@@ -8943,7 +9146,7 @@ mod tests {
             let ask = BlendAsk {
                 edges: vec![e],
                 size: Size::Radius(Length::from_mm(2.0)),
-                section: scx_surface::blend::Section::Circle,
+                section: Section::Circle,
             };
             let tol = b.resolution().approx();
             let made = |budget: &mut Budget, stop: &Stop| {
@@ -9470,7 +9673,7 @@ mod tests {
             let ask = BlendAsk {
                 edges: vec![e],
                 size: Size::Radius(Length::from_mm(1.0)),
-                section: scx_surface::blend::Section::Circle,
+                section: Section::Circle,
             };
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let tol = b.resolution().approx();
