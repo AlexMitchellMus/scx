@@ -3819,7 +3819,9 @@ fn circle_to_pole(
 
 /// The spline `curve` of the ball `ball` over `interval`, moved on the ball so that each end within
 /// `zone` of a pole and held to it ([`held_to_pole`]) is at the pole, and an end that is not stays;
-/// `None` where neither end is moved.
+/// `None` where neither end is moved. With the most a point of it over `interval` is moved by at one
+/// parameter: the two curves have the same knots and weights, so it is no more than the most a
+/// control point that acts there is.
 ///
 /// Each place `p` moves by `w x (p - o)`, `o` the ball's centre: a turn of the ball to first order,
 /// so the curve stays on the ball, and by no more than its ends do. `w` runs evenly over the
@@ -3842,7 +3844,7 @@ fn spline_to_poles(
     held: [Option<(Point3, f64)>; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<NurbsCurve<3>>, FitCause> {
+) -> Result<Option<(NurbsCurve<3>, f64)>, FitCause> {
     stop.check().map_err(|_| FitCause::Stopped)?;
     budget.charge(2).map_err(FitCause::Exhausted)?;
     let Some(ends) = turns_to_poles(curve, ball, interval, zone, held) else {
@@ -3850,12 +3852,42 @@ fn spline_to_poles(
     };
     let work = POLE_WALKS.saturating_mul(curve.points().len() as u64);
     budget.charge(work).map_err(FitCause::Exhausted)?;
-    turned_to_poles(curve, ball, interval, &ends, stop)
+    let Some(turned) = turned_to_poles(curve, ball, interval, &ends, stop)? else {
+        return Ok(None);
+    };
+    let moved = most_moved(curve, &turned, interval, stop)?;
+    Ok(Some((turned, moved)))
 }
 
-/// The walks [`turned_to_poles`] takes over a spline's control points: their shares, and the points,
-/// the weights and the knots of each of the two curves it makes.
-const POLE_WALKS: u64 = 7;
+/// The most a control point of `from` that acts within `interval` stands from `to`'s, a curve of the
+/// same knots and weights, rounded up.
+///
+/// # Errors
+///
+/// [`FitCause::Stopped`].
+fn most_moved(
+    from: &NurbsCurve<3>,
+    to: &NurbsCurve<3>,
+    interval: Extent1d,
+    stop: &Stop,
+) -> Result<f64, FitCause> {
+    let (knots, reach) = (from.knots(), from.degree() + 1);
+    let mut most = 0.0_f64;
+    for (i, (p, q)) in from.points().iter().zip(to.points()).enumerate() {
+        if i % POLE_POLL == 0 {
+            stop.check().map_err(|_| FitCause::Stopped)?;
+        }
+        let acts = |(a, b): (&f64, &f64)| *a <= interval.max() && *b >= interval.min();
+        if knots.get(i).zip(knots.get(i + reach)).is_none_or(acts) {
+            most = most.max(Point3::from(*p).distance(Point3::from(*q)));
+        }
+    }
+    Ok(most * (1.0 + 16.0 * f64::EPSILON))
+}
+
+/// The walks [`spline_to_poles`] takes over a spline's control points: their shares, the points,
+/// the weights and the knots of each of the two curves it makes, and how far they moved.
+const POLE_WALKS: u64 = 8;
 
 /// The control points [`turned_to_poles`] walks between two looks at the stop flag.
 const POLE_POLL: usize = 1024;
@@ -5974,15 +6006,20 @@ impl Fitter<'_> {
 
     /// The pcurve of a ball's circle or spline that ends beside a pole, up to a zone off it: the fit
     /// of the ball's curve beside it that ends at the pole itself ([`circle_to_pole`],
-    /// [`spline_to_poles`]), its gap certified within D10's sum. The curve followed to the letter
+    /// [`spline_to_poles`]), its gap stated within D10's sum. The curve followed to the letter
     /// goes round the pole there in no length at all, and a pcurve so fitted turns sharply next to
     /// its end (the check's `TrimShape` `Sharp`, rows PF7666 and PF10296). `None` for any other
-    /// curve, and where the gap is not so certified; the caller fits the curve.
+    /// curve, and where the gap is not so stated; the caller fits the curve.
+    ///
+    /// A spline's gap is the fit's own bound with the most the spline was moved by
+    /// ([`spline_to_poles`]), so it is proved where the fit is and deferred where that is
+    /// ([`Proofs::Sample`]). A circle's is searched for.
     ///
     /// # Errors
     ///
     /// [`FitCause::Exhausted`] and [`FitCause::Stopped`], which are no answer about the curve.
-    // perf: a curve on a ball that ends within a zone of a pole: one gap search past the fit's.
+    // perf: a curve on a ball that ends within a zone of a pole: for a circle, and for a spline
+    // whose summed bound is past D10's sum, one gap search past the fit's.
     fn ended_at_pole(
         &mut self,
         edge: EdgeId,
@@ -5997,11 +6034,12 @@ impl Fitter<'_> {
         let beside = match (curve, surface) {
             (Curve::Nurbs(c), Surface::Sphere(ball)) => {
                 spline_to_poles(c, ball, interval, t.zone, held, self.budget, self.stop)?
-                    .map(|c| Curve::Nurbs(Arc::new(c)))
+                    .map(|(c, moved)| (Curve::Nurbs(Arc::new(c)), Some(moved)))
             }
-            _ => circle_to_pole(curve, surface, interval, t.zone, held).map(Curve::Circle),
+            _ => circle_to_pole(curve, surface, interval, t.zone, held)
+                .map(|c| (Curve::Circle(c), None)),
         };
-        let Some(beside) = beside else {
+        let Some((beside, moved)) = beside else {
             return Ok(None);
         };
         let aim = PcurveAim::within(t.zone / 4.0).with_proofs(self.proofs);
@@ -6013,6 +6051,18 @@ impl Fitter<'_> {
             // A fit that missed its aim because its search was ended says so by the budget and flag.
             Err(_) => return self.ended().map(|()| None),
         };
+        let sum = t.re + t.zone;
+        let bound = moved.map(|by| (fit.bound + by).next_up());
+        if let Some(bound) = bound.filter(|b| *b <= sum) {
+            let pc = fit.curve();
+            // As [`Self::certified`] refuses it.
+            if ends_at_pole(surface, curve, interval, sum)
+                && dog_legs(surface, &pc, interval, (sum, t.zone))
+            {
+                return Ok(None);
+            }
+            return Ok(self.stated(edge, pc, bound, fit.deferred));
+        }
         let found = self.certified(edge, curve, surface, interval, fit.curve(), t);
         if found.is_none() {
             self.ended()?;
@@ -6062,23 +6112,35 @@ impl Fitter<'_> {
         if bound.is_nan() || bound > sum {
             return None;
         }
+        self.stated(edge, pc, bound, false)
+    }
+
+    /// `pc` recorded as `edge`'s pcurve at the gap `bound`, within D10's sum: proved, or, where it
+    /// is `deferred`, read from samples and owed ([`Owed::PcurveEdgeGap`]).
+    fn stated(&mut self, edge: EdgeId, pc: Curve2, bound: f64, deferred: bool) -> Option<Fit> {
         let acc = Accuracy::new(Length::from_mm(bound))?;
         // The curve is off the surface (`pcurve_of` refused it), so the use says by how much,
         // inside the zone too (01 §2.1).
-        let basis = Basis::Certified(crate::use_proof::certificate(Length::from_mm(bound)));
+        let basis = if deferred {
+            Basis::Deferred {
+                owed: Owed::PcurveEdgeGap,
+            }
+        } else {
+            Basis::Certified(crate::use_proof::certificate(Length::from_mm(bound)))
+        };
         let recorded = Some(Arc::new(Recorded { acc, basis }));
         self.out.push(FittedUse {
             edge,
             bound,
             proved: true,
-            deferred: false,
+            deferred,
             fits: 0,
             raise: None,
         });
         let fit = Fit {
             pc,
             recorded,
-            proof: Some(Length::from_mm(bound)),
+            proof: (!deferred).then(|| Length::from_mm(bound)),
         };
         self.done.entry(edge).or_insert_with(|| fit.clone());
         Some(fit)
@@ -7654,7 +7716,7 @@ mod pole_spline_tests {
             spline_to_poles(&curve, &ball, over, ZONE, [None; 2], budget, stop)
         };
         let mut all = Budget::unlimited();
-        let moved = run(two(0), &mut all, &Stop::new()).unwrap().unwrap();
+        let (moved, by) = run(two(0), &mut all, &Stop::new()).unwrap().unwrap();
         let first = Point3::from(moved.point(0.0, Approach::Above).unwrap());
         assert!(
             first.distance(Point3::new(0.0, 0.0, 10.0)) < 1e-12,
@@ -7662,7 +7724,15 @@ mod pole_spline_tests {
         );
         let last = Point3::from(moved.point(1e-4, Approach::Below).unwrap());
         assert!(last.distance(Point3::from(curve.point(1e-4, Approach::Below).unwrap())) < 1e-12);
-        assert_eq!(all.used(), 2 + 7 * (n as u64 + 1));
+        assert_eq!(all.used(), 2 + 8 * (n as u64 + 1));
+        for i in 0..=100 {
+            let t = 1e-4 * f64::from(i) / 100.0;
+            let [p, q] = [&moved, &curve].map(|c| c.point(t, Approach::Below).unwrap());
+            let off = Point3::from(p).distance(Point3::from(q));
+            assert!(off <= by + 1e-14, "{t}: {off:e} past {by:e}");
+        }
+        // The end is half a zone from the pole, and no point is moved by more.
+        assert!((by - 10.0 * FROM).abs() < 1e-9 * ZONE + 1e-14, "{by:e}");
 
         for grant in [0, 1, 2, 100, all.used() - 1] {
             let got = run(two(0), &mut Budget::new(grant), &Stop::new());
@@ -7732,6 +7802,48 @@ mod pole_spline_tests {
             run(&mut Budget::unlimited(), &stop),
             Err(FitCause::Stopped)
         ));
+    }
+
+    /// The gap stated is at least the image's distance from the spline and no more than the fit's aim
+    /// past what the end was moved by; with sampled proofs it is owed, not proved.
+    #[test]
+    fn a_form_ended_at_a_pole_states_its_gap() {
+        let (curve, surface) = (Curve::Nurbs(Arc::new(arc())), Surface::Sphere(ball()));
+        let edge = crate::EdgeId::from_raw(0);
+        let t = Target {
+            zone: ZONE,
+            re: ZONE,
+            rec: None,
+            stands: false,
+        };
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let res = Resolution::new(Length::from_mm(ZONE)).unwrap();
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut fitter = Fitter {
+                proofs,
+                ..fitter(&mut budget, &stop)
+            };
+            let fit = fitter
+                .ended_at_pole(edge, (&curve, &surface, over), res, t, [None; 2])
+                .unwrap()
+                .unwrap();
+            let used = fitter.out.first().unwrap();
+            assert_eq!(used.deferred, proofs == Proofs::Sample);
+            assert_eq!(fit.proof.is_some(), proofs == Proofs::Prove);
+            let bound = used.bound;
+            let least = 10.0 * FROM;
+            assert!((least..=least + 0.25 * ZONE + 1e-12).contains(&bound));
+            for i in 0..=2000 {
+                let s = f64::from(i) / 2000.0;
+                let uv = fit.pc.point(s);
+                let off = surface.point(uv).distance(curve.point(s));
+                assert!(
+                    off <= bound + 1e-13,
+                    "{proofs:?} {s}: {off:e} past {bound:e}"
+                );
+            }
+        }
     }
 
     /// Each use of a spline in a loop of two thousand is written without a look at the others: a
