@@ -45,7 +45,9 @@ use crate::import::{
     AsSurfaces, Blocked, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
 use crate::read::{Whole, read_with};
-use crate::skeleton::{Faults, Loop, boolean, get, reference, refs, wrong};
+use crate::skeleton::{
+    Faults, Loop, boolean, each_ref, flat, get, is_own_plane, reference, refs, wrong,
+};
 use crate::solids;
 use crate::tessellated::Reads;
 use crate::{
@@ -150,7 +152,7 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
         let (made, spline) = run_under(ex, body, cx, (None, None), proofs, work);
         let built = made.and_then(|(body_out, mut parts)| {
             parts.notes.splice(0..0, flat.iter().copied());
-            finished(body, body_out, parts, None, cx, work)
+            finished(ex, body, body_out, parts, None, cx, work)
         });
         (built, spline)
     };
@@ -180,7 +182,7 @@ fn constructed(
     work: &mut Budget,
 ) -> Result<Built> {
     let (made, parts) = solids::build(ex, body, by_faces, cx, work)?;
-    let mut built = finished(body, made, parts, None, cx, work)?;
+    let mut built = finished(ex, body, made, parts, None, cx, work)?;
     built.source_solid = solids::source(ex, body).map(Box::new);
     Ok(built)
 }
@@ -245,7 +247,7 @@ fn exterior(
         body: body.entity,
         faces,
     });
-    finished(&sheets, out, parts, None, cx, work)
+    finished(ex, &sheets, out, parts, None, cx, work)
 }
 
 /// `body` without its voids that enclose no volume ([`Voids::flat`]), with a note for each;
@@ -361,7 +363,7 @@ fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
     let (exploded, parts) = run(ex, &sheets, cx, Some(join), None, work)?;
     let (sewn, mut parts, report) = sew_on(&exploded, parts, body.kind, join, cx, work)?;
     parts.notes.splice(0..0, flat.iter().copied());
-    finished(body, sewn, parts, Some(report), cx, work)
+    finished(ex, body, sewn, parts, Some(report), cx, work)
 }
 
 /// `body`'s faces that `keep` takes, each in a shell of its own, as a sheet: the faces do not
@@ -551,7 +553,7 @@ fn as_surfaces(
         left_out: left_out.len(),
     });
     let mut built =
-        finished(&sheets, sewn, parts, Some(report), cx, work).map_err(|_| refused.clone())?;
+        finished(ex, &sheets, sewn, parts, Some(report), cx, work).map_err(|_| refused.clone())?;
     // The rounds' PinRetry notes are recorded on the sheet (on its first edge that owes
     // nothing). `Built` has no warning list: `AsSurfaces::retries` reports the rounds on the
     // result, also for a sheet with no edge, where `settle` gives the note only as a warning.
@@ -879,6 +881,7 @@ impl Assembled {
 
 /// The built body of `parts`, after the import check, run on what is left of `work`.
 fn finished(
+    ex: &Exchange,
     body: &ImportedBody,
     body_out: Brep,
     mut parts: Assembled,
@@ -889,6 +892,8 @@ fn finished(
     let body_out = joined_touching(body_out, &mut parts, cx, work)?;
     linked(&body_out, &parts)?;
     open_closed_shells(body, &body_out, &mut parts);
+    // Before the check: the body stands where that ends short of its answer for want of budget.
+    let read_since = read_since(ex, body, &parts.faces, cx.stop, work)?;
     let findings = cx
         .metered(work, |cx| {
             scx_check::check_proved(&body_out, &parts.proofs, cx, Scope::Import)
@@ -940,7 +945,45 @@ fn finished(
         vertices: parts.vertices,
         stitch,
         surfaces: None,
+        read_since,
     })
+}
+
+/// Those of the built `faces` of `body` that 0.8.0 did not read: its `FACE`s of polygons
+/// ([`Built::face_numbers`]). Each planned face is charged before it is looked at, and in a body
+/// with such a `FACE` also each built one.
+///
+/// # Errors
+///
+/// [`BuildError::Exhausted`] and [`BuildError::Cancelled`].
+fn read_since(
+    ex: &Exchange,
+    body: &ImportedBody,
+    faces: &[(u64, FaceId)],
+    stop: &Stop,
+    work: &mut Budget,
+) -> Result<BTreeSet<FaceId>> {
+    stop.check().map_err(|_| BuildError::Cancelled)?;
+    let mut own = BTreeSet::new();
+    for (k, plan) in faces_of(body).enumerate() {
+        geom::poll(k, stop).map_err(|_| BuildError::Cancelled)?;
+        work.charge(1).map_err(BuildError::Exhausted)?;
+        if is_own_plane(ex, plan) {
+            own.insert(plan.entity);
+        }
+    }
+    let mut since = BTreeSet::new();
+    if own.is_empty() {
+        return Ok(since);
+    }
+    for (k, &(entity, id)) in faces.iter().enumerate() {
+        geom::poll(k, stop).map_err(|_| BuildError::Cancelled)?;
+        work.charge(1).map_err(BuildError::Exhausted)?;
+        if own.contains(&entity) {
+            since.insert(id);
+        }
+    }
+    Ok(since)
 }
 
 /// `body` with its copies of one line where it touches itself joined into one edge of four
@@ -2057,6 +2100,94 @@ impl Reading<'_> {
         self.asm.add_vertex(id, Point3::new(q[0], q[1], q[2]))
     }
 
+    /// The plane of the `FACE` `id`, which names no surface ([`flat`]), from the polygons of its
+    /// `bounds`: through the mean of their corners, its normal the way they turn, each as its
+    /// bound's orientation has it. Their areas are added up: a hole turns the other way and is
+    /// smaller than the outline round it, so which bound is the outline need not be known.
+    /// Each bound and each corner is charged to the body's work before it is read.
+    ///
+    /// # Errors
+    ///
+    /// The face's where a bound is no polygon, as of a face without a surface;
+    /// [`BuildError::Degenerate`] naming it where its polygons have no area, or so little that its
+    /// direction is rounding.
+    fn plane_of(
+        &self,
+        id: u64,
+        bounds: &[u64],
+        rec: &mut geom::Recognize<'_>,
+    ) -> Result<file::Surface> {
+        let mut twice = Vec3::ZERO;
+        let mut corners = Vec::new();
+        let poll = |k: usize, stop: &Stop| geom::poll(k, stop).map_err(|_| BuildError::Cancelled);
+        rec.stop.check().map_err(|_| BuildError::Cancelled)?;
+        for (k, &bid) in bounds.iter().enumerate() {
+            rec.budget.charge(1).map_err(BuildError::Exhausted)?;
+            poll(k, rec.stop)?;
+            let be = get(self.ex, bid)?;
+            let bp = be
+                .record("FACE_OUTER_BOUND")
+                .or_else(|| be.record("FACE_BOUND"))
+                .ok_or_else(|| wrong(be, bid, "a face bound").within(id))?;
+            let lid = reference(bid, bp, 1)?;
+            let Some(Loop::Poly(pp)) = Loop::of(get(self.ex, lid)?) else {
+                let e = get(self.ex, id)?;
+                return Err(wrong(e, id, "a face with a surface").into());
+            };
+            // Its first corner and the last one read. The area is taken from the first, so that a
+            // face far from the origin keeps its digits.
+            let mut last: Option<(Point3, Point3)> = None;
+            let mut area = Vec3::ZERO;
+            each_ref(lid, pp, 1, |q| {
+                rec.budget.charge(1).map_err(BuildError::Exhausted)?;
+                poll(corners.len(), rec.stop)?;
+                let [x, y, z] = self.reader.point(q)?;
+                let p = Point3::new(x, y, z);
+                corners.push(p);
+                let first = last.map_or(p, |(first, before)| {
+                    area += (before - first).cross(p - first);
+                    first
+                });
+                last = Some((first, p));
+                Ok::<_, BuildError>(())
+            })?;
+            twice = if boolean(bid, bp, 2)? {
+                twice + area
+            } else {
+                twice - area
+            };
+        }
+        let none = BuildError::Degenerate { edge: id };
+        let &first = corners.first().ok_or_else(|| none.clone())?;
+        let (size, normal) = twice.length_and_unit().ok_or_else(|| none.clone())?;
+        let share = 1.0 / corners.len() as f64;
+        let (mut mean, mut long) = (Vec3::ZERO, 0.0_f64);
+        for (k, &p) in corners.iter().enumerate() {
+            poll(k, rec.stop)?;
+            mean += (p - first) * share;
+            long = long.max((p - first).length());
+        }
+        // All but a line: narrower than the allowance on its longest reach from a corner. Its
+        // corners are on a plane through that line whichever way it is turned about it; where they
+        // are not, the area is rounding and so is the normal.
+        let allowed = self.asm.allowance();
+        if size <= allowed * long {
+            for (k, &p) in corners.iter().enumerate() {
+                poll(k, rec.stop)?;
+                if (p - first - mean).dot(normal.as_vec()).abs() > allowed {
+                    return Err(none);
+                }
+            }
+        }
+        Ok(file::Surface::Plane {
+            position: file::Placement {
+                origin: (first + mean).to_array(),
+                axis: Some(normal.as_vec().to_array()),
+                ref_direction: None,
+            },
+        })
+    }
+
     /// A `POLY_LOOP` (ISO 10303-42: a closed polygon of points, `params` its record) as edge
     /// uses: a line from each point to the next and from the last back to the first, a point
     /// written twice in a row once, and a last point that is the first left out (the pin's
@@ -2172,6 +2303,7 @@ impl Reading<'_> {
         let p = e
             .record("ADVANCED_FACE")
             .or_else(|| e.record("FACE_SURFACE"))
+            .or_else(|| flat(e, |i| self.ex.get(i)))
             .ok_or_else(|| wrong(e, id, "a face with a surface"))?;
         let bounds = refs(id, p, 1)?;
         // A face listing more bounds than any face needs is refused before any is read: one
@@ -2181,9 +2313,16 @@ impl Reading<'_> {
         if bounds.len() > MAX_BOUNDS {
             return Err(uses::too_many_bounds(id, bounds.len()));
         }
-        let (trimmed, given) = self
-            .locals
-            .on_face(self.ex, &mut self.reader, id, surface, rec)?;
+        let polygons = surface == id && flat(e, |i| self.ex.get(i)).is_some();
+        let (trimmed, given) = if polygons {
+            (
+                std::sync::Arc::new(self.plane_of(id, &bounds, rec)?),
+                geom::refined::Given::default(),
+            )
+        } else {
+            self.locals
+                .on_face(self.ex, &mut self.reader, id, surface, rec)?
+        };
         if let Some(note) = given.note {
             self.asm.note(note);
         }
@@ -2951,7 +3090,7 @@ struct Part {
     /// Its surface entity.
     surface: u64,
     /// Its surface as the file writes it.
-    trimmed: std::sync::Arc<scx_p21::part42::geom::Surface>,
+    trimmed: std::sync::Arc<file::Surface>,
     /// Error of the conversion from a local basis, before recognition.
     rounding: f64,
     shell: usize,

@@ -5,6 +5,7 @@
 use core::fmt;
 use scx_brep::op::Outcome;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use scx_boolean::BooleanError;
 use scx_brep::{
@@ -252,9 +253,10 @@ pub enum BuildError {
     },
     /// An edge whose vertices are the same point of a curve that does not close, or two
     /// vertices at the same parameter of one: an edge of no length. Also a `POLY_LOOP` of
-    /// fewer than three points or with a side of no length.
+    /// fewer than three points or with a side of no length, and a `FACE` whose polygons have no
+    /// area to give it a plane, or next to none.
     Degenerate {
-        /// The `EDGE_CURVE` (or the `POLY_LOOP`).
+        /// The `EDGE_CURVE` (or the `POLY_LOOP`, or the `FACE`).
         edge: u64,
     },
     /// A gap the search did not decide: the body is not built rather than built on a
@@ -1648,6 +1650,34 @@ pub struct Built {
     /// [`build_as_surfaces`](crate::build_as_surfaces)); `None` for a body built as the file
     /// wrote it.
     pub surfaces: Option<AsSurfaces>,
+    /// The faces 0.8.0 could not read ([`Self::face_numbers`]).
+    pub(crate) read_since: BTreeSet<FaceId>,
+}
+
+impl Built {
+    /// The number of each face of [`body`](Self::body), in the order of [`Brep::faces`]: its place
+    /// in that order, but for a `FACE` of polygons, which names no surface and was not read by
+    /// 0.8.0. Beside faces 0.8.0 did read, which it could give as a sheet
+    /// ([`surfaces`](Self::surfaces)), the number of such a face comes after all of theirs, so
+    /// they have the numbers they had in 0.8.0. Without such a face these are 0, 1, 2 and so on.
+    /// Nothing is said of the numbers of other versions.
+    ///
+    /// For a caller that keeps a face by its number. [`faces`](Self::faces) says which entity of
+    /// the file each face is.
+    #[must_use]
+    pub fn face_numbers(&self) -> Vec<usize> {
+        let mut next = 0;
+        let mut numbers: Vec<Option<usize>> = Vec::with_capacity(self.body.faces().len());
+        for face in self.body.faces() {
+            let counted = !self.read_since.contains(&face.id());
+            numbers.push(counted.then_some(next));
+            next += usize::from(counted);
+        }
+        let mut last = next..;
+        (numbers.into_iter())
+            .filter_map(|n| n.or_else(|| last.next()))
+            .collect()
+    }
 }
 
 /// The construction a file gives a body by ([`Built::source_solid`]).
