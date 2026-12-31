@@ -70,7 +70,21 @@ fn feet_on(
             continue;
         }
         let beside = feet::beside(body, c.face, (&mut *balance, cx.stop))?;
-        near.extend(beside.into_iter().filter(|g| !c.supports.contains(g)));
+        for g in beside.into_iter().filter(|g| !c.supports.contains(g)) {
+            near.insert(g);
+            // (the flats the round ends on: a foot on one of them may come to lie over it)
+            if !asked.contains_key(&g)
+                && let Some((_, up)) = body.face(g).and_then(outward_plane)
+                && let Some(to) = Corner::moved(body, c, asked, up)
+            {
+                for f in feet::beside(body, g, (&mut *balance, cx.stop))? {
+                    feet::pay((&mut *balance, cx.stop))?;
+                    if to.reaches(body, f, (&mut *balance, cx.stop))? {
+                        near.insert(f);
+                    }
+                }
+            }
+        }
     }
     let mut out = Vec::new();
     for g in near {
@@ -129,6 +143,111 @@ fn feet_on(
         }
     }
     Ok(out)
+}
+
+/// Where the round of a plate's corner comes to rest between its two sides, seen along its axis.
+struct Corner {
+    /// A point of its axis.
+    centre: Point3,
+    /// The ways out of its two sides.
+    sides: [Vec3; 2],
+    radius: f64,
+}
+
+impl Corner {
+    /// The round `c` between two flat sides, square to `up`, once these have moved as `asked`; `None` for any
+    /// other and where neither moves.
+    fn moved(body: &Brep, c: &Carried, asked: &BTreeMap<FaceId, Length>, up: Vec3) -> Option<Self> {
+        let (Route::Reblend, Section::Circle, &AskSize::Radius(radius)) =
+            (c.route, c.section, &c.size)
+        else {
+            return None;
+        };
+        let Some(Surface::Cylinder(round)) = body.face(c.face).map(scx_brep::Face::surface) else {
+            return None;
+        };
+        let by = c.supports.map(|s| asked.get(&s).map_or(0.0, |d| d.mm()));
+        if by == [0.0; 2] {
+            return None;
+        }
+        let [n, m] = c.supports.map(|s| body.face(s).and_then(outward_plane));
+        let ((_, n), (_, m)) = (n?, m?);
+        // (a corner of the plate, its round full: not one between a side and a wall that stands on it)
+        let axis = round.frame().z().as_vec();
+        if axis.cross(up).length() > scx_local::TANGENT_ANGLE
+            || body.face(c.face).map(crate::margin::outward_sign)? * round.sense().sign() < 0.0
+        {
+            return None;
+        }
+        let g = n.dot(m);
+        let det = 1.0 - g * g;
+        if det <= scx_local::TANGENT_ANGLE {
+            return None;
+        }
+        let [d, e] = by;
+        Some(Self {
+            centre: round.frame().origin() + n * ((d - g * e) / det) + m * ((e - g * d) / det),
+            sides: [n, m],
+            radius: radius.mm(),
+        })
+    }
+
+    /// Whether the round, at rest, lies under the foot `f` of a round post by more than the resolution: the
+    /// circle the foot ends in runs out past it. It is farthest out on the line from the round's axis through
+    /// the post's, and there it is past the round where that line leaves between the two sides.
+    fn reaches(
+        &self,
+        body: &Brep,
+        f: FaceId,
+        (balance, stop): (&mut Budget, &Stop),
+    ) -> Result<bool, OffsetError> {
+        let (axis, wide) = match body.face(f).map(scx_brep::Face::surface) {
+            Some(Surface::Torus(t)) => (t.frame(), t.major().mm()),
+            Some(Surface::Cone(c)) => {
+                let Some(wide) = widest(body, f, c.frame().z().as_vec(), (balance, stop))? else {
+                    return Ok(false);
+                };
+                (c.frame(), wide)
+            }
+            _ => return Ok(false),
+        };
+        let z = axis.z().as_vec();
+        let to = axis.origin() - self.centre;
+        let to = to - z * to.dot(z);
+        let far = to.length();
+        let [n, m] = self.sides;
+        let g = n.dot(m);
+        let (p, q) = (to.dot(n), to.dot(m));
+        Ok(p - g * q > 0.0
+            && q - g * p > 0.0
+            && far + wide > self.radius + body.resolution().zone().mm())
+    }
+}
+
+/// The radius of the widest circle about `axis` among the edges of the cone `f`: a unit an edge.
+///
+/// # Errors
+///
+/// [`feet::pay`]'s.
+fn widest(
+    body: &Brep,
+    f: FaceId,
+    axis: Vec3,
+    (balance, stop): (&mut Budget, &Stop),
+) -> Result<Option<f64>, OffsetError> {
+    let mut wide: Option<f64> = None;
+    for u in body.face(f).into_iter().flat_map(scx_brep::Face::uses) {
+        feet::pay((&mut *balance, stop))?;
+        if let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } = u.edge().shape()
+            && c.frame().z().as_vec().cross(axis).length() <= scx_local::TANGENT_ANGLE
+        {
+            wide = Some(wide.map_or(c.radius().mm(), |w| w.max(c.radius().mm())));
+        }
+    }
+    Ok(wide)
 }
 
 /// Whether the two faces `on` are a plane and the wall of a cylinder square to it.
