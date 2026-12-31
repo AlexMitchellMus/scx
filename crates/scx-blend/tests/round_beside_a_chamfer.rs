@@ -75,7 +75,8 @@ fn by_hand(outline: &[P], (chamfer, c): (P, f64), (round, r): (P, f64)) -> f64 {
     let along = unit(a, b);
     // its first crossing with the round's circle past the round's side
     let w = [centre[0] - a[0], centre[1] - a[1]];
-    let (t, off2) = (dot(w, along), dot(w, w) - dot(w, along).powi(2));
+    let t = dot(w, along);
+    let off2 = dot(w, w) - t * t;
     let x = step(a, along, t - (r * r - off2).sqrt());
     // the part's corners from the arc's foot on, up to where the chamfer's line cuts them off
     let mut walk = vec![foot];

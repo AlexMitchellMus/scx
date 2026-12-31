@@ -6,7 +6,10 @@
 //! beside it. Each blend belongs to the edge that was picked, so such a pick is blended on the part
 //! as it was and the two are intersected.
 
-use super::*;
+use super::{
+    Accuracy, BTreeMap, BlendAsk, Blended, Brep, Budget, EdgeId, EdgeShape, FaceId, InsertError,
+    MadeFace, Origin, Stop, Vec3,
+};
 
 /// The faces a lead pass made, by the faces of the body asked that they were rolled on, for the
 /// picks left beside them (row `PF13219`).
@@ -136,7 +139,7 @@ impl LeadBeside {
     ) -> Result<bool, InsertError> {
         let tol = body.resolution().approx().mm();
         // two picks with a common end meet in a corner, which is the later pass's
-        let ends = |e: EdgeId| body.edge(e).map(|x| x.ends());
+        let ends = |e: EdgeId| body.edge(e).map(scx_brep::Edge::ends);
         if let (Some(own), Some(round)) = (ends(e), ends(m.edge))
             && own.iter().any(|v| round.contains(v))
         {
@@ -175,7 +178,10 @@ impl LeadBeside {
         let foot = match &ask.size {
             crate::Size::Radius(r) => r.mm() * scx_num::fmath::tan(0.5 * turn),
             size => match size.held(e, faces, core::f64::consts::PI - turn, ask.section) {
-                Ok(Some(held)) => held.setbacks[on].mm(),
+                Ok(Some(held)) => {
+                    let [one, two] = held.setbacks;
+                    (if on == 1 { two } else { one }).mm()
+                }
                 Ok(None) | Err(_) => return Ok(false),
             },
         };
@@ -224,6 +230,7 @@ mod tests {
     use scx_surface::blend::Section;
     use scx_testkit::bodies::made;
 
+    use super::super::blend;
     use super::*;
 
     /// A 4 mm cube, or its spline copy, with one edge rounded by 3; and the edge across a flat from it.
@@ -242,7 +249,7 @@ mod tests {
             .unwrap()
             .loops()
             .flat_map(scx_brep::Loop::uses)
-            .map(|u| u.edge())
+            .map(scx_brep::Use::edge)
             .find(|x| x.ends().iter().all(|v| !one.ends().contains(v)))
             .unwrap()
             .id();
