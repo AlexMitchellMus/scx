@@ -17823,6 +17823,13 @@ fn finish_plan(
 /// into the result ([`carry_swallowed`], row `PF2798`).
 /// `None` where no ask or every ask is Off: the asks go together, as before.
 ///
+/// A concave chain all round a boss, its foot, goes first beside convex chains apart from it also where
+/// its rail leaves the face it stands on across a sharp edge ([`Overflow::Leaves`], issue 3981). It is
+/// Off where its trace starts past that edge and leaves the face where it starts on it, and which of the
+/// two is a matter of where the boss's seam lies. The crease trim takes one bend only, so the convex
+/// edges wait, those of the foot's own ask too; where a convex chain is Off as well, it goes first and
+/// the foot waits. Feet alone go together, as before.
+///
 /// The pin's lead is each ask that overflows alone and in the call of every ask. An Off
 /// chain is read at its edge's middle from its own edge, faces and size (the trace's first
 /// station), so it is off alone exactly where it is off in `plan`: the two are one test
@@ -17888,22 +17895,29 @@ fn overflow_first(
             if !leave.smooth()
                 && plan.chains().get(*chain).is_some_and(|c| c.bend() == Bend::Convex))
     });
+    // issue 3981: the feet all round a boss that run out over a sharp edge of the face it stands on.
+    // Whether such a foot is off the face from the start or leaves it on the way is a matter of the
+    // boss's seam
+    let off = |k: usize| {
+        let of = |o: &Overflow| matches!(*o, Overflow::Off { chain, .. } if chain == k);
+        plan.overflows().iter().any(of)
+    };
+    let foot_past = |k: usize, c: &crate::plan::Planned| {
+        let leaves = |o: &Overflow| matches!(o, Overflow::Leaves { chain, leave, .. } if *chain == k && !leave.smooth());
+        c.bend() == Bend::Concave
+            && c.chain().is_closed()
+            && (off(k) || plan.overflows().iter().any(leaves))
+    };
+    let mixed = !concave.is_empty() && !convex.is_empty() && apart();
+    let chains = || plan.chains().iter().enumerate();
+    let feet = mixed && chains().any(|(k, c)| foot_past(k, c));
+    // (past their faces both, the convex ones go first, as where one leaves its face)
+    let both_past = feet && chains().any(|(k, c)| c.bend() == Bend::Convex && off(k));
     // perf: PF8295: beside a concave chain, a read of the convex chains' run-out ends' topology,
     // and where an end face runs on past one, its section; where one is capped, two passes
-    let convex_first = !concave.is_empty()
-        && !convex.is_empty()
-        && apart()
-        && (leaves || crate::crease::narrow(body, plan, asks, budget, cx)?.is_some());
-    // the concave chains' edges, which wait for the second pass whichever ask holds them (row
-    // PF8295: one ask of both bends is one size, not one chain)
-    let waits: Vec<EdgeId> = if convex_first {
-        concave
-            .iter()
-            .flat_map(|c| c.chain().links().iter().flat_map(|l| l.pieces().iter()))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let convex_first = mixed
+        && (leaves || both_past || crate::crease::narrow(body, plan, asks, budget, cx)?.is_some());
+    let feet_first = feet && !convex_first;
     let holds = |c: &crate::plan::Planned, i: usize| {
         c.ask() == i
             || asks.get(i).is_some_and(|a| {
@@ -17912,6 +17926,25 @@ fn overflow_first(
                     .iter()
                     .any(|l| l.pieces().iter().any(|e| a.edges.contains(&e)))
             })
+    };
+    // the chains' edges that wait for the second pass whichever ask holds them (row PF8295: one ask of
+    // both bends is one size, not one chain): the concave ones', or the convex ones' in the ask of a foot
+    let edges_of = |chains: &[&crate::plan::Planned]| -> Vec<EdgeId> {
+        let links = chains.iter().flat_map(|c| c.chain().links());
+        links.flat_map(|l| l.pieces().iter()).collect()
+    };
+    let waits = if convex_first {
+        edges_of(&concave)
+    } else if feet_first {
+        let with_foot = |a: usize| chains().any(|(k, c)| foot_past(k, c) && holds(c, a));
+        let theirs: Vec<&BlendAsk> = (asks.iter().enumerate())
+            .filter_map(|(i, a)| with_foot(i).then_some(a))
+            .collect();
+        let mut convex = edges_of(&convex);
+        convex.retain(|e| theirs.iter().any(|a| a.edges.contains(e)));
+        convex
+    } else {
+        Vec::new()
     };
     // row PF3281 (rule B, 12-12): of two rounds whose parallel bands cross on a plane face
     // they share, the larger goes first and the smaller rounds what it leaves
@@ -17956,10 +17989,8 @@ fn overflow_first(
                 && ((convex_first && c.bend() != Bend::Concave)
                     || larger.contains(&k)
                     || tie_leads.contains(&k)
-                    || plan
-                        .overflows()
-                        .iter()
-                        .any(|o| matches!(*o, Overflow::Off { chain, .. } if chain == k)))
+                    || (feet_first && foot_past(k, c))
+                    || off(k))
         })
     };
     let mut first: Vec<bool> = (0..asks.len()).map(lead_of).collect();
@@ -18068,7 +18099,8 @@ fn overflow_first(
         edges: lead_asks.iter().flat_map(|a| a.edges.clone()).collect(),
         rest,
         carried,
-        waits,
+        // (the pieces of a waiting concave edge that are bent the other way after the lead)
+        waits: if convex_first { waits } else { Vec::new() },
         swallowed,
         onward: Onward::Together,
     };
