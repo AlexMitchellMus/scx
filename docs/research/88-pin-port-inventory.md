@@ -180532,7 +180532,8 @@ A block with a hole near its long top edge, the hole's top rim and the edge roun
   of a column's wall, the wall is looked for on the pick's other face there, from face to face across the edges they share at that vertex.
   One wall, whole or divided there (one stored surface, or nets read as one plane, cylinder or cone): the wall stands there and the
   round follows it under every choice. A crease between them: another wall, and what was asked stands. A post level with the plate as drawn has no foot
-  there, so nothing changes at it.
+  there, so nothing changes at it. (Since `PF13029`, below, this holds only where the crease leaves the plane of the
+  pick's other face; in that plane the wall over the plate ends the round, whatever is asked.)
 - Two surfaces count as tangent only as far as the end needs it: their tilt at the common line comes to no more than the body's zone over
   the reach of the blend's cut. More is a crease, however slight, and what was asked stands. The recorded accuracy of the edge and its faces is
   asked only after the ordinary crease test and the test within the zone: where it could hide a tilt between the two, the join is not told. An
@@ -180542,13 +180543,51 @@ A block with a hole near its long top edge, the hole's top rim and the edge roun
   front that runs on into a rounder wall), or a surface is no plane or cylinder, or the join is not told, this route is not taken. The
   routes after it answer as they did; in the tests they refuse. An asked `Follow` stands where the surfaces are not told.
 - Where the front wall is cut away too, its own surface is carried on past the common line. The route is not taken where that comes to lie
-  out of the wall over the face, at a tangent join or at a crease of less than half a degree. A sharper crease there is not looked at.
+  out of the wall over the face, at a tangent join or at a crease of less than half a degree. A sharper crease there is `PF13029`'s.
 - `FollowUnlessLevel` follows such a wall too, so a saved round that had the flat end here is built again with another volume, the right one.
 - The walk at the ends has a grant of its own, paid step by step and stoppable. It is not one balance over the whole blend, and at a vertex
   of many edges its cost grows faster than their number.
 - Truth: the part less, at each distance from the edge, the round's depth times the plate's length left beside the post.
 - Tests: scx-blend `round_beside_tall_post`. sampled: none new. retries: none new. slow-downs: on this route only, the edges at
   each pick's ends are read, and two faces' surfaces where a wall is divided there.
+
+## PF13029 as built (12-31, issue #3759): a round beside a post whose front meets its round side at an angle
+
+- Case: a plate joined with a higher post. Over the plate the post is round; in front of the plate it has another wall, flat
+  or curved, and the two meet in a crease at the plate's side, where the picked top edge ends. The round kept a fin of the plate beside
+  the post, with a clean check: 0.34 mm3 for a round of 4 at 3 degrees, 3.81 at -30 degrees, 1.32 for a chamfer of 4 at 3 degrees. 0.8.0
+  gives the same volumes on these rows, and is right at 25 and 40 degrees.
+- Solidcore ends the rounds of 1, 2 and 3 at 3 degrees on the round wall and refuses 4. It doesn't reach its own route into walls there.
+- Cause: the front wall's foot on the plate's side was planned as a column of its own, and its plane carried on into the plate gave
+  material back. A curved front has no column; there the blend itself ended on it, or on its tangent plane.
+- Rule (`round_into_wall::run_into`): where the crease runs up from the pick's end in the plane of the pick's other face, to the body's
+  resolution, the front stands before the plate only. What stands before that face is taken away beside the pick, the blend runs
+  on into the post, and the column of the wall over the plate gives back what it took there. The front's column is left out. No
+  `SurfaceExtension` changes that: it says how a wall goes on where none stands. This replaces `PF12843`'s rule that the asked end
+  stands at a crease, in that plane.
+- The blend must end inside the column: its section, as the triangle of its two setbacks, lies in it over the far half of the length it
+  runs on (3, 1.5 or 0.75 reaches). And the post must stand on all the plate the column keeps where the cut goes. Bare plate
+  ends there at an edge of the part, so each edge near the face is proved, by enclosures of its whole curve, not to enter that place by
+  more than the resolution; then one point in each piece of it tells. A column with a spline side is told by its feet, for no exact
+  Boolean of regions takes one. Where any of this fails or is not told, the route is not taken and the blend's refusal stands.
+- Several picks: every end is decided first. A front's column goes only where the blend runs on at every pick's end that it has, by pick,
+  vertex and side; an end that has to keep it does not run on either.
+- The added steps are paid from one balance of what the blend has left. The rest of the route is not yet held to its grant.
+- Saved rounds and chamfers that had the fin are built again with another volume, the right one.
+- Tables, against 0.9.0's release commit, volumes against the plate blended alone and then joined: of 700 random rows (posts of 3 to 30,
+  fronts turned by -60 to 89 degrees, rounds, chamfers, curved and spline fronts, sides swapped, pockets, nets, both proof modes) 60 wrong
+  and 44 refused ones are right, 4 wrong ones are refused, and none that was right is lost. A first table of 45 on 0.8.0: 27 wrong ones and one refused one
+  are right; 38 of its volumes were also held against an integral made without the kernel.
+- Limits. A crease up to the resolution off the plane, but not in it: the pick's section is not read there, and a round that reached the
+  back of the post by the bound taken instead is refused; 0.9.0 left the fin. A crease further behind the plate's side, so that
+  the front stands on the plate for a little way: unchanged, the fin stays. A wall over the plate that leaves the pick at more than 90 degrees
+  stands over none of the blend, and the blend ends at the picked edge's end as before. A post that widens upwards, so
+  that the crease leans: unchanged, a smaller fin stays. A spline wall over the plate: the volume
+  is right, but the full check can leave pairs of faces undecided along that wall (38 of 120 rows; no definite finding). 32 of these did so
+  on 0.9.0, 5 had the fin there and 1 was refused. A post that leaves the plate again just inside the reach of the cut: refused.
+- Tests: scx-blend `round_beside_tall_post`, `round_into_wall::run_into`. sampled: none new. retries: none new. slow-downs: at such an end only,
+  one Boolean and one reading of the part's edges near the face for each of up to three lengths, one Boolean to take away and one to give
+  back what stands before the plate.
 
 ## PF12071 as built (2026-12-30): a slot's end blended all round by half its width (issue #2675)
 
