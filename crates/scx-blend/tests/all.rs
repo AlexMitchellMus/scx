@@ -398,6 +398,7 @@ mod narrow_wall_strip;
 mod narrow_wedge_chamfer;
 mod narrowing_top_chain;
 mod near_equal_rounds;
+mod near_rims_hole;
 mod near_straight;
 mod nearly_tangent_rim;
 mod neck_beside_step;

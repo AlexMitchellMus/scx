@@ -4786,7 +4786,11 @@ fn taken(
                     let touch = if fill {
                         BTreeSet::new()
                     } else {
-                        touched_walls(body, r, zone, budget, cx.stop)?
+                        let mut walls = touched_walls(body, r, zone, budget, cx.stop)?;
+                        // nor does the plan name an opening the rail on the one face runs over where
+                        // the ball is off the other (row PF13327)
+                        walls.extend(opened_walls(body, r, zone, budget, cx)?);
+                        walls
                     };
                     let more = if touch.contains(&face) {
                         changed_past(body, step, (&ok, &touch), &cut, |n| {
@@ -10562,6 +10566,157 @@ fn touched_walls(
     Ok(out)
 }
 
+/// The walls of the openings in `r`'s own faces that its strip runs over, where `r` goes round a whole
+/// circle (row `PF13327`: a ball with two flats whose rims pass close by, the one rounded on to the other
+/// over a small hole). Where the ball is off one face the plan says that alone, so [`openings`] has no
+/// leave to read the hole in the other face from, and the wall was taken for a feature the round strays into.
+///
+/// A wall counts where it stands at a sharp convex edge of the face, and the edge comes into the strip
+/// between the rounded edge and the rail by more than `zone` ([`Strip`]): the wall goes down from there
+/// into what the round takes. A boss's wall, at a concave edge, does not count.
+///
+/// The edge is searched at [`Strip::STATIONS`] places and between the best of them. A place found in the
+/// strip shows that the edge enters it; an entry between the places that is not found leaves the refusal.
+///
+/// # Errors
+///
+/// A spent budget or a stop: each use of the two faces, each place read and each fin is charged first.
+fn opened_walls(
+    body: &Brep,
+    r: &Round,
+    zone: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<BTreeSet<FaceId>, InsertError> {
+    let mut out = BTreeSet::new();
+    let Some(t) = r.turned.filter(|t| t.whole) else {
+        return Ok(out);
+    };
+    for (f, foot) in r.faces.iter().zip(r.feet) {
+        let Some(face) = body.face(*f) else {
+            continue;
+        };
+        let Some(strip) = Strip::of(&t, r.start, foot, zone) else {
+            continue;
+        };
+        for u in face.uses() {
+            cx.stop.check()?;
+            budget.charge(1)?;
+            let edge = u.edge();
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            if edge.id() == r.edge || !strip.entered(curve, interval, zone, budget, cx.stop)? {
+                continue;
+            }
+            let size = foot.length();
+            let convex = match crate::plan::character(body, edge.id(), size, budget, cx.stop) {
+                Ok(c) => c == crate::plan::Character::Sharp(Bend::Convex),
+                Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => false,
+            };
+            if convex {
+                for g in edge.fins() {
+                    cx.stop.check()?;
+                    budget.charge(1)?;
+                    if g.face != *f {
+                        out.insert(g.face);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The strip of a face between a rounded circle and the round's rail on it, both about one axis: told by
+/// the distance from the axis on a flat square to it, and by the height along it on a wall round it.
+struct Strip {
+    centre: Point3,
+    axis: Vec3,
+    /// The face is a flat square to the axis.
+    flat: bool,
+    /// The rail's own distance or height, and the way from it to the rounded edge.
+    rail: f64,
+    way: f64,
+}
+
+impl Strip {
+    /// The places along an edge read first.
+    const STATIONS: u32 = 32;
+    /// The halvings of the stretch round the best of them.
+    const CLOSER: usize = 40;
+
+    /// The strip from `start` on the edge to its foot; `None` where it is no wider than `zone`.
+    fn of(t: &Turned, start: Point3, foot: Vec3, zone: f64) -> Option<Self> {
+        let mut strip = Self {
+            centre: t.centre,
+            axis: t.axis,
+            flat: foot.dot(t.axis).abs() <= zone,
+            rail: 0.0,
+            way: 1.0,
+        };
+        strip.rail = strip.place(start + foot);
+        let wide = strip.place(start) - strip.rail;
+        strip.way = wide.signum();
+        (wide.abs() > zone).then_some(strip)
+    }
+
+    fn place(&self, p: Point3) -> f64 {
+        let w = p - self.centre;
+        let up = w.dot(self.axis);
+        if self.flat {
+            (w - self.axis * up).length()
+        } else {
+            up
+        }
+    }
+
+    /// Whether a place of `curve` is found past the rail, towards the rounded edge, by more than `zone`.
+    fn entered(
+        &self,
+        curve: &Curve,
+        over: &Extent1d,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        let mut deep = |t: f64| -> Result<f64, InsertError> {
+            stop.check()?;
+            budget.charge(1)?;
+            Ok((self.place(curve.point(t)) - self.rail) * self.way)
+        };
+        let step = over.length() / f64::from(Self::STATIONS);
+        let mut best = (over.min(), f64::NEG_INFINITY);
+        for k in 0..=Self::STATIONS {
+            let t = (over.min() + step * f64::from(k)).min(over.max());
+            let d = deep(t)?;
+            if d > zone {
+                return Ok(true);
+            }
+            if d > best.1 {
+                best = (t, d);
+            }
+        }
+        let (mut at, mut half) = (best, 0.5 * step);
+        for _ in 0..Self::CLOSER {
+            for t in [at.0 - half, at.0 + half] {
+                let t = t.clamp(over.min(), over.max());
+                let d = deep(t)?;
+                if d > zone {
+                    return Ok(true);
+                }
+                if d > at.1 {
+                    at = (t, d);
+                }
+            }
+            half *= 0.5;
+        }
+        Ok(false)
+    }
+}
+
 /// The whole circle a round's rail runs on a flat of the unit `normal`.
 struct Rail {
     centre: Point3,
@@ -16290,6 +16445,95 @@ mod tests {
             assert_eq!(stopped, Err(InsertError::Stopped));
             assert_eq!(free.used(), 0);
         }
+    }
+
+    /// The wall of a hole in a disc whose mouth comes into the strip of the round on the disc's rim is
+    /// named, however little past the resolution it does; that of a hole short of the rail or a resolution
+    /// past it, and a boss's, is not. Every use, place and fin is paid first, and the stop is polled.
+    #[test]
+    fn a_strip_that_runs_over_a_mouth_names_its_wall_and_pays_each_place() {
+        let mm = Length::from_mm;
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        // the rail stands 14.5 from the axis; the hole's radius is 2
+        for (off, turn, boss, named) in [
+            (12.7, 0.0, false, true),
+            (12.7, 1.234, false, true),
+            (12.51, 1.234, false, true),
+            (12.5 + 1e-4, 0.05, false, true),
+            (12.5, 1.234, false, false),
+            (12.5 + 1e-6, 1.234, false, false),
+            (12.0, 0.0, false, false),
+            (12.7, 0.0, true, false),
+        ] {
+            let mut post = |x: f64, y: f64, z: f64, r: f64, h: f64| {
+                let f = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+                scx_make::cylinder(&f, mm(r), mm(h), &mut cx).unwrap().body
+            };
+            let (x, y) = (off * fmath::cos(turn), off * fmath::sin(turn));
+            let (disc, tool) = (post(0.0, 0.0, 0.0, 15.0, 5.0), post(x, y, 1.0, 2.0, 7.0));
+            let op = if boss {
+                BooleanOp::Union
+            } else {
+                BooleanOp::Subtract
+            };
+            let body = boolean(&disc, &tool, op, &mut cx).unwrap().body;
+            let rim = |e: &scx_brep::Edge<'_>| match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } => c.frame().origin().z == 5.0 && c.radius() == mm(15.0),
+                _ => false,
+            };
+            let edge = body.edges().find(rim).unwrap().id();
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Radius(mm(0.5)),
+                section: Section::Circle,
+            };
+            let (nets, mut flats) = (Nets::default(), Flats::default());
+            let mut free = Budget::unlimited();
+            let r = section(
+                &body, 0, 0, &ask, edge, true, &nets, &mut flats, &mut free, &cx,
+            )
+            .unwrap()
+            .unwrap();
+            let tol = body.resolution().zone().mm();
+            let mut free = Budget::unlimited();
+            let walls = opened_walls(&body, &r, tol, &mut free, &cx).unwrap();
+            let what = format!("{off} {turn} {boss}");
+            assert_eq!(walls.len(), usize::from(named), "{what}");
+            for f in &walls {
+                let wall = body.face(*f).unwrap();
+                assert!(
+                    matches!(wall.surface(), Surface::Cylinder(c) if c.radius() == mm(2.0)),
+                    "{what}"
+                );
+            }
+            let paid = free.used();
+            assert!(opened_walls(&body, &r, tol, &mut Budget::new(paid), &cx).is_ok());
+            let short = opened_walls(&body, &r, tol, &mut Budget::new(paid - 1), &cx);
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+        }
+        let set = Stop::new();
+        let (doc, settings) = (Document::default(), Settings::new());
+        let mut scratch = Scratch::new();
+        let cx = Cx::new(&doc, &settings, &mut scratch, &set, &NoTrace);
+        let strip = Strip {
+            centre: Point3::ORIGIN,
+            axis: Vec3::Z,
+            flat: true,
+            rail: 14.5,
+            way: 1.0,
+        };
+        let line = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let over = Extent1d::new(0.0, 10.0).unwrap();
+        set.set();
+        let mut free = Budget::unlimited();
+        let stopped = strip.entered(&line, &over, 1e-5, &mut free, cx.stop);
+        assert_eq!(stopped, Err(InsertError::Stopped));
+        assert_eq!(free.used(), 0);
     }
 
     /// A hole whose wall is two faces, the disc's rail touching its rim at `(14.5, 0)`: with the
