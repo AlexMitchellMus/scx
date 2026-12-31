@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Offset Face on a wall, or on two faces of the roof, where the roof folds beside the corner of two walls
-//! (#3961). A run of the roof that went on past its neighbour stood out there as a wedge or a fin, with a
+//! (#3960, #3961). A run of the roof that went on past its neighbour stood out there as a wedge or a fin, with a
 //! clean check and no warning. A fin a few thousandths wide hardly changes the volume, so the corners are held too.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -12,12 +12,16 @@ use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_offset::{Join, OffsetError, OffsetUnsupported, offset_faces};
 
-use crate::wall_shows_past_a_fold::{Folds, Way, body};
+use crate::wall_shows_past_a_fold::{Folds, Move, Way, body, by_hand};
 
 const WAYS: [Way; 3] = [Way::PlanFirst, Way::SideFirst, Way::Wedge];
 /// One resolution.
 const HAIR: f64 = 1e-5;
 
+/// A roof that falls by 0.2 from a resolution before or past the corner of the two walls on, and by 0.4 from x = 0.5.
+const JUST_BEFORE: Folds = &[(-HAIR, -0.2), (0.5, -0.4)];
+const AT_IT: Folds = &[(0.0, -0.2), (0.5, -0.4)];
+const JUST_PAST: Folds = &[(HAIR, -0.2), (0.5, -0.4)];
 /// Down from the corner of the two walls on, up from x = 2, and less so from x = 3.
 const GUTTER: Folds = &[(0.0, -0.2), (2.0, 0.3), (3.0, 0.1)];
 /// Level, down from x = -3 and up from x = -1.
@@ -104,6 +108,33 @@ fn bar(
         (w[1] - w[0]) / 6.0 * (area(w[0]) + 4.0 * area(0.5 * (w[0] + w[1])) + area(w[1]))
     };
     (at.windows(2).map(part).sum(), corners)
+}
+
+/// #3960. The fold and the corner of the walls are one corner of four faces there, a resolution long.
+#[test]
+fn a_wall_goes_out_past_a_fold_that_is_one_corner_with_its_end() {
+    for (roof, fold) in [(JUST_BEFORE, -HAIR), (AT_IT, 0.0), (JUST_PAST, HAIR)] {
+        for pocket in [false, true] {
+            for out in [0.1, 0.2, 0.5, 1.0] {
+                let it: Move = (pocket, -15.0, -0.12, roof, out);
+                for way in WAYS {
+                    let given = body(it, way);
+                    let wall = face(&given, pocket, Vec3::Y, 8.0);
+                    let by = Length::from_mm(if pocket { -out } else { out });
+                    for proofs in [Proofs::Prove, Proofs::Sample] {
+                        let (size, corners) =
+                            offset(&given, &[(wall, by)], proofs).expect("it is refused");
+                        assert!((size - by_hand(it)).abs() < 2e-4, "{it:?} {way:?}: {size}");
+                        let falls = |x: f64| 0.2 * (x.min(0.5) - fold).max(0.0);
+                        let roof = |x: f64| 10.0 - falls(x) - 0.4 * (x - 0.5).max(0.0);
+                        let edge = |x: f64| (8.0 + out).max(8.0 + 0.12 * x);
+                        let (_, right) = bar(&[fold, 0.5], out / 0.12, roof, edge);
+                        at_their_places(&corners, &right);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// #3961. The level run goes up by 1 and the falling one down by 1: they meet the rising one 0.04 before the corner of

@@ -127,6 +127,12 @@ pub(crate) enum Planar {
         /// The part of the move to make first.
         at: f64,
     },
+    /// Two corners that a step before made one part on the way ([`Soup::parts`]): the move is to be made as far
+    /// as the part `at` of it first, where they stand apart and nothing has closed yet.
+    Parts {
+        /// The part of the move to make first.
+        at: f64,
+    },
 }
 
 /// Where a raw polygon came from.
@@ -310,6 +316,9 @@ fn by_winding(
     else {
         return Ok(None);
     };
+    if let Some(at) = soup.parts {
+        return Ok(Some(Planar::Parts { at }));
+    }
     if let Some(between) = between {
         match stages::split(&soup.swept, between, tol, budget, cx.stop)? {
             stages::Split::Whole => {}
@@ -1447,6 +1456,9 @@ struct Soup {
     swept: Vec<stages::Swept>,
     /// Each face's loops on their way, as solved, before the weld.
     ways: Vec<(FaceId, Way)>,
+    /// Where a face stands: the part of the move by which two corners that were one, off the planes there, stand
+    /// apart and no edge has closed. An edge closes later on.
+    parts: Option<f64>,
     /// The body as given, where the move goes one way and turns an edge round.
     given: Option<Given>,
     /// Where it was taken along ([`again`]), the part of the move at which the first edge of a face closed.
@@ -1823,6 +1835,10 @@ impl Soup {
         let mut backs: BTreeMap<EdgeId, Round> = BTreeMap::new();
         // All that come out the other way round by more than a zone, for the look at the backs ([`Self::turned_over`]).
         let mut ran: BTreeMap<EdgeId, Ran> = BTreeMap::new();
+        // The part of the move at which the first of them closes, and how long an edge that turns was at the least.
+        let (mut closes, mut least) = (1.0_f64, f64::INFINITY);
+        // Where the corners of more than three edges go.
+        let mut parted: BTreeMap<VertexId, Vec<Vec3>> = BTreeMap::new();
         // Each use's corners at its start and end, by (edge, face).
         let mut ends: BTreeMap<(EdgeId, FaceId), (usize, usize)> = BTreeMap::new();
         // Whether a slope cut a rim at some corner: what stands beyond is on the wall's own plane.
@@ -1980,6 +1996,10 @@ impl Soup {
                             && round.any(|f| face_in(f).is_some_and(off))
                     });
                     stands.extend([off, off]);
+                    if !every && u.start().edges().nth(3).is_some() {
+                        let to = parted.entry(u.start().id()).or_default();
+                        to.extend([first, second].map(|p| get(&b.points, p, ZERO)));
+                    }
                     let end = get(&at_start, (i + 1) % k, (0, 0)).0;
                     let run = if turned { (end, second) } else { (second, end) };
                     ends.insert((u.edge().id(), face.id()), run);
@@ -1994,6 +2014,9 @@ impl Soup {
                     }
                     if to.dot(along) < -APART * tol * along.length() {
                         turns.insert(u.edge().id());
+                        let was = along.length();
+                        closes = closes.min(was * was / (was * was - to.dot(along)));
+                        least = least.min(was);
                         let (i0, i1) = ((i + k - 1) % k, (i + 1) % k);
                         let still = |j: usize| !get(&goes, j, true);
                         // What ends it here, where this face has one corner there. Where a corner of four
@@ -2165,6 +2188,28 @@ impl Soup {
         let left_out = given.is_none() && !both_ways;
         let alone = (ran.iter()).filter(|r| few || (close || left_out) && turns.contains(r.0));
         let alone: Vec<again::Pair> = alone.map(|r| r.1.pair).collect();
+        // A corner of more than three edges parts into two or more. Once they stand apart, and before anything closes,
+        // the rest of the move is one as on any other body. Not where the raw offset is taken along past its closings.
+        let mut parts = None;
+        let first = matches!(reading, Reading::Stands(_));
+        if first && !every && !turns.is_empty() && ins.iter().any(|i| i.d == 0.0) {
+            let at = closes * BETWEEN;
+            read(
+                budget,
+                ins.len() + parted.values().map(Vec::len).sum::<usize>(),
+                stop,
+            )?;
+            let far = parted.values().any(|to| {
+                let from = to.first().copied().unwrap_or(ZERO);
+                to.iter()
+                    .any(|p| (*p - from).length() * at > 2.0 * APART * tol)
+            });
+            // Neither stage may be too short to tell its planes from those it starts at.
+            let short = |d: f64| d.abs() * at.min(1.0 - at) <= APART * tol;
+            let goes = ins.iter().all(|i| i.d == 0.0 || !short(i.d));
+            let stands = least * (1.0 - BETWEEN) > APART * tol;
+            parts = (far && goes && stands).then_some(at);
+        }
         // Beside a face that stands ([`in_stages`]) the way each looks is held to as where nothing is swept.
         let round = !swept.is_empty() && all_grow(ins, tol);
         let mut looks: BTreeMap<Src, Vec3> = if round {
@@ -2246,6 +2291,7 @@ impl Soup {
             welded: None,
             swept,
             ways,
+            parts,
             given,
             looks,
             past,
@@ -5258,7 +5304,7 @@ mod tests {
         let mut scratch = scx_brep::op::Scratch::new();
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
-        let (body, asks) = bar(0.0, &mut cx);
+        let (body, asks) = bar(-1.0, &mut cx);
         let mut first = Reading::Stands(BTreeSet::new());
         let mut once = Budget::unlimited();
         assert!(by_winding(&body, &asks, None, &mut first, &mut once, &mut cx).is_err());
@@ -5286,6 +5332,49 @@ mod tests {
             &mut cx,
         );
         assert!(matches!(made, Err(OffsetError::Stopped)));
+    }
+
+    /// The roof folds where the two walls meet, a corner of four faces. The wall going in comes to the next fold after
+    /// 0.24 of its 6.5: the first stage ends short of that. Asked for on the exact work, heard, and not where the raw
+    /// offset is taken along. With the fold 1 before the corner there is no such corner and no stage.
+    #[test]
+    fn a_corner_of_four_faces_parts_in_a_stage_of_its_own() {
+        let doc = scx_brep::Document::default();
+        let settings = scx_brep::op::Settings::new();
+        let mut scratch = scx_brep::op::Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let (body, asks) = bar(0.0, &mut cx);
+        let part = |body: &Brep, asks: &[_], mut how, budget: &mut Budget, cx: &mut Cx<'_>| {
+            let made = by_winding(body, asks, None, &mut how, budget, cx);
+            made.map(|m| match m {
+                Some(Planar::Parts { at }) => Some(at),
+                _ => None,
+            })
+        };
+        let first = || Reading::Stands(BTreeSet::new());
+        let mut all = Budget::unlimited();
+        let at = part(&body, &asks, first(), &mut all, &mut cx).unwrap();
+        assert!((at.unwrap() - BETWEEN * 0.24 / 6.5).abs() < 1e-9, "{at:?}");
+        let exact = part(&body, &asks, first(), &mut Budget::new(all.used()), &mut cx);
+        assert_eq!(exact.unwrap(), at);
+        let mut short = Budget::new(all.used() - 1);
+        let short = part(&body, &asks, first(), &mut short, &mut cx);
+        assert!(matches!(short, Err(OffsetError::Exhausted)));
+        let free = &mut Budget::unlimited();
+        let along = Reading::Along(BTreeSet::new());
+        assert!(!matches!(
+            part(&body, &asks, along, free, &mut cx),
+            Ok(Some(_))
+        ));
+        let (plain, plain_asks) = bar(-1.0, &mut cx);
+        assert!(!matches!(
+            part(&plain, &plain_asks, first(), free, &mut cx),
+            Ok(Some(_))
+        ));
+        stop.set();
+        let halted = part(&body, &asks, first(), free, &mut cx);
+        assert!(matches!(halted, Err(OffsetError::Stopped)));
     }
 
     /// The winding number of one long outline is charged and polled as it is walked, not once before it.
@@ -5852,6 +5941,7 @@ mod tests {
             welded: None,
             swept: Vec::new(),
             ways: Vec::new(),
+            parts: None,
             given: None,
             past: Vec::new(),
             alone: Vec::new(),
