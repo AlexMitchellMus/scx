@@ -347,8 +347,9 @@ fn a_rail_a_hair_off_a_section_is_held_through_it_and_reported() {
 /// A strip 8 high: a line of 300, an arc (radius 600 below, 592 above) turning 2 degrees and a line of
 /// 180, lofted to a strip of two lines on a plane turned 25 degrees about y. A line against an arc
 /// sets the points of a station between them a hair off one plane. Up its corner runs a rail of 80
-/// chords bowed out by 4: every point of the rail is within the tolerance asked, 1e-4 of the
-/// loft's size or finer, of the edge it guides (#3657).
+/// chords bowed out by 4: the loft's certificate, which holds over every span, says the edge it
+/// guides is within the tolerance asked, 1e-4 of the loft's size or finer (#3657). The 81 distances
+/// from the rail's corners to the second nearest wall are a cross-check beside it.
 #[test]
 fn a_strip_a_hair_off_its_planes_follows_a_bent_rail_within_the_tolerance_asked() {
     let turn = 2f64.to_radians();
@@ -406,7 +407,7 @@ fn a_strip_a_hair_off_its_planes_follows_a_bent_rail_within_the_tolerance_asked(
     for tolerance in [0.06, 0.01, 2e-3] {
         let m = railed(&sections, std::slice::from_ref(&rail), tolerance).unwrap();
         assert_certified(&m, 1, tolerance);
-        // to the edge: the farther of the two walls that meet in it
+        // (the edge is where two walls meet: the farther of the nearest two)
         let mut worst = 0.0_f64;
         for q in &points {
             let to = |s: &Surface| {

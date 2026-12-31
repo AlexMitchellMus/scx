@@ -16,6 +16,7 @@ use scx_make::{MakeError, RailFit};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -152,8 +153,11 @@ fn rails_that_pass_each_other_are_refused_with_both_fits() {
             }
         }
         // the same seen in a mirror is the same answer
+        // (nor is a millionth beside the diagonal, to either side, another)
         for (from, to, corner) in [
             ([-8.0, -8.0], [8.0, 8.0], [8.0, -8.0]),
+            ([-8.0, -8.0], [8.0, 8.0 - 1e-6], [8.0, -8.0]),
+            ([-8.0, -8.0], [8.0 - 1e-6, 8.0], [8.0, -8.0]),
             ([8.0, -8.0], [-8.0, 8.0], [-8.0, -8.0]),
         ] {
             for rails in orders(&line(from, to), &line(corner, corner)) {
@@ -161,6 +165,207 @@ fn rails_that_pass_each_other_are_refused_with_both_fits() {
                 assert_eq!(e.name(), "loft_turn_undecided", "{to:?}: {e:?}");
             }
         }
+    }
+}
+
+/// The corners of a rectangle about the axis, from the lower left.
+fn corners(x: f64, y: f64) -> [[f64; 2]; 4] {
+    [[-x, -y], [x, -y], [x, y], [-x, y]]
+}
+
+/// The outline through `p`, begun at its corner `first`, at height `z`; its sides lines, or the
+/// same lines as cubics.
+fn ring(p: &[[f64; 2]; 4], first: usize, z: f64, cubic: bool) -> Section {
+    let side = |i: usize| {
+        let [a, b] = [i, i + 1].map(|k| {
+            let [x, y] = p[(first + k) % 4];
+            Point2::new(x, y)
+        });
+        if cubic {
+            let third = (b - a) * (1.0 / 3.0);
+            Segment::Cubic {
+                start: a,
+                c1: a + third,
+                c2: b - third,
+                end: b,
+            }
+        } else {
+            Segment::line(a, b)
+        }
+    };
+    Section::new(level(z), (0..4).map(side).collect())
+}
+
+/// The straight rail `line` gives, as a cubic.
+fn cubic_line(a: [f64; 2], b: [f64; 2]) -> NurbsCurve<3> {
+    let at = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, HIGH * t];
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let points = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0].map(at).to_vec();
+    NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap()
+}
+
+/// `e` says that two of the rails pass each other, `want` of the way up.
+fn pass_at(e: &LoftError, want: f64, what: &str) {
+    let LoftError::Refused(LoftRefusal::RailsMeetApart { span: 0, at, .. }) = e else {
+        panic!("{what}: {e:?}")
+    };
+    assert!((at - want).abs() < 1e-9, "{what}: {at} for {want}");
+}
+
+/// Both rails move towards each other: the first by one and a half sides, the second back along
+/// the bottom to `x`, by `(8 - x) / 16`. They guide one point at `16 / (32 - x)` of the height, at
+/// `x = -4` 5.03 apart, and neither went round the back, however little the two would slide along
+/// each other if one had. The answer is the same whichever way the rails run and are listed,
+/// wherever the outlines begin, in a mirror, and for lines written as cubics.
+#[test]
+fn rails_that_both_move_past_each_other_are_refused() {
+    let square = corners(8.0, 8.0);
+    let (a, b) = ([-8.0, -8.0], [8.0, -8.0]);
+    for fit in FITS {
+        for x in [8.0, 0.016, 0.0, -0.016, -4.0, -7.9] {
+            for rails in orders(&line(a, [8.0, 0.0]), &line(b, [x, -8.0])) {
+                let e = built(&squares(), &rails, fit).unwrap_err();
+                pass_at(&e, 16.0 / (32.0 - x), &format!("{x}"));
+            }
+        }
+    }
+    let up = [line(a, [8.0, 0.0]), line(b, [-4.0, -8.0])];
+    let want = 4.0 / 9.0;
+    for (low, high) in [(1, 1), (2, 2), (3, 3), (0, 1), (0, 2), (0, 3)] {
+        for cubic in [false, true] {
+            let sections = [
+                ring(&square, low, 0.0, cubic),
+                ring(&square, high, HIGH, cubic),
+            ];
+            let e = built(&sections, &up, RailFit::Scale).unwrap_err();
+            pass_at(&e, want, &format!("begun at {low}, {high}, {cubic}"));
+        }
+    }
+    let down = up.each_ref().map(NurbsCurve::reversed);
+    for (k, rails) in [
+        [down[0].clone(), up[1].clone()],
+        [up[0].clone(), down[1].clone()],
+        down,
+        [cubic_line(a, [8.0, 0.0]), cubic_line(b, [-4.0, -8.0])],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let e = built(&squares(), rails, RailFit::Scale).unwrap_err();
+        pass_at(&e, want, &format!("rails {k}"));
+    }
+    let mirrored = [
+        line([8.0, -8.0], [-8.0, 0.0]),
+        line([-8.0, -8.0], [4.0, -8.0]),
+    ];
+    let e = built(&squares(), &mirrored, RailFit::Scale).unwrap_err();
+    pass_at(&e, want, "mirrored");
+    // (160 by 16: the first by one and a half sides again, the second by three eighths of one)
+    let long = corners(80.0, 8.0);
+    let sections = [0.0, HIGH].map(|z| ring(&long, 0, z, false));
+    let rails = [
+        line([-80.0, -8.0], [80.0, 0.0]),
+        line([80.0, -8.0], [20.0, -8.0]),
+    ];
+    let e = built(&sections, &rails, RailFit::Scale).unwrap_err();
+    pass_at(&e, 1.0 / 1.875, "160 by 16");
+}
+
+/// Three rails, only two of which pass: named in every order of them, with both fits. Of three that
+/// keep apart, one round the far sides, the prism stays.
+#[test]
+fn of_three_rails_every_two_are_asked() {
+    let six = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let fixed = line([8.0, -8.0], [8.0, -8.0]);
+    let over = line([-8.0, 6.0], [8.0, 7.5]);
+    for fit in FITS {
+        for y in [0.0, 4.0, 6.0, 7.0] {
+            let three = [line([-8.0, -8.0], [8.0, y]), fixed.clone(), over.clone()];
+            for order in six {
+                let e = built(&squares(), &order.map(|i| three[i].clone()), fit).unwrap_err();
+                let what = format!("{y} {order:?}");
+                pass_at(&e, 1.0 / (1.0 + (y + 8.0) / 16.0), &what);
+                let LoftError::Refused(LoftRefusal::RailsMeetApart { rails, .. }) = e else {
+                    unreachable!()
+                };
+                let mut named = rails.map(|r| order[r]);
+                named.sort_unstable();
+                assert_eq!(named, [0, 1], "{what}");
+            }
+        }
+        let three = [
+            round_the_square(-2.5),
+            fixed.clone(),
+            line([8.0, -4.0], [8.0, -4.0]),
+        ];
+        for order in six {
+            let rails = order.map(|i| three[i].clone());
+            let (body, owed) = built(&squares(), &rails, fit).unwrap();
+            full_clean(&body, "three rails");
+            let v = volume(&body);
+            assert!((v - 7680.0).abs() < 1e-3 * 7680.0, "{order:?}: {v}");
+            assert!(owed.contains(&Owed::RailWayRound), "{owed:?}");
+        }
+    }
+}
+
+/// What asking the rails costs is charged before it is done: rails of four times the chords cost at
+/// most about four times as much, the charge is grant enough, one unit less is not, and neither
+/// that nor a stop is taken for a refusal of the rails.
+#[test]
+fn asking_the_rails_is_paid_for() {
+    let doc = Document::with_resolution(Resolution::default());
+    let tolerance = Accuracy::new(Length::from_mm(1e-3)).unwrap();
+    let cost = |n: u32| {
+        let rails = [
+            along(n, |f| [-8.0 + 16.0 * f, -8.0 + 8.0 * f]),
+            along(n, |f| [8.0 - 12.0 * f, -8.0]),
+        ];
+        let ask = |mut plain: PlainCx, stop: &Stop| {
+            let cx = &mut plain.cx_stopping(&doc, stop);
+            let fit = RailFit::Scale;
+            let e = loft_rails(&squares(), &Loft::new(), &rails, fit, tolerance, cx).unwrap_err();
+            (e.kind(), plain.charged())
+        };
+        let (kind, all) = ask(PlainCx::with_budget(1 << 40), &Stop::new());
+        assert_eq!(kind, ErrorKind::Refused);
+        for (grant, want) in [
+            (all, ErrorKind::Refused),
+            (all - 1, ErrorKind::Exhausted),
+            (all / 2, ErrorKind::Exhausted),
+        ] {
+            assert_eq!(ask(PlainCx::with_budget(grant), &Stop::new()).0, want);
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(ask(PlainCx::new(), &stop).0, ErrorKind::Cancelled);
+        all as f64
+    };
+    let (some, many) = (cost(500), cost(2000));
+    assert!(many < 4.5 * some, "{some} {many}");
+}
+
+/// A rail 135 degrees back round the cylinder that goes once more round it within a twenty-fifth
+/// of the height, between two of seventeen even places: 225 degrees on in all, past a rail that
+/// stays. The whole turn is seen, so the rail is guided on by 225; it runs too far ahead of that
+/// even pace to be followed, and the loft says so. Guided back the 135 it would pass the other.
+#[test]
+fn a_whole_turn_within_a_short_stretch_is_seen() {
+    let rail = along(800, |f| {
+        let whirl = 360.0 * ((f - 0.51) / 0.04).clamp(0.0, 1.0);
+        let t = (whirl - 135.0 * f).to_radians();
+        [8.0 * fmath::cos(t), 8.0 * fmath::sin(t)]
+    });
+    for rails in orders(&rail, &helix(270.0, 0.0)) {
+        let e = built(&circles(), &rails, RailFit::Scale).unwrap_err();
+        assert_eq!(e.name(), "loft_rail_past_station_cap", "{e:?}");
     }
 }
 
@@ -228,17 +433,22 @@ fn rails_that_pass_unevenly_on_the_walls_are_refused() {
     }
 }
 
+/// The rail on the prism that runs `by` sides round it from the first corner at an even pace.
+fn round_the_square(by: f64) -> NurbsCurve<3> {
+    let corners = corners(8.0, 8.0);
+    along(600, move |f| {
+        let u = (by * f).rem_euclid(4.0);
+        let (a, b) = (corners[u as usize % 4], corners[(u as usize + 1) % 4]);
+        [0, 1].map(|i| a[i] + (b[i] - a[i]) * u.fract())
+    })
+}
+
 /// A rail that lies on the prism and runs round it at an even pace, past the three corners that the
 /// other does not keep to: its shorter way would pass the other. The prism stays, and the longer
 /// way is owed.
 #[test]
 fn a_rail_that_really_runs_round_the_far_sides_is_followed() {
-    let corners = [[-8.0, -8.0], [8.0, -8.0], [8.0, 8.0], [-8.0, 8.0]];
-    let round = along(600, |f| {
-        let u = (-2.5 * f).rem_euclid(4.0);
-        let (a, b) = (corners[u as usize % 4], corners[(u as usize + 1) % 4]);
-        [0, 1].map(|i| a[i] + (b[i] - a[i]) * u.fract())
-    });
+    let round = round_the_square(-2.5);
     for fit in FITS {
         for rails in orders(&round, &line([8.0, -8.0], [8.0, -8.0])) {
             let (body, owed) = built(&squares(), &rails, fit).unwrap();
@@ -253,8 +463,8 @@ fn a_rail_that_really_runs_round_the_far_sides_is_followed() {
 /// Helices on a cylinder, whose own way round is the answer: a quarter, about half round (one a
 /// little more, one a little less), and three quarters round past a rail that stays, on the far
 /// side of it, wherever round the cylinder they begin (the loft begins its circles by the rails).
-/// Each is the cylinder but for the circle's own pace between its quarters, and only where the
-/// rails go the longer way past each other is that owed. Straight rails that pass are refused
+/// Each is the cylinder but for the circle's own pace between its quarters, and only where a rail
+/// goes more than half round is that owed. Straight rails that pass are refused
 /// wherever they begin.
 #[test]
 fn a_rail_that_really_runs_the_long_way_round_is_followed() {
@@ -262,7 +472,7 @@ fn a_rail_that_really_runs_the_long_way_round_is_followed() {
     for turn in [0.0, 30.0, 35.13, 108.86] {
         for (a, b, longer) in [
             ((0.0, 90.0), (180.0, 90.0), false),
-            ((0.0, 175.0), (180.0, 185.0), false),
+            ((0.0, 175.0), (180.0, 185.0), true),
             ((0.0, 225.0), (270.0, 0.0), true),
             ((0.0, 225.0), (300.0, 20.0), true),
         ] {
@@ -283,9 +493,13 @@ fn a_rail_that_really_runs_the_long_way_round_is_followed() {
             let t = (turn + degrees).to_radians();
             [8.0 * fmath::cos(t), 8.0 * fmath::sin(t)]
         };
-        for rails in orders(&line(at(0.0), at(100.0)), &line(at(90.0), at(90.0))) {
-            let e = built(&circles(), &rails, RailFit::Scale).unwrap_err();
-            assert_eq!(e.name(), "loft_rails_meet_apart", "{turn}: {e:?}");
+        // (the second pair 180 degrees apart below and 215 above: on the short ways round, by 150 on
+        // and 175 back, they pass 2.1 apart)
+        for (a, b) in [((0.0, 100.0), (90.0, 90.0)), ((0.0, 150.0), (180.0, 365.0))] {
+            for rails in orders(&line(at(a.0), at(a.1)), &line(at(b.0), at(b.1))) {
+                let e = built(&circles(), &rails, RailFit::Scale).unwrap_err();
+                assert_eq!(e.name(), "loft_rails_meet_apart", "{turn}: {b:?}: {e:?}");
+            }
         }
     }
 }
