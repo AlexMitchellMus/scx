@@ -509,6 +509,8 @@ const FALLING: [[f64; 2]; 4] = [[40.0, -1.46], [3.0, 9.64], [1.2, 10.0], [-40.0,
 /// ends at the far one, but lies across both: it is no foot. Volumes by hand: the block, less the hollow with the
 /// wall run through, less the triangle behind the lip by the ceiling's height over its centre. A bevel along
 /// an edge of the hollow's floor, 0.5 mm2 in section, is a blend: it stays, and takes nothing from the lip.
+/// The face offset of the planes lets the wall run on to the far slanted wall instead, the first one used up and no
+/// lip left (issue #4255): more by the triangle. On spline copies it leaves the lip as the others do.
 #[test]
 fn a_flat_lip_in_a_hollow_is_no_foot_left_hanging() {
     // a ledge of the ceiling, 2 lower from x = -5 on: 7 x 6.5 x 2 less hollow
@@ -518,12 +520,12 @@ fn a_flat_lip_in_a_hollow_is_no_foot_left_hanging() {
     let end = chamfer(&falling, &[[-12.0, 4.0, 0.0]], 1.0);
     let far = chamfer(&falling, &[[-1.0, 0.0, 0.0]], 1.0);
     let mut wrong = Vec::new();
-    for (name, whole, d, want) in [
-        ("falling", &falling, 1.5, 75_430.163),
-        ("falling", &falling, 1.2, 75_378.584),
-        ("ledge", &hollow(&ledge), 1.5, 75_521.163),
-        ("bevel that ends at the wall", &end, 1.5, 75_433.413),
-        ("bevel across from the wall", &far, 1.5, 75_441.163),
+    for (name, whole, d, want, behind) in [
+        ("falling", &falling, 1.5, 75_430.163, 6.48),
+        ("falling", &falling, 1.2, 75_378.584, 1.0872),
+        ("ledge", &hollow(&ledge), 1.5, 75_521.163, 6.48),
+        ("bevel that ends at the wall", &end, 1.5, 75_433.413, 6.48),
+        ("bevel across from the wall", &far, 1.5, 75_441.163, 6.48),
     ] {
         let nets = scx_bodyq::nurbs_twin(whole, &[]).unwrap().body;
         for (kind, part) in [("part", whole), ("nets", &nets)] {
@@ -532,12 +534,25 @@ fn a_flat_lip_in_a_hollow_is_no_foot_left_hanging() {
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let direct = under(proofs, |cx| direct::move_faces(part, &[wall], by, cx));
                 let local = under(proofs, |cx| scx_local::move_faces(part, &[wall], by, cx));
-                for (how, made) in [
+                let asks = [(wall, mm(d))];
+                let offset = under(proofs, |cx| offset_faces(part, &asks, Join::Extend, cx));
+                let run_on = if kind == "part" { want + behind } else { want };
+                for (how, want, made) in [
+                    (
+                        "offset",
+                        run_on,
+                        offset.map(|m| m.body).map_err(|e| format!("{e:?}")),
+                    ),
                     (
                         "direct",
+                        want,
                         direct.map(|m| m.body).map_err(|e| format!("{e:?}")),
                     ),
-                    ("local", local.map(|m| m.body).map_err(|e| format!("{e:?}"))),
+                    (
+                        "local",
+                        want,
+                        local.map(|m| m.body).map_err(|e| format!("{e:?}")),
+                    ),
                 ] {
                     let case = format!("{name} {d} {kind} {proofs:?} {how}");
                     match made {
