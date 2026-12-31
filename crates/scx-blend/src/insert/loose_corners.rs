@@ -24,7 +24,7 @@ use scx_num::cert::Recorded;
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, UnitVec3};
 use scx_nurbs::Approach;
 
 use super::InsertError;
@@ -148,8 +148,9 @@ fn ended(
     let Some(was) = body.edge(now.id()).filter(|was| off <= off_faces(was)) else {
         return Ok(Ends::Off);
     };
-    let speed = along.length();
-    if !(speed > 0.0 && gap.dot(along).abs() <= near * speed) {
+    // The derivative has any length, as the parameter has any scale: its square may leave the numbers.
+    let square = |(_, way): (f64, UnitVec3)| gap.dot(way.as_vec()).abs() <= near;
+    if !along.length_and_unit().is_some_and(square) {
         return Ok(Ends::Off);
     }
     pay_edge(was, budget, stop)?;
@@ -174,7 +175,7 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Accuracy;
     use scx_num::vector3d::Vec3;
-    use scx_testkit::bodies::made::block;
+    use scx_testkit::bodies::made::{block, edge_over};
 
     use super::*;
 
@@ -346,6 +347,48 @@ mod tests {
         follow(&mut draft);
         told(&mut draft, &narrow).unwrap();
         assert_eq!(record(&draft, v), None);
+    }
+
+    /// The scale of the edge's parameter decides nothing, though the square of the derivative overflows below 1e-153
+    /// and underflows above 1e162: a gap along the curve is not recorded, one square to it is.
+    #[test]
+    fn the_scale_of_the_parameter_decides_nothing() {
+        let (body, edges) = part(&[0.003]);
+        let other = body.edge(edges[1]).unwrap();
+        let far = [other.start(), other.end()].map(Vertex::point);
+        let aside = (far[1] - far[0]) * (0.001 / far[1].distance(far[0]));
+        let gap = |body: &Brep, by: Vec3, short: f64| {
+            let (mut draft, v) = rekeyed(body, by, short);
+            // the corner's other two edges go with it
+            for &e in &edges[1..] {
+                if let EdgeShape::Curve {
+                    curve: Curve::Line(l),
+                    ..
+                } = &mut draft.edge_mut(e).unwrap().shape
+                {
+                    *l = Line::new(l.origin() + by, l.direction()).unwrap();
+                }
+            }
+            told(&mut draft, body).unwrap();
+            record(&draft, v)
+        };
+        for s in [1.0, 1e-300, 1e-150, 1e-156, 1e-160, 1e150, 1e165, 1e300] {
+            let body = edge_over(&body, edges[0], s, false).unwrap();
+            assert_eq!(gap(&body, Vec3::ZERO, 4e-4), None, "{s:e}");
+            let got = gap(&body, aside, 0.0);
+            assert!(
+                got.is_some_and(|g| (g - 0.001).abs() < 1e-12),
+                "{s:e}: {got:?}"
+            );
+        }
+        // a derivative of 0 at the end has no direction, and one past the numbers is in no body
+        let first = body.edge(edges[0]).unwrap();
+        let along = first.end().point() - first.start().point();
+        let along = along * (4e-4 / along.length());
+        let rests = edge_over(&body, edges[0], 1.0, true).unwrap();
+        assert_eq!(gap(&rests, along, 0.0), None);
+        assert_eq!(gap(&rests, aside, 0.0), None);
+        assert!(edge_over(&body, edges[0], 1e-307, false).is_none());
     }
 
     /// The edges are walked once, their empty slots paid for and the stop heard before each block; a budget

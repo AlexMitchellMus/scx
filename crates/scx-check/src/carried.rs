@@ -423,12 +423,14 @@ impl<'n, 'w> Piece<'n, 'w> {
         let near = zone + had + gamma(64) * size;
         let jet = curve.jet::<1>(t, side);
         let [along] = jet.d;
-        let (off, speed) = (p - jet.point, along.length());
+        let off = p - jet.point;
         if off.length() <= near {
             return true;
         }
-        speed > 0.0
-            && off.dot(along).abs() <= near * speed
+        // The derivative has any length, as the parameter has any scale: its square may leave the numbers.
+        along
+            .length_and_unit()
+            .is_some_and(|(_, way)| off.dot(way.as_vec()).abs() <= near)
             && off.length() <= near + mm(self.was.accuracy())
     }
 }
@@ -439,14 +441,15 @@ mod tests {
 
     use std::sync::Arc;
 
-    use scx_brep::Document;
     use scx_brep::op::PlainCx;
+    use scx_brep::{Document, UseGeom};
     use scx_curve::Curve;
     use scx_num::cert::Basis;
     use scx_num::frame::Frame;
     use scx_num::units::{Accuracy, Length};
+    use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_testkit::bodies::made::block;
+    use scx_testkit::bodies::made::{block, edge_over};
 
     use super::*;
 
@@ -520,5 +523,55 @@ mod tests {
         cx.stop.set();
         let answer = part(&now, &was, list, &mut Budget::unlimited(), &mut cx);
         assert_eq!(answer.unwrap_err(), CheckError::Cancelled);
+    }
+
+    /// Whether an end stands beside its corner does not hang on the scale of the edge's parameter, though the square of
+    /// the derivative overflows below 1e-153 and underflows above 1e162: a cut 0.0004 short along the curve is the
+    /// step's, a corner 0.001 to its side is not.
+    #[test]
+    fn the_scale_of_the_parameter_decides_nothing() {
+        let (body, id) = wide(2);
+        let edge = body.edge(id).unwrap();
+        let (p, q) = (edge.start().point(), edge.end().point());
+        let way = (q - p).normalized().unwrap();
+        let aside = way.as_vec().any_perp().as_vec();
+        // the edge's end drawn back by `short`, its corner moved by `by`
+        let beside = |was: &Brep, short: f64, by: Vec3| {
+            let mut d = was.clone().edit();
+            let corner = d.vertex_mut(edge.end().id()).unwrap();
+            corner.point = q + by;
+            // for the corner's other edges, which stay; the base's corner has no such record
+            let acc = Accuracy::new(Length::from_mm(0.002)).unwrap();
+            let basis = Basis::Measured;
+            corner.accuracy = Some(Arc::new(Recorded { acc, basis }));
+            let cut = |x: &mut Extent1d| {
+                let end = x.max() * (1.0 - short / p.distance(q));
+                *x = Extent1d::new(x.min(), end).unwrap();
+            };
+            if let EdgeShape::Curve { interval, .. } = &mut d.edge_mut(id).unwrap().shape {
+                cut(interval);
+            }
+            for f in was.faces().map(Face::id) {
+                let loops = d.face_mut(f).unwrap().loops.iter_mut();
+                for u in loops.flat_map(|l| &mut l.uses).filter(|u| u.edge == id) {
+                    if let UseGeom::Pcurve { interval, .. } = &mut u.geom {
+                        cut(interval);
+                    }
+                }
+            }
+            let now = d.finish(&Document::default()).unwrap().0;
+            let piece = Piece::of(now.edge(id).unwrap(), was.edge(id).unwrap()).unwrap();
+            piece.beside(EdgeEnd::End, was, now.resolution().zone().mm())
+        };
+        for s in [1.0, 1e-300, 1e-150, 1e-156, 1e-160, 1e150, 1e165, 1e300] {
+            let was = edge_over(&body, id, s, false).unwrap();
+            assert!(!beside(&was, 4e-4, Vec3::ZERO), "{s:e}");
+            assert!(beside(&was, 0.0, aside * 0.001), "{s:e}");
+        }
+        // a derivative of 0 at the end has no direction, and one past the numbers is in no body
+        let rests = edge_over(&body, id, 1.0, true).unwrap();
+        assert!(!beside(&rests, 0.0, way.as_vec() * 4e-4));
+        assert!(!beside(&rests, 0.0, aside * 0.001));
+        assert!(edge_over(&body, id, 1e-307, false).is_none());
     }
 }
