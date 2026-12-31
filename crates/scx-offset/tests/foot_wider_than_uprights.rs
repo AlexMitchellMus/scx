@@ -171,30 +171,39 @@ fn holds(case: &str, body: &Brep, open: FaceId, w: f64, want: f64, settings: &Se
     made
 }
 
-#[test]
-fn a_foot_wider_than_the_uprights_is_shelled_open() {
-    for (round, foot) in [(3.0, 4.0), (3.0, 6.0)] {
-        let body = part(round, foot);
-        let open = face_at(&body, [0.0; 3]);
-        for w in [0.5, 1.5] {
-            let want = walls(&body, round, foot, w);
-            for proofs in [Proofs::Prove, Proofs::Sample] {
-                let case = format!("uprights {round}, foot {foot}, wall {w}, {proofs:?}");
-                let settings = Settings::new().with_proofs(proofs);
-                let made = holds(&case, &body, open, w, want, &settings);
-                // The corners of the opening, and the cavity's straight above them.
-                for x in [foot - HALF[0], HALF[0] - foot] {
-                    for y in [foot - HALF[1], HALF[1] - foot] {
-                        for z in [0.0, w] {
-                            let p = Point3::new(x, y, z);
-                            let near = made.vertices().any(|v| v.point().distance(p) < 1e-5);
-                            assert!(near, "{case}: {p:?}");
-                        }
+/// Both walls in both modes, uprights of 3.
+fn opens(foot: f64) {
+    let round = 3.0;
+    let body = part(round, foot);
+    let open = face_at(&body, [0.0; 3]);
+    for w in [0.5, 1.5] {
+        let want = walls(&body, round, foot, w);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let case = format!("uprights {round}, foot {foot}, wall {w}, {proofs:?}");
+            let settings = Settings::new().with_proofs(proofs);
+            let made = holds(&case, &body, open, w, want, &settings);
+            // The corners of the opening, and the cavity's straight above them.
+            for x in [foot - HALF[0], HALF[0] - foot] {
+                for y in [foot - HALF[1], HALF[1] - foot] {
+                    for z in [0.0, w] {
+                        let p = Point3::new(x, y, z);
+                        let near = made.vertices().any(|v| v.point().distance(p) < 1e-5);
+                        assert!(near, "{case}: {p:?}");
                     }
                 }
             }
         }
     }
+}
+
+#[test]
+fn a_foot_a_little_wider_than_the_uprights_is_shelled_open() {
+    opens(4.0);
+}
+
+#[test]
+fn a_foot_twice_as_wide_as_the_uprights_is_shelled_open() {
+    opens(6.0);
 }
 
 /// Turned in space.
