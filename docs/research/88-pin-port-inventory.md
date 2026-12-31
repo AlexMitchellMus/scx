@@ -181348,12 +181348,22 @@ is narrower than the round. The kept round of one pick was cut first, and the ot
   that keeps a far edge being the kept round's. The one round of the larger radius is picked in their place and keeps the
   far edge, as one picked on the corner drawn without the flat does. It is read before `kept_first`.
 - **Where the two become one:** bands that take the flat exactly are two rounds, on planes and on nets of them
-  (`flat_corner::both_fit`, which allows for the rounding of what it reads and no more). Unlike radii change the volume
-  there, so nets and planes must not differ in it.
+  (`flat_corner::Fit`, which allows for the rounding of what it reads and no more). Unlike radii change the volume
+  there, so nets and planes must not differ in it. An overlap past half the resolution that rounding may be the whole of
+  is neither: it is refused as `blend_flat_touch`. That needs coordinates known to no better than that, some thousands of
+  km out on the parts tried.
 - The lines are read where one plane square to the edges cuts them (`flat_corner::beside`), so neither the way an edge runs
-  nor the part's height counts, and the allowance is of the section's own coordinates (`flat_corner::rounding_in`): the
-  place along the edges counts only by its share in them, which is none where the edges run along an axis. The way across a
-  side is square to the edges by the directions alone, not read between two points: over a long side that leaned.
+  nor the part's height counts. The way across a side is square to the edges by the directions alone, not read between two
+  points: over a long side that leaned.
+- The allowance (`flat_corner::rounding_in`) has three parts: the rounding of the sums, on the differences between the
+  part's own points; four roundings of the stored coordinates where they stand; and how far a line read past its ends
+  leans from the edges' direction. The place along the edges counts only by its share in the section, which is none where
+  the edges run along an axis. Before, all of it was the first part on absolute coordinates, times the way past a line's
+  end in its lengths: 5 m out, with the far edge split 0.00005 from its end and the pick beside it reversed, an overlap of
+  0.0000333 gave two rounds.
+- A far edge in pieces is read by the line from the first end of them all to the last.
+- The flat's normal is taken square to the way between its own edges in the section (`flat_corner::in_section`). The plane
+  read from a net leans off that, on a leaning flat 10 m long by enough to move the comparison by 1e-10.
 - Of two sizes the larger is built, however near they are, and the smaller pick is named.
 - The lines read for it are paid for by the pole, each spline once (`flat_corner::Lines`).
 - Under `EdgeOverflow::RollPast` nothing changes.

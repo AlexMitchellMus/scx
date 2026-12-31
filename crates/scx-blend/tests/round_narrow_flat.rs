@@ -486,28 +486,82 @@ fn the_switch_is_at_one_size_on_planes_and_on_nets() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// The flat 3.125 long whose bands of 5 and 2.625 take it exactly
-/// (`the_switch_is_at_one_size_on_planes_and_on_nets`), extruded from `from` to `from + high` in a frame turned
-/// by `turn` about y, `turned` of its uprights run the other way: what is wrong with 5 at `C` and 2.625 and
-/// each of `more` at `B`, in both orders. Every size above 0 overlaps, so it gives the one round of 5 and
-/// names the other pick; 0 and below give two and no warning.
-fn wrong_at(
+/// Where a part stands and how its uprights are stored.
+#[derive(Clone, Copy)]
+struct Stand<'a> {
     nets: bool,
-    (turn, from, high): (f64, f64, f64),
-    turned: &[P],
-    more: &[f64],
-) -> Vec<String> {
+    /// The frame's origin along x, and its turn about y.
+    x: f64,
+    turn: f64,
+    /// The extrusion's start and height.
+    from: f64,
+    high: f64,
+    /// The uprights that run the other way.
+    turned: &'a [P],
+    /// How far up the far edge is split in two.
+    split: Option<f64>,
+    proofs: Proofs,
+}
+
+impl Stand<'_> {
+    const HOME: Self = Self {
+        nets: false,
+        x: 0.0,
+        turn: 0.0,
+        from: 0.0,
+        high: HIGH,
+        turned: &[],
+        split: None,
+        proofs: Proofs::Sample,
+    };
+}
+
+/// `solid` with its edge `e` split at the part `at` of its length.
+fn split_at(solid: &Brep, e: EdgeId, at: f64) -> Brep {
+    let edge = solid.edge(e).unwrap();
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        panic!("no line")
+    };
+    let doc = Document::default();
+    let t = interval.min() + at * (interval.max() - interval.min());
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_local::split_edge(solid, e, t, &mut cx)
+        .unwrap()
+        .done
+        .body
+}
+
+/// The flat 3.125 long whose bands of 5 and 2.625 take it exactly
+/// (`the_switch_is_at_one_size_on_planes_and_on_nets`) as `stand` says: what is wrong with 5 at `C` and 2.625
+/// and each of `more` at `B`, in both orders. Every size above 0 overlaps, so it gives the one round of 5 and
+/// names the other pick; 0 and below give two and no warning.
+fn wrong_at(stand: Stand<'_>, more: &[f64]) -> Vec<String> {
+    let Stand {
+        nets,
+        x,
+        turn,
+        from,
+        high,
+        turned,
+        split,
+        proofs,
+    } = stand;
     let at: At = [[0.0, 3.5], [1.875, 1.0], [3.125, 1.0]];
     let outline = [[25.0, 2.0], [25.0, 25.0], [0.0, 25.0], at[0], at[1], at[2]];
     let (s, c) = (fmath::sin(turn), fmath::cos(turn));
-    let f = frame([0.0; 3], [s, 0.0, c], [c, 0.0, -s]);
+    let f = frame([x, 0.0, 0.0], [s, 0.0, c], [c, 0.0, -s]);
     let mut solid = extrude_in(&f, polygon(&outline), Vec::new(), from, from + high);
     if nets {
         let all: Vec<_> = solid.faces().map(scx_brep::Face::id).collect();
         solid = scx_bodyq::nurbs_twin_of(&solid, &all).unwrap().body;
     }
     let mid = from + 0.5 * high;
-    let find = |b: &Brep, p: P| edge_at(b, [p[0] * c + mid * s, p[1], mid * c - p[0] * s]);
+    let find = |b: &Brep, p: P| edge_at(b, [x + p[0] * c + mid * s, p[1], mid * c - p[0] * s]);
+    if let Some(up) = split {
+        solid = split_at(&solid, find(&solid, at[2]), up / high);
+    }
     let mut draft = solid.edit();
     for &p in turned {
         draft.turn_edge(find(&solid, p));
@@ -524,10 +578,11 @@ fn wrong_at(
         let picks = [(at_c, 5.0), (at_b, 2.625 + by)];
         for picks in [picks, [picks[1], picks[0]]] {
             let what = format!(
-                "nets {nets}, {turn} {from:e} {high:e}, {turned:?}, {by:e}, first {:?}",
+                "{proofs:?}, nets {nets}, x {x:e}, {turn} {from:e} {high:e}, {turned:?}, split {split:?}, \
+                 {by:e}, first {:?}",
                 picks[0].0
             );
-            let made = match rounded(&solid, &picks, EdgeOverflow::KeepEdges, Proofs::Sample) {
+            let made = match rounded(&solid, &picks, EdgeOverflow::KeepEdges, proofs) {
                 Ok(made) => made,
                 Err(e) => {
                     out.push(format!("{what}: {e:.160}"));
@@ -536,7 +591,7 @@ fn wrong_at(
             };
             // the two bodies are 1 apart per mm of height; the outline is some 100 round, its corners held to
             // the rounding of their place where the part leans
-            let known = 1e-7 + 100.0 * f64::EPSILON * from * s;
+            let known = 1e-7 + 100.0 * f64::EPSILON * (from * s + x.abs());
             let off = vol(&made.body) / high - (area(&outline) - took);
             if off.abs() > known {
                 out.push(format!("{what}: off by {off:e} per mm"));
@@ -565,18 +620,37 @@ fn the_switch_does_not_move_with_an_edge_s_direction() {
         for high in [1e4, 1e5, 1e6] {
             for turned in [&[][..], &[d], &[c], &[b], &[c, d]] {
                 let more = [-1e-6, 0.0, 1e-6, 1e-4, 1e-3];
-                bad.extend(wrong_at(nets, (0.0, 0.0, high), turned, &more));
+                let at = Stand {
+                    nets,
+                    high,
+                    turned,
+                    ..Stand::HOME
+                };
+                bad.extend(wrong_at(at, &more));
             }
         }
         // leaning, where the height does count in the section's coordinates
         for turned in [&[][..], &[d]] {
             let more = [-1e-6, 0.0, 1e-6, 1e-4];
-            bad.extend(wrong_at(nets, (0.372, 0.0, 1e4), turned, &more));
+            let at = Stand {
+                nets,
+                turn: 0.372,
+                high: 1e4,
+                turned,
+                ..Stand::HOME
+            };
+            bad.extend(wrong_at(at, &more));
         }
     }
     for turned in [&[][..], &[d], &[c], &[c, d]] {
         let more = [-1e-6, 0.0, 1e-6, 1e-4];
-        bad.extend(wrong_at(false, (0.372, 0.0, 1e6), turned, &more));
+        let at = Stand {
+            turn: 0.372,
+            high: 1e6,
+            turned,
+            ..Stand::HOME
+        };
+        bad.extend(wrong_at(at, &more));
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
@@ -588,19 +662,134 @@ fn the_switch_does_not_move_with_the_place_along_the_edges() {
     for nets in [false, true] {
         for from in [0.0, 1e3, 1e5, 1e7] {
             let more = [-1e-6, 0.0, 1e-6, 1e-4];
-            bad.extend(wrong_at(nets, (0.0, from, 20.0), &[], &more));
+            let at = Stand {
+                nets,
+                from,
+                ..Stand::HOME
+            };
+            bad.extend(wrong_at(at, &more));
         }
         // leaning, the place is in the section's own coordinates and rounds them
         for from in [1e4, 1e6] {
-            bad.extend(wrong_at(
+            let at = Stand {
                 nets,
-                (0.372, from, 20.0),
-                &[],
-                &[-1e-6, 0.0, 1e-6],
-            ));
+                turn: 0.372,
+                from,
+                ..Stand::HOME
+            };
+            bad.extend(wrong_at(at, &[-1e-6, 0.0, 1e-6]));
         }
         // a millionth is less than those are known to there
-        bad.extend(wrong_at(nets, (0.372, 1e8, 20.0), &[], &[-1e-6, 1e-5]));
+        let at = Stand {
+            nets,
+            turn: 0.372,
+            from: 1e8,
+            ..Stand::HOME
+        };
+        bad.extend(wrong_at(at, &[-1e-6, 1e-5]));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Nor with the part's place across its edges: up to 1000 km out an overlap of a thirtieth of a thousandth is
+/// one round.
+#[test]
+fn the_switch_does_not_move_with_the_place_across_the_edges() {
+    let mut bad = Vec::new();
+    for nets in [false, true] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for (x, more) in [
+                (5e3_f64, &[-1e-6, 0.0, 1e-6, 1e-4][..]),
+                (8e6, &[-1e-6, 1e-6, 2e-6, 1e-4]),
+                (9e6, &[-1e-6, 1e-6]),
+                (-9e6, &[-1e-6, 1e-6]),
+                (5e8, &[-1e-4, 0.0, 1e-4, 1e-3]),
+                (1e9, &[-1e-4, 0.0, 1e-4, 1e-3]),
+                (-1e9, &[-1e-4, 0.0, 1e-4, 1e-3]),
+            ] {
+                // 500 km out the march along a net stalls, which is no matter of the switch
+                if nets && x.abs() > 1e8 {
+                    continue;
+                }
+                let at = Stand {
+                    nets,
+                    x,
+                    proofs,
+                    ..Stand::HOME
+                };
+                bad.extend(wrong_at(at, more));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Ten thousand km out, where stored numbers are 2e-6 apart, an overlap of 2e-5 is not told from contact and is
+/// refused by name, beside a narrow face and beside a wide one.
+#[test]
+fn an_overlap_the_coordinates_cannot_tell_is_refused_by_name() {
+    let x = 1e10;
+    for (d, large, small) in [([3.125, 1.0], 5.0, 2.625), ([10.0, 1.0], 5.0, 1.875)] {
+        let outline = [
+            [25.0, 2.0],
+            [25.0, 25.0],
+            [0.0, 25.0],
+            [0.0, 3.5],
+            [1.875, 1.0],
+            d,
+        ];
+        let f = frame([x, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let solid = extrude_in(&f, polygon(&outline), Vec::new(), 0.0, HIGH);
+        let find = |p: P| edge_at(&solid, [x + p[0], p[1], 0.5 * HIGH]);
+        let (c, b) = (find([1.875, 1.0]), find([0.0, 3.5]));
+        let picks = [(c, large), (b, small + 6e-5)];
+        for picks in [picks, [picks[1], picks[0]]] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let made = rounded(&solid, &picks, EdgeOverflow::KeepEdges, proofs);
+                let Err(InsertError::FlatTouch { mut edges, .. }) = made else {
+                    panic!("{d:?} {picks:?}: {:?}", made.err());
+                };
+                edges.sort();
+                let mut both = [b, c];
+                both.sort();
+                assert_eq!(edges, both, "{d:?}");
+            }
+        }
+    }
+}
+
+/// Nor with a short piece at an end of the far edge, whichever way the pick beside it runs: the section may
+/// stand at the far end from that piece.
+#[test]
+fn the_switch_does_not_move_with_a_short_piece_of_the_far_edge() {
+    let c = [1.875, 1.0];
+    let mut bad = Vec::new();
+    for nets in [false, true] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            for (x, high) in [
+                (0.0, HIGH),
+                (1e3, HIGH),
+                (5e3, HIGH),
+                (1e4, HIGH),
+                (0.0, 2e4),
+                (0.0, 1e5),
+            ] {
+                for up in [5e-5, high - 5e-5] {
+                    for turned in [&[][..], &[c]] {
+                        let at = Stand {
+                            nets,
+                            x,
+                            high,
+                            turned,
+                            split: Some(up),
+                            proofs,
+                            ..Stand::HOME
+                        };
+                        bad.extend(wrong_at(at, &[-1e-6, 0.0, 1e-6, 1e-4, 1e-3]));
+                    }
+                }
+            }
+        }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
@@ -689,19 +878,7 @@ fn an_edge_in_two_pieces_is_one_edge() {
         .flat_map(|p| [[6.0, 6.0], [9.0, 9.0], [3.0, 9.0], [6.0, 4.0]].map(|r| (p, r)))
     {
         let e = upright(&solid, p);
-        let edge = solid.edge(e).unwrap();
-        let EdgeShape::Curve { interval, .. } = edge.shape() else {
-            panic!("no line")
-        };
-        let doc = Document::default();
-        let t = 0.5 * (interval.min() + interval.max());
-        let (settings, stop) = (Settings::new(), Stop::new());
-        let mut scratch = Scratch::new();
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let split = scx_local::split_edge(&solid, e, t, &mut cx)
-            .unwrap()
-            .done
-            .body;
+        let split = split_at(&solid, e, 0.5);
         let picks: Vec<_> = [(C, r[0]), (B, r[1])]
             .iter()
             .flat_map(|&(q, r)| {

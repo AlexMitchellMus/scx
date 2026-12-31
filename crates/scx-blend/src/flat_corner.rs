@@ -67,7 +67,7 @@
 //! bands are then the kept rounds' ([`Beside::band`]), so the one round begins at the radius where the
 //! two meet as one there too. Read before the rounds that keep an edge are cut each alone
 //! ([`over_far_edge`]): cut so, the first left the second no flat to stand on. Bands that take the flat
-//! exactly are two rounds, there and wherever two bands are read against a flat ([`both_fit`]). Under
+//! exactly are two rounds, there and wherever two bands are read against a flat ([`Fit`]). Under
 //! [`crate::EdgeOverflow::RollPast`] the picks are answered as before, the shape a design drawn with it
 //! has. Not taken where the one ball would have to rest on a far edge of both sides, where a far edge is
 //! picked itself, or in a run of several flats.
@@ -237,6 +237,9 @@ pub(crate) struct Lines<'a> {
     body: &'a Brep,
     tol: f64,
     paid: Option<Paid<'a>>,
+    /// A flat and the two picks on it whose bands overlap by more than `tol`, and by no more than the
+    /// coordinates are known to there ([`Fit::Untold`]).
+    untold: Option<(FaceId, [EdgeId; 2])>,
 }
 
 /// What [`Lines`] that are paid for keep: what pays, the splines read, each once, and what ended the read.
@@ -253,6 +256,7 @@ impl<'a> Lines<'a> {
             body,
             tol,
             paid: None,
+            untold: None,
         }
     }
 
@@ -267,6 +271,7 @@ impl<'a> Lines<'a> {
                 read: BTreeMap::new(),
                 ended: None,
             }),
+            untold: None,
         }
     }
 
@@ -311,6 +316,33 @@ impl<'a> Lines<'a> {
             return Ok(());
         };
         paid.ended.take().map_or_else(|| paid.walk.steps(n), Err)
+    }
+
+    /// `n` more items are about to be read, `None` where the budget is spent or a stop is set:
+    /// [`Self::steps`] says which next.
+    fn pay(&mut self, n: usize) -> Option<()> {
+        let Some(Paid { walk, ended, .. }) = &mut self.paid else {
+            return Some(());
+        };
+        if ended.is_none() {
+            *ended = walk.steps(n).err();
+        }
+        ended.is_none().then_some(())
+    }
+
+    /// Says so where a flat was read on which two rounds and one cannot be told apart, unless one of its
+    /// picks turns onto another edge by name (`turned`), which is no such corner.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::FlatTouch`].
+    fn told(&mut self, turned: impl Fn(EdgeId) -> bool) -> Result<(), InsertError> {
+        match self.untold.take() {
+            Some((face, edges)) if !edges.into_iter().any(turned) => {
+                Err(InsertError::FlatTouch { face, edges })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether a read of a line ended before it was through.
@@ -363,52 +395,123 @@ impl Band {
     }
 }
 
-/// Whether the bands of two rounds fit side by side on a flat `w` wide, the coordinates read to `rounding`.
-/// Bands that take the flat exactly do: a plane and the net of it read the two sides of that apart by
-/// roundings, and the two rounds and the one across the flat may differ by a good deal there (row `PF13149`).
-fn both_fit(w: f64, [a, b]: [Band; 2], rounding: f64) -> bool {
-    w >= a.wide + b.wide - (a.off + b.off + rounding)
+/// How two rounds stand on a flat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    /// Side by side.
+    Two,
+    /// They overlap.
+    One,
+    /// They overlap by more than the tolerance, which rounding may be the whole of.
+    Untold,
 }
 
-/// The point of `line` in the plane through `to` square to the unit `t`: where a section reads it.
-fn beside(to: Point3, (p, d, _): Line, t: Vec3) -> Option<Point3> {
-    let along = t.dot(d);
-    (along != 0.0).then(|| p + d * (t.dot(to - p) / along))
-}
-
-/// How far rounding may move the points of a section, each read on its line, along the section's two unit
-/// directions `dirs`: the rounding ([`depth_rounding`]) of what each coordinate puts into those. A
-/// coordinate that runs along the lines puts in nothing where the section is square to it, however large it
-/// is, and its share where they lean. A point read past its line's ends moves by the line's direction too,
-/// which is known to the rounding of its ends over its length.
-fn rounding_in(dirs: [Vec3; 2], points: &[(Line, Point3)], sizes: [f64; 2]) -> f64 {
-    let (mut most, mut past) = (Vec3::ZERO, 1.0_f64);
-    for &((p, d, long), at) in points {
-        for q in [p, p + d * long, at] {
-            most = Vec3::new(
-                most.x.max(q.x.abs()),
-                most.y.max(q.y.abs()),
-                most.z.max(q.z.abs()),
-            );
+impl Fit {
+    /// The bands of two rounds on a flat `w` wide, the coordinates read to `rounding`. Bands that take the
+    /// flat exactly fit: a plane and the net of it read the two sides of that apart by roundings, and the two
+    /// rounds and the one across the flat may differ by a good deal there (row `PF13149`). What rounding may
+    /// move is taken for that up to `tol`; past it, it could hide an overlap of the design.
+    fn of(w: f64, [a, b]: [Band; 2], rounding: f64, tol: f64) -> Self {
+        let over = a.wide + b.wide - w;
+        let slack = a.off + b.off + rounding;
+        if over <= slack.min(tol) {
+            Self::Two
+        } else if over <= slack {
+            Self::Untold
+        } else {
+            Self::One
         }
-        past = past.max((at - p).length() / long);
     }
-    let seen = |a: Vec3| a.x.abs() * most.x + a.y.abs() * most.y + a.z.abs() * most.z;
-    let far = dirs.map(seen).into_iter().chain(sizes);
-    depth_rounding(past * far.fold(0.0, f64::max))
+}
+
+/// A line's point in a section, the line's ends, and how far another direction would move the point.
+#[derive(Debug, Clone, Copy)]
+struct Read {
+    at: Point3,
+    ends: [Point3; 2],
+    loose: f64,
+}
+
+impl Read {
+    /// The stored point of `line`, in the section through it.
+    fn stored((p, d, long): Line) -> Self {
+        Self {
+            at: p,
+            ends: [p, p + d * long],
+            loose: 0.0,
+        }
+    }
+}
+
+/// The normal of a flat in a section that crosses it along the unit `across`, by its plane's `n`: square to
+/// the way between its own edges there. The plane of a net leans off that by the rounding of the whole
+/// face's size over its width, which on a long narrow one is much more than the edges are off by.
+fn in_section(n: Vec3, across: Vec3) -> Option<Vec3> {
+    Some((n - across * n.dot(across)).normalized()?.into())
+}
+
+/// The point of `line` in the plane through `to` square to the unit `t`: where a section reads it. Past the
+/// line's ends it hangs on the line's direction. A line that runs along `t` as stored has the same place in
+/// the section wherever it is read; another parts from that by its lean over the way past its ends.
+fn beside(to: Point3, (p, d, long): Line, t: Vec3) -> Option<Read> {
+    let along = t.dot(d);
+    if along == 0.0 {
+        return None;
+    }
+    let s = t.dot(to - p) / along;
+    Some(Read {
+        at: p + d * s,
+        ends: [p, p + d * long],
+        loose: d.cross(t).length() * (-s).max(s - long).max(0.0),
+    })
+}
+
+/// How far rounding may move the points of a section, each read on its line ([`beside`]), along the section's
+/// two unit directions `dirs`. Their differences are worked with, so the rounding of the sums
+/// ([`depth_rounding`]) is that of the part's own size, `sizes` and the lines' lengths among it, however far
+/// out it stands: the planes beside the lines are read over all of their length.
+/// The stored coordinates are rounded where they are: each is a frame's origin and three products added up
+/// (`gamma(4)`). Either counts by its share in the directions: what runs along the lines counts for nothing
+/// where the section is square to an axis, and by its share where they lean.
+fn rounding_in(dirs: [Vec3; 2], points: &[Read], sizes: [f64; 2]) -> f64 {
+    let Some(first) = points.first() else {
+        return depth_rounding(sizes[0].max(sizes[1]));
+    };
+    let (mut most, mut wide, mut loose) = (Vec3::ZERO, Vec3::ZERO, 0.0_f64);
+    let larger = |a: Vec3, b: Vec3| {
+        let of = |a: f64, b: f64| a.max(b.abs());
+        Vec3::new(of(a.x, b.x), of(a.y, b.y), of(a.z, b.z))
+    };
+    for q in points {
+        for p in [q.at, q.ends[0], q.ends[1]] {
+            most = larger(most, p - Point3::ORIGIN);
+            wide = larger(wide, p - first.at);
+        }
+        loose = loose.max(q.loose);
+    }
+    let seen = |m: Vec3| {
+        let share = |a: Vec3| a.x.abs() * m.x + a.y.abs() * m.y + a.z.abs() * m.z;
+        share(dirs[0]).max(share(dirs[1]))
+    };
+    let sums = depth_rounding(sizes.into_iter().fold(seen(wide), f64::max));
+    sums + scx_num::certified::gamma(4) * seen(most) + loose
 }
 
 /// The first narrow flat of `body` whose two asked edges are one corner (module docs), or
 /// `None`.
+///
+/// # Errors
+///
+/// [`InsertError::FlatTouch`] where the picks' rounds on a flat may overlap or touch.
 pub(crate) fn find(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     resolution: Resolution,
-) -> Option<FlatCorner> {
+) -> Result<Option<FlatCorner>, InsertError> {
     let tol = resolution.approx().mm();
     if !opts.setbacks.is_empty() {
-        return None;
+        return Ok(None);
     }
     let asked: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
     let turned = |e: EdgeId| opts.edge_turns.iter().any(|t| t.edge == e);
@@ -421,7 +524,7 @@ pub(crate) fn find(
             continue;
         };
         for flat in faces {
-            if let Some(found) = flat_at(
+            let found = flat_at(
                 &mut lines,
                 asks,
                 &asked,
@@ -429,13 +532,16 @@ pub(crate) fn find(
                 e1,
                 (opts.chamfers_meet, FarSide::None),
                 (resolution.zone().mm(), resolution.xsect().mm()),
-            ) && !found.edges.iter().chain(&found.ends).any(|&e| turned(e))
+            );
+            lines.told(turned)?;
+            if let Some(found) = found
+                && !found.edges.iter().chain(&found.ends).any(|&e| turned(e))
             {
-                return Some(found);
+                return Ok(Some(found));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 /// A flat between a picked inside edge and a picked outside one (module docs).
@@ -703,7 +809,7 @@ fn side(body: &Brep, flat: FaceId, e: EdgeId) -> Option<FaceId> {
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// A spent budget or a stop, and [`InsertError::FlatTouch`] where the rounds on a flat may overlap or touch.
 // perf: PF13149: a map of the asked rounds and two loops of up to four edges for each; the closed forms of
 // `flat_at` only where the bands of two overlap on a flat of four edges; each spline read there once, by its
 // poles
@@ -766,10 +872,11 @@ pub(crate) fn over_far_edge(
                 (resolution.zone().mm(), resolution.xsect().mm()),
             );
             lines.steps(0)?;
+            lines.steps(opts.edge_turns.len())?;
+            lines.told(|e| opts.edge_turns.iter().any(|t| t.edge == e))?;
             let Some(found) = found.filter(|f| f.far) else {
                 continue;
             };
-            lines.steps(opts.edge_turns.len())?;
             let mut picks = found.edges.iter().chain(&found.ends);
             if !picks.any(|&e| opts.edge_turns.iter().any(|t| t.edge == e)) {
                 return Ok(Some(found));
@@ -844,7 +951,7 @@ fn across_four(body: &Brep, flat: FaceId, e: EdgeId) -> Option<EdgeId> {
 }
 
 /// Whether rounds of these radii on two edges of the plane `flat` overlap on it, rolled past what may
-/// lie beyond its neighbours: where they do not, the kept ones do not either.
+/// lie beyond its neighbours, or may: where they do not, the kept ones do not either.
 fn bands_overlap(
     lines: &mut Lines<'_>,
     flat: FaceId,
@@ -854,15 +961,16 @@ fn bands_overlap(
     let n = outward(body, flat)?;
     let n_e = outward(body, side(body, flat, e)?)?;
     let n_g = outward(body, side(body, flat, g)?)?;
-    let (near, far) = (lines.of(e)?, lines.of(g)?);
+    let near = lines.of(e)?;
     let (p, t, _) = near;
-    let q = beside(p, far, t)?;
-    let to = q - p;
+    let q = beside(p, lines.of(g)?, t)?;
+    let to = q.at - p;
     let off = to - t * to.dot(t);
     let w = off.length();
-    let rounding = rounding_in([off / w, n], &[(near, p), (far, q)], [r, s]);
+    let n = in_section(n, off / w)?;
+    let rounding = rounding_in([off / w, n], &[Read::stored(near), q], [r, s]);
     let bands = [(r, n_e), (s, n_g)].map(|(r, m)| Band::rolled(r, (m, n), w, rounding));
-    Some(!both_fit(w, bands, rounding))
+    Some(Fit::of(w, bands, rounding, lines.tol) != Fit::Two)
 }
 
 /// A ball resting on a point of a far edge and touching a plane: where its axis runs and how far along
@@ -945,18 +1053,38 @@ impl Beside {
         feet_on(lines, (self.side, self.edge), caps, of, foot)
     }
 
-    /// The far edge short of the foot line through `foot`, in its pieces ([`far_edge`]), its line and its
-    /// point in the section.
+    /// The far edge short of the foot line through `foot`, in its pieces ([`far_edge`]), and its point in the
+    /// section. The pieces' line runs from the first end of them all to the last: one short piece alone
+    /// says its own direction only as well as its ends are rounded.
     fn far(
         &self,
         lines: &mut Lines<'_>,
         (caps, t): Strip<'_>,
         foot: Point3,
-    ) -> Option<(Vec<EdgeId>, (Line, Point3))> {
+    ) -> Option<(Vec<EdgeId>, Read)> {
         let of = (t, self.on_side);
         let far = far_edge(lines, (self.side, self.edge), caps, of, foot)?;
-        let line = lines.of(*far.first()?)?;
-        Some((far, (line, beside(self.at, line, t)?)))
+        lines.pay(far.len())?;
+        let mut line = lines.of(*far.first()?)?;
+        if far.len() > 1 {
+            let (mut lo, mut hi) = ((f64::INFINITY, line.0), (f64::NEG_INFINITY, line.0));
+            for &e in &far {
+                let (p, d, long) = lines.of(e)?;
+                for q in [p, p + d * long] {
+                    let s = t.dot(q - self.at);
+                    if s < lo.0 {
+                        lo = (s, q);
+                    }
+                    if s > hi.0 {
+                        hi = (s, q);
+                    }
+                }
+            }
+            let run = hi.1 - lo.1;
+            let long = run.length();
+            line = (lo.1, (long > 0.0).then(|| run / long)?, long);
+        }
+        Some((far, beside(self.at, line, t)?))
     }
 
     /// How far across the flat, `w` wide, the side's own round comes, which keeps the side's far edge too
@@ -973,7 +1101,7 @@ impl Beside {
             return Some(Band::rolled(self.r, (self.n, n_f), w, rounding));
         }
         let (_, read) = self.far(lines, strip, foot)?;
-        let far = read.1;
+        let far = read.at;
         let rest = |deeper: f64| {
             let far = far - n_f * deeper;
             Rest::of(far, (self.at, n_f), self.on_flat, self.r).map(|x| x.along)
@@ -981,7 +1109,12 @@ impl Beside {
         let to = self.at - far;
         // the far edge's depth under the flat, and its place along it: both in one section, so the flat's
         // turn counts over the way between them there and not along the edges
-        let rounding = rounding.max(rounding_in([self.on_flat, n_f], &[read], [self.r; 2]));
+        let here = Read {
+            at: self.at,
+            ends: [self.at; 2],
+            loose: 0.0,
+        };
+        let rounding = rounding.max(rounding_in([self.on_flat, n_f], &[here, read], [self.r; 2]));
         let off = rounding * (1.0 + to.length() / w);
         let long = rest(0.0)?;
         let moved = [-off, off].map(|d| rest(d).map_or(long, |x| (x - long).abs()));
@@ -993,29 +1126,37 @@ impl Beside {
 
     /// Whether the corner's round of radius `r`, about `axis` where it touches both sides, rests on this
     /// side's far edge and touches the side `other`, the two rounds asked meeting on the flat (its normal,
-    /// a point of it and its width), read to `rounding`.
+    /// a point of it and its width), read to `rounding`. `None` too, and noted in `lines`, where rounding
+    /// may be all that they meet by.
     fn rests(
         &self,
         lines: &mut Lines<'_>,
         other: &Self,
         asked: &[EdgeId],
-        (n_f, on, w): (Vec3, Point3, f64),
+        (flat, n_f, on, w): (FaceId, Vec3, Point3, f64),
         (axis, r, rounding): (Point3, f64, f64),
         strip: Strip<'_>,
     ) -> Option<bool> {
-        let (far, (_, at)) = self.far(lines, strip, axis + self.n * r)?;
-        let mut band = |s: &Self| s.band(lines, (n_f, w), rounding, strip);
-        if far.iter().any(|e| asked.contains(e))
-            || both_fit(w, [band(self)?, band(other)?], rounding)
-        {
+        let (far, read) = self.far(lines, strip, axis + self.n * r)?;
+        if far.iter().any(|e| asked.contains(e)) {
             return Some(false);
         }
-        let rest = Rest::of(at, (other.at, other.n), other.on_side, r)?;
+        let mut band = |s: &Self| s.band(lines, (n_f, w), rounding, strip);
+        let fit = Fit::of(w, [band(self)?, band(other)?], rounding, lines.tol);
+        if fit == Fit::Two {
+            return Some(false);
+        }
+        let rest = Rest::of(read.at, (other.at, other.n), other.on_side, r)?;
         // behind the flat, as the round at the corner is: it takes the flat whole
         if n_f.dot(rest.axis - on) > -r + lines.tol {
             return Some(false);
         }
-        other.holds(lines, strip, rest.axis + other.n * r)
+        let holds = other.holds(lines, strip, rest.axis + other.n * r)?;
+        if holds && fit == Fit::Untold {
+            lines.untold = Some((flat, [self.edge, other.edge]));
+            return None;
+        }
+        Some(holds)
     }
 }
 
@@ -1078,7 +1219,8 @@ fn flat_at(
         return None;
     }
     // each edge convex: the flat runs from it behind the other face's plane
-    let q2 = beside(q1, (p2_at, t2, len2), t1)?;
+    let q2_read = beside(q1, (p2_at, t2, len2), t1)?;
+    let q2 = q2_read.at;
     let across = q2 - q1;
     let off = across - t1 * across.dot(t1);
     let w = off.length();
@@ -1107,10 +1249,12 @@ fn flat_at(
             // r inside the flat's plane: both hold, or neither, where the bands just meet),
             // so it takes the flat whole, up to the width where the two rounds meet as one
             // (rows PF3962, PF4029)
-            let read = [((q1, t1, len1), q1), ((p2_at, t2, len2), q2)];
+            let n_f = in_section(n_f, off / w)?;
+            let read = [Read::stored((q1, t1, len1)), q2_read];
             let rounding = rounding_in([off / w, n_f], &read, [r1, r2]);
             let bands = [(r1, n_a), (r2, n_b)].map(|(r, n)| Band::rolled(r, (n, n_f), w, rounding));
-            if both_fit(w, bands, rounding) {
+            let fit = Fit::of(w, bands, rounding, tol);
+            if fit == Fit::Two {
                 return None;
             }
             let r = r1.max(r2);
@@ -1142,7 +1286,7 @@ fn flat_at(
                 let [a, b] = &sides;
                 let mut on = |i: usize, s: &Beside, o: &Beside| {
                     short.get(i) == Some(&true)
-                        && s.rests(lines, o, asked, (n_f, q1, w), (x, r, rounding), strip)
+                        && s.rests(lines, o, asked, (flat, n_f, q1, w), (x, r, rounding), strip)
                             == Some(true)
                 };
                 far = match [on(0, a, b), on(1, b, a)] {
@@ -1150,6 +1294,9 @@ fn flat_at(
                     [false, true] => Some(e2),
                     _ => return None,
                 };
+            } else if fit == Fit::Untold {
+                lines.untold = Some((flat, [e1, e2]));
+                return None;
             }
             Corner::Round { r1, r2 }
         }
@@ -3334,35 +3481,79 @@ mod tests {
             assert!((a.wide + b.wide - w).abs() <= 1e-15 * w);
             for ulps in [-4.0, 0.0, 4.0] {
                 assert!(
-                    both_fit(w - ulps * f64::EPSILON * w, [a, b], rounding),
+                    Fit::of(w - ulps * f64::EPSILON * w, [a, b], rounding, 5e-6) == Fit::Two,
                     "{w}"
                 );
             }
-            assert!(!both_fit(w - 1e-7 * w.max(1.0), [a, b], rounding), "{w}");
+            let more = w - 1e-7 * w.max(1.0);
+            assert_eq!(Fit::of(more, [a, b], rounding, 5e-6), Fit::One, "{w}");
         }
     }
+
+    /// Where the coordinates are known to less than the tolerance only an overlap that is under it counts as
+    /// contact: one past it is told only where rounding is not the whole of it.
+    #[test]
+    fn an_overlap_past_the_tolerance_is_never_taken_for_contact() {
+        let bands = [Band {
+            wide: 1.0,
+            off: 2e-5,
+        }; 2];
+        for (over, fit) in [
+            (-1e-3, Fit::Two),
+            (0.0, Fit::Two),
+            (4e-6, Fit::Two),
+            (6e-6, Fit::Untold),
+            (5e-5, Fit::Untold),
+            (7e-5, Fit::One),
+        ] {
+            assert_eq!(Fit::of(2.0 - over, bands, 2e-5, 5e-6), fit, "{over:e}");
+        }
+    }
+
     /// A coordinate along the lines puts nothing into a section square to them, and its share into one that
-    /// leans; a point read past its line's ends counts as many times more.
+    /// leans; how far out the section stands counts by the stored coordinates' own rounding alone.
     #[test]
     fn what_runs_along_the_lines_does_not_round_the_section() {
         let up = Vec3::new(0.0, 0.0, 1.0);
         let dirs = [Vec3::new(0.6, -0.8, 0.0), Vec3::new(-0.8, -0.6, 0.0)];
-        let line = |z: f64| (Point3::new(3.0, 1.0, z), up, 20.0);
-        let of = |dirs, z: f64, at: f64| {
-            rounding_in(dirs, &[(line(z), Point3::new(3.0, 1.0, at))], [5.0, 2.0])
+        let of = |dirs, x: f64, z: f64| {
+            let at = |dx: f64| Read::stored((Point3::new(x + dx, 1.0, z), up, 20.0));
+            rounding_in(dirs, &[at(0.0), at(3.0)], [5.0, 2.0])
         };
         let near = of(dirs, 0.0, 0.0);
-        assert!((near - depth_rounding(5.0)).abs() <= f64::EPSILON * near);
-        assert!((of(dirs, 1e8, 1e8) - near).abs() <= f64::EPSILON * near);
+        assert!(near > depth_rounding(5.0) && near < 1.1 * depth_rounding(5.0));
+        assert!((of(dirs, 0.0, 1e8) - near).abs() <= f64::EPSILON * near);
+        // four units of 1e9 are 4.4e-7
+        for (x, most) in [(5e3, 3e-12), (1e9, 3.6e-7), (-1e9, 3.6e-7)] {
+            assert!(of(dirs, x, 0.0) < most, "{x:e}: {:e}", of(dirs, x, 0.0));
+        }
         let leaning = [Vec3::new(0.8, 0.0, 0.6), Vec3::new(0.0, 1.0, 0.0)];
-        assert!(of(leaning, 1e8, 1e8) > 0.59 * depth_rounding(1e8));
-        // four lengths off
-        assert!((of(dirs, 0.0, 80.0) - 4.0 * near).abs() <= 1e-12 * near);
+        assert!(of(leaning, 0.0, 1e8) > 0.59 * 4.4e-8);
+        // and so does the lines' length
+        let tall = |dirs| {
+            let line = (Point3::new(3.0, 1.0, 0.0), up, 1e4);
+            rounding_in(dirs, &[Read::stored(line)], [5.0, 2.0])
+        };
+        assert!(tall(dirs) < 1.1 * depth_rounding(5.0));
+        assert!(tall(leaning) > 0.59 * depth_rounding(1e4));
+        // a line that runs as the section's direction does has its place wherever it is read; one that
+        // leans by 1e-9 has it to that much of the way past its ends
+        let q = Point3::new(1.0, 2.0, 7.0);
+        for (z, long, d, loose) in [
+            (0.0, 5e-5, up, 0.0),
+            (0.0, 20.0, Vec3::new(1e-9, 0.0, 1.0), 0.0),
+            (0.0, 2.0, Vec3::new(1e-9, 0.0, 1.0), 5e-9),
+            (20.0, 3.0, Vec3::new(1e-9, 0.0, -1.0), 1e-8),
+            (6.0, 0.5, Vec3::new(1e-9, 0.0, -1.0), 1e-9),
+        ] {
+            let read = beside(q, (Point3::new(3.0, 1.0, z), d, long), up).unwrap();
+            assert!((read.loose - loose).abs() < 1e-15, "{z} {long}: {read:?}");
+        }
         // read from either end, a line has its point where the plane is
         let q = Point3::new(1.0, 2.0, 7.0);
         for (z, d) in [(0.0, up), (20.0, -up)] {
             let p = beside(q, (Point3::new(3.0, 1.0, z), d, 20.0), up).unwrap();
-            assert_eq!(p, Point3::new(3.0, 1.0, 7.0));
+            assert_eq!(p.at, Point3::new(3.0, 1.0, 7.0));
         }
     }
 }
