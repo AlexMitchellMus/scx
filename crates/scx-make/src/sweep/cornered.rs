@@ -3687,8 +3687,8 @@ struct Cornered<'a> {
     closed: bool,
     /// How the runs end beside a line the profile outruns ([`Self::outrun`]).
     outruns: Outruns,
-    /// An unstopped halt for sections read whole ([`Section::stop`]).
-    going: Halt,
+    /// The caller's stop, which every section of the sweep polls as it is read ([`Section::stop`]).
+    stop: &'a Halt,
 }
 
 /// What became of one run ([`Cornered::built`]).
@@ -3836,7 +3836,7 @@ impl<'a> Cornered<'a> {
         joins: &'a [Vec<bool>],
         (plane, path): (&'a Frame, &'a Path),
         every: bool,
-        doc: Document,
+        (doc, stop): (Document, &'a Halt),
     ) -> Result<Self, MakeError> {
         let res = doc.resolution();
         let zone = res.zone().mm();
@@ -3871,7 +3871,7 @@ impl<'a> Cornered<'a> {
             every,
             closed: path.is_closed(res),
             outruns: Outruns::default(),
-            going: Halt::new(),
+            stop,
         })
     }
 
@@ -3883,7 +3883,7 @@ impl<'a> Cornered<'a> {
             x,
             y,
             zone: self.zone,
-            stop: &self.going,
+            stop: self.stop,
         }
     }
 
@@ -3978,15 +3978,16 @@ impl<'a> Cornered<'a> {
     }
 
     /// Whether the section carried once round a closed path ([`Self::way_round`]) comes back turned
-    /// by more than the zone.
-    fn turned_round(&self, way_round: Option<Rotation>) -> bool {
-        way_round.is_some_and(|w| {
-            let s = self.section((self.plane.origin(), self.x, self.y));
-            let far = [self.x, -self.x, self.y, -self.y].map(|d| s.reach(s.origin, d).abs());
-            ((w.apply(self.x) - self.x).length() + (w.apply(self.y) - self.y).length())
-                * far.into_iter().fold(0.0, f64::max)
-                > self.zone
-        })
+    /// by more than the zone. A stop met as the section is read is no answer.
+    fn turned_round(&self, way_round: Option<Rotation>) -> Result<bool, MakeError> {
+        let Some(w) = way_round else {
+            return Ok(false);
+        };
+        let s = self.section((self.plane.origin(), self.x, self.y));
+        let far = [self.x, -self.x, self.y, -self.y].map(|d| s.reach(s.origin, d).abs());
+        s.halted()?;
+        let moved = (w.apply(self.x) - self.x).length() + (w.apply(self.y) - self.y).length();
+        Ok(moved * far.into_iter().fold(0.0, f64::max) > self.zone)
     }
 
     /// The corners whose runs meet on a locus (PF10913), decided from the path and the section.
@@ -3998,7 +3999,7 @@ impl<'a> Cornered<'a> {
         stop: &Halt,
     ) -> Result<(BTreeMap<usize, Located>, Vec<OnLocus>), MakeError> {
         match (self.profile, cuts(self.path, self.res, meet, true)) {
-            (Profile::Region(_), Some(all)) if !self.turned_round(way_round) => {
+            (Profile::Region(_), Some(all)) if !self.turned_round(way_round)? => {
                 crossing::charge(asks, self.stations.len() as u64, stop)?;
                 let sections: Vec<Section<'_>> = self
                     .stations
@@ -4887,7 +4888,7 @@ fn swept(
     if cuts(path, res, &meet, every).is_none() {
         return whole_path(profile, joins, plane, path, asks, cx);
     }
-    let mut job = Cornered::new(profile, joins, (plane, path), every, doc)?;
+    let mut job = Cornered::new(profile, joins, (plane, path), every, (doc, cx.stop))?;
     if (every || meet.contains(&true))
         && let Some(e) = job.on_axis()?
     {
@@ -4899,7 +4900,11 @@ fn swept(
     }
 
     // where the profile outruns a line between two turns each line of the stretch is a run of its own
-    job.outruns = job.outrun(ring, asks, cx.stop)?;
+    // (a stop met while the sections are read leaves what each step reads short: it is the answer,
+    // whatever the step made of them)
+    let outruns = job.outrun(ring, asks, cx.stop);
+    cx.stop.check()?;
+    job.outruns = outruns?;
     if !job.outruns.pieces.is_empty() {
         meet.resize(job.pieces.len(), false);
         for &i in &job.outruns.pieces {
@@ -4916,7 +4921,9 @@ fn swept(
         return whole_path(profile, joins, plane, path, asks, cx);
     };
     cuts.opened = job.opened(&cuts, &located, way_round, asks, cx.stop)?;
-    let settled = Router::new(&job, way_round, &located).settled(cuts, meet)?;
+    let settled = Router::new(&job, way_round, &located).settled(cuts, meet);
+    cx.stop.check()?;
+    let settled = settled?;
     // a route taken only on that condition (PF4361, [`Taken::IfMitred`]): where a run keeps
     // a corner unmitred (its leads' parts, the boxes, or the union where the mitre's cut is
     // undefined), the sweep goes to the walls, which refuse it as before. Decided from the
@@ -4925,7 +4932,9 @@ fn swept(
         return whole_path(profile, joins, plane, path, asks, cx);
     }
     let flat = job.check_flat(&settled, &located, on_plane, asks, cx)?;
-    let buried = job.buried(&settled, &located)?;
+    let buried = job.buried(&settled, &located);
+    cx.stop.check()?;
+    let buried = buried?;
 
     // each run swept and cut back to its mitres
     let mut parts = Vec::new();
@@ -6091,11 +6100,12 @@ mod tests {
     }
 
     /// Where a closed path is opened is paid for before it is read, by its pieces and the section's
-    /// edges: exactly that is enough, one less is a spent budget, a stop is a stop, and the joint is
-    /// the same. A line of 10, half a turn and a quarter turn of radius 10 in `parts` arcs.
+    /// edges: exactly that is enough, one less is a spent budget, a stop is a stop, before a payment and
+    /// after one, and the joint is the same. A line of 10, half a turn and a quarter turn of radius 10 in `parts` arcs.
     #[test]
     fn where_a_closed_path_is_opened_is_paid_for_and_stops() {
-        let (doc, stop) = (Document::default(), Halt::new());
+        let (doc, stop, set) = (Document::default(), Halt::new(), Halt::new());
+        set.set();
         let res = doc.resolution();
         let q = core::f64::consts::FRAC_PI_2;
         for parts in [1_usize, 10, 40] {
@@ -6127,28 +6137,44 @@ mod tests {
             let mut asks = Asks::new(&mut unlimited);
             let taken =
                 taking(profile, &plane, (&path, None), res, false, &mut asks, &stop).unwrap();
-            let job = Cornered::new(profile, &joins, (&plane, &path), taken.every, doc).unwrap();
+            let job =
+                Cornered::new(profile, &joins, (&plane, &path), taken.every, (doc, &stop)).unwrap();
             let way = job.way_round().unwrap();
             let (located, _) = job.locate(&taken.meet, way, &mut asks, &stop).unwrap();
             let all = cuts(&path, res, &taken.meet, taken.every).unwrap();
             let n = pieces.len() as u64;
             // where the runs meet on their locus, and where they are cut on the plane
-            for (located, work) in [(located, 4 * n + 16), (BTreeMap::new(), 8 * n + 56)] {
+            for located in [located, BTreeMap::new()] {
                 let opened = |limit: u64, stop: &Halt| {
                     let mut budget = Budget::new(limit);
                     let mut asks = Asks::new(&mut budget);
                     let found = job.opened(&all, &located, way, &mut asks, stop);
                     (found, budget.used())
                 };
+                let (found, work) = opened(u64::MAX, &stop);
+                assert_eq!(found, Ok(Some(2)), "{parts}");
+                assert!((4 * n..=8 * n + 64).contains(&work), "{n}: {work}");
                 assert_eq!(opened(work, &stop), (Ok(Some(2)), work), "{parts}");
                 for limit in [0, n, work - 1] {
                     let kind = opened(limit, &stop).0.map_err(|e| e.kind());
                     assert_eq!(kind, Err(ErrorKind::Exhausted), "{parts}, {limit}");
                 }
-                let halt = Halt::new();
-                halt.set();
-                let halted = opened(work, &halt).0;
-                assert_eq!(halted, Err(MakeError::Stopped(Stopped)), "{parts}");
+                let halted = (Err(MakeError::Stopped(Stopped)), 0);
+                assert_eq!(opened(work, &set), halted, "{parts}");
+            }
+            // a stop that comes once the section is paid for: it is read under the sweep's own stop,
+            // set here from the start, while the one the payments ask is not
+            let whole = (&plane, &path);
+            let late = Cornered::new(profile, &joins, whole, taken.every, (doc, &set)).unwrap();
+            let (mut budget, corner) = (Budget::unlimited(), all.corner_at(0).unwrap());
+            let mut asks = Asks::new(&mut budget);
+            let found = late.opened(&all, &BTreeMap::new(), way, &mut asks, &stop);
+            assert_eq!(found, Err(MakeError::Stopped(Stopped)), "{parts}");
+            assert_eq!(budget.used(), n + 16, "{parts}");
+            for exit in [false, true] {
+                let mut asks = Asks::new(&mut budget);
+                let read = late.taken_on_plane(0, &corner, exit, &mut asks, &stop);
+                assert_eq!(read, Err(MakeError::Stopped(Stopped)), "{parts}");
             }
         }
     }
@@ -7610,7 +7636,8 @@ mod tests {
         let mut asks = Asks::new(&mut unlimited);
         let taken = taking(profile, &plane, (&path, None), res, false, &mut asks, &stop).unwrap();
         let all = cuts(&path, res, &taken.meet, taken.every).unwrap();
-        let job = Cornered::new(profile, &joins, (&plane, &path), taken.every, doc).unwrap();
+        let job =
+            Cornered::new(profile, &joins, (&plane, &path), taken.every, (doc, &stop)).unwrap();
         let (located, _) = job.locate(&taken.meet, None, &mut asks, &stop).unwrap();
         let settled = Router::new(&job, None, &located).settled(all, taken.meet);
         let runs = settled.unwrap().routed;

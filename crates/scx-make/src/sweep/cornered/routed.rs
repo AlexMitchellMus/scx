@@ -383,6 +383,8 @@ impl<'j, 'a> Router<'j, 'a> {
         let job = self.job;
         let mut known: Vec<usize> = Vec::new();
         let (planned, mut routed) = loop {
+            // (sections cut short by a stop must not send it round again)
+            job.stop.check()?;
             let planned = job.planned(&c)?;
             let mut routed = planned
                 .iter()

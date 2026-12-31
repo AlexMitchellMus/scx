@@ -196,9 +196,15 @@ impl Cornered<'_> {
             return Ok(None);
         }
         let n = self.pieces.len();
-        crossing::charge(asks, n as u64, stop)?;
-        let mut corners = (0..n).filter_map(|i| Some((i, cuts.corner_at(i)?)));
-        let (Some((first, m)), None) = (corners.next(), corners.next()) else {
+        let mut corners = Vec::new();
+        for i in 0..n {
+            crossing::charge(asks, 1, stop)?;
+            corners.extend(cuts.corner_at(i).map(|m| (i, m)));
+            if corners.len() > 1 {
+                return Ok(None);
+            }
+        }
+        let Some((first, m)) = corners.pop() else {
             return Ok(None);
         };
         let piece = |i: usize| self.pieces.get(i).map(|p| &p.0);
@@ -209,7 +215,7 @@ impl Cornered<'_> {
         }
         // (the section's reach four ways)
         crossing::charge(asks, 4 * self.outer.len() as u64, stop)?;
-        if self.turned_round(way_round) {
+        if self.turned_round(way_round)? {
             return Ok(None);
         }
         let taken = match located.get(&m.corner) {
@@ -224,41 +230,45 @@ impl Cornered<'_> {
         let [Some(after), Some(before)] = taken else {
             return Ok(None);
         };
-        // the path's length, its joints and those with room
-        crossing::charge(asks, 3 * n as u64, stop)?;
-        let whole: f64 = self.pieces.iter().map(|(p, _)| p.length()).sum();
+        // each piece is paid for before it is read, for the path's length and again at its joint
+        let mut whole = 0.0;
+        for (p, _) in &self.pieces {
+            crossing::charge(asks, 1, stop)?;
+            whole += p.length();
+        }
         let mut joints: Vec<(f64, Point3, usize)> = Vec::new();
+        let mut most = 0.0_f64;
         let (mut far, mut at) = (0.0, first);
         while let (Some(a), Some(next)) = (piece(at), self.after(at).filter(|&k| k != first)) {
+            crossing::charge(asks, 2, stop)?;
             far += a.length();
             at = next;
             let Some(b) = piece(next) else { break };
             let room = (far - after).min(whole - far - before);
             if room > self.zone && bent::goes_on(a, b) && !one_piece(a, b, self.zone) {
+                most = most.max(room);
                 joints.push((room, b.start(), next));
             }
         }
-        // the most room first, then the place among all that have as much: the way the joints are
-        // walked does not say which it is
-        let most = joints.iter().map(|j| j.0).fold(0.0, f64::max);
-        let best = joints
-            .into_iter()
-            .filter(|&(room, ..)| room >= most - self.zone)
-            .reduce(|a, b| {
-                if comes_first(b.1, a.1, self.zone) {
-                    b
-                } else {
-                    a
-                }
-            });
-        Ok(best.map(|(_, _, k)| k))
+        // the most room first, then the place among all that have as much, so the way the joints are
+        // walked says nothing where their places differ by more than the zone
+        let mut best: Option<(Point3, usize)> = None;
+        for (room, place, k) in joints {
+            crossing::charge(asks, 1, stop)?;
+            if room >= most - self.zone
+                && best.is_none_or(|(first, _)| comes_first(place, first, self.zone))
+            {
+                best = Some((place, k));
+            }
+        }
+        Ok(best.map(|(_, k)| k))
     }
 
     /// How far along the path from the corner `m`, at the start of its piece `first`, the plane
     /// halving that corner takes the run into it (`exit`) or out of it: where the section's farthest
     /// point to the inside, at its top and at its foot, first crosses the plane, and as much more as
     /// the section leans along the path. `None` where one does not by the next corner that way.
-    fn taken_on_plane(
+    pub(super) fn taken_on_plane(
         &self,
         first: usize,
         m: &Mitre,
@@ -266,9 +276,8 @@ impl Cornered<'_> {
         asks: &mut Asks<'_>,
         stop: &Halt,
     ) -> Result<Option<f64>, MakeError> {
-        // (the section's reach five ways, and the path walked twice)
-        let work = 5 * self.outer.len() + 2 * self.pieces.len();
-        crossing::charge(asks, work as u64, stop)?;
+        // (the section's reach five ways)
+        crossing::charge(asks, 5 * self.outer.len() as u64, stop)?;
         let (normal, axis, ..) = m.frame()?;
         let sec = self.placed(first)?;
         let inner = sec.reach(m.at, axis.cross(m.to.as_vec()));
@@ -293,6 +302,7 @@ impl Cornered<'_> {
             let mut at = if exit { on(first) } else { Some(first) };
             let mut found = None;
             while let Some((i, (piece, _))) = at.and_then(|i| Some((i, self.pieces.get(i)?))) {
+                crossing::charge(asks, 1, stop)?;
                 // (into the corner the path is walked back, each piece from its end)
                 let start = if exit { carried_back(piece, p) } else { p };
                 let met = crossings(piece, start, (m.at, normal), (0.0, 1.0));
