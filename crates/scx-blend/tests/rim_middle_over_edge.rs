@@ -11,6 +11,7 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -26,6 +27,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 /// The height of every body here.
@@ -436,6 +438,71 @@ fn a_blend_on_its_flat_for_less_than_a_sixteenth_is_built_or_refused_by_name() {
             }
             Err(InsertError::Unrolled { .. }) if !meets => {}
             Err(e) => panic!("{seam}: {e:?}"),
+        }
+    }
+}
+
+/// The size named is the most that builds: it does, and 2e-5 more is refused with the same size, the rims
+/// in either order and in one ask or in two, with the bore's seam where a design's holes have theirs and a
+/// hair beside the thin wall.
+#[test]
+fn the_size_named_is_the_most_that_builds() {
+    for seam in [35.128, 70.244, 90.0, 108.862, 179.99, 180.0] {
+        let (body, rims) = issue(0.0, seam, 90.0);
+        let [bore, hole] = [rims[0], rims[1]];
+        let asks = |d: f64| {
+            [
+                vec![chamfer(&[bore, hole], d)],
+                vec![chamfer(&[hole, bore], d)],
+                vec![chamfer(&[hole], d), chamfer(&[bore], d)],
+            ]
+        };
+        for k in 0..3 {
+            let what = format!("{seam}, order {k}");
+            let fits = |d: f64| match run(&body, &asks(d)[k], Proofs::Sample) {
+                Err(InsertError::TooLarge { fits, .. }) => fits,
+                other => panic!("{what} {d}: {other:?}"),
+            };
+            let most = fits(0.5);
+            assert!((most - 0.35).abs() < 1e-12, "{what}: {most}");
+            let out = run(&body, &asks(most)[k], Proofs::Sample);
+            let out = out.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            close(vol(&out), issue_volume(most, most), &what);
+            let past = fits(most + 2e-5);
+            assert!((past - most).abs() < 1e-12, "{what}: {past}");
+        }
+    }
+}
+
+/// `b` with those of its faces that `pick` names each a spline image of itself.
+fn on_splines(b: &Brep, pick: impl Fn(&Surface) -> bool) -> Brep {
+    let mut draft = b.clone().into_draft();
+    for f in b.faces().filter(|f| pick(f.surface())) {
+        let image = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+        draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    }
+    let done = draft.finish(&Document::default());
+    done.map_err(|u| u.cause).unwrap().0
+}
+
+/// Beside a spline a rim told off its flat goes first by itself, and the hole's after it: with the bore's
+/// seam at the thin wall the two chamfers are built so, every face a spline or the hole's wall alone.
+#[test]
+fn beside_a_spline_the_bore_s_rim_off_its_flat_goes_first() {
+    let hole = |s: &Surface| matches!(s, Surface::Cylinder(c) if c.radius().mm() < 2.0);
+    let picks: [&dyn Fn(&Surface) -> bool; 2] = [&|_| true, &hole];
+    for (k, pick) in picks.into_iter().enumerate() {
+        for seam in [179.99, 180.0] {
+            let (body, rims) = issue(seam, seam, 180.0);
+            let body = on_splines(&body, pick);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for d in [0.3, 0.35] {
+                    let what = format!("{k} {seam} {d} {proofs:?}");
+                    let asks = [chamfer(&rims[1..], d), chamfer(&rims[..1], d)];
+                    let out = run(&body, &asks, proofs).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    close(vol(&out), issue_volume(d, d), &what);
+                }
+            }
         }
     }
 }

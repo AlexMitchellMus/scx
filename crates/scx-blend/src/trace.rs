@@ -5379,6 +5379,27 @@ fn rolled_over(ask: &LinkAsk<'_, '_>, x: EdgeId, budget: &mut Budget) -> Result<
     }
 }
 
+/// Whether `e` is a whole circle between a plane and a cylinder, each written so and not as a spline.
+fn flat_rim(body: &Brep, e: EdgeId) -> bool {
+    let Some(e) = body.edge(e) else { return false };
+    let [a, b] = e.ends();
+    let circle = matches!(
+        e.shape(),
+        scx_brep::EdgeShape::Curve {
+            curve: Curve::Circle(_),
+            ..
+        }
+    );
+    let mut sides = e.uses().map(|u| u.face().surface());
+    a == b
+        && circle
+        && matches!(
+            (sides.next(), sides.next(), sides.next()),
+            (Some(Surface::Plane(_)), Some(Surface::Cylinder(_)), None)
+                | (Some(Surface::Cylinder(_)), Some(Surface::Plane(_)), None)
+        )
+}
+
 /// The stations between `tv` a closed edge alone is tried from where the foot of `ask`'s middle off
 /// `face` is past an edge the face ends at ([`middle_past`]): past a smooth one its quarters
 /// ([`lone_starts`], row `PF8638`), past a sharp convex one all of [`ring_starts`] (issue 3605).
@@ -5386,9 +5407,12 @@ fn rolled_over(ask: &LinkAsk<'_, '_>, x: EdgeId, budget: &mut Budget) -> Result<
 /// from the plan by the one of them that is off (#649, [`crate::crease::rims_meet`]); two chamfers
 /// that cross are let through before the plan ([`crate::crease::chamfer_rims_meet`]), wherever they
 /// start. Nor past a concave one, the foot of what stands on the face: the blend runs on under that
-/// (row `PF9334`). Nor for a concave edge, a boss's foot whose blend is wider than the face it stands
-/// on: told off that, it goes first beside other blends (`overflow_first` in [`crate::insert`]). Where
-/// its foot is on the edge to the tolerance the blend only touches that, off the face by a rounding.
+/// (row `PF9334`). Nor where an edge asked is another than a whole circle between a flat and a cylinder
+/// ([`flat_rim`]): told off its face the blend goes first by itself beside others, and is built so where
+/// the trim that takes them together refuses one of them, as it does splines, at every seam. Nor for a
+/// concave edge, a boss's foot whose blend is wider than the face it stands on: told off that, it goes
+/// first beside other blends (`overflow_first` in [`crate::insert`]). Where its foot is on the edge to
+/// the tolerance the blend only touches that, off the face by a rounding.
 ///
 /// # Errors
 ///
@@ -5413,6 +5437,13 @@ fn past_the_end(
     let round = matches!((&ask.size, ask.section), (Size::Radius(_), Section::Circle));
     if round && ask.rims.is_asked(x) {
         return Ok(None);
+    }
+    for e in [ask.e.at_end(0)].iter().chain(ask.rims.asked_edges()) {
+        ask.stop.check()?;
+        budget.charge(1)?;
+        if !flat_rim(ask.body, *e) {
+            return Ok(None);
+        }
     }
     let convex = |e: EdgeId, budget: &mut Budget| {
         match crate::plan::convex(ask.body, e, ask.size.scale().mm(), budget, ask.stop) {
