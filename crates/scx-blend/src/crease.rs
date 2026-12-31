@@ -1000,6 +1000,8 @@ struct Ready {
     /// The rounds whose region runs on past an end on several faces, with where it may stand there
     /// ([`over_ends`]).
     several_of: BTreeMap<usize, Vec<over_ends::Reach>>,
+    /// The planes that end a round and are left off past a joint ([`walls_past`]).
+    dropped: Vec<walls_past::Dropped>,
 }
 
 impl Ready {
@@ -1022,6 +1024,7 @@ impl Ready {
             tips: Vec::new(),
             pairs: BTreeMap::new(),
             several_of: BTreeMap::new(),
+            dropped: Vec::new(),
         }
     }
 }
@@ -3890,7 +3893,8 @@ fn prepare(
     // the end faces carried on past a joint, by the rounds beyond it
     let least = cx.doc.resolution().zone().mm();
     let past_joints =
-        walls_past::passed(body, &rounds, &ends_of, least, (budget, cx.stop))?.map_err(refuse)?;
+        walls_past::passed((body, plan), &rounds, &ends_of, least, (budget, cx.stop))?
+            .map_err(refuse)?;
     let ends_cuts = ends_of.clone();
     for (i, ((r, cuts), walls)) in rounds.iter().zip(ends_of).zip(&walls_of).enumerate() {
         budget.charge(1)?;
@@ -3913,7 +3917,7 @@ fn prepare(
             };
             region(r, &[c0, c1], walls, foot, body, budget, cx)
         };
-        let over = past_joints.get(i).map_or(&[][..], Vec::as_slice);
+        let over = past_joints.ends.get(i).map_or(&[][..], Vec::as_slice);
         let made = match made {
             Ok(Ok(made)) if !over.is_empty() => walls_past::end(made, over, (r, body), budget, cx),
             made => made,
@@ -4076,6 +4080,7 @@ fn prepare(
         tips,
         pairs,
         several_of,
+        dropped: past_joints.dropped,
     })
 }
 
@@ -4628,6 +4633,7 @@ fn taken(
         tips,
         pairs,
         several_of,
+        dropped,
     } = ready;
     let op = if fill {
         BooleanOp::Union
@@ -5027,6 +5033,19 @@ fn taken(
         if !plan.straight().any(|s| s.entity == w.entity) {
             cx.scratch.note_warning(w);
         }
+    }
+    // the flat ends the rule before D166 drops past a turn (#3729)
+    for d in dropped {
+        cx.scratch.note_warning(scx_brep::op::Warning {
+            entity: Entity::Edge(d.edge),
+            kind: scx_brep::op::WarningKind::PickNotHonoured {
+                why: scx_brep::op::NotHonoured::EndPlaneDropped {
+                    vertex: d.end,
+                    joint: d.joint,
+                    by: scx_brep::op::Mm::new(d.by),
+                },
+            },
+        });
     }
     // the body records each removal itself; the Booleans' faces are not the caller's to name
     for (edge, how) in left_out {

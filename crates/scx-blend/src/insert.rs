@@ -1556,6 +1556,23 @@ pub enum InsertError {
         /// The curved face.
         face: FaceId,
     },
+    /// A round that ends at `end` on the tangent plane of the face there ([`crate::SurfaceExtension::Tangent`])
+    /// turns at `joint` into the picked edge `edge`, and the plane, carried on, comes to the joint, and it is not
+    /// established that it leads away from that edge: from a straight one it does not, and would leave a strip
+    /// along it, or part of it sharp (#3729); along a curved one it is not computed. A smaller size, or a round
+    /// that follows the end face ([`crate::SurfaceExtension::Follow`]), may be built.
+    EndPlaneStays {
+        /// The edge past the joint.
+        edge: EdgeId,
+        /// The joint.
+        joint: VertexId,
+        /// The round's end the plane stands at.
+        end: VertexId,
+        /// The radius, in millimetres, at which the plane just comes to the joint; `None` where that is not told.
+        /// It is a radius of contact, and no promise: at it, or close below it, the round may be refused for
+        /// another reason, as for an edge it leaves too short.
+        most: Option<f64>,
+    },
     /// A face beside an asked edge closes to a point at `vertex`, where a corner is refused:
     /// the edge and another edge of that face leave it along one tangent, the other not
     /// blended and of the other convexity, or blended and of the same, so no blend of any size
@@ -2338,6 +2355,7 @@ impl InsertError {
             | Self::CliffTouch { .. }
             | Self::PastSeamEnd { .. }
             | Self::BehindEndFace { .. }
+            | Self::EndPlaneStays { .. }
             | Self::PastSeamEndUndecided { .. }
             | Self::RailsCross { .. }
             | Self::MixedRounds { .. }
@@ -2515,6 +2533,7 @@ impl InsertError {
             Self::PastSeamEnd { .. } => "blend_past_seam_end",
             Self::PastSeamEndUndecided { .. } => "blend_past_seam_end_undecided",
             Self::BehindEndFace { .. } => "blend_behind_end_face",
+            Self::EndPlaneStays { .. } => "blend_end_plane_stays",
             Self::FaceClosesToPoint { .. } => "blend_face_closes_to_point",
             Self::NoHeight { .. } => "blend_no_height",
             Self::TouchLine { .. } => "blend_touch_line",
@@ -2737,6 +2756,18 @@ impl fmt::Display for InsertError {
                 f,
                 "a tested point behind this curved face is missing near the three-edge corner"
             ),
+            Self::EndPlaneStays { most, .. } => {
+                write!(
+                    f,
+                    "the flat end of the round comes to the turn into this edge, and it cannot be established that it leads away from it; "
+                )?;
+                if let Some(most) = most {
+                    write!(f, "use a radius below {most} mm, ")?;
+                } else {
+                    write!(f, "use a smaller radius, ")?;
+                }
+                write!(f, "or let the round follow the face it ends on")
+            }
             Self::RimPinch { .. } => write!(
                 f,
                 "the chamfer cuts the part: what is left holds together at points alone"
@@ -11434,6 +11465,9 @@ pub(crate) fn kind_named(
             | NotHonoured::EndFollowsFace { vertex: v }
             | NotHonoured::EndNotVerified { vertex: v }
             | NotHonoured::EndChoiceNotTold { vertex: v } => *v = vertex(*v),
+            NotHonoured::EndPlaneDropped {
+                vertex: v, joint, ..
+            } => (*v, *joint) = (vertex(*v), vertex(*joint)),
             NotHonoured::ShellCavityGone { face: f } => *f = face(*f),
             _ => {}
         },
@@ -46632,6 +46666,9 @@ impl scx_brep::Located for InsertError {
             Self::SeamUndecided { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
+            Self::EndPlaneStays {
+                edge, joint, end, ..
+            } => [edge.loci(), joint.loci(), end.loci()].concat(),
             Self::StepFace { vertex, face } | Self::BehindEndFace { vertex, face } => {
                 [vertex.loci(), face.loci()].concat()
             }
@@ -46841,6 +46878,9 @@ impl InsertError {
             Self::SeamUndecided { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
+            Self::EndPlaneStays {
+                edge, joint, end, ..
+            } => [edge.loci(), joint.loci(), end.loci()].concat(),
             Self::StepFace { vertex, face } | Self::BehindEndFace { vertex, face } => {
                 [vertex.loci(), face.loci()].concat()
             }

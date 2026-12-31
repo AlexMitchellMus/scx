@@ -3808,6 +3808,17 @@ impl Plan {
         self.rest.stops && own.is_none_or(|x| x == crate::EndStyle::Square)
     }
 
+    /// The rule the plan's blend of an edge ends by at a vertex: [`crate::EndStyle::AsBefore`], or one of the
+    /// newer two.
+    pub(crate) fn style_at(&self, at: (EdgeId, VertexId)) -> crate::EndStyle {
+        let all = if self.rest.stops {
+            crate::EndStyle::Square
+        } else {
+            crate::EndStyle::AsBefore
+        };
+        crate::ends::own_style(&self.rest.end_at, at).unwrap_or(all)
+    }
+
     /// This plan with the pairs `opened` ([`Reads::opened`]).
     #[cfg(test)]
     pub(crate) fn open(&mut self, opened: &[[VertexId; 2]]) {
