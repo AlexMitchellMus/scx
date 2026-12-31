@@ -749,6 +749,24 @@ pub enum PatchUnsupported {
         /// The curve.
         curve: usize,
     },
+    /// The curves of a held loft, one with a kink in its weight (an arc of more pieces than
+    /// one), have too many different weights to be brought to one: built as they are, the
+    /// surface would have a crease where the kink is. Their one weight is the product of all
+    /// the different ones, and the derivatives across are cubics times that product: with `n`
+    /// arcs' weights, of degree 2 each, the surface has the degree `2 n + 3` along the curves.
+    /// A curve's degree is at most 31 ([`scx_nurbs::MAX_DEGREE`]), so 14 are the most. Arcs of
+    /// the same angle cut in the same places have one weight together, and count once.
+    HeldWeights {
+        /// The curve whose weight is one too many.
+        curve: usize,
+    },
+    /// A held loft with a curve of more pieces than one would have a crease of more than a degree
+    /// where the pieces meet: a curve runs on there at another speed than it came, as a spline
+    /// does whose knots don't go by its pieces' lengths, and another curve doesn't.
+    HeldSpeed {
+        /// Where along the curves, from 0 to 1.
+        at: f64,
+    },
     /// Held curves of both families, where one is held G2 (the pin's `CurvatureBothWays`:
     /// the corners of G2 on both are not built).
     CurvatureBothWays,
@@ -1033,6 +1051,8 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::ConeApex(_)) => "patch_cone_apex",
             Self::Unsupported(PatchUnsupported::AcrossOrder) => "patch_held_order",
             Self::Unsupported(PatchUnsupported::AcrossFit { .. }) => "patch_held_fit",
+            Self::Unsupported(PatchUnsupported::HeldWeights { .. }) => "patch_held_weights",
+            Self::Unsupported(PatchUnsupported::HeldSpeed { .. }) => "patch_held_speed",
             Self::Unsupported(PatchUnsupported::CurvatureBothWays) => "patch_held_g2_both_ways",
             Self::Unsupported(PatchUnsupported::CornerFit { .. }) => "patch_held_corner_fit",
             Self::Unsupported(PatchUnsupported::StrengthNotProved { .. }) => {

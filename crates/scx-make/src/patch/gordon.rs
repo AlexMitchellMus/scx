@@ -748,6 +748,8 @@ fn as_numbered(e: PatchError, order: &[Vec<usize>; 2]) -> PatchError {
             | PatchUnsupported::BallSide(_)
             | PatchUnsupported::ConeApex(_)
             | PatchUnsupported::AcrossOrder
+            | PatchUnsupported::HeldWeights { .. }
+            | PatchUnsupported::HeldSpeed { .. }
             | PatchUnsupported::CurvatureBothWays
             | PatchUnsupported::Rational(_)
             | PatchUnsupported::RationalAcross
