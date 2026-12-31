@@ -430,6 +430,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`slim-ellipse-called-too-sharp`](#slim-ellipse-called-too-sharp): an exact ellipse a hundred times longer than wide fails the curve check; scx reads its radius against the resolution.
 
+- [`round-at-a-slight-bend-runs-to-the-next-face`](#round-at-a-slight-bend-runs-to-the-next-face): a round or chamfer that ends where its edge bends by 2 to 10 degrees runs on to the face past the bend.
 - [`wire-point-that-never-moved-fails-what-is-measured-from-it`](#wire-point-that-never-moved-fails-what-is-measured-from-it): in a sketch in space, a wrong length between two points fixed where they stand also fails everything measured from them.
 
 - [`no-round-join`](#no-round-join): offset walls come back sharp.
@@ -4115,6 +4116,16 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 ## Differences by choice
 
 Neither answer is wrong, or the two were not asked the same thing.
+
+### `round-at-a-slight-bend-runs-to-the-next-face`
+
+**A round or chamfer of one edge that ends where its edge bends by more than 2 and less than 10 degrees: solidcore ends it on the face past the bend, scx square to the picked edge.**
+
+- Input: a bar 5 deep and 4 high whose front goes back 8 long at 5 degrees at both ends of a straight middle of 50; the middle's top edge rounded 2.
+- By hand: 1341.0092701 less 42.9203673 with square ends, 1298.0889028; less 34.1539433 with the ends on the faces past the bends, 1306.8553268.
+- solidcore (1cc827a823, recorded): 1306.8553268 since its #43574. Before it ended square too.
+- scx: 1298.0889028. A blend stops square at the end of the picked edge (Brett, D166); an end style by name is row PF12988.
+- Evidence: scx-difftest `t_fillets.rs` `TRUTHS`, case `43530-round-ending-at-a-slight-bend`.
 
 ### `wire-point-that-never-moved-fails-what-is-measured-from-it`
 

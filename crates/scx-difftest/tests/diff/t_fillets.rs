@@ -152,7 +152,12 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 61] = [
+const DIFFERS: [(&str, &str); 62] = [
+    // the round ends square where its edge bends by 5 degrees (Brett D166): its truth is in [`TRUTHS`]
+    (
+        "43530-round-ending-at-a-slight-bend#2",
+        "bug:round-at-a-slight-bend-runs-to-the-next-face",
+    ),
     // both rounds keep their far edges (Brett D123): its truth is in [`TRUTHS`]
     (
         "12342-round-wall-and-ledge-edges-r5-refused#0",
@@ -643,7 +648,15 @@ const DIFFERS: [(&str, &str); 61] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 141] = [
+const TRUTHS: [(&str, usize, f64, f64); 142] = [
+    // square ends at both bends (Brett D166): the bar less the round's corner section over the
+    // picked edge's whole length, `4 (2 * 8 cos 5 + 50) 5 + 4 * 8 cos 5 * 8 sin 5 - 50 (4 - pi)`
+    (
+        "43530-round-ending-at-a-slight-bend",
+        2,
+        1_298.088_902_81,
+        ACCURACY,
+    ),
     // the cases' own closed forms, exact: they name no tolerance and the pin refuses both calls,
     // so 1e-3 was all that judged them
     (
