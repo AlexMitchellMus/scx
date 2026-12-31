@@ -317,3 +317,97 @@ fn a_leaning_chain_carried_back_ends_with_its_budget() {
         "{e:?}"
     );
 }
+
+/// Whatever the grant, the sweep ends as the budget's end or as the sheet it is without one, and a stop
+/// ends it as a stop.
+#[test]
+fn a_leaning_chain_carried_back_is_the_same_sheet_on_any_budget_that_pays() {
+    let slope = [[15.0, 0.0], [18.0, 1.0]];
+    let on = |own: &mut PlainCx| swept(&slope, &leaning(), &line_and_arc(), own);
+    let mut built = 0;
+    for k in 0..40 {
+        match on(&mut PlainCx::with_budget(1 << k)) {
+            Ok(made) => {
+                assert!(made.body.noted().is_empty(), "{:?}", made.body.noted());
+                assert_eq!(area_of(&made.body).to_bits(), SLOPE.to_bits());
+                built += 1;
+            }
+            Err(e) => {
+                let spent = matches!(e, MakeError::Unsupported(Unsupported::CrossingWork(_)));
+                assert!(spent && built == 0, "{k}: {e:?}");
+            }
+        }
+    }
+    assert!((1..40).contains(&built), "{built}");
+    let (doc, stop) = (doc(), Stop::new());
+    stop.set();
+    let e = sweep_open(
+        &chain(&slope),
+        &leaning(),
+        &Path::new(&line_and_arc(), doc.resolution()).unwrap(),
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx_stopping(&doc, &stop),
+    );
+    assert!(matches!(e, Err(MakeError::Stopped(_))));
+}
+
+/// The answer is the shape's: with the chain drawn from its other end, its plane facing back, all of it
+/// turned and 7 m off, the same two pieces are refused, at a place on the line's walls, and the sound sheet
+/// keeps its area.
+#[test]
+fn a_leaning_chain_carried_back_is_told_alike_however_it_is_drawn() {
+    let k = Vec3::new(1.0, 2.0, -0.5).normalized().unwrap();
+    let off = Vec3::new(5000.0, -4000.0, 3000.0);
+    let by = |angle: f64, v: Vec3| {
+        let (s, c) = fmath::sin_cos(angle);
+        let k = k.as_vec();
+        v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c))
+    };
+    let turn = |v: Vec3| by(0.8, v);
+    let moved = |p: Point3| Point3::ORIGIN + off + turn(p - Point3::ORIGIN);
+    let home = |p: Point3| Point3::ORIGIN + by(-0.8, p - Point3::ORIGIN - off);
+    let pieces = line_and_arc().map(|p| match p {
+        Piece::Line { from, to } => Piece::Line {
+            from: moved(from),
+            to: moved(to),
+        },
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => Piece::Arc {
+            centre: moved(centre),
+            axis: turn(axis.as_vec()).normalized().unwrap(),
+            start: moved(start),
+            angle,
+        },
+        p => p,
+    });
+    let (z, x) = (leaning().z().as_vec(), leaning().x().as_vec());
+    let there = Frame::new(moved(Point3::ORIGIN), turn(z), turn(x)).unwrap();
+    // the plane turned over about its `y`: the chain's `x` runs the other way
+    let over = |f: &Frame| Frame::new(f.origin(), -f.z().as_vec(), -f.x().as_vec()).unwrap();
+    let slope = [[15.0, 0.0], [18.0, 1.0]];
+    for (plane, pieces, stays) in [
+        (leaning(), line_and_arc(), true),
+        (there, pieces.clone(), false),
+    ] {
+        for (back, faced) in [(false, false), (true, false), (false, true), (true, true)] {
+            let drawn = |points: &[[f64; 2]]| {
+                let side = if faced { -1.0 } else { 1.0 };
+                let mut to: Vec<[f64; 2]> = points.iter().map(|p| [side * p[0], p[1]]).collect();
+                if back {
+                    to.reverse();
+                }
+                to
+            };
+            let plane = if faced { over(&plane) } else { plane };
+            let (piece, beside, at) = refused(&drawn(&PARTLY), &plane, &pieces);
+            assert_eq!((piece, beside), (1, 0));
+            on_the_lines_walls(if stays { at } else { home(at) }, &PARTLY);
+            let got = sound(&drawn(&slope), &plane, &pieces);
+            assert!((got - SLOPE).abs() < 1e-7, "{got:?}");
+        }
+    }
+}

@@ -1590,4 +1590,71 @@ mod tests {
         assert!(!ask(0).unwrap());
         assert!(ask(PAIR_WORK).unwrap());
     }
+
+    /// A sheet of `n` slopes in a row, all past the place where the arc after the line carries them
+    /// back, and what its question takes: every wall of one piece is listed against every wall of the
+    /// other for a unit, and beside that the work grows with the chain. A stop set once the sheet is
+    /// made ends it as a stop, and a grant one short of the lists as the budget's end.
+    #[test]
+    fn a_long_leaning_chain_pays_for_what_is_read() {
+        let doc = Document::default();
+        let plane = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(1.0, -1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let joint = Point3::new(0.0, 10.0, 0.0);
+        let pieces = [
+            Piece::Line {
+                from: Point3::ORIGIN,
+                to: joint,
+            },
+            Piece::Arc {
+                centre: Point3::new(10.0, 10.0, 0.0),
+                axis: -UnitVec3::Z,
+                start: joint,
+                angle: core::f64::consts::FRAC_PI_4,
+            },
+        ];
+        let path = Path::new(&pieces, doc.resolution()).unwrap();
+        let frame = crate::PathFrame::Shaped(crate::Shape::PLAIN);
+        let took = |n: usize| {
+            // rising all the way, by turns more and less steeply: no two points at one height
+            let at = |k: usize| {
+                let bend = if k % 2 == 0 { 0.0 } else { 0.2 };
+                Point2::new(
+                    15.0 + 3.0 * k as f64 / n as f64,
+                    (k as f64 + bend) / n as f64,
+                )
+            };
+            let lines = (0..n).map(|k| Segment::line(at(k), at(k + 1))).collect();
+            let chain = Polycurve::new(lines, doc.resolution()).unwrap();
+            let mut own = scx_brep::op::PlainCx::new();
+            let made = crate::sweep_open(&chain, &plane, &path, &frame, &mut own.cx(&doc)).unwrap();
+            let ask = |limit: u64, stop: &Stop| {
+                let mut budget = Budget::new(limit);
+                let told = turned_back(&made, &[1], false, &mut Asks::new(&mut budget), stop);
+                (told, budget.used())
+            };
+            let (told, used) = ask(u64::MAX, &Stop::new());
+            assert!(told.unwrap());
+            let listed = (n * n) as u64;
+            assert!(used > listed);
+            let short = ask(listed, &Stop::new()).0;
+            assert!(
+                matches!(
+                    short,
+                    Err(MakeError::Unsupported(Unsupported::CrossingWork(_)))
+                ),
+                "{short:?}"
+            );
+            let stop = Stop::new();
+            stop.set();
+            assert!(matches!(ask(u64::MAX, &stop).0, Err(MakeError::Stopped(_))));
+            used - listed
+        };
+        let (few, many) = (took(12), took(48));
+        assert!(many < 6 * few, "{few} {many}");
+    }
 }
