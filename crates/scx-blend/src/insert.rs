@@ -8161,20 +8161,24 @@ fn blend_unstepped(
     }
     // the foot of a boss on the bar's axis that a blend as wide as the bar ends at (row `PF9277`):
     // that boss stays, what else stands in the band is taken off first
+    let crate::keep_features::Ahead { kept, standing } = kept.value;
     let kept = match &still {
-        Some(_) => (kept.value).and_then(crate::keep_features::Kept::at_feet),
-        None => kept.value,
+        Some(_) => kept.and_then(crate::keep_features::Kept::at_feet),
+        None => kept,
     };
     if let Some(kept) = kept {
         return on_the_rest(left, read, cx, |cx| {
             crate::keep_features::blend_kept(body, asks, &kept, opts, cx)
         });
     }
-    if let Some(still) = still {
-        return on_the_rest(left, read, cx, |cx| stands_still(body, &still, cx));
-    }
     on_the_rest(left, read, cx, |cx| {
-        blend_unsplit(body, asks, clean, opts, earlier, cx)
+        let since = cx.scratch.charged();
+        let made = match still {
+            Some(still) => stands_still(body, &still, cx)?,
+            None => blend_unsplit(body, asks, clean, opts, earlier, cx)?,
+        };
+        standing.open(body, (&made.done.body, &made.done.changes), since, cx)?;
+        Ok(made)
     })
 }
 
