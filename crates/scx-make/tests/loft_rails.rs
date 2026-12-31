@@ -344,6 +344,95 @@ fn a_rail_a_hair_off_a_section_is_held_through_it_and_reported() {
     );
 }
 
+/// A strip 8 high: a line of 300, an arc (radius 600 below, 592 above) turning 2 degrees and a line of
+/// 180, lofted to a strip of two lines on a plane turned 25 degrees about y. A line against an arc
+/// sets the points of a station between them a hair off one plane. Up its corner runs a rail of 80
+/// chords bowed out by 4: every point of the rail is within the tolerance asked, 1e-4 of the
+/// loft's size or finer, of the edge it guides (#3657).
+#[test]
+fn a_strip_a_hair_off_its_planes_follows_a_bent_rail_within_the_tolerance_asked() {
+    let turn = 2f64.to_radians();
+    let along = Point2::new(fmath::cos(turn), fmath::sin(turn));
+    let centre = Point2::new(300.0, 600.0);
+    let below = |r: f64, by: f64| {
+        Point2::new(
+            centre.x + r * along.y + by * along.x,
+            centre.y - r * along.x + by * along.y,
+        )
+    };
+    let p = Point2::new;
+    let ring = |c: &[Point2]| -> Vec<Segment> {
+        (0..c.len())
+            .map(|i| Segment::line(c[i], c[(i + 1) % c.len()]))
+            .collect()
+    };
+    let mut first = ring(&[
+        p(0.0, 0.0),
+        p(300.0, 0.0),
+        below(600.0, 0.0),
+        below(600.0, 180.0),
+        below(592.0, 180.0),
+        below(592.0, 0.0),
+        p(300.0, 8.0),
+        p(0.0, 8.0),
+    ]);
+    first[1] = Segment::arc(centre, p(300.0, 0.0), below(600.0, 0.0), Sense::Forward);
+    first[5] = Segment::arc(centre, below(592.0, 0.0), p(300.0, 8.0), Sense::Reversed);
+    let end = p(300.0 + 250.0 * along.x, 250.0 * along.y);
+    let second = ring(&[
+        p(0.0, 0.0),
+        p(300.0, 0.0),
+        end,
+        p(end.x, end.y + 8.0),
+        p(300.0, 8.0),
+        p(0.0, 8.0),
+    ]);
+    let tilt = 25f64.to_radians();
+    let (c, s) = (fmath::cos(tilt), fmath::sin(tilt));
+    let far = Point3::new(-70.0, 0.0, -200.0);
+    let turned = Frame::new(far, Vec3::new(s, 0.0, c), Vec3::new(c, 0.0, -s)).unwrap();
+    let sections = [
+        Section::new(level(0.0), first),
+        Section::new(turned, second),
+    ];
+    let points: Vec<[f64; 3]> = (0..=80)
+        .map(|i| f64::from(i) / 80.0)
+        .map(|f| [far.x * f - 16.0 * f * (1.0 - f), 0.0, far.z * f])
+        .collect();
+    let mut knots = vec![0.0];
+    knots.extend((0..=80).map(f64::from));
+    knots.push(80.0);
+    let rail = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points.clone(), None).unwrap();
+    for tolerance in [0.06, 0.01, 2e-3] {
+        let m = railed(&sections, std::slice::from_ref(&rail), tolerance).unwrap();
+        assert_certified(&m, 1, tolerance);
+        // to the edge: the farther of the two walls that meet in it
+        let mut worst = 0.0_f64;
+        for q in &points {
+            let to = |s: &Surface| {
+                s.invert(
+                    Point3::from_array(*q),
+                    None,
+                    None,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+            };
+            let mut off: Vec<f64> = (m.faces.walls.iter())
+                .map(|&f| {
+                    to(m.body.face(f).unwrap().surface())
+                        .unwrap()
+                        .foot()
+                        .distance
+                })
+                .collect();
+            off.sort_by(f64::total_cmp);
+            worst = worst.max(off[1]);
+        }
+        assert!(worst <= tolerance, "asked {tolerance}: {worst}");
+    }
+}
+
 /// The natural cubic through `points` as one B-spline on `[0, 1]`: its Bezier pieces joined,
 /// knots at the chord-length parameters over the whole length, each inner one three times
 /// (the pin test's `natural`).
