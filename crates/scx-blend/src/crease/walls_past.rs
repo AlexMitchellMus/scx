@@ -727,6 +727,67 @@ mod tests {
         assert!(matches!(made, Err(CreaseError::Stopped)));
     }
 
+    /// A round between two others is used up: the section the two share comes with the direction of the first, along
+    /// which its corners were cut, whichever of them comes first. The first runs along x to (2, 0), the second
+    /// from (2.1, 0.02) at a slope of a half, so their lines meet at (2.06, 0).
+    #[test]
+    fn a_shared_section_comes_with_the_first_rounds_direction() {
+        let doc = scx_brep::Document::default();
+        let size = [scx_num::units::Length::from_mm(10.0); 3];
+        let cube = scx_testkit::bodies::made::block(&scx_num::frame::Frame::WORLD, size, &doc);
+        let cube = cube.unwrap().body;
+        let edge = cube.edges().next().unwrap();
+        let ends = edge.ends();
+        let faces = [cube.faces().next().unwrap().id(); 2];
+        let slope = unit(Vec3::new(2.0, 1.0, 0.0)).unwrap();
+        let round = |start: Point3, dir: Vec3, r: f64| Round {
+            chain: 0,
+            edge: edge.id(),
+            ask: 0,
+            start,
+            dir,
+            feet: [Vec3::Z.cross(dir) * r, Vec3::Z * r],
+            circle: None,
+            equal_chamfer: None,
+            ends,
+            faces,
+            blend: None,
+            turned: None,
+            walls: [None, None],
+            taper: None,
+            off: [false; 2],
+            floors: [None; 2],
+            note: None,
+            arcs: Vec::new(),
+            across: Vec::new(),
+            beside: Vec::new(),
+            landed: Default::default(),
+        };
+        for r in [0.5, 0.7, 0.76] {
+            let first = round(Point3::new(0.0, 0.0, 0.0), Vec3::X, r);
+            let last = round(Point3::new(2.1, 0.02, 0.0), slope, r);
+            // each from the end the wall comes from; back again both run the other way
+            let there = met((&first, ends[0]), (&last, ends[0]), 1e-5).unwrap();
+            let back = met((&last, ends[1]), (&first, ends[1]), 1e-5).unwrap();
+            for ((corners, (at, n), along), a, sign) in [(there, &first, 1.0), (back, &last, -1.0)]
+            {
+                assert_eq!(along, a.dir * sign, "{r}");
+                assert!(
+                    (at - Point3::new(2.06, 0.0, 0.0)).length() < 1e-12,
+                    "{at:?}"
+                );
+                let hull = section_hull(a, ends[0]).unwrap().1;
+                for (p, q) in corners.iter().zip(hull) {
+                    assert!((*p - at).dot(n).abs() < 1e-12, "{r}: {p:?}");
+                    assert!(
+                        (*p - a.start - q).cross(along).length() < 1e-12,
+                        "{r}: {p:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// The corners of a section cut along `d` slide with the rounding of the joint's plane, which lies far out along
     /// its own normal here and not along the end plane's: just the resolution deep is reached at every
     /// distance, and a depth clear of the rounding is read as it is, either way.

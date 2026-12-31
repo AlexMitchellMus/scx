@@ -178,6 +178,59 @@ fn the_plane_goes_on_past_a_turn() {
     }
 }
 
+/// What a round of `r` takes along the pieces of `line`, each turned a little to the left of the one before: at
+/// each depth the outline moved in by it, a piece that is used up there left out. The plane `x = 2.4 y` ends the
+/// pieces before the last.
+fn taken_over_turns(line: &[Point2], r: f64) -> f64 {
+    const N: u32 = 20_000;
+    let pieces: Vec<(Point2, Vec2)> = (line.windows(2))
+        .map(|w| (w[0], (w[1] - w[0]) * (1.0 / (w[1] - w[0]).length())))
+        .collect();
+    let left = |u: Vec2| Vec2::new(-u.y, u.x);
+    let h = r / f64::from(N);
+    let mut sum = 0.0;
+    for i in 0..N {
+        let t = (f64::from(i) + 0.5) * h;
+        for (k, &(a, u)) in pieces.iter().enumerate() {
+            let o = a + left(u) * t;
+            let (mut from, mut to) = (f64::NEG_INFINITY, (FAR - o.x) / u.x);
+            let others = (pieces.iter().enumerate().filter(|x| x.0 != k))
+                .map(|(_, &(q, v))| (left(v), (o - q).dot(left(v)) - t));
+            let plane = (Vec2::new(1.0, -2.4), o.x - 2.4 * o.y);
+            for (n, off) in others.chain((k + 1 < pieces.len()).then_some(plane)) {
+                let grow = n.dot(u);
+                if grow > 0.0 {
+                    from = from.max(-off / grow);
+                } else {
+                    to = to.min(-off / grow);
+                }
+            }
+            sum += (to - from).max(0.0) * (r - (2.0 * r * t - t * t).sqrt());
+        }
+    }
+    sum * h
+}
+
+/// Three picks, the middle one so short that a round uses it up: the first and the last share a section, and the look
+/// for the plane reads its corners along the first (`crease::walls_past` has the direction by itself).
+#[test]
+fn a_piece_used_up_between_two_rounds_leaves_a_shared_section() {
+    let line = [[0.0, 0.0], [2.0, 0.0], [2.1, 0.02], [5.0, 1.47]].map(|[x, y]| Point2::new(x, y));
+    let mut plate = Plate::new(line.to_vec(), 0.0, false);
+    for (r, want) in [(0.5, 0.272_547), (0.7, 0.523_076), (0.76, 0.612_657)] {
+        let sum = taken_over_turns(&line, r);
+        assert!((sum - want).abs() < 1e-6, "{r}: {sum}");
+        for proofs in BOTH {
+            plate.edges.reverse();
+            let got = stopped(&plate, r, proofs).unwrap();
+            assert!(
+                (got - want).abs() < 1e-6,
+                "{r}, {proofs:?}: {got}, not {want}"
+            );
+        }
+    }
+}
+
 /// The warning names the first edge, the round's end, the joint and how far the section reaches behind the
 /// plane there. A round too small to be reached, one that is cured and one that follows say nothing.
 #[test]
