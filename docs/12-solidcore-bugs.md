@@ -11040,3 +11040,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 42939542c5, run in the case lab): the join is 1.38e-6 mm3 short, half of the cap's two parts; the bar less the block is refused, `ResultBoundsNoMaterial`, and so is the block less the bar at 5e-6. The block less the bar and the common part are right at 1e-5.
 - scx (PF12536): right at 1e-5 and under it, in every order.
 - Row: PF12536. Evidence: scx-make `tests/bar_on_groove.rs`.
+
+### `a-round-over-a-rib-whose-edges-were-rounded`
+
+**A round along a block's edge above a leaning rib takes too little, or too much, where the rib's own top edges were rounded first, with no error.**
+
+- Input: a block, x -50 to 50, y 0 to 40, z 0 to 30; a rib on its front, 1 under the edge, its outline (-10, 0), (-8, -10), (8, -10), (10, 0) in x and y; one of the rib's top edges, or both, rounded by 0.5; then the block's front top edge by 3.2.
+- Truth: by hand, the round along the whole edge less what the rib carried on into the block holds, integrated over the round's section: 207.680 off with one edge rounded, 207.723 with both. With sharp edges 207.637, which solidcore takes too.
+- solidcore (pin ad0b97bd24, run): 117.123 with one edge rounded, 84.146 with both; 386.447 where 971.793 is right (sides leaning the other way by 0.2, the top 4.88 under the edge, one edge rounded by 1.83, the block's by 6.74).
+- scx (issue 3436): right in all of these.
+- Row: PF12722. Evidence: scx-blend `tests/round_over_rounded_rib.rs`.

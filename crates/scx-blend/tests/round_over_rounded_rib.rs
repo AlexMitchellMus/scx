@@ -18,12 +18,14 @@ use scx_brep::Brep;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 
 use crate::chamfer_under_overhang::half_space;
+use crate::plan::as_nurbs;
 use crate::sc::b3::{blend, g2_ask, polygon};
 use crate::sc::b5::moved;
 use crate::sc::{
-    arc, block, common, edge_at, extrude_in, extrude_xy, frame, round, sound, union, vol,
+    arc, block, common, edge_at, extrude_in, extrude_xy, frame, line, round, sound, union, vol,
 };
 
 /// A rib under the edge y = 0, z = 30 of the block x -50..50, y 0..40, z 0..30: it stands 10 out of
@@ -597,4 +599,73 @@ fn a_pad_cut_flat_across_its_round_outline_stops_the_round() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What a round of radius `r` along the block's top edge takes off beside `pad`, a part that is
+/// carried on into the block with nothing changed but `into`: the block rounded without it, less
+/// what the longer pad holds of the block.
+fn less_the_pad(pad: &Brep, r: f64) -> f64 {
+    let plain = block([-50.0, 0.0, 0.0], [LONG, 40.0, HIGH]);
+    let rounded = round(&plain, &[edge_at(&plain, [-49.0, 0.0, HIGH])], r).unwrap();
+    vol(&plain) - vol(&union(&rounded, &common(pad, &plain)))
+}
+
+/// A pad with a leaning top and a round lower end, its sides tangent to the arc: they never meet, so
+/// there is no corner to ask of. The end lies far under the blend, and the walls stop the round as
+/// they do without it.
+#[test]
+fn a_pad_with_a_round_end_out_of_reach_stops_the_round() {
+    for (centre, t) in [(20.0, 0.1), (12.0, -0.1)] {
+        // seen from the front: x along the edge, the second coordinate up
+        let outline = vec![
+            arc(
+                [0.0, centre],
+                6.0,
+                -core::f64::consts::PI,
+                core::f64::consts::PI,
+            ),
+            line([6.0, centre], [6.0, 40.0]),
+            line([6.0, 40.0], [-6.0, 40.0]),
+            line([-6.0, 40.0], [-6.0, centre]),
+        ];
+        let f = frame([0.0, 10.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let long = common(
+            &extrude_in(&f, outline, Vec::new(), 0.0, 20.0),
+            &half_space([0.0, 0.0, HIGH - 1.0], [0.0, t, 1.0]),
+        );
+        let short = common(&long, &block([-20.0, -20.0, 0.0], [40.0, 20.5, HIGH]));
+        let part = union(&block([-50.0, 0.0, 0.0], [LONG, 40.0, HIGH]), &short);
+        let want = less_the_pad(&long, 3.2);
+        let out = round(&part, &[edge_at(&part, [-49.0, 0.0, HIGH])], 3.2)
+            .unwrap_or_else(|e| panic!("{centre} {t}: {e:?}"));
+        sound("round end", &out);
+        let got = vol(&part) - vol(&out);
+        assert!(
+            (got - want).abs() < 1e-7 * want,
+            "{centre} {t}: {got}, not {want}"
+        );
+    }
+}
+
+/// The rib's rounds written as splines are the cylinders they stand for.
+#[test]
+fn a_rib_s_rounds_written_as_splines_stop_the_round_too() {
+    let rib = Rib {
+        rounds: [0.5, 0.8],
+        ..RIB
+    };
+    let mut part = rib.part();
+    let rounds: Vec<_> = part
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(rounds.len(), 2);
+    for f in rounds {
+        part = as_nurbs(&part, f);
+    }
+    let out = round(&part, &[edge_at(&part, [-49.0, 0.0, HIGH])], 3.2).unwrap();
+    sound("spline rounds", &out);
+    let (got, want) = (vol(&part) - vol(&out), rib.taken(3.2));
+    assert!((got - want).abs() < 1e-5 * want, "{got}, not {want}");
 }
