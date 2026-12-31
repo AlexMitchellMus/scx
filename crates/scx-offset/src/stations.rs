@@ -17,6 +17,7 @@
 //! "PF1511 16806 SHELL: TANGENT-ENDED CREASE ROUTE"), since the exact offsets are the truth the
 //! nets approximate.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -29,7 +30,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{Plane, Surface};
 
 use crate::error::{OffsetDefect, OffsetError};
 
@@ -202,7 +203,7 @@ const FIT_MISS: f64 = 10.0;
 
 /// Whether a meet's fit comes, within a distance, to the faces round the ends of its crease
 /// ([`meets_flats`]).
-type Reach<'a> = dyn Fn(&Curve, f64, &mut Budget) -> Result<bool, OffsetError> + 'a;
+type Reach<'a> = dyn FnMut(&Curve, f64, &mut Budget) -> Result<bool, OffsetError> + 'a;
 
 /// A place on a walk along a crease's run-on: the parameter on the source crease, the meet's
 /// parameters on both offsets there and the crease's own, and whether a step on the way was
@@ -276,7 +277,14 @@ impl Walk<'_> {
     }
 
     /// The station at `t` from the place `w`: in one step, else in halved ones, which are kept
-    /// only where the meet runs along ([`runs_along`]). `Err` with the last place reached.
+    /// only where the meet runs along ([`runs_along`]). A halved step is finite and goes strictly
+    /// towards `t`, and one that rounds to `t` is the last: between two neighbouring numbers
+    /// there is no step to halve. `Err` with the last place reached.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Stopped`], asked after the step in one too, and [`OffsetError::Exhausted`]:
+    /// one unit a halved step, and the inversions' own.
     fn to(
         &self,
         w: Walked,
@@ -288,11 +296,17 @@ impl Walk<'_> {
         }
         let least = (t - w.t).abs() / f64::from(1_u32 << RUN_HALVINGS);
         let (mut w, mut by) = (Walked { halved: true, ..w }, 0.5 * (t - w.t));
-        while by.abs() >= least {
+        loop {
             self.stop.check().map_err(|_| OffsetError::Stopped)?;
+            let next = w.t + by;
+            let before = |a: f64, b: f64| if by > 0.0 { a < b } else { b < a };
+            // the way left may round to the step, or the step's end to `t` or past it
+            let last = (t - w.t).abs() <= by.abs() || !before(next, t);
+            let next = if last { t } else { next };
+            if !(by.is_finite() && by.abs() >= least && before(w.t, next)) {
+                return Ok(Err(w));
+            }
             budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
-            let last = (t - w.t).abs() <= by.abs();
-            let next = if last { t } else { w.t + by };
             let along = (self.path)(next).and_then(|(_, d)| d.normalized());
             match self.step(w, next, budget)?.filter(|(n, _)| {
                 along.is_some_and(|d| runs_along(self.offsets, n.near, d.as_vec()))
@@ -302,7 +316,6 @@ impl Walk<'_> {
                 None => by *= 0.5,
             }
         }
-        Ok(Err(w))
     }
 }
 
@@ -612,7 +625,7 @@ pub(crate) fn near_tangent_meet(
     for t in cuts.iter().copied().chain(middles) {
         let p = made.curve.point(t);
         for s in [na, nb] {
-            let Ok(i) = s.invert(p, None, None, budget, stop) else {
+            let Some(i) = inverted(s.invert(p, None, None, budget, stop))? else {
                 return Ok(None);
             };
             off = off.max(i.foot().distance);
@@ -672,7 +685,7 @@ fn station_meet_from(
     to: Far,
     joints: &[f64],
     (own, carry): (Option<&Own<'_>>, Option<&Carry<'_>>),
-    reach: Option<&Reach<'_>>,
+    mut reach: Option<&mut Reach<'_>>,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -925,8 +938,10 @@ fn station_meet_from(
         };
         let c = Arc::new(c);
         let fit = Curve::Nurbs(Arc::clone(&c));
-        let reaches =
-            |by: f64, budget: &mut Budget| reach.map_or(Ok(true), |r| r(&fit, by, budget));
+        let mut reaches = |by: f64, budget: &mut Budget| match reach.as_deref_mut() {
+            Some(reach) => reach(&fit, by, budget),
+            None => Ok(true),
+        };
         if halved || dev <= within {
             // the fit read densely against the offsets: its odd stations miss the bends next
             // to a cut (row PF3961, fix round)
@@ -1124,16 +1139,21 @@ fn cubic_through(points: &[(f64, Point3)]) -> Option<(scx_nurbs::NurbsCurve<3>, 
     Some((c, dev))
 }
 
-/// Whether a crease's meet `c`, run on past the ends of the source crease, comes to each of the
-/// flat faces round either end (`ends`: moved, those at the crease's start and those at its end)
-/// and stands there on both walls' offsets `[sa, sb]`: each flat face lies between the run's two
-/// ends (not between the crease's middle and one of them: on a low loft with a thick wall the
-/// moved crease may come to a face before its middle). A run-on reached by
-/// halved steps ([`Walk::to`]) may stop short of such a face (a square of 20 lofted 8 up to a
-/// circle of radius 5, open at both ends, 2 in: the walls part .22 under the circle's plane), or
-/// come to it past where the walls are continued to (the same 20 up, 2.5 in, 1.07 off one): the
-/// corner there is not found, and not before the walls are fitted. `by` is how far off the
-/// walls the meet may stand there: the fit's own error while its stations are still doubled.
+/// A screen, not a proof: whether a crease's meet `c`, run on past the ends of the source crease,
+/// is seen to come to the supporting plane of each flat face round either end (`ends`: moved,
+/// those at the crease's start and those at its end) at a point on both walls' offsets
+/// `[sa, sb]`. The plane is looked for between the run's two ends (not between the crease's
+/// middle and one of them: on a low loft with a thick wall the moved crease may come to a face
+/// before its middle): an end that lies in the plane is such a point, else ends strictly on
+/// either side of it bracket one. That is one point at most: where the run crosses the plane more
+/// than once, nothing says it is the corner's, and nothing here says it lies in the face.
+///
+/// A run-on reached by halved steps ([`Walk::to`]) may stop short of such a face (a square of 20
+/// lofted 8 up to a circle of radius 5, open at both ends, 2 in: the walls part .22 under the
+/// circle's plane), or come to it past where the walls are continued to (the same 20 up, 2.5 in,
+/// 1.07 off one): the corner there is not found, and not before the walls are fitted. `by` is how
+/// far off the walls and the plane the point may stand: the fit's own error while its stations
+/// are still doubled.
 ///
 /// # Errors
 ///
@@ -1142,7 +1162,7 @@ fn cubic_through(points: &[(f64, Point3)]) -> Option<(scx_nurbs::NurbsCurve<3>, 
 fn meets_flats(
     c: &Curve,
     [sa, sb]: [&Surface; 2],
-    ends: &[Vec<&scx_surface::Plane>; 2],
+    ends: &[Vec<&Plane>; 2],
     by: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -1150,39 +1170,128 @@ fn meets_flats(
     let scx_num::domain::ParamDomain::Bounded(run) = c.domain() else {
         return Ok(false);
     };
-    let along = [(run.max(), run.min()), (run.min(), run.max())];
-    for (flats, (other, end)) in ends.iter().zip(along) {
-        for flat in flats {
-            stop.check().map_err(|_| OffsetError::Stopped)?;
-            let (o, n) = (flat.frame().origin(), flat.frame().z().as_vec());
-            let above = |t: f64| (c.point(t) - o).dot(n) > 0.0;
-            let (mut on, mut past) = (other, end);
-            let side = above(on);
-            if side == above(past) {
-                return Ok(false);
-            }
-            loop {
-                budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
-                let t = 0.5 * (on + past);
-                if t == on || t == past {
-                    break;
-                }
-                if above(t) == side {
-                    on = t;
-                } else {
-                    past = t;
-                }
-            }
-            let p = c.point(on);
+    for flat in ends.iter().flatten() {
+        let (o, n) = (flat.frame().origin(), flat.frame().z().as_vec());
+        // a point of the run and its height over the plane
+        let read = |t: f64, budget: &mut Budget| {
+            pay(budget, stop)?;
+            let p = c.point(t);
+            Ok((p, (p - o).dot(n)))
+        };
+        let on_walls = |p: Point3, budget: &mut Budget| {
             for s in [sa, sb] {
                 let foot = inverted(s.invert(p, None, None, budget, stop))?;
                 if foot.is_none_or(|i| i.foot().distance > by) {
                     return Ok(false);
                 }
             }
+            Ok(true)
+        };
+        let (mut lo, mut hi) = (run.min(), run.max());
+        let (mut low, mut high) = (read(lo, budget)?, read(hi, budget)?);
+        if low.1 == 0.0 || high.1 == 0.0 {
+            let mut met = false;
+            for (p, _) in [low, high].into_iter().filter(|(_, h)| *h == 0.0) {
+                met = met || on_walls(p, budget)?;
+            }
+            if met {
+                continue;
+            }
+            return Ok(false);
+        }
+        // strictly one on each side (and neither unreadable)
+        if !((low.1 < 0.0 && high.1 > 0.0) || (low.1 > 0.0 && high.1 < 0.0)) {
+            return Ok(false);
+        }
+        loop {
+            let t = f64::midpoint(lo, hi);
+            if t <= lo || t >= hi {
+                break;
+            }
+            let mid = read(t, budget)?;
+            if mid.1 == 0.0 {
+                (low, high) = (mid, mid);
+                break;
+            }
+            if (mid.1 > 0.0) == (low.1 > 0.0) {
+                (lo, low) = (t, mid);
+            } else {
+                (hi, high) = (t, mid);
+            }
+        }
+        // the parameters are neighbours: the nearer of the two points, if it is near at all
+        let (p, h) = if high.1.abs() < low.1.abs() {
+            high
+        } else {
+            low
+        };
+        if !(h.abs() <= by && on_walls(p, budget)?) {
+            return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// The flat faces round the vertices of a body, moved, each vertex's collected once and only when
+/// it is asked for ([`meets_flats`]).
+struct Flats<'a> {
+    body: &'a Brep,
+    closed: &'a BTreeMap<FaceId, &'a Surface>,
+    images: &'a BTreeMap<VertexId, Point3>,
+    round: BTreeMap<VertexId, Vec<(FaceId, &'a Plane)>>,
+}
+
+impl<'a> Flats<'a> {
+    /// Those round `v` other than the `walls`; none where `v` goes to its image.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a vertex asked for,
+    /// one a use of an edge read to collect its faces and one a face it has.
+    fn at(
+        &mut self,
+        v: VertexId,
+        walls: [FaceId; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<&'a Plane>, OffsetError> {
+        pay(budget, stop)?;
+        let round = match self.round.entry(v) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(slot) => {
+                let mut flats = BTreeMap::new();
+                let vertex = self
+                    .body
+                    .vertex(v)
+                    .filter(|_| !self.images.contains_key(&v));
+                for u in vertex
+                    .iter()
+                    .flat_map(|v| v.edges())
+                    .flat_map(scx_brep::Edge::uses)
+                {
+                    pay(budget, stop)?;
+                    let f = u.face();
+                    if let Surface::Plane(p) = self
+                        .closed
+                        .get(&f.id())
+                        .copied()
+                        .unwrap_or_else(|| f.surface())
+                    {
+                        flats.insert(f.id(), p);
+                    }
+                }
+                slot.insert(flats.into_iter().collect())
+            }
+        };
+        let mut out = Vec::new();
+        for &(f, p) in round.iter() {
+            pay(budget, stop)?;
+            if !walls.contains(&f) {
+                out.push(p);
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The creases of `body` the extended join meets by stations (row `PF1511`, [`station_meet`]),
@@ -1231,6 +1340,12 @@ pub(crate) fn creases(
     let res = body.resolution();
     let (tol, within) = (res.zone().mm(), res.approx().mm());
     let mut out = BTreeMap::new();
+    let mut flats = Flats {
+        body,
+        closed,
+        images,
+        round: BTreeMap::new(),
+    };
     for edge in body.edges() {
         if given.contains_key(&edge.id()) {
             continue;
@@ -1534,27 +1649,14 @@ pub(crate) fn creases(
                 why: crate::error::JoinWhy::Crease,
             })
         };
-        // the flat faces round each end of the edge, moved, which its meet has to come to
-        let flats = edge.ends().map(|v| {
-            let mut flats: BTreeMap<FaceId, &scx_surface::Plane> = BTreeMap::new();
-            let vertex = body.vertex(v).filter(|_| !images.contains_key(&v));
-            for u in vertex
-                .iter()
-                .flat_map(|v| v.edges())
-                .flat_map(scx_brep::Edge::uses)
-            {
-                let f = u.face();
-                if ![fa, fb].contains(&f.id())
-                    && let Surface::Plane(p) =
-                        closed.get(&f.id()).copied().unwrap_or_else(|| f.surface())
-                {
-                    flats.insert(f.id(), p);
-                }
-            }
-            flats.into_values().collect::<Vec<_>>()
-        });
-        let reach = |c: &Curve, by: f64, budget: &mut Budget| {
-            meets_flats(c, [xa, xb], &flats, by, budget, stop)
+        // asked only of a run-on reached by halved steps
+        let mut reach = |c: &Curve, by: f64, budget: &mut Budget| {
+            let [v, w] = edge.ends();
+            let ends = [
+                flats.at(v, [fa, fb], budget, stop)?,
+                flats.at(w, [fa, fb], budget, stop)?,
+            ];
+            meets_flats(c, [xa, xb], &ends, by, budget, stop)
         };
         // the moves agree at neither end: where the crease turns from concave to convex at one
         // point inside it, proved the only one, the faces are tangent there and their offsets
@@ -1614,7 +1716,7 @@ pub(crate) fn creases(
                 Far::Past(past),
                 &joints,
                 (carry.and(own), carry),
-                Some(&reach),
+                Some(&mut reach),
                 res,
                 budget,
                 stop,
@@ -1664,14 +1766,14 @@ pub(crate) fn creases(
                 Far::Past(past),
                 &[],
                 (None, None),
-                Some(&reach),
+                Some(&mut reach),
                 res,
                 budget,
                 stop,
             )?,
             (None, Some((b, _))) => {
                 let turned = interval.negated();
-                let reach =
+                let mut reach =
                     |c: &Curve, by: f64, budget: &mut Budget| reach(&c.reversed(), by, budget);
                 station_meet_from(
                     [xa, xb],
@@ -1681,7 +1783,7 @@ pub(crate) fn creases(
                     Far::Past(past),
                     &[],
                     (None, None),
-                    Some(&reach),
+                    Some(&mut reach),
                     res,
                     budget,
                     stop,
@@ -2683,7 +2785,6 @@ mod tests {
     use super::*;
     use scx_curve::Line;
     use scx_num::frame::Frame;
-    use scx_surface::Plane;
 
     /// The plane `z = 0` over `y >= 0` beside the patch `z = y s(x)` over `y <= 0`, both over
     /// `x` in `[0, 1]`, joined along the x axis, `s = c x (x - 1/2) (x - 1)` a cubic (its
@@ -3293,5 +3394,325 @@ mod tests {
         let small =
             |steps| at_rounding([point * 1e-3; 2], partials.map(|p| p * 1e-3), values, steps);
         assert!(small([7e-16, 0.0, 0.0, 9e-17]) && !small([1e-13, 0.0, 0.0, 9e-17]));
+    }
+
+    /// The curve from `a` to `b` in one straight span over the parameters `[lo, hi]`.
+    fn straight([lo, hi]: [f64; 2], [a, b]: [Point3; 2]) -> Curve {
+        let knots = scx_nurbs::KnotVector::new(1, vec![lo, lo, hi, hi]).unwrap();
+        let points = [a, b].map(|p| [p.x, p.y, p.z]).to_vec();
+        Curve::Nurbs(Arc::new(
+            scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+        ))
+    }
+
+    /// The plane through `at` with the normal `n`.
+    fn plane(at: Point3, n: Vec3) -> Plane {
+        let x = if n.x == 0.0 { Vec3::X } else { Vec3::Y };
+        Plane::new(Frame::new(at, n, x).unwrap())
+    }
+
+    /// The plane `z = 0` and the patch `z = x y` over `[0, 1] x [-1, 0]`, tangent at the origin
+    /// and meeting along the x axis, from the origin along a crease on that axis whose
+    /// parameters run over `n` neighbouring numbers. The stations asked for lie closer than the
+    /// numbers do: a step that rounds to its own start has nothing left to halve, and spent all
+    /// it was given. With one or two numbers there is no meet (0.8.0 says so in 18 units); from
+    /// three on the stations fit.
+    #[test]
+    fn a_crease_a_few_neighbouring_numbers_long_ends_its_walk() {
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let k = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = vec![
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, -1.0, -1.0],
+            [1.0, 0.0, 0.0],
+        ];
+        let patch = NurbsSurface::new(k(), k(), Net::new(2, 2, net).unwrap(), None).unwrap();
+        let (ground, patch) = (
+            Surface::Plane(Plane::new(Frame::WORLD)),
+            Surface::from(patch),
+        );
+        let to = Point3::new(1.0, 0.0, 0.0);
+        for n in 1..=16_u32 {
+            let b = 1.0 + f64::from(n) * f64::EPSILON;
+            let crease = straight([1.0, b], [Point3::ORIGIN, to]);
+            let mut budget = Budget::new(8192);
+            let met = station_meet(
+                [&ground, &patch],
+                1e-8,
+                (&crease, Extent1d::new(1.0, b).unwrap()),
+                (Point3::ORIGIN, 0.0),
+                Far::At(to),
+                Resolution::default(),
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(met.is_some(), n > 2, "{n}: {} units", budget.used());
+            let most = if n > 2 { 200 } else { 18 };
+            assert!(budget.used() <= most, "{n}: {} units", budget.used());
+        }
+    }
+
+    /// The walk along the x axis, the meet of the planes `y = 0` and `z = 0`, whose crease has
+    /// feet only where `open` says; `each` runs before every step.
+    fn walked(
+        (from, t): (f64, f64),
+        open: &dyn Fn(f64) -> bool,
+        each: &dyn Fn(),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Result<f64, f64>, OffsetError> {
+        let walls = [Vec3::Y, Vec3::Z].map(|n| Surface::Plane(plane(Point3::ORIGIN, n)));
+        let path = |t: f64| Some((Point3::new(t, 0.0, 0.0), Vec3::X));
+        let feet = |t: f64| {
+            let at = Point3::new(t, 0.0, 0.0);
+            let [a, b] = [&walls[0], &walls[1]].map(|s| {
+                s.invert(at, None, None, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+                    .foot()
+                    .at
+            });
+            [a.x, a.y, b.x, b.y]
+        };
+        let here = |t: f64, _: Point3, _: [f64; 4], _: &mut Budget| {
+            each();
+            Ok(open(t).then(|| feet(t)))
+        };
+        let walk = Walk {
+            offsets: [&walls[0], &walls[1]],
+            path: &path,
+            here: &here,
+            within: 1e-5,
+            stop,
+        };
+        let start = Walked {
+            t: from,
+            near: feet(from),
+            crease: feet(from),
+            halved: false,
+        };
+        Ok(walk
+            .to(start, t, budget)?
+            .map(|(w, _)| w.t)
+            .map_err(|w| w.t))
+    }
+
+    /// A target no step reaches, a few neighbouring numbers off, either way: the walk ends short
+    /// of it, at the last number before it, in a few units.
+    #[test]
+    fn a_walk_between_neighbouring_numbers_ends() {
+        for n in 0..=16_u32 {
+            for way in [1.0, -1.0] {
+                let mut t = 1.5_f64;
+                let mut before = t;
+                for _ in 0..n {
+                    before = t;
+                    t = if way > 0.0 {
+                        t.next_up()
+                    } else {
+                        t.next_down()
+                    };
+                }
+                let mut budget = Budget::new(64);
+                let got = walked((1.5, t), &|x| x != t, &|| (), &mut budget, &Stop::new());
+                assert_eq!(got, Ok(Err(before)), "{n} numbers, way {way}");
+            }
+        }
+        // no finite step
+        for t in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            let mut budget = Budget::new(0);
+            let got = walked((1.5, t), &|_| false, &|| (), &mut budget, &Stop::new());
+            assert_eq!(got, Ok(Err(1.5)), "{t}");
+        }
+    }
+
+    /// A stop set while a step runs is a stop, in the step in one and in a halved one, and not
+    /// the walk's end; the grant that suffices is the work done, and one short is Exhausted.
+    #[test]
+    fn a_walk_passes_on_a_stop_and_a_spent_budget() {
+        use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        // the step in one: stopped before a halved step is paid for
+        for t in [2.0, 1.5, 1.5_f64.next_up()] {
+            let (stop, mut budget) = (Stop::new(), Budget::new(64));
+            let got = walked((1.5, t), &|_| false, &|| stop.set(), &mut budget, &stop);
+            assert_eq!((got, budget.used()), (Err(OffsetError::Stopped), 0), "{t}");
+        }
+        let open = |x: f64| x < 1.9;
+        let run = |grant: u64, stop_at: u32| {
+            let (stop, steps) = (Stop::new(), AtomicU32::new(0));
+            let each = || {
+                if steps.fetch_add(1, Relaxed) + 1 == stop_at {
+                    stop.set();
+                }
+            };
+            let mut budget = Budget::new(grant);
+            let got = walked((1.5, 2.0), &open, &each, &mut budget, &stop);
+            (got, budget.used(), steps.load(Relaxed))
+        };
+        let (got, used, steps) = run(1000, 0);
+        assert!(
+            matches!(got, Ok(Err(t)) if (1.89..1.9).contains(&t)),
+            "{got:?}"
+        );
+        assert_eq!(u64::from(steps), used + 1);
+        assert_eq!(run(used, 0).0, got);
+        assert_eq!(run(used - 1, 0).0, Err(OffsetError::Exhausted));
+        // in the middle, and in the last step
+        for at in [steps / 2, steps] {
+            assert_eq!(run(1000, at).0, Err(OffsetError::Stopped), "step {at}");
+        }
+    }
+
+    /// The run `(t, 0, 0)` on the walls `y = 0` and `z = 0`, asked for the plane `x = a`: an end
+    /// in the plane is a meet, one past it isn't, whichever way the plane faces, the run runs,
+    /// the walls are given and the plane is listed.
+    #[test]
+    fn a_run_comes_to_a_flat_face_whichever_way_it_faces() {
+        let walls = [Vec3::Y, Vec3::Z].map(|n| Surface::Plane(plane(Point3::ORIGIN, n)));
+        let ends = [Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)];
+        for (a, want) in [
+            (0.0, true),
+            (1e-7, true),
+            (0.5, true),
+            (1.0, true),
+            (-1e-7, false),
+            (1.000_000_1, false),
+        ] {
+            for n in [Vec3::X, -Vec3::X] {
+                let flat = plane(Point3::new(a, 0.0, 0.0), n);
+                for run in [ends, [ends[1], ends[0]]] {
+                    let c = straight([0.0, 1.0], run);
+                    for list in [[vec![&flat], vec![]], [vec![], vec![&flat]]] {
+                        for pair in [[&walls[0], &walls[1]], [&walls[1], &walls[0]]] {
+                            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                            let got = meets_flats(&c, pair, &list, 5e-6, &mut budget, &stop);
+                            assert_eq!(got, Ok(want), "x = {a}, normal {n:?}, run {run:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The point in the plane has to stand on both walls, an end of the run too; a run that
+    /// jumps over the plane between two neighbouring parameters is not in it; parameters whose
+    /// sum is past the largest number are halved all the same.
+    #[test]
+    fn a_run_is_read_at_the_flat_face() {
+        let ask = |run: [f64; 2], ends: [Point3; 2], a: f64| {
+            let walls = [Vec3::Y, Vec3::Z].map(|n| Surface::Plane(plane(Point3::ORIGIN, n)));
+            let got = [Vec3::X, -Vec3::X].map(|n| {
+                let flat = plane(Point3::new(a, 0.0, 0.0), n);
+                meets_flats(
+                    &straight(run, ends),
+                    [&walls[0], &walls[1]],
+                    &[vec![&flat], vec![]],
+                    5e-6,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
+            assert_eq!(got[0], got[1], "{run:?} {a}");
+            got[0]
+        };
+        let x = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        // off a wall by 1e-3 x: at the plane, and at the run's end in it
+        assert!(ask([0.0, 1.0], [x(0.0, 0.0), x(1.0, 1e-3)], 0.001));
+        assert!(!ask([0.0, 1.0], [x(0.0, 0.0), x(1.0, 1e-3)], 0.5));
+        assert!(!ask([0.0, 1.0], [x(0.0, 0.0), x(1.0, 1e-3)], 1.0));
+        assert!(!ask(
+            [1.0, 1.0_f64.next_up()],
+            [x(0.0, 0.0), x(1.0, 0.0)],
+            0.5
+        ));
+        assert!(ask([1e308, 1.5e308], [x(0.0, 0.0), x(1.0, 0.0)], 0.3));
+    }
+
+    /// Every point read is asked for: the grant that suffices is the work done, one short is
+    /// Exhausted, and a stop is a stop, before anything is read.
+    #[test]
+    fn a_run_read_at_flat_faces_pays_and_asks_the_stop() {
+        let walls = [Vec3::Y, Vec3::Z].map(|n| Surface::Plane(plane(Point3::ORIGIN, n)));
+        let c = straight([0.0, 1.0], [Point3::ORIGIN, Point3::new(1.0, 0.0, 0.0)]);
+        for a in [0.0, 0.3] {
+            let flat = plane(Point3::new(a, 0.0, 0.0), Vec3::X);
+            let run = |many: usize, grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                let ends = [vec![&flat; many], vec![]];
+                let got = meets_flats(&c, [&walls[0], &walls[1]], &ends, 5e-6, &mut budget, stop);
+                (got, budget.used())
+            };
+            let (got, one) = run(1, 10_000, &Stop::new());
+            assert_eq!(got, Ok(true));
+            assert_eq!(run(4, 10_000, &Stop::new()), (Ok(true), 4 * one));
+            assert_eq!(run(4, 4 * one, &Stop::new()).0, Ok(true));
+            assert_eq!(
+                run(4, 4 * one - 1, &Stop::new()).0,
+                Err(OffsetError::Exhausted)
+            );
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(run(1, 10_000, &stop), (Err(OffsetError::Stopped), 0));
+        }
+    }
+
+    /// The flat faces round the tip of a pyramid of `n` sides are collected once, one unit a use
+    /// of an edge there, and read again at one a face; a vertex that goes to its image has none
+    /// and is paid for too.
+    #[test]
+    fn the_flat_faces_round_a_vertex_are_paid_for_and_collected_once() {
+        use scx_brep::{Document, op::PlainCx};
+        for n in [8_usize, 32] {
+            let mut corners: Vec<Point3> = (0..n)
+                .map(|i| {
+                    let turn = core::f64::consts::TAU * (i as f64) / (n as f64);
+                    let (s, c) = (scx_num::fmath::sin(turn), scx_num::fmath::cos(turn));
+                    Point3::new(10.0 * c, 10.0 * s, 0.0)
+                })
+                .collect();
+            corners.push(Point3::new(0.0, 0.0, 10.0));
+            let mut rings: Vec<Vec<usize>> = vec![(0..n).rev().collect()];
+            rings.extend((0..n).map(|i| vec![i, (i + 1) % n, n]));
+            let doc = Document::default();
+            let body = scx_make::polyhedron(&corners, &rings, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+            let tip = body.vertices().find(|v| v.point().z > 5.0).unwrap();
+            let edge = tip.edges().next().unwrap();
+            let walls: Vec<FaceId> = edge.uses().map(|u| u.face().id()).collect();
+            let walls = [walls[0], walls[1]];
+            let (closed, none) = (BTreeMap::new(), BTreeMap::new());
+            let fresh = |images| Flats {
+                body: &body,
+                closed: &closed,
+                images,
+                round: BTreeMap::new(),
+            };
+            let ask = |flats: &mut Flats<'_>, grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                let got = flats.at(tip.id(), walls, &mut budget, stop);
+                (got.map(|f| f.len()), budget.used())
+            };
+            let (go, units) = (Stop::new(), n as u64);
+            let mut flats = fresh(&none);
+            assert_eq!(ask(&mut flats, 1000, &go), (Ok(n - 2), 1 + 3 * units));
+            assert_eq!(ask(&mut flats, 1000, &go), (Ok(n - 2), 1 + units));
+            assert_eq!(ask(&mut fresh(&none), 1 + 3 * units, &go).0, Ok(n - 2));
+            // a grant spent while collecting leaves nothing half collected
+            let mut flats = fresh(&none);
+            for short in [0, units, 3 * units] {
+                assert_eq!(ask(&mut flats, short, &go).0, Err(OffsetError::Exhausted));
+            }
+            assert_eq!(ask(&mut flats, 1000, &go).0, Ok(n - 2));
+            let stop = Stop::new();
+            stop.set();
+            assert_eq!(ask(&mut flats, 1000, &stop), (Err(OffsetError::Stopped), 0));
+            let images = BTreeMap::from([(tip.id(), tip.point())]);
+            let mut flats = fresh(&images);
+            assert_eq!(ask(&mut flats, 1000, &go), (Ok(0), 1));
+            assert_eq!(ask(&mut flats, 0, &go).0, Err(OffsetError::Exhausted));
+        }
     }
 }
