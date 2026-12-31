@@ -570,6 +570,10 @@ fn as_surfaces(
     });
     let mut built =
         finished(ex, &sheets, sewn, parts, Some(report), cx, work).map_err(|_| refused.clone())?;
+    // Every face may have gone as one of no width: no sheet is left to give.
+    if built.body.faces().len() == 0 {
+        return Err(refused);
+    }
     // The rounds' PinRetry notes are recorded on the sheet (on its first edge that owes
     // nothing). `Built` has no warning list: `AsSurfaces::retries` reports the rounds on the
     // result, also for a sheet with no edge, where `settle` gives the note only as a warning.

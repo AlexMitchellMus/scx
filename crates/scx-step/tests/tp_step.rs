@@ -12755,6 +12755,32 @@ fn a_closed_rim_between_two_vertices_at_its_joint_stays_whole() {
     }
 }
 
+/// Rims open by more than the uncertainty: the rod is refused, and read as surfaces, with gaps closed
+/// and healing, it is what is left of it with its findings, or the refusal: never a sheet of no face.
+#[test]
+fn a_rod_whose_rims_are_open_past_the_uncertainty_is_no_empty_sheet() {
+    for gap in [0.01001, 0.02, 0.1] {
+        for turned in [false, true] {
+            let what = format!("{gap}, {turned}");
+            let ex = rod_with_open_rims(gap, 2.0, turned);
+            let e = try_built(&ex).map(|b| b.notes).expect_err(&what);
+            assert_eq!(e.name(), "radial_order", "{what}: {e}");
+            let mut opts = ReadOptions::default().closing_gaps().healing();
+            opts.surfaces_of_refused = true;
+            let r = read(&ex, &opts).unwrap();
+            let doc = Document::default();
+            let mut cx = scx_brep::op::PlainCx::new();
+            match scx_step::build_body(&ex, &r.bodies[0], &opts, &mut cx.cx(&doc)) {
+                Ok(b) => {
+                    assert!(b.body.faces().len() > 0, "{what}: {:?}", b.notes);
+                    assert!(!b.findings.list.is_empty(), "{what}: {:?}", b.notes);
+                }
+                Err(e) => assert_eq!(e.name(), "step_gap_past_body", "{what}: {e}"),
+            }
+        }
+    }
+}
+
 /// A rim written from the end of its curve to its start, the gap between them a line of its own: the
 /// edge is the rim, for the two would enclose nothing if it were the gap as well. The disk and the ring
 /// have their areas, whichever of the two edges the loop names first.
