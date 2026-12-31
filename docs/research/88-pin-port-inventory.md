@@ -181309,3 +181309,23 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 - **What the choice reads** is paid for first: both loops' uses, the fins of the edges, and a spline edge's poles. A face with several loops is left out by its record. The faces beside the opening come from the fins alone: asking for a fin's use on a face of more than 64 builds a table over all the body's face slots.
 - **Flats that touch at a corner.** Two openings on one plane that share only a corner, or one flat whose loop passes a corner twice, are refused, as the cavity would touch itself along a line. With only one of the two open a solid exists, and the offset refuses it all the same, before the rim is chosen; so it does two openings on planes tilted apart.
 - Tests: `rounded_foot_open`. sampled: none new. retries: none.
+
+## PF10214 as built (12-31): a hole that touches a straight side in the planar Boolean (#1239)
+
+- **Was:** a sheet's flat is cut by `boolean_with_sources`, and a hole whose outline touches the side of a strip at one
+  point was refused as undecided. A circle: its loop, traced apart from the outer one, closed on itself at the shared
+  point. A run of cubics: the point the hole was placed by lay within the resolution of the side.
+- **The pin** meets the two edges in `boolean_2d`: `test_and_split_two_edges` splits both at each single point within the
+  tolerance and glues the new vertices.
+- **Now** two loops that pass one vertex pinch there (`shared_vertices`), a hole is placed by its point farthest from its
+  pinches (`clear_probe`), and a drawn line and arc, or two arcs, within the resolution touch at one point (`touch`).
+- **Cubics** (`boolean/beside.rs`) are arranged as chords, whose sag can be far above the resolution. Each is cut where its
+  gap to a line, an arc or a circle of the other operand is stationary: within the resolution that point is the
+  contact, deeper it is kept beside its foot on the side, with the two crossings.
+- **Far from the origin** a crossing settles to the rounding of its coordinates (`profiles.rs`), not to a fixed 1e-13 that
+  they can't hold; the cut stayed where the chord had crossed, 4.3e-4 of area off for a dip of 1e-3.
+- **Left:** a dip that is the resolution to within rounding can be undecided, and so can a side with a joint of its own
+  up to 1e-3 from the touch, but not at it. Some of both built before; none is wrong.
+- sampled: none new. retries: none.
+- Tests: scx-planar `tests/touch_beside_a_line.rs`: circles and runs of cubics, on a joint and between two, from inside and
+  outside, both operand orders, turned and far from the origin, areas by the segment's closed form.
