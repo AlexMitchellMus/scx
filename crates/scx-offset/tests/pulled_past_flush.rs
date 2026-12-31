@@ -143,6 +143,11 @@ fn pulled_to(b: &Brep, picks: &[FaceId], by: f64, flush: f64) -> Made {
     let c = run(|cx| scx_check::check(&moved.body, cx, scx_check::Scope::Full)).unwrap();
     assert!(c.list.is_empty(), "by {by}: {:?}", c.list);
     let said = moved.warnings();
+    let rounded = b.faces().any(|f| match f.surface() {
+        Surface::Torus(_) => true,
+        Surface::Cylinder(c) => c.radius() == mm(1.),
+        _ => false,
+    });
     let mut left = Vec::new();
     let mut used = Vec::new();
     for w in said.iter() {
@@ -152,9 +157,9 @@ fn pulled_to(b: &Brep, picks: &[FaceId], by: f64, flush: f64) -> Made {
             }
             WarningKind::PieceGone { faces, .. } => used.push((None, faces)),
             WarningKind::LeftStanding { above, .. } => left.push(above.mm()),
-            // Between the post's end and the block, in the round at its foot, the round takes over from the
-            // wall. That it does is not decided beforehand.
-            WarningKind::EndNotDecided if by > 6. && by < flush => {}
+            // Past the wall the round at its foot takes over, though the wall run on would leave it standing.
+            // That it does is not decided beforehand.
+            WarningKind::EndNotDecided if by > 6. && rounded => {}
             _ => panic!("by {by}: {w:?}"),
         }
     }

@@ -518,8 +518,9 @@ const FALLING: [[f64; 2]; 4] = [[40.0, -1.46], [3.0, 9.64], [1.2, 10.0], [-40.0,
 /// ends at the far one, as a foot does, but it meets the lip from behind: nothing hangs. Volumes by hand: the block, less the hollow with the
 /// wall run through, less the triangle behind the lip by the ceiling's height over its centre. A bevel along
 /// an edge of the hollow's floor, 0.5 mm2 in section, is a blend: it stays, and takes nothing from the lip.
-/// The face offset of the planes lets the wall run on to the far slanted wall instead, the first one used up and no
-/// lip left (issue #4255): more by the triangle. On spline copies it leaves the lip as the others do.
+/// As before there was a choice past an end, the face offset of the planes lets the wall run on to the far slanted wall
+/// instead, the first one used up and no lip left (issue #4255): more by the triangle. On spline copies it leaves the
+/// lip as the others do, and as all of them do by default.
 #[test]
 fn a_flat_lip_in_a_hollow_is_no_foot_left_hanging() {
     // a ledge of the ceiling, 2 lower from x = -5 on: 7 x 6.5 x 2 less hollow
@@ -545,11 +546,20 @@ fn a_flat_lip_in_a_hollow_is_no_foot_left_hanging() {
                 let local = under(proofs, |cx| scx_local::move_faces(part, &[wall], by, cx));
                 let asks = [(wall, mm(d))];
                 let offset = under(proofs, |cx| offset_faces(part, &asks, Join::Extend, cx));
+                let past = scx_local::PastEnd::AsBefore;
+                let saved = under(proofs, |cx| {
+                    scx_offset::offset_faces_with(part, &asks, Join::Extend, past, cx)
+                });
                 let run_on = if kind == "part" { want + behind } else { want };
                 for (how, want, made) in [
                     (
-                        "offset",
+                        "saved offset",
                         run_on,
+                        saved.map(|m| m.body).map_err(|e| format!("{e:?}")),
+                    ),
+                    (
+                        "offset",
+                        want,
                         offset.map(|m| m.body).map_err(|e| format!("{e:?}")),
                     ),
                     (
