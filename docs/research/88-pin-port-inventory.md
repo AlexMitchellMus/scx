@@ -181841,3 +181841,13 @@ A split by a sheet names each part of the body by the pieces of the sheet on its
 - sampled: none. retries: none. slow-downs: none expected (the rule is asked less often); not measured.
 - Tests: `scx-offset/tests/slanted_runs.rs`: ten pairs of moves, on a bar and a pocket, flat and on nets, both modes, either order,
   volumes and corners by hand. `shell_under_bevel.rs` and `wall_past_round_under_post.rs` hold PF13144's shells.
+
+## #4102 as built (2026-12-31): the other end of a short bar is not in the boss's way
+
+- Case: a bar of radius 12 and height 24, a boss of radius 7 on its upper end 2 off the axis, both rims chamfered 5 in one call. Refused as `KeepError::OtherRound`, naming the lower rim's chamfer. In turn both were built, and in one call too with the bar 60 high.
+- **Cause** (`keep_features.rs`, `kept_in_steps`). The column that puts back what the upper chamfer takes under the boss goes `depth_of(sheet) + sheet.max_length()` below the foot: 5 for the chamfer and 24 for its box's longest side, 29 in all. Any other round whose box met the column's box refused the boss. On a bar askew in space the two boxes, along the world's axes, met at 60 too.
+- **The rule.** What a round that does not roll on the boss's support takes in the column is parted from the boss's own piece, as the pieces further down a boss's sides already were (row `PF9565`): the tool less the round, and of that only what is joined to the boss's foot. The other round is in the way only where that piece ends on one of its faces, or on a face of a corner none of the support's rounds has: it would be filled there. That is still `OtherRound`, naming the face.
+- The column is as deep as before, so where no other round's box meets it nothing changes.
+- **In the way, still refused:** a block's top edge rounded 2 under a boss and the upright edge beside it rounded 5, the boss over both. What the upright edge's round takes runs on into the top edge's, and the column would fill it down to the block's foot.
+- **Cost.** `perf:` only where another round's box meets the column's, all refused before: one Boolean to part the tool, one more where there are several pieces.
+- Tests: `tests/bar_ends_under_boss.rs`, the volumes integrated by hand: the issue's table chamfered and rounded, in one ask and in two, under Prove and Sample; the seam at 0, 90 and 180 degrees, nets, bars askew; a boss on each end; bars of 10.5 and 10, whose wall the two blends use up; a step in a bore under the boss; and the case in the way. sampled: none. retries: none.

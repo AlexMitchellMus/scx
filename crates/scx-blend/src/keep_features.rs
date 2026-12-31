@@ -467,8 +467,8 @@ pub enum KeepError {
     Make(MakeError),
     /// A Boolean did not finish.
     Boolean(BooleanError),
-    /// A boss's column reaches the face of a round that does not roll on its face (pin
-    /// #22144): the column would put back what that round takes. Or a through cut's prism,
+    /// What a boss's column puts back under it ends on the face of a round that does not roll on the
+    /// boss's face (pin #22144): the column would put back what that round takes. Or a through cut's prism,
     /// from its exit to the fills it opens, reaches the fill of a round that does not roll on
     /// its support (rows PF5094, PF5607): the prism would take that fill too.
     OtherRound {
@@ -8389,8 +8389,8 @@ fn kept_in_steps(
     // the bosses alone, by the body's own ids: the body less the body without its features
     let mut stood: Option<Brep> = None;
     let mut unbossed: Option<Brep> = None;
-    // the round before any boss is put back, once one is
-    let mut rounded: Option<Brep> = None;
+    // the round before any boss is put back, once one is, with its made faces and corners
+    let mut rounded: Option<(Brep, Vec<MadeFace>, Vec<crate::MadeCorner>)> = None;
     for (support, alone) in &standing {
         // the fill runs round the boss, whatever edge it is of: it only adds. A round that takes away beside it
         // may take what the boss stands on
@@ -8458,6 +8458,7 @@ fn kept_in_steps(
             body: boss,
             changes: own,
         };
+        let first = rounded.is_none().then(|| (made.clone(), shaped.clone()));
         changes = reading(since, cx, |budget, cx| {
             joined(
                 (changes, &mut made, &mut shaped),
@@ -8468,7 +8469,9 @@ fn kept_in_steps(
             )
         })?;
         let before = core::mem::replace(&mut at, step.body);
-        rounded.get_or_insert(before);
+        if let Some((made, shaped)) = first {
+            rounded = Some((before, made, shaped));
+        }
     }
     for f in &kept.features {
         let Some(Column {
@@ -8533,7 +8536,7 @@ fn kept_in_steps(
                 Some(boss)
             }
         };
-        // the column's box, and the rounds that do not roll on the support kept clear of it
+        // the column's box
         let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
         let rect_at = |[x0, y0, x1, y1]: [f64; 4], h: f64| {
             [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[a, b]| o + x * a + y * b + up * h)
@@ -8555,17 +8558,6 @@ fn kept_in_steps(
                     .chain(rect_at(*r, height)),
             ),
         };
-        if let Some(cb) = column_box
-            && let Some(other) = made.iter().filter(|m| !reaching(m, f.support)).find(|m| {
-                at.face(m.face)
-                    .and_then(scx_brep::Face::bounding_box)
-                    .is_some_and(|b| !b.are_disjoint(&cb, 0.0))
-            })
-        {
-            return Err(refuse(f.support)(KeepError::OtherRound {
-                face: other.face,
-            }));
-        }
         let mut plugs = None;
         let (mut column, cap) = if let Some(c) = sloped {
             plugs = c.plugs;
@@ -8690,10 +8682,38 @@ fn kept_in_steps(
         // there are several, one Boolean more to part the tool. The whole blend, before and after, in
         // instructions under Sample (Prove): the user's cone r 8 153M to 220M (222M to 362M), and where
         // there are two, r 15.4, 381M to 1778M (965M to 4257M); an upright post r 8 131M to 190M
-        let round = rounded.as_ref().unwrap_or(&at);
+        let (round, rounds, turned) = match &rounded {
+            Some((b, m, c)) => (b, m, c),
+            None => (&at, &made, &shaped),
+        };
+        // the faces of the rounds that do not roll on the support, where the column's box meets them
+        let others: Vec<FaceId> = column_box.map_or_else(Vec::new, |column| {
+            let meets = |g: &FaceId| {
+                let of = round.face(*g).and_then(scx_brep::Face::bounding_box);
+                of.is_some_and(|b| !b.are_disjoint(&column, 0.0))
+            };
+            let own = |c: &&crate::MadeCorner| {
+                rounds.iter().any(|m| {
+                    reaching(m, f.support)
+                        && (body.edge(m.edge)).is_some_and(|e| e.ends().contains(&c.vertex))
+                })
+            };
+            let rolled = rounds.iter().filter(|m| !reaching(m, f.support));
+            let corners = turned.iter().filter(|c| !own(c)).flat_map(|c| &c.faces);
+            rolled
+                .map(|m| m.face)
+                .chain(corners.copied())
+                .filter(meets)
+                .collect()
+        });
         let (places, _) = noted(since, cx, |cx| places_of(round, &tool.body, cx), |r| r.1)
             .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
-        if places > 1 {
+        // what such a round takes under the boss is not the boss's: a piece of its own, it goes with
+        // those above, as the rim of a short bar's other end (issue #4102). Only where the boss's
+        // own piece ends on that round is the round in the way: it would be filled there.
+        // perf: #4102: where the column's box meets such a round, refused before: a Boolean to part
+        // the tool, and one more where there are several pieces
+        if places > 1 || !others.is_empty() {
             let past = op(since, &tool.body, round, BooleanOp::Subtract, cx)
                 .map_err(|e| refuse(f.support)(KeepError::Boolean(e)))?;
             let foot = rim_of(body, f.support, walls);
@@ -8705,6 +8725,15 @@ fn kept_in_steps(
                 held.apart(&past.body, &mut Walk::new(budget, cx.stop))
             })?;
             let apart = apart.ok_or_else(not_told)?;
+            let filled = others.iter().find(|&&g| {
+                let on = from_tool(&past.changes, &[g]);
+                (on.iter().filter_map(|&h| past.body.face(h)))
+                    .flat_map(solids)
+                    .any(|r| !apart.contains(&r))
+            });
+            if let Some(&face) = filled {
+                return Err(refuse(f.support)(KeepError::OtherRound { face }));
+            }
             if !apart.is_empty() {
                 let piece = less_solids(since, &past.body, &apart, cx)?.ok_or_else(not_told)?;
                 let changes = reading(since, cx, |budget, cx| {
@@ -8727,6 +8756,7 @@ fn kept_in_steps(
                 return Err(refuse(f.support)(s.open(f.support, None)));
             }
         }
+        let first = rounded.is_none().then(|| (made.clone(), shaped.clone()));
         changes = reading(since, cx, |budget, cx| {
             joined(
                 (changes, &mut made, &mut shaped),
@@ -8737,7 +8767,9 @@ fn kept_in_steps(
             )
         })?;
         let before = core::mem::replace(&mut at, step.body);
-        rounded.get_or_insert(before);
+        if let Some((made, shaped)) = first {
+            rounded = Some((before, made, shaped));
+        }
     }
     // the cuts with a boss across their mouth: each open beside its boss, then the boss
     // perf: scx issue 2834: up to seven Booleans and two moves for each such pair, where the round went
