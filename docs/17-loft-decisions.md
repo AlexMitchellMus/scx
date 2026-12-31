@@ -64,11 +64,30 @@ In the third case both are sound. That is why this is a choice and not only a re
 
 **In the code.** `LoftRules::for_new_loft()` asks for both, `LoftRules::as_saved()` for neither. There is no
 default, so that nobody gets one of them by leaving something out. Each can be asked for by itself, for a
-loft made by solidcore for example. Two spacings together are refused.
+loft made by solidcore for example. Two spacings together are refused by every operation that takes rules,
+before it looks at the sections.
+
+**To make a saved loft again**, start from `as_saved()` and ask for the rules that are stored with it, and
+for no others. A rule that isn't stored is off. Never take one from another: that `curve_spacing` is stored
+says nothing of `cubic_ends` or `steady_halves`. So store all of them with every loft.
 
 They are for free ends and closed sections on parallel planes. Sections of straight lines keep their
 spacing. Rails, given stations, motions, end conditions, corners, points and surface lofts are not touched.
 An open surface loft of degree 2 keeps the degree it is asked for.
+
+**How a section is written.** With `curve_spacing`:
+- All the weights of a section times one number are the same curve, and the same loft. Solidcore spaces them
+  alike but fits them as written: with quarter circles of 20, 10, 20 at 0, 5, 40 and factors of 1, 2, 3 it gives
+  23,859.480 in place of 16,624.367, and with 1, 0.62, 1 nothing.
+- Weights that are alike to a part in 1e12 are none, and the section is spaced by its control points. This is a
+  jump. The poles of those quarter circles with weights of 1 throughout give 18,967.695, and with a middle
+  weight of 1 + 2e-12 they give 17,891.047. Solidcore gives the same two and jumps at any difference, 1e-13
+  included. An edit of a weight too small to see can therefore change the wall.
+
+**Two whole circles.** The rules say nothing about a loft through two sections, but they do change how the wall
+alone between two whole circles (`loft_uncapped`) is written. It is a cone with either of the two new rules and with no rule at all, and
+a spline when only an older rule such as `steady_halves` is stored, because those lofts were written so. The
+shape is the same.
 
 **Not settled by it.** Where a wall would leave the space between the end planes, scx compares it with the
 wall at the planes' heights, by the control points of both. That comparison still goes by where a circle

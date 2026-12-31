@@ -70,7 +70,7 @@ use super::runs::{RunSection, end, moved, strip_runs, whole};
 use super::section::{
     Kept, Piece, Placed, Section, carried, connectors_on, faces_back, nearest, pieces_in, stations,
 };
-use super::slab::{FreeEnds, SectionPlane, skinned};
+use super::slab::{FreeEnds, SectionPlane, even, skinned};
 use super::stack::Doubt;
 use super::two_rails::unit;
 use super::warp::points_of;
@@ -204,6 +204,7 @@ pub fn loft_sheet_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
+    rules.check()?;
     let mut budget = cx.budget();
     let Leaves { ends, rule } = leaves.into();
     let (chains, leaves) = chains(sections, degree, ends, &mut budget, cx)?;
@@ -335,6 +336,7 @@ pub fn loft_sheet_with_ends_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
+    rules.check()?;
     let mut budget = cx.budget();
     squares_checked(ends)?;
     super::leave::plain_only(ends)?;
@@ -608,6 +610,7 @@ pub fn loft_open_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
+    rules.check()?;
     let mut budget = cx.budget();
     let read = open_rows(sections, connectors, rules, &mut budget, cx);
     cx.scratch.note_charged(budget.used());
@@ -640,6 +643,7 @@ pub fn open_connectors_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Connector>, MakeError> {
+    rules.check()?;
     let mut budget = cx.budget();
     let read = open_rows(sections, connectors, rules, &mut budget, cx);
     cx.scratch.note_charged(budget.used());
@@ -1911,6 +1915,7 @@ pub fn loft_capped_loops<L: AsRef<[S]>, S: AsRef<[PatchSide]>>(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftCapped>, MakeError> {
+    rules.check()?;
     let mut budget = cx.budget();
     let refused = |r| MakeError::from(LoftError::Refused(r));
     let zone = cx.doc.resolution().zone().mm();
@@ -2280,6 +2285,12 @@ fn free_sheet(
         }
         _ => [None, None],
     };
+    let chord_ends = chord_ends.filter(|_| !across && square.is_none() && corners.is_empty());
+    if chord_ends.is_some()
+        && let Some(even) = even(&wires, planes.as_deref(), round, rules)?
+    {
+        wires = even;
+    }
     let mut leave = |v: &[f64], ends: [bool; 2], degree| skin_chord_ends(&wires, v, ends, degree);
     let ((v, made, owed), doubt) = skinned(
         &wires,
@@ -2310,14 +2321,12 @@ fn free_sheet(
             ),
             None => Ok(skin(&wires, v, degree, &free)?),
         },
-        chord_ends
-            .filter(|_| !across && square.is_none() && corners.is_empty())
-            .map(|budget| FreeEnds {
-                leave: &mut leave,
-                degree,
-                look: Some(budget),
-                cubic,
-            }),
+        chord_ends.map(|budget| FreeEnds {
+            leave: &mut leave,
+            degree,
+            look: Some(budget),
+            cubic,
+        }),
         stop,
     )?;
     Ok(FreeSheet {

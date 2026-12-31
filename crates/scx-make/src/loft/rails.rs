@@ -137,6 +137,7 @@ pub fn loft_rails(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    how.rules.check()?;
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_rails_within(sections, how, rails, fit, tolerance, cx, &mut budget);
@@ -437,6 +438,7 @@ pub fn loft_rails_to_point_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    rules.check()?;
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_rails_to_point_within(

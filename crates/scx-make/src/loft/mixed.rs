@@ -112,6 +112,7 @@ pub fn loft_open_space_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
+    rules.check()?;
     let mut budget = cx.budget();
     let rows = matched(sections, rules, &mut budget, cx);
     cx.scratch.note_charged(budget.used());
@@ -144,6 +145,7 @@ pub fn open_space_curves_by(
     rules: LoftRules,
     cx: &Cx<'_>,
 ) -> Result<Vec<CurveSection>, MakeError> {
+    rules.check()?;
     let rows = matched(sections, rules, &mut cx.budget(), cx)?;
     let planes = sections.iter().map(|s| match s {
         OpenSection::Flat(f) => Some((f.frame.origin(), f.frame.z())),

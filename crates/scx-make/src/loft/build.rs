@@ -107,7 +107,7 @@ use super::rolled::Rolled;
 use super::rules::LoftRules;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
-use super::slab::{At, FreeEnds, SectionPlane, skinned};
+use super::slab::{At, FreeEnds, SectionPlane, even, skinned};
 use super::slices::stored;
 use super::stack::Doubt;
 use super::touches::touches;
@@ -349,7 +349,7 @@ impl Loft {
 
     /// Whether it asks for nothing but the walls: then one between two circles is written as a cone.
     /// No rule says anything of two free circles, but the lofts made before the last two were there
-    /// kept their skin where another was asked for, and are to come out so again.
+    /// kept their skin where another was asked for, and are to come out so again ([`LoftRules`] says so).
     fn is_plain(&self) -> bool {
         let rules = self.rules;
         (rules == LoftRules::as_saved() || rules.curve_spacing || rules.cubic_ends)
@@ -621,6 +621,7 @@ pub fn loft(
     how: &Loft,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    how.rules.check()?;
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_within(sections, how, false, cx, &mut budget);
@@ -656,6 +657,7 @@ pub fn loft_piecewise(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    rules.check()?;
     if let Some(section) = sections.iter().position(|s| s.joins.is_some()) {
         return Err(LoftError::Refused(LoftRefusal::JoinsOnPiecewise { section }).into());
     }
@@ -692,6 +694,7 @@ pub fn loft_uncapped(
     how: &Loft,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    how.rules.check()?;
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = uncapped_within(sections, how, cx, &mut budget);
@@ -1586,6 +1589,18 @@ impl Plan {
             draft_end(ends[1], placed.len().checked_sub(1)),
         ];
         let sources = super::section::sources(sections, &placed, joins.as_deref())?;
+        if to.again
+            && to.motions.is_empty()
+            && free_ends(ends, to.corners, apex, across)
+            && let Some(even) = even(
+                &curves,
+                Some(&section_planes(&placed, apex)),
+                true,
+                to.rules,
+            )?
+        {
+            curves = even;
+        }
         let ((v, plain, by_height), doubt) = if to.motions.is_empty() {
             let again = to.again.then_some(&mut *budget);
             plain_loft(
@@ -2234,7 +2249,7 @@ pub(super) fn squares_checked(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
 }
 
 /// The plain loft through `curves`, the `placed` sections and `apex`: its parameters, its skin,
-/// what the choice of them owes, and what was seen against it. `again` is [`FreeEnds::again`].
+/// what the choice of them owes, and what was seen against it. `again` is [`FreeEnds::look`].
 #[allow(clippy::too_many_arguments)] // (the plan's parts, before there is a plan)
 fn plain_loft(
     curves: &CompatibleCurves<3>,
@@ -2249,14 +2264,9 @@ fn plain_loft(
     res: f64,
     stop: &Stop,
 ) -> Result<(At, Option<Doubt>), LoftError> {
-    let planes: Vec<SectionPlane> = placed
-        .iter()
-        .map(|p| (p.origin, Some(p.n)))
-        .chain(apex.map(|a| (a, None)))
-        .collect();
-    // Free ends (no condition, corner or apex) may leave toward their neighbours where the
-    // free skin goes behind an end plane (#29644); not where the walls close on themselves.
-    let free = !across && ends.iter().all(LoftEnd::is_free) && corners.is_empty() && apex.is_none();
+    let planes = section_planes(placed, apex);
+    // Free ends may leave toward their neighbours where the free skin goes behind an end plane (#29644).
+    let free = free_ends(ends, corners, apex, across);
     let mut leave = |v: &[f64], ends: [bool; 2], degree| skin_chord_ends(curves, v, ends, degree);
     skinned(
         curves,
@@ -2284,6 +2294,18 @@ fn plain_loft(
         }),
         stop,
     )
+}
+
+/// The planes of the `placed` sections, and the `apex`, which has none.
+fn section_planes(placed: &[Placed], apex: Option<Point3>) -> Vec<SectionPlane> {
+    let planes = placed.iter().map(|p| (p.origin, Some(p.n)));
+    planes.chain(apex.map(|a| (a, None))).collect()
+}
+
+/// Whether nothing holds the ends of a loft: no condition, corner or apex, and its walls do not close on
+/// themselves.
+fn free_ends(ends: [LoftEnd; 2], corners: &[usize], apex: Option<Point3>, across: bool) -> bool {
+    !across && ends.iter().all(LoftEnd::is_free) && corners.is_empty() && apex.is_none()
 }
 
 /// The normals of the first and last of the `placed` sections' planes.

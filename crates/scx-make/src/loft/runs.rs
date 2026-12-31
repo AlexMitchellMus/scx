@@ -139,6 +139,7 @@ pub fn section_runs_by(
     gap: f64,
     rules: LoftRules,
 ) -> Result<Vec<Vec<SectionRun>>, LoftError> {
+    rules.check()?;
     let sections = sections
         .iter()
         .map(|s| {

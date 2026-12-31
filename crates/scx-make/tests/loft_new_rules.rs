@@ -16,10 +16,10 @@ use scx_check::{Scope, check};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
     Loft, LoftError, LoftRefusal, LoftRules, Section, loft, loft_capped, loft_piecewise,
-    loft_uncapped,
+    loft_uncapped, open_connectors_by,
 };
 use scx_make::{MakeError, PatchSide};
-use scx_mass::{RelAccuracy, volume};
+use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -27,7 +27,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_planar::Segment;
 use scx_record::{Limits, read_text, write_text};
 
@@ -337,6 +337,176 @@ fn a_spline_copy_gives_the_same_loft() {
     }
 }
 
+/// `rings` as splines, the weights of section `i` times `by[i]`, and those of its curves times `each` on top.
+fn weighted(rings: &[Vec<PatchSide>], by: [f64; 3], each: [f64; 4]) -> Vec<Vec<PatchSide>> {
+    let section = |(s, by): (&Vec<PatchSide>, f64)| {
+        let sides = s.iter().zip(each);
+        sides.map(|(side, each)| copy(side, by * each)).collect()
+    };
+    rings.iter().zip(by).map(section).collect()
+}
+
+/// A number common to all the weights of a section, or of one of its curves, cancels from every point of it.
+/// So the loft is the one of the circles, whether its wall is the first one, leaves an end by a chord or is
+/// made again: by its volume, and the first by the parabola it is turned from. Solidcore has no loft
+/// for five of the six here and 23,859.480 for 1, 2, 3 (`bug:loft-follows-a-factor-of-the-weights`).
+#[test]
+fn a_factor_common_to_the_weights_of_a_section_changes_nothing() {
+    const PLAIN: [f64; 4] = [1.0; 4];
+    let factors = [
+        ([1.0, 0.62, 1.0], PLAIN),
+        ([1.0, 2.0, 3.0], PLAIN),
+        ([2.0, 0.5, 8.0], PLAIN),
+        ([1.0, 1e-3, 1.0], PLAIN),
+        ([1e3, 1.0, 0.37], PLAIN),
+        ([1.0, 0.62, 3.0], [1.0, 2.0, 0.7, 5.0]),
+    ];
+    let (r, z) = ([20.0, 10.0, 20.0], [0.0, 5.0, 40.0]);
+    let step = |i: usize| fmath::hypot(r[i + 1] - r[i], z[i + 1] - z[i]);
+    let middle = step(0) / (step(0) + step(1));
+    // the parabola through three values at 0, `middle` and 1
+    let along = |y: [f64; 3], v: f64| {
+        y[0] * (v - middle) * (v - 1.0) / middle
+            + y[1] * v * (v - 1.0) / (middle * (middle - 1.0))
+            + y[2] * v * (v - middle) / (1.0 - middle)
+    };
+    let is_turned = |body: &Brep| {
+        let mut walls = 0;
+        for f in body.faces() {
+            let scx_surface::Surface::Nurbs(wall) = f.surface() else {
+                continue;
+            };
+            walls += 1;
+            let d = wall.domain();
+            for (i, j) in (0..=6)
+                .flat_map(|i| (0..=20).map(move |j| (f64::from(i) / 6.0, f64::from(j) / 20.0)))
+            {
+                let at = [
+                    d.x_min() + i * (d.x_max() - d.x_min()),
+                    d.y_min() + j * (d.y_max() - d.y_min()),
+                ];
+                let side = |t: f64| {
+                    if t < 1.0 {
+                        Approach::Above
+                    } else {
+                        Approach::Below
+                    }
+                };
+                let [x, y, h] = wall.point(at, [side(i), side(j)]).unwrap();
+                let v = at[1];
+                assert!(
+                    (fmath::hypot(x, y) - along(r, v)).abs() < 1e-9
+                        && (h - along(z, v)).abs() < 1e-9,
+                    "({x}, {y}, {h}) at {v}"
+                );
+            }
+        }
+        assert!(walls > 0);
+    };
+    for rules in [NEW, PINS, SAVED.with_curve_spacing(true)] {
+        for (by, each) in factors {
+            let body = capped(&weighted(&rings(&r, &z, 4, 0.0), by, each), 3, rules).unwrap();
+            is(volume_of(&body), turned(r, z));
+            is_turned(&body);
+        }
+    }
+    // One made again, one whose end leaves by a chord.
+    for (r, z) in [
+        ([20.0, 12.0, 20.0], [0.0, 16.0, 160.0]),
+        ([20.0, 18.0, 10.0], [0.0, 9.5, 10.0]),
+    ] {
+        let drawn = rings(&r, &z, 4, 0.0);
+        let expected = volume_of(&capped(&drawn, 3, NEW).unwrap());
+        for (by, each) in factors {
+            is(
+                volume_of(&capped(&weighted(&drawn, by, each), 3, NEW).unwrap()),
+                expected,
+            );
+        }
+    }
+    // Squares of weights all alike in each section are squares.
+    let (w, z) = ([15.0, 9.0, 12.0], [0.0, 12.0, 30.0]);
+    let drawn = rings(&w, &z, 0, 0.0);
+    let expected = volume_of(&capped(&drawn, 3, NEW).unwrap());
+    for (by, each) in factors {
+        is(
+            volume_of(&capped(&weighted(&drawn, by, each), 3, NEW).unwrap()),
+            expected,
+        );
+    }
+}
+
+/// Weights are alike to a part in 1e12, and there the spacing goes from the control points to the curve:
+/// on one side the loft is the one without the rule, on the other the one of a middle weight of `1 + 1e-6`.
+/// Solidcore, whose volumes these are, goes over at any difference.
+#[test]
+fn weights_alike_to_a_part_in_1e12_are_none() {
+    let by = |middle: f64, rules| {
+        let sections: Vec<Vec<PatchSide>> = rings(&[20.0, 10.0, 20.0], &[0.0, 5.0, 40.0], 4, 0.0)
+            .iter()
+            .map(|s| s.iter().map(|side| with_middle(side, middle)).collect())
+            .collect();
+        volume_of(&capped(&sections, 3, rules).unwrap())
+    };
+    let (points, curves) = (18_967.695_016_127, 17_891.046_843_267);
+    for alike in [1.0, 1.0 + 1e-13, 1.0 - 1e-13] {
+        is(by(alike, NEW), points);
+        is(by(alike, SAVED), points);
+    }
+    for other in [1.0 + 2e-12, 1.0 - 2e-12] {
+        is(by(other, NEW), curves);
+        is(by(other, SAVED), points);
+    }
+    assert!((by(1.0 + 1e-6, NEW) - 17_891.050_462).abs() < 1e-5);
+}
+
+/// The quarter circle `side` as a spline of weights 1, `middle` and 1: near a parabola where that is near 1.
+fn with_middle(side: &PatchSide, middle: f64) -> PatchSide {
+    let copied = copy(side, 1.0);
+    let Curve::Nurbs(c) = &copied.curve else {
+        panic!("{:?}", copied.curve)
+    };
+    let weights = Some(vec![1.0, middle, 1.0]);
+    let curve = NurbsCurve::new(c.knot_vector().clone(), c.points().to_vec(), weights).unwrap();
+    PatchSide::new(Curve::Nurbs(Arc::new(curve)), copied.interval)
+}
+
+/// The wall alone between two whole circles is one cone however it is written. It is a cone with no rule or with
+/// one of the two new ones, and a spline with an older one alone, as those lofts were.
+#[test]
+fn a_wall_between_two_circles_is_a_cone_unless_only_an_older_rule_is_stored() {
+    let sections = stack(&[10.0, 12.0], &[0.0, 20.0], 1, 0.0);
+    let halves = SAVED.with_steady_halves(true);
+    // pi (r + R) times the slant height
+    let whole = PI * 22.0 * fmath::hypot(2.0, 20.0);
+    for (rules, cone) in [
+        (SAVED, true),
+        (NEW, true),
+        (PINS, true),
+        (halves.with_curve_spacing(true), true),
+        (halves.with_cubic_ends(true), true),
+        (halves, false),
+        (SAVED.with_weighted_spacing(true), false),
+    ] {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let walls = loft_uncapped(&sections, &Loft::new(rules), &mut plain.cx(&doc));
+        let walls = walls.unwrap().body;
+        let spline = |f: scx_brep::Face<'_>| matches!(f.surface(), scx_surface::Surface::Nurbs(_));
+        assert_eq!(walls.faces().any(spline), !cone, "{rules:?}");
+        let within = RelAccuracy::new(1e-11).unwrap();
+        let mut budget = Budget::unlimited();
+        let got = area(
+            &walls,
+            within,
+            &mut Scratch::new(),
+            &mut budget,
+            &Stop::new(),
+        );
+        is(got.unwrap().value, whole);
+    }
+}
+
 /// Squares keep their spacing. Curve by curve, an end that would dip leaves by a cubic when asked, as
 /// in solidcore, whose volume it is; a lower degree asked for stays.
 #[test]
@@ -360,7 +530,8 @@ fn the_ends_of_a_capped_loft_are_a_rule_of_their_own() {
     is(by(3, SAVED.with_curve_spacing(true)), by(3, SAVED));
 }
 
-/// Two ways to space the same sections are refused by name on every route, whatever the sections.
+/// Two ways to space the same sections are refused by name on every route, whatever the sections, and
+/// before anything is paid for.
 #[test]
 fn two_spacings_together_are_refused() {
     let both = NEW.with_weighted_spacing(true);
@@ -380,6 +551,39 @@ fn two_spacings_together_are_refused() {
         is_refused(solid(&stack(&w[..2], &z[..2], arcs, 0.0), both));
         is_refused(capped(&rings(&w, &z, arcs, 0.0), 3, both));
     }
+    let doc = Document::default();
+    for grant in [0, 1] {
+        let mut plain = PlainCx::with_budget(grant);
+        is_refused(
+            loft_capped(&rings(&w, &z, 4, 0.0), 3, both, &mut plain.cx(&doc)).map(|m| m.body),
+        );
+        is_refused(
+            loft(
+                &stack(&w, &z, 1, 0.0),
+                &Loft::new(both),
+                &mut plain.cx(&doc),
+            )
+            .map(|m| m.body),
+        );
+    }
+    let line = |z| {
+        let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        let (a, b) = (Point2::ORIGIN, Point2::new(10.0, 0.0));
+        Section::new(frame, vec![Segment::line(a, b)])
+    };
+    let lines = [line(0.0), line(20.0)];
+    let mut plain = PlainCx::new();
+    let refused = open_connectors_by(&lines, &[], both, &mut plain.cx(&doc)).unwrap_err();
+    assert!(matches!(
+        refused,
+        MakeError::Loft(LoftError::Refused(LoftRefusal::TwoSpacings))
+    ));
+    assert_eq!(
+        open_connectors_by(&lines, &[], NEW, &mut plain.cx(&doc))
+            .unwrap()
+            .len(),
+        2
+    );
     // Each older rule goes with the ends' rule.
     let older = SAVED.with_weighted_spacing(true).with_cubic_ends(true);
     assert!(capped(&rings(&w, &z, 3, 0.0), 3, older).is_ok());

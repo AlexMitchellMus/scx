@@ -18,6 +18,11 @@ const SAME_LENGTH: f64 = 1e-9;
 /// There is no default: a caller says whether the loft is a new one ([`LoftRules::for_new_loft`]) or
 /// one made before ([`LoftRules::as_saved`], none asked for, and then the rules stored with it). It
 /// stores with every loft the rules it was made by, each by itself, and makes it again by those.
+///
+/// The wall alone between two whole circles ([`loft_uncapped`](super::loft_uncapped)) is the one
+/// place where a rule changes how a wall is written and not its shape: with [`Self::curve_spacing`] or
+/// [`Self::cubic_ends`], or with no rule at all, it is a cone, and with [`Self::steady_halves`] or another
+/// older rule alone a spline, as those lofts were written before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[allow(clippy::struct_excessive_bools)] // each a rule of its own, asked for alone
@@ -83,7 +88,17 @@ pub struct LoftRules {
     /// rails, with motions, corners, folds or an end condition, to a point, or on a surface loft
     /// ([`loft_sheet`](super::loft_sheet)).
     ///
-    /// Not together with [`Self::weighted_spacing`], which spaces them another way
+    /// **A section's weights count by their ratios alone**: all of one section multiplied by one number
+    /// draw the same curve and give the same loft, up to rounding. Without this rule they can give another one or none.
+    ///
+    /// A section whose weights are all alike, to a part in 1e12, is one without weights. The spacing
+    /// jumps there: control points that lie far off a curve space it themselves where the weights are
+    /// alike, and by the curve where one differs by 2e-12. The poles of quarter circles with weights of 1
+    /// throughout, widths 20, 10 and 20 at 0, 5 and 40, give 18,967.7 mm³, and with a middle weight
+    /// of `1 + 2e-12` 17,891.0. So an edit of a weight that is too small to see can change the wall.
+    ///
+    /// Not together with [`Self::weighted_spacing`], which spaces them another way: every operation that
+    /// takes rules refuses the two before it reads its sections
     /// ([`LoftRefusal::TwoSpacings`](super::LoftRefusal::TwoSpacings)).
     pub curve_spacing: bool,
     /// Whether an end of a capped loft ([`loft_capped`](super::loft_capped)) that leaves toward its
@@ -106,8 +121,10 @@ impl LoftRules {
             .with_cubic_ends(true)
     }
 
-    /// None asked for: the rules of a loft that was made before and has none stored with it. Those
-    /// that are stored are asked for on top.
+    /// None asked for: the rules of a loft that was made before and has none stored with it.
+    ///
+    /// A loft that is made again starts here, and each rule stored with it is asked for on top, by
+    /// itself. A rule that isn't stored stays off: that another one is stored says nothing of it.
     #[must_use]
     pub const fn as_saved() -> Self {
         Self {

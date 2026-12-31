@@ -515,7 +515,7 @@
 | `scx_make::loft::LoftRefusal` | `enum LoftRefusal` | [error.rs](../../crates/scx-make/src/loft/error.rs) | Why the input of a loft is refused: the caller can change it. |
 | `scx_make::loft::LoftRules` | `struct LoftRules` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | The rules a loft is made by where more than one gives a sound body: each is a choice of its caller and says nothing of the sections. |
 | `LoftRules::for_new_loft` | `const fn for_new_loft() -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | The rules for a loft that is made for the first time: `Self::steady_halves`, `Self::curve_spacing` and `Self::cubic_ends`. |
-| `LoftRules::as_saved` | `const fn as_saved() -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | None asked for: the rules of a loft that was made before and has none stored with it. Those that are stored are asked for on top. |
+| `LoftRules::as_saved` | `const fn as_saved() -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | None asked for: the rules of a loft that was made before and has none stored with it. |
 | `LoftRules::with_steady_halves` | `const fn with_steady_halves(self, steady_halves: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::steady_halves` as given. |
 | `LoftRules::with_weighted_spacing` | `const fn with_weighted_spacing(self, weighted_spacing: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::weighted_spacing` as given. |
 | `LoftRules::with_own_end_speeds` | `const fn with_own_end_speeds(self, own_end_speeds: bool) -> Self` | [rules.rs](../../crates/scx-make/src/loft/rules.rs) | With `Self::own_end_speeds` as given. |

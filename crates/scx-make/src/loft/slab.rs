@@ -135,8 +135,8 @@ pub(super) fn skinned(
         Some(f) => (Some((f.leave, f.degree)), f.look, f.cubic),
         None => (None, None, false),
     };
-    // What the two rules of a free loft are about: closed sections in order on parallel planes.
-    let stacked = closed && sections && slab.is_some();
+    // What the two rules of a free loft are about.
+    let stacked = stacked(closed, planes);
     let on_curves = rules.curve_spacing && stacked && curved(wires);
     let v = match look.as_deref_mut().filter(|_| on_curves) {
         Some(budget) => {
@@ -343,8 +343,68 @@ pub(super) fn chord_lengths(
         .0)
 }
 
+/// Whether the sections are closed ones in order on three or more parallel planes, none of them a point:
+/// what [`LoftRules::curve_spacing`] and [`LoftRules::cubic_ends`] are for.
+fn stacked(closed: bool, planes: Option<&[SectionPlane]>) -> bool {
+    let whole = |p: &&[SectionPlane]| p.iter().all(|(_, normal)| normal.is_some());
+    closed && planes.filter(whole).and_then(Slab::of).is_some()
+}
+
+/// The sections `wires` as a loft of free ends takes them by [`LoftRules::curve_spacing`]: the weights
+/// of each brought to a mean of 1 at the joints of its pieces. `None` where they are to stay as given,
+/// or have that mean already, as those of drawn lines and arcs do.
+///
+/// A factor common to all the weights of a section draws the same curve, but the skin is fitted to the
+/// weights as they are: sections of the same circles with factors of 1, 0.62 and 1 had no skin, and with
+/// 1, 2 and 3 another one (solidcore's still do). The points stay as they are, bit for bit.
+pub(super) fn even(
+    wires: &CompatibleCurves<3>,
+    planes: Option<&[SectionPlane]>,
+    closed: bool,
+    rules: LoftRules,
+) -> Result<Option<CompatibleCurves<3>>, LoftError> {
+    let Some(weights) = wires.weights().filter(|_| rules.curve_spacing) else {
+        return Ok(None);
+    };
+    if !stacked(closed, planes) {
+        return Ok(None);
+    }
+    let knots = wires.knot_vector();
+    let (start, _) = knots.ends();
+    let governed = knots.knots().get(1..).unwrap_or_default();
+    // (a piece is a knot of 1 long, and the curve goes through a control point at each joint)
+    let joint = |near: &[f64]| match near {
+        [first, .., last] => first == last && (first - start).fract() == 0.0,
+        [only] => (only - start).fract() == 0.0,
+        [] => false,
+    };
+    let joints: Vec<bool> = governed.windows(knots.degree()).map(joint).collect();
+    let scale = |row: &[f64]| {
+        let at = || row.iter().zip(&joints).filter(|(_, at)| **at);
+        // The first joint is the last one too: half of each counts.
+        let ends = at().next().into_iter().chain(at().next_back());
+        let twice: f64 = ends.map(|(w, _)| 0.5 * w).sum();
+        (at().map(|(w, _)| w).sum::<f64>() - twice) / at().count().saturating_sub(1).max(1) as f64
+    };
+    let columns = knots.point_count().max(1);
+    let scales: Vec<f64> = weights.chunks(columns).map(scale).collect();
+    if scales.iter().all(|&s| s == 1.0) {
+        return Ok(None);
+    }
+    let even = (weights.chunks(columns).zip(&scales))
+        .flat_map(|(row, s)| row.iter().map(move |w| w / s))
+        .collect();
+    let points = wires.points().to_vec();
+    let even = CompatibleCurves::new(knots.clone(), wires.count(), points, Some(even))?;
+    Ok(Some(even))
+}
+
 /// Whether a section of `wires` has weights that differ along it. Weights all alike, as a copy of a
 /// line can carry, draw what the points alone do.
+///
+/// The spacing jumps here: poles far off a curve space it by themselves where its weights are alike and
+/// by the curve where they are not, by however little. Solidcore's does too, at any difference at all;
+/// here it is more than the rounding of [`ALIKE`].
 fn curved(wires: &CompatibleCurves<3>) -> bool {
     let columns = wires.knot_vector().point_count().max(1);
     wires.weights().is_some_and(|w| {

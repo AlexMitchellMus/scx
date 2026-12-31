@@ -298,6 +298,7 @@ pub fn loft_open_space_paired_points_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<SectionPoint>>, MakeError> {
+    rules.check()?;
     let off = || LoftError::Refused(LoftRefusal::PointOffSection { section });
     let own = sections.get(section).ok_or_else(off)?;
     if !(0.0..=1.0).contains(&point.fraction) {

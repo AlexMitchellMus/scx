@@ -311,6 +311,7 @@ pub fn loft_centerline_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    rules.check()?;
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = loft_centerline_within(sections, &centerline.into(), rules, cx, &mut budget);
@@ -344,6 +345,7 @@ pub fn loft_centerline_sheet_by(
     rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    rules.check()?;
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
     let made = skin_along(sections, &centerline.into(), rules, cx, &mut budget).and_then(|s| {
