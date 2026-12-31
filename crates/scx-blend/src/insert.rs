@@ -26252,6 +26252,10 @@ struct Insert<'a> {
     /// Of a closed round that rolls over an edge and back ([`Insert::creased_ring`]): each seam
     /// the round takes the foot of there, with the vertex made for it on a rail.
     crossed: Vec<(seam_exit::SeamExit, VertexId)>,
+    /// Row `PF12924`: each vertex a seam of a face was carried to where the only rails there are
+    /// roll-on pieces still to be written into that face, with the face: the pieces are parted
+    /// there, and the seam stands between the parts ([`Self::parted_by_seams`]).
+    between_pieces: Vec<(FaceId, VertexId)>,
     /// The edges the rounds roll over and back, read at the start of [`Insert::all`].
     passed: passed::Passed,
     /// Of the same round, and of one that rolls over an edge and back mid-link ([`Insert::back_on`]):
@@ -27231,6 +27235,7 @@ impl<'a> Insert<'a> {
             over_feet: Vec::new(),
             exits: seam_exit::SeamExits::default(),
             crossed: Vec::new(),
+            between_pieces: Vec::new(),
             ways: BTreeMap::new(),
             open: Vec::new(),
             continued: Vec::new(),
@@ -32197,6 +32202,7 @@ impl Insert<'_> {
         mut off: Vec<(FaceId, Vec<EdgeId>)>,
         budget: &mut Budget,
     ) -> Result<Vec<FreePiece>, InsertError> {
+        let free = self.parted_by_seams(free, budget)?;
         // each read by its place: the list stays for the seams read later
         for k in 0..self.passed.backs.len() {
             ring::pay(1 + free.len() + off.len(), budget, self.stop)?;
@@ -32294,6 +32300,40 @@ impl Insert<'_> {
             self.reloop(face, &edges, pieces, &carried, budget)?;
         }
         Ok(free)
+    }
+
+    /// Row `PF12924`: `free` with each piece parted where a seam of its face stands in the face's loop
+    /// between two rails to be written ([`Self::between_pieces`]): each part fills the gap on its side
+    /// of the seam. A unit for each such vertex and each piece, and for each use of a piece parted.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::Loop`] where an edge of a piece is gone; the budget's and the stop's.
+    fn parted_by_seams(
+        &self,
+        free: Vec<FreePiece>,
+        budget: &mut Budget,
+    ) -> Result<Vec<FreePiece>, InsertError> {
+        if self.between_pieces.is_empty() {
+            return Ok(free);
+        }
+        ring::pay(self.between_pieces.len(), budget, self.stop)?;
+        let mut at: BTreeMap<FaceId, Vec<VertexId>> = BTreeMap::new();
+        for &(face, q) in &self.between_pieces {
+            at.entry(face).or_default().push(q);
+        }
+        for on in at.values_mut() {
+            on.sort_unstable();
+        }
+        let mut out = Vec::with_capacity(free.len() + self.between_pieces.len());
+        for piece in free {
+            spend(budget, self.stop)?;
+            match at.get(&piece.0) {
+                Some(on) => out.extend(self.parted_at(piece, on, budget)?),
+                None => out.push(piece),
+            }
+        }
+        Ok(out)
     }
 
     /// Notches edge `crease` at the two of the rails' vertices `ends` on it: the stretch between them,
@@ -38333,18 +38373,16 @@ impl Insert<'_> {
         Ok(true)
     }
 
-    /// Whether a piece of a round that rolls off a face and back onto it ([`Self::back_on`]), one on
-    /// `face` (that face, or the one the round keeps) and not yet in its loops, passes `q`, and no
-    /// other does ([`seam_run::one_rail_through`]).
-    fn comes_back_through(
+    /// Whether a roll-on piece on `face`, not yet in its loops, passes `q`, and no other does
+    /// ([`seam_run::one_rail_through`]): one of a round that rolls off a face and back onto it
+    /// ([`Self::back_on`]), or the pieces of two links that meet at their join (row `PF12924`: a
+    /// boss's foot touches a smooth edge where the boss's seam ends).
+    fn piece_passes(
         &self,
         face: FaceId,
         q: VertexId,
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
-        if !self.passed.is_beside(face) {
-            return Ok(false);
-        }
         let mut uses: Vec<[VertexId; 2]> = Vec::new();
         for (on, news, ..) in &self.free_pieces {
             spend(budget, self.stop)?;
@@ -38538,7 +38576,13 @@ impl Insert<'_> {
             )? {
                 seam_run::Carried::Stays => continue,
                 // the rail there is a piece written after ([`Self::back_on`])
-                seam_run::Carried::Alone if self.comes_back_through(face, q, budget)? => continue,
+                seam_run::Carried::Alone if self.piece_passes(face, q, budget)? => {
+                    // one written on its own is parted there ([`Self::parted_by_seams`])
+                    if !self.passed.is_beside(face) {
+                        self.between_pieces.push((face, q));
+                    }
+                    continue;
+                }
                 seam_run::Carried::Alone | seam_run::Carried::Unread => return Err(bad),
                 seam_run::Carried::Moved(order) => order,
             };

@@ -238,6 +238,7 @@ mod flat_nut_groove_rounds;
 mod flat_run;
 mod flat_side_pocket;
 mod follow_spline_post;
+mod foot_as_wide_as_the_flat;
 mod foot_beside_overhang;
 mod foot_beside_slot;
 mod foot_features;
