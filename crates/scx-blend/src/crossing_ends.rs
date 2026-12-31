@@ -50,6 +50,7 @@
 //! a third where they do. Decided from the geometry before anything is
 //! built: topology, one tangent per edge end, and each asked edge's convexity.
 
+use scx_base::union_find::{join, root};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -537,18 +538,7 @@ fn components(count: usize, adjacent: &[[usize; 2]], detached: &[bool]) -> Vec<u
         if detached.get(i) != Some(&false) || detached.get(j) != Some(&false) {
             continue;
         }
-        let (Some(&ci), Some(&cj)) = (component.get(i), component.get(j)) else {
-            continue;
-        };
-        if ci == cj {
-            continue;
-        }
-        let (keep, merge) = (ci.min(cj), ci.max(cj));
-        for c in &mut component {
-            if *c == merge {
-                *c = keep;
-            }
-        }
+        join(&mut component, i, j);
     }
-    component
+    (0..count).map(|i| root(&mut component, i)).collect()
 }

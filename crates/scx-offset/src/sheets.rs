@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use core::fmt;
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Done, Event, Outcome, marked, note_owed};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
@@ -873,15 +874,6 @@ fn corners(
         return Ok(vec![[0; 2]; ends.len()]);
     }
     let mut group: Vec<usize> = (0..ends.len()).collect();
-    let mut join = |a: usize, b: usize| {
-        if let (Some(&x), Some(&y)) = (group.get(a), group.get(b)) {
-            for g in &mut group {
-                if *g == x.max(y) {
-                    *g = x.min(y);
-                }
-            }
-        }
-    };
     let mut seen: BTreeMap<EdgeId, [usize; 2]> = BTreeMap::new();
     let mut opened: BTreeSet<VertexId> = BTreeSet::new();
     let mut at = Vec::with_capacity(ends.len());
@@ -893,16 +885,19 @@ fn corners(
             continue;
         }
         if matches!(geom.shape, EdgeShape::Collapsed) {
-            join(a, b);
+            union_find::join(&mut group, a, b);
         }
         if let Some([c, d]) = seen.insert(u.edge, [a, b]) {
-            join(a, c);
-            join(b, d);
+            union_find::join(&mut group, a, c);
+            union_find::join(&mut group, b, d);
         }
     }
-    let named = |v: VertexId, corner: usize| match group.get(corner) {
-        Some(g) if opened.contains(&v) => g + 1,
-        _ => 0,
+    let mut named = |v: VertexId, corner: usize| {
+        if opened.contains(&v) {
+            union_find::root(&mut group, corner) + 1
+        } else {
+            0
+        }
     };
     Ok(ends
         .iter()

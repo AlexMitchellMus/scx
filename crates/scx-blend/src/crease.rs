@@ -168,6 +168,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::sync::Arc;
 
+use scx_base::union_find::{join, root};
 use scx_boolean::{BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{
@@ -4177,35 +4178,26 @@ fn tools_of(
 ) -> Result<Vec<Tool>, InsertError> {
     // each round's set: the least index of the rounds the pieces join it to
     let mut set: Vec<usize> = (0..regions.len()).collect();
-    let root = |set: &[usize], mut k: usize| {
-        while let Some(&up) = set.get(k)
-            && up != k
-        {
-            k = up;
-        }
-        k
-    };
     for (i, j, _) in &pieces {
-        let (a, b) = (root(&set, *i), root(&set, *j));
-        if let Some(slot) = set.get_mut(a.max(b)) {
-            *slot = a.min(b);
-        }
+        join(&mut set, *i, *j);
     }
     let edge = |k: usize| rounds.get(k).map(|r| r.edge);
     let mut tools: Vec<Tool> = Vec::new();
     let mut regions: Vec<Option<(Brep, FaceId)>> = regions.into_iter().map(Some).collect();
     let mut pieces: Vec<Option<Piece>> = pieces.into_iter().map(Some).collect();
     for k in 0..regions.len() {
-        if root(&set, k) != k {
+        if root(&mut set, k) != k {
             continue;
         }
-        let mut members: Vec<usize> = (0..regions.len()).filter(|m| root(&set, *m) == k).collect();
+        let mut members: Vec<usize> = (0..regions.len())
+            .filter(|m| root(&mut set, *m) == k)
+            .collect();
         // the body's order of the edges, not the plan's
         let mut by_edge = members.clone();
         by_edge.sort_by_key(|m| edge(*m));
         let mut mine: Vec<Option<Piece>> = pieces
             .iter_mut()
-            .filter(|p| p.as_ref().is_some_and(|(i, _, _)| root(&set, *i) == k))
+            .filter(|p| p.as_ref().is_some_and(|(i, _, _)| root(&mut set, *i) == k))
             .map(Option::take)
             .collect();
         mine.sort_by_key(|p| {

@@ -109,6 +109,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::sync::Arc;
 
+use scx_base::union_find::{self, Sets};
 use scx_brep::op::{Cx, Done, Raise, Report};
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, FirstUses,
@@ -1188,29 +1189,18 @@ fn vertex_parts(body: &Brep, gone: &BTreeSet<FaceId>) -> Result<Vec<BTreeSet<Fac
     let count = piece.values().max().map_or(0, |m| m + 1);
     // each piece's part, as the least piece it is joined to through shared vertices
     let mut part: Vec<usize> = (0..count).collect();
-    let root = |part: &[usize], mut i: usize| {
-        while let Some(&up) = part.get(i)
-            && up != i
-        {
-            i = up;
-        }
-        i
-    };
     let mut first: BTreeMap<VertexId, usize> = BTreeMap::new();
     for (&f, &p) in &piece {
         for v in face_vertex_ids(body, f)? {
-            let q = *first.entry(v).or_insert(p);
-            let (a, b) = (root(&part, p), root(&part, q));
-            if a != b
-                && let Some(slot) = part.get_mut(a.max(b))
-            {
-                *slot = a.min(b);
-            }
+            union_find::join(&mut part, p, *first.entry(v).or_insert(p));
         }
     }
     let mut parts: BTreeMap<usize, BTreeSet<FaceId>> = BTreeMap::new();
     for (&f, &p) in &piece {
-        parts.entry(root(&part, p)).or_default().insert(f);
+        parts
+            .entry(union_find::root(&mut part, p))
+            .or_default()
+            .insert(f);
     }
     Ok(parts.into_values().collect())
 }
@@ -13387,18 +13377,9 @@ fn apply(
     }
     // Fused groups: each face takes its group's least face's surface (one set, exactly), so
     // the heal's merge on equal surfaces joins them across the kept edges.
-    let mut root: BTreeMap<FaceId, FaceId> = BTreeMap::new();
-    let find = |root: &BTreeMap<FaceId, FaceId>, mut f: FaceId| {
-        while let Some(&r) = root.get(&f) {
-            f = r;
-        }
-        f
-    };
+    let mut fused: Sets<FaceId> = Sets::default();
     for &(a, b) in &plan.fuse {
-        let (ra, rb) = (find(&root, a), find(&root, b));
-        if ra != rb {
-            root.insert(ra.max(rb), ra.min(rb));
-        }
+        fused.join(a, b);
     }
     let mut touched = plan.touched.clone();
     for (&f, x) in plan.wide.iter().chain(&plan.exact) {
@@ -13407,8 +13388,12 @@ fn apply(
             .ok_or_else(|| absent(f.into()))?;
         touched.insert(f);
     }
-    for &f in root.keys() {
-        let r = find(&root, f);
+    for f in fused.keys() {
+        let r = fused.root(f);
+        // The least face, or one fused with itself alone, stays as it is.
+        if r == f {
+            continue;
+        }
         let surface = body
             .face(r)
             .ok_or_else(|| absent(r.into()))?
@@ -13533,7 +13518,7 @@ fn apply(
     }
     // perf: one face merge for each flat but one of a cone's closed ring, ahead of the heal's own.
     if plan.kept.len() > 1 {
-        for edge in cone_joins(&draft, &plan.kept, |f| find(&root, f)) {
+        for edge in cone_joins(&draft, &plan.kept, |f| fused.root(f)) {
             cx.stop.check().map_err(|_| LocalError::Stopped)?;
             budget.charge(1).map_err(CurveError::Exhausted)?;
             // A previous merge may have taken a twin with it. A declined

@@ -34,6 +34,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find::Sets;
 use scx_bodyq::{BodyqError, PastCorner, Tangency, past_corner, tangent_all_along};
 use scx_boolean::{BooleanError, Imprint, imprint};
 use scx_brep::op::{Cx, Done, Report};
@@ -729,29 +730,17 @@ impl Beside {
 
 /// The faces of `body` in groups joined by edges, each ascending, the groups by their least.
 fn connected_faces(body: &Brep) -> Vec<Vec<FaceId>> {
-    let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
-    let mut group: BTreeMap<FaceId, usize> =
-        faces.iter().enumerate().map(|(i, f)| (*f, i)).collect();
-    let find = |group: &BTreeMap<FaceId, usize>, f: FaceId| group.get(&f).copied();
+    let mut group: Sets<FaceId> = Sets::default();
     for e in body.edges() {
-        let fs: Vec<FaceId> = e.fins().map(|x| x.face).collect();
-        let Some(&first) = fs.first() else { continue };
-        for &other in &fs {
-            if let (Some(a), Some(b)) = (find(&group, first), find(&group, other))
-                && a != b
-            {
-                let (lo, hi) = (a.min(b), a.max(b));
-                for v in group.values_mut() {
-                    if *v == hi {
-                        *v = lo;
-                    }
-                }
-            }
+        let mut fs = e.fins().map(|x| x.face);
+        let Some(first) = fs.next() else { continue };
+        for other in fs {
+            group.join(first, other);
         }
     }
-    let mut out: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
-    for (f, g) in group {
-        out.entry(g).or_default().push(f);
+    let mut out: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+    for f in body.faces().map(scx_brep::Face::id) {
+        out.entry(group.root(f)).or_default().push(f);
     }
     out.into_values().collect()
 }

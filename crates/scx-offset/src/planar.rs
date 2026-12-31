@@ -88,6 +88,7 @@ pub(crate) use stages::BETWEEN;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_base::union_find;
 use scx_brep::op::{Cx, Removal, Removed, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Edge, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
@@ -4872,21 +4873,14 @@ fn assemble(
     }
     // Shells: faces joined by edges.
     let mut root: Vec<usize> = (0..faces.len()).collect();
-    let find = |root: &Vec<usize>, mut x: usize| {
-        while get(root, x, x) != x {
-            x = get(root, x, x);
-        }
-        x
-    };
     for e in uses.values() {
         if let [a, b] = e.2.as_slice() {
-            let (ra, rb) = (find(&root, *a), find(&root, *b));
-            if let Some(r) = root.get_mut(ra.max(rb)) {
-                *r = ra.min(rb);
-            }
+            union_find::join(&mut root, *a, *b);
         }
     }
-    let comp: Vec<usize> = (0..faces.len()).map(|f| find(&root, f)).collect();
+    let comp: Vec<usize> = (0..faces.len())
+        .map(|f| union_find::root(&mut root, f))
+        .collect();
     let mut shells: Vec<usize> = comp.clone();
     shells.sort_unstable();
     shells.dedup();

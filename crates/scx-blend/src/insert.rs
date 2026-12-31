@@ -74,6 +74,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use scx_base::union_find;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::need::Unsettled;
 use scx_brep::op::{
@@ -11921,17 +11922,15 @@ fn chains_of(body: &Brep, edges: &[(EdgeId, Option<Length>)]) -> Option<Vec<usiz
                     Ok(false) => continue,
                     Err(_) => return None,
                 }
-                if let (Some(&keep), Some(&gone)) = (chain.get(i), chain.get(j)) {
-                    for c in &mut chain {
-                        if *c == gone {
-                            *c = keep;
-                        }
-                    }
-                }
+                union_find::join(&mut chain, i, j);
             }
         }
     }
-    Some(chain)
+    Some(
+        (0..edges.len())
+            .map(|i| union_find::root(&mut chain, i))
+            .collect(),
+    )
 }
 
 /// [`blend_with`] of `asks` at once, each asked edge of a constant size first run on across
