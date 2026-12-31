@@ -116,10 +116,10 @@ impl BoxGrid2d {
         )
     }
 
-    /// Appends every present item whose cells meet `b`, and every present item held in no
-    /// cell (or every present item when `b` is not finite) into `out`, sorted and
-    /// deduplicated. No present box that meets `b` is left out, if both have their corners in
-    /// order; the caller judges the items found, as some do not meet `b`.
+    /// Appends every present item whose cells meet `b`, and every one kept beside the cells
+    /// because its box or the grid is not finite (or every present item when `b` is not finite)
+    /// into `out`, sorted and deduplicated. No present box that meets `b` is left out, if both
+    /// have their corners in order; the caller judges the items found, as some do not meet `b`.
     pub fn near(&self, b: [f64; 4], out: &mut Vec<usize>) {
         if !is_finite_box(b) {
             out.extend_from_slice(&self.present);
