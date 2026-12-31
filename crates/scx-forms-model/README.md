@@ -24,6 +24,6 @@ An application can build and edit a cage without linking the kernel.
 
 ## How it fits
 
-- Builds on [scx-num](../scx-num/README.md).
+- Builds on [scx-num](../scx-num/README.md) and [scx-algo](../scx-algo/README.md).
 - Used by [scx-forms](../scx-forms/README.md) and
   [scx-forms-clearance](../scx-forms-clearance/README.md).

@@ -270,32 +270,70 @@ fn turned_tubes(size: f64, degrees: f64) -> (Vec<Point3>, Vec<Vec<usize>>) {
 
 /// Straight strands turned by `a` come within `cos(a/2)` of the width without the twist, for
 /// openings of different size too: that width is `1 - t + t size` of the first opening's, and the
-/// way comes nearest where both openings have an equal part in it, at `t = 1/(1 + size)`.
-/// `cos 84 = 0.1045` is over the tenth and `cos 84.5 = 0.0958` under it. For sizes 1, 1.5 and 2
-/// the place is 1/2, 2/5 and 1/3: between two rings of three rows, of three and of five.
+/// way comes nearest where both openings have an equal part in it, at `t = 1/(1 + size)`. For sizes
+/// 1, 1.5 and 2 that is 1/2, 2/5 and 1/3: between two rings of three rows, of three and of five.
+/// Only at 180 degrees do the strands meet; just before and after they pass on one side.
 #[test]
-fn a_turn_is_built_until_the_strands_meet_between_two_rings() {
+fn a_turn_is_refused_only_where_the_strands_meet() {
     let strands = [[4, 8], [5, 9], [6, 10], [7, 11]];
     for (size, rows) in [(1.0, 3), (1.5, 3), (2.0, 5), (1.0, 1), (1.0, 2), (2.0, 3)] {
-        let made = |degrees, blend| {
-            let (points, faces) = turned_tubes(size, degrees);
-            bridge_rings(&points, &faces, &strands, rows, blend)
-        };
-        assert!(made(168.0, 0.0).is_ok(), "{size}");
-        for degrees in [169.0, 180.0, 191.0] {
-            let why = made(degrees, 0.0).unwrap_err().to_string();
+        for blend in [0.0, 0.5, 1.0] {
+            let made = |degrees| {
+                let (points, faces) = turned_tubes(size, degrees);
+                bridge_rings(&points, &faces, &strands, rows, blend)
+            };
+            for degrees in [
+                150.0, 168.0, 169.0, 175.0, 179.0, 179.9, 180.1, 185.0, 191.0,
+            ] {
+                let made = made(degrees);
+                assert!(made.is_ok(), "{size} {rows} {blend} {degrees}: {made:?}");
+            }
+            let why = made(180.0).unwrap_err().to_string();
             assert!(why.contains("with less twist"), "{size}: {why}");
         }
-        // At a blend of 1 the rings lie elsewhere, but half a turn crosses all the same.
-        assert!(made(150.0, 1.0).is_ok() && made(180.0, 1.0).is_err());
     }
-    // Halfway between a corner, sqrt 2 from the axis, and the same corner turned by 168 degrees.
-    let (points, faces) = turned_tubes(1.0, 168.0);
+    // Halfway between a corner, sqrt 2 from the axis, and the same corner turned by 178 degrees.
+    let (points, faces) = turned_tubes(1.0, 178.0);
     let ring = &bridge_rings(&points, &faces, &strands, 2, 0.0).unwrap()[0];
     for q in ring {
         let from_axis = q.distance(p(0.0, 0.0, 2.0));
-        let wanted = SQRT_2 * fmath::cos(84f64.to_radians());
+        let wanted = SQRT_2 * fmath::cos(89f64.to_radians());
         assert!((from_axis - wanted).abs() < 1e-12, "{q:?}");
+    }
+}
+
+/// Half a turn onto an opening whose corners are each moved by a tenth of their distance from the
+/// axis, so that halfway the ring is a square of a twentieth of the size. No two strands meet.
+/// Where the moves are those of the corners turned by 60 degrees, that small square runs round as
+/// the openings do, and the bridge is a turn of about 175 degrees. Where they are those of the
+/// corners mirrored about the line at 30 degrees, it runs round the other way: the bridge has
+/// turned over on the way there and turns back after it, so it runs through itself.
+#[test]
+fn uneven_half_turns_are_refused_where_the_strands_pass_on_both_sides() {
+    let (sin, cos) = (
+        fmath::sin(60f64.to_radians()),
+        fmath::cos(60f64.to_radians()),
+    );
+    let half_turn = |mirrored: bool| {
+        let (mut points, faces) = two_tubes();
+        for q in points.iter_mut().skip(8) {
+            let y = if mirrored { -q.y } else { q.y };
+            let (dx, dy) = (cos * q.x - sin * y, sin * q.x + cos * y);
+            *q = p(0.1 * dx - q.x, 0.1 * dy - q.y, q.z);
+        }
+        (points, faces)
+    };
+    let strands = [[4, 8], [5, 9], [6, 10], [7, 11]];
+    for rows in [1, 2, 3, 4, 5, 64] {
+        for blend in [0.0, 1.0] {
+            let made = |mirrored| {
+                let (points, faces) = half_turn(mirrored);
+                bridge_rings(&points, &faces, &strands, rows, blend)
+            };
+            assert!(made(false).is_ok(), "{rows} {blend}");
+            let why = made(true).unwrap_err().to_string();
+            assert!(why.contains("with less twist"), "{rows} {blend}: {why}");
+        }
     }
 }
 
@@ -333,11 +371,21 @@ fn a_handles_strands_rise_over_each_other() {
         }
         // No ring lies halfway with three rows, and the strands still stay apart.
         assert!(bridge_rings(&points, &faces, &strands, 3, 1.0).is_ok());
-        // Straight strands do meet, and those of a single row are straight.
-        for (rows, blend) in [(2, 0.0), (3, 0.0), (1, 1.0)] {
-            let why = bridge_rings(&points, &faces, &strands, rows, blend).unwrap_err();
-            assert!(why.to_string().contains("with less twist"), "{why}");
+        for rows in [2, 3] {
+            let made = |blend| bridge_rings(&points, &faces, &strands, rows, blend);
+            if off > 0.0 {
+                // Straight, the outer strands pass 0.05 under the inner ones.
+                assert!(made(0.0).is_ok());
+            } else {
+                // However little they rise over them, they stay apart. Straight they meet.
+                assert!(made(0.01).is_ok());
+                let why = made(0.0).unwrap_err().to_string();
+                assert!(why.contains("with less twist"), "{why}");
+            }
         }
+        // The strands of a single row are straight.
+        let single = bridge_rings(&points, &faces, &strands, 1, 1.0);
+        assert_eq!(single.is_ok(), off > 0.0);
     }
 }
 
@@ -482,4 +530,217 @@ fn input_no_bridge_can_have_is_refused() {
     let faces = [vec![0, 2, 2], vec![1, 3, 3]];
     assert!(refused(&points, &faces, &[[0, 1]], 4, 1.0));
     assert!(!refused(&points, &faces, &[[0, 1]], 4, 0.0));
+}
+
+/// The second opening walked the wrong way round. Paired about a diagonal, two corners keep their
+/// place and the two that lie opposite change theirs: only those meet, on the axis. Paired about
+/// the middle of a side, corners beside each other change places.
+#[test]
+fn openings_that_run_against_each_other_are_refused() {
+    let (points, faces) = two_tubes();
+    let diagonal = [[4, 8], [5, 11], [6, 10], [7, 9]];
+    let side = [[4, 11], [5, 10], [6, 9], [7, 8]];
+    for strands in [diagonal, side] {
+        for rows in [1, 2, 3, 4, 7] {
+            for blend in [0.0, 1.0] {
+                let why = bridge_rings(&points, &faces, &strands, rows, blend).unwrap_err();
+                assert!(why.to_string().contains("with less twist"), "{rows}: {why}");
+            }
+        }
+    }
+}
+
+/// Without faces no strand is known to be beside another. Half a turn is refused all the same.
+#[test]
+fn half_a_turn_is_refused_without_faces() {
+    let (points, _) = two_tubes();
+    let made = |by: usize| {
+        let strands = [0, 1, 2, 3].map(|i| [4 + i, 8 + (i + by) % 4]);
+        bridge_rings(&points, &[], &strands, 3, 1.0)
+    };
+    assert!(made(0).is_ok() && made(1).is_ok() && made(2).is_err());
+}
+
+/// Neither the order of the strands nor which opening comes first changes the bridge.
+#[test]
+fn a_bridge_does_not_depend_on_the_order_of_its_strands_or_openings() {
+    let (points, faces) = turned_tubes(1.5, 70.0);
+    let strands = [[4, 8], [5, 9], [6, 10], [7, 11]];
+    let shuffled = [2, 0, 3, 1];
+    let rings = bridge_rings(&points, &faces, &strands, 5, 0.7).unwrap();
+    let other = shuffled.map(|i: usize| strands[i]);
+    let other = bridge_rings(&points, &faces, &other, 5, 0.7).unwrap();
+    let back = strands.map(|[from, to]| [to, from]);
+    let back = bridge_rings(&points, &faces, &back, 5, 0.7).unwrap();
+    for (row, ring) in rings.iter().enumerate() {
+        for (slot, &strand) in shuffled.iter().enumerate() {
+            assert_eq!(other[row][slot], ring[strand]);
+        }
+        for (&found, &wanted) in back[3 - row].iter().zip(ring) {
+            assert_close(found, wanted);
+        }
+    }
+}
+
+/// Two tubes that lie in the gap between their own far openings, at z = 0 and 4. At a blend of 1
+/// a strand sets out down along its wall's direction, away from the other opening. A quarter of
+/// the way it is 4 (5/32 - 9/64 + 3/64) = 1/4 high, with straight strands 1.
+#[test]
+fn openings_that_face_away_from_each_other_are_joined_through_the_cage() {
+    let points = squares(&[1.0, 0.0, 4.0, 3.0]);
+    let faces: Vec<_> = walls(0, 4).chain(walls(8, 12)).collect();
+    let strands = [[4, 8], [5, 9], [6, 10], [7, 11]];
+    for (blend, height) in [(0.0, 1.0), (1.0, 0.25)] {
+        let ring = &bridge_rings(&points, &faces, &strands, 4, blend).unwrap()[0];
+        for (&found, wanted) in ring.iter().zip(squares(&[height])) {
+            assert_close(found, wanted);
+        }
+    }
+}
+
+/// The caller hears of the work before it is done and can end the bridge at any of it with its
+/// own error: 16 points and 32 face corners, three rings of 4, then each strand with those after
+/// it, 4 rows for each two that are beside each other, none that a twist draws together,
+/// and the 16 faces, before each of the four rows and each face is looked at.
+#[test]
+fn the_work_is_told_before_it_is_done_and_a_stop_comes_out_as_itself() {
+    #[derive(Debug, PartialEq)]
+    enum Ended {
+        Cage(CageError),
+        Stopped(usize),
+    }
+    impl From<CageError> for Ended {
+        fn from(cause: CageError) -> Self {
+            Self::Cage(cause)
+        }
+    }
+    let (points, faces) = two_tubes();
+    let strands = [[4, 8], [5, 9], [6, 10], [7, 11]];
+    let told = |stop: usize| {
+        let mut work = Vec::new();
+        let done = bridge_rings_watched(&points, &faces, &strands, 4, 1.0, |size| {
+            if work.len() == stop {
+                return Err(Ended::Stopped(stop));
+            }
+            work.push(size);
+            Ok(())
+        });
+        (work, done)
+    };
+    let (work, done) = told(usize::MAX);
+    assert!(done.is_ok());
+    let first = [
+        48, 4, 4, 4, 4, 4, 4, 3, 4, 2, 4, 1, 4, 3, 2, 1, 0, 16, 4, 4, 4, 4, 1,
+    ];
+    assert!(work.starts_with(&first), "{work:?}");
+    for stop in 0..work.len() {
+        let (work, done) = told(stop);
+        assert_eq!((work.len(), done), (stop, Err(Ended::Stopped(stop))));
+    }
+}
+
+/// Six and eight points joined with strands that share points: the triangle between two strands
+/// from one point and the faces beside it are no crossing.
+#[test]
+fn faces_that_share_corners_are_not_a_crossing() {
+    let ring = |n: u32, z: f64| {
+        (0..n).map(move |i| {
+            let turn = std::f64::consts::TAU * f64::from(i) / f64::from(n);
+            p(fmath::cos(turn), fmath::sin(turn), z)
+        })
+    };
+    let points: Vec<Point3> = ring(6, 0.0)
+        .chain(ring(6, -1.0))
+        .chain(ring(8, 3.0))
+        .chain(ring(8, 4.0))
+        .collect();
+    let wall = |low: usize, high: usize, n: usize| {
+        (0..n).map(move |i| vec![low + i, low + (i + 1) % n, high + (i + 1) % n, high + i])
+    };
+    let faces: Vec<_> = wall(6, 0, 6).chain(wall(12, 20, 8)).collect();
+    let strands: Vec<[usize; 2]> = (0..8).map(|i| [(i * 3 + 2) / 4 % 6, 12 + i]).collect();
+    for rows in [1, 2, 5] {
+        for blend in [0.0, 1.0] {
+            let made = bridge_rings(&points, &faces, &strands, rows, blend);
+            assert!(made.is_ok(), "{rows} {blend}: {made:?}");
+        }
+    }
+}
+
+/// Whether the closed line through `ring`, seen along z, crosses itself: a look of its own at what
+/// the bridge should be refused for.
+fn crosses_itself(ring: &[Point3]) -> bool {
+    let n = ring.len();
+    let side =
+        |a: Point3, b: Point3, c: Point3| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    (0..n).any(|i| {
+        (i + 2..n).filter(|&j| (j + 1) % n != i).any(|j| {
+            let [a, b, c, d] = [ring[i], ring[(i + 1) % n], ring[j], ring[(j + 1) % n]];
+            side(a, b, c) * side(a, b, d) <= 0.0 && side(c, d, a) * side(c, d, b) <= 0.0
+        })
+    })
+}
+
+/// 600 pairs of uneven openings of 4 to 12 points, turned by 150 to 180 degrees: a bridge of
+/// straight strands is cut at 400 heights, and at 2,000 more about its waist. None whose cut
+/// crosses itself is built, though the strands alone miss some. A few others may be refused.
+#[test]
+fn no_uneven_bridge_that_runs_through_itself_is_built() {
+    let mut state = 4_u64;
+    let mut random = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as f64 / f64::from(1_u32 << 31)
+    };
+    // crossing: refused by the strands, refused by the faces, built; apart: the same three.
+    let mut counts = [[0; 3]; 2];
+    for case in 0..600 {
+        let n = [4, 5, 6, 8, 12][case % 5];
+        let degrees = [150.0, 165.0, 170.0, 174.0, 177.0, 179.0, 180.0][case % 7];
+        let noise = [0.004, 0.02, 0.1][case % 3];
+        let size = [1.0, 1.5, 2.0][case / 3 % 3];
+        let mut ring = |z: f64, by: f64, size: f64| -> Vec<Point3> {
+            (0..n)
+                .map(|i| {
+                    let turn = std::f64::consts::TAU * i as f64 / n as f64 + by;
+                    let mut off = || noise * (random() + random() - 1.0);
+                    p(
+                        size * (fmath::cos(turn) + off()),
+                        size * (fmath::sin(turn) + off()),
+                        z,
+                    )
+                })
+                .collect()
+        };
+        let (low, high) = (
+            ring(0.0, 0.0, 1.0),
+            ring(4.0, f64::to_radians(degrees), size),
+        );
+        if crosses_itself(&low) || crosses_itself(&high) {
+            continue;
+        }
+        let waist = 1.0 / (1.0 + size);
+        let everywhere = (0..=400).map(|k| f64::from(k) / 400.0);
+        let near = (-1_000..=1_000).map(|k| waist + f64::from(k) * 5e-5);
+        let crosses = everywhere.chain(near).any(|t| {
+            let ends = low.iter().zip(&high);
+            crosses_itself(&ends.map(|(&a, &b)| a + (b - a) * t).collect::<Vec<_>>())
+        });
+        let points = [low, high].concat();
+        // An opening's own outline is face enough to say which points are beside each other.
+        let faces = [(0..n).collect(), (n..2 * n).collect()];
+        let strands: Vec<_> = (0..n).map(|i| [i, n + i]).collect();
+        let slot = match bridge_rings(&points, &faces, &strands, 4, 0.0) {
+            Ok(_) => 2,
+            Err(why) if why.to_string().contains("runs through itself") => 1,
+            Err(_) => 0,
+        };
+        counts[usize::from(!crosses)][slot] += 1;
+    }
+    println!("crossing, then apart: strands refuse, faces refuse, built: {counts:?}");
+    let [[_, by_faces, built], [strands, faces, good]] = counts;
+    assert_eq!(built, 0, "{counts:?}");
+    assert!(by_faces > 0 && good > 300, "{counts:?}");
+    assert!(100 * (strands + faces) < good, "{counts:?}");
 }
