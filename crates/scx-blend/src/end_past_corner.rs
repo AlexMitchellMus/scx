@@ -10,8 +10,11 @@
 //! So the finished body is asked ([`checked`]). A point that lies in the next piece's section at the joint
 //! and behind the wall stays; the blend is refused when a tested point is missing. The points are at the
 //! corners and along the sides of that section, and from there along the edge as far as the third blend
-//! is wide. This proves no body right, and it can miss or misread:
+//! is wide: at most nine starting points for a section, each followed for up to 64 steps. This proves no
+//! body right, and it can miss or misread:
 //!
+//! - one continuation past the corner is looked at, both only in a tie ([`Look::goes_on`]): what is missing
+//!   along the other one is not seen;
 //! - a missing region between the points, or a point whose place is not told, is not seen;
 //! - a point is not known to be gone by the next piece: another cut of the same request that takes it
 //!   refuses a right body too.
@@ -42,7 +45,8 @@ use crate::on_edge::{faces_of, outward_at, walk};
 use crate::runout::leaving;
 use crate::{BlendAsk, BlendOptions, InsertError, Size, SurfaceExtension};
 
-/// How deep behind the wall a point is to be, in resolutions, so that rounding moves it over no boundary.
+/// How deep behind the wall a point is to be, in approximation tolerances of half the resolution each: two
+/// resolutions, so that rounding moves it over no boundary.
 const DEEP: f64 = 4.0;
 
 /// The halvings of a line of the section towards the corner it starts at.

@@ -1546,13 +1546,13 @@ pub enum InsertError {
         /// The smooth edge.
         seam: EdgeId,
     },
-    /// Three asked edges meet at `vertex`, and the curved end face `face`, carried on over one of them, comes
-    /// into the next one past it. What lies behind the face stays, and a tested point of it is missing from
-    /// the finished body (issue 3241).
+    /// Three asked edges meet at `vertex`, and a tested point behind the curved face `face`, carried on over
+    /// one of them, is missing from the finished body near that corner (issue 3241). The face is one the point
+    /// lies behind; which cut took the point is not told.
     BehindEndFace {
         /// The corner.
         vertex: VertexId,
-        /// The end face.
+        /// The curved face.
         face: FaceId,
     },
     /// A face beside an asked edge closes to a point at `vertex`, where a corner is refused:
@@ -2734,8 +2734,7 @@ impl fmt::Display for InsertError {
             ),
             Self::BehindEndFace { .. } => write!(
                 f,
-                "where three blended edges meet, part of the body behind a curved end face is missing: \
-                 the blend is to stop at that face, and past such a corner this is not built"
+                "a tested point behind this curved face is missing near the three-edge corner"
             ),
             Self::RimPinch { .. } => write!(
                 f,
