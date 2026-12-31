@@ -123,6 +123,7 @@ mod loft_slab_tp;
 mod loft_soft_vertices;
 mod loft_sources;
 mod loft_spirals;
+mod loft_stack;
 mod loft_stacked_bands;
 mod loft_steady_halves;
 mod loft_tiny_segments;

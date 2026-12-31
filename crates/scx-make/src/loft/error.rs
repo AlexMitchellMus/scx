@@ -3,6 +3,7 @@
 
 use core::fmt;
 
+use scx_brep::op::LoftFault;
 use scx_curve::{CurveError, PropertyError};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
@@ -532,6 +533,15 @@ pub enum LoftRefusal {
         /// rounded toward 0 to two figures in degrees.
         apart: Option<Apart>,
     },
+    /// The wall of a loft between free ends on parallel planes is seen to run back or through
+    /// itself, and so is each one made in its place, or it turns too sharply for an edge (PF12910).
+    /// Seen on samples of the walls, not proved.
+    NoSoundWall {
+        /// About where, on the last wall tried.
+        place: Point3,
+        /// What was seen of that wall there.
+        seen: LoftFault,
+    },
     /// One part of the loft's skin goes through another, or through a part of its own wall, between
     /// the sections: proved to stand out of it on both sides (PF10040).
     PassesThrough {
@@ -1018,6 +1028,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Pinched { .. }) => "loft_pinched",
             Self::Refused(LoftRefusal::TurnsOver { .. }) => "loft_turns_over",
             Self::Refused(LoftRefusal::WallsCross { .. }) => "loft_walls_cross",
+            Self::Refused(LoftRefusal::NoSoundWall { .. }) => "loft_no_sound_wall",
             Self::Refused(LoftRefusal::PassesThrough { .. }) => "loft_passes_through",
             Self::Refused(LoftRefusal::ApexNotAhead) => "loft_apex_not_ahead",
             Self::Refused(LoftRefusal::ApexUndecided) => "loft_apex_undecided",
@@ -1404,6 +1415,22 @@ impl fmt::Display for LoftError {
                     ),
                 }
             }
+            Self::Refused(LoftRefusal::NoSoundWall { place, seen }) => {
+                let Point3 { x, y, z } = place;
+                let what = match seen {
+                    LoftFault::PastEnd => "runs out past an end section",
+                    LoftFault::RunsBack => "runs back through a section",
+                    LoftFault::ThroughPoint => "shrinks to a point between two sections",
+                    LoftFault::Crosses => "crosses itself between two sections",
+                    LoftFault::InsideOut => "is inside out between two sections",
+                    LoftFault::TooSharp => "turns too sharply at a section",
+                    _ => "is not sound",
+                };
+                write!(
+                    f,
+                    "no sound wall was found for the loft: the last one tried {what}, near ({x}, {y}, {z}); a wider narrow section, one more section between, or sections farther apart may help"
+                )
+            }
             Self::Refused(LoftRefusal::InsideOut) => write!(
                 f,
                 "the loft is inside out: its first step runs against the rest of it"
@@ -1719,6 +1746,7 @@ impl scx_brep::Located for LoftError {
             Self::Refused(
                 LoftRefusal::PassesThrough { place, .. }
                 | LoftRefusal::WallsCross { place, .. }
+                | LoftRefusal::NoSoundWall { place, .. }
                 | LoftRefusal::WallsFold { place, .. }
                 | LoftRefusal::RailMeetsMiddle { place, .. },
             ) => place.loci(),
