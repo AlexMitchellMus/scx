@@ -31,6 +31,9 @@ use super::{Result, build_body, instead};
 use crate::import::{BuildError, Built, BuiltBodies, HollowDoubt, Note};
 use crate::{ImportWarning, ImportedBody, ReadOptions, ShellPlan, SolidOrSheet};
 
+#[cfg(test)]
+mod tests;
+
 /// The phase of the build of shells that a hollow ties together, as one body.
 const TIED: &str = "nested.tied";
 /// The phase after it, where the budget did not tell which of them are hollows.
@@ -48,8 +51,18 @@ pub(super) fn split<'a>(
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> BuiltBodies<'a> {
+    let mut budget = cx.budget();
+    let found = cx.counted(|cx| {
+        let places = body.shells.iter().map(|s| s.place);
+        let least = (body.source).least_place(places, &mut budget, cx.stop);
+        (least, budget.used().min(budget.limit()))
+    });
+    let (least, ended) = match found {
+        Ok(least) => (least, None),
+        Err(why) => (None, Some(why)),
+    };
     let of = |k: usize, shells: Vec<ShellPlan>| {
-        let source = body.source.of_shells(&body.shells, &shells, number(k));
+        let source = body.source.of_shells(&shells, least, number(k));
         ImportedBody {
             entity: body.entity,
             number: source
@@ -86,6 +99,9 @@ pub(super) fn split<'a>(
             warnings: Vec::new(),
         }
     };
+    if let Some(why) = ended {
+        return together(why, cx);
+    }
     let mut every: Vec<(ImportedBody, Result<Built>)> = Vec::with_capacity(body.shells.len());
     for (k, shell) in body.shells.iter().enumerate() {
         let before = cx.scratch.overruns();

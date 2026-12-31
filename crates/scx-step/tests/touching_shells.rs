@@ -963,7 +963,9 @@ fn box_and_tetrahedron(inside: bool) -> File {
 /// solids come in alone.
 #[test]
 fn a_short_grant_makes_no_solid_of_a_hollow() {
-    let grants: Vec<u64> = (0..=3000).step_by(50).chain([1_000_000]).collect();
+    // and one, between two steps, that may tell what the model is and not have its sheet ready
+    let grants = (0..=3000).step_by(50).chain([1310, 1_000_000]);
+    let grants: Vec<u64> = grants.collect();
     for inside in [true, false] {
         for surfaces in [false, true] {
             let want = [1056.0, 56.0 / 3.0];

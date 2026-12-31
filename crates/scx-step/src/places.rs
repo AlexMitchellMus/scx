@@ -118,23 +118,52 @@ impl BodySource {
             .collect()
     }
 
-    /// That of a body of `some` of the shells `all` that make up the body this is of. Under
+    /// The least of `places`, those of all the shells that make up the body this is of, which
+    /// [`Self::of_shells`] numbers some of them by: looked for once for all the bodies made of them,
+    /// a unit of `budget` for each. `None`, for nothing, where no number goes by it.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Cancelled`] and [`BuildError::Exhausted`].
+    pub(crate) fn least_place(
+        &self,
+        places: impl Iterator<Item = usize>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<usize>, BuildError> {
+        if self.numbering == Numbering::V0_8 || self.numbers.is_empty() {
+            return Ok(None);
+        }
+        let mut least = None;
+        for place in places {
+            stop.check().map_err(|_| BuildError::Cancelled)?;
+            budget.charge(1).map_err(BuildError::Exhausted)?;
+            least = Some(least.map_or(place, |l: usize| l.min(place)));
+        }
+        Ok(least)
+    }
+
+    /// That of a body of `some` of the shells that make up the body this is of. Under
     /// [`Numbering::V0_8`] such a body has the one number `counted`; under [`Numbering::File`]
-    /// those of its shells.
-    pub(crate) fn of_shells(&self, all: &[ShellPlan], some: &[ShellPlan], counted: usize) -> Self {
-        let places = |shells: &[ShellPlan]| {
-            let mut places: Vec<usize> = shells.iter().map(|s| s.place).collect();
-            places.sort_unstable();
-            places
-        };
+    /// those of its shells, counted from the `least` place of them all ([`Self::least_place`]).
+    /// Without one `some` are all of them.
+    pub(crate) fn of_shells(
+        &self,
+        some: &[ShellPlan],
+        least: Option<usize>,
+        counted: usize,
+    ) -> Self {
         let numbers = match (self.numbering, self.numbers.first()) {
             (_, None) => Vec::new(),
             (Numbering::V0_8, _) if counted == ImportedBody::UNNUMBERED => Vec::new(),
             (Numbering::V0_8, _) => vec![counted],
             (Numbering::File, Some(first)) => {
-                let least = places(all).first().copied().unwrap_or_default();
+                let mut places: Vec<usize> = some.iter().map(|s| s.place).collect();
+                places.sort_unstable();
+                let least = least.or_else(|| places.first().copied());
+                let least = least.unwrap_or_default();
                 let of = |place: usize| first + place.saturating_sub(least);
-                places(some).into_iter().map(of).collect()
+                places.into_iter().map(of).collect()
             }
         };
         let faces = some.iter().flat_map(|s| &s.faces);
