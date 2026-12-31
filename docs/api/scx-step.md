@@ -5,7 +5,7 @@
 
 **Purpose:** STEP import and export of solids and sheets, on `scx_p21`.
 
-**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 937 (937 with a doc comment)
+**Layer:** 12 · **Path:** `scx_step` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-bodyq`](scx-bodyq.md), [`scx-boolean`](scx-boolean.md), [`scx-brep`](scx-brep.md), [`scx-check`](scx-check.md), [`scx-curve`](scx-curve.md), [`scx-make`](scx-make.md), [`scx-mass`](scx-mass.md), [`scx-mesh`](scx-mesh.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-p21`](scx-p21.md), [`scx-planar`](scx-planar.md), [`scx-repair`](scx-repair.md), [`scx-ssi`](scx-ssi.md), [`scx-stitch`](scx-stitch.md), [`scx-surface`](scx-surface.md) · **Public items:** 938 (938 with a doc comment)
 
 ### Entry-point functions
 
@@ -364,6 +364,7 @@
 | `Delivery::bind_points_and_directions` | `fn bind_points_and_directions(&self, budget: &mut Budget, stop: &Stop) -> Result<Bound<'_>, Unbound>` | [points.rs](../../crates/scx-step/src/external/points.rs) | Like `Self::bind_points`, also accepting simple `DIRECTION` records. |
 | `Delivery::bind_placements` | `fn bind_placements(&self, budget: &mut Budget, stop: &Stop) -> Result<Bound<'_>, Unbound>` | [points.rs](../../crates/scx-step/src/external/points.rs) | Like `Self::bind_points_and_directions`, also accepting an `AXIS2_PLACEMENT_3D` or an `AXIS1_PLACEMENT` with the point and the directions it names in its own file, or through that file's own REFERENCE section. |
 | `scx_step::external::points::Finding` | `struct Finding<'a>` | [points.rs](../../crates/scx-step/src/external/points.rs) | Where a reference failed. |
+| `scx_step::external::points::OtherUnits` | `struct OtherUnits<'a>` | [points.rs](../../crates/scx-step/src/external/points.rs) | A document that supplies a point, by itself or as a placement's location, and that states other length units than the root. |
 | `scx_step::external::points::Problem` | `enum Problem<'a>` | [points.rs](../../crates/scx-step/src/external/points.rs) | Why a target could not be supplied. |
 | `scx_step::ids::FileTarget` | `enum FileTarget` | [ids.rs](../../crates/scx-step/src/ids.rs) | What an identifier stands on, by its entity id. |
 | `scx_step::ids::Identifier` | `struct Identifier` | [ids.rs](../../crates/scx-step/src/ids.rs) | One identifier of a file. |
