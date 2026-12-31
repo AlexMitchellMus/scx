@@ -94,9 +94,9 @@ pub(super) struct Graph<'a> {
     d: Vec3,
     from: Vec3,
     e: Vec3,
-    ee: f64,
+    pub(super) ee: f64,
     /// Whether `s` is a swept wall ([`swept`]).
-    swept: bool,
+    pub(super) swept: bool,
 }
 
 /// Whether `s` is a profile carried by a motion.

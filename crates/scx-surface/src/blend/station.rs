@@ -540,9 +540,19 @@ const fn nodes_for(width: f64) -> &'static [(f64, f64)] {
     }
 }
 
+/// The shortest part of a swept span [`walk_section`] halves.
+const SHORTEST_PART: f64 = 1.0 / 1024.0;
+
+/// How far, as a part of the chord, the length of a part of a swept span may be from the sum of its two
+/// halves' lengths by the same nodes, for the halves to be taken ([`walk_section`]). Of a smooth
+/// section the halves are nearer the true length than that by two to the power of twice the nodes'
+/// number: 64 times at three. An estimate, not a bound.
+const HALVES_AGREE: f64 = 1e-9;
+
 /// The section [`section_arc`] measures, read from the foot back to its start: at Gauss's nodes on
-/// each span of the surface it runs over ([`cover::cover`]), and at the foot and both sides of each
-/// line it crosses with no weight. Beside a line whose crossing is known only to a part of the chord
+/// each span of the surface it runs over ([`cover::cover`]), on a swept wall in halves until their sum
+/// is the whole's ([`HALVES_AGREE`]), and at the foot and both sides of each line it crosses with no weight.
+/// Beside a line whose crossing is known only to a part of the chord
 /// ([`cover::Crossed::part`]) every node stands clear of that part, those with no weight at its two
 /// ends, and the weights are the whole width's. `see` takes `tau`, the weight, the point `P(tau)` and
 /// `dP/dtau`.
@@ -590,9 +600,41 @@ fn walk_section(
         }
         see(now.0, 0.0, now.2.p, graph.along(&now.2));
         let (width, known) = (far - near, high - low);
-        for &(node, weight) in nodes_for(width).iter().rev() {
-            now = graph.node(&now, low + known * node, work)?;
-            see(now.0, width * weight, now.2.p, graph.along(&now.2));
+        let nodes = nodes_for(width);
+        // a part of the span from its nearer end, read at the nodes from the place before it
+        let read = |mut at: cover::Place, from: f64, part: f64, work: &mut Work<'_>| {
+            let mut read = Vec::with_capacity(nodes.len());
+            for &(node, weight) in nodes.iter().rev() {
+                at = graph.node(&at, low + known * (from + part * node), work)?;
+                read.push((width * part * weight, at, graph.along(&at.2)));
+            }
+            Some(read)
+        };
+        let length = |read: &[(f64, cover::Place, Vec3)]| -> f64 {
+            read.iter().map(|(weight, _, v)| weight * v.length()).sum()
+        };
+        // the parts still to be told, the one next to the foot last
+        let mut parts = vec![(0.0, 1.0, read(now, 0.0, 1.0, work)?)];
+        while let Some((from, part, whole)) = parts.pop() {
+            let mut taken = whole;
+            if graph.swept {
+                // for the nodes of the two halves, a unit for each eight
+                work.charge(nodes.len().div_ceil(4) as u64)?;
+                let half = 0.5 * part;
+                let far = read(now, from + half, half, work)?;
+                let near = read(far.last().map_or(now, |&(_, at, _)| at), from, half, work)?;
+                let apart = (length(&taken) - length(&far) - length(&near)).abs();
+                if half > SHORTEST_PART && apart > HALVES_AGREE * graph.ee.sqrt() {
+                    parts.extend([(from, half, near), (from + half, half, far)]);
+                    continue;
+                }
+                taken = far;
+                taken.extend(near);
+            }
+            for (weight, at, along) in taken {
+                see(at.0, weight, at.2.p, along);
+                now = at;
+            }
         }
         last = now.1;
         if end.part > 0.0 {
