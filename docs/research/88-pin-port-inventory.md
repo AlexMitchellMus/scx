@@ -180824,3 +180824,21 @@ gaps in those tables, in the newest format only.
 - Set aside: taking the pair as touching along the rim. The rod less a wider ball then has a lip turned inside out, a band of exactly the resolution would go, and a longer rod keeps both circles (PF10201).
 - A joined body whose circle was 3e-5 below the rim (radius 5, 9e-11 wider) was built on 0.6.0, and its wall then did not go on a net (`OutsideDomain`). With the circle cut it does.
 - Tests: scx-boolean `ball_on_a_rods_end` and `band`; scx-local `a_rod_joined_with_a_ball_a_hair_wider_goes_on_nets`. sampled: none. retries: none. slow-downs: one closed form per seam of such a pair with a touch, an end or no hit (`// perf:`).
+
+## PF13011 as built (2026-12-31): a sweep past a piece too short for its profile
+
+**Seen.** A path of 60, 2 and 60 turning 80 degrees left and 30 right under a bar 12 wide to the left: 6931.6792 for 6946.6310, no message, nothing found by the full check. 0.5.0 and 0.8.0 give the same.
+
+**Cause.** A line whose two mitres meet inside the section is cut at both its corners, and the runs are united. Each run was cut on its corner's own plane. On the left the piece of 2 has no length from 3.50 on, and the two long ones meet each other there. Between turns to one side each of them still reaches past the other. Between opposite turns one ends short, and the union has a notch. Between turns to one side the overlap is hidden where the profile stands on the path; a tube 18 square with walls of 2 along 60, 2 and 60, turning 40 degrees left twice, had its bore walled off (15648.8121 for 15565.9209, no message).
+
+**Cure** (scx-make `sweep/outrun.rs`). The lines of a stretch in one plane are moved out to either side as far as the profile reaches. A line that runs out of length is dropped and its neighbours joined, in the order of the distances, so any number in a row are taken. Each run of the lines concerned is cut by one prism whose side bends from plane to plane, and is swept on as far as it needs. A sweep that loses no line is cut as before. Faces two runs hold of one plane are given to the union as one by the plane's number, no longer by the corner's. A face is given its plane's number by its own plane, not by its corners, and none where two of the planes fit.
+
+**The pin** cures one lost piece between two lines by changing each cutter with a second prism, and leaves the cut as it was where a further piece is lost and between turns to one side (read, not run). One prism for all of them was taken instead: no second Boolean, and the same rule for one piece and for several.
+
+**Refused by name** (`MitresMeet`): a lost piece whose neighbours are not in one plane with it, where one of them would be left short; and a stretch in which the two either side of a lost piece turn by half a turn or more (nothing meets there any more), or in which nothing is left of the path's first or last piece and one end would have to go on and be cut back both, where the runs cut on their corners' own planes leave a notch. That is checked in the plane, for each height of the section by itself (`sweep/heights.rs`): what each line would gain by following its neighbour, less what every line of the stretch sweeps at that height, is nothing thicker than the resolution. A section 6 wide below and 12 above lost 0.0018 while this was asked of its whole width at once. Where no notch is left the cut is as before (a bar wider than the arch it goes round fills it). A ring folded by more than the resolution is judged as before.
+
+**A first or last piece the profile outruns** cuts its neighbour on their corner's plane past the path's end, as before: in four of 150 random paths that leaves a sliver open (0.16 to 0.75 of 95 to 454 square). It does not cut back what follows once it has nothing left itself: a path that curls up lost up to half its body so while this was built. Not looked at: a short line beside an arc.
+
+- sampled: none. retries: none. splits: none.
+- `perf:` a sweep already cut at its corners reads its lines once more, and once for each piece lost.
+- Tests: `scx-make/tests/sweep_past_short_pieces.rs`.
