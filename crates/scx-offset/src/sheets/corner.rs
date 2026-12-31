@@ -26,6 +26,7 @@ use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
+use scx_stitch::Seam;
 use scx_surface::Surface;
 
 use super::{DefectCause, OffsetSheetsError, SheetFace, absent};
@@ -106,17 +107,37 @@ impl Located for NotJoined {
 }
 
 /// A sharp edge of the body, with the two sheets brought to meet there.
+#[derive(Clone)]
 pub(super) struct Met {
     edge: EdgeId,
     sheets: [usize; 2],
     faces: [FaceId; 2],
 }
 
+/// `body` as its faces are read to be joined: one on a net that is a plane, cylinder, cone or sphere is
+/// that surface, every id kept, so that a spline copy is joined as the face it copies. `None` where it
+/// stays as given: nothing is to be joined, no net is such a surface, or geometry isn't to be promoted.
+pub(super) fn read_as(
+    body: &Brep,
+    corners: SheetCorners,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Brep>, OffsetSheetsError> {
+    // (a body of another resolution is refused where the offsets are stitched)
+    if corners == SheetCorners::Apart || !cx.promotes() || body.resolution() != cx.doc.resolution()
+    {
+        return Ok(None);
+    }
+    scx_boolean::with_analytics(body, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(|e| {
+        unfinished(e.kind(), budget.limit()).unwrap_or_else(|| defect(DefectCause::Absent))
+    })
+}
+
 /// Brings the sheets of each sharp edge's two faces to meet there. An edge whose `images` lie within
 /// `sew` of each other at both ends and the middle is left to the stitch, which joins it. On return
 /// `images` names the parts the two then share. What comes back is every edge two images of which are
 /// to be one edge of the result, sharp or not, with the middle of the part they share:
-/// [`all_joined`] looks for each.
+/// [`all_joined`] looks for each. With them, the second pieces of closed edges cut in two.
 pub(super) fn meet(
     body: &Brep,
     sheets: &mut [Brep],
@@ -125,7 +146,7 @@ pub(super) fn meet(
     sew: f64,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Vec<(Met, Point3)>, OffsetSheetsError> {
+) -> Result<(Vec<(Met, Point3)>, Vec<Seam>), OffsetSheetsError> {
     // Read before any is moved: a corner's edges are told by where the offsets put them.
     let (mut sharp, mut joined) = (Vec::new(), Vec::new());
     for (&edge, on) in images.iter() {
@@ -197,37 +218,66 @@ pub(super) fn meet(
     for (n, (met, edges)) in sharp.iter().enumerate() {
         pay(budget, cx.stop, 1)?;
         let [i, j] = met.sheets;
-        let (one, two) = (
-            ends(sheet(sheets, i)?, edges[0])?,
-            ends(sheet(sheets, j)?, edges[1])?,
-        );
-        // (a closed edge has no end to cut the other at)
-        let (Some(one), Some(two)) = (one, two) else {
-            continue;
+        let on = [(sheet(sheets, i)?, edges[0]), (sheet(sheets, j)?, edges[1])];
+        let found = match (ends(on[0].0, on[0].1)?, ends(on[1].0, on[1].1)?) {
+            (Some(one), Some(two)) => {
+                let one_cut = open_cut(on[0], one, two, sew, budget, cx.stop)?;
+                one_cut.zip(open_cut(on[1], two, one, sew, budget, cx.stop)?)
+            }
+            (None, None) => closed_cuts(on, sew, budget, cx.stop)?,
+            // one closed and the other not: the open one's ends are no place on the other to start
+            _ => None,
         };
-        for (side, k, own, other) in [(0, i, one, two), (1, j, two, one)] {
-            let e = edges[side];
-            let cut = cut_of(sheet(sheets, k)?, e, own, other, sew, budget, cx.stop)?
-                .ok_or_else(|| fail(met.edge, met.faces, NotJoined::Edges))?;
-            if !cut.at.is_empty() {
+        let (a, b) = found.ok_or_else(|| fail(met.edge, met.faces, NotJoined::Edges))?;
+        for (side, k, cut) in [(0, i, a), (1, j, b)] {
+            if !matches!(cut, Cut::None) {
                 cuts.entry(k).or_default().push((n, side, cut));
             }
         }
     }
+    let mut halves: BTreeMap<usize, [EdgeId; 2]> = BTreeMap::new();
     for (k, cuts) in cuts {
         let before = sheet(sheets, k)?;
-        let uses: usize = before.edges().len();
+        let edges_there = before.edges().len();
         let mut draft = before.edit();
         for (n, side, cut) in cuts {
             // perf: a cut reads the loops of its edge's one face
-            pay(budget, cx.stop, uses)?;
-            let (_, edges) = sharp.get_mut(n).ok_or_else(absent)?;
+            pay(budget, cx.stop, edges_there)?;
+            let (met, edges) = sharp.get_mut(n).ok_or_else(absent)?;
+            let (edge, faces) = (met.edge, met.faces);
             let e = edges.get_mut(side).ok_or_else(absent)?;
+            let at = match &cut {
+                Cut::None => continue,
+                Cut::Part { at, .. } => at.as_slice(),
+                Cut::Start(at) | Cut::Halves(at) => core::slice::from_ref(at),
+            };
+            let old = draft.edge(*e).ok_or_else(absent)?.geometry().ends[0];
             let pieces = draft
-                .split_edge_at(*e, &cut.at)
+                .split_edge_at(*e, at)
                 .map_err(|c| defect(DefectCause::Cut(c)))?;
-            if let (true, Some(&(_, piece))) = (cut.starts, pieces.first()) {
-                *e = piece;
+            let Some(&(_, piece)) = pieces.first() else {
+                continue;
+            };
+            match cut {
+                Cut::Part { starts: true, .. } => *e = piece,
+                Cut::Part { .. } | Cut::None => {}
+                Cut::Start(_) => {
+                    *e = draft
+                        .join_edges_at(old, &BTreeSet::new(), cx.doc)
+                        .map_err(|_| fail(edge, faces, NotJoined::Edges))?
+                        .survivor;
+                }
+                // The two run the same way: the piece from the one's start is the first of the one and
+                // the second of the other.
+                Cut::Halves(_) => {
+                    let pair = halves.entry(n).or_insert([*e; 2]);
+                    if side == 0 {
+                        pair[0] = piece;
+                    } else {
+                        pair[1] = *e;
+                        *e = piece;
+                    }
+                }
             }
         }
         let (made, _) = draft
@@ -235,9 +285,17 @@ pub(super) fn meet(
             .map_err(|u| defect(DefectCause::Finish(u.cause)))?;
         *sheets.get_mut(k).ok_or_else(absent)? = made;
     }
-    for (met, [a, b]) in sharp {
+    let mut more = Vec::new();
+    for (n, (met, [a, b])) in sharp.into_iter().enumerate() {
         let [i, j] = met.sheets;
         images.insert(met.edge, vec![(i, a), (j, b)]);
+        if let Some(&edges) = halves.get(&n) {
+            more.push(Seam {
+                sheets: [i, j],
+                edges,
+            });
+            joined.push((met.clone(), edges[0]));
+        }
         joined.push((met, a));
     }
     // A smooth edge's middle too is read now: the edges beside it may have shortened it.
@@ -249,7 +307,7 @@ pub(super) fn meet(
             all.push((met, middle));
         }
     }
-    Ok(all)
+    Ok((all, more))
 }
 
 /// Pays for `n` records before they are read, and heeds the stop.
@@ -296,19 +354,26 @@ fn blamed<'a>(
         .map(|(met, ..)| *met)
 }
 
-/// Where an edge is cut for the part another shares with it.
-struct Cut {
-    /// The parameters, rising.
-    at: Vec<f64>,
-    /// Whether the first of them is where the shared part starts; else it starts where the edge does.
-    starts: bool,
+/// Where an edge is cut to be one with another along the same curve.
+enum Cut {
+    /// Nowhere.
+    None,
+    /// An open edge, at the parameters `at`, rising, where the part both have starts and ends.
+    Part {
+        at: Vec<f64>,
+        /// Whether the first of them is where that part starts; else it starts where the edge does.
+        starts: bool,
+    },
+    /// A closed edge that nothing else runs into, begun anew at this parameter.
+    Start(f64),
+    /// A closed edge that begins where a seam runs into it, cut in two where the other begins.
+    Halves(f64),
 }
 
-/// Where the edge `e` of `sheet`, from `own[0]` to `own[1]`, is to be cut: where `other` starts and
-/// ends inside it. `None` where the other runs the other way, so none is shared.
-fn cut_of(
-    sheet: &Brep,
-    e: EdgeId,
+/// Where the open edge `e` of `sheet`, from `own[0]` to `own[1]`, is to be cut: where `other` starts
+/// and ends inside it. `None` where the other runs the other way, so none is shared.
+fn open_cut(
+    (sheet, e): (&Brep, EdgeId),
     own: [Point3; 2],
     other: [Point3; 2],
     sew: f64,
@@ -317,10 +382,7 @@ fn cut_of(
 ) -> Result<Option<Cut>, OffsetSheetsError> {
     let edge = sheet.edge(e).ok_or_else(absent)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Ok(Some(Cut {
-            at: Vec::new(),
-            starts: false,
-        }));
+        return Ok(Some(Cut::None));
     };
     let mut inside = |p: Point3| {
         if own.iter().any(|&q| (p - q).length() <= sew) {
@@ -336,9 +398,63 @@ fn cut_of(
     {
         return Ok(None);
     }
-    Ok(Some(Cut {
-        at: from.into_iter().chain(to).collect(),
-        starts: from.is_some(),
+    let at: Vec<f64> = from.into_iter().chain(to).collect();
+    Ok(Some(if at.is_empty() {
+        Cut::None
+    } else {
+        Cut::Part {
+            at,
+            starts: from.is_some(),
+        }
+    }))
+}
+
+/// Where two closed edges on one curve are to be cut so that they begin at one place. Where a closed
+/// edge begins follows from where a seam lies, not from the shape: a leaning cut through a round bar
+/// begins on the bar's seam, and its flat face's edge wherever its own was put. The one nothing else
+/// runs into begins anew where the other does; where both have a seam there, each is cut in two at the
+/// other's. `None` where one doesn't pass the other's start.
+fn closed_cuts(
+    on: [(&Brep, EdgeId); 2],
+    sew: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Cut, Cut)>, OffsetSheetsError> {
+    let mut read = Vec::with_capacity(2);
+    for (sheet, e) in on {
+        let edge = sheet.edge(e).ok_or_else(absent)?;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Ok(Some((Cut::None, Cut::None)));
+        };
+        let start = edge.geometry().ends[0];
+        let vertex = sheet.vertex(start).ok_or_else(absent)?;
+        // (a curve with no period can't run on over its own ends)
+        let free = curve.domain().period().is_some() && vertex.edges().all(|x| x.id() == e);
+        read.push((curve, interval, vertex.point(), free));
+    }
+    let [(c, over_c, p, p_free), (d, over_d, q, q_free)] = read.as_slice() else {
+        return Err(absent());
+    };
+    if (*p - *q).length() <= sew {
+        return Ok(Some((Cut::None, Cut::None)));
+    }
+    let mut at = |curve: &Curve, over: &Extent1d, other: Point3| {
+        Ok::<_, OffsetSheetsError>(
+            foot_on(curve, over, other, budget, stop)?
+                .filter(|&(_, off)| off <= sew)
+                .map(|(at, _)| at),
+        )
+    };
+    let (on_c, on_d) = (at(c, over_c, *q)?, at(d, over_d, *p)?);
+    let (Some(on_c), Some(on_d)) = (on_c, on_d) else {
+        return Ok(None);
+    };
+    Ok(Some(if *p_free {
+        (Cut::Start(on_c), Cut::None)
+    } else if *q_free {
+        (Cut::None, Cut::Start(on_d))
+    } else {
+        (Cut::Halves(on_c), Cut::Halves(on_d))
     }))
 }
 

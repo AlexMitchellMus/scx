@@ -492,6 +492,8 @@ pub fn offset_sheets_with(
         return Err(OffsetSheetsError::NotAim { aim });
     }
     let mut budget = cx.budget();
+    let read_as = corner::read_as(body, corners, &mut budget, cx)?;
+    let body = read_as.as_ref().unwrap_or(body);
     // The pin stitches the offsets at the caller's tolerance, the body's own at least
     // (SolidCraft's `kernel-solidcore surfaces::offset_faces`: `stitched_offsets(..,
     // tolerance.max(brep.tolerance))`, `StitchFaces` at that tolerance), and undoes what that
@@ -516,8 +518,8 @@ pub fn offset_sheets_with(
         sheets.push(written.sheet);
         sheet_faces.push((written.face, written.caps));
     }
-    let met = match corners {
-        SheetCorners::Apart => Vec::new(),
+    let (met, halves) = match corners {
+        SheetCorners::Apart => (Vec::new(), Vec::new()),
         SheetCorners::Extended => corner::meet(
             body,
             &mut sheets,
@@ -539,6 +541,7 @@ pub fn offset_sheets_with(
             }));
         }
     }
+    seams.extend(halves);
     let refs: Vec<&Brep> = sheets.iter().collect();
     let (stitched, closed) = match stitch_along(&refs, &seams, sew, Want::Solid, cx) {
         Ok(s) => (s, true),
