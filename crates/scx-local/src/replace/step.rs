@@ -875,6 +875,9 @@ struct Star {
     own: Vec<EdgeId>,
     /// The poles (collapsed edges): the first two.
     poles: Vec<EdgeId>,
+    /// Whether the read ended before the last edge: what is listed is then a part of what is there,
+    /// by the order of the edges, and no end of a step is made of it.
+    cut: bool,
 }
 
 impl Star {
@@ -883,7 +886,9 @@ impl Star {
 }
 
 /// The edges of `body` at `v` other than `but`, read until there are too many for the end of a
-/// step. `pay` is told 1 before each edge is looked at, a pole too, and 1 before each of its fins.
+/// step: four between two faces, or two of the faces' own. With `balls`, a ball's own edges do not end
+/// the read however many there are (an open ball's corner, [`Work::ball_corner`]). `pay` is told 1
+/// before each edge is looked at, a pole too, and 1 before each of its fins.
 ///
 /// # Errors
 ///
@@ -892,6 +897,7 @@ fn star(
     body: &Brep,
     but: EdgeId,
     v: VertexId,
+    balls: bool,
     mut pay: impl FnMut(usize) -> Result<(), LocalError>,
 ) -> Result<Star, LocalError> {
     let mut at = Star::default();
@@ -916,17 +922,26 @@ fn star(
                 break;
             }
         }
-        let (into, most) = if alone {
-            (&mut at.own, 2)
+        if alone {
+            let ball = balls && first.and_then(|f| body.face(f)).is_some_and(is_ball);
+            if at.own.len() < 2 {
+                at.own.push(id);
+            }
+            at.cut = !ball && at.own.len() == 2;
         } else {
-            (&mut at.rest, Star::MOST)
-        };
-        into.push(id);
-        if into.len() == most {
+            at.rest.push(id);
+            at.cut = at.rest.len() == Star::MOST;
+        }
+        if at.cut {
             break;
         }
     }
     Ok(at)
+}
+
+/// Whether `face` lies on a sphere.
+fn is_ball(face: scx_brep::Face<'_>) -> bool {
+    matches!(face.surface(), Surface::Sphere(_))
 }
 
 /// The corner of a shell's flat opening that a patch meets in one point ([`Work::point_corner`]).
@@ -2073,20 +2088,11 @@ impl Work<'_, '_> {
         Ok(false)
     }
 
-    /// The collapsed edge at `v` (a pole), if any.
-    fn pole_at(&self, v: VertexId) -> Result<Option<EdgeId>, LocalError> {
-        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        Ok(vx
-            .edges()
-            .find(|x| matches!(x.geometry().shape, EdgeShape::Collapsed))
-            .map(scx_brep::Edge::id))
-    }
-
     /// The edges at `v` other than `e`: those between two faces, and each face's own edges
     /// there (all its fins on one face, a cylinder's seam); poles (collapsed edges) left out. No
     /// more than [`star`] reads: four of the first, or two of the second, are no end of a step.
     fn at_vertex(&self, e: EdgeId, v: VertexId) -> Result<(Vec<EdgeId>, Vec<EdgeId>), LocalError> {
-        let Star { rest, own, .. } = star(self.body, e, v, |_| Ok(()))?;
+        let Star { rest, own, .. } = star(self.body, e, v, false, |_| Ok(()))?;
         Ok((rest, own))
     }
 
@@ -2518,11 +2524,19 @@ impl Work<'_, '_> {
         let mut order: Option<[FaceId; 2]> = None;
         for &v in &ends {
             let slid = self.moves.slid.contains_key(&e);
-            let Star { rest, own, poles } = if slid {
-                star(body, e, v, |n| self.pay(n))?
-            } else {
-                star(body, e, v, |_| Ok(()))?
-            };
+            // An open ball's corner may have any number of balls' seams; it is read whole, and paid.
+            let balls = !slid && ca.faces.iter().any(|&f| body.face(f).is_some_and(is_ball));
+            let Star {
+                rest,
+                own,
+                poles,
+                cut,
+            } = star(body, e, v, balls, |n| {
+                if slid || balls { self.pay(n) } else { Ok(()) }
+            })?;
+            if cut {
+                return Ok(None);
+            }
             let (shape, want) = match (&rest[..], &own[..]) {
                 ([x], []) => {
                     if faces_of(*x) != pair || self.across(*x)?.is_none() {
@@ -2573,16 +2587,15 @@ impl Work<'_, '_> {
                 // A corner of a shell's open ball: the arc of the next round beside it, and the
                 // two edges those rounds share with the one face between them (a flat on a
                 // block; that it is flat is not asked). The ball and the two walls keep the vertex (a seam of the ball's with it), both edges go to
-                // the new one.
+                // the new one. A patch's corner at a flat opening has no face's own edge, as for a
+                // straight edge ([`Self::point_corner`]).
                 (rest @ [_, _, _], own)
-                    if own.iter().all(|o| {
-                        faces_of(*o).iter().all(|f| {
-                            matches!(
-                                body.face(*f).map(scx_brep::Face::surface),
-                                Some(Surface::Sphere(_))
-                            )
-                        })
-                    }) =>
+                    if (balls || own.is_empty())
+                        && own.iter().all(|o| {
+                            faces_of(*o)
+                                .iter()
+                                .all(|f| body.face(*f).is_some_and(is_ball))
+                        }) =>
                 {
                     let Some(found) = self.ball_corner(rest, ca.faces, slid)? else {
                         return Ok(None);
@@ -2598,7 +2611,8 @@ impl Work<'_, '_> {
                 return Ok(None);
             }
             order = Some(want);
-            shapes.push((v, shape));
+            // The read was whole, so these are the vertex's own poles, a patch's looked at above.
+            shapes.push((v, shape, poles.first().copied()));
         }
         let Some(faces) = order else {
             return Ok(None);
@@ -2616,7 +2630,7 @@ impl Work<'_, '_> {
             rails,
         };
         let mut out = Vec::with_capacity(2);
-        for (v, shape) in shapes {
+        for (v, shape, pole) in shapes {
             let p = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
             let Some([high, low]) = arc.corners(p) else {
                 return Ok(None);
@@ -2642,7 +2656,7 @@ impl Work<'_, '_> {
                         second: y,
                         between: [x, y],
                         lowered: own,
-                        pole: self.pole_at(v)?,
+                        pole,
                         mitre: Some(x),
                         high,
                         low,
@@ -2745,8 +2759,13 @@ impl Work<'_, '_> {
         if !faces.iter().any(|f| self.open.contains(f)) {
             return Ok(None);
         }
-        let Star { rest, own, poles } = star(self.body, e, v, |n| self.pay(n))?;
-        if rest.len() != 3 || !own.is_empty() || !self.moves_in(e, faces)? {
+        let Star {
+            rest,
+            own,
+            poles,
+            cut,
+        } = star(self.body, e, v, false, |n| self.pay(n))?;
+        if cut || rest.len() != 3 || !own.is_empty() || !self.moves_in(e, faces)? {
             return Ok(None);
         }
         let Some((end, faces)) = self.ball_corner(&rest, faces, true)? else {
@@ -3934,7 +3953,201 @@ fn arc_wall(r: &Rails, a: &End, s0: Sense, edge: EdgeId) -> Result<Surface, Loca
 mod tests {
     use super::*;
 
+    use scx_brep::{RegionId, ShellRecord};
+    use scx_num::budget::{Budget, Stop};
+
     const TOL: f64 = 1e-5;
+
+    /// A pyramid on `n` corners, its tip at 10 up, and the tip.
+    fn pyramid(n: usize) -> (Brep, VertexId) {
+        let mut points = vec![Point3::new(0.0, 0.0, 10.0)];
+        let mut rings = vec![(1..=n).rev().collect::<Vec<_>>()];
+        for i in 0..n {
+            let a = core::f64::consts::TAU * i as f64 / n as f64;
+            let (s, c) = (scx_num::fmath::sin(a), scx_num::fmath::cos(a));
+            points.push(Point3::new(20.0 * c, 20.0 * s, 0.0));
+            rings.push(vec![1 + i, 1 + (i + 1) % n, 0]);
+        }
+        let doc = scx_brep::Document::default();
+        let mut cx = scx_brep::op::PlainCx::new();
+        let body = scx_make::polyhedron(&points, &rings, &mut cx.cx(&doc))
+            .unwrap()
+            .body;
+        let tip = (body.vertices())
+            .find(|v| v.point().z > 9.0)
+            .map(scx_brep::Vertex::id)
+            .unwrap();
+        (body, tip)
+    }
+
+    /// What [`Work::rev_arc_step`] makes at the tip of a [`pyramid`] whose face `open` a shell opens,
+    /// `e` one of its two edges there, each of its edges given rails up from it: `None` for no step,
+    /// else the pole, if any, its end there takes to the new vertex.
+    fn pole_taken(body: &Brep, tip: VertexId, e: EdgeId, open: FaceId) -> Option<Vec<EdgeId>> {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut work = crate::replace::reach_extent_tests::beside_open(
+            body,
+            BTreeMap::new(),
+            open,
+            &mut budget,
+            &stop,
+        );
+        let up = scx_num::math::Affine::translation(Vec3::new(0.0, 0.0, 0.5));
+        for u in body.face(open).unwrap().uses() {
+            let edge = u.edge();
+            // a pole of the opening's own has no rails
+            let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+                continue;
+            };
+            let wall = edge.fins().map(|f| f.face).find(|&f| f != open).unwrap();
+            let rail = |by| Lift::Radial(by, curve.clone());
+            let arc = RevArc {
+                faces: [open, wall],
+                interval: *interval,
+                rails: [rail(scx_num::math::Affine::IDENTITY), rail(up)],
+            };
+            work.moves.slid.insert(edge.id(), arc);
+        }
+        let Kind::Open(ends, _) = work.rev_arc_step(e).unwrap()?.kind else {
+            panic!("an open edge's step")
+        };
+        let end = ends.iter().find(|x| x.v == tip).unwrap();
+        Some(end.pole.into_iter().collect())
+    }
+
+    /// The pole a flat opening's step takes to the new vertex is the one of the patch between the two
+    /// walls there. Another face's, or two, decline; so do two balls standing on the tip, whichever
+    /// of their edges come first there: their second seam ends the read, maybe before their poles.
+    #[test]
+    fn a_step_takes_the_patchs_pole_or_none() {
+        let (body, tip) = pyramid(4);
+        let e = body.vertex(tip).unwrap().edges().next().unwrap();
+        let (e, open) = (e.id(), e.fins().next().unwrap().face);
+        assert_eq!(pole_taken(&body, tip, e, open), Some(Vec::new()));
+        let doc = scx_brep::Document::default();
+        // the faces round the tip, and the one across from the opening
+        let round: Vec<FaceId> = (body.faces())
+            .filter(|f| f.uses().any(|u| u.edge().ends().contains(&tip)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(round.len(), 4);
+        let rim: BTreeSet<EdgeId> = (body.face(open).unwrap().uses())
+            .map(|u| u.edge().id())
+            .collect();
+        let patch = round
+            .iter()
+            .copied()
+            .find(|&f| {
+                f != open && (body.face(f).unwrap().uses()).all(|u| !rim.contains(&u.edge().id()))
+            })
+            .unwrap();
+        let poled = |on: &[FaceId]| {
+            let mut draft = body.edit();
+            let mut poles = Vec::new();
+            for &f in on {
+                let pole = draft
+                    .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [tip, tip]))
+                    .unwrap();
+                let from = (body.face(f).unwrap().uses())
+                    .position(|u| u.start().id() == tip)
+                    .unwrap();
+                let u = body.face(f).unwrap().uses().nth(from).unwrap();
+                let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                    panic!("a pcurve")
+                };
+                let uv = if u.sense() == Sense::Forward {
+                    curve.point(interval.min())
+                } else {
+                    curve.point(interval.max())
+                };
+                let point = EdgeUse::new(pole, Sense::Forward, UseGeom::Point(uv));
+                draft.face_mut(f).unwrap().loops[0].uses.insert(from, point);
+                (draft.adjacency_mut(pole).unwrap().fins).push(Fin::new(f, Sense::Forward));
+                poles.push(pole);
+            }
+            (draft.finish(&doc).unwrap().0, poles)
+        };
+        let (one, poles) = poled(&[patch]);
+        assert_eq!(pole_taken(&one, tip, e, open), Some(poles));
+        for &f in &round {
+            if f != patch {
+                assert_eq!(pole_taken(&poled(&[f]).0, tip, e, open), None);
+                assert_eq!(pole_taken(&poled(&[f, patch]).0, tip, e, open), None);
+                assert_eq!(pole_taken(&poled(&[patch, f]).0, tip, e, open), None);
+            }
+        }
+        for seams_first in [true, false] {
+            let body = balls_on(&body, tip, seams_first);
+            assert_eq!(pole_taken(&body, tip, e, open), None, "{seams_first}");
+        }
+        // A ball's corner is read past every ball's seam to all that is there, in either order.
+        for seams_first in [true, false] {
+            let body = balls_on(&body, tip, seams_first);
+            let at = star(&body, e, tip, true, |_| Ok(())).unwrap();
+            assert_eq!((at.rest.len(), at.own.len(), at.poles.len()), (3, 2, 2));
+            assert!(!at.cut);
+        }
+    }
+
+    /// `body` with two balls, of 1 and 2, standing on its vertex `tip` as sheets, their seams or their
+    /// poles there added first.
+    fn balls_on(body: &Brep, tip: VertexId, seams_first: bool) -> Brep {
+        let doc = scx_brep::Document::default();
+        let at = body.vertex(tip).unwrap().point();
+        let mut draft = body.edit();
+        let balls = [
+            (1.0, Vec3::new(1.0, 0.0, 0.0)),
+            (2.0, Vec3::new(0.0, 1.0, 0.0)),
+        ]
+        .map(|(r, x)| {
+            let up = Vec3::new(0.0, 0.0, 1.0);
+            let frame = Frame::new(at + up * r, up, x).unwrap();
+            let mut cx = scx_brep::op::PlainCx::new();
+            scx_make::sphere(&frame, Length::from_mm(r), &mut cx.cx(&doc))
+                .unwrap()
+                .body
+        });
+        // each ball's south vertex is the tip
+        let ends = balls.each_ref().map(|b| {
+            b.vertices()
+                .map(|v| {
+                    let south = v.point().z < at.z + 0.5;
+                    let to = if south {
+                        tip
+                    } else {
+                        draft.add_vertex(v.record().clone()).unwrap()
+                    };
+                    (v.id(), to)
+                })
+                .collect::<BTreeMap<_, _>>()
+        });
+        let mut edges = [BTreeMap::new(), BTreeMap::new()];
+        for seams in [seams_first, !seams_first] {
+            for (i, b) in balls.iter().enumerate() {
+                for x in b.edges() {
+                    if matches!(x.geometry().shape, EdgeShape::Curve { .. }) == seams {
+                        let to = x.geometry().ends.map(|v| ends[i][&v]);
+                        let geom = EdgeGeom::new(x.geometry().shape.clone(), to);
+                        edges[i].insert(x.id(), draft.add_edge(geom).unwrap());
+                    }
+                }
+            }
+        }
+        for (b, edges) in balls.iter().zip(&edges) {
+            let shell = draft
+                .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+                .unwrap();
+            for f in b.faces() {
+                let mut loops = f.record().loops.clone();
+                for u in loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    u.edge = edges[&u.edge];
+                }
+                let face = FaceRecord::new(f.surface().clone(), [shell; 2], loops);
+                draft.add_face(face).unwrap();
+            }
+        }
+        draft.finish(&doc).unwrap().0
+    }
 
     /// A corner is read no further than an end of a step can go, however many edges meet there, and
     /// each edge and fin is paid before it is read: a grant one short, or a stop on the way, ends
@@ -3942,27 +4155,11 @@ mod tests {
     #[test]
     fn a_crowded_corner_is_paid_as_it_is_read() {
         for n in [3_usize, 4, 64, 256] {
-            let mut points = vec![Point3::new(0.0, 0.0, 10.0)];
-            let mut rings = vec![(1..=n).rev().collect::<Vec<_>>()];
-            for i in 0..n {
-                let a = core::f64::consts::TAU * i as f64 / n as f64;
-                let (s, c) = (scx_num::fmath::sin(a), scx_num::fmath::cos(a));
-                points.push(Point3::new(20.0 * c, 20.0 * s, 0.0));
-                rings.push(vec![1 + i, 1 + (i + 1) % n, 0]);
-            }
-            let doc = scx_brep::Document::default();
-            let mut cx = scx_brep::op::PlainCx::new();
-            let body = scx_make::polyhedron(&points, &rings, &mut cx.cx(&doc))
-                .unwrap()
-                .body;
-            let tip = (body.vertices())
-                .find(|v| v.point().z > 9.0)
-                .map(scx_brep::Vertex::id)
-                .unwrap();
+            let (body, tip) = pyramid(n);
             let e = body.vertex(tip).unwrap().edges().next().unwrap().id();
             let read = |grant: usize, end: LocalError| {
                 let mut paid = 0;
-                let at = star(&body, e, tip, |k| {
+                let at = star(&body, e, tip, false, |k| {
                     paid += k;
                     if paid > grant {
                         Err(end.clone())
