@@ -28,16 +28,20 @@
 //! A wall moved in over a ridge leaves nothing over either way, and is made. Past it the walls' corner may come to more
 //! folds: it is followed over the roof ([`comes_to_a_valley`]), and past a valley there the move is refused too.
 
-use scx_brep::{Brep, EdgeId, FaceId, Vertex};
-use scx_num::budget::Budget;
+use scx_brep::{Brep, EdgeId, FaceId, Vertex, VertexId};
+use scx_num::budget::{Budget, Stop};
 use scx_num::vector3d::Vec3;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{In, Pl, SAME_DIR, Slide, exhausted, meet3};
+use super::{In, Pl, SAME_DIR, Slide, meet3};
+use crate::between::read as charge;
 use crate::error::OffsetError;
 
 /// The sine under which two directions are not told apart.
 const FLAT: f64 = 1e-9;
+
+/// The most edges read at a corner: one more than such a corner has.
+const MOST: usize = 6;
 
 /// Where the edges at such a corner end in the raw offset.
 #[derive(Debug, Clone)]
@@ -93,19 +97,24 @@ impl Ray {
 ///
 /// # Errors
 ///
-/// [`OffsetError::Exhausted`]: each edge of a face the walls' corner is followed over is charged.
+/// [`OffsetError::Exhausted`]; [`OffsetError::Stopped`]: the edges at the corner, those of each face the walls' corner is
+/// followed over, and those at their ends are charged, and the stop polled, before they are read.
 pub(super) fn read(
     body: &Brep,
     v: Vertex<'_>,
     planes: &BTreeMap<FaceId, In>,
     tol: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Corner, OffsetError> {
+    charge(budget, MOST, stop)?;
     let Some((corner, path)) = parts(v, planes, tol) else {
         return Ok(Corner::Other);
     };
     match path {
-        Some(path) if comes_to_a_valley(body, planes, &path, tol, budget)? => Ok(Corner::Untold),
+        Some(path) if comes_to_a_valley(body, planes, &path, tol, budget, stop)? => {
+            Ok(Corner::Untold)
+        }
         _ => Ok(corner),
     }
 }
@@ -128,13 +137,15 @@ struct Path {
 }
 
 /// Whether the corner comes past a valley of the roof on `path`, or its way isn't told: along an edge, through a
-/// vertex, over a face that stands or leans back under the roof, or by an edge whose ends move with a face of the roof.
+/// vertex, over a face that stands or leans back under the roof, by an edge whose ends move with a face of the roof, or by two
+/// edges at one place.
 fn comes_to_a_valley(
     body: &Brep,
     planes: &BTreeMap<FaceId, In>,
     path: &Path,
     tol: f64,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, OffsetError> {
     let across = path.post.cross(path.way);
     let cut = (across, across.dot(path.from));
@@ -142,6 +153,8 @@ fn comes_to_a_valley(
     let mut seen: BTreeSet<EdgeId> = path.fold.into();
     let (mut on, mut at) = (path.first, 0.0_f64);
     let mut up = None;
+    // Whether a face of the roof at a vertex moves, each vertex read once.
+    let mut loose: BTreeMap<VertexId, bool> = BTreeMap::new();
     loop {
         let (Some(face), Some(me)) = (body.face(on), planes.get(&on)) else {
             return Ok(true);
@@ -152,9 +165,11 @@ fn comes_to_a_valley(
         }
         // the way the corner goes on this face
         let along = path.way - path.post * (path.way.dot(me.n) / rise);
+        // The nearest edge the corner crosses, and how near the one after it lies.
         let mut next: Option<(f64, EdgeId, FaceId, bool)> = None;
+        let mut second = f64::INFINITY;
         for edge in face.uses().map(scx_brep::Use::edge) {
-            budget.charge(1).map_err(exhausted)?;
+            charge(budget, 1, stop)?;
             if seen.contains(&edge.id()) {
                 continue;
             }
@@ -178,11 +193,21 @@ fn comes_to_a_valley(
             // The ends are read where they were: one on a face of the roof that moves may come to the path's other side.
             let crosses = lo < -tol && hi > tol;
             let mut goes = false;
-            for x in [edge.start(), edge.end()].iter().flat_map(|v| v.edges()) {
-                budget.charge(1).map_err(exhausted)?;
-                goes |= x.fins().any(|x| {
-                    !path.walls.contains(&x.face) && planes.get(&x.face).is_none_or(|i| i.d != 0.0)
-                });
+            for v in [edge.start(), edge.end()] {
+                if let Some(&was) = loose.get(&v.id()) {
+                    goes |= was;
+                    continue;
+                }
+                let mut here = false;
+                for x in v.edges() {
+                    charge(budget, 1, stop)?;
+                    here |= x.fins().any(|x| {
+                        !path.walls.contains(&x.face)
+                            && planes.get(&x.face).is_none_or(|i| i.d != 0.0)
+                    });
+                }
+                loose.insert(v.id(), here);
+                goes |= here;
             }
             if goes || !crosses && !clear {
                 return Ok(true);
@@ -192,10 +217,16 @@ fn comes_to_a_valley(
             }
             let bend = other.n.dot(along);
             let valley = if path.out { bend < 0.0 } else { bend > 0.0 };
-            // of two at one place the valley counts
-            if next.is_none_or(|n| place < n.0 - tol || (place <= n.0 + tol && valley)) {
+            if next.is_none_or(|n| place < n.0) {
+                second = next.map_or(second, |n| n.0);
                 next = Some((place, edge.id(), other.id, valley));
+            } else {
+                second = second.min(place);
             }
+        }
+        // of two at one place none is the first
+        if next.is_some_and(|n| second - n.0 <= tol) {
+            return Ok(true);
         }
         match next {
             None => return Ok(false),
@@ -210,8 +241,8 @@ fn comes_to_a_valley(
 
 /// [`read`], with the way the corner goes past a ridge where a wall moves it there. `None` for any other corner.
 fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<(Corner, Option<Path>)> {
-    let mut rays = Vec::with_capacity(5);
-    for e in v.edges().take(6) {
+    let mut rays = Vec::with_capacity(MOST);
+    for e in v.edges().take(MOST) {
         let mut fins = e.fins().map(|f| planes.get(&f.face).copied());
         let (Some(Some(a)), Some(Some(b)), None) = (fins.next(), fins.next(), fins.next()) else {
             return None;
@@ -371,4 +402,114 @@ fn parts(v: Vertex<'_>, planes: &BTreeMap<FaceId, In>, tol: f64) -> Option<(Corn
         far: Some((far.id, under)),
     }));
     Some((parts, path))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use scx_brep::Document;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_planar::{Region, Segment};
+
+    use super::super::inputs;
+    use super::*;
+
+    /// An L with the inside corner (20, 0) of its walls y = 0 and x = 20 under a roof that is level as far as
+    /// x + y = 20 and falls more past each of `n` ridges, the last at x + y = 30; the corner, and the faces with the
+    /// wall y = 0 moved in by 15, so that the corner goes past all of them.
+    fn under_ridges(n: i32) -> (Brep, VertexId, BTreeMap<FaceId, In>) {
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let r = 0.5_f64.sqrt();
+        let (n, mut z) = (f64::from(n), 60.0);
+        let mut side = vec![[-90.0, 0.0], [90.0, 0.0]];
+        let mut top = vec![[-90.0, z], [0.0, z]];
+        let mut k = 1.0;
+        while k < n {
+            z -= 0.5 * k / n * 10.0 / n;
+            top.push([k * 10.0 / n * r, z]);
+            k += 1.0;
+        }
+        top.push([90.0, z - 0.5 * (90.0 / r - (n - 1.0) * 10.0 / n)]);
+        side.extend(top.into_iter().rev());
+        let plan = [
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, -20.0],
+            [40.0, -20.0],
+            [40.0, 20.0],
+            [0.0, 20.0],
+        ];
+        let mut prism = |pts: &[[f64; 2]], frame: Frame, half: f64| {
+            let next = pts.iter().cycle().skip(1);
+            let at = |p: &[f64; 2]| Point2::new(p[0], p[1]);
+            let sides = pts.iter().zip(next);
+            let sides = sides.map(|(p, q)| Segment::line(at(p), at(q))).collect();
+            let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+            let [from, to] = [-half, half].map(Length::from_mm);
+            let span = scx_make::Span::new(from, to);
+            scx_make::extrude(&region, &frame, span, &mut cx)
+                .unwrap()
+                .body
+        };
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let plan = prism(&plan, Frame::new(o, Vec3::Z, Vec3::X).unwrap(), 160.0);
+        let along = Frame::new(
+            Point3::new(10.0, 10.0, 0.0),
+            Vec3::new(r, -r, 0.0),
+            Vec3::new(r, r, 0.0),
+        );
+        let roof = prism(&side, along.unwrap(), 150.0);
+        let body = scx_boolean::boolean(&plan, &roof, scx_boolean::BooleanOp::Intersect, &mut cx);
+        let body = body.unwrap().body;
+        let corner = Point3::new(20.0, 0.0, 60.0);
+        let corner = body
+            .vertices()
+            .find(|v| (v.point() - corner).length() < 1e-9);
+        let corner = corner.unwrap().id();
+        let wall = body.faces().find(|f| {
+            let flat = f.outward_flat();
+            flat.is_some_and(|(p, n)| (n + Vec3::Y).length() < 1e-9 && p.y.abs() < 1e-9)
+        });
+        let asks = [(wall.unwrap().id(), Length::from_mm(-15.0))];
+        let ins = inputs(&body, &asks).unwrap();
+        let planes = ins.into_iter().map(|i| (i.id, i)).collect();
+        (body, corner, planes)
+    }
+
+    /// The reading is paid and the stop heard before anything is read: with the exact grant it is done, with any
+    /// smaller one it runs out as itself, and a stop is a stop. Past four times the folds it costs no more than
+    /// four times as much.
+    #[test]
+    fn the_way_of_the_corner_is_paid_and_heard() {
+        let mut costs = Vec::new();
+        for n in [4, 16] {
+            let (body, corner, planes) = under_ridges(n);
+            let corner = body.vertex(corner).unwrap();
+            let ask = |mut grant: Budget, stop: &Stop| {
+                let got = read(&body, corner, &planes, 1e-5, &mut grant, stop);
+                (got, grant.used())
+            };
+            let (all, cost) = ask(Budget::unlimited(), &Stop::new());
+            assert!(matches!(all, Ok(Corner::Parts(_))), "{all:?}");
+            let (exact, _) = ask(Budget::new(cost), &Stop::new());
+            assert!(matches!(exact, Ok(Corner::Parts(_))), "{exact:?}");
+            for less in 0..cost {
+                let (short, _) = ask(Budget::new(less), &Stop::new());
+                assert!(matches!(short, Err(OffsetError::Exhausted)), "{less}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            let (stopped, paid) = ask(Budget::unlimited(), &stop);
+            assert!(matches!(stopped, Err(OffsetError::Stopped)));
+            assert_eq!(paid, 0);
+            costs.push(cost);
+        }
+        assert!(costs[1] > costs[0] && costs[1] <= 4 * costs[0], "{costs:?}");
+    }
 }

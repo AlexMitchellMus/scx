@@ -1876,7 +1876,7 @@ impl Soup {
                     let bk = get(&across, i, 0);
                     let five = !every && u.start().edges().nth(4).is_some();
                     if five && !folds.contains_key(&u.start().id()) {
-                        let is = fold_through::read(body, u.start(), &planes, tol, budget)?;
+                        let is = fold_through::read(body, u.start(), &planes, tol, budget, stop)?;
                         folds.insert(u.start().id(), is);
                     }
                     let fold = folds.get(&u.start().id());
