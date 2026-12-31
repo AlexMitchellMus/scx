@@ -31686,19 +31686,24 @@ impl Insert<'_> {
         };
         let p = curve.point(te);
         let mut made: Option<(f64, VertexId, Point3)> = None;
+        let mut tied = false;
         for &(of, x) in &self.pieces {
             spend(budget, self.stop)?;
             let ends = (self.draft.edge(x).filter(|_| of == touch.edge)).map(scx_brep::Edge::ends);
             for v in ends.into_iter().flatten() {
-                if let Some(q) = place(v)
-                    && coincide(q.distance(p), &q)
-                    && made.is_none_or(|(d, ..)| q.distance(p) < d)
-                {
-                    made = Some((q.distance(p), v, q));
+                let Some(q) = place(v).filter(|q| coincide(q.distance(p), q)) else {
+                    continue;
+                };
+                let d = q.distance(p);
+                match made {
+                    Some((least, w, _)) if d > least || w == v => {}
+                    Some((least, ..)) if d == least => tied = true,
+                    _ => (made, tied) = (Some((d, v, q)), false),
                 }
             }
         }
-        let Some((_, v, q)) = made else {
+        // of two as near neither is the one: the order they were made in says nothing
+        let Some((_, v, q)) = made.filter(|_| !tied) else {
             return Ok(());
         };
         let (on_rail, gap) = match touch.on_rail {
