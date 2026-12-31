@@ -1785,7 +1785,7 @@ impl Soup {
         };
         let told = went.told(None, budget, stop)?;
         Ok(went.gave.iter().zip(told).find_map(|(g, told)| {
-            let together = g.faces.iter().filter(|&f| moved.contains(f)).count() > 1;
+            let together = two_of(&g.faces, &moved);
             let is_back = |s: &&Src| backs.contains(s) || together && behind.contains(s);
             let back = g.own().iter().find(is_back)?;
             (told || g.ran == again::Ran::Moved && g.whole).then_some((g.pair, *back))
@@ -3251,6 +3251,13 @@ fn around<'a>(
         }
     }
     Ok(round)
+}
+
+/// Whether `faces` names two different ones of `moved`. One face with several loops may be named once for each.
+fn two_of(faces: &[Src], moved: &BTreeSet<Src>) -> bool {
+    let mut on = faces.iter().filter(|f| moved.contains(f));
+    let first = on.next();
+    on.any(|f| Some(f) != first)
 }
 
 /// The plane with its normal turned so its largest component is positive (ties to the
@@ -5989,6 +5996,16 @@ mod tests {
             ask(&top(Vec3::Z, 1.0), u64::MAX, &go).0,
             Err(OffsetError::Stopped)
         );
+    }
+
+    /// A face named twice, once for each of its loops, is one face that moved.
+    #[test]
+    fn two_loops_of_a_face_are_not_two_faces_that_moved() {
+        let f = |k| Src::Face(FaceId::from_raw(k));
+        let moved = BTreeSet::from([f(1), f(2)]);
+        assert!(!two_of(&[f(1), f(3), f(1)], &moved));
+        assert!(two_of(&[f(1), f(3), f(1), f(2)], &moved));
+        assert!(!two_of(&[], &moved));
     }
 
     /// A corner of three planes counts where it is on them, and not half a resolution off. What is asked is paid for

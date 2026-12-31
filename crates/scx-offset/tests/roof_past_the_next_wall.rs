@@ -22,6 +22,9 @@ const HAIR: f64 = 1e-5;
 const JUST_BEFORE: Folds = &[(-HAIR, -0.2), (0.5, -0.4)];
 const AT_IT: Folds = &[(0.0, -0.2), (0.5, -0.4)];
 const JUST_PAST: Folds = &[(HAIR, -0.2), (0.5, -0.4)];
+/// Folds at the corner of the two walls and a second time 0.000539 or 0.000540 past it.
+const TOO_NEAR: Folds = &[(0.0, -0.2), (0.000_539, -0.4)];
+const FAR_ENOUGH: Folds = &[(0.0, -0.2), (0.000_54, -0.4)];
 /// Down from the corner of the two walls on, up from x = 2, and less so from x = 3.
 const GUTTER: Folds = &[(0.0, -0.2), (2.0, 0.3), (3.0, 0.1)];
 /// Level, down from x = -3 and up from x = -1.
@@ -133,6 +136,24 @@ fn a_wall_goes_out_past_a_fold_that_is_one_corner_with_its_end() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// #4209. Out by 1 with a second fold close behind the first. From 0.000540 on the move is made in two stages and is
+/// right. At 0.000539 the first stage would be too short, and the answer is WRONG today: a wedge of 2.314 mm3 stays
+/// with no warning. That one is held so that the day it changes is seen, not because it is meant.
+#[test]
+fn a_second_fold_close_behind_the_first_is_right_from_a_certain_distance_on() {
+    for (roof, wrong_by) in [(TOO_NEAR, 2.314_365_677), (FAR_ENOUGH, 0.0)] {
+        let it: Move = (false, -15.0, -0.12, roof, 1.0);
+        let given = body(it, Way::PlanFirst);
+        let wall = face(&given, false, Vec3::Y, 8.0);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let asks = [(wall, Length::from_mm(1.0))];
+            let (size, _) = offset(&given, &asks, proofs).expect("it is refused");
+            let off = size - by_hand(it);
+            assert!((off - wrong_by).abs() < 2e-4, "{roof:?}: off by {off}");
         }
     }
 }
