@@ -80,6 +80,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::polygon::convex_hull;
 use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -5253,11 +5254,8 @@ impl Footprint {
             .chain(curved().flat_map(|b| b.points.iter().copied()))
             .collect();
         meter.scan(points.len())?;
-        let flat = points
-            .iter()
-            .map(|&q| [(q - o).dot(u), (q - o).dot(w)])
-            .collect();
-        let round = hull_round(flat);
+        let flat = points.iter().map(|&q| [(q - o).dot(u), (q - o).dot(w)]);
+        let round = convex_hull(flat, Point2::from);
         if round.len() < 3 {
             return Ok(None);
         }
@@ -5437,28 +5435,6 @@ impl Footprint {
 fn reach_along(m: Vec3, q: Point3, o: Point3) -> Ivl {
     let one = |q: f64, o: f64, m: f64| (Ivl::from(q) - Ivl::from(o)) * Ivl::from(m);
     one(q.x, o.x, m.x) + one(q.y, o.y, m.y) + one(q.z, o.z, m.z)
-}
-
-/// The corners of the points' convex hull, turning left.
-fn hull_round(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
-    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-    points.dedup();
-    let chain = |points: &mut dyn Iterator<Item = [f64; 2]>| {
-        let mut kept: Vec<[f64; 2]> = Vec::new();
-        for p in points {
-            while let [.., a, b] = kept.as_slice()
-                && !((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0.0)
-            {
-                kept.pop();
-            }
-            kept.push(p);
-        }
-        kept.pop();
-        kept
-    };
-    let mut round = chain(&mut points.iter().copied());
-    round.extend(chain(&mut points.iter().rev().copied()));
-    round
 }
 
 /// Whether `g` is a line edge, or a NURBS one proved within `tol` of a line
