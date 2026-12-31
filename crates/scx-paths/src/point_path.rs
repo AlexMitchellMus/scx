@@ -63,6 +63,19 @@ pub struct PointPath {
     pub pieces: Vec<PathPiece>,
 }
 
+impl PointPath {
+    /// How many points and pieces it stores.
+    pub(crate) fn stored(&self) -> usize {
+        let of = |p: &PathPiece| match p {
+            PathPiece::Polyline(points) => points.len(),
+            PathPiece::Exact(pieces) => pieces.len(),
+            PathPiece::Segs(segs) => segs.len(),
+            PathPiece::Spline { fit, .. } => fit.len(),
+        };
+        self.pieces.iter().map(of).sum()
+    }
+}
+
 /// Why a path was not made.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]

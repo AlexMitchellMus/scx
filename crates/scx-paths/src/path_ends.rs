@@ -44,8 +44,11 @@
 //! the path where its curvature jumps turns the wall of a square section too, as it shrinks there
 //! ([`Ends::rate`]): the section's point `w` moves on at `(1 - kappa . s w) t + s' w`.
 
+use scx_make::MakeError;
 use scx_num::fmath;
 use scx_num::units::Length;
+
+use crate::kink::Meter;
 
 /// The least stations of a shrinking end. The rows across a rounded one are a cubic spline through
 /// a quarter ellipse at this many even angles: a bead of radius 1 with two such ends of 5 mm and
@@ -169,7 +172,8 @@ pub enum SweepEndFault {
     },
     /// A wall of the end would lie on itself near its point: two sheets of it nearer to each other than the
     /// resolution over a disc wider than it. A short rounded end does that where the section lies
-    /// wholly beside the path. A longer one, or a taper, may not.
+    /// wholly beside the path. Another length, or a taper, may not; it need not be so at every length
+    /// below one that does.
     Folded {
         /// Which end.
         end: usize,
@@ -335,9 +339,21 @@ impl Ends {
     /// The stations `at` of the sweep, in order from 0 to 1, with each shrinking end's own in place
     /// of those that lay in it; the path's `joints` stay, and the stretch between the ends has
     /// [`BETWEEN`] at least. `whole` is how many the sweep has over the path: an end has no fewer to
-    /// its length.
-    pub(crate) fn place(&self, at: &mut Vec<f64>, joints: &[f64], whole: usize, zone: f64) {
+    /// its length. What is gone over and what is made is paid for on `meter` before.
+    ///
+    /// # Errors
+    ///
+    /// `meter`'s.
+    pub(crate) fn place(
+        &self,
+        at: &mut Vec<f64>,
+        joints: &[f64],
+        whole: usize,
+        zone: f64,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), MakeError> {
         let [from, to] = self.cuts;
+        meter.spend(at.len() + 2 * joints.len() + BETWEEN)?;
         // the path's ends, its joints and where an end begins stay whatever is beside them
         let mut firm = vec![0.0, from, to, 1.0];
         firm.extend(joints);
@@ -354,6 +370,7 @@ impl Ends {
             // a rounded end's widest step is `pi / 2` times its even one
             let n = (long * whole as f64 * core::f64::consts::FRAC_PI_2).ceil() as usize;
             let n = n.max(least);
+            meter.spend(n + CONE)?;
             let tip = match kind {
                 SweepEnd::Round { .. } => quarter(1.0 / least as f64),
                 SweepEnd::Square | SweepEnd::Taper { .. } => 0.0,
@@ -388,6 +405,7 @@ impl Ends {
             );
             at.sort_by(f64::total_cmp);
         }
+        Ok(())
     }
 }
 
@@ -402,6 +420,20 @@ fn clear(firm: &[f64], u: f64, apart: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::budget::{Budget, Stop};
+
+    /// [`Ends::place`] on `grant` units.
+    fn place(
+        ends: &Ends,
+        joints: &[f64],
+        grant: u64,
+        stop: &Stop,
+    ) -> (Result<Vec<f64>, MakeError>, u64) {
+        let mut at: Vec<f64> = (0..=10).map(|i| f64::from(i) / 10.0).collect();
+        let budget = &mut Budget::new(grant);
+        let made = ends.place(&mut at, joints, 10, 1e-5, &mut Meter { budget, stop });
+        (made.map(|()| at), budget.used())
+    }
 
     fn mm(l: f64) -> Length {
         Length::from_mm(l)
@@ -438,8 +470,17 @@ mod tests {
             assert_eq!(size, ends.scale(u));
             assert!((grows - want).abs() < 1e-6 * want.abs().max(1.0), "{u}");
         }
-        let mut at: Vec<f64> = (0..=10).map(|i| f64::from(i) / 10.0).collect();
-        ends.place(&mut at, &[0.1], 10, 1e-5);
+        let (at, spent) = place(&ends, &[0.1], u64::MAX, &Stop::new());
+        let at = at.unwrap();
+        // the stations there were and those of the two ends, before they are made
+        assert!(spent >= 11 + 2 * LEAST as u64, "{spent}");
+        for grant in [0, 11, spent - 1] {
+            assert!(place(&ends, &[0.1], grant, &Stop::new()).0.is_err());
+        }
+        let stop = Stop::new();
+        stop.set();
+        let (stopped, spent) = place(&ends, &[0.1], u64::MAX, &stop);
+        assert!(stopped.is_err() && spent == 0);
         assert!(at.windows(2).all(|w| w[0] < w[1]));
         assert!(
             [0.0, 0.1, 0.2, 0.3, 0.5, 0.6, 1.0]
@@ -489,8 +530,7 @@ mod tests {
         ];
         let joints = [0.2];
         let ends = Ends::new(kinds, 10.0, &joints, 1e-5).unwrap();
-        let mut at: Vec<f64> = (0..=10).map(|i| f64::from(i) / 10.0).collect();
-        ends.place(&mut at, &joints, 10, 1e-5);
+        let at = place(&ends, &joints, u64::MAX, &Stop::new()).0.unwrap();
         let [from, to] = ends.cuts;
         assert!(at.windows(2).all(|w| w[0] < w[1]));
         assert!(at.contains(&0.2) && at.contains(&from) && at.contains(&to));

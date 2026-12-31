@@ -185,7 +185,7 @@ use crate::fold::{Fold, SweepFold};
 use crate::turned_back::Standing;
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, Warning};
-use scx_brep::{Brep, EdgeShape, FaceId, Voids};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, Voids};
 use scx_curve::{
     Circle, Curve, CurveError, EndSupport, Line, PropertyError, ShapeCheck, ShapeVerdict,
 };
@@ -657,13 +657,22 @@ fn swept(
     budget: &mut Budget,
 ) -> Result<Made<PathSwept>, PathSweepCause> {
     let doc = *cx.doc;
+    let shrinks = kinds != [SweepEnd::Square; 2];
+    if shrinks {
+        // what is read of the path and the profile before the first station is placed, which a
+        // sweep with square ends does not count
+        let sides = match profile {
+            Carried::Region(r) => r.outer().segments().len(),
+            Carried::Chain(c) => c.segments().len(),
+        };
+        paid(1 + path.stored() + sides, budget, cx.stop)?;
+    }
     let segs = path.segs()?;
     if segs.is_empty() || segs.len() > MAX_PATH_SEGMENTS {
         return Err(PathSweepCause::Segments(segs.len()));
     }
     let res = doc.resolution();
     let zone = res.zone().mm();
-    let shrinks = kinds != [SweepEnd::Square; 2];
     if shrinks {
         let holes = matches!(profile, Carried::Region(r) if !r.holes().is_empty());
         let none = match frame {
@@ -1227,6 +1236,12 @@ fn swept(
         cx.scratch.owe(Owed::LeanFold, None);
     }
     // with them, each joint that is smooth in every section, a circle's halves too (PF7381)
+    if shrinks {
+        // each section's image of each side, below
+        let sides: usize = loops.iter().map(|l| l.len()).sum();
+        let laid: usize = runs.iter().map(Vec::len).sum();
+        paid(laid.saturating_mul(1 + sides), budget, cx.stop)?;
+    }
     let carried: Vec<[Vec3; 2]> = runs.iter().flatten().map(|p| [p.x, p.y]).collect();
     for (l, segments) in loops.iter().enumerate() {
         let asked = kept_at(&kept, l).unwrap_or(&[]);
@@ -1527,7 +1542,7 @@ fn lofted(
                     joins: Option<&[bool]>,
                     cx: &mut Cx<'_>|
      -> Result<Brep, PathSweepCause> {
-        let sections = sections(segments, run, joins)?;
+        let sections = sections(segments, run, joins, &mut |_| Ok(()))?;
         // each loop's loft has the motions for its own
         paid(motions.len(), budget, cx.stop)?;
         Ok(cx
@@ -1550,16 +1565,37 @@ fn lofted(
     Ok(body)
 }
 
+/// Asked for so many units before the work they are for is begun ([`paid`]).
+type Pay<'a> = &'a mut dyn FnMut(usize) -> Result<(), PathSweepCause>;
+
+/// What `segments` store: a unit each, and one for each control of a Bézier.
+fn stored(segments: &[Segment]) -> usize {
+    let of = |s: &Segment| match s {
+        Segment::Bezier(b) => 1 + b.controls().len(),
+        _ => 1,
+    };
+    segments.iter().map(of).sum()
+}
+
 /// The loft's sections of `segments` placed by `run`, `joins` its runs as one curve each (PF2618).
+/// `pay` is asked for each section and its joins, and for each block of its segments, before they are
+/// made.
 fn sections<'a>(
     segments: &[Segment],
     run: impl IntoIterator<Item = &'a Placed>,
     joins: Option<&[bool]>,
+    pay: Pay<'_>,
 ) -> Result<Vec<Section>, PathSweepCause> {
     run.into_iter()
         .map(|p| {
+            pay(1 + joins.map_or(0, <[bool]>::len))?;
             let (f, map) = p.local()?;
-            let section = Section::new(f, mapped(segments, &map)?);
+            let mut placed = Vec::new();
+            for block in segments.chunks(PAID_AT_ONCE) {
+                pay(stored(block))?;
+                placed.extend(mapped(block, &map)?);
+            }
+            let section = Section::new(f, placed);
             Ok(match joins {
                 Some(j) => section.with_joins(j.to_vec()),
                 None => section,
@@ -1583,6 +1619,9 @@ fn ended(
 ) -> Result<Brep, PathSweepCause> {
     let (segments, joins) = (region.outer().segments(), kept_at(kept, 0));
     let zone = cx.doc.resolution().zone().mm();
+    let stop = cx.stop;
+    // the stations gone over for where the ends begin, sized and handed to the two points
+    paid(4 * run.len(), budget, stop)?;
     let place = |u: f64| run.iter().position(|p| p.u == u);
     let [from, to] = ends.cuts;
     let (Some(from), Some(to), Some(last)) = (place(from), place(to), run.len().checked_sub(1))
@@ -1614,7 +1653,8 @@ fn ended(
         let Some((tip, along)) = along.split_last() else {
             return Err(PathSweepCause::Station);
         };
-        let sections = sections(segments, along.iter().copied(), joins)?;
+        let along = along.iter().copied();
+        let sections = sections(segments, along, joins, &mut |n| paid(n, budget, stop))?;
         let made = cx.metered(budget, |cx| {
             scx_make::loft::loft_to_point(&sections, tip.origin, LoftEnd::Free, cx)
         })?;
@@ -1624,7 +1664,7 @@ fn ended(
                 let end = usize::from(end != 0);
                 return Err(PathSweepCause::End(SweepEndFault::Folded { end }));
             }
-            // not settled: the body says so
+            // Sampled: Owed::WallsFold, where the search does not settle it.
             None => cx.scratch.owe(Owed::WallsFold, None),
         }
         walls.push((made, [!capped(base), false]));
@@ -1634,7 +1674,8 @@ fn ended(
     for w in breaks.windows(2) {
         let [a, b] = *w else { continue };
         let part = run.get(a..=b).ok_or(PathSweepCause::Station)?;
-        let sections = sections(segments, part, joins)?;
+        let sections = sections(segments, part, joins, &mut |n| paid(n, budget, stop))?;
+        paid(1 + creases.len() + folds.len(), budget, stop)?;
         let cuts = creases.iter().filter(|&&k| k > a && k < b);
         let folds = folds.iter().filter(|f| f.start >= a && f.end <= b);
         // the motion that is known is the whole section's
@@ -1651,12 +1692,10 @@ fn ended(
         let made = cx.metered(budget, |cx| loft(&sections, &how, cx))?;
         walls.push((made, [a, b].map(|k| !capped(k))));
     }
-    if let [(made, [false, false])] = walls.as_mut_slice() {
+    if let [(made, [false, false])] = walls.as_slice() {
         return Ok(made.body.clone());
     }
-    let walls = (walls.iter())
-        .map(|(made, drop)| open(made, *drop, cx))
-        .collect::<Result<Vec<_>, _>>()?;
+    let walls = opened(&walls, *cx.doc, &mut |n| paid(n, budget, stop))?;
     let refs: Vec<&Brep> = walls.iter().collect();
     let stitched = cx
         .metered(budget, |cx| stitch(&refs, Want::Solid, cx))
@@ -1666,6 +1705,7 @@ fn ended(
 
 /// Whether a spline wall of `body` is proved to lie on itself within `zone`, asked as the full check
 /// asks it and paid for by its net before; `None` where that search leaves a wall open and proves none.
+/// `Some(false)` is that no fold was found, no proof that there is none.
 fn folded(
     body: &Brep,
     zone: f64,
@@ -1674,6 +1714,7 @@ fn folded(
 ) -> Result<Option<bool>, PathSweepCause> {
     let mut settled = true;
     for face in body.faces() {
+        paid(1, budget, stop)?;
         let Surface::Nurbs(net) = face.surface() else {
             continue;
         };
@@ -1699,17 +1740,39 @@ fn folded(
     Ok(settled.then_some(false))
 }
 
-/// The loft `made` without its cap on the first section, on the last, or both, as `drop` says.
-fn open(made: &Made<LoftFaces>, drop: [bool; 2], cx: &Cx<'_>) -> Result<Brep, PathSweepCause> {
+/// Each loft without the caps its two flags drop ([`open`]).
+fn opened(
+    walls: &[(Made<LoftFaces>, [bool; 2])],
+    doc: Document,
+    pay: Pay<'_>,
+) -> Result<Vec<Brep>, PathSweepCause> {
+    (walls.iter())
+        .map(|(made, drop)| open(made, *drop, doc, pay))
+        .collect()
+}
+
+/// The loft `made` without its cap on the first section, on the last, or both, as `drop` says. `pay` is
+/// asked for the whole body before each of the three steps that go over it.
+fn open(
+    made: &Made<LoftFaces>,
+    drop: [bool; 2],
+    doc: Document,
+    pay: Pay<'_>,
+) -> Result<Brep, PathSweepCause> {
+    let body = &made.body;
+    let whole = 1 + body.face_slots() + body.edge_slots() + body.vertex_slots();
+    pay(whole)?;
     let caps = [made.faces.start, made.faces.end];
     let gone: BTreeSet<FaceId> = (caps.into_iter().zip(drop))
         .filter_map(|(cap, drop)| cap.filter(|_| drop))
         .collect();
-    let mut draft = made.body.edit();
+    let mut draft = body.edit();
+    pay(whole)?;
     draft
         .remove_faces(&gone, &BTreeSet::new(), &BTreeSet::new(), Voids::Joined)
         .map_err(|_| PathSweepCause::Station)?;
-    let (walls, _) = draft.finish(cx.doc).map_err(|_| PathSweepCause::Station)?;
+    pay(whole)?;
+    let (walls, _) = draft.finish(&doc).map_err(|_| PathSweepCause::Station)?;
     Ok(walls)
 }
 
@@ -3703,7 +3766,7 @@ impl<'a> Walk<'a> {
             .map_err(|r| PathSweepCause::Make(MakeError::Refused(r)))?;
         at.dedup();
         if let Some(ends) = &self.ends {
-            ends.place(&mut at, &joints, n, zone);
+            ends.place(&mut at, &joints, n, zone, meter)?;
         }
         // The walls crease where the rate the section is carried at jumps (PF2847, PF6801,
         // [`Walk::creased`]): at the path's joints, where a path closes smoothly, and at the
@@ -3844,6 +3907,11 @@ impl<'a> Walk<'a> {
         cut.extend(&creased);
         cut.sort_by(f64::total_cmp);
         cut.dedup();
+        if self.ends.is_some() {
+            // each stretch between the ends goes over them
+            let laid: usize = runs.iter().map(Vec::len).sum();
+            meter.spend(3 * (laid + cut.len()))?;
+        }
         let mut creases: Vec<Vec<usize>> = runs
             .iter()
             .map(|run| {

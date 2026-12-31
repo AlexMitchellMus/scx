@@ -16,13 +16,14 @@ use scx_make::{Orientation, PathFrame, Shape};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::fmath::{cos, sin};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_paths::{
-    PathPiece, PathSweepCause, PointPath, SweepEnd, SweepEndFault, sweep_point_path,
+    Caused, PathPiece, PathSweepCause, PointPath, SweepEnd, SweepEndFault, sweep_point_path,
     sweep_point_path_ended,
 };
 use scx_planar::{Region, Segment};
@@ -697,5 +698,46 @@ fn a_rounded_end_beside_the_path_that_lies_on_itself_is_refused() {
                 assert!(full(&made, proofs).0.is_empty(), "{ends:?} {proofs:?}");
             }
         }
+    }
+}
+
+/// A sweep with such an end pays for each side of each section before it places it, and a stop set
+/// before it is told before the path is read.
+#[test]
+fn the_sections_of_an_end_are_paid_for_and_a_stop_is_told_first() {
+    let ends = [round(2.0), SQUARE];
+    let plane = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+    let on = |sides: usize, path: &PointPath, grant: u64, stop: &Stop| {
+        let at = |i: usize| {
+            let turn = 2.0 * PI * (i % sides) as f64 / sides as f64;
+            Point2::new(10.0 * cos(turn), 10.0 * sin(turn))
+        };
+        let outline = (0..sides).map(|i| Segment::line(at(i), at(i + 1)));
+        let polygon = region(outline.collect(), Vec::new());
+        let (doc, settings, mut scratch) = (Document::default(), Settings::new(), Scratch::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let (frame, mut budget) = (PathFrame::Shaped(Shape::PLAIN), Budget::new(grant));
+        let made =
+            sweep_point_path_ended(&polygon, &plane, path, &frame, ends, &mut cx, &mut budget);
+        (made.map(|m| m.body), budget.used())
+    };
+    let (path, _) = straight(20.0);
+    let sides = 16;
+    let (made, all) = on(sides, &path, u64::MAX, &Stop::new());
+    assert_eq!(made.unwrap().faces().len(), 2 * sides + 1);
+    // twice: for which sides are one curve in every section, and for the sections
+    let laid = 48 * sides as u64;
+    assert!(all > 2 * laid, "{all}");
+    for grant in [0, sides as u64 + 69, laid, all / 2, all - 1] {
+        let (made, _) = on(sides, &path, grant, &Stop::new());
+        let kind = made.map(|_| ()).unwrap_err().kind();
+        assert_eq!(kind, ErrorKind::Exhausted, "{grant}");
+    }
+    let stop = Stop::new();
+    stop.set();
+    // the path is empty, which it is refused for only where it is read
+    for path in [path, PointPath::default()] {
+        let (made, spent) = on(2048, &path, u64::MAX, &stop);
+        assert_eq!((made.unwrap_err().kind(), spent), (ErrorKind::Cancelled, 0));
     }
 }
