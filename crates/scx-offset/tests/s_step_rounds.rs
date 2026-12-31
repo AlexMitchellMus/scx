@@ -860,15 +860,42 @@ fn a_wall_far_out_along_itself_is_never_lost_in_silence() {
     let was = Shape::Step.faces(&home, &s);
     let (mut wrong, mut refused) = (Vec::new(), 0);
     let far = f64::from(1 << 27);
+    let table = [(335, 0), (336, 1), (340, 1), (348, 1), (352, 1), (400, 1)];
     for z in [0.0, 1e8, far, -far] {
         let b = placed(&home, &Affine::translation(Vec3::new(0.0, 0.0, z)));
-        for (part, more) in [(335, 0), (336, 1), (340, 1), (348, 1), (352, 1), (400, 1)] {
+        for (part, more) in table {
             let d = f64::from(part) * ulp;
             let by = |d| scx_local::Motion::Translate(Vec3::new(0.0, 0.0, d));
             let new = |m: &Brep| counts(m)[0] - counts(&b)[0];
             let made = with_cx(|cx| scx_local::move_faces(&b, &[was[0]], by(-d), cx));
             match made {
-                Ok(m) if new(&m.body) == more => sound("far out", &m.body),
+                Ok(m) if new(&m.body) == more => {
+                    let m = m.body;
+                    for v in m
+                        .face(was[0])
+                        .unwrap()
+                        .uses()
+                        .map(|u| u.edge().geometry().ends)
+                    {
+                        let at = v.map(|v| m.vertex(v).unwrap().record().point.z);
+                        assert_eq!(
+                            at,
+                            [z + LOW - d; 2],
+                            "{z} {part}: the flat is where it was asked"
+                        );
+                    }
+                    // (so far out the check may leave the short wall's own contacts undecided, but finds nothing)
+                    let told =
+                        with_cx(|cx| scx_check::check(&m, cx, scx_check::Scope::Full)).unwrap();
+                    let bad = told.class != scx_check::Class::Solid || !told.list.is_empty();
+                    if bad || !told.is_clean() && (z == 0.0 || more == 0) {
+                        wrong.push(format!("{z} {part}: {told:?}"));
+                    }
+                    println!(
+                        "{z} {part}: {more} more, undecided {}",
+                        told.undecided.len()
+                    );
+                }
                 other => wrong.push(format!("{z} {part}: {:?}", other.map(|m| new(&m.body)))),
             }
             let half = f64::from(part / 2) * ulp;
@@ -894,6 +921,24 @@ fn a_wall_far_out_along_itself_is_never_lost_in_silence() {
                         wrong.push(format!("{name} {z} {part}: {other:?}"));
                     }
                 }
+            }
+        }
+    }
+    // the upper flat by Transform Face leaves its round behind: far out it does what it does at the origin
+    for (part, _) in table {
+        let by = scx_local::Motion::Translate(Vec3::new(0.0, 0.0, f64::from(part) * ulp));
+        let new = [0.0, 1e8, far, -far].map(|z| {
+            let b = placed(&home, &Affine::translation(Vec3::new(0.0, 0.0, z)));
+            let made = with_cx(|cx| scx_local::move_faces(&b, &[was[1]], by, cx));
+            made.map(|m| counts(&m.body))
+                .map_err(|e| (e.kind(), e.to_string()))
+        });
+        println!("upper {part}: {new:?}");
+        for made in &new[1..] {
+            match (made, &new[0]) {
+                (Ok(n), Ok(home)) if n == home => {}
+                (Err((kind, _)), _) if *kind != ErrorKind::Defect => refused += 1,
+                _ => wrong.push(format!("upper {part}: {new:?}")),
             }
         }
     }
