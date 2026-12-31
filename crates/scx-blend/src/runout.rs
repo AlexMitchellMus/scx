@@ -1044,8 +1044,37 @@ fn crossing_owing(
             _ => None,
         }
     };
+    // the first place past the vertex the rail comes to ([`comes_to`]): a crown before a deeper one or before a
+    // crossing is the end, whether or not a sample of the scan below shows the side rise behind it
+    let first_place = match comes_to(
+        body,
+        run,
+        k,
+        ek.id(),
+        [tv, reached, reached + span],
+        (true, &mut *budget),
+        stop,
+    )? {
+        Some(ComesTo::At { t, meets })
+            if (reached - t) * span > 0.0 && (t - start) * span > 0.0 =>
+        {
+            Some((t, meets))
+        }
+        _ => None,
+    };
+    // whether it comes there before `t`, by more than the tolerance
+    let before = |t: f64| {
+        first_place
+            .filter(|x| (t - x.0) * span > 0.0 && (stands(t) - stands(x.0)).length() > 4.0 * tol)
+    };
     let stopped = s.surface().point(s.rail().point(reached));
     match curve.invert_within(stopped, Some(interval), budget, stop) {
+        Ok(Inversion::Inside(f))
+            if f.distance <= tol
+                && let Some((t, meets)) = before(reached) =>
+        {
+            return end.admits(t, !meets, budget, stop, retried);
+        }
         Ok(Inversion::Inside(f)) if f.distance <= tol => {
             // such a stop is anywhere within `sqrt(tol)` of the touch
             if let Some(t) = circles(reached) {
@@ -1073,8 +1102,6 @@ fn crossing_owing(
     let mut hi = None;
     // the sample nearest the edge, for a rail that touches it without crossing
     let mut near = (0, lo.1.abs());
-    // whether it parted from the edge again past the vertex, before any crossing
-    let (mut fell, mut parted) = (false, false);
     for i in 1..=SCAN {
         let t = at(i);
         let g = side(t, budget)?.ok_or(Missed::NoCrossing)?;
@@ -1085,35 +1112,8 @@ fn crossing_owing(
         if g.abs() < near.1 {
             near = (i, g.abs());
         }
-        if (t - tv) * span > 0.0 {
-            parted |= fell && g.abs() > lo.1.abs();
-            fell |= g.abs() < lo.1.abs();
-        }
         lo = (t, g);
     }
-    // the scan takes a crossing, or the nearest sample of all: where the trace ran on past an earlier place the
-    // rail comes nearest at ([`comes_to`]), a crown before a deeper one, that is the end. Beside a trace that
-    // stopped nearer still there is nothing else to take: the end would be refused
-    // perf: asked only where the rail parts from the edge again, passes nearest it or still nears it
-    let early = if parted || hi.is_none() && near.0 > 0 {
-        let before = if hi.is_some() { lo.0 } else { at(near.0 - 1) };
-        let limit = reached + span;
-        match comes_to(body, run, k, ek.id(), [tv, reached, limit], budget, stop)? {
-            // where no sample saw it part, the side read on the trace has to rise there too
-            Some(ComesTo::At(t)) if (before - t) * span > 0.0 => {
-                let on = t + (reached - start) / (4 * SCAN) as f64;
-                let rises = parted
-                    || match (side(t, budget)?, side(on, budget)?) {
-                        (Some(least), Some(on)) => on.abs() > least.abs(),
-                        _ => false,
-                    };
-                rises.then_some(t)
-            }
-            _ => None,
-        }
-    } else {
-        None
-    };
     // a side nearest the edge where the scan starts, short of the rail's other end: the
     // crossing lies further inside the vertex than the trace ran past it (an end face slanted
     // back over the run), the first one met going back from there toward that end. So too
@@ -1122,6 +1122,15 @@ fn crossing_owing(
     // crossing the trace did not stop at (a cap rail past a cusp's plane, its side falling
     // back toward the plane as the round turns past the cusp)
     let past = run.past().get(k).copied().unwrap_or(false);
+    let early = match hi {
+        Some((b, _)) => before(b),
+        // a meeting beside the nearest sample is read there, as the crossing it is
+        None if near.0 > 0 => first_place.filter(|x| {
+            let to = at(if x.1 { near.0 - 1 } else { near.0 + 1 });
+            (to - x.0) * span > 0.0
+        }),
+        None => None,
+    };
     if hi.is_none() && early.is_none() && (near.0 == 0 || past) && start != inner {
         lo = first;
         let back = |i: usize| start + (inner - start) * (i as f64 / SCAN as f64);
@@ -1162,14 +1171,25 @@ fn crossing_owing(
             }
         }
     }
-    let mut touches = early.is_some() || hi.is_none();
+    let mut touches = hi.is_none();
     let t = match (early, hi) {
-        (Some(t), _) => t,
-        (None, Some((b, gb))) => {
-            if gb == 0.0 {
+        (Some((t, meets)), None) => {
+            touches = !meets;
+            t
+        }
+        (_, Some((b, gb))) => {
+            let t = if gb == 0.0 {
                 b
             } else {
                 bisect(lo.1 > 0.0, [lo.0, b], side, budget)?
+            };
+            // the sample behind the crossing may lie past the place, the crossing before it
+            match early.and_then(|_| before(t)) {
+                Some((t, meets)) => {
+                    touches = !meets;
+                    t
+                }
+                None => t,
             }
         }
         // row PT10b: a side that falls to a least value inside the scan and rises again is a
@@ -3006,10 +3026,22 @@ pub(crate) fn run_on(
             }
             // where the rail and the edge are curves known past the trace, they are asked where
             // they meet; else the line through the rail's two sides stands for them
-            let known = comes_to(body, run, j, next, [t_v, reached, limit], budget, stop)?;
+            // where that is not told the line stands for them too: [`crossing`] asks again, and declines the end
+            let known = match comes_to(
+                body,
+                run,
+                j,
+                next,
+                [t_v, reached, limit],
+                (false, &mut *budget),
+                stop,
+            ) {
+                Err(Missed::Unread) => None,
+                known => known?,
+            };
             let at = match known {
                 Some(ComesTo::Beyond) => continue,
-                Some(ComesTo::At(t)) => t,
+                Some(ComesTo::At { t, .. }) => t,
                 None => reached + gr * out / (gv - gr),
             };
             // so far past a known place that the scan of the end has it between two stations; a run that
@@ -3119,8 +3151,8 @@ pub(crate) fn run_on(
 #[derive(Clone, Copy)]
 enum ComesTo {
     /// The rail's parameter where it first meets the edge's curve or passes nearest it, nearer there than on
-    /// either side: the end is that crossing, or the crest.
-    At(f64),
+    /// either side: the end is that crossing (`meets`), or the crest.
+    At { t: f64, meets: bool },
     /// Not within the reach: the rail still nears the edge there.
     Beyond,
 }
@@ -3133,14 +3165,15 @@ enum ComesTo {
 /// `None` where one of the two is not known there, and the line through the rail's two sides still stands for it
 /// ([`run_on`]): a rail with no closed form (a round whose size varies on curved faces, a sampled sweep) is
 /// known only as far as it is traced; a curve that ends (a spline that is no circle's arc) has nothing past its end
-/// to come to, and one with more breaks than the search takes is not searched.
+/// to come to, and one with more breaks than the search takes is not searched. With `scanned` also where the two are
+/// such that no scan of the run can miss the place ([`turns_once`]).
 fn comes_to(
     body: &Brep,
     run: &Run,
     j: usize,
     next: EdgeId,
     [t_v, reached, limit]: [f64; 3],
-    budget: &mut Budget,
+    (scanned, budget): (bool, &mut Budget),
     stop: &Stop,
 ) -> Result<Option<ComesTo>, Missed> {
     let (Some(s), Some(edge)) = (run.blend().supports().get(j), body.edge(next)) else {
@@ -3156,7 +3189,98 @@ fn comes_to(
     let Some(rail) = crate::geom::analytic_rail(run, s, traced, tol) else {
         return Ok(None);
     };
+    // a rail along an edge written as a spline is a spline too: a straight one runs on as its line, any other is known
+    // only as far as it goes
+    let rail = rail.as_line().map_or(rail, Curve::Line);
+    if let ParamDomain::Bounded(over) = rail.domain()
+        && !(over.min() <= t_v.min(limit) && t_v.max(limit) <= over.max())
+    {
+        return Ok(None);
+    }
+    // perf: a scan of the run reads such an end by itself
+    if scanned && turns_once(&rail, curve, tol) {
+        return Ok(None);
+    }
     comes_near(&rail, (curve, *interval), [t_v, limit], tol, budget, stop)
+}
+
+/// Whether the rail that leaves its face at `l`, over the side edge of the end at `v`, comes to a crown before it: a
+/// place past the vertex where it is nearest that edge, short of it, and parts from it by the resolution or more
+/// ([`comes_to`]). It ends there, not at the later crossing. So too where that is not told: [`crossing`] asks again, and
+/// declines the end.
+pub(crate) fn crown_before(
+    body: &Brep,
+    run: &Run,
+    l: &Leave,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let (j, own) = (l.rail(), run.at_vertex(body, v));
+    if runs_out_onto(body, v, own, &run.faces()).is_none() {
+        return Ok(false);
+    }
+    let Ok((_, tv)) = run.along(body).and_then(|e| e.curve(body)) else {
+        return Ok(false);
+    };
+    let t_v = if l.end() == 0 { tv[0] } else { tv[1] };
+    let Some((next, _)) = run
+        .faces()
+        .get(j)
+        .and_then(|&support| support_edge(body, v, own, support))
+        .filter(|(next, _)| *next == l.edge())
+    else {
+        return Ok(false);
+    };
+    let [lo, hi] = l.t();
+    let at = 0.5 * (lo + hi);
+    let out = if l.end() == 0 { -1.0 } else { 1.0 };
+    if (at - t_v) * out <= 0.0 {
+        return Ok(false);
+    }
+    let way = [t_v, at, at + (at - t_v)];
+    let t = match comes_to(body, run, j, next, way, (true, &mut *budget), stop) {
+        Ok(Some(ComesTo::At { t, meets: false })) => t,
+        Ok(_) => return Ok(false),
+        Err(Missed::Exhausted(x)) => return Err(Halt::Exhausted(x)),
+        Err(Missed::Stopped) => return Err(Halt::Stopped),
+        Err(_) => return Ok(true),
+    };
+    let tol = body.resolution().approx().mm();
+    let on = |t: f64| {
+        run.blend()
+            .supports()
+            .get(j)
+            .map(|s| s.surface().point(s.rail().point(t)))
+    };
+    let apart = matches!((on(t), on(at)), (Some(p), Some(q)) if (p - q).length() > 4.0 * tol);
+    Ok((at - t) * out > 0.0 && apart)
+}
+
+/// Whether the distance from a point that runs along `rail` to `edge` falls and grows again once at most in a turn, but
+/// for where the two meet: two lines, or lines and circles that lie in one plane, share an axis or stand square to each
+/// other. The nearest of the stations of a scan is then beside the one place where the rail is nearest, and no
+/// such place comes before a crossing.
+fn turns_once(rail: &Curve, edge: &Curve, tol: f64) -> bool {
+    let line = edge.as_line().map(Curve::Line);
+    let edge = line.as_ref().unwrap_or(edge);
+    let along = |a: Vec3, b: Vec3| a.cross(b).length() <= 1e-9 * a.length() * b.length();
+    let square = |a: Vec3, b: Vec3| a.dot(b).abs() <= 1e-9 * a.length() * b.length();
+    match (rail, edge) {
+        (Curve::Line(_), Curve::Line(_)) => true,
+        (Curve::Line(l), Curve::Circle(c)) | (Curve::Circle(c), Curve::Line(l)) => {
+            let n = Vec3::from(c.frame().z());
+            let level = (l.origin() - c.frame().origin()).dot(n).abs() <= tol;
+            along(l.direction(), n) || square(l.direction(), n) && level
+        }
+        (Curve::Circle(a), Curve::Circle(b)) => {
+            let n = Vec3::from(b.frame().z());
+            let to = b.frame().origin() - a.frame().origin();
+            along(Vec3::from(a.frame().z()), n)
+                && (to.dot(n).abs() <= tol || to.cross(n).length() <= tol)
+        }
+        _ => false,
+    }
 }
 
 /// `n` units of the search for where a rail comes to its side edge, the stop looked at first.
@@ -3170,7 +3294,8 @@ fn pay_near(n: u64, budget: &mut Budget, stop: &Stop) -> Result<(), Missed> {
 /// [`comes_to`] for the closed form `rail`, from `t_v` as far as `limit`: the first place ahead where the distance
 /// between the two curves is least about it, a meeting among them. A later place may be nearer still (an ellipse about
 /// a rail that is a circle, a wavy side): the rail ends before it comes there. A place where the distance only stops
-/// falling, or rises by less than `tol` before it falls on, is not one.
+/// falling, or rises by less than the resolution (twice `tol`) before it falls on, is not one: a ripple that shallow is a shoulder, though
+/// passing over it can move the end by the whole way to the next crown.
 ///
 /// # Errors
 ///
@@ -3206,7 +3331,9 @@ fn comes_near_paid(
     let Some(ahead) = Extent1d::spanning(t_v, limit).filter(|x| x.length() > 0.0) else {
         return Ok(None);
     };
-    // a spline that is a circle's arc runs on as that circle, as the arc itself does
+    // a spline that is a line or a circle's arc runs on as that, as the line or the arc itself does
+    let line = curve.as_line().map(Curve::Line);
+    let curve = line.as_ref().unwrap_or(curve);
     let arc = curve.as_arc_by(interval, tol, &mut |work| pay(work, budget, stop))?;
     let arc = arc.map(|(circle, over, _)| (Curve::Circle(circle), over));
     let (curve, interval) = arc.as_ref().map_or((curve, interval), |(c, i)| (c, *i));
@@ -3234,16 +3361,13 @@ fn comes_near_paid(
         whole,
         way: [t_v, limit],
         tol,
+        least: 2.0 * tol,
     };
     let Some(places) = beside.places(pay, budget, stop)? else {
         return Ok(None);
     };
-    let from = beside.foot(t_v, whole, budget, stop)?.1;
-    for place in &places {
-        pay(1, budget, stop)?;
-        if let Some(t) = beside.ends_at(place, from, budget, stop)? {
-            return Ok(Some(ComesTo::At(t)));
-        }
+    if let Some((t, meets)) = beside.first_end(&places, interval, budget, stop)? {
+        return Ok(Some(ComesTo::At { t, meets }));
     }
     // still nearing it at the limit, or nearest where a curve ends: what that does past there is not known
     if curve.domain().period().is_none() && !matches!(curve, Curve::Line(_)) {
@@ -3267,6 +3391,8 @@ struct Beside<'a> {
     /// The rail's parameters at the vertex and where it is asked no further.
     way: [f64; 2],
     tol: f64,
+    /// The resolution, which a rise or a fall of the distance has to reach to count.
+    least: f64,
 }
 
 /// A part of a rail and of the curve beside it that may hold a place where the two are nearest about it: a point of
@@ -3275,19 +3401,24 @@ struct Beside<'a> {
 struct Place {
     rail: [f64; 2],
     curve: [f64; 2],
+    /// Whether the distance is known to keep its value along it: a point, or a stretch of two curves with no spline.
+    sure: bool,
 }
 
-/// How the distance goes, away from a place.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Going {
-    Farther,
-    Nearer,
-    /// Neither, as far as the rail or the curve is asked.
-    Level,
+/// A point of the curve on the way along it: its parameter, how far it is from the rail, the rail's parameter beside
+/// it, and the [`Place`] it is an end of, where the rail may end there.
+#[derive(Clone, Copy)]
+struct Turn {
+    s: f64,
+    d: f64,
+    t: f64,
+    place: Option<usize>,
+    /// Whether the distance may have turned unseen since the point before.
+    unseen: bool,
 }
 
-/// How much farther each look away from a place is than the one before.
-const LOOK: f64 = 1.5;
+/// The most pieces a [`Place`] known as a stretch is read in.
+const PIECES: usize = 512;
 
 impl Beside<'_> {
     /// `1`, or `-1` where the rail is run on against its parameter.
@@ -3357,10 +3488,12 @@ impl Beside<'_> {
                         return Place {
                             rail: [z.at[0]; 2],
                             curve: [z.at[1]; 2],
+                            sure: true,
                         };
                     }
                     let [rail, curve] = z.within.map(|x| [x.min(), x.max()]);
-                    Place { rail, curve }
+                    let sure = z.proved && !matches!(self.curve, Curve::Nurbs(_));
+                    Place { rail, curve, sure }
                 })),
                 Err(PropertyError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
                 Err(PropertyError::Stopped) => return Err(Missed::Stopped),
@@ -3406,6 +3539,7 @@ impl Beside<'_> {
                 found.push(Place {
                     rail: [foot.at; 2],
                     curve: [s; 2],
+                    sure: true,
                 });
             }
         }
@@ -3413,23 +3547,24 @@ impl Beside<'_> {
         found.sort_by(|a, b| a.rail[0].total_cmp(&b.rail[0]));
         // what is undecided on both sides of a knot is one place
         let mut out: Vec<Place> = Vec::with_capacity(found.len());
+        // those the next may still touch, so that a long row of places is not gone through for each
+        let mut open: Vec<usize> = Vec::new();
         let near = self.over(4.0 * self.tol, None);
         for x in found {
-            let mut one = false;
-            for y in out.iter_mut().rev() {
-                pay(1, budget, stop)?;
-                let along = self.over(4.0 * self.tol, Some(y.curve[1]));
-                if x.rail[0] <= y.rail[1] + near
-                    && x.curve[0] <= y.curve[1] + along
-                    && y.curve[0] <= x.curve[1] + along
-                {
-                    y.rail[1] = y.rail[1].max(x.rail[1]);
-                    y.curve = [y.curve[0].min(x.curve[0]), y.curve[1].max(x.curve[1])];
-                    one = true;
-                    break;
-                }
-            }
-            if !one {
+            pay(1 + open.len() as u64, budget, stop)?;
+            open.retain(|&i| out.get(i).is_some_and(|y| x.rail[0] <= y.rail[1] + near));
+            let one = open.iter().rev().copied().find(|&i| {
+                out.get(i).is_some_and(|y| {
+                    let along = self.over(4.0 * self.tol, Some(y.curve[1]));
+                    x.curve[0] <= y.curve[1] + along && y.curve[0] <= x.curve[1] + along
+                })
+            });
+            if let Some(y) = one.and_then(|i| out.get_mut(i)) {
+                y.rail[1] = y.rail[1].max(x.rail[1]);
+                y.curve = [y.curve[0].min(x.curve[0]), y.curve[1].max(x.curve[1])];
+                y.sure = false;
+            } else {
+                open.push(out.len());
                 out.push(x);
             }
         }
@@ -3439,121 +3574,286 @@ impl Beside<'_> {
         Ok(Some(out))
     }
 
-    /// Where the rail ends at `place`: the two meet there, or the distance, less than `from`, is least there. `None`
-    /// where it is not: the curve is farthest there, or the rail nears it on.
-    fn ends_at(
-        &self,
-        place: &Place,
-        from: f64,
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<Option<f64>, Missed> {
-        let sign = self.sign();
-        let [first, last] = if sign > 0.0 {
-            place.rail
-        } else {
-            [place.rail[1], place.rail[0]]
-        };
-        if (first - self.way[0]) * sign <= 0.0 {
-            return Ok(None);
-        }
-        // the nearest point of the curve about there, the curve's own least about it. A place known as a stretch or
-        // a box may have the nearest points of its ends outside it
-        let long = (self.rail.point(last) - self.rail.point(first)).length();
-        let own = |t: f64, budget: &mut Budget| -> Result<Option<(f64, f64)>, Missed> {
-            let mid = 0.5 * (place.curve[0] + place.curve[1]);
-            let mut half = self.over(100.0 * self.tol + 4.0 * long, Some(mid));
-            for _ in 0..8 {
-                let Some(x) = self.about(place.curve, half) else {
-                    return Ok(None);
-                };
-                let foot = self.foot(t, x, budget, stop)?;
-                if !self.cut_off(foot.0, x) {
-                    return Ok(Some(foot));
-                }
-                // farthest from the rail along the curve, not nearest: it falls away to the end of what is read
-                if long == 0.0 || self.farthest(0.5 * (first + last), mid) {
-                    return Ok(None);
-                }
-                half *= 4.0;
-            }
-            Err(Missed::Unread)
-        };
-        let Some(at) = own(first, budget)? else {
-            return Ok(None);
-        };
-        if at.1 <= self.tol {
-            return Ok(Some(first));
-        }
-        if at.1 >= from {
-            return Ok(None);
-        }
-        if self.going(first, at, -sign, budget, stop)? != Going::Farther {
-            return Ok(None);
-        }
-        let end = if last == first {
-            at
-        } else {
-            match own(last, budget)? {
-                Some(end) => end,
-                None => return Err(Missed::Unread),
-            }
-        };
-        if self.going(last, end, sign, budget, stop)? == Going::Nearer {
-            return Ok(None);
-        }
-        self.least_in([first, last], at.0, budget, stop).map(Some)
-    }
-
-    /// Whether the curve is farthest from the rail's `t` at `s`, of its points about there: it bends about the rail's
-    /// side of its own centre.
-    fn farthest(&self, t: f64, s: f64) -> bool {
-        let p = self.rail.point(t);
-        [Approach::Below, Approach::Above].iter().any(|side| {
-            let c = self.curve.jet::<2>(s, *side);
-            c.d[0].dot(c.d[0]) < (p - c.point).dot(c.d[1])
+    /// The curve's point at `s` on the way along it, the rail's parameter beside it the turn of it next to `t`.
+    fn turn_at(&self, s: f64, t: f64, budget: &mut Budget, stop: &Stop) -> Result<Turn, Missed> {
+        pay_near(1, budget, stop)?;
+        let found = self
+            .rail
+            .invert_within(self.curve.point(s), None, budget, stop);
+        let foot = crate::foot::on_curve(found)?;
+        let foot = foot.foot();
+        let turns = self
+            .rail
+            .domain()
+            .period()
+            .map_or(0.0, |p| p * ((t - foot.at) / p).round());
+        Ok(Turn {
+            s,
+            d: foot.distance,
+            t: foot.at + turns,
+            place: None,
+            unseen: false,
         })
     }
 
-    /// How the distance goes from the rail's `t`, where the curve's point beside it is `(s, d)`, in the direction
-    /// `sign`: it is followed until it has changed by more than the tolerance.
-    fn going(
+    /// The curve's points along `place`, the `i`-th, into `turns`: its ends, and between them as many as it takes for
+    /// the distance to turn by no more than a quarter of the tolerance between each and the next ([`Beside::keeps`]).
+    fn along(
         &self,
-        t: f64,
-        (mut s, d): (f64, f64),
-        sign: f64,
+        (i, place): (usize, &Place),
+        turns: &mut Vec<Turn>,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Going, Missed> {
-        let end = if (self.way[1] - self.way[0]) * sign > 0.0 {
-            self.way[1]
+    ) -> Result<(), Missed> {
+        let sign = self.sign();
+        let first = if sign > 0.0 {
+            place.rail[0]
         } else {
-            self.way[0]
+            place.rail[1]
         };
-        let room = ((end - t) * sign).max(0.0);
-        let mut h = self.over(100.0 * self.tol, None);
-        let mut was = t;
-        loop {
-            pay_near(1, budget, stop)?;
-            let last = h >= room;
-            let to = if last { end } else { t + sign * h };
-            let step = (self.rail.point(to) - self.rail.point(was)).length();
-            let (at, far) = self.follow(to, s, step, budget, stop)?;
-            let over = at <= self.whole.min() || at >= self.whole.max();
-            // where nothing more is known, by what it changed at all
-            let least = if last || over { 1e-6 } else { 1.0 } * self.tol;
-            if far - d > least {
-                return Ok(Going::Farther);
-            }
-            if d - far > least {
-                return Ok(Going::Nearer);
-            }
-            if last || over {
-                return Ok(Going::Level);
-            }
-            (s, was) = (at, to);
-            h *= LOOK;
+        let mid = 0.5 * (place.rail[0] + place.rail[1]);
+        let [a, b] = place.curve;
+        // beside the rail there, not on another turn or the far side of it; told at the middle, as the ranges of the
+        // two curves are known apart and an end of one need not be beside an end of the other
+        let near = self.over(100.0 * self.tol, None);
+        let t = self.turn_at(0.5 * (a + b), mid, budget, stop)?.t;
+        let own = t >= place.rail[0] - near
+            && t <= place.rail[1] + near
+            && (first - self.way[0]) * sign > 0.0;
+        let mark = |x: Turn| Turn {
+            place: own.then_some(i),
+            ..x
+        };
+        let mut last = mark(self.turn_at(a, mid, budget, stop)?);
+        turns.push(last);
+        if a == b {
+            return Ok(());
         }
+        let mut open = vec![mark(self.turn_at(b, mid, budget, stop)?)];
+        let mut pieces = 0;
+        while let Some(&to) = open.last() {
+            pay_near(1, budget, stop)?;
+            let keeps = place.sure || !own || self.keeps(&last, &to);
+            pieces += 1;
+            let m = 0.5 * (last.s + to.s);
+            if keeps || pieces > PIECES || m <= last.s || m >= to.s {
+                last = Turn {
+                    unseen: !keeps,
+                    ..to
+                };
+                turns.push(last);
+                open.pop();
+            } else {
+                open.push(mark(self.turn_at(m, mid, budget, stop)?));
+            }
+        }
+        Ok(())
+    }
+
+    /// The first place ahead where the rail ends, and whether the two meet there: else the distance falls to it and
+    /// grows behind it, by the resolution or more each.
+    ///
+    /// It is read along the curve, how far its points are from the rail: that turns at `places` alone, so one walk
+    /// from each to the next tells what it does on either side of all of them. No place is judged by a look at a set
+    /// distance, and no turn between two looks is missed.
+    fn first_end(
+        &self,
+        places: &[Place],
+        interval: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(f64, bool)>, Missed> {
+        let sign = self.sign();
+        let near = self.over(4.0 * self.tol, None);
+        let first_of = |x: &Place| if sign > 0.0 { x.rail[0] } else { x.rail[1] };
+        let mut turns: Vec<Turn> = Vec::with_capacity(2 * places.len() + 4);
+        let mut meets: Option<f64> = None;
+        for (i, x) in places.iter().enumerate() {
+            let from = turns.len();
+            self.along((i, x), &mut turns, budget, stop)?;
+            let mut own = turns.iter().skip(from);
+            if meets.is_none()
+                && x.rail[1] - x.rail[0] <= near
+                && own.any(|y| y.place.is_some() && y.d <= self.tol)
+            {
+                meets = Some(first_of(x));
+            }
+        }
+        // where the way along the curve starts and ends: its points beside the ends of the rail's way, the edge's own
+        // ends before others
+        let mut ways = Vec::with_capacity(2);
+        for t in self.way {
+            let foot = self.foot(t, self.whole, budget, stop)?.0;
+            let mut best: Option<Turn> = None;
+            for s in [interval.min(), interval.max(), foot] {
+                let turn = self.turn_at(s, t, budget, stop)?;
+                if best.is_none_or(|b| (turn.t - t).abs() < (b.t - t).abs()) {
+                    best = Some(turn);
+                }
+            }
+            ways.extend(best);
+        }
+        let &[start, end] = ways.as_slice() else {
+            return Err(Missed::Unread);
+        };
+        let along = if end.s >= start.s { 1.0 } else { -1.0 };
+        for (x, out) in [(start, -along), (end, along)] {
+            // nothing past it where no place lies there; else, or where the way comes round to its start, the curve's
+            // own end stands for it
+            let last = start.s != end.s
+                && turns
+                    .iter()
+                    .all(|y| y.place.is_none() || (y.s - x.s) * out < 0.0);
+            let whole = if out > 0.0 {
+                self.whole.max()
+            } else {
+                self.whole.min()
+            };
+            if last {
+                turns.retain(|y| (y.s - x.s) * out < 0.0);
+                turns.push(x);
+            } else {
+                turns.push(self.turn_at(whole, x.t, budget, stop)?);
+            }
+        }
+        pay_near(turns.len() as u64, budget, stop)?;
+        turns.sort_by(|a, b| (a.s * along).total_cmp(&(b.s * along)));
+        // the same stretch of the curve beside another part of the rail says nothing new
+        let mut within = f64::NEG_INFINITY;
+        let mut left = turns.len();
+        turns.retain(|x| {
+            left -= 1;
+            let place = x.place.and_then(|i| places.get(i));
+            if let Some(place) = place {
+                within = within.max((place.curve[0] * along).max(place.curve[1] * along));
+            }
+            place.is_some() || left == 0 || x.s * along > within
+        });
+        let end = self.walk(&turns, budget, stop)?;
+        let end = end.and_then(|k| turns.get(k).map(|x| (k, *x)));
+        match (meets, end) {
+            (Some(t), None) => Ok(Some((t, true))),
+            (Some(t), Some((_, e))) if (e.t - t) * sign >= -near => Ok(Some((t, true))),
+            (_, Some((k, x))) => {
+                let Some(place) = x.place.and_then(|i| places.get(i)) else {
+                    return Err(Missed::Unread);
+                };
+                // between the points of the stretch on either side of it
+                let own = |k: Option<usize>| {
+                    k.and_then(|k| turns.get(k))
+                        .filter(|y| y.place == x.place)
+                        .map_or(x.t, |y| y.t)
+                };
+                let (a, b) = (own(k.checked_sub(1)), own(Some(k + 1)));
+                let way = if place.curve[0] == place.curve[1] {
+                    place.rail
+                } else {
+                    [a.min(b).min(x.t), a.max(b).max(x.t)]
+                };
+                let way = if sign > 0.0 { way } else { [way[1], way[0]] };
+                let t = self.least_in(way, x.s, budget, stop)?;
+                Ok(Some((t, x.d <= self.tol)))
+            }
+            (None, None) => Ok(None),
+        }
+    }
+
+    /// The one of `turns`, an end of a place, that the rail comes to first of all the distance falls to and grows
+    /// behind by the resolution or more. From the start of the way any fall counts, and at its limit any growth; but not at
+    /// the end of a curve that ends before: what comes behind it is not known.
+    fn walk(
+        &self,
+        turns: &[Turn],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<usize>, Missed> {
+        let sign = self.sign();
+        let least = 1e-6 * self.tol;
+        let near = self.over(4.0 * self.tol, None);
+        let Some((&start, rest)) = turns.split_first() else {
+            return Ok(None);
+        };
+        // the highest since the last fall, and whether that is the start; the lowest since the last rise
+        let (mut high, mut at_start, mut low) = (start.d, true, None::<(usize, Turn)>);
+        let mut best: Option<(usize, f64)> = None;
+        let mut untold = false;
+        for (k, &x) in rest.iter().enumerate() {
+            pay_near(1, budget, stop)?;
+            let last = k + 1 == rest.len() && (x.t - self.way[1]).abs() <= near;
+            untold |= x.unseen;
+            let by = |edge: bool| if edge { least } else { self.least };
+            match low {
+                None if x.d > high => (high, at_start) = (x.d, false),
+                None if high - x.d >= by(at_start || last) => low = Some((k + 1, x)),
+                // a hair lower, but no place: the same point of the curve, beside another part of the rail
+                Some((_, l))
+                    if x.d
+                        < l.d
+                            - if last || x.place.is_none() {
+                                least
+                            } else {
+                                0.0
+                            } =>
+                {
+                    low = Some((k + 1, x));
+                }
+                // the same point of the curve, beside another part of the rail
+                Some((_, l)) if l.place.is_none() && x.place.is_some() && x.d <= l.d + least => {
+                    low = Some((k + 1, x));
+                }
+                Some((i, l)) if x.d - l.d >= by(last) => {
+                    if untold {
+                        return Err(Missed::Unread);
+                    }
+                    (high, at_start, low) = (x.d, false, None);
+                    // the distance turned where no place was found
+                    if l.place.is_none() {
+                        return Err(Missed::Unread);
+                    }
+                    if best.is_none_or(|b| (l.t - b.1) * sign < 0.0) {
+                        best = Some((i, l.t));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if best.is_none() && untold {
+            return Err(Missed::Unread);
+        }
+        Ok(best.map(|b| b.0))
+    }
+
+    /// Whether the distance only grows or only falls from the curve's point `from` to `to`, or keeps its value within a
+    /// quarter of the tolerance. It runs off at the rate the curve leaves the rail at, and that rate changes by no more
+    /// than the two bend between.
+    fn keeps(&self, from: &Turn, to: &Turn) -> bool {
+        let size = |v: Vec3<Ivl>| norm3_upper([v.x.mag(), v.y.mag(), v.z.mag()]);
+        let dot = |a: Vec3<Ivl>, b: Vec3<Ivl>| a.x * b.x + a.y * b.y + a.z * b.z;
+        let fine = 0.25 * self.tol;
+        let long = (to.s - from.s).abs();
+        let edge = self
+            .curve
+            .enclose_jet2_hull_centred(Ivl::new(from.s.min(to.s), from.s.max(to.s)));
+        let speed = size(edge.d[0]);
+        if long * speed <= fine {
+            return true;
+        }
+        let rail = self
+            .rail
+            .enclose_jet2_hull_centred(Ivl::new(from.t.min(to.t), from.t.max(to.t)));
+        let w = edge.point - rail.point;
+        // how fast the point beside it runs along the rail, by its own equation `w . r' = 0`
+        let least = dot(rail.d[0], rail.d[0]).lo;
+        let give = (dot(rail.d[0], rail.d[0]) - dot(w, rail.d[1])).lo;
+        if least <= 0.0 || give <= 0.0 {
+            return false;
+        }
+        let turns = size(rail.d[1]) * (speed * size(rail.d[0]) / give) / least.sqrt();
+        let bends = turns * speed + size(edge.d[1]);
+        let c = self.curve.jet::<1>(from.s, Approach::Above);
+        let off = c.point - self.rail.point(from.t);
+        let leaves = (off.dot(c.d[0]) / off.length().max(1e-300)).abs();
+        bends * long < leaves || long * (leaves + bends * long) <= fine
     }
 
     /// The curve's point beside the rail's `t`, gone on from its point `s` over `step` of the rail.
@@ -3577,7 +3877,7 @@ impl Beside<'_> {
         Err(Missed::Unread)
     }
 
-    /// Where from `first` to `last` the rail first stops nearing the curve, whose point beside `first` is `s`.
+    /// Where from `first` to `last` the rail first stops nearing the curve, whose point beside them is about `s`.
     fn least_in(
         &self,
         [mut first, mut last]: [f64; 2],
@@ -4610,7 +4910,7 @@ mod tests {
                             &Stop::new(),
                         );
                         let place = match got {
-                            Ok(Some(ComesTo::At(t))) => Some(t),
+                            Ok(Some(ComesTo::At { t, .. })) => Some(t),
                             _ => None,
                         };
                         let nearest = place.is_some_and(|t| {
@@ -4669,7 +4969,7 @@ mod tests {
                 &mut Budget::unlimited(),
                 &Stop::new(),
             );
-            let Ok(Some(ComesTo::At(t))) = got else {
+            let Ok(Some(ComesTo::At { t, .. })) = got else {
                 panic!("{off} {way}: no place")
             };
             assert!((t - first).abs() < 1e-6, "{off} {way}: {t}, not {first}");
@@ -4696,7 +4996,7 @@ mod tests {
                 &mut Budget::unlimited(),
                 &Stop::new(),
             );
-            let Ok(Some(ComesTo::At(t))) = got else {
+            let Ok(Some(ComesTo::At { t, .. })) = got else {
                 panic!("no place")
             };
             assert!((t - 5.0).abs() < 1e-6, "{t}");
@@ -4732,7 +5032,7 @@ mod tests {
             &Stop::new(),
         );
         match got.unwrap() {
-            Some(ComesTo::At(t)) => Some(t),
+            Some(ComesTo::At { t, .. }) => Some(t),
             _ => None,
         }
     }
@@ -4771,6 +5071,54 @@ mod tests {
                 got.is_some_and(|t| (t - 10.5).abs() < 1e-5),
                 "{back}: {got:?}"
             );
+        }
+    }
+
+    /// A dip of 3.4e-5 behind the first crown, over three times the resolution, ends the rail there however short the
+    /// side is, whether the second crown stands clear of the rail (2.4) or past it (1.04): the looks away from a
+    /// place stop at the next one, so none of them passes over the dip.
+    #[test]
+    fn a_rail_ends_before_a_dip_however_short() {
+        for long in [12.0, 1.0, 0.1, 0.01] {
+            let xy: Vec<_> = (0_u8..)
+                .zip([0.0, 1.75, 0.5, 1.25, 1.0])
+                .map(|(i, y)| {
+                    let i = f64::from(i) / 4.0;
+                    [long * i, y - 0.002 * i]
+                })
+                .collect();
+            let knots = [[0.0; 5], [1.0; 5]].concat();
+            for back in [false, true] {
+                for high in [1.04, 2.4] {
+                    let got = level_comes_to(&flat_spline(4, &knots, &xy, back), high, [0.0, long]);
+                    assert!(
+                        got.is_some_and(|t| (t - 0.487_303_211 * long).abs() < 2e-6),
+                        "{long} {back} {high}: {got:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The fall behind a crown counts from the resolution on, 1e-5: one of 1.04e-5 ends the rail, one of 9.5e-6 does not.
+    #[test]
+    fn a_dip_counts_from_the_resolution_on() {
+        for (tilt, first) in [(-0.0009, 0.491_437_0), (-0.000_85, 0.874_810_9)] {
+            let xy: Vec<_> = (0_u8..)
+                .zip([0.0, 1.75, 0.5, 1.25, 1.0])
+                .map(|(i, y)| {
+                    let i = f64::from(i) / 4.0;
+                    [12.0 * i, y + tilt * i]
+                })
+                .collect();
+            let knots = [[0.0; 5], [1.0; 5]].concat();
+            for back in [false, true] {
+                let got = level_comes_to(&flat_spline(4, &knots, &xy, back), 2.4, [0.0, 12.0]);
+                assert!(
+                    got.is_some_and(|t| (t - 12.0 * first).abs() < 1e-3),
+                    "{tilt} {back}: {got:?}"
+                );
+            }
         }
     }
 
@@ -4853,7 +5201,7 @@ mod tests {
                     &mut Budget::unlimited(),
                     &Stop::new(),
                 );
-                let Ok(Some(ComesTo::At(t))) = got else {
+                let Ok(Some(ComesTo::At { t, .. })) = got else {
                     panic!("{back} {r}: no place")
                 };
                 assert!((t + 0.366).abs() < 1e-3, "{back} {r}: {t}");
@@ -4916,6 +5264,48 @@ mod tests {
         }
     }
 
+    /// A side with a ripple in every span, each far shallower than the resolution, rises to its crown at the end of
+    /// the slope: the rail runs on past them all, and four times as many take no more than about four times the work.
+    #[test]
+    fn a_row_of_shallow_ripples_is_gone_along_once() {
+        let tol = Document::default().resolution().approx().mm();
+        let rail = Curve::Line(Line::new(Point3::new(0.0, 2.0, 0.0), Vec3::X).unwrap());
+        let mut used = Vec::new();
+        for n in [64_u32, 256] {
+            let half = f64::from(n) / 2.0;
+            // up by 1e-7 a span to the middle and down again, the controls 1e-6 above and below that by turns
+            let xy: Vec<_> = (0..n + 2)
+                .map(|i| {
+                    let x = f64::from(i) - 0.5;
+                    let up = if i % 2 == 0 { 1e-6 } else { -1e-6 };
+                    [x, up - 1e-3 * ((x - half) / half).abs()]
+                })
+                .collect();
+            let end = f64::from(n);
+            let inner = (1..n).map(f64::from);
+            let knots: Vec<_> = [0.0; 3].into_iter().chain(inner).chain([end; 3]).collect();
+            for back in [false, true] {
+                let edge = flat_spline(2, &knots, &xy, back);
+                let mut budget = Budget::unlimited();
+                let got = comes_near(
+                    &rail,
+                    (&edge, Extent1d::new(0.0, end).unwrap()),
+                    [0.0, end],
+                    tol,
+                    &mut budget,
+                    &Stop::new(),
+                );
+                let Ok(Some(ComesTo::At { t, meets: false })) = got else {
+                    panic!("{n} {back}: no place")
+                };
+                assert!((t - half).abs() < 2.0, "{n} {back}: {t}");
+                used.push(budget.used());
+            }
+        }
+        let [a, b, c, d] = used[..] else { panic!() };
+        assert!(c < 5 * a && d < 5 * b, "{used:?}");
+    }
+
     /// The search is paid from the caller's budget: its exact cost is enough, one less ends as exhausted, and a stop
     /// set before it ends as stopped.
     #[test]
@@ -4929,7 +5319,7 @@ mod tests {
         let mut all = Budget::unlimited();
         assert!(matches!(
             ask(&mut all, &Stop::new()),
-            Ok(Some(ComesTo::At(_)))
+            Ok(Some(ComesTo::At { .. }))
         ));
         let cost = all.used();
         assert!(cost > 0);

@@ -189,14 +189,18 @@ fn a_round_past_a_wavy_end_stops_at_the_first_crown() {
     }
 }
 
-/// The depths of a side's control points, 12 long: `7t - 18t^2 + 20t^3 - 8t^4` deep, whose slope
+/// The depths of a side's control points, over its length: `7t - 18t^2 + 20t^3 - 8t^4` deep, whose slope
 /// `(1 - 2t)^2 (7 - 8t)` is nought at the middle and does not change sign there.
 const SHOULDER: [f64; 5] = [0.0, 1.75, 0.5, 1.25, 1.0];
-const SHOULDER_LONG: f64 = 12.0;
 
-/// The plate that ends in that side tilted by `tilt` over its length, or its mirror image, whose side runs the other
+/// How far in that side stands at the share `t` of its length.
+fn shoulder_in(t: f64, tilt: f64) -> f64 {
+    t * (7.0 + tilt + t * (-18.0 + t * (20.0 - 8.0 * t)))
+}
+
+/// The plate that ends in that side, `long` and tilted by `tilt` over its length, or its mirror image, whose side runs the other
 /// way.
-fn shoulder_plate(tilt: f64, mirrored: bool) -> Brep {
+fn shoulder_plate(long: f64, tilt: f64, mirrored: bool) -> Brep {
     let far = 90.0;
     let way = if mirrored { -1.0 } else { 1.0 };
     let deep = SHOULDER[4] + tilt;
@@ -204,11 +208,11 @@ fn shoulder_plate(tilt: f64, mirrored: bool) -> Brep {
         .zip(SHOULDER)
         .map(|(i, y)| {
             let i = f64::from(i);
-            p2(way * (LONG + 3.0 * i), y + tilt * i / 4.0)
+            p2(way * (LONG + long * i / 4.0), y + tilt * i / 4.0)
         })
         .collect();
     let mut corners = vec![
-        [LONG + SHOULDER_LONG, deep],
+        [LONG + long, deep],
         [far, deep],
         [far, 36.0],
         [0.0, 36.0],
@@ -232,48 +236,77 @@ fn shoulder_plate(tilt: f64, mirrored: bool) -> Brep {
     extrude_xy(outline, vec![], 0.0, HIGH)
 }
 
-/// A side that levels off for a moment and goes on deeper has its crown behind the shoulder; tilted by a hundredth
-/// one way it has one before it, the other way no level place at all. Either proof mode, the side run either way.
-#[test]
-fn a_round_past_a_shoulder_ends_at_the_crown_behind_it() {
+/// Rounds the edge that ends in the side of [`shoulder_plate`] by each of `sizes`, the side run either way, the
+/// plate as it is and written as splines, in either proof mode: what does not take the volume up to `crown`, or does not end there.
+fn off_the_crown(long: f64, tilt: f64, crown: f64, sizes: &[f64]) -> Vec<String> {
     let mut wrong = Vec::new();
-    for (tilt, crown) in [(-0.01, 5.665_779_2), (0.0, 10.5), (0.01, 10.526_356_7)] {
-        let side = |s: f64| {
-            let t = s / SHOULDER_LONG;
-            t * (7.0 + tilt + t * (-18.0 + t * (20.0 - 8.0 * t)))
-        };
-        for mirrored in [false, true] {
-            let plate = shoulder_plate(tilt, mirrored);
-            let whole = vol(&plate);
-            let x = if mirrored { -0.5 * LONG } else { 0.5 * LONG };
-            let edge = edge_at(&plate, [x, 0.0, HIGH]);
-            for r in [1.5, 2.0, 2.4, 3.5] {
-                for proofs in [Proofs::Prove, Proofs::Sample] {
-                    let what = format!("{tilt} {mirrored} {r} {proofs:?}");
-                    let doc = Document::default();
-                    let settings = Settings::new().with_proofs(proofs);
-                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
-                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-                    let ask = BlendAsk {
-                        edges: vec![edge],
-                        size: Size::Radius(mm(r)),
-                        section: Section::Circle,
-                    };
-                    let done = match blend(&plate, &[ask], &mut cx) {
-                        Ok(done) => done.done.body,
-                        Err(e) => {
-                            wrong.push(format!("{what}: {e:?}"));
-                            continue;
-                        }
-                    };
-                    sound(&what, &done);
-                    let (got, want) = (whole - vol(&done), taken_to(r, crown, side));
-                    if (got - want).abs() > 1e-6 * want {
-                        wrong.push(format!("{what}: {got} for {want}"));
+    for (mirrored, copied) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut plate = shoulder_plate(long, tilt, mirrored);
+        if copied {
+            plate = scx_bodyq::nurbs_twin(&plate, &[]).unwrap().body;
+        }
+        let whole = vol(&plate);
+        let x = if mirrored { -0.5 * LONG } else { 0.5 * LONG };
+        let edge = edge_at(&plate, [x, 0.0, HIGH]);
+        for &r in sizes {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{long} {tilt} {mirrored} {copied} {r} {proofs:?}");
+                let doc = Document::default();
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let ask = BlendAsk {
+                    edges: vec![edge],
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                };
+                let done = match blend(&plate, &[ask], &mut cx) {
+                    Ok(done) => done.done.body,
+                    Err(e) => {
+                        wrong.push(format!("{what}: {e:?}"));
+                        continue;
                     }
+                };
+                sound(&what, &done);
+                let want = taken_to(r, crown, |s| shoulder_in(s / long, tilt));
+                let got = whole - vol(&done);
+                // the corner where the round's edge on the top ends
+                let end = done
+                    .vertices()
+                    .map(scx_brep::Vertex::point)
+                    .filter(|p| (p.y - r).abs() < 1e-6 && (p.z - HIGH).abs() < 1e-6)
+                    .map(|p| p.x.abs() - LONG)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                if (got - want).abs() > 1e-6 * want || (end - crown).abs() > 2e-5 {
+                    wrong.push(format!("{what}: {got} for {want}, end {end} for {crown}"));
                 }
             }
         }
     }
+    wrong
+}
+
+/// A side that levels off for a moment and goes on deeper has its crown behind the shoulder; tilted by a hundredth
+/// one way it has one before it, the other way no level place at all. Either proof mode, the side run either way.
+#[test]
+fn a_round_past_a_shoulder_ends_at_the_crown_behind_it() {
+    let sizes = [1.5, 2.0, 2.4, 3.5];
+    let wrong: Vec<_> = [(-0.01, 5.665_779_2), (0.0, 10.5), (0.01, 10.526_356_7)]
+        .into_iter()
+        .flat_map(|(tilt, crown)| off_the_crown(12.0, tilt, crown, &sizes))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The side falls away by 3.4e-5 behind its first crown before it goes deeper, over 0.31 of its length on 12 or 0.026
+/// on 1, which no sample of a scan need see: the round ends at the first crown, as well where the second one crosses its
+/// rail (1.04) as where it does not (2.4). The volume hardly tells the crossing from the crown, the corner does.
+#[test]
+fn a_round_ends_before_a_short_dip() {
+    let first = 0.487_303_211;
+    let wrong: Vec<_> = [12.0, 1.0]
+        .into_iter()
+        .flat_map(|long| off_the_crown(long, -0.002, first * long, &[1.04, 2.4]))
+        .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
