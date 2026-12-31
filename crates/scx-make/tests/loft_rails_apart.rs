@@ -1416,3 +1416,31 @@ fn rails_half_round_a_prism_are_undecided_in_a_saved_loft() {
         }
     }
 }
+
+/// Two rails that go twice round a cone in 720 chords each, one evenly and one slowly at first and faster
+/// on: more places than the wires of a guided skin are needed to prove them on it, and they are.
+/// As guides they make the loft of circles between two at different paces, 5717 for 4053 by scale.
+#[test]
+fn rails_of_many_chords_at_two_paces_leave_the_cone_by_the_rule() {
+    let cone = [(0.0, 8.0), (HIGH, 5.0)].map(|(z, r)| {
+        let ring = Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward);
+        Section::new(level(z), vec![ring])
+    });
+    let rail = |from: f64, even: bool| {
+        along(720, move |f| {
+            let on = if even { f } else { f * f.sqrt().sqrt() };
+            let (r, a) = (8.0 - 3.0 * f, (from + 720.0 * on).to_radians());
+            [r * fmath::cos(a), r * fmath::sin(a)]
+        })
+    };
+    let want = core::f64::consts::PI * HIGH / 3.0 * (64.0 + 40.0 + 25.0);
+    for (rails, fit) in orders(&rail(0.0, false), &rail(105.0, true))
+        .iter()
+        .zip(FITS)
+    {
+        let (body, _) = built_by(LoftRules::for_new_loft(), &cone, rails, fit).unwrap();
+        full_clean(&body, "twice round the cone");
+        let v = volume(&body);
+        assert!((v - want).abs() < 1e-6 * want, "{fit:?}: {v}, not {want}");
+    }
+}

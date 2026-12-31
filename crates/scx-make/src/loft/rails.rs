@@ -92,8 +92,8 @@ use super::build::{Loft, LoftEnd, LoftFaces, Plan, RailHeld};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::free::{Free, GAUSS_8};
 use super::guide::{
-    Guides, MAX_WIRES, RailNode, Rounds, Wire, WireAt, any_lean, check_tolerance, guided, paid,
-    pay, proved, rail_corners, runs_straight, skinned, smooth_corners, turned_sections,
+    Guides, MAX_WIRES, RailNode, Rounds, Skins, Wire, WireAt, any_lean, check_tolerance, guided,
+    paid, pay, proved, rail_corners, runs_straight, skinned, smooth_corners, turned_sections,
     turned_skin, wide_step,
 };
 use super::held::{HeldSections, LAID};
@@ -332,8 +332,7 @@ fn unguided(planned: &Planned<'_>, budget: &mut Budget) -> Result<Option<Plan>, 
 /// The places [`Railed::runs_along`] reads only save the loop where a rail is away at one of them. What
 /// a rail does between two of them the loop's bounds hold, over the whole of every span. A spent budget
 /// and a stop come out as such.
-// perf: the loop once, whose skin is the loft's where it proves the rails; else its work is lost, up to
-// `MAX_WIRES` wires where a rail leaves the walls between two places.
+// perf: the loop once, whose skin is the loft's where it proves the rails; else its work is lost.
 #[allow(clippy::too_many_arguments)] // the plan, the rails' and the run's
 fn proved_on<'a>(
     plan: &Plan,
@@ -360,7 +359,7 @@ fn proved_on<'a>(
             if !along.plainly() {
                 return Ok(None);
             }
-            let done = proved(plan, &along, tolerance, doc, budget, stop)?;
+            let done = proved(plan, &along, Skins::Plain, tolerance, doc, budget, stop)?;
             Ok(Some((along, done)))
         });
     match made {
