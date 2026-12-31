@@ -232,8 +232,8 @@ fn a_wall_that_bows_is_not_square_wherever_the_body_lies() {
     }
 }
 
-// How far a wall may bow goes by its outline, not by its height or its place: walls 10 wide allow
-// 5e-9 (half their width by 1e-9), also 1000 high.
+// How far a wall may bow doesn't go by its height or its place: 2e-6, what a file with six decimals
+// may be off by, also 1000 high.
 #[test]
 fn a_tall_wall_may_bow_no_further_than_a_low_one() {
     let d = Document::default();
@@ -241,7 +241,7 @@ fn a_tall_wall_may_bow_no_further_than_a_low_one() {
         for at in [0.0, -5.0, 1e4] {
             let to = at + 10.0;
             let outline = [[at, at], [to, at], [to, to], [at, to]];
-            for (off, straight) in [(4.9e-9, true), (5.1e-9, false)] {
+            for (off, straight) in [(1.9e-6, true), (2.1e-6, false)] {
                 // the middle one of the five control points stands off by 8/3 of the bow
                 let bow = (off * 3.0 / 8.0, [0.0, high]);
                 let prism = bowed_prism(&outline, high, bow, &d).unwrap();
@@ -325,6 +325,79 @@ fn a_walls_net_is_paid_for_before_it_is_read() {
     });
     // the feet cost what they cost, whatever the net's length: the rest is its points
     assert!(paid[1].1 - paid[0].1 >= paid[1].0 - paid[0].0, "{paid:?}");
+}
+
+/// A box 4 x 3 and `high`, its wall at x = 4 leaning out by `off` at the top, all four walls with `all`.
+fn leaning_box(high: f64, off: f64, all: bool) -> Brep {
+    let o = if all { off } else { 0.0 };
+    let v = [
+        [0.0, 0.0, 0.0],
+        [4.0, 0.0, 0.0],
+        [4.0, 3.0, 0.0],
+        [0.0, 3.0, 0.0],
+        [-o, -o, high],
+        [4.0 + off, -o, high],
+        [4.0 + off, 3.0 + o, high],
+        [-o, 3.0 + o, high],
+    ];
+    common::polyhedron(
+        &v,
+        &[
+            &[0, 3, 2, 1],
+            &[4, 5, 6, 7],
+            &[0, 1, 5, 4],
+            &[1, 2, 6, 5],
+            &[2, 3, 7, 6],
+            &[3, 0, 4, 7],
+        ],
+    )
+}
+
+// A wall that really leans, just under and just over what a file's six decimals may be off by. As nets
+// one such wall is let through as square under it and is no straight wall over it.
+#[test]
+fn a_net_that_leans_is_square_up_to_the_rounding_of_a_file() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    for high in [0.01, 0.1, 1.0] {
+        for all in [false, true] {
+            for (off, straight) in [(1.9e-6, true), (2.1e-6, false)] {
+                let planes = leaning_box(high, off, all);
+                let ends = [facing(&planes, z), facing(&planes, -z)];
+                let nets = common::nurbs_twin_but(&planes, &ends);
+                for end in ends {
+                    let read = draft(&nets, end).unwrap();
+                    let square = Draft::Along { angle: 0.0 };
+                    let want = if straight { square } else { Draft::Other };
+                    assert_eq!(read, want, "{high} high, {off:e}, all {all}");
+                }
+            }
+        }
+    }
+}
+
+// The same walls as planes and as nets. Square, both say 0. A plane gives its own angle, so one wall
+// leaning alone is `Other` as a plane, and four alike give that angle: a net let through is read as 0,
+// less than the 2e-6 over its height from it.
+#[test]
+fn a_plane_wall_and_its_net_differ_by_less_than_the_rounding_of_a_file() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    for high in [0.01, 0.1, 1.0] {
+        for (off, straight) in [(0.0, true), (1.9e-6, true), (2.1e-6, false)] {
+            let [one, four] = [false, true].map(|all| leaning_box(high, off, all));
+            let end = facing(&four, z);
+            let angle = along(&four, end);
+            assert!((angle - off / high).abs() < 1e-9, "{high} high: {angle:e}");
+            let nets = common::nurbs_twin_but(&four, &[end, facing(&four, -z)]);
+            if straight {
+                let apart = (angle - along(&nets, end)).abs();
+                assert!(apart < 2e-6 / high, "{high} high: {apart:e}");
+            } else {
+                assert_eq!(draft(&nets, end).unwrap(), Draft::Other);
+            }
+            let alone = draft(&one, facing(&one, z)).unwrap();
+            assert_eq!(alone == Draft::Other, off > 0.0, "{high} high, {off:e}");
+        }
+    }
 }
 
 // Only planes and cones are read as drafted walls: the same walls as nets are not.

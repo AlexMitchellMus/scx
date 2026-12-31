@@ -20,7 +20,10 @@
 //!   and NURBS surfaces (or extrusions) that are a straight extrusion along it: each row of the
 //!   net, along u or along v, the first row moved by one vector along the normal at the same
 //!   weights, within `1e-9` of the first row's size (half its longest side along the coordinate
-//!   axes, at least 1) and the rounding of the net's coordinates;
+//!   axes, at least 1) and the rounding of the net's coordinates. A net written with six
+//!   decimals is off by more: one whose every column of points stands within [`WRITTEN`] of a
+//!   line along the normal counts too, as long as no part of it leans by more than
+//!   [`MOST_LEAN`];
 //! - **drafted walls**: planes, and cones whose axis runs along the face's normal, all leaning
 //!   by one angle from square (within `1e-9` radians, at most [`MOST_DRAFT`]).
 //!
@@ -55,6 +58,17 @@ const SQUARE_SINE: f64 = 1e-9;
 /// each by half an epsilon of the largest coordinate at most. Four points make up the departure:
 /// 6 epsilons on each axis, less than 11 over the three.
 const ROUNDING: f64 = 11.0 * f64::EPSILON;
+
+/// How far (mm) the points above each other in a straight wall's net may stand off a line along
+/// the face's normal, whatever the wall's size: the rounding of a file with six decimals. Two
+/// points that differ along the normal alone, each rounded by half of 1e-6 at most on each axis,
+/// stand off by the root of 3 times 1e-6 at most, 1.74e-6.
+const WRITTEN: f64 = 2e-6;
+
+/// The tangent of the largest angle a net let through by [`WRITTEN`] alone may lean by from one
+/// row to the next: 2e-4, that of `WRITTEN` over 0.01 mm. It keeps `WRITTEN` from letting a
+/// real lean through on a low wall.
+const MOST_LEAN: f64 = 2e-4;
 
 /// How a loft end on a planar face follows the walls beside it ([`walls_draft`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -184,8 +198,63 @@ fn extruded_along(net: &NurbsSurface<3>, n: Vec3) -> bool {
     let by_cols: Option<Vec<Vec<(Vec3, f64)>>> = (0..cols)
         .map(|j| (0..rows).map(|i| at(i, j)).collect())
         .collect();
-    by_rows.is_some_and(|r| rows_moved_along(&r, n))
-        || by_cols.is_some_and(|c| rows_moved_along(&c, n))
+    [by_rows, by_cols]
+        .into_iter()
+        .flatten()
+        .any(|net| rows_moved_along(&net, n) || columns_stand_along(&net, n))
+}
+
+/// Whether every column of `net` (points of equal weight) stands along the unit `n`: no two of
+/// its points further than [`WRITTEN`] apart across `n`, and every row above the one before it,
+/// or every row below, by a step that leans by [`MOST_LEAN`] at most. The line may lean by
+/// [`SQUARE_SINE`] itself, as a cylinder's axis may, which makes no room for a bow.
+///
+/// The surface's derivative along the columns is a sum of those steps with factors that are not
+/// negative, so the wall leans by no more than the steps do anywhere, not only at its points. The
+/// heights may differ along a row: that moves points along the wall and does not bend it.
+fn columns_stand_along(net: &[Vec<(Vec3, f64)>], n: Vec3) -> bool {
+    let Some(first) = net.first() else {
+        return false;
+    };
+    let across = |v: Vec3| v - n * v.dot(n);
+    let level = net.iter().all(|row| {
+        row.len() == first.len()
+            && row
+                .iter()
+                .zip(first)
+                .all(|((_, w), (_, v))| (*w - *v).abs() <= 1e-12 * v.abs().max(1.0))
+    });
+    let steps = |up: Vec3| {
+        net.iter().zip(net.iter().skip(1)).all(|(low, high)| {
+            low.iter().zip(high).all(|((p, _), (q, _))| {
+                let step = *q - *p;
+                across(step).length() <= MOST_LEAN * step.dot(up)
+            })
+        })
+    };
+    level
+        && (steps(n) || steps(-n))
+        && first.iter().enumerate().all(|(j, (base, _))| {
+            let column = || {
+                let points = net.iter().filter_map(|row| row.get(j));
+                points.map(|(p, _)| *p - *base)
+            };
+            // how the column leans from end to end, as far as a direction may
+            let whole = column().next_back().unwrap_or(Vec3::ZERO);
+            let lean = across(whole) / whole.dot(n);
+            let slope = lean.length();
+            let lean = if slope > 0.0 && slope.is_finite() {
+                lean * (SQUARE_SINE / slope).min(1.0)
+            } else {
+                Vec3::ZERO
+            };
+            let off = column().map(|d| (across(d) - lean * d.dot(n)).to_point());
+            let Some(off) = Extent3d::hull(off) else {
+                return false;
+            };
+            let off = Vec3::new(off.x_length(), off.y_length(), off.z_length());
+            off.length() <= WRITTEN
+        })
 }
 
 /// Whether every row of `net` (points and weights) is its first row moved by one vector along
@@ -354,16 +423,22 @@ mod tests {
         }
         let wall = Rows::up(&[0.0, 2.0, 5.0]);
         for row in [0, 1, 2] {
-            // leaning, or bowed where it is the middle row; within the rounding it is neither
-            assert!(!wall.moved(row, [1e-7, 0.0, 0.0]).straight(n), "row {row}");
-            assert!(wall.moved(row, [1e-10, 0.0, 0.0]).straight(n), "row {row}");
+            // leaning, or bowed where it is the middle row; as written with six decimals it is neither
+            assert!(
+                !wall.moved(row, [2.1e-6, 0.0, 0.0]).straight(n),
+                "row {row}"
+            );
+            assert!(wall.moved(row, [1.9e-6, 0.0, 0.0]).straight(n), "row {row}");
             for col in [0, 1, 2] {
-                // narrower at one end, or not level
-                for k in [0, 1, 2] {
+                // narrower at one end
+                for k in [0, 1] {
                     let off = |by: f64| wall.with(row, col, |(p, _)| p[k] += by);
-                    assert!(!off(1e-7).straight(n), "row {row}, column {col}, {k}");
-                    assert!(off(1e-10).straight(n), "row {row}, column {col}, {k}");
+                    assert!(!off(2.1e-6).straight(n), "row {row}, column {col}, {k}");
+                    assert!(off(1.9e-6).straight(n), "row {row}, column {col}, {k}");
                 }
+                // a row that isn't level leaves the wall the same surface
+                let slanted = wall.with(row, col, |(p, _)| p[2] += 0.5);
+                assert!(slanted.straight(n), "row {row}, column {col}");
                 let weighed = |by: f64| wall.with(row, col, |(_, w)| *w += by);
                 assert!(!weighed(1e-9).straight(n), "row {row}, column {col}");
                 assert!(weighed(1e-14).straight(n), "row {row}, column {col}");
@@ -384,18 +459,134 @@ mod tests {
                     rows.placed(&frame).straight(frame.z().as_vec())
                 };
                 for far in [0.0, 1e2, 1e4, 1e6] {
-                    for by in [1e-7, 1e-6, 1e-3] {
+                    for by in [2.1e-6, 1e-3] {
                         for (row, by) in [(1, [by, 0.0, 0.0]), (2, [0.0, by, 0.0])] {
                             let off = wall.moved(row, by);
                             assert!(!placed(&off, far), "{by:?} at {far:e} {toward:?}");
                         }
                     }
-                    assert!(placed(&wall.moved(1, [1e-10, 0.0, 0.0]), far), "{far:e}");
+                    assert!(placed(&wall.moved(1, [1.9e-6, 0.0, 0.0]), far), "{far:e}");
                 }
                 for far in [0.0, 1e2, 1e4, 1e6, 1e8, 1e10] {
                     assert!(placed(&wall, far), "at {far:e} {toward:?}");
                 }
             }
+        }
+    }
+
+    /// Every coordinate of a wall written with six decimals, wherever it lies: still straight, down to
+    /// a height of 0.01, by either end and with any of its columns first.
+    #[test]
+    fn a_wall_written_with_six_decimals_is_straight() {
+        let written = |x: f64| (x * 1e6).round() / 1e6;
+        for high in [0.01, 0.1, 1.0, 10.0, 1e4] {
+            let wall = Rows::up(&[0.0, high]);
+            for far in [0.0, 1e2, 1e4, 1e6] {
+                for k in 0..50 {
+                    let k = f64::from(k);
+                    let z = Vec3::new(fmath::sin(k), 0.3 + 0.01 * k, fmath::cos(k));
+                    let at = Point3::ORIGIN + Vec3::new(-0.6, 0.48, 0.64) * (far + 0.037 * k);
+                    let frame = Frame::new(at, z, Vec3::new(1.0, 0.2, 0.0)).unwrap();
+                    let mut rows = wall.placed(&frame);
+                    for (p, _) in rows.0.iter_mut().flatten() {
+                        *p = p.map(written);
+                    }
+                    let n = frame.z().as_vec();
+                    for _ in 0..3 {
+                        assert!(
+                            rows.straight(n) && rows.straight(-n),
+                            "{high} at {far:e}, {k}"
+                        );
+                        let mut turned = rows.clone();
+                        turned.0.reverse();
+                        assert!(turned.straight(n), "{high} at {far:e}, {k}, reversed");
+                        rows.0.iter_mut().for_each(|row| row.rotate_left(1));
+                    }
+                }
+            }
+        }
+    }
+
+    /// On a low wall the angle rules and not the 2e-6: 2e-4, whichever row or column comes first.
+    #[test]
+    fn a_low_wall_may_lean_by_2e_4_at_most() {
+        for (high, angle, straight) in [
+            (0.001, 1.9e-4, true),
+            (0.001, 2.1e-4, false),
+            (0.009, 1.9e-4, true),
+            (0.009, 2.1e-4, false),
+            // from 0.01 on the 2e-6 rules
+            (0.1, 1.9e-5, true),
+            (0.1, 2.1e-5, false),
+            (10.0, 1.9e-7, true),
+            (10.0, 2.1e-7, false),
+        ] {
+            let wall = Rows::up(&[0.0, high]);
+            for by in [[1.0, 0.0], [0.0, -1.0], [0.6, 0.8]] {
+                let by = by.map(|x| x * high * angle);
+                let mut leaning = vec![wall.moved(1, [by[0], by[1], 0.0])];
+                leaning.extend((0..3).map(|col| {
+                    wall.with(1, col, |(p, _)| {
+                        p[0] += by[0];
+                        p[1] += by[1];
+                    })
+                }));
+                for mut rows in leaning {
+                    for _ in 0..2 {
+                        let read = [Vec3::Z, -Vec3::Z].map(|n| rows.straight(n));
+                        assert_eq!(read, [straight; 2], "{high} high, {angle:e}, {by:?}");
+                        rows.0.reverse();
+                    }
+                }
+            }
+        }
+    }
+
+    /// A direction may be off by a sine of 1e-9, on a net as on a cylinder: over a long wall that is more than
+    /// the 2e-6, and a bow gets none of it.
+    #[test]
+    fn a_long_wall_may_lean_as_a_cylinder_may() {
+        let wall = Rows::up(&[0.0, 5e3, 1e4]);
+        for (lean, bow, straight) in [
+            (0.9e-9, 0.0, true),
+            (0.9e-9, 1.9e-6, true),
+            (0.9e-9, 2.1e-6, false),
+            (0.0, 2.1e-6, false),
+            (1.3e-9, 0.0, false),
+        ] {
+            let mut rows = wall.moved(2, [0.0, lean * 1e4, 0.0]);
+            rows = rows.moved(1, [bow, lean * 5e3, 0.0]);
+            assert_eq!(rows.straight(Vec3::Z), straight, "{lean:e} {bow:e}");
+            rows.0.reverse();
+            assert_eq!(
+                rows.straight(Vec3::Z),
+                straight,
+                "{lean:e} {bow:e} reversed"
+            );
+        }
+    }
+
+    /// A bow is measured from side to side and from row to row, so that a wall gets the same answer from
+    /// either end, and a lean between two near rows isn't hidden by the wall's height.
+    #[test]
+    fn a_bow_is_judged_the_same_from_either_end() {
+        for (z, offs, straight) in [
+            ([0.0, 1.0, 2.0], [0.0, 0.9e-6, -0.9e-6], true),
+            // 1.2e-6 to either side of the first row, 2.4e-6 across
+            ([0.0, 1.0, 2.0], [0.0, 1.2e-6, -1.2e-6], false),
+            // 1e-6 off, over a step of 0.01 and one of 0.001
+            ([0.0, 0.01, 5.0], [0.0, 1e-6, 0.0], true),
+            ([0.0, 0.001, 5.0], [0.0, 1e-6, 0.0], false),
+            // the rows go up and down again
+            ([0.0, 5.0, 2.0], [0.0, 1e-6, 0.0], false),
+        ] {
+            let mut rows = Rows::up(&z);
+            for (row, off) in offs.into_iter().enumerate() {
+                rows = rows.moved(row, [off, 0.0, 0.0]);
+            }
+            assert_eq!(rows.straight(Vec3::Z), straight, "{z:?} {offs:?}");
+            rows.0.reverse();
+            assert_eq!(rows.straight(Vec3::Z), straight, "{z:?} {offs:?} reversed");
         }
     }
 }
