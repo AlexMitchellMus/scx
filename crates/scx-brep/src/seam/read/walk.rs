@@ -375,7 +375,9 @@ impl Walk<'_> {
             // However long: cut finer it would say no more.
             return Some((arc(a, b, Kind::Beside, band), None));
         }
-        (!long).then_some((arc(a, b, Kind::Lost, band), None))
+        // Short and on the line all along is no less known than long.
+        let kind = if flat { Kind::Flat } else { Kind::Lost };
+        (!long).then_some((arc(a, b, kind, band), None))
     }
 
     /// The curve cut into stretches, in order.

@@ -2992,7 +2992,7 @@ mod tests {
                 }
                 _ => false,
             };
-            assert!(same, "{out:?}");
+            assert!(same, "{pts:?}: {out:?}");
         }
         first
     }
