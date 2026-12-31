@@ -10,7 +10,8 @@
 //! placement here. Each carrier is resolved once, the first time it is asked for, and a chain of
 //! placements is followed without recursion, so a hostile chain costs its length and a cycle is a
 //! typed [`Cause::Cycle`]. A carrier on a chain is kept as the one at its end, shared, with its
-//! own placement and the carrier that one places; it has data of its own once it is asked for itself.
+//! own placement and the carrier that one places; it has data of its own once it is asked for itself,
+//! or once it was halfway to one that was ([`own`]).
 
 use std::sync::Arc;
 
@@ -294,15 +295,20 @@ impl<T> Placed<T> {
     }
 }
 
-/// Where the carrier `at` starts from, and the placements that put it where it is: the
-/// one at the end of its chain, or the nearest before it that was asked for already.
-fn start<T: Clone>(slots: &[Slot<Placed<T>>], at: &Placed<T>) -> (T, Placements) {
-    let mut places = Vec::new();
-    let mut next = at.place;
+/// Where the carrier `i`, `at`, starts from, and the carriers from there to it, each with how it is
+/// placed on the one before: the start is the one at the end of its chain, or the nearest before it
+/// that has data of its own.
+fn start<T: Clone>(
+    slots: &[Slot<Placed<T>>],
+    i: usize,
+    at: &Placed<T>,
+) -> (T, Vec<(usize, Rigid)>) {
+    let mut steps = Vec::new();
+    let (mut k, mut next) = (i, at.place);
     let mut from = at.base.clone();
     while let Some((before, by)) = next {
-        places.push(by);
-        next = None;
+        steps.push((k, by));
+        (k, next) = (before, None);
         if let Slot::Done(Ok(c)) = slot(slots, before) {
             match &c.own {
                 Some(own) => from = own.clone(),
@@ -310,8 +316,34 @@ fn start<T: Clone>(slots: &[Slot<Placed<T>>], at: &Placed<T>) -> (T, Placements)
             }
         }
     }
-    places.reverse();
-    (from, Placements(places))
+    steps.reverse();
+    (from, steps)
+}
+
+/// The carrier `i`, `at`, where it is; `moved` puts one through placements. It is kept, and so is the
+/// one halfway from the start. Without that, each of many carriers placed on the far end of a long
+/// chain, or the links of one asked for from the far end backwards, would go the whole way again.
+fn own<T: Clone>(
+    slots: &mut [Slot<Placed<T>>],
+    i: usize,
+    at: Placed<T>,
+    moved: impl Fn(&Placements, &T) -> T,
+) -> T {
+    if at.place.is_none() || at.own.is_some() {
+        return at.own.unwrap_or(at.base);
+    }
+    let (mut from, steps) = start(slots, i, &at);
+    let (first, rest) = steps.split_at(steps.len() / 2);
+    for part in [first, rest] {
+        let Some(&(k, _)) = part.last() else {
+            continue;
+        };
+        from = moved(&Placements(part.iter().map(|s| s.1).collect()), &from);
+        if let Some(Slot::Done(Ok(c))) = slots.get_mut(k) {
+            c.own = Some(from.clone());
+        }
+    }
+    from
 }
 
 /// The model's carriers, resolved on demand, once each.
@@ -371,20 +403,10 @@ impl<'m> Carriers<'m> {
     /// The curve at `i`, resolved.
     pub(crate) fn curve(&mut self, ids: &Index<'_>, i: usize) -> Result<Made, Cause> {
         let at = self.placed_curve(ids, i)?;
-        if at.place.is_none() || at.own.is_some() {
-            return Ok(at.own.unwrap_or(at.base));
-        }
-        let (from, place) = start(&self.curves, &at);
-        let own = match &from {
+        Ok(own(&mut self.curves, i, at, |place, from| match from {
             Made::Point(p) => Made::Point(place.point(*p)),
             Made::Curve(c) => Made::Curve(Arc::new(place.curve(c))),
-        };
-        let kept = Placed {
-            own: Some(own.clone()),
-            ..at
-        };
-        set(&mut self.curves, i, Slot::Done(Ok(kept)));
-        Ok(own)
+        }))
     }
 
     /// The curve at `i` as the one at the end of its chain of placements and how it is placed.
@@ -581,17 +603,9 @@ impl<'m> Carriers<'m> {
         i: usize,
     ) -> Result<Arc<geom::Surface>, Cause> {
         let at = self.placed_surface(ids, i)?;
-        if at.place.is_none() || at.own.is_some() {
-            return Ok(at.own.unwrap_or(at.base));
-        }
-        let (from, place) = start(&self.surfaces, &at);
-        let own = Arc::new(place.surface(&from));
-        let kept = Placed {
-            own: Some(own.clone()),
-            ..at
-        };
-        set(&mut self.surfaces, i, Slot::Done(Ok(kept)));
-        Ok(own)
+        Ok(own(&mut self.surfaces, i, at, |place, from| {
+            Arc::new(place.surface(from))
+        }))
     }
 
     /// The surface at `i`, as [`Self::placed_curve`].
@@ -903,7 +917,7 @@ mod tests {
     }
 
     /// The carriers on a chain of placements share the points of the one at its end; one that is
-    /// asked for has points of its own.
+    /// asked for has points of its own, and so has the one halfway to it.
     #[test]
     fn the_carriers_of_a_chain_share_their_points() {
         let model = chained();
@@ -921,12 +935,54 @@ mod tests {
                 panic!("{i}");
             };
             assert!(matches!(&c.base, Made::Curve(c) if Arc::ptr_eq(c, &base)));
-            assert_eq!(c.own.is_some(), i == LINKS);
+            assert_eq!(c.own.is_some(), i == LINKS || i == LINKS / 2);
             let Slot::Done(Ok(s)) = slot(&carriers.surfaces, i) else {
                 panic!("{i}");
             };
             assert!(Arc::ptr_eq(&s.base, &net));
-            assert_eq!(s.own.is_some(), i == LINKS);
+            assert_eq!(s.own.is_some(), i == LINKS || i == LINKS / 2);
+        }
+    }
+
+    /// How many placements the carriers `asked` for in turn go through, of a chain of `links` that has
+    /// `leaves` more carriers placed on its far end.
+    fn steps(links: usize, leaves: usize, asked: impl Iterator<Item = usize>) -> usize {
+        let mut model = chained();
+        model.surfaces.truncate(1);
+        model.curves.truncate(1);
+        for i in 1..=links + leaves {
+            model.curves.push(Curve {
+                id: i.to_string(),
+                carrier: CurveCarrier::Placed {
+                    basis: (i - 1).min(links).to_string(),
+                    placement: step(i),
+                },
+            });
+        }
+        let ids = Index::new(&model);
+        let mut carriers = Carriers::new(&model, 1.0);
+        let mut all = 0;
+        for i in asked {
+            let at = carriers.placed_curve(&ids, i).unwrap();
+            if at.own.is_none() {
+                all += start(&carriers.curves, i, &at).1.len();
+            }
+            carriers.curve(&ids, i).unwrap();
+        }
+        all
+    }
+
+    /// The work of a chain grows with its length, nearly, and not with its square, in whatever order
+    /// its links are asked for, and where many carriers are placed on its far end.
+    #[test]
+    fn a_long_chain_is_not_gone_through_again_for_each_carrier() {
+        for n in [1_000_usize, 8_000] {
+            let most = n * (n.ilog2() as usize + 2);
+            assert!(steps(n, 0, 1..=n) <= n);
+            assert!(steps(n, 0, (1..=n).rev()) <= most);
+            // Every link once, 7 being prime to both lengths.
+            assert!(steps(n, 0, (0..n).map(|i| i * 7 % n + 1)) <= most);
+            assert!(steps(n, n, n + 1..=2 * n) <= 4 * n);
         }
     }
 
