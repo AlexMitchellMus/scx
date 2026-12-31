@@ -321,3 +321,181 @@ fn a_round_that_runs_on_under_the_boss_is_in_the_way() {
         }
     }
 }
+
+/// The front edges of a slab 40 by 24 and `h` high blended by `r`, above and below.
+fn front(h: f64, r: f64) -> [([f64; 3], f64); 2] {
+    [h, 0.0].map(|z| ([30.0, 0.0, z], r))
+}
+
+/// Such a slab with blocks 3 high on it, each over `x` and `y`.
+fn slab(h: f64, bosses: &[[[f64; 2]; 2]]) -> Brep {
+    bosses
+        .iter()
+        .fold(block([0.0; 3], [40.0, 24.0, h]), |b, [x, y]| {
+            let size = [x[1] - x[0], y[1] - y[0], 4.0];
+            union(&b, &block([x[0], y[0], h - 1.0], size))
+        })
+}
+
+/// A slab's two front edges under one block or two that touch, down to where the two blends of 4 meet at half
+/// its height. Either edge first, on planes and on nets, each made face is in the body, once, and names its
+/// edge. By hand: what a blend takes of a section 4 deep, and what of it stays under a block from `y = a` on.
+#[test]
+fn a_slab_s_front_edges_are_blended_under_one_block_or_two_in_either_order() {
+    let r: f64 = 4.0;
+    // what the blend takes of a section from its contact out to `t` from there
+    let taken = |bevel: bool, t: f64| {
+        if bevel {
+            0.5 * t * t
+        } else {
+            r * t - 0.5 * (t * (r * r - t * t).max(0.0).sqrt() + r * r * fmath::asin(t / r))
+        }
+    };
+    let one = [[[10.0, 20.0], [1.0, 9.0]]];
+    let two = [[[4.0, 12.0], [1.0, 9.0]], [[12.0, 22.0], [2.0, 9.0]]];
+    for (h, bosses) in [(20.0, &one[..]), (8.0, &one), (20.0, &two), (8.0, &two)] {
+        let b = slab(h, bosses);
+        let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        for bevel in [true, false] {
+            let kept = bosses
+                .iter()
+                .map(|[x, y]| (x[1] - x[0]) * (3.0 * (y[1] - y[0]) + taken(bevel, r - y[0])));
+            let want = 40.0 * 24.0 * h - 2.0 * 40.0 * taken(bevel, r) + kept.sum::<f64>();
+            let [up, low] = front(h, r);
+            for (on, b, proofs) in [
+                ("planes", &b, Proofs::Prove),
+                ("planes", &b, Proofs::Sample),
+                ("nets", &net, Proofs::Sample),
+            ] {
+                for sizes in [[up, low], [low, up]] {
+                    let what = format!(
+                        "h {h}, {} blocks, {on}, bevel {bevel}, {proofs:?}",
+                        bosses.len()
+                    );
+                    let made = whole(
+                        b,
+                        &sizes,
+                        bevel,
+                        &Settings::new().with_proofs(proofs),
+                        &Stop::new(),
+                    );
+                    let made = made.0.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    let faces: Vec<_> = made.made.iter().map(scx_blend::MadeFace::face).collect();
+                    for (p, _) in sizes {
+                        let edge = edges_at(b, &[p])[0];
+                        let of = made.made.iter().filter(|m| m.edge() == edge);
+                        let of: Vec<_> = of.map(scx_blend::MadeFace::face).collect();
+                        assert!(!of.is_empty(), "{what}: {faces:?}");
+                        for f in of {
+                            assert_eq!(faces.iter().filter(|&&g| g == f).count(), 1, "{what}");
+                            let on = made.done.body.face(f).unwrap().bounding_box().unwrap();
+                            let near = (on.min().z + on.max().z) / 2.0 - p[2];
+                            assert!(near.abs() < 3.0, "{what}: {near}");
+                        }
+                    }
+                    is(&what, Ok(made.done.body), want);
+                }
+            }
+        }
+    }
+}
+
+/// [`blend`] of `sizes`, each an ask, and the work it charged.
+fn whole(
+    b: &Brep,
+    sizes: &[([f64; 3], f64)],
+    bevel: bool,
+    settings: &Settings,
+    stop: &Stop,
+) -> (Result<scx_blend::Blended, InsertError>, u64) {
+    let asks: Vec<BlendAsk> = sizes
+        .iter()
+        .map(|&(p, r)| BlendAsk {
+            edges: edges_at(b, &[p]),
+            size: if bevel {
+                Size::Chamfer(Chamfer::Equal(mm(r)))
+            } else {
+                Size::Radius(mm(r))
+            },
+            section: if bevel {
+                Section::Chord
+            } else {
+                Section::Circle
+            },
+        })
+        .collect();
+    let (doc, mut scratch) = (Document::default(), Scratch::new());
+    let made = blend(
+        b,
+        &asks,
+        &mut Cx::new(&doc, settings, &mut scratch, stop, &NoTrace),
+    );
+    (made, scratch.charged())
+}
+
+/// A small boss near the upright edge of a block that stands on a wider foot. All of its column is in what the
+/// upright edge's round of 5 takes and never comes to that round's face, so nothing below the boss would tell
+/// that a pillar down to the foot fills it. The round is in the way, whichever edge is first.
+#[test]
+fn a_boss_all_inside_what_an_upright_round_takes_is_no_pillar() {
+    let part = union(
+        &block([0.0; 3], [40.0, 24.0, 20.0]),
+        &block([-10.0, -10.0, -5.0], [60.0, 44.0, 5.0]),
+    );
+    let b = union(&part, &block([0.2, 0.2, 19.0], [0.7, 0.7, 4.0]));
+    let sizes = [([20.0, 0.0, 20.0], 2.0), ([0.0, 0.0, 10.0], 5.0)];
+    for bevel in [true, false] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for sizes in [sizes, [sizes[1], sizes[0]]] {
+                let made = asked(&b, &sizes, (bevel, false), proofs);
+                assert!(
+                    matches!(
+                        &made,
+                        Err(InsertError::Kept {
+                            cause: KeepError::OtherRound { .. },
+                            ..
+                        })
+                    ),
+                    "bevel {bevel}, {proofs:?}: {:?}",
+                    made.map(|b| vol(&b))
+                );
+            }
+        }
+    }
+}
+
+/// The whole of it on the work it charges, on less, and stopped: what parts the column is counted, and a
+/// spent budget and a stop are said as that.
+#[test]
+fn a_bar_s_two_ends_on_a_short_budget_or_stopped_say_so() {
+    let b = slab(8.0, &[[[10.0, 20.0], [1.0, 9.0]]]);
+    let sizes = front(8.0, 4.0);
+    let run = |limit: Option<u64>, stop: &Stop| {
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let settings = match limit {
+            Some(limit) => settings.with_budget(limit),
+            None => settings,
+        };
+        whole(&b, &sizes, true, &settings, stop)
+    };
+    let (made, work) = run(None, &Stop::new());
+    assert!(made.is_ok());
+    assert!(run(Some(work), &Stop::new()).0.is_ok());
+    for limit in (0..16).map(|k| work * k / 16).chain([work - 1]) {
+        let (made, _) = run(Some(limit), &Stop::new());
+        let e = made.map(|d| d.done.report.work).unwrap_err();
+        assert_eq!(
+            e.kind(),
+            scx_num::error::ErrorKind::Exhausted,
+            "{limit} of {work}: {e:?}"
+        );
+    }
+    let stop = Stop::new();
+    stop.set();
+    let (made, _) = run(None, &stop);
+    assert!(
+        matches!(made, Err(InsertError::Stopped)),
+        "{:?}",
+        made.map(|d| d.made)
+    );
+}
