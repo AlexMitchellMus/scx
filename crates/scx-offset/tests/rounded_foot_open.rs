@@ -104,7 +104,7 @@ impl Part {
             let under = self.foot - z;
             [h + sqrt((ball * ball - under * under).max(0.0)), dh]
         };
-        let quarter = gauss(0.0, FRAC_PI_2, 60, |t| {
+        let quarter = gauss(0.0, FRAC_PI_2, 120, |t| {
             let [h, dh] = reach(t, self.round);
             0.5 * (h * h - dh * dh)
         });
@@ -119,7 +119,7 @@ impl Part {
         let whole = |w: f64, lo: f64, top: f64| {
             let bend = 1.25 * self.foot;
             let round = |s: f64| 2.0 * s * self.area(w, lo + s * s);
-            gauss(0.0, sqrt(bend - lo), 60, round) + gauss(bend, top, 8, |z| self.area(w, z))
+            gauss(0.0, sqrt(bend - lo), 120, round) + gauss(bend, top, 16, |z| self.area(w, z))
         };
         if wall < 0.0 {
             return whole(wall, 0.0, HIGH - wall) - whole(0.0, 0.0, HIGH);
