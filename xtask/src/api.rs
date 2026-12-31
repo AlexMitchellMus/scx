@@ -660,7 +660,7 @@ impl Parser<'_> {
                     };
                     self.modules.get_mut(idx).ok_or("module")?.children.push((
                         name,
-                        is_public(&m.vis),
+                        is_public(&m.vis) && !hidden(&m.attrs),
                         child,
                     ));
                     None
@@ -1726,4 +1726,30 @@ fn snippets(root: &Path) -> Result<String, String> {
         }
     }
     Ok(format!("api snippets: {} compiled and ran", names.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A hidden module's items are left out; one that a visible path reaches too is listed there.
+    #[test]
+    fn a_hidden_module_is_not_part_of_the_reference() {
+        let root = std::env::temp_dir().join(format!("scx-api-hidden-{}", std::process::id()));
+        let src = root.join("crates/scx-a/src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("lib.rs"),
+            "//! A crate.\nmod inner { /// One.\n pub fn one() {} /// Two.\n pub fn two() {} }\n\
+             pub use inner::two;\n\
+             #[doc(hidden)]\npub mod internal { pub use crate::inner::{one, two};\n /// Three.\n pub fn three() {} }\n",
+        )
+        .unwrap();
+        let world = parse_world(&root, &["scx-a".to_owned()]).unwrap();
+        let page = render(&world, 0, 0, &[]);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(page.count, 1, "{}", page.block);
+        assert!(page.block.contains("scx_a::two"), "{}", page.block);
+        assert!(!page.block.contains("internal"), "{}", page.block);
+    }
 }

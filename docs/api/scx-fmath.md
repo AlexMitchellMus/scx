@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex's own elementary functions, correctly rounded, with the same bits on every platform (`fmath`), and the error-free transformations they stand on (`eft`).
 
-**Layer:** base · **Path:** `scx_fmath` · **Depends on:** std only · **Public items:** 48 (48 with a doc comment)
+**Layer:** base · **Path:** `scx_fmath` · **Depends on:** std only · **Public items:** 40 (40 with a doc comment)
 
 ### Entry-point functions
 
@@ -34,14 +34,6 @@
 | `scx_fmath::exp2` | `fn exp2(x: f64) -> f64` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | `2^x`. |
 | `scx_fmath::exp_m1` | `fn exp_m1(x: f64) -> f64` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | `e^x - 1`, accurate for small `x` too. |
 | `scx_fmath::hypot` | `fn hypot(x: f64, y: f64) -> f64` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | `sqrt(x^2 + y^2)`, without overflow or underflow on the way. |
-| `scx_fmath::internal::add` | `fn add(a: (f64, f64), b: (f64, f64)) -> (f64, f64)` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | `(a + b)` for two double-doubles, normalised. |
-| `scx_fmath::internal::div` | `fn div(a: (f64, f64), b: (f64, f64)) -> (f64, f64)` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | `a / b` for two double-doubles, normalised. |
-| `scx_fmath::internal::exponent` | `fn exponent(x: f64) -> i32` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | The unbiased binary exponent of a finite nonzero double (`floor(log2 \|x\|)`), also for subnormals. |
-| `scx_fmath::internal::mul` | `fn mul(a: (f64, f64), b: (f64, f64)) -> (f64, f64)` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | `a * b` for two double-doubles, normalised. |
-| `scx_fmath::internal::round_scaled` | `fn round_scaled(hi: f64, lo: f64, k: i32) -> f64` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | The double nearest `(hi + lo) * 2^k` (ties to even), for a normalised pair (`hi = fl(hi + lo)`) with `2^-1000 <= \|hi\| <= 2^1001` and any `k`: one rounding, also when the result is subnormal or overflows. |
-| `scx_fmath::internal::scale` | `fn scale(x: f64, k: i32) -> f64` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | `x * 2^k` for any `k`, rounding once: exact whenever the result is normal, correctly rounded when it is subnormal, infinite when it overflows. |
-| `scx_fmath::internal::sqrt` | `fn sqrt(a: (f64, f64)) -> (f64, f64)` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | `sqrt(a)` for a positive double-double, normalised. |
-| `scx_fmath::internal::unit2` | `fn unit2(x: f64, y: f64) -> (f64, f64)` | [lib.rs](../../crates/scx-fmath/src/lib.rs) | `(x, y) / sqrt(x^2 + y^2)` with each component correctly rounded, for finite `x` and `y` not both zero. |
 | `scx_fmath::ln` | `fn ln(x: f64) -> f64` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | The natural logarithm. |
 | `scx_fmath::ln_1p` | `fn ln_1p(x: f64) -> f64` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | `ln(1 + x)`, accurate for small `x` too. |
 | `scx_fmath::ln_gamma` | `fn ln_gamma(x: f64) -> f64` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | `ln \|Gamma(x)\|`, the logarithm of the gamma function's magnitude, so `ln_gamma(n + 1)` is `ln(n!)`. |
@@ -67,7 +59,6 @@
 | `scx_fmath::eft` | [eft.rs](../../crates/scx-fmath/src/eft.rs) | Error-free transformations: a sum or product of two doubles as the rounded result and its exact rounding error, `a ∘ b = s + e` exactly. |
 | `scx_fmath::exp` | [exp.rs](../../crates/scx-fmath/src/fmath/exp.rs) | `exp` and `exp2`, and the double-double exponential that `powf` and the hyperbolic functions build on. The fast paths of the hyperbolic functions (`hyper_fast`) take `fast_exp`. |
 | `scx_fmath::fmath` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | The transcendental functions, in plain `f64` arithmetic, so a result has the same bits on every platform (`docs/01-architecture.md` §8.3, `docs/07-conventions.md` §7 rule 9). |
-| `scx_fmath::internal` | [lib.rs](../../crates/scx-fmath/src/lib.rs) | What `scx-num` alone needs of the inside of `fmath`: the double-double steps of its exact sums and wide numbers, and the unit vector of two components. |
 | `scx_fmath::log` | [log.rs](../../crates/scx-fmath/src/fmath/log.rs) | `ln`, `log2`, `log10`, `log` to any base and `ln(1 + x)`, and the double-double logarithms `powf` and the inverse hyperbolic functions build on. |
 
 ### Re-exports
@@ -92,13 +83,6 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_fmath::exp2` | `exp2` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
 | `scx_fmath::exp_m1` | `exp_m1` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
 | `scx_fmath::hypot` | `hypot` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
-| `scx_fmath::internal::add` | `add` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
-| `scx_fmath::internal::div` | `div` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
-| `scx_fmath::internal::exponent` | `exponent` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
-| `scx_fmath::internal::mul` | `mul` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
-| `scx_fmath::internal::round_scaled` | `round_scaled` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
-| `scx_fmath::internal::scale` | `scale` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
-| `scx_fmath::internal::sqrt` | `sqrt` | [dd.rs](../../crates/scx-fmath/src/fmath/dd.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
 | `scx_fmath::ln` | `ln` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
 | `scx_fmath::ln_1p` | `ln_1p` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
 | `scx_fmath::ln_gamma` | `ln_gamma` | [mod.rs](../../crates/scx-fmath/src/fmath/mod.rs) | [lib.rs](../../crates/scx-fmath/src/lib.rs) |
