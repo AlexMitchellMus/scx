@@ -216,6 +216,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`leaning-sweep-walls-cross`](#leaning-sweep-walls-cross): a long lens swept leaning along a bow, far past the bend's centre, is built and passes the check, though its walls run through each other.
 - [`rail-sized-leaning-walls-cross`](#rail-sized-leaning-walls-cross): a leaning profile beside its path, sized fast by a rail, is built though its walls run through each other.
 - [`rail-corner-one-wall`](#rail-corner-one-wall): a sweep sized by a guide rail with a corner has one wall across the corner, which rounds it off.
+- [`leaning-chain-sheet-runs-into-the-line-before`](#leaning-chain-sheet-runs-into-the-line-before): an open chain that leans to its path, carried back by an arc into the walls of the line before it, is built as a sheet that runs through itself and passes the check.
 - [`leaning-sweep-folds-unread`](#leaning-sweep-folds-unread): a leaning profile whose walls run back through its own sections is built and called clean.
 - [`flat-sweep-meets-itself-unread`](#flat-sweep-meets-itself-unread): a profile square to a flat path that runs back over itself in a bend, or into the path's next turn, is built and called clean.
 - [`offset-in-past-profile-no-effect`](#offset-in-past-profile-no-effect): a revolved parabola's wall offset inward, where the offset wall must run on past the profile's ends to meet its neighbours, is answered as having no effect and the body is left as it was.
@@ -2188,6 +2189,16 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Truth: none of them is a solid. (a) The far side runs backwards all along the bend and covers the same ground again. (b) The fifth quarter starts at (0, -8), so the second turn runs 8 outside the first, less than the 10 and 15 the profiles span.
 - solidcore (97225bb2a3): builds all three, `check_kept` passes them, and the volume is area times length less the first moment times the turn, which counts what is covered twice twice. The same rectangle bending the other way with 6.5 inside, and a path that ends over its own start, its check does refuse.
 - scx: refuses (a) `TightArc`, (b) `MeetsItself`. Row PF11780. Tests: `the_side_facing_the_bend_counts` and `a_bar_that_meets_its_own_next_turn_is_refused` in crates/scx-paths/tests/issue_sweeps.rs.
+
+### `leaning-chain-sheet-runs-into-the-line-before`
+
+**An open chain that leans to its path is swept along a line and an arc. Where the arc carries the chain back, its walls run into the line's, and the sheet is built and called clean.**
+
+- Input: the path 10 along y from the origin, then 45 degrees to the right about (10, 10, 0) at radius 10. The chain in the plane through the origin that holds z and (1, 1, 0), its points as (distance along (1, 1, 0), z): (6, 0), (7.25, 1), (8.5, 0); or (15, 0), (16.25, 1), (18, 0). Follow, no caps.
+- Truth, by hand: the line carries the chain's point at distance u to (u/√2, u/√2 + t), t from 0 to 10, and the arc turns (u/√2, u/√2 + 10) about (10, 10), both at the point's own height. In the first chain the arc has the point at 6.0042 at (6.0075, 15.9328) after 0.3428 rad, height 0.0033, where the line has the point at 8.4958 at t = 9.925. In the second it has the point at 15.01 at (12.7180, 20.2781) after 0.2008 rad, height 0.008, where the line has the point at 17.986 at t = 7.560. So each sheet passes through itself.
+- solidcore (pin ad0b97bd24, `sweep_along_open_path` run): builds both, areas 37.955 and 58.221, and its full check finds nothing. The chains (2, 0), (3.25, 1), (4.5, 0) and (15, 0), (18, 1) do not cross themselves; there its areas, 41.444 and 47.525, are scx's.
+- scx (issue 3921): refuses both by name, with a place where the walls cross (`Refusal::TurnsBack`).
+- Evidence: scx-make `tests/sweep_leaning_chain.rs`.
 
 ### `leaning-sweep-folds-unread`
 - Input (PF6917): a square of half width 1.2 leaning 70 degrees, kept upright to (0, 1, 1), on a line of 3 into a cubic
