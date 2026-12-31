@@ -205,6 +205,23 @@ pub(crate) fn refs_while<E: From<P21Error>>(
     Ok(out)
 }
 
+/// Gives `on` each reference of the list at `index` of the attributes `p` of `#id`, in turn, none
+/// of them kept: what `on` gives ends the walk.
+pub(crate) fn each_ref<E: From<P21Error>>(
+    id: u64,
+    p: &[Param],
+    index: usize,
+    mut on: impl FnMut(u64) -> core::result::Result<(), E>,
+) -> core::result::Result<(), E> {
+    let expected = "a list of entity references";
+    let bad = || fail(id, EntityCause::BadParam { index, expected });
+    let list = param(id, p, index, expected)?.as_list().ok_or_else(bad)?;
+    for x in list {
+        on(x.as_ref_id().ok_or_else(bad)?)?;
+    }
+    Ok(())
+}
+
 /// Parameter `index` of `#id` as a boolean.
 pub(crate) fn boolean(id: u64, p: &[Param], index: usize) -> Result<bool> {
     param(id, p, index, "a boolean")?.as_bool().ok_or_else(|| {
@@ -340,6 +357,14 @@ pub(crate) fn flat<'a>(
         .or_else(|| b.record("FACE_BOUND"))?;
     let l = all(bound.get(1)?.as_ref_id()?)?;
     matches!(Loop::of(l), Some(Loop::Poly(_))).then_some(p)
+}
+
+/// Whether the face `plan` plans is a [`flat`] `FACE`, which is its own surface
+/// ([`FacePlan::surface`]). A face with a surface that names itself as that surface is none: its
+/// surface does not read.
+pub(crate) fn is_own_plane(ex: &Exchange, plan: &FacePlan) -> bool {
+    plan.surface == plan.entity
+        && (ex.get(plan.entity)).is_some_and(|e| flat(e, |i| ex.get(i)).is_some())
 }
 
 /// The face the build makes of `e`, `#id`, by the id it lists it under ([`FacePlan::entity`]): its

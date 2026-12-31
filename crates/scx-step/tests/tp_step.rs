@@ -2534,6 +2534,41 @@ fn faces_without_a_surface_lie_on_the_plane_of_their_polygons() {
 /// numbers they had in it, and the others come after them. Of `FACE`s alone each has its place.
 #[test]
 fn faces_of_polygons_are_numbered_after_the_faces_read_before() {
+    for (without, want) in [
+        (&[0, 2, 4][..], [3, 0, 4, 1, 5, 2]),
+        (&[5], [0, 1, 2, 3, 4, 5]),
+        (&[0], [5, 0, 1, 2, 3, 4]),
+        (&[], [0, 1, 2, 3, 4, 5]),
+        (&[0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5]),
+    ] {
+        let (ex, _) = box_of_kinds(|k| {
+            if without.contains(&k) {
+                Names::Nothing
+            } else {
+                Names::Plane
+            }
+        });
+        let s = built(&ex);
+        assert_eq!(s.kind, SolidOrSheet::Solid, "{without:?}");
+        near(vol(&s), 6000.0);
+        assert_eq!(s.face_numbers(), want, "{without:?}");
+    }
+}
+
+/// What a face of [`box_of_kinds`] names as its surface.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    /// Its plane, as a `FACE_SURFACE`.
+    Plane,
+    /// Itself, as a `FACE_SURFACE`.
+    Itself,
+    /// Nothing, as a `FACE`.
+    Nothing,
+}
+
+/// The box from the origin to (10, 20, 30), each face one polygon that names what `kind` says, and
+/// its faces.
+fn box_of_kinds(kind: impl Fn(usize) -> Names) -> (Exchange, Vec<u64>) {
     let corners: Vec<V> = (0..8).map(box_corner).collect();
     let faces: [([usize; 4], V, V); 6] = [
         ([0, 2, 3, 1], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
@@ -2543,34 +2578,131 @@ fn faces_of_polygons_are_numbered_after_the_faces_read_before() {
         ([0, 4, 6, 2], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
         ([1, 3, 7, 5], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
     ];
-    for (without, want) in [
-        (&[0, 2, 4][..], [3, 0, 4, 1, 5, 2]),
-        (&[5], [0, 1, 2, 3, 4, 5]),
-        (&[0], [5, 0, 1, 2, 3, 4]),
-        (&[], [0, 1, 2, 3, 4, 5]),
-        (&[0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5]),
-    ] {
-        let mut w = W::default();
-        let points: Vec<u64> = corners.iter().map(|&p| w.pt(p)).collect();
-        let mut fs = Vec::new();
-        for (k, (at, n, x)) in faces.iter().enumerate() {
-            let around = list(&at.map(|c| points[c]));
-            let polygon = w.add(format!("POLY_LOOP('',({around}))"));
-            let bound = w.add(format!("FACE_OUTER_BOUND('',#{polygon},.T.)"));
-            fs.push(if without.contains(&k) {
-                w.add(format!("FACE('',(#{bound}))"))
-            } else {
+    let mut w = W::default();
+    let points: Vec<u64> = corners.iter().map(|&p| w.pt(p)).collect();
+    let mut fs = Vec::new();
+    for (k, (at, n, x)) in faces.iter().enumerate() {
+        let around = list(&at.map(|c| points[c]));
+        let polygon = w.add(format!("POLY_LOOP('',({around}))"));
+        let bound = w.add(format!("FACE_OUTER_BOUND('',#{polygon},.T.)"));
+        fs.push(match kind(k) {
+            Names::Nothing => w.add(format!("FACE('',(#{bound}))")),
+            Names::Plane => {
                 let plane = w.plane(corners[at[0]], *n, *x);
                 w.add(format!("FACE_SURFACE('',(#{bound}),#{plane},.T.)"))
-            });
-        }
-        let shell = closed_shell(&mut w, &fs);
-        let solid = w.add(format!("FACETED_BREP('',#{shell})"));
-        let s = built(&w.file(&[solid]));
-        assert_eq!(s.kind, SolidOrSheet::Solid, "{without:?}");
-        near(vol(&s), 6000.0);
-        assert_eq!(s.face_numbers(), want, "{without:?}");
+            }
+            Names::Itself => {
+                let own = bound + 1;
+                let made = w.add(format!("FACE_SURFACE('',(#{bound}),#{own},.T.)"));
+                assert_eq!(made, own);
+                made
+            }
+        });
     }
+    let shell = closed_shell(&mut w, &fs);
+    let solid = w.add(format!("FACETED_BREP('',#{shell})"));
+    (w.file(&[solid]), fs)
+}
+
+/// A `FACE_SURFACE` has a surface, and one that names itself as that has a wrong one: the body is
+/// refused at it, wherever it is listed, and also beside a `FACE`, which needs none. Read as
+/// surfaces it is the sheet of the others, as in 0.8.0. A `FACE` in its place is read.
+#[test]
+fn a_face_that_names_itself_as_its_surface_is_refused() {
+    let app = ReadOptions::default()
+        .closing_gaps()
+        .keeping_refused_as_surfaces();
+    for place in [0, 3, 5] {
+        for others in [Names::Plane, Names::Nothing] {
+            let (ex, own) = box_of_kinds(|k| if k == place { Names::Itself } else { others });
+            let e = try_built(&ex).err();
+            let said = format!("{e:?}");
+            assert!(
+                matches!(e, Some(BuildError::Malformed(_)))
+                    && said.contains("Unsupported")
+                    && said.contains("FACE_SURFACE")
+                    && said.contains(&own[place].to_string()),
+                "{place}: {said}"
+            );
+            let sheet = open(&ex, &app);
+            assert_eq!(sheet.kind, SolidOrSheet::Sheet, "{place}");
+            assert_eq!(sheet.face_numbers(), [0, 1, 2, 3, 4], "{place}");
+        }
+        let (ex, _) = box_of_kinds(|k| {
+            if k == place {
+                Names::Nothing
+            } else {
+                Names::Plane
+            }
+        });
+        near(vol(&built(&ex)), 6000.0);
+    }
+}
+
+/// The file's one body, as [`import`] builds it under `opts`.
+fn open(ex: &Exchange, opts: &ReadOptions) -> Built {
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut all = import(ex, opts, &mut cx).unwrap();
+    assert_eq!(all.built.len(), 1, "{:?}", all.unbuilt);
+    all.built.remove(0)
+}
+
+/// The file's one body built on a budget of `limit`, with what was charged; `stopped` sets the stop
+/// before.
+fn built_on(ex: &Exchange, limit: u64, stopped: bool) -> (Result<Built, BuildError>, u64) {
+    let r = read(ex, &ReadOptions::default()).unwrap();
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new().with_budget(limit), Stop::new());
+    if stopped {
+        stop.set();
+    }
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = build(ex, &r.bodies[0], &mut cx);
+    (made, scratch.charged())
+}
+
+/// The plane of a `FACE` costs a unit for each corner, before it is read: the work grows with the
+/// corners, what a build takes is enough for it, and less ends it as spent, never as a face without
+/// a plane. A set stop ends it as stopped.
+#[test]
+fn the_corners_of_a_face_without_a_surface_are_paid_for() {
+    let sheet = |n: usize| {
+        let mut w = W::default();
+        let p: Vec<u64> = (0..n)
+            .map(|k| {
+                let t = TAU * k as f64 / n as f64;
+                w.pt([50.0 * fmath::cos(t), 50.0 * fmath::sin(t), 3.0])
+            })
+            .collect();
+        let l = w.add(format!("POLY_LOOP('',({}))", list(&p)));
+        let bound = w.add(format!("FACE_OUTER_BOUND('',#{l},.T.)"));
+        let face = w.add(format!("FACE('',(#{bound}))"));
+        let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        w.file(&[model])
+    };
+    let (few, many) = (sheet(500), sheet(2000));
+    let took = |ex: &Exchange| {
+        let (made, took) = built_on(ex, u64::MAX, false);
+        made.unwrap();
+        took
+    };
+    let (a, z) = (took(&few), took(&many));
+    assert!(a >= 500 && z >= 2000 && z <= 5 * a, "{a} {z}");
+    assert!(built_on(&few, a, false).0.is_ok());
+    for short in [0, 1, 250, 499] {
+        let e = built_on(&few, short, false).0.err();
+        let spent = matches!(&e, Some(e) if e.kind() == scx_num::error::ErrorKind::Exhausted);
+        assert!(spent, "{short}: {e:?}");
+    }
+    // The last units are the check's, on which the body does not hang.
+    assert!(built_on(&few, a - 1, false).0.is_ok());
+    let e = built_on(&few, u64::MAX, true).0.err();
+    assert!(matches!(e, Some(BuildError::Cancelled)), "{e:?}");
 }
 
 /// A polygon that is no convex one: its corners' turns disagree, its area does not. An L of

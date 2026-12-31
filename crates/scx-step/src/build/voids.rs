@@ -32,7 +32,7 @@ use scx_p21::{Exchange, Instance, Param};
 use super::uses::{Uses, loop_of};
 use super::{BuildError, Result};
 use crate::geom;
-use crate::skeleton::{REFS_AT_ONCE, boolean, flat, reference};
+use crate::skeleton::{REFS_AT_ONCE, boolean, flat, is_own_plane, reference};
 use crate::{FacePlan, ImportedBody, ShellRole};
 
 /// A face's plane: a point of it and its unit normal.
@@ -498,8 +498,8 @@ impl<'a> Voids<'a> {
     /// on a plane, one bound, a loop of three straight sides through three different points.
     fn triangle(&mut self, plan: &FacePlan) -> Result<Option<[Point3; 3]>> {
         self.charge(1)?;
-        // A face that is its own surface lies on the plane of its corners.
-        if plan.surface != plan.entity && self.plane(plan.surface).is_none() {
+        // A `FACE` of polygons lies on the plane of its corners.
+        if !is_own_plane(self.ex, plan) && self.plane(plan.surface).is_none() {
             return Ok(None);
         }
         let Some([bound]) = self.bounds(plan.entity) else {

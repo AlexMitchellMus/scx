@@ -45,7 +45,7 @@ use crate::import::{
     AsSurfaces, Blocked, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
 use crate::read::{Whole, read_with};
-use crate::skeleton::{Faults, Loop, boolean, flat, get, reference, refs, wrong};
+use crate::skeleton::{Faults, Loop, boolean, each_ref, flat, get, reference, refs, wrong};
 use crate::solids;
 use crate::tessellated::Reads;
 use crate::{
@@ -2036,7 +2036,7 @@ impl Reading<'_> {
     /// `bounds`: through the mean of their corners, its normal the way they turn, each as its
     /// bound's orientation has it. Their areas are added up: a hole turns the other way and is
     /// smaller than the outline round it, so which bound is the outline need not be known.
-    /// Each corner is charged to the body's work.
+    /// Each bound and each corner is charged to the body's work before it is read.
     ///
     /// # Errors
     ///
@@ -2051,7 +2051,11 @@ impl Reading<'_> {
     ) -> Result<file::Surface> {
         let mut twice = Vec3::ZERO;
         let mut corners = Vec::new();
-        for &bid in bounds {
+        let poll = |k: usize, stop: &Stop| geom::poll(k, stop).map_err(|_| BuildError::Cancelled);
+        rec.stop.check().map_err(|_| BuildError::Cancelled)?;
+        for (k, &bid) in bounds.iter().enumerate() {
+            rec.budget.charge(1).map_err(BuildError::Exhausted)?;
+            poll(k, rec.stop)?;
             let be = get(self.ex, bid)?;
             let bp = be
                 .record("FACE_OUTER_BOUND")
@@ -2062,22 +2066,23 @@ impl Reading<'_> {
                 let e = get(self.ex, id)?;
                 return Err(wrong(e, id, "a face with a surface").into());
             };
-            let from = corners.len();
-            for q in refs(lid, pp, 1)? {
+            // Its first corner and the last one read. The area is taken from the first, so that a
+            // face far from the origin keeps its digits.
+            let mut last: Option<(Point3, Point3)> = None;
+            let mut area = Vec3::ZERO;
+            each_ref(lid, pp, 1, |q| {
                 rec.budget.charge(1).map_err(BuildError::Exhausted)?;
-                geom::poll(corners.len(), rec.stop).map_err(|_| BuildError::Cancelled)?;
+                poll(corners.len(), rec.stop)?;
                 let [x, y, z] = self.reader.point(q)?;
-                corners.push(Point3::new(x, y, z));
-            }
-            let own = corners.get(from..).unwrap_or_default();
-            let Some(&first) = own.first() else {
-                continue;
-            };
-            // From one of its corners, so that a face far from the origin keeps its digits.
-            let area = own
-                .windows(2)
-                .filter_map(|w| Some((*w.first()? - first).cross(*w.get(1)? - first)))
-                .fold(Vec3::ZERO, |a, b| a + b);
+                let p = Point3::new(x, y, z);
+                corners.push(p);
+                let first = last.map_or(p, |(first, before)| {
+                    area += (before - first).cross(p - first);
+                    first
+                });
+                last = Some((first, p));
+                Ok::<_, BuildError>(())
+            })?;
             twice = if boolean(bid, bp, 2)? {
                 twice + area
             } else {
@@ -2088,18 +2093,23 @@ impl Reading<'_> {
         let &first = corners.first().ok_or_else(|| none.clone())?;
         let (size, normal) = twice.length_and_unit().ok_or_else(|| none.clone())?;
         let share = 1.0 / corners.len() as f64;
-        let mean = corners
-            .iter()
-            .fold(Vec3::ZERO, |sum, &p| sum + (p - first) * share);
+        let (mut mean, mut long) = (Vec3::ZERO, 0.0_f64);
+        for (k, &p) in corners.iter().enumerate() {
+            poll(k, rec.stop)?;
+            mean += (p - first) * share;
+            long = long.max((p - first).length());
+        }
         // All but a line: narrower than the allowance on its longest reach from a corner. Its
         // corners are on a plane through that line whichever way it is turned about it; where they
         // are not, the area is rounding and so is the normal.
-        let long = corners.iter().map(|&p| (p - first).length());
-        let long = long.fold(0.0_f64, f64::max);
-        let off = |p: &Point3| (*p - first - mean).dot(normal.as_vec()).abs();
         let allowed = self.asm.allowance();
-        if size <= allowed * long && corners.iter().any(|p| off(p) > allowed) {
-            return Err(none);
+        if size <= allowed * long {
+            for (k, &p) in corners.iter().enumerate() {
+                poll(k, rec.stop)?;
+                if (p - first - mean).dot(normal.as_vec()).abs() > allowed {
+                    return Err(none);
+                }
+            }
         }
         Ok(file::Surface::Plane {
             position: file::Placement {
@@ -2235,7 +2245,8 @@ impl Reading<'_> {
         if bounds.len() > MAX_BOUNDS {
             return Err(uses::too_many_bounds(id, bounds.len()));
         }
-        let (trimmed, given) = if surface == id {
+        let polygons = surface == id && flat(e, |i| self.ex.get(i)).is_some();
+        let (trimmed, given) = if polygons {
             (
                 std::sync::Arc::new(self.plane_of(id, &bounds, rec)?),
                 geom::refined::Given::default(),
