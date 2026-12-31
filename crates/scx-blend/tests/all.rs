@@ -873,6 +873,7 @@ mod wall_foot;
 mod wall_foot_setting;
 mod wall_rail_on_rim;
 mod wide_chamfer;
+mod wider_than_the_open_end;
 mod width_corner;
 mod window_blend_ends;
 mod wing_cap;

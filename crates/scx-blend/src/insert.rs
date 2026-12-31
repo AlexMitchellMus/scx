@@ -11387,7 +11387,26 @@ pub(crate) fn as_asked(
             made_corner::source(before, x)
         }
     };
-    match &mut w.kind {
+    if !kind_named(&mut w.kind, edge, face, vertex) {
+        return;
+    }
+    match &mut w.entity {
+        Entity::Edge(e) => *e = edge(*e),
+        Entity::Face(f) => *f = face(*f),
+        Entity::Vertex(v) => *v = vertex(*v),
+        Entity::Region(_) | Entity::Shell(_) => {}
+    }
+}
+
+/// Names what `kind` says of the body a blend was given by `edge`, `face` and `vertex`; `false` where it is
+/// of another kind, which says nothing of that body here.
+pub(crate) fn kind_named(
+    kind: &mut WarningKind,
+    mut edge: impl FnMut(EdgeId) -> EdgeId,
+    mut face: impl FnMut(FaceId) -> FaceId,
+    mut vertex: impl FnMut(VertexId) -> VertexId,
+) -> bool {
+    match kind {
         WarningKind::PickNotHonoured { why } => match why {
             NotHonoured::DistanceStopsAtEdge { edge: e }
             | NotHonoured::TakenByRound { by: Some(e) } => *e = edge(*e),
@@ -11409,14 +11428,9 @@ pub(crate) fn as_asked(
         WarningKind::LawByParameter { .. }
         | WarningKind::ChamferRanRound { .. }
         | WarningKind::FeatureRemoved { .. } => {}
-        _ => return,
+        _ => return false,
     }
-    match &mut w.entity {
-        Entity::Edge(e) => *e = edge(*e),
-        Entity::Face(f) => *f = face(*f),
-        Entity::Vertex(v) => *v = vertex(*v),
-        Entity::Region(_) | Entity::Shell(_) => {}
-    }
+    true
 }
 
 /// How a turn of [`in_turns`] stands to the turns before it.
@@ -23045,7 +23059,20 @@ fn once_made(
     }
     // a convex round whose rail leaves its face into the material, beyond a wall (the pin's
     // `RoundIntoMaterial`, PF1375): refused before any overflow is built
-    let (owed, floors) = into_material(body, plan, asks, opts, budget, cx)?;
+    let (owed, floors) = match into_material(body, plan, asks, opts, budget, cx) {
+        // a wall's foot not proved clear of a band beside a bent wall (row PF12949): where the blend is
+        // read off a block no deeper than it needs, a foot far off is not in it, and one that is near is
+        // judged there. Nothing is built yet, and the refusal stands where that route gives nothing
+        Err(
+            e @ InsertError::Unrolled {
+                why: RollWhy::WallFoot { .. },
+                ..
+            },
+        ) => {
+            return past_the_mouth(body, plan, asks, opts, (budget, in_scratch), cx)?.ok_or(e);
+        }
+        read => read?,
+    };
     if let Some(owed) = owed {
         cx.scratch.owe(owed, None);
     }
@@ -23150,6 +23177,12 @@ fn once_made(
         && let Some(made) = crate::crease::over_edge(body, plan, asks, budget, cx)?
     {
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
+    // blends of the rim of a flat face, wider than that face, beside a wall that is neither flat nor about
+    // the edge's axis (row PF12949): the region is neither a prism nor a turned one, so it is read off a
+    // body with a wider face; decided from the plan's faces before any corner is judged
+    if let Some(made) = past_the_mouth(body, plan, asks, opts, (budget, in_scratch), cx)? {
         return Ok(made);
     }
     // the foot round of a boss on a net, taller than the boss (row PF6388): the rounds on the
@@ -23768,6 +23801,48 @@ fn ruled_through(surface: &Surface, at: Point3, to: Point3, approx: f64) -> bool
         }
         _ => false,
     }
+}
+
+/// The blends of `plan` wider than the flat face they are on, beside a bent wall ([`crate::past_mouth`],
+/// row PF12949), where no other route takes them: not a round of one net edge ([`off_curved`]), nor a
+/// chamfer of one closed edge that is no circle, whose sheet [`crate::cone_wall`] traces, nor what the
+/// crease trim reads a section of ([`crate::crease::beyond_refused`], reads only). `None` for any other
+/// plan, and where a step gives nothing. `in_scratch` grows by what of `budget` the steps have noted in the
+/// scratch themselves, whatever comes of them.
+fn past_the_mouth(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    (budget, in_scratch): (&mut Budget, &mut u64),
+    cx: &mut Cx<'_>,
+) -> Result<Option<crate::crease_trim::Creased>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let Some(on) = crate::past_mouth::read(body, plan, asks, opts, tol, budget, cx.stop)? else {
+        return Ok(None);
+    };
+    let Some(first) = on.overflow() else {
+        return Ok(None);
+    };
+    let no_circle = |e: EdgeId| {
+        let shape = body.edge(e).map(scx_brep::Edge::shape);
+        !matches!(shape, Some(EdgeShape::Curve { curve, .. }) if matches!(curve, Curve::Circle(_)))
+    };
+    let traced = matches!(asks, [ask] if ask.section == scx_surface::blend::Section::Chord)
+        && matches!(plan.chains(), [one] if one.chain().is_closed()
+            && matches!(one.chain().links(), [link] if link.one().is_ok_and(no_circle)));
+    if traced
+        || off_curved(body, plan, asks, &first).is_some()
+        || !crate::crease::beyond_refused(body, plan, asks, first, budget, cx)?
+    {
+        return Ok(None);
+    }
+    let Some(made) = crate::past_mouth::blend(body, asks, &on, opts, (budget, in_scratch), cx)?
+    else {
+        return Ok(None);
+    };
+    crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+    Ok(Some(made))
 }
 
 /// Row PF1986: the edge of `overflow` where it is a round's rail off its face all across
