@@ -759,6 +759,16 @@ fn a_move_in_two_steps_that_fails_tells_all_it_did() {
         assert_eq!(told, charged, "{grant}");
         assert!((grant + 1..=grant + 2).contains(&told), "{grant}: {told}");
     }
+    // A grant that ends before the Boolean is not the Boolean's to refuse, and tells the same.
+    for grant in [1000, 3000] {
+        let (made, told, charged) = run(grant, &Stop::new(), none);
+        assert!(
+            matches!(&made, Err(e) if e.kind() == ErrorKind::Exhausted && !matches!(e, OffsetError::Boolean(_))),
+            "{grant}: {made:?}"
+        );
+        assert_eq!(told, charged, "{grant}");
+        assert!(told > grant, "{grant}: {told}");
+    }
     let stop = Stop::new();
     let (made, told, charged) = run(u64::MAX, &stop, &StopAt(&stop, "pull: the rest"));
     assert!(matches!(made, Err(OffsetError::Stopped)), "{made:?}");

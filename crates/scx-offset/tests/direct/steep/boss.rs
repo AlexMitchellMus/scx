@@ -903,3 +903,178 @@ fn turn_at(x: f64, z: f64, angle: f64) -> Motion {
         angle,
     }
 }
+
+/// Two posts on the plate of [`post_on_plate`], 12 x 12 over x = 0 to 12 and 6 x 12 over x = 16 to 22, tops at 8.
+/// Where `raised`, the plate is 1 higher from x = 14 on, so the far post stands on another face. The far post is
+/// put on first where `far_first`. The body, its tops and the faces they stand on, the near post's first.
+fn two_posts(raised: bool, far_first: bool, cx: &mut Cx<'_>) -> (Brep, [FaceId; 2], [FaceId; 2]) {
+    let up = if raised { 1. } else { 0. };
+    let near = (frame(0., 0., 0.), [mm(12.), mm(12.), mm(8.)]);
+    let far = (frame(16., 0., up), [mm(6.), mm(12.), mm(8. - up)]);
+    let step = (frame(14., -8., 0.), [mm(16.), mm(30.), mm(1.)]);
+    let mut parts = if far_first {
+        vec![far, near]
+    } else {
+        vec![near, far]
+    };
+    if raised {
+        parts.insert(0, step);
+    }
+    let mut b = scx_make::block(&frame(-10., -8., -5.), [mm(40.), mm(30.), mm(5.)], cx)
+        .unwrap()
+        .body;
+    for (at, size) in parts {
+        let part = scx_make::block(&at, size, cx).unwrap().body;
+        b = scx_boolean::boolean(&b, &part, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+    }
+    let level = |z: f64, x: [f64; 2]| {
+        let on = |p: Point3| (p.z - z).abs() < 1e-9 && x[0] < p.x && p.x < x[1];
+        let mut found = b
+            .faces()
+            .filter(|f| f.uses().all(|u| on(u.start().point())));
+        let one = found.next().unwrap().id();
+        assert!(found.next().is_none());
+        one
+    };
+    let tops = [level(8., [-1., 13.]), level(8., [15., 23.])];
+    let feet = if raised {
+        [level(0., [-11., 15.]), level(1., [13., 31.])]
+    } else {
+        [level(0., [-11., 31.]); 2]
+    };
+    (b, tops, feet)
+}
+
+/// The tops said to have cut into the plate, each with the face it went into.
+fn cut_in(done: &Done<Moved>) -> Vec<(FaceId, FaceId)> {
+    let one = |w: &Warning| match (w.entity, &w.kind) {
+        (Entity::Face(top), WarningKind::CutIntoPlate { plate }) => Some((top, *plate)),
+        _ => None,
+    };
+    done.report.warnings.iter().filter_map(one).collect()
+}
+
+/// Two tops turned in one move: the one that went under its whole foot is named, with the face it went into, and
+/// not whichever is asked first or has the lower id. Where both did, both are; where the other is under a part of
+/// its own foot, that has no say. Asked to stop, the refusal names a top that went under, the same in either order.
+#[test]
+fn the_top_that_cut_in_is_the_one_named() {
+    both(|_, _, cx| {
+        for (raised, far_first) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (b, tops, feet) = two_posts(raised, far_first, cx);
+            assert_eq!(tops[0] < tops[1], !far_first);
+            let up = if raised { 1. } else { 0. };
+            let whole = WIDE + 480. * up + 144. * 8. + 72. * (8. - up);
+            // What goes of each post and of the plate under it.
+            let near_goes = |x: f64, s: f64| 144. * s * (6. - x);
+            let far_goes = |x: f64, s: f64| 72. * s * (19. - x);
+            // Where the turn's line is, its slope, and which tops are under their whole feet.
+            for (x, s, cut) in [
+                (-4., 8. / 18., [false, true]),
+                (-60., 9. / 60., [true, true]),
+                // The near post keeps a wedge, and beyond x = 11 its top is in the plate.
+                (-20., 8. / 31., [false, true]),
+            ] {
+                let at = format!("raised {raised}, far first {far_first}, from {x}");
+                let by = turn_at(x, 8., fmath::atan(s));
+                let want: Vec<_> = {
+                    let mut named: Vec<_> = (0..2)
+                        .filter(|&i| cut[i])
+                        .map(|i| (tops[i], feet[i]))
+                        .collect();
+                    named.sort();
+                    named
+                };
+                let left = whole - near_goes(x, s) - far_goes(x, s);
+                for pick in [tops, [tops[1], tops[0]]] {
+                    let done = move_faces_with(&b, &pick, by, AtPlate::AsBefore, cx).unwrap();
+                    close(valid(&done.body, cx), left);
+                    assert_eq!(cut_in(&done), want, "{at}");
+                    let done = move_faces_with(&b, &pick, by, AtPlate::CutIn, cx).unwrap();
+                    close(valid(&done.body, cx), left);
+                    assert_eq!(cut_in(&done), [], "{at}");
+                    let stopped = move_faces_with(&b, &pick, by, AtPlate::Stop, cx);
+                    // From x = -20 both tops go past a foot, and the least id is named.
+                    let named = if x == -4. {
+                        tops[1]
+                    } else {
+                        tops[0].min(tops[1])
+                    };
+                    assert!(
+                        matches!(
+                            &stopped,
+                            Err(LocalError::Unsupported(LocalCause::Move(
+                                MoveUnsupported::StopAtPlate { face }
+                            ))) if *face == named
+                        ),
+                        "{at}: {named:?}, {:?}",
+                        stopped.map(|d| d.report.warnings)
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// A block whose side is the plate's own side too: that wall runs on past the block, and the plane of the top
+/// goes under edges of it the top never comes to. A top that ends on its foot tells of no cut there.
+#[test]
+fn a_wall_that_runs_on_as_the_plates_side_tells_of_no_cut() {
+    both(|cube, _, cx| {
+        let (b, lid) = flush(cube, cx);
+        // Turned down towards +y until the far wall ends that far under its foot, less than the resolution.
+        for under in [0., 9e-6] {
+            let slope = (10. + under) / 13.;
+            let by = Motion::Rotate {
+                point: Point3::new(0., -3., 10.),
+                axis: UnitVec3::X,
+                angle: -fmath::atan(slope),
+            };
+            let done = move_faces_with(&b, &[lid], by, AtPlate::AsBefore, cx).unwrap();
+            let want = 18. * 24. * 4. + 100. * (10. - 8. * slope);
+            let got = valid(&done.body, cx);
+            // What goes with the wall is no more than a slab of that height.
+            assert!((got - want).abs() <= 1e-8 + 100. * under, "{got} vs {want}");
+            assert_eq!(cut_in(&done), [], "{under}");
+        }
+    });
+}
+
+/// Sets the stop where a space is swept and the feet are read next.
+struct StopAtTheFeet<'a>(&'a Stop);
+
+impl Trace for StopAtTheFeet<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase("swept.feet") {
+            self.0.set();
+        }
+    }
+}
+
+/// A stop while the feet are read ends the move, and the work of the space made by then is told.
+#[test]
+fn a_stop_at_the_feet_tells_the_work_of_the_space_made() {
+    both(|_, _, cx| {
+        let (b, tops, _) = two_posts(false, false, cx);
+        let by = turn_at(-60., 8., fmath::atan(9. / 60.));
+        let run = |mode: AtPlate, stop: &Stop, sink: &dyn Trace| {
+            let settings = Settings::new().with_proofs(cx.settings.proofs);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(cx.doc, &settings, &mut scratch, stop, sink);
+            let made = move_faces_with(&b, &tops, by, mode, &mut cx);
+            (made.map(|d| d.report.work), scratch.unreported())
+        };
+        let (all, lost) = run(AtPlate::AsBefore, &Stop::new(), &NoTrace);
+        let all = all.unwrap();
+        assert_eq!(lost, 0);
+        for mode in [AtPlate::AsBefore, AtPlate::Stop] {
+            let stop = Stop::new();
+            let (made, lost) = run(mode, &stop, &StopAtTheFeet(&stop));
+            assert_eq!(made, Err(LocalError::Stopped), "{mode:?}");
+            // All but the reading of eight walls and their feet was done.
+            assert!(lost < all && all - lost < 400, "{mode:?}: {lost} of {all}");
+        }
+    });
+}

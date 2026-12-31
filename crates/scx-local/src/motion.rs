@@ -95,7 +95,7 @@ pub use unread::replace_faces_unread;
 use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
-use scx_brep::op::{Cx, Done, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, Event, Report, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, Entity, FaceId};
 use scx_check::{CheckError, Finding, Undecided};
 use scx_num::budget::Budget;
@@ -1259,21 +1259,20 @@ fn met_around(
             // A turn asked to stop at the plate takes nothing out of a face it passes.
             Swept::Made(done) if at == AtPlate::Stop => {
                 let before = search.budget.used();
+                cx.trace.event(Event::Phase("swept.feet"));
                 let mut meter = Meter::new(&mut search.budget, cx.stop);
                 // Nor does one that only used up a wall of the block, down to its foot.
-                let tilts = match tilts(body, &sweeps, &mut meter) {
-                    Ok(true) => crate::swept::walls_alone(body, &done.body, &sweeps, &mut meter)
-                        .map(|alone| !alone),
-                    told => told,
+                let past = match tilts(body, &sweeps, &mut meter) {
+                    Ok(true) => crate::swept::past_the_plate(body, &done.body, &sweeps, &mut meter),
+                    told => told.map(|_| None),
                 };
                 (cx.scratch).note_unreported(search.budget.used().saturating_sub(before));
-                if matches!(tilts, Ok(false)) {
+                if matches!(past, Ok(None)) {
                     return Ok(Some(*done));
                 }
                 // No report carries the space that is not taken.
                 cx.scratch.note_unreported(done.report.work);
-                tilts?;
-                let face = sweeps.first().map(|w| w.0).ok_or(LocalDefect::Boundary)?;
+                let face = past?.ok_or(LocalDefect::Boundary)?;
                 return Err(MoveUnsupported::StopAtPlate { face }.into());
             }
             Swept::Made(mut done) => {
@@ -1282,16 +1281,23 @@ fn met_around(
                     && matches!(by, Motion::Rotate { .. } | Motion::TurnThenShift { .. })
                 {
                     let before = search.budget.used();
+                    cx.trace.event(Event::Phase("swept.feet"));
                     let mut meter = Meter::new(&mut search.budget, cx.stop);
-                    let cut =
-                        crate::swept::cut_inside_a_foot(body, &done.body, &sweeps, &mut meter);
+                    let cuts =
+                        crate::swept::cuts_inside_feet(body, &done.body, &sweeps, &mut meter);
                     (cx.scratch).note_unreported(search.budget.used().saturating_sub(before));
-                    if let (Some(plate), Some((face, _))) = (cut?, sweeps.first()) {
-                        done.report.warnings.push(Warning {
-                            entity: Entity::Face(*face),
+                    if cuts.is_err() {
+                        // No report carries the space made.
+                        cx.scratch.note_unreported(done.report.work);
+                    }
+                    let cuts = cuts?;
+                    if !cuts.is_empty() {
+                        let warnings = &mut done.report.warnings;
+                        warnings.extend(cuts.into_iter().map(|(face, plate)| Warning {
+                            entity: Entity::Face(face),
                             kind: WarningKind::CutIntoPlate { plate },
-                        });
-                        done.report.warnings.sort();
+                        }));
+                        warnings.sort();
                     }
                 }
                 return Ok(Some(*done));
