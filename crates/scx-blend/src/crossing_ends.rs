@@ -50,6 +50,8 @@
 //! a third where they do. Decided from the geometry before anything is
 //! built: topology, one tangent per edge end, and each asked edge's convexity.
 
+use std::collections::BTreeSet;
+
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
@@ -300,6 +302,7 @@ pub(crate) fn passes(
     stop: &Stop,
 ) -> Result<Option<Passes>, PlanError> {
     let mut picks: Vec<Pick> = Vec::new();
+    let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
     let mut rounds = false;
     for a in asks {
         // (a round only where its square ends count: two of them ending on the faces across meet as before)
@@ -310,7 +313,9 @@ pub(crate) fn passes(
         };
         rounds |= round;
         for &e in &a.edges {
-            if picks.iter().any(|p| p.edge == e) {
+            stop.check()?;
+            budget.charge(1)?;
+            if !seen.insert(e) {
                 return Ok(None);
             }
             let Some(mut p) = pick(body, e, d.mm()) else {

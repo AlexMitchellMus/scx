@@ -3965,6 +3965,7 @@ fn uprights_then(
     let work = |m: &Blended| m.done.report.work;
     let spent = |cx: &Cx<'_>| cx.scratch.charged().saturating_sub(since);
     let [lead, rest] = reading(since, cx, |b, cx| {
+        spend_units(b, cx.stop, opts.end_at.len() as u64)?;
         crate::upright_first::split(asks, leads, b, cx)
     })?;
     let (places, lead): (Vec<usize>, Vec<BlendAsk>) = lead.into_iter().unzip();
@@ -3982,14 +3983,28 @@ fn uprights_then(
     let changes = &first.done.changes;
     // the picks left, each piece with the pick it is of
     let read = |b: &mut Budget, cx: &mut Cx<'_>| {
-        let history = changes.edges.created.len() + changes.edges.split.len();
+        let mut pay = |n: usize| spend_units(b, cx.stop, n as u64);
+        let long = crate::upright_first::Lengths::of(changes, &mut pay)?;
         let (mut now, mut places) = (Vec::new(), Vec::new());
         let mut of: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
         let mut rules = Vec::new();
+        let turns = opts.edge_turns.len();
         for (i, a) in &rest {
-            spend_units(b, cx.stop, 1 + (a.edges.len() * (1 + history)) as u64)?;
+            // each edge is looked for in the history three times, and a joined one's others in the ask
+            let n = a.edges.len();
+            let joins = if changes.edges.merged.is_empty() {
+                0
+            } else {
+                n * long.edges
+            };
+            pay(1 + n * (1 + 3 * long.edges + joins + turns) + turns * long.vertices)?;
+            let mut pieces = 0;
             for &e in &a.edges {
-                of.extend(now_of(e, &a.edges, changes)?.into_iter().map(|x| (x, e)));
+                for x in now_of(e, &a.edges, changes)? {
+                    pay(1)?;
+                    pieces += 1;
+                    of.insert(x, e);
+                }
             }
             rules.extend(turn_rules(
                 &a.edges,
@@ -3997,18 +4012,23 @@ fn uprights_then(
                 Some((changes, at, a.edges.as_slice())),
                 opts,
             ));
+            pay(pieces * (pieces + long.faces))?;
             for x in carried(a, &a.edges, changes, at)? {
                 places.push(*i);
                 now.push(x);
             }
         }
+        // the corner styles, single ends and single extensions named on what is left
+        let corners = opts.corner_at.len();
+        pay(2 * corners * (corners + long.vertices))?;
+        pay(opts.end_at.len() * (1 + of.len()))?;
+        if !opts.edge_extensions.is_empty() {
+            pay(2 * (opts.edge_extensions.len() + of.len()))?;
+        }
         Ok((now, places, of, rules))
     };
     let (now, then_places, of, edge_turns) = reading(since, cx, read)?;
     let inherited = Inherited::new(opts, changes);
-    reading(since, cx, |b, cx| {
-        spend_units(b, cx.stop, (opts.end_at.len() * (1 + of.len())) as u64)
-    })?;
     let end_at = (opts.end_at.iter())
         .filter(|x| !leads.contains(&x.edge))
         .map(|x| {
@@ -4032,88 +4052,22 @@ fn uprights_then(
     let then = noted(since, cx, |cx| step_styled(at, &now, &own, cx), work)
         .map_err(|e| asks_as_given(of_the_whole(e, before), &then_places))
         .map_err(|e| inherited.as_given(e))?;
-    for mut w in cx.scratch.take_warnings(mark) {
-        as_asked(&mut w, body, changes, &of);
-        cx.scratch.note_warning(w);
-    }
-    let out = &then.done.body;
-    // the lists joined below, each read a fixed number of times
-    let lists = 2 * (first.made.len() + then.made.len())
-        + 4 * (first.ends.len() + then.ends.len())
-        + (1 + then.corners.len()) * (first.corners.len() + then.corners.len())
-        + 3 * asks.iter().map(|a| a.edges.len()).sum::<usize>();
-    reading(since, cx, |b, cx| spend_units(b, cx.stop, lists as u64))?;
-    // what the first step says of the request stays as it is, what it says of its body is said of the
-    // result; the second's names the picks
-    let idle = |w: &Warning| w.kind == WarningKind::RunOnChangedNothing;
-    let of_request = |w: &Warning| kind_named(&mut { w.kind }, |x| x, |x| x, |x| x);
-    let all_idle =
-        first.done.report.warnings.iter().any(idle) && then.done.report.warnings.iter().any(idle);
-    let mut report = first.done.report.clone();
-    let mut said: Vec<Warning> = (report.warnings.iter())
-        .filter(|w| of_request(w) && !idle(w))
-        .copied()
-        .collect();
-    report.warnings.retain(|w| !of_request(w));
-    let mut report = retold(report, at, &then.done.changes, out);
-    let mut second = then.done.report.clone();
-    second.warnings.retain(|w| !idle(w));
-    for w in &mut second.warnings {
-        as_asked(w, body, changes, &of);
-    }
-    if all_idle && let Some(edge) = asks.iter().flat_map(|a| a.edges.iter().copied()).min() {
-        said.push(Warning {
-            entity: Entity::Edge(edge),
-            kind: WarningKind::RunOnChangedNothing,
-        });
-    }
-    report.warnings.extend(said);
-    report.extend(second);
-    // the faces made, each by its pick and its ask as given, the second step's chains after the first's
-    let mut made = first.made;
-    let mut corners = first.corners;
-    for m in &mut made {
-        m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
-    }
-    let chains = made.iter().map(|m| m.chain + 1).max().unwrap_or(0);
-    crate::keep_features::carry_made(&mut made, &mut corners, &then.done.changes, out);
-    for mut m in then.made {
-        m.ask = then_places.get(m.ask).copied().unwrap_or(m.ask);
-        m.edge = of.get(&m.edge).copied().unwrap_or(m.edge);
-        m.chain += chains;
-        made.push(m);
-    }
-    for mut c in then.corners {
-        c.vertex = made_corner::source(changes, c.vertex);
-        made_corner::put(&mut corners, c);
-    }
-    // the ends the part as given has: not those at a corner an upright's chamfer cut off
-    let mut picked: BTreeMap<VertexId, usize> = BTreeMap::new();
-    for e in asks.iter().flat_map(|a| &a.edges) {
-        for v in body.edge(*e).into_iter().flat_map(scx_brep::Edge::ends) {
-            *picked.entry(v).or_default() += 1;
+    // both steps' lists and histories as one blend's, on the same allowance
+    let noted = cx.scratch.take_warnings(mark);
+    let steps = crate::upright_first::Steps {
+        body,
+        asks,
+        of: &of,
+        places: [&places, &then_places],
+    };
+    let mut whole = reading(since, cx, |b, cx| {
+        let (whole, noted) = steps.joined(first, then, noted, b, cx)?;
+        for w in noted {
+            cx.scratch.note_warning(w);
         }
-    }
-    let mut ends = first.ends;
-    ends.extend(then.ends.into_iter().map(|mut x| {
-        x.edge = of.get(&x.edge).copied().unwrap_or(x.edge);
-        x
-    }));
-    ends.retain(|x| {
-        body.vertex(x.vertex).is_some() && picked.get(&x.vertex).is_none_or(|n| *n < 2)
-    });
-    let mut faces: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
-    for m in &made {
-        faces.entry(m.edge).or_default().push(m.face);
-    }
-    for x in &mut ends {
-        x.made = faces.get(&x.edge).into_iter().flatten().copied().collect();
-    }
-    ends.sort_by_key(|x| (x.edge, x.vertex));
-    let changes = first.done.changes.then(then.done.changes, out, |o| o);
-    report.work = spent(cx);
-    let mut whole = Blended::new(Done::new(then.done.body, changes, report), made, corners);
-    whole.ends = ends;
+        Ok(whole)
+    })?;
+    whole.done.report.work = spent(cx);
     Ok(whole)
 }
 
@@ -20714,7 +20668,55 @@ pub(crate) fn retold(
     step: &Changes,
     out: &Brep,
 ) -> Report<NoItems> {
-    let on = |warnings: &[Warning]| scx_brep::op::carried(warnings, None, step, out);
+    let mut on = |warnings: &[Warning]| {
+        Ok::<_, core::convert::Infallible>(scx_brep::op::carried(warnings, None, step, out))
+    };
+    let Ok(told) = retold_on(said, from, out, &mut on);
+    told
+}
+
+/// [`retold`], `pay` told of each entry of the history, of the report and of what comes of it before it is read.
+///
+/// # Errors
+///
+/// The one `pay` gives.
+pub(crate) fn retold_by<E>(
+    said: Report<NoItems>,
+    from: &Brep,
+    step: &Changes,
+    out: &Brep,
+    pay: &mut dyn FnMut(usize) -> Result<(), E>,
+) -> Result<Report<NoItems>, E> {
+    // each raise is read where it was, where it lands and in the order of those
+    pay(1 + 3 * said.raised.len() + 2 * said.warnings.len())?;
+    if said.raised.is_empty() && said.warnings.is_empty() {
+        return Ok(said);
+    }
+    let became = scx_brep::op::Became::read(None, step, out, &mut *pay)?;
+    let mut on = |warnings: &[Warning]| {
+        let mut told = Vec::new();
+        for w in warnings {
+            let to = became.of(w.entity, &mut *pay)?;
+            told.extend(to.into_iter().map(|entity| Warning {
+                entity,
+                kind: w.kind,
+            }));
+        }
+        Ok(told)
+    };
+    retold_on(said, from, out, &mut on)
+}
+
+/// Where warnings went, the first error of a caller's payment ending it.
+type Went<'a, E> = &'a mut dyn FnMut(&[Warning]) -> Result<Vec<Warning>, E>;
+
+/// [`retold`], `on` telling where warnings went.
+fn retold_on<E>(
+    said: Report<NoItems>,
+    from: &Brep,
+    out: &Brep,
+    on: Went<'_, E>,
+) -> Result<Report<NoItems>, E> {
     // what an entity of a body has on record, exact where it has none; `None` where it is not in it
     let has = |body: &Brep, entity: Entity| {
         let record = match entity {
@@ -20730,7 +20732,7 @@ pub(crate) fn retold(
             entity: r.entity,
             kind: WarningKind::AccuracyRaised,
         };
-        landed.extend(on(&[was]).into_iter().map(|w| (w.entity, r)));
+        landed.extend(on(&[was])?.into_iter().map(|w| (w.entity, r)));
     }
     // an entity's own raises first, which say what it had before them
     landed.sort_by_key(|(entity, r)| *entity != r.entity);
@@ -20768,14 +20770,14 @@ pub(crate) fn retold(
         .copied()
         .collect();
     let mut told = Report::new(
-        on(&kept).into_iter().filter(still).collect(),
+        on(&kept)?.into_iter().filter(still).collect(),
         Vec::new(),
         raised.values().copied().filter(grew).collect(),
         said.work,
     );
     told.warnings.dedup();
     told.closed = said.closed;
-    told
+    Ok(told)
 }
 
 /// A concave round's arc the convex pass wraps its round around ([`wraps`]).

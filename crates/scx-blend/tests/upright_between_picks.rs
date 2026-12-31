@@ -726,3 +726,78 @@ fn both_steps_are_on_one_budget() {
         ErrorKind::Cancelled
     );
 }
+
+/// What one request is charged and takes from `body` on `grant` units: its answer, and what the scratch notes.
+fn charged(body: &Brep, asks: &[BlendAsk], grant: u64) -> (Result<Blended, InsertError>, u64) {
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(grant);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = blend_with(body, asks, &styled(EndStyle::Square), &mut cx);
+    let spent = scratch.charged();
+    (made, spent)
+}
+
+/// A grant that both blends fit in, but not the joining of them, is spent to its end, and the work is kept.
+#[test]
+fn a_grant_that_ends_in_the_joining_is_spent() {
+    let plate = bent(20.0);
+    let body = plate.body();
+    let low = |b: &Brep| ask(vec![plate.foot(b, 0), plate.foot(b, 1)], chamfer(1.0));
+    let first = [ask(vec![plate.upright(&body)], chamfer(0.5))];
+    let (cut, one) = charged(&body, &first, u64::MAX);
+    let cut = cut.unwrap().done.body;
+    let (then, two) = charged(&cut, &[low(&cut)], u64::MAX);
+    then.unwrap();
+    let asks = [low(&body), first[0].clone()];
+    let (made, all) = charged(&body, &asks, u64::MAX);
+    assert_eq!(made.unwrap().done.report.work, all);
+    // the joining, and the reading of the corner before both
+    assert!(all > one + two + 197, "{all}, {one} and {two}");
+    for grant in [all - 1, all - 40, all - 197] {
+        let (made, spent) = charged(&body, &asks, grant);
+        assert_eq!(made.unwrap_err().kind(), ErrorKind::Exhausted, "{grant}");
+        assert!(spent > grant && spent <= all, "{spent} of {grant}");
+    }
+}
+
+/// Eight corners apart from each other on one plate: four times as many asked take four times as much, and
+/// cost less than four times the work.
+#[test]
+fn corners_apart_from_each_other_are_built_each_by_itself() {
+    const CORNERS: usize = 8;
+    // three sides a corner: two picks that turn by 6 degrees, and one between it and the next;
+    // one more before the first, so that every pick goes on at its other end
+    let mut ring = vec![[0.0, 0.0]];
+    for k in 0..=3 * CORNERS {
+        let turn = (6.0 * k as f64).to_radians();
+        let [x, y] = ring[k];
+        ring.push([x + 20.0 * fmath::cos(turn), y + 20.0 * fmath::sin(turn)]);
+    }
+    let plate = Plate { ring, nose: false };
+    let body = plate.body();
+    let upright = |k: usize| {
+        let v = plate.ring[3 * k + 2];
+        edge(&body, |m| {
+            fmath::hypot(m[0] - v[0], m[1] - v[1]) < 1e-7 && (m[2] - 0.5 * HIGH).abs() < 1e-9
+        })
+    };
+    let of = |n: usize| {
+        let foot = |k: usize| [plate.foot(&body, 3 * k + 1), plate.foot(&body, 3 * k + 2)];
+        let asks = [
+            ask((0..n).flat_map(foot).collect(), chamfer(1.0)),
+            ask((0..n).map(upright).collect(), chamfer(2.0)),
+        ];
+        let (made, spent) = charged(&body, &asks, u64::MAX);
+        let made = made.unwrap();
+        assert_eq!(made.done.report.work, spent);
+        assert_eq!(lands(&made).len(), n);
+        (taken(&body, &made), spent)
+    };
+    let ((few, cost), (many, costs)) = (of(CORNERS / 4), of(CORNERS));
+    near(many, 4.0 * few, 1e-6, "four times the corners");
+    assert!(
+        costs < 4 * cost,
+        "{costs} for {CORNERS}, {cost} for a fourth"
+    );
+}

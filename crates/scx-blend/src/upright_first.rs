@@ -24,16 +24,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Mm, Warning, WarningKind};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, VertexId};
+use scx_brep::op::{Cx, Done, Mm, Warning, WarningKind};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::vector3d::Vec3;
 use scx_surface::blend::Section;
 
-use crate::insert::{Blended, InsertError, spend, spend_units};
+use crate::insert::{
+    Blended, InsertError, MadeFace, as_asked, kind_named, retold_by, spend, spend_units,
+};
+use crate::keep_features::carry_made_by;
+use crate::made_corner;
 use crate::runout::{leaving, outward};
-use crate::{BlendAsk, BlendOptions, Size};
+use crate::{BlendAsk, BlendOptions, EndRecord, Size};
 
 /// A corner of the part where a chamfer parts two picks.
 #[derive(Debug, Clone, Copy)]
@@ -328,8 +332,10 @@ pub(crate) fn with_corners(
         }
     }
     let mut beside: BTreeSet<EdgeId> = BTreeSet::new();
+    let mut feet: BTreeSet<(EdgeId, VertexId)> = BTreeSet::new();
     for j in joints {
         spend(budget, cx.stop)?;
+        feet.insert((j.upright, j.corner));
         if leads.contains(&j.upright) {
             beside.extend(j.picks);
         }
@@ -345,8 +351,8 @@ pub(crate) fn with_corners(
         while let Some(&e) = run.get(next) {
             next += 1;
             for v in ends(e) {
-                spend_units(budget, cx.stop, joints.len() as u64)?;
-                if e == u && joints.iter().any(|j| j.upright == u && j.corner == v) {
+                spend(budget, cx.stop)?;
+                if e == u && feet.contains(&(u, v)) {
                     continue;
                 }
                 for &o in at.get(&v).into_iter().flatten() {
@@ -453,4 +459,303 @@ pub(crate) fn said(
         }
     }
     Ok(out)
+}
+
+/// How much a search through the lists of a history reads, by kind: its entries, and what each names.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Lengths {
+    pub(crate) faces: usize,
+    pub(crate) edges: usize,
+    pub(crate) vertices: usize,
+}
+
+impl Lengths {
+    /// Of `changes`, `pay` told of each entry.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives.
+    pub(crate) fn of<E>(
+        changes: &Changes,
+        pay: &mut dyn FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        fn one<I, E>(
+            k: &EntityChanges<I>,
+            pay: &mut dyn FnMut(usize) -> Result<(), E>,
+        ) -> Result<usize, E> {
+            let mut long = 1 + k.removed.len();
+            for (_, origins) in &k.created {
+                pay(1)?;
+                long += 1 + origins.as_slice().len();
+            }
+            for m in &k.merged {
+                pay(1)?;
+                long += 1 + m.absorbed.len() + m.taken.len();
+            }
+            for s in &k.split {
+                pay(1)?;
+                long += 1 + s.pieces.len();
+            }
+            Ok(long)
+        }
+        Ok(Self {
+            faces: one(&changes.faces, pay)?,
+            edges: one(&changes.edges, pay)?,
+            vertices: one(&changes.vertices, pay)?,
+        })
+    }
+}
+
+/// What two steps of one request are told of it by: the uprights first, the rest on what they leave.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Steps<'a> {
+    /// The body as given, and what is asked of it.
+    pub(crate) body: &'a Brep,
+    pub(crate) asks: &'a [BlendAsk],
+    /// The pick that each edge blended in the second step is of.
+    pub(crate) of: &'a BTreeMap<EdgeId, EdgeId>,
+    /// The place in `asks` of each ask of the first step and of the second.
+    pub(crate) places: [&'a [usize]; 2],
+}
+
+impl Steps<'_> {
+    /// `first` and `then` as one blend of the body as given, but for its work, with the warnings `noted` in the
+    /// second step: each made face named by its pick and ask, each warning by its pick, the ends those the body
+    /// has, and the two histories as one.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop, asked before each list is read.
+    // perf: PF13019: the lists of both steps a fixed number of times, the history of the first once for each
+    // warning of a pick and each corner of the second
+    pub(crate) fn joined(
+        &self,
+        first: Blended,
+        then: Blended,
+        mut noted: Vec<Warning>,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<(Blended, Vec<Warning>), InsertError> {
+        let mut pay = |n: usize| spend_units(budget, cx.stop, n as u64);
+        let before = &first.done.changes;
+        let (at, out) = (&first.done.body, &then.done.body);
+        let long = Lengths::of(before, &mut pay)?;
+        let of_request = |w: &Warning| kind_named(&mut { w.kind }, |x| x, |x| x, |x| x);
+        let asked = |w: &mut Warning, pay: &mut dyn FnMut(usize) -> Result<(), InsertError>| {
+            pay(1)?;
+            if of_request(w) {
+                pay(2 * (long.faces + long.edges + long.vertices))?;
+                as_asked(w, self.body, before, self.of);
+            }
+            Ok::<_, InsertError>(())
+        };
+        for w in &mut noted {
+            asked(w, &mut pay)?;
+        }
+        // what the first step says of the request stays as it is, what it says of its body is said of the
+        // result; the second's names the picks
+        let idle = |w: &Warning| w.kind == WarningKind::RunOnChangedNothing;
+        let mut report = first.done.report;
+        let mut second = then.done.report;
+        pay(3 * report.warnings.len() + 2 * second.warnings.len())?;
+        let all_idle = report.warnings.iter().any(idle) && second.warnings.iter().any(idle);
+        let (of_it, of_body): (Vec<Warning>, Vec<Warning>) =
+            report.warnings.into_iter().partition(of_request);
+        report.warnings = of_body;
+        let mut report = retold_by(report, at, &then.done.changes, out, &mut pay)?;
+        second.warnings.retain(|w| !idle(w));
+        for w in &mut second.warnings {
+            asked(w, &mut pay)?;
+        }
+        report
+            .warnings
+            .extend(of_it.into_iter().filter(|w| !idle(w)));
+        if all_idle {
+            let mut least = None;
+            for a in self.asks {
+                pay(1 + a.edges.len())?;
+                least = least.into_iter().chain(a.edges.iter().copied()).min();
+            }
+            report.warnings.extend(least.map(|edge| Warning {
+                entity: Entity::Edge(edge),
+                kind: WarningKind::RunOnChangedNothing,
+            }));
+        }
+        for r in [&report, &second] {
+            pay(r.warnings.len() + r.raised.len() + r.skipped.len() + r.closed.len())?;
+        }
+        report.extend(second);
+        // the faces made, each by its pick and its ask as given, the second step's chains after the first's
+        let [places, then_places] = self.places;
+        let (mut made, mut corners) = (first.made, first.corners);
+        let mut chains = 0;
+        for m in &mut made {
+            pay(1)?;
+            m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
+            chains = chains.max(m.chain + 1);
+        }
+        carry_made_by(&mut made, &mut corners, &then.done.changes, out, &mut pay)?;
+        for mut m in then.made {
+            pay(1)?;
+            m.ask = then_places.get(m.ask).copied().unwrap_or(m.ask);
+            m.edge = self.of.get(&m.edge).copied().unwrap_or(m.edge);
+            m.chain += chains;
+            made.push(m);
+        }
+        for mut c in then.corners {
+            pay(1 + long.vertices + corners.len())?;
+            c.vertex = made_corner::source(before, c.vertex);
+            made_corner::put(&mut corners, c);
+        }
+        let ends = self.ends(first.ends, then.ends, &made, &mut pay)?;
+        let changes = (first.done.changes).then_by(then.done.changes, out, |o| o, &mut pay)?;
+        let mut whole = Blended::new(Done::new(then.done.body, changes, report), made, corners);
+        whole.ends = ends;
+        Ok((whole, noted))
+    }
+
+    /// The ends `first` and `then` that the body as given has, each with the faces of `made` that end there: not
+    /// those at a corner an upright's chamfer cut off.
+    ///
+    /// # Errors
+    ///
+    /// The one `pay` gives.
+    fn ends(
+        &self,
+        first: Vec<EndRecord>,
+        then: Vec<EndRecord>,
+        made: &[MadeFace],
+        pay: &mut dyn FnMut(usize) -> Result<(), InsertError>,
+    ) -> Result<Vec<EndRecord>, InsertError> {
+        let mut picked: BTreeMap<VertexId, usize> = BTreeMap::new();
+        for &e in self.asks.iter().flat_map(|a| &a.edges) {
+            pay(1)?;
+            for v in self.body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+                *picked.entry(v).or_default() += 1;
+            }
+        }
+        let mut faces: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
+        for m in made {
+            pay(1)?;
+            faces.entry(m.edge).or_default().push(m.face);
+        }
+        let mut ends = Vec::new();
+        for mut x in first.into_iter().chain(then) {
+            pay(2)?;
+            x.edge = self.of.get(&x.edge).copied().unwrap_or(x.edge);
+            let there = self.body.vertex(x.vertex).is_some();
+            if !there || picked.get(&x.vertex).is_some_and(|n| *n > 1) {
+                continue;
+            }
+            let of = faces.get(&x.edge).map_or(&[][..], Vec::as_slice);
+            pay(of.len())?;
+            x.made = of.to_vec();
+            ends.push(x);
+        }
+        ends.sort_by_key(|x| (x.edge, x.vertex));
+        Ok(ends)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+mod tests {
+    use super::*;
+
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_testkit::bodies::made::block;
+
+    use crate::{Chamfer, blend_with};
+
+    fn chamfers(edges: Vec<EdgeId>, size: f64) -> BlendAsk {
+        BlendAsk {
+            edges,
+            size: Size::Chamfer(Chamfer::Equal(Length::from_mm(size))),
+            section: Section::Chord,
+        }
+    }
+
+    /// Both steps done, the joining of the two is on what the request has left: stopped there it reads nothing,
+    /// a grant that ends in it is spent and no more, and the composed history is paid as its own meter tells.
+    #[test]
+    fn joining_the_two_steps_is_paid_and_stopped() {
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let cube = block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let corner = cube.vertices().next().unwrap();
+        let at: Vec<EdgeId> = corner.edges().map(scx_brep::Edge::id).collect();
+        let [upright, p, q] = at[..] else {
+            panic!("{at:?}")
+        };
+        let asks = [chamfers(vec![p, q], 0.5), chamfers(vec![upright], 3.0)];
+        let opts = BlendOptions::default();
+        let first = blend_with(&cube, &asks[1..], &opts, &mut cx).unwrap();
+        let cut = &first.done.body;
+        // what is left of each pick lies along it
+        let way = |body: &Brep, e: EdgeId| {
+            let e = body.edge(e)?;
+            Some(e.end().point() - e.start().point())
+        };
+        let mut of = BTreeMap::new();
+        for pick in [p, q] {
+            let along = way(&cube, pick).unwrap();
+            let kept = first.done.changes.edges.kept(pick);
+            let left = kept
+                .into_iter()
+                .filter(|&x| way(cut, x).is_some_and(|w| w.cross(along).length() < 1e-9));
+            of.extend(left.map(|x| (x, pick)));
+        }
+        assert_eq!(of.len(), 2);
+        let rest = [chamfers(of.keys().copied().collect(), 0.5)];
+        let then = blend_with(cut, &rest, &opts, &mut cx).unwrap();
+        let steps = Steps {
+            body: &cube,
+            asks: &asks,
+            of: &of,
+            places: [&[1], &[0]],
+        };
+        let on = |grant: u64, stop: &Stop| {
+            let mut scratch = Scratch::new();
+            let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+            let mut budget = Budget::new(grant);
+            let made = steps.joined(first.clone(), then.clone(), Vec::new(), &mut budget, &cx);
+            (made.map(|(whole, _)| whole), budget.used())
+        };
+        let (whole, all) = on(u64::MAX, &stop);
+        let whole = whole.unwrap();
+        // the faces by their picks and asks
+        let of_faces: BTreeSet<(EdgeId, usize)> =
+            whole.made.iter().map(|m| (m.edge, m.ask)).collect();
+        assert_eq!(of_faces, BTreeSet::from([(p, 0), (q, 0), (upright, 1)]));
+        let mut composing = 0;
+        let changes = first.done.changes.clone().then_by(
+            then.done.changes.clone(),
+            &then.done.body,
+            |o| o,
+            |n| {
+                composing += n as u64;
+                Ok::<_, InsertError>(())
+            },
+        );
+        assert_eq!(whole.done.changes, changes.unwrap());
+        assert!(composing > 0 && all > composing, "{all} {composing}");
+        assert!(on(all, &stop).0.is_ok());
+        for grant in 0..all {
+            let (made, used) = on(grant, &stop);
+            assert!(matches!(made, Err(InsertError::Exhausted(_))), "{grant}");
+            assert!(used > grant && used <= all, "{used} of {grant}");
+        }
+        let stopped = Stop::new();
+        stopped.set();
+        let (made, used) = on(u64::MAX, &stopped);
+        assert!(matches!(made, Err(InsertError::Stopped)));
+        assert_eq!(used, 0);
+    }
 }
