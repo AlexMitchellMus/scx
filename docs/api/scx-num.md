@@ -277,6 +277,7 @@
 | `Budget::unlimited` | `const fn unlimited() -> Self` | [budget.rs](../../crates/scx-num/src/budget.rs) | A budget that never runs out (`u64::MAX` units). |
 | `Budget::limit` | `const fn limit(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The limit. |
 | `Budget::used` | `const fn used(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The work charged so far. Past the limit after the charge that ran out. |
+| `Budget::charged` | `const fn charged(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The work done, which the payer is asked for: what was charged and recorded, without what was set aside (`hold`). |
 | `Budget::remaining` | `const fn remaining(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The units left before the budget runs out: 0 once it has. |
 | `Budget::charge` | `const fn charge(&mut self, work: u64) -> Result<(), Exhausted>` | [budget.rs](../../crates/scx-num/src/budget.rs) | Charges `work` units. The work is recorded even when it runs out, so `used` is the work done (saturating at `u64::MAX`). |
 | `Budget::hold` | `const fn hold(&mut self, units: u64) -> Result<(), Exhausted>` | [budget.rs](../../crates/scx-num/src/budget.rs) | Sets `units` of the limit aside for a later step: they count as used here, and nothing is asked of the payer for them (`Budget::within`), as no work was done. |
