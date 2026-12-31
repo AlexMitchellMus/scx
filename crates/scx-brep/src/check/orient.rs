@@ -425,12 +425,13 @@ const BATCH_POINTS: usize = 64;
 
 /// A single directed remainder for the projections of a net. This encloses
 /// the same Cartesian interval hull of both representations of a control
-/// point (stored p and h/w). An uncertain sign takes the pointwise walk.
+/// point (stored p and h/w). A sign the rounding `allowed` of the net's `size` leaves open takes
+/// the pointwise walk.
 fn net_height(
     w: &scx_nurbs_surface::NurbsSurface<3>,
     n: [Ivl; 3],
     k: Ivl,
-    slack: f64,
+    size: f64,
 ) -> Option<Ivl> {
     let points = w.points().points();
     if points.len() < BATCH_POINTS || !k.is_finite() || n.iter().any(|a| !a.is_finite()) {
@@ -453,9 +454,9 @@ fn net_height(
         lo = lo.min(v);
         hi = hi.max(v);
     }
-    // A chain of at most six finite binary64 operations. Include
+    // A product and at most three sums on each term. Include
     // subnormal rounding in addition to the relative-error bound.
-    let gamma = one(16. * f64::EPSILON);
+    let gamma = one(gamma(8));
     let floor = one(1e-300);
     let mut err = one((k - one(offset)).mag()) + one(offset.abs()) * gamma + floor;
     for ((m, normal), a) in mag.into_iter().zip(n).zip(axis) {
@@ -490,6 +491,7 @@ fn net_height(
             err = err + one(normal.mag()) * mismatch / one(min_w);
         }
     }
+    let slack = allowed(size);
     if !err.is_finite() || err.hi.partial_cmp(&slack) != Some(core::cmp::Ordering::Less) {
         return None;
     }
@@ -507,6 +509,9 @@ fn net_height(
 /// the usual continuation-aware path. A bound on the untrimmed net does
 /// not witness a point of the trim, so require a whole second face to
 /// be strictly apart, on the same side as the other hulls.
+///
+/// A hull may pass the plane by the rounding of its own numbers and the plane's ([`allowed`]), as
+/// in [`support`], and by no more: a face apart on one side says nothing of a thin lip on the other.
 fn projected_side(
     t: &Tables,
     parts: &[(crate::id::FaceId, FaceSide)],
@@ -538,8 +543,11 @@ fn projected_side(
     if !k.is_finite() {
         return None;
     }
-    // At most the existing support rule's slack, even for a loose hull.
-    let slack = 1e-9 * k.abs().max(1e-3);
+    let axis = x.cross(y);
+    let own = terms(o, axis);
+    // Whether a hull passes the plane in front and behind, each by its own numbers' rounding, so
+    // the faces' order has no say.
+    let (mut front, mut behind) = (false, false);
     let (mut low, mut high, mut least_hi, mut greatest_lo) = (
         f64::INFINITY,
         f64::NEG_INFINITY,
@@ -549,14 +557,16 @@ fn projected_side(
     let mut charts = BTreeMap::new();
     for &(id, _) in parts {
         let rec = t.faces.get(id)?;
-        let h = match &rec.surface {
+        let (h, size) = match &rec.surface {
             Surface::Plane(p) => {
                 let uv = closed_box(rec).or_else(|| Boundary::of(rec).uv_box())?;
                 let (min, max) = (uv.min(), uv.max());
                 let (q, u, v) = plane_axes(p);
-                relative(point(q))
+                let h = relative(point(q))
                     + Ivl::new(min.x, max.x) * dot(point(u))
-                    + Ivl::new(min.y, max.y) * dot(point(v))
+                    + Ivl::new(min.y, max.y) * dot(point(v));
+                let far = [min.x.abs().max(max.x.abs()), min.y.abs().max(max.y.abs())];
+                (h, own + terms(q, axis) + far[0] + far[1])
             }
             Surface::Nurbs(w) => {
                 if !contained(rec, w) {
@@ -576,7 +586,14 @@ fn projected_side(
                 if let Some(&known) = charts.get(&supply) {
                     known
                 } else {
-                    if let Some(h) = net_height(w, n, dot(zero), slack) {
+                    let mut most = [0.0_f64; 3];
+                    for p in w.points().points() {
+                        for (m, x) in most.iter_mut().zip(p) {
+                            *m = m.max(x.abs());
+                        }
+                    }
+                    let size = own + terms(Vec3::new(most[0], most[1], most[2]), axis);
+                    if let Some(h) = net_height(w, n, dot(zero), size) {
                         out = Some(h);
                     } else {
                         for (i, p) in w.points().points().iter().enumerate() {
@@ -598,7 +615,7 @@ fn projected_side(
                             out = Some(out.map_or(height, |z| z.hull(height)));
                         }
                     }
-                    let q = out?;
+                    let q = (out?, size);
                     charts.insert(supply, q);
                     q
                 }
@@ -610,16 +627,19 @@ fn projected_side(
         }
         low = low.min(h.lo);
         high = high.max(h.hi);
-        if low < -slack && high > slack {
+        let slack = allowed(size);
+        front |= h.hi > slack;
+        behind |= h.lo < -slack;
+        if front && behind {
             return None;
         }
         least_hi = least_hi.min(h.hi);
         greatest_lo = greatest_lo.max(h.lo);
     }
     let apart = 1e3 * (1e-9 * (high - low).abs().max(k.abs()).max(1e-3));
-    if high <= slack && least_hi < -apart {
+    if !front && least_hi < -apart {
         Some(1.)
-    } else if low >= -slack && greatest_lo > apart {
+    } else if !behind && greatest_lo > apart {
         Some(-1.)
     } else {
         None
