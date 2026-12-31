@@ -794,6 +794,47 @@ fn the_switch_does_not_move_with_a_short_piece_of_the_far_edge() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
+/// Nor with a leaning part's height, on planes and on nets: the plane read from a long net leans off the net's
+/// own corners by more than the coordinates are rounded by, so the two sides are read from their corners.
+#[test]
+fn the_switch_does_not_move_with_the_height_of_a_leaning_net() {
+    let (b, c, d) = ([0.0, 3.5], [1.875, 1.0], [3.125, 1.0]);
+    let mut bad = Vec::new();
+    for nets in [false, true] {
+        for turn in [0.372, 0.6131, 0.785, 1.226] {
+            for high in [1e3, 1e4, 1e5] {
+                for (turned, split) in [
+                    (&[][..], None),
+                    (&[b, c], None),
+                    (&[b, c], Some(7.3e-5)),
+                    (&[c, d], Some(high - 7.3e-5)),
+                ] {
+                    let at = Stand {
+                        nets,
+                        turn,
+                        high,
+                        turned,
+                        split,
+                        ..Stand::HOME
+                    };
+                    bad.extend(wrong_at(at, &[-1e-4, -1e-6, 0.0, 1e-6, 1e-4]));
+                }
+            }
+        }
+        let at = Stand {
+            nets,
+            turn: 0.6131,
+            high: 1e5,
+            turned: &[b, c],
+            split: Some(7.3e-5),
+            proofs: Proofs::Prove,
+            ..Stand::HOME
+        };
+        bad.extend(wrong_at(at, &[-1e-6, 0.0, 1e-6, 1e-4]));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
 /// Rolling past, asked for by name, keeps the two rounds that both roll past the far edge.
 #[test]
 fn rolling_past_is_as_it_was() {

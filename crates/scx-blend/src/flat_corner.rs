@@ -1578,9 +1578,20 @@ pub(crate) fn nets(
                 .filter_map(|&x| body.edge(x))
                 .map(|x| 2.0 * crate::chain::accuracy(body, x))
                 .fold(0.0, f64::max);
-            if overlap_on(&mut lines, asks, [e, g], [n, n_e, n_g], more) == Some(true) {
+            // by the faces' own corners, as their planes are set below
+            for face in [f, a, b].into_iter().filter_map(|x| body.face(x)) {
+                crate::flat::pay_boundary(face, budget, cx.stop)?;
+            }
+            let by_vertices = |f, n| plane_of_vertices(body, f, n).map_or(n, |(_, z)| z);
+            let normals = [by_vertices(f, n), by_vertices(a, n_e), by_vertices(b, n_g)];
+            if overlap_on(&mut lines, asks, [e, g], normals, more) == Some(true) {
+                let mut planes = flats.round_edges(body, &all(), budget, cx)?;
+                // a plane read from a net some 100 m long leans off its corners by 5e-8 rad, and the edges put
+                // on it move by as much times their depth: whether two bands that just take the flat fit is
+                // then read off another flat. One that cannot be set on its corners stays as it was read
+                set_on_vertices(body, &mut planes, &mut flats, budget, cx)?;
                 return Ok(OnNets {
-                    planes: flats.round_edges(body, &all(), budget, cx)?,
+                    planes,
                     else_refused: None,
                 });
             }
@@ -1609,16 +1620,7 @@ pub(crate) fn nets(
         if wide.loose {
             planes = Vec::new();
         }
-        let mut unset = Vec::new();
-        for (f, s) in &mut planes {
-            let (Surface::Plane(p), Some(n)) = (&*s, flats.outward(body, *f, budget, cx)?) else {
-                continue;
-            };
-            match through_its_vertices(body, *f, n, p, budget, cx)? {
-                Some(set) => *s = Surface::Plane(set),
-                None => unset.push(*f),
-            }
-        }
+        let unset = set_on_vertices(body, &mut planes, &mut flats, budget, cx)?;
         // one that cannot be set there leaves the closed form nothing to read a width by that is not told
         // from the face's. A width that is told is read off the edge's own two faces alone (row
         // PF9280): with those set, any other that cannot be stays the net it is, one past the far edges of
@@ -1875,6 +1877,35 @@ fn through_its_vertices(
     };
     let holds = crate::flat::holds_net(body, f, &on, acc, budget, cx.stop)?;
     Ok(holds.then_some(on))
+}
+
+/// Sets each of `planes` on its face's own vertices ([`through_its_vertices`]): the faces where that is not
+/// proved, which keep the plane they had.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn set_on_vertices(
+    body: &Brep,
+    planes: &mut crate::flat::OnPlanes,
+    flats: &mut crate::flat::Flats,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<FaceId>, InsertError> {
+    let mut unset = Vec::new();
+    for (f, s) in planes {
+        if let Some(face) = body.face(*f) {
+            crate::flat::pay_boundary(face, budget, cx.stop)?;
+        }
+        let (Surface::Plane(p), Some(n)) = (&*s, flats.outward(body, *f, budget, cx)?) else {
+            continue;
+        };
+        match through_its_vertices(body, *f, n, p, budget, cx)? {
+            Some(set) => *s = Surface::Plane(set),
+            None => unset.push(*f),
+        }
+    }
+    Ok(unset)
 }
 
 /// The plane of face `f`'s vertices where they all lie on one to the rounding of the coordinates: the
