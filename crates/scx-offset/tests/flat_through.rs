@@ -441,7 +441,7 @@ fn no_offset_reports_more_work_than_its_limit() {
     // (the pick, the cap, 4 uses of 2 faces each, and 5 faces). Past a bore a Boolean that keeps
     // one side of a cut is made, which looks through its sections for a ring's strip: one unit for
     // up to 64 looks (PF9842). It also looks through them for a strip beside a corner: one unit for up to 64
-    // looks (PF12521).
+    // looks (PF12521). It reads both for the circles a ball crosses a wall in, one unit each (PF12791).
     // Each move also checks the flat rim: one pick, one cap and four edges.
     // An offset looks for rounds that rest on an edge along the floor, 5 units: the pick and its 4 uses,
     // and past its uses for one a hole parts from it, 4.
@@ -471,10 +471,10 @@ fn no_offset_reports_more_work_than_its_limit() {
     // Each but the plain slot's offset makes the space it sweeps as a body, and looks in it for an edge the
     // Boolean reads as one place (PF10945): 236 units more as measured, 212 for the offset over a bore.
     let pinned = [
-        ("slot past a bore", "offset", 1606, 0),
-        ("slot past a bore", "move", 1997, 0),
-        ("pocket past a bore", "offset", 1302, 12),
-        ("pocket past a bore", "move", 1587, 0),
+        ("slot past a bore", "offset", 1608, 0),
+        ("slot past a bore", "move", 1999, 0),
+        ("pocket past a bore", "offset", 1304, 12),
+        ("pocket past a bore", "move", 1589, 0),
         ("slot over a bore", "offset", 1392, 0),
         ("slot over a bore", "move", 1443, 0),
         ("slot", "offset", 1030, 0),

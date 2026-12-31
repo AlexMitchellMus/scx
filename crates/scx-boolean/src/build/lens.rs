@@ -25,6 +25,12 @@
 //! a lens's edge or a strip's run is turned off it first (PF2763), so the collapse does not
 //! hang on where the surface's parameterisation starts.
 //!
+//! A lens on a ball is read by the same test and not collapsed: left at the end, it refuses the op
+//! (PF12791: the strip of a ball between the circle it crosses a rod's wall in and its own rim, the
+//! resolution and a few roundings above it, both edges ending in the rim's corners; the full check
+//! reads the two as one edge). One that no face of the other operand bounds was an operand's own before
+//! the op, and stays as it came.
+//!
 //! A lens wider than that somewhere is a face of the exact geometry (a rail crossing the edge
 //! it runs beside at a small angle) and stays, though the pin merges it
 //! (`bug:pin-merges-resolvable-lens`).
@@ -146,12 +152,16 @@ pub(crate) fn lenses(
     // Faces whose seam split was turned off them (PF2763), each with the face turned: they
     // collapse when read again, or the op refuses.
     let mut unseamed: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    // Lenses on a ball ([`lens`]), each with its `across`: not collapsed, and refused at the end where they
+    // still are, unless they are an operand's own.
+    let mut on_balls: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     // How far each edge's geometry has been carried so far by the collapses that made it
     // the edge kept (clause (f), PF2789): a chain may not carry it past [`Moves::cap`].
     let mut moved = Moves::default();
     while let Some(f) = todo.pop_first() {
         stop.check()?;
         open.remove(&f);
+        on_balls.remove(&f);
         if m.draft.face(f).is_none() {
             continue;
         }
@@ -202,6 +212,13 @@ pub(crate) fn lenses(
             },
         };
         let (across, strip) = (c.across, c.strip);
+        if m.draft
+            .face(f)
+            .is_some_and(|f| matches!(f.surface(), Surface::Sphere(_)))
+        {
+            on_balls.insert(f, across);
+            continue;
+        }
         let carried: Vec<(EdgeId, f64)> = c
             .kept
             .iter()
@@ -262,6 +279,13 @@ pub(crate) fn lenses(
                 .is_some_and(|c| raised_here || c.pinched || c.within_records)
         {
             return Err(refused(m, f, across));
+        }
+    }
+    for (f, across) in on_balls {
+        if let Some(faces) = met(m, f, across) {
+            return Err(BooleanError::Refused(
+                BooleanRefusal::ThinnerThanResolution { faces },
+            ));
         }
     }
     Ok(Lenses {
@@ -327,8 +351,13 @@ fn refused_as(
     across: FaceId,
     why: impl FnOnce([FaceId; 2]) -> BooleanRefusal,
 ) -> BooleanError {
-    // Both from one operand (a lens under a screw's head split by its shank's seam): the
-    // other operand's face is one `f` meets along an edge.
+    met(m, f, across).map_or_else(super::defect, |faces| BooleanError::Refused(why(faces)))
+}
+
+/// The two operand faces draft faces `f` and `across` come from, or, both from one operand (a lens under
+/// a screw's head split by its shank's seam), `across`'s and the other operand's face `f` meets along an
+/// edge. `None` where `f` meets none.
+fn met(m: &Imprint, f: FaceId, across: FaceId) -> Option<[FaceId; 2]> {
     let near = || {
         let face = m.draft.face(f)?;
         face.record()
@@ -338,9 +367,7 @@ fn refused_as(
             .filter_map(|u| other(m, u.edge, f))
             .find_map(|h| operand_faces(m, h, across))
     };
-    operand_faces(m, f, across)
-        .or_else(near)
-        .map_or_else(super::defect, |faces| BooleanError::Refused(why(faces)))
+    operand_faces(m, f, across).or_else(near)
 }
 
 /// Whether face `h` lies on cylinder `c`: a cylinder of the same radius about the same
@@ -1302,7 +1329,8 @@ fn covers(
 }
 
 /// How face `f` collapses, where it is a lens: on a plane, a cylinder or a cone (where its
-/// loop bounds only what lies between its edges), one loop of two uses of two edges between
+/// loop bounds only what lies between its edges), or on a ball ([`lenses`] refuses such a one, whichever
+/// side of its loop it is), one loop of two uses of two edges between
 /// the same two vertices, running opposite ways round it, each used by one other face (not
 /// the same one); the two run alongside each other within the wider of their reaches
 /// ([`alongside`]), and the one kept lies strictly within it of the face across the other
@@ -1322,7 +1350,7 @@ fn lens(
     let face = m.draft.face(f)?;
     if !matches!(
         face.surface(),
-        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
     ) {
         return None;
     }

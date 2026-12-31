@@ -506,9 +506,15 @@ pub(crate) fn thin_at_contacts(
     }
     // PF12791: a lip or a collar thinner than the resolution, a part of its own.
     let coincidence = ops.coincidence(None, None);
-    if let Some(faces) =
-        crate::ball_wall::thin_part_kept(ops, ff, rule.solid, labels.tool, coincidence)
-    {
+    if let Some(faces) = crate::ball_wall::thin_part_kept(
+        ops,
+        ff,
+        rule.solid,
+        labels.tool,
+        coincidence,
+        budget,
+        stop,
+    )? {
         return Err(thinner(faces));
     }
     // Before the walls read along a contact: a seam that runs beside a ball's and a post's touch
