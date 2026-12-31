@@ -180703,3 +180703,11 @@ between the two places, the section's and the seam's, and a face between them th
 - sampled: which wall is taken, never that one is sound; a wall made again that is not proved apart owes `HeightSlices`. retries: the second wall, square to the planes. splits: none.
 - Not cured: a closed wall given curve by curve leaves a free end that dips by a quadratic through three sections, where `loft` and solidcore use a cubic.
 - Tests: `loft_stack.rs`, `loft_neck.rs`, `loft_walls_reverse.rs`, `loft_walls_through.rs`, `loft_slab_tp.rs`.
+
+## PF13004 as built (12-31): removed contacts stay with the part that touches there (PR #3672)
+
+- **The fault.** Two rods that touch along a line keep a record of the neck left out between them, and a later block that fills the crevice settles it. A third part, a bar drafted past its rim, was cut from the body, drafted and joined again, and the rest lost its records. The union with the block still had the right volume, but the warning stayed for good.
+- **The cure.** `Brep::removed_once` leaves each record on the one part that still holds its contact, else on the first. The drafted rim uses it, and so does the round and the chamfer of a whole rim (`whole_rim.rs`), which had the same fault. It tells a record by its place in the list, so both parts must still carry the body's list as `Brep::part` gave it.
+- **Its work.** Each part's contacts are read once and the list once; an edit of a part is paid by its slots, contacts and their edges. All of it is on the budget of the draft or the blend, what follows runs on what is left, and the report carries it.
+- sampled: none. retries: none. splits: none. slow-downs: that reading; nothing at all where nothing was left out.
+- Tests: `scx-local/tests/draft.rs` (`rim_beside_lumps`), `scx-blend/tests/slanted_cut_flat_top.rs`.
