@@ -320,7 +320,7 @@ fn march_joined(
     // a support whose own seam the rails cross at a joint is unrolled across it, as a
     // single link's rails crossing its face's seam (`crate::unroll`, research 80 `BL45f`): its
     // middle copy is the face's own surface, so the first link's spans read on it as they are;
-    // one that does not close exactly keeps its group apart
+    // one that does not close ([`unroll::Closes`]) keeps its group apart
     let (mut supports, mut ruled) = (first.blend.supports().clone(), first.ruled);
     for (j, (s, r)) in supports.iter_mut().zip(&mut ruled).enumerate() {
         if let Some(on) = ruled_at_both(body, first, last, j)? {
@@ -359,7 +359,8 @@ fn march_joined(
             Surface::Procedural(_) => return Ok(None),
             _ => continue,
         };
-        let Some((axis, l)) = unroll::closed_axis(n) else {
+        let closes = unroll::Closes::paid::<TraceError>(s.surface(), tol, budget, stop)?;
+        let Some((axis, l)) = closes.one() else {
             return Ok(None);
         };
         let Some(u) = unroll::unrolled(n, axis, l) else {

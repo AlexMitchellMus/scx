@@ -21,6 +21,8 @@
 //! held to the edge's span within that bound and the edge's accuracy
 //! ([`super::Leaver::offer`]).
 
+use core::convert::Infallible;
+
 use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
 use scx_curve::{AngleAxis, Curve2};
 use scx_num::budget::{Budget, Exhausted};
@@ -82,7 +84,13 @@ fn unrolled_of(body: &Brep, face: FaceId, support: &Surface) -> Option<usize> {
     let (Surface::Nurbs(net), Surface::Nurbs(own)) = (support, body.face(face)?.surface()) else {
         return None;
     };
-    let (axis, length) = crate::unroll::closed_axis(own)?;
+    // the copies run on along the axis they are laid along: a support that does not is none, unread
+    let longer = [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .find(|&a| net.knot_vector(a).domain().length() > own.knot_vector(a).domain().length())?;
+    let zone = body.resolution().zone().mm();
+    let Ok(closes) = crate::unroll::Closes::read(own, zone, |_| Ok::<_, Infallible>(()));
+    let (axis, length) = closes.one().filter(|c| c.0 == longer)?;
     let copies = crate::unroll::unrolled(own, axis, length)?;
     (copies == **net).then_some(usize::from(axis == ParamAxis::V))
 }

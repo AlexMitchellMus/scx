@@ -25,8 +25,10 @@
 //! own. What that moves, and what the length's rounding does, is in [`copy_gap`] too. A surface
 //! that closes in neither way is not unrolled, and the trace's seam refusal stands.
 
+use core::convert::Infallible;
 use scx_curve::Curve2;
-use scx_num::budget::{Budget, Exhausted, Stop};
+
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::domain::ParamDomain;
 use scx_num::eft::{fma, two_prod, two_sum};
 use scx_num::extent1d::Extent1d;
@@ -38,33 +40,92 @@ use scx_surface::Definition;
 use scx_surface::Surface;
 
 use crate::flat::Halt;
-use scx_nurbs_surface::closure::{closed_exactly, closed_exactly_axis, closed_to_rounding};
+/// The axis along which a NURBS surface closes exactly across its domain's ends, with that
+/// domain's length ([`scx_nurbs_surface::closure::closed_exactly_axis`], the one test the check
+/// reads too). For a reader that does not carry what rounding leaves open ([`Closes`]).
+pub(crate) use scx_nurbs_surface::closure::closed_exactly_axis as closed_axis;
+use scx_nurbs_surface::closure::{closed_exactly, closed_to_rounding};
 
-/// The domain's length along `axis` where `n` closes across it: exactly ([`closed_exactly`]), or,
-/// where it records no period there, to rounding ([`closed_to_rounding`]). A net with a period
-/// that closes to rounding alone is read by its period, whose evaluation wraps.
-// perf: a net open along `axis` has its points read once for the scale of their rounding
-pub(crate) fn closes(n: &NurbsSurface<3>, axis: ParamAxis) -> Option<f64> {
-    closed_exactly(n, axis).or_else(|| {
-        n.period(axis)
-            .is_none()
-            .then(|| closed_to_rounding(n, axis))
-            .flatten()
-    })
+/// How a net closes across its domain's ends, read once for every decision made on it (row
+/// `PF12844`): the domain's length per axis, u then v, where it closes exactly ([`closed_exactly`]),
+/// and where, recording no period, it closes but for rounding ([`closed_to_rounding`]). A net with a
+/// period that closes to rounding alone is read by its period, whose evaluation wraps.
+///
+/// Who unrolls a net that closes to rounding alone, or takes a rail home on it, owes the gap its
+/// copies have ([`copy_gap`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Closes {
+    exact: [Option<f64>; 2],
+    rounded: [Option<f64>; 2],
 }
 
-/// The one axis along which a NURBS surface closes across its domain's ends, with that domain's
-/// length: the one it closes on exactly ([`closed_exactly_axis`], the test the check reads too),
-/// else the one it closes on to rounding ([`closes`]). `None` where neither or both do.
-pub(crate) fn closed_axis(n: &NurbsSurface<3>) -> Option<(ParamAxis, f64)> {
-    let exact = [ParamAxis::U, ParamAxis::V].map(|axis| closed_exactly(n, axis).is_some());
-    if exact != [false, false] {
-        return closed_exactly_axis(n);
+/// The most the ends of a net may be apart where no operation's tolerance is at hand: the zone of the
+/// default resolution. The net's own rounding is the less of the two up to kilometres off.
+const APART: f64 = 1e-6;
+
+impl Closes {
+    /// `n`'s, its ends no farther apart than `most`. `pay` is asked with the points of each walk
+    /// before it is made; an exactly closed axis is told by its end rows, as ever, unasked.
+    // perf: an open net costs one pair of points, or its end rows; every point is read, once an
+    // axis, only where those are within `most`
+    pub(crate) fn read<E>(
+        n: &NurbsSurface<3>,
+        most: f64,
+        mut pay: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let axes = [ParamAxis::U, ParamAxis::V];
+        let exact = axes.map(|axis| closed_exactly(n, axis));
+        let mut rounded = [None; 2];
+        for ((axis, exact), slot) in axes.into_iter().zip(exact).zip(&mut rounded) {
+            if exact.is_none() && n.period(axis).is_none() {
+                *slot = closed_to_rounding(n, axis, most, &mut pay)?;
+            }
+        }
+        Ok(Self { exact, rounded })
     }
-    match [ParamAxis::U, ParamAxis::V].map(|axis| closes(n, axis)) {
-        [Some(l), None] => Some((ParamAxis::U, l)),
-        [None, Some(l)] => Some((ParamAxis::V, l)),
-        _ => None,
+
+    /// Those of `s` where it is a net, paid from `budget`, `stop` asked before each walk; and of a net
+    /// that closes to rounding alone what its copies' gap reads of it too ([`copy_gap`]).
+    pub(crate) fn paid<E: From<Exhausted> + From<Stopped>>(
+        s: &Surface,
+        most: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, E> {
+        let Surface::Nurbs(n) = s else {
+            return Ok(Self::default());
+        };
+        let mut pay = |points: usize| -> Result<(), E> {
+            stop.check()?;
+            Ok(budget.charge(walk(points))?)
+        };
+        let closes = Self::read(n, most, &mut pay)?;
+        if closes.rounded.iter().any(Option::is_some) {
+            pay(4 * n.points().points().len())?;
+        }
+        Ok(closes)
+    }
+
+    /// The domain's length along `axis`, where the net closes along it.
+    pub(crate) fn along(&self, axis: ParamAxis) -> Option<f64> {
+        let k = usize::from(axis == ParamAxis::V);
+        let of = |x: &[Option<f64>; 2]| x.get(k).copied().flatten();
+        of(&self.exact).or_else(|| of(&self.rounded))
+    }
+
+    /// The one axis the net closes along, with its length: exactly, else to rounding. `None` where
+    /// neither or both do.
+    pub(crate) fn one(&self) -> Option<(ParamAxis, f64)> {
+        let of = if self.exact == [None, None] {
+            self.rounded
+        } else {
+            self.exact
+        };
+        match of {
+            [Some(l), None] => Some((ParamAxis::U, l)),
+            [None, Some(l)] => Some((ParamAxis::V, l)),
+            _ => None,
+        }
     }
 }
 
@@ -117,21 +178,18 @@ impl Homing {
     pub(crate) fn of(s: &Surface, budget: &mut Budget) -> Result<Self, Exhausted> {
         if let Some(n) = s.exact_net() {
             budget.charge(walk(2 * (n.points().nrows() + n.points().ncols())))?;
-            // on an axis not closed to the bit the scale of rounding is read off every point of
-            // the net, and its reach once more where the ends are that near ([`closes`])
-            let read = [ParamAxis::U, ParamAxis::V]
-                .into_iter()
-                .filter(|&axis| n.period(axis).is_none() && closed_exactly(n, axis).is_none())
-                .count();
-            budget.charge(walk(2 * read * n.points().points().len()))?;
         }
-        Ok(Self::read(s))
+        Ok(Self {
+            closings: closings(s, |points| budget.charge(walk(points)))?,
+            gap: Allowance::Unread,
+        })
     }
 
     /// [`Self::of`] where no budget is at hand.
     pub(crate) fn read(s: &Surface) -> Self {
+        let Ok(closings) = closings(s, |_| Ok::<_, Infallible>(()));
         Self {
-            closings: closings(s),
+            closings,
             gap: Allowance::Unread,
         }
     }
@@ -252,17 +310,18 @@ type Closings = [Option<(ParamAxis, f64, Extent1d)>; 2];
 
 /// Each axis `s` closes on, u then v: a net closed both ways (a torus's) has two
 /// ([`closed_on`] names the axis of one closed one way only).
-fn closings(s: &Surface) -> Closings {
+fn closings<E>(s: &Surface, pay: impl FnMut(usize) -> Result<(), E>) -> Result<Closings, E> {
     if let Some(n) = s.exact_net() {
-        return [ParamAxis::U, ParamAxis::V].map(|axis| {
-            let l = closes(n, axis)?;
+        let closes = Closes::read(n, APART, pay)?;
+        return Ok([ParamAxis::U, ParamAxis::V].map(|axis| {
+            let l = closes.along(axis)?;
             Some((axis, l, n.knot_vector(axis).domain()))
-        });
+        }));
     }
-    match closed_on(s) {
+    Ok(match closed_on(s) {
         Some(c) if c.0 == ParamAxis::U => [Some(c), None],
         c => [None, c],
-    }
+    })
 }
 
 /// `uv` on `s` moved to `line`'s side of the cut: where `s` closes along `line`'s axis (0 for u,
@@ -661,7 +720,7 @@ fn line<P: Copy>(net: &Net<P>, axis: ParamAxis, i: usize) -> Option<Vec<P>> {
     }
 }
 
-/// `n` unrolled along `axis` (which it [`closes`] on, with domain length `l`) into three
+/// `n` unrolled along `axis` (which it closes on, [`Closes`], with domain length `l`) into three
 /// copies over `[a - L, b + L]`, the outer ones within [`copy_gap`] of it; `None` where that
 /// gap is not bounded or the surface refuses the data.
 pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<NurbsSurface<3>> {
@@ -815,7 +874,13 @@ mod tests {
         .unwrap()
     }
 
-    /// Row `PF12844`: a ring open by a bit, or by the most rounding is taken to be, and one whose
+    /// How `n` closes, its walks unpaid.
+    fn closes(n: &NurbsSurface<3>) -> Closes {
+        let Ok(closes) = Closes::read(n, 1e-6, |_| Ok::<_, Infallible>(()));
+        closes
+    }
+
+    /// Row `PF12844`: a ring open by a bit, or by a good thousand of them, and one whose
     /// length is no exact difference (`[0.1, 4.1]`), close to rounding: the middle copy is the ring
     /// itself to the bit, and an outer one within the gap stated, which is no less than the rows'.
     #[test]
@@ -823,12 +888,12 @@ mod tests {
         let bit = |x: f64| f64::from_bits(x.to_bits() + 1);
         for (n, open) in [
             (opened(&ring(0.0), bit), 8e-16),
-            (opened(&ring(0.0), |x| x + 5e-9), 4.9e-9),
+            (opened(&ring(0.0), |x| x + 3e-13), 2.9e-13),
             (ring(0.1), 0.0),
             (opened(&ring(0.1), bit), 8e-16),
         ] {
             assert!(closed_exactly(&n, ParamAxis::U).is_none());
-            let (axis, len) = closed_axis(&n).unwrap();
+            let (axis, len) = closes(&n).one().unwrap();
             assert_eq!(axis, ParamAxis::U);
             let gap = copy_gap(&n, axis, len).unwrap();
             assert!(gap >= open && gap < 2.5 * open + 1e-12, "{gap} for {open}");
@@ -856,9 +921,56 @@ mod tests {
     /// it: neither is unrolled.
     #[test]
     fn a_ring_open_by_more_than_rounding_or_with_its_period_is_not_unrolled() {
-        assert!(closed_axis(&opened(&ring(0.0), |x| x + 1e-6)).is_none());
+        for by in [1e-6, 5e-9, 1e-11] {
+            assert!(closes(&opened(&ring(0.0), |x| x + by)).one().is_none());
+        }
         let bit = opened(&ring(0.0), |x| f64::from_bits(x.to_bits() + 1));
-        assert!(closed_axis(&bit.with_period(ParamAxis::U).unwrap()).is_none());
+        assert!(
+            closes(&bit.with_period(ParamAxis::U).unwrap())
+                .one()
+                .is_none()
+        );
+    }
+
+    /// Row `PF12844`: a stop or a spent grant ends the reading of a net that may close to rounding
+    /// with its own cause; with the grant it takes it is read. So does one open past the first points of its
+    /// end rows; one open there takes none.
+    #[test]
+    fn a_net_s_closing_is_read_within_the_grant() {
+        #[derive(Debug, PartialEq)]
+        enum Ended {
+            Spent,
+            Stopped,
+        }
+        impl From<Exhausted> for Ended {
+            fn from(_: Exhausted) -> Self {
+                Self::Spent
+            }
+        }
+        impl From<Stopped> for Ended {
+            fn from(_: Stopped) -> Self {
+                Self::Stopped
+            }
+        }
+        let bit = opened(&ring(0.0), |x| f64::from_bits(x.to_bits() + 1));
+        let on = |n: NurbsSurface<3>| Surface::Nurbs(std::sync::Arc::new(n));
+        let read = |s: &Surface, grant: u64, stop: &Stop| {
+            Closes::paid::<Ended>(s, 1e-6, &mut Budget::new(grant), stop)
+        };
+        let (go, stopped) = (Stop::new(), Stop::new());
+        stopped.set();
+        let (near, late) = (on(bit), on(opened(&ring(0.0), |x| x + 1.0)));
+        let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let sheet = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]].map(|[x, y]| [x, y, 0.0]);
+        let sheet = Net::new(2, 2, sheet.to_vec()).unwrap();
+        let open = on(NurbsSurface::new(line(), line(), sheet, None).unwrap());
+        assert_eq!(read(&near, 0, &go), Err(Ended::Spent));
+        assert_eq!(read(&near, 2, &go), Err(Ended::Spent));
+        assert_eq!(read(&near, 100, &stopped), Err(Ended::Stopped));
+        assert!(read(&near, 100, &go).unwrap().one().is_some());
+        assert_eq!(read(&late, 0, &go), Err(Ended::Spent));
+        assert_eq!(read(&late, 100, &go), Ok(Closes::default()));
+        assert_eq!(read(&open, 0, &stopped), Ok(Closes::default()));
     }
 
     /// A place on a joint of the copies of a ring whose length rounds comes to the end across
@@ -1053,7 +1165,7 @@ mod tests {
         let stop = Stop::new();
 
         assert!(Homing::of(&s, &mut Budget::new(100)).is_err());
-        let mut budget = Budget::new(2_000);
+        let mut budget = Budget::new(1_000);
         let mut homing = Homing::of(&s, &mut budget).unwrap();
         assert!(matches!(
             homing.gap(&s, &mut budget, &stop),
@@ -1219,7 +1331,7 @@ mod tests {
                 assert_eq!(
                     {
                         let s = Surface::Nurbs(std::sync::Arc::new(n.clone()));
-                        home_gap(&s, &closings(&s))
+                        home_gap(&s, &Homing::read(&s).closings)
                     },
                     Some(gap)
                 );

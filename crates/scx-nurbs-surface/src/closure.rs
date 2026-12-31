@@ -480,21 +480,7 @@ pub fn closure(s: &NurbsSurface<3>, axis: ParamAxis, tol: Tol) -> Closure {
 /// far apart for a bound, even where the curves are one (weights scaled by a constant).
 #[must_use]
 pub fn ends_within(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
-    // The first pair of the end rows by itself, for most surfaces asked are open: apart by twice
-    // the tolerance as computed is apart by more than it.
-    let points = s.points();
-    let last = match axis {
-        ParamAxis::U => points.get(points.nrows().saturating_sub(1), 0),
-        ParamAxis::V => points.get(0, points.ncols().saturating_sub(1)),
-    };
-    let (Some(p), Some(q)) = (points.get(0, 0), last) else {
-        return false;
-    };
-    let first = Vec3::from_array(*p) - Vec3::from_array(*q);
-    if first.length_squared() > 4.0 * tol * tol {
-        return false;
-    }
-    s.cut_gap(axis).is_some_and(|gap| gap <= tol)
+    !apart_at_first(s, axis, tol) && s.cut_gap(axis).is_some_and(|gap| gap <= tol)
 }
 
 /// The domain's length along `axis` where `s` closes exactly across it: the end iso curves
@@ -509,17 +495,83 @@ pub fn closed_exactly(s: &NurbsSurface<3>, axis: ParamAxis) -> Option<f64> {
     (err == 0.0 && l.is_finite() && l > 0.0 && ends_within(s, axis, 0.0)).then_some(l)
 }
 
-/// The domain's length `l = fl(b - a)` along `axis` where `s` closes across it to the kernel's
-/// rounding scale: the proof of [`NurbsSurface::with_period`], and besides either end row may stand
-/// in for the other within that scale, weights included ([`NurbsSurface::row_swap_gap`]). `None`
-/// where either fails.
+/// The most rounding is taken to part a net's two end rows by, as a part of one more than its
+/// largest coordinate, and their weights by, as a part of themselves ([`closed_to_rounding`]): the
+/// ends of a turn are a few roundings apart, and each of some hundred maps may add a few more.
+/// A choice, about a thousandth of a thousandth of the kernel's rounding scale.
+const ROUNDED: f64 = 1024.0 * f64::EPSILON;
+
+/// The domain's length `fl(b - a)` along `axis` where the two ends of `s` across it are one but for
+/// the rounding of its numbers: the end iso curves are no farther apart than `most`, the caller's
+/// tolerance, nor than [`ROUNDED`] of the net's coordinates allows, and no weight of one end row is
+/// farther from its twin than that. `None` where they are not, or `axis` is not clamped.
 ///
 /// The image of a full turn under an uneven stretch closes so: its ends are the cosine of two
-/// angles a turn apart, each rounded, and so are its weights.
-#[must_use]
-pub fn closed_to_rounding(s: &NurbsSurface<3>, axis: ParamAxis) -> Option<f64> {
-    let l = s.closed_length(axis)?;
-    (s.row_swap_gap(axis)? <= rounding_scale(s)).then_some(l)
+/// angles a turn apart, each rounded, and so are its weights. What either row in the other's place
+/// moves the surface by is [`NurbsSurface::row_swap_gap`], for whoever puts it there to carry.
+/// [`NurbsSurface::with_period`]'s scale is some thousand times as wide: 100 m from the origin it
+/// takes an opening of twice the resolution for rounding.
+///
+/// The end rows are read first and by themselves, so a net open by more than `most` costs its first
+/// pair of points or its rows, however large it is; then every point once, for the coordinates.
+/// `pay` is asked before each read with the points in it, but for the first pair.
+///
+/// # Errors
+///
+/// The first error of `pay`; nothing more is read then.
+pub fn closed_to_rounding<E>(
+    s: &NurbsSurface<3>,
+    axis: ParamAxis,
+    most: f64,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+) -> Result<Option<f64>, E> {
+    const BLOCK: usize = 1 << 10;
+    let kv = s.knot_vector(axis);
+    let (a, b) = kv.ends();
+    let l = b - a;
+    if !(kv.is_clamped() && l.is_finite() && l > 0.0) || apart_at_first(s, axis, most) {
+        return Ok(None);
+    }
+    if let Some(w) = s.weights() {
+        pay(row_len(w, axis))?;
+        let moved = end_rows(w, axis).and_then(|[first, last]| {
+            let there = weight_moved(&last, &first)?;
+            Some(there.max(weight_moved(&first, &last)?))
+        });
+        if !moved.is_some_and(|e| e <= ROUNDED) {
+            return Ok(None);
+        }
+    }
+    let gap = s.cut_gap_paid(axis, |blocks| {
+        pay(usize::try_from(blocks)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(ROW))
+    })?;
+    let Some(gap) = gap.filter(|&gap| gap <= most) else {
+        return Ok(None);
+    };
+    let mut size = 0.0_f64;
+    for block in s.points().points().chunks(BLOCK) {
+        pay(block.len())?;
+        size = (block.iter()).fold(size, |m, p| m.max(max_abs(Vec3::from_array(*p))));
+    }
+    Ok((gap <= ROUNDED * (1.0 + size)).then_some(l))
+}
+
+/// Whether the first pair of points of the end rows across `axis` is by itself farther apart than
+/// `tol`: for most surfaces asked are open. Apart by twice the tolerance as computed is apart by more
+/// than it. `true` for a net without such a pair.
+fn apart_at_first(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
+    let points = s.points();
+    let last = match axis {
+        ParamAxis::U => points.get(points.nrows().saturating_sub(1), 0),
+        ParamAxis::V => points.get(0, points.ncols().saturating_sub(1)),
+    };
+    let (Some(p), Some(q)) = (points.get(0, 0), last) else {
+        return true;
+    };
+    let first = Vec3::from_array(*p) - Vec3::from_array(*q);
+    first.length_squared() > 4.0 * tol * tol
 }
 
 /// The one axis along which `s` closes exactly ([`closed_exactly`]), with its length; `None`
