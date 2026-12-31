@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{Entity, EntityChanges, FaceId, Origin};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_p21::product::{BodyKind, body_kind, representation_params};
 use scx_p21::{Exchange, Param};
 
@@ -40,10 +40,8 @@ use crate::tessellated::PlacedMesh;
 pub enum Numbering {
     /// The numbers 0.8.0 gave: the bodies and faces that were read, counted. A face 0.8.0 did not
     /// read has a number after all of those it did, and one it had that is left out now leaves its
-    /// number unused ([`Built::face_numbers`]).
-    ///
-    /// A body that 0.8.0 could only give as a sheet of some of its faces and that is built whole
-    /// since 0.9.0 is numbered as a whole, so its old numbers can name other faces.
+    /// number unused ([`Built::face_numbers`]). Where it can't be told which face had a number, no
+    /// face has it ([`Built::face_of_0_8`]).
     V0_8,
     /// The places in the file's own lists. A body or face left out leaves its number unused, and
     /// what the reader makes itself (the pieces of a split face, a wall it adds) is numbered after
@@ -83,6 +81,9 @@ pub struct BodySource {
     own: Vec<usize>,
     /// The body's numbers. Until the file's are given out, the places of its shells in the model.
     numbers: Vec<usize>,
+    /// Whether the body is built by the rules of 0.8.0, to see which faces that kept
+    /// ([`Self::as_in_0_8`]).
+    as_in_0_8: bool,
 }
 
 impl BodySource {
@@ -113,6 +114,7 @@ impl BodySource {
                     listed: Arc::clone(&listed),
                     own,
                     numbers,
+                    as_in_0_8: false,
                 }
             })
             .collect()
@@ -174,7 +176,25 @@ impl BodySource {
             listed: Arc::clone(&self.listed),
             own,
             numbers,
+            as_in_0_8: self.as_in_0_8,
         }
+    }
+
+    /// This, of a body built by the rules of 0.8.0: what a later version reads is refused as it was
+    /// then. Only the numbers of its faces are looked at, never the body.
+    pub(crate) fn as_in_0_8(&self) -> Self {
+        Self {
+            numbering: self.numbering,
+            listed: Arc::clone(&self.listed),
+            own: Vec::new(),
+            numbers: Vec::new(),
+            as_in_0_8: true,
+        }
+    }
+
+    /// Whether the body is built so ([`Self::as_in_0_8`]).
+    pub(crate) const fn is_as_in_0_8(&self) -> bool {
+        self.as_in_0_8
     }
 
     /// This, of a body that is none of an [`Imported`] file's.
@@ -731,6 +751,61 @@ pub enum FoundFace {
     /// No face: the file's lists do not go so far, or the body has no lists.
     None,
 }
+
+/// What a number 0.8.0 gave a face is now ([`Built::face_of_0_8`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum OldFace {
+    /// The face with that number.
+    Face(FaceId),
+    /// 0.8.0 had, or may have had, a face with that number, and no face of the body is known to be
+    /// that one: it has to be picked again.
+    Unresolved(Unresolved),
+    /// The body has no such number, and had none in 0.8.0.
+    None,
+}
+
+/// Why no face is known to be the one 0.8.0 gave a number ([`OldFace::Unresolved`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Unresolved {
+    /// That face is left out of the body now. It may be in another one of its model
+    /// ([`ImportWarning::ClosedShellsApart`](crate::ImportWarning::ClosedShellsApart)).
+    LeftOut,
+    /// The face the file lists is several faces, or one with others, now or in 0.8.0, and none of
+    /// them is the only one with that surface and boundary.
+    Cut,
+    /// A curve or surface of the body is nested deeper than the reader goes
+    /// ([`MAX_GEOM_DEPTH`](scx_p21::part42::read::MAX_GEOM_DEPTH)). 0.8.0 read some of those, by the
+    /// order the file lists them in, so it isn't known which faces it had. All numbers of the body are
+    /// unresolved.
+    TooDeep,
+    /// Which faces 0.8.0 gave was not found out: a build by its rules ran out of budget. All
+    /// numbers of the body are unresolved. With a larger budget they may not be.
+    OutOfBudget(Exhausted),
+    /// By the rules of 0.8.0 the body is not built, not as surfaces either, so that it should have
+    /// no numbers. All numbers of the body are unresolved.
+    Refused(Box<BuildError>),
+}
+
+/// The faces of a body that had numbers in 0.8.0.
+#[derive(Clone, Debug)]
+pub(crate) enum OldFaces {
+    /// Those it has, in their order, but for the ones left out.
+    Counted,
+    /// 0.8.0 gave `count`. What each of the file's faces that are in this body is now, by its number
+    /// there; the others are not in this body.
+    Given {
+        count: usize,
+        faces: BTreeMap<usize, OldFace>,
+    },
+    /// It isn't known which.
+    Unknown(Unresolved),
+}
+
+/// The first number of a body's faces where it isn't known which numbers 0.8.0 gave: past all of
+/// them, as no file has that many faces, and one a 32-bit integer holds.
+pub(crate) const NOT_OF_0_8: usize = 1 << 30;
 
 impl Built {
     /// The place, among the faces the file lists, of each face of the body and how many times it

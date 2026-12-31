@@ -494,6 +494,20 @@ pub struct Assembled {
     /// Which of the faces given each face of the body came of: one for each it has a share of. A
     /// piece or wall is told from the face itself, which [`faces`](Self::faces) does not say.
     pub origins: Vec<FaceOrigin>,
+    /// Whether a rule that came after 0.8.0 had a part in the body
+    /// ([`Assembler::read_since_0_8`], or an edge of [`Self::kept_wide`]).
+    pub(crate) read_since_0_8: bool,
+    /// Whether a curve or surface asked for was nested past the reader's limit: the caller's to say.
+    pub(crate) met_nesting_limit: bool,
+}
+
+/// What an edge with a wide gap ([`wide`]) does to a solid.
+#[derive(Clone, Copy, PartialEq)]
+enum WideGaps {
+    /// It is kept, with its note.
+    Kept,
+    /// It refuses the solid.
+    Refused,
 }
 
 /// An edge as the build holds it.
@@ -623,6 +637,10 @@ pub struct Assembler<'a> {
     unused_numbers: Vec<usize>,
     /// How many faces were given.
     given: usize,
+    /// What an edge with a wide gap does to the body ([`Self::refusing_wide_gaps`]).
+    wide: WideGaps,
+    /// [`Assembled::read_since_0_8`].
+    read_since_0_8: bool,
 }
 
 /// A piece of an edge split at a pole it passes off it, on a sphere face: the sphere's
@@ -720,6 +738,8 @@ impl<'a> Assembler<'a> {
             turned_rims: BTreeSet::new(),
             unused_numbers: Vec::new(),
             given: 0,
+            wide: WideGaps::Kept,
+            read_since_0_8: false,
             kept_past: None,
             kept_on_one: Vec::new(),
             kept_wide: Vec::new(),
@@ -778,6 +798,18 @@ impl<'a> Assembler<'a> {
     pub fn within_body(mut self, outer: Extent3d) -> Self {
         self.body = Some(outer);
         self
+    }
+
+    /// This assembly by the rules of 0.8.0: an edge with a wide gap ([`wide`]) refuses the body.
+    #[must_use]
+    pub(crate) const fn refusing_wide_gaps(mut self) -> Self {
+        self.wide = WideGaps::Refused;
+        self
+    }
+
+    /// Says that a rule that came after 0.8.0 had a part in how the faces given were read.
+    pub(crate) const fn read_since_0_8(&mut self) {
+        self.read_since_0_8 = true;
     }
 
     /// Whether a face of the body is a spline's or a procedural surface's (where
@@ -1571,6 +1603,8 @@ impl<'a> Assembler<'a> {
             })
             .collect();
         let parts = Assembled {
+            read_since_0_8: self.read_since_0_8 || !self.kept_wide.is_empty(),
+            met_nesting_limit: false,
             recognized: self.recognized,
             raised: self.raised,
             notes: self.notes,
@@ -1928,6 +1962,7 @@ impl<'a> Assembler<'a> {
                 {
                     self.kept_on_one.push(past);
                 } else if gap > allowance
+                    && self.wide == WideGaps::Kept
                     && self.keeps_wide(
                         &per,
                         (&curve, interval),
