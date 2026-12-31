@@ -761,11 +761,17 @@ fn network([u, v]: &Ways) -> Result<(Brep, BoundaryFace), BridgeError> {
 /// sides as edges, however it is given: on the plane, or on the patch it has always had. A
 /// network with cubic sides is fitted, which takes long, so one in seven ways to give it is asked.
 fn is_the_region_of(sides: &[Side; 4], inner: Side, want: f64, plane: bool) {
+    is_the_region_owing(sides, inner, want, plane, None);
+}
+
+/// [`is_the_region_of`], its face owing `owed`.
+fn is_the_region_owing(sides: &[Side; 4], inner: Side, want: f64, plane: bool, owed: Option<Owed>) {
+    let basis = owed.map(|owed| Basis::Sampled { owed });
     let fitted = matches!(sides[1], Side::Cubic(_));
     let ways = every_network(sides, inner).into_iter();
     for (what, _, ways, up, _) in ways.step_by(if fitted { 7 } else { 1 }) {
         let (b, made) = network(&ways).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        assert_eq!(made.basis, None, "{what}: nothing owed");
+        assert_eq!(made.basis, basis, "{what}: what is owed");
         is_the_face(&what, (&b, made.face), (want, 1e-6), 4, up, plane);
     }
 }
@@ -1117,4 +1123,86 @@ fn asking_whether_the_patch_folds_is_charged_to_the_budget() {
         .expect_err("a hundred units are too few");
     assert!(matches!(e, BridgeError::Fold(_)), "{e:?}");
     assert_eq!(e.kind(), ErrorKind::Exhausted, "{e:?}");
+}
+
+/// The area inside a loop of cubics by Green's theorem: Gauss's rule of four points a side is exact
+/// to degree 7, and `x y' - y x'` has degree 5.
+fn inside(sides: &[Side; 4]) -> f64 {
+    let gauss = [
+        (0.861_136_311_594_052_6, 0.347_854_845_137_453_85),
+        (0.339_981_043_584_856_26, 0.652_145_154_862_546_1),
+    ];
+    let mut twice = 0.0;
+    for side in sides {
+        let Side::Cubic(c) = *side else {
+            panic!("cubics only: {side:?}");
+        };
+        for (x, w) in gauss {
+            for t in [0.5 - 0.5 * x, 0.5 + 0.5 * x] {
+                let s = 1.0 - t;
+                let at = |k: usize| {
+                    s * s * s * c[0][k]
+                        + 3.0 * s * t * (s * c[1][k] + t * c[2][k])
+                        + t * t * t * c[3][k]
+                };
+                let by = |k: usize| {
+                    3.0 * (s * s * (c[1][k] - c[0][k])
+                        + 2.0 * s * t * (c[2][k] - c[1][k])
+                        + t * t * (c[3][k] - c[2][k]))
+                };
+                twice += 0.5 * w * (at(0) * by(1) - at(1) * by(0));
+            }
+        }
+    }
+    0.5 * twice
+}
+
+/// Loops of cubics with every corner pointing out, whose patches the fold search
+/// (`NurbsSurface::planar_fold`) leaves undecided. The first patch folds and was given as it was,
+/// its area too large; the region inside the loop stands in for all of them.
+#[test]
+fn a_loop_whose_fold_is_not_decided_is_the_face_inside_it() {
+    let folds = [
+        [[-0.26, 9.03], [5.12, 3.34], [18.48, -1.02], [29.63, -11.32]],
+        [
+            [29.63, -11.32],
+            [26.72, -1.11],
+            [24.11, 5.26],
+            [15.31, 11.67],
+        ],
+        [[15.31, 11.67], [8.38, 14.49], [0.63, 27.93], [-8.99, 28.96]],
+        [
+            [-8.99, 28.96],
+            [-5.72, 21.45],
+            [-2.29, 18.06],
+            [-0.26, 9.03],
+        ],
+    ];
+    let thin = [
+        [[-10.1, 10.8], [-1.9, 2.3], [12.3, 4.6], [10.3, -1.6]],
+        [[10.3, -1.6], [14.0, -4.7], [22.4, -1.3], [29.1, 11.7]],
+        [[29.1, 11.7], [23.7, 9.3], [11.4, 18.4], [9.3, 29.9]],
+        [[9.3, 29.9], [-6.3, 20.1], [4.2, 14.7], [-10.1, 10.8]],
+    ];
+    let drawn_in = [
+        [[10.3, -3.0], [16.0, -2.7], [17.2, 10.1], [22.3, 10.7]],
+        [[22.3, 10.7], [21.3, 12.6], [29.2, 21.0], [30.4, 21.6]],
+        [[30.4, 21.6], [21.6, 18.0], [3.6, 15.4], [-8.8, 8.2]],
+        [[-8.8, 8.2], [-5.8, 8.1], [8.3, -0.1], [10.3, -3.0]],
+    ];
+    for l in [folds, thin, drawn_in] {
+        let sides = l.map(Side::Cubic);
+        is_its_region(&sides, inside(&sides), 1e-6, true);
+    }
+}
+
+/// A third curve that leaves the last side along it: the search for the places where the two meet
+/// does not prove that it gives them all, so the face says what it owes. One that leaves the side
+/// at a clear angle owes nothing.
+#[test]
+fn a_third_curve_that_leaves_a_side_along_it_is_on_a_face_that_owes_a_proof() {
+    let sides = between_cubics(INWARD);
+    let from = |x: f64| Side::Cubic([[0.0, 8.0], [x, 6.0], [8.0, 3.0], [14.4, 2.4]]);
+    is_the_region_owing(&sides, from(0.0), 120.0, true, Some(Owed::InnerMeetings));
+    is_the_region_of(&sides, from(1.0), 120.0, true);
 }

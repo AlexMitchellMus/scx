@@ -1426,6 +1426,13 @@ place leaves that table in the change that does.
 - Sites: 1: `scx-boolean/src/faceface.rs (passed_by)`
 - Cases: none
 
+### `InnerMeetings`
+
+- Proof owed: every place where the inner curve comes within the zone of the side enclosed, a touch included, row `PF13137`.
+- Pin method: none (no pin twin)
+- Sites: 1: `scx-surfacing/src/bridge.rs (holds)`
+- Cases: none
+
 ## Deferred proofs and sample sites (research 99, 105)
 
 Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decisions `Proofs::Sample` takes by the pin's samples; not parity debt, and not counted above. The kinds above (class `pending`) are where Prove is still softened.
