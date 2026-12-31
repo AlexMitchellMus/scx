@@ -6271,7 +6271,7 @@ pub(crate) mod tests {
     }
 
     /// Whether this step of kind `what` is the one to fail.
-    pub(super) fn fails_here(stop: &Stop, what: &'static str) -> bool {
+    pub(crate) fn fails_here(stop: &Stop, what: &'static str) -> bool {
         let mut fails = FAILS.lock().unwrap();
         let at = (key(stop), what);
         match fails.get_mut(&at) {

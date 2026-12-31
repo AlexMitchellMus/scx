@@ -772,6 +772,46 @@ fn prism_of(shapes: &[Shape], h: f64) -> Result<scx_make::Made<PrismFaces>, Make
     )
 }
 
+/// A union of the regions that ends on a spent budget, a set stop or its own fault is of that
+/// kind, and not an unsupported input: a caller that goes on past an unsupported input would go
+/// on past a stop.
+#[test]
+fn a_unions_limit_keeps_its_kind() {
+    use scx_num::error::ErrorKind;
+    use scx_planar::RegionBooleanError as Union;
+    let square = |d: f64| {
+        let q = [[d, d], [d + 2.0, d], [d + 2.0, d + 2.0], [d, d + 2.0]]
+            .map(|[x, y]| Point2::new(x, y));
+        let sides = (0..4)
+            .map(|i| Segment::line(q[i], q[(i + 1) % 4]))
+            .collect();
+        Region::new(sides, Vec::new(), doc().resolution()).unwrap()
+    };
+    let doc = doc();
+    let settings = scx_brep::op::Settings::new().with_budget(0);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx =
+        scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+    let span = Span::new(mm(0.0), mm(1.0));
+    let spent = prism(&[square(0.0), square(1.0)], &plain(), span, &mut cx).unwrap_err();
+    assert!(
+        matches!(
+            spent,
+            MakeError::Unsupported(Unsupported::RegionUnion(Union::Exhausted(_)))
+        ),
+        "{spent:?}"
+    );
+    assert_eq!(spent.kind(), ErrorKind::Exhausted);
+    for (cause, kind) in [
+        (Union::Stopped, ErrorKind::Cancelled),
+        (Union::Defect, ErrorKind::Defect),
+        (Union::Undecided, ErrorKind::Unsupported),
+    ] {
+        let e = MakeError::Unsupported(Unsupported::RegionUnion(cause));
+        assert_eq!(e.kind(), kind, "{e:?}");
+    }
+}
+
 /// The pin's `compound_planar_extrusion_normalizes_overlap_and_retains_islands`, whole:
 /// regions that meet are united in the plane before they are extruded, islands in a hole
 /// are kept as solids of their own, and pieces that touch are refused. Judged by closed-form

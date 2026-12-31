@@ -800,6 +800,7 @@ impl MakeError {
             // a spent budget or a set stop met in a surface or curve is a limit, not a fault
             Self::Unsupported(
                 Unsupported::EndsOverlap(RegionBooleanError::Exhausted(_))
+                | Unsupported::RegionUnion(RegionBooleanError::Exhausted(_))
                 | Unsupported::ObliqueTrim(ParameterLineError::Exhausted(_))
                 | Unsupported::CrossingWork(_)
                 | Unsupported::SideWork(_),
@@ -809,12 +810,18 @@ impl MakeError {
                 | Defect::Curve(CurveError::Exhausted(_)),
             )
             | Self::Full(_) => ErrorKind::Exhausted,
-            Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Stopped)) => {
-                ErrorKind::Cancelled
-            }
-            Self::Unsupported(Unsupported::EndsOverlap(RegionBooleanError::Defect)) => {
-                ErrorKind::Defect
-            }
+            Self::Unsupported(
+                Unsupported::EndsOverlap(RegionBooleanError::Stopped)
+                | Unsupported::RegionUnion(RegionBooleanError::Stopped),
+            )
+            | Self::Defect(
+                Defect::Surface(SurfaceError::Stopped) | Defect::Curve(CurveError::Stopped),
+            ) => ErrorKind::Cancelled,
+            Self::Unsupported(
+                Unsupported::EndsOverlap(RegionBooleanError::Defect)
+                | Unsupported::RegionUnion(RegionBooleanError::Defect),
+            )
+            | Self::Defect(_) => ErrorKind::Defect,
             // where a cavity lies was not answered: the question's own kind
             Self::SplineBody(SplineBodyFault::Cavity {
                 cause: CavityCause::Query(e),
@@ -822,10 +829,6 @@ impl MakeError {
             }) => e.kind(),
             Self::Refused(_) | Self::SplineBody(_) | Self::Sew(_) => ErrorKind::Refused,
             Self::Unsupported(_) | Self::SewUnsupported(_) => ErrorKind::Unsupported,
-            Self::Defect(
-                Defect::Surface(SurfaceError::Stopped) | Defect::Curve(CurveError::Stopped),
-            ) => ErrorKind::Cancelled,
-            Self::Defect(_) => ErrorKind::Defect,
             Self::Loft(e) => e.kind(),
         }
     }
