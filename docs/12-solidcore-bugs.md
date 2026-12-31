@@ -54,6 +54,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`sheet-crossing-its-solid-stitched-valid`](#sheet-crossing-its-solid-stitched-valid): a sheet stitched onto a solid's shared edges that runs into the solid, or through a second such sheet, gives a solid that lacks material or counts it twice, and passes the check.
 - [`loose-faces-in-a-solids-material-count-it-twice`](#loose-faces-in-a-solids-material-count-it-twice): loose faces that close inside a solid's material are made a second solid in it (6600 where the block is 6000).
 - [`pin-skewed-corner-thickened-without-the-walls-foot`](#pin-skewed-corner-thickened-without-the-walls-foot): a sheet of a floor and a wall whose seam is not square to the floor's sides, thickened into the corner, lacks a corner of the sheet itself.
+- [`pin-walls-that-turn-a-hair-thickened-in-spare-faces`](#pin-walls-that-turn-a-hair-thickened-in-spare-faces): two upright walls that turn by 0.3 degrees, their tops falling along both, thickened, give a body its own check calls invalid; to both sides 0.1 to 0.3 degrees are refused.
 - [`threaded-bore-shelled-heavy-at-the-groove-s-ends`](#threaded-bore-shelled-heavy-at-the-groove-s-ends): a closed shell of a block with a threaded bore holds a little too much at the groove's two ends, more the thicker the wall.
 - [`pin-short-wall-all-on-nets-shelled-thin`](#pin-short-wall-all-on-nets-shelled-thin): a plate with a slot run into a hole, every face on its net, shelled past the distance where the short wall between them closes, comes out with too little wall and is called valid.
 - [`pin-long-loft-s-inner-wall-fitted-coarse`](#pin-long-loft-s-inner-wall-fitted-coarse): the shell of a pipe lofted through many circles has an inner wall fitted to a ten-thousandth of the wall instead of the resolution, and too much volume.
@@ -704,6 +705,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore (pin 0b976da3bc, every fix on, run): 27668.524626, valid by its own check, 1.8 less. The wall ends in the floor's end plane, so a corner of the wall's outer face is cut off. Its own test (#37601, #39565) takes that volume for the truth. Away from the corner it refuses (`NotSolid`).
 - scx (PF8955): right to either side, the end closed by a triangle on the plane the two parts meet in.
 - Row: none (scx right). Evidence: `a_skewed_corner_sheet_thickens_to_either_side` in crates/scx-offset/tests/sc_repin_c32_offset.rs. Seen: pin 0b976da3bc.
+
+### `pin-walls-that-turn-a-hair-thickened-in-spare-faces`
+
+**Two upright walls that turn by a fraction of a degree, thickened, come out with spare sliver faces, invalid, or not at all.**
+
+- Input: walls 56 and 52 long on z = 0, stitched, the tops falling 28 to 18 to 9; turned 0.3 degrees; 0.8 to one side, or 0.4 to both.
+- Truth: `t` times the walls' area, more or less a strip at the corner (the integral in `thicken_turned_walls.rs`): 1591.970 and 1592.030 to one side, 1592.000 to both, with 10 and 11 faces.
+- solidcore (pin 42939542c5, run): the volume to 2e-7, but 12 or 13 faces, and its own check finds faults (tests 2, 32 and 39) at 0.3 to the inside and to both sides. To both sides at 0.1 degrees it refuses (`Status`), and with tops falling 28 to 18 and rising to 27 at 0.1, 0.15, 0.2 and 0.3. Level tops get 10 or 12 faces for 8 between 0.01 and 0.3 degrees. Pin ad0b97bd24 refuses a two-sided body its own check faults (#43345).
+- scx: right with these tops at every turn from 1e-9 to 90 degrees, to either side and to both (PF12151).
+- Row: none (scx right). Evidence: `crates/scx-offset/tests/thicken_turned_walls.rs`. Seen: pin 42939542c5.
 
 ### `threaded-bore-shelled-heavy-at-the-groove-s-ends`
 

@@ -91,7 +91,7 @@ fn sheet(why: SheetWhy) -> OffsetError {
 }
 
 /// Polls the stop, then charges `n` units for what is walked or copied next.
-fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
+pub(crate) fn pay(n: usize, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
     stop.check().map_err(|_| OffsetError::Stopped)?;
     let n = u64::try_from(n).unwrap_or(u64::MAX);
     budget.charge(n).map_err(|_| OffsetError::Exhausted)
