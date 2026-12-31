@@ -20,9 +20,9 @@ const SAME_LENGTH: f64 = 1e-9;
 /// stores with every loft the rules it was made by, each by itself, and makes it again by those.
 ///
 /// The wall alone between two whole circles ([`loft_uncapped`](super::loft_uncapped)) is the one
-/// place where a rule changes how a wall is written and not its shape: with [`Self::curve_spacing`] or
-/// [`Self::cubic_ends`], or with no rule at all, it is a cone, and with [`Self::steady_halves`] or another
-/// older rule alone a spline, as those lofts were written before.
+/// place where a rule changes how a wall is written and not its shape: with [`Self::curve_spacing`],
+/// [`Self::cubic_ends`] or [`Self::whole_curves`], or with no rule at all, it is a cone, and with
+/// [`Self::steady_halves`] or another older rule alone a spline, as those lofts were written before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[allow(clippy::struct_excessive_bools)] // each a rule of its own, asked for alone
