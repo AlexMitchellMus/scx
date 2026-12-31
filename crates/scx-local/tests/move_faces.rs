@@ -1727,8 +1727,9 @@ fn a_short_seam_follows_both_ends_of_an_oblique_cylinder() {
 /// common turn must still fit its budget on planar and curved stock.
 #[test]
 fn the_parallel_ends_use_the_replacement_budget() {
+    use scx_base::error::ErrorKind;
     use scx_local::{LocalCause, MoveUnsupported};
-    let check = |b: &Brep, ids: [FaceId; 2], work: u64| {
+    let check = |b: &Brep, ids: [FaceId; 2], work: u64, initial: f64| {
         let d = doc();
         let point = Point3::new(5., 5., 5.);
         let axis = unit(1., -2., 0.);
@@ -1740,15 +1741,40 @@ fn the_parallel_ends_use_the_replacement_budget() {
                 angle,
                 shift: Vec3::new(0., 0., 0.),
             };
-            let run = |op, limit| move_faces(b, &ids, op, &mut PlainCx::with_budget(limit).cx(&d));
-            assert_eq!(run(general, work).unwrap().report.work, work);
-            assert_eq!(run(by, work).unwrap().report.work, work);
-            assert!(matches!(
-                run(by, work - 1),
-                Err(LocalError::Unsupported(LocalCause::Move(
-                    MoveUnsupported::CarryExhausted | MoveUnsupported::TangencyUndecided { .. }
-                )))
-            ));
+            let ordinary = move_faces(b, &ids, general, &mut PlainCx::with_budget(work).cx(&d));
+            assert_eq!(ordinary.unwrap().report.work, work);
+            let mut exact = PlainCx::with_budget(work);
+            let done = move_faces(b, &ids, by, &mut exact.cx(&d)).unwrap();
+            assert_eq!(done.report.work, work);
+            assert_eq!(exact.charged(), work);
+            // The distance along each ruling grows by the reciprocal of the cosine.
+            close(vol(&done.body), initial / scx_num::fmath::cos(angle));
+            let full =
+                with_cx(|cx| scx_check::check(&done.body, cx, scx_check::Scope::Full)).unwrap();
+            assert!(full.is_clean(), "{full:?}");
+
+            let mut pc = PlainCx::new();
+            let mut cx = pc.cx(&d);
+            let mut budget = Budget::new(work - 1);
+            let err = cx
+                .metered(&mut budget, |cx| move_faces(b, &ids, by, cx))
+                .unwrap_err();
+            // The cylinder's two circular rims already need four units to check tangency.
+            if work == 4 {
+                assert!(matches!(
+                    err,
+                    LocalError::Unsupported(LocalCause::Move(
+                        MoveUnsupported::TangencyUndecided { .. }
+                    ))
+                ));
+            } else {
+                assert_eq!(err, LocalError::from(MoveUnsupported::CarryExhausted));
+                assert_eq!(err.kind(), ErrorKind::Exhausted);
+                assert!(err.spent());
+                assert_eq!(budget.used(), work);
+                assert_eq!(cx.scratch.unreported(), work);
+                assert_eq!(cx.scratch.overruns(), 1);
+            }
             let mut pc = PlainCx::with_budget(work);
             let mut cx = pc.cx(&d);
             cx.stop.set();
@@ -1759,11 +1785,16 @@ fn the_parallel_ends_use_the_replacement_budget() {
         }
     };
     let m = cube();
-    check(&m.body, [m.faces.bottom, m.faces.top], 16);
+    check(&m.body, [m.faces.bottom, m.faces.top], 16, 1000.);
     let m = cylinder();
-    check(&m.body, [m.faces.bottom, m.faces.top], 4);
+    check(&m.body, [m.faces.bottom, m.faces.top], 4, 250. * PI);
     let m = two_holes();
-    check(&m.body, [m.faces.start, m.faces.end], 24);
+    check(
+        &m.body,
+        [m.faces.start, m.faces.end],
+        24,
+        8. * (1200. - 18. * PI),
+    );
 }
 
 /// Carrying the end planes must not accept a reversed solid made by
