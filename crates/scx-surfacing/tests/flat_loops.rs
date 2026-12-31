@@ -1206,3 +1206,85 @@ fn a_third_curve_that_leaves_a_side_along_it_is_on_a_face_that_owes_a_proof() {
     is_the_region_owing(&sides, from(0.0), 120.0, true, Some(Owed::InnerMeetings));
     is_the_region_of(&sides, from(1.0), 120.0, true);
 }
+
+/// A flat boundary surface costs no more than its grant, whatever it is made of: a corner that
+/// points in, a third curve, one each way, a side that comes back, a side held to a sheet, a patch
+/// that stays, and a loop whose fold the first search is cut off over. What it charges without a
+/// limit is enough and one unit less is not, and no smaller grant gives an answer.
+#[test]
+fn a_flat_boundary_surface_costs_no_more_than_its_grant() {
+    let place = places()[0];
+    let line = |a: P, b: P| place.curve(&Side::Line(a, b));
+    let lay = |s: [Side; 4]| s.map(|s| place.curve(&s));
+    let [a, b, c, d] = lay(lines(INWARD));
+    let fifth = line([0.0, 8.0], [14.4, 2.4]);
+    let across = line([6.0, 0.0], [1.8, 15.8]);
+    let [oa, ob, oc, od] = lay(lines(OUTWARD));
+    let [ha, hb, hc, hd] = lay(overhanging());
+    let [ca, cb, cc, cd] = lay([
+        [[-0.26, 9.03], [5.12, 3.34], [18.48, -1.02], [29.63, -11.32]],
+        [
+            [29.63, -11.32],
+            [26.72, -1.11],
+            [24.11, 5.26],
+            [15.31, 11.67],
+        ],
+        [[15.31, 11.67], [8.38, 14.49], [0.63, 27.93], [-8.99, 28.96]],
+        [
+            [-8.99, 28.96],
+            [-5.72, 21.45],
+            [-2.29, 18.06],
+            [-0.26, 9.03],
+        ],
+    ]
+    .map(Side::Cubic));
+    let beside = [[0.0, 20.0], [-10.0, 0.0]];
+    let (_, first, _) = sheet_beside(&place, beside, lines(INWARD)[0], EndOrder::G1);
+    let held = [vec![first, c.clone()], vec![d.clone(), b.clone()]];
+    let cases: [(&str, Ways, bool); 7] = [
+        (
+            "third",
+            [
+                vec![a.clone(), fifth.clone(), c.clone()],
+                vec![d.clone(), b.clone()],
+            ],
+            true,
+        ),
+        (
+            "each way",
+            [
+                vec![a.clone(), fifth, c.clone()],
+                vec![d.clone(), across, b.clone()],
+            ],
+            true,
+        ),
+        ("corner", [vec![a, c], vec![d, b]], true),
+        ("comes back", [vec![ha, hc], vec![hd, hb]], true),
+        ("patch", [vec![oa, oc], vec![od, ob]], false),
+        ("undecided", [vec![ca, cc], vec![cd, cb]], true),
+        ("held", held, true),
+    ];
+    let doc = Document::default();
+    for (what, [u, v], plane) in cases {
+        let run = |grant: u64| {
+            let mut own = PlainCx::with_budget(grant);
+            let made = boundary_surface(&u, &v, &mut own.cx(&doc));
+            (made, own.charged())
+        };
+        let (made, whole) = run(u64::MAX);
+        let made = made.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let face = made.body.face(made.faces.face).unwrap();
+        assert_eq!(matches!(face.surface(), Surface::Plane(_)), plane, "{what}");
+        let (again, used) = run(whole);
+        let again = again.unwrap_or_else(|e| panic!("{what}, exact: {e:?}"));
+        assert_eq!(used, whole, "{what}");
+        assert_eq!(area_of(&again.body), area_of(&made.body), "{what}");
+        // the grants between are spread out; 200 and 256 answered at 329 for the third curve
+        let few = (0..32).map(|k| whole * k / 32);
+        for grant in few.chain([200, 256, whole - 1]).filter(|g| *g < whole) {
+            let (made, _) = run(grant);
+            let e = made.map(|m| m.faces).expect_err(what);
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{what}, {grant}: {e:?}");
+        }
+    }
+}
