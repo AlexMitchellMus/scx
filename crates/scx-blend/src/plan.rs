@@ -7824,12 +7824,9 @@ fn runs_past_both(
     let Some(joints) = joints_past_both(body, v, e, o, budget, stop)? else {
         return Ok(Retried::clean(false));
     };
+    let closing = closing_at(body, v, budget, stop)?;
     for x in joints {
-        let tangent =
-            crate::corner::tangent_at(body, x, v, budget, stop).map_err(|cause| match cause {
-                TraceError::Exhausted(x) => PlanError::Exhausted(x),
-                _ => PlanError::Stopped,
-            })?;
+        let tangent = smooth_at(body, x, v, &closing, budget, stop)?;
         if !tangent.owing(&mut retried) {
             return Ok(Retried {
                 value: false,
@@ -7886,129 +7883,88 @@ fn crease_at(
     }
 }
 
-/// The normal of `s` along `S_u x S_v` at `uv`, where one of its sides closes to a point: the limit
-/// along the way `inside` it. A net's partial along the closed side is nothing there, and grows into the
-/// face by the mixed one, or by the next where that is nothing too (a ring that touches its own axis
-/// there). `None` where none of them gives a direction.
-fn normal_at_point(s: &Surface, uv: Point2, inside: Point2) -> Option<Vec3> {
-    let Surface::Nurbs(_) = s else {
-        return s.normal(uv, [Approach::Above; 2]).map(Vec3::from);
-    };
-    let side = |at: f64, to: f64| {
-        if to < at {
-            Approach::Below
-        } else {
-            Approach::Above
-        }
-    };
-    let j = s.jet::<3>(uv, [side(uv.x, inside.x), side(uv.y, inside.y)]);
-    let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
-    // rounding of a partial that is nothing, beside the other one
-    let nothing = |a: Vec3, b: Vec3| a.length() <= 1e-9 * b.length();
-    // what the closed side's partial grows by first, `along` the other direction into the face
-    let grows = |first: Vec3, second: Vec3, other: Vec3, along: f64| {
-        if !nothing(first, other) {
-            Some(first * along)
-        } else if !nothing(second, other) {
-            Some(second)
-        } else {
-            None
-        }
-    };
-    let way = if nothing(su, sv) {
-        grows(j.get(1, 1)?, j.get(1, 2)?, sv, inside.y - uv.y)?.cross(sv)
-    } else if nothing(sv, su) {
-        su.cross(grows(j.get(1, 1)?, j.get(2, 1)?, su, inside.x - uv.x)?)
-    } else {
-        su.cross(sv)
-    };
-    way.normalized().map(Vec3::from)
-}
-
-/// Whether the two faces of `o` run on into each other at its end `v`, where one of them closes to a
-/// point there (a collapsed edge of its lies at `v`), so that the point alone has no normal: that face's
-/// is read where `o` comes in, by `o`'s own place on it ([`normal_at_point`]), the other one's as
-/// anywhere. `false` where neither closes, where a normal is not read, and where the faces fold back.
-/// Each edge at `v` and each edge use of the two faces looked through is paid for.
-fn smooth_to_point(
+/// The faces that close to a point at `v`: a collapsed edge of theirs lies there. Each edge at `v` is paid
+/// for as it is looked at.
+pub(crate) fn closing_at(
     body: &Brep,
-    o: EdgeId,
     v: VertexId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, PlanError> {
-    let mut pay = |stop: &Stop| {
+) -> Result<Vec<FaceId>, PlanError> {
+    let mut found = Vec::new();
+    for c in body.vertex(v).into_iter().flat_map(|x| x.edges()) {
         stop.check().map_err(|_| PlanError::Stopped)?;
-        budget.charge(1).map_err(PlanError::Exhausted)
-    };
-    let (Some(edge), Some(vertex)) = (body.edge(o), body.vertex(v)) else {
-        return Ok(false);
-    };
-    let EdgeShape::Curve { interval, .. } = edge.shape() else {
-        return Ok(false);
-    };
-    let mut fins = edge.fins();
-    let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
-        return Ok(false);
-    };
-    if a.face == b.face {
-        return Ok(false);
-    }
-    let mut closes = [false; 2];
-    for c in vertex.edges() {
-        pay(stop)?;
-        // a collapsed edge is one face's own
-        if matches!(c.shape(), EdgeShape::Collapsed)
-            && let Some(own) = c.fins().next()
-        {
-            for (closed, fin) in closes.iter_mut().zip([a, b]) {
-                *closed |= own.face == fin.face;
-            }
+        budget.charge(1).map_err(PlanError::Exhausted)?;
+        if matches!(c.shape(), EdgeShape::Collapsed) {
+            found.extend(c.fins().map(|f| f.face));
         }
     }
-    if closes == [false; 2] {
-        return Ok(false);
-    }
-    let Some(way) = crate::runout::leaving(body, o, v) else {
-        return Ok(false);
+    Ok(found)
+}
+
+/// Whether the two faces of `o` run on into each other at its end `v`. Where one of them is among
+/// `closing`, those that close to a point there ([`closing_at`]), the point alone has no normal, and what
+/// its partials give is their rounding: each face's normal is then the one `o` comes in to, by `o`'s own
+/// place on it ([`crate::end_read::toward`]), and the answer is `true` only where the bounds of both show
+/// it. Else it is [`crate::corner::tangent_at`]'s. Each normal read is paid for.
+pub(crate) fn smooth_at(
+    body: &Brep,
+    o: EdgeId,
+    v: VertexId,
+    closing: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<bool>, PlanError> {
+    let no = Ok(Retried::clean(false));
+    let (Some(edge), Some(vertex)) = (body.edge(o), body.vertex(v)) else {
+        return no;
     };
+    if !edge.fins().any(|f| closing.contains(&f.face)) {
+        return crate::corner::tangent_at(body, o, v, budget, stop).map_err(|cause| match cause {
+            TraceError::Exhausted(x) => PlanError::Exhausted(x),
+            _ => PlanError::Stopped,
+        });
+    }
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return no;
+    };
+    let uses: Vec<_> = edge.uses().collect();
+    let (&[a, b], Some(way)) = (uses.as_slice(), crate::runout::leaving(body, o, v)) else {
+        return no;
+    };
+    if a.face().id() == b.face().id() {
+        return no;
+    }
     let t = if edge.start().id() == v {
         interval.min()
     } else {
         interval.max()
     };
-    let mut read = [None; 2];
-    for ((slot, fin), closed) in read.iter_mut().zip([a, b]).zip(closes) {
-        let Some(face) = body.face(fin.face) else {
-            return Ok(false);
+    let sin = crate::corner::PIN_TANGENCY_SIN;
+    let tol = body.resolution().approx().mm();
+    let mut sides = Vec::with_capacity(2);
+    for u in [a, b] {
+        stop.check().map_err(|_| PlanError::Stopped)?;
+        budget.charge(1).map_err(PlanError::Exhausted)?;
+        let Some((n, error)) = crate::end_read::toward(u, t, vertex.point(), (tol, sin)) else {
+            return no;
         };
-        for u in face.uses() {
-            pay(stop)?;
-            if u.record().edge != o || u.sense() != fin.sense {
-                continue;
-            }
-            let (at, inside) = (u.uv_at(t), u.uv_at(interval.mid()));
-            let n = if closed {
-                normal_at_point(face.surface(), at, inside)
-            } else {
-                face.surface()
-                    .normal(at, [Approach::Above; 2])
-                    .map(Vec3::from)
-            };
-            // the way into the face from the edge, along one way of the edge for both
-            let run = if fin.sense == Sense::Forward {
-                way
-            } else {
-                -way
-            };
-            *slot = n.map(|n| (n, n.cross(run)));
-            break;
-        }
+        // the way into the face from the edge, along one way of the edge for both
+        let run = if u.sense() == Sense::Forward {
+            way
+        } else {
+            -way
+        };
+        sides.push((n, n.cross(run), error));
     }
-    let [Some((n, into)), Some((m, beyond))] = read else {
-        return Ok(false);
+    let &[(n, into, d), (m, beyond, e)] = sides.as_slice() else {
+        return no;
     };
-    Ok(n.cross(m).length() <= crate::corner::PIN_TANGENCY_SIN && into.dot(beyond) < 0.0)
+    // a product of two unit vectors is off by no more than this
+    let off = d + e + d * e;
+    Ok(Retried::clean(
+        n.cross(m).length() + off <= sin && into.dot(beyond) + off < 0.0,
+    ))
 }
 
 /// The edge of `others` that `e` runs on into at `v` where it is the only crease there: each face
@@ -8042,6 +7998,7 @@ fn dies_past_both(
     if crease_at(body, e, v, budget, stop)? != Some(true) {
         return none;
     }
+    let closing = closing_at(body, v, budget, stop)?;
     let mut beside = 0_usize;
     for &o in others {
         stop.check().map_err(|_| PlanError::Stopped)?;
@@ -8056,15 +8013,8 @@ fn dies_past_both(
             }
             continue;
         }
-        let tangent =
-            crate::corner::tangent_at(body, o, v, budget, stop).map_err(|cause| match cause {
-                TraceError::Exhausted(x) => PlanError::Exhausted(x),
-                _ => PlanError::Stopped,
-            })?;
-        // a face that closes to a point at `v` has no one normal there: read where `o` comes in
-        let smooth = (tangent.value && tangent.retried.is_none())
-            || smooth_to_point(body, o, v, budget, stop)?;
-        if !smooth {
+        let smooth = smooth_at(body, o, v, &closing, budget, stop)?;
+        if !smooth.value || smooth.retried.is_some() {
             return none;
         }
         beside += usize::from(shares_face(body, e, o));

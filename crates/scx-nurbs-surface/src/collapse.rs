@@ -51,6 +51,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::certified::{UNIT, above, gamma};
 use scx_num::eft::{fma, two_prod};
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQ;
 use scx_nurbs::{Approach, MAX_DEGREE};
@@ -105,6 +106,10 @@ pub struct PoleNormal {
     /// half diagonal over what is left of its middle, and the rounding. Infinite where the
     /// enclosure is wider than its middle is long.
     pub error: f64,
+    /// How far from the pole, as a length, one of the terms before `N_k` may still lead: none of them
+    /// is certified to vanish, only that rounding hides it. 0 where each is zero exactly, and off a
+    /// pole. By the partials to the fourth order; infinite where it is not bounded.
+    pub passed: f64,
 }
 
 /// The least weight whose products with the errors here keep their digits, `2^-970`, about `1e-292`:
@@ -981,6 +986,8 @@ impl NurbsSurface<3> {
                 out
             })
         };
+        // the most each term passed over may be, as a length
+        let mut before = [0.0; ORDER];
         for k in 0..ORDER {
             let mut n = zero;
             for m in 0..=k {
@@ -1005,12 +1012,49 @@ impl NurbsSurface<3> {
                     } else {
                         f64::INFINITY
                     };
+                    // `t^j N_j / j!` is the longer of the two up to `t^(k-j) = k! |N_j| / (j! |N_k|)`
+                    let factorial = |n: usize| (1..=n).fold(1.0, |acc, i| acc * i as f64);
+                    let mut to = 0.0_f64;
+                    for (j, &most) in before.iter().enumerate().take(k) {
+                        if most > 0.0 {
+                            let ratio = if off < len {
+                                most / (len - off) * factorial(k) / factorial(j)
+                            } else {
+                                f64::INFINITY
+                            };
+                            to = to.max(fmath::powf(ratio, 1.0 / (k - j) as f64));
+                        }
+                    }
+                    let passed = if to > 0.0 {
+                        // `D^m S = a D^(m-1) S_u + b D^(m-1) S_v`
+                        let reached = |m: usize| {
+                            let (du, dv) = (
+                                directional(ParamAxis::U, m - 1),
+                                directional(ParamAxis::V, m - 1),
+                            );
+                            let mags = |d: [Ivl; 3]| norm(&d.map(Ivl::mag));
+                            (a.abs() * mags(du) + b.abs() * mags(dv)) * fmath::powi(to, m as i32)
+                                / factorial(m)
+                        };
+                        let sum: f64 = (1..=ORDER).map(reached).sum();
+                        if sum.is_finite() {
+                            sum * (1.0 + gamma(64))
+                        } else {
+                            f64::INFINITY
+                        }
+                    } else {
+                        0.0
+                    };
                     return Ok(PoleNormal {
                         normal: mid.map(|x| x / len),
                         order: k,
                         error,
+                        passed,
                     });
                 }
+            }
+            if let Some(most) = before.get_mut(k) {
+                *most = norm(&n.map(Ivl::mag)) * (1.0 + gamma(8));
             }
         }
         Err(refused(CollapseCause::HighOrderPole { uv, dir }))

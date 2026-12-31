@@ -21,16 +21,19 @@
 //!
 //! **What is proved.** Each normal carries a bound ([`End::held`] where both do and the opening is
 //! clear of `within` by them). A pole of higher order, a surface with no normal and no pole line,
-//! and a point with no foot leave the end unread: nothing here guesses at it.
+//! and a point with no foot leave the end unread: nothing here guesses at it. A net's later term is
+//! taken only where what rounding may hide of an earlier one leads no further from the point than the
+//! tolerance; an earlier one that is shown not to vanish is the limit, however small.
 //!
 //! [`NurbsSurface::pole_normal`]: scx_nurbs_surface::NurbsSurface::pole_normal
 
-use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
+use scx_brep::{Brep, EdgeId, FaceId, Use, UseGeom};
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::{dot_error, gamma, unit_error, unit_error_of};
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -90,16 +93,7 @@ pub(crate) fn end(
         return Ok(unread);
     };
     let (curve, [t0, t1]) = curve_of(body, e)?;
-    // from inside the edge, whose end may be a knot its curve turns at
-    let inside = |lo: f64, hi: f64| {
-        // by its distances to the two: the middle of an interval an ulp or two long rounds to an end
-        if t - lo <= hi - t {
-            Approach::Above
-        } else {
-            Approach::Below
-        }
-    };
-    let jet = curve.jet::<1>(t, inside(t0, t1));
+    let jet = curve.jet::<1>(t, inside(t, t0, t1));
     let Some(run) = jet.d[0].normalized().map(UnitVec3::as_vec) else {
         return Ok(unread);
     };
@@ -112,28 +106,7 @@ pub(crate) fn end(
         let (UseGeom::Pcurve { curve, interval }, face) = (u.geom(), u.face()) else {
             return Ok(unread);
         };
-        let side = inside(interval.min(), interval.max());
-        let way = if side == Approach::Above { 1.0 } else { -1.0 };
-        let into = curve
-            .tangent_dir(t, side)
-            .map_or([0.0; 2], |d| [way * d.x, way * d.y]);
-        let leg = Leg {
-            curve,
-            from: t,
-            to: if way > 0.0 {
-                interval.max()
-            } else {
-                interval.min()
-            },
-            at: curve.point(t),
-            into,
-            // a use runs with its face on the left
-            left: if (u.sense() == Sense::Forward) == (way > 0.0) {
-                1.0
-            } else {
-                -1.0
-            },
-        };
+        let leg = Leg::of(curve, *interval, t, u.sense());
         budget.charge(1)?;
         let own = from.filter(|&(f, ..)| f == face.id());
         let Some((n, error)) = normal(face.surface(), &leg, (jet.point, tol, within), own) else {
@@ -165,6 +138,56 @@ pub(crate) fn end(
     Ok(End { tangent, held })
 }
 
+/// The side of `t`, an end of `lo..hi`, that is inside: an edge's end may be a knot its curve turns at.
+fn inside(t: f64, lo: f64, hi: f64) -> Approach {
+    // by its distances to the two: the middle of an interval an ulp or two long rounds to an end
+    if t - lo <= hi - t {
+        Approach::Above
+    } else {
+        Approach::Below
+    }
+}
+
+/// The unit normal of `u`'s face, along `S_u x S_v`, that its edge comes in to at its end `t`, the point
+/// `p`, and a bound on its error: at a pole the limit along the edge's own line ([`normal`]). A side of a
+/// net that is one point to `tol` but not to its rounding is read both as a point and as it is stored,
+/// and the two have to agree. `None` where the normal is not read or not bounded.
+pub(crate) fn toward(
+    u: Use<'_>,
+    t: f64,
+    p: Point3,
+    (tol, within): (f64, f64),
+) -> Option<(Vec3, f64)> {
+    let UseGeom::Pcurve { curve, interval } = u.geom() else {
+        return None;
+    };
+    let (s, leg) = (u.face().surface(), Leg::of(curve, *interval, t, u.sense()));
+    let Some(net) = net_of(s) else {
+        let own = s.normal(leg.at, [Approach::Above; 2]);
+        let own = own.map(|n| (u.face().id(), leg.at, n.as_vec()));
+        return normal(s, &leg, (p, tol, within), own);
+    };
+    let (n, error) = net_normal(net, &leg, (tol, within), None)?;
+    let on = net.on_range(leg.at.to_array(), leg.into);
+    let on = net.domain().clamp_point(Point2::new(on[0], on[1]));
+    let closed = |reach: f64| net.collapse(on.to_array(), reach).ok();
+    if closed(tol)? == closed(0.0)? {
+        return Some((n, error));
+    }
+    let (stored, held) = net_normal_to(net, &leg, (tol, 0.0, within), None)?;
+    let apart = (n - stored).length() + held;
+    (apart <= within).then(|| (n, error.max(apart)))
+}
+
+/// The net `s` is, a sweep's or another definition's exact one included.
+fn net_of(s: &Surface) -> Option<&NurbsSurface<3>> {
+    match s {
+        Surface::Nurbs(n) => Some(&**n),
+        Surface::Procedural(q) => q.exact_net(),
+        _ => None,
+    }
+}
+
 /// How an edge's pcurve leaves its end.
 #[derive(Debug, Clone, Copy)]
 struct Leg<'a> {
@@ -190,7 +213,33 @@ enum Run {
     Along(f64),
 }
 
-impl Leg<'_> {
+impl<'a> Leg<'a> {
+    /// The leg at the end `t` of the use whose pcurve is `curve` over `interval`, run along `sense`.
+    fn of(curve: &'a Curve2, interval: Extent1d, t: f64, sense: Sense) -> Self {
+        let side = inside(t, interval.min(), interval.max());
+        let way = if side == Approach::Above { 1.0 } else { -1.0 };
+        let into = curve
+            .tangent_dir(t, side)
+            .map_or([0.0; 2], |d| [way * d.x, way * d.y]);
+        Leg {
+            curve,
+            from: t,
+            to: if way > 0.0 {
+                interval.max()
+            } else {
+                interval.min()
+            },
+            at: curve.point(t),
+            into,
+            // a use runs with its face on the left
+            left: if (sense == Sense::Forward) == (way > 0.0) {
+                1.0
+            } else {
+                -1.0
+            },
+        }
+    }
+
     /// How the pcurve leaves the line of `net` at `x` along `axis`, the knot `on` is met at, which is its
     /// end taken into the net's domain. `None` where neither is proved, or a point does not read.
     ///
@@ -359,12 +408,7 @@ fn normal(
     (p, tol, within): (Point3, f64, f64),
     own: Option<(FaceId, Point2, Vec3)>,
 ) -> Option<(Vec3, f64)> {
-    let net = match s {
-        Surface::Nurbs(n) => Some(&**n),
-        Surface::Procedural(q) => q.exact_net(),
-        _ => None,
-    };
-    if let Some(net) = net {
+    if let Some(net) = net_of(s) {
         return net_normal(net, leg, (tol, within), own.map(|(_, foot, _)| foot));
     }
     let pole = s
@@ -511,9 +555,19 @@ fn net_normal(
     (tol, within): (f64, f64),
     own: Option<Point2>,
 ) -> Option<(Vec3, f64)> {
+    net_normal_to(net, leg, (tol, tol, within), own)
+}
+
+/// [`net_normal`], a side of the net taken as one point where it is one to `reach`.
+fn net_normal_to(
+    net: &NurbsSurface<3>,
+    leg: &Leg<'_>,
+    (tol, reach, within): (f64, f64, f64),
+    own: Option<Point2>,
+) -> Option<(Vec3, f64)> {
     let on = net.on_range(leg.at.to_array(), leg.into);
     let on = net.domain().clamp_point(Point2::new(on[0], on[1]));
-    let collapse = net.collapse(on.to_array(), tol).ok()?;
+    let collapse = net.collapse(on.to_array(), reach).ok()?;
     let (along_u, along_v) = (collapse.along(ParamAxis::U), collapse.along(ParamAxis::V));
     let off = |a: f64, b: f64, axis: ParamAxis| {
         let d = (a - b).abs();
@@ -553,8 +607,12 @@ fn net_normal(
         for (v, b) in vs.into_iter().flatten() {
             let mut take = |dir: [f64; 2]| {
                 let read = net
-                    .pole_normal_on([u, v], [side(a), side(b)], dir, tol)
+                    .pole_normal_on([u, v], [side(a), side(b)], dir, reach)
                     .ok()?;
+                // an earlier term that rounding hides may lead no further than a point is wide
+                if read.passed > tol {
+                    return None;
+                }
                 let n = Vec3::from_array(read.normal);
                 let (first, error) = match found {
                     Some((first, held)) => {

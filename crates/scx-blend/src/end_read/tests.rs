@@ -735,3 +735,167 @@ fn a_crease_between_a_foot_and_its_station_leaves_the_normal_unread() {
     let from = |u: f64| [[u, 0.5], [0.8, 0.75]];
     assert!(at_foot(&shut, from(0.999_998_9), [0.0, 0.5]).is_none());
 }
+
+/// The net of degree 1 in `u` over `[0, long]` and 2 in `v` over `[0, 1]` whose side `u = 0` is the line
+/// from the origin along y, to 1, and whose side `u = long` has the control points `far`.
+fn fan(long: f64, far: [P; 3]) -> NurbsSurface<3> {
+    let near = [[0.0; 3], [0.0, 0.5, 0.0], [0.0, 1.0, 0.0]];
+    let net = Net::new(2, 3, [near, far].concat()).unwrap();
+    let ku = knots(1, &[0.0, 0.0, long, long]);
+    NurbsSurface::new(ku, knots(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]), net, None).unwrap()
+}
+
+/// Whether [`fan`]'s sheet and the flat one that ends on its side `u = 0`, coming in along `way`, run on
+/// into each other at the origin, as a blend asks where a face closes to a point.
+fn runs_on(stored: Stored, long: f64, far: [P; 3], way: P) -> bool {
+    let curve = |points: &[P]| Curve::Nurbs(Arc::new(bezier(points)));
+    let plane = |points: &[[f64; 2]]| Curve2::Nurbs(Arc::new(bezier(points)));
+    let on = |a, b| plane(&[stored.point(a), stored.point(b)]);
+    let (to, end) = ([0.0, 1.0, 0.0], far[2]);
+    let net = (
+        stored.net(fan(long, far)),
+        on([0.0, 0.0], [0.0, 1.0]),
+        vec![
+            (
+                Some(curve(&[end, to])),
+                on([long, 1.0], [0.0, 1.0]),
+                [end, to],
+            ),
+            (
+                Some(curve(&far)),
+                on([long, 0.0], [long, 1.0]),
+                [[0.0; 3], end],
+            ),
+            (None, on([0.0, 0.0], [long, 0.0]), [[0.0; 3]; 2]),
+        ],
+        !stored.turned(),
+    );
+    let [a, b] = [0.0, 1.0].map(|y| [-way[0], y, -way[2]]);
+    let points = vec![a, b, [0.0; 3], to];
+    let next = NurbsSurface::new(
+        knots(1, &[-1.0, -1.0, 0.0, 0.0]),
+        knots(1, &[0.0, 0.0, 1.0, 1.0]),
+        Net::new(2, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let next = (
+        next,
+        plane(&[[0.0, 0.0], [0.0, 1.0]]),
+        vec![
+            (
+                Some(curve(&[b, to])),
+                plane(&[[-1.0, 1.0], [0.0, 1.0]]),
+                [b, to],
+            ),
+            (
+                Some(curve(&[a, b])),
+                plane(&[[-1.0, 0.0], [-1.0, 1.0]]),
+                [a, b],
+            ),
+            (
+                Some(curve(&[[0.0; 3], a])),
+                plane(&[[0.0, 0.0], [-1.0, 0.0]]),
+                [[0.0; 3], a],
+            ),
+        ],
+        false,
+    );
+    let shared = curve(&[[0.0; 3], to]);
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let (body, e) = joined((shared, unit), to, vec![net, next]);
+    let v = body.edge(e).unwrap().start().id();
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    let closing = crate::plan::closing_at(&body, v, budget, stop).unwrap();
+    assert_eq!(closing.len(), 1);
+    let got = crate::plan::smooth_at(&body, e, v, &closing, budget, stop).unwrap();
+    assert!(got.retried.is_none());
+    got.value
+}
+
+/// Where a face closes to a point, its normal is by the first term of its partials that is not nothing,
+/// however long its parameters run: a flat face at a right angle to it doesn't run on into it, and the one
+/// that lies on along it does. By hand: the side is `(u v / long, v, 10 u v^2 / long)`, whose normal along
+/// `u = 0` goes as `(-10 v, 0, 1)`, so to +z.
+#[test]
+fn the_first_term_of_a_closing_face_counts_at_any_length_of_its_parameters() {
+    let far = [[0.0; 3], [0.5, 0.5, 0.0], [1.0, 1.0, 10.0]];
+    for long in [1.0, 1e8, 1e9, 1e10, 1e11] {
+        for stored in Stored::all() {
+            let on = |way| runs_on(stored, long, far, way);
+            assert!(on([1.0, 0.0, 0.0]), "{long:e} {stored:?}");
+            assert!(!on([0.0, 0.0, 1.0]), "{long:e} {stored:?}");
+        }
+    }
+}
+
+/// The same with a first term that is nothing, `(u v^2 / long, v, 10 u v^2 / long)`: the next one counts, and
+/// the normal is that of the plane `z = 10 x`. A first term that is small and not nothing still counts.
+#[test]
+fn the_next_term_of_a_closing_face_counts_where_the_first_is_nothing() {
+    let row = |c: f64| [[0.0; 3], [c, 0.5, 0.0], [1.0, 1.0, 10.0]];
+    let (along_x, aslant, up) = ([1.0, 0.0, 0.0], [0.1, 0.0, 1.0], [0.0, 0.0, 1.0]);
+    for long in [1.0, 1e8, 1e9, 1e10, 1e11] {
+        for stored in Stored::all() {
+            let on = |c, way| runs_on(stored, long, row(c), way);
+            let what = format!("{long:e} {stored:?}");
+            assert!(on(0.0, aslant), "{what}");
+            assert!(!on(0.0, along_x), "{what}");
+            for c in [1e-3, 1e-7, 1e-12] {
+                assert!(on(c, along_x), "{what} {c:e}");
+                assert!(!on(c, aslant) && !on(c, up), "{what} {c:e}");
+            }
+        }
+    }
+}
+
+/// A side one point to the tolerance but `1e-6` long as stored: where that turns the normal at its end by a
+/// right angle, the end is not taken as smooth to either face; where it doesn't, it is read.
+#[test]
+fn a_closing_side_with_a_length_of_its_own_is_read_both_ways() {
+    let far = |first: P| [first, [0.5, 0.5, 0.0], [1.0, 1.0, 10.0]];
+    for stored in Stored::all() {
+        let on = |first, way| runs_on(stored, 1.0, far(first), way);
+        let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        assert!(on([1e-6, 0.0, 0.0], x), "{stored:?}");
+        assert!(!on([1e-6, 0.0, 0.0], z), "{stored:?}");
+        assert!(!on([0.0, 0.0, 1e-6], x), "{stored:?}");
+        assert!(!on([0.0, 0.0, 1e-6], z), "{stored:?}");
+    }
+}
+
+/// A net stored a thousand from the origin can't say whether a first term of one unit in the last place
+/// is there. It is passed over where it could lead over less than the tolerance from the point; where the
+/// next term is so small that it could lead further, nothing is read.
+#[test]
+fn a_first_term_that_rounding_hides_is_passed_over_only_beside_a_strong_next_one() {
+    let ulp = 1000.0_f64.next_up() - 1000.0;
+    let at = |[x, y, z]: P| [1000.0 + x, y, 1000.0 + z];
+    for (size, read) in [(1.0, true), (1e-8, false)] {
+        let near = [[0.0; 3], [0.0, 0.5, 0.0], [0.0, 1.0, 0.0]];
+        let far = [[0.0; 3], [ulp, 0.5, 0.0], [size, 1.0, 10.0 * size]];
+        let points = [near, far].concat().into_iter().map(at).collect();
+        let net = NurbsSurface::new(
+            knots(1, &[0.0, 0.0, 1.0, 1.0]),
+            knots(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            Net::new(2, 3, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let limit = net.pole_normal([0.0; 2], [0.0, 1.0], 0.0).unwrap();
+        assert_eq!(limit.order, 2, "{size}");
+        assert!(limit.error < 0.01, "{size}: {}", limit.error);
+        assert!(
+            limit.passed > 0.0 && (limit.passed < 1e-9) == read,
+            "{size}: {}",
+            limit.passed
+        );
+        let up = pcurve(&[[0.0, 0.0], [0.0, 1.0]], [0.0, 1.0]);
+        let got = net_normal(&net, &leg(&up, [0.0, 1.0], -1.0), (5e-6, 0.1), None);
+        assert_eq!(got.is_some(), read, "{size}: {got:?}");
+        if let Some((n, _)) = got {
+            let want = Vec3::new(-10.0, 0.0, 1.0) / 101.0_f64.sqrt();
+            assert!((n - want).length() < 1e-9, "{n:?}");
+        }
+    }
+}
