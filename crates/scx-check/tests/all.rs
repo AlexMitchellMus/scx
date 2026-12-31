@@ -17,6 +17,7 @@ mod faces_cross;
 mod faces_cross_balls;
 mod faces_cross_bead_tip;
 mod faces_cross_beside;
+mod faces_cross_corner_touch;
 mod faces_cross_curved_joint;
 mod faces_cross_far_end;
 mod faces_cross_flat_net;
