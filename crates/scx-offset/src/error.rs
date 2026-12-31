@@ -1301,10 +1301,9 @@ impl OffsetError {
     pub(crate) fn may_stop(&self) -> Option<Vec<FaceId>> {
         match self {
             Self::Local(e) => scx_local::EndsPassed::open(e),
-            // It goes out through the part's far side.
-            Self::NoRoom { .. } => None,
-            // What is wrong with the request itself, no other construction cures.
-            Self::OtherDocument
+            // It goes out through the part's far side; or the request itself is wrong, which no other construction cures.
+            Self::NoRoom { .. }
+            | Self::OtherDocument
             | Self::Faces(
                 OffsetFacesError::NoFace { .. }
                 | OffsetFacesError::Repeated { .. }
