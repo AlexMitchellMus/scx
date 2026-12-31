@@ -836,7 +836,7 @@ fn along(
         Err(MakeError::Unsupported(Unsupported::Profile(e))) => {
             return not(NotExtrusion::Profile(e));
         }
-        Err(e) => return Err(MeshError::Make(Box::new(e))),
+        Err(e) => return Err(MeshError::of_maker(e)),
     };
     Ok(Recognised::Found(Swept {
         made,
