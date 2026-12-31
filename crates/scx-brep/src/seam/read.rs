@@ -34,7 +34,10 @@
 //!   out of the end's reach. A root out of the reach of an end that is the seam's vertex, reached
 //!   without going farther off the line than that end is recorded, is undecided too;
 //! - on the line for longer than the reach: the curve runs **along** it, and what it shares with
-//!   the piece is given, every stretch, each cut at the piece's ends.
+//!   the piece is given, every stretch, each cut at the piece's ends. But a few zones ([`GRAZE`]) on it,
+//!   with what lies as near to them, are one place beside the piece's inside where the curve
+//!   goes off it on a known side both ways and never leaves the seam's reach between: a touch, or a
+//!   crossing, by those sides.
 //!
 //! So a miss, a touch and two crossings are three answers down to the curve's own gap, and what
 //! is not known of the curve makes no miss.
@@ -103,6 +106,10 @@ const LINE_CUTS: u32 = 256;
 /// bends away from the seam: an arc of radius `r` that touches the seam's line leaves the zone after
 /// `sqrt(2 r / zone)` of them, 1000 for 5 mm.
 const RUN: f64 = 1024.0;
+/// How many zones a curve may lie on the seam's line ([`FLAT`]) and still meet it in one place. An arc of
+/// radius `r` that touches the line lies on it for `2 sqrt(2 r FLAT / zone)` of them: 2 for 5 mm, 28 for
+/// 1 m, 62 for 5 m. All of it is on the line then: any place in there is the meeting's.
+const GRAZE: f64 = 64.0;
 /// Copies of a seam's line a curve is read against, and turns of the piece a run is: more than
 /// any thread has.
 const COPIES: f64 = 4096.0;
@@ -2699,6 +2706,120 @@ mod tests {
             on: true,
         };
         assert_eq!(met.ends, [None, Some(on)]);
+    }
+
+    /// The heights the curve `u = f(t)` over `[-h, h]` meets the seam from `a` up to `b` at, and how, read
+    /// up the seam and down it, off one side and off the other, with the pcurve the curve and within a
+    /// gap: the same each time, turned about with the curve. `None` where it runs along the seam.
+    fn grazed(f: impl Fn(f64) -> f64, h: f64, (a, b): (f64, f64)) -> Option<Vec<(f64, Turn)>> {
+        let mut out: Option<Option<Vec<(f64, Turn)>>> = None;
+        for (up, off) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            let r = rail(-h, h, bernstein(|t| off * f(up * t), -h, h), 0.0);
+            let ends = if up > 0.0 { (a, b) } else { (-b, -a) };
+            for gap in [0.0, 1e-7] {
+                let met = proved(read(&seam(ends.0, ends.1), &r, (-h, h), gap, [None; 2]));
+                let mut events: Vec<(f64, Turn)> = met
+                    .events
+                    .iter()
+                    .map(|e| {
+                        let turn = match e.turn {
+                            Turn::Cross { ahead } => Turn::Cross {
+                                ahead: ahead == (up * off > 0.0),
+                            },
+                            Turn::Touch { side } => Turn::Touch { side: side * off },
+                        };
+                        (up * e.t, turn)
+                    })
+                    .collect();
+                events.sort_by(|p, q| p.0.total_cmp(&q.0));
+                let got = met.along.is_empty().then_some(events);
+                let first = out.get_or_insert_with(|| got.clone());
+                let same = match (&*first, &got) {
+                    (None, None) => true,
+                    (Some(p), Some(q)) => {
+                        p.len() == q.len()
+                            && p.iter()
+                                .zip(q)
+                                .all(|(p, q)| p.1 == q.1 && (p.0 - q.0).abs() <= REACH)
+                    }
+                    _ => false,
+                };
+                assert!(same, "{up} {off} {gap}: {met:?}, first {first:?}");
+            }
+        }
+        out.unwrap()
+    }
+
+    /// A curve that lies on the seam's line for a few zones and goes off it both ways meets it once: a
+    /// touch where both ways are one side, else a crossing. For far longer, or by the seam's end, it runs
+    /// along it.
+    #[test]
+    fn a_few_zones_on_the_line_are_one_meeting() {
+        let whole = (-9.0, 9.0);
+        // An arc of radius `r` lies on it for `2 sqrt(2 r FLAT REACH)`: 2.5 zones for 8.
+        for r in [8.0, 50.0, 1000.0, 3000.0] {
+            let got = grazed(|t| 0.5 * t * t / r, 0.5, whole);
+            let Some([(at, Turn::Touch { side: 1.0 })]) = got.as_deref() else {
+                panic!("{r}: {got:?}")
+            };
+            assert!(at.abs() <= REACH, "{r}: {at}");
+        }
+        for (k, h) in [(100.0, 0.05), (1.0, 0.3)] {
+            let got = grazed(|t| k * t * t * t, h, whole);
+            let Some([(at, Turn::Cross { ahead: true })]) = got.as_deref() else {
+                panic!("{k}: {got:?}")
+            };
+            assert!(at.abs() <= REACH, "{k}: {at}");
+        }
+        // 140 zones on it, and 6 with the seam's end in them.
+        assert_eq!(grazed(|t| 0.03 * t * t * t, 1.0, whole), None);
+        let r = rail(-0.5, 0.5, bernstein(|t| t * t / 100.0, -0.5, 0.5), 0.0);
+        let met = proved(read(&seam(0.0, 9.0), &r, (-0.5, 0.5), 1e-7, [None; 2]));
+        assert_eq!((met.events.len(), met.along.len()), (0, 1), "{met:?}");
+    }
+
+    /// A curve that comes to the seam's line, lies on it for more than a zone, leaves it by a hair and
+    /// crosses it within a few zones: one crossing, wherever the hair splits the stretch, not a run and a
+    /// crossing.
+    #[test]
+    fn a_stretch_on_the_line_and_a_crossing_beside_it_are_one_meeting() {
+        let e = 6.0 * REACH;
+        for i in 0..80 {
+            // How far it leaves the line, in what counts as on it.
+            let hair = 0.9 + 0.01 * f64::from(i);
+            let k = hair * FLAT * REACH * 6.75 / (e * e * e);
+            let f = |t: f64| k * t * t * (t - e);
+            let got = grazed(f, 0.01, (-9.0, 9.0));
+            let Some([(at, Turn::Cross { ahead: true })]) = got.as_deref() else {
+                panic!("{hair}: {got:?}")
+            };
+            assert!((-REACH..=e + REACH).contains(at), "{hair}: {at}");
+        }
+    }
+
+    /// A stretch on the line is not read past its budget or a stop.
+    #[test]
+    fn a_stretch_on_the_line_is_paid_for() {
+        let r = rail(-1.0, 1.0, bernstein(|t| t * t / 100.0, -1.0, 1.0), 0.0);
+        let rail = OnWall {
+            curve: &r.0,
+            pcurve: &r.1,
+            over: over(-1.0, 1.0),
+            gap: Bound::Proved(0.0),
+            held: [None; 2],
+        };
+        let piece = seam(-9.0, 9.0);
+        let mut all = Budget::new(100_000);
+        let want = piece.meets(&rail, &mut all, &Stop::new()).unwrap();
+        let used = all.used();
+        let got = piece.meets(&rail, &mut Budget::new(used), &Stop::new());
+        assert_eq!(got, Ok(want));
+        let short = piece.meets(&rail, &mut Budget::new(used - 1), &Stop::new());
+        assert_eq!(short, Err(Unread::Exhausted));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = piece.meets(&rail, &mut Budget::new(used), &stop);
+        assert_eq!(stopped, Err(Unread::Stopped));
     }
 
     /// A fit that swings about the seam inside its own gap: where it crosses is not known, along

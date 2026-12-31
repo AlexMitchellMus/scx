@@ -24,7 +24,7 @@ use scx_local::Motion;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
-use scx_num::fmath::{cos, sin};
+use scx_num::fmath::{acos, asin, cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -135,7 +135,7 @@ fn part(c: Carrier, boss: bool, turn: f64) -> Brep {
 }
 
 fn is_tool(s: &Surface) -> bool {
-    matches!(s, Surface::Cylinder(c) if c.frame().z().as_vec().x.abs() > 0.5)
+    matches!(s, Surface::Cylinder(c) if c.radius().mm() < 10.0)
 }
 
 fn faces(b: &Brep, pick: impl Fn(&Surface) -> bool) -> Vec<FaceId> {
@@ -218,7 +218,7 @@ fn moved(c: Carrier, boss: bool, turn: f64, by: [f64; 2]) {
 
 /// How far round the carrier's axis the rim of a hole or boss of radius `r` comes, the wall out by `g`.
 fn widest(c: Carrier, g: f64, r: f64) -> f64 {
-    let at = |t: f64| scx_num::fmath::asin(r * cos(t) / radius(c, g, HEIGHT + r * sin(t)));
+    let at = |t: f64| asin(r * cos(t) / radius(c, g, HEIGHT + r * sin(t)));
     if c == Carrier::Shaft {
         return at(0.0);
     }
@@ -270,6 +270,68 @@ fn a_hole_or_boss_grown_until_it_touches_the_seam() {
         for boss in [false, true] {
             for sign in [1.0, -1.0] {
                 beside_the_seam(c, boss, sign, 0.0);
+            }
+        }
+    }
+}
+
+/// The area discs of radii `a` and `b` share, their centres `d` apart.
+fn shared(a: f64, b: f64, d: f64) -> f64 {
+    if d >= a + b {
+        return 0.0;
+    }
+    if d <= (a - b).abs() {
+        return PI * a.min(b) * a.min(b);
+    }
+    let u = ((d * d + a * a - b * b) / (2.0 * d * a)).clamp(-1.0, 1.0);
+    let v = ((d * d + b * b - a * a) / (2.0 * d * b)).clamp(-1.0, 1.0);
+    let k = ((a + b + d) * (d + a - b) * (d - a + b) * (a + b - d)).max(0.0);
+    a * a * acos(u) + b * b * acos(v) - 0.5 * k.sqrt()
+}
+
+/// A hole down the cone, along its axis and 22 from it, open at the wall: it and the wall grow until its
+/// rim comes to the wall's seam, farthest round the axis at `asin(r / 22)`. The rim lies on the seam's line
+/// there for more than the resolution, and is read as one touch: the seam stays, whichever side it is on.
+#[test]
+fn a_hole_down_a_cone_grown_until_it_touches_the_seam() {
+    let (out, r) = (1.5, 4.5);
+    // Simpson's rule up the cone.
+    let n = 4000;
+    let up = |i: i32| -18.0 + 26.0 * f64::from(i) / f64::from(n);
+    let hole: f64 = (0..=n)
+        .map(|i| {
+            let weight = f64::from(if i == 0 || i == n { 1 } else { 2 + 2 * (i % 2) });
+            weight * shared(radius(Carrier::Cone, out, up(i)), r, 22.0)
+        })
+        .sum::<f64>()
+        * 26.0
+        / f64::from(n)
+        / 3.0;
+    let [a, b] = [-18.0, 8.0].map(|z| radius(Carrier::Cone, out, z));
+    let want = PI * 26.0 * (a * a + a * b + b * b) / 3.0 - hole;
+    for turn in [1.0, -1.0].map(|sign| sign * asin(r / 22.0)) {
+        let foot = Point3::new(0.0, 0.0, -18.0);
+        let at = Frame::new(foot, Vec3::Z, seam_at(turn)).unwrap();
+        let down = Frame::new(Point3::new(22.0, 0.0, -60.0), Vec3::Z, Vec3::X).unwrap();
+        let given = run(Proofs::Prove, |cx| {
+            let cone = scx_make::cone(&at, [mm(28.0), mm(12.0)], mm(26.0), cx).unwrap();
+            let tool = scx_make::cylinder(&down, mm(3.0), mm(120.0), cx).unwrap();
+            let less = BooleanOp::Subtract;
+            boolean(&cone.body, &tool.body, less, cx).unwrap().body
+        });
+        let mut asks: Vec<(FaceId, Length)> = Vec::new();
+        asks.extend(faces(&given, is_wall).iter().map(|&f| (f, mm(out))));
+        asks.extend(faces(&given, is_tool).iter().map(|&f| (f, mm(3.0 - r))));
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for _ in 0..2 {
+                asks.reverse();
+                let what = format!("seam {turn} {proofs:?}");
+                let made = run(proofs, |cx| {
+                    offset_faces(&given, &asks, Join::Extend, cx)
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                });
+                held(&made.body, proofs, want, &what);
+                seam_pieces(&made.body, turn);
             }
         }
     }
