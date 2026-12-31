@@ -15,7 +15,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, Face, FaceId, Loop};
@@ -218,45 +218,57 @@ fn a_piece_that_lies_nearer_its_faces_loses_the_old_figure() {
     }
 }
 
-/// A round far from the loose edge is warned of. One of an edge that ends on it builds as well, and the step's
-/// check names the loose edge as the step's own finding, past the ratio limit or not: the corner there is the
-/// round's, and only the edge's record reaches it.
+/// A round far from the loose edge, and a round and a chamfer of an edge that ends on it: the corner they make
+/// there records how far it stands from the loose edge's curve, so the step's check has nothing of the step's.
+/// Past the ratio limit the old edge is warned of as before.
 #[test]
-fn a_round_at_an_old_loose_edge_builds_and_its_new_corner_is_a_finding() {
+fn a_blend_at_an_old_loose_edge_records_its_new_corner_and_passes() {
     let near = |e: &Edge<'_>, q: Point3| {
         let (s, t) = (e.start().point(), e.end().point());
         (s + (t - s) * 0.5).distance(q)
     };
-    let round = |part: &Brep, mid: Point3, proofs: Proofs| {
+    let blend = |part: &Brep, mid: Point3, (size, section): (Size, Section), proofs: Proofs| {
         let edge = part.edges().find(|e| near(e, mid) < 1e-9).unwrap();
         let ask = BlendAsk {
             edges: vec![edge.id()],
-            size: Size::Radius(mm(2.0)),
-            section: Section::Circle,
+            size,
+            section,
         };
         let made = run(proofs, |cx| {
             blend_with(part, &[ask], &BlendOptions::default(), cx)
         });
         made.unwrap().done.body
     };
-    let takes = |len: f64| WHOLE - (1.0 - PI / 4.0) * 4.0 * len;
+    let round = || (Size::Radius(mm(2.0)), Section::Circle);
+    let flat = || (Size::Chamfer(Chamfer::Equal(mm(2.0))), Section::Chord);
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let part = bowed(0.015);
-        let far = round(&part, Point3::new(40.0, 30.0, 10.0), proofs);
-        warned(proofs, &far, &part, takes(20.0), "far");
-        for off in [0.0005, 0.005, 0.015] {
+        let far = blend(&part, Point3::new(40.0, 30.0, 10.0), round(), proofs);
+        warned(proofs, &far, &part, WHOLE - (4.0 - PI) * 20.0, "far");
+        for off in [0.0005, 0.002, 0.005, 0.009, 0.015] {
             let part = bowed(off);
-            let top = Point3::new(20.0, 0.0, 20.0);
-            let loose = part.edges().find(|e| near(e, top) < 1e-9).map(Edge::id);
-            let beside = round(&part, Point3::new(0.0, 15.0, 20.0), proofs);
-            holds(&beside, takes(30.0), "beside");
-            let found = edit(proofs, &beside, &part);
-            let [Finding::LooseEdge { edge, .. } | Finding::WideEdge { edge, .. }] = found.list[..]
-            else {
-                panic!("{off}: {:?}", found.list)
-            };
-            assert_eq!(Some(edge), loose, "{off}");
-            assert!(found.carried.is_empty(), "{off}: {:?}", found.carried);
+            for (ask, area) in [(round(), 4.0 - PI), (flat(), 2.0)] {
+                let what = format!("{off} {proofs:?} {area}");
+                let beside = blend(&part, Point3::new(0.0, 15.0, 20.0), ask, proofs);
+                let want = WHOLE - area * 30.0;
+                if off > 0.01 {
+                    warned(proofs, &beside, &part, want, &what);
+                } else {
+                    holds(&beside, want, &what);
+                    let found = edit(proofs, &beside, &part);
+                    assert!(found.is_clean(), "{what}: {found:?}");
+                }
+                // the corner is 2 of 40 along the bow, which is a parabola
+                let own: Vec<f64> = (beside.vertices())
+                    .filter_map(scx_brep::Vertex::accuracy)
+                    .map(|r| r.acc.length().mm())
+                    .collect();
+                let stands = 4.0 * off * 0.05 * 0.95;
+                assert!(
+                    own.len() == 1 && (own[0] - stands).abs() < 1e-7,
+                    "{what}: {own:?} for {stands}"
+                );
+            }
         }
     }
 }
