@@ -10,6 +10,7 @@ use core::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_blend::{BlendAsk, BlendOptions, InsertError, KeepError};
+use scx_boolean::BooleanOp;
 use scx_brep::op::Settings;
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
@@ -19,7 +20,7 @@ use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 
 use crate::sc::b3::{
-    block, chamfer_ask, close, cut, edge_near, frame, mm, p3, round_ask, shells, union, vol,
+    block, chamfer_ask, close, cut, edge_near, frame, mm, op, p3, round_ask, shells, union, vol,
     with_cx,
 };
 use crate::sc::b5::with_settings;
@@ -487,4 +488,170 @@ fn a_bore_the_fill_covers_in_a_small_pin_or_ball_is_not_lost_without_a_message()
         }
     }
     assert!(got.is_empty(), "{got:#?}");
+}
+
+/// Whether the round is refused for a hole that is not opened, with the foot alone and with both edges in
+/// either order.
+fn sealed(b: &Brep, (top, foot): (How, How), what: &str) {
+    let (t, f) = (top.ask(b, TOP), foot.ask(b, FOOT));
+    for asks in [
+        vec![f.clone()],
+        vec![t.clone(), f.clone()],
+        vec![f.clone(), t],
+    ] {
+        let e = blended(b, &asks, Proofs::Sample).map(|b| vol(&b));
+        let Err(InsertError::Kept {
+            cause: KeepError::SealedCut { edge, .. },
+            ..
+        }) = e
+        else {
+            panic!("{what}, {} edges: {e:?}", asks.len());
+        };
+        assert_eq!(Some(&edge), f.edges.first(), "{what}");
+    }
+}
+
+fn ball(out: f64, r: f64) -> Brep {
+    let at = frame(
+        p3(40.0, WALL - out, 36.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    with_cx(|cx| scx_make::sphere(&at, mm(r), cx)).unwrap().body
+}
+
+/// A bore from the domed end of a boss whose floor the foot's fill reaches from below, far from its mouth: it
+/// was filled that far without a message. With a flat floor the fill takes its rim, with a ball's it stands
+/// up in the middle of it and leaves every edge there was. Where the fill stays under the floor the boss is
+/// kept with its bore. Stored as splines too.
+#[test]
+fn a_bore_from_a_domed_end_is_not_filled_from_below_without_a_message() {
+    let plain = step();
+    let long = rod([40.0, 36.0], 6.0, [-8.0, 9.0], 0.5);
+    let domed = op(&long, &ball(-14.0, 18.0), BooleanOp::Intersect);
+    let flat = rod([40.0, 36.0], 2.0, [1.0, 12.0], 1.0);
+    let end = rod([40.0, 36.0], 2.0, [3.0, 12.0], 1.0);
+    for (what, bore) in [("flat", flat), ("ball", union(&ball(3.0, 2.0), &end))] {
+        let on = |b: &Brep| cut(&union(b, &domed), &bore);
+        let b = on(&plain);
+        for (form, b) in [("exact", b.clone()), ("nets", as_nets(&b))] {
+            sealed(
+                &b,
+                (How::Round(1.0), How::Round(24.0)),
+                &format!("{what} {form}"),
+            );
+        }
+        let how = (How::Round(1.0), How::Round(15.0));
+        let asks = [how.0.ask(&plain, TOP), how.1.ask(&plain, FOOT)];
+        let rounded = blended(&plain, &asks, Proofs::Prove).unwrap();
+        right(&b, how, vol(&on(&rounded)), what);
+    }
+}
+
+/// A bored boss with a rounded mouth: nothing opens it yet, so it is refused where the fill reaches its bore.
+/// A smaller boss on it with a rounded foot is no hole, and is kept.
+#[test]
+fn a_bore_with_a_rounded_mouth_is_not_filled_without_a_message() {
+    let plain = step();
+    let how = (How::Round(1.0), How::Round(24.0));
+    let asks = [how.0.ask(&plain, TOP), how.1.ask(&plain, FOOT)];
+    let rounded = blended(&plain, &asks, Proofs::Prove).unwrap();
+    let flat = rod([40.0, 36.0], 7.0, [-8.0, 1.6], 0.5);
+    let soft = |b: &Brep| {
+        let e = b.edges().find(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let q = v.point();
+                let d = (q - p3(40.0, q.y, 36.0)).length();
+                (d - 3.0).abs() < 1e-6 && (q.y - (WALL - 1.6)).abs() < 1e-6
+            })
+        });
+        let ask = round_ask(vec![e.unwrap().id()], 0.4);
+        blended(b, &[ask], Proofs::Prove).unwrap()
+    };
+    let bored = soft(&cut(&flat, &rod([40.0, 36.0], 3.0, [0.8, 4.0], 0.7)));
+    sealed(&union(&plain, &bored), how, "mouth");
+    let stepped = soft(&union(&flat, &rod([40.0, 36.0], 3.0, [0.0, 4.0], 0.7)));
+    let want = vol(&union(&rounded, &stepped));
+    right(&union(&plain, &stepped), how, want, "step");
+}
+
+/// A bridge on two feet with a bore in each: no foot alone cuts it off, so it was read as no boss and the fill
+/// rose in the bores without a message, or the round was refused where one goes on into the wall.
+#[test]
+fn the_bores_of_a_boss_on_two_feet_stay_open() {
+    let plain = step();
+    let how = (How::Round(2.0), How::Round(24.0));
+    let bar = block([25.0, WALL - 3.0, 30.0], [55.0, WALL + 5.0, 44.0]);
+    let slot = block([32.0, WALL - 1.5, 29.0], [48.0, WALL, 45.0]);
+    let bridge = cut(&bar, &slot);
+    let asks = [how.0.ask(&plain, TOP), how.1.ask(&plain, FOOT)];
+    let rounded = blended(&plain, &asks, Proofs::Prove).unwrap();
+    for floor in [1.0, -3.0] {
+        let on = |b: &Brep| {
+            let one = cut(
+                &union(b, &bridge),
+                &rod([28.5, 37.0], 2.0, [floor, 9.0], 1.0),
+            );
+            cut(&one, &rod([51.5, 36.0], 1.5, [0.7, 9.0], 1.0))
+        };
+        let (b, want) = (on(&plain), vol(&on(&rounded)));
+        right(&b, how, want, &format!("to {floor}"));
+        right(&as_nets(&b), how, want, &format!("to {floor}, nets"));
+    }
+}
+
+/// A hole along the wall whose mouth the fill just reaches, or all but covers, with the boss's seam beside the
+/// mouth, through it and a hair inside its end: refused, however short what is left of the rim, and kept
+/// where the fill ends a hair under it.
+#[test]
+fn a_mouth_nicked_or_all_but_covered_across_a_seam_is_told() {
+    let plain = step();
+    // how far the mouth's rim stands out of the fill of a round of `r`, at each of its points
+    let over = |r: f64| {
+        (0..4000).map(move |k| {
+            let a = f64::from(k) * PI / 2000.0;
+            1.25 + 0.75 * fmath::cos(a) - How::Round(r).off(17.0 + 0.75 * fmath::sin(a))
+        })
+    };
+    let least = |r: f64| over(r).fold(f64::MAX, f64::min);
+    let most = |r: f64| over(r).fold(f64::MIN, f64::max);
+    let size = |reach: &dyn Fn(f64) -> f64, left: f64| {
+        let (mut lo, mut hi) = (17.8, 40.0);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if reach(mid) > left {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        How::Round(lo)
+    };
+    let along = frame(
+        p3(5.0, WALL - 1.25, 37.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let hole = with_cx(|cx| scx_make::cylinder(&along, mm(0.75), mm(70.0), cx));
+    let hole = hole.unwrap().body;
+    for turn in [0.0, 0.0882] {
+        let on = |b: &Brep| {
+            let bossed = union(b, &rod([40.0, 37.0], 8.5, [-8.0, 2.5], turn));
+            cut(&bossed, &hole)
+        };
+        let b = on(&plain);
+        let top = How::Round(1.0);
+        for foot in [size(&most, 1e-4), size(&least, -1e-4)] {
+            sealed(&b, (top, foot), &format!("{foot:?}, seam at {turn}"));
+        }
+        let how = (top, size(&least, 1e-3));
+        let asks = [how.0.ask(&plain, TOP), how.1.ask(&plain, FOOT)];
+        let rounded = blended(&plain, &asks, Proofs::Prove).unwrap();
+        right(
+            &b,
+            how,
+            vol(&on(&rounded)),
+            &format!("under, seam at {turn}"),
+        );
+    }
 }
