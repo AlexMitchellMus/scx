@@ -219,10 +219,14 @@ fn contacts(t: &Track, z: Ivl) -> [f64; 2] {
         let (at, part) = share(a.sine(), a.radius, a.fall, true);
         at * part
     });
-    let to = flat(b).unwrap_or_else(|| {
-        let (at, part) = share(b.sine(), b.radius, b.fall, false);
-        apart - (apart - at) * part
-    });
+    let to = match flat(b) {
+        // a side's own radius is told from its axis, and B's lies `apart` from A's
+        Some(off) => apart - off,
+        None => {
+            let (at, part) = share(b.sine(), b.radius, b.fall, false);
+            apart - (apart - at) * part
+        }
+    };
     [from.lo, to.hi]
 }
 
@@ -267,6 +271,37 @@ mod tests {
             assert_eq!(told(&tracks, high - 0.01, 100_000).unwrap(), None);
             let [_, z] = told(&tracks, high + 0.01, 100_000).unwrap().unwrap();
             assert!((z - high).abs() < 0.02, "{z}");
+        }
+    }
+
+    /// Beside a flat wall that leans away, named first or second: two rounds of 8 between a boss
+    /// of 15 and a wall 27 from its axis meet at 11.4331, under the low point of the round over the
+    /// saddle at 12.792 (both worked out apart from this code, from the balls themselves).
+    #[test]
+    fn rounds_beside_a_flat_wall_up_to_where_they_meet() {
+        let boss = Flank {
+            radius: 15.0,
+            fall: 0.0,
+            flat: false,
+        };
+        let wall = Flank {
+            radius: 0.0,
+            fall: 0.2,
+            flat: true,
+        };
+        let high = 11.433_057;
+        for flanks in [[boss, wall], [wall, boss]] {
+            let tracks = [8.0; 2].map(|size| Track {
+                law: None,
+                flanks,
+                apart: 27.0,
+                size,
+            });
+            assert_eq!(told(&tracks, high - 0.01, 100_000).unwrap(), None);
+            for over in [0.01, 0.567, 1.3] {
+                let [_, z] = told(&tracks, high + over, 100_000).unwrap().unwrap();
+                assert!(z > high - 0.02 && z <= high + over, "{z}");
+            }
         }
     }
 

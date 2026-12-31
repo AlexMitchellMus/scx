@@ -36,7 +36,8 @@
 //! front and behind leave less than the required material between them, the refusal names
 //! the height from the chosen end ([`BetweenError::RollsThroughAt`]).
 //!
-//! **Spline walls.** Both sides may be NURBS copies of straight bosses ([`spline`]).
+//! **Spline walls.** A NURBS copy of a boss's wall, straight or tapered, or of a flat wall is read
+//! as what it copies, whatever the other side is stored as ([`spline`]).
 //! Two convex spline profiles extruded from the same floor to separate coplanar caps
 //! also admit a pair of rounds at one radius, asked without a near point. Their
 //! contact bounds cover the whole height ([`MadeBetween::contact_bound`]).
@@ -658,16 +659,13 @@ fn fill_as_asked(
     cx: &mut Cx<'_>,
 ) -> Result<Filled, BetweenError> {
     let nets = !sides.iter().any(Vec::is_empty)
-        && sides.iter().flatten().all(|&id| {
-            body.face(id)
-                .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
-        });
+        && sides.iter().flatten().any(|&id| spline::is_net(body, id));
     if let Some(a) = gap.iter().find(|a| a.from.is_some()) {
         if gap.len() != 1 || taper::is_tapered(body, sides) {
             return Err(BetweenError::SizeKind { ask: a.ask });
         }
-        if nets {
-            return spline::fill(body, sides, gap, asks, budget, cx);
+        if nets && let Some(done) = spline::fill(body, sides, gap, asks, budget, cx)? {
+            return Ok(done);
         }
         return taper::fill(body, sides, gap, asks, budget, cx);
     }
@@ -684,8 +682,8 @@ fn fill_as_asked(
         let walls = ([wall_a, wall_b], shared);
         return flats::fill(body, sides, walls, gap, asks, budget, cx);
     }
-    if nets {
-        return spline::fill(body, sides, gap, asks, budget, cx);
+    if nets && let Some(done) = spline::fill(body, sides, gap, asks, budget, cx)? {
+        return Ok(done);
     }
     if taper::is_tapered(body, sides) {
         return taper::fill(body, sides, gap, asks, budget, cx);

@@ -19,12 +19,15 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_blend::{BetweenAsk, BetweenError, BlendedBetween, EdgeLaw, MadeBetween, MadeBlend, Size};
-use scx_bodyq::{Tangency, tangent_all_along};
+use scx_blend::{
+    BetweenAsk, BetweenError, BlendedBetween, EdgeLaw, MadeBetween, MadeBlend, Size, blend_between,
+};
+use scx_bodyq::{Tangency, nurbs_twin_of, tangent_all_along};
 use scx_boolean::{Tool, split_faces};
-use scx_brep::op::Outcome;
-use scx_brep::{Brep, FaceId};
+use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -443,6 +446,80 @@ fn a_ridge_beside_a_flat_wall() {
     }
 }
 
+/// Both tops at 12, between the height 11.433 where the rounds of 8 meet and the low point 12.792
+/// of the round over the saddle: they are cut off along a ridge, whichever side is named first and
+/// wherever the boss's seam lies.
+#[test]
+fn a_ridge_below_the_saddle_under_the_tops() {
+    let walls = Beside {
+        radius: 15.0,
+        fall: 0.0,
+        apart: 27.0,
+        lean: 0.2,
+    };
+    let (r, top) = (8.0, 12.0);
+    assert!((walls.meets(r) - 11.433_057).abs() < 1e-3);
+    assert!((walls.saddle(r) - r - 12.792_156).abs() < 1e-5);
+    let want = walls.volume([r; 2], top);
+    for seam in [0.0, 0.0976, 0.195, 0.25, 0.5] {
+        let b = walls.body([top; 2], seam);
+        let [boss, wall] = walls.sides(&b);
+        for sides in [[boss.clone(), wall.clone()], [wall, boss]] {
+            let what = format!("seam {seam}, {sides:?}");
+            let out = run(&b, &[ask(&sides, r)]).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            full_clean(out.body(), &what);
+            close(vol(out.body()) - vol(&b), want, 2e-6, &what);
+        }
+    }
+    // under the place they meet they stay two
+    built((&walls, [11.3; 2]), [r; 2], 2, "under the ridge");
+}
+
+/// A spline copy of the boss, of the wall or of both gets the round the walls themselves get:
+/// upright and leaning walls beside straight and tapered bosses, either side first.
+#[test]
+fn spline_copies_beside_a_flat_wall() {
+    let straight = Beside {
+        radius: 15.0,
+        fall: 0.0,
+        apart: 27.0,
+        lean: 0.0,
+    };
+    let leaning = Beside {
+        lean: 0.2,
+        ..straight
+    };
+    for (walls, tops, r) in [
+        (straight, [12.0; 2], 14.0),
+        (leaning, [12.0; 2], 14.0),
+        (leaning, [12.0; 2], 8.0),
+        (STD, [30.0; 2], 14.0),
+        (STD, [4.0, 5.0], 14.0),
+    ] {
+        let b = walls.body(tops, 0.0976);
+        let sides = walls.sides(&b);
+        let plain = run(&b, &[ask(&sides, r)]).unwrap();
+        let want = walls.volume([r; 2], tops[0].min(tops[1]));
+        close(vol(plain.body()) - vol(&b), want, 2e-6, "as they are");
+        for (nets, which) in [
+            (sides[0].clone(), "the boss"),
+            (sides[1].clone(), "the wall"),
+            (sides.concat(), "both"),
+        ] {
+            let copy = nurbs_twin_of(&b, &nets).unwrap().body;
+            let [boss, wall] = sides.clone();
+            for sides in [[boss.clone(), wall.clone()], [wall, boss]] {
+                let what = format!("{walls:?}, r {r}: {which} a net, {sides:?}");
+                let out = run(&copy, &[ask(&sides, r)]).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                full_clean(out.body(), &what);
+                close(vol(out.body()) - vol(&copy), want, 2e-6, &what);
+                let count = |b: &Brep| b.faces().count();
+                assert_eq!(count(out.body()), count(plain.body()), "{what}");
+            }
+        }
+    }
+}
+
 /// A ball of its own size on each side, where the rounds stay apart; one round, and one ridge, has
 /// one size.
 #[test]
@@ -827,6 +904,67 @@ fn a_varying_ball_beside_a_flat_wall_is_named() {
         request.size = Size::Law(Arc::new(law.unwrap()));
         let e = refused(&b, &[request]);
         assert_eq!(e, BetweenError::Wall { face: sides[1][0] }, "{lean}");
+    }
+}
+
+/// A spent budget and a stop end it as what they are: the least grant that builds is found, one unit
+/// less is short, and no smaller grant gives another refusal.
+#[test]
+fn a_stop_and_a_budget_end_a_round_beside_a_leaning_wall() {
+    let within = |b: &Brep, asks: &[BetweenAsk], limit: u64, stop: &Stop| {
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        blend_between(b, asks, &mut cx).map(|out| out.done.report.work)
+    };
+    let ridge = Beside {
+        radius: 15.0,
+        fall: 0.0,
+        apart: 27.0,
+        lean: 0.2,
+    };
+    for (walls, tops, r) in [(STD, [30.0; 2], 14.0), (ridge, [12.0; 2], 8.0)] {
+        let b = walls.body(tops, 0.0);
+        let asks = vec![ask(&walls.sides(&b), r)];
+        let clear = Stop::new();
+        let short = |limit: u64| match within(&b, &asks, limit, &clear) {
+            Ok(_) => false,
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{limit}: {e:?}");
+                true
+            }
+        };
+        let (mut lo, mut hi) = (0, 1_u64 << 26);
+        assert!(short(lo) && !short(hi));
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if short(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        for i in 0..40 {
+            assert!(short(lo * i / 40), "{i} of 40 parts of {lo}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        let e = within(&b, &asks, u64::MAX, &stop).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+        // and one set on the way, from another thread: a stop, or too late
+        for i in 0..40 {
+            let stop = Stop::new();
+            let got = std::thread::scope(|on| {
+                on.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_micros(200 * i));
+                    stop.set();
+                });
+                within(&b, &asks, u64::MAX, &stop)
+            });
+            if let Err(e) = got {
+                assert_eq!(e.kind(), ErrorKind::Cancelled, "{e:?}");
+            }
+        }
     }
 }
 
