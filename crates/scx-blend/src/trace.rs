@@ -8869,8 +8869,9 @@ fn run<R: Reach>(
     let held_feet = size.from_edge();
     // row PF13303: so does a rail beside any straight side that leaves the end obliquely on past it:
     // it meets the side at the setback times the cotangent of their angle, which is past the trace's
-    // own three sizes under 18.4 degrees, and only there is it traced farther. Stopped short of it, the rail was said to run out, and the blend
-    // was ended on the other face there ([`room::oblique_reach`], the pin's `oblique_end_reach`)
+    // own three sizes under 18.4 degrees, and only there is it traced farther. Stopped short of it,
+    // the rail was said to run out, and the blend was ended on the other face there
+    // ([`room::oblique_reach`], the pin's `oblique_end_reach`)
     // perf: a longer trace at such an end
     let oblique = oblique.map(|at| room::oblique_reach(at, [reach, r_hi], tol));
     let held = vertices.map(|v| if held_feet { to_side(v) } else { 0.0 });
