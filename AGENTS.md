@@ -75,9 +75,13 @@ out of the queue even when every CI check passes.
    any limitations and any prerequisite PRs. Choose **Ready for review** on
    GitHub or run `gh pr ready <number>`. If the author asked to keep it in
    draft, leave it there.
-3. For a stack, mark the base ready first, then each completed dependent PR.
+3. Say in the PR description which AI models were used to make the change, with their
+   versions, and what each one did, such as writing the code, the tests or a review. Count
+   subagents too. If no model was used, say so. Every PR needs this, drafts included; keep
+   it up to date when a later push uses another model.
+4. For a stack, mark the base ready first, then each completed dependent PR.
    They can all enter review together. The maintainers land the base first.
-4. Confirm the handoff with `gh pr view <number> --json state,isDraft,url`.
+5. Confirm the handoff with `gh pr view <number> --json state,isDraft,url`.
    Expect `OPEN` and `isDraft: false` for a PR awaiting review.
 
 Maintainers integrate your change with their current main on a landing branch
