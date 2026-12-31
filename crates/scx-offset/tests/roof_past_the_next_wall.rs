@@ -22,9 +22,19 @@ const HAIR: f64 = 1e-5;
 const JUST_BEFORE: Folds = &[(-HAIR, -0.2), (0.5, -0.4)];
 const AT_IT: Folds = &[(0.0, -0.2), (0.5, -0.4)];
 const JUST_PAST: Folds = &[(HAIR, -0.2), (0.5, -0.4)];
-/// Folds at the corner of the two walls and a second time 0.000539 or 0.000540 past it.
-const TOO_NEAR: Folds = &[(0.0, -0.2), (0.000_539, -0.4)];
-const FAR_ENOUGH: Folds = &[(0.0, -0.2), (0.000_54, -0.4)];
+/// Folds within a resolution of the corner of the two walls and a second time close behind it.
+const CLOSE: [Folds; 7] = [
+    &[(0.0, -0.2), (0.000_1, -0.4)],
+    &[(HAIR, -0.2), (0.000_15, -0.4)],
+    &[(-HAIR, -0.2), (0.000_3, -0.4)],
+    &[(0.0, -0.2), (0.000_539, -0.4)],
+    &[(0.0, -0.2), (0.000_54, -0.4)],
+    &[(HAIR, -0.2), (0.000_7, -0.4)],
+    &[(-HAIR, -0.2), (0.001_5, -0.4)],
+];
+/// Level, down from x = -2 on and less so from x = 1; and up in the same places.
+const LESS: Folds = &[(-2.0, -0.4), (1.0, -0.1)];
+const LESS_UP: Folds = &[(-2.0, 0.4), (1.0, 0.1)];
 /// Down from the corner of the two walls on, up from x = 2, and less so from x = 3.
 const GUTTER: Folds = &[(0.0, -0.2), (2.0, 0.3), (3.0, 0.1)];
 /// Level, down from x = -3 and up from x = -1.
@@ -140,20 +150,132 @@ fn a_wall_goes_out_past_a_fold_that_is_one_corner_with_its_end() {
     }
 }
 
-/// #4209. Out by 1 with a second fold close behind the first. From 0.000540 on the move is made in two stages and is
-/// right. At 0.000539 the first stage would be too short, and the answer is WRONG today: a wedge of 2.314 mm3 stays
-/// with no warning. That one is held so that the day it changes is seen, not because it is meant.
+/// #4209. A second fold so close behind that corner that the wall passes it before it has gone 4 resolutions, for a next
+/// wall that leans out by 0.12 up to 0.00054 past it, by 0.03 up to 0.0015. A wedge of up to 2.3 mm3 stayed there.
 #[test]
-fn a_second_fold_close_behind_the_first_is_right_from_a_certain_distance_on() {
-    for (roof, wrong_by) in [(TOO_NEAR, 2.314_365_677), (FAR_ENOUGH, 0.0)] {
-        let it: Move = (false, -15.0, -0.12, roof, 1.0);
-        let given = body(it, Way::PlanFirst);
-        let wall = face(&given, false, Vec3::Y, 8.0);
+fn a_second_fold_close_behind_the_first_leaves_no_wedge() {
+    for roof in CLOSE {
+        let [(first, _), (second, _)] = *roof else {
+            panic!()
+        };
+        for (lean, pocket) in [(0.12, false), (0.12, true), (0.03, false), (0.03, true)] {
+            let given = body((pocket, -15.0, -lean, roof, 0.0), Way::PlanFirst);
+            let wall = face(&given, pocket, Vec3::Y, 8.0);
+            for out in [0.001, 0.1, 0.25] {
+                let it: Move = (pocket, -15.0, -lean, roof, out);
+                let by = Length::from_mm(if pocket { -out } else { out });
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let Some((size, corners)) = offset(&given, &[(wall, by)], proofs) else {
+                        // Beside the flatter one the first run is too low at its end to be told from the wall's.
+                        assert!(lean < 0.1 && second < 0.000_35, "{it:?} is refused");
+                        continue;
+                    };
+                    assert!((size - by_hand(it)).abs() < 1e-3, "{it:?}: {size}");
+                    let falls = |x: f64| 0.2 * (x.min(second) - first).max(0.0);
+                    let roof = |x: f64| 10.0 - falls(x) - 0.4 * (x - second).max(0.0);
+                    let edge = |x: f64| (8.0 + out).max(8.0 + lean * x);
+                    let (_, right) = bar(&[first, second], out / lean, roof, edge);
+                    at_their_places(&corners, &right);
+                }
+            }
+        }
+    }
+}
+
+/// The same bar, out by 1: the work it says is what it takes, one unit less is too little, and a stop is one.
+#[test]
+fn such_a_move_is_paid_for_and_heard() {
+    let given = body((false, -15.0, -0.12, CLOSE[3], 0.0), Way::PlanFirst);
+    let asks = [(face(&given, false, Vec3::Y, 8.0), Length::from_mm(1.0))];
+    let ask = |limit, halt: bool| {
+        let doc = Document::default();
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        if halt {
+            stop.set();
+        }
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        offset_faces(&given, &asks, Join::Extend, cx).map(|made| made.report.work)
+    };
+    let work = ask(u64::MAX, false).unwrap();
+    assert_eq!(ask(work, false).unwrap(), work);
+    for less in [work - 1, work / 2, work / 4] {
+        assert!(matches!(ask(less, false), Err(OffsetError::Exhausted)));
+    }
+    assert!(matches!(ask(u64::MAX, true), Err(OffsetError::Stopped)));
+}
+
+/// The wall goes out and the last run of the roof up. Where that uses up the run before it, the level one meets the
+/// last one; and where the wall runs out past the end of the bar, nothing of it stands beside the next wall. The back of
+/// the run used up, or of the one beside, stood there without a word.
+#[test]
+fn a_wall_and_the_last_run_of_a_roof_go_out_together() {
+    let long = 1.01_f64.sqrt();
+    for (roof, out, up, pocket) in [
+        (LESS, 1.0, 1.0, false),
+        (LESS, 1.0, 1.0, true),
+        (LESS, 1.5, 1.5, false),
+        (LESS, 0.5, 2.0, true),
+        (LESS_UP, 2.0, 2.0, false),
+    ] {
+        let given = body((pocket, -15.0, 0.12, roof, 0.0), Way::PlanFirst);
+        let by = |d: f64| Length::from_mm(if pocket { -d } else { d });
+        let less = roof == LESS;
+        let (tilt, foot) = if less { (-0.1, 8.9) } else { (0.1, 11.1) };
+        let normal = Vec3::new(-tilt / long, 0.0, 1.0 / long);
+        let last = face(&given, pocket, normal, foot / long);
+        let wall = face(&given, pocket, Vec3::Y, 8.0);
+        let mut asks = vec![(wall, by(out)), (last, by(up))];
+        let end = |x: f64| foot + tilt * x + long * up;
+        let edge = |x: f64| (8.0 + out).min(8.0 - 0.12 * x);
+        let (size, right) = if less {
+            let meet = (end(0.0) - 10.0) / 0.1;
+            bar(&[meet], -out / 0.12, |x| end(x).min(10.0), edge)
+        } else {
+            // The level run goes up too, the one between stays.
+            asks.push((face(&given, pocket, Vec3::Z, 10.0), by(out)));
+            let middle = |x: f64| 10.8 + 0.4 * x;
+            let folds = [3.0, (end(0.0) - 10.8) / 0.3];
+            let (size, mut right) = bar(
+                &folds,
+                0.0,
+                |x| if x < 3.0 { 12.0 } else { end(x).min(middle(x)) },
+                edge,
+            );
+            // The two walls have no corner left between them.
+            right.retain(|p| p.x != 0.0);
+            (size, right)
+        };
+        let want = if pocket { 70000.0 - size } else { size };
+        for _ in 0..2 {
+            asks.reverse();
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let (size, corners) = offset(&given, &asks, proofs).expect("it is refused");
+                assert!(
+                    (size - want).abs() < 2e-6,
+                    "{roof:?} {out}: {size} for {want}"
+                );
+                at_their_places(&corners, &right);
+            }
+        }
+    }
+}
+
+/// A step up in the roof, and its upper tread goes down past the lower one as the wall comes in past the corner. The
+/// riser comes back turned over and is meant to: the roof is level at 10 up to x = 1, comes back down to 6.2 and is
+/// level from there.
+#[test]
+fn a_riser_comes_back_turned_over_as_the_wall_moves_too() {
+    const STEP: Folds = &[(1.0, 3.0), (2.0, 0.0)];
+    let given = body((true, -15.0, 0.12, STEP, 0.0), Way::PlanFirst);
+    let wall = (face(&given, true, Vec3::Y, 8.0), Length::from_mm(1.7));
+    let tread = (face(&given, true, Vec3::Z, 13.0), Length::from_mm(6.8));
+    let section = 25.0 * 6.2 + 3.8 * (15.0 + 1.0 - 3.8 / 6.0);
+    let want = 70000.0 - 6.3 * section;
+    for asks in [[wall, tread], [tread, wall]] {
         for proofs in [Proofs::Prove, Proofs::Sample] {
-            let asks = [(wall, Length::from_mm(1.0))];
             let (size, _) = offset(&given, &asks, proofs).expect("it is refused");
-            let off = size - by_hand(it);
-            assert!((off - wrong_by).abs() < 2e-4, "{roof:?}: off by {off}");
+            assert!((size - want).abs() < 2e-6, "{size} for {want}");
         }
     }
 }

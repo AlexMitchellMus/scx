@@ -411,7 +411,7 @@ fn by_winding(
         }
         return Err(refused);
     }
-    if let Some((at, back)) = soup.gave_way(&ins, &outs, budget, cx.stop)? {
+    if let Some((at, back)) = soup.gave_way(&ins, &outs, tol, budget, cx.stop)? {
         reading.wrong(at);
         let there = match back {
             Src::Face(f) if asks.iter().all(|a| a.0 != f) => Some(f),
@@ -1459,6 +1459,8 @@ struct Soup {
     /// Where a face stands: the part of the move by which two corners that were one, off the planes there, stand
     /// apart and no edge has closed. An edge closes later on.
     parts: Option<f64>,
+    /// Whether such corners part and no stage can end between that and the first closing.
+    unparted: bool,
     /// The body as given, where the move goes one way and turns an edge round.
     given: Option<Given>,
     /// Where it was taken along ([`again`]), the part of the move at which the first edge of a face closed.
@@ -1750,6 +1752,7 @@ impl Soup {
         &mut self,
         ins: &[In],
         outs: &[Out],
+        tol: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(again::Pair, Src)>, OffsetError> {
@@ -1768,7 +1771,7 @@ impl Soup {
         let moved = ins.iter().filter(|i| i.d != 0.0).map(|i| Src::Face(i.id));
         let moved: BTreeSet<Src> = moved.collect();
         let mut behind: BTreeSet<Src> = BTreeSet::new();
-        if moved.len() > 1 {
+        if moved.len() > 1 || self.unparted {
             for o in outs {
                 read(budget, o.behind.len(), stop)?;
                 behind.extend(&o.behind);
@@ -1784,12 +1787,84 @@ impl Soup {
             Some(Stood::Solved(mut trial)) => trial.walk(ins, budget, stop)?,
         };
         let told = went.told(None, budget, stop)?;
+        let unparted = self.unparted && self.all_beside(&went.gave, outs, tol, budget, stop)?;
+        read(budget, went.gave.len(), stop)?;
+        // The faces round all edges that gave way with a face: one that moved may have let go of it before another came.
+        let mut beside: BTreeMap<Src, Vec<Src>> = BTreeMap::new();
+        for g in &went.gave {
+            read(budget, g.own().len() * g.faces.len(), stop)?;
+            for own in g.own() {
+                beside.entry(*own).or_default().extend(&g.faces);
+            }
+        }
+        // A riser that a tread has gone past is meant to come back turned over, whatever else moves: it lies between two
+        // that run level, whether it closed with the edges there or not.
+        read(budget, ins.len() + beside.len(), stop)?;
+        let planes: BTreeMap<Src, &In> = ins.iter().map(|i| (Src::Face(i.id), i)).collect();
+        let mut risers: BTreeSet<Src> = BTreeSet::new();
+        for (own, on) in beside
+            .iter()
+            .filter(|b| backs.contains(b.0) || behind.contains(b.0))
+        {
+            read(budget, on.len(), stop)?;
+            let on: BTreeSet<Src> = on.iter().filter(|f| *f != own).copied().collect();
+            let mut on: Vec<&In> = on.iter().filter_map(|f| planes.get(f).copied()).collect();
+            while let Some(a) = on.pop() {
+                read(budget, on.len(), stop)?;
+                let level =
+                    |b: &&In| (a.n - b.n).max_dimension() <= SAME_DIR && (a.h - b.h).abs() > tol;
+                if on.iter().any(level) {
+                    risers.insert(*own);
+                }
+            }
+        }
         Ok(went.gave.iter().zip(told).find_map(|(g, told)| {
-            let together = two_of(&g.faces, &moved);
-            let is_back = |s: &&Src| backs.contains(s) || together && behind.contains(s);
+            let two = two_of(&g.faces, &moved);
+            // Of one that moved only where one of the two that meet past it stays: where both go, as in a shell, two walls
+            // may well meet past one between them that has closed.
+            let is_back = |s: &&Src| {
+                let part = (unparted || two) && (g.end_stays || !moved.contains(s));
+                backs.contains(s) || part && behind.contains(s)
+            };
             let back = g.own().iter().find(is_back)?;
-            (told || g.ran == again::Ran::Moved && g.whole).then_some((g.pair, *back))
+            let stays = !moved.contains(back);
+            let ran = two && stays && !risers.contains(back);
+            let ran = g.ran == again::Ran::Moved && (g.whole || ran);
+            let among = beside.get(back).is_some_and(|on| two_of(on, &moved));
+            let lip = among && stays && g.runs_together;
+            (told || ran || lip || unparted).then_some((g.pair, *back))
         }))
+    }
+
+    /// Whether each back in the result has a corner where an edge that gave way ends, turned round as it is here: taken
+    /// along past those edges none of them is left. One elsewhere would stay, and what it bounds would only be less.
+    ///
+    /// # Errors
+    ///
+    /// [`OffsetError::Exhausted`], each corner of a back charged the edges; [`OffsetError::Stopped`].
+    fn all_beside(
+        &self,
+        gave: &[again::Gave],
+        outs: &[Out],
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, OffsetError> {
+        read(budget, gave.len() + outs.len(), stop)?;
+        // One that came on the way has corners that the raw offset as it stands does not.
+        let ends = gave.iter().flat_map(|g| [g.pair.0, g.pair.1]);
+        let ends: Vec<Vec3> = ends.filter_map(|i| self.points.get(i).copied()).collect();
+        for o in outs.iter().filter(|o| o.back) {
+            let mut beside = false;
+            for q in o.loops.iter().flatten() {
+                read(budget, ends.len(), stop)?;
+                beside |= ends.iter().any(|p| (*p - *q).length() <= tol);
+            }
+            if !beside {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The raw offset of `ins` on `body`, `None` when a vertex is outside this build.
@@ -2190,25 +2265,27 @@ impl Soup {
         let alone: Vec<again::Pair> = alone.map(|r| r.1.pair).collect();
         // A corner of more than three edges parts into two or more. Once they stand apart, and before anything closes,
         // the rest of the move is one as on any other body. Not where the raw offset is taken along past its closings.
-        let mut parts = None;
+        let (mut parts, mut unparted) = (None, false);
         let first = matches!(reading, Reading::Stands(_));
-        if first && !every && !turns.is_empty() && ins.iter().any(|i| i.d == 0.0) {
+        if !every && !turns.is_empty() && ins.iter().any(|i| i.d == 0.0) {
             let at = closes * BETWEEN;
             read(
                 budget,
                 ins.len() + parted.values().map(Vec::len).sum::<usize>(),
                 stop,
             )?;
-            let far = parted.values().any(|to| {
+            let far = parted.values().map(|to| {
                 let from = to.first().copied().unwrap_or(ZERO);
-                to.iter()
-                    .any(|p| (*p - from).length() * at > 2.0 * APART * tol)
+                to.iter().map(|p| (*p - from).length()).fold(0.0, f64::max)
             });
+            let far = far.fold(0.0, f64::max);
             // Neither stage may be too short to tell its planes from those it starts at.
             let short = |d: f64| d.abs() * at.min(1.0 - at) <= APART * tol;
             let goes = ins.iter().all(|i| i.d == 0.0 || !short(i.d));
             let stands = least * (1.0 - BETWEEN) > APART * tol;
-            parts = (far && goes && stands).then_some(at);
+            let stage = first && far * at > 2.0 * APART * tol && goes && stands;
+            parts = stage.then_some(at);
+            unparted = parts.is_none() && far > tol;
         }
         // Beside a face that stands ([`in_stages`]) the way each looks is held to as where nothing is swept.
         let round = !swept.is_empty() && all_grow(ins, tol);
@@ -2292,6 +2369,7 @@ impl Soup {
             swept,
             ways,
             parts,
+            unparted,
             given,
             looks,
             past,
@@ -5949,6 +6027,7 @@ mod tests {
             swept: Vec::new(),
             ways: Vec::new(),
             parts: None,
+            unparted: false,
             given: None,
             past: Vec::new(),
             alone: Vec::new(),
@@ -5996,6 +6075,63 @@ mod tests {
             ask(&top(Vec3::Z, 1.0), u64::MAX, &go).0,
             Err(OffsetError::Stopped)
         );
+    }
+
+    /// A back counts as told where a corner of it is an end of an edge that gave way, in any order, and one that has none
+    /// takes the rest with it. Each corner is paid for with the ends it is held against, and a stop comes out as one.
+    #[test]
+    fn every_back_has_a_corner_at_an_edge_that_gave_way() {
+        let at = |i: usize| Vec3::new(f64::from(u32::try_from(i).unwrap()), 0.0, 9.0);
+        let mut soup = bare();
+        soup.points = (0..8).map(at).collect();
+        let gave = |pair| again::Gave {
+            pair,
+            whole: false,
+            runs_together: false,
+            end_stays: true,
+            faces: Vec::new(),
+            corners: BTreeSet::new(),
+            ran: again::Ran::Stays,
+        };
+        let out = |from: usize, n: usize, back| Out {
+            n: -Vec3::Z,
+            c: -9.0,
+            loops: vec![(from..from + n).map(at).collect()],
+            srcs: Vec::new(),
+            inside: ZERO,
+            strays: false,
+            back,
+            behind: Vec::new(),
+        };
+        let go = Stop::new();
+        // The last edge came on the way: its corners are none of the raw offset as it stands.
+        let gave = [gave((2, 3)), gave((5, 6)), gave((90, 91))];
+        let ask = |outs: &[Out], limit, stop: &Stop| {
+            let budget = &mut Budget::new(limit);
+            let told = soup.all_beside(&gave, outs, 1e-5, budget, stop);
+            (told, budget.used())
+        };
+        let mut outs = [out(3, 1, true), out(6, 2, true), out(20, 3, false)];
+        for _ in 0..2 {
+            assert_eq!(ask(&outs, u64::MAX, &go).0, Ok(true));
+            outs.reverse();
+        }
+        outs[1] = out(20, 3, true);
+        for _ in 0..2 {
+            assert_eq!(ask(&outs, u64::MAX, &go).0, Ok(false));
+            outs.reverse();
+        }
+        let costs = [100, 400].map(|n| {
+            let outs = [out(3, n, true)];
+            let (told, cost) = ask(&outs, u64::MAX, &go);
+            assert_eq!(told, Ok(true));
+            assert_eq!(ask(&outs, cost, &go).0, Ok(true));
+            assert_eq!(ask(&outs, cost - 1, &go).0, Err(OffsetError::Exhausted));
+            cost
+        });
+        assert!(costs[1] > 3 * costs[0] && costs[1] <= 4 * costs[0]);
+        go.set();
+        assert_eq!(ask(&outs, u64::MAX, &go).0, Err(OffsetError::Stopped));
     }
 
     /// A face named twice, once for each of its loops, is one face that moved.
