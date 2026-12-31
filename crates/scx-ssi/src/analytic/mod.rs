@@ -1437,24 +1437,39 @@ pub fn touches_as_placed(
 /// A cut may then ask for them as touching too, as it takes two branches to be pinched there. The first of either
 /// list is the wall asked about. The rest are its body's other faces, of which those that go on along the same
 /// cylinder are parts of the wall: a wall divided through the touch has one branch in each pair of its parts.
-/// The answer is one for all the pairs of the parts.
+/// The answer goes by neither list's order: every pair of the parts has to be near enough its touch, and where the
+/// faces of a wall are not told alike from each of them there is none. A pair whose touch the stored numbers have is
+/// not asked about ([`touches_as_placed`]); as stored it is read as touching already.
 ///
 /// # Errors
 ///
-/// What `pay` answers: it is asked before each pair of parts whose section is solved.
+/// What `pay` answers: it is asked before each look at a face or at a pair of the walls' parts, and before each
+/// section that is solved.
 pub fn touch_in_a_corner<E>(
     walls: [&[(&Surface, Extent2d)]; 2],
     [acc_a, acc_b]: [Accuracy; 2],
     res: Resolution,
-    pay: impl FnMut() -> Result<(), E>,
+    mut pay: impl FnMut() -> Result<(), E>,
 ) -> Result<Option<Point3>, E> {
     let tol = coincident(res, acc_a, acc_b).mm();
-    let [parts_a, parts_b] = walls.map(|wall| {
-        (wall.iter())
-            .filter(|(s, _)| matches!(s, Surface::Cylinder(_)))
-            .filter_map(|(s, e)| Some((coaxial::Revolution::of(s, e)?, clip::Part::of(s, e)?)))
-            .collect::<Vec<_>>()
-    });
+    let [Some(a), Some(b)] = walls.map(<[_]>::first) else {
+        return Ok(None);
+    };
+    if !touches_as_placed((a.0, &a.1), (b.0, &b.1), [acc_a, acc_b], res) {
+        return Ok(None);
+    }
+    let mut parts = [Vec::new(), Vec::new()];
+    for (wall, parts) in walls.into_iter().zip(&mut parts) {
+        for (s, e) in wall {
+            pay()?;
+            if matches!(s, Surface::Cylinder(_))
+                && let Some(part) = coaxial::Revolution::of(s, e).zip(clip::Part::of(s, e))
+            {
+                parts.push(part);
+            }
+        }
+    }
+    let [parts_a, parts_b] = parts;
     let places = Places::Rounded {
         capture: res.capture(),
     };

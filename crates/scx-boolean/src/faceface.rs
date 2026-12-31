@@ -9713,14 +9713,7 @@ fn pairs<'o>(
             let held = (reach, res);
             crate::read_touch::places([face_a, face_b], [&ua, &ub], held, own, budget, stop)?
         } else if found.pinch.is_some_and(crate::mouth::Pinch::cuts) {
-            crate::read_touch::cut_places(
-                ops,
-                [face_a, face_b],
-                [&ua, &ub],
-                [pa_acc, pb_acc],
-                budget,
-                stop,
-            )?
+            crate::read_touch::cut_places(ops, [face_a, face_b], [&ua, &ub], budget, stop)?
         } else {
             // A symmetric difference, an arrangement kept for any selection, an imprint.
             analytic::Places::AsStored

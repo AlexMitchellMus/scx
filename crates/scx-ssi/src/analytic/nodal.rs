@@ -178,7 +178,8 @@
 //! corner is cut with the stored wall, so faces that end at both may lie over each other between the two: at no `x`
 //! by more than `sqrt(2 r |g|)` along `z`, whichever the sign of `g`, so no point of it is farther than half of that
 //! from its rim. Axes that lean divide it by their sine. The corner is read as a touch only where that half is
-//! within the tolerance ([`corner_tee`]).
+//! within the tolerance for every pair of the walls' parts ([`Tee::opens_within`]): parts of one wall may be stored
+//! some last places apart. Which faces are one wall is told alike from each of them, or not at all ([`one_wall`]).
 //!
 //! **Clipped and oriented.** Each lobe is cut where it crosses a side of either extent (the
 //! roots of a quartic in Bernstein form per piece, [`bernstein_roots`]), and the spans whose
@@ -1147,39 +1148,96 @@ fn as_tee([ra, rb]: [&Revolution; 2], tol: f64) -> Option<Tee> {
     })
 }
 
-/// The two cylinders where they touch from inside as they were placed ([`stored_tee`]) and not as stored, near enough
-/// for a corner of them to be read as touching (module docs, "The touch in a corner").
-fn corner_tee(on: [&Revolution; 2], tol: f64) -> Option<Tee> {
-    as_tee(on, tol).filter(|t| {
-        let [(_, za), (_, zb)] = t.axes;
+impl Tee {
+    /// Whether the walls as stored cross no farther from the touch than a corner of them may be read over (module
+    /// docs, "The touch in a corner"). Walls that touch as stored, or cross within the tolerance of it, do.
+    fn opens_within(&self, tol: f64) -> bool {
+        let Stands::Touching(gap) = self.stands else {
+            return true;
+        };
+        let [(_, za), (_, zb)] = self.axes;
         let sine = za.cross(zb).length() / (za.length() * zb.length());
-        matches!(t.stands, Stands::Touching(gap) if (2.0 * t.r[1] * gap).sqrt() <= 2.0 * tol * sine)
+        (2.0 * self.r[1] * gap).sqrt() <= 2.0 * tol * sine
+    }
+}
+
+/// Whether the two cylinders touch from inside as they were placed ([`stored_tee`]) and not as stored, near enough
+/// for a corner of them to be read as touching, by their axes.
+pub(super) fn touches_as_placed(on: [&Revolution; 2], tol: f64) -> bool {
+    as_tee(on, tol).is_some_and(|t| matches!(t.stands, Stands::Touching(_)) && t.opens_within(tol))
+}
+
+/// How far two rods stand from being one cylinder: the most their radii differ, or either's axis is off the other's
+/// at `far` from its own origin, the same whichever comes first.
+fn rods_apart([((o, z), r), ((p, w), q)]: [((Point3, Vec3), f64); 2], far: f64) -> f64 {
+    let off = |(o, z): (Point3, Vec3), at: Point3| {
+        let d = at - o;
+        (d - z * d.dot(z)).length()
+    };
+    [far, -far].iter().fold((r - q).abs(), |m, &h| {
+        m.max(off((o, z), p + w * h)).max(off((p, w), o + z * h))
     })
 }
 
-/// Whether the two cylinders are such a pair ([`corner_tee`]) by their axes.
-pub(super) fn touches_as_placed(on: [&Revolution; 2], tol: f64) -> bool {
-    corner_tee(on, tol).is_some()
-}
-
-/// Whether `other` is a part of the cylinder `of`: one radius and one axis within `tol` over what either holds.
-fn one_wall(of: &Revolution, other: &Revolution, tol: f64) -> bool {
-    let (Some(((o, z), r)), Some(((p, w), q))) = (rod(of), rod(other)) else {
-        return false;
+/// The parts among `parts` of the wall its first one is of, or `None` where they are not told alike from each of them.
+/// They are the parts within `tol` of the first, over the length all of `parts` lie in. Each has to be within `tol` of
+/// each other too, and no other part of any of them. So the first may be any of them, and the answer is the same.
+///
+/// `pay` is asked before each look at a part.
+// perf: three looks at each part, and only where a part stands between a quarter of `tol` and four times it from the
+// first, all of `parts` against each of the wall's.
+fn one_wall<'w, 'a, E>(
+    parts: &'w [(Revolution, Part<'a>)],
+    tol: f64,
+    pay: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Option<Vec<&'w (Revolution, Part<'a>)>>, E> {
+    let Some(first) = parts.first().and_then(|(x, _)| rod(x)) else {
+        return Ok(None);
     };
-    let off = |h: f64| {
-        let d = p + w * h - o;
-        (d - z * d.dot(z)).length()
-    };
-    let reach = [of, other].map(|x| x.heights.map(f64::abs));
-    let far = reach.iter().flatten().fold(0.0_f64, |m, &h| m.max(h)) + (p - o).length();
-    (r - q).abs() <= tol && off(far) <= tol && off(-far) <= tol
+    // A length that holds every part, from the origin of any.
+    let (mut least, mut most, mut high) = (first.0.0, first.0.0, 0.0_f64);
+    for (x, _) in parts {
+        pay()?;
+        let o = x.axes.o;
+        least = Point3::new(least.x.min(o.x), least.y.min(o.y), least.z.min(o.z));
+        most = Point3::new(most.x.max(o.x), most.y.max(o.y), most.z.max(o.z));
+        high = x.heights.iter().fold(high, |m, h| m.max(h.abs()));
+    }
+    let far = high + (most - least).length();
+    let apart = |a, x: &Revolution| rod(x).map_or(f64::INFINITY, |b| rods_apart([a, b], far));
+    let (mut wall, mut plain) = (Vec::new(), true);
+    for part in parts {
+        pay()?;
+        let off = apart(first, &part.0);
+        if off <= tol {
+            wall.push(part);
+        }
+        plain &= off <= 0.25 * tol || off > 4.0 * tol;
+    }
+    if !plain {
+        for own in &wall {
+            let Some(own) = rod(&own.0) else {
+                return Ok(None);
+            };
+            for (x, _) in parts {
+                pay()?;
+                if (apart(own, x) <= tol) != (apart(first, x) <= tol) {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    Ok(Some(wall))
 }
 
 /// The touch of the first cylinder of either list where the two touch from inside as they were placed
 /// ([`touches_as_placed`]) and that is a corner of the walls: over all the parts of either wall that its list holds,
 /// no more than one branch of the section runs from the touch into both (module docs, "The touch in a corner").
-/// `clip` makes a pair's clip, asking for it as touching. `pay` is asked before each section that is solved.
+/// Nothing in it goes by the order of either list, but that the walls are those of the first two: each pair of their
+/// parts has to pass the opening's bound, and the touch is the middle of the pairs' own.
+///
+/// `clip` makes a pair's clip, asking for it as touching. `pay` is asked before each look at a part, at a pair of them
+/// and before each section that is solved.
 pub(super) fn touch_in_a_corner<'a, E>(
     walls: [&[(Revolution, Part<'a>)]; 2],
     clip: impl Fn(Part<'a>, Part<'a>) -> Clip<'a>,
@@ -1189,35 +1247,56 @@ pub(super) fn touch_in_a_corner<'a, E>(
     let [Some((first_a, _)), Some((first_b, _))] = walls.map(<[_]>::first) else {
         return Ok(None);
     };
-    let Some(tee) = corner_tee([first_a, first_b], tol) else {
+    if !touches_as_placed([first_a, first_b], tol) {
+        return Ok(None);
+    }
+    let [parts_a, parts_b] = walls;
+    let Some(wall_a) = one_wall(parts_a, tol, &mut pay)? else {
         return Ok(None);
     };
-    let node = point(crossing_form(tee.axes, tee.r[0], tee.r[1], &tee.triple).1);
-    let (mut held, mut branches) = (false, 0);
-    let [parts_a, parts_b] = walls;
-    for (ra, pa) in parts_a.iter().filter(|w| one_wall(first_a, &w.0, tol)) {
-        for (rb, pb) in parts_b.iter().filter(|w| one_wall(first_b, &w.0, tol)) {
-            // A part stored a little off its wall may be no such touch: then nothing is told of the walls.
-            let Some(tee) = as_tee([ra, rb], tol) else {
-                return Ok(None);
-            };
+    let Some(wall_b) = one_wall(parts_b, tol, &mut pay)? else {
+        return Ok(None);
+    };
+    let mut pairs = Vec::new();
+    let mut span: Option<[Point3; 2]> = None;
+    for &(ra, pa) in &wall_a {
+        for &(rb, pb) in &wall_b {
             pay()?;
-            let (trig, p) = crossing_form(tee.axes, tee.r[0], tee.r[1], &tee.triple);
-            let (curves, points) = match tee.stands.answer(&trig, p, &clip(*pa, *pb), tol) {
-                Closed::Solved(Intersection::Pieces { curves, points }) => (curves, points),
-                Closed::Solved(Intersection::Empty) => continue,
-                _ => return Ok(None),
-            };
-            // Counted against its own node, and against the walls' where the two are not one to the bit.
-            let own = point(p);
-            branches += (curves.iter())
-                .flat_map(|c| [c.span.min(), c.span.max()].map(|t| c.curve.point(t)))
-                .filter(|q| q.distance(own) <= tol || q.distance(node) <= tol)
-                .count();
-            held |= !points.is_empty();
-            if branches > 1 {
+            // A part stored a little off its wall may be no such touch: then nothing is told of the walls.
+            let Some(tee) = as_tee([ra, rb], tol).filter(|t| t.opens_within(tol)) else {
                 return Ok(None);
-            }
+            };
+            let (trig, p) = crossing_form(tee.axes, tee.r[0], tee.r[1], &tee.triple);
+            let q = point(p);
+            let [l, m] = span.unwrap_or([q; 2]);
+            span = Some([
+                Point3::new(l.x.min(q.x), l.y.min(q.y), l.z.min(q.z)),
+                Point3::new(m.x.max(q.x), m.y.max(q.y), m.z.max(q.z)),
+            ]);
+            pairs.push((trig, p, tee.stands, *pa, *pb));
+        }
+    }
+    let Some([least, most]) = span.filter(|[l, m]| l.distance(*m) <= tol) else {
+        return Ok(None);
+    };
+    let node = least + (most - least) * 0.5;
+    let (mut held, mut branches) = (false, 0);
+    for (trig, p, stands, pa, pb) in pairs {
+        pay()?;
+        let (curves, points) = match stands.answer(&trig, p, &clip(pa, pb), tol) {
+            Closed::Solved(Intersection::Pieces { curves, points }) => (curves, points),
+            Closed::Solved(Intersection::Empty) => continue,
+            _ => return Ok(None),
+        };
+        // Counted against its own node, and against the walls' where the two are not one to the bit.
+        let own = point(p);
+        branches += (curves.iter())
+            .flat_map(|c| [c.span.min(), c.span.max()].map(|t| c.curve.point(t)))
+            .filter(|q| q.distance(own) <= tol || q.distance(node) <= tol)
+            .count();
+        held |= !points.is_empty();
+        if branches > 1 {
+            return Ok(None);
         }
     }
     Ok(held.then_some(node))

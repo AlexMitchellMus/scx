@@ -88,23 +88,25 @@ pub(crate) fn places(
 /// cylinder, so faces it is divided into are asked for alike. A net that reaches the
 /// touch and bends there as the wall does may be a part of it, and leaves the pair as stored.
 ///
+/// All of this is asked at the operation's own coincidence, whatever accuracy the two faces state: with each pair's
+/// own, the parts of one wall could be answered unlike.
+///
 /// # Errors
 ///
 /// [`BooleanError::Unsupported`] for a coincidence that is no accuracy, [`BooleanError::Exhausted`] and
 /// [`BooleanError::Cancelled`].
 // perf: two rods whose distance is a rounding off their touch alone pay for it: a look at each face of either body,
-// and the section solved once more for each pair of the walls' parts.
+// a few at each cylinder among them, and the section solved once more for each pair of the walls' parts.
 pub(crate) fn cut_places(
     ops: Operands<'_>,
     faces: [Face<'_>; 2],
     [ae, be]: [&Extent2d; 2],
-    [acc_a, acc_b]: [Option<Accuracy>; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Places, BooleanError> {
     let [a, b] = faces;
     let res = ops.a.resolution();
-    let reach = Accuracy::new(Length::from_mm(ops.coincidence(acc_a, acc_b)))
+    let reach = Accuracy::new(Length::from_mm(ops.coincidence(None, None)))
         .ok_or_else(crate::imprint::unbounded)?;
     if !touches_as_placed((a.surface(), ae), (b.surface(), be), [reach; 2], res) {
         return Ok(Places::AsStored);
@@ -133,16 +135,18 @@ pub(crate) fn cut_places(
             }
         }
     }
-    let pay = || -> Result<(), BooleanError> {
+    let mut pay = || -> Result<(), BooleanError> {
         stop.check()?;
         Ok(budget.charge(1)?)
     };
     let [wall_a, wall_b] = &walls;
-    let Some(touch) = touch_in_a_corner([wall_a, wall_b], [reach; 2], res, pay)? else {
+    let Some(touch) = touch_in_a_corner([wall_a, wall_b], [reach; 2], res, &mut pay)? else {
         return Ok(Places::AsStored);
     };
     let tol = reach.length().mm();
     for (face, side) in nets {
+        stop.check()?;
+        budget.charge(1)?;
         let clear = face
             .bounding_box()
             .is_some_and(|x| x.min_distance_to_point(touch) > tol);

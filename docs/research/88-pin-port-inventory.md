@@ -180281,6 +180281,12 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 - **How far off a corner may be.** Faces that end at the corner may lie over each other between the touch's lines and where the stored walls cross,
   in a strip no wider than `sqrt(2 r g) / sin`, `r` the smaller radius: by up to half of that. Past the tolerance the corner is not read as a touch. A post of 9 less a rod of 4 that ends at the touch came with crossing faces from 8 last places
   of 1e5 on, and with none at 2.
+- **One answer for a wall's faces.** Parts of one wall may be stored some last places apart, one near enough its touch and the next not.
+  Every pair of the walls' parts has to be near enough, else none is read as touching, and all of them are asked at the operation's own
+  coincidence, not at each pair's accuracies. The faces of a wall are those within that distance of each other; where a face is within it of
+  one of them and not of another, there is no telling, and the walls stay as stored. So the answer goes neither by which face is asked about
+  first nor by the order of the lists. The selection is made once a call; each look at a face, at a pair and at a section is charged
+  and polls the stop.
 - Any other cut, a symmetric difference, an imprint and an arrangement kept for any selection keep the walls as stored.
 - **Left open.** Radii so near the corner's that the opening beside the touch, `sqrt(2 (R + r) g)`, is no longer a sixteenth of
   `R - r`: 7.9999 in a corner of 8 at 1e5, 7999.999 in one of 8000 when turned (7999.9 there builds). Tried with the gap alone held against `R - r`: joins and common
