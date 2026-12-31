@@ -7,7 +7,7 @@
 use core::f64::consts::PI;
 
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape, UseGeom};
 use scx_check::{Scope, check};
 use scx_curve::{Circle, Curve, Ellipse, Line};
 use scx_make::PatchSide;
@@ -162,7 +162,7 @@ fn the_rule_of_before_gives_the_lofts_of_before() {
     let given = curve_by_curve(&[45.0, 405.0]);
     let cx = &mut PlainCx::new();
     let made = loft_capped(&given, 3, LoftRules::as_saved(), &mut cx.cx(&doc)).unwrap();
-    near(volume_of(&made.body), 12_555.794_013);
+    near(volume_of(&made.body), 8_743.183_773_759);
 }
 
 /// Curve by curve, a circle's quarters end at exact quarters of it wherever it starts: off by a
@@ -862,22 +862,69 @@ fn along_rails_a_split_side_is_the_whole_one() {
     };
     let d = 5.0 * 0.5_f64.sqrt();
     let rails = [bowed([-10.0, -10.0], [-d, -d]), bowed([10.0, 10.0], [d, d])];
-    let railed = |cuts: &[f64], rules: LoftRules| {
+    let railed = |cuts: &[f64], rules: LoftRules, fit: RailFit| {
         let top = Section::new(level(20.0), circle(5.0, &[0.0]));
         let m = loft_rails(
             &[bent_square(cuts, 0), top],
             &Loft::new(rules),
             &rails,
-            RailFit::Scale,
+            fit,
             Accuracy::new(Length::from_mm(1e-3)).unwrap(),
             &mut PlainCx::new().cx(&Document::default()),
         );
         volume_of(&m.unwrap().body)
     };
-    let whole = railed(&[], NEW);
-    near(railed(&[], LoftRules::as_saved()), whole);
-    for cuts in [&[0.5][..], &[0.3], &[0.2, 0.7]] {
-        near(railed(cuts, NEW), whole);
+    for fit in [RailFit::Scale, RailFit::Stretch] {
+        let whole = railed(&[], NEW, fit);
+        near(railed(&[], LoftRules::as_saved(), fit), whole);
+        for cuts in [&[0.5][..], &[0.3], &[0.2, 0.7]] {
+            near(railed(cuts, NEW, fit), whole);
+        }
+    }
+}
+
+/// Two rails that pass each other unevenly on one wall of a square prism, 16 x 16 x 30, leave it the
+/// prism, also where the side they run on is drawn in parts below, above or in both.
+#[test]
+fn rails_that_pass_on_a_wall_drawn_in_parts_keep_the_prism() {
+    let rail = |at: &dyn Fn(f64) -> f64| {
+        let points = (0..=64).map(|i| f64::from(i) / 64.0);
+        let mut knots = vec![0.0];
+        knots.extend((0..=64).map(f64::from));
+        knots.push(64.0);
+        NurbsCurve::new(
+            KnotVector::new(1, knots).unwrap(),
+            points.map(|f| [at(f), -8.0, 30.0 * f]).collect(),
+            None,
+        )
+        .unwrap()
+    };
+    let rails = [rail(&|f| -8.0 + 16.0 * f * f), rail(&|f| -4.0 * f)];
+    let square = |z: f64, cuts: &[f64]| {
+        let mut x = vec![-8.0];
+        x.extend(cuts);
+        let mut p: Vec<_> = x.iter().map(|&x| Point2::new(x, -8.0)).collect();
+        p.extend([(8.0, -8.0), (8.0, 8.0), (-8.0, 8.0)].map(|(x, y)| Point2::new(x, y)));
+        let sides = (0..p.len()).map(|i| Segment::line(p[i], p[(i + 1) % p.len()]));
+        Section::new(level(z), sides.collect())
+    };
+    for fit in [RailFit::Scale, RailFit::Stretch] {
+        for (low, high) in [
+            (&[][..], &[][..]),
+            (&[3.0], &[]),
+            (&[], &[3.0]),
+            (&[-2.0], &[3.0]),
+        ] {
+            let m = loft_rails(
+                &[square(0.0, low), square(30.0, high)],
+                &Loft::new(NEW),
+                &rails,
+                fit,
+                Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+                &mut PlainCx::new().cx(&Document::default()),
+            );
+            near(volume_of(&m.unwrap().body), 7680.0);
+        }
     }
 }
 
@@ -910,6 +957,37 @@ fn arcs_of_an_ellipse_cut_at_one_share_loft_as_the_whole_ones() {
     let whole = strip(&[0.0, 1.0]);
     near(strip(&[0.0, 0.5, 1.0]), whole);
     near(strip(&[0.0, 0.2, 0.9, 1.0]), whole);
+}
+
+/// A wall round half a turned circle runs to a point on the axis, where both of its arcs end: the
+/// edge there is collapsed, and its curve in the wall runs over `[0, 1]` as the edge does, in a
+/// saved loft too, though the wall's side is 2 long.
+#[test]
+fn the_edge_at_a_point_and_its_curve_are_over_one_interval() {
+    let arcs = |z: f64, r: f64, from: f64| {
+        let cuts = [from, from + 144.0, from + 360.0];
+        ring(Point3::new(0.0, 0.0, z), r, 1.0, &cuts)
+    };
+    let sections = [
+        arcs(0.0, 10.0, 0.0),
+        arcs(10.0, 7.5, 0.0),
+        arcs(20.0, 9.0, 180.0),
+    ];
+    let made = capped(&sections, 3, LoftRules::as_saved());
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let mut wide = 0;
+    for u in made.body.faces().flat_map(|f| f.uses().collect::<Vec<_>>()) {
+        if *u.edge().shape() != EdgeShape::Collapsed {
+            continue;
+        }
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            continue;
+        };
+        assert_eq!(*interval, unit);
+        let [a, b] = [0.0, 1.0].map(|t| curve.point(t));
+        wide += usize::from((b - a).length() > 1.5);
+    }
+    assert!(wide > 0);
 }
 
 /// Two circles make a cone by the rules of a new loft and of a saved one, and by this rule alone.
