@@ -1434,11 +1434,14 @@ fn eigen(rows: impl Iterator<Item = Vec3>) -> Option<([f64; 3], [Vec3; 3])> {
 /// face: beside the square of the length the square of the width is a few roundings, so the plane turned
 /// about the length by the rounding times the square of their ratio (5e-8 on a face 3 by 100000). The way
 /// they spread most in is good to the rounding; the way across it is read from what is left of the points
-/// off it, and the normal is square to both.
+/// off it, made as large as the rest was ([`eigen`] turns nothing under a fixed size), and the normal is
+/// square to both.
 fn plane_normal(rows: impl Iterator<Item = Vec3> + Clone) -> Option<Vec3> {
     let (_, [least, _, along]) = eigen(rows.clone())?;
     let along: Vec3 = along.normalized()?.into();
-    let across = eigen(rows.map(|q| q - along * q.dot(along))).map(|(_, [_, _, most])| most);
+    let off = rows.map(|q| q - along * q.dot(along));
+    let wide = off.clone().fold(0.0, |m: f64, q| m.max(q.length()));
+    let across = eigen(off.map(|q| q / wide)).map(|(_, [_, _, most])| most);
     // points along one line have no way across it
     let n = across.and_then(|w| along.cross(w).normalized());
     Some(n.map_or(least, Vec3::from))
@@ -2279,7 +2282,7 @@ mod straight_tests {
                 let along = Vec3::new(s, 0.0, c);
                 let across = Vec3::new(c * ct, st, -s * ct);
                 let n = along.cross(across);
-                for ratio in [1.0, 0.1, 3e-5, 3e-6] {
+                for ratio in [1.0, 0.1, 3e-5, 3e-6, 3e-7, 3e-9] {
                     let row = |i: i32| f64::from(i) / 8.0;
                     let points = (-4..=4).flat_map(|i| {
                         (-4..=4).map(move |j| along * row(i) + across * (ratio * row(j)))
