@@ -14384,8 +14384,7 @@ fn bands_before(
     };
     // The first contact of the bands sizes a refusal only if the two cuts cannot
     // continue past it. Let the crease trim cut the cones against each other.
-    // (at most three rims on either of two flats)
-    if opts.taken_whole == TakenWhole::Carry && every && chords.len() <= 6 {
+    if opts.taken_whole == TakenWhole::Carry && every && chords.len() <= crate::crease::MOST_RIMS {
         let flats: BTreeSet<FaceId> = met.iter().map(|m| m.site.face).collect();
         let rims = crate::crease::chamfer_rims_meet(body, asks, &flats, budget, cx)?;
         if let Some((edges, size)) = rims {

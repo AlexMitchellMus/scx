@@ -212,7 +212,9 @@ fn many_rims(body: &Brep, asks: &[BlendAsk]) -> bool {
                 )
         })
     };
-    (3..=6).contains(&asks.iter().map(|a| a.edges.len()).sum::<usize>())
+    let most = crate::crease::MOST_RIMS;
+    asks.len() <= most
+        && (3..=most).contains(&asks.iter().map(|a| a.edges.len()).sum::<usize>())
         && asks.iter().flat_map(|a| &a.edges).all(whole)
 }
 

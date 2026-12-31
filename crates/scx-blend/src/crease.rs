@@ -2884,6 +2884,10 @@ fn off_its_plane(
     Ok(None)
 }
 
+/// The most whole rims that cross and are cut together (#649): three on either of two flats. A longer
+/// call is not read for them, so that no flat of it costs a pass over all its rounds.
+pub(crate) const MOST_RIMS: usize = 6;
+
 /// Before the asks are parted, whether the rounds of whole rims that cross must go to the crease
 /// trim together (#649), with those of the other end. Only the asks whose first foot is off the
 /// flat would go first. Read the same sections as [`cut_rounds`] without building the blends.
@@ -2899,8 +2903,7 @@ pub(crate) fn rims_meet(
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
     let count = plan.chains().len();
-    // (at most three rims on either of two flats)
-    if !(2..=6).contains(&count)
+    if !(2..=MOST_RIMS).contains(&count)
         || !(2..=count).contains(&asks.len())
         || !asks
             .iter()
@@ -3120,6 +3123,9 @@ fn returning_rims(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<bool>, InsertError> {
+    if rounds.len() > MOST_RIMS {
+        return Ok(None);
+    }
     let (on, away): (Vec<&Round>, Vec<&Round>) =
         rounds.iter().partition(|r| r.faces.contains(&face));
     let Some(first) = on.first().filter(|_| (2..=3).contains(&on.len())) else {
@@ -3267,7 +3273,7 @@ fn beyond_flat(body: &Brep, on: &[&Round], r: &Round, face: FaceId, zone: f64) -
 /// two tori that nearly touch, not proved apart or crossing, and either order builds some sizes the other
 /// refuses.
 fn shallower_second(body: &Brep, rounds: &[Round], zone: f64, cx: &Cx<'_>) -> Vec<Vec<usize>> {
-    if !cx.samples() {
+    if !cx.samples() || rounds.len() > MOST_RIMS {
         return Vec::new();
     }
     let mut flats: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
