@@ -459,7 +459,7 @@ impl Round {
 }
 
 /// One step of a walk: the stop asked, `work` paid.
-fn step(work: u64, budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
+pub(super) fn step(work: u64, budget: &mut Budget, stop: &Stop) -> Result<(), LocalError> {
     stop.check().map_err(|_| LocalError::Stopped)?;
     Ok(budget.charge(work).map_err(CurveError::Exhausted)?)
 }
