@@ -30,6 +30,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`chamfer-a-hair-past-a-wall-leaves-the-wall-standing`](#chamfer-a-hair-past-a-wall-leaves-the-wall-standing): a steep chamfer of a hole's rim that reaches a few 1e-6 past the side of the block goes through that side, which is left whole; at 5e-5 past it some bodies come out 0.004 to 0.02 mm3 wrong.
 - [`chamfer-wider-than-the-short-side-beside-it-too-deep`](#chamfer-wider-than-the-short-side-beside-it-too-deep): one upright edge chamfered by more than the short side next to it is long loses 2 to 3 mm3 too much.
+- [`chamfer-of-two-rounds-seam-too-wide`](#chamfer-of-two-rounds-seam-too-wide): a chamfer of the edge where two rounds of a pocket's floor meet fills about half again too much.
 - [`round-over-a-chamfer-takes-more-beside-another-round`](#round-over-a-chamfer-takes-more-beside-another-round): a round that takes a small chamfer in, made in one step with a round on an edge far from it, takes up to 1.42 mm3 more than it does alone.
 - [`blend-wider-than-a-mouth-cuts-into-the-plate-over-it`](#blend-wider-than-a-mouth-cuts-into-the-plate-over-it): a chamfer or round wider than the chamfered mouth or countersink it ends in cuts up to 0.3 mm3 into a plate that stands over it.
 - [`changing-round-of-a-whole-rim-off-its-balls`](#changing-round-of-a-whole-rim-off-its-balls): a round whose radius changes along a cylinder's whole rim comes out 0.08 to 0.78 mm3 too large.
@@ -11154,3 +11155,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, `boundary_surface` run): 137.415 and 126.877 with the third curves, 131.283 held G1 and 127.996 held G2, with no word. The four lines alone give the flat face of 120: only a loop of sketch curves with nothing inside is made flat.
 - scx: a flat face of 120 in each case; a curve that leaves the loop is refused by name. The curve from (0, 4) was run between lines in solidcore and between cubics on the same points in scx, which refuses it between lines (`PastTolerance`).
 - Row: PF12690. Evidence: scx-surfacing `tests/flat_loops.rs`.
+
+### `chamfer-of-two-rounds-seam-too-wide`
+
+**A chamfer along the edge where two rounds of a pocket's floor meet fills about half again too much.**
+
+- Input: a block 40 x 40 x 20 with a square pocket 20 x 20 x 10; two edges of its floor that meet, rounded 3 in one call; then the edge between the two rounds, from the floor up to the pocket's upright corner, chamfered 1.
+- Truth: 2.045189, integrated without a kernel over the sections square to the edge, the chamfer's two sides 1 along each round's own section, the end flat where the rounds reach the walls. The strip starts with no width at the floor, where the two rounds touch the same plane.
+- solidcore (pin ad0b97bd24, run in the case lab): 3.0, with a clean check. The round of 1 on the same edge is right, 0.413475.
+- scx: 2.045192, and the same from below on a block's top.
+- Row: PF11307. Evidence: scx-blend `tests/mitre_seam_alone.rs`, `the_seam_of_two_rounds_is_chamfered_alone`.

@@ -181029,3 +181029,19 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 **Pin.** Builds it.
 
 **Not covered.** Walls from the uprights' radius up: the patch folds, and the shell is refused with the top open too. A three-cornered outline with a foot of 4 and a wall of 0.5 (`FacesUndecided`; 1.5 builds). Spline copies with geometry promotion off, refused with the top open too.
+
+## PF11307 as built (2026-12-31): the edge between two rounds, blended alone (#2763)
+
+**Seen.** Two edges of a pocket's floor rounded, then the edge where the two rounds meet: refused `blend_end_faces`. It runs from the floor up to where both rounds end on the walls, and there goes on smoothly into the pocket's upright corner, which isn't asked.
+
+**Cause.** No face lies across that end: the two walls continue the two rounds. `plan::at_smooth` caps a blend square where its edge runs on along a face of both (PF982); this edge shares no face with the one it runs into, so the end was given to the two walls, which touch the blend's faces and cut nothing. The pin's `continuing_edges_inner` also takes an edge between two faces that continue both supports across smooth edges (#33409).
+
+**Cure.** `runs_past_both` reads that from the body: each support meets one of the next edge's faces along an edge at the vertex whose faces are tangent there. The end is then the square cap every smooth end gets. `dies_past_both` does the same where every other edge at the vertex is smooth: a pocket as deep as its floor's and its rim's rounds, whose rim corner closes to a point there. The picked edge must be read as a crease at that vertex, from both normals; an end that is not read keeps the old way. Beside a face that closes to a point, both normals are the ones the edge comes in to (`smooth_at`), read from the edge's own place on each face by the bounded reader the ends of a trace use (`end_read::toward`). A net's limit is the first term of its normal that is not nothing. One that leads over no more than the rounding of the net's own numbers, and no more than 1/1024 of the tolerance, counts as nothing. Where one leads over more than that, but less than the tolerance or that rounding, and the next one says otherwise, the end is not read, and nothing is capped. `ends` tells the end as square before the build. A ball as wide as the rounds stands still (`closed/still.rs`, the lune): it may now end on the cap through its centre.
+
+**Where it stays as it was.** `past_both_stays` reads each face past the vertex against the ball run on. Where the ball is shown to leave the part across one of them, that face cuts the blend, and the body is the one built before. The pin asks for both. Where the edge is straight, the faces that turn out over it cut it too (`cap_on_end_face.rs`, `both_sides_smooth_keep_the_cut_by_both`). Undecided also keeps the old way; Prove and Sample read the same.
+
+**Refused by name.** A size over the rounds' (`trace_too_tight`, the largest that fits named). Walls that lean out (`trace_roll_on`: the ball would roll onto both walls at once). The edge between a round and a chamfer (`blend_end_faces`; the pin refuses it too).
+
+**Pin.** The rounds agree; its chamfer is wrong, `bug:chamfer-of-two-rounds-seam-too-wide`.
+
+**Tests.** `scx-blend/tests/mitre_seam_alone.rs`; the volumes are integrated there without a kernel.
