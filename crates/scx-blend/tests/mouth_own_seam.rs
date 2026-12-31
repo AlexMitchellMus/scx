@@ -302,7 +302,7 @@ fn the_truth_is_the_issue_s() {
 #[test]
 fn a_mouth_on_a_round_post_is_rounded_with_the_hole_s_seam_anywhere() {
     let seams = [
-        0.0, 10.0, 45.0, 90.0, 135.0, 170.0, 180.0, 190.0, 225.0, 270.0, 315.0, 350.0,
+        0.0, 10.0, 15.0, 45.0, 90.0, 135.0, 165.0, 170.0, 180.0, 190.0, 225.0, 270.0, 315.0, 350.0,
     ];
     rounds(&Outline::new(0.0, 0), HOLE, &seams, true);
 }
@@ -310,7 +310,10 @@ fn a_mouth_on_a_round_post_is_rounded_with_the_hole_s_seam_anywhere() {
 /// On three lobes, where the wall's knot lines are no formality.
 #[test]
 fn a_mouth_on_a_lobed_post_is_rounded_with_the_hole_s_seam_anywhere() {
-    let seams = [0.0, 10.0, 45.0, 90.0, 170.0, 180.0, 225.0, 270.0];
+    // (0.9.0 gave 41.5 too little at 15 and 165, with two faults and no error)
+    let seams = [
+        0.0, 10.0, 15.0, 45.0, 90.0, 165.0, 170.0, 180.0, 225.0, 270.0,
+    ];
     rounds(&Outline::new(2.0, 0), HOLE, &seams, false);
 }
 
