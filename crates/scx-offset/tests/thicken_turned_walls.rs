@@ -291,15 +291,25 @@ fn turned(v: Vec3, by: f64) -> Vec3 {
     v * cos(by) + axis.cross(v) * sin(by) + axis * (axis.dot(v) * (1.0 - cos(by)))
 }
 
-/// The faces of the walls thickened by `thick` to the right, one top level and the other rising by
-/// `rise`, turned so that the two heights are `apart`.
-fn faces_with_heights(apart: f64, rise: f64, thick: f64, side: f64, on: Place) -> usize {
+/// Walls with one top level and the other rising by `rise`, turned so that the two heights are `apart`
+/// once they are thickened by `thick` to the right.
+fn walls_with_heights(apart: f64, rise: f64, thick: f64, side: f64, on: Place) -> Brep {
     let turn = side * 2.0 * atan(apart / (thick * rise)).to_degrees();
-    let walls = Walls::two([[18.0; 2], [18.0, 18.0 + 52.0 * rise]], turn);
+    Walls::two([[18.0; 2], [18.0, 18.0 + 52.0 * rise]], turn).body(on)
+}
+
+/// The faces of [`walls_with_heights`] so thickened.
+fn faces_with_heights(apart: f64, rise: f64, thick: f64, side: f64, on: Place) -> usize {
+    faces_of(&walls_with_heights(apart, rise, thick, side, on), thick)
+}
+
+fn faces_of(walls: &Brep, thick: f64) -> usize {
     let how = Thicken::Out(Length::from_mm(thick));
-    let made = with_cx(|cx| thicken(&walls.body(on), how, Join::Extend, cx))
-        .unwrap_or_else(|e| panic!("{apart} apart, {rise}, {thick} thick, turned {turn}: {e:?}"));
-    made.body.faces().len()
+    let made = with_cx(|cx| thicken(walls, how, Join::Extend, cx));
+    made.unwrap_or_else(|e| panic!("{thick} thick: {e:?}"))
+        .body
+        .faces()
+        .len()
 }
 
 /// Exactly the resolution stays with gentle tops too, whose walls turn so little that the crease's
@@ -345,6 +355,105 @@ fn heights_just_under_the_resolution_become_one_wherever_the_part_stands() {
             let faces = [0.000_009_990_3, 0.000_009_999, 0.000_01, 0.000_010_001]
                 .map(|apart| faces_with_heights(apart, 0.05, 0.8, side, on));
             assert_eq!(faces, [9, 9, 10, 10], "at {at:?}, {side}");
+        }
+    }
+}
+
+/// So too 100 m out on every axis, where a coordinate's last digit is 1.5e-11: the crease's image is
+/// the crease moved, not the meet of two planes that turn by a thousandth of a radian.
+#[test]
+fn heights_the_resolution_apart_stay_two_far_from_zero() {
+    for by in [0.0, 0.83, 1.22, 2.1, 3.8, 4.2] {
+        let on = Place {
+            at: Point3::new(100_000.0, -100_000.0, 100_000.0),
+            x: turned(HOME.x, by),
+            z: turned(HOME.z, by),
+        };
+        // the last two at 0.8 thick turn by a little more and a little less than 1e-4 radians
+        for rise in [0.05, 0.16, 0.24, 0.4, 0.249, 0.251] {
+            for thick in [0.8, 0.4] {
+                for side in [1.0, -1.0] {
+                    let of = [0.000_010_01, 0.000_01, 0.000_009_98]
+                        .map(|apart| walls_with_heights(apart, rise, thick, side, on));
+                    let name = format!("{by}, {rise}, {thick} thick, {side}");
+                    let faces = of.each_ref().map(|b| faces_of(b, thick));
+                    assert_eq!(faces, [10, 10, 9], "{name}");
+                    let nets = of.each_ref().map(|b| faces_of(&on_nets(b), thick));
+                    assert_eq!(nets, [10, 10, 9], "{name}, on nets");
+                }
+            }
+        }
+    }
+}
+
+/// Two walls that turn by `turn` radians on a floor, each of the three moved by its `off` along its
+/// normal before they are sewn, so that the creases and the corner lie as far off its plane.
+fn cornered(turn: f64, off: [f64; 3]) -> Brep {
+    let (x, up) = (HOME.x, HOME.z);
+    let side = up.cross(x);
+    let along = x * cos(turn) + side * sin(turn);
+    let at = Point2::new;
+    let on = |v: Vec3| at(v.dot(x), v.dot(side));
+    let left = up.cross(along);
+    // each: the normal, the frame's x and the outline; a wall's own y runs down
+    let wall = |way: Vec3| {
+        let outline = vec![at(0.0, -20.0), at(30.0, -20.0), at(30.0, 0.0), at(0.0, 0.0)];
+        (up.cross(way), way, outline)
+    };
+    let floor = vec![
+        at(0.0, 0.0),
+        on(along * 30.0),
+        on(along * 30.0 + left * 25.0),
+        at(-30.0, 25.0),
+        at(-30.0, 0.0),
+    ];
+    let outlines = [wall(x * -1.0), wall(along), (up, x, floor)];
+    let parts: Vec<Brep> = outlines
+        .into_iter()
+        .zip(off)
+        .map(|((normal, way, p), off)| {
+            let edges = (0..p.len())
+                .map(|k| Segment::line(p[k], p[(k + 1) % p.len()]))
+                .collect();
+            let region = Region::new(edges, vec![], Document::default().resolution()).unwrap();
+            let frame = Frame::new(HOME.at + normal * off, normal, way).unwrap();
+            with_cx(|cx| sheet(&[region], &frame, cx)).unwrap().body
+        })
+        .collect();
+    let parts: Vec<&Brep> = parts.iter().collect();
+    with_cx(|cx| stitch(&parts, Want::Sheets, cx))
+        .unwrap()
+        .done
+        .body
+}
+
+/// A crease sewn over a gap says less about the meet than the planes it lies off: there the planes
+/// are solved. Moved as it is, it would miss the creases to the floor.
+#[test]
+fn walls_sewn_over_a_gap_to_a_floor_thicken_at_every_turn() {
+    for turn in [0.001, 0.01, 0.1, -0.001, -0.1] {
+        for off in [[0.0; 3], [3e-6, -3e-6, 3e-6], [-3e-6, -3e-6, -3e-6]] {
+            let body = cornered(turn, off);
+            assert_eq!(body.faces().len(), 3);
+            for (out, inside) in [(0.8, 0.0), (0.0, 0.8), (0.4, 0.4)] {
+                let name = format!("turned {turn}, moved {off:?}, {out} out and {inside} in");
+                let how = Thicken::Both {
+                    out: Length::from_mm(out),
+                    inside: Length::from_mm(inside),
+                };
+                let made = with_cx(|cx| thicken(&body, how, Join::Extend, cx))
+                    .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                    .body;
+                let checked = with_cx(|cx| scx_check::check(&made, cx, Scope::Full)).unwrap();
+                assert!(
+                    checked.class == Class::Solid
+                        && checked.list.is_empty()
+                        && checked.undecided.is_empty(),
+                    "{name}: {checked:?}"
+                );
+                // two layers of three, an end at each side, the back, and one top along both walls
+                assert_eq!(made.faces().len(), 10, "{name}");
+            }
         }
     }
 }

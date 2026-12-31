@@ -2833,6 +2833,8 @@ impl Read {
         let mut points = BTreeMap::new();
         let mut apart: BTreeMap<VertexId, (EdgeId, Point3)> = BTreeMap::new();
         let mut rounding: BTreeMap<VertexId, f64> = BTreeMap::new();
+        // the creases whose image is the crease itself, moved
+        let mut moved: BTreeSet<EdgeId> = BTreeSet::new();
         for v in body.vertices() {
             if collapse.apex.contains_key(&v.id()) {
                 continue;
@@ -3071,9 +3073,17 @@ impl Read {
                             interval: *interval,
                             record: Some(s.record),
                         })
-                    } else if let Some(line) = plane_meet(sf, sg, hint, end - start)
-                        .or_else(|| level_meet([sf, sg], curve, [self.up(a, f), self.up(a, g)], h))
-                    {
+                    } else if let Some((line, by)) = flat_meet(
+                        [sf, sg],
+                        curve,
+                        [start, end],
+                        [self.up(a, f), self.up(a, g)],
+                        h,
+                        hint,
+                    ) {
+                        if by == Flat::Moved {
+                            moved.insert(id);
+                        }
                         Some(Met {
                             curve: Curve::Line(line),
                             interval: *interval,
@@ -3119,7 +3129,8 @@ impl Read {
             }
             let p = match self.skewed.get(&v.id()) {
                 Some(rims) => {
-                    let end = self.parted_end(body, v, rims, &edges, zone, budget, stop)?;
+                    let end =
+                        self.parted_end(body, v, rims, (&edges, &moved), zone, budget, stop)?;
                     if let Some(far) = end.far {
                         apart.insert(v.id(), far);
                     }
@@ -3234,7 +3245,7 @@ impl Read {
         body: &Brep,
         v: scx_brep::Vertex<'_>,
         rims: &[(Rim, Surface); 2],
-        edges: &BTreeMap<EdgeId, EdgeShape>,
+        (edges, moved): (&BTreeMap<EdgeId, EdgeShape>, &BTreeSet<EdgeId>),
         zone: f64,
         budget: &mut Budget,
         stop: &Stop,
@@ -3301,10 +3312,14 @@ impl Read {
         let along = (q - p).dot(line.direction()) * line.direction().dot(inward);
         let [(first, _), (second, _)] = rims;
         // The crease is where two planes meet that turn by `sine`: a rounding of theirs moves it aside
-        // by one over that, and `p` from `q` by as much more as the two walls lean apart. Where
-        // [`level_meet`] gives it, it is the sheet's own crease moved, with nothing divided.
+        // by one over that, and `p` from `q` by as much more as the two walls lean apart. Where it is
+        // the sheet's own crease moved ([`level_meet`]) nothing was divided.
         let sine = f.z().as_vec().cross(g.z().as_vec()).length();
-        let aside = if sine * sine <= SAME { 1.0 } else { 1.0 / sine };
+        let aside = if moved.contains(&e.id()) {
+            1.0
+        } else {
+            1.0 / sine
+        };
         let [lean_p, lean_q] = lean;
         let times = 1.0 / on_p.min(on_q) + aside * (lean_p - lean_q).length();
         let rounding = 16.0 * f64::EPSILON * reach * times;
@@ -3885,11 +3900,65 @@ fn held_apart(p: Point3, q: Point3, zone: f64) -> Point3 {
     p + way * (least / width)
 }
 
-/// The line where the offsets at height `h` of two plane faces meet that turn by too little for
-/// [`plane_meet`] to solve (under 1e-4): the crease `source` itself, moved by the one vector that is
-/// `h` along both up directions `ups`. It lies as near both offsets as the crease lies to both faces.
+/// How [`flat_meet`] found its line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flat {
+    /// The sheet's own crease, moved ([`level_meet`]).
+    Moved,
+    /// Solved from the two planes ([`plane_meet`]).
+    Solved,
+}
+
+/// The line where the offsets `surfaces` at height `h` of two plane faces meet at the crease `source`,
+/// which runs between `ends`.
 ///
-/// `None` unless both are planes, the crease a line and the ups nearly one.
+/// That is the crease moved ([`level_meet`]) wherever it lies on both offsets to the rounding of their
+/// coordinates: solving two planes for their meet divides that rounding by the sine of their turn, and
+/// moves the line aside by as much. A crease that is farther from its planes (walls sewn over a gap)
+/// says less about the meet than the planes do, and they are solved, down to the turn of 1e-4 that
+/// [`plane_meet`] goes to; under it the crease moved is all there is.
+fn flat_meet(
+    surfaces: [&Surface; 2],
+    source: &Curve,
+    ends: [Point3; 2],
+    ups: [Result<Vec3, OffsetError>; 2],
+    h: f64,
+    hint: Point3,
+) -> Option<(Line, Flat)> {
+    let [a, b] = surfaces;
+    let moved = level_meet(surfaces, source, ups, h);
+    if let Some(line) = moved.filter(|l| on_both(surfaces, l, ends)) {
+        return Some((line, Flat::Moved));
+    }
+    let [start, end] = ends;
+    let solved = plane_meet(a, b, hint, end - start).map(|l| (l, Flat::Solved));
+    solved.or_else(|| moved.map(|l| (l, Flat::Moved)))
+}
+
+/// Whether `line`, along the stretch beside `ends`, lies on both planes to the rounding of the
+/// coordinates ([`scx_num::tol::rounding_of_copies`]).
+fn on_both(surfaces: [&Surface; 2], line: &Line, ends: [Point3; 2]) -> bool {
+    let way = line.direction();
+    let along = |p: Point3| (p - line.origin()).dot(way) / way.dot(way);
+    let feet = ends.map(|p| line.origin() + way * along(p));
+    surfaces.iter().all(|s| {
+        let Surface::Plane(plane) = s else {
+            return false;
+        };
+        let (origin, normal) = (plane.frame().origin(), plane.frame().z().as_vec());
+        let reach = |far: f64, p: &Point3| far.max(p.to_vec().length());
+        let far = feet.iter().fold(origin.to_vec().length(), reach);
+        let rounding = scx_num::tol::rounding_of_copies(far).mm();
+        feet.iter()
+            .all(|&p| (p - origin).dot(normal).abs() <= rounding)
+    })
+}
+
+/// The crease `source` of two plane faces moved by the one vector that is `h` along both up
+/// directions `ups`: the line where the offsets at height `h` meet, with no angle divided by. It lies
+/// as near both offsets as the crease lies to both faces.
+///
+/// `None` unless both are planes, the crease a line and the ups less than a right angle apart.
 fn level_meet(
     surfaces: [&Surface; 2],
     source: &Curve,
