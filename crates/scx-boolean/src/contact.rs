@@ -269,6 +269,10 @@ pub(crate) struct Member {
 
 /// An entity of `a` and one of `b` within coincidence of each other.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "facts read independently of each other, not a state"
+)]
 pub(crate) struct Contact {
     /// `a`'s member, then `b`'s.
     pub(crate) members: [Member; 2],
@@ -297,6 +301,10 @@ pub(crate) struct Contact {
     /// within its reach of a corner on its own rim, though the corners may stand farther apart
     /// (PF7022): one place all the same, on the curve, not at either corner.
     pub(crate) closing: bool,
+    /// Whether an edge member is a seam that crosses here because its surface and the other face's cross
+    /// here all round ([`crate::ball_wall`], PF12791): the section's place, never the touch of an end of
+    /// the seam, however near the two surfaces stay between.
+    pub(crate) by_section: bool,
 }
 
 impl Contact {
@@ -321,6 +329,7 @@ impl Contact {
             off_end: None,
             placed_by: None,
             closing: false,
+            by_section: false,
         }
     }
 
@@ -335,6 +344,12 @@ impl Contact {
     /// The contact, placed by `side`'s member (see its `placed_by`).
     const fn placed_by(mut self, side: Option<Side>) -> Self {
         self.placed_by = side;
+        self
+    }
+
+    /// The contact, the section's own place on a seam where `by_section` (see its `by_section`).
+    const fn by_section(mut self, by_section: bool) -> Self {
+        self.by_section = by_section;
         self
     }
 
@@ -5191,6 +5206,20 @@ fn on_face(
             })
             .collect();
     }
+    // PF12791: a seam of a ball or of the rod or cone about its middle crosses the other where their
+    // circles are, though between the two it is within the reach all the way. The wall may end there, and
+    // before the middle: the seam's touch is then past it, and no hit.
+    // perf: one kind match per edge and face; the pair's closed form for a seam with a touch, an end or
+    // no hit.
+    let mut by_section = false;
+    if (hits.is_empty() || hits.iter().any(touching))
+        && let Some(at) =
+            crate::ball_wall::seam_crossings(ops, (side, ed), (curve, *interval), fc, reach)?
+    {
+        hits =
+            crossings_on(curve, &at, &surface, &over, reach, budget, stop).map_err(on_surface)?;
+        by_section = true;
+    }
     // PF2882: an end of the edge at a sphere's pole apart from the face (its sphere crosses
     // the face beyond the reach, `pole_apart`) stands for no crossing: the run's root is the
     // crossing, and the end is no hit (a ball's seam from a pole in the band of a shallow
@@ -6272,7 +6301,8 @@ fn on_face(
                                 )
                                 .owing(owed, fside, edge)
                                 .owing(touch, side, e)
-                                .off_end_where(off_end, side),
+                                .off_end_where(off_end, side)
+                                .by_section(by_section),
                             );
                         }
                     }
@@ -6304,6 +6334,7 @@ fn on_face(
                             )
                             .owing(touch, side, e)
                             .off_end_where(off_end, side)
+                            .by_section(by_section)
                             .placed_by(if by_surfaces {
                                 Some(fside)
                             } else {
