@@ -494,18 +494,21 @@ fn a_bore_the_fill_covers_in_a_small_pin_or_ball_is_not_lost_without_a_message()
 /// either order.
 fn sealed(b: &Brep, (top, foot): (How, How), what: &str) {
     let (t, f) = (top.ask(b, TOP), foot.ask(b, FOOT));
-    for asks in [
+    let asks = [
         vec![f.clone()],
         vec![t.clone(), f.clone()],
         vec![f.clone(), t],
-    ] {
-        let e = blended(b, &asks, Proofs::Sample).map(|b| vol(&b));
+    ];
+    for (asks, proofs) in
+        (asks.iter()).flat_map(|a| [Proofs::Prove, Proofs::Sample].map(|p| (a, p)))
+    {
+        let e = blended(b, asks, proofs).map(|b| vol(&b));
         let Err(InsertError::Kept {
             cause: KeepError::SealedCut { edge, .. },
             ..
         }) = e
         else {
-            panic!("{what}, {} edges: {e:?}", asks.len());
+            panic!("{what}, {} edges, {proofs:?}: {e:?}", asks.len());
         };
         assert_eq!(Some(&edge), f.edges.first(), "{what}");
     }
@@ -597,6 +600,112 @@ fn the_bores_of_a_boss_on_two_feet_stay_open() {
         let (b, want) = (on(&plain), vol(&on(&rounded)));
         right(&b, how, want, &format!("to {floor}"));
         right(&as_nets(&b), how, want, &format!("to {floor}, nets"));
+    }
+}
+
+/// The bar of [`the_bores_of_a_boss_on_two_feet_stay_open`] with `slot` taken out under it, on `b`.
+fn bridge(b: &Brep, slot: &Brep) -> Brep {
+    let bar = block([25.0, WALL - 3.0, 30.0], [55.0, WALL + 5.0, 44.0]);
+    union(b, &cut(&bar, slot))
+}
+
+fn slot() -> Brep {
+    block([32.0, WALL - 1.5, 29.0], [48.0, WALL, 45.0])
+}
+
+/// The mouth of a bore of radius `r` about `(x, z)` in the bar's end rounded by 0.4.
+fn softened(b: &Brep, ([x, z], r): ([f64; 2], f64)) -> Brep {
+    let e = b.edges().find(|e| {
+        [e.start(), e.end()].iter().all(|v| {
+            let q = v.point();
+            let d = (q - p3(x, q.y, z)).length();
+            (d - r).abs() < 1e-6 && (q.y - (WALL - 3.0)).abs() < 1e-6
+        })
+    });
+    let ask = round_ask(vec![e.unwrap().id()], 0.4);
+    blended(b, &[ask], Proofs::Prove).unwrap()
+}
+
+/// A bridge on two feet with two bores of which one has, or both have, a rounded mouth: nothing opens that
+/// one, and the fill rose in it without a message, its neighbour read as a bore or not, whichever was bored
+/// first. Refused where the fill reaches its floor, and kept where it ends under it.
+#[test]
+fn a_rounded_mouth_beside_a_bore_on_two_feet_is_not_filled_without_a_message() {
+    let plain = step();
+    let how = (How::Round(2.0), How::Round(24.0));
+    let asks = [how.0.ask(&plain, TOP), how.1.ask(&plain, FOOT)];
+    let rounded = blended(&plain, &asks, Proofs::Prove).unwrap();
+    let holes = [([28.5, 37.0], 2.0), ([51.5, 36.0], 1.5)];
+    for (soft, turned) in [(0b01, false), (0b01, true), (0b10, false), (0b11, true)] {
+        let on = |b: &Brep, floor: f64| {
+            let mut b = bridge(b, &slot());
+            for k in if turned { [1, 0] } else { [0, 1] } {
+                let (at, r) = holes[k];
+                b = cut(&b, &rod(at, r, [floor, 9.0], 1.0));
+                if soft >> k & 1 == 1 {
+                    b = softened(&b, holes[k]);
+                }
+            }
+            b
+        };
+        let what = format!("rounded {soft:02b}, turned {turned}");
+        let b = on(&plain, 1.0);
+        sealed(&b, how, &what);
+        sealed(&as_nets(&b), how, &format!("{what}, nets"));
+        // the fill is 1.75 high at the lowest point of the one, 2.01 at that of the other
+        let want = vol(&on(&rounded, 2.1));
+        right(
+            &on(&plain, 2.1),
+            how,
+            want,
+            &format!("{what}, over the fill"),
+        );
+    }
+}
+
+/// A hole along the wall through a foot of the bridge, with a bore beside it and without: refused where the
+/// fill reaches its mouth, kept where it does not. The passage between the feet is no hole, its ceiling flat,
+/// a vault that goes on smoothly to them or one between two flat strips: the fill stands in it.
+#[test]
+fn a_hole_through_a_foot_is_told_from_the_passage_between_the_feet() {
+    let plain = step();
+    let how = (How::Round(2.0), How::Round(24.0));
+    let asks = [how.0.ask(&plain, TOP), how.1.ask(&plain, FOOT)];
+    let rounded = blended(&plain, &asks, Proofs::Prove).unwrap();
+    let bore = rod([51.5, 36.0], 1.5, [0.7, 9.0], 1.0);
+    let along = |z: f64| {
+        let at = frame(p3(24.0, WALL - 0.8, z), Vec3::X, Vec3::Y);
+        with_cx(|cx| scx_make::cylinder(&at, mm(0.4), mm(10.0), cx))
+            .unwrap()
+            .body
+    };
+    let vault = |half: f64| {
+        let at = frame(p3(40.0, WALL - 0.5, 29.0), Vec3::Z, Vec3::X);
+        let round = with_cx(|cx| scx_make::cylinder(&at, mm(2.0), mm(16.0), cx));
+        let legs = block([40.0 - half, WALL - 0.5, 29.0], [40.0 + half, WALL, 45.0]);
+        union(&round.unwrap().body, &legs)
+    };
+    for bored in [false, true] {
+        let on = |b: &Brep, under: &Brep, hole: Option<f64>| {
+            let mut b = bridge(b, under);
+            if let Some(z) = hole {
+                b = cut(&b, &along(z));
+            }
+            if bored { cut(&b, &bore) } else { b }
+        };
+        sealed(&on(&plain, &slot(), Some(38.0)), how, &format!("{bored}"));
+        for (what, under, hole) in [
+            ("over the fill", slot(), Some(42.0)),
+            ("slot", slot(), None),
+            ("vault", vault(2.0), None),
+            ("vault between ledges", vault(4.0), None),
+        ] {
+            let what = format!("{what}, bored {bored}");
+            let b = on(&plain, &under, hole);
+            let want = vol(&on(&rounded, &under, hole));
+            right(&b, how, want, &what);
+            right(&as_nets(&b), how, want, &format!("{what}, nets"));
+        }
     }
 }
 
