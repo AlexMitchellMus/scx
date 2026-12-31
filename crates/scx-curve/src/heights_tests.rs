@@ -296,3 +296,18 @@ fn the_control_points_of_a_piece_are_its_curve() {
     let no_length = Curve::Circle(round).hull_controls(1.0, 1.0, about);
     assert!(no_length.is_none());
 }
+
+/// A range over two knot spans is no piece: the first span's points are not the curve's there.
+#[test]
+fn the_control_points_stop_at_the_span() {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let points = vec![[1.0, 4.0, 0.0], [2.0, 4.0, 0.0], [3.0, 1.0, 0.0]];
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+    let read = |a: f64, b: f64| c.hull_controls(a, b, Point3::ORIGIN);
+    assert!(read(0.0, 2.0).is_none() && read(0.5, f64::next_up(1.0)).is_none());
+    for (a, b, y) in [(0.0, 1.0, 4.0), (1.0, 2.0, 1.0), (1.0, 1.5, 2.5)] {
+        let held = read(a, b).unwrap();
+        let ([_, last, _], w) = held[held.len() - 1];
+        assert!(((last / w).mid() - y).abs() < 1e-14, "{a} {b}");
+    }
+}

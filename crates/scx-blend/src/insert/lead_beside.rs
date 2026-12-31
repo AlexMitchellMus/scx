@@ -6,9 +6,11 @@
 //! beside it. Each blend belongs to the edge that was picked, so such a pick is blended on the part
 //! as it was and the two are intersected.
 
+use scx_num::interval::round_down;
+
 use super::{
     Accuracy, BTreeMap, BlendAsk, Blended, Brep, Budget, Curve, EdgeId, EdgeShape, Extent1d,
-    FaceId, InsertError, Ivl, MadeFace, Origin, Point3, Stop, Vec3,
+    FaceId, InsertError, Ivl, MadeFace, Origin, Point3, Stop, Vec3, round_up,
 };
 
 /// The faces a lead pass made, by the faces of the body asked that they were rolled on, for the
@@ -436,61 +438,71 @@ impl Strip {
         Ok(false)
     }
 
-    /// Whether all of `piece` lies past one side of the strip, or inside it by at most an eighth more
-    /// than the resolution.
-    fn is_past(&self, piece: &[Placed]) -> bool {
-        let out = Ivl::from(1.125 * self.tol);
+    /// How far inside each of the four sides `p` lies beyond `margin`, times its weight: linear in the
+    /// control point, so what holds of a piece's control points on one side holds of the piece.
+    fn sides(&self, [t, v, w]: Placed, margin: f64) -> Sides {
+        let margin = Ivl::from(margin);
         let [low, high] = self.reach.map(Ivl::from);
-        let foot = Ivl::from(self.foot);
-        piece
-            .iter()
-            .all(|[t, _, w]| (*t - (low + out) * *w).hi <= 0.0)
-            || piece
-                .iter()
-                .all(|[t, _, w]| (*t - (high - out) * *w).lo >= 0.0)
-            || piece.iter().all(|[_, v, w]| (*v - out * *w).hi <= 0.0)
-            || piece
-                .iter()
-                .all(|[_, v, w]| (*v - (foot - out) * *w).lo >= 0.0)
+        [
+            t - (low + margin) * w,
+            (high - margin) * w - t,
+            v - margin * w,
+            (Ivl::from(self.foot) - margin) * w - v,
+        ]
+    }
+
+    /// How far inside a point may lie and still be read as out: an eighth more than the resolution.
+    fn out(&self) -> f64 {
+        1.125 * self.tol
+    }
+
+    /// Whether all of `piece` lies past one side of the strip, or inside it by at most [`Self::out`].
+    fn is_past(&self, piece: &[Placed]) -> bool {
+        let mut past = [true; 4];
+        for &p in piece {
+            for (past, side) in past.iter_mut().zip(self.sides(p, self.out())) {
+                *past &= side.hi <= 0.0;
+            }
+        }
+        past.contains(&true)
     }
 
     /// Whether `p` lies inside by more than the resolution.
-    fn is_inside(&self, [t, v, w]: Placed) -> bool {
-        let tol = Ivl::from(self.tol);
-        let [low, high] = self.reach.map(Ivl::from);
-        (t - (low + tol) * w).lo > 0.0
-            && (t - (high - tol) * w).hi < 0.0
-            && (v - tol * w).lo > 0.0
-            && (v - (Ivl::from(self.foot) - tol) * w).hi < 0.0
+    fn is_inside(&self, p: Placed) -> bool {
+        self.sides(p, self.tol).iter().all(|side| side.lo > 0.0)
     }
 
-    /// Whether some of the segment from `p` to `q` lies inside by more than the resolution, to
-    /// rounding: it is clipped by one side after the other. At any weights above zero the piece between
-    /// two control points is that segment.
+    /// Whether some of the segment from `p` to `q` may lie inside by more than [`Self::out`]: `false`
+    /// only where none does. At any weights above zero the piece between two control points is that
+    /// segment.
+    ///
+    /// Its points are `p + r q` for the ratios `r` from 0 up, and each side allows the ratios above one
+    /// number or below one. Those are rounded outwards, so the segment is clear only where they leave
+    /// nothing. A ratio keeps its relative precision near either end, which a fraction of the segment
+    /// does not near 1.
     fn clips(&self, p: Placed, q: Placed) -> bool {
-        let at = |[t, v, w]: Placed| [t / w, v / w].map(Ivl::mid);
-        let ([p, u], [q, v]) = (at(p), at(q));
-        // between what is read as out and what as inside on a piece that is halved
-        let tol = 1.0625 * self.tol;
-        let (mut from, mut to) = (0.0_f64, 1.0_f64);
-        for (a, b, [low, high]) in [(p, q, self.reach), (u, v, [0.0, self.foot])] {
-            let (low, high, d) = (low + tol, high - tol, b - a);
-            if low >= high || (d == 0.0 && !(low < a && a < high)) {
-                return false;
-            }
-            if d != 0.0 {
-                let (x, y) = ((low - a) / d, (high - a) / d);
-                from = from.max(x.min(y));
-                to = to.min(x.max(y));
+        let (mut above, mut below) = (0.0_f64, f64::INFINITY);
+        for (a, b) in (self.sides(p, self.out()).into_iter()).zip(self.sides(q, self.out())) {
+            match (a.hi <= 0.0, b.hi <= 0.0) {
+                // both ends are past this side
+                (true, true) => return false,
+                (true, false) => above = above.max(round_down(-a.hi / b.hi)),
+                (false, true) => below = below.min(round_up(a.hi / -b.hi)),
+                (false, false) => {}
             }
         }
-        from < to
+        // false for a NaN as well: in doubt it may
+        let clear = above >= below;
+        !clear
     }
 }
 
 /// A control point in a strip: its place along the edge and into the flat, each times its weight, and
 /// the weight.
 type Placed = [Ivl; 3];
+
+/// One number for each side of a strip: its two ends along the edge, the edge and the foot.
+type Sides = [Ivl; 4];
 
 /// How often a piece is halved before it counts as inside. A piece of ordinary weights takes some
 /// twenty; weights that differ by `2^k` take about `k` more.
@@ -822,6 +834,36 @@ mod tests {
                     !read(&[[1.0, 1.9], [15.0, 1.1], [29.0, 1.9]], &ends),
                     "{w} {flip}"
                 );
+            }
+        }
+    }
+
+    /// Segments far longer than the strip, along its middle: with an end just inside, and right through.
+    /// Where they enter and leave rounds to one fraction of the segment. Both ways round, at any weights,
+    /// and the same beside the strip and past its end, which are clear.
+    #[test]
+    fn a_segment_far_longer_than_the_strip() {
+        for (long, x) in [
+            (1e9, 1.2e-5),
+            (1e10, 1.2e-5),
+            (1e14, 1e-3),
+            (1e18, 15.0),
+            (1e18, 1e18),
+        ] {
+            for w in [1.0, 1e-18, 1e18] {
+                let read = |y: f64, x: f64| {
+                    let ends = [([-long, y], 1.0), ([x, y], w)];
+                    let [there, back] = [ends, [ends[1], ends[0]]].map(|e| {
+                        let (pts, w) = (e.map(|(p, _)| p), e.map(|(_, w)| w).to_vec());
+                        let (c, over) = net(1, [0.0, 1.0], &pts, Some(w));
+                        holds(&c, over)
+                    });
+                    assert_eq!(there, back, "{long} {x} {y} {w}");
+                    there
+                };
+                assert!(read(1.0, x), "{long} {x} {w}");
+                assert!(!read(1.5, x) && !read(0.0, x), "{long} {x} {w}");
+                assert!(!read(1.0, 0.0) && !read(1.0, -1.0), "{long} {w}");
             }
         }
     }

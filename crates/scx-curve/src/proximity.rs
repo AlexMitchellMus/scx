@@ -1847,7 +1847,7 @@ impl Curve {
     /// not be this curve's.
     ///
     /// Costs what [`enclosure_units`](crate::enclosure_units) says, and is not charged here. `None` for
-    /// `a` not below `b`, a piece with no hull, and a weight that may not be above zero.
+    /// `a` not below `b`, a range past the knot span `a` starts, a piece with no hull, and a weight that may not be above zero.
     #[must_use]
     pub fn hull_controls(&self, a: f64, b: f64, about: Point3) -> Option<Vec<([Ivl; 3], Ivl)>> {
         // both comparisons are false for a NaN
@@ -1856,6 +1856,10 @@ impl Curve {
         }
         if let Self::Nurbs(n) = self {
             let s = n.knot_vector().span(a, Approach::Above).ok()?;
+            // the span's own points say nothing past its end
+            if n.knots().get(s + 1).is_none_or(|&end| end < b) {
+                return None;
+            }
             let held = controls(n, s, a, b, Some(about.to_array()))?;
             let all = held.into_iter();
             return all
