@@ -2984,6 +2984,8 @@ fn hollow_past(
     for f in body.faces().map(scx_brep::Face::id) {
         let stays = match rims.get(&f) {
             None => true,
+            // gone, with nothing left to ask
+            Some(Rim::Whole) => continue,
             Some(rim) => t < 0.0 && part_of_its_face(body, &made, f, rim),
         };
         if stays {
@@ -3055,6 +3057,10 @@ enum Rim {
     /// A cap on a surface closed in `u`, which the other body's cap on the same surface and
     /// pole lies inside: the rim is the band between their circles ([`Band`]).
     Band(Band),
+    /// A flat face whose whole outline runs smoothly into the walls (a foot rounded all round, row
+    /// `PF13179`): the cavity's loop on it is the body's own, edge for edge ([`same_loop`]), so the
+    /// face goes and the cavity's walls end on the body's edges.
+    Whole,
 }
 
 /// The direct writer's open faces, each with how it becomes its rim.
@@ -3108,7 +3114,9 @@ fn direct(
         if own.surface() != top.surface() || !alone {
             return None;
         }
-        let rim = if plain(&own) && plain(&top) {
+        let rim = if inward && plain(&own) && plain(&top) && same_loop((body, own), (other, top)) {
+            Rim::Whole
+        } else if plain(&own) && plain(&top) {
             // Where the cavity's face has a whole edge along the open face's own (a wall ends
             // square there, or the whole face opens), the two loops meet along it and one is no
             // hole of the other: the Boolean cuts it. Found on lines by place, on other curves by
@@ -3134,6 +3142,38 @@ fn direct(
         rims.insert(o, rim);
     }
     Some(rims)
+}
+
+/// Whether the one loop of the open face `own` of `body` and that of the cavity's face `top` run
+/// along the same edges, which the cavity left as they were: the same ids in the same order and
+/// sense, each with the body's curve, stretch, ends and places, to the bit. Nothing is measured.
+fn same_loop(
+    (body, own): (&Brep, scx_brep::Face<'_>),
+    (cavity, top): (&Brep, scx_brep::Face<'_>),
+) -> bool {
+    let ([a], [b]) = (own.record().loops.as_slice(), top.record().loops.as_slice()) else {
+        return false;
+    };
+    let place = |b: &Brep, v: VertexId| b.vertex(v).map(scx_brep::Vertex::point);
+    let same = |e: EdgeId| match (body.edge(e), cavity.edge(e)) {
+        (Some(x), Some(y)) => {
+            x.geometry() == y.geometry()
+                && x.ends() == y.ends()
+                && x.ends().iter().all(|&v| place(body, v) == place(cavity, v))
+        }
+        _ => false,
+    };
+    let Some(first) = a.uses.first() else {
+        return false;
+    };
+    let Some(from) = b.uses.iter().position(|u| u.edge == first.edge) else {
+        return false;
+    };
+    a.uses.len() == b.uses.len()
+        && a.uses
+            .iter()
+            .zip(b.uses.iter().cycle().skip(from))
+            .all(|(x, y)| x.edge == y.edge && x.sense == y.sense && same(x.edge))
 }
 
 /// How many times a hole's pcurve is halved in [`part_of_its_face`] before its place is left
@@ -4773,8 +4813,19 @@ fn inward(
         .map(scx_brep::Face::id)
         .filter(|f| !rims.contains_key(f))
         .collect();
-    let Copied { edges, faces } = copy_in(draft, body, cavity, &faces, &[], turn)?;
+    // The edges of an opening that goes whole are the body's own.
+    let shared: BTreeSet<EdgeId> = rims
+        .iter()
+        .filter(|(_, r)| matches!(r, Rim::Whole))
+        .filter_map(|(&o, _)| body.face(o))
+        .flat_map(|f| f.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .collect();
+    let Copied { edges, faces } = copy_in(draft, body, cavity, &faces, &[], &shared, turn)?;
     for (&o, rim) in rims {
+        if matches!(rim, Rim::Whole) {
+            draft.remove_face(o);
+            continue;
+        }
         let (Some(rim_face), Some(top)) = (body.face(o), cavity.face(o)) else {
             continue;
         };
@@ -4955,7 +5006,8 @@ fn outward(
         .filter(|(_, r)| matches!(r, Rim::Hole))
         .map(|(&o, _)| o)
         .collect();
-    let Copied { edges, faces } = copy_in(draft, body, grown, &faces, &holes, turn)?;
+    let Copied { edges, faces } =
+        copy_in(draft, body, grown, &faces, &holes, &BTreeSet::new(), turn)?;
     for (&o, rim) in rims {
         let (Some(own), Some(top)) = (body.face(o), grown.face(o)) else {
             continue;
@@ -5008,13 +5060,15 @@ fn outward(
 
 /// Copies `faces` of `from` (an offset of `body`, its topology kept) into `draft` with their
 /// edges and vertices, and the edges of `rims`' loops, each side sent by `turn`, each record
-/// declared an offset of `body`'s entity of the same id. Returns the copies' ids.
+/// declared an offset of `body`'s entity of the same id. An edge of `shared` is one of the body's
+/// that `from` left as it was: it and its vertices are used, not copied. Returns the copies' ids.
 fn copy_in(
     draft: &mut Draft,
     body: &Brep,
     from: &Brep,
     faces: &[FaceId],
     rims: &[FaceId],
+    shared: &BTreeSet<EdgeId>,
     turn: Turn,
 ) -> Result<Copied, OffsetError> {
     // The result answers for what either body left out; the offset's list starts with the
@@ -5032,8 +5086,17 @@ fn copy_in(
         }
     }
     let mut vertices: BTreeMap<VertexId, VertexId> = BTreeMap::new();
-    let mut edges: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+    let mut edges: BTreeMap<EdgeId, EdgeId> = shared.iter().map(|&e| (e, e)).collect();
+    vertices.extend(
+        shared
+            .iter()
+            .filter_map(|&e| body.edge(e))
+            .flat_map(|e| e.ends().map(|v| (v, v))),
+    );
     for &e in &wanted {
+        if shared.contains(&e) {
+            continue;
+        }
         let Some(edge) = from.edge(e) else { continue };
         let mut ends = edge.ends();
         for v in &mut ends {
