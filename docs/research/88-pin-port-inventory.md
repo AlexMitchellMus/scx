@@ -180966,3 +180966,11 @@ A hollow's floor raised past the lowest place of its rim, where a chamfer, a rou
 - **`decode` and `read_text`** have no limit and read what they read before (D205).
 - **Open:** path sweeps, canals, tapered walls, `BlendNet::from_parts` and `finish` take neither yet. Reading the numbers charges nothing.
 - Tests: scx-record `tests/blend.rs`, `tests/offset.rs`, `tests/corrupt.rs`; ours is `a_standing_support_ends_on_a_spent_budget_and_on_a_stop`. sampled: none. retries: none. slow-downs: a list longer than 1,024 is moved as it grows.
+
+## PF13293 as built (12-31), issue #4028: a shell is made on the work it tells
+
+- **Was.** A shell of a box with a rounded foot, open at the top, told 4601 units and needed 9156. The crossing search behind an offset's gate gave each pair of faces an even share of what was left, so a costly first pair had to fit into a small part of the limit. A pair with few units left also read poles that one with many did not, and the crease proof had half of what was left: a leaning shell told 344166 and could not be made on it.
+- **Now.** `faces_cross`, `faces_cross_new`, `faces_cross_except` and `faces_cross_lifted` search by `cross::run_pairs_gated`: `Room::Each(PAIR_WORK)`, a fixed most for each pair, nothing chosen by what is left. A budget that runs out ends the search as `Exhausted`, whatever was found before. Under a limit too small, a crossing found early is no longer told: the gate ends out of budget.
+- **Unchanged.** The full check, `faces_cross_since`, `faces_cross_of` and `faces_cross_pairs` keep the even share. A shell that asks pairs named one by one (`Asked::Of`) is not covered by this.
+- **Counted work.** Coming to a pair is now paid for (its loops, uses and poles), so these operations tell a little more: 344166 to 352051 and 1758471 to 1798555 on two leaning shells. What is searched without a limit is the same.
+- Tests: `the_work_it_tells_is_the_work_it_needs` (eight bodies, two of them spline copies), `a_shell_needs_the_work_it_tells`, `a_short_budget_and_a_stop_come_out_as_themselves`. sampled: none new. retries: none. slow-downs: none known.

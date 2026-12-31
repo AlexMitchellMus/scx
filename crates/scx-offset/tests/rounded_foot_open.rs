@@ -367,19 +367,23 @@ fn a_stop_inside_the_slow_cut_ends_it() {
 }
 
 /// A shell is made on the work it tells and not on one unit less (row `PF13293`): open at the top, where
-/// it told 4601 units and needed 9156, and at the foot, upright and leaning, where the end of a tight
-/// budget had cost 160 units more.
+/// it told 4601 units and needed 9156, and at the foot, upright and leaning. The leaning one told 344166,
+/// and needed more.
 #[test]
 fn a_shell_needs_the_work_it_tells() {
-    let leaning = Part { lean: 2.0, ..PART };
-    for (part, z) in [(PART, HIGH), (PART, 0.0), (leaning, 0.0)] {
+    let leaning = Part {
+        lean: 2.0,
+        count: 1,
+        ..PART
+    };
+    for (part, z, wall) in [(PART, HIGH, 0.5), (PART, 0.0, 0.5), (leaning, 0.0, 1.5)] {
         let body = part.build();
         let open = face_at(&body, [0.0, 0.0, z]);
         let run = |limit: u64| {
             let settings = Settings::new()
                 .with_proofs(Proofs::Sample)
                 .with_budget(limit);
-            shelled(&body, open, 0.5, (&settings, &Stop::new()))
+            shelled(&body, open, wall, (&settings, &Stop::new()))
                 .map(|(_, work)| work)
                 .map_err(|e| e.kind())
         };
