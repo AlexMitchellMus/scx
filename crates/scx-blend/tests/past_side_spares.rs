@@ -354,7 +354,14 @@ fn a_post_past_the_plates_end_keeps_its_chamfer() {
             section: Section::Circle,
         }
     };
-    for (x, size, builds) in [(40.5, 0.4, true), (40.5, 1.4, true), (41.0, 2.0, false)] {
+    // at 41 the chamfer comes down to the filling at 2: close under it, there, and close over it
+    for (x, size, builds) in [
+        (40.5, 0.4, true),
+        (40.5, 1.4, true),
+        (41.0, 1.99998, true),
+        (41.0, 2.0, false),
+        (41.0, 2.00002, false),
+    ] {
         let b = [
             bx([-5.0, -5.0, -5.0], [50.0, 20.0, 0.0]),
             bx([-5.0, 15.0, -5.0], [50.0, 20.0, 16.0]),

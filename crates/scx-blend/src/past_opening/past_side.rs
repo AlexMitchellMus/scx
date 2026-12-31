@@ -73,8 +73,8 @@ use scx_surface::{Plane, Surface};
 
 use super::past_face::contacts_along;
 use super::{
-    Columns, FIND, Meter, OUTSIDE, PastOpening, Quadric, Step, Support, alone, border_paid,
-    columns, edge_middle, new_faces, short_of_others, support, then,
+    Columns, CutBlends, FIND, Meter, OUTSIDE, PastOpening, Quadric, Step, Support, alone,
+    border_paid, columns, edge_middle, new_faces, short_of_others, support, then,
 };
 use crate::carry_on::{own, stops};
 use crate::insert::{Blended, InsertError, MadeFace, OverOpeningWhy};
@@ -1553,7 +1553,10 @@ fn on_columns_built(
             cuts.push(tool);
             continue;
         }
-        let Some(short) = short_of_others(&out, tool, &all_fills, (plans, i), m, cx)? else {
+        // nothing shortens the cut here: no column of a side has a level to be cut at
+        let blends = CutBlends::default();
+        let Some(short) = short_of_others(&out, tool, &all_fills, (plans, i), &blends, m, cx)?
+        else {
             return Ok(None);
         };
         cuts.extend(short);
