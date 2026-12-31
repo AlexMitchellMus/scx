@@ -558,10 +558,12 @@ struct Round {
 
 impl Round {
     /// The faces `take` takes, from `start` on: each is asked for once, beside one that is
-    /// taken. So each face taken has a way to `start` over faces that are taken.
+    /// taken. So each face taken has a way to `start` over faces that are taken. `stop` is
+    /// read before each is asked for.
     fn spread(
         near: &BTreeMap<FaceId, Vec<FaceId>>,
         start: FaceId,
+        stop: &Stop,
         mut take: impl FnMut(FaceId) -> Result<bool, StitchError>,
     ) -> Result<BTreeSet<FaceId>, StitchError> {
         let mut taken = BTreeSet::from([start]);
@@ -569,7 +571,11 @@ impl Round {
         let mut next = vec![start];
         while let Some(f) = next.pop() {
             for &m in near.get(&f).into_iter().flatten() {
-                if asked.insert(m) && take(m)? {
+                if !asked.insert(m) {
+                    continue;
+                }
+                stop.check()?;
+                if take(m)? {
                     taken.insert(m);
                     next.push(m);
                 }
@@ -615,7 +621,7 @@ fn settle(
         );
     };
     let rep_surface = Surface::Plane(rep);
-    let settled = Round::spread(&round.near, rep_id, |m| {
+    let settled = Round::spread(&round.near, rep_id, stop, |m| {
         budget.charge(UNIT)?;
         if body.face(m).is_some_and(|f| *f.surface() == rep_surface) {
             return Ok(true);
@@ -673,7 +679,7 @@ fn cover_group(
     let same = |m: FaceId| surface(m).as_ref() == Some(&rep_surface);
     let mut proved: BTreeMap<FaceId, (f64, Extent2d)> = BTreeMap::new();
     let mut feet: Option<Extent2d> = None;
-    Round::spread(&round.near, rep_id, |m| {
+    Round::spread(&round.near, rep_id, stop, |m| {
         budget.charge(UNIT)?;
         if same(m) {
             return Ok(true);
@@ -712,7 +718,7 @@ fn cover_group(
             rep_surface.clone()
         };
     let mut moved = false;
-    let settled = Round::spread(&round.near, rep_id, |m| {
+    let settled = Round::spread(&round.near, rep_id, stop, |m| {
         if same(m) {
             return Ok(true);
         }
@@ -1072,5 +1078,38 @@ fn flip_edge_uses(draft: &mut Draft, edge: EdgeId, faces: &[FaceId]) {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stop set while one member is proved ends the walk before the next is asked for.
+    #[test]
+    fn a_stop_in_the_middle_of_a_group_ends_its_walk() {
+        let id = FaceId::from_raw;
+        let mut near: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
+        for k in 0..9 {
+            near.entry(id(k)).or_default().push(id(k + 1));
+            near.entry(id(k + 1)).or_default().push(id(k));
+        }
+        let stop = Stop::new();
+        let mut asked = 0;
+        let all = Round::spread(&near, id(0), &stop, |_| {
+            asked += 1;
+            Ok(true)
+        });
+        assert_eq!((all.map(|t| t.len()).ok(), asked), (Some(10), 9));
+        asked = 0;
+        let got = Round::spread(&near, id(0), &stop, |_| {
+            asked += 1;
+            if asked == 4 {
+                stop.set();
+            }
+            Ok(true)
+        });
+        assert!(matches!(got, Err(StitchError::Cancelled)), "{got:?}");
+        assert_eq!(asked, 4);
     }
 }
