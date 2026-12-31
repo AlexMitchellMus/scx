@@ -225,7 +225,7 @@ use crate::crease::{JointTurn, Outline, Rate, wall_turn};
 use crate::error::Caused;
 use crate::kink::{self, Held, Kink, Meter};
 use crate::path_ends::{Ends, SweepEnd, SweepEndFault};
-use crate::point_path::{PathCause, PointPath};
+use crate::point_path::{PathCause, PathPiece, PointPath};
 use crate::space_path::{ArcTable, Bend, PathSeg};
 
 /// The most segments a swept path has (the pin's).
@@ -665,7 +665,8 @@ fn swept(
             Carried::Region(r) => r.outer().segments().len(),
             Carried::Chain(c) => c.segments().len(),
         };
-        paid(1 + path.stored() + sides, budget, cx.stop)?;
+        let stop = cx.stop;
+        entered(path, sides, &mut |n| paid(n, budget, stop))?;
     }
     let segs = path.segs()?;
     if segs.is_empty() || segs.len() > MAX_PATH_SEGMENTS {
@@ -1563,6 +1564,17 @@ fn lofted(
             .body;
     }
     Ok(body)
+}
+
+/// Pays for reading `path` and a profile of `sides` sides: a unit, the sides and the pieces, which are
+/// told without going over them, then what the pieces hold, a block of them at a time. A piece may hold
+/// nothing, so each block is a unit at least.
+fn entered(path: &PointPath, sides: usize, pay: Pay<'_>) -> Result<(), PathSweepCause> {
+    pay(1 + sides + path.pieces.len())?;
+    for block in path.pieces.chunks(PAID_AT_ONCE) {
+        pay(1 + block.iter().map(PathPiece::stored).sum::<usize>())?;
+    }
+    Ok(())
 }
 
 /// Asked for so many units before the work they are for is begun ([`paid`]).

@@ -733,10 +733,16 @@ fn the_sections_of_an_end_are_paid_for_and_a_stop_is_told_first() {
         let kind = made.map(|_| ()).unwrap_err().kind();
         assert_eq!(kind, ErrorKind::Exhausted, "{grant}");
     }
+    // pieces that hold nothing are paid for too, before the path is read
+    let mut long = path.clone();
+    let none = PathPiece::Exact(Vec::new());
+    long.pieces.extend(vec![none; 4096]);
+    let (made, _) = on(sides, &long, 4096, &Stop::new());
+    assert_eq!(made.unwrap_err().kind(), ErrorKind::Exhausted);
     let stop = Stop::new();
     stop.set();
-    // the path is empty, which it is refused for only where it is read
-    for path in [path, PointPath::default()] {
+    // the last path is empty, which it is refused for only where it is read
+    for path in [path, long, PointPath::default()] {
         let (made, spent) = on(2048, &path, u64::MAX, &stop);
         assert_eq!((made.unwrap_err().kind(), spent), (ErrorKind::Cancelled, 0));
     }

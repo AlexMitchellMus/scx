@@ -17,8 +17,8 @@ use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
 
 use super::{
-    Across, PAID_AT_ONCE, PathSweepCause, Placed, Walk, fit_holds, least_along, opened, paid,
-    sections, span_least_along, span_least_sine, sweep_point_path, used_part,
+    Across, PAID_AT_ONCE, PathSweepCause, Placed, Walk, entered, fit_holds, least_along, opened,
+    paid, sections, span_least_along, span_least_sine, sweep_point_path, used_part,
 };
 use crate::error::Caused;
 use crate::point_path::{PathPiece, PointPath};
@@ -655,4 +655,34 @@ fn a_second_wall_is_not_opened_past_a_stop() {
     }
     let (faces, asks, _) = open((all / 2, usize::MAX));
     assert_eq!((faces, asks), (Err(ErrorKind::Exhausted), 4));
+}
+
+/// The path's list is paid for by its length before it is gone over, and then its pieces a block at a
+/// time, empty ones too.
+#[test]
+fn a_long_list_of_pieces_is_paid_for_before_it_is_read() {
+    let (blocks, sides) = (16, 16);
+    let mut pieces = vec![PathPiece::Exact(Vec::new()); blocks * PAID_AT_ONCE - 1];
+    pieces.push(PathPiece::Polyline(vec![Point3::ORIGIN; 5]));
+    let list = (1 + sides + pieces.len()) as u64;
+    let path = PointPath { pieces };
+    let read = |limits: (u64, usize)| asked(limits, |pay| entered(&path, sides, pay));
+    let all = list + blocks as u64 + 5;
+    assert_eq!(read((u64::MAX, usize::MAX)), (Ok(()), 1 + blocks, all));
+    // a grant that does not pay for the list, and one that pays for it and no block
+    for (grant, asks) in [
+        (0, 1),
+        (19, 1),
+        (list - 1, 1),
+        (list, 2),
+        (all - 1, 1 + blocks),
+    ] {
+        let (made, at, _) = read((grant, usize::MAX));
+        assert_eq!((made, at), (Err(ErrorKind::Exhausted), asks), "{grant}");
+    }
+    for last in 0..=blocks {
+        let (made, asks, used) = read((u64::MAX, last));
+        assert_eq!((made, asks), (Err(ErrorKind::Cancelled), last + 1));
+        assert!(last > 0 || used == 0);
+    }
 }
