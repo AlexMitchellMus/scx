@@ -395,6 +395,7 @@ mod thicken_closed_two_sided;
 mod thicken_creases;
 mod thicken_cylinder_rim;
 mod thicken_hood;
+mod thicken_loose_rim;
 mod thicken_mixed;
 mod thicken_off_iso;
 mod thicken_open_bend;
