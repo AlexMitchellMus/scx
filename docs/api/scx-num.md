@@ -5,7 +5,7 @@
 
 **Purpose:** Layer 0 of solidcorex: plain numbers.
 
-**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md) · **Public items:** 1147 (1147 with a doc comment)
+**Layer:** 0 · **Path:** `scx_num` · **Depends on:** [`scx-base`](scx-base.md) · **Public items:** 1151 (1151 with a doc comment)
 
 ### Entry-point functions
 
@@ -272,11 +272,15 @@
 | `scx_num::affine_fit::Fit` | `enum Fit` | [affine_fit.rs](../../crates/scx-num/src/affine_fit.rs) | A fit of a whole point set: a map that keeps the distances between the points, or one that also stretches them. |
 | `scx_num::budget::Budget` | `struct Budget` | [budget.rs](../../crates/scx-num/src/budget.rs) | An operation's work budget: a limit and the work charged so far, in deterministic units. |
 | `Budget::new` | `const fn new(limit: u64) -> Self` | [budget.rs](../../crates/scx-num/src/budget.rs) | A budget of `limit` units, none used. |
+| `Budget::within` | `const fn within(limit: u64, left: u64) -> Self` | [budget.rs](../../crates/scx-num/src/budget.rs) | A budget of `limit` units for a step whose shares are worked out from its limit, of which the caller has `left` to pay. |
+| `Budget::part` | `const fn part(&self, limit: u64) -> Self` | [budget.rs](../../crates/scx-num/src/budget.rs) | A budget of `limit` units for a part of this one's work, which ends where this one's payer has no more (`Budget::within`). |
 | `Budget::unlimited` | `const fn unlimited() -> Self` | [budget.rs](../../crates/scx-num/src/budget.rs) | A budget that never runs out (`u64::MAX` units). |
 | `Budget::limit` | `const fn limit(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The limit. |
-| `Budget::used` | `const fn used(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The work charged so far. Past the limit after the charge that ran out. |
+| `Budget::used` | `const fn used(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The units used so far: the work charged and recorded, and what was set aside (`hold`). |
+| `Budget::charged` | `const fn charged(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The work done, which the payer is asked for: what was charged and recorded, without what was set aside (`hold`). It is what a `part` is settled by. |
 | `Budget::remaining` | `const fn remaining(&self) -> u64` | [budget.rs](../../crates/scx-num/src/budget.rs) | The units left before the budget runs out: 0 once it has. |
-| `Budget::charge` | `const fn charge(&mut self, work: u64) -> Result<(), Exhausted>` | [budget.rs](../../crates/scx-num/src/budget.rs) | Charges `work` units. The work is recorded even when it runs out, so `used` is the work done (saturating at `u64::MAX`). |
+| `Budget::charge` | `const fn charge(&mut self, work: u64) -> Result<(), Exhausted>` | [budget.rs](../../crates/scx-num/src/budget.rs) | Charges `work` units. The work is recorded even when it runs out, so `charged` is the work done (saturating at `u64::MAX`), and `used` that with what was set aside. |
+| `Budget::hold` | `const fn hold(&mut self, units: u64) -> Result<(), Exhausted>` | [budget.rs](../../crates/scx-num/src/budget.rs) | Sets `units` of the limit aside for a later step: they count as used here, and nothing is asked of the payer for them (`Budget::within`), as no work was done. |
 | `Budget::record` | `const fn record(&mut self, work: u64)` | [budget.rs](../../crates/scx-num/src/budget.rs) | Records `work` units already done, as `charge` does, without asking whether they fit: a caller carrying a sub-budget's spend back, whose next charge refuses if this one ran out. |
 | `scx_num::budget::Stop` | `struct Stop` | [budget.rs](../../crates/scx-num/src/budget.rs) | The caller's cancellation flag, shared by reference (`&Stop` is `Send` and `Sync`). |
 | `Stop::new` | `const fn new() -> Self` | [budget.rs](../../crates/scx-num/src/budget.rs) | A clear flag. |
