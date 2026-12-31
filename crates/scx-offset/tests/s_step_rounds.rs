@@ -9,14 +9,16 @@ use crate::sc_b12::cut;
 use crate::sc_b12::{
     block, counts, cylinder, extrude_in, face_at, fillet, frame, mm, p2, sound, union, vol, with_cx,
 };
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::op::{Cx, Event, NoTrace, Proofs, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document, FaceId, Origin};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported};
 use scx_planar::{Segment, Sense};
 use scx_surface::Surface;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The height of the lower flat.
 const LOW: f64 = 10.0;
@@ -487,10 +489,10 @@ fn on_nets(b: &Brep, faces: &[FaceId]) -> Brep {
     })
 }
 
-/// The rounds on spline copies of their cylinders, one or both, proved and sampled: the same bodies.
+/// The rounds on spline copies of their cylinders and tori, one or both, proved and sampled: the same bodies.
 #[test]
-fn rounds_on_nets_move_as_cylinders_do() {
-    for shape in [Shape::Step] {
+fn rounds_on_nets_move_as_the_surfaces_do() {
+    for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
         let s = shape.section(6.0, 3.0, 3.0);
         let plain = shape.body(&s);
         let was = shape.faces(&plain, &s);
@@ -513,6 +515,151 @@ fn rounds_on_nets_move_as_cylinders_do() {
                         made,
                         &s.moved(lower, d, 0.0),
                     );
+                }
+            }
+        }
+    }
+}
+
+/// A picked round on a spline copy, with its flat or alone, is made as the one on its own surface.
+#[test]
+fn a_picked_round_on_a_net_takes_its_new_radius() {
+    for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
+        let s = shape.section(6.0, 3.0, 3.0);
+        let plain = shape.body(&s);
+        let was = shape.faces(&plain, &s);
+        for nets in [&was[2..3], &was[3..4], &was[2..4]] {
+            let b = on_nets(&plain, nets);
+            for (lower, d) in [(true, -1.0), (true, 1.0), (false, -1.0), (false, 1.0)] {
+                let (flat, round, grow) = if lower {
+                    (was[0], was[2], d)
+                } else {
+                    (was[1], was[3], -d)
+                };
+                let case = format!("{shape:?} nets {nets:?} lower {lower} picked by {d}");
+                let with = offset(&b, &[(round, d), (flat, d)]);
+                let want = s.moved(lower, d, grow);
+                is(&case, shape, (was, counts(&b)[0]), with, &want);
+                let alone = offset(&b, &[(round, d)]);
+                let want = s.moved(lower, 0.0, grow);
+                is(&case, shape, (was, counts(&b)[0]), alone, &want);
+            }
+        }
+    }
+}
+
+/// Moved along its own normal by the direct move, a round picked without the one it runs into would part
+/// from that: refused by name, on its surface or a net, with its flat or alone.
+#[test]
+fn a_round_moved_along_its_normal_alone_is_refused() {
+    use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal};
+    for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
+        for (outer, hollow) in [(3.0, 3.0), (5.0, 3.0), (3.0, 5.0)] {
+            let s = shape.section(outer + hollow, outer, hollow);
+            let plain = shape.body(&s);
+            let was = shape.faces(&plain, &s);
+            for b in [on_nets(&plain, &was[2..4]), plain] {
+                for (flat, round) in [(was[0], was[2]), (was[1], was[3])] {
+                    for d in [-0.4, 0.4] {
+                        for picks in [vec![flat, round], vec![round, flat], vec![round]] {
+                            let by = Motion::Offset(mm(d));
+                            let made =
+                                with_cx(|cx| scx_offset::direct::move_faces(&b, &picks, by, cx));
+                            let Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                                MoveRefusal::TouchesBlend { faces },
+                            )))) = made
+                            else {
+                                panic!("{shape:?} {outer} {hollow} {picks:?} by {d}: {made:?}");
+                            };
+                            assert_eq!(faces, [round]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Sets the stop at the event `at`, and counts them.
+struct StopAt<'a> {
+    stop: &'a Stop,
+    at: usize,
+    seen: AtomicUsize,
+}
+
+impl Trace for StopAt<'_> {
+    fn event(&self, _: Event) {
+        if self.seen.fetch_add(1, Ordering::Relaxed) == self.at {
+            self.stop.set();
+        }
+    }
+}
+
+/// On any grant each move is the right body or the budget's refusal, the whole of it is enough, and a stop
+/// set before it or at any of its events is heard.
+#[test]
+fn a_short_grant_and_a_stop_come_out_as_themselves() {
+    let shape = Shape::Boss;
+    let s = shape.section(6.0, 3.0, 3.0);
+    let plain = shape.body(&s);
+    let was = shape.faces(&plain, &s);
+    let want = shape.volume(&s.moved(true, -1.5, 0.0));
+    let by = scx_local::Motion::Translate(scx_num::vector3d::Vec3::new(0.0, 0.0, -1.5));
+    type Op<'a> = &'a dyn Fn(&Brep, &mut Cx<'_>) -> Result<(Brep, u64), OffsetError>;
+    let ops: [(&str, Op<'_>); 3] = [
+        ("offset", &|b, cx| {
+            let asks = [(was[0], mm(-1.5))];
+            scx_offset::offset_faces(b, &asks, Join::Extend, cx).map(|d| (d.body, d.report.work))
+        }),
+        ("direct", &|b, cx| {
+            let done = scx_offset::direct::move_faces(b, &[was[0]], by, cx);
+            done.map(|d| (d.body, d.report.work))
+        }),
+        ("transform", &|b, cx| {
+            let done = scx_local::move_faces(b, &[was[0]], by, cx);
+            done.map(|d| (d.body, d.report.work))
+                .map_err(OffsetError::Local)
+        }),
+    ];
+    for b in [&plain, &on_nets(&plain, &was[2..4])] {
+        for (name, op) in ops {
+            let on = |grant: u64, stop: &Stop, trace: &dyn Trace| {
+                let doc = Document::default();
+                let settings = Settings::new().with_budget(grant);
+                let mut scratch = Scratch::new();
+                op(b, &mut Cx::new(&doc, &settings, &mut scratch, stop, trace))
+            };
+            let (_, work) = on(1 << 40, &Stop::new(), &NoTrace).unwrap();
+            let grants = (0..=40).chain((1..40).map(|i| work * i / 40));
+            for grant in grants.chain([work - 1, work]) {
+                match on(grant, &Stop::new(), &NoTrace) {
+                    Ok((made, spent)) => {
+                        assert!(spent <= grant && grant == work, "{name} {grant} of {work}");
+                        assert!((vol(&made) - want).abs() < 1e-7, "{name} {grant}");
+                    }
+                    Err(e) => {
+                        assert_eq!(e.kind(), ErrorKind::Exhausted, "{name} {grant}: {e:?}");
+                        assert!(grant < work, "{name} {grant} of {work}");
+                    }
+                }
+            }
+            let stop = Stop::new();
+            stop.set();
+            let early = on(1 << 40, &stop, &NoTrace).unwrap_err();
+            assert_eq!(early.kind(), ErrorKind::Cancelled, "{name}: {early:?}");
+            for at in 0.. {
+                let stop = Stop::new();
+                let trace = StopAt {
+                    stop: &stop,
+                    at,
+                    seen: AtomicUsize::new(0),
+                };
+                let made = on(1 << 40, &stop, &trace);
+                if !stop.is_set() {
+                    break;
+                }
+                if let Err(e) = made {
+                    assert_eq!(e.kind(), ErrorKind::Cancelled, "{name} event {at}: {e:?}");
                 }
             }
         }

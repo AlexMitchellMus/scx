@@ -536,9 +536,9 @@ pub(super) fn s_of(
     Ok(found)
 }
 
-/// `body` with its nets read as the planes and cylinders they are, where a net beside one of the
-/// faces `asked` makes an S with the round it runs into: what is made there is the same as on those.
-/// `None` where there is none, or geometry promotion is off. A net of a torus is not read as one.
+/// `body` with its nets read as the planes and rounds they are ([`scx_boolean::with_rounds`]), where a net
+/// beside one of the faces `asked`, or one of them itself, makes an S with the round it runs into: what is
+/// made there is the same as on those. `None` where there is none, or geometry promotion is off.
 ///
 /// perf: a step for each use of an asked face and of a net beside it; then the reading of the body.
 ///
@@ -554,6 +554,21 @@ pub(crate) fn read_in_s(
     if !cx.promotes() {
         return Ok(None);
     }
+    // all of it noted, what the reading of the body charges too
+    cx.counted(|cx| {
+        let before = budget.used();
+        let made = nets_in_s(body, asked, budget, cx);
+        (made, budget.used() - before)
+    })
+}
+
+/// [`read_in_s`], with geometry promotion on.
+fn nets_in_s(
+    body: &Brep,
+    asked: impl Iterator<Item = FaceId>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
     let surface = |f: FaceId| body.face(f).map(Face::surface);
     let curved = |f: FaceId| {
         matches!(
@@ -561,9 +576,21 @@ pub(crate) fn read_in_s(
             Some(Surface::Cylinder(_) | Surface::Torus(_) | Surface::Nurbs(_))
         )
     };
-    // each round beside an asked face with a round beside it, one of the two a net
+    let net = |f| matches!(surface(f), Some(Surface::Nurbs(_)));
+    // each round beside an asked face with a round beside it, one of the two a net; an asked round stands
+    // in the asked face's place too
     let mut pairs: BTreeSet<[FaceId; 3]> = BTreeSet::new();
     for flat in asked {
+        if curved(flat) {
+            for v in body.face(flat).into_iter().flat_map(Face::uses) {
+                step(budget, cx)?;
+                for far in v.edge().fins().map(|n| n.face) {
+                    if far != flat && curved(far) && (net(flat) || net(far)) {
+                        pairs.insert([flat, flat, far]);
+                    }
+                }
+            }
+        }
         for u in body.face(flat).into_iter().flat_map(Face::uses) {
             step(budget, cx)?;
             for r in u.edge().fins().map(|n| n.face) {
@@ -573,7 +600,6 @@ pub(crate) fn read_in_s(
                 for v in body.face(r).into_iter().flat_map(Face::uses) {
                     step(budget, cx)?;
                     for far in v.edge().fins().map(|n| n.face) {
-                        let net = |f| matches!(surface(f), Some(Surface::Nurbs(_)));
                         if far != r && far != flat && curved(far) && (net(r) || net(far)) {
                             pairs.insert([flat, r, far]);
                         }
@@ -585,17 +611,21 @@ pub(crate) fn read_in_s(
     if pairs.is_empty() {
         return Ok(None);
     }
-    let read = scx_boolean::with_analytics(body, cx.doc, cx.settings.proofs, budget, cx.stop)
-        .map_err(|e| match e {
-            scx_boolean::BooleanError::Cancelled => OffsetError::Stopped,
-            e => OffsetError::of_read(LocalError::Boolean(e)),
+    let rounds: BTreeSet<FaceId> = pairs.iter().flat_map(|p| [p[1], p[2]]).collect();
+    let proofs = cx.settings.proofs;
+    let read =
+        scx_boolean::with_rounds(body, &rounds, cx.doc, proofs, budget, cx.stop).map_err(|e| {
+            match e {
+                scx_boolean::BooleanError::Cancelled => OffsetError::Stopped,
+                e => OffsetError::of_read(LocalError::Boolean(e)),
+            }
         })?;
     let Some(read) = read else {
         return Ok(None);
     };
     for [flat, r, far] in pairs {
         if let Some((s, _)) = s_of(&read, r, [far, far], budget, cx)?
-            && read.face(flat).is_some_and(|f| s.rests_on(f).is_some())
+            && (flat == r || read.face(flat).is_some_and(|f| s.rests_on(f).is_some()))
         {
             return Ok(Some(read));
         }
@@ -613,7 +643,7 @@ pub(crate) fn read_in_s(
 fn in_an_s(
     body: &Brep,
     s: &Stays,
-    (stays, asked): (&[Stays], &BTreeMap<FaceId, Length>),
+    (stays, asked): (&BTreeMap<FaceId, [FaceId; 2]>, &BTreeMap<FaceId, Length>),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Rolled>, OffsetError> {
@@ -624,13 +654,9 @@ fn in_an_s(
     if by(asked, joint.far()) != 0.0 {
         return bad(BlendWhy::WhichHolds);
     }
-    let mut beyond = None;
-    for x in stays {
-        step(budget, cx)?;
-        if x.face == joint.far() {
-            beyond = x.on.into_iter().find(|&g| g != s.face);
-        }
-    }
+    // the far round's own flat, where that round stays too
+    let on = stays.get(&joint.far()).copied();
+    let beyond = on.and_then(|on| on.into_iter().find(|&g| g != s.face));
     let beyond = beyond.map(|g| (g, by(asked, g)));
     match joint.rolled(body, (flat, by(asked, flat)), s.to, beyond) {
         Ok(made) => Ok(Some(made)),
@@ -787,8 +813,13 @@ pub(super) fn put_on(
     let mut moved: BTreeMap<FaceId, Length> = BTreeMap::new();
     // each round, a piece it is made on, and all the pieces of that support
     let mut on_pieces: Vec<(FaceId, FaceId, Vec<FaceId>)> = Vec::new();
+    let mut supports: BTreeMap<FaceId, [FaceId; 2]> = BTreeMap::new();
     for s in stays {
-        let new = if let Some(made) = in_an_s(body, s, (stays, &asked), budget, cx)? {
+        step(budget, cx)?;
+        supports.insert(s.face, s.on);
+    }
+    for s in stays {
+        let new = if let Some(made) = in_an_s(body, s, (&supports, &asked), budget, cx)? {
             walls.extend(made.walls);
             made.surface
         } else {

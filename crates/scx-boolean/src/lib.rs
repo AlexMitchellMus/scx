@@ -139,7 +139,7 @@ mod witness;
 
 pub use analytics::{
     ReadRepaired, Repair, analytic_reading, poles_stay, repaired, with_analytics,
-    with_analytics_repaired, with_flat_nets, with_nets,
+    with_analytics_repaired, with_flat_nets, with_nets, with_rounds,
 };
 pub use boolean::{
     BooleanOp, Failed, NoItems, boolean, boolean_marked, boolean_proved, boolean_with, combine,

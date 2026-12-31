@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_boolean::{BooleanError, with_analytics};
+use scx_boolean::{BooleanError, with_rounds};
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::Budget;
@@ -45,7 +45,7 @@ pub(super) fn s_foot(
 ) -> Result<Option<Done<Moved>>, LocalError> {
     // The faces smooth into each other may be nets: they are read as the rounds they are.
     let mut near: BTreeSet<FaceId> = BTreeSet::new();
-    let mut nets = false;
+    let mut nets: BTreeSet<FaceId> = BTreeSet::new();
     for &m in moved {
         for u in body.face(m).ok_or_else(|| absent(m.into()))?.uses() {
             pay(budget, cx.stop)?;
@@ -55,7 +55,10 @@ pub(super) fn s_foot(
                     Some(Surface::Cylinder(_) | Surface::Torus(_)) => {
                         near.insert(n.face);
                     }
-                    Some(Surface::Nurbs(_)) => nets |= near.insert(n.face),
+                    Some(Surface::Nurbs(_)) => {
+                        near.insert(n.face);
+                        nets.insert(n.face);
+                    }
                     _ => {}
                 }
             }
@@ -67,19 +70,24 @@ pub(super) fn s_foot(
     for &r in &near {
         for u in body.face(r).into_iter().flat_map(scx_brep::Face::uses) {
             pay(budget, cx.stop)?;
-            nets |= u.edge().fins().any(|n| {
+            for n in u.edge().fins() {
+                pay(budget, cx.stop)?;
                 let s = body.face(n.face).map(scx_brep::Face::surface);
-                matches!(s, Some(Surface::Nurbs(_)))
-            });
+                if matches!(s, Some(Surface::Nurbs(_))) {
+                    nets.insert(n.face);
+                }
+            }
         }
     }
-    let read = if nets {
-        with_analytics(body, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(|e| match e {
-            BooleanError::Cancelled => LocalError::Stopped,
-            e => LocalError::Boolean(e),
-        })?
-    } else {
+    let read = if nets.is_empty() {
         None
+    } else {
+        with_rounds(body, &nets, cx.doc, cx.settings.proofs, budget, cx.stop).map_err(
+            |e| match e {
+                BooleanError::Cancelled => LocalError::Stopped,
+                e => LocalError::Boolean(e),
+            },
+        )?
     };
     let own = body;
     let body = read.as_ref().unwrap_or(own);
@@ -116,9 +124,11 @@ pub(super) fn s_foot(
     for (m, r, d, s) in &found {
         pay(budget, cx.stop)?;
         // The round it runs into stays, so nothing that round rests on may be moved.
-        let mut beyond = body.face(s.far()).into_iter().flat_map(|f| f.uses());
-        if beyond.any(|u| u.edge().fins().any(|n| moved.contains(&n.face))) {
-            return Err(torn());
+        for u in body.face(s.far()).into_iter().flat_map(|f| f.uses()) {
+            pay(budget, cx.stop)?;
+            if u.edge().fins().any(|n| moved.contains(&n.face)) {
+                return Err(torn());
+            }
         }
         let size = s.radius();
         let made = s.rolled(body, (*m, *d), size, None).map_err(|_| torn())?;

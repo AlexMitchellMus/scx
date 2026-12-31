@@ -2607,7 +2607,7 @@ fn analytic(
     };
     // One that runs into the round beside it in an S stays on the body too: with the two smooth into each
     // other there is no edge to take it back to (#3771).
-    if let (Some(on), true) = (on, each && moves == Moves::Offset && !linked.contains(&f))
+    if let (Some(on), true) = (on, each && moves == Moves::Offset)
         && let Some((_, flat)) = parted::s_of(body, f, on, &mut cx.budget(), cx)?
     {
         // beside a picked round alone it is the one that holds its place
@@ -3155,11 +3155,15 @@ fn none_left(
     let (mut relied, mut on_edges) = (Vec::new(), Vec::new());
     let left = turn::uncarried(body, &asked, carried, (&mut relied, &mut on_edges), cx)?;
     // the round a picked one rolls along in an S holds its place ([`parted`])
-    let held: BTreeSet<(FaceId, FaceId)> = carried
-        .iter()
-        .filter(|c| matches!(c.route, Route::Stays(_)))
-        .flat_map(|c| c.supports.map(|s| (s, c.face)))
-        .collect();
+    let mut held: BTreeSet<(FaceId, FaceId)> = BTreeSet::new();
+    let mut budget = cx.budget();
+    for c in carried.iter().filter(|_| !left.is_empty()) {
+        feet::pay((&mut budget, cx.stop))?;
+        cx.scratch.note_charged(1);
+        if matches!(c.route, Route::Stays(_)) {
+            held.extend(c.supports.map(|s| (s, c.face)));
+        }
+    }
     // the round ends of a link stay where they are ([`link`])
     let moves = |&&(round, side): &&(FaceId, FaceId)| {
         !stays(&side)
@@ -3206,7 +3210,7 @@ fn extended_noted(
     }
     let mut budget = cx.budget();
     let flats = asks.iter().map(|a| a.0);
-    let read = parted::read_in_s(body, flats, &mut budget, cx)
+    let read = read_in_s(body, flats, &mut budget, cx)
         .inspect_err(|_| cx.scratch.note_unreported(budget.used()))?;
     let body = read.as_ref().unwrap_or(body);
     let made = counted(

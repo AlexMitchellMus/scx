@@ -4,12 +4,14 @@
 //! The round has no edge to be taken off to, so the move is the offset of the flats, which keeps such a
 //! round on the body ([`crate::blends`]). A round picked with its flat goes with it at its radius, as one
 //! that is not: moved apart both slide down the wall that opens, moved together it rolls on the next round.
+//! Each face moved along its own normal ([`Motion::Offset`]), a round picked without the one it runs into
+//! would part from that; as beside a wall, where it would part from the wall, that is refused by name.
 
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId};
-use scx_local::{Meter, Motion, Moved};
+use scx_local::{LocalError, Meter, Motion, MoveRefusal, Moved};
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
@@ -25,24 +27,27 @@ use crate::thin::outward_plane;
 ///
 /// # Errors
 ///
-/// Those of the offset; stopped or exhausted.
+/// Those of the offset; [`MoveRefusal::TouchesBlend`] for a round that would part from the one it runs into;
+/// stopped or exhausted.
 pub(super) fn s_step(
     body: &Brep,
     faces: &[FaceId],
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
-    let (read, asks) = cx.own_budget(|budget, cx| {
-        let read = crate::blends::read_in_s(body, faces.iter().copied(), budget, cx)?;
-        let mut meter = Meter::new(budget, cx.stop);
-        let asks = asked(read.as_ref().unwrap_or(body), faces, by, &mut meter)?;
-        Ok::<_, OffsetError>((read, asks))
-    })?;
+    let mut budget = cx.budget();
+    let read = crate::blends::read_in_s(body, faces.iter().copied(), &mut budget, cx)?;
     let body = read.as_ref().unwrap_or(body);
-    let Some(asks) = asks else {
+    let before = budget.used();
+    let asks = asked(body, faces, by, &mut Meter::new(&mut budget, cx.stop));
+    cx.scratch.note_charged(budget.used() - before);
+    let Some(asks) = asks? else {
         return Ok(None);
     };
-    Ok(Some(offset_unsaid(body, &asks, Join::Extend, cx)?.kind()))
+    let made = cx.metered(&mut budget, |cx| {
+        offset_unsaid(body, &asks, Join::Extend, cx)
+    })?;
+    Ok(Some(made.kind()))
 }
 
 /// The flats of [`s_step`] with how far each goes out of the material.
@@ -57,8 +62,10 @@ fn asked(
         Motion::Offset(d) => Some(d),
         _ => by.translation().map(|t| Length::from_mm(n.dot(t))),
     };
+    let along = matches!(by, Motion::Offset(d) if d.mm() != 0.0);
     let mut asks = Vec::new();
     let mut picked: BTreeSet<FaceId> = BTreeSet::new();
+    let mut others = false;
     let round = |f: FaceId| {
         let s = body.face(f).map(scx_brep::Face::surface);
         matches!(s, Some(Surface::Cylinder(_) | Surface::Torus(_)))
@@ -70,12 +77,32 @@ fn asked(
                 Some(d) => asks.push((f, d)),
                 None => return Ok(None),
             },
-            // (offset, a picked round takes another radius: the general move's)
-            None if round(f) && !matches!(by, Motion::Offset(_)) => {
+            None if round(f) => {
                 picked.insert(f);
             }
-            None => return Ok(None),
+            None => others = true,
         }
+    }
+    if along {
+        for &r in &picked {
+            for u in body.face(r).into_iter().flat_map(|r| r.uses()) {
+                meter.spend(1).map_err(OffsetError::of_read)?;
+                for far in u.edge().fins().map(|n| n.face) {
+                    if far == r || !round(far) || picked.contains(&far) {
+                        continue;
+                    }
+                    let s = scx_local::s_joint(body, r, far, meter);
+                    if s.map_err(OffsetError::of_read)?.is_some() {
+                        let torn = MoveRefusal::TouchesBlend { faces: vec![r] };
+                        return Err(OffsetError::Local(LocalError::from(torn)));
+                    }
+                }
+            }
+        }
+    }
+    // (offset, a round picked goes the general move's way)
+    if others || matches!(by, Motion::Offset(_)) && !picked.is_empty() {
+        return Ok(None);
     }
     let flats: BTreeSet<FaceId> = asks.iter().map(|a| a.0).collect();
     // the rounds of an S beside a picked flat, and the pairs read
