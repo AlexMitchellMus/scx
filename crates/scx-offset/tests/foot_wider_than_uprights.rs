@@ -9,11 +9,12 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
 use scx_num::math::Affine;
@@ -221,6 +222,27 @@ fn a_turned_part_is_shelled_alike() {
     holds("turned", &turned, open, 0.5, want, &settings);
 }
 
+/// On exact spline copies of all its faces, read back as what they are.
+#[test]
+fn a_spline_copy_is_shelled_alike() {
+    let body = part(3.0, 4.0);
+    let open = face_at(&body, [0.0; 3]);
+    let want = walls(&body, 3.0, 4.0, 0.5);
+    let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
+    let mut d = body.edit();
+    for f in body.faces() {
+        let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+        d.face_mut(f.id()).unwrap().surface = Surface::Nurbs(Arc::new(net));
+    }
+    for f in body.faces() {
+        d.write_pcurves_fitting(f.id(), &doc, Proofs::Prove, &mut budget, &stop)
+            .unwrap();
+    }
+    let nets = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    holds("a copy", &nets, open, 0.5, want, &settings);
+}
+
 /// What the shell charges is enough for it and nothing is not; a stop ends it as a stop.
 #[test]
 fn a_short_budget_and_a_stop_come_out_as_themselves() {
@@ -228,7 +250,7 @@ fn a_short_budget_and_a_stop_come_out_as_themselves() {
     let open = face_at(&body, [0.0; 3]);
     let run = |limit: Option<u64>, stop: &Stop| {
         let own = Settings::new().with_proofs(Proofs::Sample);
-        let settings = limit.map_or(own.clone(), |l| own.with_budget(l));
+        let settings = limit.map_or(own, |l| own.with_budget(l));
         shelled(&body, open, 0.5, (&settings, stop))
             .map(|(_, work)| work)
             .map_err(|e| e.kind())
