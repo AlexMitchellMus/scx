@@ -42,7 +42,7 @@ use std::borrow::Cow;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom, VertexId};
 use scx_curve::{
-    Circle, Curve, Curve2, CurveError, Inversion, Line, PairGoal, PropertyError, Seen,
+    Circle, Curve, Curve2, CurveError, Inversion, Line, PairEquations, PropertyError, Seen,
 };
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Recorded;
@@ -2825,7 +2825,7 @@ const SLACK: f64 = 0.1;
 /// support's other edge at the vertex. A rail whose signed side `g` ([`side`]) from that
 /// edge falls toward zero from the vertex to where the rail stopped, without crossing, may be
 /// owed the crossing further on. Where the rail and the edge are both curves known past the trace,
-/// [`comes_to`] says where they meet or pass nearest, and the trace runs on to there; where that place is on the
+/// [`comes_to`] says where they first meet or pass nearest, and the trace runs on to there; where that place is on the
 /// run already made it does not run on. Else the line through the two
 /// sides puts it (`t*`). Where
 /// that is no further past where the rail stopped than the rail ran past the vertex, the trace
@@ -3088,8 +3088,8 @@ pub(crate) fn run_on(
 /// Where a rail run on past the vertex comes to the support's edge there ([`comes_to`]).
 #[derive(Clone, Copy)]
 enum ComesTo {
-    /// The rail's parameter where it first meets the edge's curve, or passes nearest it where the two
-    /// never meet: the end is that crossing, or the crest.
+    /// The rail's parameter where it first meets the edge's curve or passes nearest it, nearer there than on
+    /// either side: the end is that crossing, or the crest.
     At(f64),
     /// Not within the reach: the rail still nears the edge there.
     Beyond,
@@ -3102,8 +3102,8 @@ enum ComesTo {
 ///
 /// `None` where one of the two is not known there, and the line through the rail's two sides still stands for it
 /// ([`run_on`]): a rail with no closed form (a round whose size varies on curved faces, a sampled sweep) is
-/// known only as far as it is traced; a curve that ends (a spline) has nothing past its end to come to, and one
-/// with more breaks than the search takes is not searched.
+/// known only as far as it is traced; a curve that ends (a spline that is no circle's arc) has nothing past its end
+/// to come to, and one with more breaks than the search takes is not searched.
 fn comes_to(
     body: &Brep,
     run: &Run,
@@ -3126,29 +3126,21 @@ fn comes_to(
     let Some(rail) = crate::geom::analytic_rail(run, s, traced, tol) else {
         return Ok(None);
     };
-    comes_near(
-        &rail,
-        s.surface(),
-        (curve, *interval),
-        [t_v, limit],
-        tol,
-        budget,
-        stop,
-    )
+    comes_near(&rail, (curve, *interval), [t_v, limit], tol, budget, stop)
 }
 
-/// [`comes_to`] for the closed form `rail` on the surface `on`, from `t_v` as far as `limit`.
+/// [`comes_to`] for the closed form `rail`, from `t_v` as far as `limit`: the first place ahead where the distance
+/// between the two curves is least about it, a meeting among them. A later place may be nearer still (an ellipse about
+/// a rail that is a circle, a wavy side): the rail ends before it comes there.
 fn comes_near(
     rail: &Curve,
-    on: &Surface,
     (curve, interval): (&Curve, Extent1d),
     [t_v, limit]: [f64; 2],
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<ComesTo>, Missed> {
-    // a rail that closes on itself passes everything within its first turn: a turn on, the same place
-    // is as near again
+    // a rail that closes on itself passes everything within its first turn
     let limit = match rail.domain().period() {
         Some(turn) if (limit - t_v).abs() > turn => t_v + turn.copysign(limit - t_v),
         _ => limit,
@@ -3156,8 +3148,19 @@ fn comes_near(
     let Some(ahead) = Extent1d::spanning(t_v, limit) else {
         return Ok(None);
     };
+    // a spline that is a circle's arc runs on as that circle, as the arc itself does
+    let arc = curve.as_arc_by(interval, tol, &mut |work| {
+        if stop.is_set() {
+            return Err(Missed::Stopped);
+        }
+        budget.charge(work).map_err(Missed::Exhausted)
+    })?;
+    let arc = arc.map(|(circle, over, _)| (Curve::Circle(circle), over));
+    let (curve, interval) = arc.as_ref().map_or((curve, interval), |(c, i)| (c, *i));
     let whole = if let Some(turn) = curve.domain().period() {
-        Extent1d::new(interval.min(), interval.min() + turn)
+        // parted opposite the edge, whose own end may be the place
+        let from = interval.mid() - 0.5 * turn;
+        Extent1d::new(from, from + turn)
     } else if let Curve::Line(line) = curve {
         // past the feet of all the rail ahead
         let far = rail.enclose_over(ahead.min(), ahead.max());
@@ -3172,47 +3175,58 @@ fn comes_near(
     let Some(whole) = whole else {
         return Ok(None);
     };
-    let read = |e: PropertyError| match e {
-        PropertyError::Exhausted(x) => Err(Missed::Exhausted(x)),
-        PropertyError::Stopped => Err(Missed::Stopped),
-        _ => Ok(None),
+    let normals = PairEquations::Normal(Seen::Whole);
+    let places = match rail.pair_zeros(ahead, curve, whole, normals, tol, budget, stop) {
+        Ok(places) => places,
+        Err(PropertyError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
+        Err(PropertyError::Stopped) => return Err(Missed::Stopped),
+        Err(_) => return Ok(None),
     };
-    let goal = (PairGoal::Nearest, Seen::Whole);
-    let near = match rail.pair_extreme(ahead, curve, whole, goal.0, goal.1, tol, budget, stop) {
-        Ok(near) => near,
-        Err(e) => return read(e),
-    };
-    if near.distance > tol {
-        // nearest where a curve ends: what it would do past there is not known
-        let ended = |t: f64| (curve.point(t) - near.points[1]).length() <= tol;
-        let ends = curve.domain().period().is_none() && !matches!(curve, Curve::Line(_));
-        if ends && (ended(whole.min()) || ended(whole.max())) {
+    let start = rail.point(t_v);
+    let from = crate::foot::on_curve(curve.invert_within(start, Some(&whole), budget, stop))?;
+    let from = from.foot().distance;
+    budget
+        .charge(places.len() as u64)
+        .map_err(Missed::Exhausted)?;
+    let past = |t: f64| (t - t_v) * (limit - t_v).signum();
+    let first = places
+        .iter()
+        .filter(|z| least_about(rail, curve, z.at, from, tol))
+        .map(|z| z.at[0])
+        .filter(|t| past(*t) > 0.0)
+        .min_by(|a, b| past(*a).total_cmp(&past(*b)));
+    if let Some(t) = first {
+        return Ok(Some(ComesTo::At(t)));
+    }
+    // still nearing it at the limit, or nearest where a curve ends: what that does past there is not known
+    if curve.domain().period().is_none() && !matches!(curve, Curve::Line(_)) {
+        let last = rail.point(limit);
+        let last = crate::foot::on_curve(curve.invert_within(last, Some(&whole), budget, stop))?;
+        let foot = curve.point(last.foot().at);
+        if [whole.min(), whole.max()]
+            .iter()
+            .any(|t| (curve.point(*t) - foot).length() <= tol)
+        {
             return Ok(None);
         }
-        // still nearing it at the limit
-        let last = (rail.point(limit) - near.points[0]).length() <= tol;
-        return Ok(Some(if last {
-            ComesTo::Beyond
-        } else {
-            ComesTo::At(near.at[0])
-        }));
     }
-    // the first of the places where they meet, seen square to the support there
-    let foot = crate::foot::on_surface(on.invert(near.points[0], None, None, budget, stop))?;
-    let Some(n) = foot.and_then(|f| on.normal(f.foot().at, [Approach::Above; 2])) else {
-        return Ok(None);
-    };
-    let met = match rail.pair_crossings(ahead, curve, whole, n.as_vec(), [tol; 2], budget, stop) {
-        Ok(met) => met,
-        Err(e) => return read(e),
-    };
-    let past = |t: f64| (t - t_v) * (limit - t_v);
-    let first = met
-        .iter()
-        .filter(|z| (rail.point(z.at[0]) - curve.point(z.at[1])).length() <= tol)
-        .map(|z| z.at[0])
-        .fold(near.at[0], |a, b| if past(b) < past(a) { b } else { a });
-    Ok(Some(ComesTo::At(first)))
+    Ok(Some(ComesTo::Beyond))
+}
+
+/// Whether the common normal of `rail` and `curve` at the parameters `at` is a meeting or a place where they are
+/// nearest about it, nearer than `from`; not one where it is farthest along either curve.
+fn least_about(rail: &Curve, curve: &Curve, at: [f64; 2], from: f64, tol: f64) -> bool {
+    let a = rail.jet::<2>(at[0], Approach::Above);
+    let b = curve.jet::<2>(at[1], Approach::Above);
+    let w = a.point - b.point;
+    if w.length() <= tol {
+        return true;
+    }
+    // half the second derivatives of the squared distance
+    let ss = a.d[0].dot(a.d[0]) + w.dot(a.d[1]);
+    let tt = b.d[0].dot(b.d[0]) - w.dot(b.d[1]);
+    let st = a.d[0].dot(b.d[0]);
+    w.length() < from && ss > 0.0 && tt > 0.0 && ss * tt - st * st >= 0.0
 }
 
 /// Row `PF2593`: an open arc of a circle or an ellipse, whose spine runs on past each end as
@@ -4173,6 +4187,7 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_curve::Ellipse;
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_nurbs::KnotVector;
@@ -4184,7 +4199,6 @@ mod tests {
     #[test]
     fn a_circle_rail_comes_nearest_within_its_first_turn() {
         let tol = Document::default().resolution().approx().mm();
-        let plane = Surface::Plane(Plane::new(Frame::WORLD));
         let circle = |o: Point3, r: f64| {
             let f = Frame::new(o, Vec3::Z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
             Curve::Circle(Circle::new(f, Length::from_mm(r), Sense::Forward).unwrap())
@@ -4205,7 +4219,6 @@ mod tests {
                     ] {
                         let got = comes_near(
                             &circle(Point3::ORIGIN, r),
-                            &plane,
                             (&edge, Extent1d::new(span[0], span[1]).unwrap()),
                             [start, start + way * 2.0 * TAU],
                             tol,
@@ -4235,6 +4248,101 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The rail of a disc of radius 20 rounded by 2, and an ellipse about it of half axes 24 and 19, moved by `off` along
+    /// the short one: from 59 degrees on the rail nears both ends of the short axis, never to meet the ellipse.
+    fn rail_in_an_ellipse(off: f64) -> [Curve; 2] {
+        let at = |y: f64| Frame::new(Point3::new(0.0, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let rail = Circle::new(at(0.0), mm(18.0), Sense::Forward).unwrap();
+        let ellipse = Ellipse::new(at(off), mm(24.0), mm(19.0), Sense::Forward).unwrap();
+        [Curve::Circle(rail), Curve::Ellipse(ellipse)]
+    }
+
+    /// The first near place ahead is the rail's end, though one half a turn on is as near (`off` 0) or nearer: at the
+    /// short axis on the side the rail runs to, either way round.
+    #[test]
+    fn a_rail_comes_to_the_first_near_place_ahead_not_the_nearest() {
+        let tol = Document::default().resolution().approx().mm();
+        for (off, way) in [
+            (0.0, 1.0),
+            (0.05, 1.0),
+            (-0.05, 1.0),
+            (0.0, -1.0),
+            (0.05, -1.0),
+        ] {
+            let [rail, edge] = rail_in_an_ellipse(off);
+            // the edge's piece about the end of the short axis the rail comes to
+            let [t_v, first] = [59.0_f64, 90.0].map(|a| way * a.to_radians());
+            let over = Extent1d::new(first - 0.5, first + 0.5).unwrap();
+            let limit = t_v + way * 5.0;
+            let got = comes_near(
+                &rail,
+                (&edge, over),
+                [t_v, limit],
+                tol,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let Ok(Some(ComesTo::At(t))) = got else {
+                panic!("{off} {way}: no place")
+            };
+            assert!((t - first).abs() < 1e-6, "{off} {way}: {t}, not {first}");
+        }
+    }
+
+    /// A hollow's arc that ends short of its crown and the same arc written as a spline: the rail comes to the
+    /// crown of the circle either way.
+    #[test]
+    fn a_rail_comes_to_the_same_place_past_an_arc_and_its_spline_copy() {
+        let tol = Document::default().resolution().approx().mm();
+        let f = Frame::new(Point3::new(5.0, -14.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let hollow = Circle::new(f, Length::from_mm(14.87), Sense::Forward).unwrap();
+        let arc = Curve::Circle(hollow);
+        let over = Extent1d::new(1.7, 1.9).unwrap();
+        let copy = Curve::Nurbs(Arc::new(arc.nurbs_over(over).unwrap()));
+        let rail = Curve::Line(Line::new(Point3::new(0.0, 2.0, 0.0), Vec3::X).unwrap());
+        for edge in [&arc, &copy] {
+            let got = comes_near(
+                &rail,
+                (edge, over),
+                [0.0, 40.0],
+                tol,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let Ok(Some(ComesTo::At(t))) = got else {
+                panic!("no place")
+            };
+            assert!((t - 5.0).abs() < 1e-6, "{t}");
+        }
+    }
+
+    /// The search is paid from the caller's budget: its exact cost is enough, one less ends as exhausted, and a stop
+    /// set before it ends as stopped.
+    #[test]
+    fn where_a_rail_comes_to_is_paid_for_and_stops() {
+        let tol = Document::default().resolution().approx().mm();
+        let [rail, edge] = rail_in_an_ellipse(0.05);
+        let over = Extent1d::new(1.0, 2.0).unwrap();
+        let ask = |budget: &mut Budget, stop: &Stop| {
+            comes_near(&rail, (&edge, over), [1.03, 6.0], tol, budget, stop)
+        };
+        let mut all = Budget::unlimited();
+        assert!(matches!(
+            ask(&mut all, &Stop::new()),
+            Ok(Some(ComesTo::At(_)))
+        ));
+        let cost = all.used();
+        assert!(cost > 0);
+        assert!(ask(&mut Budget::new(cost), &Stop::new()).is_ok());
+        let short = ask(&mut Budget::new(cost - 1), &Stop::new());
+        assert!(matches!(short, Err(Missed::Exhausted(_))));
+        let stop = Stop::new();
+        stop.set();
+        let stopped = ask(&mut Budget::unlimited(), &stop);
+        assert!(matches!(stopped, Err(Missed::Stopped)));
     }
 
     /// A rail of radius 48 beside a circle of radius 2 (row PF8629), run either way and in either
