@@ -130,15 +130,6 @@ impl From<Halt> for SurfaceError {
     }
 }
 
-impl From<Halt> for crate::TraceError {
-    fn from(h: Halt) -> Self {
-        match h {
-            Halt::Exhausted(e) => Self::Exhausted(e),
-            Halt::Stopped => Self::Stopped,
-        }
-    }
-}
-
 impl From<Halt> for crate::PlanError {
     fn from(h: Halt) -> Self {
         match h {
