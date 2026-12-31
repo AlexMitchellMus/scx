@@ -128,6 +128,16 @@ impl<'a> Meter<'a> {
             .map_err(|e| CurveError::Exhausted(e).into())
     }
 
+    /// The work paid for so far.
+    pub(crate) const fn used(&self) -> u64 {
+        self.budget.used()
+    }
+
+    /// The budget and the stop, for a search that pays and polls for itself.
+    pub(crate) const fn parts(&mut self) -> (&mut Budget, &Stop) {
+        (self.budget, self.stop)
+    }
+
     /// The outward plane of `f` and how far it runs on past its net, each part of it paid for before it is read
     /// ([`Face::outward_flat_by`]), and one unit for the ask. A halt is an error, and no word on the face.
     ///
