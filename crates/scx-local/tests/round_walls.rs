@@ -389,7 +389,8 @@ fn whole_balls_and_rings_moved_rigidly_are_the_moved_bodies() {
         ] {
             let d = moved(body, &[face], by, want);
             // Everything is carried: no intersection, and the geometry is the map's.
-            assert_eq!(d.report.work, 0);
+            // One unit looks at the pick.
+            assert_eq!(d.report.work, 1);
             assert_eq!(geometry(&d.body), geometry(&transformed(body, &map)));
         }
     }
