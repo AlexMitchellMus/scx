@@ -14,7 +14,7 @@ circles about one axis with those radii at those heights.
 | Date | Question | Answer | What stands in the code |
 |---|---|---|---|
 | 2026-12-31 | How is a free loft through three or more curved sections spaced, and how do its ends leave? | As in solidcore, both, for a new loft. A saved one keeps the way it was made. | [`LoftRules::curve_spacing`, `LoftRules::cubic_ends`](#spacing-and-ends) |
-| 2026-12-31 | Does it change a loft how a section is drawn: where a circle is cut, or whether a side is one line or two? | No, in a new loft: the same curves give the same body. A saved one keeps the way it was made. | [`LoftRules::whole_curves`](#sections-drawn-in-parts) |
+| 2026-12-31 | Does it change a loft how a section is drawn: where a circle is cut, or whether a side is one line or two? | No, in a new loft: it is made through the curves drawn whole. Where a whole circle starts can still count, [off one axis](#spacing-and-ends). A saved one keeps the way it was made. | [`LoftRules::whole_curves`](#sections-drawn-in-parts) |
 | 2026-12-28 | One rail beside sections that lean to each other: where does the middle run? | It bends along with the sections, in every loft, with no option. | [One rail in a bend](#one-rail-in-a-bend) |
 | 2026-12-24 | Is a typed angle held all along the edge? | Yes in a new loft. A saved one keeps its shape. | [`LeaveRule`](#a-typed-angle) |
 | 2026-12-22 | Corners that get very narrow swell far out. Which shape is the default? | The one that keeps the typed angle. Limited is an option. | [`Swell`](#corners-that-swell) |
@@ -117,6 +117,8 @@ it doesn't, until there was a design of its own for it. Issue 1497 and pull requ
 **2026-12-31, in force.** Yes. In a new loft neighbouring lines of one line, and arcs of one circle or one ellipse,
 are put together before the sections are matched, and the body is the one through the sections drawn whole, with the
 spacing and the ends above. Every part keeps a face of its own, but where the wall has no area and so no face.
+Each is a plane or a piece of the skin by its own corners and edges: of a wall twisted by a hair a short part can be a
+plane where the rest is not.
 A saved loft keeps the way it was made.
 
 This leaves solidcore on purpose in three cases:

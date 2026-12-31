@@ -25,14 +25,15 @@ use super::connect::SectionPoint;
 use super::error::{LoftDefect, LoftError};
 use super::guide::CORNER;
 use super::points::side;
-use super::section::{
-    END_SLACK, Kept, MIN_SWEEP, Piece, Placed, Section, nearest, pieces_in, stations,
-};
+use super::section::{Kept, MIN_SWEEP, Piece, Placed, Section, nearest, pieces_in, stations};
 use super::stack::{A_DERIVATIVE, Meter};
 
 /// Arcs of one circle that turn this near once round it (radians) close it: far more than the
 /// roundings of their angles, far less than any arc.
 pub(super) const FULL_TURN: f64 = 1e-9;
+
+/// Pays for a segment about to be read, and hears the stop.
+pub(super) type Pay<'p> = dyn FnMut() -> Result<(), LoftError> + 'p;
 
 /// A section as a loft reads it by [`LoftRules::whole_curves`](super::LoftRules::whole_curves), each run of its segments along one
 /// curve a single segment ([`Kept::on_whole_curves`]).
@@ -230,16 +231,20 @@ impl Carrier {
     }
 }
 
-/// A run of a section's segments along one curve: them, how far along it each goes, and that curve.
+/// A run of a section's segments along one curve: them, how far along it each goes and they all do
+/// ([`Carrier::of`]), and that curve.
 struct Run {
     of: Vec<(usize, f64)>,
+    /// The sum over `of`, kept as it grows: a circle drawn in many arcs asks for it at each.
+    turn: f64,
     on: Option<Carrier>,
 }
 
 impl Run {
-    /// How far along its curve it goes ([`Carrier::of`]).
-    fn turn(&self) -> f64 {
-        self.of.iter().map(|&(_, turn)| turn).sum()
+    /// Takes the segments of `next` after its own.
+    fn append(&mut self, next: &mut Self) {
+        self.of.append(&mut next.of);
+        self.turn += next.turn;
     }
 
     /// The curve it and `next` after it run along, where they are one run: the segments of `next`
@@ -256,7 +261,7 @@ impl Run {
             let all = lines.try_fold(on, |on, s| on.and(s?.start(), s?.end(), res));
             return all.map(Carrier::Line);
         }
-        let (so_far, turn) = (self.turn(), next.turn());
+        let (so_far, turn) = (self.turn, next.turn);
         let one =
             on.same(&other, res) && so_far * turn > 0.0 && (so_far + turn).abs() < TAU - FULL_TURN;
         one.then_some(on)
@@ -299,35 +304,43 @@ impl Kept<'_> {
     ///
     /// A run through the section's start is its first segment. All round an ellipse there is no
     /// one segment to take: its arcs stay as they are drawn.
-    fn on_whole_curves(&self, res: f64) -> Whole<'_> {
+    ///
+    /// # Errors
+    ///
+    /// Those of `pay`, asked before each segment is read.
+    fn on_whole_curves(&self, res: f64, pay: &mut Pay<'_>) -> Result<Whole<'_>, LoftError> {
         let as_kept = || Whole {
             section: Cow::Borrowed(self.section.as_ref()),
             runs: Vec::new(),
             joints: Vec::new(),
         };
         let segments = &self.section.segments;
-        let on: Vec<Option<(Carrier, f64)>> = segments.iter().map(Carrier::of).collect();
         let mut runs: Vec<Run> = Vec::with_capacity(segments.len());
-        for (i, on) in on.into_iter().enumerate() {
+        for (i, s) in segments.iter().enumerate() {
+            pay()?;
+            let on = Carrier::of(s);
+            let turn = on.map_or(1.0, |o| o.1);
             let mut one = Run {
-                of: vec![(i, on.map_or(1.0, |o| o.1))],
+                of: vec![(i, turn)],
+                turn,
                 on: on.map(|o| o.0),
             };
             let last = runs.last_mut();
             match last.and_then(|run| Some((run.goes_on(&one, segments, res)?, run))) {
                 Some((on, run)) => {
                     run.on = Some(on);
-                    run.of.append(&mut one.of);
+                    run.append(&mut one);
                 }
                 None => runs.push(one),
             }
         }
         match all_round(&runs, segments, res) {
             Some(Some(circle)) => {
+                let turn = runs.iter().map(|r| r.turn).sum();
                 let of = runs.into_iter().flat_map(|r| r.of).collect();
-                return self.along(vec![circle], &[Run { of, on: None }]);
+                return Ok(self.along(vec![circle], &[Run { of, turn, on: None }]));
             }
-            Some(None) => return as_kept(),
+            Some(None) => return Ok(as_kept()),
             None => {}
         }
         // Round the loop, the last run may go on along the first.
@@ -337,28 +350,37 @@ impl Kept<'_> {
             && let Some(mut last) = runs.pop()
             && let Some(first) = runs.first_mut()
         {
-            last.of.append(&mut first.of);
+            last.append(first);
             *first = last;
         }
         if runs.len() == segments.len() {
-            return as_kept();
+            return Ok(as_kept());
         }
-        match runs.iter().map(|r| r.segment(segments)).collect() {
+        Ok(match runs.iter().map(|r| r.segment(segments)).collect() {
             Some(whole) => self.along(whole, &runs),
             None => as_kept(),
-        }
+        })
     }
 
     /// The section on its whole curves, or as it is drawn.
-    pub(super) fn read_by(&self, whole_curves: bool, res: f64) -> Whole<'_> {
+    ///
+    /// # Errors
+    ///
+    /// Those of `pay`, asked for each segment read on its curve.
+    pub(super) fn read_by(
+        &self,
+        whole_curves: bool,
+        res: f64,
+        pay: &mut Pay<'_>,
+    ) -> Result<Whole<'_>, LoftError> {
         if whole_curves {
-            return self.on_whole_curves(res);
+            return self.on_whole_curves(res, pay);
         }
-        Whole {
+        Ok(Whole {
             section: Cow::Borrowed(self.section.as_ref()),
             runs: Vec::new(),
             joints: Vec::new(),
-        }
+        })
     }
 
     /// The section of `segments`, each along one of `runs`.
@@ -367,7 +389,7 @@ impl Kept<'_> {
         let joins = self.section.joins.as_ref();
         let joins = joins.map(|_| runs.iter().map(|r| self.section.joined(from(r))).collect());
         let shares = |r: &Run| {
-            let total = r.turn();
+            let total = r.turn;
             let mut before = 0.0;
             r.of.iter()
                 .map(|&(i, turn)| {
@@ -413,9 +435,9 @@ fn all_round(runs: &[Run], segments: &[Segment], res: f64) -> Option<Option<Segm
         };
         p.end().distance(q.start()) <= res
             && b.on.is_some_and(|c| c.same(&on, res))
-            && b.turn() * first.turn() > 0.0
+            && b.turn * first.turn > 0.0
     };
-    let turn: f64 = runs.iter().map(Run::turn).sum();
+    let turn: f64 = runs.iter().map(|r| r.turn).sum();
     if !joints.all(meet) || (turn.abs() - TAU).abs() > FULL_TURN {
         return None;
     }
@@ -537,8 +559,8 @@ impl Joints {
     ) -> Result<Vec<Vec<usize>>, LoftError> {
         let mut out = Vec::with_capacity(wall.len());
         for (s, wall) in self.sections.iter().zip(wall) {
-            meter.step(3 * A_DERIVATIVE + 4 * wall.len())?;
-            let part = s.runs_over(wall, (lo, hi))?;
+            meter.step(3 * A_DERIVATIVE + 6 * wall.len())?;
+            let part = s.runs_over(wall, (lo, hi), self.res)?;
             out.push(if part.is_empty() { wall.clone() } else { part });
         }
         Ok(out)
@@ -553,7 +575,15 @@ impl Traced {
     }
 
     /// Which of the segments `wall`, those of one wall, the curve runs over between `lo` and `hi`.
-    fn runs_over(&self, wall: &[usize], (lo, hi): (f64, f64)) -> Result<Vec<usize>, LoftError> {
+    ///
+    /// An end at a vertex is that vertex, so a segment is told from its neighbours however short it
+    /// is, as long as it is longer than `res`. One no longer is a point, of the part before it.
+    fn runs_over(
+        &self,
+        wall: &[usize],
+        (lo, hi): (f64, f64),
+        res: f64,
+    ) -> Result<Vec<usize>, LoftError> {
         let own = |i: &usize| Some((*self.given.get(*i)?, *self.before.get(*i)?));
         let (given, before): (Vec<Piece>, Vec<f64>) = wall.iter().filter_map(own).unzip();
         let along = |t: f64| -> Result<f64, LoftError> {
@@ -564,21 +594,33 @@ impl Traced {
         let on = |from: f64, to: f64| (to - from).rem_euclid(self.total);
         // The given loop may run the other way.
         let forward = on(a, m) + on(m, b) <= self.total;
-        let (from, length) = if forward {
-            (a, on(a, b))
-        } else {
-            (b, on(b, a))
+        let (a, b) = if forward { (a, b) } else { (b, a) };
+        let ends = |i: usize| {
+            let at = |i: usize| self.before.get(i).copied().unwrap_or(self.total);
+            (at(i), at(i + 1))
+        };
+        // The vertex `at` is: a joint is on the whole curve, `res` from its vertex at most, and found
+        // on the skin's curve within as much.
+        let vertex = |at: f64| {
+            let all = wall.iter().flat_map(|&i| <[f64; 2]>::from(ends(i)));
+            let off = |v: &f64| (v - at).abs();
+            let near = all.min_by(|v, w| off(v).total_cmp(&off(w)));
+            near.filter(|v| off(v) <= 2.0 * res).unwrap_or(at)
+        };
+        let (from, length) = match (vertex(a), vertex(b)) {
+            // (both ends beside one vertex: what is between them is all there is to go by)
+            (v, w) if on(v, w) == 0.0 => (a, on(a, b)),
+            (v, w) => (v, on(v, w)),
         };
         let to = from + length;
         let runs = |i: usize| {
-            let at = |i: usize| self.before.get(i).copied().unwrap_or(self.total);
-            let (b, e) = (at(i), at(i + 1));
+            let (b, e) = ends(i);
             [0.0, self.total].iter().any(|round| {
                 let (b, e) = (b + round, e + round);
-                if e - b > END_SLACK {
-                    e.min(to) - b.max(from) > END_SLACK
+                if e - b > res {
+                    e.min(to) - b.max(from) > 0.5 * res
                 } else {
-                    from + END_SLACK < b && b <= to + END_SLACK
+                    from + 0.5 * res < b && b <= to + 0.5 * res
                 }
             })
         };
@@ -627,4 +669,72 @@ fn parameter(
             e => LoftError::Defect(LoftDefect::Inversion(e)),
         })?;
     Ok(found.foot().at)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use core::f64::consts::FRAC_PI_2;
+
+    use scx_num::budget::{Budget, Stop, Stopped};
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_planar::Segment;
+
+    use super::super::error::LoftError;
+    use super::super::section::Section;
+
+    /// The quarter of radius 100 in `n` arcs and the chord back, begun at arc `start`.
+    fn quarter(n: usize, start: usize) -> Section {
+        let at = |i: usize| {
+            let (s, c) = fmath::sin_cos(FRAC_PI_2 * i as f64 / n as f64);
+            Point2::new(100.0 * c, 100.0 * s)
+        };
+        let arc = |i: usize| Segment::arc(Point2::ORIGIN, at(i), at(i + 1), Sense::Forward);
+        let mut all: Vec<Segment> = (0..n).map(arc).collect();
+        all.push(Segment::line(at(n), at(0)));
+        all.rotate_left(start);
+        Section::new(Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(), all)
+    }
+
+    /// Each segment is asked for once, before it is read, and a stop at any of them ends the walk
+    /// there. The arcs are one, through the section's start too, and its turn is the sum of theirs.
+    #[test]
+    fn each_segment_is_paid_for_as_it_is_read() {
+        for n in [1024, 4096] {
+            for start in [0, n / 3] {
+                let section = quarter(n, start);
+                let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+                let kept = section.without_points(1e-5, budget, stop).unwrap();
+                let walk = |end: usize| {
+                    let mut asked = 0;
+                    let whole = kept.on_whole_curves(1e-5, &mut || {
+                        asked += 1;
+                        if asked == end {
+                            return Err(LoftError::Stopped(Stopped));
+                        }
+                        Ok(())
+                    });
+                    (whole, asked)
+                };
+                let (whole, asked) = walk(usize::MAX);
+                let whole = whole.unwrap();
+                assert_eq!(asked, n + 1);
+                assert_eq!(whole.section.segments.len(), 2);
+                assert_eq!(whole.joints.len(), n - 1);
+                let arcs = whole.runs.iter().find(|r| r.len() == n).unwrap();
+                for (i, &(_, share)) in arcs.iter().enumerate() {
+                    assert!((share - i as f64 / n as f64).abs() < 1e-9, "{i}: {share}");
+                }
+                for end in [1, n / 2, n + 1] {
+                    let (whole, asked) = walk(end);
+                    assert!(matches!(whole, Err(LoftError::Stopped(_))));
+                    assert_eq!(asked, end);
+                }
+            }
+        }
+    }
 }

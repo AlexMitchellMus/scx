@@ -1036,14 +1036,13 @@ pub(super) fn matched(
     let mut connectors = connectors_on(to.connectors, sections, &kept, true);
     // (a wall for each piece as given is what `piecewise` asks for)
     let whole_curves = to.rules.whole_curves && !to.piecewise;
-    if whole_curves {
-        // each segment read, and each place of a connector looked for among them
-        let segments: usize = kept.iter().map(|k| k.section.segments.len()).sum();
-        let meter = &mut Meter::new(budget, stop);
-        meter.step(segments.saturating_mul(A_DERIVATIVE + connectors.len()))?;
-        meter.settle()?;
-    }
-    let whole: Vec<Whole<'_>> = kept.iter().map(|k| k.read_by(whole_curves, res)).collect();
+    let mut meter = Meter::new(budget, stop);
+    // each segment read, and each place of a connector looked for among them
+    let each = A_DERIVATIVE + connectors.len();
+    let whole = (kept.iter())
+        .map(|k| k.read_by(whole_curves, res, &mut || meter.step(each)))
+        .collect::<Result<Vec<Whole<'_>>, _>>()?;
+    meter.settle()?;
     for c in &mut connectors {
         for (p, whole) in c.iter_mut().zip(&whole) {
             *p = whole.place(*p);
@@ -1880,7 +1879,8 @@ pub(super) fn stations(pieces: &[Piece]) -> (Vec<f64>, f64) {
 /// as given and placed alike ([`pieces_in`]), holds the piece's middle. A piece along a curve drawn
 /// in parts ([`super::parts`]) lies on each it has a length of. A given segment no piece
 /// lies on has no length (a corner drawn twice): as in the pin, the piece before it runs over it,
-/// the one whose middle comes last before it.
+/// the one whose middle comes last before it. One longer than [`MIN_EDGE`] is a short part of a side,
+/// and the piece that holds its middle runs over it.
 ///
 /// # Errors
 ///
@@ -1940,12 +1940,24 @@ pub(super) fn piece_sources(
             if named.get(i) == Some(&true) {
                 continue;
             }
-            let back = |at: f64| (b - at).rem_euclid(total.max(f64::MIN_POSITIVE));
-            let last = middles
-                .iter()
-                .enumerate()
-                .min_by(|x, y| back(*x.1).total_cmp(&back(*y.1)))
-                .map(|(j, _)| j);
+            let round = total.max(f64::MIN_POSITIVE);
+            let back = |at: f64| (b - at).rem_euclid(round);
+            let length = before.get(i + 1).copied().unwrap_or(total) - b;
+            let last = if length > MIN_EDGE {
+                // how far its middle is past the end of a piece, either way round
+                let past = |(at, piece): (&f64, &Piece)| {
+                    let off = (b + 0.5 * length - at).rem_euclid(round);
+                    off.min(round - off) - 0.5 * piece.length()
+                };
+                let on = middles.iter().zip(&p.pieces).map(past).enumerate();
+                on.min_by(|x, y| x.1.total_cmp(&y.1)).map(|(j, _)| j)
+            } else {
+                middles
+                    .iter()
+                    .enumerate()
+                    .min_by(|x, y| back(*x.1).total_cmp(&back(*y.1)))
+                    .map(|(j, _)| j)
+            };
             if let Some(f) = last.and_then(|j| from.get_mut(j)) {
                 f.push(i);
             }

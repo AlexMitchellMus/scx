@@ -110,12 +110,14 @@ pub struct LoftRules {
     /// Changes nothing where a lower degree than 3 is asked for, and nothing in
     /// [`loft`](super::loft), whose ends always leave so.
     pub cubic_ends: bool,
-    /// Whether the sections are read as the curves they are, however they are drawn: neither where a
-    /// circle starts counts, nor a vertex between two parts of one line, one circle or one ellipse.
-    /// Such a vertex still ends a face. **A new loft should ask for it.**
+    /// Whether the sections are read as the curves they are drawn along: a vertex between two parts of
+    /// one line, one circle or one ellipse does not count, though it still ends a face. **A new loft
+    /// should ask for it.**
     ///
     /// Without it a circle in two halves is another section than the circle, and the skin that is
     /// taken where one would leave the space between the end planes goes by where a circle starts.
+    /// With it that choice does not, but the spacing of circles off one axis still does
+    /// ([`Self::curve_spacing`]).
     ///
     /// What should run to a point inside a side is held there by a connector
     /// ([`loft_connectors`](super::loft_connectors)).

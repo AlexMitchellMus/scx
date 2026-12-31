@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A loft depends on its sections' curves, not on how they are drawn (issue 1497): where a circle
-//! starts and where it is cut change nothing, and `LoftRules::as_saved` makes the loft of before.
+//! A loft goes through its sections' curves drawn whole, however they are cut (issue 1497), circles on
+//! one axis also wherever they start, and `LoftRules::as_saved` makes the loft of before.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -19,6 +19,7 @@ use scx_make::loft::{
 use scx_make::{Made, MakeError, RailFit};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -779,6 +780,93 @@ fn flat_walls_keep_a_face_for_each_part_of_a_side() {
         [&[4], &[4]],
     ];
     assert_eq!(own, want);
+}
+
+/// A side of a 10 x 10 box drawn in three, the middle part, or the first or last, five resolutions long:
+/// each part has the face over it, named by it and no neighbour, whichever way round the sections run and
+/// wherever they start, and also over a side drawn whole.
+#[test]
+fn a_short_part_of_a_side_is_named_by_itself() {
+    let square =
+        [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)].map(|(x, y)| Point2::new(x, y));
+    for short in [[0.6, 0.600_005], [0.000_005, 0.6], [0.6, 0.999_995]] {
+        for back in [false, true] {
+            for start in 0..6 {
+                let drawn = |cuts: Cuts<'_>| {
+                    let mut all = cut_polygon(&square, cuts, 0);
+                    if back {
+                        all = all
+                            .iter()
+                            .rev()
+                            .map(|s| Segment::line(s.end(), s.start()))
+                            .collect();
+                    }
+                    let n = all.len();
+                    all.rotate_left(start % n);
+                    all
+                };
+                let what = format!("{short:?} back {back} from {start}");
+                let cut: Cuts<'_> = &[&short];
+                let of = |high: Cuts<'_>| {
+                    let sections =
+                        [(0.0, cut), (7.0, high)].map(|(z, c)| Section::new(level(z), drawn(c)));
+                    let m = made(&sections, &Loft::new(NEW)).unwrap();
+                    near(volume_of(&m.body), 700.0);
+                    [0, 1].map(|k| m.faces.sources[k].clone())
+                };
+                let own: Vec<Vec<usize>> = (0..6).map(|i| vec![i]).collect();
+                for mut named in of(cut) {
+                    named.sort_unstable();
+                    assert_eq!(named, own, "{what}");
+                }
+                let [mut low, high] = of(&[]);
+                low.sort_unstable();
+                assert_eq!(low, own, "{what}, whole above");
+                let mut times = [0; 4];
+                for one in &high {
+                    assert_eq!(one.len(), 1, "{what}: {high:?}");
+                    times[one[0]] += 1;
+                }
+                times.sort_unstable();
+                assert_eq!(times, [1, 1, 1, 3], "{what}: {high:?}");
+            }
+        }
+    }
+}
+
+/// Reading a circle drawn in many arcs is paid for by the arc, and a grant one short ends it.
+#[test]
+fn reading_arcs_as_one_circle_is_paid_for_by_the_arc() {
+    let doc = Document::default();
+    let cost = |n: u32| {
+        let cuts: Vec<f64> = (0..n)
+            .map(|i| 360.0 * f64::from(i) / f64::from(n))
+            .collect();
+        let sections =
+            [(0.0, 20.0), (10.0, 10.0)].map(|(z, r)| Section::new(level(z), circle(r, &cuts)));
+        let ask = |mut plain: PlainCx, stop: &Stop| {
+            let cx = &mut plain.cx_stopping(&doc, stop);
+            let e = matched_sections(&sections, &Loft::new(NEW), &[], cx)
+                .map(|_| ())
+                .map_err(|e| e.kind());
+            (e, plain.charged())
+        };
+        let (all, units) = ask(PlainCx::with_budget(1 << 40), &Stop::new());
+        assert_eq!(all, Ok(()));
+        for (grant, want) in [
+            (units, Ok(())),
+            (units - 1, Err(ErrorKind::Exhausted)),
+            (units / 2, Err(ErrorKind::Exhausted)),
+        ] {
+            assert_eq!(ask(PlainCx::with_budget(grant), &Stop::new()).0, want);
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(ask(PlainCx::new(), &stop).0, Err(ErrorKind::Cancelled));
+        units as f64
+    };
+    let (some, many) = (cost(500), cost(2000));
+    assert!(many < 4.5 * some, "{some} {many}");
 }
 
 /// A corner so flat that the vertex stands off the line by more than the resolution is a corner.

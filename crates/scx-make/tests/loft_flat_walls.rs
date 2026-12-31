@@ -289,18 +289,6 @@ fn each_part_of_a_twisted_wall_is_judged_by_itself() {
                     .filter(|&s| s * off > 0.5)
                     .count();
                 let want = (5 - skins, skins);
-                let near = |body: &Brep| {
-                    let v = volume(body);
-                    assert!((v - 1000.0).abs() < 1e-5 * 400.0, "{what}: {v}");
-                };
-
-                let rings = at.map(|(z, p)| ring(p.map(|p| to(Point3::new(p.x, p.y, z)))));
-                let m = loft_capped(&rings, 1, rules, &mut PlainCx::new().cx(&doc)).unwrap();
-                valid(&m.body);
-                let (planes, skins) = kinds(&m.body);
-                assert_eq!((planes - 2, skins), want, "{what}");
-                near(&m.body);
-
                 let sections = at.map(|(z, p)| {
                     let sides = (0..5).map(|i| Segment::line(p[i], p[(i + 1) % 5]));
                     Section::new(level(z, &to), sides.collect())
@@ -308,8 +296,13 @@ fn each_part_of_a_twisted_wall_is_judged_by_itself() {
                 let how = Loft::new(rules);
                 let m = loft_uncapped(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
                 valid(&m.body);
-                assert_eq!(kinds(&m.body), want, "{what}, walls alone");
-                //LOOK
+                assert_eq!(kinds(&m.body), want, "{what}");
+
+                // (the two squares' own writer, which takes a wall up to one zone off)
+                let m = loft(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
+                valid(&m.body);
+                let v = volume(&m.body);
+                assert!((v - 1000.0).abs() < 1e-5 * 400.0, "{what}: {v}");
             }
         }
     }
@@ -323,18 +316,21 @@ fn both_parts_of_a_bowed_wall_are_judged_as_the_whole_one() {
     let rules = LoftRules::as_saved().with_whole_curves(true);
     for to in PLACES {
         for d in [0.0, 0.3, 0.5, 0.7, 0.8, 1.0, 3.0] {
-            let rings = [(0.0, 0.0), (10.0, d * 1e-5), (20.0, 0.0)].map(|(z, x)| {
-                let at = [
+            let sections = [(0.0, 0.0), (10.0, d * 1e-5), (20.0, 0.0)].map(|(z, x)| {
+                let p = [
                     [-5.0, -5.0],
                     [5.0, -5.0],
                     [5.0, -2.0],
                     [5.0, 5.0],
                     [-5.0, 5.0],
-                ];
-                ring(at.map(|[a, y]| to(Point3::new(a + x, y, z))))
+                ]
+                .map(|[a, y]| Point2::new(a + x, y));
+                let sides = (0..5).map(|i| Segment::line(p[i], p[(i + 1) % 5]));
+                Section::new(level(z, &to), sides.collect())
             });
-            let m = loft_capped(&rings, 3, rules, &mut PlainCx::new().cx(&doc)).unwrap();
+            let m = loft(&sections, &Loft::new(rules), &mut PlainCx::new().cx(&doc)).unwrap();
             valid(&m.body);
+            // the caps are planes always
             let want = if d < 0.75 { (7, 0) } else { (4, 3) };
             assert_eq!(kinds(&m.body), want, "{d} zones");
             let v = volume(&m.body);
@@ -343,11 +339,11 @@ fn both_parts_of_a_bowed_wall_are_judged_as_the_whole_one() {
     }
 }
 
-/// The lines round the corners `p`.
-fn ring<const N: usize>(p: [Point3; N]) -> Vec<PatchSide> {
-    (0..N)
+/// The lines round four corners.
+fn ring(p: [Point3; 4]) -> Vec<PatchSide> {
+    (0..4)
         .map(|i| {
-            let line = Line::new(p[i], p[(i + 1) % N] - p[i]).unwrap();
+            let line = Line::new(p[i], p[(i + 1) % 4] - p[i]).unwrap();
             PatchSide::new(Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap())
         })
         .collect()
