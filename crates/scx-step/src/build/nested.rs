@@ -18,7 +18,7 @@ use std::borrow::Cow;
 use scx_algo::box_tree::BoxTree;
 use scx_base::union_find::Sets;
 use scx_bodyq::{PointClass, classify_point_under};
-use scx_brep::op::{Cx, Proofs};
+use scx_brep::op::{Cx, Event, Proofs};
 use scx_brep::{Brep, EdgeShape, Region};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::error::ErrorKind;
@@ -29,6 +29,11 @@ use scx_p21::Exchange;
 use super::{Result, build_body, instead};
 use crate::import::{BuildError, Built, BuiltBodies, HollowDoubt, Note};
 use crate::{ImportWarning, ImportedBody, ReadOptions, ShellPlan, SolidOrSheet};
+
+/// The phase of the build of shells that a hollow ties together, as one body.
+const TIED: &str = "nested.tied";
+/// The phase after it, where the budget did not tell which of them are hollows.
+const UNTOLD: &str = "nested.untold";
 
 /// The bodies of `body`, whose closed shells touch ([`crate::skeleton::touching`]): one of each
 /// shell, but one of all those that hollows tie together ([`opposed`]). `number` gives the number of
@@ -119,10 +124,12 @@ pub(super) fn split<'a>(
                 }
                 let shells = of_one.iter().filter_map(|&k| body.shells.get(k).cloned());
                 let before = cx.scratch.overruns();
+                cx.trace.event(Event::Phase(TIED));
                 let (plan, mut made) = build(of(first, shells.collect()), cx);
                 // One of these is another's hollow, or may be: a body that leaves it a solid for
                 // want of budget is none.
                 if cx.scratch.overruns() > before && made.as_ref().is_ok_and(untold) {
+                    cx.trace.event(Event::Phase(UNTOLD));
                     made = instead(ex, &plan, exhausted(cx), opts, cx);
                 }
                 if let Some(slot) = every.get_mut(first) {
@@ -133,6 +140,10 @@ pub(super) fn split<'a>(
             every.retain(|_| !gone.next().unwrap_or_default());
         }
         Err(why) => return together(why, cx),
+    }
+    // A body stopped above may be refused for another reason, so the stop itself is asked.
+    if cx.stop.is_set() {
+        return together(BuildError::Cancelled, cx);
     }
     let model = body.entity;
     let mut warnings = Vec::new();

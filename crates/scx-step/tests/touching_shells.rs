@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Event, NoTrace, Scratch, Settings, Trace};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope, check};
 use scx_mass::{RelAccuracy, volume};
@@ -564,16 +564,22 @@ fn a_hollow_that_touches_its_solid_along_an_edge_is_refused_with_it() {
     }
 }
 
-/// A box with a hollow that touches nothing of it, and a solid in the box that shares an edge with
-/// each: the box less its hollow is one body, and the solid another. The hollow holds 2 * 2 * 2 / 6
-/// and the solid, between the box's upright edge and an edge of the hollow, 10 * 3 * 2 / 6.
-#[test]
-fn a_hollow_tied_to_its_solid_by_another_shell_is_taken_from_it() {
+/// A box, a hollow in it that touches nothing of it, and a solid that shares an edge with each.
+fn tied_by_a_third() -> File {
     let mut f = File::default();
     f.boxed([0.0; 3], [10.0; 3], false, 0);
     let (a, b) = ([3.0; 3], [5.0, 3.0, 3.0]);
     f.tetrahedron([a, b, [3.0, 5.0, 3.0], [3.0, 3.0, 5.0]], true);
     f.tetrahedron([[0.0; 3], [0.0, 0.0, 10.0], a, b], false);
+    f
+}
+
+/// A box with a hollow that touches nothing of it, and a solid in the box that shares an edge with
+/// each: the box less its hollow is one body, and the solid another. The hollow holds 2 * 2 * 2 / 6
+/// and the solid, between the box's upright edge and an edge of the hollow, 10 * 3 * 2 / 6.
+#[test]
+fn a_hollow_tied_to_its_solid_by_another_shell_is_taken_from_it() {
+    let f = tied_by_a_third();
     let imp = read(&f, &ReadOptions::default());
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     let sizes: Vec<_> = imp.built.iter().map(|b| sound(&b.body)).collect();
@@ -960,11 +966,7 @@ fn a_short_grant_leaves_no_hollow_in_a_solid() {
         .chain([1_000_000])
         .collect();
     for surfaces in [false, true] {
-        let mut f = File::default();
-        f.boxed([0.0; 3], [10.0; 3], false, 0);
-        let (a, b) = ([3.0; 3], [5.0, 3.0, 3.0]);
-        f.tetrahedron([a, b, [3.0, 5.0, 3.0], [3.0, 3.0, 5.0]], true);
-        f.tetrahedron([[0.0; 3], [0.0, 0.0, 10.0], a, b], false);
+        let f = tied_by_a_third();
         let ex = scx_p21::parse(&f.text()).unwrap().exchange;
         let mut opts = ReadOptions::default();
         if surfaces {
@@ -1022,6 +1024,93 @@ fn a_stop_between_the_shells_leaves_none_of_them() {
                         assert!(both.iter().all(|(_, b)| b.is_ok()), "{both:?}");
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Sets `stop` when the build says `at`, and counts how often it did.
+struct StopAt<'a> {
+    at: &'static str,
+    stop: &'a Stop,
+    said: std::sync::atomic::AtomicUsize,
+}
+
+impl Trace for StopAt<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase(self.at) {
+            self.said.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.stop.set();
+        }
+    }
+}
+
+/// The three shells are built, and the stop comes when the box and its hollow are made one body, or
+/// when the budget has not told that hollow and their faces are asked for instead. The third shell, a
+/// finished solid, does not come in alone: the model is one body, cancelled, and no warning says that
+/// it came apart.
+#[test]
+fn a_stop_while_tied_shells_are_made_one_body_leaves_nothing() {
+    let tied = "nested.tied";
+    let untold = "nested.untold";
+    // the grants on which the search for the hollow ends early, as in the test above
+    let short: Vec<u64> = (1700..2200).step_by(4).collect();
+    for (at, grants) in [(tied, &[1_000_000][..]), (untold, &short[..])] {
+        for surfaces in [false, true] {
+            let mut opts = ReadOptions::default();
+            if surfaces {
+                opts = opts.keeping_refused_as_surfaces();
+            }
+            let mut f = tied_by_a_third();
+            for reversed in [false, true] {
+                let ex = scx_p21::parse(&f.text()).unwrap().exchange;
+                let plan = scx_step::read(&ex, &opts).unwrap();
+                let mut stopped = 0;
+                for &grant in grants {
+                    let settings = Settings::new().with_budget(grant);
+                    for way in 0..3 {
+                        let (doc, stop) = (Document::default(), Stop::new());
+                        let trace = StopAt {
+                            at,
+                            stop: &stop,
+                            said: 0.into(),
+                        };
+                        let mut scratch = Scratch::default();
+                        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
+                        let (cancelled, warnings) = if way == 0 {
+                            let made = build_bodies(&ex, &plan.bodies[0], &opts, &mut cx);
+                            let one = matches!(&made.bodies[..], [(_, Err(BuildError::Cancelled))]);
+                            (one, made.warnings)
+                        } else {
+                            let imp = if way == 1 {
+                                import(&ex, &opts, &mut cx)
+                            } else {
+                                import_with_executor(&ex, &opts, &mut cx, &Backwards)
+                            }
+                            .unwrap();
+                            let why = imp.unbuilt.iter().map(|u| &u.why).collect::<Vec<_>>();
+                            let one =
+                                imp.built.is_empty() && matches!(why[..], [BuildError::Cancelled]);
+                            (one, imp.read.report.warnings)
+                        };
+                        if trace.said.into_inner() == 0 {
+                            continue;
+                        }
+                        stopped += 1;
+                        let at = format!("{at}, {grant}, {surfaces}, {reversed}, {way}");
+                        assert!(cancelled, "{at}");
+                        let split = warnings.iter().any(|w| {
+                            matches!(
+                                w,
+                                ImportWarning::ClosedShellsApart { .. }
+                                    | ImportWarning::ShellLeftOut { .. }
+                            )
+                        });
+                        assert!(!split, "{at}: {warnings:?}");
+                    }
+                }
+                assert!(stopped >= 3, "{at}, {surfaces}, {reversed}");
+                f.shells.reverse();
             }
         }
     }
