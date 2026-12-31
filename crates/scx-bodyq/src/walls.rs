@@ -82,7 +82,7 @@ pub enum Draft {
 /// Refused for a face the body does not have, a face that is not a plane
 /// ([`WrongSurface`](BodyqRefusal::WrongSurface)), and a face or wall with material on both
 /// sides or neither ([`NoMaterialSide`](BodyqRefusal::NoMaterialSide)); those of the walls'
-/// feet, within `budget` and `stop`.
+/// feet, within `budget` and `stop`. A wall held as a net costs a unit for each of its points too.
 pub fn walls_draft(
     body: &Brep,
     face: FaceId,
@@ -121,6 +121,11 @@ pub fn walls_draft(
                 .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
                     entity: scx_brep::Entity::Face(g),
                 }))?;
+            // `lean` reads a whole net.
+            if let Surface::Nurbs(net) = w.surface() {
+                stop.check()?;
+                budget.charge(net.points().points().len() as u64)?;
+            }
             let Some(a) = lean(w.surface(), nu, n) else {
                 return Ok(Draft::Other);
             };

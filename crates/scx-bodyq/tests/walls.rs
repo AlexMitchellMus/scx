@@ -9,6 +9,7 @@
     clippy::indexing_slicing
 )]
 
+use crate::continuity::refined;
 use crate::{along_common, common};
 
 use scx_bodyq::{BodyqError, BodyqRefusal, Draft, MOST_DRAFT, outward_plane, walls_draft};
@@ -18,6 +19,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_testkit::bodies::bowed_prism;
 use scx_testkit::bodies::made::{block, cone, cut_sphere, cylinder};
 
@@ -272,6 +274,57 @@ fn straight_walls_held_as_nets_are_square_far_from_the_origin() {
             square(&tube, c.faces.bottom);
         }
     }
+}
+
+// A wall's net is paid for before it is read, a unit for each point, and a budget that is short or
+// a stop comes out as itself.
+#[test]
+fn a_walls_net_is_paid_for_before_it_is_read() {
+    let d = Document::default();
+    let b = block(&world(), [mm(3.0), mm(2.0), mm(1.5)], &d).unwrap();
+    let (top, bottom) = (b.faces.top, b.faces.bottom);
+    let nets = common::nurbs_twin_but(&b.body, &[top, bottom]);
+    let wall = nets.faces().find(|f| ![top, bottom].contains(&f.id()));
+    let wall = wall.unwrap().id();
+    let points = |body: &Brep| match body.face(wall).unwrap().surface() {
+        Surface::Nurbs(net) => net.points().points().len() as u64,
+        _ => panic!("a net"),
+    };
+    let ask = |body: &Brep, limit: u64, stop: &Stop| {
+        let mut budget = Budget::new(limit);
+        let read = walls_draft(body, top, &mut budget, stop);
+        (read, budget.used())
+    };
+    let go = Stop::new();
+    let Surface::Nurbs(net) = nets.face(wall).unwrap().surface() else {
+        panic!("a net")
+    };
+    let over = net.domain().x_interval();
+    let cuts = |n: u32| -> Vec<f64> {
+        let step = 1.0 / f64::from(n + 1);
+        (1..=n)
+            .map(|k| over.evaluate(f64::from(k) * step))
+            .collect()
+    };
+    let paid = [50, 200].map(|n| {
+        let long = refined(&nets, wall, &cuts(n));
+        let (read, used) = ask(&long, u64::MAX, &go);
+        assert!(matches!(read, Ok(Draft::Along { .. })), "{read:?}");
+        assert!(used >= points(&long), "{used} for {}", points(&long));
+        assert_eq!(ask(&long, used, &go), (read, used));
+        for limit in 0..used {
+            let (short, _) = ask(&long, limit, &go);
+            assert_eq!(short, Err(BodyqError::Exhausted { limit }));
+        }
+        let stopped = Stop::new();
+        stopped.set();
+        let (read, used) = ask(&long, u64::MAX, &stopped);
+        assert_eq!(read, Err(BodyqError::Cancelled));
+        assert!(used < points(&long), "{used}");
+        (points(&long), ask(&long, u64::MAX, &go).1)
+    });
+    // the feet cost what they cost, whatever the net's length: the rest is its points
+    assert!(paid[1].1 - paid[0].1 >= paid[1].0 - paid[0].0, "{paid:?}");
 }
 
 // Only planes and cones are read as drafted walls: the same walls as nets are not.
