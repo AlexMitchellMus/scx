@@ -7832,7 +7832,7 @@ impl Ctx<'_> {
             face,
         };
         let own = self.body.face(face).ok_or(at_seam)?.surface();
-        let past = crate::unroll::past_copies(own, s.surface(), &pc, over, budget)?
+        let past = crate::unroll::past_copies(own, s.surface(), &pc, over, budget, self.stop)?
             .filter(|&past| past <= self.tol)
             .ok_or(at_seam)?;
         let reach = self.run.bound() + self.tol;

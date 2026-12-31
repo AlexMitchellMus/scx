@@ -639,6 +639,13 @@ impl Run {
         self
     }
 
+    /// Per support, the axis along which it is its face's own net unrolled ([`crate::unroll`]) or a
+    /// closed chamfer's net in its place is ([`Run::swapped`]), with the length; `None` for a support
+    /// that is not.
+    pub(crate) const fn unrolled(&self) -> [Option<(ParamAxis, f64)>; 2] {
+        self.unrolled
+    }
+
     /// Per support, whether it is its face's own NURBS surface continued past the face's
     /// domain by the ruled tangent extension (row `PF1955`, the pin's G1R): the face's
     /// parameters are the support's, and the face's old boundary is a knot line of the
@@ -7817,7 +7824,7 @@ fn run<R: Reach>(
     let mut closes = [unroll::Closes::default(); 2];
     for (f, slot) in reading.faces.iter().zip(&mut closes) {
         if let Some(face) = body.face(*f) {
-            *slot = unroll::Closes::paid::<TraceError>(face.surface(), tol, budget, stop)?;
+            *slot = unroll::Closes::paid(face.surface(), tol, budget, stop)?;
         }
     }
     let crossed_at = seam_crossed(body, e, reading.faces).map(|f| (f, lapped_along(body, e, f)));
@@ -7842,7 +7849,7 @@ fn run<R: Reach>(
         });
     let seam_face = seam_cut.map(|c| c.0);
     let seam_near = match seam_face {
-        None => seam_beside(body, e, (reading.faces, &closes), [d_hi, tol], stop)?,
+        None => seam_beside(body, e, (reading.faces, &closes), [d_hi, tol], budget, stop)?,
         Some(_) => None,
     };
     // the edge's ends its run goes on past (row PF1602)
@@ -7976,7 +7983,7 @@ fn run<R: Reach>(
         // offset's bound, unrolled (research 88 `PF960`); the face keeps its exact offset
         if let Some((net, gap)) = closed_chamfer_support(body, e, s, section, tol, budget, stop)?
             && let Some((axis, l)) = unroll::closed_axis(&net)
-            && let Some(u) = unroll::unrolled(&net, axis, l)
+            && let Some(u) = unroll::unrolled_paid(&net, axis, l, budget, stop)?
             && let Some(copy) = unroll::copy_gap(&net, axis, l)
         {
             surface = Surface::Nurbs(Arc::new(u));
@@ -8003,7 +8010,7 @@ fn run<R: Reach>(
                     && rims.analytic(*face_id).is_none()
                     && (on.iter().any(Option::is_some)
                         || runs_to_end(n, axis, &open_ends, reach + d_hi))))
-            && let Some(u) = unroll::unrolled(n, axis, l)
+            && let Some(u) = unroll::unrolled_paid(n, axis, l, budget, stop)?
         {
             surface = Surface::Nurbs(Arc::new(u));
             own = false;
@@ -14765,6 +14772,7 @@ fn seam_beside(
     e: &LinkEdge<'_>,
     (faces, closes): ([FaceId; 2], &[unroll::Closes; 2]),
     [far, tol]: [f64; 2],
+    budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<FaceId>, TraceError> {
     let own = e.ends(body)?;
@@ -14822,7 +14830,7 @@ fn seam_beside(
                         .map_err(|_| TraceError::Stopped)?;
                 }
                 // a crease at the cut is an edge of the body: no rail runs on across it
-                if !apart && unroll::one_plane_at_cut(n, axis) {
+                if !apart && unroll::one_plane_at_cut(n, axis, budget, stop)? {
                     return Ok(Some(f));
                 }
             }
@@ -22737,6 +22745,7 @@ mod tests {
                     &rails[wall],
                     own_run,
                     &mut Budget::unlimited(),
+                    &Stop::new(),
                 )
                 .unwrap();
                 (off, homes.len(), past)

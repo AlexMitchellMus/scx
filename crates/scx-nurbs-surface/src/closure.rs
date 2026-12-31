@@ -501,7 +501,17 @@ pub fn closed_exactly(s: &NurbsSurface<3>, axis: ParamAxis) -> Option<f64> {
 /// A choice, about a thousandth of a thousandth of the kernel's rounding scale.
 const ROUNDED: f64 = 1024.0 * f64::EPSILON;
 
-/// The domain's length `fl(b - a)` along `axis` where the two ends of `s` across it are one but for
+/// How a net closes across the ends of its domain along an axis ([`closed_to_rounding`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Closing {
+    /// The domain's length `fl(b - a)` along the axis.
+    pub length: f64,
+    /// Whether it closes exactly ([`closed_exactly`]): no gap at the ends, and `length` is no
+    /// rounded difference.
+    pub exact: bool,
+}
+
+/// How `s` closes along `axis` where its two ends across it are one, exactly or but for
 /// the rounding of its numbers: the end iso curves are no farther apart than `most`, the caller's
 /// tolerance, nor than [`ROUNDED`] of the net's coordinates allows, and no weight of one end row is
 /// farther from its twin than that. `None` where they are not, or `axis` is not clamped.
@@ -513,8 +523,10 @@ const ROUNDED: f64 = 1024.0 * f64::EPSILON;
 /// takes an opening of twice the resolution for rounding.
 ///
 /// The end rows are read first and by themselves, so a net open by more than `most` costs its first
-/// pair of points or its rows, however large it is; then every point once, for the coordinates.
-/// `pay` is asked before each read with the points in it, but for the first pair.
+/// pair of points or its rows, however large it is, and one closed exactly its rows. Any other whose
+/// ends lie within `most` has every point read once, for the coordinates, though these may then
+/// show it open. `pay` is asked before each block of a read, of 64 points of the rows or 1,024 of
+/// the net, with the points in it (none for a block read again), but for the first pair.
 ///
 /// # Errors
 ///
@@ -524,23 +536,13 @@ pub fn closed_to_rounding<E>(
     axis: ParamAxis,
     most: f64,
     mut pay: impl FnMut(usize) -> Result<(), E>,
-) -> Result<Option<f64>, E> {
+) -> Result<Option<Closing>, E> {
     const BLOCK: usize = 1 << 10;
     let kv = s.knot_vector(axis);
     let (a, b) = kv.ends();
-    let l = b - a;
-    if !(kv.is_clamped() && l.is_finite() && l > 0.0) || apart_at_first(s, axis, most) {
+    let (length, lost) = eft::two_sum(b, -a);
+    if !(kv.is_clamped() && length.is_finite() && length > 0.0) || apart_at_first(s, axis, most) {
         return Ok(None);
-    }
-    if let Some(w) = s.weights() {
-        pay(row_len(w, axis))?;
-        let moved = end_rows(w, axis).and_then(|[first, last]| {
-            let there = weight_moved(&last, &first)?;
-            Some(there.max(weight_moved(&first, &last)?))
-        });
-        if !moved.is_some_and(|e| e <= ROUNDED) {
-            return Ok(None);
-        }
     }
     let gap = s.cut_gap_paid(axis, |blocks| {
         pay(usize::try_from(blocks)
@@ -550,12 +552,29 @@ pub fn closed_to_rounding<E>(
     let Some(gap) = gap.filter(|&gap| gap <= most) else {
         return Ok(None);
     };
+    if gap == 0.0 && lost == 0.0 {
+        let exact = true;
+        return Ok(Some(Closing { length, exact }));
+    }
+    if let Some(w) = s.weights() {
+        for over in blocks(row_len(w, axis)) {
+            pay(over.len())?;
+            let moved = end_rows_over(w, axis, over).and_then(|[first, last]| {
+                let there = weight_moved(&last, &first)?;
+                Some(there.max(weight_moved(&first, &last)?))
+            });
+            if !moved.is_some_and(|e| e <= ROUNDED) {
+                return Ok(None);
+            }
+        }
+    }
     let mut size = 0.0_f64;
     for block in s.points().points().chunks(BLOCK) {
         pay(block.len())?;
         size = (block.iter()).fold(size, |m, p| m.max(max_abs(Vec3::from_array(*p))));
     }
-    Ok((gap <= ROUNDED * (1.0 + size)).then_some(l))
+    let exact = false;
+    Ok((gap <= ROUNDED * (1.0 + size)).then_some(Closing { length, exact }))
 }
 
 /// Whether the first pair of points of the end rows across `axis` is by itself farther apart than

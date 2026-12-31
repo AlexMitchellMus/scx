@@ -28,7 +28,7 @@
 use core::convert::Infallible;
 use scx_curve::Curve2;
 
-use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::eft::{fma, two_prod, two_sum};
 use scx_num::extent1d::Extent1d;
@@ -44,10 +44,11 @@ use crate::flat::Halt;
 /// domain's length ([`scx_nurbs_surface::closure::closed_exactly_axis`], the one test the check
 /// reads too). For a reader that does not carry what rounding leaves open ([`Closes`]).
 pub(crate) use scx_nurbs_surface::closure::closed_exactly_axis as closed_axis;
-use scx_nurbs_surface::closure::{closed_exactly, closed_to_rounding};
+use scx_nurbs_surface::closure::closed_to_rounding;
 
 /// How a net closes across its domain's ends, read once for every decision made on it (row
-/// `PF12844`): the domain's length per axis, u then v, where it closes exactly ([`closed_exactly`]),
+/// `PF12844`): the domain's length per axis, u then v, where it closes exactly
+/// ([`scx_nurbs_surface::closure::closed_exactly`]),
 /// and where, recording no period, it closes but for rounding ([`closed_to_rounding`]). A net with a
 /// period that closes to rounding alone is read by its period, whose evaluation wraps.
 ///
@@ -59,51 +60,48 @@ pub(crate) struct Closes {
     rounded: [Option<f64>; 2],
 }
 
-/// The most the ends of a net may be apart where no operation's tolerance is at hand: the zone of the
-/// default resolution. The net's own rounding is the less of the two up to kilometres off.
+/// The most the ends of a net may be apart for any reader, whatever tolerance it gives: a tenth of
+/// the default resolution's zone. One cap for all: [`Homing`] has no tolerance at hand, and so takes
+/// home on every net a trace unrolled ([`Closes::paid`]). A net's own rounding is the less of the
+/// two up to some 4 km from the origin; farther out a net open by more is open for all of them.
 const APART: f64 = 1e-6;
 
 impl Closes {
-    /// `n`'s, its ends no farther apart than `most`. `pay` is asked with the points of each walk
-    /// before it is made; an exactly closed axis is told by its end rows, as ever, unasked.
+    /// `n`'s, its ends no farther apart than `most` nor [`APART`]. `pay` is asked with the points of
+    /// each block before it is read, for a net that closes exactly too.
     // perf: an open net costs one pair of points, or its end rows; every point is read, once an
-    // axis, only where those are within `most`
+    // axis, only where those are within `most` and not equal
     pub(crate) fn read<E>(
         n: &NurbsSurface<3>,
         most: f64,
         mut pay: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Self, E> {
-        let axes = [ParamAxis::U, ParamAxis::V];
-        let exact = axes.map(|axis| closed_exactly(n, axis));
-        let mut rounded = [None; 2];
-        for ((axis, exact), slot) in axes.into_iter().zip(exact).zip(&mut rounded) {
-            if exact.is_none() && n.period(axis).is_none() {
-                *slot = closed_to_rounding(n, axis, most, &mut pay)?;
+        let mut closes = Self::default();
+        let slots = closes.exact.iter_mut().zip(&mut closes.rounded);
+        for (axis, (exact, rounded)) in [ParamAxis::U, ParamAxis::V].into_iter().zip(slots) {
+            // one with a period is read by that where it does not close exactly
+            let free = n.period(axis).is_none();
+            let most = if free { most.min(APART) } else { 0.0 };
+            match closed_to_rounding(n, axis, most, &mut pay)? {
+                Some(c) if c.exact => *exact = Some(c.length),
+                Some(c) if free => *rounded = Some(c.length),
+                _ => {}
             }
         }
-        Ok(Self { exact, rounded })
+        Ok(closes)
     }
 
-    /// Those of `s` where it is a net, paid from `budget`, `stop` asked before each walk; and of a net
-    /// that closes to rounding alone what its copies' gap reads of it too ([`copy_gap`]).
-    pub(crate) fn paid<E: From<Exhausted> + From<Stopped>>(
+    /// Those of `s` where it is a net, paid from `budget`, `stop` asked before each block.
+    pub(crate) fn paid(
         s: &Surface,
         most: f64,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Self, E> {
+    ) -> Result<Self, Halt> {
         let Surface::Nurbs(n) = s else {
             return Ok(Self::default());
         };
-        let mut pay = |points: usize| -> Result<(), E> {
-            stop.check()?;
-            Ok(budget.charge(walk(points))?)
-        };
-        let closes = Self::read(n, most, &mut pay)?;
-        if closes.rounded.iter().any(Option::is_some) {
-            pay(4 * n.points().points().len())?;
-        }
-        Ok(closes)
+        Self::read(n, most, |points| charged(points, budget, stop))
     }
 
     /// The domain's length along `axis`, where the net closes along it.
@@ -140,9 +138,21 @@ const CUT_NORMALS: f64 = 1e-4;
 /// [`NurbsSurface::with_smooth_periods`] reads them: where they lean along the cut by far more
 /// than they leave it, they are near each other over a right angle between the normals. A cut
 /// that is not decided is not smooth here.
-pub(crate) fn one_plane_at_cut(n: &NurbsSurface<3>, axis: ParamAxis) -> bool {
-    n.seam_normals_within(axis, 1.0, 2.0 * CUT_NORMALS)
-        .unwrap_or(false)
+/// The net's walks for it, its patches and their poles, are paid first.
+pub(crate) fn one_plane_at_cut(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Halt> {
+    let (p, q) = (
+        n.knot_vector(ParamAxis::U).degree(),
+        n.knot_vector(ParamAxis::V).degree(),
+    );
+    // a patch has `(p + 1) (q + 1)` poles, and no more patches than points
+    charged((p + 1) * (q + 1) * n.points().points().len(), budget, stop)?;
+    Ok(n.seam_normals_within(axis, 1.0, 2.0 * CUT_NORMALS)
+        .unwrap_or(false))
 }
 
 /// Whole lengths moved per axis, with the lengths ([`scx_brep::pcurve::shifted`]'s `m` and
@@ -173,14 +183,17 @@ fn walk(n: usize) -> u64 {
     1 + (n / WALKED) as u64
 }
 
+/// `stop` asked, and a walk of `points` control points paid from `budget`.
+fn charged(points: usize, budget: &mut Budget, stop: &Stop) -> Result<(), Halt> {
+    stop.check()?;
+    Ok(budget.charge(walk(points))?)
+}
+
 impl Homing {
-    /// `s` read, its walk paid first. The caller has polled its stop.
-    pub(crate) fn of(s: &Surface, budget: &mut Budget) -> Result<Self, Exhausted> {
-        if let Some(n) = s.exact_net() {
-            budget.charge(walk(2 * (n.points().nrows() + n.points().ncols())))?;
-        }
+    /// `s` read, each block of its walks paid, and `stop` asked, before it.
+    pub(crate) fn of(s: &Surface, budget: &mut Budget, stop: &Stop) -> Result<Self, Halt> {
         Ok(Self {
-            closings: closings(s, |points| budget.charge(walk(points)))?,
+            closings: closings(s, |points| charged(points, budget, stop))?,
             gap: Allowance::Unread,
         })
     }
@@ -615,12 +628,23 @@ pub(crate) fn past_copies(
     rail: &Curve2,
     over: Extent1d,
     budget: &mut Budget,
-) -> Result<Option<f64>, Exhausted> {
+    stop: &Stop,
+) -> Result<Option<f64>, Halt> {
     let Surface::Nurbs(n) = support else {
         return Ok(Some(0.0));
     };
+    // most supports are the face's own net, no copies of it: told by the domains, no point read
+    if let Some(own) = face.exact_net() {
+        let longer = |axis| {
+            let (own, all) = (own.knot_vector(axis).domain(), n.knot_vector(axis).domain());
+            all.min() < own.min() && own.max() < all.max()
+        };
+        if ![ParamAxis::U, ParamAxis::V].into_iter().any(longer) {
+            return Ok(Some(0.0));
+        }
+    }
     // the one axis the support is the face's copies along
-    let copied = Homing::of(face, budget)?
+    let copied = Homing::of(face, budget, stop)?
         .closings
         .into_iter()
         .flatten()
@@ -753,9 +777,28 @@ pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<N
     n.laid_about(axis, knots, 0..=2, 1)
 }
 
+/// [`unrolled`], its walks of the whole net paid first and `stop` asked: what [`copy_gap`] reads of
+/// it, about four times over, and the three copies laid out.
+pub(crate) fn unrolled_paid(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    l: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<NurbsSurface<3>>, Halt> {
+    let points = n.points().points().len();
+    charged(
+        8 * points + 4 * n.knot_vector(axis).knots().len(),
+        budget,
+        stop,
+    )?;
+    Ok(unrolled(n, axis, l))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::budget::Exhausted;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::interval::round_up;
@@ -851,7 +894,8 @@ mod tests {
         ] {
             for n in [n.swapped(), n] {
                 let (axis, _) = closed_axis(&n).unwrap();
-                assert_eq!(one_plane_at_cut(&n, axis), smooth, "{axis:?}");
+                let one = one_plane_at_cut(&n, axis, &mut Budget::unlimited(), &Stop::new());
+                assert_eq!(one, Ok(smooth), "{axis:?}");
                 // what the partials alone say
                 let said = std::sync::Arc::new(n).with_smooth_periods();
                 assert!(said.period(axis).is_some(), "{axis:?}");
@@ -892,7 +936,7 @@ mod tests {
             (ring(0.1), 0.0),
             (opened(&ring(0.1), bit), 8e-16),
         ] {
-            assert!(closed_exactly(&n, ParamAxis::U).is_none());
+            assert_eq!(closes(&n).exact, [None; 2]);
             let (axis, len) = closes(&n).one().unwrap();
             assert_eq!(axis, ParamAxis::U);
             let gap = copy_gap(&n, axis, len).unwrap();
@@ -937,38 +981,29 @@ mod tests {
     /// end rows; one open there takes none.
     #[test]
     fn a_net_s_closing_is_read_within_the_grant() {
-        #[derive(Debug, PartialEq)]
-        enum Ended {
-            Spent,
-            Stopped,
-        }
-        impl From<Exhausted> for Ended {
-            fn from(_: Exhausted) -> Self {
-                Self::Spent
-            }
-        }
-        impl From<Stopped> for Ended {
-            fn from(_: Stopped) -> Self {
-                Self::Stopped
-            }
-        }
         let bit = opened(&ring(0.0), |x| f64::from_bits(x.to_bits() + 1));
         let on = |n: NurbsSurface<3>| Surface::Nurbs(std::sync::Arc::new(n));
         let read = |s: &Surface, grant: u64, stop: &Stop| {
-            Closes::paid::<Ended>(s, 1e-6, &mut Budget::new(grant), stop)
+            Closes::paid(s, 1e-6, &mut Budget::new(grant), stop)
         };
+        let spent = |limit| Err(Halt::Exhausted(Exhausted { limit }));
         let (go, stopped) = (Stop::new(), Stop::new());
         stopped.set();
+        // one that closes exactly is paid for as well
+        let exact = on(ring(0.0));
+        assert_eq!(read(&exact, 0, &go), spent(0));
+        assert_eq!(read(&exact, 100, &stopped), Err(Halt::Stopped));
+        assert!(read(&exact, 100, &go).unwrap().one().is_some());
         let (near, late) = (on(bit), on(opened(&ring(0.0), |x| x + 1.0)));
         let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
         let sheet = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]].map(|[x, y]| [x, y, 0.0]);
         let sheet = Net::new(2, 2, sheet.to_vec()).unwrap();
         let open = on(NurbsSurface::new(line(), line(), sheet, None).unwrap());
-        assert_eq!(read(&near, 0, &go), Err(Ended::Spent));
-        assert_eq!(read(&near, 2, &go), Err(Ended::Spent));
-        assert_eq!(read(&near, 100, &stopped), Err(Ended::Stopped));
+        assert_eq!(read(&near, 0, &go), spent(0));
+        assert_eq!(read(&near, 2, &go), spent(2));
+        assert_eq!(read(&near, 100, &stopped), Err(Halt::Stopped));
         assert!(read(&near, 100, &go).unwrap().one().is_some());
-        assert_eq!(read(&late, 0, &go), Err(Ended::Spent));
+        assert_eq!(read(&late, 0, &go), spent(0));
         assert_eq!(read(&late, 100, &go), Ok(Closes::default()));
         assert_eq!(read(&open, 0, &stopped), Ok(Closes::default()));
     }
@@ -1114,7 +1149,7 @@ mod tests {
             Surface::Nurbs(std::sync::Arc::new(net)),
         );
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        let mut homing = Homing::of(&face, &mut budget).unwrap();
+        let mut homing = Homing::of(&face, &mut budget, &stop).unwrap();
         let gap = homing.gap(&face, &mut budget, &stop).unwrap().unwrap();
         let rail = Curve2::Line(
             scx_curve::Line2::new(Point2::new(0.0, 0.5), Vec2::new(1.0, 0.0)).unwrap(),
@@ -1138,7 +1173,7 @@ mod tests {
         }
         let mut past = |a: f64, b: f64| {
             let over = Extent1d::new(a, b).unwrap();
-            past_copies(&face, &support, &rail, over, &mut budget).unwrap()
+            past_copies(&face, &support, &rail, over, &mut budget, &stop).unwrap()
         };
         assert_eq!(past(-0.75 * l, 1.75 * l), Some(0.0));
         assert_eq!(past(0.0, 3.0 * l), None);
@@ -1164,9 +1199,10 @@ mod tests {
         let s = Surface::Nurbs(std::sync::Arc::new(net));
         let stop = Stop::new();
 
-        assert!(Homing::of(&s, &mut Budget::new(100)).is_err());
+        // its end rows are two points long: a block of them tells that it closes
+        assert!(Homing::of(&s, &mut Budget::new(2), &stop).is_err());
         let mut budget = Budget::new(1_000);
-        let mut homing = Homing::of(&s, &mut budget).unwrap();
+        let mut homing = Homing::of(&s, &mut budget, &stop).unwrap();
         assert!(matches!(
             homing.gap(&s, &mut budget, &stop),
             Err(Halt::Exhausted(_))
@@ -1451,7 +1487,7 @@ mod tests {
 
             let over = Extent1d::new(5.0, 8.0 + 1e-12).unwrap();
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let past = past_copies(&face, &support, &pc, over, &mut budget);
+            let past = past_copies(&face, &support, &pc, over, &mut budget, &Stop::new());
             let past = past.unwrap().unwrap();
             let far = (0..=300)
                 .map(|i| over.min() + over.length() * f64::from(i) / 300.0)
@@ -1517,7 +1553,15 @@ mod tests {
         let control = |a: f64| rail([-a, 5.0 / 3.0 * a, 5.0 / 3.0 * a, -a]);
         let ask = |rail: &Curve2, support: &Surface, over: [f64; 2]| {
             let over = Extent1d::new(over[0], over[1]).unwrap();
-            past_copies(face, support, rail, over, &mut Budget::unlimited()).unwrap()
+            past_copies(
+                face,
+                support,
+                rail,
+                over,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
         };
         let whole = [1.0, 2.0];
         // how far the rail on the support and on the face, named a length back, are apart

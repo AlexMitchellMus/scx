@@ -1917,11 +1917,11 @@ fn band_open_by(g: f64, x: f64, weight: Option<f64>) -> NurbsSurface<3> {
 /// How `s` closes along u to rounding, no farther open than `most`, and the points read for it.
 fn rounded(s: &NurbsSurface<3>, most: f64) -> (Option<f64>, usize) {
     let mut read = 0;
-    let Ok(l) = closed_to_rounding(s, ParamAxis::U, most, |n| {
+    let Ok(c) = closed_to_rounding(s, ParamAxis::U, most, |n| {
         read += n;
         Ok::<_, core::convert::Infallible>(())
     });
-    (l, read)
+    (c.map(|c| c.length), read)
 }
 
 /// Row `PF12844`: an opening is no rounding for standing far from the origin. Rounding there is.
@@ -1998,4 +1998,61 @@ fn an_open_net_is_not_walked_to_be_told_open() {
         Ok(())
     });
     assert_eq!(spent, Err("spent"));
+}
+
+/// Rows of 32,768 points whose first pair is one: whichever way they close, no more than a block is
+/// read unasked, and an exactly closed net costs its rows alone.
+#[test]
+fn a_long_end_row_is_paid_for_in_blocks() {
+    let cols = 32_768_usize;
+    let round = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, 0.0],
+    ];
+    #[allow(clippy::cast_precision_loss)]
+    let height = |j: usize| j as f64 / (cols - 1) as f64;
+    let v: Vec<f64> = [0.0]
+        .into_iter()
+        .chain((0..cols).map(height))
+        .chain([1.0])
+        .collect();
+    let net = |g: f64| {
+        let points: Vec<[f64; 3]> = (round.iter().enumerate())
+            .flat_map(|(i, p)| {
+                (0..cols).map(move |j| {
+                    let by = if i == 5 && j > 0 { g } else { 0.0 };
+                    [p[0], p[1] + by, height(j)]
+                })
+            })
+            .collect();
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+        let v = KnotVector::new(1, v.clone()).unwrap();
+        let ones = Net::new(6, cols, vec![1.0; 6 * cols]).unwrap();
+        NurbsSurface::new(u, v, Net::new(6, cols, points).unwrap(), Some(ones)).unwrap()
+    };
+    let all = 6 * cols;
+    for (g, exact, least, most) in [
+        (0.0, Some(true), cols, 2 * cols),
+        (5e-7, None, all, all + 3 * cols),
+        (2e-5, None, cols, 2 * cols),
+    ] {
+        let net = net(g);
+        let (mut read, mut largest, mut asked) = (0, 0, 0);
+        let Ok(got) = closed_to_rounding(&net, ParamAxis::U, 1e-6, |n| {
+            (read, largest, asked) = (read + n, largest.max(n), asked + 1);
+            Ok::<_, core::convert::Infallible>(())
+        });
+        assert_eq!(got.map(|c| c.exact), exact, "{g}");
+        assert!((least..=most).contains(&read), "{g}: {read}");
+        assert!(
+            largest <= 1024 && asked >= cols / 64,
+            "{g}: {largest} {asked}"
+        );
+        let spent = closed_to_rounding(&net, ParamAxis::U, 1e-6, |_| Err("spent"));
+        assert_eq!(spent, Err("spent"), "{g}");
+    }
 }
