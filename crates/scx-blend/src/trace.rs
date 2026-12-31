@@ -4182,19 +4182,14 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
             }
             Err(outside)
         }
-        // row PF8638: a closed edge alone, its middle's foot off over a smooth edge, starts at
-        // the first of its quarters on its faces, traced once, or stays off as from its middle
+        // row PF8638, issue 3605: a closed edge alone, its middle's foot off past the end of a
+        // face, starts at the first of the stations [`past_the_end`] names on its faces, traced once,
+        // or stays off as from its middle: that is half round from its seam, which says nothing of
+        // the blend
         Err(outside @ TraceError::StartsOutside { face, .. }) if n == 1 && ring(ask.joins) => {
-            if off_over_smooth(ask, face, budget)?
-                && let Some(s) = started_on_its_own::<R, _>(
-                    ask,
-                    &outside,
-                    tv,
-                    was,
-                    &lone_starts(tv),
-                    &same,
-                    budget,
-                )?
+            if let Some(at) = past_the_end(ask, face, tv, budget)?
+                && let Some(s) =
+                    started_on_its_own::<R, _>(ask, &outside, tv, was, &at, &same, budget)?
             {
                 return Ok(Begun::Started(s));
             }
@@ -5336,35 +5331,102 @@ fn ring(joins: [Option<VertexId>; 2]) -> bool {
     matches!(joins, [Some(a), Some(b)] if a == b)
 }
 
-/// Row `PF8638`: whether the foot on `face` of the first station at the middle of `ask`'s edge,
-/// told outside the face ([`TraceError::StartsOutside`]), is off it past a smooth edge, the
-/// face's edge nearest the foot. The ball rolls over that edge part way round a closed edge (a
-/// bore's rim whose blend reaches over an earlier round of the block's edge on one side), so the
-/// run starts at the first of its quarters ([`lone_starts`]) whose feet are on their faces, by
-/// that quarter's one trace ([`started_on_its_own`]), and its rails' crossings of that edge are rolled over, wherever the closed edge's own vertex lies (the pin traces the
-/// whole ring and splits it at those crossings, `Recovery::segments`).
+/// The foot on `face` of the first station at the middle of `ask`'s edge, told outside the face
+/// ([`TraceError::StartsOutside`]), and the edge of the face nearest it; `None` where that is `ask`'s
+/// own edge.
 ///
 /// # Errors
 ///
 /// [`TraceError::Exhausted`] and [`TraceError::Stopped`], and an edge of the face not read.
+fn middle_past(
+    ask: &LinkAsk<'_, '_>,
+    face: FaceId,
+    budget: &mut Budget,
+) -> Result<Option<(Point3, EdgeId)>, TraceError> {
+    let Some(foot) = middle_foot(ask, face, budget)? else {
+        return Ok(None);
+    };
+    let near = edge_within(ask.body, face, foot, f64::INFINITY, budget, ask.stop)?;
+    Ok(near.filter(|x| !ask.e.covers(*x)).map(|x| (foot, x)))
+}
+
+/// Whether the foot of `ask`'s middle off `face` is past a smooth edge ([`middle_past`]).
+///
+/// # Errors
+///
+/// As [`middle_past`]'s.
 fn off_over_smooth(
     ask: &LinkAsk<'_, '_>,
     face: FaceId,
     budget: &mut Budget,
 ) -> Result<bool, TraceError> {
-    let Some(foot) = middle_foot(ask, face, budget)? else {
-        return Ok(false);
-    };
-    match edge_within(ask.body, face, foot, f64::INFINITY, budget, ask.stop)? {
-        Some(x) if !ask.e.covers(x) => {
-            match crate::chain::smooth_seam(ask.body, x, budget, ask.stop) {
-                // a sheet's own boundary: nothing to roll over
-                Err(TraceError::NotTwoFaces { .. }) => Ok(false),
-                r => r,
-            }
-        }
-        _ => Ok(false),
+    match middle_past(ask, face, budget)? {
+        Some((_, x)) => rolled_over(ask, x, budget),
+        None => Ok(false),
     }
+}
+
+/// Whether `x` is smooth, so that a rail that leaves a face over it is rolled over.
+///
+/// # Errors
+///
+/// As [`crate::chain::smooth_seam`]'s, but for a sheet's own boundary.
+fn rolled_over(ask: &LinkAsk<'_, '_>, x: EdgeId, budget: &mut Budget) -> Result<bool, TraceError> {
+    match crate::chain::smooth_seam(ask.body, x, budget, ask.stop) {
+        // a sheet's own boundary: nothing to roll over
+        Err(TraceError::NotTwoFaces { .. }) => Ok(false),
+        r => r,
+    }
+}
+
+/// The stations between `tv` a closed edge alone is tried from where the foot of `ask`'s middle off
+/// `face` is past an edge the face ends at ([`middle_past`]): past a smooth one its quarters
+/// ([`lone_starts`], row `PF8638`), past a sharp convex one all of [`ring_starts`] (issue 3605).
+/// `None` for a round past one that is blended too: that the two cross, and so go together, is read
+/// from the plan by the one of them that is off (#649, [`crate::crease::rims_meet`]); two chamfers
+/// that cross are let through before the plan ([`crate::crease::chamfer_rims_meet`]), wherever they
+/// start. Nor past a concave one, the foot of what stands on the face: the blend runs on under that
+/// (row `PF9334`). Nor for a concave edge, a boss's foot whose blend is wider than the face it stands
+/// on: told off that, it goes first beside other blends (`overflow_first` in [`crate::insert`]). Where
+/// its foot is on the edge to the tolerance the blend only touches that, off the face by a rounding.
+///
+/// # Errors
+///
+/// As [`middle_past`]'s.
+fn past_the_end(
+    ask: &LinkAsk<'_, '_>,
+    face: FaceId,
+    tv: [f64; 2],
+    budget: &mut Budget,
+) -> Result<Option<Vec<f64>>, TraceError> {
+    use crate::error::PlanError;
+    let Some((foot, x)) = middle_past(ask, face, budget)? else {
+        return Ok(None);
+    };
+    // the ball rolls over that edge part way round a closed edge (a bore's rim whose blend reaches
+    // over an earlier round of the block's edge on one side). Where both quarters are off as well it
+    // stays off, and is built so (a junction's round past the rounded rim of its groove, on the four
+    // sides of a cube: `tests/groove_ball_junction.rs`)
+    if rolled_over(ask, x, budget)? {
+        return Ok(Some(lone_starts(tv)));
+    }
+    let round = matches!((&ask.size, ask.section), (Size::Radius(_), Section::Circle));
+    if round && ask.rims.is_asked(x) {
+        return Ok(None);
+    }
+    let convex = |e: EdgeId, budget: &mut Budget| {
+        match crate::plan::convex(ask.body, e, ask.size.scale().mm(), budget, ask.stop) {
+            Ok(yes) => Ok(yes),
+            Err(PlanError::Exhausted(e)) => Err(TraceError::Exhausted(e)),
+            Err(PlanError::Stopped) => Err(TraceError::Stopped),
+            // (a bend not read is none the face is known to end at)
+            Err(_) => Ok(false),
+        }
+    };
+    let ends_there = convex(x, budget)?
+        && (convex(ask.e.at_end(0), budget)?
+            || foot_on_boundary(ask.body, face, foot, ask.tol, budget, ask.stop)?);
+    Ok(ends_there.then(|| ring_starts(tv)))
 }
 
 /// Row `PF12016`: whether a chamfer held from a lone edge is off a face over a smooth edge at the
@@ -5424,6 +5486,26 @@ fn lone(n: usize, joins: [Option<VertexId>; 2]) -> bool {
 fn lone_starts([ta, tb]: [f64; 2]) -> Vec<f64> {
     let q = 0.25 * (tb - ta);
     vec![ta + q, tb - q]
+}
+
+/// The stations a closed edge alone is tried from where its middle's foot is off a face past a sharp
+/// edge (issue 3605): its quarters ([`lone_starts`]), the eighths and the sixteenths between them,
+/// and one on either side of its own vertex, so that no sixteenth of the turn is without one. The
+/// run starts at the first whose feet are on their faces, by that station's one trace
+/// ([`started_on_its_own`]), and its rails leave over that edge, wherever the closed edge's own
+/// vertex lies (the pin traces the whole ring and splits it at those crossings,
+/// `Recovery::segments`). The quarters alone miss a blend that is on its face for short stretches (a
+/// bore in a bar little wider than it, its seam between the bar's length and its width).
+fn ring_starts([ta, tb]: [f64; 2]) -> Vec<f64> {
+    let at = |i: u32, n: u32| ta + (tb - ta) * (f64::from(i) / f64::from(n));
+    let between = [8, 16]
+        .into_iter()
+        .flat_map(|n| (1..n).step_by(2).map(move |i| (i, n)))
+        .chain([(1, 32), (31, 32)]);
+    lone_starts([ta, tb])
+        .into_iter()
+        .chain(between.map(|(i, n)| at(i, n)))
+        .collect()
 }
 
 /// The first stations a link's run is tried from where its middle's feet are off its faces
@@ -26577,5 +26659,39 @@ mod tests {
         );
         assert!(matches!(failed, Some(Err(TraceError::Smooth { .. }))));
         assert_eq!(traced, [0.25]);
+    }
+
+    /// Issue 3605: past its quarters a closed edge alone is tried at the eighths, the sixteenths
+    /// between them and beside its own vertex, each station once and never its middle, so a blend
+    /// on its faces for a sixteenth of the turn is met wherever the seam lies.
+    #[test]
+    fn a_closed_edge_is_tried_at_its_sixteenths_after_its_quarters() {
+        let at = ring_starts([0.0, 16.0]);
+        assert_eq!(
+            at,
+            [
+                4.0, 12.0, 2.0, 6.0, 10.0, 14.0, 1.0, 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0, 0.5,
+                15.5
+            ]
+        );
+        // (its middle, off its faces, is asked first)
+        let mut round = [&at[..], &[8.0]].concat();
+        round.sort_by(f64::total_cmp);
+        let next = round.iter().skip(1).chain([&16.5]);
+        assert!(round.iter().zip(next).all(|(a, b)| b - a <= 1.0));
+        let on = |t: f64| (6.5..7.5).contains(&t);
+        let start = own_face_start(
+            &at,
+            &mut (),
+            |t, ()| {
+                Ok(if on(t) {
+                    OwnProbe::Touches
+                } else {
+                    OwnProbe::Off
+                })
+            },
+            |t, ()| Ok(t),
+        );
+        assert!(matches!(start, Some(Ok((t, _, false))) if t == 7.0));
     }
 }

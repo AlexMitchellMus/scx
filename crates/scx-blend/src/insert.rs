@@ -30977,6 +30977,7 @@ impl Insert<'_> {
             {
                 touch.on_edge = Place::At(v);
             }
+            self.at_the_touch_made(&mut touch, coincide, budget)?;
             // both pieces before either is split
             let mut pieces = [None; 2];
             let mut stands = true;
@@ -31660,6 +31661,66 @@ impl Insert<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Row `PF11409`: `touch` put at the vertex an earlier one has given its edge, where another rail
+    /// touches that from its other face and the two places are one point (`coincide`). The rail is then
+    /// split at its foot of that vertex, or its own vertex there made that one. Split once more beside
+    /// it, the edge would have a piece shorter than the resolution, and at the very parameter none that
+    /// holds it: that touch would be left out, and its face whole.
+    // perf: per touch that splits its edge, a unit for each piece split off any so far, and one
+    // inversion on the rail where it is put at a vertex
+    fn at_the_touch_made(
+        &self,
+        touch: &mut Touch,
+        coincide: impl Fn(f64, &Point3) -> bool,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        let shape = |e: EdgeId| match self.draft.edge(e).map(|g| &g.geometry().shape) {
+            Some(EdgeShape::Curve { curve, interval }) => Some((curve, interval)),
+            _ => None,
+        };
+        let place = |v: VertexId| self.draft.vertex(v).map(scx_brep::Vertex::point);
+        let (Place::Split(te), Some((curve, _))) = (touch.on_edge, shape(touch.edge)) else {
+            return Ok(());
+        };
+        let p = curve.point(te);
+        let mut made: Option<(f64, VertexId, Point3)> = None;
+        for &(of, x) in &self.pieces {
+            spend(budget, self.stop)?;
+            let ends = (self.draft.edge(x).filter(|_| of == touch.edge)).map(scx_brep::Edge::ends);
+            for v in ends.into_iter().flatten() {
+                if let Some(q) = place(v)
+                    && coincide(q.distance(p), &q)
+                    && made.is_none_or(|(d, ..)| q.distance(p) < d)
+                {
+                    made = Some((q.distance(p), v, q));
+                }
+            }
+        }
+        let Some((_, v, q)) = made else {
+            return Ok(());
+        };
+        let (on_rail, gap) = match touch.on_rail {
+            Place::At(w) => (Place::At(w), place(w).map(|w| w.distance(q))),
+            Place::Split(tr) => {
+                let piece = self.piece_at(touch.rail, tr, budget)?;
+                let Some((rail, over)) = piece.and_then(shape) else {
+                    return Ok(());
+                };
+                match rail.invert_within(q, Some(over), budget, self.stop) {
+                    Ok(Inversion::Inside(f)) => (Place::Split(f.at), Some(f.distance)),
+                    Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                    Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                    _ => return Ok(()),
+                }
+            }
+        };
+        if let Some(gap) = gap.filter(|g| coincide(*g, &q)) {
+            (touch.on_rail, touch.on_edge) = (on_rail, Place::At(v));
+            touch.gap = touch.gap.max(gap);
+        }
+        Ok(())
     }
 
     /// Whether `v` is an end of edge `e` or of a piece split off it.
@@ -51099,6 +51160,7 @@ mod fit_named {
         use crate::plan::Earlier;
         use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
         use scx_num::budget::Stop;
+        use scx_num::vector3d::Vec3;
         let doc = scx_brep::Document::default();
         let opts = BlendOptions::default();
         let run = |limit: Option<u64>, stop: &Stop, f: &mut dyn FnMut(&mut Cx<'_>)| {
@@ -51111,9 +51173,15 @@ mod fit_named {
         run(None, &go, &mut |cx| {
             let hole = ([9.9, 0.0], 5.0, 1.0);
             bodies.push(bored(-1.0, &[hole], cx));
-            // a third hole 0.1 from the disc's rim, which the disc's chamfer runs over: at these seams
-            // the pair is not cut
-            bodies.push(bored(1.0, &[hole, ([-12.9, 0.0], 2.0, 1.0)], cx));
+            // a third hole 0.1 from the disc's rim and less deep than the chamfer that runs over it:
+            // the pair is not cut, wherever the seams lie
+            let disc = bored(1.0, &[hole], cx);
+            let at = Point3::new(-12.9, 0.0, 4.7);
+            let at = scx_num::frame::Frame::new(at, Vec3::Z, Vec3::X).unwrap();
+            let [r, high] = [2.0, 1.0].map(scx_num::units::Length::from_mm);
+            let pit = scx_make::cylinder(&at, r, high, cx).unwrap().body;
+            let cut = scx_boolean::boolean(&disc, &pit, scx_boolean::BooleanOp::Subtract, cx);
+            bodies.push(cut.unwrap().body);
         });
         for (body, builds) in bodies.iter().zip([true, false]) {
             let asks = [(0.0, 15.0), (9.9, 5.0)].map(|(x, r)| equal(top_rim(body, x, r), 0.5));
@@ -51133,15 +51201,13 @@ mod fit_named {
                 };
                 let before = cx.scratch.charged();
                 let made = super::blend_after(body, &asks, &opts, earlier, cx);
-                // the third hole's rim, which the disc's rail runs out over
+                // the third hole's rim, which the disc's rail leaves the top over
                 let over = matches!(
-                    made,
-                    Err(InsertError::Geom {
-                        cause: GeomError::RunOut { .. },
-                        ..
-                    })
+                    &made,
+                    Err(InsertError::Unrolled { overflow, .. })
+                        if matches!(**overflow, Overflow::Leaves { chain: 0, .. })
                 );
-                assert_eq!((made.is_ok(), over), (builds, !builds));
+                assert_eq!((made.is_ok(), over), (builds, !builds), "{:?}", made.err());
                 trim = cx.scratch.charged() - before;
                 match super::blend(body, &asks, cx) {
                     Ok(_) => assert!(builds),
