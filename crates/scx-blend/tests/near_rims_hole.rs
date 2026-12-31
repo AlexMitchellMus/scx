@@ -18,7 +18,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, blend, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, Size, blend, blend_with,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -27,6 +29,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
@@ -333,6 +336,158 @@ fn a_round_wider_than_a_disc_is_thick_is_cut_by_the_hole_its_edge_crosses() {
             let part = cut(&disc, &half);
             let after = sound(&cut(&round(&part, proofs), &hole), "half, hole after");
             holds(&round(&cut(&part, &hole), proofs), after, "half");
+        }
+    }
+}
+
+/// The same disc with a pocket of radius 2 across the rail, 1 to 3 high: the integral of its slices as
+/// above, and what is left of a cone of radius 0.6 on its floor, 0.5 high to `h`, a hand formula.
+const POCKET: f64 = 1_803.755_700_776;
+
+fn over_cone(h: f64) -> f64 {
+    let up = h - 0.5;
+    core::f64::consts::PI * 0.36 * up * up * up / (3.0 * h * h)
+}
+
+/// What stands in the pocket.
+#[derive(Clone, Copy, Debug)]
+enum Stands {
+    Nothing,
+    /// A cone from 0.5 up to `h` above it, 13.5 from the disc's axis. The round's ball passes 2.1225 above
+    /// the bottom there.
+    Cone(f64),
+    /// A rib 0.4 wide along the way out from the axis, from and to these distances, up to this height. It
+    /// is joined to the pocket's wall.
+    Rib(f64, f64, f64),
+}
+
+/// The disc with the pocket and what stands in it, each piece mirrored in `y = 0` or not (a mirrored
+/// cylinder's or cone's surface runs the other way about), and all of it mirrored after.
+fn pocketed(stands: Stands, each: [bool; 3], all: bool) -> Brep {
+    let mirror = |b: Brep, yes: bool| {
+        if !yes {
+            return b;
+        }
+        let map = Affine::reflection(Point3::ORIGIN, Vec3::Y).unwrap();
+        let (doc, mut draft) = (Document::default(), b.into_draft());
+        draft.transform(&map, &doc).unwrap();
+        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+    };
+    // a piece to be mirrored is made on the other side
+    let out = |k: usize| way(if each[k] { -1.3 } else { 1.3 });
+    let up = |k: usize, d: f64, z: f64| {
+        Frame::new(Point3::ORIGIN + out(k) * d + Vec3::Z * z, Vec3::Z, Vec3::X).unwrap()
+    };
+    let made =
+        |k: usize, f: &dyn Fn(&mut Cx<'_>) -> Brep| mirror(with_cx(Proofs::Prove, f), each[k]);
+    let disc = made(0, &|cx| {
+        let f = up(0, 0.0, 0.0);
+        scx_make::cylinder(&f, mm(15.0), mm(3.0), cx).unwrap().body
+    });
+    let pocket = made(1, &|cx| {
+        let f = up(1, 12.9, 1.0);
+        scx_make::cylinder(&f, mm(2.0), mm(6.0), cx).unwrap().body
+    });
+    let part = cut(&disc, &pocket);
+    let post = match stands {
+        Stands::Nothing => return mirror(part, all),
+        Stands::Cone(h) => made(2, &|cx| {
+            let f = up(2, 13.5, 0.5);
+            scx_make::cone(&f, [mm(0.6), mm(0.0)], mm(h), cx)
+                .unwrap()
+                .body
+        }),
+        Stands::Rib(from, to, top) => made(2, &|cx| {
+            let x = out(2);
+            let corner = Point3::ORIGIN + x * from - Vec3::Z.cross(x) * 0.2 + Vec3::Z * 0.5;
+            let f = Frame::new(corner, Vec3::Z, x).unwrap();
+            scx_make::block(&f, [mm(to - from), mm(0.4), mm(top - 0.5)], cx)
+                .unwrap()
+                .body
+        }),
+    };
+    let both = with_cx(Proofs::Prove, |cx| {
+        boolean(&part, &post, BooleanOp::Union, cx)
+    });
+    mirror(both.unwrap().body, all)
+}
+
+/// The rim's round of 4, rolled past the wall.
+fn rolled(b: &Brep, proofs: Proofs) -> Result<Brep, InsertError> {
+    let on = |p: Point3| (p.z - 3.0).abs() < 1e-9 && (fmath::hypot(p.x, p.y) - 15.0).abs() < 1e-6;
+    let edges: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => [0.1, 0.5, 0.8]
+                .iter()
+                .all(|k| on(curve.point(interval.min() + interval.length() * k))),
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(edges.len(), 1);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(4.0)),
+        section: Section::Circle,
+    };
+    let past = BlendOptions {
+        edge_overflow: EdgeOverflow::RollPast,
+        ..BlendOptions::default()
+    };
+    with_cx(proofs, |cx| blend_with(b, &[ask], &past, cx)).map(|b| b.done.body)
+}
+
+/// The round takes some of the pocket's wall and floor and leaves a low cone or rib in it as it was. One it
+/// would cut is a feature it strays into, as one on the disc's top is: refused by name, not cut. So with
+/// every piece's surface running either way about, on the mirrored part and on its spline copy.
+#[test]
+fn a_round_over_a_pocket_leaves_what_stands_in_it_or_is_refused() {
+    // above the floor, the rib from the wall: the part's own volume tells it
+    let rib = |s: Stands| {
+        sound(&pocketed(s, [false; 3], false), "with the rib")
+            - sound(&pocketed(Stands::Nothing, [false; 3], false), "without")
+    };
+    let (low, high) = (Stands::Rib(10.5, 12.0, 1.5), Stands::Rib(14.0, 14.95, 2.0));
+    for (stands, want) in [
+        (Stands::Nothing, Some(POCKET)),
+        (Stands::Cone(1.4), Some(POCKET + over_cone(1.4))),
+        (Stands::Cone(2.4), None),
+        (low, Some(POCKET + rib(low))),
+        (high, None),
+    ] {
+        let turned = [
+            ([false; 3], false),
+            ([true, false, false], false),
+            ([false, true, false], false),
+            ([false, false, true], false),
+            ([true; 3], false),
+            ([false; 3], true),
+        ];
+        let mut parts: Vec<(String, Brep)> = turned
+            .into_iter()
+            .map(|(each, all)| {
+                let what = format!("{stands:?} mirrored {each:?} {all}");
+                (what, pocketed(stands, each, all))
+            })
+            .collect();
+        let copy = scx_bodyq::nurbs_twin(&parts[0].1, &[]).unwrap().body;
+        parts.push((format!("{stands:?} splines"), copy));
+        for (what, part) in parts {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("{what} {proofs:?}");
+                match (rolled(&part, proofs), want) {
+                    (Ok(out), Some(want)) => holds(&out, want, &what),
+                    (Err(e), None) => {
+                        let text = format!("{e:?}");
+                        assert!(text.contains("Blocked"), "{what}: {text}");
+                    }
+                    (Ok(out), None) => {
+                        panic!("{what}: built, {}", sound(&out, &what));
+                    }
+                    (Err(e), Some(_)) => panic!("{what}: {e:?}"),
+                }
+            }
         }
     }
 }

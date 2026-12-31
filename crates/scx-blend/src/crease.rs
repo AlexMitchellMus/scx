@@ -4786,23 +4786,32 @@ fn taken(
                     let touch = if fill {
                         BTreeSet::new()
                     } else {
-                        let mut walls = touched_walls(body, r, zone, budget, cx.stop)?;
-                        // nor does the plan name an opening the rail on the one face runs over where
-                        // the ball is off the other (row PF13327)
-                        walls.extend(opened_walls(body, r, zone, budget, cx)?);
-                        walls
+                        touched_walls(body, r, zone, budget, cx.stop)?
                     };
-                    let more = if touch.contains(&face) {
-                        changed_past(body, step, (&ok, &touch), &cut, |n| {
+                    // nor does the plan name an opening the rail on the one face runs over where the
+                    // ball is off the other (row PF13327): each face changed has to be one of its own
+                    let mouths = if fill {
+                        None
+                    } else {
+                        Mouths::of(body, r, zone, cx)
+                    };
+                    let strays = if touch.contains(&face) || mouths.is_some() {
+                        all_strayed(body, step, (&ok, &touch), &cut, mouths.is_none(), |n| {
                             cx.stop.check()?;
                             budget.charge(n as u64)?;
                             Ok::<(), InsertError>(())
                         })?
                     } else {
-                        Some(face)
+                        vec![face]
                     };
-                    if let Some(face) = more {
-                        return Err(refuse(RollWhy::Blocked { face }));
+                    for face in strays {
+                        let own = match &mouths {
+                            Some(m) => m.owns(face, budget)?,
+                            None => false,
+                        };
+                        if !own {
+                            return Err(refuse(RollWhy::Blocked { face }));
+                        }
                     }
                 }
             }
@@ -10566,109 +10575,243 @@ fn touched_walls(
     Ok(out)
 }
 
-/// The walls of the openings in the faces `r` stands on that its strip runs over, where `r` turns about
-/// an axis (row `PF13327`: a ball with two flats whose rims pass close by, the one rounded on to the other
-/// over a small hole). Where the ball is off one face the plan says that alone, so [`openings`] has no
-/// leave to read the hole in the other face from, and the wall was taken for a feature the round strays into.
+/// The openings in the faces `r` stands on that its strip runs over, where `r` turns about an axis (row
+/// `PF13327`: a ball with two flats whose rims pass close by, the one rounded on to the other over a small
+/// hole). Where the ball is off one face the plan says that alone, so [`openings`] has no leave to read the
+/// hole in the other face from, and the wall was taken for a feature the round strays into.
 ///
-/// A wall counts where it stands at a sharp convex edge of the face, and the edge comes into the strip
-/// between the rounded edge and the rail by more than `zone`, between the rounded edge's own ends
-/// ([`Strip`]): the wall goes down from there into what the round takes. A boss's wall, at a concave edge, does not count. With such a wall go the
-/// faces it meets at sharp concave edges, and those they meet so: the floor of a pocket so shallow that
-/// the round takes some of it.
-///
-/// Round an arc, the loop that holds the arc is not read: past the arc's ends it is the face's own outline,
-/// whose walls [`side_runs_past`] and the ends' cuts answer for, not an opening's. A whole circle has no ends,
-/// and its loop may hold an opening joined to it by the face's seam (as in [`openings`]).
-///
-/// The edge is searched at [`Strip::STATIONS`] places and between the best of them. A place found in the
-/// strip shows that the edge enters it; an entry between the places that is not found leaves the refusal.
-///
-/// # Errors
-///
-/// A spent budget or a stop: each use of the two faces, each place read and each fin is charged first.
-fn opened_walls(
-    body: &Brep,
-    r: &Round,
+/// The leave is the opening's alone, and each face the cut changed has to have it by itself ([`Self::owns`]):
+/// what stands in the opening, a post on its floor or a rib along its wall, is a feature the round strays
+/// into as one beside the opening is.
+struct Mouths<'a> {
+    body: &'a Brep,
+    r: &'a Round,
+    /// The faces the ball is not off, each with its strip.
+    strips: Vec<(FaceId, Strip)>,
+    whole: bool,
+    size: f64,
     zone: f64,
-    budget: &mut Budget,
-    cx: &Cx<'_>,
-) -> Result<BTreeSet<FaceId>, InsertError> {
-    let mut out = BTreeSet::new();
-    let Some(t) = r.turned else {
-        return Ok(out);
-    };
-    let size = r.feet[0].length().max(r.feet[1].length());
-    let mut next = Vec::new();
-    for ((f, foot), off) in r.faces.iter().zip(r.feet).zip(r.off) {
+    stop: &'a Stop,
+}
+
+impl<'a> Mouths<'a> {
+    /// `None` where no face `r` stands on has a strip to read.
+    fn of(body: &'a Brep, r: &'a Round, zone: f64, cx: &Cx<'a>) -> Option<Self> {
+        let t = r.turned?;
         // every face beside one the ball is off may change already ([`stray_ok`])
-        if off {
-            continue;
-        }
-        let Some(face) = body.face(*f) else {
-            continue;
-        };
-        let Some(strip) = Strip::of(&t, r.start, foot, zone) else {
-            continue;
-        };
-        for l in face.loops() {
-            let mut own = false;
-            for u in l.uses() {
-                cx.stop.check()?;
-                budget.charge(1)?;
-                own |= u.record().edge == r.edge;
-            }
-            if own && !t.whole {
-                continue;
-            }
-            for u in l.uses() {
-                cx.stop.check()?;
-                budget.charge(1)?;
-                let edge = u.edge();
-                let EdgeShape::Curve { curve, interval } = edge.shape() else {
-                    continue;
-                };
-                if edge.id() == r.edge || !strip.entered(curve, interval, zone, budget, cx.stop)? {
-                    continue;
-                }
-                if bend_read(body, edge.id(), size, budget, cx.stop)? != Some(Bend::Convex) {
-                    continue;
-                }
-                for g in edge.fins() {
-                    cx.stop.check()?;
-                    budget.charge(1)?;
-                    if !r.faces.contains(&g.face) && out.insert(g.face) {
-                        next.push(g.face);
-                    }
-                }
-            }
-        }
+        let strips: Vec<_> = (r.faces.iter().zip(r.feet).zip(r.off))
+            .filter(|(_, off)| !off)
+            .filter_map(|((f, foot), _)| Some((*f, Strip::of(&t, r.start, foot, zone)?)))
+            .collect();
+        (!strips.is_empty()).then(|| Self {
+            body,
+            r,
+            strips,
+            whole: t.whole,
+            size: r.feet[0].length().max(r.feet[1].length()),
+            zone,
+            stop: cx.stop,
+        })
     }
-    // the floor the walls stand on, and what stands on that in the opening
-    while let Some(f) = next.pop() {
-        let Some(face) = body.face(f) else {
-            continue;
+
+    /// Whether `f` is a wall of an opening the strip runs over ([`Self::wall`]), or the floor of one
+    /// ([`Self::floor`]).
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop: each use, each place read and each fin is charged first.
+    fn owns(&self, f: FaceId, budget: &mut Budget) -> Result<bool, InsertError> {
+        Ok(self.wall(f, budget)? || self.floor(f, budget)?)
+    }
+
+    fn pay(&self, budget: &mut Budget) -> Result<(), InsertError> {
+        #[cfg(test)]
+        crate::trace::sets_the_stop(self.stop, budget.used());
+        self.stop.check()?;
+        budget.charge(1)?;
+        Ok(())
+    }
+
+    /// The face across `edge` from `f`; `None` for a seam, and where there are not two.
+    fn across(
+        &self,
+        edge: scx_brep::Edge<'_>,
+        f: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Option<FaceId>, InsertError> {
+        let mut other = None;
+        for g in edge.fins() {
+            self.pay(budget)?;
+            if g.face != f {
+                other = Some(g.face);
+            }
+        }
+        Ok(other)
+    }
+
+    /// Whether `f` stands at a sharp convex edge of a face of the round, and the edge comes into the strip
+    /// between the rounded edge and the rail by more than the zone, between the rounded edge's own ends
+    /// ([`Strip`]): `f` goes down from there into what the round takes. A boss's wall, at a concave edge,
+    /// does not.
+    ///
+    /// Round an arc, the loop that holds the arc is not read: past the arc's ends it is the face's own
+    /// outline, whose walls [`side_runs_past`] and the ends' cuts answer for, not an opening's. A whole
+    /// circle has no ends, and its loop may hold an opening joined to it by the face's seam (as in
+    /// [`openings`]).
+    ///
+    /// The edge is searched at [`Strip::STATIONS`] places and between the best of them. A place found in
+    /// the strip shows that the edge enters it; an entry between the places that is not found leaves the
+    /// refusal.
+    fn wall(&self, f: FaceId, budget: &mut Budget) -> Result<bool, InsertError> {
+        let Some(face) = self.body.face(f) else {
+            return Ok(false);
         };
         for u in face.uses() {
-            cx.stop.check()?;
-            budget.charge(1)?;
+            self.pay(budget)?;
             let edge = u.edge();
-            let mut beyond = Vec::new();
-            for g in edge.fins() {
-                cx.stop.check()?;
-                budget.charge(1)?;
-                if !r.faces.contains(&g.face) && !out.contains(&g.face) {
-                    beyond.push(g.face);
-                }
-            }
-            if !beyond.is_empty()
-                && bend_read(body, edge.id(), size, budget, cx.stop)? == Some(Bend::Concave)
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            let Some(on) = self.across(edge, f, budget)? else {
+                continue;
+            };
+            let Some((_, strip)) = self.strips.iter().find(|(g, _)| *g == on) else {
+                continue;
+            };
+            if edge.id() != self.r.edge
+                && (self.whole || !self.outline(on, edge.id(), budget)?)
+                && strip.entered(curve, interval, self.zone, |b| self.pay(b), budget)?
+                && self.bend(edge.id(), budget)? == Some(Bend::Convex)
             {
-                next.extend(beyond.into_iter().filter(|g| out.insert(*g)));
+                return Ok(true);
             }
         }
+        Ok(false)
     }
-    Ok(out)
+
+    /// Whether one loop of the round's face `on` holds both `e` and the rounded edge.
+    fn outline(&self, on: FaceId, e: EdgeId, budget: &mut Budget) -> Result<bool, InsertError> {
+        let Some(face) = self.body.face(on) else {
+            return Ok(false);
+        };
+        for l in face.loops() {
+            let mut held = [false; 2];
+            for u in l.uses() {
+                self.pay(budget)?;
+                held[0] |= u.record().edge == e;
+                held[1] |= u.record().edge == self.r.edge;
+            }
+            if held == [true; 2] {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether `f` closes such an opening below: it meets a wall of it ([`Self::wall`]) at an edge whose
+    /// whole loop is sharp and concave, and it does not bulge out of the material ([`Self::bulges`]). A
+    /// round may take some of a shallow pocket's floor.
+    ///
+    /// What stands in the opening is told from the floor by that. A rib's sides and its top, and a step's,
+    /// meet at convex edges in the loop they meet the wall at. A cone or a dome has concave edges only, and
+    /// bulges. A post on the floor meets the floor alone, no wall.
+    fn floor(&self, f: FaceId, budget: &mut Budget) -> Result<bool, InsertError> {
+        let Some(face) = self.body.face(f) else {
+            return Ok(false);
+        };
+        for l in face.loops() {
+            let mut beside: Vec<(EdgeId, FaceId)> = Vec::new();
+            let mut concave = true;
+            for u in l.uses() {
+                self.pay(budget)?;
+                let edge = u.edge();
+                // a seam or a pole is no edge of the face
+                let (EdgeShape::Curve { .. }, Some(g)) =
+                    (edge.shape(), self.across(edge, f, budget)?)
+                else {
+                    continue;
+                };
+                if self.bend(edge.id(), budget)? != Some(Bend::Concave) {
+                    concave = false;
+                    break;
+                }
+                beside.push((edge.id(), g));
+            }
+            if !concave {
+                continue;
+            }
+            for (e, g) in beside {
+                if !self.r.faces.contains(&g) && self.wall(g, budget)? {
+                    return Ok(!self.bulges(f, e, budget)?);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether `f`, read at the middle of its edge `e`, bulges out of the material: a post's cone and a
+    /// dome do, a plane and a drilled hole's cone do not. A net is read as the surface it stands for. One
+    /// that stands for none is taken to bulge.
+    fn bulges(&self, f: FaceId, e: EdgeId, budget: &mut Budget) -> Result<bool, InsertError> {
+        let Some(face) = self.body.face(f) else {
+            return Ok(true);
+        };
+        let Some(acc) = Accuracy::new(self.body.resolution().approx()) else {
+            return Ok(true);
+        };
+        // over all the face uses, but for the narrow strip a proof is drawn in by at a pole: a drilled
+        // hole's cone has one
+        let stands = if face.uv_box() == face.uv_cover() {
+            crate::stand_in::stands_for(&face, acc, budget, self.stop)
+        } else {
+            crate::stand_in::stands_for_whole(&face, acc, budget, self.stop)
+        };
+        let stands = match stands {
+            Ok(s) => s.value,
+            Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(true),
+        };
+        let s = stands
+            .as_ref()
+            .map_or_else(|| face.surface(), scx_surface::StandIn::surface);
+        let Some(EdgeShape::Curve { curve, interval }) =
+            self.body.edge(e).map(scx_brep::Edge::shape)
+        else {
+            return Ok(true);
+        };
+        let (t, p) = (interval.mid(), curve.point(interval.mid()));
+        // the way out of the surface's own centre or axis at `p`
+        let from = match s {
+            Surface::Plane(_) => return Ok(false),
+            Surface::Sphere(b) => p - b.frame().origin(),
+            Surface::Cylinder(c) => off_axis(c.frame(), p),
+            Surface::Cone(c) => off_axis(c.frame(), p),
+            _ => return Ok(true),
+        };
+        let Some(n) = face
+            .uv_on_edge(e, t)
+            .and_then(|uv| face.surface().normal(uv, [Approach::Above; 2]))
+        else {
+            return Ok(true);
+        };
+        let out = if face.shell(scx_brep::FaceSide::Front).region().is_solid() {
+            -n.as_vec()
+        } else {
+            n.as_vec()
+        };
+        Ok(out.dot(from) >= 0.0)
+    }
+
+    fn bend(&self, e: EdgeId, budget: &mut Budget) -> Result<Option<Bend>, InsertError> {
+        bend_read(self.body, e, self.size, budget, self.stop)
+    }
+}
+
+/// The way to `p` from the nearest point of `f`'s z axis.
+fn off_axis(f: &Frame, p: Point3) -> Vec3 {
+    let (w, z) = (p - f.origin(), f.z().as_vec());
+    w - z * w.dot(z)
 }
 
 /// The bend of the sharp edge `e` beside a round of `size`; `None` where it is smooth or not read.
@@ -10688,16 +10831,18 @@ fn bend_read(
 }
 
 /// The strip of a face between a rounded circle and the round's rail on it, both about one axis: told by
-/// the distance from the axis on a flat square to it, and by the height along it on a wall round it.
+/// the distance from the axis on a flat square to it, and by the height along it on a wall round it. The
+/// face may turn back, a ring's top say, and hold the same heights again elsewhere: a place counts only
+/// where its distance and its height both lie between the circle's and the rail's.
 struct Strip {
     turn: Turned,
     /// The way from the axis to the rounded edge's start.
     from: Vec3,
     /// The face is a flat square to the axis.
     flat: bool,
-    /// The rail's own distance or height, and the way from it to the rounded edge.
-    rail: f64,
-    way: f64,
+    /// The rounded edge's place, and the rail's ([`Self::place`]).
+    edge: (f64, f64),
+    rail: (f64, f64),
 }
 
 impl Strip {
@@ -10705,30 +10850,30 @@ impl Strip {
     const STATIONS: u32 = 32;
     /// The halvings of the stretch round the best of them.
     const CLOSER: usize = 40;
+    /// How many zones a place may be off the strip crosswise, along which nothing is told: an edge lies on
+    /// its face only so closely.
+    const ASIDE: f64 = 10.0;
 
     /// The strip from `start` on the edge to its foot; `None` where it is no wider than `zone`.
     fn of(t: &Turned, start: Point3, foot: Vec3, zone: f64) -> Option<Self> {
-        let mut strip = Self {
+        let flat = foot.dot(t.axis).abs() <= zone;
+        let strip = Self {
             turn: *t,
             from: start - t.centre,
-            flat: foot.dot(t.axis).abs() <= zone,
-            rail: 0.0,
-            way: 1.0,
+            flat,
+            edge: Self::place(t, flat, start),
+            rail: Self::place(t, flat, start + foot),
         };
-        strip.rail = strip.place(start + foot);
-        let wide = strip.place(start) - strip.rail;
-        strip.way = wide.signum();
-        (wide.abs() > zone).then_some(strip)
+        ((strip.edge.0 - strip.rail.0).abs() > zone).then_some(strip)
     }
 
-    fn place(&self, p: Point3) -> f64 {
-        let (w, axis) = (p - self.turn.centre, self.turn.axis);
-        let up = w.dot(axis);
-        if self.flat {
-            (w - axis * up).length()
-        } else {
-            up
-        }
+    /// `p`'s distance from the axis and its height along it over the centre, the one first that tells how
+    /// deep in the strip a place is: the distance on a flat, else the height.
+    fn place(t: &Turned, flat: bool, p: Point3) -> (f64, f64) {
+        let w = p - t.centre;
+        let up = w.dot(t.axis);
+        let far = (w - t.axis * up).length();
+        if flat { (far, up) } else { (up, far) }
     }
 
     /// Whether `p` lies between the half planes through the axis and the rounded edge's ends.
@@ -10738,24 +10883,36 @@ impl Strip {
         self.turn.whole || angle.rem_euclid(core::f64::consts::TAU) <= self.turn.sweep
     }
 
-    /// Whether a place of `curve` is found past the rail, towards the rounded edge, by more than `zone`.
+    /// How far `p` is past the rail towards the rounded edge; no number for a place past that edge, on
+    /// another part of the face or past the edge's ends.
+    fn deep(&self, p: Point3, zone: f64) -> f64 {
+        let (along, aside) = Self::place(&self.turn, self.flat, p);
+        let way = (self.edge.0 - self.rail.0).signum();
+        let slack = Self::ASIDE * zone;
+        let (lo, hi) = (
+            self.edge.1.min(self.rail.1) - slack,
+            self.edge.1.max(self.rail.1) + slack,
+        );
+        if (self.edge.0 - along) * way < -zone || aside < lo || aside > hi || !self.beside(p) {
+            f64::NEG_INFINITY
+        } else {
+            (along - self.rail.0) * way
+        }
+    }
+
+    /// Whether a place of `curve` is found in the strip, past the rail by more than `zone`. `pay` is asked
+    /// before each place.
     fn entered(
         &self,
         curve: &Curve,
         over: &Extent1d,
         zone: f64,
+        pay: impl Fn(&mut Budget) -> Result<(), InsertError>,
         budget: &mut Budget,
-        stop: &Stop,
     ) -> Result<bool, InsertError> {
         let mut deep = |t: f64| -> Result<f64, InsertError> {
-            stop.check()?;
-            budget.charge(1)?;
-            let p = curve.point(t);
-            Ok(if self.beside(p) {
-                (self.place(p) - self.rail) * self.way
-            } else {
-                f64::NEG_INFINITY
-            })
+            pay(budget)?;
+            Ok(self.deep(curve.point(t), zone))
         };
         let step = over.length() / f64::from(Self::STATIONS);
         let mut best = (over.min(), f64::NEG_INFINITY);
@@ -10878,7 +11035,8 @@ fn arc_comes_to(c: &Circle, over: &Extent1d, foot: Vec3, near: f64) -> bool {
         })
 }
 
-/// [`changed_off`] against `ok` and `also` together, in one reading of the edits: `pay` is asked for
+/// The faces [`changed_off`] names against `ok` and `also` together, all of them or with `first` the one it
+/// finds first, in one reading of the edits: `pay` is asked for
 /// a unit before each face allowed, each entry of the edit so far, each face of `body`, each face
 /// one of those went to and each face the step changed, so that the caller's budget and stop end
 /// it between any two.
@@ -10886,13 +11044,14 @@ fn arc_comes_to(c: &Circle, over: &Extent1d, foot: Vec3, near: f64) -> bool {
 /// # Errors
 ///
 /// The first `pay` gives.
-fn changed_past<E>(
+fn all_strayed<E>(
     body: &Brep,
     (at, so_far): (&Brep, Option<&Changes>),
     (ok, also): (&[FaceId], &BTreeSet<FaceId>),
     changes: &Changes,
+    first: bool,
     mut pay: impl FnMut(usize) -> Result<(), E>,
-) -> Result<Option<FaceId>, E> {
+) -> Result<Vec<FaceId>, E> {
     let mut allowed: BTreeSet<FaceId> = BTreeSet::new();
     for f in ok.iter().chain(also) {
         pay(1)?;
@@ -10902,31 +11061,37 @@ fn changed_past<E>(
         Some(c) => Some(c.faces.kept_index(&mut pay)?),
         None => None,
     };
-    // a face of `body` outside those that each face of the step's input came from, the first
-    let mut from: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    // the faces of `body` outside those that each face of the step's input came from
+    let mut from: BTreeMap<FaceId, Vec<FaceId>> = BTreeMap::new();
     for f in body.faces().map(scx_brep::Face::id) {
         pay(1)?;
         if allowed.contains(&f) {
             continue;
         }
         let Some(index) = &index else {
-            from.insert(f, f);
+            from.insert(f, vec![f]);
             continue;
         };
         for n in index.of(f) {
             pay(1)?;
             if at.face(n).is_some() {
-                from.entry(n).or_insert(f);
+                from.entry(n).or_default().push(f);
             }
         }
     }
+    let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
     for g in touched(changes) {
         pay(1)?;
-        if let Some(f) = from.get(&g) {
-            return Ok(Some(*f));
+        for f in from.get(&g).into_iter().flatten() {
+            if seen.insert(*f) {
+                out.push(*f);
+            }
+            if first {
+                return Ok(out);
+            }
         }
     }
-    Ok(None)
+    Ok(out)
 }
 
 /// The radius of `r` where it is a circle of constant size on its two planes along a line
@@ -16517,10 +16682,81 @@ mod tests {
         }
     }
 
+    /// The first face [`all_strayed`] names.
+    fn first_past(
+        body: &Brep,
+        step: (&Brep, Option<&Changes>),
+        ok: (&[FaceId], &BTreeSet<FaceId>),
+        changes: &Changes,
+        pay: impl FnMut(usize) -> Result<(), InsertError>,
+    ) -> Result<Option<FaceId>, InsertError> {
+        Ok(all_strayed(body, step, ok, changes, true, pay)?
+            .first()
+            .copied())
+    }
+
+    /// A post up z from `(x, y, z)`, `r` its radius below and `top` above.
+    fn up_post([x, y, z]: [f64; 3], [r, top]: [f64; 2], h: f64, cx: &mut Cx<'_>) -> Brep {
+        let mm = Length::from_mm;
+        let f = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        if r.total_cmp(&top).is_eq() {
+            scx_make::cylinder(&f, mm(r), mm(h), cx).unwrap().body
+        } else {
+            scx_make::cone(&f, [mm(r), mm(top)], mm(h), cx)
+                .unwrap()
+                .body
+        }
+    }
+
+    /// The round of `size` on the circle of radius `r` about `(x, y)` at height `z` of `body`.
+    fn rim_round(body: &Brep, [x, y, z]: [f64; 3], r: f64, size: f64, cx: &Cx<'_>) -> Round {
+        let mm = Length::from_mm;
+        let rim = |e: &scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => c.frame().origin() == Point3::new(x, y, z) && c.radius() == mm(r),
+            _ => false,
+        };
+        let edge = body.edges().find(rim).unwrap().id();
+        let ask = BlendAsk {
+            edges: vec![edge],
+            size: Size::Radius(mm(size)),
+            section: Section::Circle,
+        };
+        let (nets, mut flats) = (Nets::default(), Flats::default());
+        let mut free = Budget::unlimited();
+        section(
+            body, 0, 0, &ask, edge, true, &nets, &mut flats, &mut free, cx,
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    /// The faces of `body` that are `r`'s openings', and what reading every face paid.
+    fn owned_faces(
+        body: &Brep,
+        r: &Round,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BTreeSet<FaceId>, InsertError> {
+        let (doc, settings) = (Document::default(), Settings::new());
+        let mut scratch = Scratch::new();
+        let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        let m = Mouths::of(body, r, body.resolution().zone().mm(), &cx).unwrap();
+        let mut out = BTreeSet::new();
+        for f in body.faces().map(scx_brep::Face::id) {
+            if !r.faces.contains(&f) && m.owns(f, budget)? {
+                out.insert(f);
+            }
+        }
+        Ok(out)
+    }
+
     /// The wall and the floor of a blind hole in a disc whose mouth comes into the strip of the round on
-    /// the disc's rim are named, however little past the resolution it does; those of a hole short of the
-    /// rail or a tenth of the resolution past it, and a boss's wall, are not. Every use, place and fin is
-    /// paid first, and the stop is polled.
+    /// the disc's rim are its opening's, however little past the resolution it does; those of a hole short
+    /// of the rail or a tenth of the resolution past it, and a boss's wall, are not. Every use, place and
+    /// fin is paid first, and a stop set after any of them ends the reading there.
     #[test]
     fn a_strip_that_runs_over_a_mouth_names_its_wall_and_pays_each_place() {
         let mm = Length::from_mm;
@@ -16538,47 +16774,23 @@ mod tests {
             (12.0, 0.0, false, false),
             (12.7, 0.0, true, false),
         ] {
-            let mut post = |x: f64, y: f64, z: f64, r: f64, h: f64| {
-                let f = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
-                scx_make::cylinder(&f, mm(r), mm(h), &mut cx).unwrap().body
-            };
             let (x, y) = (off * fmath::cos(turn), off * fmath::sin(turn));
-            let (disc, tool) = (post(0.0, 0.0, 0.0, 15.0, 5.0), post(x, y, 1.0, 2.0, 7.0));
+            let disc = up_post([0.0; 3], [15.0; 2], 5.0, &mut cx);
+            let tool = up_post([x, y, 1.0], [2.0; 2], 7.0, &mut cx);
             let op = if boss {
                 BooleanOp::Union
             } else {
                 BooleanOp::Subtract
             };
             let body = boolean(&disc, &tool, op, &mut cx).unwrap().body;
-            let rim = |e: &scx_brep::Edge<'_>| match e.shape() {
-                EdgeShape::Curve {
-                    curve: Curve::Circle(c),
-                    ..
-                } => c.frame().origin().z == 5.0 && c.radius() == mm(15.0),
-                _ => false,
-            };
-            let edge = body.edges().find(rim).unwrap().id();
-            let ask = BlendAsk {
-                edges: vec![edge],
-                size: Size::Radius(mm(0.5)),
-                section: Section::Circle,
-            };
-            let (nets, mut flats) = (Nets::default(), Flats::default());
+            let r = rim_round(&body, [0.0, 0.0, 5.0], 15.0, 0.5, &cx);
             let mut free = Budget::unlimited();
-            let r = section(
-                &body, 0, 0, &ask, edge, true, &nets, &mut flats, &mut free, &cx,
-            )
-            .unwrap()
-            .unwrap();
-            let tol = body.resolution().zone().mm();
-            let mut free = Budget::unlimited();
-            let walls = opened_walls(&body, &r, tol, &mut free, &cx).unwrap();
+            let walls = owned_faces(&body, &r, &mut free, &stop).unwrap();
             let what = format!("{off} {turn} {boss}");
             // the wall, and the floor it stands on 4 below the mouth
             assert_eq!(walls.len(), if named { 2 } else { 0 }, "{what}");
             for f in &walls {
-                let wall = body.face(*f).unwrap();
-                let own = match wall.surface() {
+                let own = match body.face(*f).unwrap().surface() {
                     Surface::Cylinder(c) => c.radius() == mm(2.0),
                     Surface::Plane(p) => p.frame().origin().z == 1.0,
                     _ => false,
@@ -16586,34 +16798,220 @@ mod tests {
                 assert!(own, "{what}");
             }
             let paid = free.used();
-            assert!(opened_walls(&body, &r, tol, &mut Budget::new(paid), &cx).is_ok());
-            let short = opened_walls(&body, &r, tol, &mut Budget::new(paid - 1), &cx);
+            let read = |grant: u64, stop: &Stop| {
+                let mut budget = Budget::new(grant);
+                let got = owned_faces(&body, &r, &mut budget, stop);
+                (got, budget.used())
+            };
+            assert_eq!(read(paid, &stop).0.unwrap(), walls, "{what}");
+            let short = read(paid - 1, &stop).0;
             assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            for at in [0, 1, paid / 3, paid / 2] {
+                let (got, used) = crate::trace::stops_after(at, |stop| read(paid, stop));
+                assert_eq!(got, Err(InsertError::Stopped), "{what}: {at}");
+                assert!(used >= at && used < paid, "{what}: {at} {used} {paid}");
+            }
         }
-        let set = Stop::new();
+    }
+
+    /// What stands in an opening is none of it: a cone and a post on the floor, a cone from the wall half
+    /// over the floor, a rib along the floor from the wall. The wall and the floor stay the opening's, and a
+    /// drilled hole's cone below is its floor. So on the body, on its mirror image and on its spline copy.
+    #[test]
+    fn what_stands_in_an_opening_is_not_its_own() {
         let (doc, settings) = (Document::default(), Settings::new());
-        let mut scratch = Scratch::new();
-        let cx = Cx::new(&doc, &settings, &mut scratch, &set, &NoTrace);
-        let strip = Strip {
-            turn: Turned {
-                centre: Point3::ORIGIN,
-                axis: Vec3::Z,
-                radius: 15.0,
-                sweep: core::f64::consts::TAU,
-                whole: true,
-            },
-            from: Vec3::X * 15.0,
-            flat: true,
-            rail: 14.5,
-            way: 1.0,
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let disc = up_post([0.0; 3], [15.0; 2], 5.0, &mut cx);
+        let hole = up_post([12.7, 0.0, 1.0], [2.0; 2], 7.0, &mut cx);
+        let blind = boolean(&disc, &hole, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let block = |at: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>| {
+            let f = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&f, size.map(Length::from_mm), cx)
+                .unwrap()
+                .body
         };
-        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
-        let over = Extent1d::new(0.0, 10.0).unwrap();
-        set.set();
-        let mut free = Budget::unlimited();
-        let stopped = strip.entered(&line, &over, 1e-5, &mut free, cx.stop);
-        assert_eq!(stopped, Err(InsertError::Stopped));
-        assert_eq!(free.used(), 0);
+        let mut stood = vec![("nothing", blind.clone(), 2)];
+        for (what, on) in [
+            (
+                "a cone",
+                up_post([13.0, 0.3, 0.5], [0.6, 0.0], 2.4, &mut cx),
+            ),
+            ("a post", up_post([13.0, 0.3, 0.5], [0.6; 2], 2.4, &mut cx)),
+            (
+                "a cone at the wall",
+                up_post([12.7, 1.9, 0.5], [0.6, 0.0], 2.4, &mut cx),
+            ),
+            ("a rib", block([12.5, -2.5, 0.5], [0.4, 2.0, 2.0], &mut cx)),
+            (
+                "a rib across",
+                block([12.5, -2.5, 0.5], [0.4, 5.0, 2.0], &mut cx),
+            ),
+        ] {
+            let body = boolean(&blind, &on, BooleanOp::Union, &mut cx)
+                .unwrap()
+                .body;
+            // the rib across parts the floor in two
+            stood.push((what, body, if what == "a rib across" { 3 } else { 2 }));
+        }
+        // a drill's point, 1 deep below a wall 3 deep
+        let bore = up_post([12.7, 0.0, 2.0], [2.0; 2], 7.0, &mut cx);
+        let tip = up_post([12.7, 0.0, 1.0], [0.0, 2.0], 1.0, &mut cx);
+        let bored = boolean(&disc, &bore, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        let drilled = boolean(&bored, &tip, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .body;
+        stood.push(("a drilled hole", drilled, 2));
+        let mirror = Affine::reflection(Point3::ORIGIN, Vec3::Y).unwrap();
+        for (what, body, own) in stood {
+            let mut draft = body.clone().into_draft();
+            draft.transform(&mirror, &doc).unwrap();
+            let image = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            // the round's own faces stay: an operation puts them on their surfaces first
+            let r = rim_round(&body, [0.0, 0.0, 5.0], 15.0, 0.5, &cx);
+            let copy = scx_bodyq::nurbs_twin(&body, &r.faces).unwrap().body;
+            for (how, b) in [("as made", body), ("mirrored", image), ("splines", copy)] {
+                let what = format!("{what}, {how}");
+                let r = rim_round(&b, [0.0, 0.0, 5.0], 15.0, 0.5, &cx);
+                let mut free = Budget::unlimited();
+                let named = owned_faces(&b, &r, &mut free, &stop).unwrap();
+                let mut deep: Vec<f64> = named
+                    .iter()
+                    .map(|f| {
+                        let uses = b.face(*f).unwrap().uses();
+                        uses.map(|u| u.edge().start().point().z)
+                            .fold(f64::NEG_INFINITY, f64::max)
+                    })
+                    .collect();
+                deep.sort_by(f64::total_cmp);
+                // the wall comes up to the mouth and the floor does not
+                assert_eq!(deep.len(), own, "{what}: {deep:?}");
+                assert!(
+                    (deep[deep.len() - 1] - 5.0).abs() < 1e-9,
+                    "{what}: {deep:?}"
+                );
+                assert!(deep[0] < 2.1, "{what}: {deep:?}");
+                for f in &named {
+                    // nothing of what was added: its faces all have a place at 1 < z < 5 off the wall
+                    let face = b.face(*f).unwrap();
+                    for u in face.uses() {
+                        let p = u
+                            .edge()
+                            .middle()
+                            .unwrap_or_else(|| u.edge().start().point());
+                        let wall = fmath::hypot(p.x - 12.7, p.y);
+                        assert!(
+                            (wall - 2.0).abs() < 1e-6 || p.z <= 2.0 + 1e-6,
+                            "{what}: {p:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The opening of one pick is read at the same cost whether the plate holds 2 such picks or 8.
+    #[test]
+    fn an_opening_is_read_without_walking_the_plate() {
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let paid = [2_u32, 8].map(|n| {
+            let far = f64::from(n) * 40.0;
+            let f = Frame::new(Point3::new(-20.0, -20.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let size = [far, 40.0, 5.0].map(Length::from_mm);
+            let plate = scx_make::block(&f, size, &mut cx).unwrap().body;
+            let body = (0..n).fold(plate, |b, k| {
+                let x = f64::from(k) * 40.0;
+                [([x, 0.0, -1.0], 6.0), ([x + 8.0, 0.0, 1.0], 1.0)]
+                    .into_iter()
+                    .fold(b, |b, (at, r)| {
+                        let tool = up_post(at, [r; 2], 9.0, &mut cx);
+                        boolean(&b, &tool, BooleanOp::Subtract, &mut cx)
+                            .unwrap()
+                            .body
+                    })
+            });
+            // each rail stands 8 from its hole's axis
+            let mut total = 0;
+            for k in 0..n {
+                let x = f64::from(k) * 40.0;
+                let r = rim_round(&body, [x, 0.0, 5.0], 6.0, 2.0, &cx);
+                let m = Mouths::of(&body, &r, body.resolution().zone().mm(), &cx).unwrap();
+                let wall = body.faces().find(|f| match f.surface() {
+                    Surface::Cylinder(c) => {
+                        c.radius() == Length::from_mm(1.0) && c.frame().origin().x == x + 8.0
+                    }
+                    _ => false,
+                });
+                let mut free = Budget::unlimited();
+                assert_eq!(m.owns(wall.unwrap().id(), &mut free), Ok(true));
+                total += free.used();
+            }
+            total
+        });
+        assert_eq!(paid[1], 4 * paid[0]);
+    }
+
+    /// A place counts between the rail and the rounded circle only, on a face that turns back too: a ring's
+    /// tube has every height twice, and a flat goes on past the circle.
+    #[test]
+    fn a_place_past_the_circle_or_on_the_far_side_is_not_in_the_strip() {
+        let turn = Turned {
+            centre: Point3::ORIGIN,
+            axis: Vec3::Z,
+            radius: 15.0,
+            sweep: core::f64::consts::TAU,
+            whole: true,
+        };
+        let zone = 1e-5;
+        let at = |r: f64, z: f64| Point3::new(0.0, r, z);
+        let flat = |foot: Vec3| Strip::of(&turn, Point3::new(15.0, 0.0, 0.0), foot, zone).unwrap();
+        // the rail within the circle, and without it
+        for (way, name) in [(-1.0, "within"), (1.0, "without")] {
+            let s = flat(Vec3::X * (2.0 * way));
+            assert!(s.deep(at(15.0 + way, 0.0), zone) > 0.9, "{name}");
+            assert!(s.deep(at(15.0, 0.0), zone) > 1.9, "{name}");
+            assert!(s.deep(at(15.0 + 3.0 * way, 0.0), zone) < 0.0, "{name}");
+            let past = s.deep(at(15.0 - 0.5 * way, 0.0), zone);
+            assert_eq!(past, f64::NEG_INFINITY, "{name}");
+            assert_eq!(
+                s.deep(at(15.0 + way, 1.0), zone),
+                f64::NEG_INFINITY,
+                "{name}"
+            );
+        }
+        // a tube of radius 5 about the circle of radius 10: from its outermost place up by 30 degrees
+        let tube = |a: f64| {
+            let a = f64::to_radians(a);
+            (10.0 + 5.0 * fmath::cos(a), 5.0 * fmath::sin(a))
+        };
+        let foot = tube(30.0);
+        let s = flat(Vec3::new(foot.0 - 15.0, 0.0, foot.1));
+        let on = |a: f64| {
+            let (r, z) = tube(a);
+            s.deep(at(r, z), zone)
+        };
+        assert!(on(10.0) > 1.0 && on(29.0) > 0.0);
+        assert!(on(31.0) < 0.0 && on(90.0) < 0.0);
+        for a in [-10.0, 160.0, 170.0, 185.0] {
+            assert_eq!(on(a), f64::NEG_INFINITY, "{a}");
+        }
+        // an edge that runs over the far side alone, and one that comes into the strip
+        let entered = |r: f64, z: f64| {
+            let f = Frame::new(at(r, z), Vec3::Y, Vec3::Z).unwrap();
+            let c = Curve::Circle(Circle::new(f, Length::from_mm(0.5), Sense::Forward).unwrap());
+            let over = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
+            let mut free = Budget::unlimited();
+            let pay = |b: &mut Budget| Ok(b.charge(1)?);
+            s.entered(&c, &over, zone, pay, &mut free).unwrap()
+        };
+        let ((r, z), (far, up)) = (tube(12.0), tube(168.0));
+        assert!(entered(r, z) && !entered(far, up));
     }
 
     /// A hole whose wall is two faces, the disc's rail touching its rim at `(14.5, 0)`: with the
@@ -16691,7 +17089,7 @@ mod tests {
         let notch = |x: f64| minus(&body, &cuboid([x - 0.2, -0.5, 2.0], [0.4, 1.0, 1.0])).1;
         let (fore, aft) = (notch(14.5), notch(4.5));
         let past = |step: &Changes, budget: &mut Budget, stop: &Stop| {
-            changed_past(&body, (&body, None), (&r.faces, &touch), step, |n| {
+            first_past(&body, (&body, None), (&r.faces, &touch), step, |n| {
                 stop.check()?;
                 budget.charge(n as u64)?;
                 Ok::<(), InsertError>(())
@@ -16808,7 +17206,7 @@ mod tests {
         step.faces.removed = vec![made];
         let read = |ok: &[FaceId], also: &BTreeSet<FaceId>, limit: usize, halt: usize| {
             let (mut used, stop) = (0, Stop::new());
-            let got = changed_past(&body, (&body, Some(&so_far)), (ok, also), &step, |n| {
+            let got = first_past(&body, (&body, Some(&so_far)), (ok, also), &step, |n| {
                 stop.check()?;
                 used += n;
                 if used == halt {
@@ -16846,7 +17244,7 @@ mod tests {
         }
         // the split face not allowed: each piece is walked, and only the live one is named
         step.faces.removed = vec![split];
-        let step_named = changed_past(
+        let step_named = first_past(
             &body,
             (&body, Some(&so_far)),
             (&f[1..], &but_last),
