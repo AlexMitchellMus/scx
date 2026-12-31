@@ -73,7 +73,8 @@ pub(super) fn screw_cylinder(
 }
 
 /// The crossings of the radius by a NURBS profile over the window, read off [`SAMPLES`]
-/// samples per knot span of the profile's distance from the axis less the radius: each change
+/// samples per knot span (more beside an end that heads in for the radius) of the profile's
+/// distance from the axis less the radius: each change
 /// of sign bisected to a root. `None` (the general way) for a profile of another kind, a
 /// grazing crossing ([`MIN_SINE`]), a sample within [`Asked::clear`] of the radius where the
 /// distance turns (a touch the samples may not part), or more than [`MAX_ROOTS`] crossings. An
@@ -113,6 +114,35 @@ fn sampled_roots(_: &Licence<'_>, g: &Generator, at: &Asked, tol: f64) -> Option
                 return None;
             }
             samples.push((v, d));
+        }
+    }
+    // An end past the clearance that heads in for the radius may cross it and come back before the
+    // next sample: that stretch is read ever finer toward the end.
+    // perf: 12 more points for such an end alone; one more for any other.
+    let finer = |end: (f64, f64), next: f64| -> Option<Vec<(f64, f64)>> {
+        let at_share = |share: f64| {
+            let v = end.0 + (next - end.0) * share;
+            gap(v).map(|d| (v, d))
+        };
+        let halves = (0..12).scan(1.0, |share, _| {
+            *share *= 0.5;
+            Some(*share)
+        });
+        let least = 1.0 / 4096.0;
+        let drop = 1.0 - at_share(least)?.1 / end.1;
+        if !(end.1.abs() > at.clear && drop > least) {
+            return Some(Vec::new());
+        }
+        halves.map(at_share).collect()
+    };
+    if let (&[first, second, ..], &[.., before, last]) = (samples.as_slice(), samples.as_slice()) {
+        let (from, to) = (finer(first, second.0)?, finer(last, before.0)?);
+        samples.extend(from);
+        samples.extend(to);
+        samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        samples.dedup_by(|a, b| a.0 == b.0);
+        if samples.iter().any(|(_, d)| !d.is_finite()) {
+            return None;
         }
     }
     // A turn of the distance near the radius: a touch, or two crossings between samples.

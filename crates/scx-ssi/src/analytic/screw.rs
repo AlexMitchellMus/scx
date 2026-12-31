@@ -482,7 +482,8 @@ pub(super) fn straight_spans(g: &Generator, range: Extent1d) -> Option<Vec<Span>
 /// `sum (e . w_i P_i - w_i (e . o + radius)) B_i(s)`.
 ///
 /// A root at a break between spans is one crossing where the distance runs the same way on
-/// both sides; opposite (a touch at a crease) goes the general way. An end of the window within
+/// both sides; opposite (a touch at a crease) goes the general way, and so does a break near the
+/// radius with no crossing close by. An end of the window within
 /// [`Asked::clear`] of the radius is read by [`with_ends`]. No root only where every
 /// span reaching into the window keeps its control points farther than [`Asked::clear`] from
 /// the radius, on one side (the hull); `None` (the general way) for a profile off a
@@ -669,6 +670,26 @@ pub(super) fn quadratic_crossings(at: &Asked) -> Option<Vec<Root>> {
     };
     if !uncrossed.iter().all(told) || (roots.is_empty() && !uncrossed.is_empty()) {
         return None;
+    }
+    // A break near the radius needs its crossing close by, also between spans that cross it
+    // elsewhere: without one the profile touches the radius there at a crease, or turns back.
+    // Past [`Asked::told`] it does neither, however near the wall's net comes.
+    let touched = |k: f64| -> Option<bool> {
+        if !(profile.off(k, Approach::Above)?.abs() <= at.told) {
+            return Some(false);
+        }
+        let p = point(k)?;
+        let (before, after) = (
+            profile.sine(k, Approach::Below)?,
+            profile.sine(k, Approach::Above)?,
+        );
+        let by = |r: &Root| profile.leads((p, if r.v < k { before } else { after }), r);
+        Some(!roots.iter().any(|(r, _)| by(r)))
+    };
+    for k in breaks.iter().filter(|&&k| k > lo && k < hi) {
+        if touched(*k)? {
+            return None;
+        }
     }
     if roots.len() > MAX_ROOTS {
         return None;

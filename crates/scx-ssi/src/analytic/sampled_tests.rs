@@ -937,3 +937,48 @@ fn an_end_on_the_radius_is_one_helix_far_from_the_origin() {
     }
     assert!(open < 150, "{open} of {}", open + told);
 }
+
+/// A crease that comes within the tolerance of the radius touches it, also where the spans on both its sides cross
+/// the radius elsewhere or the wall ends on it. One that passes the radius crosses it on both its sides.
+#[test]
+fn a_crease_near_the_radius_is_not_passed_over_between_crossings() {
+    let at = |off: f64| RADIUS + off;
+    for from in ["as given", "reversed"] {
+        for (ends, crossings) in [([5.0, 5.0], 2), ([at(0.0), 5.0], 2), ([at(4e-6); 2], 2)] {
+            // over the radius on both sides of the crease
+            let profile = |crease: f64| {
+                let mut x = vec![ends[0], 7.5, at(crease), 7.5, ends[1]];
+                if from == "reversed" {
+                    x.reverse();
+                }
+                starts(Proofs::Prove, 2, &x)
+            };
+            for crease in [0.0, 1e-9, 1e-7, 4e-6] {
+                assert_eq!(profile(crease), None, "{from}, {ends:?}, {crease:e} off");
+            }
+            for (crease, more) in [(-1e-3, 2), (1e-3, 0)] {
+                let got = profile(crease).unwrap_or_else(|| panic!("{from}, {ends:?}, {crease:e}"));
+                assert_eq!(
+                    got.len(),
+                    crossings + more,
+                    "{from}, {ends:?}, {crease:e} off"
+                );
+            }
+        }
+    }
+}
+
+/// A cubic profile that starts just past the tolerance, dips through the radius and comes back crosses it twice,
+/// also where the dip is much shorter than the way between two samples.
+#[test]
+fn a_dip_beside_an_end_is_two_crossings() {
+    for depth in [2e-2, 8e-3, 5e-3] {
+        let mut x = [RADIUS + 1.2e-5, RADIUS + 1.2e-5 - depth, 6.0, 6.2];
+        for from in ["start", "end"] {
+            let got = starts(Proofs::Sample, 3, &x);
+            let got = got.unwrap_or_else(|| panic!("{depth}, at its {from}"));
+            assert_eq!(got.len(), 2, "{depth}, at its {from}: {got:?}");
+            x.reverse();
+        }
+    }
+}
