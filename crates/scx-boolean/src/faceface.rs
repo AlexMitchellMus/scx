@@ -17612,11 +17612,10 @@ fn missed_end(
                     stop,
                 ) {
                     Ok(gap) => gap.exceeds(within) == Some(false),
-                    Err(GapError::Undecided {
-                        why: Short::Stopped,
-                        ..
-                    }) => return Err(BooleanError::Cancelled),
-                    Err(_) => false,
+                    Err(x) => {
+                        crate::returning::unproved(&x)?;
+                        false
+                    }
                 };
                 if proved {
                     if foot.owed.is_some() {
@@ -17840,11 +17839,11 @@ fn edge_end(
                             )
                         }) {
                             Some(Ok(proved)) => proved,
-                            Some(Err(GapError::Undecided {
-                                why: Short::Stopped,
-                                ..
-                            })) => return Err(BooleanError::Cancelled),
-                            _ => false,
+                            Some(Err(x)) => {
+                                crate::returning::unproved(&x)?;
+                                false
+                            }
+                            None => false,
                         };
                     if proved {
                         chosen = Some((pieces, related.unwrap_or(within)));
