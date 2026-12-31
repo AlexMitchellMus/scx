@@ -99,7 +99,7 @@ pub fn loft_open_space(
     sections: &[OpenSection],
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    loft_open_space_by(sections, LoftRules::new(), cx)
+    loft_open_space_by(sections, LoftRules::as_saved(), cx)
 }
 
 /// [`loft_open_space`] by `rules`. A new loft should ask for [`LoftRules::steady_halves`].
@@ -131,7 +131,7 @@ pub fn open_space_curves(
     sections: &[OpenSection],
     cx: &Cx<'_>,
 ) -> Result<Vec<CurveSection>, MakeError> {
-    open_space_curves_by(sections, LoftRules::new(), cx)
+    open_space_curves_by(sections, LoftRules::as_saved(), cx)
 }
 
 /// [`open_space_curves`] by `rules`, as [`loft_open_space_by`] matches the sections.

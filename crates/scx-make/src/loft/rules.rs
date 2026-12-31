@@ -3,17 +3,22 @@
 // value. Upstream record: Upstream: none (not in SMLib).
 
 //! The rules a loft can be made by ([`LoftRules`]).
+//!
+//! Read `docs/17-loft-decisions.md` before you change how a loft is spaced.
+
+use super::error::{LoftError, LoftRefusal};
 
 /// How far below the longest length, against its size, a piece still counts as longest (the pin's
 /// `SAME_LENGTH`): well above the rounding of two halves of one curve.
 const SAME_LENGTH: f64 = 1e-9;
 
 /// The rules a loft is made by where more than one gives a sound body: each is a choice of its
-/// caller and says nothing of the sections. With none asked for a loft is as it was before this
-/// kernel had the choice, bit for bit.
+/// caller and says nothing of the sections.
 ///
-/// A caller that makes a loft again as it was made stores the ones it was made with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// There is no default: a caller says whether the loft is a new one ([`LoftRules::for_new_loft`]) or
+/// one made before ([`LoftRules::as_saved`], none asked for, and then the rules stored with it). It
+/// stores with every loft the rules it was made by, each by itself, and makes it again by those.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[allow(clippy::struct_excessive_bools)] // each a rule of its own, asked for alone
 pub struct LoftRules {
@@ -21,7 +26,7 @@ pub struct LoftRules {
     /// rule, at each split that is the last piece whose measured length is at least `(1 - 1e-9)` times
     /// the longest in that section.
     ///
-    /// **A new loft should ask for it.** Without it (the default, which keeps the lofts made before)
+    /// **A new loft should ask for it.** Without it (which keeps the lofts made before)
     /// the last bit of the two lengths says which is cut. The two halves of a line are such a pair,
     /// so a line met by three curves is cut into quarter, quarter, half or half, quarter, quarter as
     /// its ends round, and a sketch moved by a millionth of the resolution can come out as the other
@@ -64,18 +69,63 @@ pub struct LoftRules {
     ///
     /// It is an earlier fit, for a loft made so to be made again. It changes nothing along one or two rails.
     pub leaning_stations: bool,
+    /// Whether three or more curved sections are spaced along the loft by the distances between
+    /// points on their curves, in place of their control points. **A new loft should ask for it.**
+    ///
+    /// The control points of an arc lie off it, by more the wider it turns, so without this rule the
+    /// spacing depends on how a circle was drawn: whole, or in three arcs. With it it doesn't. (Where
+    /// the wall so spaced would leave the space between the end planes, which wall is taken instead
+    /// can still depend on where a circle starts.)
+    ///
+    /// It is for a loft between free ends on parallel planes, solid or walls alone, whose sections
+    /// are closed. Two sections are at 0 and 1 either way, sections of straight lines and splines
+    /// without weights are spaced by their control points either way, and it changes nothing along
+    /// rails, with motions, corners, folds or an end condition, to a point, or on a surface loft
+    /// ([`loft_sheet`](super::loft_sheet)).
+    ///
+    /// Not together with [`Self::weighted_spacing`], which spaces them another way
+    /// ([`LoftRefusal::TwoSpacings`](super::LoftRefusal::TwoSpacings)).
+    pub curve_spacing: bool,
+    /// Whether an end of a capped loft ([`loft_capped`](super::loft_capped)) that leaves toward its
+    /// neighbour, as the wall would else dip behind it, leaves by a cubic however few sections there
+    /// are, in place of a quadratic through three. **A new loft should ask for it.**
+    ///
+    /// Changes nothing where a lower degree than 3 is asked for, and nothing in
+    /// [`loft`](super::loft), whose ends always leave so.
+    pub cubic_ends: bool,
 }
 
 impl LoftRules {
-    /// None asked for.
+    /// The rules for a loft that is made for the first time: [`Self::steady_halves`],
+    /// [`Self::curve_spacing`] and [`Self::cubic_ends`].
     #[must_use]
-    pub const fn new() -> Self {
+    pub const fn for_new_loft() -> Self {
+        Self::as_saved()
+            .with_steady_halves(true)
+            .with_curve_spacing(true)
+            .with_cubic_ends(true)
+    }
+
+    /// None asked for: the rules of a loft that was made before and has none stored with it. Those
+    /// that are stored are asked for on top.
+    #[must_use]
+    pub const fn as_saved() -> Self {
         Self {
             steady_halves: false,
             weighted_spacing: false,
             own_end_speeds: false,
             leaning_stations: false,
+            curve_spacing: false,
+            cubic_ends: false,
         }
+    }
+
+    /// Refused where two of them contradict each other.
+    pub(super) const fn check(self) -> Result<(), LoftError> {
+        if self.weighted_spacing && self.curve_spacing {
+            return Err(LoftError::Refused(LoftRefusal::TwoSpacings));
+        }
+        Ok(())
     }
 
     /// With [`Self::steady_halves`] as given.
@@ -114,6 +164,21 @@ impl LoftRules {
         }
     }
 
+    /// With [`Self::curve_spacing`] as given.
+    #[must_use]
+    pub const fn with_curve_spacing(self, curve_spacing: bool) -> Self {
+        Self {
+            curve_spacing,
+            ..self
+        }
+    }
+
+    /// With [`Self::cubic_ends`] as given.
+    #[must_use]
+    pub const fn with_cubic_ends(self, cubic_ends: bool) -> Self {
+        Self { cubic_ends, ..self }
+    }
+
     /// Which of `lengths` is the longest one, the last of equal ones, equal as
     /// [`Self::steady_halves`] says: `None` for no lengths.
     pub(super) fn longest(self, lengths: impl Iterator<Item = f64> + Clone) -> Option<usize> {
@@ -140,7 +205,7 @@ mod tests {
     #[test]
     fn the_last_piece_within_a_billionth_of_the_longest_is_cut() {
         let asked = |steady, lengths: &[f64]| {
-            LoftRules::new()
+            LoftRules::as_saved()
                 .with_steady_halves(steady)
                 .longest(lengths.iter().copied())
         };

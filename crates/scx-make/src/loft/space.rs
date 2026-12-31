@@ -146,7 +146,15 @@ pub fn loft_rails_space(
     ends: SpaceEnds,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SpaceLoft>, MakeError> {
-    loft_rails_space_by(sections, rails, fit, tolerance, ends, LoftRules::new(), cx)
+    loft_rails_space_by(
+        sections,
+        rails,
+        fit,
+        tolerance,
+        ends,
+        LoftRules::as_saved(),
+        cx,
+    )
 }
 
 /// [`loft_rails_space`] by `rules`: [`LoftRules::weighted_spacing`] spaces its wires and

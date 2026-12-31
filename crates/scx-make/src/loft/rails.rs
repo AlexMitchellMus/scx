@@ -169,8 +169,7 @@ pub(super) fn loft_rails_within(
         corners: &how.corners,
         rails: &crossed,
         within: tolerance.length().mm(),
-        rules: how.rules,
-        ..Holds::default()
+        ..Holds::by(how.rules)
     };
     let plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
     along(plan, rails, crossed, fit, tolerance, cx, budget)
@@ -412,7 +411,15 @@ pub fn loft_rails_to_point(
     tolerance: Accuracy,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    loft_rails_to_point_by(sections, apex, rails, fit, tolerance, LoftRules::new(), cx)
+    loft_rails_to_point_by(
+        sections,
+        apex,
+        rails,
+        fit,
+        tolerance,
+        LoftRules::as_saved(),
+        cx,
+    )
 }
 
 /// [`loft_rails_to_point`] by `rules`, as [`loft_rails`] takes them in its [`Loft`].
@@ -473,7 +480,7 @@ fn loft_rails_to_point_within(
             rails: &crossed,
             within: tolerance.length().mm(),
             rules,
-            ..Holds::default()
+            ..Holds::by(LoftRules::as_saved())
         },
         *doc,
         budget,
@@ -2997,7 +3004,7 @@ mod tests {
         let holds = Holds {
             rails: &crossed,
             within: 4e-3,
-            ..Holds::default()
+            ..Holds::by(super::LoftRules::as_saved())
         };
         let sections = [ring(0.0), ring(10.0)];
         let mut plan =

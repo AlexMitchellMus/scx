@@ -296,7 +296,7 @@ pub fn loft_centerline(
     centerline: impl Into<Centerline>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    loft_centerline_by(sections, centerline, LoftRules::new(), cx)
+    loft_centerline_by(sections, centerline, LoftRules::as_saved(), cx)
 }
 
 /// [`loft_centerline`] by `rules`, whose [`LoftRules::weighted_spacing`] spaces its sections and
@@ -330,7 +330,7 @@ pub fn loft_centerline_sheet(
     centerline: impl Into<Centerline>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    loft_centerline_sheet_by(sections, centerline, LoftRules::new(), cx)
+    loft_centerline_sheet_by(sections, centerline, LoftRules::as_saved(), cx)
 }
 
 /// [`loft_centerline_sheet`] by `rules`, as [`loft_centerline_by`].
@@ -438,7 +438,7 @@ fn skin_along(
             ..s.clone()
         })
         .collect();
-    let mut plan = Plan::new(&straight, &Loft::new().with_rules(rules), doc, budget, stop)?;
+    let mut plan = Plan::new(&straight, &Loft::new(rules), doc, budget, stop)?;
     plan.owe(cx);
     let along: Vec<f64> = crossings
         .iter()

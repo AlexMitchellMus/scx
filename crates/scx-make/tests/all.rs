@@ -101,6 +101,7 @@ mod loft_mesh_volume;
 mod loft_mirror_joins;
 mod loft_mirrored_half;
 mod loft_neck;
+mod loft_new_rules;
 mod loft_no_length;
 mod loft_on_flared_loft;
 mod loft_on_rim;

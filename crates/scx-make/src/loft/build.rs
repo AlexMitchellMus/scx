@@ -211,7 +211,7 @@ impl LoftEnd {
 }
 
 /// How a loft is made.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Loft {
     /// How it leaves the first section and the last.
@@ -331,9 +331,10 @@ fn skin_moving(
 }
 
 impl Loft {
-    /// Free at both ends.
+    /// Free at both ends, made by `rules`: [`LoftRules::for_new_loft`] for a loft that is made for the
+    /// first time, those stored with it for one that is made again.
     #[must_use]
-    pub const fn new() -> Self {
+    pub const fn new(rules: LoftRules) -> Self {
         Self {
             ends: [LoftEnd::Free, LoftEnd::Free],
             swell: Swell::AsAsked,
@@ -342,8 +343,17 @@ impl Loft {
             corners: Vec::new(),
             folds: Vec::new(),
             motions: Vec::new(),
-            rules: LoftRules::new(),
+            rules,
         }
+    }
+
+    /// Whether it asks for nothing but the walls: then one between two circles is written as a cone.
+    /// No rule says anything of two free circles, but the lofts made before the last two were there
+    /// kept their skin where another was asked for, and are to come out so again.
+    fn is_plain(&self) -> bool {
+        let rules = self.rules;
+        (rules == LoftRules::as_saved() || rules.curve_spacing || rules.cubic_ends)
+            && *self == Self::new(rules)
     }
 
     /// Made by `rules`.
@@ -632,7 +642,7 @@ pub fn loft(
 /// ([`Section::with_joins`]); on sections whose every joint is a corner both give one body.
 ///
 /// Admissible input: closed planar sections ([`Section::new`]) with free ends and nothing else
-/// asked of the skin. It takes no [`Loft`]: no connectors, shaped ends or corners (those are
+/// asked of the skin but the `rules` it is made by. It takes no [`Loft`]: no connectors, shaped ends or corners (those are
 /// [`loft`]'s). A section that says which of its segments are one curve is refused, not
 /// ignored ([`LoftRefusal::JoinsOnPiecewise`]). Nothing reaches it from [`loft`], not even on a
 /// refusal; it is for callers that ask for this correspondence by name (region lofts that
@@ -641,13 +651,17 @@ pub fn loft(
 /// # Errors
 ///
 /// [`LoftRefusal::JoinsOnPiecewise`] for a section with joins; otherwise as [`loft`].
-pub fn loft_piecewise(sections: &[Section], cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
+pub fn loft_piecewise(
+    sections: &[Section],
+    rules: LoftRules,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftFaces>, MakeError> {
     if let Some(section) = sections.iter().position(|s| s.joins.is_some()) {
         return Err(LoftError::Refused(LoftRefusal::JoinsOnPiecewise { section }).into());
     }
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let made = loft_within(sections, &Loft::new(), true, cx, &mut budget);
+    let made = loft_within(sections, &Loft::new(rules), true, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     crate::owing(made, cx, mark)
 }
@@ -698,8 +712,7 @@ fn uncapped_within(
         motions: &how.motions,
         uncapped: true,
         again: how.folds.iter().all(Range::is_empty),
-        rules: how.rules,
-        ..Holds::default()
+        ..Holds::by(how.rules)
     };
     let mut plan = Plan::build(sections, how.ends, to, *cx.doc, budget, cx.stop)?;
     plan.owe(cx);
@@ -714,7 +727,7 @@ fn uncapped_within(
     plan.neck(found, cx);
     let skin = &plan.plain.surface;
     if cx.promotes()
-        && how == &Loft::default()
+        && how.is_plain()
         && plan.necks.is_empty()
         && us.len() == 2
         && let ([first, last], [start, finish]) = (sections, plan.placed.as_slice())
@@ -783,8 +796,7 @@ fn loft_searched(
         piecewise,
         // A loft asked for with its folds may cross itself where they are.
         again: how.folds.iter().all(Range::is_empty),
-        rules: how.rules,
-        ..Holds::default()
+        ..Holds::by(how.rules)
     };
     let planned = |way: Way, cx: &mut Cx<'_>, budget: &mut Budget| -> Result<Plan, MakeError> {
         let mut plan = Plan::build(sections, how.ends, holds(way), *doc, budget, stop)?;
@@ -1480,8 +1492,7 @@ impl Plan {
             connectors: &how.connectors,
             corners: &how.corners,
             motions: &how.motions,
-            rules: how.rules,
-            ..Holds::default()
+            ..Holds::by(how.rules)
         };
         Self::build(sections, how.ends, to, doc, budget, stop)
     }
@@ -1501,7 +1512,7 @@ impl Plan {
             [start, LoftEnd::Free],
             Holds {
                 apex: Some(apex),
-                ..Holds::default()
+                ..Holds::by(LoftRules::as_saved())
             },
             doc,
             budget,
@@ -1518,6 +1529,7 @@ impl Plan {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, LoftError> {
+        to.rules.check()?;
         squares_checked(ends)?;
         leave::leaves_of(ends)?;
         corners_checked(to.corners, sections.len(), ends)?;
@@ -2267,7 +2279,8 @@ fn plain_loft(
         free.then_some(FreeEnds {
             leave: &mut leave,
             degree: MAX_DEGREE,
-            again,
+            look: again,
+            cubic: true,
         }),
         stop,
     )
@@ -2584,7 +2597,7 @@ mod end_speeds {
         let wires = CompatibleCurves::from_curves(&[row([0.0; 2]), row([1.0, 9.0])]).unwrap();
         let ask = |weight, own, dv| {
             let ends = [LoftEnd::Square { weight, order: 1 }, LoftEnd::Free];
-            let rules = LoftRules::new().with_own_end_speeds(own);
+            let rules = LoftRules::as_saved().with_own_end_speeds(own);
             let up = [Some(Vec3::Z), None];
             let v = [0.0, dv];
             held(
@@ -2646,7 +2659,7 @@ mod either_way {
         let mut scratch = Scratch::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
         let mut budget = Budget::new(limit);
-        let how = Loft::new();
+        let how = Loft::new(LoftRules::as_saved());
         let made = loft_searched(sections, &how, false, &mut cx, &mut budget, search);
         (made.map(drop), budget.used())
     }

@@ -64,7 +64,10 @@
 //!
 //! **Chord lengths.** The parameters are the mean over the columns of control points. A closed
 //! section's first point is also its last, so one point counts twice: the last piece's start, the
-//! corner before the first one given, as in the pin.
+//! corner before the first one given, as in the pin. A loft that asks for
+//! [`LoftRules::curve_spacing`] takes them between points on the curves instead.
+//!
+//! Read `docs/17-loft-decisions.md` before you change how a loft is spaced.
 
 use core::convert::Infallible;
 use std::sync::Arc;
@@ -98,6 +101,10 @@ const PARALLEL_PLANES: f64 = 1e-4 * core::f64::consts::PI / 180.0;
 /// How often an interval or a curve is halved before the search is given up.
 pub(super) const HALVINGS: usize = 40;
 
+/// How far apart, against their size, two weights still count as one: the rounding of bringing a curve
+/// of equal weights to the others' degree and knots.
+const ALIKE: f64 = 1e-12;
+
 /// The fewest sections the heights are tried for: two have the parameters 0 and 1 either way.
 const FEWEST: usize = 3;
 
@@ -123,15 +130,31 @@ pub(super) fn skinned(
     // (a point is no section to lean at)
     let sections = planes.is_some_and(|p| p.iter().all(|(_, normal)| normal.is_some()));
     let slab = planes.and_then(Slab::of);
-    let v = chord_lengths(wires, closed, rules, stop)?;
-    let (mut leave, again) = match free {
-        Some(f) => (Some((f.leave, f.degree)), f.again),
-        None => (None, None),
+    rules.check()?;
+    let (mut leave, mut look, cubic) = match free {
+        Some(f) => (Some((f.leave, f.degree)), f.look, f.cubic),
+        None => (None, None, false),
     };
+    // What the two rules of a free loft are about: closed sections in order on parallel planes.
+    let stacked = closed && sections && slab.is_some();
+    let on_curves = rules.curve_spacing && stacked && curved(wires);
+    let v = match look.as_deref_mut().filter(|_| on_curves) {
+        Some(budget) => {
+            let meter = &mut Meter::new(budget, stop);
+            let v = on_the_curves(wires, closed, meter, stop)?;
+            meter.settle()?;
+            v
+        }
+        None => chord_lengths(wires, closed, rules, stop)?,
+    };
+    // (a wall that is made again is cubic: only for a caller that asked for no less)
+    let again = look.filter(|_| cubic);
+    let on_curves = on_curves && again.is_some();
     // The pin's wall is another one where sections have weights, by its spacing, and where free ends
     // leave by less than a cubic, as a capped loft's through three sections do.
-    let spaced = wires.weights().is_some() && !rules.weighted_spacing;
-    let lower = (leave.as_ref()).is_some_and(|(_, degree)| *degree < MAX_DEGREE);
+    let spaced = !on_curves && wires.weights().is_some() && !rules.weighted_spacing;
+    let ends = (rules.cubic_ends && stacked && again.is_some()).then_some(MAX_DEGREE);
+    let lower = ends.is_none() && (leave.as_ref()).is_some_and(|(_, degree)| *degree < MAX_DEGREE);
     let mut choose = |v, degree: Option<usize>| {
         let leave = (leave.as_mut()).map(|(leave, own)| (&mut **leave, degree.unwrap_or(*own)));
         chosen(
@@ -145,7 +168,7 @@ pub(super) fn skinned(
             stop,
         )
     };
-    let chosen = choose(v, None)?;
+    let chosen = choose(v, ends)?;
     let mut doubt = None;
     if let (Some(slab), Some(budget)) = (&slab, again.filter(|_| closed && sections)) {
         let meter = &mut Meter::new(budget, stop);
@@ -161,7 +184,7 @@ pub(super) fn skinned(
                 // nothing for this one.
                 let kept = (spaced || lower) && {
                     meter.step(A_POINT * wires.points().len())?;
-                    let v = if spaced {
+                    let v = if spaced || on_curves {
                         on_the_curves(wires, closed, meter, stop)?
                     } else {
                         chord_lengths(wires, closed, rules, stop)?
@@ -295,6 +318,7 @@ pub(super) fn chord_lengths(
     rules: LoftRules,
     stop: &Stop,
 ) -> Result<Vec<f64>, LoftError> {
+    rules.check()?;
     let columns = wires.knot_vector().point_count();
     if rules.weighted_spacing {
         return match wires.weighted_points().zip(wires.weights()) {
@@ -317,6 +341,18 @@ pub(super) fn chord_lengths(
     Ok(grid_parameters(&net, Param::ChordLength)
         .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
         .0)
+}
+
+/// Whether a section of `wires` has weights that differ along it. Weights all alike, as a copy of a
+/// line can carry, draw what the points alone do.
+fn curved(wires: &CompatibleCurves<3>) -> bool {
+    let columns = wires.knot_vector().point_count().max(1);
+    wires.weights().is_some_and(|w| {
+        w.chunks(columns).any(|row| {
+            let first = row.first().copied().unwrap_or(1.0);
+            row.iter().any(|w| (w / first - 1.0).abs() > ALIKE)
+        })
+    })
 }
 
 /// The chord lengths of the [module](self) between points on `wires`: at the mean of the knots each
@@ -433,9 +469,12 @@ pub(super) struct FreeEnds<'a> {
     pub(super) leave: &'a mut ChordEnds<'a>,
     /// The degree of that skin.
     pub(super) degree: usize,
-    /// The balance to look from whether the wall runs through itself, and to have it made again then
-    /// ([`remade`]). `None`: it isn't looked at.
-    pub(super) again: Option<&'a mut Budget>,
+    /// The balance to read the curves from ([`LoftRules::curve_spacing`]) and to look from whether
+    /// the wall runs through itself. `None`: neither is done.
+    pub(super) look: Option<&'a mut Budget>,
+    /// Whether the wall may be made again then ([`remade`]), and its ends leave by a cubic
+    /// ([`LoftRules::cubic_ends`]). Else it isn't looked at.
+    pub(super) cubic: bool,
 }
 
 /// The slab between the first and the last of three or more parallel planes, the others between
@@ -901,7 +940,7 @@ mod tests {
             &wires,
             planes,
             false,
-            LoftRules::new(),
+            LoftRules::as_saved(),
             ZONE,
             |_| {
                 count += 1;
@@ -946,7 +985,7 @@ mod tests {
         };
         let rows = [row(0.0, 0.7), row(3.3, 0.9), row(4.1, 0.6)];
         let wires = CompatibleCurves::from_curves(&rows).unwrap();
-        let rules = LoftRules::new().with_weighted_spacing(true);
+        let rules = LoftRules::as_saved().with_weighted_spacing(true);
         let points = rows.iter().flat_map(|r| {
             let weights = r.weights().unwrap();
             let point = |(p, &w): (&P, &f64)| [w * p[0], w * p[1], w * p[2], w];
@@ -960,9 +999,38 @@ mod tests {
         let grid = grid_parameters(&net, Param::ChordLength).unwrap().0;
         let stop = Stop::new();
         assert_eq!(chord_lengths(&wires, false, rules, &stop).unwrap(), grid);
+        // Points on the curves are paid for, a unit short is out of budget, and a stop is a stop.
+        let on = |limit: Option<u64>, stop: &Stop| {
+            let mut budget = limit.map_or_else(Budget::unlimited, Budget::new);
+            let mut meter = Meter::new(&mut budget, stop);
+            let v = on_the_curves(&wires, false, &mut meter, stop)?;
+            meter.settle()?;
+            Ok::<_, LoftError>((v, budget.used()))
+        };
+        let (v, cost) = on(None, &stop).unwrap();
+        assert!(cost > 0 && v != grid);
+        assert_eq!(on(Some(cost), &stop).unwrap(), (v, cost));
+        assert!(matches!(
+            on(Some(cost - 1), &stop),
+            Err(LoftError::Exhausted(_))
+        ));
+        // (weights all alike draw what the points alone do)
+        assert!(curved(&wires));
+        let alike = |w: f64| {
+            let rows = rows.clone().map(|r| {
+                let points = r.points().to_vec();
+                NurbsCurve::new(r.knot_vector().clone(), points, Some(vec![w; 3])).unwrap()
+            });
+            CompatibleCurves::from_curves(&rows).unwrap()
+        };
+        assert!(!curved(&alike(1.0)) && !curved(&alike(2.5)));
         stop.set();
         let stopped = chord_lengths(&wires, false, rules, &stop);
         assert!(matches!(stopped, Err(LoftError::Stopped(_))));
+        assert!(matches!(on(None, &stop), Err(LoftError::Stopped(_))));
+        let both = rules.with_curve_spacing(true);
+        let refused = chord_lengths(&wires, false, both, &Stop::new());
+        assert_eq!(refused, Err(LoftError::Refused(LoftRefusal::TwoSpacings)));
     }
 
     #[test]
@@ -1105,7 +1173,7 @@ mod tests {
             end: Edge::Point,
         };
         // Sets the stop at the skin of that number, and counts them.
-        let run = |stopped: usize| {
+        let run = |stopped: usize, rules: LoftRules| {
             let (stop, count) = (Stop::new(), AtomicUsize::new(0));
             let next = || {
                 if count.fetch_add(1, Ordering::Relaxed) + 1 == stopped {
@@ -1121,7 +1189,7 @@ mod tests {
                 &wires,
                 Some(&planes),
                 true,
-                LoftRules::new(),
+                rules,
                 ZONE,
                 |v| {
                     next();
@@ -1130,18 +1198,25 @@ mod tests {
                 Some(FreeEnds {
                     leave: &mut leave,
                     degree: MAX_DEGREE,
-                    again: Some(&mut budget),
+                    look: Some(&mut budget),
+                    cubic: true,
                 }),
                 &stop,
             );
             (made.map(|(_, doubt)| doubt.is_some()), count.into_inner())
         };
-        let (whole, skins) = run(0);
-        assert_eq!(whole, Ok(true));
-        assert!(skins >= 2, "{skins}");
-        for k in 1..=skins {
-            let (got, _) = run(k);
-            assert!(matches!(got, Err(LoftError::Stopped(_))), "{k}: {got:?}");
+        // (by the pin's own spacing the wall seen wrong is not the one it would keep: made again)
+        for (rules, warned) in [
+            (LoftRules::as_saved(), true),
+            (LoftRules::for_new_loft(), false),
+        ] {
+            let (whole, skins) = run(0, rules);
+            assert_eq!(whole, Ok(warned));
+            assert!(skins >= 2, "{skins}");
+            for k in 1..=skins {
+                let (got, _) = run(k, rules);
+                assert!(matches!(got, Err(LoftError::Stopped(_))), "{k}: {got:?}");
+            }
         }
     }
 }

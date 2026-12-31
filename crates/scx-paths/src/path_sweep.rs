@@ -189,8 +189,8 @@ use scx_curve::{
     Circle, Curve, CurveError, EndSupport, Line, PropertyError, ShapeCheck, ShapeVerdict,
 };
 use scx_make::loft::{
-    Leave, Loft, LoftError, Motion, Section, StationEnds, loft, loft_sheet, loft_sheet_round,
-    loft_sheet_with_corners, sweep_stations,
+    Leave, Loft, LoftError, LoftRules, Motion, Section, StationEnds, loft, loft_sheet,
+    loft_sheet_round, loft_sheet_with_corners, sweep_stations,
 };
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
@@ -1470,7 +1470,7 @@ fn lofted(
         paid(motions.len(), budget, cx.stop)?;
         Ok(cx
             .metered(budget, |cx| {
-                let how = Loft::new()
+                let how = Loft::new(LoftRules::as_saved())
                     .with_corners(creases.to_vec())
                     .with_folds(folds.to_vec())
                     .with_motions(motions.to_vec());

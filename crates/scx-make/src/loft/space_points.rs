@@ -282,7 +282,7 @@ pub fn loft_open_space_paired_points(
     point: SectionPoint,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Vec<SectionPoint>>, MakeError> {
-    loft_open_space_paired_points_by(sections, section, point, LoftRules::new(), cx)
+    loft_open_space_paired_points_by(sections, section, point, LoftRules::as_saved(), cx)
 }
 
 /// [`loft_open_space_paired_points`] on the skin [`loft_open_space_by`](super::loft_open_space_by)

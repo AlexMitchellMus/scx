@@ -138,7 +138,7 @@ pub fn loft_sheet_end_frames(
     at: [SectionPoint; 2],
     cx: &mut Cx<'_>,
 ) -> Result<[EndFrame; 2], MakeError> {
-    loft_sheet_end_frames_by(sections, degree, at, LoftRules::new(), cx)
+    loft_sheet_end_frames_by(sections, degree, at, LoftRules::as_saved(), cx)
 }
 
 /// [`loft_sheet_end_frames`] of the sheet [`loft_sheet_by`](super::loft_sheet_by) makes by the

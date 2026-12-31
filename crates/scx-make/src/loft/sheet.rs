@@ -189,7 +189,7 @@ pub fn loft_sheet(
     leaves: impl Into<Leaves>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    loft_sheet_by(sections, degree, leaves, LoftRules::new(), cx)
+    loft_sheet_by(sections, degree, leaves, LoftRules::as_saved(), cx)
 }
 
 /// [`loft_sheet`] by `rules`, whose [`LoftRules::weighted_spacing`] spaces its sections.
@@ -290,7 +290,7 @@ pub fn loft_sheet_round(
         round,
         degree,
         Some(Condition::Round),
-        LoftRules::new(),
+        LoftRules::as_saved(),
         &mut budget,
         cx,
     )
@@ -320,7 +320,7 @@ pub fn loft_sheet_with_ends(
     ends: [LoftEnd; 2],
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    loft_sheet_with_ends_by(sections, ends, LoftRules::new(), cx)
+    loft_sheet_with_ends_by(sections, ends, LoftRules::as_saved(), cx)
 }
 
 /// [`loft_sheet_with_ends`] by `rules`: [`LoftRules::weighted_spacing`] spaces its sections and
@@ -392,7 +392,7 @@ pub fn loft_sheet_with_corners(
         None,
         None,
         corners,
-        LoftRules::new(),
+        LoftRules::as_saved(),
         &mut budget,
         cx,
     )?;
@@ -594,7 +594,7 @@ pub fn loft_open(
     connectors: &[Vec<SectionPoint>],
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    loft_open_by(sections, connectors, LoftRules::new(), cx)
+    loft_open_by(sections, connectors, LoftRules::as_saved(), cx)
 }
 
 /// [`loft_open`] by `rules`. A new loft should ask for [`LoftRules::steady_halves`].
@@ -626,7 +626,7 @@ pub fn open_connectors(
     connectors: &[Vec<SectionPoint>],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Connector>, MakeError> {
-    open_connectors_by(sections, connectors, LoftRules::new(), cx)
+    open_connectors_by(sections, connectors, LoftRules::as_saved(), cx)
 }
 
 /// [`open_connectors`] for the sheet [`loft_open_by`] makes by the same `rules`.
@@ -1428,7 +1428,7 @@ pub(super) fn loft_joined(
         None,
         Some(shift),
         &[],
-        LoftRules::new(),
+        LoftRules::as_saved(),
         &mut budget,
         cx,
     )?;
@@ -1858,16 +1858,21 @@ impl crate::Record for LoftCapped {
 pub fn loft_capped(
     sections: &[Vec<PatchSide>],
     degree: usize,
+    rules: LoftRules,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftCapped>, MakeError> {
     let loops: Vec<[&[PatchSide]; 1]> = sections.iter().map(|s| [s.as_slice()]).collect();
-    loft_capped_loops(&loops, degree, cx)
+    loft_capped_loops(&loops, degree, rules, cx)
 }
 
 /// The solid lofted through `sections`, each its outer loop and then its holes given curve by
 /// curve, of degree `degree` across them, capped by planes on the first and the last (the
 /// pin's skin primitive through plane faces with holes, `create_skin_from_faces_traced`; task
 /// make-primitives slices 4 and 6).
+///
+/// It is made by `rules`: [`LoftRules::for_new_loft`], or those stored with a loft made before.
+/// [`LoftRules::weighted_spacing`] or [`LoftRules::curve_spacing`] spaces its sections, and
+/// [`LoftRules::cubic_ends`] is for its ends.
 ///
 /// Each loop is lofted alone through its own curves in every section, as [`loft_sheet`] lofts
 /// them with no leaves: an inside section need not lie in a plane (a closed wire in space).
@@ -1901,19 +1906,6 @@ pub fn loft_capped(
 /// [`LoftRefusal::InsideOut`] for a last section that goes round the other way from the first
 /// about the way the loft travels.
 pub fn loft_capped_loops<L: AsRef<[S]>, S: AsRef<[PatchSide]>>(
-    sections: &[L],
-    degree: usize,
-    cx: &mut Cx<'_>,
-) -> Result<Made<LoftCapped>, MakeError> {
-    loft_capped_loops_by(sections, degree, LoftRules::new(), cx)
-}
-
-/// [`loft_capped_loops`] by `rules`, whose [`LoftRules::weighted_spacing`] spaces its sections.
-///
-/// # Errors
-///
-/// As [`loft_capped_loops`].
-pub fn loft_capped_loops_by<L: AsRef<[S]>, S: AsRef<[PatchSide]>>(
     sections: &[L],
     degree: usize,
     rules: LoftRules,
@@ -2323,7 +2315,8 @@ fn free_sheet(
             .map(|budget| FreeEnds {
                 leave: &mut leave,
                 degree,
-                again: cubic.then_some(budget),
+                look: Some(budget),
+                cubic,
             }),
         stop,
     )?;
