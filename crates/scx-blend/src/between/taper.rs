@@ -1327,7 +1327,7 @@ pub(super) fn fill(
         budget,
         stop: cx.stop,
     };
-    let changes = of_the_body(united.changes, &mut work)?;
+    let changes = of_the_body(united.changes, [body, &united.body], &mut work)?;
     Ok(Filled {
         body: united.body,
         changes,

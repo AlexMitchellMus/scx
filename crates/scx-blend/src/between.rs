@@ -128,7 +128,7 @@ use std::sync::Arc;
 use scx_bodyq::{ContactError, PointClass, classify_point_under, faces_contact};
 use scx_boolean::{BooleanError, BooleanOp, Tool, boolean, split};
 use scx_brep::op::{Cx, Done, Outcome, Warning, settle};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Origin};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Origin, VertexId};
 use scx_curve::{Curve, Line};
 use scx_make::{ExtrudeFaces, Made, Span, extrude};
 use scx_num::budget::{Budget, Exhausted, Stop};
@@ -983,7 +983,7 @@ impl Place<'_> {
             budget,
             stop: cx.stop,
         };
-        let changes = of_the_body(united.changes, &mut work)?;
+        let changes = of_the_body(united.changes, [body, &united.body], &mut work)?;
         Ok(Filled {
             body: united.body,
             changes,
@@ -1661,19 +1661,70 @@ impl OfFilling {
     }
 }
 
-/// `changes` of a union with a filling, whose faces, edges and corners stand for nothing of the
-/// body.
-fn of_the_body(changes: Changes, work: &mut Work<'_>) -> Result<Changes, BetweenError> {
-    changes.map_operand_origins_by(
-        |op, _, pay| {
-            if op.raw() != 1 {
-                return Ok(Vec::new());
-            }
+/// What a body holds that bounds none of its faces.
+struct Loose {
+    wires: BTreeSet<EdgeId>,
+    vertices: BTreeSet<VertexId>,
+}
+
+impl Loose {
+    fn of(body: &Brep, work: &mut Work<'_>) -> Result<Self, BetweenError> {
+        let mut out = Self {
+            wires: BTreeSet::new(),
+            vertices: BTreeSet::new(),
+        };
+        work.pay(body.shell_slots() as u64)?;
+        for shell in body.shells() {
+            let (wires, lone) = (shell.wires(), shell.lone_vertices());
+            work.pay((wires.len() + lone.len()) as u64)?;
+            out.wires.extend(wires.map(scx_brep::Edge::id));
+            out.vertices.extend(lone.map(scx_brep::Vertex::id));
+        }
+        Ok(out)
+    }
+}
+
+/// `changes` of the union of `body` with a filling, which made `after`: the filling's faces, edges
+/// and corners stand for nothing of the body. A union writes the wires and lone vertices it leaves
+/// anew, so each names the one it was, and that one is gone.
+fn of_the_body(
+    changes: Changes,
+    [body, after]: [&Brep; 2],
+    work: &mut Work<'_>,
+) -> Result<Changes, BetweenError> {
+    let loose = Loose::of(body, work)?;
+    let mut out = changes.map_operand_origins_by(
+        |op, entity, pay| {
+            let was = match entity {
+                _ if op.raw() == 1 => Origin::Free,
+                Entity::Edge(e) if loose.wires.contains(&e) => Origin::Edge(e),
+                Entity::Vertex(v) if loose.vertices.contains(&v) => Origin::Vertex(v),
+                _ => return Ok(Vec::new()),
+            };
             pay(1)?;
-            Ok(vec![Origin::Free])
+            Ok(vec![was])
         },
         |n| work.pay(n as u64),
-    )
+    )?;
+    if loose.wires.is_empty() && loose.vertices.is_empty() {
+        return Ok(out);
+    }
+    let gone = out.edges.removed.len() + out.vertices.removed.len();
+    work.pay((gone + 3 * loose.wires.len() + loose.vertices.len()) as u64)?;
+    // a wire's end that is on a face too is still there
+    let ends = loose.wires.iter().filter_map(|&e| body.edge(e));
+    let ends = ends.flat_map(|e| [e.start().id(), e.end().id()]);
+    let vertices = loose.vertices.iter().copied().chain(ends);
+    let removed = &mut out.vertices.removed;
+    removed.extend(vertices.filter(|&v| after.vertex(v).is_none()));
+    removed.sort_unstable();
+    removed.dedup();
+    let removed = &mut out.edges.removed;
+    let wires = loose.wires.iter().copied();
+    removed.extend(wires.filter(|&e| after.edge(e).is_none()));
+    removed.sort_unstable();
+    removed.dedup();
+    Ok(out)
 }
 
 /// `first` and then `next`, which made `after`, as one edit.

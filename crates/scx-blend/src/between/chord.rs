@@ -25,7 +25,7 @@ use scx_surface::{Aim, Bracket, Short};
 use super::lid::Work;
 use super::profile::{Bow, Free};
 use super::wall::{self, Floors, Reach};
-use super::{BetweenError, Place, prism};
+use super::{BetweenError, Loose, Place, prism};
 
 /// How many zones the hull of the region may leave out at a corner.
 const LEFT_OUT: f64 = 4.0;
@@ -127,14 +127,11 @@ impl Place<'_> {
             }
         }
         // what no face bounds
-        let mut points = Vec::new();
-        work.pay(body.shell_slots() as u64)?;
-        for shell in body.shells() {
-            let (wires, lone) = (shell.wires(), shell.lone_vertices());
-            work.pay((wires.len() + lone.len()) as u64)?;
-            edges.extend(wires.map(|e| e.id()));
-            points.extend(lone.map(|v| v.point()));
-        }
+        let loose = Loose::of(body, work)?;
+        work.pay((loose.wires.len() + loose.vertices.len()) as u64)?;
+        edges.extend(loose.wires);
+        let points = loose.vertices.iter().filter_map(|&v| body.vertex(v));
+        let points = points.map(scx_brep::Vertex::point).collect();
         Ok(Others {
             faces,
             edges: edges.into_iter().collect(),
@@ -238,7 +235,7 @@ impl Place<'_> {
                     why: Short::Precision,
                 }) => reached.gap,
                 Err(e) => {
-                    let of = fin.map(|f| f.face).or(region.first().copied());
+                    let of = fin.map(|f| f.face).or_else(|| region.first().copied());
                     let e = BetweenError::contact(&e, of.ok_or(BetweenError::NoFaces)?);
                     return match e {
                         // no face names a wire, and one not told to be far may be near

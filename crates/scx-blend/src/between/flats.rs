@@ -1189,7 +1189,7 @@ impl<'a> Flats<'a> {
             rounds = still;
             rounds.push(made);
             warnings.extend(done.report.warnings);
-            let step = of_the_body(done.changes, &mut work)?;
+            let step = of_the_body(done.changes, [&body, &done.body], &mut work)?;
             changes = Some(match changes {
                 None => step,
                 Some(before) => then(before, step, &done.body, &mut work)?,
