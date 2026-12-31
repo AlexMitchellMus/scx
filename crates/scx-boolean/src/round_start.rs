@@ -12,12 +12,16 @@
 //!    to some place, to the rounding the control points are read to, and all on one side from there on. So
 //!    the height is a power of the parameter times a polynomial with no zero from the corner on. A level
 //!    stretch is a polynomial piece of its own, with no control height off zero, wherever its knot stands.
-//!    A stored edge may be a fit of thousands of pieces whose first are all rounding: then the line of a
-//!    face it is the image of is read, which for a round's face is one piece from foot to foot.
-//! 3. **The faces with it.** From the edge out, as far as the run is long, neither face comes nearer to
-//!    the plane than the edge by more than the edge is proved off it ([`stays_beside`]): by the slope
-//!    across at the edge, and the bending across over the strip. A face that crosses the plane beside the
-//!    edge, along a branch of its own from the corner, does come nearer.
+//!    Only the stored edge is asked. That a face's own line beside it leaves at once says nothing of the
+//!    edge: within any distance of that line another may be level first. So an edge stored as a fit of
+//!    many pieces, whose first are all rounding, is not decided and its stretch stays: what makes a round
+//!    stores the line itself, one piece from foot to foot (`scx_blend`'s rail on a support's line).
+//! 3. **The faces with it.** Neither face crosses the plane beside the run, as far out as the run is long,
+//!    by more than a share of the edge's own height past the eighth, or than the rounding of the numbers
+//!    the face is stored by. That is read on each face alone, not on the edge: the face's own line under
+//!    the edge does not dip further ([`line_stays`]), and from that line out the face does not fall
+//!    further ([`stays_beside`]), by the slope across at the line and the bending across over the strip.
+//!    A face that crosses the plane beside the edge, along a branch of its own from the corner, does fall.
 
 use core::ops::ControlFlow;
 use std::sync::Arc;
@@ -46,6 +50,13 @@ const HALVINGS: u32 = 24;
 
 /// Most patches of a net read for one strip beside an edge.
 const PATCHES: usize = 256;
+
+/// Most times a strip is widened to reach as far out as asked, where the surface runs slower past the
+/// edge than at it.
+const WIDENINGS: u32 = 4;
+
+/// How many last places of its largest coordinate a face stored by rounded numbers may be out by.
+const PLACES: f64 = 16.0;
 
 /// What reading one patch's partials is charged, about four of a curve piece's enclosures.
 const PATCH_UNITS: u64 = 4;
@@ -80,37 +91,66 @@ pub(crate) fn leaves_with_its_faces(
     stop.check()?;
     let uses: Vec<Use<'_>> = ed.uses().collect();
     let run = [from, start.near, to];
-    let mut at_once = starts_off_level(curve, run, up, start.above, budget, stop)?;
-    if !at_once {
-        for u in &uses {
-            let Some((line, run)) = line_of(*u, run, budget, stop)? else {
-                continue;
-            };
-            if starts_off_level(&line, run, up, start.above, budget, stop)? {
-                at_once = true;
-                break;
-            }
-        }
-    }
-    if !at_once {
+    if !starts_off_level(curve, run, up, start.above, budget, stop)? {
         return Ok(false);
     }
-    let length = curve.point(from).distance(curve.point(to));
+    let corner = curve.point(from);
     let strip = Strip {
         run: [from, to],
-        width: length,
+        width: corner.distance(curve.point(to)),
         up: up.as_vec() * if start.above { 1.0 } else { -1.0 },
-        most: off,
+        most: off.max(rounding_at(corner)),
     };
     for u in uses {
         let UseGeom::Pcurve { curve: image, .. } = u.geom() else {
             return Ok(false);
         };
+        let Some((line, over)) = line_of(u, [from, to], budget, stop)? else {
+            return Ok(false);
+        };
+        if !line_stays(&line, over, plane, &strip, budget, stop)? {
+            return Ok(false);
+        }
         if !stays_beside(u.face().surface(), image, &strip, budget, stop)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// What the numbers a surface about `p` is stored by may be rounded by, together.
+fn rounding_at(p: Point3) -> f64 {
+    PLACES * f64::EPSILON * p.x.abs().max(p.y.abs()).max(p.z.abs())
+}
+
+/// Whether `line`, a face's own under the edge, comes nowhere over the run nearer to `plane` than
+/// `strip.most` past it.
+pub(crate) fn line_stays(
+    line: &Curve,
+    [from, to]: [f64; 2],
+    plane: &Plane,
+    strip: &Strip,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(over), Some(up)) = (Extent1d::spanning(from, to), strip.up.normalized()) else {
+        return Ok(false);
+    };
+    let start = line.point(from);
+    let tol = 0.25 * strip.most;
+    let Some(heights) = read(line.heights_over(over, start, up, tol, budget, stop))? else {
+        return Ok(false);
+    };
+    let level = level_of(plane, start, strip.up);
+    Ok(heights.least.lo >= level.hi - strip.most)
+}
+
+/// The height of `plane` over `start` along `up`, its unit normal or its reverse, with room for the rounding of the
+/// stored normal.
+fn level_of(plane: &Plane, start: Point3, up: Vec3) -> Ivl {
+    let room = 4.0 * f64::EPSILON;
+    let up = up.map(|x| Ivl::new(x - room, x + room));
+    (plane.frame().origin().map(Ivl::from) - start.map(Ivl::from)).dot(up)
 }
 
 /// Where a run is proved off its plane from.
@@ -134,10 +174,7 @@ pub(crate) fn off_past_an_eighth(
 ) -> Result<Option<Off>, BooleanError> {
     let (start, up) = (curve.point(from), plane.frame().z());
     let eighth = 0.125 * start.distance(curve.point(to));
-    // with room for the rounding of the stored normal
-    let room = 4.0 * f64::EPSILON;
-    let up_held = up.as_vec().map(|x| Ivl::new(x - room, x + room));
-    let level = (plane.frame().origin().map(Ivl::from) - start.map(Ivl::from)).dot(up_held);
+    let level = level_of(plane, start, up.as_vec());
     let mut above = None;
     let mut far = to;
     for _ in 0..HALVINGS {
@@ -277,16 +314,16 @@ fn net_of(s: &Surface) -> Surface {
     s.clone()
 }
 
-/// The line of constant parameter of the face `u` is on that the edge is the image of, with its
-/// parameters at `run`'s; `None` where the edge runs across the parameters, or the face is no net.
+/// The line of constant parameter of the face `u` is on that runs under the edge, with its parameters at
+/// `run`'s; `None` where the edge runs across the parameters, or the face is no net.
 ///
 /// perf: reads the net's points along the line's degree of rows, charged by their number.
 fn line_of(
     u: Use<'_>,
-    run: [f64; 3],
+    run: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Curve, [f64; 3])>, BooleanError> {
+) -> Result<Option<(Curve, [f64; 2])>, BooleanError> {
     let Surface::Nurbs(net) = net_of(u.face().surface()) else {
         return Ok(None);
     };
@@ -329,15 +366,20 @@ pub(crate) struct Strip {
     pub(crate) width: f64,
     /// Square to the plane, to the side the edge is on.
     pub(crate) up: Vec3,
-    /// How much nearer to the plane than the edge the face may come.
+    /// How far past the plane the face's line under the edge may come, and how much nearer to it the face
+    /// from that line out.
     pub(crate) most: f64,
 }
 
-/// Whether `surface` comes nowhere in `strip` nearer to the plane than the edge on it, whose image is
-/// `image`, by more than `strip.most`: with `h` the height, `a` the parameter across, `m` the most `|h_a|` is along
-/// the edge and `c` the least `h_aa` is over the strip, a way `d` out it falls by no more than
-/// `m d - c d^2 / 2`. Both sides of the edge are read, where the surface goes on: which of them the face
+/// Whether `surface` comes nowhere in `strip` nearer to the plane than its own line under the edge, `image`,
+/// by more than `strip.most`: with `h` the height, `a` the parameter across, `m` the most `|h_a|` is along
+/// the line and `c` the least `h_aa` is over the strip, a way `d` out it falls by no more than
+/// `m d - c d^2 / 2`. Both sides of the line are read, where the surface goes on: which of them the face
 /// is on isn't asked.
+///
+/// That the strip is as wide as asked is proved over all of it: the partial across, along its own way at
+/// the line, is nowhere slower than what the parameters read take to get there. Where the surface slows
+/// down past the line, the strip is widened, at most [`WIDENINGS`] times.
 pub(crate) fn stays_beside(
     surface: &Surface,
     image: &Curve2,
@@ -358,7 +400,7 @@ pub(crate) fn stays_beside(
     let Some(line) = Extent2d::from_bounds(u0, v0, u1, v1) else {
         return Ok(false);
     };
-    let mut partials = |uv: Extent2d| -> Result<_, BooleanError> {
+    let partials = |uv: Extent2d, budget: &mut Budget| -> Result<_, BooleanError> {
         let Some(patches) = surface.jet_parts(uv, PATCHES) else {
             return Ok(None);
         };
@@ -367,71 +409,97 @@ pub(crate) fn stays_beside(
         Ok(surface.swept_jet_over(uv))
     };
     let up = strip.up.map(Ivl::from);
-    let Some(on_edge) = partials(line)? else {
+    let Some(on_edge) = partials(line, budget)? else {
         return Ok(false);
     };
     // the edge runs along the parameter it covers more of
     let along_u = line.max().x - line.min().x >= line.max().y - line.min().y;
     let across = if along_u { on_edge.sv } else { on_edge.su };
-    let slowest = {
-        let [x, y, z] = [across.x.mig(), across.y.mig(), across.z.mig()];
-        Vec3::new(x, y, z).length() * (1.0 - 8.0 * f64::EPSILON)
-    };
-    let out = strip.width / slowest;
-    if !(slowest > 0.0 && out.is_finite()) {
-        return Ok(false);
-    }
-    let widened = |lo: f64, hi: f64, domain| within(Ivl::new(lo - out, hi + out), domain);
-    let (lo, hi) = (line.min(), line.max());
-    let (axis, ends) = if along_u {
-        (ParamAxis::V, widened(lo.y, hi.y, domain.v))
-    } else {
-        (ParamAxis::U, widened(lo.x, hi.x, domain.u))
-    };
-    let wide = if along_u {
-        Extent2d::from_bounds(lo.x, ends.0, hi.x, ends.1)
-    } else {
-        Extent2d::from_bounds(ends.0, lo.y, ends.1, hi.y)
-    };
-    if !is_smooth_across(&surface, axis, ends) {
-        return Ok(false);
-    }
-    let Some(wide) = wide else {
+    // the way out, a unit vector to rounding; any fixed one will do, as what is covered along it is no
+    // more than what is covered
+    let Some(way) = across.map(Ivl::mid).normalized() else {
         return Ok(false);
     };
-    let Some(beside) = partials(wide)? else {
-        return Ok(false);
-    };
-    let bends = if along_u { beside.svv } else { beside.suu };
+    let way = way.as_vec().map(Ivl::from);
+    let slowest = |across: Vec3<Ivl>| across.dot(way).lo * (1.0 - 8.0 * f64::EPSILON);
     let slope = Ivl::from(up.dot(across).mag());
-    let least = up.dot(bends).lo;
-    let d = Ivl::from(ends.1) - Ivl::from(ends.0);
-    let falls = if least > 0.0 {
-        // the most of `m d - c d^2 / 2` over any `d`
-        (slope * slope / (Ivl::from(2.0) * Ivl::from(least))).hi
-    } else {
-        (slope * d - Ivl::from(0.5 * least) * d * d).hi
-    };
-    Ok(falls <= strip.most)
+    let (lo, hi) = (line.min(), line.max());
+    let mut speed = slowest(across);
+    for _ in 0..=WIDENINGS {
+        let out = strip.width / speed;
+        if !(speed > 0.0 && out.is_finite()) {
+            return Ok(false);
+        }
+        let widened = |lo: f64, hi: f64, domain| within(Ivl::new(lo - out, hi + out), domain);
+        let (axis, ends) = if along_u {
+            (ParamAxis::V, widened(lo.y, hi.y, domain.v))
+        } else {
+            (ParamAxis::U, widened(lo.x, hi.x, domain.u))
+        };
+        let wide = if along_u {
+            Extent2d::from_bounds(lo.x, ends.0, hi.x, ends.1)
+        } else {
+            Extent2d::from_bounds(ends.0, lo.y, ends.1, hi.y)
+        };
+        if !is_smooth_across(&surface, axis, ends, budget, stop)? {
+            return Ok(false);
+        }
+        let Some(wide) = wide else {
+            return Ok(false);
+        };
+        let Some(beside) = partials(wide, budget)? else {
+            return Ok(false);
+        };
+        let bends = if along_u { beside.svv } else { beside.suu };
+        let least = up.dot(bends).lo;
+        let d = Ivl::from(ends.1) - Ivl::from(ends.0);
+        let falls = if least > 0.0 {
+            // the most of `m d - c d^2 / 2` over any `d`
+            (slope * slope / (Ivl::from(2.0) * Ivl::from(least))).hi
+        } else {
+            (slope * d - Ivl::from(0.5 * least) * d * d).hi
+        };
+        // a wider strip falls no less
+        if falls.is_nan() || falls > strip.most {
+            return Ok(false);
+        }
+        let over = slowest(if along_u { beside.sv } else { beside.su });
+        if over * out >= strip.width {
+            return Ok(true);
+        }
+        // the reach asked next is a little past what this strip's speed calls for: the wider one may be slower
+        speed = 0.75 * over;
+    }
+    Ok(false)
 }
 
 /// Whether the surface's first partials are continuous from `lo` to `hi` along `axis`, so that the
 /// second ones say how the first change: not across a net's knot repeated as often as its degree.
-fn is_smooth_across(surface: &Surface, axis: ParamAxis, (lo, hi): (f64, f64)) -> bool {
+///
+/// perf: a walk of the knots between, charged by their number before it is made.
+fn is_smooth_across(
+    surface: &Surface,
+    axis: ParamAxis,
+    (lo, hi): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     let Surface::Nurbs(net) = surface else {
-        return true;
+        return Ok(true);
     };
     let knots = net.knot_vector(axis);
     let all = knots.knots();
     let inside = all
         .get(all.partition_point(|&k| k <= lo)..all.partition_point(|&k| k < hi))
         .unwrap_or_default();
+    budget.charge(inside.len().div_ceil(64) as u64)?;
+    stop.check()?;
     let mut at = inside.iter();
     let mut last = None;
     let mut times = 0_usize;
-    at.all(|&k| {
+    Ok(at.all(|&k| {
         times = if last == Some(k) { times + 1 } else { 1 };
         last = Some(k);
         times < knots.degree()
-    })
+    }))
 }

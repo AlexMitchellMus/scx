@@ -7546,6 +7546,70 @@ impl Ctx<'_> {
         self.run.swapped().get(k).copied().flatten()
     }
 
+    /// The rail of a round along a line of constant parameter of its support's net (issue 3868), as
+    /// that line: exact where the round's row `row` is a fit of it. A round over the end of a
+    /// curvature-smooth round runs along one, a single piece from foot to foot, which leaves the
+    /// plane at the foot by its fourth power; the row is some thousands of pieces whose first are
+    /// rounding there, and tells neither that it leaves nor to which side.
+    ///
+    /// With it the certified distance between the two over `over`, at the same parameter on the
+    /// round's face `net`, where the row is `on_net`. `None` where the row's image on the support
+    /// is no such line or `over` leaves its domain, where the line has no fewer pieces than the row,
+    /// and where the two are not proved within the fit's tolerance.
+    ///
+    /// perf: a closed-form pcurve per net rail, asked again by [`Self::on_support`]; a gap search
+    /// only where that is a line along the support's net.
+    fn support_line(
+        &self,
+        support: &Surface,
+        net: &Surface,
+        (row, on_net): (&Curve, &Curve2),
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<Option<(Curve, f64)>, GeomError> {
+        let grid = match support {
+            Surface::Nurbs(n) => n,
+            Surface::Procedural(p) => match p.exact_shared_net() {
+                Some(n) => n,
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        budget.charge(1)?;
+        let Ok(Curve2::Line(image)) = pcurve_of(row, support, over, self.res) else {
+            return Ok(None);
+        };
+        let (at, way) = (image.origin(), image.direction());
+        let (axis, across, from, rate) = if way.x == 0.0 {
+            (ParamAxis::U, at.x, at.y, way.y)
+        } else if way.y == 0.0 {
+            (ParamAxis::V, at.y, at.x, way.x)
+        } else {
+            return Ok(None);
+        };
+        let Some(own) = (grid.iso(axis, across).ok())
+            .and_then(|c| by_rate(&if rate < 0.0 { c.reversed() } else { c }, from, rate, over))
+        else {
+            return Ok(None);
+        };
+        let pieces = |c: &Curve| match c {
+            Curve::Nurbs(n) => n.knots().len(),
+            _ => 0,
+        };
+        let dom = own.domain();
+        if !(over.min() >= dom.min() && over.max() <= dom.max()) || own.knots().len() >= pieces(row)
+        {
+            return Ok(None);
+        }
+        let own = Curve::Nurbs(Arc::new(own));
+        match within(net, on_net, &own, over, &[self.tol], budget, self.stop) {
+            Ok((_, gap)) => Ok(Some((own, gap))),
+            Err(Off::Gap(_)) => Ok(None),
+            Err(Off::Exhausted(e)) => Err(GeomError::Exhausted(e)),
+            Err(Off::Stopped) => Err(GeomError::Stopped),
+        }
+    }
+
     /// Whether [`Self::on_support`] gives a net rail `curve` its closed form on `s`, so that
     /// it needs no bound of the net's.
     fn closes_on(&self, s: &Support, face: FaceId, curve: &Curve, over: Extent1d) -> bool {
@@ -13132,13 +13196,23 @@ impl Ctx<'_> {
                         .and(n.foot.as_ref())
                         .and_then(|f| foot_copy(f, &row, over, self.tol))
                 });
-                let (curve, copied) = match copy {
-                    Some((c, gap)) => (c, gap),
-                    None => (Curve::Nurbs(Arc::new(row)), 0.0),
-                };
                 let line =
                     Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0)).map_err(|_| orient)?;
-                (curve, copied, Curve2::Line(line))
+                let line = Curve2::Line(line);
+                let (curve, copied) = if let Some(copy) = copy {
+                    copy
+                } else {
+                    let row = Curve::Nurbs(Arc::new(row));
+                    // Along a line of the support's own net the rail is that line, the net's row
+                    // within `copied` of it
+                    let own = if self.swap(face).is_none() {
+                        self.support_line(s.surface(), surface, (&row, &line), over, budget)?
+                    } else {
+                        None
+                    };
+                    own.unwrap_or((row, 0.0))
+                };
+                (curve, copied, line)
             };
             read.push((s, face, over, curve, copied, on_blend));
         }
@@ -16611,6 +16685,27 @@ fn foot_copy(
         .map(|(a, b)| fmath::hypot(fmath::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]))
         .fold(0.0_f64, f64::max);
     (gap <= tol).then(|| (Curve::Nurbs(foot.clone()), gap))
+}
+
+/// `line`, given by `from + rate t`, given by `t`: the same points and weights on the knots taken there.
+/// With a `rate` below zero `line` is the reversed curve, whose knots are the old ones negated
+/// ([`NurbsCurve::reversed`]). A knot within rounding of an end of `over` is that end, so that the line
+/// reaches as far as the rail does.
+fn by_rate(line: &NurbsCurve<3>, from: f64, rate: f64, over: Extent1d) -> Option<NurbsCurve<3>> {
+    let knots = line.knot_vector();
+    let near =
+        8.0 * f64::EPSILON * (from.abs() / rate.abs() + over.min().abs().max(over.max().abs()));
+    let at = |k: f64| {
+        let t = (if rate < 0.0 { -k } else { k } - from) / rate;
+        let end = [over.min(), over.max()]
+            .into_iter()
+            .find(|e| (t - e).abs() <= near);
+        end.unwrap_or(t)
+    };
+    let moved = knots.knots().iter().map(|&k| at(k)).collect();
+    let moved = scx_nurbs::KnotVector::new(knots.degree(), moved).ok()?;
+    let weights = line.weights().map(<[f64]>::to_vec);
+    NurbsCurve::new(moved, line.points().to_vec(), weights).ok()
 }
 
 /// The nearest to `p` of `runs` (each a curve over its domain, with a key), by its distance to
