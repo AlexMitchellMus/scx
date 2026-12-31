@@ -12,12 +12,13 @@ use crate::sc_b12::{
     block, counts, cylinder, extrude_in, face_at, fillet, frame, mm, p2, sound, union, vol, with_cx,
 };
 use scx_brep::op::{Cx, Event, NoTrace, Proofs, Scratch, Settings, Trace};
-use scx_brep::{Brep, Document, FaceId, Origin};
+use scx_brep::{Brep, Document, FaceId, Origin, RegionId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_offset::{BlendWhy, Join, OffsetError, OffsetUnsupported};
-use scx_planar::{Segment, Sense};
+use scx_planar::spline::{Closure, fit_beziers};
+use scx_planar::{Region, Segment, Sense};
 use scx_surface::Surface;
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use std::sync::Arc;
@@ -1027,6 +1028,115 @@ fn a_whole_step_asked_across_goes_there_or_nowhere() {
         if let Ok(made) = made {
             sound("across", &made.body);
             assert!((vol(&made.body) - vol(&b) - 180.0 * across).abs() < 1e-7);
+        }
+    }
+}
+
+/// `b` with each of its regions of material made empty, or each empty one it encloses made material.
+fn with_material(b: &Brep, solid: bool) -> Brep {
+    let doc = Document::default();
+    let mut draft = b.edit();
+    for r in b.regions().filter(|r| r.id() != RegionId::OUTSIDE) {
+        draft.region_mut(r.id()).unwrap().solid = solid;
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// A closed sheet that records what it encloses: a flat dragged, or put across by Transform Face, goes as the
+/// solid's does and leaves a sheet, on the rounds' own surfaces and on spline copies.
+#[test]
+fn a_closed_sheet_moves_as_its_solid() {
+    let by = |d| scx_local::Motion::Translate(scx_num::vector3d::Vec3::new(0.0, 0.0, d));
+    for shape in [Shape::Step, Shape::Boss, Shape::Pocket] {
+        let s = shape.section(6.0, 3.0, 3.0);
+        let plain = shape.body(&s);
+        let was = shape.faces(&plain, &s);
+        for b in [plain.clone(), on_nets(&plain, &was[2..4])] {
+            let sheet = with_material(&b, false);
+            for (lower, d) in [(true, -1.5), (true, 1.5), (false, -1.5), (false, 1.5)] {
+                let flat = was[usize::from(!lower)];
+                let mut all = vec![(
+                    "direct",
+                    with_cx(|cx| scx_offset::direct::move_faces(&sheet, &[flat], by(d), cx)),
+                )];
+                if lower {
+                    let made = with_cx(|cx| scx_local::move_faces(&sheet, &[flat], by(d), cx));
+                    all.push(("transform", made.map_err(OffsetError::Local)));
+                }
+                for (name, made) in all {
+                    let case = format!("{shape:?} {name} lower {lower} by {d}");
+                    let made = made.map(|m| {
+                        assert!(m.body.regions().all(|r| !r.is_solid()), "{case}");
+                        (with_material(&m.body, true), m.changes)
+                    });
+                    is(
+                        &case,
+                        shape,
+                        (was, counts(&b)[0]),
+                        made,
+                        &s.moved(lower, d, 0.0),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A post whose wall is one closed spline stands on the lower flat with a round at its foot. The rounds of the
+/// S on spline copies have the whole body read, and the post's wall is near a cylinder or is none: its foot
+/// goes with the flat either way.
+#[test]
+fn a_spline_post_beside_an_s_goes_with_the_flat() {
+    let s = Shape::Step.section(6.0, 3.0, 3.0);
+    let plain = Shape::Step.body(&s);
+    let was = Shape::Step.faces(&plain, &s);
+    for lobes in [0.0, 0.3] {
+        let points: Vec<_> = (0..=36)
+            .map(|k| {
+                let a = f64::from(k % 36 * 10).to_radians();
+                let (r, (sin, cos)) = (3.0 + lobes * fmath::cos(3.0 * a), fmath::sin_cos(a));
+                p2(r * cos, r * sin)
+            })
+            .collect();
+        let outline: Vec<Segment> = fit_beziers(&points, Closure::Closed)
+            .unwrap()
+            .iter()
+            .map(|&[a, b, c, d]| Segment::cubic(a, b, c, d))
+            .collect();
+        let joins = vec![vec![true; outline.len()]];
+        let on = frame([32.0, 15.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let post = with_cx(|cx| {
+            let region = Region::new(outline, vec![], cx.doc.resolution()).unwrap();
+            let span = scx_make::Span::new(mm(0.0), mm(15.0));
+            scx_make::extrude_joined(&region, &joins, &on, span, cx)
+                .unwrap()
+                .body
+        });
+        let area = vol(&post) / 15.0;
+        let b = fillet(&union(&plain, &post), &[[35.0 + lobes, 15.0, LOW]], 1.0);
+        let start = vol(&b);
+        for (name, b) in [("plain", b.clone()), ("nets", on_nets(&b, &was[2..4]))] {
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for d in [-1.5, -0.4, 0.4, 1.5] {
+                    let case = format!("lobes {lobes} {name} {proofs:?} by {d}");
+                    let doc = Document::default();
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let asks = [(was[0], mm(d))];
+                    let made = scx_offset::offset_faces(&b, &asks, Join::Extend, &mut cx)
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+                        .body;
+                    sound(&case, &made);
+                    let step = Shape::Step.volume(&s.moved(true, d, 0.0)) - Shape::Step.volume(&s);
+                    let want = start + step - area * d;
+                    assert!(
+                        (vol(&made) - want).abs() < 1e-5,
+                        "{case}: {} for {want}",
+                        vol(&made)
+                    );
+                }
+            }
         }
     }
 }

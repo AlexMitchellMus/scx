@@ -103,13 +103,13 @@ mod window;
 /// adjacent rounds. Use the same input for each sample of a drag.
 /// A plane moved rigidly with a round on it is the edit that puts both on the moved surfaces, as
 /// [`replace_faces`] takes it.
-/// A closed sheet that records the space it encloses moves as that space's solid, and stays a sheet
-/// ([`scx_local::with_sheet_filled`]).
 /// The exception is a round that runs smoothly into the next one with no wall between (an S). Moved with
 /// its flat it does not go rigidly: it keeps its radius and rolls on the next round, or slides down the wall that
 /// opens. That holds where the move, taken on the round, is the flat's move along its normal and a slide along
 /// the round's own axis. A round of an S asked to go across its axis too is put there or refused, and never
 /// moved by less than was asked.
+/// A closed sheet that records the space it encloses moves as that space's solid, and stays a sheet
+/// ([`scx_local::with_sheet_filled`]).
 /// Each round or pole of a mixed corner picked with a support must follow the rigid
 /// motion itself. A nonzero normal offset of the singular corner
 /// has no certified replacement. Select the supports to reblend it.
