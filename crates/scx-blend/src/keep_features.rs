@@ -6063,7 +6063,9 @@ const LEAST_STEP: f64 = 4.0;
 /// The flat ends, `rise` over the plane through `o` square to `up`, of the `low` part of a cut's run past its
 /// mouth: what is left of it beside the part, by the changes `c` of that Boolean, whose tool the part was.
 /// `None` where a face of the part stands in the run and doesn't reach its end: moved on, the end would go
-/// over a boss's top there, or through what hangs lower.
+/// over a boss's top there, or through what hangs lower. A check for a missed top: one vertex of the face at
+/// the end's height is enough for it, so it doesn't prove the whole outline of what hangs over. The meeting
+/// with the body at the end of [`open_beside`] tells a solid the run went into.
 ///
 /// # Errors
 ///
@@ -6156,7 +6158,7 @@ fn open_beside(
     let (own, others) = reading(since, cx, |budget, cx| {
         let mut walk = Walk::new(budget, cx.stop);
         let own = mouths(&void.body, &void.changes, &f.faces, &mut walk)?;
-        walk.steps(own.len() + void.body.regions().count())?;
+        walk.steps(own.len() + void.body.regions().len())?;
         let sides = own.iter().filter_map(|&m| void.body.face(m));
         let held = sides.flat_map(solids).collect();
         Ok((own, apart_from(&void.body, &held)))
@@ -6183,8 +6185,9 @@ fn open_beside(
     // half way to what is there, however thin the boss is
     let read = reading(since, cx, |budget, cx| {
         // the pair: the boss's own tops and lips count
-        let own: BTreeSet<FaceId> = f.faces.iter().copied().collect();
         let mut walk = Walk::new(budget, cx.stop);
+        walk.steps(f.faces.len())?;
+        let own: BTreeSet<FaceId> = f.faces.iter().copied().collect();
         let Some(x) = up.normalized().map(|u| Vec3::from(u.any_perp())) else {
             return Ok(None);
         };
@@ -6238,7 +6241,11 @@ fn open_beside(
     // what of the body stands in the way hangs over the mouth: how far the cut goes up is not told
     let met = op(since, &open.body, body, BooleanOp::Intersect, cx)
         .map_err(|e| refuse(KeepError::Boolean(e)))?;
-    if met.body.regions().any(scx_brep::Region::is_solid) {
+    let hit = reading(since, cx, |budget, cx| {
+        Walk::new(budget, cx.stop).steps(met.body.regions().len())?;
+        Ok(met.body.regions().any(scx_brep::Region::is_solid))
+    })?;
+    if hit {
         return Err(in_the_way());
     }
     Ok(Void {
@@ -7359,7 +7366,7 @@ fn kept_in_steps(
         let (held, others) = reading(since, cx, |budget, cx| {
             let mut walk = Walk::new(budget, cx.stop);
             let held = solids_of(&bosses.body, &f.faces, &bosses.changes, &mut walk)?;
-            walk.steps(bosses.body.regions().count())?;
+            walk.steps(bosses.body.regions().len())?;
             let others = apart_from(&bosses.body, &held);
             Ok((held, others))
         })?;
