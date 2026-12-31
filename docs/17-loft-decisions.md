@@ -57,6 +57,14 @@ a single scaling rail winding between two equal circles on two straight legs. A 
 without it keeps the former construction. With `weighted_spacing` there is no intermediate
 mitre to change. Row 4 at 35.13° then keeps its 1,568.691.
 
+**A leg too short for its winding.** Seen along a leg of length L on which the rail winds by w,
+the tube is narrowest halfway, r cos(w / 2). About that waist the wall goes on along the leg by
+L − r tan(bend / 2) / cos(w / 2) where it goes on least. From nought down it crosses itself: at
+a bend of 120° with 60° on each leg and a radius of 5, that is a leg of 10. The wall made is off
+the true one, so the loft is refused as turning too tightly when little more is left: for curves
+1.25 √(tolerance · r), 0.18 at a tolerance of 0.004 and a radius of 5, and for outlines r / 160.
+Both are measured, on pipes of radius 5 at tolerances from 0.0003 to 0.1.
+
 ## Spacing and ends
 
 **The question.** A loft goes through its sections one after the other. How long it takes from one to the

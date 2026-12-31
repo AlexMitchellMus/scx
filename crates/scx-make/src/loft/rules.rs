@@ -153,6 +153,9 @@ pub struct LoftRules {
     /// the intermediate stations follow them too. Otherwise the plane of a
     /// station can meet the rail too far along it and shift the whole section.
     ///
+    /// A leg too short for its winding, whose wall would cross itself halfway or come within its fit
+    /// of that, is refused ([`LoftRefusal::TurnsWithin`](super::LoftRefusal::TurnsWithin)).
+    ///
     /// This changes nothing about finding a corner. It leaves open sections,
     /// other rails, lofts without a mitre and [the earlier spacing](Self::weighted_spacing)
     /// alone. A saved loft without this rule keeps its former mitre and stations.
