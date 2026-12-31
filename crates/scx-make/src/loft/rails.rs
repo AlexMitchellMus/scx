@@ -77,11 +77,13 @@ use scx_num::certified::gamma;
 use scx_num::eft::two_sum;
 use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
+use scx_nurbs_surface::bezier::patches_within;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 #[cfg(doc)]
@@ -1587,13 +1589,13 @@ impl<'a> Railed<'a> {
                 .collect::<Result<_, _>>()?;
         }
         let mut runs = None;
-        let mut crossings = Vec::new();
+        let mut met = Vec::new();
         for span in 0..spans {
             let settled = railed.settled(span, curves, &mut runs, budget, stop)?;
             railed.round.push(settled.round);
             railed.apart.push(settled.apart);
             railed.plainly.push(settled.plainly);
-            crossings.push(settled.crossings);
+            met.push(settled.met);
         }
         // (the trial stations read the keeps, which read the axes already known)
         railed.axes = (0..spans)
@@ -1606,8 +1608,8 @@ impl<'a> Railed<'a> {
             // (a kept span is read by the direction its stations turn about)
             railed.keeps = railed.kept_spans(budget, stop)?;
         }
-        for (span, crossings) in crossings.iter().enumerate() {
-            if let Some(why) = railed.sized_at(span, crossings, budget, stop)?
+        for (span, met) in met.iter().enumerate() {
+            if let Some(why) = railed.sized_at(span, met, budget, stop)?
                 && let Some(apart) = railed.apart.get_mut(span)
             {
                 *apart = Some(why);
@@ -1722,9 +1724,9 @@ impl<'a> Railed<'a> {
             });
         }
         match self.meet_apart(span, &crossings, budget, stop) {
-            Ok(()) => Ok(Settled {
+            Ok(met) => Ok(Settled {
                 round,
-                crossings,
+                met,
                 ..Settled::default()
             }),
             Err(LoftError::Refused(why)) => Ok(refused(why)),
@@ -1783,15 +1785,15 @@ impl<'a> Railed<'a> {
     /// which counts for more in the station's size and place the closer the two guided points are.
     ///
     /// It is read at places ([`BESIDE`] and wider), and between two of them both rails have to run
-    /// straight within that tolerance, by their control points ([`Railed::steady`]): so no rail turns
-    /// aside and back between two readings unseen. Not asked along three rails or more: the
+    /// straight within that tolerance, as the stations between meet them, by their control points
+    /// ([`Railed::steady`]): so no rail turns aside and back between two readings unseen. Not asked along three rails or more: the
     /// others size those stations.
     // perf: some eight stations for each crossing of a span whose rails cross at one point, and as many
     // more as cut the rails beside it in pieces that are straight within the tolerance.
     fn sized_at(
         &self,
         span: usize,
-        crossings: &[Crossed],
+        met: &[Met],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<LoftRefusal>, LoftError> {
@@ -1799,9 +1801,10 @@ impl<'a> Railed<'a> {
             return Ok(None);
         }
         let each = &mut |n| pay(n, budget, stop);
-        for &Crossed { at, rails } in crossings {
+        for &Met { rails, read } in met {
             for side in [-1.0, 1.0] {
-                if !self.sized_beside(span, (at, side), rails, each)? {
+                if !self.sized_beside(span, (read, side), rails, each)? {
+                    let at = read.f;
                     return Ok(Some(LoftRefusal::CrossingUnsized { span, at, rails }));
                 }
             }
@@ -1809,14 +1812,15 @@ impl<'a> Railed<'a> {
         Ok(None)
     }
 
-    /// [`Railed::sized_at`] on one side of the crossing `at`: before it (-1) or past it (1).
+    /// [`Railed::sized_at`] on one side of the crossing read at `near`: before it (-1) or past it (1).
     fn sized_beside(
         &self,
         span: usize,
-        (at, side): (f64, f64),
+        (mut near, side): (Read, f64),
         rails: [usize; 2],
         each: &mut Each<'_, LoftError>,
     ) -> Result<bool, LoftError> {
+        let at = near.f;
         let met = |k: usize| -> Option<[f64; 2]> {
             let t = |r: usize| Some(self.anchors.get(r)?.get(k)?.t);
             Some([t(rails[0])?, t(rails[1])?])
@@ -1827,12 +1831,6 @@ impl<'a> Railed<'a> {
             (1.0 - at, span + 1)
         };
         let Some(end) = met(section) else {
-            return Ok(false);
-        };
-        let Some(p) = refused_none(self.placing_by(span, at, each))? else {
-            return Ok(false);
-        };
-        let Some(mut near) = p.met(rails).map(|ts| Read { f: at, ts }) else {
             return Ok(false);
         };
         let mut by = BESIDE;
@@ -1881,7 +1879,7 @@ impl<'a> Railed<'a> {
             .map(|(apart, ts)| (Read { f, ts }, apart)))
     }
 
-    /// Whether both of `rails` run straight between two readings, by their control points, within
+    /// Whether both of `rails` run straight between two readings ([`Railed::strays`]) within
     /// [`Railed::within`] together, or do between each two of as many more as `halves` halvings make,
     /// each of those a station that is known.
     fn steady(
@@ -1892,13 +1890,13 @@ impl<'a> Railed<'a> {
         halves: u32,
         each: &mut Each<'_, LoftError>,
     ) -> Result<bool, LoftError> {
+        let [near, far] = if a.f <= b.f { [a, b] } else { [b, a] };
         let mut off = 0.0;
-        for (r, (&t0, &t1)) in rails.into_iter().zip(a.ts.iter().zip(&b.ts)) {
-            let Some(rail) = self.rails.get(r) else {
-                return Ok(false);
-            };
-            each(rail.knot_vector().point_count())?;
-            off += bows(rail, t0, t1)?;
+        for (r, (&t0, &t1)) in rails.into_iter().zip(near.ts.iter().zip(&far.ts)) {
+            off += self.strays(span, r, [(near.f, t0), (far.f, t1)], each)?;
+            if off > self.within {
+                break;
+            }
         }
         if off <= self.within {
             return Ok(true);
@@ -1912,6 +1910,191 @@ impl<'a> Railed<'a> {
         };
         Ok(self.steady(span, rails, [a, mid], halves, each)?
             && self.steady(span, rails, [mid, b], halves, each)?)
+    }
+
+    /// The most that rail `r`, where a station between two readings `(f, t)` of it meets it, stands off
+    /// where the same station meets the chord between the two; infinite where that is not shown.
+    ///
+    /// Measured in the station's plane, as the station is sized there. The nearest place of the chord
+    /// says less: a rail that leans far over runs on along its chord by much more than it leaves it
+    /// by. For a place `q` of the rail, `w` from the chord's start, and a plane through it of normal
+    /// `n`, the plane meets the chord's line, of direction `c`, at `q - (w - c (w . n) / (c . n))`.
+    /// The normal goes evenly from one reading's to the other's, so while `c . n` keeps its sign that
+    /// share of `c` lies between its two values at the readings, and the length is most at one of
+    /// them; there it is most at a control point of the piece of rail the place lies on. That piece is
+    /// where the stations between meet the rail ([`Railed::stretch`]).
+    fn strays(
+        &self,
+        span: usize,
+        r: usize,
+        reads: [(f64, f64); 2],
+        each: &mut Each<'_, LoftError>,
+    ) -> Result<f64, LoftError> {
+        let Some(rail) = self.rails.get(r) else {
+            return Ok(f64::INFINITY);
+        };
+        let [(f0, t0), (f1, t1)] = reads;
+        // (a patch has its degrees' points for each knot span, at most as many as the net has points)
+        let degree = |axis| self.plain.degree(axis) + 1;
+        let patch = degree(ParamAxis::U) * degree(ParamAxis::V);
+        each(self.net().saturating_mul(patch))?;
+        let from = point_at(rail, t0)?;
+        let chord = point_at(rail, t1)? - from;
+        let Some(sweeps) = self.sweeps(span, r, [f0, f1], from) else {
+            return Ok(f64::INFINITY);
+        };
+        if !sweeps.iter().all(|s| chord.dot(s.normal) > 0.0) {
+            return Ok(f64::INFINITY);
+        }
+        let Some(range) = self.stretch(span, r, [t0, t1], (from, &sweeps), each)? else {
+            return Ok(f64::INFINITY);
+        };
+        each(rail.knot_vector().point_count().saturating_mul(2))?;
+        let mut most = 0.0_f64;
+        for p in points_of(&rail.trimmed(range)?) {
+            let w = p - from;
+            for &Sweep { normal, .. } in &sweeps {
+                let off = (w - chord * (w.dot(normal) / chord.dot(normal))).length();
+                most = if off.is_nan() {
+                    f64::INFINITY
+                } else {
+                    most.max(off)
+                };
+            }
+        }
+        Ok(most)
+    }
+
+    /// The normals of the stations at the shares `fs` of `span`, and how low and how high along each
+    /// the points lie that carry the planes of all the stations between as rail `r` is met with them:
+    /// the points it guides, on the plain loft, held by the control points of the patch they lie on.
+    /// Heights from `from`. `None` where that is not told.
+    fn sweeps(&self, span: usize, r: usize, fs: [f64; 2], from: Point3) -> Option<[Sweep; 2]> {
+        // (one rail alone rolls its sections, and one does not cross)
+        if self.rolled.is_some() {
+            return None;
+        }
+        let (n0, n1) = (*self.normals.get(span)?, *self.normals.get(span + 1)?);
+        let (v0, v1) = (*self.v.get(span)?, *self.v.get(span + 1)?);
+        let anchors = self.anchors.get(r)?;
+        let (a0, a1) = (anchors.get(span)?, anchors.get(span + 1)?);
+        let way = if self.closed {
+            *self.ways.get(span)?.get(r)?
+        } else {
+            a1.u - a0.u
+        };
+        let us = fs.map(|f| a0.u + f * way);
+        let vs = fs.map(|f| v0 + f * (v1 - v0));
+        let domain = self.plain.domain();
+        // (a rail that keeps its place has a patch of no width: the rounding of a `u` gives it one)
+        let (mut lo, mut hi) = (us[0].min(us[1]) - SAME, us[0].max(us[1]) + SAME);
+        let around = self.pieces as f64;
+        let mut parts = Vec::with_capacity(2);
+        if !self.closed {
+            parts.push((lo.max(domain.x_min()), hi.min(domain.x_max())));
+        } else if hi - lo >= around {
+            parts.push((domain.x_min(), domain.x_max()));
+        } else {
+            let whole = (lo / around).floor() * around;
+            (lo, hi) = (lo - whole, hi - whole);
+            parts.push((lo, hi.min(around)));
+            if hi > around {
+                parts.push((0.0, hi - around));
+            }
+        }
+        let mut sweeps = [Sweep {
+            normal: Vec3::ZERO,
+            low: f64::INFINITY,
+            high: f64::NEG_INFINITY,
+        }; 2];
+        for (s, f) in sweeps.iter_mut().zip(fs) {
+            s.normal = (n0 + (n1 - n0) * f).normalized()?.as_vec();
+        }
+        for (lo, hi) in parts {
+            let uv = Extent2d::from_bounds(
+                lo,
+                vs[0].max(domain.y_min()),
+                hi,
+                vs[1].min(domain.y_max()),
+            )?;
+            for patch in patches_within(&self.plain, &uv)? {
+                for ([x, y, z, w], _) in patch.net {
+                    if w.is_nan() || w <= 0.0 {
+                        return None;
+                    }
+                    let p = Point3::new(x / w, y / w, z / w) - from;
+                    for s in &mut sweeps {
+                        let h = p.dot(s.normal);
+                        if h.is_nan() {
+                            return None;
+                        }
+                        (s.low, s.high) = (s.low.min(h), s.high.max(h));
+                    }
+                }
+            }
+        }
+        Some(sweeps)
+    }
+
+    /// The piece of rail `r` on which every station between two readings of it at `ts` meets it:
+    /// begun behind all their planes and ended before them ([`Sweep`]). `None` where none is found.
+    ///
+    /// Each of those stations crosses the piece then. It is met where that is, wherever else it
+    /// crosses the rail: at its one crossing, or the one between the sections (`crossing_between`),
+    /// and the piece does not reach past those. From the readings outward, by steps that double, to
+    /// the sections. There the resolution is allowed: the section's own station has the rail's end on
+    /// its plane, and none is asked for so near it.
+    fn stretch(
+        &self,
+        span: usize,
+        r: usize,
+        ts: [f64; 2],
+        (from, sweeps): (Point3, &[Sweep; 2]),
+        each: &mut Each<'_, LoftError>,
+    ) -> Result<Option<Extent1d>, LoftError> {
+        let ends = |a: &Vec<Anchor>| Some([a.get(span)?.t, a.get(span + 1)?.t]);
+        let (Some(rail), Some(ends)) = (self.rails.get(r), self.anchors.get(r).and_then(ends))
+        else {
+            return Ok(None);
+        };
+        let step = ts[1] - ts[0];
+        let ahead = |from: f64, to: f64| (to - from) * step >= 0.0;
+        if step == 0.0 || !ahead(ends[0], ts[0]) || !ahead(ts[1], ends[1]) {
+            return Ok(None);
+        }
+        // `side` -1 for the start of the piece, 1 for its end
+        let mut reach = |t: f64, end: f64, side: f64| -> Result<Option<f64>, LoftError> {
+            let mut by = side * step / 64.0;
+            let mut x = t;
+            loop {
+                each(rail.degree() + 1)?;
+                let p = point_at(rail, x)? - from;
+                let slack = if x == end { self.res } else { 0.0 };
+                let clear = |s: &Sweep| {
+                    let h = p.dot(s.normal);
+                    if side < 0.0 {
+                        h <= s.low + slack
+                    } else {
+                        h >= s.high - slack
+                    }
+                };
+                if sweeps.iter().all(clear) {
+                    return Ok(Some(x));
+                }
+                let next = t + by;
+                let past = (end - next) * step * side <= 0.0;
+                let next = if past { end } else { next };
+                if x == end || next == x {
+                    return Ok(None);
+                }
+                x = next;
+                by *= 2.0;
+            }
+        };
+        let (Some(a), Some(b)) = (reach(ts[0], ends[0], -1.0)?, reach(ts[1], ends[1], 1.0)?) else {
+            return Ok(None);
+        };
+        Ok(Extent1d::new(a.min(b), a.max(b)))
     }
 
     /// Whether `station`, made from the row `p` of the plain loft beside where `rails` cross, is that
@@ -2247,7 +2430,7 @@ impl<'a> Railed<'a> {
     /// [`Railed::within`]: a station cannot put one point of it in two places. The stations the
     /// guide builds meet the warp's own refusals (rails in line, too close, folds) and the
     /// final body its rail certificates; these meetings are checked whether or not a station
-    /// falls on them.
+    /// falls on them. Where each of the two is met there is handed on, for what is read beside it.
     ///
     /// # Errors
     ///
@@ -2259,7 +2442,8 @@ impl<'a> Railed<'a> {
         crossings: &[Crossed],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(), LoftError> {
+    ) -> Result<Vec<Met>, LoftError> {
+        let mut met = Vec::new();
         for &Crossed {
             at: f,
             rails: [i, j],
@@ -2278,8 +2462,14 @@ impl<'a> Railed<'a> {
                     rails: [i, j],
                 }));
             }
+            if let Some(ts) = p.met([i, j]) {
+                met.push(Met {
+                    rails: [i, j],
+                    read: Read { f, ts },
+                });
+            }
         }
-        Ok(())
+        Ok(met)
     }
 
     /// [`Railed::keeps`] of every span.
@@ -3182,27 +3372,16 @@ fn refused_none<T>(made: Result<T, LoftError>) -> Result<Option<T>, LoftError> {
     }
 }
 
-/// The most that `rail` between `t0` and `t1` stands off the chord between the two, by the control
-/// points of that piece, which hold it.
-fn bows(rail: &NurbsCurve<3>, t0: f64, t1: f64) -> Result<f64, LoftError> {
-    let Some(range) = Extent1d::new(t0.min(t1), t0.max(t1)).filter(|_| t0 != t1) else {
-        return Ok(0.0);
-    };
-    let points = points_of(&rail.trimmed(range)?);
-    let (Some(&a), Some(&b)) = (points.first(), points.last()) else {
-        return Ok(f64::INFINITY);
-    };
-    let along = b - a;
-    let long = along.dot(along);
-    let off = |&p: &Point3| {
-        let part = if long > 0.0 {
-            ((p - a).dot(along) / long).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (a + along * part).distance(p)
-    };
-    Ok(points.iter().map(off).fold(0.0, f64::max))
+/// How the planes of the stations between two of them lie along the normal of one of the two: the
+/// lowest and the highest of the points that carry them ([`Railed::sweeps`]).
+///
+/// A place that is no higher than the lowest along both normals lies behind each of those planes,
+/// whose normals lie between the two; one no lower than the highest lies before each.
+#[derive(Clone, Copy, Debug)]
+struct Sweep {
+    normal: Vec3,
+    low: f64,
+    high: f64,
 }
 
 /// The chords each knot span of a section's outline is measured by ([`Outline`]).
@@ -3317,7 +3496,14 @@ struct Settled {
     /// Whether they are the plain loft's rows ([`Railed::runs_along`]).
     plainly: bool,
     /// Where else two rails cross at one point.
-    crossings: Vec<Crossed>,
+    met: Vec<Met>,
+}
+
+/// Two rails that cross at one point: which, and the station there with the place of each on it.
+#[derive(Clone, Copy, Debug)]
+struct Met {
+    rails: [usize; 2],
+    read: Read,
 }
 
 /// Where points that each begin at a `u` and go evenly on by a way meet, two by two: on a loop of

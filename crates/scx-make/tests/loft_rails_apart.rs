@@ -596,6 +596,123 @@ fn a_rail_that_runs_ahead_beside_a_crossing_does_not_size_the_loft() {
     }
 }
 
+/// A loft of squares of side 16 that is `high`, and how it stands.
+#[derive(Clone, Copy, Debug)]
+enum Stands {
+    /// Straight up.
+    Upright,
+    /// Its upper section tipped by so many degrees about the line through its middle along `y`.
+    Leaning(f64),
+    /// A third section half way up, so far aside along `x`.
+    Bent(f64),
+}
+
+impl Stands {
+    /// The point of the loft's wall `y = -8` that is `x` along it, at `f` of the way up.
+    fn wall(self, high: f64, x: f64, f: f64) -> [f64; 3] {
+        match self {
+            Self::Upright => [x, -8.0, high * f],
+            Self::Leaning(by) => {
+                let (sin, cos) = (fmath::sin(by.to_radians()), fmath::cos(by.to_radians()));
+                [x * (1.0 - f + f * cos), -8.0, (high + x * sin) * f]
+            }
+            Self::Bent(by) => [x + by * 4.0 * f * (1.0 - f), -8.0, high * f],
+        }
+    }
+
+    fn sections(self, high: f64) -> Vec<Section> {
+        let tip = match self {
+            Self::Leaning(by) => by.to_radians(),
+            _ => 0.0,
+        };
+        let square = |x: f64, z: f64, tip: f64| {
+            let (sin, cos) = (fmath::sin(tip), fmath::cos(tip));
+            let (normal, along) = (Vec3::new(-sin, 0.0, cos), Vec3::new(cos, 0.0, sin));
+            let p = corners(8.0, 8.0).map(|[x, y]| Point2::new(x, y));
+            let sides = (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4]));
+            let place = Frame::new(Point3::new(x, 0.0, z), normal, along).unwrap();
+            Section::new(place, sides.collect())
+        };
+        let mut all = vec![square(0.0, 0.0, 0.0), square(0.0, high, tip)];
+        if let Self::Bent(by) = self {
+            all.insert(1, square(by, 0.5 * high, 0.0));
+        }
+        all
+    }
+
+    /// Two rails that move out from that wall alike, by a hundredth, and cross at 0.4 of the way up; one
+    /// runs ahead along the wall by `by` for a short stretch about `at`.
+    fn rails(self, high: f64, by: f64, at: f64) -> [NurbsCurve<3>; 2] {
+        let rail = |x: &dyn Fn(f64) -> f64| {
+            let point = |i: u32| {
+                let f = f64::from(i) / 64.0;
+                let [x, y, z] = self.wall(high, x(f), f);
+                [x, y - 0.04 * f * (1.0 - f), z]
+            };
+            polyline((0..=64).map(point).collect())
+        };
+        let ahead = |f: f64| {
+            let way = 50.0 * (f - at);
+            let bump = (1.0 - way * way).max(0.0);
+            -8.0 + 16.0 * f + by * bump * bump
+        };
+        [rail(&ahead), rail(&|f| -4.0 * f)]
+    }
+
+    /// By hand. Each station is moved along `y`, in its own plane, or along `x` at its own height: the
+    /// loft is 16 times the four corners its walls `y = -8` have, or 256 times its height.
+    fn volume(self, high: f64) -> f64 {
+        let area = |a: [f64; 3], b: [f64; 3]| 0.5 * (a[0] * b[2] - b[0] * a[2]);
+        match self {
+            Self::Leaning(_) => {
+                let at = |x: f64, f: f64| self.wall(high, x, f);
+                let p = [at(-8.0, 0.0), at(8.0, 0.0), at(8.0, 1.0), at(-8.0, 1.0)];
+                16.0 * (0..4).map(|i| area(p[i], p[(i + 1) % 4])).sum::<f64>()
+            }
+            _ => 256.0 * high,
+        }
+    }
+}
+
+/// On a loft much wider than it is high a rail leans far over: a stretch that runs ahead lies close to the
+/// straight way between two places read, and is far from where that way meets the plane of its own station.
+/// It is that which sizes the loft: 358.58 for 358.4 it was, 1.4 high, with a clean check. The loft is
+/// refused however high it is, upright, leaning and bent; without the stretch it keeps its volume.
+#[test]
+fn a_rail_that_runs_ahead_on_a_shallow_loft_does_not_size_it() {
+    for stands in [Stands::Upright, Stands::Leaning(4.0), Stands::Bent(2.0)] {
+        for high in [1.4, 5.0, 30.0] {
+            let sections = stands.sections(high);
+            let [ahead, other] = stands.rails(high, 0.0, 0.5);
+            for rails in orders(&ahead, &other) {
+                let what = format!("{stands:?}, {high} high");
+                let (body, owed) = built(&sections, &rails, RailFit::Scale).unwrap();
+                full_clean(&body, &what);
+                let (v, want) = (volume(&body), stands.volume(high));
+                assert!((v - want).abs() < 1e-4 * want, "{what}: {v} for {want}");
+                assert_eq!(owed, [], "{what}");
+            }
+            for (by, at) in [
+                (0.009, 0.4375),
+                (-0.009, 0.4375),
+                (0.009, 0.36),
+                (0.03, 0.47),
+            ] {
+                let [ahead, other] = stands.rails(high, by, at);
+                for rails in orders(&ahead, &other) {
+                    let made = built(&sections, &rails, RailFit::Scale);
+                    let made = made.map(|(body, _)| volume(&body));
+                    let named = matches!(
+                        made,
+                        Err(LoftError::Refused(LoftRefusal::CrossingUnsized { .. }))
+                    );
+                    assert!(named, "{stands:?}, {high} high, {by} at {at}: {made:?}");
+                }
+            }
+        }
+    }
+}
+
 /// The readings beside a crossing walk both rails, and those walks are paid for: four times the
 /// chords cost more and not over five times as much, and every shorter grant ends as exhausted, not as a
 /// refusal of the rails.
