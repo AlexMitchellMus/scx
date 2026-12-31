@@ -933,7 +933,7 @@ fn turned_in_two(s: &Section, turn: f64) -> Brep {
         let (sin, cos) = fmath::sin_cos(turn);
         let on = frame([0.0; 3], [sin, -cos, 0.0], [cos, sin, 0.0]);
         with_cx(|cx| {
-            let region = scx_planar::Region::new(profile, Vec::new(), cx.doc.resolution()).unwrap();
+            let region = Region::new(profile, Vec::new(), cx.doc.resolution()).unwrap();
             scx_make::revolve(&region, &on, scx_make::Turn::Full, cx)
                 .unwrap()
                 .body
