@@ -40,6 +40,9 @@ use crate::tessellated::PlacedMesh;
 pub enum Numbering {
     /// The numbers 0.8.0 gave: the bodies and faces that were read, counted. A face 0.8.0 did not
     /// read has a number after all of those it did ([`Built::face_numbers`]).
+    ///
+    /// A body that 0.8.0 could only give as a sheet of some of its faces and that is built whole
+    /// since 0.9.0 is numbered as a whole, so its old numbers can name other faces.
     V0_8,
     /// The places in the file's own lists. A body or face left out leaves its number unused, and
     /// what the reader makes itself (the pieces of a split face, a wall it adds) is numbered after

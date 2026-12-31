@@ -1705,7 +1705,9 @@ impl Built {
     /// names no surface and was not read by 0.8.0. Beside faces 0.8.0 did read, which it could give
     /// as a sheet ([`surfaces`](Self::surfaces)), the number of such a face comes after all of
     /// theirs, so they have the numbers they had in 0.8.0. Without such a face these are 0, 1, 2 and
-    /// so on. Nothing is said of the numbers of other versions.
+    /// so on. Nothing is said of the numbers of other versions. A body that 0.8.0 could only give as
+    /// a sheet of some of its faces and that is built whole since 0.9.0 is numbered as a whole, so
+    /// its old numbers can name other faces.
     #[must_use]
     pub fn face_numbers(&self) -> Vec<usize> {
         match self.source.numbering() {

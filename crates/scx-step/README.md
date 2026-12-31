@@ -175,6 +175,10 @@ at the same place in `body.faces()` is the one. If the number is not in that lis
 face is not found. Never look it up under `Numbering::File` then: there the same number
 can be another face.
 
+One exception: a body that 0.8.0 could only give as a sheet of some of its faces and that is
+built whole since 0.9.0 is numbered as a whole, so its old numbers can name other faces.
+Compare the shape there.
+
 ## Writing instructions for a region of a ply
 
 `write::write_composite` writes the instructions of a laminate for a region of a ply, which need AP242
