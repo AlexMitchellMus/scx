@@ -20,9 +20,11 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, farthest};
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::tol::{least_apart_along, rounding_along};
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Surface, Torus};
 
@@ -85,8 +87,8 @@ pub struct SJoint {
     beside: Vec<FaceId>,
     /// How far along the rounds, from the section's origin, they reach; round an axis, how far from it.
     long: f64,
-    /// The sizes of the coordinates the section is read from, added up.
-    read: f64,
+    /// The largest coordinate on each axis of the ends of the two rounds' edges.
+    at: [f64; 3],
     plane: Plane2,
     zone: f64,
 }
@@ -133,6 +135,18 @@ impl Plane2 {
     fn way(&self, [x, y]: [f64; 2]) -> Vec3 {
         self.x * x + self.y * y
     }
+
+    /// The place of the section in the section through `q`: along the rounds, or round their axis, from here.
+    fn beside(&self, [x, y]: [f64; 2], q: Point3) -> Option<Point3> {
+        let d = q - self.o;
+        if self.turned {
+            let out = (d - self.y * d.dot(self.y)).normalized()?;
+            Some(self.o + *out * x + self.y * y)
+        } else {
+            let along = self.x.cross(self.y);
+            Some(self.at([x, y]) + along * d.dot(along))
+        }
+    }
 }
 
 fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -152,8 +166,6 @@ fn plus(a: [f64; 2], b: [f64; 2], by: f64) -> [f64; 2] {
 struct Line2 {
     n: [f64; 2],
     h: f64,
-    /// The size of the coordinates it is read from.
-    read: f64,
 }
 
 /// What a look at an edge costs: a unit, and one more for each fin past the second.
@@ -192,6 +204,7 @@ pub fn met(
     let mut ends = Vec::new();
     let along = plane.x.cross(plane.y);
     let mut long = first.0[0].max(second.0[0]);
+    let mut at = [0.0; 3];
     let mut reach = |curve: &scx_curve::Curve, ends: [f64; 2]| {
         if !plane.turned {
             for t in ends {
@@ -205,6 +218,7 @@ pub fn met(
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             continue;
         };
+        at = farthest_of(at, curve, interval);
         if !is_rail(b.surface(), curve, zone) {
             continue;
         }
@@ -225,6 +239,7 @@ pub fn met(
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             continue;
         };
+        at = farthest_of(at, curve, interval);
         if is_rail(a.surface(), curve, zone) {
             reach(curve, [interval.min(), interval.max()]);
             let across = edge.fins().map(|f| f.face);
@@ -235,12 +250,6 @@ pub fn met(
     if plane.lean * long > zone - plane.lean * plane.apart {
         return Ok(None);
     }
-    let size = |s: &Surface| match s {
-        Surface::Cylinder(c) => c.frame().origin().to_vec().length(),
-        Surface::Torus(t) => t.frame().origin().to_vec().length() + t.major().mm(),
-        _ => 0.0,
-    };
-    let coordinates = size(a.surface()) + size(b.surface()) + sum;
     let read = |face, s: &Surface, (centre, radius)| Section {
         face,
         surface: s.clone(),
@@ -254,10 +263,16 @@ pub fn met(
         ends,
         beside,
         long,
-        read: coordinates,
+        at,
         plane,
         zone,
     }))
+}
+
+/// `at` with the ends of an edge along `curve` over `interval` counted in.
+fn farthest_of(at: [f64; 3], curve: &scx_curve::Curve, interval: &Extent1d) -> [f64; 3] {
+    let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+    farthest(ends.into_iter().chain([Point3::from_array(at)]))
 }
 
 /// The section of two rounds, and the centre and radius of each in it.
@@ -369,8 +384,7 @@ impl SJoint {
             return None;
         }
         let h = dot(n, [(at - p.o).dot(p.x), (at - p.o).dot(p.y)]);
-        let read = at.to_vec().length();
-        Some(Line2 { n, h, read })
+        Some(Line2 { n, h })
     }
 
     /// The near round where it comes to rest: of radius `to`, `flat` beside it moved by `by` along its normal
@@ -396,7 +410,7 @@ impl SJoint {
                 .and_then(|f| self.line(f))
                 .ok_or(NoRoll::Unread)
         };
-        let Line2 { n, h, read } = line(flat)?;
+        let Line2 { n, h } = line(flat)?;
         let (c1, c2) = (self.near.centre, self.far.centre);
         // the side of the flat its centre is on: over it for a hollow round
         let over = dot(n, c1) - h;
@@ -415,8 +429,12 @@ impl SJoint {
         let sum = to.mm() + self.far.radius;
         let lift = h + by + side * to.mm() - dot(n, c1);
         let near = plus(c1, n, lift);
-        let slack = self.slack(read + by.abs() + to.mm());
-        let (centre, high, held) = match far {
+        let up = self.plane.way(n);
+        let way = plus([0.0; 2], t, aside.signum());
+        // the two rails of the wall between the near round about one centre and the far one about another
+        let rails = |near, far| [plus(near, way, -to.mm()), plus(far, way, self.far.radius)];
+        let walled = |near, far| self.walled(body, rails(near, far), up);
+        let (centre, opens, held) = match far {
             Some((g, d)) if d != 0.0 => {
                 let Line2 { n: m, .. } = line(g)?;
                 if to.mm() != self.near.radius {
@@ -427,40 +445,37 @@ impl SJoint {
                 let same = dot(moved, moved).sqrt() <= zone * 1e-3;
                 let high = beyond(near, shift);
                 let level = dot(t, m).abs() * d.abs() <= zone * 1e-3 && was.abs() <= zone;
+                let slack = (2.0 * rounding_along(up, self.at).mm()).max(zone * 1e-3);
                 if same {
-                    (near, 0.0, shift)
-                } else if level && high >= -slack.max(zone * 1e-3) {
-                    (near, high, shift)
+                    (near, false, shift)
+                } else if level && high >= -slack {
+                    (near, high > 0.5 * zone && walled(near, shift), shift)
                 } else {
                     return Err(NoRoll::WhichHolds);
                 }
             }
             _ => {
                 let high = beyond(near, c2);
-                let wide = if high >= zone - slack {
-                    sum
+                let level = dot(n, near);
+                let put = |wide: f64| {
+                    let across = dot(t, c2) + aside.signum() * wide;
+                    plus(plus([0.0; 2], n, level), t, across)
+                };
+                if high > 0.5 * zone && walled(put(sum), c2) {
+                    (put(sum), true, c2)
                 } else {
                     let left = (sum - high.abs()) * (sum + high.abs());
-                    if left <= 0.0 {
+                    if left <= zone * zone {
                         return Err(NoRoll::UsedUp);
                     }
-                    left.sqrt()
-                };
-                if wide <= zone {
-                    return Err(NoRoll::UsedUp);
+                    (put(left.sqrt()), false, c2)
                 }
-                let level = dot(n, near);
-                let across = dot(t, c2) + aside.signum() * wide;
-                (plus(plus([0.0; 2], n, level), t, across), high, c2)
             }
         };
         let surface = self.placed(centre, to)?;
-        let way = plus([0.0; 2], t, aside.signum());
-        let walls = if high >= zone - slack {
-            let far = self.plane.at(plus(held, way, self.far.radius));
-            let near = self.plane.at(plus(centre, way, -to.mm()));
+        let walls = if opens {
+            let [near, far] = rails(centre, held).map(|p| self.plane.at(p));
             let rails = [(self.near.face, near), (self.far.face, far)];
-            let up = self.plane.way(n);
             self.joint
                 .iter()
                 .map(|&e| (e, Opening { rails, up }))
@@ -491,15 +506,27 @@ impl SJoint {
         Ok(Rolled { surface, walls })
     }
 
-    /// What rounding may take from a height in the section: a wall of the resolution stays (row D190) wherever
-    /// the body stands. `more` is the size of the flat's coordinates and of the move.
+    /// Whether a wall between the `rails`, one place of the section each, parted along `up`, is one: at each end
+    /// of the joint the two stand the resolution apart (row D190). They are laid out in space first and measured
+    /// there, as the edge that will run between them is.
     ///
-    /// A height is a difference of products of the stored origins and unit directions. Each coordinate of
-    /// those is rounded where the body was last placed, and each product and sum once more: 16 roundings of
-    /// the sizes added up are more than all of them. At 100 m from the origin that is under a thousandth of
-    /// the resolution. What a body lost farther out before it came back can't be told from its numbers.
-    fn slack(&self, more: f64) -> f64 {
-        16.0 * f64::EPSILON * (self.read + more)
+    /// What rounding may take is counted by [`least_apart_along`], a coordinate by its share of `up`: how far
+    /// out the body stands along its rounds adds nothing. That is the finish's rule for an edge too. Half of it
+    /// is allowed here, so that the other half is left for the rounding of the new vertices. Where it can't be
+    /// told, so far out that rounding is a sixteenth of the resolution, only what is past it by the rounding is a
+    /// wall: an edge too short is never handed on.
+    fn walled(&self, body: &Brep, rails: [[f64; 2]; 2], up: Vec3) -> bool {
+        let bar = least_wall(body.resolution(), up, self.at);
+        self.joint.iter().all(|&e| {
+            let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(Edge::shape) else {
+                return false;
+            };
+            [interval.min(), interval.max()].into_iter().all(|t| {
+                let q = curve.point(t);
+                let [near, far] = rails.map(|p| self.plane.beside(p, q));
+                near.zip(far).is_some_and(|(a, b)| a.distance(b) >= bar)
+            })
+        })
     }
 
     /// The near round's surface about `centre`, of radius `to`.
@@ -565,6 +592,15 @@ impl SJoint {
     #[must_use]
     pub const fn far(&self) -> FaceId {
         self.far.face
+    }
+}
+
+/// The least height of a wall along `up` in a body whose largest coordinates are `at` ([`SJoint::walled`]).
+fn least_wall(res: Resolution, up: Vec3, at: [f64; 3]) -> f64 {
+    let zone = res.zone().mm();
+    match least_apart_along(res, up, at) {
+        Some(least) => 0.5 * (zone + least.mm()),
+        None => zone + rounding_along(up, at).mm(),
     }
 }
 
