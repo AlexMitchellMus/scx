@@ -121,8 +121,9 @@ impl LeadBeside {
     }
 
     /// Whether, across the flat `f`, the foot of the chamfer `ask` of `e` lies past the edge that the
-    /// round `m` of the pass left on it, where the two run along one another, by more than the
-    /// resolution. `false` where they can't be read so.
+    /// round `m` of the pass left on it, anywhere beside `e`, by more than the resolution. The two may
+    /// lean towards one another by up to 45 degrees; at a wider angle, and where a face is no flat or
+    /// `e` no line, `false`.
     // perf: a unit a use of the round's face; a net's proof once a face
     fn foot_passes(
         &mut self,
@@ -134,6 +135,13 @@ impl LeadBeside {
         stop: &Stop,
     ) -> Result<bool, InsertError> {
         let tol = body.resolution().approx().mm();
+        // two picks with a common end meet in a corner, which is the later pass's
+        let ends = |e: EdgeId| body.edge(e).map(|x| x.ends());
+        if let (Some(own), Some(round)) = (ends(e), ends(m.edge))
+            && own.iter().any(|v| round.contains(v))
+        {
+            return Ok(false);
+        }
         let Some(faces @ [a, b]) = crate::flat_corner::two_faces(body, e) else {
             return Ok(false);
         };
@@ -183,8 +191,14 @@ impl LeadBeside {
             let ends = [rail.start(), rail.end()].map(|v| v.point() - p);
             let [w0, w1] = ends.map(|v| v.dot(across));
             let [t0, t1] = ends.map(|v| v.dot(d));
-            let beside = t0.max(t1).min((q - p).length()) - t0.min(t1).max(0.0) > tol;
-            if beside && (w0 - w1).abs() <= tol && w0 > 0.0 && foot > w0.max(w1) + tol {
+            // the stretch of `e` that the rail runs beside, and how near it comes there
+            let (low, high) = (t0.min(t1).max(0.0), t0.max(t1).min((q - p).length()));
+            if high - low <= tol || (w1 - w0).abs() > (t1 - t0).abs() {
+                continue;
+            }
+            let at = |t: f64| w0 + (w1 - w0) * ((t - t0) / (t1 - t0));
+            let near = at(low).min(at(high));
+            if near > 0.0 && foot > near + tol {
                 return Ok(true);
             }
         }

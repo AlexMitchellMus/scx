@@ -3,11 +3,12 @@
 //! flat whole and the round's picked edge with it (row `PF13219`).
 //!
 //! Each belongs to the edge that was picked, so the body is the part less what each takes of it
-//! alone. The round was put on the edge the chamfer left on the wall, which nobody picked.
+//! alone. The round was put on the edge the chamfer left on the wall, which nobody picked. Where the
+//! round went first and the chamfer's foot passed it, the chamfer leaned over along the round.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use crate::sc::{edge_at, extrude_xy, line, mm, vol};
+use crate::sc::{common, edge_at, extrude_xy, line, mm, vol};
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, Chamfer, EdgeOverflow, InsertError, Size, blend_with,
 };
@@ -237,4 +238,123 @@ fn a_chamfer_past_a_side_between_parallel_faces() {
     for (c, r) in [(20.5, 5.0), (22.0, 5.0), (22.0, 9.0)] {
         right(&BAR, (BAR[0], c), (BAR[3], r));
     }
+}
+
+/// The two blends each alone on the part, intersected.
+fn each_alone(body: &Brep, asks: &[BlendAsk], options: &BlendOptions) -> f64 {
+    let (doc, settings) = (Document::default(), Settings::new());
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut alone = asks.iter().map(|a| {
+        let made = blend_with(body, core::slice::from_ref(a), options, &mut cx);
+        made.unwrap().done.body
+    });
+    let (a, b) = (alone.next().unwrap(), alone.next().unwrap());
+    drop(alone);
+    vol(&common(&a, &b))
+}
+
+/// Both orders of `chamfer` and `round` in one call, on `body` and its spline copy, promoted or not:
+/// the two alone, intersected.
+fn as_each_alone(body: &Brep, (chamfer, c): ([f64; 3], f64), (round, r): ([f64; 3], f64)) {
+    let all: Vec<_> = body.faces().map(scx_brep::Face::id).collect();
+    let twin = scx_bodyq::nurbs_twin_of(body, &all).unwrap().body;
+    let options = BlendOptions::default();
+    let asks = |body: &Brep| {
+        [
+            BlendAsk {
+                edges: vec![edge_at(body, chamfer)],
+                size: Size::Chamfer(Chamfer::Equal(mm(c))),
+                section: Section::Chord,
+            },
+            BlendAsk {
+                edges: vec![edge_at(body, round)],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            },
+        ]
+    };
+    let want = each_alone(body, &asks(body), &options);
+    for (body, promotes) in [(body, true), (&twin, true), (&twin, false)] {
+        for flip in [false, true] {
+            let mut asks = asks(body);
+            if flip {
+                asks.reverse();
+            }
+            let doc = Document::default();
+            let mut settings = Settings::new();
+            if !promotes {
+                settings = settings.with_geometry_promotion_disabled(true);
+            }
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match blend_with(body, &asks, &options, &mut cx) {
+                Ok(made) => {
+                    let out = made.done.body;
+                    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+                    assert!(
+                        found.is_clean(),
+                        "{c} {r} {promotes} {flip}: {:?}",
+                        found.list
+                    );
+                    let v = vol(&out);
+                    assert!(
+                        (v - want).abs() < 2e-6,
+                        "{c} {r} {promotes} {flip}: {v}, not {want}"
+                    );
+                }
+                // read as the splines they are, the faces may be refused, never built wrong
+                Err(e) => assert!(!promotes, "{c} {r} {flip}: {e:?}"),
+            }
+        }
+    }
+}
+
+/// The round is wider than the narrow face beside it and goes first, resting on that face's far edge.
+/// The chamfer's foot lies past it on the flat. At 3.7 the body was 38.87 short.
+#[test]
+fn a_chamfer_past_a_round_that_goes_first_keeps_its_slope() {
+    let up = |p: P| [p[0], p[1], 0.5 * HIGH];
+    for (c, r) in [(3.7, 3.7), (4.0, 4.0), (2.6, 5.0), (3.0, 8.0)] {
+        as_each_alone(&prism(&OWN), (up(WALL), c), (up(NEAR), r));
+    }
+}
+
+/// The two edges lean towards one another on the flat between them, a plate's top.
+#[test]
+fn on_a_flat_whose_sides_lean_too() {
+    for lean in [0.0, 0.001, 0.1, 0.4] {
+        let far = [30.0, 4.0];
+        let outline = [[0.0, 0.0], [30.0, 0.0], far, [0.0, 4.0 + lean]];
+        let next = outline.iter().cycle().skip(1);
+        let lines = outline.iter().zip(next).map(|(&a, &b)| line(a, b));
+        let plate = extrude_xy(lines.collect(), vec![], 0.0, 2.0);
+        let picks = [[15.0, 0.0, 2.0], [15.0, 4.0 + 0.5 * lean, 2.0]];
+        for (c, r) in [(1.5, 3.0), (1.9, 3.0), (1.5, 3.5)] {
+            as_each_alone(&plate, (picks[0], c), (picks[1], r));
+            as_each_alone(&plate, (picks[1], c), (picks[0], r));
+        }
+    }
+}
+
+/// A chamfer exactly as wide as the side: the picked edge lives on, as the chamfer's own.
+#[test]
+fn a_chamfer_that_ends_on_the_picked_edge() {
+    let body = prism(&BAR);
+    let want = by_hand(&BAR, (BAR[0], 20.0), (BAR[3], 5.0));
+    let mut built = 0;
+    for way in WAYS {
+        match pair(&body, (BAR[0], 20.0), (BAR[3], 5.0), way) {
+            Ok(made) => {
+                built += 1;
+                let v = vol(&made.done.body);
+                assert!((v - want).abs() < 2e-6, "{way:?}: {v}, by hand {want}");
+            }
+            Err(e) => assert!(
+                matches!(e, InsertError::BandsCross { .. }),
+                "{way:?}: {e:?}"
+            ),
+        }
+    }
+    assert!(built > 0);
 }
