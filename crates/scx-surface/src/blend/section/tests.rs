@@ -829,6 +829,41 @@ fn middle_radius_skips_the_first_minimum_only_if_too_high() {
     }
 }
 
+/// Radii less than 3e-14 under the first minimum of the jets above. Nearest to it the weight of
+/// the minimum still answers; from some ten roundings on the search ends beside it untold and
+/// does not go past it. The deeper dip, at 0.7779, has them all, so no refusal may say that no
+/// weight does.
+#[test]
+fn middle_radius_just_under_a_minimum_is_not_called_unreachable() {
+    let foot = |s: f64| {
+        [
+            Vec3::new(s * 9.0 / 32.0, 0.0, 0.0),
+            Vec3::new(s, 1.0 / 16.0, 0.0),
+            Vec3::new(s * 17.0 / 8.0, 0.0, 0.0),
+            Vec3::new(s * 1.5, 0.0, 0.0),
+            Vec3::splat(0.0),
+        ]
+    };
+    let jets = [foot(-1.0), foot(1.0)];
+    let c = smooth_curve(3, form::Crossing::Plain, 0.777_875_633_973_36, &jets).unwrap();
+    assert!((middle_radius(&c).unwrap() - 1.0).abs() < 1e-8);
+    let mut untold = 0;
+    for ulps in [4_u32, 40, 200] {
+        let want = 1.0 - f64::from(ulps) * 0.5 * f64::EPSILON;
+        match middle_weight(3, mm(want), &jets) {
+            Ok(w) => {
+                let c = smooth_curve(3, form::Crossing::Plain, w, &jets).unwrap();
+                assert!((middle_radius(&c).unwrap() - want).abs() < 1e-12, "{w}");
+            }
+            Err(e) => {
+                assert_eq!(e.name(), "section_middle_radius_undecided", "{ulps}");
+                untold += 1;
+            }
+        }
+    }
+    assert!(untold > 0, "the search told every one: ask at other radii");
+}
+
 #[test]
 fn middle_radius_outside_the_range_of_round_walls_is_refused() {
     for (half, want) in [

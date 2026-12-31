@@ -282,7 +282,8 @@ impl Blend {
     /// - [`SectionError::NoWedge`] where the radii to the feet coincide or are opposite (no
     ///   apex) for a circle, conic or Gⁿ section.
     /// - [`SectionError::WeightUndecided`] where the equal-area weight is not proved.
-    /// - [`SectionError::MiddleRadiusUnreachable`] where no weight gives the middle radius.
+    /// - [`SectionError::MiddleRadiusUnreachable`] where no weight gives the middle radius, and
+    ///   [`SectionError::MiddleRadiusUndecided`] where the search ends before that is told.
     /// - [`SectionError::NoJet`] where a support's jet at its foot is missing or not finite,
     ///   or the station's Jacobian is singular.
     /// - [`SectionError::NotFinite`] where a control point is not finite.
@@ -570,8 +571,15 @@ fn middle_equation(
     (speed2 * speed2 * speed2 - T::lift(want) * T::lift(want) * cross.dot(cross)).c
 }
 
+/// The spans of weights looked at for one middle radius at most.
+const MIDDLE_SPANS: usize = 4096;
+
 /// Visit smaller weights first. Only pass a falling bracket to Illinois once
 /// F' excludes a second crossing there. A touch needs no sign change.
+///
+/// Unreachable only where every span is ruled out; a span left open, or the last one paid for,
+/// is [`SectionError::MiddleRadiusUndecided`], since a weight may lie in it or past it.
+// perf: up to MIDDLE_SPANS spans for one section, where walls between planes read none.
 fn middle_bracket(
     n: usize,
     radius: Length,
@@ -579,11 +587,12 @@ fn middle_bracket(
     gap: &impl Fn(f64) -> Result<f64, SectionError>,
 ) -> Result<(f64, f64), SectionError> {
     let want = radius.mm();
+    let undecided = Err(SectionError::MiddleRadiusUndecided { radius });
     let mut pending = vec![Ivl::new(MIDDLE_BOTTOM, MIDDLE_TOP)];
     // Bound the work on degenerate data. Never jump over an unresolved span.
-    for _ in 0..4096 {
+    for _ in 0..MIDDLE_SPANS {
         let Some(Ivl { lo, hi }) = pending.pop() else {
-            break;
+            return Err(SectionError::MiddleRadiusUnreachable { radius });
         };
         let u = Ivl::from(1.0) / (Ivl::from(2.0) - Ivl::new(lo, hi));
         let [f, df] = middle_equation(n, want, jets, u);
@@ -603,12 +612,12 @@ fn middle_bracket(
             if gap(w)? == 0.0 {
                 return Ok((w, w));
             }
-            break;
+            return undecided;
         }
         pending.push(Ivl::new(mid, hi));
         pending.push(Ivl::new(lo, mid));
     }
-    Err(SectionError::MiddleRadiusUnreachable { radius })
+    undecided
 }
 
 /// The smaller weight giving the middle radius. Between planes the radius falls all
