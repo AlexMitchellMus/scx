@@ -640,14 +640,22 @@ impl Stands {
         all
     }
 
-    /// Two rails that move out from that wall alike, by a hundredth, and cross at 0.4 of the way up; one
+    /// How far off that wall both rails are, on each section not at all.
+    fn out(self, f: f64) -> f64 {
+        match self {
+            Self::Bent(_) => f * (1.0 - f) * (1.0 - 2.0 * f) * (1.0 - 2.0 * f),
+            _ => 0.04 * f * (1.0 - f),
+        }
+    }
+
+    /// Two rails that move out from that wall alike and cross at 0.4 of the way up; one
     /// runs ahead along the wall by `by` for a short stretch about `at`.
     fn rails(self, high: f64, by: f64, at: f64) -> [NurbsCurve<3>; 2] {
         let rail = |x: &dyn Fn(f64) -> f64| {
             let point = |i: u32| {
                 let f = f64::from(i) / 64.0;
                 let [x, y, z] = self.wall(high, x(f), f);
-                [x, y - 0.04 * f * (1.0 - f), z]
+                [x, y - self.out(f), z]
             };
             polyline((0..=64).map(point).collect())
         };
