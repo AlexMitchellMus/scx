@@ -414,6 +414,7 @@ mod torus_seam_arms;
 mod torus_shell;
 mod touching_hollows;
 mod touching_rounds;
+mod tunnel_kink_shell;
 mod turned_back_wall;
 mod turned_hollow;
 mod twisted_joins;
