@@ -15669,9 +15669,16 @@ impl Owned {
 /// [`own`], operand `i + 1` given by `table[i]` with any number of rounds (row `PF6256`: a
 /// [`Tool`] that holds several regions).
 pub(crate) fn own_tools(mut c: Changes, table: &[Owned]) -> (Changes, BTreeSet<FaceId>) {
+    // each operand's rounds by their faces, the first of a face that is named twice
+    let mut index: BTreeMap<(usize, FaceId), EdgeId> = BTreeMap::new();
+    for (i, t) in table.iter().enumerate() {
+        for (f, e) in &t.rounds {
+            index.entry((i, *f)).or_insert(*e);
+        }
+    }
     let round = |op: Operand, f: FaceId| {
-        let t = op.index().checked_sub(1).and_then(|i| table.get(i))?;
-        t.rounds.iter().find(|(g, _)| *g == f).map(|(_, e)| *e)
+        let i = op.index().checked_sub(1)?;
+        index.get(&(i, f)).copied()
     };
     let map = |o: &Origin| match *o {
         Origin::Operand(op, Entity::Face(f)) => round(op, f).map_or(Origin::Free, Origin::Edge),

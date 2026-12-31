@@ -15,7 +15,7 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -34,8 +34,14 @@ fn meet(a: &Brep, b: &Brep) -> Brep {
     with_cx(|cx| boolean(a, b, BooleanOp::Intersect, cx).unwrap().body)
 }
 
-/// What one call takes from `b` by a chamfer or a round (`round`) of `d` at the edges through `at`.
-fn took(case: &str, b: &Brep, at: &[[f64; 3]], d: f64, round: bool, proofs: Proofs) -> f64 {
+/// `b` with the edges through `at` chamfered or rounded (`round`) by `d` in one call.
+fn blended(
+    b: &Brep,
+    at: &[[f64; 3]],
+    d: f64,
+    round: bool,
+    proofs: Proofs,
+) -> Result<Blended, InsertError> {
     let (size, section) = if round {
         (Size::Radius(mm(d)), Section::Circle)
     } else {
@@ -49,11 +55,18 @@ fn took(case: &str, b: &Brep, at: &[[f64; 3]], d: f64, round: bool, proofs: Proo
     let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let done = blend(b, &[ask], &mut cx).unwrap_or_else(|e| panic!("{case} {proofs:?}: {e:?}"));
+    blend(b, &[ask], &mut cx)
+}
+
+/// What one call takes from `b` by a chamfer or a round (`round`) of `d` at the edges through `at`.
+fn took(case: &str, b: &Brep, at: &[[f64; 3]], d: f64, round: bool, proofs: Proofs) -> f64 {
+    let done = blended(b, at, d, round, proofs);
+    let done = done.unwrap_or_else(|e| panic!("{case} {proofs:?}: {e:?}"));
     sound(case, &done.done.body);
-    // every picked edge has a face of its own
+    // of every picked edge nothing is left, and it has a face of its own
     for e in edges_at(b, at) {
         assert!(done.made.iter().any(|m| m.edge() == e), "{case} {proofs:?}");
+        assert!(done.done.body.edge(e).is_none(), "{case} {proofs:?}");
     }
     vol(b) - vol(&done.done.body)
 }
@@ -316,11 +329,14 @@ fn a_blend_of_a_bent_pipe_s_rim_wider_than_its_wall() {
 fn both_rims_of_a_bent_pipe_wider_than_its_wall() {
     let pipe = Pipe::Bent { big: 40.0 };
     let (b, [x, y, z]) = (pipe.body(), pipe.rim());
-    let at = [[x, y, z], [-80.0 - x, y, z]];
+    let near_and_far = [[x, y, z], [-80.0 - x, y, z]];
+    let far_and_near = [near_and_far[1], near_and_far[0]];
     let truth = 2.0 * pipe.taken(6.0, false);
     for proofs in MODES {
-        let got = took("both ends", &b, &at, 6.0, false, proofs);
-        assert!((got - truth).abs() < 1e-2, "{proofs:?}: {got}, not {truth}");
+        for at in [near_and_far, far_and_near] {
+            let got = took("both ends", &b, &at, 6.0, false, proofs);
+            assert!((got - truth).abs() < 1e-2, "{proofs:?}: {got}, not {truth}");
+        }
     }
 }
 
@@ -338,5 +354,104 @@ fn a_blend_of_a_leaning_pipe_s_rim_wider_than_its_wall() {
                 "{d} {round} {proofs:?}: {got}, not {truth}"
             );
         }
+    }
+}
+
+/// `b` with the box from `lo` to `hi` joined to it.
+fn with_box(b: &Brep, lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    with_cx(|cx| {
+        boolean(b, &block(lo, size), BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// A rib on the pipe's outside that lies flush with the open end is part of the end: the chamfer, which comes out
+/// through the pipe's far side, runs on over it. One that ends short of the end, below the chamfer, is not
+/// touched.
+#[test]
+fn a_rib_flush_with_the_open_end_is_part_of_it() {
+    let pipe = Pipe::Bent { big: 40.0 };
+    let plain = pipe.taken(9.0, false);
+    let rib = |z: [f64; 2]| with_box(&pipe.body(), [-1.0, 16.0, z[0]], [1.0, 20.0, z[1]]);
+    let (flush, below) = (rib([-7.0, 0.0]), rib([-12.0, -11.0]));
+    for proofs in MODES {
+        let at = &[pipe.rim()];
+        let got = took("a flush rib", &flush, at, 9.0, false, proofs);
+        // what the chamfer takes of the rib
+        assert!(
+            (got - plain - 14.956_472).abs() < 5e-3,
+            "{proofs:?}: {got}, {plain} without"
+        );
+        let got = took("a rib below", &below, at, 9.0, false, proofs);
+        assert!((got - plain).abs() < 5e-3, "{proofs:?}: {got}, not {plain}");
+        // the rib whole, down to its last face
+        let done = blended(&below, at, 9.0, false, proofs).unwrap().done.body;
+        let corners = done.vertices().filter(|v| {
+            let p = v.point();
+            (p.x.abs() - 1.0).abs() < 1e-6 && p.y > 16.5 && p.z < -10.9 && p.z > -12.1
+        });
+        assert_eq!(corners.count(), 8, "{proofs:?}");
+    }
+}
+
+/// A pocket sunk in the end beside the hollow is not the hollow: a chamfer of the hollow's rim that would cut the
+/// pocket's walls is refused by that name, also where a slot opens the hollow at the side and the pocket is
+/// the only other opening.
+#[test]
+fn a_pocket_in_the_open_end_is_not_cut() {
+    let pipe = Pipe::Bent { big: 40.0 };
+    let pocket = cut(&pipe.body(), &block([-0.5, 14.0, -3.0], [1.0, 1.0, 13.0]));
+    let slotted = cut(&pocket, &block([-1.0, -30.0, -20.0], [2.0, 30.0, 30.0]));
+    for proofs in MODES {
+        let at = &[pipe.rim()];
+        let e = blended(&pocket, at, 6.0, false, proofs).unwrap_err();
+        let InsertError::Unrolled { overflow, why } = &e else {
+            panic!("{proofs:?}: {e:?}");
+        };
+        assert!(matches!(**overflow, Overflow::Off { .. }), "{proofs:?}");
+        let RollWhy::Blocked { face } = why else {
+            panic!("{proofs:?}: {why:?}");
+        };
+        let b = pocket.face(*face).unwrap().bounding_box().unwrap();
+        assert!(b.min().y > 13.9 && b.max().y < 15.1, "{proofs:?}: {b:?}");
+        assert!(blended(&slotted, at, 6.0, false, proofs).is_err());
+    }
+}
+
+/// A chamfer given by its width on the end and an angle runs down further where the wall bends away from it: 6
+/// at 1.1 rad ends 11.8 below the end where the wall is straight, and 18.4 at the outside of the bend. The
+/// block it is made on is 1.5 times the first deep, so it would end on the block's floor there: refused, not cut
+/// short. At 5.1 it ends above the floor and is built.
+#[test]
+fn a_chamfer_that_would_end_on_the_blocks_floor_is_refused() {
+    let pipe = Pipe::Bent { big: 40.0 };
+    let b = pipe.body();
+    let edges = edges_at(&b, &[pipe.rim()]);
+    let rim = b.edge(edges[0]).unwrap();
+    let along = rim.fins().map(|f| f.face).find(|f| {
+        let flat = b.face(*f).unwrap().bounding_box().unwrap();
+        flat.max().z - flat.min().z < 1e-3
+    });
+    for proofs in MODES {
+        let by = |first: f64| {
+            let size = Size::Chamfer(Chamfer::DistanceAngle {
+                distance: mm(first),
+                angle: 1.1,
+                along: along.unwrap(),
+            });
+            let ask = BlendAsk {
+                edges: edges.clone(),
+                size,
+                section: Section::Chord,
+            };
+            let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            blend(&b, &[ask], &mut cx)
+        };
+        sound("5.1 at 1.1", &by(5.1).unwrap().done.body);
+        assert!(by(6.0).is_err(), "{proofs:?}");
     }
 }
