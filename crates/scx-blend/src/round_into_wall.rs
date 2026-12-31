@@ -34,7 +34,8 @@
 //!    face along its outward normal past the part (the walls' solid, and anything else of the
 //!    part on that side within it, given back whole at the end; no side of the box lies on a
 //!    wall, so the cut meets no wall along a face);
-//! 2. blends the picked edges, found again through their middles, on that part, as asked;
+//! 2. blends the picked edges, found again through their middles and with every other piece the box's
+//!    sides cut them in ([`crate::pick_pieces`]), on that part, as asked;
 //! 3. joins back on what the part had within each box below, and within each run's column
 //!    from the face to [`ABOVE`] sizes into the face's material.
 //!
@@ -6524,7 +6525,17 @@ fn all_into_walls(
             filled.push(above);
         }
     }
-    let before = cuts.unwrap_or_default();
+    let mut before = cuts.unwrap_or_default();
+    // a side of a box may have cut a pick in pieces (issue 4101): one edge again where they join, and
+    // every piece blended where they do not
+    let one = reading(since, cx, |b, cx| {
+        crate::pick_pieces::joined(body, &without, &before, &picked, b, cx)
+    })?;
+    if let Some((one, joins)) = one {
+        out_faces = followed(&out_faces, &joins, &one);
+        before = before.then(joins, &one, |o| o);
+        without = one;
+    }
     // the picked edges again, through their middles
     let mut found: Vec<Vec<EdgeId>> = Vec::with_capacity(mids.len());
     let beside = edges_beside(&without, cx)?;
@@ -6536,6 +6547,12 @@ fn all_into_walls(
             return Ok(None);
         }
         found.push(through);
+    }
+    let all = reading(since, cx, |b, cx| {
+        crate::pick_pieces::all_pieces(body, &without, &before, &picked, &mut found, b, cx)
+    })?;
+    if !all {
+        return Ok(None);
     }
     // each pick's own ask carried on (t2's 1218zz91: never the first ask's section and size
     // for every edge)

@@ -53,6 +53,7 @@ mod blend_ends_on_flush_post;
 mod blend_under_plate;
 mod blob_rim_knots;
 mod bore_across_corner;
+mod bore_rim_past_wall;
 mod boss_across_hole;
 mod boss_bore_two_edges;
 mod boss_chamfer_position;
