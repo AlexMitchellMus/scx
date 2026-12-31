@@ -3134,7 +3134,7 @@ pub(crate) fn ring(
     let mut runs: Vec<Vec<&Kept>> = Vec::new();
     for (k, &j) in lp.iter().zip(&joined).cycle().skip(first).take(n) {
         match runs.last_mut() {
-            Some(run) if j && stays_straight(run, k, zone) => run.push(k),
+            Some(run) if j && stays_one(run, k, zone) => run.push(k),
             _ => runs.push(vec![k]),
         }
     }
@@ -3192,14 +3192,19 @@ pub(crate) fn ring(
     })
 }
 
-/// Whether the run of lines `run`, each continuing the one before ([`line_continues`]), and
-/// `next` after it still lie within the `zone` of the one line from the run's start to `next`'s
-/// end, which the ring traces them as: each vertex it passes. Pieces of other kinds are one
-/// curve whatever their number.
-fn stays_straight(run: &[&Kept], next: &Kept, zone: f64) -> bool {
+/// Whether the run of pieces `run`, each continuing the one before ([`same_curve`]), and `next`
+/// after it still lie within the `zone` of the one curve the ring traces them as, at each vertex
+/// it passes: the one line from the run's start to `next`'s end, or the first arc's circle, which
+/// arcs of circles near each other leave one by one. Pieces of other kinds are one curve whatever
+/// their number.
+fn stays_one(run: &[&Kept], next: &Kept, zone: f64) -> bool {
     let Some(head) = run.first() else {
         return true;
     };
+    if let (Geo::Arc { c, .. }, Geo::Arc { .. }) = (head.geo, next.geo) {
+        let (from, to) = (dist(c, head.from.at), dist(c, next.to.at));
+        return (from - to).abs() <= zone;
+    }
     if next.geo != Geo::Line || head.geo != Geo::Line {
         return true;
     }

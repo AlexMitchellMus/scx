@@ -13,8 +13,8 @@ use scx_num::fmath;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_planar::{
-    Above, Corner, Draft, EventKind, LoopId, Offset, OffsetError, PastError, Region, Segment,
-    SegmentRef, Sense, offset, offset_within,
+    Above, Corner, Draft, EventKind, Joint, LoopId, Offset, OffsetError, PastError, Region,
+    Segment, SegmentRef, Sense, offset, offset_within,
 };
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -928,6 +928,84 @@ fn tips_that_meet_stay_under_a_draft_of_nothing() {
                 let s = o.section(1.0).unwrap();
                 assert_eq!(s.holes.len(), 2, "{name} {corner:?} {angle:?}");
                 assert_eq!(s.outer.len(), 4, "{name} {corner:?} {angle:?}");
+            }
+        }
+    }
+}
+
+/// A round of radius 2.5 about (7, 10) cut into a plate, in two arcs that turn by `turn` at their
+/// joint (7, 7.5), the second one's centre moved for it.
+fn round_in_two(turn: f64) -> Region {
+    let [s, m, e] = [p(9.5, 10.0), p(7.0, 7.5), p(4.5, 10.0)];
+    // The tangent at the joint and the chord on from it, 2.5 √2 long, are an eighth of a turn
+    // apart at the first centre, and `turn` less with the second `out` along x and y from it.
+    let eighth = core::f64::consts::FRAC_PI_4;
+    let out = 1.25 * (1.0 / fmath::tan(eighth - turn) - 1.0);
+    let mut outer = polygon(&[p(0.0, 0.0), p(20.0, 0.0), p(20.0, 20.0), p(9.5, 20.0), s]);
+    outer.pop();
+    outer.push(Segment::arc(p(7.0, 10.0), s, m, Sense::Reversed));
+    outer.push(Segment::arc(
+        p(7.0 + out, 10.0 + out),
+        m,
+        e,
+        Sense::Reversed,
+    ));
+    let mut rest = polygon(&[e, p(4.5, 20.0), p(0.0, 20.0), p(0.0, 0.0)]);
+    rest.pop();
+    outer.extend(rest);
+    region(outer, vec![])
+}
+
+/// Two arcs run on smoothly as long as their moved ends are within the resolution of each other
+/// over the draft asked for, and part in a corner from there on: the same turn is smooth under a
+/// low draft and a corner under a high one.
+#[test]
+fn arcs_part_where_their_moved_ends_do() {
+    let draft = draft(30.0);
+    let kind = |turn: f64, moved: f64| {
+        let o = offset_within(
+            &round_in_two(turn),
+            draft,
+            Corner::Extend,
+            moved / draft.slope(),
+        );
+        // the joint after the round's first arc
+        o.plan()[0].pieces[4].end.unwrap().kind
+    };
+    for moved in [0.5, 2.0] {
+        let zone = Resolution::DEFAULT.zone().mm();
+        assert_eq!(kind(0.0, moved), Joint::Smooth);
+        assert_eq!(kind(0.9 * zone / moved, moved), Joint::Smooth);
+        assert_eq!(kind(1.1 * zone / moved, moved), Joint::Meet);
+    }
+}
+
+/// A line that touches a round at the joint they share, drawn a hair to either side of touching:
+/// the joint moves as the exact one does, `sqrt(4 r d)` along the line, whichever side it is.
+#[test]
+fn a_touch_out_by_a_hair_is_a_touch() {
+    for out in [0.0, 1e-12, 5e-10, 1e-8, 1e-6] {
+        for out in [out, -out] {
+            // the plate left of a round of 4.75 about (7, 10) that touches its side x = 2.25
+            let c = p(7.0 + out, 10.0);
+            let (s, e) = (p(7.0, 5.25), p(2.25, 10.0));
+            let r = region(
+                vec![
+                    Segment::line(p(2.25, 2.25), p(7.0, 2.25)),
+                    Segment::line(p(7.0, 2.25), s),
+                    Segment::arc(c, s, e, Sense::Reversed),
+                    Segment::line(e, p(2.25, 2.25)),
+                ],
+                vec![],
+            );
+            let o = offset_within(&r, draft(30.0), Corner::Extend, 0.2);
+            assert!(o.first_event().is_none(), "{out}: {:?}", o.first_event());
+            for d in [0.0_f64, 1e-9, 1e-5, 0.01, 0.1] {
+                let h = d / draft(30.0).slope();
+                let got = o.joints_at(h).unwrap()[0][2];
+                // on x = 2.25 + d and the circle of 4.75 + d
+                let want = p(2.25 + d, 10.0 - (4.0 * 4.75 * d).sqrt());
+                assert!(near(got, want, 1e-5), "{out}, {d}: {got:?} for {want:?}");
             }
         }
     }

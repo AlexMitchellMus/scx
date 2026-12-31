@@ -1925,7 +1925,9 @@ impl Build<'_> {
 
     /// The seam of a joint where a line meets a circle or two circles meet: the section
     /// of a cone by the line's wall, or by the circles' radical plane, through the
-    /// joint's base and top.
+    /// joint's base and top. The circles are the ones the joint moves on
+    /// ([`JointPlan::through`](scx_planar::JointPlan::through)), each within the resolution of
+    /// its piece's.
     fn conic(
         &mut self,
         pieces: [&PlanPiece; 2],
@@ -1933,6 +1935,20 @@ impl Build<'_> {
         ends: [VertexId; 2],
     ) -> Result<(EdgeId, Sense), TaperError> {
         let between = [pieces[0].source, pieces[1].source];
+        // the walls through the corner itself, which the pieces' own pass within the resolution
+        let joint = pieces[0].end.ok_or(TaperError::Defect(TaperDefect::Plan))?;
+        let on = joint.through(pieces, self.res);
+        let through = [
+            PlanPiece {
+                carrier: on[0],
+                ..*pieces[0]
+            },
+            PlanPiece {
+                carrier: on[1],
+                ..*pieces[1]
+            },
+        ];
+        let pieces = [&through[0], &through[1]];
         let pts = [self.w.point(ends[0])?, self.w.point(ends[1])?];
         let (cone, plane) = match walls {
             [Wall::Cone(_), Wall::Plane(_)] => {
@@ -1941,7 +1957,10 @@ impl Build<'_> {
             [Wall::Plane(_), Wall::Cone(_)] => {
                 return self.line_circle_seam(pieces, pts, ends, between);
             }
-            [Wall::Cone(c), Wall::Cone(_)] => (*c, self.radical(pieces, pts[0])?),
+            [Wall::Cone(_), Wall::Cone(_)] => match self.wall(pieces[0])? {
+                Wall::Cone(c) => (c, self.radical(pieces, pts[0])?),
+                _ => return Err(TaperError::Defect(TaperDefect::SeamMissing { between })),
+            },
             _ => return Err(TaperError::Defect(TaperDefect::SeamMissing { between })),
         };
         let ce = cone_extent(&cone, pts)?;
