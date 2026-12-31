@@ -533,7 +533,12 @@ fn a_smooth_opening_goes_whole_and_leaves_its_edges() {
     let part = Part { lean: -2.0, ..PART };
     let body = part.build();
     let open = face_at(&body, [0.0; 3]);
-    let rim: Vec<_> = body.face(open).unwrap().uses().map(|u| u.edge()).collect();
+    let rim: Vec<_> = body
+        .face(open)
+        .unwrap()
+        .uses()
+        .map(scx_brep::Use::edge)
+        .collect();
     assert_eq!(rim.len(), 8);
     for wall in [0.5, 1.5] {
         let made = holds(
