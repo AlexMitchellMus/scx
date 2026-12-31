@@ -58,7 +58,7 @@ fn closed_again(lean: f64) -> Result<Brep, LocalError> {
     let caps: Vec<FaceId> = (cut.faces())
         .filter(|f| matches!(f.surface(), Surface::Plane(_)))
         .filter(|f| lies(f, 1, 0.0) || lies(f, 2, 20.0))
-        .map(|f| f.id())
+        .map(Face::id)
         .collect();
     assert_eq!(caps.len(), 2);
     with(|cx| delete_picks_alone(&cut, &caps, cx).map(|d| d.body))
