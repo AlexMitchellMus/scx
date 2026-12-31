@@ -79,6 +79,7 @@ use crate::error::{
 use crate::faces::offsets_by;
 use crate::join::{Join, Offset, counted, offset_body_by, settled};
 use crate::landing::Choose;
+use crate::law_end::End;
 use crate::round_left::Left;
 use crate::shell::{Outer, Shelled, by_boolean, decided, wall};
 use crate::surface::offset_over;
@@ -704,18 +705,25 @@ pub(crate) struct Dropped {
     /// Those of [`Self::faces`] that are flats beside an opening, with where each closes: a gap
     /// of the deletion that is one's own is refused by its name (`crate::strip::opening`).
     pub(crate) strips: BTreeMap<FaceId, crate::strip::opening::Closes>,
+    /// The ends whose moved plane comes to a corner of a round's radius law: left in place by the
+    /// offset of the cavity's source, which is cut there after (`crate::law_end`).
+    pub(crate) ends: Vec<End>,
+    /// What it took to read those ends: told with what is made of this.
+    pub(crate) read: u64,
 }
 
 impl Dropped {
-    /// Whether nothing is dropped.
+    /// Whether nothing is dropped, and no end is cut.
     pub(crate) fn is_empty(&self) -> bool {
-        self.faces.is_empty() && self.run_on.is_none()
+        self.faces.is_empty() && self.run_on.is_none() && self.ends.is_empty()
     }
 }
 
 /// The faces an inward [`Join::Extend`] offset of every face of `asks` drops: those whose
 /// offsets collapse whole ([`collapsing`]) and the plane strips and band sectors whose inset
-/// closes between their rails (the pin's `eliminated_strip`, PF1869, PF4092: `crate::strip`).
+/// closes between their rails (the pin's `eliminated_strip`, PF1869, PF4092: `crate::strip`), and
+/// the pieces of a round past the corner of its law that the moved end passes whole
+/// (`crate::law_end`).
 /// The one decision for the shell's cavity and the solid offset alike.
 ///
 /// # Errors
@@ -737,11 +745,18 @@ pub(crate) fn dropped(
     };
     first.extend(riding(body, &faces, nothing_left, cx)?);
     faces.extend(strips);
+    let mut budget = cx.budget();
+    let ends = crate::law_end::ends(body, asks, &mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    let ends = ends?;
+    faces.extend(ends.gone);
     Ok(Dropped {
         faces,
         first,
         run_on: None,
         strips: BTreeMap::new(),
+        ends: ends.cut,
+        read: budget.used(),
     })
 }
 
@@ -827,7 +842,8 @@ pub(crate) fn offset_dropped(
     distance: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    let (deleted, other) = source_offset(body, &BTreeSet::new(), dropped, distance, cx)?;
+    let (deleted, mut other) = source_offset(body, &BTreeSet::new(), dropped, distance, cx)?;
+    other.report.extend(Report::empty(dropped.read));
     let changes = deleted.then(other.changes, &other.body, |o| o);
     Ok(Done::new(other.body, changes, other.report))
 }
@@ -843,7 +859,7 @@ fn source_offset(
     cx: &mut Cx<'_>,
 ) -> Result<(scx_brep::Changes, Done<Offset>), OffsetError> {
     let source = delete(body, dropped, cx)?;
-    offset_source(source, opened, distance, cx)
+    offset_source(source, opened, &dropped.ends, distance, cx)
 }
 
 /// `delete(body, dropped)`, the cavity's source: from the body with its domes run on
@@ -860,6 +876,8 @@ fn delete(
             first: dropped.first.clone(),
             run_on: None,
             strips: BTreeMap::new(),
+            ends: Vec::new(),
+            read: 0,
         };
         let ran = Done::new(on.body.clone(), on.changes.clone(), Report::empty(0));
         if rest.is_empty() {
@@ -867,6 +885,10 @@ fn delete(
         }
         let next = delete(&on.body, &rest, cx)?;
         return Ok(ran.then(next));
+    }
+    if dropped.faces.is_empty() {
+        let same = scx_brep::Changes::default();
+        return Ok(Done::new(body.clone(), same, Report::empty(0)));
     }
     let read = crate::read_nets::beside(body, &dropped.faces, cx)?;
     let body = read.as_ref().unwrap_or(body);
@@ -883,10 +905,11 @@ fn delete(
     Ok(step.then(next))
 }
 
-/// [`source_offset`] past the deletion.
+/// [`source_offset`] past the deletion, the `ends` left in place and cut after.
 fn offset_source(
     source: Done<scx_local::Deleted>,
     opened: &BTreeSet<FaceId>,
+    ends: &[End],
     distance: Length,
     cx: &mut Cx<'_>,
 ) -> Result<(scx_brep::Changes, Done<Offset>), OffsetError> {
@@ -894,13 +917,14 @@ fn offset_source(
         .body
         .faces()
         .map(Face::id)
-        .filter(|f| !opened.contains(f))
+        .filter(|f| !opened.contains(f) && ends.iter().all(|e| !e.faces.contains(f)))
         .map(|f| (f, distance))
         .collect();
     let other = offset_body_by(&source.body, &asks, Join::Extend, cx)?;
     // The source's cone apexes take the ball about them, as on the shell's direct route (the
     // pin's extended offset caps every apex, whichever faces collapse: `crate::apex`).
     let other = crate::apex::capped(&source.body, &asks, Join::Extend, other, cx)?;
+    let other = crate::law_end::cut(other, ends, cx)?;
     Ok(after(source, other))
 }
 
@@ -990,9 +1014,8 @@ pub(crate) fn hollow_dropped(
             .map_err(|e| wall(e, thickness, body))?
         {
             Some(other) => after(source, other),
-            None => {
-                offset_source(source, &open, thickness, cx).map_err(|e| wall(e, thickness, body))?
-            }
+            None => offset_source(source, &open, &dropped.ends, thickness, cx)
+                .map_err(|e| wall(e, thickness, body))?,
         },
     };
     // The offset's changes run from the cavity's source; composed after the deletion's they
@@ -1018,6 +1041,7 @@ pub(crate) fn hollow_dropped(
         opened: &on_each_other,
         ..outer
     };
+    let read = read + dropped.read;
     by_boolean(outer, &other, thickness.mm(), Report::empty(read), cx)
         .inspect_err(|_| cx.scratch.note_unreported(read))
 }

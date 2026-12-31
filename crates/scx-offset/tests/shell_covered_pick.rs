@@ -389,7 +389,8 @@ fn a_shell_refused_for_a_covered_pick_is_paid_for_with_the_one_made_after_it() {
         (w, told_whole(&b, &step), told_whole(&b, &both))
     });
     // 17 units of each are for reading the two loops of a face that is opened and its edges' fins: none for a covered pick.
-    assert_eq!(told, [(1.25, 1184, 1770), (2.25, 1003, 1248)]);
+    // 7 and 6 of the first are for the look at each face asked for a round's radius law, in the refused shell.
+    assert_eq!(told, [(1.25, 1191, 1776), (2.25, 1003, 1248)]);
 }
 
 /// Shells made by a route taken after the faces' offset was refused: the refused work is paid for with them. A pin that the wall
