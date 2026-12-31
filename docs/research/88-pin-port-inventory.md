@@ -181348,3 +181348,28 @@ Tests: scx-offset `ring_groove_post.rs` (two more) and `offset_closed_net.rs`; s
 - **Not asked:** pieces farther off, and the faces that fill the gap at one corner against each other.
 - sampled: `CrossingUndecided`, in every mode. retries: none. slow-downs: a leaning chain is read once more along its path, a unit for each segment at each piece; only where an arc carries it back are pairs of walls asked, looked up by box, each up to `SHEET_PAIR_WORK` whatever is left of the sweep's own budget, which pays as it goes, for every box tested too: the work told is the grant to sweep it again on. About 3 ms and 190 to 210 units a segment for a chain that keeps clear (50 segments 1 ms before and 150 ms now, 2,000 segments 34 ms and 6.2 s). Spent, the sweep ends with `Unsupported::CrossingWork`.
 - Tests: scx-make `sweep_leaning_chain.rs`.
+
+## PF13296 and PF13413 as built (2026-12-31)
+
+A chamfer or round of both pieces of an edge that a round groove parts ran through a post standing in the
+groove, or a web across it, without a message (#4029: 185.091260 taken for 184.239676).
+`past_opening::round_over_opening` steps aside where something stands in the opening, and the ordinary blend
+that answers then can cut it, or end across its foot and leave a wall that crosses itself.
+
+`past_opening::standing::held` looks at the finished blend, where it takes material between two picked
+pieces that face each other across a cylinder it passes beside. What the part has inside that cylinder, a
+thousandth of its radius off the wall, is held against the result: a corner of it proved outside, then a
+Boolean. Where some of it is gone and other edges were asked too, all but the pair are blended, and only what
+they leave is held against the result. Where another pair was among them the pair is blended alone too, and held
+against what the picks of no pair leave, so that two pairs that take one post do not excuse each other. The blends
+made to compare with are not held themselves, and where one is not built the refusal names no face
+(`BesideOpening`). What is gone then is refused as `InsertError::CutsStanding`, with a face of it.
+Where all of it is left, the opening's wall is asked whether its loops cross, and one that does is refused as
+`InsertError::EndFaceCrossed`.
+
+A piece taken that has a face of the edge's own two is a blind opening's floor, and may go, where none of it lies
+beside a wall of the opening or reaches one farther in. So a web is a floor only to a blend that ends within it.
+
+solidcore stops both pieces square at the groove by a post (181.25). Not seen: a cut nearer the wall than that
+thousandth, and what stands beside a slanted floor between its two ends. A conical groove is not looked at.
+Tests: `post_in_groove`.
