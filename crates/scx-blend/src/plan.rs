@@ -2511,7 +2511,7 @@ fn all_turn_first(
 }
 
 /// Row `PF12587`: whether the smooth crossing `l` of a rail of `run`, at `v` where the chain ends (no
-/// other run's edge meets `v`), ends the rail there: both supports run on into faces that bend away
+/// other run's edge meets `v`), ends the rail there: both supports run on into faces that go on tangent and bend away
 /// from the ball ([`crate::free_cap::FallsAway`]), the crossing is onto one of them, and the End is
 /// the cap on the two side lines, so nothing rolls on. A chamfer by the rule before D166, or asked to run on, has no such cap.
 /// Between planes and between their nets alike.
@@ -2533,20 +2533,19 @@ fn ends_on_side_lines(
         return Ok(false);
     }
     for other in runs {
+        stop.check().map_err(|_| PlanError::Stopped)?;
         budget.charge(1).map_err(PlanError::Exhausted)?;
         if !other.covers(e) && stretch_ends(body, other.pieces())?.contains(&v) {
             return Ok(false);
         }
     }
-    let at = crate::free_cap::FallsAway::at(body, (v, e, bend), run.faces(), budget, stop)
+    let sized = |wedge| crate::free_cap::set_back(run.blend(), wedge);
+    let at = crate::free_cap::FallsAway::at(body, (v, e, bend), run.faces(), sized, budget, stop)
         .map_err(|halt| match halt {
-            Halt::Exhausted(x) => PlanError::Exhausted(x),
-            Halt::Stopped => PlanError::Stopped,
-        })?;
-    let wide = body
-        .vertex(v)
-        .map_or(f64::INFINITY, |x| (l.point() - x.point()).length());
-    Ok(at.is_some_and(|at| at.over(body, wide)))
+        Halt::Exhausted(x) => PlanError::Exhausted(x),
+        Halt::Stopped => PlanError::Stopped,
+    })?;
+    Ok(at.is_some())
 }
 
 /// Row `PF5638`: whether the smooth crossing `l` of a rail of `run`, past the End's plane at

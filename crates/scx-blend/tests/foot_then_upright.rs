@@ -11,18 +11,21 @@
 
 use core::f64::consts::{PI, TAU};
 
-use scx_blend::{BlendAsk, Chamfer, Size, blend};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EndChoice, EndStyle, Size, blend, blend_ends, blend_with,
+};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::Scope;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
-use scx_num::fmath::{acos, cos, sin, tan};
+use scx_num::error::ErrorKind;
+use scx_num::fmath::{acos, atan2, cos, hypot, sin, tan};
 use scx_planar::{Corner, Region};
 use scx_surface::blend::Section;
 use scx_taper::{Span, Taper, extrude};
 
-use crate::sc::{block, edge_at, frame, mm, polygon, union, vol};
+use crate::sc::{arc, block, common, edge_at, extrude_in, frame, line, mm, polygon, union, vol};
 
 fn under<T>(proofs: Proofs, run: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
@@ -231,43 +234,60 @@ fn rounds_end_there_on_spline_copies() {
     }
 }
 
-/// Every grant short of what the round takes ends in a spent budget, never in another answer, and a
-/// stopped call is stopped.
+/// Every grant short of what the round, the chamfer that stops and the one that runs on take ends in a spent
+/// budget, never in another answer, and a stopped call is stopped.
 #[test]
 fn a_short_grant_is_a_spent_budget() {
     let b = footed(5, 5.0, 0.5);
-    for b in [nets(&b), b] {
-        let run = |limit: u64, stopped: bool| {
-            let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
-            if stopped {
-                stop.set();
-            }
-            let settings = Settings::new().with_budget(limit);
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let ask = BlendAsk {
-                edges: vec![upright(&b, 5, 5.0, 0)],
-                size: Size::Radius(mm(0.3)),
-                section: Section::Circle,
+    let chamfer = Size::Chamfer(Chamfer::Equal(mm(0.3)));
+    for (size, section, ends) in [
+        (Size::Radius(mm(0.3)), Section::Circle, EndStyle::AsBefore),
+        (chamfer.clone(), Section::Chord, EndStyle::Square),
+        (chamfer, Section::Chord, EndStyle::RunOn),
+    ] {
+        for b in [nets(&b), b.clone()] {
+            let opts = BlendOptions {
+                ends,
+                ..BlendOptions::default()
             };
-            let made = blend(&b, &[ask], &mut cx);
-            made.map(|m| (vol(&m.done.body), m.done.report.work))
-        };
-        let (made, used) = run(u64::MAX, false).unwrap();
-        // the last steps of a blend take what is left, so a grant just short of the work stated can do
-        for limit in (1..=16).map(|k| used * k / 16).chain([used - 1]) {
-            match run(limit, false) {
-                Ok((volume, _)) => {
-                    assert_eq!(volume, made, "{limit} of {used}");
-                    assert!(limit > used / 10 * 9, "{limit} of {used}");
+            let run = |limit: u64, stopped: bool| {
+                let (doc, stop, mut scratch) = (Document::default(), Stop::new(), Scratch::new());
+                if stopped {
+                    stop.set();
                 }
-                Err(e) => assert!(format!("{e:?}").contains("Exhausted"), "{limit}: {e:?}"),
+                let settings = Settings::new().with_budget(limit);
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let ask = BlendAsk {
+                    edges: vec![upright(&b, 5, 5.0, 0)],
+                    size: size.clone(),
+                    section,
+                };
+                let made = blend_with(&b, &[ask], &opts, &mut cx);
+                made.map(|m| (vol(&m.done.body), m.done.report.work))
+            };
+            let name = format!("{size:?} {ends:?}");
+            let (made, used) = match run(u64::MAX, false) {
+                Ok(made) => made,
+                // a chamfer that runs on over spline copies is refused as before
+                Err(e) => {
+                    assert_eq!(ends, EndStyle::RunOn, "{name}: {e:?}");
+                    continue;
+                }
+            };
+            assert!(used > 1000, "{name}: {used}");
+            // the last steps of a blend take what is left, so a grant just short of the work stated can do
+            for limit in (1..=16).map(|k| used * k / 16).chain([used - 1]) {
+                match run(limit, false) {
+                    Ok((volume, _)) => {
+                        assert_eq!(volume, made, "{name}: {limit} of {used}");
+                        assert!(limit > used / 10 * 9, "{name}: {limit} of {used}");
+                    }
+                    Err(e) => assert_eq!(e.kind(), ErrorKind::Exhausted, "{name}, {limit}: {e:?}"),
+                }
             }
+            let stopped = run(u64::MAX, true).unwrap_err();
+            assert_eq!(stopped.kind(), ErrorKind::Cancelled, "{name}: {stopped:?}");
         }
-        let stopped = run(u64::MAX, true);
-        assert!(
-            matches!(stopped, Err(ref e) if format!("{e:?}").contains("Stopped")),
-            "{stopped:?}"
-        );
     }
 }
 
@@ -276,8 +296,6 @@ fn a_short_grant_is_a_spent_budget() {
 /// all three; so does, flat, a chamfer on an upright post, whose foot has a corner's face between its rounds.
 #[test]
 fn a_chamfer_stops_or_runs_on_as_asked() {
-    use scx_blend::{BlendOptions, EndChoice, EndStyle, blend_ends, blend_with};
-    use scx_brep::op::WarningKind;
     for (n, lean) in [
         (5, 0.0),
         (5, 0.001),
@@ -341,6 +359,112 @@ fn a_chamfer_stops_or_runs_on_as_asked() {
                         (is(EndStyle::Square), is(EndStyle::RunOn)),
                         "{name}"
                     );
+                }
+            }
+        }
+    }
+}
+
+/// The common part of two drawings extruded across each other, a wall in each going over at height 5 into an arc
+/// of radius `hypot(d, 3 + d)` that flares out to the plate. At `d = 0` the arcs go on tangent to the walls. Else
+/// each turns off its wall by `atan(d / (3 + d))` and still bends away.
+fn flared(d: f64, swapped: bool) -> Brep {
+    let drawn = |h: f64| {
+        let (c, r) = ([8.0 + d, 5.0 + d], hypot(d, 3.0 + d));
+        let (from, to) = (atan2(-3.0 - d, -d), atan2(-d, -3.0 - d));
+        vec![
+            line([-10.0, h], [10.0, h]),
+            line([10.0, h], [10.0, 2.0]),
+            line([10.0, 2.0], [8.0, 2.0]),
+            arc(c, r, from, to - from),
+            line([5.0, 5.0], [5.0, 12.0 + h]),
+            line([5.0, 12.0 + h], [-10.0, 12.0 + h]),
+            line([-10.0, 12.0 + h], [-10.0, h]),
+        ]
+    };
+    // the drawing's x along X and along Y, its y up
+    let a = frame([0.0, 20.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let b = frame([-20.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let a = extrude_in(&a, drawn(0.0), vec![], 0.0, 40.0);
+    let b = extrude_in(&b, drawn(0.1), vec![], 0.0, 40.0);
+    if swapped {
+        common(&b, &a)
+    } else {
+        common(&a, &b)
+    }
+}
+
+/// A chamfer of 1 down the upright of [`flared`]. Where the arcs go on tangent it stops or runs on as asked, and
+/// says which. Where they turn off the walls at an angle, however small a part of the plate the turn is, the end has
+/// no choice: every style ends it at the joint, nothing says that it ran past or stopped short, and asking it to run
+/// on is said to have changed nothing.
+///
+/// By hand: 7 of height over a triangle of area 1/2, and over the arcs `(2 (8 - sqrt(9 - u^2)) - 9)^2 / 2` for `u`
+/// from 0 to 3, which is `(219 - 63 pi) / 2`.
+#[test]
+fn a_chamfer_beside_a_sharp_turn_ends_at_the_joint() {
+    let flat = 3.5;
+    for (d, on) in [
+        (0.0, flat + (219.0 - 63.0 * PI) / 2.0),
+        (1.0, flat),
+        (2.0, flat),
+        (6.0, flat),
+    ] {
+        for swapped in [false, true] {
+            let b = flared(d, swapped);
+            let e = edge_at(&b, [5.0, 5.0, 8.0]);
+            let asks = [BlendAsk {
+                edges: vec![e],
+                size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
+                section: Section::Chord,
+            }];
+            for (style, want) in [
+                (EndStyle::AsBefore, on),
+                (EndStyle::Square, flat),
+                (EndStyle::RunOn, on),
+            ] {
+                let opts = BlendOptions {
+                    ends: style,
+                    ..BlendOptions::default()
+                };
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let name = format!("{d}, swapped {swapped}, {style:?} {proofs:?}");
+                    let offered = under(proofs, |cx| blend_ends(&b, &asks, &opts, cx)).unwrap();
+                    let offered = offered.iter().filter(|x| x.choice == EndChoice::Offered);
+                    assert_eq!(offered.count(), usize::from(d == 0.0), "{name}");
+                    let made = under(proofs, |cx| blend_with(&b, &asks, &opts, cx))
+                        .unwrap_or_else(|e| panic!("{name}: {e}"));
+                    let took = vol(&b) - vol(&made.done.body);
+                    assert!((took - want).abs() < 1e-7, "{name}: {took} {want}");
+                    assert!(clean(&made.done.body, proofs), "{name}");
+                    // the chamfer's lowest corners: at the joint, or on the plate
+                    let low = made
+                        .made
+                        .iter()
+                        .flat_map(|m| made.done.body.face(m.face()).unwrap().uses())
+                        .map(|u| u.end().point().z)
+                        .fold(f64::INFINITY, f64::min);
+                    let foot = if want == flat { 5.0 } else { 2.0 };
+                    assert!((low - foot).abs() < 1e-9, "{name}: {low}");
+                    let said: Vec<&str> = made
+                        .done
+                        .report
+                        .warnings
+                        .iter()
+                        .filter_map(|w| match w.kind {
+                            WarningKind::BlendStoppedAtEnd { .. } => Some("stopped"),
+                            WarningKind::BlendRanPastEnd { .. } => Some("ran"),
+                            WarningKind::RunOnChangedNothing => Some("nothing"),
+                            _ => None,
+                        })
+                        .collect();
+                    let want: &[&str] = match (style, d == 0.0) {
+                        (EndStyle::Square, true) => &["stopped"],
+                        (EndStyle::RunOn, true) => &["ran"],
+                        (EndStyle::RunOn, false) => &["nothing"],
+                        _ => &[],
+                    };
+                    assert_eq!(said, want, "{name}");
                 }
             }
         }

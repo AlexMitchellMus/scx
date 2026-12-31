@@ -142,7 +142,16 @@ pub struct BlendEnd {
     /// Whether the edge ends on a level top that rises beside it ([`crate::crease::rising`]).
     pub(crate) rises: bool,
     /// The first of the faces a chamfer asked to run on goes on over there ([`End::over_foot`]).
-    pub(crate) foot: Option<FaceId>,
+    pub(crate) foot: Option<Foot>,
+}
+
+/// Where a chamfer asked to run on goes on over faces that carry both its own on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Foot {
+    /// The first of those faces.
+    pub(crate) face: FaceId,
+    /// The unit normal, out along the edge, of the plane through its end that a blend which stops ends on.
+    pub(crate) normal: Vec3,
 }
 
 impl BlendEnd {
@@ -683,11 +692,11 @@ fn ends_of(
             && !opened
             && !rises
             && said.1 == EndChoice::None(NoChoice::EndsOnFace)
-            && let Some(face) = end
+            && let Some(over) = end
                 .over_foot(place.faces, budget, stop)
                 .map_err(InsertError::Plan)?
         {
-            foot = Some(face);
+            foot = Some(over);
             said.1 = EndChoice::Offered;
             said.2 = OldRule::Is(EndStyle::RunOn);
         }
@@ -926,36 +935,57 @@ impl End<'_> {
         faces: [FaceId; 2],
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<FaceId>, PlanError> {
+    ) -> Result<Option<Foot>, PlanError> {
         let (body, e, v) = (self.body, self.e, self.v);
         if self.ask.section != Section::Chord || matches!(self.ask.size, Size::Law(_)) {
             return Ok(None);
         }
         // the upright, its faces' two side edges and the one the faces beyond meet in
-        let around = || body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
-        budget.charge(around().count() as u64)?;
-        if around().count() != 4 {
-            return Ok(None);
+        let mut pay = || -> Result<(), PlanError> {
+            stop.check().map_err(|_| PlanError::Stopped)?;
+            budget.charge(1).map_err(PlanError::Exhausted)
+        };
+        let mut around = body.vertex(v).into_iter().flat_map(scx_brep::Vertex::edges);
+        let (mut star, mut beyond) = (0, None::<FaceId>);
+        loop {
+            pay()?;
+            let Some(o) = around.next() else {
+                break;
+            };
+            star += 1;
+            if star > 4 {
+                return Ok(None);
+            }
+            if o.id() == e {
+                continue;
+            }
+            for fin in o.fins() {
+                pay()?;
+                if !faces.contains(&fin.face) {
+                    beyond = Some(beyond.map_or(fin.face, |f| f.min(fin.face)));
+                }
+            }
         }
+        let (4, Some(face)) = (star, beyond) else {
+            return Ok(None);
+        };
         let size = self.ask.size.scale().mm();
         let Character::Sharp(bend) = crate::plan::character(body, e, size, budget, stop)? else {
             return Ok(None);
         };
-        let at = crate::free_cap::FallsAway::at(body, (v, e, bend), faces, budget, stop).map_err(
-            |halt| match halt {
+        let sized = |wedge| {
+            let at = self.ask.size.at_wedge(e, faces, wedge, self.ask.section);
+            at.ok().map(|w| w.setbacks)
+        };
+        let at = crate::free_cap::FallsAway::at(body, (v, e, bend), faces, sized, budget, stop)
+            .map_err(|halt| match halt {
                 Halt::Exhausted(x) => PlanError::Exhausted(x),
                 Halt::Stopped => PlanError::Stopped,
-            },
-        )?;
-        if at.is_none() {
-            return Ok(None);
-        }
-        let face = around()
-            .filter(|o| o.id() != e)
-            .flat_map(|o| o.fins().map(|f| f.face).collect::<Vec<_>>())
-            .filter(|f| !faces.contains(f))
-            .min();
-        Ok(face)
+            })?;
+        Ok(at.map(|at| Foot {
+            face,
+            normal: at.normal(),
+        }))
     }
 
     fn read(

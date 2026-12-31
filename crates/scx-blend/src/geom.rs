@@ -10000,7 +10000,7 @@ impl Ctx<'_> {
         })
     }
 
-    /// Whether both faces the blend lies on go on past its end `end` into faces that bend away from it
+    /// Whether both faces the blend lies on go on past its end `end`, tangent, into faces that bend away from it
     /// ([`crate::free_cap::FallsAway`], row `PF12587`).
     ///
     /// # Errors
@@ -10018,7 +10018,8 @@ impl Ctx<'_> {
         };
         let at = (v, self.run.at_vertex(self.body, v), bend);
         let faces = self.run.faces();
-        let found = crate::free_cap::FallsAway::at(self.body, at, faces, budget, self.stop)?;
+        let sized = |wedge| crate::free_cap::set_back(self.run.blend(), wedge);
+        let found = crate::free_cap::FallsAway::at(self.body, at, faces, sized, budget, self.stop)?;
         Ok(found.is_some())
     }
 
@@ -10157,12 +10158,20 @@ impl Ctx<'_> {
             if let Surface::Plane(p) = surface
                 && self.over_foot(end, budget)?
             {
-                budget.charge(along.len() as u64)?;
-                for tip in along.iter().filter(|a| a.away).flat_map(|a| a.tips) {
-                    let d = tip - p.frame().origin();
-                    let uv =
-                        Point2::new(d.dot(p.frame().x().as_vec()), d.dot(p.frame().y().as_vec()));
-                    grown = grown.union(Extent2d::from_point(uv).ok_or(general)?);
+                for a in &along {
+                    self.stop.check()?;
+                    budget.charge(1)?;
+                    if !a.away {
+                        continue;
+                    }
+                    for tip in a.tips {
+                        let d = tip - p.frame().origin();
+                        let uv = Point2::new(
+                            d.dot(p.frame().x().as_vec()),
+                            d.dot(p.frame().y().as_vec()),
+                        );
+                        grown = grown.union(Extent2d::from_point(uv).ok_or(general)?);
+                    }
                 }
             }
             // a blend round an arc turns about its tube, and a box more than once round it names
