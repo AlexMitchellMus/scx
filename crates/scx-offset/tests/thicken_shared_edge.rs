@@ -99,7 +99,7 @@ pub fn made(sheet: &Brep, how: Thicken, proofs: Proofs) -> Result<Done<Thickened
 }
 
 /// The faces of the body that name no face or edge of the sheet.
-fn nameless(sheet: &Brep, done: &Done<Thickened>) -> Vec<FaceId> {
+pub fn nameless(sheet: &Brep, done: &Done<Thickened>) -> Vec<FaceId> {
     let known = |o: &Origin| match *o {
         Origin::Face(f) | Origin::Offset(Entity::Face(f)) => sheet.face(f).is_some(),
         Origin::Edge(e) => sheet.edge(e).is_some(),

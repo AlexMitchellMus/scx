@@ -31,10 +31,10 @@ use crate::thicken_mixed::flat;
 use crate::thicken_shared_edge::{BOTH, arc, both, granted, made, rect, stitched};
 use crate::touching_hollows::splined;
 
-type P = [f64; 2];
+pub type P = [f64; 2];
 
 /// An upright wall from the z axis: its direction in degrees, and its length.
-type Wall = (f64, f64);
+pub type Wall = (f64, f64);
 
 fn dir(deg: f64) -> P {
     let a = deg.to_radians();
@@ -172,7 +172,7 @@ fn ways(t: f64) -> [(Thicken, [f64; 2]); 3] {
 
 /// What is wrong with `sheet` thickened `how`, held to `right` mm3 and `solids` that touch along the
 /// line at most.
-fn wrong(name: &str, sheet: &Brep, how: Thicken, right: f64, solids: usize) -> Vec<String> {
+pub fn wrong(name: &str, sheet: &Brep, how: Thicken, right: f64, solids: usize) -> Vec<String> {
     let mut found = Vec::new();
     for proofs in BOTH {
         let done = match made(sheet, how, proofs) {
@@ -202,7 +202,7 @@ fn wrong(name: &str, sheet: &Brep, how: Thicken, right: f64, solids: usize) -> V
     found
 }
 
-fn none(found: &[String]) {
+pub fn none(found: &[String]) {
     let few: Vec<&str> = found.iter().take(12).map(String::as_str).collect();
     assert!(
         found.is_empty(),
@@ -1159,7 +1159,7 @@ fn a_drop_with_a_wall_on_its_edge_is_refused_by_name() {
 }
 
 /// An upright wall over `outline` (off the z axis, and up), at `deg`.
-fn cut_wall(deg: f64, outline: &[P], holes: Vec<Vec<Segment>>) -> Brep {
+pub fn cut_wall(deg: f64, outline: &[P], holes: Vec<Vec<Segment>>) -> Brep {
     let [x, y] = dir(deg);
     with_cx(|cx| {
         let r = Region::new(polygon(outline), holes, cx.doc.resolution()).unwrap();
@@ -1169,7 +1169,7 @@ fn cut_wall(deg: f64, outline: &[P], holes: Vec<Vec<Segment>>) -> Brep {
 }
 
 /// Whether `sheet` is refused at a corner, with proofs and without.
-fn cornered(sheet: &Brep, how: Thicken) -> bool {
+pub fn cornered(sheet: &Brep, how: Thicken) -> bool {
     BOTH.iter().all(|&proofs| {
         matches!(
             made(sheet, how, proofs),
@@ -1189,7 +1189,7 @@ fn both_ways(name: &str, sheet: &Brep, want: impl Fn([f64; 2]) -> f64) -> Vec<St
 }
 
 /// [`wrong`] for 1 to each side, `inside` the bend and `outside`, whichever way the sheet's front is.
-fn one_sided(name: &str, sheet: &Brep, [inside, outside]: [f64; 2]) -> Vec<String> {
+pub fn one_sided(name: &str, sheet: &Brep, [inside, outside]: [f64; 2]) -> Vec<String> {
     let read = |out: f64, inner: f64| {
         let mut found = wrong(name, sheet, Thicken::Out(mm(1.0)), out, 1);
         found.extend(wrong(name, sheet, Thicken::In(mm(1.0)), inner, 1));
@@ -1293,13 +1293,16 @@ fn a_gusset_beside_a_higher_wall() {
         });
         found.extend(read);
     }
-    // sharp: both sides alike are built, one side would leave a gap over the falling top
+    // sharp: both sides alike and the outside are built, the inside would leave a gap over the falling top
     let sharp = gusset(60.0, 6.0);
     let want = gusset_volume(60.0, 6.0, [-0.5, 0.5]);
     found.extend(wrong("60", &sharp, both(0.5), want, 1));
-    for how in [Thicken::Out(mm(1.0)), Thicken::In(mm(1.0))] {
-        assert!(cornered(&sharp, how), "{how:?}");
-    }
+    let ways = [Thicken::Out(mm(1.0)), Thicken::In(mm(1.0))];
+    let (refused, built): (Vec<_>, Vec<_>) =
+        ways.into_iter().partition(|&how| cornered(&sharp, how));
+    assert_eq!((refused.len(), built.len()), (1, 1), "{built:?}");
+    let outside = gusset_volume(60.0, 6.0, [-1.0, 0.0]);
+    found.extend(wrong("60 outside", &sharp, built[0], outside, 1));
     assert!(found.is_empty(), "{found:#?}");
 }
 

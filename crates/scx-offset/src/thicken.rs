@@ -160,7 +160,7 @@ pub enum Thicken {
 
 impl Thicken {
     /// The solid's span along the natural normal, from the sheet: `[low, high]`, mm.
-    fn span(self) -> [f64; 2] {
+    pub(crate) fn span(self) -> [f64; 2] {
         match self {
             Self::Out(t) => [0.0, t.mm()],
             Self::In(t) => [-t.mm(), 0.0],
@@ -238,7 +238,8 @@ enum Moved {
 /// [`Join::Round`] is refused.
 ///
 /// The work in the report is one unit per record written (the sheet's own records, moved
-/// back for [`Thicken::Both`], are not counted). For a sheet with an edge of three or more faces it
+/// back for [`Thicken::Both`], are not counted), and what looking for bends of two walls of different
+/// heights was charged. For a sheet with an edge of three or more faces, or with such a bend, it
 /// is that of its parts and of their unions, with the units reading the sheet and taking it apart
 /// were charged; for a sheet that records its inside, all that its shell, offsets and differences
 /// took, and the reads between them.
@@ -284,8 +285,8 @@ pub fn thicken(
 pub(crate) enum UnevenBends {
     /// The sheet is taken apart at every such bend (`crate::uneven_bend`).
     Apart,
-    /// It is refused: the sheet is a part of one taken apart already, so the two do not call each
-    /// other without end where a cut leaves such a bend.
+    /// It is refused, having no corner in the ordinary thicken: the sheet is a part of one taken apart
+    /// already, so the two do not call each other without end.
     Refused,
 }
 
@@ -305,27 +306,20 @@ pub(crate) fn thicken_part(
     // noted their own.
     let mut budget = cx.budget();
     let mut nested = 0;
-    let mut made = metered_thicken(sheet_body, how, &mut budget, &mut nested, cx);
+    let mut made = metered_thicken(
+        sheet_body,
+        (how, join, uneven),
+        &mut budget,
+        &mut nested,
+        cx,
+    );
     // Three or more faces on an edge, found by the walk every sheet takes ([`one_way`]): the
-    // sheet is thickened part by part and joined. Else, one wall of a bend may end where the other
-    // goes on: the bend and its two sides are thickened each on its own and joined, and what that does
-    // not build keeps the refusal. The parts round a shared edge have each tried that themselves.
+    // sheet is thickened part by part and joined.
     if let Err(e) = &made
         && many_faced(sheet_body, e)
     {
         let as_said = (how, join, uneven);
         made = crate::shared_edge::thickened(sheet_body, as_said, &mut budget, &mut nested, cx);
-    } else if let Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(SheetWhy::Corner {
-        vertex,
-    }))) = made
-        && uneven == UnevenBends::Apart
-    {
-        let at = (vertex, how, join);
-        match crate::uneven_bend::thickened(sheet_body, at, &mut budget, &mut nested, cx) {
-            Ok(None) => {}
-            Ok(Some(done)) => made = Ok(done),
-            Err(e) => made = Err(e),
-        }
     }
     cx.scratch
         .note_charged(budget.used().saturating_sub(nested));
@@ -344,7 +338,7 @@ fn many_faced(body: &Brep, e: &OffsetError) -> bool {
 /// gains the work of the calls metered on it that noted their own.
 fn metered_thicken(
     sheet_body: &Brep,
-    how: Thicken,
+    (how, join, uneven): (Thicken, Join, UnevenBends),
     budget: &mut Budget,
     nested: &mut u64,
     cx: &mut Cx<'_>,
@@ -370,7 +364,7 @@ fn metered_thicken(
     if let Some(region) = sheet_body.enclosed_region(|n| read(budget, n, cx.stop))? {
         return closed::thicken_closed(sheet_body, region, how, (budget, nested), cx);
     }
-    let made = thickened(sheet_body, how, budget, nested, cx);
+    let made = thickened(sheet_body, (how, join, uneven), budget, nested, cx);
     // The pin tests a closed sheet's room before an inward thicken (`thicken_closed`'s
     // `bare_room`, `NoRoom`); here the room is read only on the refusal path, so no thicken
     // that builds pays for it. Argument refusals, a round join, a defect, and running out
@@ -595,7 +589,7 @@ fn arguments(
 /// The thicken of a sheet whose arguments passed ([`arguments`]), drawing on `budget`.
 fn thickened(
     sheet_body: &Brep,
-    how: Thicken,
+    (how, join, uneven): (Thicken, Join, UnevenBends),
     budget: &mut Budget,
     nested: &mut u64,
     cx: &mut Cx<'_>,
@@ -630,6 +624,26 @@ fn thickened(
             .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?
             .0;
         &flattened
+    };
+    // Where one wall of a bend ends and the other goes on along the bend's line, the sheet is taken
+    // apart: decided here, from the sheet.
+    let before = budget.used();
+    if uneven == UnevenBends::Apart {
+        let mut ask = |n| crate::shared_edge::pay(n, budget, stop);
+        let bends = crate::uneven_bend::found(sheet_body, &mut ask)?;
+        if !bends.is_empty() {
+            let faces: Vec<FaceId> = sheet_body.faces().map(scx_brep::Face::id).collect();
+            one_way(sheet_body, &faces)?;
+            let as_said = (how, join, mark);
+            return crate::uneven_bend::thickened(sheet_body, bends, as_said, budget, nested, cx);
+        }
+    }
+    // What that took is in the report of a sheet thickened as it is. One taken apart has it with the rest it
+    // was charged for.
+    let looked = budget.used().saturating_sub(before);
+    let whole = |mut done: Done<Thickened>| {
+        done.report = done.report.plus_work(looked);
+        done
     };
     let mut read = Read::of(sheet_body, how, cx.settings.proofs, budget, stop)?;
     // The decision site PartingSamples: each near-G1 edge read by samples (under Sample) is
@@ -724,12 +738,12 @@ fn thickened(
     } else {
         match layer(kept, budget, nested)? {
             Moved::Layer(l) => *l,
-            Moved::Whole(done) => return Ok(*done),
+            Moved::Whole(done) => return Ok(whole(*done)),
         }
     };
     let mut new_layer = match layer(new, budget, nested)? {
         Moved::Layer(l) => *l,
-        Moved::Whole(done) => return Ok(*done),
+        Moved::Whole(done) => return Ok(whole(*done)),
     };
     // The kept layer is written over the sheet's own records, ids kept, so it needs a face for
     // each of the sheet's. Grown both ways with a face collapsing on the low side only (a
@@ -803,7 +817,7 @@ fn thickened(
             }
         }
     }
-    let work = built.work;
+    let work = built.work.saturating_add(looked);
     let (mut made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?;

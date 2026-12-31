@@ -218,7 +218,7 @@ pub(crate) fn say_inside(
 }
 
 /// The ids ever given of the kinds a part is taken out by.
-fn slots(body: &Brep) -> usize {
+pub(crate) fn slots(body: &Brep) -> usize {
     body.face_slots() + body.edge_slots() + body.vertex_slots()
 }
 
@@ -240,7 +240,7 @@ fn turned(draft: &mut Draft, part: &Part, cx: &Cx<'_>) -> Result<(), OffsetError
 }
 
 /// The first part: the sheet itself without its other faces, with that edit.
-fn without_others(
+pub(crate) fn without_others(
     body: &Brep,
     part: &Part,
     budget: &mut Budget,

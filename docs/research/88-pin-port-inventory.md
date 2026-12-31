@@ -180210,7 +180210,11 @@ was refused (`SharedWhy::NoneRunsOn`). The module docs of `crates/scx-offset/src
   where the plane square to the crease there crosses the crease's image. Two bends of different heights need it.
 - **A bend of two walls of different heights** (issue 3623) has its mitre as far as both walls go and the higher one's square end above, by itself as
   among others: `uneven_bend.rs`. The wall may go on in a neighbour with no crease between (a floor in two halves).
-- **Still refused:** a ring of walls with one such bend (`Corner`).
+  Such bends are found on the sheet before any layer is made: a straight rim runs on where its far end is nearer to the line than the resolution.
+  One that leans further is the ordinary thicken's, as before.
+- **Still refused:** a ring of walls with one such bend; a wall that ends, or has a hole, nearer to the bend than the strip its solid needs; to the inside,
+  a lower wall whose top falls or rises from the bend, where the bend is under a right angle and the wall isn't the same to both sides, or where a
+  foot of the two walls is slanted too (`Corner`).
 - **solidcore** sews such walls two by two in the order given, so which make a bend, and the side, go by that order.
 - **Table**, volumes from the section by hand (areas of four-sided figures, less what they share), full check, exact and sampled proofs: the issue's walls in 24 orders and
   with each of the 16 choices of faces turned; 57 drawn fans of four and six walls, walls 0.05, 0.5 and 3, sizes 1/100, 1 and 100, 1,848 tries. None wrong, none refused.
