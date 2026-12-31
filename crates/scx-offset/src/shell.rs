@@ -2969,9 +2969,9 @@ fn hollow_past(
     };
     let mut draft = body.edit();
     let copies = if t < 0.0 {
-        inward(&mut draft, body, &other.body, &rims, pair)?
+        inward(&mut draft, body, (&other.body, &other.changes), &rims, pair)?
     } else {
-        outward(&mut draft, body, &other.body, &rims, pair)?
+        outward(&mut draft, body, (&other.body, &other.changes), &rims, pair)?
     };
     let (mut made, changes) = draft
         .finish(cx.doc)
@@ -4798,7 +4798,7 @@ fn lining(draft: &mut Draft, pair: Pair, closed: bool) -> Result<(ShellId, Shell
 fn inward(
     draft: &mut Draft,
     body: &Brep,
-    cavity: &Brep,
+    (cavity, said): (&Brep, &Changes),
     rims: &Rims,
     pair: Pair,
 ) -> Result<Copied, OffsetError> {
@@ -4820,7 +4820,7 @@ fn inward(
         .filter_map(|(&o, _)| body.face(o))
         .flat_map(|f| f.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
         .collect();
-    let Copied { edges, faces } = copy_in(draft, body, cavity, &faces, &[], &shared, turn)?;
+    let Copied { edges, faces } = copy_in(draft, body, cavity, &faces, &[], &shared, turn, said)?;
     for (&o, rim) in rims {
         if matches!(rim, Rim::Whole) {
             draft.remove_face(o);
@@ -4976,7 +4976,7 @@ fn write_band(
 fn outward(
     draft: &mut Draft,
     body: &Brep,
-    grown: &Brep,
+    (grown, said): (&Brep, &Changes),
     rims: &Rims,
     pair: Pair,
 ) -> Result<Copied, OffsetError> {
@@ -5006,8 +5006,16 @@ fn outward(
         .filter(|(_, r)| matches!(r, Rim::Hole))
         .map(|(&o, _)| o)
         .collect();
-    let Copied { edges, faces } =
-        copy_in(draft, body, grown, &faces, &holes, &BTreeSet::new(), turn)?;
+    let Copied { edges, faces } = copy_in(
+        draft,
+        body,
+        grown,
+        &faces,
+        &holes,
+        &BTreeSet::new(),
+        turn,
+        said,
+    )?;
     for (&o, rim) in rims {
         let (Some(own), Some(top)) = (body.face(o), grown.face(o)) else {
             continue;
@@ -5060,7 +5068,7 @@ fn outward(
 
 /// Copies `faces` of `from` (an offset of `body`, its topology kept) into `draft` with their
 /// edges and vertices, and the edges of `rims`' loops, each side sent by `turn`, each record
-/// declared an offset of `body`'s entity of the same id. An edge of `shared` is one of the body's
+/// named for the entity of `body` it is an offset of, by the offset's changes `said`. An edge of `shared` is one of the body's
 /// that `from` left as it was: it and its vertices are used, not copied. Returns the copies' ids.
 fn copy_in(
     draft: &mut Draft,
@@ -5070,6 +5078,7 @@ fn copy_in(
     rims: &[FaceId],
     shared: &BTreeSet<EdgeId>,
     turn: Turn,
+    said: &Changes,
 ) -> Result<Copied, OffsetError> {
     // The result answers for what either body left out; the offset's list starts with the
     // body's own, which the draft has.
@@ -5078,7 +5087,28 @@ fn copy_in(
         draft.note_removed(*r);
     }
     let table = |e| OffsetError::Defect(OffsetDefect::Table(e));
-    let lineage = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
+    // An entity the offset made is named for what it came from (a step's face for its edge), as
+    // after the Boolean ([`own_lineage`]).
+    let derive = |draft: &mut Draft, n: Entity, x: Entity| -> Result<(), OffsetError> {
+        for o in offset_origins(said, x) {
+            let known = match o {
+                Origin::Offset(Entity::Face(f)) => body.face(f).is_some(),
+                Origin::Offset(Entity::Edge(e)) => body.edge(e).is_some(),
+                Origin::Offset(Entity::Vertex(v)) => body.vertex(v).is_some(),
+                _ => false,
+            };
+            if known {
+                let to = |e| OffsetError::Defect(OffsetDefect::Lineage(e));
+                match n {
+                    Entity::Face(n) => draft.derive(n, o).map_err(to)?,
+                    Entity::Edge(n) => draft.derive(n, o).map_err(to)?,
+                    Entity::Vertex(n) => draft.derive(n, o).map_err(to)?,
+                    Entity::Region(_) | Entity::Shell(_) => {}
+                }
+            }
+        }
+        Ok(())
+    };
     let mut wanted: BTreeSet<EdgeId> = BTreeSet::new();
     for &f in faces.iter().chain(rims) {
         if let Some(face) = from.face(f) {
@@ -5109,11 +5139,7 @@ fn copy_in(
                 .map(|x| x.record().clone())
                 .ok_or(OffsetError::Defect(OffsetDefect::Geometry))?;
             let n = draft.add_vertex(rec).map_err(table)?;
-            if body.vertex(*v).is_some() {
-                draft
-                    .derive(n, Origin::Offset(Entity::Vertex(*v)))
-                    .map_err(lineage)?;
-            }
+            derive(draft, n.into(), Entity::Vertex(*v))?;
             vertices.insert(*v, n);
             *v = n;
         }
@@ -5121,11 +5147,7 @@ fn copy_in(
         let mut copy = EdgeGeom::new(geom.shape.clone(), ends);
         copy.accuracy.clone_from(&geom.accuracy);
         let n = draft.add_edge(copy).map_err(table)?;
-        if body.edge(e).is_some() {
-            draft
-                .derive(n, Origin::Offset(Entity::Edge(e)))
-                .map_err(lineage)?;
-        }
+        derive(draft, n.into(), Entity::Edge(e))?;
         edges.insert(e, n);
     }
     let solid = |s: ShellId| from.shell(s).is_some_and(|s| s.region().is_solid());
@@ -5139,11 +5161,7 @@ fn copy_in(
         let n = draft
             .add_face(FaceRecord::new(rec.surface.clone(), sides, loops))
             .map_err(table)?;
-        if body.face(f).is_some() {
-            draft
-                .derive(n, Origin::Offset(Entity::Face(f)))
-                .map_err(lineage)?;
-        }
+        derive(draft, n.into(), Entity::Face(f))?;
         copies.insert(f, n);
     }
     Ok(Copied {
@@ -6185,7 +6203,14 @@ mod tests {
         let other = gated.done;
         let rims = direct(&body, &other, &opened, true).unwrap();
         let mut draft = body.edit();
-        let copies = inward(&mut draft, &body, &other.body, &rims, pair(&body).unwrap()).unwrap();
+        let copies = inward(
+            &mut draft,
+            &body,
+            (&other.body, &other.changes),
+            &rims,
+            pair(&body).unwrap(),
+        )
+        .unwrap();
         let (made, _) = draft.finish(cx.doc).unwrap();
         let all: BTreeSet<FaceId> = copies.faces.values().copied().collect();
         assert_eq!(all.len(), 5);
@@ -6278,7 +6303,14 @@ mod tests {
         assert_eq!(clear.len(), 16);
         let rims = direct(&body, &other, &opened, true).unwrap();
         let mut draft = body.edit();
-        let copies = inward(&mut draft, &body, &other.body, &rims, pair(&body).unwrap()).unwrap();
+        let copies = inward(
+            &mut draft,
+            &body,
+            (&other.body, &other.changes),
+            &rims,
+            pair(&body).unwrap(),
+        )
+        .unwrap();
         let (made, _) = draft.finish(cx.doc).unwrap();
         let all: BTreeSet<FaceId> = copies.faces.values().copied().collect();
         assert_eq!(all.len(), 17);
@@ -6440,7 +6472,14 @@ mod tests {
                 .done;
             let rims = BTreeMap::from([(top, Rim::Hole)]);
             let mut draft = body.edit();
-            inward(&mut draft, &body, &other.body, &rims, pair(&body).unwrap()).unwrap();
+            inward(
+                &mut draft,
+                &body,
+                (&other.body, &other.changes),
+                &rims,
+                pair(&body).unwrap(),
+            )
+            .unwrap();
             draft.finish(&doc).unwrap().0
         };
         let (inside, past) = (written(-2.0), written(2.0));
