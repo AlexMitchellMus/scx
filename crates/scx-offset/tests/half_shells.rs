@@ -17,14 +17,17 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_base::hash::Rng;
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId, FirstUses};
 use scx_check::{Class, Scope};
+use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::fmath::sin_cos;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -121,12 +124,18 @@ fn halved(round: Round, seam: f64, to: &Affine) -> (Brep, FaceId) {
 /// the formula's, nothing found by the full check and nothing left open, and no edge with one face.
 fn hollows(round: Round, seam: f64, t: f64, to: &Affine, near: f64) {
     let (half, flat) = halved(round, seam, to);
+    let at = to.apply(Point3::ORIGIN);
+    let tag = format!("{round:?} at {at:?}, seam at {seam}, wall {t}");
+    hollows_half(round, (&half, flat), t, near, &tag);
+}
+
+/// [`hollows`] of a half already made, called `tag`.
+fn hollows_half(round: Round, (half, flat): (&Brep, FaceId), t: f64, near: f64, tag: &str) {
     let want = round.left(t);
     for proofs in MODES {
-        let at = to.apply(Point3::ORIGIN);
-        let tag = format!("{round:?} at {at:?}, seam at {seam}, wall {t}, {proofs:?}");
+        let tag = format!("{tag}, {proofs:?}");
         let made = with(proofs, |cx| {
-            shell(&half, &[flat], mm(-t), Join::Extend, cx)
+            shell(half, &[flat], mm(-t), Join::Extend, cx)
                 .unwrap_or_else(|e| panic!("{tag}: {e}"))
                 .body
         });
@@ -245,6 +254,77 @@ fn a_half_ball_is_hollowed_at_every_place_of_the_issue() {
     for d in [1e3, 1e4, 1e5, 1e6] {
         hollows(Round::Ball, 0.0, 1.0, &placed(TURNED, d), 1.3e-5);
     }
+}
+
+/// `body` with every face and edge written as a spline. The faces keep their ids.
+fn on_splines(body: &Brep) -> Brep {
+    let doc = Document::default();
+    let faces = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    let mut draft = faces.edit();
+    for e in faces.edges() {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        let spline = curve.nurbs_over(*interval).unwrap();
+        let interval = spline.domain();
+        draft.edge_mut(e.id()).unwrap().shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(spline)),
+            interval,
+        };
+    }
+    for f in faces.faces() {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        draft
+            .write_pcurves_fitting(f.id(), &doc, Proofs::Prove, &mut budget, &stop)
+            .unwrap();
+    }
+    draft.finish(&doc).unwrap().0
+}
+
+/// The half ball written as splines is hollowed as the half ball itself is. At a pole its net has no
+/// normal of its own, or one of its points' roundings, and a half circle was turned round for it and
+/// vanished (`EdgeVanishes`).
+#[test]
+fn a_half_ball_of_splines_is_hollowed_as_the_ball_is() {
+    let to = placed(TURNED, 1e3);
+    for (seam, t) in [(0.0, 0.5), (90.0, 1.0), (37.0, 2.5)] {
+        let (half, flat) = halved(Round::Ball, seam, &to);
+        let half = on_splines(&half);
+        let tag = format!("splines, seam at {seam}, wall {t}");
+        let near = 1e-6 * Round::Ball.left(t);
+        hollows_half(Round::Ball, (&half, flat), t, near, &tag);
+    }
+}
+
+/// The reading of a net's pole is paid for: what the shell of the spline half ball takes is enough,
+/// one unit less or any smaller share ends as exhausted, and a stop as cancelled.
+#[test]
+fn a_half_ball_of_splines_keeps_to_its_budget() {
+    let (half, flat) = halved(Round::Ball, 0.0, &placed(TURNED, 1e3));
+    let half = on_splines(&half);
+    let doc = Document::default();
+    let run = |cx: &mut PlainCx| {
+        shell(&half, &[flat], mm(-1.0), Join::Extend, &mut cx.cx(&doc))
+            .map(|_| ())
+            .map_err(|e| e.kind())
+    };
+    let mut whole = PlainCx::new();
+    assert_eq!(run(&mut whole), Ok(()));
+    let used = whole.charged();
+    assert_eq!(run(&mut PlainCx::with_budget(used)), Ok(()));
+    for limit in (0..12).map(|i| used * i / 12).chain([used - 1]) {
+        let got = run(&mut PlainCx::with_budget(limit));
+        assert_eq!(got, Err(ErrorKind::Exhausted), "{limit} of {used}");
+    }
+    let (settings, stop) = (Settings::new(), Stop::new());
+    stop.set();
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = shell(&half, &[flat], mm(-1.0), Join::Extend, &mut cx);
+    assert_eq!(
+        got.map(|_| ()).map_err(|e| e.kind()),
+        Err(ErrorKind::Cancelled)
+    );
 }
 
 /// The seam in each of `seams`, the wall in four thicknesses, from the origin to `1.5e6` off it, turned

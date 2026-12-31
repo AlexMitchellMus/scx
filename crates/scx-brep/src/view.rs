@@ -474,8 +474,9 @@ impl<'a, S: Stage> Face<'a, S> {
     }
 
     /// Where parameter `t` of edge `e` lies on the face's surface ([`Use::uv_at`]), on the
-    /// first of its uses where `e` is a seam and within the surface's domain; `None` where the
-    /// face does not use `e`.
+    /// first of its uses where `e` is a seam, held in the surface's domain where that has both ends
+    /// (a cone's has one: a place may be a rounding past the tip); `None` where the face does not
+    /// use `e`.
     ///
     /// perf: walks the face's loops up to `e`. Where every edge of a face is asked, ask
     /// [`crate::FirstUses`].
@@ -486,8 +487,8 @@ impl<'a, S: Stage> Face<'a, S> {
     }
 
     /// Where the face's corner at `v` lies on its surface: the start of the first use that
-    /// leaves `v` ([`Use::start_uv`]), within the surface's domain. A seam's corner has one such
-    /// place on each side of the seam: with an edge in hand, ask [`Face::uv_on_edge`]. `None`
+    /// leaves `v` ([`Use::start_uv`]), held as [`Face::uv_on_edge`] holds it. A seam's corner has one
+    /// such place on each side of the seam: with an edge in hand, ask [`Face::uv_on_edge`]. `None`
     /// where no use leaves `v`.
     ///
     /// perf: walks the loops, as [`Face::uv_on_edge`] does.
@@ -505,7 +506,8 @@ impl<'a, S: Stage> Face<'a, S> {
     /// A place `uv` read from the image of one of the face's edges, held in the bounded ends of its
     /// surface's domain. An image that ends on a ball's pole is a rounding past it in some places, and
     /// the arcs run back over the ball there: its normal points the other way
-    /// ([`scx_surface::Sphere::normal`]; issue 3982).
+    /// ([`scx_surface::Sphere::normal`]; issue 3982). In a finished body no image is further past an
+    /// end than its own reach (`GeometryCause::OutsideDomain`), so the place moves by no more.
     pub(crate) fn held(self, uv: Point2) -> Point2 {
         self.surface().domain().held(uv)
     }
