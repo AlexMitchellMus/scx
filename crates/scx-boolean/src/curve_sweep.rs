@@ -77,7 +77,8 @@ pub enum SweepRefusal {
     /// The chain has no piece.
     NoPieces,
     /// A piece (by index) has a point, a parameter or a size that is not finite, or the box
-    /// is not finite.
+    /// is not finite, or for [`sweep_between`] two knots of it are too near 0 and each other to
+    /// read the curve between them (within `2^-900`).
     NotFinite(usize),
     /// A piece (by index) has no length, or runs along the sweep so its sweep has no area.
     AlongSweep(usize),
@@ -411,55 +412,97 @@ fn chain_ends(pieces: &[Piece]) -> Result<(&Piece, &Piece), SweepRefusal> {
     Ok((first, last))
 }
 
-/// How many steps [`plane_points`] reads an arc at, over its span or one turn of it.
-const ARC_STEPS: u32 = 32;
+/// A part of the piece `piece` (by index) of a chain, as [`in_own_plane`] reads it: `curve` over `span`.
+struct Stretch {
+    curve: Curve,
+    span: Extent1d,
+    piece: usize,
+}
 
-/// Points of the piece `p` (index `i`) that tell how thick it is, whatever way that is asked: a
-/// line's ends, an arc's [`ARC_STEPS`] even steps, and of each span of a spline between two knots
-/// its ends and `4 d` Chebyshev points (`d` its degree; the ends alone of a straight one). They
-/// belong to the spans, so how fast the spline runs over each changes nothing.
-///
-/// A height of the points along any way is a polynomial of degree `d` over a span whose weights are
-/// equal, and one no larger than 1 at those points is no larger than `1 / cos(pi / 8) = 1.083`
-/// anywhere on the span. An arc reaches past its steps by less than a hundredth.
-fn plane_points(
+/// The stretches of the piece `p` (index `i`): the piece itself, or for a spline the part between
+/// each two knots of its span, its parameter counted from the part's start
+/// ([`NurbsCurve::piece_from`]). Between two knots a few floats apart, or none, there are too few
+/// parameters on the spline itself to read it at, however far it runs there.
+fn stretches(
     p: &Piece,
     i: usize,
     budget: &mut Budget,
     stop: &Stop,
+    out: &mut Vec<Stretch>,
+) -> Result<(), HeightError> {
+    let Curve::Nurbs(n) = &p.curve else {
+        out.push(Stretch {
+            curve: p.curve.clone(),
+            span: p.span,
+            piece: i,
+        });
+        return Ok(());
+    };
+    let (t0, t1) = (p.span.min(), p.span.max());
+    let mut part = |a: f64, b: f64| -> Result<(), HeightError> {
+        charged(budget, stop, enclosure_units(&p.curve))?;
+        // Far above the smallest floats, so that the points between are apart.
+        let span = Extent1d::new(0.0, b - a).filter(|s| s.max() > SHORTEST);
+        let local = n.piece_from(a, b);
+        let (span, local) = span.zip(local).ok_or(SweepRefusal::NotFinite(i))?;
+        out.push(Stretch {
+            curve: Curve::Nurbs(Arc::new(local)),
+            span,
+            piece: i,
+        });
+        Ok(())
+    };
+    let mut a = t0;
+    for (b, _) in n.knot_vector().breakpoints_from(t0) {
+        if b >= t1 {
+            break;
+        }
+        if b > a {
+            part(a, b)?;
+            a = b;
+        }
+    }
+    part(a, t1)
+}
+
+/// The shortest stretch between two knots that is read: `2^-900`.
+const SHORTEST: f64 = f64::from_bits((1023 - 900) << 52);
+
+/// How many steps [`plane_points`] reads an arc at, over its span or one turn of it.
+const ARC_STEPS: u32 = 32;
+
+/// Points of the stretch `s` that tell how thick it is, whatever way that is asked: a line's ends,
+/// an arc's [`ARC_STEPS`] even steps, and of a spline between two knots its ends and `4 d`
+/// Chebyshev points (`d` its degree; the ends alone of a straight one). They belong to the
+/// stretch, so how fast the spline runs over it changes nothing.
+///
+/// A height of the points along any way is a polynomial of degree `d` over a stretch whose weights
+/// are equal, and one no larger than 1 at those points is no larger than `1 / cos(pi / 8) = 1.083`
+/// anywhere on it. An arc reaches past its steps by less than a hundredth.
+fn plane_points(
+    s: &Stretch,
+    budget: &mut Budget,
+    stop: &Stop,
     points: &mut Vec<Point3>,
 ) -> Result<(), HeightError> {
-    let (t0, t1) = (p.span.min(), p.span.max());
+    let (curve, t0, t1) = (&s.curve, s.span.min(), s.span.max());
     let from = points.len();
-    points.extend([p.start(), p.end()]);
-    match &p.curve {
+    points.extend([curve.point(t0), curve.point(t1)]);
+    match curve {
         Curve::Line(_) => {}
         Curve::Nurbs(n) => {
             let nodes = if n.degree() < 2 { 0 } else { 4 * n.degree() };
-            let units = enclosure_units(&p.curve).saturating_mul(nodes as u64 + 1);
-            let mut read = |a: f64, b: f64| -> Result<(), HeightError> {
-                charged(budget, stop, units)?;
-                let (mid, half) = (0.5 * a + 0.5 * b, 0.5 * b - 0.5 * a);
-                points.push(p.curve.point(b));
-                points.extend((0..nodes).map(|k| {
-                    let x = fmath::cos((k as f64 + 0.5) * PI / nodes as f64);
-                    p.curve.point((mid + half * x).clamp(a, b))
-                }));
-                Ok(())
-            };
-            let mut a = t0;
-            for (b, _) in n.knot_vector().breakpoints_from(t0) {
-                if b >= t1 {
-                    break;
-                }
-                if b > a {
-                    read(a, b)?;
-                    a = b;
-                }
-            }
-            read(a, t1)?;
+            charged(
+                budget,
+                stop,
+                enclosure_units(curve).saturating_mul(nodes as u64 + 1),
+            )?;
+            points.extend((0..nodes).map(|k| {
+                let x = fmath::cos((k as f64 + 0.5) * PI / nodes as f64);
+                curve.point(t0 + (t1 - t0) * (0.5 + 0.5 * x))
+            }));
         }
-        curve => {
+        _ => {
             charged(budget, stop, ARC_STEPS.into())?;
             // A conic's points are all met in one turn; over more, steps could fall on one point.
             let long = if conic_axes(curve).is_some() {
@@ -476,7 +519,7 @@ fn plane_points(
     if points.iter().skip(from).all(|q| q.is_finite()) {
         Ok(())
     } else {
-        Err(SweepRefusal::NotFinite(i).into())
+        Err(SweepRefusal::NotFinite(s.piece).into())
     }
 }
 
@@ -485,7 +528,7 @@ fn plane_points(
 ///
 /// - **No** is said where points of the chain ([`plane_points`]) are proved to fit between no such
 ///   planes, whatever way they face ([`least_width`]).
-/// - **Yes** is said only of the whole chain: each piece is read over its span, enclosed, square to
+/// - **Yes** is said only of the whole chain: every stretch of each piece is read, enclosed, square to
 ///   the narrowest planes of those points ([`Curve::heights_over`]). Never of the points alone, also
 ///   where they all fall on one.
 /// - The planes facing that way may be too near for a chain that others would just hold. That takes
@@ -498,9 +541,13 @@ fn in_own_plane(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, HeightError> {
-    let mut points: Vec<Point3> = Vec::new();
+    let mut chain: Vec<Stretch> = Vec::new();
     for (i, p) in pieces.iter().enumerate() {
-        plane_points(p, i, budget, stop, &mut points)?;
+        stretches(p, i, budget, stop, &mut chain)?;
+    }
+    let mut points: Vec<Point3> = Vec::new();
+    for s in &chain {
+        plane_points(s, budget, stop, &mut points)?;
     }
     let Some(&first) = points.first() else {
         return Ok(false);
@@ -545,15 +592,15 @@ fn in_own_plane(
         Err(_) => return Err(SweepRefusal::NotFinite(0).into()),
     };
     let mut held: Option<HeightReach> = None;
-    for (i, p) in pieces.iter().enumerate() {
+    for s in &chain {
         charged(budget, stop, 1)?;
-        let reach = p
+        let reach = s
             .curve
-            .heights_over(p.span, first, facing, fine, budget, stop)
+            .heights_over(s.span, first, facing, fine, budget, stop)
             .map_err(|e| match e {
                 CurveError::Exhausted(e) => HeightError::Exhausted(e),
                 CurveError::Stopped => HeightError::Stopped(Stopped),
-                _ => SweepRefusal::NotFinite(i).into(),
+                _ => SweepRefusal::NotFinite(s.piece).into(),
             })?;
         // A spline with a weight that is not positive has no such bounds: no plane is told.
         let Some(reach) = reach else {

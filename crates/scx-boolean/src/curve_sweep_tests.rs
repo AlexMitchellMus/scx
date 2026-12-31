@@ -1777,3 +1777,112 @@ fn a_spline_s_plane_does_not_depend_on_its_speed() {
         );
     }
 }
+
+/// A bow in the middle of a thin path counts however few numbers lie between its two knots, and so
+/// does the thickness of a bow whose control points stand further out than it does.
+#[test]
+fn a_bow_between_two_neighbouring_numbers_counts() {
+    let bowed = |b: f64, x: [f64; 3]| {
+        let knots = vec![0.0, 0.0, 0.0, 0.5, 0.5, b, b, 1.0, 1.0, 1.0];
+        let net = vec![
+            [0.0, 0.0, 0.0],
+            [0.5 * x[0], 0.0, 0.5],
+            [x[0], 0.0, 1.0],
+            [x[1], 2.0, 1.5],
+            [x[2], 0.0, 2.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let knots = KnotVector::new(2, knots).unwrap();
+        let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, net, None).unwrap()));
+        let whole = Piece {
+            curve,
+            span: span(0.0, 1.0),
+        };
+        between(&[whole], Vec3::Z, 1.0, 2.0).map(|s| s.len())
+    };
+    let wound = |b: f64, c: f64| {
+        let mut knots = vec![0.0; 4];
+        knots.extend([0.5; 3]);
+        knots.extend([b; 3]);
+        knots.extend([1.0; 4]);
+        let net = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.3],
+            [0.0, 0.0, 0.6],
+            [0.0, 0.0, 1.0],
+            [c, 1.0, 1.5],
+            [-c, 2.0, 2.0],
+            [0.0, 3.0, 2.5],
+            [0.0, 2.0, 2.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let knots = KnotVector::new(3, knots).unwrap();
+        let whole = Piece {
+            curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, net, None).unwrap())),
+            span: span(0.0, 1.0),
+        };
+        between(&[whole], Vec3::Z, 1.0, 2.0).map(|s| s.len())
+    };
+    for b in [0.75, 0.5_f64.next_up(), 0.500_000_000_000_001] {
+        // 8e-6 thick in all.
+        let own = Err(SweepRefusal::OwnPlane.into());
+        assert_eq!(bowed(b, [4e-6, 6e-6, 8e-6]), own, "knot {b:e}");
+        // An S whose control points are held by no planes nearer than 3.9e-5, 1.5e-5 thick itself.
+        assert_eq!(wound(b, 2.6e-5), own, "knot {b:e}");
+        assert_eq!(wound(b, 6e-5), Ok(1), "knot {b:e}");
+        // The curve itself 3e-5.
+        assert_eq!(bowed(b, [0.0, 6e-5, 3e-5]), Ok(1), "knot {b:e}");
+    }
+    // Knots too near 0 to tell a point between them from its ends are refused by name.
+    let knots = vec![0.0, 0.0, 0.0, 1e-300, 1e-300, 1.0, 1.0, 1.0];
+    let knots = KnotVector::new(2, knots).unwrap();
+    let net = vec![
+        [0.0; 3],
+        [0.0, 2.0, 1.0],
+        [0.0, 0.0, 2.0],
+        [0.0, 0.0, 1.0],
+        [0.0; 3],
+    ];
+    let short = Piece {
+        curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, net, None).unwrap())),
+        span: span(0.0, 1.0),
+    };
+    assert_eq!(
+        between(&[short], Vec3::Z, 1.0, 2.0).map(|s| s.len()),
+        Err(SweepRefusal::NotFinite(0).into())
+    );
+}
+
+/// A flat spline that turns back between two neighbouring numbers has no parameter to be cut at
+/// there: it is refused by name, not given strips that leave the turn out.
+#[test]
+fn a_flat_spline_s_turn_between_two_neighbouring_numbers_is_refused() {
+    let turned = |b: f64| {
+        let knots = vec![0.0, 0.0, 0.0, 0.5, 0.5, b, b, 1.0, 1.0, 1.0];
+        let net = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.5],
+            [0.0, 0.0, 1.0],
+            [6.0, 0.0, 3.0],
+            [9.0, 0.0, 1.0],
+            [9.0, 0.0, 0.5],
+            [9.0, 0.0, 0.0],
+        ];
+        let knots = KnotVector::new(2, knots).unwrap();
+        let first = Piece {
+            curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, net, None).unwrap())),
+            span: span(0.0, 1.0),
+        };
+        let off = p(4.0, 5.0, 0.0);
+        let (end, start) = (first.end(), first.start());
+        let chain = [first, line(end, off), line(off, start)];
+        between(&chain, Vec3::X, 1.0, 2.0).map(|s| s.len())
+    };
+    assert_eq!(turned(0.75), Ok(4));
+    assert_eq!(
+        turned(0.5_f64.next_up()),
+        Err(SweepRefusal::ThinStrip(0).into())
+    );
+}
