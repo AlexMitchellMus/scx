@@ -21,7 +21,7 @@ use scx_blend::{BetweenAsk, BetweenError, BlendedBetween, Size, blend_between};
 use scx_bodyq::{PointClass, Tangency, classify_point, tangent_all_along};
 use scx_boolean::{Tool, split_faces};
 use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeShape, FaceId, Located};
+use scx_brep::{Brep, Document, Draft, EdgeShape, EntityKind, FaceId, Located};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -1087,6 +1087,85 @@ fn a_stop_and_a_budget_end_a_round_between_flats() {
         }
     }
     assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+}
+
+/// Many deleted faces in the tables of the body, after its own or before them: the round is the
+/// same, their slots are paid for, and a grant that ends among them is spent there.
+#[test]
+fn slots_of_deleted_faces_are_paid_for() {
+    let doc = Document::default();
+    let plain = bar(&STD.drawn(), 30.0);
+    let kinds = [EntityKind::Face, EntityKind::Edge];
+    let with = |n: u32, first: bool| {
+        let draft = if first {
+            let mut draft = Draft::new();
+            for kind in kinds {
+                draft.skip(kind, n).unwrap();
+            }
+            draft.append(&plain).unwrap();
+            draft
+        } else {
+            let mut draft = plain.edit();
+            for kind in kinds {
+                draft.skip(kind, n).unwrap();
+            }
+            draft
+        };
+        let b = draft.finish(&doc).unwrap().0;
+        assert_eq!(faces(&b), faces(&plain));
+        assert!(b.face_slots() >= n as usize + faces(&b));
+        b
+    };
+    let holes = 20_000;
+    for first in [false, true] {
+        let work = [0, holes, 2 * holes].map(|n| {
+            let b = with(n, first);
+            let out = run(&b, &one(STD.walls(&b), 10.0)).unwrap();
+            close(
+                vol(out.body()) - vol(&b),
+                30.0 * STD.fills(10.0),
+                1e-9,
+                "after them",
+            );
+            out.done.report.work
+        });
+        let [one_more, two_more] = [work[1] - work[0], work[2] - work[1]];
+        assert!(one_more >= u64::from(holes), "{first}: {work:?}");
+        assert!(two_more <= one_more + one_more / 10, "{first}: {work:?}");
+        let b = with(holes, first);
+        let asks = one(STD.walls(&b), 10.0);
+        assert!(within(&b, &asks, work[1]).is_ok(), "{first}");
+        for limit in [work[0], work[0] + u64::from(holes) / 2, work[1] - 256] {
+            let e = within(&b, &asks, limit).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{first}, {limit}: {e:?}");
+        }
+    }
+}
+
+/// A slot of 1 by 1 along the middle of the floor. Where it runs the whole length its sides and bottom
+/// are strips between the walls like the floor, and go with it. A shorter one is no strip: it is
+/// in the way.
+#[test]
+fn a_slot_in_the_floor() {
+    let (g, r, long) = (STD, 10.0, 30.0);
+    let plain = bar(&g.drawn(), long);
+    let slot = |from: f64, to: f64| block([-0.5, 9.0, from], [0.5, 11.0, to]);
+    let through = cut(&plain, &slot(-1.0, long + 1.0));
+    close(vol(&plain) - vol(&through), long, 1e-9, "the slot");
+    let asks = one(g.walls(&through), r);
+    built(
+        &through,
+        &asks,
+        r,
+        long * (g.fills(r) + 1.0),
+        1e-9,
+        "a slot all along",
+    );
+    for (from, to) in [(-1.0, 20.0), (5.0, 20.0)] {
+        let short = cut(&plain, &slot(from, to));
+        let e = refused(&short, &one(g.walls(&short), r), "a short slot");
+        assert!(matches!(e, BetweenError::InTheWay { .. }), "{e:?}");
+    }
 }
 
 /// The work grows with the faces between the walls and with the stretches, no faster.

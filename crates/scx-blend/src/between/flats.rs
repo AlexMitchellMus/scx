@@ -15,7 +15,9 @@
 //! past its end the walls share an edge, which goes with it. But each runs along the round from
 //! one end of it to the other or to where the strip stops, and lies between the walls' planes. A
 //! floor with a hole in it, a pin on it, a notch beside it or one that reaches in under a wall is
-//! in the way ([`BetweenError::InTheWay`]). A ball that reaches one of those faces is too small,
+//! in the way ([`BetweenError::InTheWay`]). A narrow slot in the floor is told the same way: one that
+//! runs the whole length is strips like the floor beside it, and is filled with it; a shorter one is
+//! in the way. A ball that reaches one of those faces is too small,
 //! and the refusal names the least radius that is not.
 //!
 //! **How it is built.** One of two ways, told by the shape before either is begun
@@ -58,11 +60,10 @@ use super::lid::Work;
 use super::section::Ball;
 use super::wall::{STRAY, Seat, Wall, flat_form};
 use super::{
-    Asked, BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, asked_face, definition,
-    filling_faces, from_filling, metered, one, prism, radius, restated, touched,
+    Asked, BetweenAsk, BetweenError, Filled, LEAST_ZONES, MadeBetween, OfFilling, asked_face,
+    definition, metered, of_the_body, one, prism, radius, restated, then, touched,
 };
 use crate::flat_end::plane_of;
-use crate::keep_features::operand_origins;
 use crate::{BlendAsk, BlendOptions, Blended, MadeBlend, Size, blend_with};
 
 /// The sine of the angle within which two planes have no line they cross in but by rounding.
@@ -685,7 +686,6 @@ impl<'a> Flats<'a> {
             }
             let Some(i) = self.side_of(face) else {
                 let f = self.body.face(face).ok_or(BetweenError::Definition)?;
-                work.pay(f.uses().count() as u64)?;
                 let free =
                     self.runs_through(&f, last, &mut on_both, work)? && self.within(f, work)?;
                 if !free || self.touched(face, t, work)? {
@@ -693,6 +693,7 @@ impl<'a> Flats<'a> {
                 }
                 out.between.push(face);
                 for u in f.uses() {
+                    work.pay(1)?;
                     let g = beyond(&u.edge(), face).ok_or(BetweenError::InTheWay { face })?;
                     if last.contains(&g) {
                         continue;
@@ -1076,7 +1077,15 @@ impl<'a> Flats<'a> {
                 .all(|side| e.fins().any(|x| side.contains(&x.face)))
         };
         let mut edges: Vec<EdgeId> = Vec::new();
-        for e in sharp.edges() {
+        let before = budget.used();
+        let all = Work {
+            budget,
+            stop: cx.stop,
+        }
+        .edges(&sharp)?;
+        cx.scratch
+            .note_charged(budget.used().saturating_sub(before));
+        for e in all.into_iter().filter_map(|e| sharp.edge(e)) {
             work_paid(budget, cx, 1)?;
             if meets(&e) {
                 edges.push(e.id());
@@ -1096,7 +1105,14 @@ impl<'a> Flats<'a> {
             })
             .map_err(BetweenError::round)?;
         let rounds: Vec<FaceId> = made.iter().map(crate::MadeFace::face).collect();
-        let mut changes = deleted.changes.then(done.changes, &done.body, |o| o);
+        let before = budget.used();
+        let mut work = Work {
+            budget,
+            stop: cx.stop,
+        };
+        let mut changes = then(deleted.changes, done.changes, &done.body, &mut work)?;
+        cx.scratch
+            .note_charged(budget.used().saturating_sub(before));
         let made: BTreeSet<FaceId> = rounds.iter().copied().collect();
         for (f, from) in &mut changes.faces.created {
             work_paid(budget, cx, 1)?;
@@ -1146,24 +1162,23 @@ impl<'a> Flats<'a> {
             let (tool, round) = self.tool(&ball, piece, section, budget, cx)?;
             let run = |cx: &mut Cx<'_>| boolean(&body, &tool, op, cx);
             let done = metered(budget, cx, run, |d| d.report.work)?;
-            let filling = filling_faces(&done.changes);
             let mut work = Work {
                 budget,
                 stop: cx.stop,
             };
-            for f in touched([&body, &done.body], &done.changes, &filling, &mut work)? {
+            let filling = OfFilling::read(&done.changes, &mut work)?;
+            let touched = touched([&body, &done.body], &done.changes, &filling.all, &mut work)?;
+            for f in touched.into_keys() {
                 let was = match &changes {
                     None => Some(f),
-                    Some(c) => asked_face(self.body, c, f),
+                    Some(c) => asked_face(self.body, c, f, &mut work)?,
                 };
                 let own = was.is_some_and(|f| may.contains(&f));
                 if let (Some(face), false) = (was, own) {
                     return Err(BetweenError::InTheWay { face });
                 }
             }
-            let [made] = from_filling(&done.changes, round)[..] else {
-                return Err(BetweenError::NotPlaced);
-            };
+            let made = filling.only(round)?;
             let kept = done.changes.faces.kept_index(|n| work.pay(n as u64))?;
             let mut still = Vec::with_capacity(rounds.len() + 1);
             for &f in &rounds {
@@ -1173,10 +1188,10 @@ impl<'a> Flats<'a> {
             rounds = still;
             rounds.push(made);
             warnings.extend(done.report.warnings);
-            let step = operand_origins(done.changes, |_| vec![Origin::Free]);
+            let step = of_the_body(done.changes, &mut work)?;
             changes = Some(match changes {
                 None => step,
-                Some(before) => before.then(step, &done.body, |o| o),
+                Some(before) => then(before, step, &done.body, &mut work)?,
             });
             body = Cow::Owned(done.body);
         }
@@ -1469,7 +1484,7 @@ impl<'a> Flats<'a> {
         let may = self.may_change(pieces, &mut work)?;
         let kept = changes.faces.kept_index(|n| work.pay(n as u64))?;
         let mut others: Vec<FaceId> = Vec::new();
-        for face in self.body.faces().map(Face::id) {
+        for face in work.faces(self.body)? {
             work.pay(1)?;
             if may.contains(&face) {
                 continue;
