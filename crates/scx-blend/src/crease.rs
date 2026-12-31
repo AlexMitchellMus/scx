@@ -10566,14 +10566,16 @@ fn touched_walls(
     Ok(out)
 }
 
-/// The walls of the openings in `r`'s own faces that its strip runs over, where `r` goes round a whole
+/// The walls of the openings in the faces `r` stands on that its strip runs over, where `r` goes round a whole
 /// circle (row `PF13327`: a ball with two flats whose rims pass close by, the one rounded on to the other
 /// over a small hole). Where the ball is off one face the plan says that alone, so [`openings`] has no
 /// leave to read the hole in the other face from, and the wall was taken for a feature the round strays into.
 ///
 /// A wall counts where it stands at a sharp convex edge of the face, and the edge comes into the strip
 /// between the rounded edge and the rail by more than `zone` ([`Strip`]): the wall goes down from there
-/// into what the round takes. A boss's wall, at a concave edge, does not count.
+/// into what the round takes. A boss's wall, at a concave edge, does not count. With such a wall go the
+/// faces it meets at sharp concave edges, and those they meet so: the floor of a pocket so shallow that
+/// the round takes some of it.
 ///
 /// The edge is searched at [`Strip::STATIONS`] places and between the best of them. A place found in the
 /// strip shows that the edge enters it; an entry between the places that is not found leaves the refusal.
@@ -10592,7 +10594,13 @@ fn opened_walls(
     let Some(t) = r.turned.filter(|t| t.whole) else {
         return Ok(out);
     };
-    for (f, foot) in r.faces.iter().zip(r.feet) {
+    let size = r.feet[0].length().max(r.feet[1].length());
+    let mut next = Vec::new();
+    for ((f, foot), off) in r.faces.iter().zip(r.feet).zip(r.off) {
+        // every face beside one the ball is off may change already ([`stray_ok`])
+        if off {
+            continue;
+        }
         let Some(face) = body.face(*f) else {
             continue;
         };
@@ -10609,25 +10617,59 @@ fn opened_walls(
             if edge.id() == r.edge || !strip.entered(curve, interval, zone, budget, cx.stop)? {
                 continue;
             }
-            let size = foot.length();
-            let convex = match crate::plan::character(body, edge.id(), size, budget, cx.stop) {
-                Ok(c) => c == crate::plan::Character::Sharp(Bend::Convex),
-                Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-                Err(PlanError::Stopped) => return Err(InsertError::Stopped),
-                Err(_) => false,
-            };
-            if convex {
-                for g in edge.fins() {
-                    cx.stop.check()?;
-                    budget.charge(1)?;
-                    if g.face != *f {
-                        out.insert(g.face);
-                    }
+            if bend_read(body, edge.id(), size, budget, cx.stop)? != Some(Bend::Convex) {
+                continue;
+            }
+            for g in edge.fins() {
+                cx.stop.check()?;
+                budget.charge(1)?;
+                if !r.faces.contains(&g.face) && out.insert(g.face) {
+                    next.push(g.face);
                 }
             }
         }
     }
+    // the floor the walls stand on, and what stands on that in the opening
+    while let Some(f) = next.pop() {
+        let Some(face) = body.face(f) else {
+            continue;
+        };
+        for u in face.uses() {
+            cx.stop.check()?;
+            budget.charge(1)?;
+            let edge = u.edge();
+            let mut beyond = Vec::new();
+            for g in edge.fins() {
+                cx.stop.check()?;
+                budget.charge(1)?;
+                if !r.faces.contains(&g.face) && !out.contains(&g.face) {
+                    beyond.push(g.face);
+                }
+            }
+            if !beyond.is_empty()
+                && bend_read(body, edge.id(), size, budget, cx.stop)? == Some(Bend::Concave)
+            {
+                next.extend(beyond.into_iter().filter(|g| out.insert(*g)));
+            }
+        }
+    }
     Ok(out)
+}
+
+/// The bend of the sharp edge `e` beside a round of `size`; `None` where it is smooth or not read.
+fn bend_read(
+    body: &Brep,
+    e: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Bend>, InsertError> {
+    match crate::plan::character(body, e, size, budget, stop) {
+        Ok(crate::plan::Character::Sharp(bend)) => Ok(Some(bend)),
+        Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => Err(InsertError::Stopped),
+        Ok(crate::plan::Character::Smooth) | Err(_) => Ok(None),
+    }
 }
 
 /// The strip of a face between a rounded circle and the round's rail on it, both about one axis: told by
@@ -16447,9 +16489,10 @@ mod tests {
         }
     }
 
-    /// The wall of a hole in a disc whose mouth comes into the strip of the round on the disc's rim is
-    /// named, however little past the resolution it does; that of a hole short of the rail or a resolution
-    /// past it, and a boss's, is not. Every use, place and fin is paid first, and the stop is polled.
+    /// The wall and the floor of a blind hole in a disc whose mouth comes into the strip of the round on
+    /// the disc's rim are named, however little past the resolution it does; those of a hole short of the
+    /// rail or a tenth of the resolution past it, and a boss's wall, are not. Every use, place and fin is
+    /// paid first, and the stop is polled.
     #[test]
     fn a_strip_that_runs_over_a_mouth_names_its_wall_and_pays_each_place() {
         let mm = Length::from_mm;
@@ -16503,13 +16546,16 @@ mod tests {
             let mut free = Budget::unlimited();
             let walls = opened_walls(&body, &r, tol, &mut free, &cx).unwrap();
             let what = format!("{off} {turn} {boss}");
-            assert_eq!(walls.len(), usize::from(named), "{what}");
+            // the wall, and the floor it stands on 4 below the mouth
+            assert_eq!(walls.len(), if named { 2 } else { 0 }, "{what}");
             for f in &walls {
                 let wall = body.face(*f).unwrap();
-                assert!(
-                    matches!(wall.surface(), Surface::Cylinder(c) if c.radius() == mm(2.0)),
-                    "{what}"
-                );
+                let own = match wall.surface() {
+                    Surface::Cylinder(c) => c.radius() == mm(2.0),
+                    Surface::Plane(p) => p.frame().origin().z == 1.0,
+                    _ => false,
+                };
+                assert!(own, "{what}");
             }
             let paid = free.used();
             assert!(opened_walls(&body, &r, tol, &mut Budget::new(paid), &cx).is_ok());
@@ -16527,7 +16573,7 @@ mod tests {
             rail: 14.5,
             way: 1.0,
         };
-        let line = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::X).unwrap());
         let over = Extent1d::new(0.0, 10.0).unwrap();
         set.set();
         let mut free = Budget::unlimited();

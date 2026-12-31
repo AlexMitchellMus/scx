@@ -98,6 +98,8 @@ enum Cut {
     Hole { bottom: f64, seam: f64 },
     /// A slot 0.8 by 1.6, down to 5 below the flat.
     Slot,
+    /// A pocket of radius 1 so shallow that the round takes some of its floor.
+    Pocket,
 }
 
 const DEEP: Cut = Cut::Hole {
@@ -115,17 +117,21 @@ fn tool(what: Cut, turn: f64) -> Brep {
     with_cx(Proofs::Prove, |cx| match what {
         Cut::Hole { bottom, seam } => {
             let f = Frame::new(mid + Vec3::Z * bottom, Vec3::Z, way(seam)).unwrap();
-            scx_make::cylinder(&f, mm(HOLE), mm(80.0), cx)
+            scx_make::cylinder(&f, mm(HOLE), mm(80.0), cx).unwrap().body
+        }
+        Cut::Pocket => {
+            let f = Frame::new(mid + Vec3::Z * (TOP - 0.05), Vec3::Z, Vec3::X).unwrap();
+            scx_make::cylinder(&f, mm(1.0), mm(40.0), cx).unwrap().body
         }
         Cut::Slot => {
             let (x, y) = (way(turn), Vec3::Z.cross(way(turn)));
             let corner = mid + Vec3::Z * (TOP - 5.0) - x * 0.4 - y * 0.8;
             let f = Frame::new(corner, Vec3::Z, x).unwrap();
             scx_make::block(&f, [mm(0.8), mm(1.6), mm(40.0)], cx)
+                .unwrap()
+                .body
         }
     })
-    .unwrap()
-    .body
 }
 
 /// The first flat's rim, all its pieces.
@@ -242,6 +248,7 @@ fn the_spline_copy_of_the_part_gives_the_same_volume() {
 fn a_blend_and_the_cuts_it_crosses_give_one_body_in_either_order() {
     for (what, cuts, how) in [
         ("30 degrees round", vec![(SHALLOW, 0.5236)], round(2.4)),
+        ("a pocket", vec![(Cut::Pocket, 0.0)], round(2.4)),
         ("a slot", vec![(Cut::Slot, 0.0)], round(2.4)),
         (
             "two holes",
