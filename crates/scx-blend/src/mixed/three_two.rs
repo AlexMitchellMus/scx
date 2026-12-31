@@ -528,14 +528,18 @@ fn hermite_side0_field(ne: &Crv, nc: &Crv, nl: &Crv, on: &super::tangent_sides::
 }
 
 /// Shared 3x2 corner patch fill for both first-pass ([`corner`]) and second-pass
-/// ([`second_pass_corner`]): builds the Coons patch via `pin_fill_with_fields` (using the
-/// profile-matched contact field and Hermite side-0 field on smooth procedural cross rounds)
-/// and refines/projects side rows via `tangent_to_sides`.
+/// ([`second_pass_corner`]): uses the variational bicubic B-spline solver
+/// ([`super::variational_3x2`]) when either round is a smooth procedural blend (`G2`/`G3` or
+/// mixed `G1+G2`), falling back to the pin's Coons fill (`pin_fill_with_fields` +
+/// `tangent_to_sides`) for analytic G1 circular 3x2 pin parity or declined solves.
 fn fill_three_two(
     sides: [&Crv; 4],
     on: &super::tangent_sides::On,
     patch: MixedPatch,
 ) -> Result<Surface, MixedStep> {
+    if let Some(var_surf) = super::variational_3x2::fill_variational_three_two(sides, on, patch)? {
+        return Ok(Surface::Nurbs(Arc::new(var_surf)));
+    }
     let [ne, _, nc, nl] = sides;
     let side3 = profile_contact_field(ne, nc, nl, on);
     let side0 = if side3.is_some() {

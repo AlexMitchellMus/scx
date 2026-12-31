@@ -12,7 +12,7 @@ Starting from real CAD user models (tilted-tower unions, stepped blocks, unequal
 
 1. **Fusion-style `2n`-patch radial star G2 setback corners (`scx-blend`)** — replaces the inner-cap ring with `2n` rational Bézier quads meeting at a single `2n`-valent apex `C` with exact `C2` spoke compatibility, eliminates mixed-convexity recoil/undercut bumps via a bending-weighted non-recoil QP, and extends `Order2Fill::MinimumVariation` to unequal radii, mixed G1+G2 sections, 4+ edge stars, and curved faces.
 2. **Zero-setback G2 rolling-ball corners (`scx-blend`)** — 3-patch symmetric degree-`(14, 14)` rational Bézier star on an equilateral triangle chart (`1×r` footprint, zero extra setback) for equal-radius convex and two-pass mixed-convexity 3-edge planar corners, including oblique dihedrals.
-3. **G2, mixed G1+G2, and unequal-radius `3×2` corners & 2-edge mitre turns (`scx-blend`)** — routes G2/mixed/unequal `3×2` junctions through `CornerRoute::ThreeTwo` instead of leaving a sharp step, generalizes 2-edge mitre turns, and fixes an `O((1 - v)²)`-vs-`O((1 - v)³)` Coons recoil dip near the collapsed `fv0` vertex on smooth `3×2` patches.
+3. **G2, mixed G1+G2, and unequal-radius `3×2` corners & 2-edge mitre turns (`scx-blend`)** — routes G2/mixed/unequal `3×2` junctions through `CornerRoute::ThreeTwo` instead of leaving a sharp step, generalizes 2-edge mitre turns, and replaces the bicubic-Coons fill on smooth/mixed `3×2` corners with a compact variational bicubic B-spline solver (`variational_3x2.rs`) that eliminates both the `fv0` tip recoil dip and the mid-patch belly hump / asymmetric `6:2` crease.
 4. **Structured boundary-aligned tessellation (`scx-tess`)** — adds watertight structured quad/zip/polar-fan meshers for rectangular procedural G2 blends, trimmed/mitred/oblique/split-rail straight extrusions, and collapsed-side (`3×2` pole) NURBS patches in both `display_mesh` and proved `tessellate` modes (`10×–80×` fewer triangles, `18–53 ms` viewport tessellation, zero diagonal shading smudges).
 5. **Solver & numerical speedups (`scx-num`, `scx-algo`, `scx-nurbs-surface`, `scx-blend`)** — `2.5×–3.3×` speedup on radial star and rolling-ball solves via reusable `AffineFactor`, multi-RHS cache-blocked Householder QR (`least_squares_multi`), zero-alloc Bernstein subdivision, fast normal-double interval arithmetic, and sparse star caches.
 
@@ -63,30 +63,29 @@ Starting from real CAD user models (tilted-tower unions, stepped blocks, unequal
 
 ---
 
-## Topic 3: G2 / Mixed / Unequal `3×2` Mixed Corners & 2-Edge Mitre Turns (Plus `fv0` Tip Recoil Fix)
+## Topic 3: G2 / Mixed / Unequal `3×2` Mixed Corners & 2-Edge Mitre Turns (Variational `3×2` Fill)
 
 ### Files
 - `crates/scx-blend/src/corner.rs`, `turn.rs` — generalize `CornerRoute::ThreeTwo` and 2-edge mitre/side turns to G2+G2, G1+G2, and unequal-radius rounds
-- `crates/scx-blend/src/mixed/three_two.rs`, `mixed/concave_nxn.rs` — `line_image` straight procedural cross ribs, `profile_contact_field`, `hermite_side0_field`, `pin_fill_with_fields`
+- `crates/scx-blend/src/mixed/variational_3x2.rs` *(new)* — compact geometric thin-plate + membrane variational bicubic B-spline fill for smooth/mixed `3×2` corners
+- `crates/scx-blend/src/mixed/three_two.rs`, `mixed/tangent_sides.rs`, `mixed/concave_nxn.rs`, `mixed.rs` — routes smooth/mixed `3×2` corners through `fill_variational_three_two` (with clean fallback to `pin_fill_with_fields`), straight procedural cross ribs (`line_image`), and `tangent_to_sides_nurbs`
 - Tests: `crates/scx-blend/tests/g2_three_two.rs`
 
-### Key Geometric Finding: Eliminating the `fv0` Tip Recoil on Smooth `3×2` Patches
-On tilted-tower `3×2` corners (one convex slanted G2 round `rc` + one concave deck G2/G1 round `re` meeting one unblended sharp edge `Eu` at `fv0`), routing G2 rounds straight through `pin_fill` produced a visible `-7.21°` interior recoil dip (`-4.83°` on mixed G1+G2) about `0.4 mm` off `fv0`, while G1 circular `3×2` stayed clean (`+0.56°`).
+### Key Geometric Finding: Eliminating the Mid-Patch Belly Hump, `6:2` Crease & `fv0` Tip Recoil on Smooth `3×2` Patches
+On smooth (`G2`/`G3`) and mixed (`G1+G2`) `3×2` mixed-convexity corners, bicubic Coons patching (`pin_fill`) suffered from two structural failures:
+1. **Mid-patch belly hump & asymmetric `6:2` crease:** The tight `Fullness::Unimodal` G2 concave section (`0.189 R` at midpoint vs G1's `0.293 R`) and `O((1 - v)³)` flat wall tails clash with bicubic Hermite blending (`P_v` vertical lift + `P_u − P_uv` outward push), ballooning the center of the corner outward on `2:2`–`2:6` ratios and creating an inverted-normal horizontal crease (`n.z = +0.19`) on `6:2` ratios while leaving wavy bottom-edge tessellation along `nl`.
+2. **Apex recoil dip near `fv0`:** Because a G2 cross-round's distance off its side face vanishes cubically (`O((1 - v)³)`), naive Coons cosine/Hermite cross-tangents overshoot past `nl` (`-7.21°` recoil on tilted-tower `G2`, `-4.83°` on mixed `G1+G2`).
 
-Root-cause analysis traced this to two exact asymptotic mismatches when `rc` is a curvature-continuous (`G2`/`G3`) procedural round:
-1. **Contact cross-tangent decay (`u = 1`, side 3):** Because `rc` has `κ = 0` at `fv0`, its distance off its side face `F_side` vanishes cubically (`d_side(v) = O((1 - v)³)` — `0.012 mm` at `v = 0.75`, `0.00017 mm` at `v = 0.90`), whereas `SmTangentField`'s cosine blend `(1 + cos(π v)) / 2` decays only quadratically (`O((1 - v)²)`). At `v = 0.75`, the contact cross-tangent exceeded the cubic Hermite monotonicity bound `3 · d_side(v)` by `~14×`, pulling the patch interior past `rc` (`y = 9.953 < 9.988`) before climbing back up.
-2. **Cosine-vs-Hermite S-wave on side 0 (`v = 0`):** `SmTangentField` blends side 0 with `(1 + cos(π u)) / 2`, while the bicubic Coons tensor product `T_v(u, 0)` uses the cubic Hermite basis `H_0(u) = 1 - 3 u² + 2 u³`. Their `±0.0098` S-wave difference, multiplied by `v (1 - v)²` in `C_v - T`, leaked an `O((1 - v)²)` ripple (`±0.0003 mm`) into `v = 0.85–0.90`, exceeding `d_side(0.90) = 0.00017 mm` and causing a residual `-0.38°` to `-0.84°` dip.
+**Fix (`variational_3x2.rs`, wired ahead of `pin_fill_with_fields` in `fill_three_two`):**
+- **Variational bicubic B-spline solve (`32 × 18` C2 cubic grid):** Uses `N_SPANS_U = 32` uniform across `u` and `N_SPANS_V = 16` plus two dyadic apex knots (`31/32, 63/64`) toward `fv0` (power-of-two subset of `line_image`'s 64-span grid), assembling exact 4-point Gauss-Legendre 1D Gram matrices weighted by the collapsed-triangle arc-length metric (`L_u (1 - v + eps_v)` in denominators; exact vanishing width `L_u (1 - v)` in the `E_vv`/`E_mv` numerators) and factoring once via `scx_num::ordered_solve::Band`.
+- **Exact G1 tangent-plane equalities + monotone inward-ramp inequalities:** Enforces `S_u · n_rc = 0`, `S_u · n_ext = 0`, and `S_v · n_re = 0` at Greville abscissas via banded Cholesky Schur complement plus orthogonal single-point inward half-space bounds (`P[i, j] · inw >= y_edge + 0.35 (1 - g_u[i]) w_ctrl`) that stay inactive in the fair interior and keep the apex recoil-free.
+- **Exact homogeneous Hermite C0 residual correction:** Matches all four boundary curves — including rational G1 circular/conic ribs in mixed `G1+G2` corners — to machine precision (`G0 = 0`) while preserving cross-boundary tangent directions identically.
+- **G1 parity untouched:** Only activates when `on[0]` or `on[2]` is `Surface::Procedural(_)`; SolidCore G1 `3×2` pin parity (`corner::a_three_two_mixed_corner_is_the_pin_s_three_sided_patch`, `pin_move_pm1_8c::the_stair_3x2_corner_is_the_pin_s_three_sided_patch`) is bit-for-bit unchanged.
 
-**Fix (`fill_three_two` in `three_two.rs`, shared by both first-pass and second-pass `3×2` corners):**
-- **`profile_contact_field` (side 3):** Computes the exact non-rational piecewise-Bézier clearance `s(v) = ((d_1(v) - d_0(v)) · n_side) / h_0`, smooths the start slope with `g(v) = 1 + k · v (1 - v)²` (`k = (-s'(0)).clamp(0, 3)` so `w(0) = 1, w'(0) = 0, w(1) = 0, w'(1) = 0`), and scales the projected `F_ext` tangent field in degree 3.
-- **`hermite_side0_field` (side 0):** Blends `t_0` and `t_1` using `H_0(u), H_1(u)` projected into `T(re)` via exact `jet::<2>` Weingarten derivatives, making `C_v - T` cancel identically in the `n_side` direction.
-- **Straight procedural cross ribs (`rib_from`):** Uses `line_image` when both rails of a `Surface::Procedural` round are proved lines (matching `pin_rib` on cylinders; tightens `EdgeId(38)` G1 to `0.0004°` and `EdgeId(42)` G1 to `0.0008°`).
-- **G1 parity untouched:** Only activates when `rc` (`on[2]`) is `Surface::Procedural(_)`; SolidCore G1 `3×2` pin parity (`corner::a_three_two_mixed_corner_is_the_pin_s_three_sided_patch`) is bit-for-bit unchanged.
-
-**Measured improvement on tilted tower (`g2_three_two::tilted_tower_all_variants`):**
-- `tower_G2_eq_2`: `worst_nz` `-7.21° → +0.00°` (`+0.00001`), 3×2 seam `G1 <= 0.0008°`, `G0 <= 3.37e-7 mm`
-- `tower_G2_uneq_2_3.5`: `worst_nz` `+0.00°` (`+0.00001`), 3×2 seam `G1 <= 0.0005°`, `G0 <= 2.01e-7 mm`
-- `tower_mixed_G1_G2`: `worst_nz` `-4.83° → -0.15°` (`3 µm` from floor), 3×2 seam `G1 <= 0.36°`, `G0 <= 3.99e-7 mm`
+**Measured improvements (`g2_three_two`):**
+- `tower_on_box` (`tower_on_box_variational_no_hump_or_crease`): eliminates mid-patch hump across `2:2` (`p(0.5,0.5).z - ne(0.5).z`: `-0.002 → -0.056 mm`), `2:6` (`-0.130 → -0.198 mm`), and `6:2` (`+0.123 → -0.049 mm`, inverted crease `n.z = +0.19` eliminated), cutting `display_mesh` triangles by `2×–4.8×` (`1042–3650 → 546–760`).
+- `tilted_tower_all_variants`: `tower_G2_eq_2` `worst_nz = -0.00004` (`0.00°`), seams `0.001°–0.041°`, all 6 G2 rails proved `Some(G3)`; `tower_G2_uneq_2_3.5` `worst_nz = -0.00007`, seams `0.001°–0.056°`; `tower_mixed_G1_G2` `worst_nz = -0.00004`, seams `0.024°–0.273°`.
+- `ortho_l_step_three_two_variants` (all 5 G2/mixed/unequal variants): seams `<= 0.08°` on pure G2 and `<= 0.43°` on mixed G1+G2.
 
 ---
 
@@ -151,7 +150,7 @@ cargo fmt --all --check
 
 ## Known Caveats & Notes for Upstream Ingestion
 
-1. **`clippy::indexing_slicing`:** `scx-num/src/dense.rs`, `scx-blend/src/mixed/three_two.rs`, and `scx-blend/src/mixed/concave_nxn.rs` pass strict workspace clippy with zero errors/warnings. The larger new prototype modules (`scx-blend/src/planar_fill/star.rs`, `scx-blend/src/g2_rolling.rs`, `scx-blend/src/fill.rs`, `scx-blend/src/corner.rs`, and the new structured meshers in `scx-tess/src/curved.rs`) currently use direct slice indexing (`a[i]`) and will need mechanical `.get()`/`.get_mut()` conversion to satisfy SCX's workspace `-D clippy::indexing-slicing` lint on landing.
+1. **`clippy::indexing_slicing`:** `scx-num/src/dense.rs`, `scx-blend/src/mixed/variational_3x2.rs`, `scx-blend/src/mixed/tangent_sides.rs`, `scx-blend/src/mixed/three_two.rs`, and `scx-blend/src/mixed/concave_nxn.rs` pass strict workspace clippy with zero errors/warnings. The larger new prototype modules (`scx-blend/src/planar_fill/star.rs`, `scx-blend/src/g2_rolling.rs`, `scx-blend/src/fill.rs`, `scx-blend/src/corner.rs`, and the new structured meshers in `scx-tess/src/curved.rs`) currently use direct slice indexing (`a[i]`) and will need mechanical `.get()`/`.get_mut()` conversion to satisfy SCX's workspace `-D clippy::indexing-slicing` lint on landing.
 2. **Proof / `Owed` accounting:**
    - Planar MVS radial stars (`star.rs`) and zero-setback G2 rolling-ball corners (`g2_rolling.rs`) run full Bernstein-certified fold-freedom and containment proofs (`0` owed, `Contacts::Refused`, `G2 <= 1e-6`).
    - `3×2` mixed corners continue to emit `Owed::MixedCorner` / `Owed::ThreeTwoRib` (same contract as existing `mixed/three_two.rs`).

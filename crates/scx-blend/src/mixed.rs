@@ -52,6 +52,7 @@ pub(crate) mod round;
 mod side_sense;
 pub(crate) mod tangent_sides;
 pub(crate) mod three_two;
+pub(crate) mod variational_3x2;
 
 use core::fmt;
 use std::sync::Arc;

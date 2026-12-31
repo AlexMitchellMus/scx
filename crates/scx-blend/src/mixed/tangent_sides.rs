@@ -67,7 +67,16 @@ pub(crate) fn tangent_to_sides(
     on: &On,
     patch: MixedPatch,
 ) -> Result<NurbsSurface<3>, MixedStep> {
-    let bare = algebra::srf_to_bspline(srf)?;
+    tangent_to_sides_nurbs(algebra::srf_to_bspline(srf)?, on, patch)
+}
+
+/// [`tangent_to_sides`] starting from an already-constructed `NurbsSurface<3>` on `[0, 1]` each
+/// way (exits immediately on iteration 0 if every side is already within [`RESOLUTION`]).
+pub(crate) fn tangent_to_sides_nurbs(
+    bare: NurbsSurface<3>,
+    on: &On,
+    patch: MixedPatch,
+) -> Result<NurbsSurface<3>, MixedStep> {
     // Evaluate each side's support normal once across all refinement comparisons.
     let sup_normals: [Vec<Option<Vec3>>; 4] = core::array::from_fn(|side| {
         (0..=STATIONS)

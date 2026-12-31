@@ -771,3 +771,104 @@ fn two_edge_turns_mixed_and_unequal_g2() {
     }
     assert_eq!(rails, 4);
 }
+
+/// Centered tower on a box (`40x40x40` base `[-20, 20]^3` unioned with `20x20x40` tower on
+/// `z in [20, 60]`): vertical convex edge at `(10, -10, 40)` meets concave deck edge at
+/// `(10, 0, 20)` and unblended concave deck edge along `y = -10, z = 20`.
+fn tower_on_box() -> (Brep, EdgeId, EdgeId) {
+    let doc = Document::default();
+    let base_f = Frame::new(p(-20.0, -20.0, -20.0), Vec3::Z, Vec3::X).unwrap();
+    let base = made::block(&base_f, [mm(40.0), mm(40.0), mm(40.0)], &doc)
+        .unwrap()
+        .body;
+    let top_f = Frame::new(p(-10.0, -10.0, 20.0), Vec3::Z, Vec3::X).unwrap();
+    let top = made::block(&top_f, [mm(20.0), mm(20.0), mm(40.0)], &doc)
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean(&base, &top, BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    let vert = edge_at(&body, p(10.0, -10.0, 40.0));
+    let deck = edge_at(&body, p(10.0, 0.0, 20.0));
+    (body, vert, deck)
+}
+
+/// Regression guard for the variational bicubic B-spline 3x2 corner fill: across equal and
+/// asymmetric radius ratios (`2:2`, `2:6`, `6:2`) on `tower_on_box`, the G2 3x2 corner patch
+/// must stay free of the bicubic-Coons mid-patch belly hump (`p(0.5, 0.5).z` well below
+/// `ne(0.5).z`) and the `6:2` horizontal crease (`n(0.5, 0.5).z` must not invert).
+#[test]
+fn tower_on_box_variational_no_hump_or_crease() {
+    let (body, vert, deck) = tower_on_box();
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        order2_fill: Order2Fill::MinimumVariation,
+        ..BlendOptions::default()
+    };
+    let cases = [
+        ("box_tower_G2_2_2", 2.0, 2.0, -0.03),
+        ("box_tower_G2_2_6", 2.0, 6.0, -0.16),
+        ("box_tower_G2_6_2", 6.0, 2.0, -0.02),
+    ];
+    for (label, rv, rd, max_mid_dz) in cases {
+        let asks = vec![
+            BlendAsk {
+                edges: vec![vert],
+                size: Size::Radius(mm(rv)),
+                section: G2_UNIMODAL,
+            },
+            BlendAsk {
+                edges: vec![deck],
+                size: Size::Radius(mm(rd)),
+                section: G2_UNIMODAL,
+            },
+        ];
+        let got = run_blend(label, &body, &asks, &opts);
+        check_3x2_seams(label, &got);
+
+        let b = &got.done.body;
+        let patch = b
+            .faces()
+            .find_map(|f| match f.surface() {
+                Surface::Nurbs(ns) => Some(ns),
+                _ => None,
+            })
+            .expect("expected 3x2 NURBS patch");
+        let ne_mid = patch
+            .point([0.5, 0.0], [scx_nurbs::Approach::Above; 2])
+            .unwrap();
+        let p_mid = patch
+            .point([0.5, 0.5], [scx_nurbs::Approach::Above; 2])
+            .unwrap();
+        let mid_dz = p_mid[2] - ne_mid[2];
+        assert!(
+            mid_dz <= max_mid_dz,
+            "{label}: mid-patch belly hump detected: p(0.5,0.5).z - ne(0.5).z = {mid_dz:+.4} > {max_mid_dz:+.4}"
+        );
+        // Check that the mid-patch normal faces upward toward the deck (no 6:2 crease flip).
+        let jet = patch
+            .jet::<1>([0.5, 0.5], [scx_nurbs::Approach::Above; 2])
+            .unwrap();
+        let su = Vec3::from(jet.get(1, 0).unwrap());
+        let sv = Vec3::from(jet.get(0, 1).unwrap());
+        let n_mid = su.cross(sv).normalized().unwrap().as_vec();
+        let jet_deck = patch
+            .jet::<1>(
+                [1.0, 0.5],
+                [scx_nurbs::Approach::Below, scx_nurbs::Approach::Above],
+            )
+            .unwrap();
+        let n_deck = Vec3::from(jet_deck.get(1, 0).unwrap())
+            .cross(Vec3::from(jet_deck.get(0, 1).unwrap()))
+            .normalized()
+            .unwrap()
+            .as_vec();
+        let up_dot = n_mid.dot(n_deck);
+        assert!(
+            up_dot > 0.2,
+            "{label}: mid-patch normal creased/inverted against deck: n_mid.n_deck = {up_dot:+.4}"
+        );
+    }
+}
