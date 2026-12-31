@@ -177,6 +177,18 @@ fn norm<const D: usize>(p: &[f64; D]) -> f64 {
     p.iter().map(|c| c * c).sum::<f64>().sqrt()
 }
 
+/// The length of `p` where the squares of its parts may leave the range: by the largest of them. To
+/// `gamma(8)` of itself, and to the least number.
+fn length(p: &[f64; 3]) -> f64 {
+    let most = p.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    if most > 0.0 && most.is_finite() {
+        most * norm(&p.map(|x| x / most))
+    } else {
+        // nothing, or not finite: a part that is not a number is not lost
+        p.iter().map(|x| x.abs()).sum()
+    }
+}
+
 /// The bounding box of an iso-line's control points, the largest of their rounding bounds, and the
 /// largest of the parts of those that go with the points' size: all but what is [`sunk`].
 struct Row<const D: usize> {
@@ -1020,11 +1032,12 @@ impl NurbsSurface<3> {
             }
             if k >= from && n.iter().any(|x| x.lo > 0.0 || x.hi < 0.0) {
                 let mid = n.map(Ivl::mid);
-                let len = norm(&mid);
-                if len > 0.0 && len.is_finite() {
+                let len = length(&mid);
+                // under the normal range a length has no bound of its own
+                if len >= f64::MIN_POSITIVE && len.is_finite() {
                     // two vectors within `off` of each other, the shorter at least `len - off`
                     // long, have directions within `2 off / (len - off)` of each other
-                    let off = norm(&n.map(|x| 0.5 * (x.hi - x.lo)));
+                    let off = length(&n.map(|x| 0.5 * (x.hi - x.lo))).next_up();
                     let error = if off < len {
                         2.0 * off / (len - off) * (1.0 + gamma(16)) + gamma(16)
                     } else {
@@ -1050,8 +1063,9 @@ impl NurbsSurface<3> {
                                 directional(ParamAxis::U, m - 1),
                                 directional(ParamAxis::V, m - 1),
                             );
-                            let mags = |d: [Ivl; 3]| norm(&d.map(Ivl::mag));
-                            (a.abs() * mags(du) + b.abs() * mags(dv)) * fmath::powi(to, m as i32)
+                            let mags = |d: [Ivl; 3]| length(&d.map(Ivl::mag)).next_up();
+                            // one factor at a time: a power of `to` alone may leave the range
+                            (0..m).fold(a.abs() * mags(du) + b.abs() * mags(dv), |x, _| x * to)
                                 / factorial(m)
                         };
                         let sum: f64 = (1..=ORDER).map(reached).sum();
@@ -1072,7 +1086,10 @@ impl NurbsSurface<3> {
                 }
             }
             if let Some(most) = before.get_mut(k) {
-                *most = norm(&n.map(Ivl::mag)) * (1.0 + gamma(8));
+                *most = match length(&n.map(Ivl::mag)) {
+                    0.0 => 0.0,
+                    long => (long * (1.0 + gamma(8))).next_up(),
+                };
             }
         }
         Err(refused(CollapseCause::HighOrderPole { uv, dir }))

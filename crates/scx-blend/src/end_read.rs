@@ -24,8 +24,9 @@
 //! and a point with no foot leave the end unread: nothing here guesses at it.
 //!
 //! **A face that closes to a point** ([`toward`]) is asked more strictly: the first term of a net's normal
-//! counts however small it is, unless it leads over no more than the rounding of the net's numbers; and
-//! where it leads over less than the tolerance and the next one says otherwise, nothing is read.
+//! counts however small it is, unless it leads over no more than the rounding of the net's numbers and a
+//! small part of the tolerance; and where it leads over more than that, but less than the tolerance or that
+//! rounding, and the next one says otherwise, nothing is read.
 //!
 //! [`NurbsSurface::pole_normal`]: scx_nurbs_surface::NurbsSurface::pole_normal
 
@@ -189,6 +190,10 @@ pub(crate) fn toward(
 /// sums is off by some units in the last place, and a term of the normal that leads over no more than
 /// this is not told from nothing.
 const STORED: f64 = 1024.0 * f64::EPSILON;
+
+/// The most of the tolerance that rounding may make nothing of ([`leading`]): far from the origin the
+/// rounding of one coordinate says nothing of a length that is resolved along another.
+const CEILING: f64 = 1.0 / 1024.0;
 
 /// [`toward`] on a net whose numbers are stored to `rounding`.
 fn net_toward(
@@ -591,9 +596,10 @@ fn net_normal(
 
 /// The term of a net's normal that leads beside a pole, of those `from` reads from an order on: the last
 /// one before which every other leads over no more than `rounding`, a length the net's own numbers don't
-/// tell from nothing. `None` where there is none, and where a later term, which takes over within `tol`
-/// of the pole, says otherwise than it to the sine `within`: what the face does past the point is then
-/// not what it does at it.
+/// tell from nothing, and no more than [`CEILING`] of `tol`. `None` where there is none, and where a later
+/// term says otherwise than it to the sine `within` and takes over within `tol` of the pole, or within
+/// `rounding`, or at a length that is not bounded: what the face does past the point is then not what it
+/// does at it, or the term that leads may be rounding.
 fn leading(
     from: impl Fn(usize) -> scx_nurbs_surface::Result<PoleNormal>,
     (tol, rounding, within): (f64, f64, f64),
@@ -601,13 +607,14 @@ fn leading(
     let mut lead: Option<PoleNormal> = None;
     let mut later = Vec::new();
     let mut next = 0;
+    let (nothing, near) = (rounding.min(CEILING * tol), rounding.max(tol));
     // at most a term of each order the net is read to
     while let Ok(read) = from(next) {
         next = read.order + 1;
-        if read.passed <= rounding {
+        if read.passed <= nothing {
             lead = Some(read);
             later.clear();
-        } else if read.passed <= tol {
+        } else if read.passed <= near || !read.passed.is_finite() {
             later.push(read);
         }
     }
