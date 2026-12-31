@@ -180259,3 +180259,11 @@ A plate with slanted back corners, a leg joined on it (a straight loft turned a 
 **Pin.** Its check asks no pair of faces, so it has no answer to compare.
 
 **Tests.** `scx-make/tests/bead_tip.rs`: the bead of #3458 with its stated spans, its three others, other sizes and leaning sections, and walls that dip through a neighbour at the same place, which are never cleared.
+
+## PF13004 as built (12-31): removed contacts stay with the part that touches there (PR #3672)
+
+- **The fault.** Two rods that touch along a line keep a record of the neck left out between them, and a later block that fills the crevice settles it. A third part, a bar drafted past its rim, was cut from the body, drafted and joined again, and the rest lost its records. The union with the block still had the right volume, but the warning stayed for good.
+- **The cure.** `Brep::removed_once` leaves each record on the one part that still holds its contact, else on the first. The drafted rim uses it, and so does the round and the chamfer of a whole rim (`whole_rim.rs`), which had the same fault. It tells a record by its place in the list, so both parts must still carry the body's list as `Brep::part` gave it.
+- **Its work.** Each part's contacts are read once and the list once; an edit of a part is paid by its slots, contacts and their edges. All of it is on the budget of the draft or the blend, what follows runs on what is left, and the report carries it.
+- sampled: none. retries: none. splits: none. slow-downs: that reading; nothing at all where nothing was left out.
+- Tests: `scx-local/tests/draft.rs` (`rim_beside_lumps`), `scx-blend/tests/slanted_cut_flat_top.rs`.
