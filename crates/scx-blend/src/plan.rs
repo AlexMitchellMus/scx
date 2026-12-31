@@ -240,6 +240,7 @@ pub struct Corner {
     /// At a [`CornerKind::Turn`] across one of [`Corner::turn_seams`]: whether its rib is the
     /// line on both rounds ([`crate::turn::slight`], row `PF7802`). Decided once, here, as the
     /// two rounds' rails may then reach the split as far apart as the pin's corner tolerance.
+    /// So too across a crease that opens from nothing at the vertex (row `PF12088`).
     slight: bool,
     /// At an [`EndKind::OnEndFace`] end of one round: an edge not asked continues the round's
     /// tangentially along one of its faces, the round run on past the vertex running out of
@@ -1157,7 +1158,18 @@ pub(crate) fn swing_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, TraceError> {
-    let [a, b] = read(body, l.edge(), l.at(), budget, stop)?.n;
+    swing_at(body, (l.edge(), l.at()), size, budget, stop)
+}
+
+/// [`swing_over`] at the parameter `t` of `edge`.
+pub(crate) fn swing_at(
+    body: &Brep,
+    (edge, t): (EdgeId, f64),
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, TraceError> {
+    let [a, b] = read(body, edge, t, budget, stop)?.n;
     Ok(size * fmath::atan2(a.cross(b).length(), a.dot(b)))
 }
 
@@ -4172,6 +4184,15 @@ impl Plan {
         &self.poles_gone
     }
 
+    /// The plan without the overflows `drop`, its chains' leaves as they are (row `PF12088`,
+    /// crossings not found past a join whose turn ends the rails short of them).
+    #[must_use]
+    pub(crate) fn without_overflows(mut self, drop: &[Overflow]) -> Self {
+        let rest = Arc::make_mut(&mut self.rest);
+        rest.overflows.retain(|o| !drop.contains(o));
+        self
+    }
+
     /// The plan without the leaves `drop` (chain, run, leave): each one's
     /// [`Overflow::Leaves`] and its entry in its chain's [`Planned::leaves`] (row `PF2594`, a
     /// leave read past a join whose turn ends the rails short of it).
@@ -6739,6 +6760,13 @@ fn corner_at(
     } else {
         (turn_seams, others)
     };
+    // the crease two smooth faces open up between them, beside a wall both rounds roll on (row
+    // PF12088)
+    if let (CornerKind::Turn, &[a, b], &[o]) = (kind, blended.as_slice(), others.as_slice())
+        && let (Some(ra), Some(rb)) = (run_of(ctx, a), run_of(ctx, b))
+    {
+        slight |= crate::turn::slight::beside_crease(body, v, o, [a, b], [ra, rb]);
+    }
     let sides = match (kind, blended.as_slice()) {
         (CornerKind::End(EndKind::OnEndFace), [e]) => match bend(e) {
             Some(mine) => same_sides(body, v, *e, &others, mine, size, budget, stop)?
@@ -8346,6 +8374,14 @@ fn split_support(body: &Brep, o: EdgeId, blended: &[EdgeId]) -> bool {
         return false;
     };
     f != g && ((on_a.contains(&f) && on_b.contains(&g)) || (on_a.contains(&g) && on_b.contains(&f)))
+}
+
+/// The traced run of the chains planned so far that covers `e`.
+fn run_of<'a>(ctx: &Ctx<'a>, e: EdgeId) -> Option<&'a Run> {
+    let mut runs = (ctx.chains.iter())
+        .filter_map(Planned::trace)
+        .flat_map(Trace::runs);
+    runs.find(|r| r.covers(e))
 }
 
 /// Whether the two rounds of `blended` at `v` cross the split `o` of the support they share

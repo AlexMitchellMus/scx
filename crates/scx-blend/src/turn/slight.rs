@@ -71,20 +71,9 @@ fn turns_at(
     edges: [EdgeId; 2],
     runs: [&Run; 2],
 ) -> Option<bool> {
-    let [ra, rb] = runs.map(|run| super::circle_of(run.blend()));
-    let (ra, rb) = (ra?, rb?);
-    // one radius asked for both, not two near each other
-    let one = ra.to_bits() == rb.to_bits();
-    let exact = runs.map(Run::exact);
-    let round = |e: &Option<ExactRound>| {
-        matches!(
-            e,
-            None | Some(ExactRound::Cylinder(_) | ExactRound::Torus(_))
-        )
-    };
-    if !one || !exact.iter().all(round) || exact.iter().all(Option::is_some) {
+    let Some(ra) = one_net_round(runs) else {
         return Some(false);
-    }
+    };
     let sides: Vec<FaceId> = body.edge(split)?.fins().map(|f| f.face).collect();
     let mut slots = [0; 2];
     for (slot, run) in slots.iter_mut().zip(runs) {
@@ -113,7 +102,88 @@ fn turns_at(
     )
 }
 
-/// The rib of a turn [`turns`] takes, from the shared rails' crossing to the side point:
+/// Whether the rib of the turn at `v` of rounds `[a, b]`, traced as `runs`, is [`mitre`]'s across
+/// the crease `side` of the faces they do not share (row `PF12088`): a chamfer round a tapered
+/// block's rounded upright is creased where its flat part runs on into the bend, by nothing at
+/// both ends of that crease and by a thousandth of a radian between. The rounds beside it share
+/// the wall and touch it at one point of their rib, and where the rib ends on the crease they
+/// still part by the crease's own small angle: no trace holds to it.
+///
+/// - two rounds of one constant radius `r` and a circle's section, at least one of them a net,
+///   on one support they share;
+/// - their edges tangent at `v`, `r (1 / cos a - 1)` of what they turn there within the pin's
+///   corner tolerance ([`corner_tol`]);
+/// - so slight a crease where their side rails reach it that the same measure of its angle is too:
+///   the two sections of the one ball that touches all three faces stand `r t` apart there at an
+///   angle `t`, and an arc of that ball between them off either round by less than `r t t / 2`.
+///   At a greater angle the rounds part fast enough for the trace.
+pub(crate) fn beside_crease(
+    body: &Brep,
+    v: VertexId,
+    side: EdgeId,
+    edges: [EdgeId; 2],
+    runs: [&Run; 2],
+) -> bool {
+    beside_crease_at(body, v, side, edges, runs).unwrap_or(false)
+}
+
+/// [`beside_crease`]; `None` where something it reads is not there.
+fn beside_crease_at(
+    body: &Brep,
+    v: VertexId,
+    side: EdgeId,
+    edges: [EdgeId; 2],
+    runs: [&Run; 2],
+) -> Option<bool> {
+    let radius = one_net_round(runs)?;
+    let beside: Vec<FaceId> = body.edge(side)?.fins().map(|f| f.face).collect();
+    let mut slots = [0; 2];
+    for (slot, run) in slots.iter_mut().zip(runs) {
+        *slot = run.faces().iter().position(|f| beside.contains(f))?;
+    }
+    let [ja, jb] = slots;
+    let [run_a, run_b] = runs;
+    let (fa, fb) = (*run_a.faces().get(ja)?, *run_b.faces().get(jb)?);
+    let shared = [*run_a.faces().get(1 - ja)?, *run_b.faces().get(1 - jb)?];
+    if fa == fb || !(shared[0] == shared[1] || on_one(body, shared[0], shared[1])) {
+        return Some(false);
+    }
+    let tol = corner_tol(body, edges);
+    let slight = |cos: f64| cos > 0.0 && radius * (1.0 - cos) <= tol * cos;
+    let [a, b] = edges;
+    let turned = -crate::runout::leaving(body, a, v)?.dot(crate::runout::leaving(body, b, v)?);
+    if !slight(turned) {
+        return Some(false);
+    }
+    let at = body.vertex(v)?.point();
+    for (run, j) in [(run_a, ja), (run_b, jb)] {
+        let foot = foot_at(body, run, j, v, at)?;
+        let normal = |f| crate::chain::normal_at(body, f, foot);
+        if !slight(normal(fa)?.dot(normal(fb)?).abs()) {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// The radius of two rounds of one constant radius and a circle's section, at least one of them a
+/// net: two analytic ones have their own mitre.
+fn one_net_round(runs: [&Run; 2]) -> Option<f64> {
+    let [ra, rb] = runs.map(|run| super::circle_of(run.blend()));
+    let (ra, rb) = (ra?, rb?);
+    // one radius asked for both, not two near each other
+    let one = ra.to_bits() == rb.to_bits();
+    let exact = runs.map(Run::exact);
+    let round = |e: &Option<ExactRound>| {
+        matches!(
+            e,
+            None | Some(ExactRound::Cylinder(_) | ExactRound::Torus(_))
+        )
+    };
+    (one && exact.iter().all(round) && !exact.iter().all(Option::is_some)).then_some(ra)
+}
+
+/// The rib of a turn [`turns`] or [`beside_crease`] takes, from the shared rails' crossing to the side point:
 /// the cut of one round, the analytic one where there is one, by the plane through both ends
 /// along the support's normal, its pcurves on both rounds within the pin's corner tolerance
 /// ([`corner_tol`]), proved span by span. How far it stands off the two rounds as their faces
