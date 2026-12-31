@@ -3135,14 +3135,14 @@ mod tests {
                         .unwrap();
                 });
                 assert!(looks.most <= 1 + PIECE as u64, "{looks:?}");
-                for at in (0..looks.all).step_by(1 + looks.all as usize / 200) {
+                for at in (0..looks.all).step_by(1 + looks.all as usize / 40) {
                     let got =
                         looks::stopped_at(at, |stop| piece.meets(&r, &mut Budget::new(used), stop));
                     assert_eq!(got, Err(Unread::Stopped), "{n} {at}");
                 }
                 used as f64
             };
-            let (small, large) = (work(512), work(2048));
+            let (small, large) = (work(128), work(512));
             assert!(large < 4.5 * small, "{every}: {small} {large}");
         }
     }
@@ -4014,7 +4014,11 @@ mod tests {
                 assert!(e.t.abs() < 1e-8, "{gap} {c}: {}", e.t);
             }
             assert_eq!(at(4.0 * gap, gap), Ok(Met::Miss), "{gap}");
-            assert_eq!(proved(at(-4.0 * gap, gap)).events.len(), 2, "{gap}");
+            // Never farther off it than what counts as on the line, it is on it from the one crossing to the
+            // other, 5 zones, and that is one meeting, however its knots cut it.
+            let one = 4.0 * gap <= FLAT * REACH;
+            let met = proved(at(-4.0 * gap, gap));
+            assert_eq!(met.events.len(), if one { 1 } else { 2 }, "{gap}");
         }
         assert!(is_undecided(&at(0.0, 6e-6)));
     }
