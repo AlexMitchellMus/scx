@@ -11187,3 +11187,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PR #3600): the line over the gap where the two vertices are at most twice the gap apart, 28.27 and 84.82 mm2.
 - Evidence: `crates/scx-step/tests/tp_step.rs` `the_edge_over_the_gap_of_an_open_rim_is_not_the_rim`.
 - Row: none.
+
+### `blade-foot-chamfer-adds-less-when-larger`
+
+**A chamfer round the foot of a sharp-tipped blade adds far too little from some size on, and the body passes solidcore's check.**
+
+- Input: a hub of radius 10.812 about z; a blade across it whose outline is the natural spline through (2.759 cos t, 3.335 sin t) at every 45 degrees, begun and ended at (2.759, 0), so that it is sharp there. The whole foot is chamfered by 3.
+- Truth: 107.248604 is added, by an integral over the foot with no kernel in it (both feet 3 along either face, square to the foot; past the tip the wall goes on along its tangent). For 0.5, 1 and 2 it is 2.477905, 10.341959 and 44.639921.
+- solidcore (pin ad0b97bd24, every fix on, run): 70.091262 for 3, no failure in its full check. For 0.5, 1 and 2 it adds 2.504829, 10.559366 and 46.400263: a little more than the integral, as its chamfer is measured in another way on purpose. Over the size squared that is 10.0, 10.6, 11.6 and then 7.8. Which part of the body is wrong was not looked at.
+- scx: 107.249301 proved, 107.249309 sampled, Full clean.
+- Row: PF13445. Evidence: scx-blend `tests/chamfer_to_blade_tip.rs` holds the part at 0.5 and 1; the sizes 2 and 3 take too long for a test.
