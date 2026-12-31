@@ -24,6 +24,10 @@
 //!   its weights. How wide a place comes out goes into the strip and the range like `off`. So rounding, far
 //!   from the origin or in a chart a few bits wide, can only widen the answer, and the leave is kept.
 //!
+//! - A hull holds a spline inside its knots only. A rail is read inside its own domain, and a range that runs
+//!   past it is declined. Past a net's end the net is its last span's polynomial ([`Chart`]): it leaves the
+//!   map by more there than its control points do, by a factor that is bounded and put into `off`.
+//!
 //! The rail meant is the exact curve of its stored numbers. A straight rail has its control points on one
 //! line, whatever its weights: the range is one place, but for rounding.
 
@@ -58,16 +62,88 @@ fn between(a: Point3, b: Point3) -> Vec3<Ivl> {
 }
 
 /// A surface near an affine map of its parameters, `at + (u - less[0]) by[0] + (v - less[1]) by[1]`: the
-/// map is exact in these numbers, and the surface lies within `off` of it at the same parameters.
+/// map is exact in these numbers, and the surface lies within `off` of it at the same parameters, those of
+/// its `chart` where it has one.
 #[derive(Clone, Copy, Debug)]
 struct Flat {
     at: Point3,
     less: [f64; 2],
     by: [Vec3; 2],
     off: f64,
+    chart: Option<[Chart; 2]>,
+}
+
+/// One direction of a net's knots: the domain's ends, the lengths of its first and last spans, the degree.
+#[derive(Clone, Copy, Debug)]
+struct Chart {
+    ends: [f64; 2],
+    spans: [Ivl; 2],
+    degree: usize,
+}
+
+impl Chart {
+    fn of(degree: usize, knots: &[f64]) -> Option<Self> {
+        let ends = [
+            *knots.get(degree)?,
+            *knots.get(knots.len().checked_sub(degree + 1)?)?,
+        ];
+        let [lo, hi] = ends;
+        let next = *knots.get(knots.partition_point(|&k| k <= lo))?;
+        let last = *knots.get(knots.partition_point(|&k| k < hi).checked_sub(1)?)?;
+        Some(Self {
+            ends,
+            spans: [Ivl::difference(next, lo), Ivl::difference(hi, last)],
+            degree,
+        })
+    }
+
+    /// By how much more than its control points a spline can leave 0 over `at`, 1 inside the domain.
+    ///
+    /// Past an end the spline is the polynomial of the last span there. That span's own (Bezier) control
+    /// points are means of the spline's. At `e` span lengths past the end the sizes of the basis functions
+    /// add up to `((1 + e) + e)^degree`.
+    fn grows(&self, at: Ivl) -> f64 {
+        let ([lo, hi], [first, last]) = (self.ends, self.spans);
+        let past = [
+            (Ivl::from(lo) - Ivl::from(at.lo), first),
+            (Ivl::from(at.hi) - Ivl::from(hi), last),
+        ];
+        let mut most = 1.0_f64;
+        for ((past, span), out) in past.into_iter().zip([at.lo < lo, at.hi > hi]) {
+            if out {
+                let by = Ivl::from(1.0) + Ivl::from(2.0) * past / span;
+                let all = (0..self.degree).fold(Ivl::from(1.0), |all, _| all * by);
+                most = most.max(all.hi);
+            }
+        }
+        if at.is_finite() { most } else { f64::INFINITY }
+    }
 }
 
 impl Flat {
+    /// What [`Flat::off_over`] costs: a unit a degree of the net.
+    fn units(&self) -> usize {
+        let degrees = self.chart.iter().flatten().map(|c| c.degree);
+        degrees.sum()
+    }
+
+    /// How far the surface can be off the map over the box of `at`, the control points in its parameters of a
+    /// curve that lies in their hull.
+    fn off_over(&self, at: &[[Ivl; 2]]) -> f64 {
+        let (Some([along_u, along_v]), Some((&first, rest))) = (self.chart, at.split_first())
+        else {
+            return self.off;
+        };
+        let [u, v] = rest
+            .iter()
+            .fold(first, |[u, v], &[x, y]| [u.hull(x), v.hull(y)]);
+        let [by_u, by_v] = [(along_u, u), (along_v, v)].map(|(c, at): (Chart, Ivl)| c.grows(at));
+        if by_u <= 1.0 && by_v <= 1.0 {
+            return self.off;
+        }
+        (Ivl::from(self.off) * Ivl::from(by_u) * Ivl::from(by_v)).hi
+    }
+
     /// `surface` as such a map over all of it; `None` where it is no plane and no net of one weight.
     fn of(surface: &Surface, budget: &mut Budget, stop: &Stop) -> Result<Option<Self>, PlanError> {
         match surface {
@@ -78,6 +154,7 @@ impl Flat {
                     less: [0.0; 2],
                     by: [frame.x().into(), frame.y().into()],
                     off: 0.0,
+                    chart: None,
                 }))
             }
             Surface::Nurbs(n) => Self::of_net(n, budget, stop),
@@ -86,13 +163,22 @@ impl Flat {
     }
 
     /// A net against the map through three of its corners. A spline of the averaged knots is the parameter
-    /// itself, so the net is off the map by no more than one of its control points is at its own averages.
+    /// itself, so inside its domain the net is off the map by no more than one of its control points is at its
+    /// own averages. `None` for a net with a period: past its end it starts over, where the map runs on.
     // perf: scx #3699: a unit a control point of the net and a knot averaged, once a leave asked of
     fn of_net(
         net: &NurbsSurface<3>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, PlanError> {
+        let axes = [ParamAxis::U, ParamAxis::V];
+        if axes.iter().any(|&a| net.period(a).is_some()) {
+            return Ok(None);
+        }
+        let [Some(along_u), Some(along_v)] = axes.map(|a| Chart::of(net.degree(a), net.knots(a)))
+        else {
+            return Ok(None);
+        };
         let (Some(us), Some(vs)) = (
             averages(
                 net.degree(ParamAxis::U),
@@ -156,6 +242,7 @@ impl Flat {
             less: [us.less, vs.less],
             by,
             off,
+            chart: Some([along_u, along_v]),
         }))
     }
 }
@@ -274,13 +361,15 @@ impl Seen {
 
 /// The least and the greatest distance past the end of `seam` at which `rail` on `support` can cross the
 /// seam's line between the parameters `span`, the rail known within `bound`. Below 0 is on the seam's side of
-/// its end. `None` where the rail can't cross it there, or where that isn't read: the support is not flat, the
-/// rail is no line and no spline, or a number is out of range.
+/// its end. `None` where the rail can't cross it there, or where that isn't read: the support is not flat or has
+/// a period, the rail is no line and no spline, `span` runs past the spline's domain, or a number is out of
+/// range.
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
-// perf: scx #3699: a unit a pair of control points of each span of the rail between the two
+// perf: scx #3699: a unit a pair of control points of each span of the rail between the two, and a net's
+// degrees for each
 pub(crate) fn crossings(
     (support, rail): (&Surface, &Curve2),
     span: [f64; 2],
@@ -296,22 +385,32 @@ pub(crate) fn crossings(
     let Some(seen) = Seen::of(&flat, seam) else {
         return Ok(None);
     };
-    let off = (Ivl::from(flat.off) + Ivl::from(bound)).hi;
+    // the hull of control points of the rail in the parameters, put beside the line
+    let grow = |at: &[[Ivl; 2]], found: &mut Option<[f64; 2]>| {
+        let off = (Ivl::from(flat.off_over(at)) + Ivl::from(bound)).hi;
+        let points: Vec<[Ivl; 2]> = at.iter().map(|&p| seen.point(p)).collect();
+        over(&points, off, found)
+    };
     let mut found = None;
     match rail {
         Curve2::Line(l) => {
-            pay(1, budget, stop)?;
+            pay(1 + flat.units(), budget, stop)?;
             let at = span.map(|t| {
                 let p = l.point_over(Ivl::from(t));
-                seen.point([p.x, p.y])
+                [p.x, p.y]
             });
-            if !over(&at, off, &mut found) {
+            if !grow(&at, &mut found) {
                 return Ok(None);
             }
         }
         Curve2::Nurbs(n) => {
             let (lo, hi) = (span[0].min(span[1]), span[0].max(span[1]));
             let (p, knots) = (n.degree(), n.knots());
+            // past its domain a spline is no mean of its control points
+            let domain = n.domain();
+            if !(domain.min() <= lo && hi <= domain.max()) {
+                return Ok(None);
+            }
             // the spans that hold some of it, found without a walk along the others
             let first = knots.partition_point(|&k| k <= lo).saturating_sub(1).max(p);
             for s in first..n.points().len() {
@@ -321,7 +420,7 @@ pub(crate) fn crossings(
                 if a >= hi {
                     break;
                 }
-                pay((p + 1) * (p + 1), budget, stop)?;
+                pay((p + 1) * (p + 1) + flat.units(), budget, stop)?;
                 if a >= b {
                     continue;
                 }
@@ -331,14 +430,15 @@ pub(crate) fn crossings(
                     (Some(stored), Some(w)) => {
                         stored.get(own.clone()).zip(w.get(own)).map(|(q, w)| {
                             (q.iter().zip(w))
-                                .map(|(q, &w)| seen.point(q.map(|x| Ivl::from(x) / Ivl::from(w))))
+                                .map(|(q, &w)| q.map(|x| Ivl::from(x) / Ivl::from(w)))
                                 .collect()
                         })
                     }
-                    _ => (n.points().get(own))
-                        .map(|q| q.iter().map(|q| seen.point(q.map(Ivl::from))).collect()),
+                    _ => {
+                        (n.points().get(own)).map(|q| q.iter().map(|q| q.map(Ivl::from)).collect())
+                    }
                 };
-                if !points.is_some_and(|points| over(&points, off, &mut found)) {
+                if !points.is_some_and(|points| grow(&points, &mut found)) {
                     return Ok(None);
                 }
             }
@@ -393,16 +493,17 @@ fn over(points: &[[Ivl; 2]], off: f64, found: &mut Option<[f64; 2]>) -> bool {
 mod tests {
     use std::sync::Arc;
 
-    use super::{Seam, crossings};
+    use super::{Flat, Seam, crossings};
     use crate::PlanError;
     use scx_curve::{Curve, Curve2, Line, Line2};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Frame;
+    use scx_num::interval::Ivl;
     use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
     use scx_surface::{Plane, Surface};
 
     fn spline(degree: usize, points: &[[f64; 2]], weights: Option<&[f64]>) -> Curve2 {
@@ -611,10 +712,10 @@ mod tests {
             assert!(at.unwrap().is_some());
             used
         };
-        // 6 for the net's points and 8 for the knots averaged, 16 for each span
-        assert_eq!(work(103, [0.0, 1.0]), 14 + 100 * 16);
-        assert_eq!(work(403, [0.0, 1.0]), 14 + 400 * 16);
-        assert!(work(403, [0.499, 0.501]) <= 14 + 4 * 16);
+        // 6 for the net's points and 8 for the knots averaged, 16 for each span and 3 for the net's degrees
+        assert_eq!(work(103, [0.0, 1.0]), 14 + 100 * 19);
+        assert_eq!(work(403, [0.0, 1.0]), 14 + 400 * 19);
+        assert!(work(403, [0.499, 0.501]) <= 14 + 4 * 19);
         let rail = long(103);
         let all = work(103, [0.0, 1.0]);
         assert!(ask(&rail, [0.0, 1.0], Budget::new(all), &go).0.is_ok());
@@ -786,8 +887,8 @@ mod tests {
         let go = Stop::new();
         for n in [1_024, 4_096, 65_536] {
             let net = long(n);
-            // a knot an average (n and 2), a unit a point (2 n), 4 for the rail's one span
-            let all = 3 * n as u64 + 6;
+            // a knot an average (n and 2), a unit a point (2 n), 4 for the rail's one span, 2 for the net's degrees
+            let all = 3 * n as u64 + 8;
             let (at, used) = ask(&net, Budget::unlimited(), &go);
             let [lo, hi] = at.unwrap().unwrap();
             assert!(
@@ -806,5 +907,145 @@ mod tests {
             let (at, used) = ask(&net, Budget::unlimited(), &stopped);
             assert!(matches!(at, Err(PlanError::Stopped)) && used == 0);
         }
+    }
+
+    /// A cubic with three roots, one of them inside its domain, asked over a range that runs past the domain:
+    /// its control points say nothing there, so nothing is said. Inside the domain it is decided.
+    #[test]
+    fn a_rail_is_not_read_past_its_own_domain() {
+        // y = 3 (t + 3/4) (t + 1/4) (t - 1/2), x = 1/8 + 3 t
+        let points = [
+            [0.125, -0.28125],
+            [1.125, -0.59375],
+            [2.125, -0.40625],
+            [3.125, 3.28125],
+        ];
+        let rail = spline(3, &points, None);
+        let Curve2::Nurbs(n) = &rail else {
+            unreachable!()
+        };
+        for (t, x) in [(-0.75, -2.125), (-0.25, -0.625), (0.5, 1.625)] {
+            let at = n.point(t, scx_nurbs::Approach::Above).unwrap();
+            assert!(
+                (at[0] - x).abs() < 1e-14 && at[1].abs() < 1e-14,
+                "{t}: {at:?}"
+            );
+        }
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let ask = |[a, b]: [f64; 2]| {
+            [[a, b], [b, a]].map(|span| {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let to = &seam(-3.0, 1.0);
+                crossings((&plane, &rail), span, to, 1e-6, &mut budget, &stop).unwrap()
+            })
+        };
+        for past in [
+            [-1.0, 1.0],
+            [0.0, 1.0_f64.next_up()],
+            [0.0, 1.5],
+            [f64::NAN, 1.0],
+        ] {
+            assert_eq!(ask(past), [None, None], "{past:?}");
+        }
+        for at in ask([0.0, 1.0]) {
+            let [lo, hi] = at.unwrap();
+            assert!(0.3 < lo && lo < 1.625 && hi > 1.625, "{lo} {hi}");
+        }
+    }
+
+    /// The plane z = 0 with y = v + 0.1 u (1 + u) (u + 8) over u in [-1, 0]. Its control points are within
+    /// 0.27 of an even map; past them it leaves the map as its cubic does.
+    fn bent() -> Surface {
+        let rows = [
+            [-1.0, 0.0],
+            [-2.0 / 3.0, -0.7 / 3.0],
+            [-1.0 / 3.0, -0.8 / 3.0],
+            [0.0, 0.0],
+        ];
+        let points = rows.map(|[x, y]| [-8.0, 8.0].map(|v| [x, y + v, 0.0]));
+        let u = KnotVector::new(3, [[-1.0; 4], [0.0; 4]].concat()).unwrap();
+        let v = KnotVector::new(1, vec![-8.0, -8.0, 8.0, 8.0]).unwrap();
+        let net = Net::new(4, 2, points.concat()).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+    }
+
+    /// Two of the three crossings lie behind the vertex, where the rail's path is past the net's chart: the
+    /// range holds them all.
+    #[test]
+    fn a_net_past_its_chart_is_as_far_off_as_its_last_span_runs() {
+        let net = bent();
+        let y = |u: f64, v: f64| net.point(Point2::new(u, v)).y;
+        for (u, want) in [
+            (-6.0, -0.7),
+            (-4.0, 0.1),
+            (-1.0, -1.7),
+            (0.0, -0.7),
+            (1.0, 2.1),
+        ] {
+            assert!((y(u, u - 0.7) - want).abs() < 1e-12, "{u}");
+        }
+        // the rail inside its own domain, its path in the net's parameters far past the chart
+        let rail = spline(1, &[[-6.0, -6.7], [1.0, 0.3]], None);
+        let ends = [Point3::new(-1.0, 0.0, 0.0), Point3::ORIGIN];
+        for at in at_end((&net, &rail), ends, 1e-6) {
+            let [lo, hi] = at.unwrap();
+            // the first crossing is between u = -6 and -4, the last between 0 and 1
+            assert!(lo < -6.0 && hi > 1.0, "{lo} {hi}");
+        }
+    }
+
+    /// The bound past a net's ends, at places on either side of its chart in both parameters. Inside the chart
+    /// nothing is added.
+    #[test]
+    fn a_net_stays_within_its_bound_past_every_end() {
+        let net = bent();
+        let flat = Flat::of(&net, &mut Budget::unlimited(), &Stop::new());
+        let flat = flat.unwrap().unwrap();
+        let ivl = |[u, v]: [f64; 2]| [Ivl::from(u), Ivl::from(v)];
+        assert_eq!(
+            flat.off_over(&[ivl([-1.0, -8.0]), ivl([0.0, 8.0])]),
+            flat.off
+        );
+        for u in [-6.0, -1.5, -1.0, -0.4, 0.0, 0.3, 4.0] {
+            for v in [-20.0, -8.0, 1.0, 8.0, 30.0] {
+                let [x, y] = [u - flat.less[0], v - flat.less[1]];
+                let on = flat.at + flat.by[0] * x + flat.by[1] * y;
+                let off = (net.point(Point2::new(u, v)) - on).length();
+                assert!(
+                    off <= flat.off_over(&[ivl([u, v])]) + 1e-12,
+                    "{u} {v}: {off}"
+                );
+            }
+        }
+    }
+
+    /// An even net runs on evenly past its chart: a crossing out there is as sharp as on the plane. The same
+    /// net with a period starts over instead, and isn't read.
+    #[test]
+    fn an_even_net_is_read_past_its_chart_and_one_with_a_period_is_not() {
+        let rail = spline(1, &[[8.9, 1.0], [10.9, -1.0]], None);
+        let ends = [Point3::ORIGIN, Point3::new(9.0, 0.0, 0.0)];
+        for at in at_end((&net(0.0), &rail), ends, 0.0) {
+            let [lo, hi] = at.unwrap();
+            assert!(
+                (lo - 0.9).abs() < 1e-12 && (hi - 0.9).abs() < 1e-12,
+                "{lo} {hi}"
+            );
+        }
+        // a flat ring once round: its two ends are one line
+        let ring = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+        let points = ring.map(|[x, y]| [1.0, 2.0].map(|r| [r * x, r * y, 0.0]));
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let ring = NurbsSurface::new(u, v, Net::new(5, 2, points.concat()).unwrap(), None);
+        let ring = ring.unwrap();
+        let read = |n: NurbsSurface<3>| {
+            let on = Surface::Nurbs(Arc::new(n));
+            Flat::of(&on, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        assert!(read(ring.clone()).is_some());
+        let round = ring.with_period(ParamAxis::U).unwrap();
+        assert!(round.period(ParamAxis::U).is_some());
+        assert!(read(round).is_none());
     }
 }
