@@ -23,8 +23,8 @@ use crate::{PlanError, TraceError};
 /// How closely the angle between an edge's faces is bounded, in its cosine.
 const WEDGE_GAP: f64 = 1e-3;
 
-/// How far a rail may come inside unseen, over the resolution and in shares of it. The continuation of an
-/// arc's spline copy may be as far off its circle, and is counted against the rail.
+/// How far a rail may come inside unseen over half the resolution, in shares of that half. The
+/// continuation of an arc's spline copy may be as far off its circle, and is counted against the rail.
 const SPARE: f64 = 0.125;
 
 /// The points of a flat within a distance of the edge a chamfer is asked on.
@@ -73,7 +73,7 @@ impl<'a> Band<'a> {
         }
         let on = usize::from(faces[1] == f);
         let foot = foot_at_most(body, (e, ask), (faces, on), budget, stop)?;
-        // a rail may come inside by the resolution
+        // a rail may come inside by half the resolution
         let within = (1.0 + SPARE) * tol;
         let along = Piece {
             curve,
@@ -461,6 +461,8 @@ impl Guide {
         stop: &Stop,
     ) -> Result<Seen, InsertError> {
         let open = Ok(Seen::Done(Beyond::Open));
+        // out by the whole resolution, of which `tol` is half
+        let zone = 2.0 * tol;
         let mut left = vec![[side.over.min(), side.over.max()]];
         while let Some([a, b]) = left.pop() {
             walked.pieces += 1;
@@ -482,10 +484,10 @@ impl Guide {
             let small = least || read.as_ref().is_some_and(|p| p.wide < 0.25 * tol);
             if let Some(Placed { ahead, deep, wide }) = read {
                 let ahead = ahead.hi;
-                let near = deep.hi <= tol && (deep.lo >= -tol || small);
+                let near = deep.hi <= tol && (deep.lo >= -zone || small);
                 if !self.exact {
                     if walked.outward {
-                        if deep.hi < -tol {
+                        if deep.hi < -zone {
                             return Ok(Seen::Done(Beyond::Ends));
                         }
                         if near {
@@ -502,7 +504,7 @@ impl Guide {
                 } else if deep.lo >= foot {
                     return Ok(Seen::Done(walked.ends(tol)));
                 } else if !walked.inside && deep.hi <= tol {
-                    if deep.hi < -tol {
+                    if deep.hi < -zone {
                         return Ok(Seen::Done(Beyond::Ends));
                     }
                     if near {
@@ -699,7 +701,7 @@ impl Guide {
     }
 }
 
-/// The circle a spline runs along, proved within a thousandth of the resolution.
+/// The circle a spline runs along, proved within a thousandth of `tol`.
 // perf: the proof of each piece, paid before it is made
 fn copied_arc(
     curve: &Curve,
@@ -1190,7 +1192,7 @@ mod tests {
     #[test]
     fn a_short_way_out_at_the_end() {
         let (rail, over) = straight([9.0, -1.2], [8.0, -1.2]);
-        for (out, want) in [(4e-6, true), (9e-6, true), (5e-5, false), (0.01, false)] {
+        for (out, want) in [(4e-6, true), (9e-6, true), (1.5e-5, false), (0.01, false)] {
             let side = [[10.0 + out, -20.0 * out], [4.0, -8.0]];
             let part = half_disc_on(&side);
             for part in [twin(&part), part] {
@@ -1243,7 +1245,7 @@ mod tests {
             let (mut b, stop) = (Budget::unlimited(), Stop::new());
             let on = copied_arc(c, over, 1e-5, &mut b, &stop).unwrap().unwrap();
             [false, true]
-                .map(|high| keeps_to((c, over, high), &on, (past, 1.25e-6), &mut b, &stop).unwrap())
+                .map(|high| keeps_to((c, over, high), &on, (past, 6.25e-7), &mut b, &stop).unwrap())
         };
         for turn in [0.3, 1.5, 3.0, 5.0] {
             let over = Extent1d::new(0.2, 0.2 + turn).unwrap();
