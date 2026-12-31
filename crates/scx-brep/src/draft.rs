@@ -314,6 +314,11 @@ impl Draft {
     /// and so is one whose side the volume cannot decide ([`Draft::finish_unoriented`] skips
     /// the check).
     ///
+    /// A shell that holds nothing to the arithmetic's precision (two coincident passes) has no
+    /// side, and is let through either way round. So is one with less than `1e-12` of the cube
+    /// of its length inside if no flat face of it has all of it on one side and its volume does
+    /// not stand clear of rounding. [`Draft::shells_enclose`] says `None` of both.
+    ///
     /// # Errors
     ///
     /// [`Unfinished`], holding the draft unchanged and the [`FinishCause`](crate::FinishCause).

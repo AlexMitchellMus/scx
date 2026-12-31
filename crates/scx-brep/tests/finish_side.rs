@@ -2,13 +2,19 @@
 //! Which side of a closed shell is outside, for a solid far from the origin with a lip thinner
 //! than a billionth of its distance: the wall under the lip is a plane with the lip's metal in
 //! front of it and the rest of the solid behind, and so no plane the solid lies to one side of.
+//! And for a bar so thin that its volume is next to nothing beside its length cubed.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::sync::Arc;
 
-use scx_brep::{Document, Draft, FaceId, FinishCause, ShellId};
-use scx_num::frame::Frame;
+use scx_brep::{
+    Document, Draft, EdgeGeom, EdgeShape, FaceId, FaceRecord, FinishCause, RegionId, ShellId,
+    ShellRecord, VertexRecord,
+};
+use scx_curve::{Curve, Line};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
@@ -107,4 +113,299 @@ fn a_thin_lip_far_out_does_not_turn_the_solid_inside_out() {
         wrong.len(),
         wrong[..wrong.len().min(60)].join("\n")
     );
+}
+
+/// Wall charts turned by `chart` against the walls' own edges.
+struct Bar {
+    outline: Vec<[f64; 2]>,
+    high: f64,
+    chart: f64,
+    caps_first: bool,
+}
+
+/// The straight prism of `bar`, all its faces planes and all its edges lines.
+fn bar(bar: &Bar, doc: Document) -> (Draft, [ShellId; 2]) {
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let region = d.add_region(true).unwrap();
+    let inside = d.add_shell(ShellRecord::new(region)).unwrap();
+    let n = bar.outline.len();
+    let points = [0.0, bar.high].map(|z| {
+        let at = |p: &[f64; 2]| Point3::new(p[0], p[1], z);
+        bar.outline.iter().map(at).collect::<Vec<_>>()
+    });
+    let ids = [0, 1].map(|k| {
+        let mut add = |p: &Point3| d.add_vertex(VertexRecord::new(*p)).unwrap();
+        points[k].iter().map(&mut add).collect::<Vec<_>>()
+    });
+    let mut line = |(a, b): (usize, usize), (i, j): (usize, usize)| {
+        let (p, q) = (points[a][i], points[b][j]);
+        let shape = EdgeShape::Curve {
+            curve: Curve::Line(Line::new(p, q - p).unwrap()),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        d.add_edge(EdgeGeom::new(shape, [ids[a][i], ids[b][j]]))
+            .unwrap()
+    };
+    let next = |i: usize| (i + 1) % n;
+    let rims = [0, 1].map(|k| {
+        (0..n)
+            .map(|i| line((k, k), (i, next(i))))
+            .collect::<Vec<_>>()
+    });
+    let ups: Vec<_> = (0..n).map(|i| line((0, 1), (i, i))).collect();
+    let (fw, rv) = (Sense::Forward, Sense::Reversed);
+    let mut walls = Vec::new();
+    for i in 0..n {
+        let p = points[0][i];
+        let x: Vec3 = *(points[0][next(i)] - p).normalized().unwrap();
+        let frame = Frame::new(p, x.cross(Vec3::Z), x + Vec3::Z * bar.chart).unwrap();
+        let uses = vec![
+            (rims[0][i], fw),
+            (ups[next(i)], fw),
+            (rims[1][i], rv),
+            (ups[i], rv),
+        ];
+        walls.push((frame, uses));
+    }
+    let low = Frame::new(points[0][0], -Vec3::Z, Vec3::X).unwrap();
+    let top = Frame::new(points[1][0], Vec3::Z, Vec3::X).unwrap();
+    let caps = vec![
+        (low, rims[0].iter().rev().map(|&e| (e, rv)).collect()),
+        (top, rims[1].iter().map(|&e| (e, fw)).collect()),
+    ];
+    let faces = if bar.caps_first {
+        [caps, walls]
+    } else {
+        [walls, caps]
+    };
+    for (frame, uses) in faces.into_iter().flatten() {
+        let plane = Surface::Plane(Plane::new(frame));
+        let loops = d.exact_loops(&plane, &[uses], &doc).unwrap();
+        d.add_face(FaceRecord::new(plane, [outside, inside], loops))
+            .unwrap();
+    }
+    (d, [outside, inside])
+}
+
+/// What is wrong with the sides of `d`, as drawn and with every face's sides exchanged.
+fn faults(d: &Draft, sides: [ShellId; 2], doc: Document) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for (d, turned) in [(d.clone(), false), (swapped(d.clone()), true)] {
+        let told = d.shells_enclose(&sides);
+        if told != [Some(turned), Some(!turned)] {
+            wrong.push(format!("swapped {turned}: {told:?}"));
+        }
+        match d.finish_checking_all(&doc) {
+            Ok(_) if turned => wrong.push("swapped: accepted".to_owned()),
+            Err(e) if !(turned && matches!(e.cause, FinishCause::Orientation(_))) => {
+                wrong.push(format!("swapped {turned}: {:?}", e.cause));
+            }
+            _ => {}
+        }
+    }
+    wrong
+}
+
+/// A bar is long beside the cube root of what it holds, so its volume alone may count as nothing.
+#[test]
+fn a_thin_bar_inside_out_is_refused_whatever_its_charts() {
+    let doc = Document::default();
+    let square: &[[f64; 2]] = &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let channel: &[[f64; 2]] = &[
+        [0.0, 0.0],
+        [3.0, 0.0],
+        [3.0, 3.0],
+        [2.0, 3.0],
+        [2.0, 1.0],
+        [1.0, 1.0],
+        [1.0, 3.0],
+        [0.0, 3.0],
+    ];
+    let mut wrong = Vec::new();
+    for outline in [square, channel] {
+        for high in [1e3, 1e4, 1e5, 1e6] {
+            for width in [4e-7 * high, 1.5e-6 * high] {
+                let at = |p: &[f64; 2]| p.map(|x| high / 100.0 + width * x);
+                let outline: Vec<_> = outline.iter().map(at).collect();
+                for chart in [0.0, 1e-12, 5e-12, 2e-11, 1e-6, 0.3] {
+                    for caps_first in [false, true] {
+                        for turn in [0.0, 0.6] {
+                            let part = Bar {
+                                outline: outline.clone(),
+                                high,
+                                chart,
+                                caps_first,
+                            };
+                            let (mut d, sides) = bar(&part, doc);
+                            let axis = Vec3::new(1.0, 2.0, 0.5);
+                            let turned = Affine::rotation(Point3::ORIGIN, axis, turn).unwrap();
+                            d.transform(&turned, &doc).unwrap();
+                            for fault in faults(&d, sides, doc) {
+                                wrong.push(format!(
+                                    "{} sides high {high} width {width} chart {chart} caps first \
+                                     {caps_first} turn {turn}: {fault}",
+                                    outline.len()
+                                ));
+                            }
+                        }
+                    }
+                }
+                for turn in [0.0, 0.6] {
+                    let mut d = bowed_prism(&outline, high, (0.0, [0.0, high]), &doc).unwrap();
+                    let sides = d.faces().next().unwrap().record().sides;
+                    let axis = Vec3::new(1.0, 2.0, 0.5);
+                    d.transform(&Affine::rotation(Point3::ORIGIN, axis, turn).unwrap(), &doc)
+                        .unwrap();
+                    for fault in faults(&d, sides, doc) {
+                        wrong.push(format!(
+                            "splines, {} sides high {high} width {width} turn {turn}: {fault}",
+                            outline.len()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let shown = wrong[..wrong.len().min(60)].join("\n");
+    assert!(wrong.is_empty(), "{} wrong:\n{shown}", wrong.len());
+}
+
+/// Two coincident faces hold nothing, so neither way round is wrong.
+#[test]
+fn two_coincident_faces_have_no_side() {
+    let doc = Document::default();
+    for turn in [0.0, 0.6, 2.0] {
+        let outline = vec![[10.0, 10.0], [14.0, 10.0], [14.0, 13.0], [10.0, 13.0]];
+        let part = Bar {
+            outline,
+            high: 1.0,
+            chart: 0.0,
+            caps_first: true,
+        };
+        let (block, _) = bar(&part, doc);
+        let low = block.faces().next().unwrap().record().clone();
+        let mut d = Draft::new();
+        let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let region = d.add_region(true).unwrap();
+        let inside = d.add_shell(ShellRecord::new(region)).unwrap();
+        let mut ends = std::collections::BTreeMap::new();
+        let mut rim = Vec::new();
+        for u in &low.loops[0].uses {
+            let edge = block.edge(u.edge).unwrap();
+            let ids = edge.ends().map(|v| {
+                *ends.entry(v).or_insert_with(|| {
+                    let p = block.vertex(v).unwrap().point();
+                    d.add_vertex(VertexRecord::new(p)).unwrap()
+                })
+            });
+            let shape = edge.shape().unwrap().clone();
+            rim.push((d.add_edge(EdgeGeom::new(shape, ids)).unwrap(), u.sense));
+        }
+        let back: Vec<_> = rim.iter().rev().map(|&(e, s)| (e, s.reversed())).collect();
+        let Surface::Plane(plane) = &low.surface else {
+            unreachable!()
+        };
+        let f = plane.frame();
+        let up = Frame::new(f.origin(), -*f.z(), *f.x()).unwrap();
+        for (frame, uses) in [(*f, rim), (up, back)] {
+            let plane = Surface::Plane(Plane::new(frame));
+            let loops = d.exact_loops(&plane, &[uses], &doc).unwrap();
+            d.add_face(FaceRecord::new(plane, [outside, inside], loops))
+                .unwrap();
+        }
+        let axis = Vec3::new(1.0, 2.0, 0.5);
+        d.transform(&Affine::rotation(Point3::ORIGIN, axis, turn).unwrap(), &doc)
+            .unwrap();
+        for d in [d.clone(), swapped(d)] {
+            assert_eq!(d.shells_enclose(&[outside, inside]), [None, None], "{turn}");
+            d.finish_checking_all(&doc).map_err(|e| e.cause).unwrap();
+        }
+    }
+}
+
+/// The solid of flat faces over `points`, each face's corners counterclockwise from outside.
+fn solid(points: &[Point3], faces: &[Vec<usize>], doc: Document) -> (Draft, [ShellId; 2]) {
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let region = d.add_region(true).unwrap();
+    let inside = d.add_shell(ShellRecord::new(region)).unwrap();
+    let ids: Vec<_> = points
+        .iter()
+        .map(|&p| d.add_vertex(VertexRecord::new(p)).unwrap())
+        .collect();
+    let mut edges = std::collections::BTreeMap::new();
+    for face in faces {
+        let mut uses = Vec::new();
+        let mut normal = Vec3::ZERO;
+        for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
+            normal += (points[a] - points[face[0]]).cross(points[b] - points[face[0]]);
+            let (i, j) = (a.min(b), a.max(b));
+            let edge = *edges.entry((i, j)).or_insert_with(|| {
+                let shape = EdgeShape::Curve {
+                    curve: Curve::Line(Line::new(points[i], points[j] - points[i]).unwrap()),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                };
+                d.add_edge(EdgeGeom::new(shape, [ids[i], ids[j]])).unwrap()
+            });
+            let sense = if a < b {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            uses.push((edge, sense));
+        }
+        let along = points[face[1]] - points[face[0]];
+        let frame = Frame::new(points[face[0]], normal, along).unwrap();
+        let plane = Surface::Plane(Plane::new(frame));
+        let loops = d.exact_loops(&plane, &[uses], &doc).unwrap();
+        d.add_face(FaceRecord::new(plane, [outside, inside], loops))
+            .unwrap();
+    }
+    (d, [outside, inside])
+}
+
+/// A thin bar with a star for its section and a valley across either end: no face's plane has the
+/// whole bar on one side, so only the sign of its volume tells.
+#[test]
+fn a_thin_star_bar_without_a_support_is_told_by_its_volume() {
+    let doc = Document::default();
+    let star = [
+        [1.0, 0.0],
+        [0.3, 0.3],
+        [0.0, 1.0],
+        [-0.3, 0.3],
+        [-1.0, 0.0],
+        [-0.3, -0.3],
+        [0.0, -1.0],
+        [0.3, -0.3],
+    ];
+    let mut faces: Vec<Vec<usize>> = (0..8)
+        .map(|i| vec![i, (i + 1) % 8, (i + 1) % 8 + 8, i + 8])
+        .collect();
+    faces.push(vec![10, 11, 12, 13, 14]);
+    faces.push(vec![14, 15, 8, 9, 10]);
+    faces.push(vec![6, 5, 4, 3, 2]);
+    faces.push(vec![2, 1, 0, 7, 6]);
+    let mut wrong = Vec::new();
+    for (high, width) in [(1e3, 4e-4), (1e4, 4e-3), (1e5, 0.04)] {
+        for turn in [0.0, 0.6] {
+            let at = |top: bool| {
+                star.map(|[x, y]: [f64; 2]| {
+                    let rise = width * x.abs();
+                    let z = if top { high + rise } else { -rise };
+                    Point3::new(10.0 + width * x, 10.0 + width * y, z)
+                })
+            };
+            let points = [at(false), at(true)].concat();
+            let (mut d, sides) = solid(&points, &faces, doc);
+            let axis = Vec3::new(1.0, 2.0, 0.5);
+            d.transform(&Affine::rotation(Point3::ORIGIN, axis, turn).unwrap(), &doc)
+                .unwrap();
+            for fault in faults(&d, sides, doc) {
+                wrong.push(format!("high {high} turn {turn}: {fault}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

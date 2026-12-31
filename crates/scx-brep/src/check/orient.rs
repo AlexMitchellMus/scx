@@ -179,6 +179,9 @@ struct Measured {
     volume: f64,
     error: f64,
     verdict: Verdict,
+    /// Whether the volume is positive, where its size stands clear of its error and of the rounding
+    /// of the numbers behind it. An estimate, as the volume is.
+    leans: Option<bool>,
 }
 
 /// A value and its estimated integration and rounding error.
@@ -294,13 +297,29 @@ fn shell_measured(t: &Tables, faces: &ShellFaces, id: ShellId) -> Option<Measure
     let result = tried.map(|positive| Measured {
         volume: f64::NAN,
         error: 0.0,
+        leans: None,
         verdict: if positive {
             Verdict::Positive
         } else {
             Verdict::Negative
         },
     });
-    result.or_else(|| volume_of(t, parts))
+    let mut result = result.or_else(|| volume_of(t, parts))?;
+    // Flat is let through whichever way the shell is turned, so it is the last word: a bar may
+    // hold less than a flat shell's share of its length cubed and still have an inside. perf: only
+    // a shell with no volume to speak of, or none the levels decide, pays for this.
+    if matches!(result.verdict, Verdict::Flat | Verdict::Unknown) {
+        let flat = matches!(result.verdict, Verdict::Flat);
+        let leans = || result.leans.filter(|_| flat);
+        if let Some(positive) = corner_support(t, parts).or_else(leans) {
+            result.verdict = if positive {
+                Verdict::Positive
+            } else {
+                Verdict::Negative
+            };
+        }
+    }
+    Some(result)
 }
 
 /// For each shell of `ids`, whether it is closed and encloses a positive volume on its
@@ -390,7 +409,7 @@ fn support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
         if !enclosed {
             continue;
         }
-        let eps = gamma(32) * size;
+        let eps = allowed(size);
         let clear = 1e-6 * (hi - lo).abs().max(k.abs()).max(1e-3);
         // Below or above, and clear of being flat.
         let outward = if hi <= k + eps && lo < k - clear {
@@ -408,6 +427,122 @@ fn support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> 
         return Some(away * outward > 0.0);
     }
     None
+}
+
+/// [`support`] for a shell whose volume says nothing: every flat face is tried, and a face with
+/// straight edges is read at its corners. The box of its trims in its own chart reaches past the
+/// corners where the chart is turned against them, by 1e-9 on a metre for a turn of 1e-12, and
+/// then no plane of a square bar is a support. What stands clear of the plane is a corner, so the
+/// shell really leaves it.
+///
+/// perf: a plane is given up at the first face past it both ways, so a shell of many faces pays
+/// for all pairs only where most planes nearly are supports. A shell in one plane is left at once.
+fn corner_support(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)]) -> Option<bool> {
+    let straight = |rec: &FaceRecord| {
+        matches!(rec.surface, Surface::Plane(_))
+            && rec.loops.iter().flat_map(|l| &l.uses).all(|u| {
+                t.edges.get(u.edge).is_some_and(|e| {
+                    matches!(
+                        e.shape,
+                        EdgeShape::Curve {
+                            curve: Curve::Line(_),
+                            ..
+                        }
+                    )
+                })
+            })
+    };
+    let mut faces = Vec::with_capacity(parts.len());
+    for &(id, side) in parts {
+        let rec = t.faces.get(id)?;
+        faces.push((rec, side, straight(rec)));
+    }
+    'planes: for &(own, side, _) in &faces {
+        let Surface::Plane(plane) = &own.surface else {
+            continue;
+        };
+        let (o, x, y) = plane_axes(plane);
+        let n = x.cross(y);
+        let k = o.dot(n);
+        // Whether a face passes the plane in front and behind, each by its own numbers' rounding,
+        // so the faces' order has no say.
+        let (mut front, mut behind) = (false, false);
+        let (mut far, mut most) = (0.0_f64, 0.0_f64);
+        for &(rec, _, straight) in &faces {
+            let mut span = Ivl::from(0.0);
+            let mut size = terms(o, n);
+            for u in rec.loops.iter().flat_map(|l| &l.uses) {
+                for v in t.edges.get(u.edge)?.ends {
+                    let p = t.vertices.get(v)?.point.to_vec();
+                    let d = (p - o).dot(n);
+                    span = span.hull(Ivl::from(d));
+                    size = size.max(terms(p, n));
+                    if d.abs() > far.abs() {
+                        far = d;
+                    }
+                }
+            }
+            if !straight {
+                // A net by its points: its box is wide where the net is turned.
+                let range = match rec.surface {
+                    Surface::Nurbs(_) => face_bound(rec, n),
+                    _ => face_range(rec, n),
+                };
+                let Some(range) = range else {
+                    continue 'planes;
+                };
+                span = span.hull(Ivl::new(range.lo - k, range.hi - k));
+                size = size.max(range.size);
+            }
+            let eps = allowed(size);
+            front |= span.hi > eps;
+            behind |= span.lo < -eps;
+            most = most.max(eps);
+            if front && behind {
+                continue 'planes;
+            }
+        }
+        if !(front || behind) {
+            return None;
+        }
+        if far.abs() > CLEAR * most && (far > 0.0) == front {
+            return Some(front == (side == FaceSide::Front));
+        }
+    }
+    None
+}
+
+/// About how large a face is, not less: its trims' box on a plane, the control net's own area, a
+/// whole turn of a cylinder or cone. `None` for a kind not read here.
+fn spread_area(rec: &FaceRecord) -> Option<f64> {
+    let net = |net: &scx_nurbs_surface::NurbsSurface<3>| {
+        let p = net.points();
+        let at = |i, j| p.get(i, j).map(|q| Vec3::new(q[0], q[1], q[2]));
+        let mut sum = 0.0;
+        for i in 1..p.nrows() {
+            for j in 1..p.ncols() {
+                let (a, b) = (at(i - 1, j - 1)?, at(i, j)?);
+                let (c, d) = (at(i - 1, j)?, at(i, j - 1)?);
+                sum += 0.5 * ((d - a).cross(c - a).length() + (d - b).cross(c - b).length());
+            }
+        }
+        Some(sum)
+    };
+    match &rec.surface {
+        Surface::Plane(_) => {
+            let e = rec.uv_extent()?;
+            Some((e.max().x - e.min().x) * (e.max().y - e.min().y))
+        }
+        Surface::Nurbs(n) => net(n),
+        Surface::Procedural(p) => net(p.net()),
+        surface => {
+            let (_, _, r, k) = wall(surface)?;
+            let e = rec.uv_extent()?;
+            let (a, b) = (e.min().y, e.max().y);
+            let radius = (r + k * a).abs().max((r + k * b).abs());
+            Some(std::f64::consts::TAU * radius * (b - a) * (1.0 + k * k).sqrt())
+        }
+    }
 }
 
 /// Whether the shell's volume is positive, decided by an extreme point: a control point
@@ -570,6 +705,11 @@ impl Range {
             ..self
         }
     }
+}
+
+/// How far rounding alone can carry a value of the size `size` ([`Range::size`]).
+fn allowed(size: f64) -> f64 {
+    gamma(32) * size
 }
 
 /// The sum of the absolute terms of `p . n`.
@@ -915,6 +1055,7 @@ fn measure(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], level: Level) ->
                 volume: f64::NAN,
                 error: f64::INFINITY,
                 verdict: Verdict::Unknown,
+                leans: None,
             });
         };
         // The shell on the front side has its region in front: away from it is against the
@@ -941,10 +1082,24 @@ fn measure(t: &Tables, parts: &[(crate::id::FaceId, FaceSide)], level: Level) ->
             }
         };
     }
+    let leans = matches!(verdict, Verdict::Flat)
+        .then(|| {
+            let far = [vertices.min(), vertices.max()]
+                .iter()
+                .fold(c.max_dimension(), |m, p| m.max(p.to_vec().max_dimension()));
+            let mut area = 0.0;
+            for &(face, _) in parts {
+                area += spread_area(t.faces.get(face)?)?;
+            }
+            let noise = SAFETY * error + FLOOR * scale + allowed(area * (far + reach));
+            (volume.abs() > noise).then_some(volume > 0.0)
+        })
+        .flatten();
     Some(Measured {
         volume,
         error,
         verdict,
+        leans,
     })
 }
 
