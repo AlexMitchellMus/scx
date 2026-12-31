@@ -1622,10 +1622,10 @@ fn rims() -> Vec<(String, Brep, [f64; 3], f64, f64)> {
         -3.0,
         784.0 * PI + steep - top,
     ));
-    // Past the ledge of a counterbore the ring that carried it stays.
+    // A counterbore passed whole takes its ledge along, as a pocket does its floor: the bore is left.
     let stepped = cut(&bored, &cylinder([20.0, 20.0, 6.0], up, 8.0, 30.0));
-    let ring = (1600.0 - 64.0 * PI) * 5.0 + (64.0 - 25.0) * PI * 6.0;
-    all.push(("ledge".into(), stepped, [35.0, 35.0, 10.0], -5.0, ring));
+    let left = (1600.0 - 25.0 * PI) * 5.0;
+    all.push(("ledge".into(), stepped, [35.0, 35.0, 10.0], -5.0, left));
     all
 }
 

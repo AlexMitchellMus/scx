@@ -11,7 +11,8 @@
 //!
 //! **An upright wall** runs along the way of the moved face, so its surface run on is the moved face's own footprint. What it meets on
 //! the way is upright as well, or level with the moved face: past a level face the cut goes on over the footprint alone (Brett's D129,
-//! rows `PF7643` and `PF7636`), which is where the run-on wall would take it.
+//! rows `PF7643` and `PF7636`), which is where the run-on wall would take it. Within a hole of the moved face the level one goes along:
+//! a plate lowered past a counterbore takes its ledge, as it does a pocket's floor (row `PF8476`).
 //!
 //! Anything else stays undecided.
 
