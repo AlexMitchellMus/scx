@@ -254,6 +254,7 @@ mod small_parts;
 mod sphere_box_meshes;
 mod sphere_run_on;
 mod split;
+mod split_carried;
 mod split_faces;
 mod split_nurbs;
 mod stepped_boss_and_stops;

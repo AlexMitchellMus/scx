@@ -5,7 +5,7 @@
 
 **Purpose:** solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4).
 
-**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1802 (1802 with a doc comment)
+**Layer:** 3 · **Path:** `scx_surface` · **Depends on:** [`scx-algo`](scx-algo.md), [`scx-base`](scx-base.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md) · **Public items:** 1816 (1816 with a doc comment)
 
 ### Entry-point functions
 
@@ -30,6 +30,7 @@
 | `scx_surface::blend::span_lifted` | `fn span_lifted(surface: &Surface, support: usize, h: f64, ends: [SpanEnd; 2], budget: &mut Budget) -> Result<Option<f64>, Exhausted>` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | What a pcurve's cubic span between two nodes may stand off its exact counterpart in model space, a bound (row PF5616, t2 1218zzEK (d), 1218zzEV 2, 1218zzFC): each end's node and control may each be off by `SpanEnd::errors`; every point of the span is its four controls weighted by the cubic basis, nonnegative and summing to one, so in each parameter it moves by at most the largest of the four controls' errors, `e`, and both it and its exact counterpart lie in the hull of the four stored controls widened by `e`. |
 | `scx_surface::blend::takes_a_fold` | `fn takes_a_fold(c: &Curve, at: f64, to: f64) -> bool` | [spine.rs](../../crates/scx-surface/src/blend/spine.rs) | Whether `c` from `at` to `to` is of a form `Spine::unfolded_at_last_joint` can take a fold in over: a line, an arc of a circle or an ellipse under a quarter turn, or a polynomial of degree three or less with no knot between. |
 | `scx_surface::candidates` | `fn candidates(surface: &Surface, over: &Extent2d, accuracy: Accuracy, budget: &mut Budget, stop: &Stop) -> Result<Vec<Candidate>, SurfaceError>` | [recognize.rs](../../crates/scx-surface/src/recognize.rs) | Each kind's candidate for the NURBS `surface` over `over`, simplest first (plane, sphere, cylinder, cone, torus), whatever its distance: `recognize`'s first two steps without its cut-off or its certificate, for a caller that wants each candidate's own verdict (a refutation with its witness included). |
+| `scx_surface::carry_across` | `fn carry_across(surface: &Surface, sides: [bool; 4], across: &Extent3d, tol: f64, proofs: Proofs, budget: &mut Budget, stop: &Stop) -> Result<Carried, CarryError>` | [across.rs](../../crates/scx-surface/src/extend/across.rs) | `surface` run on straight past each of `sides` (low `u`, high `u`, low `v`, high `v` of its domain) that ends inside `across` (or on it, or within `tol` of it) until it reaches across (module docs). |
 | `scx_surface::certificate::arc_sweep` | `fn arc_sweep(c: &NurbsCurve<3>, circle: &Circle, budget: &mut Budget, stop: &Stop) -> Result<Option<f64>, SurfaceError>` | [circle.rs](../../crates/scx-surface/src/certificate/circle.rs) | The signed angle the NURBS curve `c` sweeps about `circle`'s axis, counter-clockwise about its frame's z positive, proved: `c` turns one way about the axis throughout (`turn_about_axis`), and each Bezier span, seen along the axis, lies in the open half plane about the bisector of its ends, so it turns less than a half turn and its angle is the principal angle between its ends (solidcore's `prism::read::circle_span`). |
 | `scx_surface::certificate::line_bound` | `fn line_bound(surface: &NurbsSurface<3>, rail: &NurbsCurve<3>, a: Node, b: Node, tol: Accuracy, budget: &mut Budget, stop: &Stop) -> Result<SpanBound, SurfaceError>` | [span.rs](../../crates/scx-surface/src/certificate/span.rs) | The proved bound of the distance between the surface's line at one `u` and the rail between the nodes `a` and `b`, both at that `u`: `span_bound` with every new node found on the line, not anywhere on the surface. |
 | `scx_surface::certificate::on_analytic` | `fn on_analytic(n: &NurbsSurface<3>, kind: &Analytic, tol: Accuracy, budget: &mut Budget, stop: &Stop) -> Result<Proof<Point2>, SurfaceError>` | [kind.rs](../../crates/scx-surface/src/certificate/kind.rs) | Whether every point of the NURBS surface `n` lies within `tol` of `kind` (research 75 §6.5's `rebuild_analytic`; SU7's certificate). |
@@ -367,6 +368,7 @@
 | `Bracket::exceeds` | `fn exceeds(&self, allowance: f64) -> Option<bool>` | [gap.rs](../../crates/scx-surface/src/gap.rs) | Whether the gap exceeds `allowance`: `Some(true)` when the lower bound is above it, `Some(false)` when the upper bound is not, `None` when the bracket straddles it. |
 | `scx_surface::ByDistance` | `struct ByDistance` | [extend.rs](../../crates/scx-surface/src/extend.rs) | A surface extended past one side by a distance (`extend_by_distance`). |
 | `scx_surface::Candidate` | `struct Candidate` | [recognize.rs](../../crates/scx-surface/src/recognize.rs) | One kind's candidate fitted to a NURBS surface's points: what a certificate is then asked about (`crate::certificate::on_analytic`). Not proved, not refuted. |
+| `scx_surface::Carried` | `struct Carried` | [across.rs](../../crates/scx-surface/src/extend/across.rs) | A surface run on across a box (`carry_across`). |
 | `scx_surface::Carry` | `enum Carry` | [path.rs](../../crates/scx-surface/src/procedural/path.rs) | How a `PathMotion` turns the profile as it follows the path (module docs). |
 | `scx_surface::CellBound` | `struct CellBound` | [approximate.rs](../../crates/scx-surface/src/approximate.rs) | A cell of the net (one span of each direction) and its bound. |
 | `scx_surface::CellPlace` | `enum CellPlace` | [sheet.rs](../../crates/scx-surface/src/gap/sheet.rs) | Where a uv cell or point lies against the region a gap is asked over (`Region`). |
@@ -589,6 +591,7 @@
 | `scx_surface::NormalBend` | `struct NormalBend` | [surface.rs](../../crates/scx-surface/src/surface.rs) | A surface's normal curvature along a direction (`Surface::normal_curvature`). |
 | `scx_surface::NormalPast` | `enum NormalPast` | [normal_past.rs](../../crates/scx-surface/src/normal_past.rs) | What `Surface::normal_past_over` finds. |
 | `scx_surface::NormalSide` | `struct NormalSide` | [agree.rs](../../crates/scx-surface/src/recognize/agree.rs) | The side the given surface's normals take against an analytic kind's, and what the proof left unread. |
+| `scx_surface::NotCarried` | `enum NotCarried` | [across.rs](../../crates/scx-surface/src/extend/across.rs) | Why a surface is not carried across a box (`carry_across`). |
 | `scx_surface::NotExact` | `enum NotExact` | [volume_map.rs](../../crates/scx-surface/src/volume_map.rs) | Why `VolumeMap::image` gives no exact surface. |
 | `scx_surface::NotNear` | `enum NotNear` | [one_plane.rs](../../crates/scx-surface/src/one_plane.rs) | Why two planes are not compared by distance. |
 | `scx_surface::Offset` | `struct Offset` | [offset.rs](../../crates/scx-surface/src/procedural/offset.rs) | A surface moved along its normal by a distance: its definition and the net fitted to it (module docs). |
@@ -1573,6 +1576,10 @@
 | `scx_surface::frames::Stop` | `enum Stop` | [frames.rs](../../crates/scx-surface/src/frames.rs) | Where a station is asked. |
 | `scx_surface::frames::SweepMotion` | `struct SweepMotion` | [curve.rs](../../crates/scx-surface/src/frames/curve.rs) | How a section moves at one parameter of a sweep `S(u, v) = T(v) + M(v) C(u)`, `M` the frame's columns each scaled: `M = [s_0 f_0 \| s_1 f_1 \| s_2 f_2]`. |
 | `SweepMotion::cross_tangent_at` | `fn cross_tangent_at(&self, c: [f64; 3]) -> Vec3` | [curve.rs](../../crates/scx-surface/src/frames/curve.rs) | The cross tangent `S_v = T' + M' c` at the section's point `c` (the pin's `cross_tangent_row`, all three rows). |
+| `scx_surface::itself::Itself` | `struct Itself<'a>` | [itself.rs](../../crates/scx-surface/src/itself.rs) | A surface asked about itself over a box of its parameters. |
+| `Itself::new` | `fn new(s: &'a Surface, to: Extent2d, zone: f64, budget: &mut Budget, stop: &Stop) -> Result<Self, Halted>` | [itself.rs](../../crates/scx-surface/src/itself.rs) | `s` over `to`; two places nearer than `zone` are one. |
+| `Itself::verdict` | `fn verdict(&self, cells: &[Extent2d], parts: &mut impl Parts, budget: &mut Budget, stop: &Stop) -> Result<Verdict, ItselfError>` | [itself.rs](../../crates/scx-surface/src/itself.rs) | Whether the surface meets itself over `cells`, which cover the box of parameters asked, where `parts` counts it. At most `1 << 14` cells and pairs of cells are looked at. |
+| `scx_surface::itself::Verdict` | `enum Verdict` | [itself.rs](../../crates/scx-surface/src/itself.rs) | What is known of a surface and itself (`Itself::verdict`). |
 | `scx_surface::one_to_one::Halted` | `enum Halted` | [one_to_one.rs](../../crates/scx-surface/src/one_to_one.rs) | A search cut short: no answer. |
 | `scx_surface::parting::Heights` | `struct Heights` | [parting.rs](../../crates/scx-surface/src/parting.rs) | The heights of one span over a plane, times the weights: Bézier coefficients and their errors, from the end where the span before it lies in the plane. |
 | `Heights::new` | `fn new(net: &[Hb], back: bool) -> Option<Self>` | [parting.rs](../../crates/scx-surface/src/parting.rs) | The heights of the span `net`, homogeneous points `(x, y, height, weight)`, from its low end, or its high one for `back`. `None` for a weight not proved positive. |
@@ -1656,6 +1663,11 @@
 | `scx_surface::Trim` | `trait Trim` | [normal_past.rs](../../crates/scx-surface/src/normal_past.rs) | Where a trim lies about a surface's parameters. |
 | `Trim::is_off` | `fn is_off(&mut self, cell: Extent2d) -> bool` | [normal_past.rs](../../crates/scx-surface/src/normal_past.rs) | Whether no point of `cell` is on the face, proved. |
 | `Trim::is_inside` | `fn is_inside(&mut self, uv: Point2) -> bool` | [normal_past.rs](../../crates/scx-surface/src/normal_past.rs) | Whether `uv` is strictly inside the face, proved. |
+| `scx_surface::itself::Parts` | `trait Parts` | [itself.rs](../../crates/scx-surface/src/itself.rs) | Which cells of a surface's parameters `Itself::verdict` is asked about. |
+| `Parts::known` | `fn known(&mut self, cell: Extent2d) -> bool` | [itself.rs](../../crates/scx-surface/src/itself.rs) | Whether all of `cell` is known: two such cells are not asked about each other. |
+| `Parts::off` | `fn off(&mut self, cell: Extent2d) -> bool` | [itself.rs](../../crates/scx-surface/src/itself.rs) | Whether none of `cell` is asked about. |
+| `Parts::inside` | `fn inside(&mut self, cell: Extent2d) -> bool` | [itself.rs](../../crates/scx-surface/src/itself.rs) | Whether all of `cell` is proved asked about. |
+| `Parts::fresh` | `fn fresh(&mut self, cell: Extent2d) -> bool` | [itself.rs](../../crates/scx-surface/src/itself.rs) | Whether all of `cell` is proved outside what is known. |
 
 ### Errors
 
@@ -1667,6 +1679,7 @@
 | `scx_surface::AxialError` | `enum AxialError<E = Infallible>` | [axial.rs](../../crates/scx-surface/src/axial.rs) | Why an axial section cannot be made. |
 | `AxialError::kind` | `const fn kind(&self) -> ErrorKind` | [axial.rs](../../crates/scx-surface/src/axial.rs) | The cause's kind (research 62 §10). |
 | `AxialError::name` | `const fn name(&self) -> &'static str` | [axial.rs](../../crates/scx-surface/src/axial.rs) | A stable name. |
+| `scx_surface::CarryError` | `enum CarryError` | [across.rs](../../crates/scx-surface/src/extend/across.rs) | Why `carry_across` gives no surface. |
 | `scx_surface::CoverError` | `enum CoverError` | [sheet_reach.rs](../../crates/scx-surface/src/sheet_reach.rs) | Why a cover stopped before an answer. |
 | `scx_surface::DropFitError` | `enum DropFitError` | [drop_fit.rs](../../crates/scx-surface/src/drop_fit.rs) | Why `fit_drop` gives no drop. |
 | `scx_surface::GapError` | `enum GapError` | [gap.rs](../../crates/scx-surface/src/gap.rs) | Why a gap has no bracket that meets its aim. |
@@ -1755,6 +1768,7 @@
 | `CurveFrameError::name` | `const fn name(&self) -> &'static str` | [curve.rs](../../crates/scx-surface/src/frames/curve.rs) | The cause's stable name. |
 | `scx_surface::frames::FrameError` | `enum FrameError` | [frames.rs](../../crates/scx-surface/src/frames.rs) | Why no frames were made. |
 | `FrameError::name` | `const fn name(&self) -> &'static str` | [frames.rs](../../crates/scx-surface/src/frames.rs) | The stable name. |
+| `scx_surface::itself::ItselfError` | `enum ItselfError` | [itself.rs](../../crates/scx-surface/src/itself.rs) | Why `Itself::verdict` has no answer. |
 | `scx_surface::ruled_strip::StripError` | `enum StripError` | [ruled_strip.rs](../../crates/scx-surface/src/ruled_strip.rs) | Why a strip check has no answer. |
 | `scx_surface::skinned::SkinnedError` | `enum SkinnedError` | [skinned.rs](../../crates/scx-surface/src/skinned.rs) | Why `skinned_surface` makes no surface. |
 | `SkinnedError::kind` | `fn kind(&self) -> ErrorKind` | [skinned.rs](../../crates/scx-surface/src/skinned.rs) | The error's kind. |
@@ -1844,6 +1858,7 @@
 | `scx_surface::datum` | [datum.rs](../../crates/scx-surface/src/datum.rs) | A surface's axis, centre, foot and normal, and facing point for the analytic kinds, in closed form: the surface half of the datum constructions (`scx_algo::geom::datum`). |
 | `scx_surface::extended_levels` | [extended_levels.rs](../../crates/scx-surface/src/extended_levels.rs) | Where the lines along a plane's normal meet a surface carried on without end (a plane, or a cylinder, cone, sphere or torus along its own surface): how far an extrusion over a profile's points must run to reach the To face it ends on, even where that surface lies farther along than the face's own body does. |
 | `scx_surface::frames` | [frames.rs](../../crates/scx-surface/src/frames.rs) | `frames` (research 75 `MK7a`): where along a path, and turned how, a section is carried, in closed form on lines, circular arcs and helices, with the least rotation at corners. |
+| `scx_surface::itself` | [itself.rs](../../crates/scx-surface/src/itself.rs) | Whether a surface comes back to one place at two parameters (`Itself::verdict`): the search `scx-local`'s extensions ask of a grown face, and `carry_across` of a surface run on straight. |
 | `scx_surface::no_width` | [no_width.rs](../../crates/scx-surface/src/no_width.rs) | A part of no width: the coincidence `tol` read in a NURBS surface's parameters over a box, by the bounds of its first partials there (`slack`). |
 | `scx_surface::one_to_one` | [one_to_one.rs](../../crates/scx-surface/src/one_to_one.rs) | Whether a surface runs through itself, proved on its enclosures: one to one over a box of its parameters (`injective`), and two boxes' images clear of each other (`apart`). |
 | `scx_surface::parting` | [parting.rs](../../crates/scx-surface/src/parting.rs) | A curve past a stretch of it in a plane: how far past the knot it is still in the plane by the rounding of the points, and whether it stands on one side from there on (row `PF7486`). |
@@ -1888,7 +1903,9 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_surface::COVER_SAMPLES` | `COVER_SAMPLES` | [cover.rs](../../crates/scx-surface/src/cover.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::CREASE` | `CREASE` | [one_plane.rs](../../crates/scx-surface/src/one_plane.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::Candidate` | `Candidate` | [recognize.rs](../../crates/scx-surface/src/recognize.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
+| `scx_surface::Carried` | `Carried` | [across.rs](../../crates/scx-surface/src/extend/across.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::Carry` | `Carry` | [path.rs](../../crates/scx-surface/src/procedural/path.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
+| `scx_surface::CarryError` | `CarryError` | [across.rs](../../crates/scx-surface/src/extend/across.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::CellBound` | `CellBound` | [approximate.rs](../../crates/scx-surface/src/approximate.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::CellPlace` | `CellPlace` | [sheet.rs](../../crates/scx-surface/src/gap/sheet.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::Check` | `Check` | [pcurve.rs](../../crates/scx-surface/src/pcurve.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
@@ -2008,6 +2025,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_surface::NormalBend` | `NormalBend` | [surface.rs](../../crates/scx-surface/src/surface.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::NormalPast` | `NormalPast` | [normal_past.rs](../../crates/scx-surface/src/normal_past.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::NormalSide` | `NormalSide` | [agree.rs](../../crates/scx-surface/src/recognize/agree.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
+| `scx_surface::NotCarried` | `NotCarried` | [across.rs](../../crates/scx-surface/src/extend/across.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::NotExact` | `NotExact` | [volume_map.rs](../../crates/scx-surface/src/volume_map.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::NotNear` | `NotNear` | [one_plane.rs](../../crates/scx-surface/src/one_plane.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::OFFSET_FIT_MOST_BODY_TOLERANCES` | `OFFSET_FIT_MOST_BODY_TOLERANCES` | [offset.rs](../../crates/scx-surface/src/procedural/offset.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
@@ -2206,6 +2224,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_surface::blend::span_lifted` | `span_lifted` | [rail.rs](../../crates/scx-surface/src/blend/rail.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
 | `scx_surface::blend::takes_a_fold` | `takes_a_fold` | [spine.rs](../../crates/scx-surface/src/blend/spine.rs) | [blend.rs](../../crates/scx-surface/src/blend.rs) |
 | `scx_surface::candidates` | `candidates` | [recognize.rs](../../crates/scx-surface/src/recognize.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
+| `scx_surface::carry_across` | `carry_across` | [across.rs](../../crates/scx-surface/src/extend/across.rs) | [lib.rs](../../crates/scx-surface/src/lib.rs) |
 | `scx_surface::certificate::Analytic` | `Analytic` | [kind.rs](../../crates/scx-surface/src/certificate/kind.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
 | `scx_surface::certificate::Node` | `Node` | [span.rs](../../crates/scx-surface/src/certificate/span.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
 | `scx_surface::certificate::Proof` | [`scx-curve`](scx-curve.md) `Proof` | [certificate.rs](../../crates/scx-curve/src/certificate.rs) | [certificate.rs](../../crates/scx-surface/src/certificate.rs) |
