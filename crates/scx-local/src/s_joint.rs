@@ -273,8 +273,13 @@ pub fn met(
 
 /// Whether the flat `flat`, moved by `d` along its normal with the round `near` that rests on it, uses up the wall
 /// `wall` between that round and the round `far`: what is left of it is less than the resolution, by the bar of
-/// [`SJoint::walled`]. Read of the section, before anything is made; false where the three are not read as two
-/// rounds tangent to a wall that stands square to the flat.
+/// [`SJoint::walled`]. Read of the section, before anything is made; false where the two rounds are not tangent, at
+/// their rails on `wall`, to one line square to the flat.
+///
+/// A test of the section only: it reads the two rails and not the surface of `wall`. The caller sees to it that
+/// `wall` is straight between them, a plane along the rounds or a cylinder about their axis. And it picks a way, no
+/// more: far out, where rounding hides the bar, it takes the resolution itself, where [`SJoint::rolled`] may still
+/// find the wall in doubt.
 ///
 /// **Cost.** A step for each use of the two rounds.
 ///
