@@ -289,6 +289,16 @@ enum Outer {
     Unread,
 }
 
+impl Outer {
+    /// What is known: `None` where it is not read, or read and not told.
+    const fn told(self) -> Option<bool> {
+        match self {
+            Self::Read(outer) => outer,
+            Self::Unread => None,
+        }
+    }
+}
+
 /// A walk over a body's entities that does nothing dearer than read them: a unit of `budget` for each
 /// [`READ_PER_UNIT`] of them, taken before they are read, and `stop` polled with it.
 struct Walk<'a> {
@@ -1209,7 +1219,14 @@ pub(crate) fn ahead(
                     // a footprint is an inner loop: the face's outline round a hole whose rim is
                     // asked is none, however far past it the blend goes (row PF9278)
                     let record = (face.record().loops.get(at)).filter(|_| normal.is_some());
-                    let outer = record.and_then(|x| x.is_outer(face.surface()));
+                    let outer = match record {
+                        Some(x) => {
+                            let mut walk = Walk::new(budget, cx.stop);
+                            walk.steps(x.uses.len())?;
+                            walk.is_outer(x, face.surface())?.told()
+                        }
+                        None => None,
+                    };
                     if outer == Some(true) {
                         continue;
                     }
@@ -1506,9 +1523,14 @@ impl Unread {
             }
         }
         let mut found = None;
-        for k in features.iter_mut().filter(|k| k.support == self.support) {
+        for k in features.iter_mut() {
             walk.step()?;
-            let Some(c) = k.column.as_ref().filter(|c| c.adds) else {
+            if k.support != self.support {
+                continue;
+            }
+            // of a boss on several feet, the one on this foot
+            let here = |c: &&Column| c.adds && c.footbox == self.foot.1;
+            let Some(c) = k.column.as_ref().filter(here) else {
                 continue;
             };
             walk.steps(c.walls.len())?;
@@ -1569,7 +1591,7 @@ fn one_of_two(
     bores: &[Feature],
     walk: &mut Walk<'_>,
 ) -> Result<Option<FaceId>, InsertError> {
-    let Some(adds) = new.column.as_ref().map(|c| c.adds) else {
+    let Some((adds, foot)) = new.column.as_ref().map(|c| (c.adds, c.footbox)) else {
         return Ok(None);
     };
     let Some(&any) = new.faces.first() else {
@@ -1578,7 +1600,9 @@ fn one_of_two(
     let mut found = None;
     for (i, k) in features.iter().enumerate() {
         walk.step()?;
-        if k.support == new.support && k.column.as_ref().is_some_and(|c| c.adds != adds) {
+        // on the same foot: a boss may stand on several
+        let twice = |c: &Column| c.adds != adds && c.footbox == foot;
+        if k.support == new.support && k.column.as_ref().is_some_and(twice) {
             walk.steps(k.faces.len())?;
             if k.faces.contains(&any) {
                 found = Some(i);
@@ -1939,10 +1963,15 @@ fn goes_round(
             Ok(_) | Err(_) => return Ok(false),
         }
     };
-    Ok(rec.loops.get(at).is_some_and(|l| {
-        let alone = scx_brep::FaceRecord::new(rec.surface.clone(), rec.sides, vec![l.clone()]);
-        alone.contains_uv(uv) != Some(scx_brep::UvSide::Inside)
-    }))
+    let Some(l) = rec.loops.get(at) else {
+        return Ok(false);
+    };
+    let mut walk = Walk::new(budget, cx.stop);
+    walk.steps(l.uses.len())?;
+    let alone = scx_brep::FaceRecord::new(rec.surface.clone(), rec.sides, vec![l.clone()]);
+    let mut pay = |units| walk.pay(units);
+    let region = scx_brep::PaidRegion::read(alone, &mut pay)?;
+    Ok(region.side(uv, &mut pay)? != Some(scx_brep::UvSide::Inside))
 }
 
 /// The feet, on `faces` in turn, of the ball of a convex rim's round as wide as
@@ -4919,7 +4948,9 @@ fn cut_at(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
-    if record.is_outer(surface) != Some(false) {
+    let mut walk = Walk::new(budget, cx.stop);
+    walk.steps(record.uses.len())?;
+    if walk.is_outer(record, surface)?.told() != Some(false) {
         return Ok(false);
     }
     for u in l.uses() {
@@ -5351,8 +5382,10 @@ fn bores(
         };
         let (frame, normal) = (*plane.frame(), Vec3::from(plane.frame().z()));
         for (at, (l, record)) in face.loops().zip(&face.record().loops).enumerate() {
-            budget.charge(1)?;
-            if record.is_outer(face.surface()) != Some(false) {
+            let mut walk = Walk::new(budget, cx.stop);
+            walk.steps(1 + record.uses.len())?;
+            // one not told is not opened, and [`other_mouths`] guards its rim
+            if walk.is_outer(record, face.surface())?.told() != Some(false) {
                 continue;
             }
             let Some(footbox) = loop_box(l) else { continue };
@@ -5396,7 +5429,9 @@ fn bores(
 
 /// The edges of the mouths of the holes in a boss that are none of its [`bores`], each with the hole's face
 /// there: the sharp convex edges of the loops inside one of its `faces`, and those of a cylinder that is
-/// hollow and does not start at the boss's foot, `walls` being the faces that do.
+/// hollow and does not start at the boss's foot, `walls` being the faces that do. A loop of which it is not
+/// told whether it is an inner one counts as one, but for the end of a band ([`winds`]) that a face not
+/// hollow closes ([`hollow_face`]).
 ///
 /// # Errors
 ///
@@ -5408,39 +5443,137 @@ fn other_mouths(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Vec<(scx_brep::EdgeId, FaceId)>, InsertError> {
-    let mut near = BTreeMap::new();
-    let mut walk = Walk::new(budget, cx.stop);
-    for &f in faces {
-        walk.step()?;
-        let Some(face) = body.face(f) else { continue };
-        let hollow = matches!(face.surface(), Surface::Cylinder(_))
-            && !walls.contains(&f)
-            && face.shell(FaceSide::Front).region().is_solid();
-        let record = face.record();
-        for (l, read) in face.loops().zip(&record.loops) {
-            walk.steps(1 + read.uses.len())?;
-            let inner = record.loops.len() > 1 && read.is_outer(face.surface()) == Some(false);
-            if !hollow && !inner {
+    let near = inner_rims(body, (walls, faces), &mut Walk::new(budget, cx.stop))?;
+    let mut holes = BTreeMap::new();
+    let mut mouths = Vec::new();
+    for (e, (hole, band)) in near {
+        if band {
+            let known = holes.get(&hole).copied();
+            let is = match known {
+                Some(is) => is,
+                None => hollow_face(body, hole, budget, cx)?,
+            };
+            holes.insert(hole, is);
+            if !is {
                 continue;
             }
-            for u in l.uses() {
-                let e = u.edge();
-                let other = e.fins().map(|fin| fin.face).find(|&g| g != f);
-                let Some(g) = other.filter(|g| faces.contains(g)) else {
-                    continue;
-                };
-                near.insert(e.id(), if hollow { f } else { g });
-            }
         }
+        mouths.push((e, hole));
     }
     let mut found = Vec::new();
-    for (e, hole) in near {
+    for (e, hole) in mouths {
         let bend = crate::plan::character(body, e, size, budget, cx.stop);
         if let Character::Sharp(Bend::Convex) = bend.map_err(InsertError::Plan)? {
             found.push((e, hole));
         }
     }
     Ok(found)
+}
+
+/// The edges [`other_mouths`] looks at between two of `faces`, each with the face past the loop it is in and
+/// whether that loop is the end of a band.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn inner_rims(
+    body: &Brep,
+    (walls, faces): (&BTreeSet<FaceId>, &BTreeSet<FaceId>),
+    walk: &mut Walk<'_>,
+) -> Result<BTreeMap<scx_brep::EdgeId, (FaceId, bool)>, InsertError> {
+    let mut near = BTreeMap::new();
+    for &f in faces {
+        walk.step()?;
+        let Some(face) = body.face(f) else { continue };
+        let hollow = matches!(face.surface(), Surface::Cylinder(_))
+            && !walls.contains(&f)
+            && solid_outside(face, face.surface());
+        let record = face.record();
+        for (l, read) in face.loops().zip(&record.loops) {
+            walk.steps(1 + read.uses.len())?;
+            let outer = if hollow || record.loops.len() < 2 {
+                Some(!hollow)
+            } else {
+                walk.is_outer(read, face.surface())?.told()
+            };
+            if outer == Some(true) {
+                continue;
+            }
+            let mut band = false;
+            if outer.is_none() {
+                walk.steps(read.uses.len())?;
+                band = winds(read, face.surface());
+            }
+            for u in l.uses() {
+                let e = u.edge();
+                let mut other = None;
+                for fin in e.fins() {
+                    walk.step()?;
+                    if fin.face != f {
+                        other = Some(fin.face);
+                        break;
+                    }
+                }
+                let Some(g) = other.filter(|g| faces.contains(g)) else {
+                    continue;
+                };
+                let seen = (if hollow { f } else { g }, band);
+                // one seen as a hole's from either face is one
+                let kept = near.entry(e.id()).or_insert(seen);
+                if !band {
+                    *kept = seen;
+                }
+            }
+        }
+    }
+    Ok(near)
+}
+
+/// Whether the face `f` across the end of a band goes down into the boss: a flat one does not, nor does a
+/// cylinder, a cone or a ball with the solid inside it, a dome or a taper. Any other may.
+///
+/// # Errors
+///
+/// A spent budget and a stop.
+fn hollow_face(
+    body: &Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some(face) = body.face(f) else {
+        return Ok(true);
+    };
+    let read = if cx.promotes() {
+        let near = 1e-3 * body.resolution().zone().mm();
+        crate::flat::read_as(body, f, near, budget, cx.stop)
+            .map_err(|h| InsertError::Plan(h.into()))?
+    } else {
+        Some(face.surface().clone())
+    };
+    Ok(match read {
+        Some(Surface::Plane(_)) => false,
+        Some(round @ (Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_))) => {
+            solid_outside(face, &round)
+        }
+        _ => true,
+    })
+}
+
+/// Whether the solid is on the side of `face` away from the axis or the middle of `round`, the cylinder, cone
+/// or ball it is: its normal looks there, or the other way where it is turned over.
+fn solid_outside(face: scx_brep::Face<'_>, round: &Surface) -> bool {
+    let sense = match round {
+        Surface::Cylinder(s) => s.sense(),
+        Surface::Cone(s) => s.sense(),
+        Surface::Sphere(s) => s.sense(),
+        _ => return false,
+    };
+    let out = match sense {
+        Sense::Forward => FaceSide::Front,
+        Sense::Reversed => FaceSide::Back,
+    };
+    face.shell(out).region().is_solid()
 }
 
 /// Refuses a boss put back on `at` where the fill stands in a mouth of one of its holes that nothing opens
@@ -11333,6 +11466,63 @@ mod tests {
         let (mut free, stop) = (Budget::unlimited(), Stop::new());
         let got = one_of_two(&mut two, &mut new, &[], &mut Walk::new(&mut free, &stop)).unwrap();
         assert!(got.is_none() && new.column.is_some());
+    }
+
+    /// The mouths of a hole along a step's wall in the side of a round boss are curved in the side's uv, and
+    /// telling that they are inner loops takes thousands of enclosures. Each is paid for before it is made:
+    /// a short grant and a stop end the read in the middle of them, as what they are.
+    #[test]
+    fn a_curved_mouth_is_paid_for_as_it_is_refined() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mm = Length::from_mm;
+        let at = |p: [f64; 3], z: Vec3, x: Vec3| {
+            Frame::new(Point3::new(p[0], p[1], p[2]), z, x).unwrap()
+        };
+        let slab = at([0.0, 30.0, 20.0], Vec3::Z, Vec3::X);
+        let slab = scx_make::block(&slab, [80.0, 30.0, 30.0].map(mm), &mut cx).unwrap();
+        let turn = Vec3::new(scx_num::fmath::cos(0.5), 0.0, scx_num::fmath::sin(0.5));
+        let boss = at([40.0, 38.0, 37.0], -Vec3::Y, turn);
+        let boss = scx_make::cylinder(&boss, mm(8.5), mm(10.5), &mut cx).unwrap();
+        let hole = at([5.0, 28.75, 37.0], Vec3::X, Vec3::Y);
+        let hole = scx_make::cylinder(&hole, mm(0.75), mm(70.0), &mut cx).unwrap();
+        let b = boolean(&slab.body, &boss.body, BooleanOp::Union, &mut cx).unwrap();
+        let b = boolean(&b.body, &hole.body, BooleanOp::Subtract, &mut cx).unwrap();
+        let body = b.body;
+        let mut dear = 0;
+        for f in body.faces().filter(|f| f.loops().count() > 1) {
+            let one = BTreeSet::from([f.id()]);
+            let read = |w: &mut Walk<'_>| inner_rims(&body, (&BTreeSet::new(), &one), w);
+            let mut all = Budget::unlimited();
+            assert!(
+                read(&mut Walk::new(&mut all, &Stop::new()))
+                    .unwrap()
+                    .is_empty()
+            );
+            let work = all.used();
+            dear = dear.max(work);
+            for k in [0, 1, work / 2, work - 1] {
+                let mut short = Budget::new(k);
+                let out = read(&mut Walk::new(&mut short, &Stop::new()));
+                assert!(
+                    matches!(out, Err(InsertError::Exhausted(_))),
+                    "{k} of {work}"
+                );
+            }
+            // each payment is of a few units, so all of these come before the last
+            for fuse in [0, 1, work / UNITS_PER_PART / 2] {
+                let (stop, mut all) = (Stop::new(), Budget::unlimited());
+                let mut walk = Walk::new(&mut all, &stop);
+                walk.fuse = Some(fuse);
+                assert!(
+                    matches!(read(&mut walk), Err(InsertError::Stopped)),
+                    "{fuse}"
+                );
+                assert!(all.used() < work, "{fuse}");
+            }
+        }
+        assert!(dear > 1000, "{dear}");
     }
 
     /// The rims of a boss's other holes: a slab with a block of 200 sides on it has none, the rim there being
