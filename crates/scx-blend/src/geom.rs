@@ -1657,7 +1657,8 @@ pub enum GeomError {
         /// The traced edge.
         edge: EdgeId,
         /// The rail left, mm; negative where the ends have passed each other. 0 where they cross
-        /// between the rails and each rail has its length (`ends_clear`).
+        /// between the rails or one passes the other beside the blend, and each rail has its length
+        /// (`ends_clear`).
         left: f64,
         /// The blend's size, mm (the larger of two distances).
         size: f64,
