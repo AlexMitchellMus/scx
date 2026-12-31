@@ -7,8 +7,8 @@
 //! as it was and the two are intersected.
 
 use super::{
-    Accuracy, BTreeMap, BlendAsk, Blended, Brep, Budget, EdgeId, EdgeShape, FaceId, InsertError,
-    MadeFace, Origin, Stop, Vec3,
+    Accuracy, BTreeMap, BlendAsk, Blended, Brep, Budget, Curve, EdgeId, EdgeShape, Extent1d,
+    FaceId, InsertError, Ivl, MadeFace, Origin, Point3, Stop, Vec3,
 };
 
 /// The faces a lead pass made, by the faces of the body asked that they were rolled on, for the
@@ -54,14 +54,14 @@ impl LeadBeside {
     /// - A chamfer took a face of `e` whole and ended on `e` itself (as wide as the face to the
     ///   resolution). The edge there now is the chamfer's with the other face.
     /// - `e` is chamfered, and across a flat its foot lies past a round of the pass
-    ///   ([`Self::foot_passes`]). The rail would run on along that round, and the chamfer's plane
+    ///   ([`Strip`]). The rail would run on along that round, and the chamfer's plane
     ///   would lean over with it.
     ///
     /// # Errors
     ///
     /// A spent budget or a stop.
     // perf: a unit a face of the pass beside `e`; where a chamfer took a face of `e`, one more a
-    // face the pass created
+    // face the pass created, once a face of `e`
     pub(super) fn reached(
         &mut self,
         body: &Brep,
@@ -74,102 +74,146 @@ impl LeadBeside {
             return Ok(false);
         };
         let chord = |s: scx_surface::blend::Section| s == scx_surface::blend::Section::Chord;
+        let Self { on, normals } = self;
         for f in faces {
-            for k in self.on.get(&f).cloned().unwrap_or_default() {
+            let mut by_chamfer = false;
+            // what the chamfer of `e` takes of `f`, read at the first round beside it
+            let mut strip = None;
+            for &k in on.get(&f).map_or(&[][..], Vec::as_slice) {
                 crate::flat::pay(1, budget, stop)?;
                 let Some(m) = first.made.get(k) else { continue };
-                if !chord(m.blend.section()) {
-                    if chord(ask.section)
-                        && self.foot_passes(body, first, (e, ask), (f, m), budget, stop)?
-                    {
-                        return Ok(true);
+                if chord(m.blend.section()) {
+                    by_chamfer = true;
+                } else if chord(ask.section) && !share_an_end(body, e, m.edge) {
+                    if strip.is_none() {
+                        strip = Some(Strip::of(normals, body, (e, ask), f, budget, stop)?);
                     }
-                } else if first.done.body.face(f).is_none() {
-                    let created = &first.done.changes.faces.created;
-                    crate::flat::pay(created.len() as u64, budget, stop)?;
-                    if !created.iter().any(|(p, _)| piece_of(first, *p, f)) {
+                    if let Some(Some(strip)) = &strip
+                        && strip.holds_a_rail(first, (f, m), budget, stop)?
+                    {
                         return Ok(true);
                     }
                 }
             }
+            if by_chamfer
+                && first.done.body.face(f).is_none()
+                && !left_a_piece(first, f, budget, stop)?
+            {
+                return Ok(true);
+            }
         }
         Ok(false)
     }
+}
 
-    /// The outward normal of `f` where its surface is a plane, or a net proved one within the
-    /// resolution. Only read, so whether nets are promoted does not matter.
-    fn normal(
-        &mut self,
+/// How many created faces are paid for, and the stop polled, at a time.
+const FACES_AT_ONCE: usize = 256;
+
+/// Whether the pass `first` left a piece of `f`, a face it took the name of, under another.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn left_a_piece(
+    first: &Blended,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    for some in first.done.changes.faces.created.chunks(FACES_AT_ONCE) {
+        crate::flat::pay(some.len() as u64, budget, stop)?;
+        if some.iter().any(|(p, _)| piece_of(first, *p, f)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The outward normal of `f` where its surface is a plane, or a net proved one within the
+/// resolution. Only read, so whether nets are promoted does not matter.
+fn normal(
+    normals: &mut BTreeMap<FaceId, Option<Vec3>>,
+    body: &Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, InsertError> {
+    if let Some(n) = normals.get(&f) {
+        return Ok(*n);
+    }
+    let mut n = crate::runout::outward(body, f);
+    if n.is_none()
+        && let Some(face) = body.face(f)
+        && let Some(acc) = Accuracy::new(body.resolution().approx())
+    {
+        crate::flat::pay_wall(face, budget, stop)?;
+        if let Some(p) = crate::flat::proved_plane(body, f, acc, budget, stop)? {
+            let z = Vec3::from(p.frame().z());
+            n = crate::flat::Flats::seen(&[(f, p.frame().origin(), z)]).facing(body, f);
+        }
+    }
+    normals.insert(f, n);
+    Ok(n)
+}
+
+/// Whether two edges have an end in common: picks that do meet in a corner, which is the later
+/// pass's.
+fn share_an_end(body: &Brep, a: EdgeId, b: EdgeId) -> bool {
+    let ends = |e: EdgeId| body.edge(e).map(scx_brep::Edge::ends);
+    matches!((ends(a), ends(b)), (Some(a), Some(b)) if a.iter().any(|v| b.contains(v)))
+}
+
+/// The part of a flat that a chamfer of a straight edge takes, square over the edge.
+struct Strip {
+    from: Point3,
+    along: Vec3,
+    across: Vec3,
+    /// From where to where it goes along the edge, which runs from 0: past an end that the side
+    /// beyond leans away from ([`Strip::past`]).
+    reach: [f64; 2],
+    /// How far into the flat.
+    foot: f64,
+    tol: f64,
+}
+
+impl Strip {
+    /// What the chamfer `ask` of `e` takes of the flat `f`. `None` where a face of `e` is no flat, `e`
+    /// no line, or the size has no foot of its own on `f`.
+    // perf: the poles of `e`; a net's proof once a face; a unit a use of `f`, to find `e` among them
+    fn of(
+        normals: &mut BTreeMap<FaceId, Option<Vec3>>,
         body: &Brep,
+        (e, ask): (EdgeId, &BlendAsk),
         f: FaceId,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<Vec3>, InsertError> {
-        if let Some(n) = self.normals.get(&f) {
-            return Ok(*n);
-        }
-        let mut n = crate::runout::outward(body, f);
-        if n.is_none()
-            && let Some(face) = body.face(f)
-            && let Some(acc) = Accuracy::new(body.resolution().approx())
-        {
-            crate::flat::pay_wall(face, budget, stop)?;
-            if let Some(p) = crate::flat::proved_plane(body, f, acc, budget, stop)? {
-                let z = Vec3::from(p.frame().z());
-                n = crate::flat::Flats::seen(&[(f, p.frame().origin(), z)]).facing(body, f);
-            }
-        }
-        self.normals.insert(f, n);
-        Ok(n)
-    }
-
-    /// Whether, across the flat `f`, the foot of the chamfer `ask` of `e` lies past the edge that the
-    /// round `m` of the pass left on it, anywhere beside `e`, by more than the resolution. The two may
-    /// lean towards one another by up to 45 degrees; at a wider angle, and where a face is no flat or
-    /// `e` no line, `false`.
-    // perf: a unit a use of the round's face; a net's proof once a face
-    fn foot_passes(
-        &mut self,
-        body: &Brep,
-        first: &Blended,
-        (e, ask): (EdgeId, &BlendAsk),
-        (f, m): (FaceId, &MadeFace),
-        budget: &mut Budget,
-        stop: &Stop,
-    ) -> Result<bool, InsertError> {
+    ) -> Result<Option<Self>, InsertError> {
         let tol = body.resolution().approx().mm();
-        // two picks with a common end meet in a corner, which is the later pass's
-        let ends = |e: EdgeId| body.edge(e).map(scx_brep::Edge::ends);
-        if let (Some(own), Some(round)) = (ends(e), ends(m.edge))
-            && own.iter().any(|v| round.contains(v))
-        {
-            return Ok(false);
-        }
         let Some(faces @ [a, b]) = crate::flat_corner::two_faces(body, e) else {
-            return Ok(false);
+            return Ok(None);
         };
         let (on, other) = if b == f { (1, a) } else { (0, b) };
         let (Some(n), Some(o)) = (
-            self.normal(body, f, budget, stop)?,
-            self.normal(body, other, budget, stop)?,
+            normal(normals, body, f, budget, stop)?,
+            normal(normals, body, other, budget, stop)?,
         ) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(edge) = body.edge(e) else {
-            return Ok(false);
+            return Ok(None);
         };
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
-            return Ok(false);
+            return Ok(None);
         };
         let line = curve
             .line_within_paid(*interval, tol, || crate::flat::pay(1, budget, stop))
             .map_err(InsertError::from)?;
         let (p, q) = (edge.start().point(), edge.end().point());
         let Some(d) = line.and_then(|_| (q - p).normalized()).map(Vec3::from) else {
-            return Ok(false);
+            return Ok(None);
         };
         let Some(across) = n.cross(d).normalized().map(Vec3::from) else {
-            return Ok(false);
+            return Ok(None);
         };
         // on a convex edge the way into `f` leads away from the other face's outward side
         let across = if across.dot(o) < 0.0 { across } else { -across };
@@ -182,9 +226,121 @@ impl LeadBeside {
                     let [one, two] = held.setbacks;
                     (if on == 1 { two } else { one }).mm()
                 }
-                Ok(None) | Err(_) => return Ok(false),
+                Ok(None) | Err(_) => return Ok(None),
             },
         };
+        let mut strip = Self {
+            from: p,
+            along: d,
+            across,
+            reach: [0.0, (q - p).length()],
+            foot,
+            tol,
+        };
+        if let Some(face) = body.face(f) {
+            for l in face.loops() {
+                crate::flat::pay(1 + l.len() as u64, budget, stop)?;
+            }
+        }
+        if let Some(own) = edge.uses_on(|x| x.id() == f).next() {
+            let past = [
+                strip.past(own, false, budget, stop)?,
+                strip.past(own, true, budget, stop)?,
+            ];
+            for t in past {
+                let [low, high] = strip.reach;
+                strip.reach = [low.min(t), high.max(t)];
+            }
+        }
+        Ok(Some(strip))
+    }
+
+    /// Where along the edge a point is, and how far into the flat.
+    fn place(&self, p: Point3) -> [f64; 2] {
+        [self.along, self.across].map(|a| (p - self.from).dot(a))
+    }
+
+    /// [`Self::place`] of a box.
+    fn hold(&self, b: Point3<Ivl>) -> [Ivl; 2] {
+        let o = self.from;
+        let v = [
+            b.x - Ivl::from(o.x),
+            b.y - Ivl::from(o.y),
+            b.z - Ivl::from(o.z),
+        ];
+        [self.along, self.across].map(|a| crate::flat::dot(v, [a.x, a.y, a.z].map(Ivl::from)))
+    }
+
+    /// The furthest place along the edge that the flat's boundary comes to from an end of its use `own`,
+    /// the one it runs to for `on`, before it is a foot into the flat or back at the edge's line. A
+    /// curved side counts by its box, so no less than it takes.
+    // perf: a unit a side walked, and an enclosure of each curved one
+    fn past(
+        &self,
+        own: scx_brep::Use<'_>,
+        on: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, InsertError> {
+        let [low, high] = self.reach;
+        let far = |u: scx_brep::Use<'_>| (if on { u.end() } else { u.start() }).point();
+        let [mut t0, mut w0] = self.place(far(own));
+        let up = t0 > 0.5 * (low + high);
+        let further = |a: f64, b: f64| if up { a.max(b) } else { a.min(b) };
+        let mut most = if up { high } else { low };
+        let mut u = if on { own.next() } else { own.prev() };
+        while u.position() != own.position() {
+            crate::flat::pay(1, budget, stop)?;
+            let [t1, w1] = self.place(far(u));
+            match u.edge().shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                } => {
+                    let end = if w1 > self.foot {
+                        t0 + (t1 - t0) * ((self.foot - w0) / (w1 - w0))
+                    } else if w1 > self.tol {
+                        t1
+                    } else if w0 > self.tol {
+                        // back over the edge's line
+                        t0 + (t1 - t0) * (w0 / (w0 - w1.min(0.0)))
+                    } else {
+                        // along that line or away from the flat
+                        t0
+                    };
+                    most = further(most, end);
+                }
+                EdgeShape::Curve { curve, interval } => {
+                    let units = scx_curve::enclosure_units(curve);
+                    let spans = curve.spans_over(interval.min(), interval.max()) as u64;
+                    crate::flat::pay(units.saturating_mul(spans), budget, stop)?;
+                    let [t, w] = self.hold(curve.enclose_over(interval.min(), interval.max()));
+                    if w.hi > self.tol {
+                        most = further(most, if up { t.hi } else { t.lo });
+                    }
+                }
+                EdgeShape::Collapsed => {}
+            }
+            if w1 >= self.foot || w1 <= self.tol {
+                break;
+            }
+            (t0, w0) = (t1, w1);
+            u = if on { u.next() } else { u.prev() };
+        }
+        Ok(most)
+    }
+
+    /// Whether the edge that the round `m` of the pass `first` left on the flat `f` is somewhere under
+    /// the foot, by more than the resolution. That edge may be straight or curved, lean over the picked
+    /// one by any angle, or run into it.
+    // perf: a unit a use of the round's face, and the pieces read of the edges it left on `f`
+    fn holds_a_rail(
+        &self,
+        first: &Blended,
+        (f, m): (FaceId, &MadeFace),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
         let Some(round) = first.done.body.face(m.face) else {
             return Ok(false);
         };
@@ -194,19 +350,53 @@ impl LeadBeside {
             if !rail.fins().any(|x| piece_of(first, x.face, f)) {
                 continue;
             }
-            let ends = [rail.start(), rail.end()].map(|v| v.point() - p);
-            let [w0, w1] = ends.map(|v| v.dot(across));
-            let [t0, t1] = ends.map(|v| v.dot(d));
-            // the stretch of `e` that the rail runs beside, and how near it comes there
-            let (low, high) = (t0.min(t1).max(0.0), t0.max(t1).min((q - p).length()));
-            if high - low <= tol || (w1 - w0).abs() > (t1 - t0).abs() {
+            let EdgeShape::Curve { curve, interval } = rail.shape() else {
                 continue;
-            }
-            let at = |t: f64| w0 + (w1 - w0) * ((t - t0) / (t1 - t0));
-            let near = at(low).min(at(high));
-            if near > 0.0 && foot > near + tol {
+            };
+            if self.holds_some_of(curve, *interval, budget, stop)? {
                 return Ok(true);
             }
+        }
+        Ok(false)
+    }
+
+    /// Whether `curve` has a point over `over` that lies inside by more than the resolution.
+    ///
+    /// Decided on enclosures: a piece whose box stays out is dropped, one with its middle inside
+    /// answers, and any other is halved. So a curve that only touches the strip, or ends on its edge
+    /// to within rounding on either side, is not in it. One that comes inside by less than an eighth
+    /// of the resolution more than that may be read either way.
+    // perf: what an enclosure costs at the curve's degree, a span and a piece
+    fn holds_some_of(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, InsertError> {
+        let sides = [self.reach, [0.0, self.foot]];
+        let units = scx_curve::enclosure_units(curve);
+        let mut open = vec![(over.min(), over.max())];
+        while let Some((a, b)) = open.pop() {
+            crate::flat::pay(1, budget, stop)?;
+            let spans = curve.spans_over(a, b) as u64;
+            crate::flat::pay(units.saturating_mul(spans), budget, stop)?;
+            let out = 1.125 * self.tol;
+            let held = self.hold(curve.enclose_over(a, b));
+            if (held.iter().zip(sides)).any(|(r, [lo, hi])| r.hi <= lo + out || r.lo >= hi - out) {
+                continue;
+            }
+            let c = a + 0.5 * (b - a);
+            if !(a < c && c < b) {
+                continue;
+            }
+            let at = self.hold(curve.point_over(Ivl::from(c)));
+            let tol = self.tol;
+            if (at.iter().zip(sides)).all(|(r, [lo, hi])| r.lo > lo + tol && r.hi < hi - tol) {
+                return Ok(true);
+            }
+            open.push((c, b));
+            open.push((a, c));
         }
         Ok(false)
     }
@@ -324,5 +514,126 @@ mod tests {
             let stopped = ask(&part, 2.0, &mut Budget::unlimited(), &stop);
             assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
         }
+    }
+
+    /// Beside an edge of 30 along x, 1.5 into the flat along y.
+    const STRIP: Strip = Strip {
+        from: Point3::ORIGIN,
+        along: Vec3::new(1.0, 0.0, 0.0),
+        across: Vec3::new(0.0, 1.0, 0.0),
+        reach: [0.0, 30.0],
+        foot: 1.5,
+        tol: 1e-5,
+    };
+
+    fn holds(curve: &Curve, over: Extent1d) -> bool {
+        (STRIP.holds_some_of(curve, over, &mut Budget::unlimited(), &Stop::new())).unwrap()
+    }
+
+    /// A curve and its spline copy, which must be read alike.
+    fn holds_both(curve: &Curve, over: Extent1d) -> bool {
+        let net = Curve::Nurbs(std::sync::Arc::new(curve.nurbs_over(over).unwrap()));
+        let got = holds(curve, over);
+        assert_eq!(holds(&net, over), got, "{curve:?}");
+        got
+    }
+
+    fn straight(a: [f64; 2], b: [f64; 2]) -> bool {
+        let [p, q] = [a, b].map(|[x, y]| Point3::new(x, y, 0.0));
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let [there, back] = [(p, q), (q, p)].map(|(p, q)| {
+            let l = scx_curve::Line::new(p, q - p).unwrap();
+            holds_both(&Curve::Line(l), over)
+        });
+        assert_eq!(there, back, "{a:?} {b:?}");
+        there
+    }
+
+    /// A rail is under the foot where some of it is, whichever side of the edge's line rounding puts
+    /// an end on, and at any lean. One wholly on the other side of that line is not.
+    #[test]
+    fn a_straight_rail_is_under_the_foot_where_some_of_it_is() {
+        for (a, b, want) in [
+            ([0.0, 6.0], [30.0, 5e-16], true),
+            ([0.0, 6.0], [30.0, 0.0], true),
+            ([0.0, 6.0], [30.0, -5e-16], true),
+            ([0.0, 6.0], [30.0, -4.0], true),
+            // the other side, one end on the line to rounding
+            ([0.0, -6.0], [30.0, -5e-16], false),
+            ([0.0, -6.0], [30.0, 5e-16], false),
+            ([0.0, -1.0], [30.0, -1.0], false),
+            // at the foot, and past it
+            ([0.0, 1.5], [30.0, 1.5], false),
+            ([0.0, 1.499_995], [30.0, 1.499_995], false),
+            ([0.0, 1.499_98], [30.0, 1.499_98], true),
+            ([0.0, 6.0], [30.0, 1.5], false),
+            // steeper than 45 degrees, square to the edge, and past its end
+            ([29.0, 0.5], [40.0, 25.0], true),
+            ([29.5, 1.0], [29.5, 9.0], true),
+            ([30.0, 1.0], [30.0, 9.0], false),
+            ([31.0, 0.5], [40.0, 25.0], false),
+        ] {
+            assert_eq!(straight(a, b), want, "{a:?} {b:?}");
+        }
+    }
+
+    /// The part of the circle about `(15, y)` that is above `y + r cos(half)`, below it for `down`.
+    fn arched(y: f64, r: f64, half: f64, down: bool) -> bool {
+        let x = Vec3::new(0.0, if down { -1.0 } else { 1.0 }, 0.0);
+        let f = Frame::new(Point3::new(15.0, y, 0.0), Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+        let c = scx_curve::Circle::new(f, Length::from_mm(r), scx_num::frame::Sense::Forward);
+        let over = Extent1d::new(-half, half).unwrap();
+        holds_both(&Curve::Circle(c.unwrap()), over)
+    }
+
+    /// A curved rail is read itself: its ends say neither that it dips under the foot nor that it
+    /// does not.
+    #[test]
+    fn a_curved_rail_is_not_read_by_its_ends() {
+        // down to 1.4 between ends at 11.4 and more, and down to 1.6
+        assert!(arched(21.4, 20.0, 1.0, true));
+        assert!(!arched(21.6, 20.0, 1.0, true));
+        // down to the foot exactly
+        assert!(!arched(21.5, 20.0, 1.0, true));
+        // from one end at 1, past the edge's end, to the other, 6.57 up over the edge's ends
+        assert!(!arched(1.0, 16.0, 0.5 * core::f64::consts::PI, false));
+        // the same from 1 beside the edge
+        assert!(arched(1.0, 14.0, 0.5 * core::f64::consts::PI, false));
+    }
+
+    /// A rail of many spans that has to be halved: the work is what is charged, and grows about as the
+    /// spans do.
+    #[test]
+    fn a_rail_of_many_spans_is_paid_for() {
+        let used = |n: u32| {
+            // down to 1.6 at the edge's end, then under the foot past it
+            let pts: Vec<[f64; 3]> = (0..=n)
+                .map(|k| {
+                    let t = f64::from(k) / f64::from(n);
+                    let y = if t < 0.75 { 6.0 - 5.2 * t } else { 0.5 };
+                    [48.0 * t, y, 0.0]
+                })
+                .collect();
+            let mut knots = vec![0.0];
+            knots.extend((0..=n).map(f64::from));
+            knots.push(f64::from(n));
+            let knots = scx_nurbs::KnotVector::new(1, knots).unwrap();
+            let net = scx_nurbs::NurbsCurve::new(knots, pts, None).unwrap();
+            let (net, over) = (
+                Curve::Nurbs(std::sync::Arc::new(net)),
+                Extent1d::new(0.0, f64::from(n)).unwrap(),
+            );
+            let mut all = Budget::unlimited();
+            let got = STRIP.holds_some_of(&net, over, &mut all, &Stop::new());
+            assert!(!got.unwrap());
+            let least = all.used();
+            let short = STRIP.holds_some_of(&net, over, &mut Budget::new(least - 1), &Stop::new());
+            assert!(matches!(short, Err(InsertError::Exhausted(_))), "{short:?}");
+            let exact = STRIP.holds_some_of(&net, over, &mut Budget::new(least), &Stop::new());
+            assert!(!exact.unwrap());
+            least
+        };
+        let (one, four) = (used(64), used(256));
+        assert!(one > 64 && four < 7 * one, "{one} {four}");
     }
 }
