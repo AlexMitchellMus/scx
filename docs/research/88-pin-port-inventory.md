@@ -181405,3 +181405,29 @@ Tests: `post_in_groove`.
 - **Not read:** a face between the two that is no flat.
 - sampled: none. retries: none. splits: none. slow-downs: one more blend and one Boolean for each pick carried.
 - Tests: `scx-blend/tests/round_beside_a_chamfer.rs`, `scx-blend/src/insert/lead_beside/bent.rs`.
+
+## PF12587 as built (2026-12-31): an upright rounded or chamfered after its post's foot was (#3264)
+
+**Seen.** A post with leaning walls on a plate, its foot rounded, then an upright: refused (`blend_end_faces`), from 0.001 degrees on. The hollow twin, a pocket's upright after its rim was rounded edge by edge, too. With upright walls it built.
+
+**Cause.** At a lean two foot rounds meet in a crease that leaves the vertex tangent to the upright. Each round touches its wall along a line and bends away from it, on the side the ball is not on. So a ball rolling between the walls meets neither: "the cut by both end faces" has no cut to find.
+
+**Cure.** `free_cap::FallsAway` reads that shape at the vertex, for posts and pockets, planes and spline copies: both side edges lines on the support's side, both faces beyond bending away and tangent to the supports as far as the rail lies from the vertex. Tangent means that a face carried back over its support from the side line stands no more than half the approximation accuracy off it there. The slope is read at the vertex and where the rail comes to the side line; along a cylinder's or a cone's line it is the same everywhere, and a net's turn between the two places isn't read. The choice of an end, the plan, the cap and the wider search for a chamfer's crossings all go by this one reading. A round ends there on the plane of the two side lines, as at a leaning end (PF6385). `plan::ends_on_side_lines` lets no rail roll on there.
+
+**Chamfers** cross the foot's rounds, so they can go on. By the general rule (D209):
+- `Square` ends them flat on the same plane, and `BlendStoppedAtEnd` names the face that stays.
+- `RunOn` goes on over the rounds to the plate, and `BlendRanPastEnd` says so.
+- At a post with upright walls the foot's corner has a face of its own between the two rounds. A run-on would have to take it whole, which isn't built, so there all three styles end flat, as in 0.10.0, and `RunOn` says it changed nothing. By D209 it should go on there too. Until it does, a chamfer asked to run on jumps between lean 0 (0.620564 mm³ on the five-sided post at 0.3; by hand it should be 0.698177) and 0.001 degrees (0.699352): open, PF13440 (#4155).
+- `AsBefore` does what 0.10.0 did: flat at lean 0, on to the plate at any other lean. Seven narrow chamfers it refused are cut the same way as their neighbours: `geom::round_cuts` looked for crossings only as far aside as the chamfer is wide, and the foot flares out farther.
+- For rounds the three styles agree, so no choice is offered.
+- Where a face bends away but turns off its wall at an angle, the end isn't of this kind: it ends at the joint by every style, as in 0.10.0. `RunOn` says there that it changed nothing.
+- `BlendRanPastEnd` is read off the finished body: a corner of the chamfer's face stands past the plane it would have stopped on.
+
+**Checked.** Rounds: section times the length between the side lines and the top. Chamfers that run on: an integral over the height. Pocket over a floor round: the same with the floor's round taken off. All to 1e-7 mm³ or better, with a clean full check, Prove and Sample.
+
+**Pin.** Builds them, but for 0.1 degrees, where it fails on the round and on the chamfer. It ends both on the plane square to the edge: 0.00005 mm³ from ours at radius 0.3 and lean 5, 0.015 at radius 2. It has no run-on there.
+
+**Not covered.**
+- The ridge below the disc of the issue's pyramid: its faces go on past curved lines, not straight ones. Refused (`trace_roll_on`); the pin refuses it as well. PF13441 (#4156).
+- Chamfers between spline copies by `AsBefore`, as before.
+- A post whose foot has unlike radii edge by edge: the third foot edge is refused (`blend_face_closes_to_point`), before any upright is asked.

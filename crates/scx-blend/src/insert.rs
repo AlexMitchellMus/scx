@@ -4143,7 +4143,8 @@ fn step_read(
     };
     // (a pass that works on another body may lose the choice of an end: never a silent stop, nor a run-on at an end
     // beside it that was asked to stop)
-    let on_over = |w: &&Widening| w.style == crate::EndStyle::RunOn && !w.goes_straight();
+    let on_over =
+        |w: &&Widening| w.style == crate::EndStyle::RunOn && !w.goes_straight() && w.foot.is_none();
     if wide.iter().any(|w| on_over(&w)) {
         let ran = counted((since, &mut *read), cx, |b, cx| {
             let mut ran = BTreeSet::new();
@@ -4177,11 +4178,24 @@ fn step_read(
     };
     let own_work = |m: &Blended| m.done.report.work.saturating_sub(stated);
     let mut done = noted(since, cx, place, own_work)?;
+    // what a chamfer did at an end where faces carry its own on is read off the body, not taken from the asking
+    let mut ran = Vec::new();
+    if wide.iter().any(|w| w.foot.is_some()) {
+        ran = counted((since, &mut *read), cx, |b, cx| {
+            let mut said = Vec::new();
+            for w in &wide {
+                crate::opening::pay(b, cx.stop)?;
+                said.extend(w.ran_over(body, (&done.done.body, &done.made), b, cx.stop)?);
+            }
+            Ok(said)
+        })?;
+    }
     within_budget(since, cx)?;
     done.done.report.work = cx.scratch.charged().saturating_sub(since);
     if !wide.is_empty() {
         let stopped = wide.iter().filter_map(Widening::said);
         done.done.report.warnings.extend(stopped);
+        done.done.report.warnings.extend(ran);
         done.done.report.warnings.sort();
     }
     if !beside.is_empty() {
@@ -4259,6 +4273,40 @@ fn counted<T>(
     found
 }
 
+/// Whether a corner of a face of `faces`, made on one of `edges`, stands on the body `made` past the plane of the unit
+/// normal `normal` through the vertex `v` of `given`, by more than the resolution.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: PF12587: the corners of the faces a chamfer made, once for each end where faces carry its own on
+pub(crate) fn went_past(
+    given: &Brep,
+    (v, edges, normal): (VertexId, [EdgeId; 2], Vec3),
+    (made, faces): (&Brep, &[MadeFace]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    crate::opening::pay(budget, stop)?;
+    let Some(end) = given.vertex(v).map(scx_brep::Vertex::point) else {
+        return Ok(false);
+    };
+    let tol = given.resolution().approx().mm();
+    for m in faces {
+        crate::opening::pay(budget, stop)?;
+        if !edges.contains(&m.edge) {
+            continue;
+        }
+        for u in made.face(m.face).into_iter().flat_map(scx_brep::Face::uses) {
+            crate::opening::pay(budget, stop)?;
+            if (u.end().point() - end).dot(normal) > tol {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// An end of a picked edge behind whose front wall the opening widens ([`crate::behind_front::Behind::Widens`]),
 /// or may: the one decision both the style built there and the warning go by.
 struct Widening {
@@ -4275,12 +4323,55 @@ struct Widening {
     past: Option<f64>,
     /// Whether a run-on there is the straight one: what the opening does is not established, or the blend is a fill.
     straight: bool,
+    /// Where nothing widens and `face` is one a chamfer goes on over ([`crate::BlendEnd`]'s `foot`): the unit
+    /// normal of the plane through the end that a chamfer which stops ends on.
+    foot: Option<Vec3>,
 }
 
 impl Widening {
     /// Whether the end runs on, and not over an opening.
     fn goes_straight(&self) -> bool {
         self.straight && self.style == crate::EndStyle::RunOn
+    }
+
+    /// What a chamfer at an end where faces carry its own on did on the body `made`: `None` where it stopped as
+    /// asked, and at any other end. Asked to run on, it says that it ran past the end, how far not said, or that
+    /// asking changed nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`InsertError::RunOn`] where it was asked to stop and ran past, a spent budget or a stop.
+    fn ran_over(
+        &self,
+        given: &Brep,
+        made: (&Brep, &[MadeFace]),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Warning>, InsertError> {
+        let Some(normal) = self.foot else {
+            return Ok(None);
+        };
+        let at = (self.vertex, [self.edge, self.piece], normal);
+        let past = went_past(given, at, made, budget, stop)?;
+        let kind = match (self.style, past) {
+            (crate::EndStyle::RunOn, true) => WarningKind::BlendRanPastEnd {
+                end: self.vertex,
+                by: None,
+            },
+            (crate::EndStyle::RunOn, false) => WarningKind::RunOnChangedNothing,
+            (crate::EndStyle::Square, true) => {
+                return Err(InsertError::RunOn {
+                    edge: self.edge,
+                    vertex: self.vertex,
+                    why: crate::RunOnWhy::NotCut,
+                });
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Warning {
+            entity: Entity::Edge(self.edge),
+            kind,
+        }))
     }
 
     /// That a blend that stops there does so.
@@ -4479,6 +4570,19 @@ fn widening(
     for (end, style) in ends {
         cx.stop.check()?;
         budget.charge(1)?;
+        if let Some(over) = end.foot {
+            out.push(Widening {
+                edge: end.edge,
+                piece: end.piece,
+                vertex: end.vertex,
+                style: *style,
+                face: over.face,
+                past: None,
+                straight: false,
+                foot: Some(over.normal),
+            });
+            continue;
+        }
         let Some(ask) = asked.get(&end.edge) else {
             continue;
         };
@@ -4500,6 +4604,7 @@ fn widening(
             face,
             past,
             straight: doubt || read.fill,
+            foot: None,
         }));
     }
     Ok(out)
@@ -4525,7 +4630,7 @@ fn follows_beside(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<(), InsertError> {
-    let over = |w: &Widening| w.style == crate::EndStyle::RunOn && !w.straight;
+    let over = |w: &Widening| w.style == crate::EndStyle::RunOn && !w.straight && w.foot.is_none();
     if opts.wall_foot != WallFoot::CutUnder || !wide.iter().any(over) {
         return Ok(());
     }
