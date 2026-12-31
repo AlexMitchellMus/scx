@@ -1441,8 +1441,11 @@ fn plane_normal(rows: impl Iterator<Item = Vec3> + Clone) -> Option<Vec3> {
     let along: Vec3 = along.normalized()?.into();
     let off = rows.map(|q| q - along * q.dot(along));
     let wide = off.clone().fold(0.0, |m: f64, q| m.max(q.length()));
-    let across = eigen(off.map(|q| q / wide)).map(|(_, [_, _, most])| most);
     // points along one line have no way across it
+    if wide == 0.0 {
+        return Some(least);
+    }
+    let across = eigen(off.map(|q| q / wide)).map(|(_, [_, _, most])| most);
     let n = across.and_then(|w| along.cross(w).normalized());
     Some(n.map_or(least, Vec3::from))
 }
@@ -2296,10 +2299,17 @@ mod straight_tests {
                 }
             }
         }
-        // points along one line still give a direction square to it
-        let line = (-4..=4).map(|i| Vec3::new(0.6, 0.0, 0.8) * f64::from(i));
-        let n = plane_normal(line).unwrap();
-        assert!(n.dot(Vec3::new(0.6, 0.0, 0.8)).abs() <= 1e-12 * n.length());
+        // points along one line still give a direction square to it: along an axis nothing at all is left
+        // off it, and the direction of least spread is the answer as it is
+        for way in [Vec3::new(0.6, 0.0, 0.8), Vec3::X, Vec3::Y, Vec3::Z] {
+            let line = (-4..=4).map(|i| way * f64::from(i));
+            let n = plane_normal(line.clone()).unwrap();
+            assert!(n.length() > 0.5 && n.dot(way).abs() <= 1e-12 * n.length());
+            if way.x * way.z == 0.0 {
+                let (_, [least, ..]) = eigen(line).unwrap();
+                assert_eq!(n.to_array(), least.to_array());
+            }
+        }
     }
 
     /// A cubic arc of 0.3 rad and radius 2 swept 0.2 along `z`, each upright line of its net cut
