@@ -468,7 +468,7 @@ pub fn sweep_point_path_joined(
 ///
 /// # Errors
 ///
-/// As [`sweep_point_path`], and [`PathSweepCause::End`] for an end's length that is no more than the
+/// As [`sweep_point_path`], and [`PathSweepCause::End`] for an end's length under 1000 times the
 /// resolution, two ends together longer than the path, a closed path or one with a corner, a region
 /// with a hole, guide rails, a twist or an end scale.
 pub fn sweep_point_path_ended(
@@ -3287,6 +3287,9 @@ impl<'a> Walk<'a> {
     /// The sections of `run` its skin is cut at ([`creases`]), with shrinking ends each stretch read on
     /// its own: where an end begins the skin is cut whatever is beside it.
     fn creases(&self, run: &[Placed], cut: &[f64], round: bool) -> Vec<usize> {
+        if self.ends.is_none() {
+            return creases(run, cut, round);
+        }
         let mut out = Vec::new();
         let mut start = 0;
         let begun = self.begun().chain(core::iter::once(1.0));
@@ -3298,7 +3301,7 @@ impl<'a> Walk<'a> {
             let inner: Vec<f64> = (cut.iter().copied())
                 .filter(|&u| {
                     let at_end = |p: Option<&Placed>| p.is_some_and(|p| p.u == u);
-                    self.ends.is_none() || !(at_end(part.first()) || at_end(part.last()))
+                    !(at_end(part.first()) || at_end(part.last()))
                 })
                 .collect();
             out.extend(creases(part, &inner, round).into_iter().map(|k| k + start));
