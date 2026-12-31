@@ -181338,3 +181338,22 @@ Tests: scx-offset `ring_groove_post.rs` (two more) and `offset_closed_net.rs`; s
 - **Refused:** a point past the net, one named twice (`FieldError::Twice`, new), one that `locks` holds at any weight, and a weight, a move or a sum that is not finite. The field does not keep its locks, so they are given again.
 - Not here: the second part of #2248, an outline without its slits.
 - Tests: `offset_field_tests`, heights by hand from the Bernstein weights. sampled: none. retries: none. slow-downs: none.
+
+## PF13149 as built (2026-12-31): two rounds beside a narrow flat and a narrower face
+
+Two rounds on the edges of a narrow flat were refused at one size between two that build, where a face beside the flat
+is narrower than the round. The kept round of one pick was cut first, and the other found no flat to stand on.
+
+- `flat_corner::over_far_edge` reads the two picks as one corner where their bands meet on the flat, the band of a round
+  that keeps a far edge being the kept round's. The one round of the larger radius is picked in their place and keeps the
+  far edge, as one picked on the corner drawn without the flat does. It is read before `kept_first`.
+- Under `EdgeOverflow::RollPast` nothing changes.
+- From the size where the two meet, bodies that 0.8.0 built with both rounds rolled past the far edge become the one round.
+- `own_splits::across_from_one`: a pick in pieces across the flat is made one edge first.
+- This changes the gate of row PF3962, which refused a round whose foot lies past a side face: where one ball rests on
+  that face's far edge and touches the other side, it is built. A ball that needs far edges on both sides is not.
+
+The pin (`blend::run_out::plan_past_swallowed_edges`, `ad0b97bd24`) cuts the one round from the same size, and refuses from
+a larger one on (`StripEdgeLeftSharp`). Tests: `round_narrow_flat.rs`, volumes from the outline.
+
+Not taken: a far edge on both sides of the flat for one ball, a far edge that is picked too, walls that lean.

@@ -1,0 +1,540 @@
+// Written for solidcorex. Apache-2.0.
+//! Two rounds on the edges of a narrow flat, beside a face narrower than they are (row `PF13149`).
+//! While both fit on the flat each keeps the narrow face's far edge or its own section; from the size
+//! where they meet there on, one round takes the flat, rests on that far edge and touches the wall
+//! across, as a round of the corner drawn without the flat does.
+//!
+//! The truth is the outline's: what a round takes is a polygon less the segment of its circle.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use crate::sc::{edge_at, extrude_xy, mm, polygon, vol};
+use scx_blend::{BlendAsk, BlendOptions, EdgeOverflow, InsertError, Size, blend_with};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Removal, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity};
+use scx_check::Scope;
+use scx_num::budget::Stop;
+use scx_num::cert::Proofs;
+use scx_num::fmath;
+use scx_surface::blend::Section;
+
+type P = [f64; 2];
+
+const HIGH: f64 = 20.0;
+/// The flat from the wall `x = 0` to the narrow face, and that face's far end.
+const B: P = [0.0, 3.5];
+const C: P = [1.1, 0.9];
+const D: P = [2.3, 0.3];
+
+/// The part's outline: the wall `x = b[0]` above `b`, the flat from `b` to [`C`], the narrow face to `d`.
+fn outline(b: P, d: P) -> Vec<P> {
+    let right = [[3.6, 0.0], [25.0, 0.0], [25.0, 25.0], [b[0], 25.0]];
+    right.into_iter().chain([b, C, d]).collect()
+}
+
+fn area(points: &[P]) -> f64 {
+    let n = points.len();
+    let twice: f64 = (0..n)
+        .map(|i| (points[i], points[(i + 1) % n]))
+        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+        .sum();
+    0.5 * twice.abs()
+}
+
+/// The segment of a circle of radius `r` over the chord from `p` to `q`.
+fn segment(p: P, q: P, r: f64) -> f64 {
+    let half = fmath::asin(0.5 * fmath::hypot(p[0] - q[0], p[1] - q[1]) / r);
+    0.5 * r * r * (2.0 * half - fmath::sin(2.0 * half))
+}
+
+/// Where the one round touches the wall: `d` is `h` in from it, the axis `r`.
+fn on_wall(b: P, d: P, r: f64) -> P {
+    let h = d[0] - b[0];
+    [b[0], d[1] + (h * (2.0 * r - h)).sqrt()]
+}
+
+/// What the one round of radius `r` through `d` takes.
+fn one(b: P, d: P, r: f64) -> f64 {
+    let foot = on_wall(b, d, r);
+    area(&[foot, b, C, d]) - segment(foot, d, r)
+}
+
+/// The length of the flat, how far from [`C`] along it the round there touches it that keeps `d`, and how
+/// far from `b` the round of radius `s` on the wall does.
+fn bands(b: P, d: P, r: f64, s: f64) -> [f64; 3] {
+    let long = fmath::hypot(b[0] - C[0], b[1] - C[1]);
+    let u = [(b[0] - C[0]) / long, (b[1] - C[1]) / long];
+    let to = [d[0] - C[0], d[1] - C[1]];
+    let (along, deep) = (
+        to[0] * u[0] + to[1] * u[1],
+        (to[0] * u[1] - to[1] * u[0]).abs(),
+    );
+    let kept = along + (deep * (2.0 * r - deep)).sqrt();
+    // the turn from the wall to the flat
+    let turn = fmath::atan2(-u[0], u[1]);
+    [long, kept, s * fmath::tan(0.5 * turn)]
+}
+
+/// What the two rounds take that both fit: `r` at [`C`], which keeps `d`, and `s` at `b`.
+fn two(b: P, d: P, r: f64, s: f64) -> f64 {
+    let [long, kept, wall] = bands(b, d, r, s);
+    let on_flat = [
+        C[0] + (b[0] - C[0]) * kept / long,
+        C[1] + (b[1] - C[1]) * kept / long,
+    ];
+    let half = fmath::atan2(wall, s);
+    area(&[on_flat, C, d]) - segment(on_flat, d, r) + s * (wall - s * half)
+}
+
+fn part(points: &[P], nets: bool) -> Brep {
+    let b = extrude_xy(polygon(points), Vec::new(), 0.0, HIGH);
+    if !nets {
+        return b;
+    }
+    let all: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+    scx_bodyq::nurbs_twin_of(&b, &all).unwrap().body
+}
+
+fn upright(b: &Brep, p: P) -> EdgeId {
+    edge_at(b, [p[0], p[1], 0.5 * HIGH])
+}
+
+struct Made {
+    body: Brep,
+    said: Vec<(Entity, WarningKind)>,
+}
+
+/// `picks` rounded in one call, the result a clean solid.
+fn rounded(
+    b: &Brep,
+    picks: &[(EdgeId, f64)],
+    overflow: EdgeOverflow,
+    proofs: Proofs,
+) -> Result<Made, InsertError> {
+    let asks: Vec<BlendAsk> = picks
+        .iter()
+        .map(|&(e, r)| BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        })
+        .collect();
+    let opts = BlendOptions {
+        edge_overflow: overflow,
+        ..BlendOptions::default()
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = blend_with(b, &asks, &opts, &mut cx)?.done;
+    let full = scx_check::check(&done.body, &mut cx, Scope::Full).unwrap();
+    assert!(full.is_clean(), "{picks:?} {proofs:?}: {full:?}");
+    let said = (done.report.warnings.iter())
+        .map(|w| (w.entity, w.kind))
+        .filter(|(_, k)| {
+            matches!(
+                k,
+                WarningKind::PickNotHonoured { .. } | WarningKind::FeatureRemoved { .. }
+            )
+        })
+        .collect();
+    Ok(Made {
+        body: done.body,
+        said,
+    })
+}
+
+/// Whether an upright edge of `b` stands at `p`.
+fn stands(b: &Brep, p: P) -> bool {
+    b.edges().any(|e| {
+        [e.start().point(), e.end().point()]
+            .iter()
+            .all(|q| fmath::hypot(q.x - p[0], q.y - p[1]) < 1e-6)
+    })
+}
+
+/// What is wrong with the pair `r` at [`C`] and `s` at `b` on `solid`, whose untouched volume is `whole`.
+fn wrong(
+    solid: &Brep,
+    whole: f64,
+    (b, d): (P, P),
+    [r, s]: [f64; 2],
+    proofs: Proofs,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let [long, kept, wall] = bands(b, d, r, s);
+    let meet = kept + wall > long;
+    let took = if meet {
+        one(b, d, r.max(s))
+    } else {
+        two(b, d, r, s)
+    };
+    let picks = [(upright(solid, C), r), (upright(solid, b), s)];
+    for picks in [picks, [picks[1], picks[0]]] {
+        let what = format!("{r} and {s}, {proofs:?}, first {:?}", picks[0].0);
+        let made = match rounded(solid, &picks, EdgeOverflow::KeepEdges, proofs) {
+            Ok(made) => made,
+            Err(e) => {
+                out.push(format!("{what}: {e:.160}"));
+                continue;
+            }
+        };
+        let got = vol(&made.body);
+        if (got - (whole - HIGH * took)).abs() > 1e-5 {
+            out.push(format!("{what}: {got:.9}, not {:.9}", whole - HIGH * took));
+        }
+        // the far edge stays, and the feet stand where the outline has them
+        if !stands(&made.body, d) || (meet && !stands(&made.body, on_wall(b, d, r.max(s)))) {
+            out.push(format!("{what}: an edge is not where it should be"));
+        }
+        let gone = made.said.iter().any(|(_, k)| {
+            matches!(
+                k,
+                WarningKind::FeatureRemoved {
+                    how: Removal::Rounded
+                }
+            )
+        });
+        let past = made.said.iter().any(|(_, k)| {
+            matches!(
+                k,
+                WarningKind::PickNotHonoured {
+                    why: NotHonoured::EdgeRolledPast
+                }
+            )
+        });
+        if gone != meet || past {
+            out.push(format!("{what}: said {:?}", made.said));
+        }
+    }
+    out
+}
+
+fn sizes() -> impl Iterator<Item = f64> {
+    (16..=40).map(|i| 0.25 * f64::from(i)).chain([12.0])
+}
+
+/// Every size from 4 to 10 in quarters, and 12: on planes and on nets, in both modes and both orders.
+#[test]
+fn two_equal_rounds_run_on_into_one_that_keeps_the_far_edge() {
+    let points = outline(B, D);
+    let whole = HIGH * area(&points);
+    let mut bad = Vec::new();
+    for nets in [false, true] {
+        let solid = part(&points, nets);
+        for r in sizes() {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                bad.extend(wrong(&solid, whole, (B, D), [r, r], proofs));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The size at which the two rounds meet on the flat.
+fn meeting() -> f64 {
+    let over = |r: f64| {
+        let [long, kept, wall] = bands(B, D, r, r);
+        kept + wall - long
+    };
+    let (mut low, mut high) = (4.0, 6.0);
+    for _ in 0..60 {
+        let mid = 0.5 * (low + high);
+        if over(mid) > 0.0 {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    low
+}
+
+/// Where the two meet as one circle neither the volume nor the wall's foot jumps.
+#[test]
+fn nothing_jumps_where_two_rounds_become_one() {
+    let points = outline(B, D);
+    let whole = HIGH * area(&points);
+    let low = meeting();
+    assert!((low - 5.02).abs() < 0.01, "{low}");
+    assert!((one(B, D, low) - two(B, D, low, low)).abs() < 1e-9);
+    let solid = part(&points, false);
+    let mut bad = Vec::new();
+    for by in [-1e-2, -1e-3, 1e-3, 1e-2] {
+        bad.extend(wrong(
+            &solid,
+            whole,
+            (B, D),
+            [low + by, low + by],
+            Proofs::Sample,
+        ));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// So close to the size where they meet that what is left of the flat is about the resolution wide, or
+/// thinner: every size builds, and the volume is the outline's.
+#[test]
+fn no_size_is_refused_beside_the_one_where_they_meet() {
+    let points = outline(B, D);
+    let whole = HIGH * area(&points);
+    let solid = part(&points, false);
+    let mut bad = Vec::new();
+    for by in [
+        -1e-4, -3e-5, -1e-5, -1e-6, -1e-8, 0.0, 1e-8, 1e-6, 1e-5, 1e-4,
+    ] {
+        let r = meeting() + by;
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let picks = [(upright(&solid, C), r), (upright(&solid, B), r)];
+            match rounded(&solid, &picks, EdgeOverflow::KeepEdges, proofs) {
+                Ok(made) => {
+                    let took = if by < 0.0 {
+                        two(B, D, r, r)
+                    } else {
+                        one(B, D, r)
+                    };
+                    let off = vol(&made.body) - (whole - HIGH * took);
+                    if off.abs() > 1e-5 {
+                        bad.push(format!("{by:e} {proofs:?}: off by {off:e}"));
+                    }
+                }
+                Err(e) => bad.push(format!("{by:e} {proofs:?}: {e:.160}")),
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The one round is the round of the corner drawn without the flat.
+#[test]
+fn the_corner_drawn_without_the_flat_gets_the_same_round() {
+    // the line of the narrow face meets the wall at (0, 1.45)
+    let sharp = [
+        [3.6, 0.0],
+        [25.0, 0.0],
+        [25.0, 25.0],
+        [0.0, 25.0],
+        [0.0, 1.45],
+        D,
+    ];
+    let (drawn, flat) = (part(&sharp, false), part(&outline(B, D), false));
+    for r in [6.0, 9.0, 12.0] {
+        // alone, and with the top edge of the wall rounded in the same call
+        for top in [None, Some(1.0)] {
+            let keep = EdgeOverflow::KeepEdges;
+            let with = |b: &Brep, picks: &[P]| {
+                let ups = picks.iter().map(|&p| (upright(b, p), r));
+                let all: Vec<_> = top
+                    .map(|t| (edge_at(b, [0.0, 15.0, HIGH]), t))
+                    .into_iter()
+                    .chain(ups)
+                    .collect();
+                rounded(b, &all, keep, Proofs::Sample).unwrap().body
+            };
+            let (lone, pair) = (with(&drawn, &[[0.0, 1.45]]), with(&flat, &[C, B]));
+            let (a, b) = (vol(&lone), vol(&pair));
+            assert!((a - b).abs() < 1e-8, "{r}: {a} and {b}");
+            assert_eq!(lone.faces().len(), pair.faces().len(), "{r}");
+        }
+    }
+}
+
+/// Longer and shorter flats, and a narrower face beside them.
+#[test]
+fn other_flats_beside_other_narrow_faces() {
+    let mut bad = Vec::new();
+    // on the line of the flat, 26 down for 11 along
+    let on_line = |x: f64| [x, 0.9 + (1.1 - x) * 26.0 / 11.0];
+    for (b, d) in [(on_line(-0.9), D), (on_line(0.5), D), (B, [1.7, 0.6])] {
+        let points = outline(b, d);
+        let solid = part(&points, false);
+        for r in [4.0, 5.0, 6.0, 7.5, 9.0, 12.0, 16.0] {
+            // past the narrow face's own reach: a round of 4 at the shortest is
+            bad.extend(wrong(
+                &solid,
+                HIGH * area(&points),
+                (b, d),
+                [r, r],
+                Proofs::Sample,
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The wall across is narrow too: the round rests on the narrow face's far edge while its foot is on
+/// the wall, whose own far edge at (0, 6) it does not reach.
+#[test]
+fn a_wall_that_ends_past_the_foot_is_no_hindrance() {
+    let points = [
+        [3.6, 0.0],
+        [25.0, 0.0],
+        [25.0, 25.0],
+        [3.0, 25.0],
+        [0.0, 6.0],
+        B,
+        C,
+        D,
+    ];
+    let mut bad = Vec::new();
+    for nets in [false, true] {
+        let solid = part(&points, nets);
+        for r in [4.0, 5.0, 6.0, 7.5, 8.0] {
+            bad.extend(wrong(
+                &solid,
+                HIGH * area(&points),
+                (B, D),
+                [r, r],
+                Proofs::Sample,
+            ));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Unlike rounds stay two while both fit, and are one at the larger radius where they meet (ruled
+/// 12-14), the smaller pick named.
+#[test]
+fn unlike_rounds_are_one_only_where_they_meet() {
+    let points = outline(B, D);
+    let solid = part(&points, false);
+    let mut bad = Vec::new();
+    for pair in [
+        [4.0, 6.0],
+        [6.0, 2.0],
+        [6.0, 4.0],
+        [4.0, 8.0],
+        [9.0, 3.0],
+        [8.0, 9.0],
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            bad.extend(wrong(&solid, HIGH * area(&points), (B, D), pair, proofs));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    let (c, b) = (upright(&solid, C), upright(&solid, B));
+    let made = rounded(
+        &solid,
+        &[(c, 6.0), (b, 4.0)],
+        EdgeOverflow::KeepEdges,
+        Proofs::Sample,
+    );
+    let named = made.unwrap().said.iter().any(|&(on, k)| {
+        on == Entity::Edge(b)
+            && matches!(k, WarningKind::PickNotHonoured {
+                why: NotHonoured::CornerAtLarger { by, .. }
+            } if by == c)
+    });
+    assert!(named);
+}
+
+/// Rolling past, asked for by name, keeps the two rounds that both roll past the far edge.
+#[test]
+fn rolling_past_is_as_it_was() {
+    let solid = part(&outline(B, D), false);
+    for picks in [[C, B], [B, C]] {
+        let picks = picks.map(|p| (upright(&solid, p), 9.0));
+        let made = rounded(&solid, &picks, EdgeOverflow::RollPast, Proofs::Sample).unwrap();
+        // the outline cut by the lines touching either circle: 12406.771717
+        assert!((vol(&made.body) - 12_406.771_717).abs() < 1e-5);
+        assert_eq!(made.body.faces().len(), 9);
+        assert!(!stands(&made.body, D));
+    }
+}
+
+/// A pick far away changes nothing at the corner, nor does the mirrored part.
+#[test]
+fn a_distant_pick_and_a_mirror_change_nothing() {
+    let points = outline(B, D);
+    let solid = part(&points, false);
+    let far = [25.0, 25.0];
+    let mirrored: Vec<P> = points.iter().rev().map(|p| [25.0 - p[0], p[1]]).collect();
+    let other = part(&mirrored, false);
+    for r in [4.0, 6.0, 9.0] {
+        let [long, kept, wall] = bands(B, D, r, r);
+        let took = if kept + wall > long {
+            one(B, D, r)
+        } else {
+            two(B, D, r, r)
+        };
+        let left = HIGH * (area(&points) - took);
+        let keep = EdgeOverflow::KeepEdges;
+        let picks = [
+            (upright(&solid, far), 5.0),
+            (upright(&solid, C), r),
+            (upright(&solid, B), r),
+        ];
+        let got = vol(&rounded(&solid, &picks, keep, Proofs::Sample).unwrap().body);
+        let square = 25.0 * (1.0 - std::f64::consts::FRAC_PI_4);
+        assert!((got - (left - HIGH * square)).abs() < 1e-5, "{r}: {got}");
+        let picks = [C, B].map(|p| (upright(&other, [25.0 - p[0], p[1]]), r));
+        let got = vol(&rounded(&other, &picks, keep, Proofs::Sample).unwrap().body);
+        assert!(
+            (got - left).abs() < 1e-5,
+            "{r}, mirrored: {got}, not {left}"
+        );
+    }
+}
+
+/// The narrow face ends at an inside corner: the round rests on it all the same.
+#[test]
+fn an_inside_corner_past_the_narrow_face_holds_the_round() {
+    let points = [
+        [2.3, -6.0],
+        [25.0, -6.0],
+        [25.0, 25.0],
+        [0.0, 25.0],
+        B,
+        C,
+        D,
+    ];
+    let solid = part(&points, false);
+    let mut bad = Vec::new();
+    for r in [4.0, 5.0, 6.0, 7.5, 9.0, 12.0] {
+        bad.extend(wrong(
+            &solid,
+            HIGH * area(&points),
+            (B, D),
+            [r, r],
+            Proofs::Sample,
+        ));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The far edge or a pick in two pieces, split at half height, is the edge it was.
+#[test]
+fn an_edge_in_two_pieces_is_one_edge() {
+    let points = outline(B, D);
+    let solid = part(&points, false);
+    for (p, r) in [D, C, B]
+        .into_iter()
+        .flat_map(|p| [[6.0, 6.0], [9.0, 9.0], [3.0, 9.0], [6.0, 4.0]].map(|r| (p, r)))
+    {
+        let e = upright(&solid, p);
+        let edge = solid.edge(e).unwrap();
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            panic!("no line")
+        };
+        let doc = Document::default();
+        let t = 0.5 * (interval.min() + interval.max());
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let split = scx_local::split_edge(&solid, e, t, &mut cx)
+            .unwrap()
+            .done
+            .body;
+        let picks: Vec<_> = [(C, r[0]), (B, r[1])]
+            .iter()
+            .flat_map(|&(q, r)| {
+                let at: &[f64] = if q == p { &[0.25, 0.75] } else { &[0.25] };
+                at.iter().map(move |z| ([q[0], q[1], z * HIGH], r))
+            })
+            .map(|(q, r)| (edge_at(&split, q), r))
+            .collect();
+        let made = rounded(&split, &picks, EdgeOverflow::KeepEdges, Proofs::Sample);
+        let got = vol(&made.unwrap_or_else(|e| panic!("{p:?} {r:?}: {e}")).body);
+        let want = HIGH * (area(&points) - one(B, D, r[0].max(r[1])));
+        assert!((got - want).abs() < 1e-5, "{p:?} {r:?}: {got}, not {want}");
+    }
+}

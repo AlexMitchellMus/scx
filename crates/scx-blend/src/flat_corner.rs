@@ -60,6 +60,17 @@
 //! record: its area, and bound 0, since the result is exact (the sliver the deletion adds is
 //! taken whole by the blend, so nothing moves the volume from the exact one).
 //!
+//! **A side narrower than the corner's round** (row `PF13149`). Beside the flat stands a narrow face, and
+//! the round's foot lies past that face's far edge ([`far_edge`]). It is a corner all the same, and its
+//! round does there what one picked at `K` does where far edges are kept
+//! ([`crate::EdgeOverflow::KeepEdges`]): it rests on the far edge and touches the other side. The picks'
+//! bands are then the kept rounds' ([`Beside::band`]), so the one round begins at the radius where the
+//! two meet as one there too. Read before the rounds that keep an edge are cut each alone
+//! ([`over_far_edge`]): cut so, the first left the second no flat to stand on. Under
+//! [`crate::EdgeOverflow::RollPast`] the picks are answered as before, the shape a design drawn with it
+//! has. Not taken where the one ball would have to rest on a far edge of both sides, where a far edge is
+//! picked itself, or in a run of several flats.
+//!
 //! **A run of flats** (row `PF7483`). Where the bands overlap on several flats in a row, each
 //! beside the next across a picked edge ([`Run`]), the picks are one corner only where the
 //! faces either side of the whole run make one that a ball of the round's radius fits, clear
@@ -115,6 +126,8 @@
 //! in the strip that bound and the sliver assume. An end face that collapses to a point over
 //! the corner (a sphere's pole, a cone's apex, a horn torus's or a procedural revolution's
 //! pole, [`Surface::pole_lines`]) is not taken: the deletion cannot carry a face through it.
+use std::collections::{BTreeMap, BTreeSet};
+
 use scx_brep::op::{Cx, Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide};
 use scx_curve::Curve;
@@ -134,6 +147,7 @@ use scx_surface::{Plane, Surface};
 use crate::corner::{BlendOptions, ChamfersMeet};
 use crate::edge_reach::{Found, Framed};
 use crate::flat::line_of;
+use crate::kept_first::Walk;
 use crate::plan::Character;
 use crate::runout::outward;
 use crate::{Bend, BlendAsk, Chamfer, InsertError, Size};
@@ -160,6 +174,17 @@ pub(crate) struct FlatCorner {
     pub ends: Vec<EdgeId>,
     /// The record of the flat's removal: its area, bound 0 (the result is exact).
     pub removed: Removed,
+    /// One side is too narrow for the round's foot: its far edge holds the round (row `PF13149`).
+    pub far: bool,
+}
+
+/// What a side narrower than the corner's round is to it (row `PF13149`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FarSide {
+    /// Its far edge holds the round.
+    Kept,
+    /// No side of a corner.
+    None,
 }
 
 /// What an asked edge of a flat is asked as, where [`find`] reads it.
@@ -233,7 +258,7 @@ pub(crate) fn find(
                 &asked,
                 flat,
                 e1,
-                opts.chamfers_meet,
+                (opts.chamfers_meet, FarSide::None),
                 (tol, resolution.zone().mm(), resolution.xsect().mm()),
             ) && !found.edges.iter().chain(&found.ends).any(|&e| turned(e))
             {
@@ -502,6 +527,274 @@ fn side(body: &Brep, flat: FaceId, e: EdgeId) -> Option<FaceId> {
     Some(if x == flat { y } else { x })
 }
 
+/// The flat corner of two asked rounds whose round, picked at the corner, is to rest on the far edge of a
+/// side narrower than it (module docs, row `PF13149`), or `None`. The flats are read in the edges' order,
+/// so the answer does not hang on the picks'.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: PF13149: a map of the asked rounds and two loops of up to four edges for each; the closed forms of
+// `flat_at` only where the bands of two overlap on a flat of four edges
+pub(crate) fn over_far_edge(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    resolution: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<FlatCorner>, InsertError> {
+    let tol = resolution.approx().mm();
+    if !opts.setbacks.is_empty() {
+        return Ok(None);
+    }
+    let mut walk = Walk::new(budget, stop);
+    let mut asked: Vec<EdgeId> = Vec::new();
+    let mut rounds: BTreeMap<EdgeId, f64> = BTreeMap::new();
+    for a in asks {
+        for &e in &a.edges {
+            walk.step()?;
+            asked.push(e);
+            if let (Size::Radius(r), Section::Circle) = (&a.size, a.section) {
+                rounds.insert(e, r.mm());
+            }
+        }
+    }
+    for (&e1, &r1) in &rounds {
+        walk.step()?;
+        for flat in two_faces(body, e1).into_iter().flatten() {
+            walk.steps(4)?;
+            let Some((e2, r2)) = across_four(body, flat, e1)
+                .filter(|&g| g > e1)
+                .and_then(|g| Some((g, *rounds.get(&g)?)))
+            else {
+                continue;
+            };
+            if bands_overlap(body, flat, [(e1, r1), (e2, r2)], tol) != Some(true) {
+                continue;
+            }
+            // what the read of one flat looks at: the asks for each edge of its two sides, and every
+            // face of the body for the sliver
+            let sides = [side(body, flat, e1), side(body, flat, e2)];
+            let edges: usize = (sides.into_iter().flatten())
+                .filter_map(|f| body.face(f))
+                .flat_map(|f| f.loops().map(|l| l.uses().len()))
+                .sum();
+            walk.steps(edges.saturating_mul(asked.len()))?;
+            walk.steps(body.faces().len())?;
+            let found = flat_at(
+                body,
+                asks,
+                &asked,
+                flat,
+                e1,
+                (opts.chamfers_meet, FarSide::Kept),
+                (tol, resolution.zone().mm(), resolution.xsect().mm()),
+            );
+            let Some(found) = found.filter(|f| f.far) else {
+                continue;
+            };
+            walk.steps(opts.edge_turns.len())?;
+            let mut picks = found.edges.iter().chain(&found.ends);
+            if !picks.any(|&e| opts.edge_turns.iter().any(|t| t.edge == e)) {
+                return Ok(Some(found));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether two asked rounds stand across a face of four edges from one another with a net among that face
+/// and theirs: only then are the nets' planes worth reading for a corner ([`over_far_edge`]).
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn nets_beside(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let mut walk = Walk::new(budget, stop);
+    let mut rounds: BTreeSet<EdgeId> = BTreeSet::new();
+    for a in asks {
+        for &e in &a.edges {
+            walk.step()?;
+            if matches!((&a.size, a.section), (Size::Radius(_), Section::Circle)) {
+                rounds.insert(e);
+            }
+        }
+    }
+    let net = |f: FaceId| {
+        let face = body.face(f);
+        face.is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    };
+    for &e in &rounds {
+        walk.step()?;
+        let Some(on) = two_faces(body, e) else {
+            continue;
+        };
+        for flat in on {
+            walk.steps(4)?;
+            if let Some(g) = across_four(body, flat, e).filter(|g| rounds.contains(g))
+                && (on.into_iter().any(net) || side(body, flat, g).is_some_and(net))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The edge across the face `flat` from its edge `e`, where one loop of four edges bounds it.
+fn across_four(body: &Brep, flat: FaceId, e: EdgeId) -> Option<EdgeId> {
+    let face = body.face(flat)?;
+    let mut loops = face.loops();
+    let only = loops.next()?;
+    if loops.next().is_some() || only.uses().len() != 4 {
+        return None;
+    }
+    let ring: Vec<EdgeId> = only.uses().map(|u| u.edge().id()).collect();
+    let i = ring.iter().position(|&x| x == e)?;
+    ring.get((i + 2) % 4).copied()
+}
+
+/// Whether rounds of these radii on two edges of the plane `flat` overlap on it, rolled past what may
+/// lie beyond its neighbours: where they do not, the kept ones do not either.
+fn bands_overlap(
+    body: &Brep,
+    flat: FaceId,
+    [(e, r), (g, s)]: [(EdgeId, f64); 2],
+    tol: f64,
+) -> Option<bool> {
+    let n = outward(body, flat)?;
+    let n_e = outward(body, side(body, flat, e)?)?;
+    let n_g = outward(body, side(body, flat, g)?)?;
+    let ((p, t, _), (q, _, _)) = (line(body, e, tol)?, line(body, g, tol)?);
+    let to = q - p;
+    let w = (to - t * to.dot(t)).length();
+    Some(w < r * half_turn_tan(n_e, n) + s * half_turn_tan(n_g, n))
+}
+
+/// A ball resting on a point of a far edge and touching a plane: where its axis runs and how far along
+/// the plane it touches (row `PF13149`).
+struct Rest {
+    /// A point of the axis.
+    axis: Point3,
+    /// How far along the plane from the far edge, in the direction asked, the ball touches it.
+    along: f64,
+}
+
+impl Rest {
+    /// The ball of radius `r` through `far` that touches the plane through `at` with outward normal `n`
+    /// from inside, on the side of `far` that `along` points to; `None` where it does not reach.
+    fn of(far: Point3, (at, n): (Point3, Vec3), along: Vec3, r: f64) -> Option<Self> {
+        // the far edge's depth under the plane
+        let deep = n.dot(at - far);
+        let reach = deep * (2.0 * r - deep);
+        if deep <= 0.0 || reach <= 0.0 {
+            return None;
+        }
+        let long = reach.sqrt();
+        Some(Self {
+            axis: far + n * (deep - r) + along * long,
+            along: long,
+        })
+    }
+}
+
+/// The body, the end faces, the edges' direction and the tolerance a side is read with.
+type Strip<'a> = (&'a Brep, &'a [FaceId], Vec3, f64);
+
+/// One side of a flat with a round asked on its edge (row `PF13149`).
+struct Beside {
+    side: FaceId,
+    /// The asked edge, a point of it and the radius asked.
+    edge: EdgeId,
+    at: Point3,
+    r: f64,
+    /// The side's outward normal.
+    n: Vec3,
+    /// Across the flat, and across the side, from the edge.
+    on_flat: Vec3,
+    on_side: Vec3,
+    /// How far across the flat the round comes that touches both faces.
+    rolled: f64,
+}
+
+impl Beside {
+    /// `axis` is the corner round's touching both sides, `r` its radius and `k` the corner.
+    fn new(
+        (side, edge, at, own): (FaceId, EdgeId, Point3, f64),
+        (n, n_f): (Vec3, Vec3),
+        on_flat: Vec3,
+        (axis, r, k): (Point3, f64, Point3),
+    ) -> Option<Self> {
+        Some(Self {
+            side,
+            edge,
+            at,
+            r: own,
+            n,
+            on_flat,
+            on_side: Vec3::from((axis + n * r - k).normalized()?),
+            rolled: own * half_turn_tan(n, n_f),
+        })
+    }
+
+    /// Whether a round's foot line through `foot` lies on the side ([`feet_on`]).
+    fn holds(&self, (body, caps, t, tol): Strip<'_>, foot: Point3) -> Option<bool> {
+        let of = (t, self.on_side);
+        feet_on(body, self.side, self.edge, caps, of, foot, tol)
+    }
+
+    /// The far edge short of the foot line through `foot`, in its pieces, and a point of it ([`far_edge`]).
+    fn far(&self, (body, caps, t, tol): Strip<'_>, foot: Point3) -> Option<(Vec<EdgeId>, Point3)> {
+        let of = (t, self.on_side);
+        let far = far_edge(body, (self.side, self.edge), caps, of, foot, tol)?;
+        let (at, _, _) = line(body, *far.first()?, tol)?;
+        Some((far, at))
+    }
+
+    /// How far across the flat the side's own round comes, which keeps the side's far edge too where it
+    /// is wider than the side.
+    fn band(&self, n_f: Vec3, strip: Strip<'_>) -> Option<f64> {
+        let foot = self.at + self.on_side * self.rolled;
+        if self.holds(strip, foot)? {
+            return Some(self.rolled);
+        }
+        let (_, far) = self.far(strip, foot)?;
+        let rest = Rest::of(far, (self.at, n_f), self.on_flat, self.r)?;
+        Some(rest.along - self.on_flat.dot(self.at - far))
+    }
+
+    /// Whether the corner's round of radius `r`, about `axis` where it touches both sides, rests on this
+    /// side's far edge and touches the side `other`, the two rounds asked meeting on the flat (its normal,
+    /// a point of it and its width).
+    fn rests(
+        &self,
+        other: &Self,
+        asked: &[EdgeId],
+        (n_f, on, w): (Vec3, Point3, f64),
+        (axis, r): (Point3, f64),
+        strip: Strip<'_>,
+    ) -> Option<bool> {
+        let (far, at) = self.far(strip, axis + self.n * r)?;
+        if far.iter().any(|e| asked.contains(e))
+            || w >= self.band(n_f, strip)? + other.band(n_f, strip)?
+        {
+            return Some(false);
+        }
+        let rest = Rest::of(at, (other.at, other.n), other.on_side, r)?;
+        // behind the flat, as the round at the corner is: it takes the flat whole
+        if n_f.dot(rest.axis - on) > -r + strip.3 {
+            return Some(false);
+        }
+        other.holds(strip, rest.axis + other.n * r)
+    }
+}
+
 /// [`find`] at one flat `flat` of asked edge `e1`.
 fn flat_at(
     body: &Brep,
@@ -509,7 +802,7 @@ fn flat_at(
     asked: &[EdgeId],
     flat: FaceId,
     e1: EdgeId,
-    meet: ChamfersMeet,
+    (meet, narrow): (ChamfersMeet, FarSide),
     (tol, zone, reach): (f64, f64, f64),
 ) -> Option<FlatCorner> {
     let face = body.face(flat)?;
@@ -581,6 +874,7 @@ fn flat_at(
     };
     let (ha, hb) = (n_a.dot(q1 - Point3::ORIGIN), n_b.dot(q2 - Point3::ORIGIN));
     let k = at(ha, hb);
+    let mut far = None;
     let blend = match (p1, p2) {
         (Pick::Round(r1), Pick::Round(r2)) => {
             // the two rounds' bands on the flat overlap: they cannot be cut side by side
@@ -601,14 +895,33 @@ fn flat_at(
             }
             // the round's feet, at r from its axis on A and on B (r cot(θ/2) from the
             // virtual corner k), on the two side faces themselves (row PF3962, ruled 12-14)
-            for (side, e, foot) in [(sa, e1, x + n_a * r), (sb, e2, x + n_b * r)] {
+            let across = off / w;
+            let sides = [
+                Beside::new((sa, e1, q1, r1), (n_a, n_f), across, (x, r, k))?,
+                Beside::new((sb, e2, q2, r2), (n_b, n_f), -across, (x, r, k))?,
+            ];
+            let strip = (body, caps.as_slice(), t1, tol);
+            let mut short = [false; 2];
+            for (short, s) in short.iter_mut().zip(&sides) {
                 // a side that is itself a flat of the run goes next (row PF7483): the run's
                 // corner has its feet on the faces past them all
-                if !run.flats.contains(&side)
-                    && !feet_on(body, side, e, &caps, (t1, foot - k), foot, tol)?
-                {
+                *short = !run.flats.contains(&s.side) && !s.holds(strip, x + s.n * r)?;
+            }
+            if short.contains(&true) {
+                // a side is narrower than the round (row PF13149): one ball rests on one far edge
+                if narrow == FarSide::None || run.flats.len() > 1 {
                     return None;
                 }
+                let [a, b] = &sides;
+                let on = |i: usize, s: &Beside, o: &Beside| {
+                    short.get(i) == Some(&true)
+                        && s.rests(o, asked, (n_f, q1, w), (x, r), strip) == Some(true)
+                };
+                far = match [on(0, a, b), on(1, b, a)] {
+                    [true, false] => Some(e1),
+                    [false, true] => Some(e2),
+                    _ => return None,
+                };
             }
             Corner::Round { r1, r2 }
         }
@@ -691,13 +1004,18 @@ fn flat_at(
         owed: None,
     };
     let (edges, sides, size, section, smaller) = match blend {
-        Corner::Round { r1, r2 } if r2 > r1 + tol => (
-            [e2, e1],
-            [sb, sa],
-            Size::Radius(Length::from_mm(r2)),
-            Section::Circle,
-            Some((e1, r1)),
-        ),
+        // of two equal rounds the one whose far edge holds the corner's answers for it
+        Corner::Round { r1, r2 }
+            if r2 > r1 + tol || (far == Some(e2) && (r1 - r2).abs() <= tol) =>
+        {
+            (
+                [e2, e1],
+                [sb, sa],
+                Size::Radius(Length::from_mm(r2)),
+                Section::Circle,
+                (r2 > r1 + tol).then_some((e1, r1)),
+            )
+        }
         Corner::Round { r1, r2 } => (
             [e1, e2],
             [sa, sb],
@@ -726,6 +1044,7 @@ fn flat_at(
         smaller,
         ends: gone,
         removed,
+        far: far.is_some(),
     })
 }
 
@@ -2096,6 +2415,48 @@ fn feet_on(
     Some(true)
 }
 
+/// The far edge of `side` across from its edge `e` where the foot line through `foot` lies past it
+/// (row `PF13149`), in its pieces: what [`feet_on`] meets in the strip out to the foot line is one line
+/// parallel to `e` that spans all of the strip. `None` where it is anything else.
+fn far_edge(
+    body: &Brep,
+    (side, e): (FaceId, EdgeId),
+    caps: &[FaceId],
+    (t, out): (Vec3, Vec3),
+    foot: Point3,
+    tol: f64,
+) -> Option<Vec<EdgeId>> {
+    let out = Vec3::from(out.normalized()?);
+    let edge = body.edge(e)?;
+    let q0 = edge.start().point();
+    let uv = |p: Point3| (t.dot(p - q0), out.dot(p - q0));
+    let ue = uv(edge.end().point()).0;
+    let lo = (ue.min(0.0) + tol, tol);
+    let hi = (ue.max(0.0) - tol, uv(foot).1 - tol);
+    let (mut met, mut over, mut deep): (Vec<EdgeId>, f64, Option<f64>) = (Vec::new(), 0.0, None);
+    for l in body.face(side)?.loops() {
+        for u in l.uses() {
+            let other = u.edge();
+            if other.id() == e || other.fins().any(|f| caps.contains(&f.face)) {
+                continue;
+            }
+            line(body, other.id(), tol)?;
+            let (p, q) = (uv(other.start().point()), uv(other.end().point()));
+            if !crosses(p, q, lo, hi) {
+                continue;
+            }
+            let at = *deep.get_or_insert(p.1);
+            if (p.1 - at).abs() > tol || (q.1 - at).abs() > tol {
+                return None;
+            }
+            over += p.0.max(q.0).min(hi.0) - p.0.min(q.0).max(lo.0);
+            met.push(other.id());
+        }
+    }
+    let gap = tol * f64::from(u32::try_from(met.len()).ok()?);
+    (!met.is_empty() && over >= hi.0 - lo.0 - gap).then_some(met)
+}
+
 /// Whether the segment `p` to `q` meets the open box `lo` to `hi` (Liang-Barsky clipping).
 fn crosses(p: (f64, f64), q: (f64, f64), lo: (f64, f64), hi: (f64, f64)) -> bool {
     let d = (q.0 - p.0, q.1 - p.1);
@@ -2219,6 +2580,7 @@ mod tests {
     use scx_brep::op::PlainCx;
     use scx_curve::{Curve2, Line2};
     use scx_make::Span;
+    use scx_num::error::ErrorKind;
     use scx_num::frame::Sense;
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_planar::{Region, Segment};
@@ -2549,5 +2911,66 @@ mod tests {
         let n = flats.outward(&net, f, budget, &cx).unwrap().unwrap();
         assert!(plane_of_vertices(&net, f, n).is_some());
         through_its_vertices(&net, f, n, &read, budget, &cx).unwrap()
+    }
+
+    /// The corner beside a narrow face, with `n` more uprights round the far side of the part asked too,
+    /// is found on what its reading is granted, a longer list at the price of its length; one unit less
+    /// and a stop end the read as themselves.
+    #[test]
+    fn a_corner_beside_a_narrow_face_is_read_at_the_price_of_the_picks() {
+        let doc = Document::default();
+        let used = [40_u32, 160].map(|n| {
+            // a quarter of a circle of 20 in chords at the far corner
+            let round = (0..=n).map(|i| {
+                let t = std::f64::consts::FRAC_PI_2 * f64::from(i) / f64::from(n);
+                let (s, c) = scx_num::fmath::sin_cos(t);
+                [5.0 + 20.0 * c, 5.0 + 20.0 * s]
+            });
+            let mut corners = vec![[3.6, 0.0], [25.0, 0.0]];
+            corners.extend(round);
+            corners.extend([[0.0, 25.0], [0.0, 3.5], [1.1, 0.9], [2.3, 0.3]]);
+            let region = Region::new(outline(&corners), Vec::new(), doc.resolution()).unwrap();
+            let span = Span::new(Length::from_mm(0.0), Length::from_mm(20.0));
+            let mut plain = PlainCx::new();
+            let body = scx_make::extrude(&region, &Frame::WORLD, span, &mut plain.cx(&doc))
+                .unwrap()
+                .body;
+            let at = |x: f64, y: f64| {
+                let near = |p: Point3| (p.x - x).abs() + (p.y - y).abs() < 1e-9;
+                body.edges()
+                    .find(|e| near(e.start().point()) && near(e.end().point()))
+                    .unwrap()
+                    .id()
+            };
+            let ask = |edges: Vec<EdgeId>, r: f64| BlendAsk {
+                edges,
+                size: Size::Radius(Length::from_mm(r)),
+                section: Section::Circle,
+            };
+            let far = corners[3..=n as usize].iter().map(|p| at(p[0], p[1]));
+            let pair = [at(1.1, 0.9), at(0.0, 3.5)];
+            let asks = [ask(far.collect(), 0.01), ask(pair.to_vec(), 6.0)];
+            let read = |grant: Option<u64>, stop: &Stop| {
+                let mut budget = grant.map_or_else(Budget::unlimited, Budget::new);
+                let opts = BlendOptions::default();
+                let found = over_far_edge(&body, &asks, &opts, doc.resolution(), &mut budget, stop);
+                (found, budget.used())
+            };
+            let (found, used) = read(None, &Stop::new());
+            let found = found.unwrap().unwrap();
+            // the pick beside the narrow face answers for the corner
+            assert_eq!(found.edges, pair);
+            assert!(read(Some(used), &Stop::new()).0.unwrap().is_some());
+            let (short, spent) = read(Some(used - 1), &Stop::new());
+            assert_eq!(short.unwrap_err().kind(), ErrorKind::Exhausted);
+            assert_eq!(spent, used);
+            let stop = Stop::new();
+            stop.set();
+            let (ended, spent) = read(None, &stop);
+            assert_eq!(ended.unwrap_err().kind(), ErrorKind::Cancelled);
+            assert_eq!(spent, 1);
+            used
+        });
+        assert!(used[1] > used[0] && used[1] <= 5 * used[0], "{used:?}");
     }
 }
