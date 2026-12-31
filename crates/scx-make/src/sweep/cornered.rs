@@ -6090,6 +6090,69 @@ mod tests {
         assert!(both(boxed([1.0, 6.0], [3.0, 5.0])).is_none());
     }
 
+    /// Where a closed path is opened is paid for before it is read, by its pieces and the section's
+    /// edges: exactly that is enough, one less is a spent budget, a stop is a stop, and the joint is
+    /// the same. A line of 10, half a turn and a quarter turn of radius 10 in `parts` arcs.
+    #[test]
+    fn where_a_closed_path_is_opened_is_paid_for_and_stops() {
+        let (doc, stop) = (Document::default(), Halt::new());
+        let res = doc.resolution();
+        let q = core::f64::consts::FRAC_PI_2;
+        for parts in [1_usize, 10, 40] {
+            let arc = |centre: Point3, start: Point3, angle: f64| Piece::Arc {
+                centre,
+                axis: UnitVec3::Z,
+                start,
+                angle,
+            };
+            let (low, right) = (Point3::ORIGIN, Point3::ORIGIN + Vec3::X * 10.0);
+            let mut pieces = vec![
+                Piece::Line {
+                    from: low,
+                    to: right,
+                },
+                arc(right + Vec3::Y * 5.0, right, 2.0 * q),
+            ];
+            for k in 0..parts {
+                let (sin, cos) = fmath::sin_cos(q * (1.0 + k as f64 / parts as f64));
+                let start = right + (Vec3::X * cos + Vec3::Y * sin) * 10.0;
+                pieces.push(arc(right, start, q / parts as f64));
+            }
+            let path = Path::new(&pieces, res).unwrap();
+            let bar = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+            let region = outline_of(&bar.map(|[x, y]| Point2::new(x, y)), res).unwrap();
+            let plane = Frame::new(low, Vec3::X, Vec3::Y).unwrap();
+            let (joins, profile) = (vec![vec![false; 4]], Profile::Region(&region));
+            let mut unlimited = Budget::unlimited();
+            let mut asks = Asks::new(&mut unlimited);
+            let taken =
+                taking(profile, &plane, (&path, None), res, false, &mut asks, &stop).unwrap();
+            let job = Cornered::new(profile, &joins, (&plane, &path), taken.every, doc).unwrap();
+            let way = job.way_round().unwrap();
+            let (located, _) = job.locate(&taken.meet, way, &mut asks, &stop).unwrap();
+            let all = cuts(&path, res, &taken.meet, taken.every).unwrap();
+            let n = pieces.len() as u64;
+            // where the runs meet on their locus, and where they are cut on the plane
+            for (located, work) in [(located, 4 * n + 16), (BTreeMap::new(), 8 * n + 56)] {
+                let opened = |limit: u64, stop: &Halt| {
+                    let mut budget = Budget::new(limit);
+                    let mut asks = Asks::new(&mut budget);
+                    let found = job.opened(&all, &located, way, &mut asks, stop);
+                    (found, budget.used())
+                };
+                assert_eq!(opened(work, &stop), (Ok(Some(2)), work), "{parts}");
+                for limit in [0, n, work - 1] {
+                    let kind = opened(limit, &stop).0.map_err(|e| e.kind());
+                    assert_eq!(kind, Err(ErrorKind::Exhausted), "{parts}, {limit}");
+                }
+                let halt = Halt::new();
+                halt.set();
+                let halted = opened(work, &halt).0;
+                assert_eq!(halted, Err(MakeError::Stopped(Stopped)), "{parts}");
+            }
+        }
+    }
+
     /// A closed path of four pieces with one corner cut, opened at one of its joints: from every
     /// start its two runs hold each piece once, in order, and the corner at one end each.
     #[test]

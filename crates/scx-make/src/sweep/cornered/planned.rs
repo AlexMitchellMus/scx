@@ -192,7 +192,11 @@ impl Cornered<'_> {
         asks: &mut Asks<'_>,
         stop: &Halt,
     ) -> Result<Option<usize>, MakeError> {
+        if !self.closed {
+            return Ok(None);
+        }
         let n = self.pieces.len();
+        crossing::charge(asks, n as u64, stop)?;
         let mut corners = (0..n).filter_map(|i| Some((i, cuts.corner_at(i)?)));
         let (Some((first, m)), None) = (corners.next(), corners.next()) else {
             return Ok(None);
@@ -200,42 +204,53 @@ impl Cornered<'_> {
         let piece = |i: usize| self.pieces.get(i).map(|p| &p.0);
         let is_arc = |i: usize| matches!(piece(i), Some(Piece::Arc { .. }));
         let beside_arc = is_arc(first) || self.before(first).is_some_and(is_arc);
-        if !(self.closed && beside_arc) || self.turned_round(way_round) {
+        if !beside_arc {
             return Ok(None);
         }
-        // (the section's reach a few times, and the path three times round)
-        crossing::charge(asks, (8 * self.outer.len() + 3 * n) as u64, stop)?;
+        // (the section's reach four ways)
+        crossing::charge(asks, 4 * self.outer.len() as u64, stop)?;
+        if self.turned_round(way_round) {
+            return Ok(None);
+        }
         let taken = match located.get(&m.corner) {
             Some(l) => {
                 [locus::Side::After, locus::Side::Before].map(|side| l.mitre.taken(side, l.inner))
             }
             None => [
-                self.taken_on_plane(first, &m, false)?,
-                self.taken_on_plane(first, &m, true)?,
+                self.taken_on_plane(first, &m, false, asks, stop)?,
+                self.taken_on_plane(first, &m, true, asks, stop)?,
             ],
         };
         let [Some(after), Some(before)] = taken else {
             return Ok(None);
         };
+        // the path's length, its joints and those with room
+        crossing::charge(asks, 3 * n as u64, stop)?;
         let whole: f64 = self.pieces.iter().map(|(p, _)| p.length()).sum();
-        let mut best: Option<(f64, Point3, usize)> = None;
+        let mut joints: Vec<(f64, Point3, usize)> = Vec::new();
         let (mut far, mut at) = (0.0, first);
         while let (Some(a), Some(next)) = (piece(at), self.after(at).filter(|&k| k != first)) {
             far += a.length();
             at = next;
             let Some(b) = piece(next) else { break };
             let room = (far - after).min(whole - far - before);
-            if room <= self.zone || !bent::goes_on(a, b) || one_piece(a, b, self.zone) {
-                continue;
-            }
-            let place = b.start();
-            if best.is_none_or(|(most, there, _)| {
-                room > most + self.zone
-                    || (room >= most - self.zone && comes_first(place, there, self.zone))
-            }) {
-                best = Some((room, place, next));
+            if room > self.zone && bent::goes_on(a, b) && !one_piece(a, b, self.zone) {
+                joints.push((room, b.start(), next));
             }
         }
+        // the most room first, then the place among all that have as much: the way the joints are
+        // walked does not say which it is
+        let most = joints.iter().map(|j| j.0).fold(0.0, f64::max);
+        let best = joints
+            .into_iter()
+            .filter(|&(room, ..)| room >= most - self.zone)
+            .reduce(|a, b| {
+                if comes_first(b.1, a.1, self.zone) {
+                    b
+                } else {
+                    a
+                }
+            });
         Ok(best.map(|(_, _, k)| k))
     }
 
@@ -248,11 +263,19 @@ impl Cornered<'_> {
         first: usize,
         m: &Mitre,
         exit: bool,
+        asks: &mut Asks<'_>,
+        stop: &Halt,
     ) -> Result<Option<f64>, MakeError> {
+        // (the section's reach five ways, and the path walked twice)
+        let work = 5 * self.outer.len() + 2 * self.pieces.len();
+        crossing::charge(asks, work as u64, stop)?;
         let (normal, axis, ..) = m.frame()?;
         let sec = self.placed(first)?;
         let inner = sec.reach(m.at, axis.cross(m.to.as_vec()));
         let lean = self.pieces.get(first).map_or(0.0, |(p, _)| sec.lean(p));
+        let ups = [sec.reach(m.at, axis), -sec.reach(m.at, -axis)];
+        // (a stop met while the section was read is no reach)
+        sec.halted()?;
         if inner <= self.zone {
             return Ok(Some(lean));
         }
@@ -265,7 +288,7 @@ impl Cornered<'_> {
             ends.is_some_and(|(a, b)| bent::goes_on(&a.0, &b.0))
         };
         let mut most = 0.0_f64;
-        for up in [sec.reach(m.at, axis), -sec.reach(m.at, -axis)] {
+        for up in ups {
             let (mut p, mut far) = (inside + axis * up, 0.0);
             let mut at = if exit { on(first) } else { Some(first) };
             let mut found = None;
