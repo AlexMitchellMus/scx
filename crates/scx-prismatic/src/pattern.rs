@@ -288,8 +288,10 @@ pub enum PatternCause {
     /// The picked faces are partly a recess and partly a raised shape, so a copy would be neither
     /// cut nor joined. [`ErrorKind::Refused`].
     Mixed,
-    /// A copy of a recess lies wholly inside the material and is a closed cavity there, as a hole
-    /// in a pocket's floor copied past the pocket. [`ErrorKind::Refused`].
+    /// A closed cavity of the result is bounded wholly by copies, as where a hole in a pocket's floor
+    /// is copied past the pocket. It is not a promise that every copy built reaches the outside: one
+    /// that opens into a closed cavity of the body makes that cavity larger, and is built.
+    /// [`ErrorKind::Refused`].
     Buried,
     /// A copy of a boss does not stand on the body and would be a piece of its own.
     /// [`ErrorKind::Refused`].
@@ -852,8 +854,9 @@ pub fn faces_tool(
 
 /// Whether copies alone bound a closed cavity of the result `made` (`solid` false) or a piece of it
 /// (`solid` true): one with no face of the body the copies were cut from or joined to. Each is asked
-/// by where its faces come from, not by how many there are: a copy may open or cover one that was
-/// there before. A copy that opens into a cavity the body had is not sealed in by itself.
+/// by where its faces come from, not by how many there are: a copy may open one that was there
+/// before, or hold it strictly inside, no old boundary left. A copy that opens into a cavity the body
+/// had, some of whose boundary stays, makes that one larger and is none of its own.
 fn copies_alone(
     made: &Done<NoItems>,
     solid: bool,

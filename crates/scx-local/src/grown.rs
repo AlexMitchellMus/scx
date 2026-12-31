@@ -67,36 +67,60 @@ pub fn open_direction(bounds: &[LumpBound], tol: f64) -> Option<Vec3> {
     }
 }
 
-/// [`open_direction`], with `pay` asked before each direction is tried and for the bounds it was
-/// tried against: of `n` planes there are up to `n` squared directions.
+/// How many bounds, or pairs of them, are looked at for one unit: a few products each.
+pub(crate) const BLOCK: usize = 64;
+
+/// [`open_direction`], with `pay` asked for a unit before each [`BLOCK`] of bounds read, of pairs of
+/// planes crossed (a pair that gives no line too) and of bounds a direction is tried against: `n`
+/// planes make up to `n` squared directions. A plane that looks exactly as an earlier one does rules
+/// out nothing more and is left out.
 fn open_direction_paid<E>(
     bounds: &[LumpBound],
     tol: f64,
     pay: &mut dyn FnMut(usize) -> Result<(), E>,
 ) -> Result<Option<Vec3>, E> {
-    let mut normals = Vec::new();
-    let mut axes = Vec::new();
-    for b in bounds {
-        let (v, to, by) = match *b {
-            LumpBound::Plane { n } => (n, &mut normals, 1.0),
-            LumpBound::Base { n } => (n, &mut normals, -1.0),
-            LumpBound::Axis { a } => (a, &mut axes, 1.0),
-            LumpBound::Closed => return Ok(None),
-        };
-        let Some(v) = v.normalized() else {
-            return Ok(None);
-        };
-        to.push(v.as_vec() * by);
-    }
-    let mut fits = |d: Vec3| {
+    let mut normals: Vec<Vec3> = Vec::new();
+    let mut axes: Vec<Vec3> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for block in bounds.chunks(BLOCK) {
         pay(1)?;
-        let out = normals.iter().position(|n: &Vec3| n.dot(d) > tol);
-        pay(out.unwrap_or(normals.len()) / 64)?;
-        Ok(out.is_none() && axes.iter().all(|a: &Vec3| a.cross(d).length() <= tol))
+        for b in block {
+            let (v, axis, by) = match *b {
+                LumpBound::Plane { n } => (n, false, 1.0),
+                LumpBound::Base { n } => (n, false, -1.0),
+                LumpBound::Axis { a } => (a, true, 1.0),
+                LumpBound::Closed => return Ok(None),
+            };
+            let Some(v) = v.normalized() else {
+                return Ok(None);
+            };
+            let v = v.as_vec() * by;
+            // the two zeros are one
+            let bits = [v.x, v.y, v.z].map(|c| (c + 0.0).to_bits());
+            if seen.insert((axis, bits)) {
+                let to = if axis { &mut axes } else { &mut normals };
+                to.push(v);
+            }
+        }
+    }
+    let fits = |d: Vec3, pay: &mut dyn FnMut(usize) -> Result<(), E>| {
+        for block in normals.chunks(BLOCK) {
+            pay(1)?;
+            if block.iter().any(|n| n.dot(d) > tol) {
+                return Ok(false);
+            }
+        }
+        for block in axes.chunks(BLOCK) {
+            pay(1)?;
+            if block.iter().any(|a| a.cross(d).length() > tol) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     };
     if let Some(a) = axes.first() {
         for d in [*a, -*a] {
-            if fits(d)? {
+            if fits(d, pay)? {
                 return Ok(Some(d));
             }
         }
@@ -107,16 +131,20 @@ fn open_direction_paid<E>(
     }
     let world = [Vec3::X, Vec3::Y, Vec3::Z];
     for (i, n) in normals.iter().enumerate() {
-        if fits(-*n)? {
+        if fits(-*n, pay)? {
             return Ok(Some(-*n));
         }
-        for m in normals.iter().skip(i + 1).chain(&world) {
-            let Some(d) = n.cross(*m).normalized() else {
-                continue;
-            };
-            for d in [d.as_vec(), -d.as_vec()] {
-                if fits(d)? {
-                    return Ok(Some(d));
+        let later = normals.get(i + 1..).unwrap_or_default();
+        for block in later.chunks(BLOCK).chain([&world[..]]) {
+            pay(1)?;
+            for m in block {
+                let Some(d) = n.cross(*m).normalized() else {
+                    continue;
+                };
+                for d in [d.as_vec(), -d.as_vec()] {
+                    if fits(d, pay)? {
+                        return Ok(Some(d));
+                    }
                 }
             }
         }
@@ -901,6 +929,65 @@ mod tests {
                 "limit {limit} of {whole} ({first} + {second}): {spent:?}"
             );
         }
+    }
+
+    /// The six sides of a box, then `more`, asked with a stop that comes at look `stop_at` and a
+    /// budget of `limit`: the answer, the looks and the units.
+    fn asked(
+        more: impl Iterator<Item = LumpBound>,
+        limit: u64,
+        stop_at: u64,
+    ) -> (Result<Option<Vec3>, crate::LocalError>, u64, u64) {
+        use scx_num::budget::{Budget, Stop};
+        let box_sides = [1.0, -1.0]
+            .into_iter()
+            .flat_map(|s| [plane(s, 0.0, 0.0), plane(0.0, s, 0.0), plane(0.0, 0.0, s)]);
+        let bounds: Vec<LumpBound> = box_sides.chain(more).collect();
+        let (mut budget, stop, mut looks) = (Budget::new(limit), Stop::new(), 0);
+        let found = super::open_direction_paid(&bounds, 1e-9, &mut |units| {
+            looks += 1;
+            if looks == stop_at {
+                stop.set();
+            }
+            crate::merge::pay(&mut budget, &stop, units)
+        });
+        (found, looks, budget.used())
+    }
+
+    /// Many flat pieces that look one way cost one look a block to read and nothing more.
+    #[test]
+    fn repeated_planes_are_read_once() {
+        let same = |n| std::iter::repeat_n(plane(0.0, 0.0, 1.0), n);
+        let (found, _, alone) = asked(same(0), u64::MAX, 0);
+        assert_eq!(found, Ok(None));
+        let (found, _, work) = asked(same(4096), u64::MAX, 0);
+        assert_eq!(found, Ok(None));
+        assert_eq!(work, alone + 64);
+        let (found, looks, _) = asked(same(4096), u64::MAX, 30);
+        assert!(matches!(found, Err(crate::LocalError::Stopped)));
+        assert_eq!(looks, 30);
+        let (found, _, spent) = asked(same(4096), 30, 0);
+        assert!(found.is_err_and(|e| e.kind() == scx_num::error::ErrorKind::Exhausted));
+        assert_eq!(spent, 31);
+    }
+
+    /// Planes a hair apart are each their own, and their pairs are paid for, a block at a time and
+    /// before they are crossed, whether or not a line comes of them.
+    #[test]
+    fn pairs_of_nearly_parallel_planes_are_paid_for() {
+        let n = 512_u32;
+        // so near that no two of them cross in a line
+        let near = || (0..n).map(|i| plane(f64::from(i) * 1e-200, 0.0, 1.0));
+        let (found, _, work) = asked(near(), u64::MAX, 0);
+        assert_eq!(found, Ok(None));
+        let pairs = u64::from(n) * u64::from(n - 1) / 2;
+        assert!(work >= pairs / 64, "{work}");
+        let (found, looks, _) = asked(near(), u64::MAX, work / 2);
+        assert!(matches!(found, Err(crate::LocalError::Stopped)));
+        assert_eq!(looks, work / 2);
+        let (found, _, spent) = asked(near(), work / 2, 0);
+        assert!(found.is_err_and(|e| e.kind() == scx_num::error::ErrorKind::Exhausted));
+        assert_eq!(spent, work / 2 + 1);
     }
 
     /// The walk that finds a lump reads each use of its outline a fixed number of times, however

@@ -37,7 +37,8 @@ use scx_surface::Surface;
 use crate::delete::{Deleted, delete_faces};
 use crate::error::{LocalError, LocalRefusal};
 use crate::grown::{
-    Going, LUMP_SINE, Lump, LumpBound, Pay, bound, emptied_rounds_on, small, stands_paid, uses_of,
+    BLOCK, Going, LUMP_SINE, Lump, LumpBound, Pay, bound, emptied_rounds_on, small, stands_paid,
+    uses_of,
 };
 use crate::merge::pay;
 
@@ -322,8 +323,15 @@ fn are_bases(
         let Some(n) = normal(f, pay)? else {
             return Ok(false);
         };
-        pay(looks.len() / 64)?;
-        if !(looks.iter()).any(|m| m.dot(n) > 0.0 && m.cross(n).length() <= LUMP_SINE) {
+        let mut as_one = false;
+        for block in looks.chunks(BLOCK) {
+            pay(1)?;
+            as_one = (block.iter()).any(|m| m.dot(n) > 0.0 && m.cross(n).length() <= LUMP_SINE);
+            if as_one {
+                break;
+            }
+        }
+        if !as_one {
             return Ok(false);
         }
     }
