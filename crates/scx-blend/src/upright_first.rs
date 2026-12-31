@@ -234,7 +234,7 @@ fn joint(
             clear,
             takes: [takes_p, takes_q],
             corner: v,
-            turn: scx_num::fmath::acos((-to_p.dot(to_q)).clamp(-1.0, 1.0)),
+            turn: scx_num::fmath::atan2(to_p.cross(to_q).length(), -to_p.dot(to_q)),
         })
     };
     Ok(read())
@@ -290,7 +290,7 @@ pub(crate) fn leads(
             .edge(e)
             .map(|x| (x.end().point() - x.start().point()).length());
         let left = long.zip(taken.get(&e)).map(|(long, t)| long - t);
-        left.is_none_or(|left| left <= near)
+        left.is_none_or(|left| left < near)
     };
     let gone: Vec<EdgeId> = (joints.iter())
         .filter(|j| out.contains(&j.upright) && j.picks.into_iter().any(whole))

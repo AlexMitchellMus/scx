@@ -4006,6 +4006,9 @@ fn uprights_then(
     };
     let (now, then_places, of, edge_turns) = reading(since, cx, read)?;
     let inherited = Inherited::new(opts, changes);
+    reading(since, cx, |b, cx| {
+        spend_units(b, cx.stop, (opts.end_at.len() * (1 + of.len())) as u64)
+    })?;
     let end_at = (opts.end_at.iter())
         .filter(|x| !leads.contains(&x.edge))
         .map(|x| {
@@ -4034,6 +4037,12 @@ fn uprights_then(
         cx.scratch.note_warning(w);
     }
     let out = &then.done.body;
+    // the lists joined below, each read a fixed number of times
+    let lists = 2 * (first.made.len() + then.made.len())
+        + 4 * (first.ends.len() + then.ends.len())
+        + (1 + then.corners.len()) * (first.corners.len() + then.corners.len())
+        + 3 * asks.iter().map(|a| a.edges.len()).sum::<usize>();
+    reading(since, cx, |b, cx| spend_units(b, cx.stop, lists as u64))?;
     // what the first step says of the request stays as it is, what it says of its body is said of the
     // result; the second's names the picks
     let idle = |w: &Warning| w.kind == WarningKind::RunOnChangedNothing;
@@ -4093,10 +4102,12 @@ fn uprights_then(
     ends.retain(|x| {
         body.vertex(x.vertex).is_some() && picked.get(&x.vertex).is_none_or(|n| *n < 2)
     });
+    let mut faces: BTreeMap<EdgeId, Vec<FaceId>> = BTreeMap::new();
+    for m in &made {
+        faces.entry(m.edge).or_default().push(m.face);
+    }
     for x in &mut ends {
-        x.made = (made.iter().filter(|m| m.edge == x.edge))
-            .map(|m| m.face)
-            .collect();
+        x.made = faces.get(&x.edge).into_iter().flatten().copied().collect();
     }
     ends.sort_by_key(|x| (x.edge, x.vertex));
     let changes = first.done.changes.then(then.done.changes, out, |o| o);

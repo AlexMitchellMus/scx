@@ -373,7 +373,9 @@ pub(crate) fn passes(
             (false, false) if rounds => continue,
             (false, false) => {}
             (one, _) => {
-                apart = apart.or_else(|| Some(picks.get(if one { i } else { j })?.edge));
+                // (the least by id, whatever the order of the picks)
+                let e = picks.get(if one { i } else { j }).map(|p| p.edge);
+                apart = apart.into_iter().chain(e).min();
                 if !meetings.contains(&c.picks) {
                     meetings.push(c.picks);
                 }
