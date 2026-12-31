@@ -423,6 +423,44 @@ impl Brep {
         }
         d.finish(doc).map_err(PartError::Unfinished)
     }
+
+    /// Two parts of this body ([`Brep::part`]) that are worked on apart and joined again, each
+    /// feature the body left out ([`Brep::removed`]) on one of them alone. A part carries the whole
+    /// list, and a join adds its operands' lists, so each would come back twice. A feature stays
+    /// with the part that still names its contact ([`Brep::removed_on`]), so a later union that
+    /// fills the contact can tell, and with the first where the second names none. Where only the
+    /// second names any, it takes the whole list, in its order.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfinished`], as [`Draft::finish`].
+    pub fn removed_once(
+        &self,
+        [mut first, mut second]: [Self; 2],
+        doc: &Document,
+    ) -> Result<[Self; 2], Box<Unfinished>> {
+        let count = self.removed().len();
+        if count == 0 {
+            return Ok([first, second]);
+        }
+        let firsts_none = (0..count).all(|i| first.removed_on(i).is_none());
+        let to_second: Vec<bool> = (0..count)
+            .map(|i| second.removed_on(i).is_some() && first.removed_on(i).is_none())
+            .collect();
+        let whole = firsts_none && to_second.contains(&true);
+        let seconds = |i: usize| whole || to_second.get(i).copied().unwrap_or(false);
+        if (0..count).any(seconds) {
+            let mut d = first.edit();
+            d.retain_removed(|i| !seconds(i));
+            (first, _) = d.finish(doc)?;
+        }
+        if !(0..count).all(seconds) {
+            let mut d = second.edit();
+            d.retain_removed(seconds);
+            (second, _) = d.finish(doc)?;
+        }
+        Ok([first, second])
+    }
 }
 
 impl Brep {

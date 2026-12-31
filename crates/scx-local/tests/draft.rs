@@ -3088,6 +3088,44 @@ mod rim_beside_lumps {
         assert_eq!(done.body.removed_on(0), None);
     }
 
+    /// Two rods of radius 5 and height 10 that stand 5e-6 into each other beside the bar: the
+    /// neck between them is left out, its record on the line they keep. The bar's draft leaves
+    /// the record its line, so a block laid over the line afterwards takes the record away: the
+    /// neck is in the solid, and nothing of the body is missing. Without the line the
+    /// record would stay for good. The block covers `x` from 102 to 108, `|y| <= 2`, and runs 1
+    /// past the rods at both ends; it shares `2 sqrt 21 + 25 asin 0.4 - 8` with each circle.
+    #[test]
+    fn a_neck_beside_a_drafted_bar_is_still_filled_by_a_later_block() {
+        let rod = |x: f64| {
+            with_cx(|cx| scx_make::cylinder(&at([x, 0.0, 0.0]), mm(5.0), mm(10.0), cx))
+                .unwrap()
+                .body
+        };
+        let rods = join(&rod(100.0), &rod(110.0 - 5e-6), BooleanOp::Union);
+        assert!(rods.removed_on(0).is_some(), "{:?}", rods.removed());
+        let block = block_at([102.0, -2.0, -1.0], [6.0, 4.0, 12.0]).body;
+        let covered = 2.0 * 21.0_f64.sqrt() + 25.0 * fmath::asin(0.4) - 8.0;
+        let pair = 500.0 * PI;
+        let filled = pair + 288.0 - 20.0 * covered;
+        for (body, order) in [
+            (join(&flat_bar(), &rods, BooleanOp::Union), "bar first"),
+            (join(&rods, &flat_bar(), BooleanOp::Union), "rods first"),
+        ] {
+            assert_eq!(body.removed().len(), 1, "{order}");
+            let drafted = draft(&body, &[flat_face(&body)], &floor(), up(), -0.3).unwrap();
+            let drafted = drafted.body;
+            assert_eq!(drafted.removed(), body.removed(), "{order}");
+            assert_eq!(drafted.removed_on(0), body.removed_on(0), "{order}");
+            let want = drafted_bar_volume() + pair;
+            assert!((vol(&drafted) - want).abs() < 1e-7 * want, "{order}");
+            let got = join(&drafted, &block, BooleanOp::Union);
+            assert!(got.removed().is_empty(), "{order}: {:?}", got.removed());
+            assert_eq!(class(&got), Class::Solid, "{order}");
+            let want = drafted_bar_volume() + filled;
+            assert!((vol(&got) - want).abs() < 1e-7 * want, "{order}");
+        }
+    }
+
     /// Closed-form volume of `flat_bar()` drafted `-0.3` rad about `z = 0`.
     fn drafted_bar_volume() -> f64 {
         let (r, tan) = (5.0_f64, fmath::tan(0.3));

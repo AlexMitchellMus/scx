@@ -1148,11 +1148,8 @@ pub(crate) fn ring(
     if !carried {
         return Err(found.refuse(KeepError::Loose));
     }
-    // what the body left out before is on the post's list: the join adds its operands' lists
-    let mut rest = rest.edit();
-    rest.retain_removed(|_| false);
-    let (rest, _) = rest
-        .finish(cx.doc)
+    let [post, rest] = body
+        .removed_once([post, rest], cx.doc)
         .map_err(crate::pole_fault::unfinished(cx.doc.resolution()))?;
     let Blended {
         done,
