@@ -89,7 +89,7 @@ use scx_bodyq::{BodyqError, closest_to_point};
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Mm, Report, Warning, WarningKind, settle};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
@@ -408,6 +408,60 @@ impl Rounded {
         }
     }
 
+    /// Whether the whole foot `g` is proved to lie nowhere outside the round's material by more than `tol`:
+    /// the round's own foot lies on it, and of any other the hulls of its pieces do, halved where one does
+    /// not. The material is convex, so it holds all that is between points it holds. `false` proves nothing.
+    /// Each piece is paid.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget, a stop or a defect.
+    fn holds(
+        &self,
+        body: &Brep,
+        g: EdgeId,
+        tol: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, InsertError> {
+        opening::pay(budget, cx.stop)?;
+        let own = self.feet.len() as u64;
+        budget.charge(own).map_err(Halt::Exhausted)?;
+        if self.feet.contains(&g) {
+            return Ok(true);
+        }
+        let Some((curve, over)) = curve_over(body, g) else {
+            return Ok(false);
+        };
+        let mut parts = vec![(over.min(), over.max())];
+        let mut read = 0_usize;
+        while let Some((a, b)) = parts.pop() {
+            read += 1;
+            if read > MOST_PIECES {
+                return Ok(false);
+            }
+            // (a hull's point is known to `off` along each axis)
+            let inside = |hull: &[Point3], off: f64| {
+                off.is_finite() && !hull.iter().any(|&p| self.lacks(p, tol - 2.0 * off))
+            };
+            match curve.walk_hull(a, b, budget, cx.stop, inside) {
+                Ok(Some(true)) => continue,
+                Ok(Some(false)) => {}
+                Ok(None) => return Ok(false),
+                Err(why) => {
+                    failed(why, g, cx)?;
+                    return Ok(false);
+                }
+            }
+            let mid = 0.5 * (a + b);
+            if !(a < mid && mid < b) || self.lacks(curve.point(mid), tol) {
+                return Ok(false);
+            }
+            parts.extend([(mid, b), (a, mid)]);
+        }
+        Ok(true)
+    }
+
     /// Which end of the arc is at the point `p` of its foot.
     fn end_at(&self, p: Point3) -> usize {
         let d = p - self.axis.0;
@@ -548,6 +602,9 @@ impl Rounded {
 /// The least sine of the angle an earlier round turns through for it to be carried on
 /// ([`Rounded`]): its block is as long as the box over that sine.
 const BENT: f64 = 1e-2;
+
+/// The most pieces of a foot read to prove a round holds it ([`Rounded::holds`]).
+const MOST_PIECES: usize = 4096;
 
 /// A wall whose foot ends a picked edge. It ends the blend in either wall-foot setting: past the
 /// edge's end, what lies on its material's side is given back, to past the part (the blend runs on
@@ -2062,10 +2119,6 @@ fn rounded_runs(
     }
     let on_curved = by_vertex(body, curved, budget, cx.stop)?;
     let on_open = by_vertex(body, open, budget, cx.stop)?;
-    let next = |at: VertexId, not: &BTreeSet<EdgeId>| {
-        let mut on = on_curved.get(&at).into_iter().flatten().copied();
-        on.find(|(e, _)| !not.contains(e))
-    };
     let point = |v: VertexId| body.vertex(v).map(scx_brep::Vertex::point);
     let mut seen_feet: BTreeSet<EdgeId> = BTreeSet::new();
     let (mut kept, mut left_out) = (Vec::new(), Vec::new());
@@ -2076,7 +2129,7 @@ fn rounded_runs(
         };
         let wall = (plane.point, plane.outward * -1.0);
         for v in ends(body, g).into_iter().flatten() {
-            let Some(first) = next(v, &seen_feet) else {
+            let Some(first) = next_foot(&on_curved, v, &seen_feet, budget, cx.stop)? else {
                 continue;
             };
             let mut round = Rounded::read(body, first, up, budget, cx)?;
@@ -2101,14 +2154,13 @@ fn rounded_runs(
                     break;
                 };
                 at = far;
-                let Some(on) = next(at, &seen_feet) else {
+                let Some(on) = next_foot(&on_curved, at, &seen_feet, budget, cx.stop)? else {
                     break;
                 };
                 foot = on;
                 round = Rounded::read(body, foot, up, budget, cx)?;
             }
-            let mut there = on_open.get(&at).into_iter().flatten().copied();
-            let onto = there.find(|&(e, _)| e != g);
+            let onto = next_foot(&on_open, at, &BTreeSet::from([g]), budget, cx.stop)?;
             // a wall the last round is not tangent to cuts it
             if let Some((_, x)) = onto
                 && carried
@@ -2174,19 +2226,14 @@ fn rounded_runs(
         }
     }
     for (run, mut whole) in joined.into_iter().flatten() {
-        // every wall and round of the run on the material side of each round
+        // every wall and round of the run on the material side of each round, all along its foot
         let feet: Vec<EdgeId> = run.feet();
-        for &g in feet.iter().filter(|_| !run.rounds.is_empty()) {
-            for i in 0..=SAMPLES {
+        for r in &run.rounds {
+            for &g in &feet {
                 if !whole {
                     break;
                 }
-                opening::pay(budget, cx.stop)?;
-                budget
-                    .charge(run.rounds.len() as u64)
-                    .map_err(Halt::Exhausted)?;
-                let p = edge_point(body, g, f64::from(i) / f64::from(SAMPLES));
-                whole = p.is_some_and(|p| run.rounds.iter().all(|r| !r.lacks(p, 4.0 * tol)));
+                whole = r.holds(body, g, 4.0 * tol, budget, cx)?;
             }
         }
         if whole {
@@ -2215,6 +2262,82 @@ fn by_vertex(
     Ok(at)
 }
 
+/// The first of the feet `on` the vertex `at` that is not one of `not`, each looked at paid.
+fn next_foot(
+    on: &BTreeMap<VertexId, Vec<Foot>>,
+    at: VertexId,
+    not: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Foot>, Halt> {
+    for &foot in on.get(&at).into_iter().flatten() {
+        opening::pay(budget, stop)?;
+        if !not.contains(&foot.0) {
+            return Ok(Some(foot));
+        }
+    }
+    Ok(None)
+}
+
+/// The curve of edge `e`, and the part of it that the edge is; `None` for an edge with no curve.
+fn curve_over(body: &Brep, e: EdgeId) -> Option<(&Curve, Extent1d)> {
+    match body.edge(e)?.shape() {
+        EdgeShape::Curve { curve, interval } => Some((curve, *interval)),
+        EdgeShape::Collapsed => None,
+    }
+}
+
+/// Whether the edges `g` and `q` are proved to be at least `off` apart, all along both. `false` proves
+/// nothing. Each pair of pieces is paid.
+///
+/// # Errors
+///
+/// A spent budget, a stop or a defect.
+fn proved_off(
+    body: &Brep,
+    [g, q]: [EdgeId; 2],
+    off: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    opening::pay(budget, cx.stop)?;
+    let (Some((a, over_a)), Some((b, over_b))) = (curve_over(body, g), curve_over(body, q)) else {
+        return Ok(false);
+    };
+    let off = Length::from_mm(off.max(0.0));
+    match a.proved_apart_within(over_a, b, over_b, off, budget, cx.stop) {
+        Ok(apart) => Ok(apart),
+        Err(why) => {
+            failed(why, g, cx)?;
+            Ok(false)
+        }
+    }
+}
+
+/// Whether each of `feet` is proved to be at least `off` from each of the picks `on_face`
+/// ([`proved_off`]).
+///
+/// # Errors
+///
+/// A spent budget, a stop or a defect.
+fn proved_far(
+    body: &Brep,
+    feet: &[EdgeId],
+    on_face: &[EdgeId],
+    off: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    for &g in feet {
+        for &q in on_face {
+            if !proved_off(body, [g, q], off, budget, cx)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// The least and the most of edge `e`'s box along the unit `n`, seen from `o`; `None` for an edge
 /// with no curve.
 ///
@@ -2228,7 +2351,7 @@ fn span_along(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<[f64; 2]>, Halt> {
-    let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape) else {
+    let Some((curve, interval)) = curve_over(body, e) else {
         return Ok(None);
     };
     opening::pay_over(curve, [interval.min(), interval.max()], budget, stop)?;
@@ -2285,7 +2408,7 @@ fn corner_beyond(
     (between, on_face): (&[Foot], &[EdgeId]),
     [along, under]: [f64; 2],
     budget: &mut Budget,
-    cx: &mut Cx<'_>,
+    cx: &Cx<'_>,
 ) -> Result<bool, InsertError> {
     let out = |f: FaceId| scx_bodyq::outward_plane(body, f).ok().map(|p| p.outward);
     let (Some(m), Some(n), Some(p), Some(q)) = (
@@ -2305,23 +2428,26 @@ fn corner_beyond(
     // how the corner's line moves along the face on its way under it
     let aside = (up - down * (1.0 / deep)) * under;
     let feet: Vec<EdgeId> = between.iter().map(|&(g, _)| g).collect();
+    let off = along + aside.length();
     for &q in on_face {
-        let at_tip = nearest(body, &[q], tip, cx)?;
-        let near = near_run(body, &feet, &[q], cx)?.min(at_tip.least);
-        if !at_tip.unread && near - aside.length() > along {
-            continue;
-        }
-        // or where it moves along the pick and not towards it: seen in the way from the corner to the
-        // pick, the pick's box lies past the corner, the feet and both as they are moved
-        let read = closest_to_point(body, &[], &[q], tip, budget, cx.stop);
-        let to = match read {
-            Ok(near) => near.and_then(|near| (near.point - tip).normalized()),
+        opening::pay(budget, cx.stop)?;
+        let at_tip = match closest_to_point(body, &[], &[q], tip, budget, cx.stop) {
+            Ok(near) => near,
             Err(why) => {
                 failed(why, q, cx)?;
                 None
             }
         };
-        let Some(n) = to.map(Vec3::from) else {
+        // (a pick that is not read may be near)
+        let Some(at_tip) = at_tip else {
+            return Ok(false);
+        };
+        if at_tip.distance.mm() > off && proved_far(body, &feet, &[q], off, budget, cx)? {
+            continue;
+        }
+        // or where it moves along the pick and not towards it: seen in the way from the corner to the
+        // pick, the pick's box lies past the corner, the feet and both as they are moved
+        let Some(n) = (at_tip.point - tip).normalized().map(Vec3::from) else {
             return Ok(false);
         };
         let mut over = 0.0_f64;
@@ -2557,31 +2683,76 @@ fn short_of_station(
     )
 }
 
-/// Where the feet of `run` end along the picked edge of `reached`, one of them the foot it names,
-/// as [`Leaning::until`]. `None` where the run is not that wall's, or where the material is its
+/// How far along a picked edge a run holds its blend ([`covered_until`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Covered {
+    /// To where its walls end it themselves, or it is not said.
+    ByWalls,
+    /// To this station ([`Leaning::until`]).
+    To((Point3, Vec3, f64)),
+    /// Not established: a round's foot whose farthest place is not known to the resolution.
+    Unread,
+}
+
+/// Where the feet of `run` and of its `rounds` end along the picked edge of `reached`, one of them the foot
+/// it names. [`Covered::ByWalls`] where the run is not that wall's, or where the material is its
 /// walls' common part (`convex`) and one of them, square across the edge there, ends it itself: one
 /// that faces back along the edge, or stands in a union, ends nothing there.
+///
+/// A flat wall's foot is straight and ends farthest at one of its ends. A round's arc can reach farther
+/// between them: its farthest place is enclosed, however the arc is written. Each foot is paid.
+///
+/// # Errors
+///
+/// A spent budget, a stop or a defect.
 fn covered_until(
     body: &Brep,
-    run: &[Foot],
+    (run, rounds): (&[Foot], &[Rounded]),
     convex: bool,
     reached: &Reached,
-) -> Option<(Point3, Vec3, f64)> {
-    if !run.iter().any(|&(g, _)| g == reached.foot) {
-        return None;
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Covered, InsertError> {
+    let arcs = || rounds.iter().flat_map(|r| r.feet.iter().copied());
+    let feet = run.len() + arcs().count();
+    budget.charge(feet as u64).map_err(Halt::Exhausted)?;
+    let mut feet = run.iter().map(|&(g, _)| g).chain(arcs());
+    if !feet.any(|g| g == reached.foot) {
+        return Ok(Covered::ByWalls);
     }
-    let (at, _) = end_on(body, reached.foot, reached.pick)?;
-    let own = ends(body, reached.pick)?;
-    let v = ends(body, reached.foot)?
-        .into_iter()
-        .find(|v| own.contains(v))?;
-    let along = leaving(body, reached.pick, v)?;
+    let seen_along = || {
+        let (at, _) = end_on(body, reached.foot, reached.pick)?;
+        let own = ends(body, reached.pick)?;
+        let v = ends(body, reached.foot)?
+            .into_iter()
+            .find(|v| own.contains(v))?;
+        Some((at, leaving(body, reached.pick, v)?))
+    };
+    let Some((at, along)) = seen_along() else {
+        return Ok(Covered::ByWalls);
+    };
     let station = |g: EdgeId, s: f64| Some((edge_point(body, g, s)? - at).dot(along));
+    let tol = body.resolution().approx().mm();
     let mut until = 0.0_f64;
     for &(g, _) in run {
-        until = until.max(farthest(|s| station(g, s))?);
+        opening::pay(budget, cx.stop)?;
+        let (Some(a), Some(z)) = (station(g, 0.0), station(g, 1.0)) else {
+            return Ok(Covered::ByWalls);
+        };
+        until = until.max(a).max(z);
     }
-    let tol = body.resolution().approx().mm();
+    for g in arcs() {
+        opening::pay(budget, cx.stop)?;
+        let Some((curve, over)) = curve_over(body, g) else {
+            return Ok(Covered::Unread);
+        };
+        let Some(far) = farthest(curve, over, (at, along), tol, budget, cx.stop)
+            .or_else(|why| failed(why, g, cx).map(|()| None))?
+        else {
+            return Ok(Covered::Unread);
+        };
+        until = until.max(far);
+    }
     let ended = convex
         && run.iter().any(|&(g, w)| {
             let across = scx_bodyq::outward_plane(body, w).is_ok_and(|p| {
@@ -2589,35 +2760,139 @@ fn covered_until(
             });
             across && station(g, 0.0).is_some_and(|s| (s - until).abs() <= tol)
         });
-    (!ended).then_some((at, along, until))
+    Ok(if ended {
+        Covered::ByWalls
+    } else {
+        Covered::To((at, along, until))
+    })
 }
 
-/// The greatest value of `at` over an edge's fractions, 0 to 1: an earlier round's arc can reach farther
-/// between its ends. The best of the samples, then the interval round it cut down by thirds: `at`
-/// rises to one highest value and falls again there, as along the arc of a round.
-fn farthest(at: impl Fn(f64) -> Option<f64>) -> Option<f64> {
-    let step = 1.0 / f64::from(SAMPLES);
-    let (mut best, mut s) = (f64::NEG_INFINITY, 0.0);
-    for i in 0..=SAMPLES {
-        let value = at(f64::from(i) * step)?;
-        if value > best {
-            (best, s) = (value, f64::from(i) * step);
-        }
-    }
-    let (mut lo, mut hi) = ((s - step).max(0.0), (s + step).min(1.0));
-    // (the value's error falls with the square of the interval: past 1e-8 of it nothing is left)
-    for _ in 0..40 {
-        let third = (hi - lo) / 3.0;
-        let (l, h) = (at(lo + third)?, at(hi - third)?);
-        best = best.max(l).max(h);
-        if l < h {
-            lo += third;
-        } else {
-            hi -= third;
-        }
-    }
-    Some(best)
+/// How far `curve` over `over` reaches along the unit direction `along` from `at`: at the stationary
+/// places of a circle or an ellipse, of another curve enclosed over its spans
+/// ([`Curve::reach_along_within`]). `None` where the enclosure is wider than `tol`.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn farthest(
+    curve: &Curve,
+    over: Extent1d,
+    (at, along): (Point3, Vec3),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, CurveError> {
+    let ends = (over.min(), over.max());
+    let read = curve.reach_along_within(ends, along, at, budget, stop)?;
+    Ok(read
+        .map(|[_, far]| far)
+        .filter(|far| far.hi - far.lo <= tol)
+        .map(|far| far.hi))
 }
+
+/// The arcs of `rounds` seen in `frame`, as lines whose hull holds them ([`outline_round`]). `None` where one
+/// has none.
+///
+/// # Errors
+///
+/// A spent budget, a stop or a defect.
+fn outline_rounds(
+    body: &Brep,
+    rounds: &[Rounded],
+    frame: &Frame,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec<Segment>>, InsertError> {
+    let mut out = Vec::new();
+    for &g in rounds.iter().flat_map(|r| &r.feet) {
+        let Some(arc) = outline_round(body, g, frame, budget, cx)? else {
+            return Ok(None);
+        };
+        out.extend(arc);
+    }
+    Ok(Some(out))
+}
+
+/// The arc of the earlier round with the foot `g`, seen in `frame`, as lines whose hull holds it: its hulls'
+/// points in [`SAMPLES`] pieces, each paid. `None` where it has no hull.
+///
+/// # Errors
+///
+/// A spent budget, a stop or a defect.
+fn outline_round(
+    body: &Brep,
+    g: EdgeId,
+    frame: &Frame,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec<Segment>>, InsertError> {
+    let Some((curve, over)) = curve_over(body, g) else {
+        return Ok(None);
+    };
+    let mut points: Vec<Point2> = Vec::new();
+    let at = |i: u32| over.evaluate(f64::from(i) / f64::from(SAMPLES));
+    for i in 0..SAMPLES {
+        let take = |hull: &[Point3], off: f64| {
+            points.extend(hull.iter().map(|&p| seen(frame, p)));
+            off.is_finite()
+        };
+        match curve.walk_hull(at(i), at(i + 1), budget, cx.stop, take) {
+            Ok(Some(true)) => {}
+            Ok(_) => return Ok(None),
+            Err(why) => {
+                failed(why, g, cx)?;
+                return Ok(None);
+            }
+        }
+    }
+    points.dedup();
+    Ok(Some(
+        points
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some(Segment::line(*a, *b)),
+                _ => None,
+            })
+            .collect(),
+    ))
+}
+
+/// The walls of `leaning`, each with its place there, but for those a round is tangent to, and the rounds. Such
+/// a wall is a side of the round's block: the round's end on it is put in the wall's plane, so the two are
+/// one. Each pair is paid.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn off_rounds(
+    leaning: &Leaning,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<WallsOffRounds, Halt> {
+    let mut rounds = leaning.rounds.clone();
+    let own: BTreeSet<usize> = leaning.round.iter().map(|(i, _)| *i).collect();
+    let mut walls = Vec::with_capacity(leaning.walls.len());
+    for (i, &wall) in leaning.walls.iter().enumerate() {
+        let mut held = false;
+        for round in rounds.iter_mut().filter(|_| !own.contains(&i)) {
+            opening::pay(budget, stop)?;
+            if let Some(end) = round.end_on_wall(wall, tol)
+                && let Some(out) = round.out.get_mut(end)
+            {
+                *out = wall.1 * -1.0;
+                held = true;
+            }
+        }
+        if !held {
+            walls.push((i, wall));
+        }
+    }
+    Ok((walls, rounds))
+}
+
+/// Walls, each with its place in its run, and rounds ([`off_rounds`]).
+type WallsOffRounds = (Vec<(usize, (Point3, Vec3))>, Vec<Rounded>);
 
 /// The column above the face of a run of leaning walls: the region `outline` from the face to
 /// `above` in, cut to the walls' material. `None` where a prism or a Boolean gives nothing.
@@ -2645,26 +2920,10 @@ fn leaning_solid(
         return Ok(None);
     };
     let mut kept = leaning.convex.then_some(slab.clone());
-    // the walls a round is tangent to are sides of its block: the round's end on the wall is put
-    // in the wall's plane, so the two are one
-    let mut rounds = leaning.rounds.clone();
-    let mut walls: Vec<(usize, (Point3, Vec3))> =
-        leaning.walls.iter().copied().enumerate().collect();
-    walls.retain(|&(i, wall)| {
-        if leaning.round.iter().any(|(j, _)| *j == i) {
-            return true;
-        }
-        let mut held = false;
-        for round in &mut rounds {
-            if let Some(end) = round.end_on_wall(wall, column.tolerance)
-                && let Some(out) = round.out.get_mut(end)
-            {
-                *out = wall.1 * -1.0;
-                held = true;
-            }
-        }
-        !held
-    });
+    let mut budget = cx.budget();
+    let read = off_rounds(leaning, column.tolerance, &mut budget, cx.stop);
+    cx.scratch.note_charged(budget.used());
+    let (walls, rounds) = read?;
     if !rounds.is_empty() && !leaning.convex {
         return Ok(None);
     }
@@ -3154,7 +3413,18 @@ fn plan(
                     continue;
                 }
                 if near_run(body, &feet, &on_face, cx)? > REACH * size {
-                    continue;
+                    // (between the places read an arc could come nearer: a run with rounds is left out
+                    // only where it is proved to be that far)
+                    let mut budget = cx.budget();
+                    let far = if rounds.is_empty() {
+                        Ok(true)
+                    } else {
+                        proved_far(body, &feet, &on_face, REACH * size, &mut budget, cx)
+                    };
+                    cx.scratch.note_charged(budget.used());
+                    if far? {
+                        continue;
+                    }
                 }
                 let read = if read.is_some() {
                     read
@@ -3173,14 +3443,6 @@ fn plan(
                     leant.extend(&feet);
                     continue;
                 }
-                for &g in rounds.iter().flat_map(|r| &r.feet) {
-                    let at = |i: u32| edge_point(body, g, f64::from(i) / f64::from(SAMPLES));
-                    let points: Vec<Point3> = (0..=SAMPLES).filter_map(at).collect();
-                    outline.extend(points.windows(2).filter_map(|w| match w {
-                        [a, b] => Some(Segment::line(seen(&frame, *a), seen(&frame, *b))),
-                        _ => None,
-                    }));
-                }
                 walls.rounds.clone_from(&rounds);
                 // (a run that several picks meet keeps all its walls' planes hold, for a station of
                 // one pick bounds nothing beside another)
@@ -3188,12 +3450,28 @@ fn plan(
                     .iter()
                     .filter(|r| r.side == f && feet.contains(&r.foot));
                 if let ([_], Some(beside), None) = (on_face.as_slice(), here.next(), here.next()) {
-                    let mut whole = run.clone();
-                    let rounded: BTreeSet<EdgeId> =
-                        rounds.iter().flat_map(|r| r.feet.iter().copied()).collect();
-                    whole.extend(curved.iter().filter(|(g, _)| rounded.contains(g)));
-                    walls.until = covered_until(body, &whole, walls.convex, beside);
+                    let of = (&*run, &*rounds);
+                    let mut budget = cx.budget();
+                    let read = covered_until(body, of, walls.convex, beside, &mut budget, cx);
+                    cx.scratch.note_charged(budget.used());
+                    match read? {
+                        Covered::ByWalls => {}
+                        Covered::To(station) => walls.until = Some(station),
+                        // it would give back too much, or too little
+                        Covered::Unread => {
+                            leant.extend(&feet);
+                            continue;
+                        }
+                    }
                 }
+                let mut budget = cx.budget();
+                let arcs = outline_rounds(body, &rounds, &frame, &mut budget, cx);
+                cx.scratch.note_charged(budget.used());
+                let Some(arcs) = arcs? else {
+                    leant.extend(&feet);
+                    continue;
+                };
+                outline.extend(arcs);
                 let mut spanned = outline.clone();
                 for &q in &on_face {
                     let under = run
@@ -3303,6 +3581,7 @@ fn plan(
                             Some(Bound::Across { feet: by, past, .. }) => {
                                 ran = past;
                                 let rest = feet.iter().zip(&walls.walls).enumerate();
+                                let by: BTreeSet<EdgeId> = by.into_iter().collect();
                                 others.extend(
                                     rest.filter(|&(j, (e, _))| j != i && by.contains(e))
                                         .map(|(_, (_, &w))| w),
@@ -6167,22 +6446,28 @@ fn all_into_walls(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::{
-        BodyqError, Boxed, Carried, Cut, Foot, Gave, Hull, InsertError, Near, Over, PicksOn, Rim,
-        Segment, beyond_open_run, carried_run, closes_to_point, edge_point, faces_of, farthest,
-        feet_of_run, given, leaning_walls, less_others, lowest_over, lowest_pick, nearest_by,
-        past_ends_read, picks_beside, rounded_runs, runs, short_of_station, straightened, within,
+        BodyqError, Boxed, Carried, Covered, Cut, Foot, Gave, Hull, InsertError, Near, Over,
+        PicksOn, Reached, Rim, Rounded, Segment, beyond_open_run, carried_run, closes_to_point,
+        corner_beyond, covered_until, edge_point, faces_of, farthest, feet_of_run, given,
+        leaning_walls, less_others, lowest_over, lowest_pick, nearest_by, outline_rounds,
+        past_ends_read, picks_beside, proved_far, rounded_runs, runs, short_of_station,
+        straightened, within,
     };
     use crate::flat::Halt;
     use crate::past_opening::prism;
+    use std::sync::Arc;
+
     use scx_bodyq::{BodyqDefect, BodyqUnsupported};
     use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
     use scx_brep::{Brep, Document, Edge, EdgeId, Entity, FaceId};
-    use scx_curve::{Circle, Curve, Line};
+    use scx_curve::{Circle, Curve, CurveError, Line};
     use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_testkit::bodies::made;
 
     /// The failures put in the route's own blends: the call's stop (by address, so the tests
@@ -6742,10 +7027,10 @@ mod tests {
         assert_eq!(count, [(2, Some(1)), (2, Some(1))]);
     }
 
-    /// Issue 3436: a pad with its corners rounded is one run of flat walls and rounds. Every foot, step from
-    /// one to the next and pass is paid, so a short grant or a stop ends the read wherever it falls.
-    #[test]
-    fn a_run_with_rounds_between_its_walls_is_paid() {
+    /// A plate, 10 by 10 with its top at z = 0, and on it a pad, 8 by 6 from (1, 1), whose two corners at
+    /// y = 7 are rounded by 1: the body, the plate's top edge at y = 10, and the pad's feet on the plate, those
+    /// of its flat walls and those of its rounds.
+    fn padded() -> (Brep, EdgeId, [Vec<Foot>; 2]) {
         let doc = Document::default();
         let c = |x: f64, y: f64| Point2::new(x, y);
         // the pad seen from the top of the plate: 8 by 6, two corners rounded by 1
@@ -6791,6 +7076,15 @@ mod tests {
             if flat { &mut open } else { &mut curved }.push((g, w));
         }
         assert_eq!((open.len(), curved.len()), (4, 2));
+        (body, edge, [open, curved])
+    }
+
+    /// Issue 3436: a pad with its corners rounded is one run of flat walls and rounds. Every foot, step from
+    /// one to the next and pass is paid, so a short grant or a stop ends the read wherever it falls.
+    #[test]
+    fn a_run_with_rounds_between_its_walls_is_paid() {
+        let (body, edge, [open, curved]) = padded();
+        let (doc, settings) = (Document::default(), Settings::new());
         let (runs, _) = paid(|budget, stop| {
             let mut scratch = Scratch::new();
             let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
@@ -6803,16 +7097,158 @@ mod tests {
         assert_eq!(runs, (vec![(4, 2)], 0));
     }
 
-    /// The highest value between the samples of an arc is found, and one at an end.
+    /// Whether a blend stays clear of a rounded corner is read on the one budget passed, the search from the
+    /// corner to the pick and that along the round's foot with it: a short grant is no answer.
     #[test]
-    fn the_farthest_point_of_an_arc_is_found_between_the_samples() {
-        for turned in [0.1, 0.337, 1.0, 1.5] {
-            let at = |s: f64| Some(scx_num::fmath::cos(1.6 * s - turned));
-            assert!((farthest(at).unwrap() - 1.0).abs() < 1e-14);
+    fn a_corner_a_blend_may_come_to_is_read_on_one_budget() {
+        let (body, edge, [open, curved]) = padded();
+        let (doc, settings) = (Document::default(), Settings::new());
+        // the walls at x = 9 and y = 7, and the round between them: 3 from the plate's edge
+        let at = |g: EdgeId, x: f64, y: f64| {
+            edge_point(&body, g, 0.5).is_some_and(|p| (p.x - x).abs().max((p.y - y).abs()) < 1e-9)
+        };
+        let side = open.iter().find(|(g, _)| at(*g, 9.0, 3.5)).unwrap();
+        let end = open.iter().find(|(g, _)| at(*g, 5.0, 7.0)).unwrap();
+        let near = |g: EdgeId| edge_point(&body, g, 0.5).unwrap().x > 5.0;
+        let round = *curved.iter().find(|(g, _)| near(*g)).unwrap();
+        let asked = |walls: [Foot; 2], along: f64| {
+            paid(|budget, stop| {
+                let mut scratch = Scratch::new();
+                let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                let between = (&[round][..], &[edge][..]);
+                corner_beyond(&body, Vec3::Z, walls, between, [along, 1.0], budget, &cx)
+            })
+        };
+        // (square walls: their corner stays where it is on the way down)
+        for (along, clear) in [(1.0, true), (2.999, true), (3.001, false), (4.0, false)] {
+            for walls in [[*side, *end], [*end, *side]] {
+                let (beyond, spent) = asked(walls, along);
+                assert_eq!(beyond, clear, "{along}");
+                assert!(spent >= 3, "{along}: {spent}");
+            }
         }
-        assert!((farthest(Some).unwrap() - 1.0).abs() < 1e-14);
-        assert!((farthest(|s| Some(-s)).unwrap()).abs() < 1e-14);
-        assert_eq!(farthest(|_| None), None);
+    }
+
+    /// t2's 1417W: a rational arc from -30 to 60 degrees whose first part, over 0, takes up next to nothing of
+    /// its parameter: how far it reaches along x is the radius however it is written, in either sense. By
+    /// thirds of the parameter it came out up to 0.134 short.
+    #[test]
+    fn an_arc_reaches_as_far_however_its_parameter_runs() {
+        let around = |turned: bool, b: f64| {
+            let (sin, cos) = (scx_num::fmath::sin, scx_num::fmath::cos);
+            let to = |degrees: f64| degrees.to_radians();
+            let mut poles: Vec<([f64; 3], f64)> = [
+                (-30.0, 1.0),
+                (0.0, cos(to(30.0))),
+                (30.0, 1.0),
+                (45.0, cos(to(15.0))),
+                (60.0, 1.0),
+            ]
+            .map(|(a, w)| ([cos(to(a)) / w, sin(to(a)) / w, 0.0], w))
+            .to_vec();
+            let mut at = b;
+            if turned {
+                poles.reverse();
+                at = 1.0 - b;
+            }
+            let (points, weights) = poles.into_iter().unzip();
+            let knots = vec![0.0, 0.0, 0.0, at, at, 1.0, 1.0, 1.0];
+            let knots = KnotVector::new(2, knots).unwrap();
+            Curve::Nurbs(Arc::new(
+                NurbsCurve::<3>::new(knots, points, Some(weights)).unwrap(),
+            ))
+        };
+        let whole = Extent1d::new(0.0, 1.0).unwrap();
+        for b in [0.5, 1e-5, 1e-8, 1e-9] {
+            for turned in [false, true] {
+                let arc = around(turned, b);
+                let (far, _) = paid(|budget, stop| {
+                    let from = (Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0));
+                    let far = farthest(&arc, whole, from, 1e-5, budget, stop);
+                    far.map_err(|why| match why {
+                        CurveError::Exhausted(x) => InsertError::Exhausted(x),
+                        _ => InsertError::Stopped,
+                    })
+                });
+                let far = far.unwrap();
+                assert!((far - 1.0).abs() < 1e-12, "{b} {turned}: {far}");
+            }
+        }
+    }
+
+    /// How far a run with rounds holds an edge it ends, its outline and how far off it is are read on the
+    /// budget passed: a short grant or a stop ends each, and is no answer.
+    #[test]
+    fn a_run_with_rounds_is_measured_on_one_budget() {
+        let (body, edge, [open, curved]) = padded();
+        let (doc, settings) = (Document::default(), Settings::new());
+        let foot = |x: f64, y: f64| {
+            let at = Point3::new(x, y, 0.0);
+            let on = |g: EdgeId| edge_point(&body, g, 0.5).is_some_and(|p| p.distance(at) < 1e-9);
+            open.iter().find(|(g, _)| on(*g)).unwrap().0
+        };
+        // the foot at x = 9 ends that at y = 1, which runs from there to x = 1
+        let beside = Reached {
+            pick: foot(5.0, 1.0),
+            side: open[0].1,
+            foot: foot(9.0, 3.5),
+        };
+        let feet: Vec<EdgeId> = open.iter().chain(&curved).map(|&(g, _)| g).collect();
+        let asked = |convex: bool| {
+            let (read, _) = paid(|budget, stop| {
+                let mut scratch = Scratch::new();
+                let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                let mut rounds = Vec::new();
+                for &foot in &curved {
+                    rounds.push(Rounded::read(&body, foot, Vec3::Z, budget, &cx)?.unwrap());
+                }
+                let arcs = outline_rounds(&body, &rounds, &Frame::WORLD, budget, &cx)?.unwrap();
+                let far = [2.9, 3.1].map(|off| proved_far(&body, &feet, &[edge], off, budget, &cx));
+                let [near, past] = far;
+                let until = covered_until(&body, (&open, &rounds), convex, &beside, budget, &cx)?;
+                Ok((arcs.len(), near?, past?, until))
+            });
+            read
+        };
+        // (convex: the wall at x = 1, square across, ends it itself)
+        let (arcs, near, past, until) = asked(true);
+        assert!(arcs >= 32 && near && !past, "{arcs} {near} {past}");
+        assert_eq!(until, Covered::ByWalls);
+        let (.., until) = asked(false);
+        let Covered::To((_, along, far)) = until else {
+            panic!("{until:?}");
+        };
+        assert!(
+            (along.x + 1.0).abs() < 1e-12 && (far - 8.0).abs() < 1e-12,
+            "{far}"
+        );
+    }
+
+    /// A round holds a foot only where all of it is proved to lie within: an arc that leaves it between its
+    /// ends is not held, one that touches it is.
+    #[test]
+    fn a_foot_that_bulges_out_of_a_round_is_not_held() {
+        let (body, _, [open, curved]) = padded();
+        let (doc, settings) = (Document::default(), Settings::new());
+        let round = curved[0];
+        let read = |by: f64, tol: f64, g: EdgeId| {
+            paid(|budget, stop| {
+                let mut scratch = Scratch::new();
+                let cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+                let mut own = Rounded::read(&body, round, Vec3::Z, budget, &cx)?.unwrap();
+                own.radius += by;
+                own.feet.clear();
+                own.holds(&body, g, tol, budget, &cx)
+            })
+            .0
+        };
+        // (its own foot read as any other: on it, and outside a smaller one by as much)
+        assert!(read(0.0, 4e-5, round.0));
+        assert!(read(-1e-3, 1.1e-3, round.0));
+        assert!(!read(-1e-3, 0.9e-3, round.0));
+        for &(g, _) in &open {
+            assert!(read(0.0, 4e-5, g));
+        }
     }
 
     /// Row PF12540: the end face of an arm that stands on a lower hub's top, with holes through it:

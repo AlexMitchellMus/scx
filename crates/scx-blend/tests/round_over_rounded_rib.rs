@@ -14,18 +14,28 @@
 
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
 
-use scx_brep::Brep;
+use std::sync::Arc;
+
+use scx_blend::{Chamfer, Size};
+use scx_brep::op::Proofs;
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::Surface;
+use scx_surface::blend::Section;
 
 use crate::chamfer_under_overhang::half_space;
 use crate::plan::as_nurbs;
 use crate::sc::b3::{blend, g2_ask, polygon};
 use crate::sc::b5::moved;
 use crate::sc::{
-    arc, block, common, edge_at, extrude_in, extrude_xy, frame, line, round, sound, union, vol,
+    arc, blended, block, common, edge_at, extrude_in, extrude_xy, frame, line, round, sound, union,
+    vol,
 };
 
 /// A rib under the edge y = 0, z = 30 of the block x -50..50, y 0..40, z 0..30: it stands 10 out of
@@ -668,4 +678,114 @@ fn a_rib_s_rounds_written_as_splines_stop_the_round_too() {
     sound("spline rounds", &out);
     let (got, want) = (vol(&part) - vol(&out), rib.taken(3.2));
     assert!((got - want).abs() < 1e-5 * want, "{got}, not {want}");
+}
+
+/// `edge` of `body`, an arc, written as a rational curve of two parts, the one that holds its farthest place
+/// along x in the first `b` of its parameter: the same points, read at another pace.
+fn paced(body: &Brep, edge: EdgeId, b: f64) -> Brep {
+    let mut draft = body.edit();
+    let geom = draft.edge_mut(edge).unwrap();
+    let EdgeShape::Curve { curve, interval } = &geom.shape else {
+        panic!("no curve");
+    };
+    let arc = curve.nurbs_over(*interval).unwrap();
+    let curve = Curve::Nurbs(Arc::new(arc.clone()));
+    let ends = arc.domain();
+    let at = |i: i32| ends.evaluate(f64::from(i) / 1000.0);
+    let x = |i: i32| curve.point(at(i)).x;
+    let far = (0..=1000).max_by(|&i, &j| x(i).total_cmp(&x(j))).unwrap();
+    assert!(0 < far && far < 1000, "the farthest place is an end: {far}");
+    let cut = at(far + (1000 - far) * 4 / 5);
+    let two = arc.insert_knot(cut, 2).unwrap();
+    // (the cut's knot is as often there as the degree, so each part has a pace of its own)
+    let knots = two.knots().iter().map(|&t| {
+        if t <= cut {
+            b * (t - ends.min()) / (cut - ends.min())
+        } else {
+            b + (1.0 - b) * (t - cut) / (ends.max() - cut)
+        }
+    });
+    let knots = KnotVector::new(2, knots.collect()).unwrap();
+    let weights = two.weights().map(<[f64]>::to_vec);
+    let again = NurbsCurve::<3>::new(knots, two.points().to_vec(), weights).unwrap();
+    let interval = again.domain();
+    geom.shape = EdgeShape::Curve {
+        curve: Curve::Nurbs(Arc::new(again)),
+        interval,
+    };
+    let doc = Document::default();
+    for f in body.faces().map(scx_brep::Face::id) {
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        draft
+            .write_pcurves_fitting(f, &doc, Proofs::Prove, budget, &stop)
+            .unwrap();
+    }
+    draft.finish(&doc).map_err(|unfit| unfit.cause).unwrap().0
+}
+
+/// A pad as high as the block, its side leaning out over the block's front from the end of the picked edge
+/// to a corner 4 along it and 4 down, back under that, the corner rounded by 2 first. The arc of that round
+/// on the block's front reaches farthest along the edge between its ends. The walls and the round hold the
+/// blend, the same however the arc is written.
+#[test]
+fn a_rib_s_round_holds_the_blend_however_its_arc_is_written() {
+    // seen from the front: x along the edge, the second coordinate up
+    let outline = polygon(&[[-20.0, 15.0], [15.0, 15.0], [0.0, HIGH], [-20.0, HIGH]]);
+    let f = frame([0.0, 10.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let sharp = common(
+        &extrude_in(&f, outline, Vec::new(), 0.0, 20.0),
+        &half_space([4.0, 0.0, HIGH - 4.0], [1.0, 0.1, -0.6]),
+    );
+    let long = round(&sharp, &[edge_at(&sharp, [4.0, 0.0, HIGH - 4.0])], 2.0).unwrap();
+    let short = common(&long, &block([-30.0, -20.0, 0.0], [60.0, 20.5, HIGH]));
+    let part = union(&block([-50.0, 0.0, 0.0], [LONG, 40.0, HIGH]), &short);
+    // the arc's middle on the block's front
+    let arc = part
+        .edges()
+        .find(|e| {
+            let mid = match e.shape() {
+                EdgeShape::Curve { curve, interval } => curve.point(interval.mid()),
+                EdgeShape::Collapsed => return false,
+            };
+            let near = (mid.x - 3.4).abs() < 0.6 && (mid.z - 26.0).abs() < 1.0;
+            mid.y.abs() < 1e-9 && near
+        })
+        .unwrap()
+        .id();
+    // the block from x = -10 on, blended along all its edge, and the pad carried on into it. The round
+    // comes past the arc, the chamfer ends on the side above it
+    let beside = block([-10.0, 0.0, 0.0], [60.0, 40.0, HIGH]);
+    let chamfered = |b: &Brep, edge: EdgeId| {
+        let size = Size::Chamfer(Chamfer::Equal(Length::from_mm(2.5)));
+        blended(b, &[edge], size, Section::Chord)
+    };
+    let paces = [0.5, 1e-5, 1e-8, 1e-9].map(Some);
+    for (what, chamfer) in [("round", false), ("chamfer", true)] {
+        let made = |b: &Brep| {
+            let edge = edge_at(b, [40.0, 0.0, HIGH]);
+            if chamfer {
+                chamfered(b, edge)
+            } else {
+                round(b, &[edge], 8.0)
+            }
+        };
+        let plain = made(&beside).unwrap();
+        let want = vol(&beside) - vol(&union(&plain, &common(&long, &beside)));
+        for pace in [None].into_iter().chain(paces) {
+            let part = pace.map_or_else(|| part.clone(), |b| paced(&part, arc, b));
+            sound("the part", &part);
+            let out = match made(&part) {
+                Ok(out) => out,
+                // (an arc most of which lies in a billionth of its parameter may be refused)
+                Err(_) if pace == Some(1e-9) => continue,
+                Err(e) => panic!("{what} {pace:?}: {e:?}"),
+            };
+            sound("held by the rib", &out);
+            let got = vol(&part) - vol(&out);
+            assert!(
+                (got - want).abs() < 1e-7 * want,
+                "{what} {pace:?}: {got}, not {want}"
+            );
+        }
+    }
 }
