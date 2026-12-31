@@ -776,7 +776,7 @@ mod tests {
                     (at - Point3::new(2.06, 0.0, 0.0)).length() < 1e-12,
                     "{at:?}"
                 );
-                let hull = section_hull(a, ends[0]).unwrap().1;
+                let hull = end_hull(a, ends[0]).unwrap().1;
                 for (p, q) in corners.iter().zip(hull) {
                     assert!((*p - at).dot(n).abs() < 1e-12, "{r}: {p:?}");
                     assert!(
