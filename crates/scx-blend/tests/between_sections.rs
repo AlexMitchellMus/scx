@@ -27,11 +27,14 @@ use scx_blend::{
     blend_between,
 };
 use scx_bodyq::{Tangency, tangent_all_along};
+use scx_boolean::{Cut, imprint_curves};
 use scx_brep::op::{Cx, NoTrace, Outcome, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
@@ -43,7 +46,8 @@ use scx_surface::blend::{
 use crate::between_faces::{ask, moved, refused, run, walls};
 use crate::between_lids::{ball, beyond, common, nodes, post, stood};
 use crate::between_tapered::gauss;
-use crate::sc::b3::{block, close, cylinder, full_clean, mm, p3, shells, union, vol};
+use crate::plan::as_nurbs;
+use crate::sc::b3::{block, close, cut, cylinder, full_clean, mm, p3, shells, union, vol, with_cx};
 
 /// Two walls: a round one of this radius about the origin, and one of the other radius about
 /// `(d, 0)`, or the flat one at `x = d`.
@@ -965,5 +969,193 @@ fn a_stop_ends_it() {
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let e = blend_between(&b, &asks, &mut cx).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Cancelled, "{section:?}");
+    }
+}
+
+/// `b` with a circle of `radius` drawn on the plate's top about `(20, y)`, and the face in it.
+fn drawn(b: &Brep, y: f64, radius: f64) -> (Brep, FaceId) {
+    let holds = |f: &scx_brep::Face<'_>| {
+        let level = f.uses().all(|u| u.edge().start().point().z.abs() < 1e-9);
+        level && matches!(f.surface(), Surface::Plane(_))
+    };
+    let top = b.faces().find(holds).unwrap().id();
+    let frame = Frame::new(p3(20.0, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let circle = Curve::Circle(Circle::new(frame, mm(radius), Sense::Forward).unwrap());
+    let cuts = [Cut::whole(circle)];
+    let made = with_cx(|cx| imprint_curves(b, top, &cuts, cx)).unwrap();
+    let body = made.done.body;
+    let inside = |f: &scx_brep::Face<'_>| {
+        f.uses().count() <= 2 && matches!(f.surface(), Surface::Plane(_)) && {
+            let p = f.uses().next().unwrap().edge().start().point();
+            (fmath::hypot(p.x - 20.0, p.y - y) - radius).abs() < 1e-9
+        }
+    };
+    let face = body.faces().find(inside).unwrap().id();
+    (body, face)
+}
+
+/// A face drawn on the plate between a section and its chord is not the filling's to cover: it
+/// stays with its edge and is told as kept. One the chord or the section parts, or past both, is
+/// in no one's way.
+#[test]
+fn a_face_between_a_section_and_its_chord_stays() {
+    let plain = TWO.body();
+    let (chord, sections) = (
+        TWO.rolled(10.0).feet[0][1],
+        [
+            conic(0.6),
+            smooth(SmoothOrder::G2),
+            smooth(SmoothOrder::G3),
+            smooth(SmoothOrder::G4),
+        ],
+    );
+    for section in sections {
+        let wanted = [(10.0, section); 2];
+        let without = built(&plain, TWO, wanted, "nothing drawn");
+        let want = vol(without.body()) - vol(&plain);
+        for (y, radius, stays) in [
+            (chord - 1.2, 0.4, true),
+            (chord, 0.4, true),
+            (chord + 1.0, 0.4, true),
+            (0.0, 0.4, false),
+        ] {
+            let what = format!("{section:?}, a circle at {y}");
+            let (b, face) = drawn(&plain, y, radius);
+            let out = built(&b, TWO, wanted, &what);
+            close(vol(out.body()) - vol(&b), want, 1e-9, &what);
+            let kept: Vec<FaceId> = out.done.changes.faces.kept(face).into_iter().collect();
+            assert_eq!(kept.len(), usize::from(stays), "{what}: {kept:?}");
+            for f in kept {
+                let uses = out.body().face(f).unwrap().uses();
+                let circles = uses.filter(|u| {
+                    matches!(u.edge().shape(), EdgeShape::Curve { curve: Curve::Circle(c), .. }
+                        if (c.radius().mm() - radius).abs() < 1e-9)
+                });
+                assert!(circles.count() > 0, "{what}");
+            }
+        }
+    }
+}
+
+/// A pin, a blind hole and a loose piece between a section and its chord are left as they are.
+#[test]
+fn what_stands_between_a_section_and_its_chord_stays() {
+    let plain = TWO.body();
+    let y = TWO.rolled(10.0).feet[0][1] - 1.2;
+    let up = [0.0, 0.0, 1.0];
+    let bodies = [
+        (
+            union(&plain, &cylinder([20.0, y, 0.0], up, 0.4, 20.0)),
+            "a pin",
+            1,
+        ),
+        (
+            cut(&plain, &cylinder([20.0, y, -1.0], up, 0.4, 2.0)),
+            "a hole",
+            1,
+        ),
+        (
+            union(&plain, &cylinder([20.0, y, 5.0], up, 0.4, 9.0)),
+            "a loose piece",
+            2,
+        ),
+    ];
+    for section in [conic(0.6), smooth(SmoothOrder::G2)] {
+        let asks = |b: &Brep| TWO.asks(b, &[(); 2].map(|()| (radius(10.0), section)));
+        let without = run(&plain, &asks(&plain)).unwrap();
+        let want = vol(without.body()) - vol(&plain);
+        for (b, name, pieces) in &bodies {
+            let what = format!("{section:?}, {name}");
+            let out = run(b, &asks(b)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            full_clean(out.body(), &what);
+            assert_eq!(shells(out.body()), *pieces, "{what}");
+            close(vol(out.body()) - vol(b), want, 1e-9, &what);
+        }
+    }
+}
+
+/// A wall stored as a spline copy takes every section and a chord's width as the wall itself does,
+/// one of them or both.
+#[test]
+fn copies_of_walls_take_every_section() {
+    for walls in [TWO, FLAT] {
+        let b = walls.body();
+        let sides = walls.sides(&b);
+        for (size, section) in [
+            (radius(10.0), Section::Chord),
+            (radius(10.0), conic(0.6)),
+            (radius(10.0), smooth(SmoothOrder::G2)),
+            (Size::ChordWidth(mm(16.5)), Section::Chord),
+        ] {
+            let wanted = [(); 2].map(|()| (size.clone(), section));
+            let plain = run(&b, &walls.asks(&b, &wanted)).unwrap();
+            let want = vol(plain.body()) - vol(&b);
+            for nets in [vec![0], vec![1], vec![0, 1]] {
+                let what = format!("{walls:?}, {size:?} {section:?}, nets {nets:?}");
+                let faces = nets.iter().flat_map(|&i: &usize| sides[i].clone());
+                let body = faces.fold(b.clone(), |b, f| as_nurbs(&b, f));
+                // the sides told on the plain body: the copies keep the faces' ids
+                let out = run(&body, &walls.asks(&b, &wanted))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                full_clean(out.body(), &what);
+                close(vol(out.body()) - vol(&b), want, 1e-9, &what);
+                assert_eq!(
+                    out.body().faces().count(),
+                    plain.body().faces().count(),
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+/// The least grant that builds and every smaller one tried: a budget that ends comes out as that,
+/// also where a face lies between the curve and its chord; and so does a stop set on the way.
+#[test]
+fn a_budget_and_a_stop_on_the_way_come_out_as_themselves() {
+    let within = |b: &Brep, asks: &[BetweenAsk], limit: u64, stop: &Stop| {
+        let (doc, settings) = (Document::default(), Settings::new().with_budget(limit));
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
+        blend_between(b, asks, &mut cx).map(|out| out.done.report.work)
+    };
+    let plain = TWO.body();
+    let y = TWO.rolled(10.0).feet[0][1] - 1.2;
+    for (b, name) in [(drawn(&plain, y, 0.4).0, "drawn"), (plain, "plain")] {
+        let asks = TWO.asks(&b, &[(); 2].map(|()| (radius(10.0), conic(0.6))));
+        let clear = Stop::new();
+        let short = |limit: u64| match within(&b, &asks, limit, &clear) {
+            Ok(_) => false,
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::Exhausted, "{name}, {limit}: {e:?}");
+                true
+            }
+        };
+        let (mut lo, mut hi) = (0, 1_u64 << 28);
+        assert!(short(lo) && !short(hi), "{name}");
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if short(mid) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        for i in 0..40 {
+            assert!(short(lo * i / 40), "{name}: {i} of 40 parts of {lo}");
+        }
+        for i in 0..40 {
+            let stop = Stop::new();
+            let got = std::thread::scope(|on| {
+                on.spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_micros(200 * i));
+                    stop.set();
+                });
+                within(&b, &asks, u64::MAX, &stop)
+            });
+            if let Err(e) = got {
+                assert_eq!(e.kind(), ErrorKind::Cancelled, "{name}: {e:?}");
+            }
+        }
     }
 }

@@ -355,15 +355,20 @@ impl BetweenError {
     }
 
     /// Why the search from the wall `face` is of to what lies behind it told no distance.
-    pub(super) fn clearance(e: ContactError, face: FaceId) -> Self {
+    pub(super) fn clearance(e: &ContactError, face: FaceId) -> Self {
+        Self::contact(e, face)
+    }
+
+    /// As [`Self::clearance`], for a search from a curve as well.
+    pub(super) fn contact<R>(e: &ContactError<R>, face: FaceId) -> Self {
         match e {
             ContactError::Short { why, .. } => match why {
-                Short::Exhausted(x) => Self::Exhausted(x),
+                Short::Exhausted(x) => Self::Exhausted(*x),
                 Short::Stopped => Self::Stopped,
                 _ => Self::Clearance(BodyqError::Defect(BodyqDefect::Surface { face })),
             },
             ContactError::Query(e) if e.kind() == ErrorKind::Cancelled => Self::Stopped,
-            ContactError::Query(e) => Self::Clearance(e),
+            ContactError::Query(e) => Self::Clearance(*e),
         }
     }
 

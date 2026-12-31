@@ -11,8 +11,9 @@
 //!
 //! A smooth section leaves the walls so slowly that a union may not tell where it parts from them.
 //! So the filling is united with the body on the curve's chord, which leaves them at an angle, and
-//! the curve takes the chord's place after ([`bent`]). Only where something stands in the way of
-//! the chord, or parts its face, is the filling united as it is.
+//! the curve takes the chord's place after ([`bent`]). Where anything of the body lies between the
+//! chord and the curve the filling is united as it is instead: which of the two is told by the
+//! shape, before either is made ([`chord`](super::chord)).
 
 use std::sync::Arc;
 
@@ -38,6 +39,13 @@ use super::wall::Seat;
 /// How many control points a section is read on for how far it stays off the other: its own
 /// polygon, cut in half until there are as many.
 const READ: usize = 128;
+
+/// What drawing two free sides and telling them apart ([`apart`]) costs, one of them at least a
+/// curve: both are read on some [`READ`] points and more, each held against the hull of the other.
+pub(super) const APART: u64 = 16 * READ as u64;
+
+/// How many points of a curve's hull tell what lies between it and its chord.
+const HULL: usize = 16;
 
 /// The free side of one round.
 #[derive(Debug, Clone)]
@@ -81,14 +89,6 @@ impl Free {
         }
     }
 
-    /// It with a curve's chord in place of the curve.
-    pub(super) fn on_chord(&self) -> Self {
-        match self {
-            Self::Curve(_) => Self::Chord,
-            kept => kept.clone(),
-        }
-    }
-
     /// The piece of the filling's outline from the contact `from` to the contact `to` of `ball`,
     /// the filling on its left. A curve no segment holds stands there as its chord until the
     /// filling is made ([`bent`]).
@@ -125,9 +125,9 @@ impl Free {
     /// Control points of it, within a hair of it: it lies in their hull.
     fn read(&self, ball: &Ball) -> Vec<Point2> {
         match self {
-            Self::Arc => Bow::arc(ball).map_or_else(|| ball.feet.to_vec(), |b| b.fine()),
+            Self::Arc => Bow::arc(ball).map_or_else(|| ball.feet.to_vec(), |b| b.fine(READ)),
             Self::Chord => ball.feet.to_vec(),
-            Self::Curve(bow) => bow.fine(),
+            Self::Curve(bow) => bow.fine(READ),
         }
     }
 }
@@ -253,10 +253,24 @@ impl Bow {
         (whole(left), whole(right))
     }
 
-    /// The control points of its pieces, cut in half until they are [`READ`] or more.
-    fn fine(&self) -> Vec<Point2> {
+    /// The corners of a region that holds what lies between it and its chord, and beyond that only
+    /// some of the filling: the hull of its pieces' points, without corners within `near` of the
+    /// one before. Fewer than three where it is no wider than that.
+    pub(super) fn hull(&self, near: f64) -> Vec<Point2> {
+        let mut out: Vec<Point2> = Vec::new();
+        for p in hull(self.fine(HULL)) {
+            let far = |q: Option<&Point2>| q.is_none_or(|q| (p - *q).length() > near);
+            if far(out.last()) && far(out.first()) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// The control points of its pieces, cut in half until they are `least` or more.
+    fn fine(&self, least: usize) -> Vec<Point2> {
         let mut pieces = vec![self.clone()];
-        while pieces.iter().map(|p| p.points.len()).sum::<usize>() < READ {
+        while pieces.iter().map(|p| p.points.len()).sum::<usize>() < least {
             pieces = pieces
                 .iter()
                 .flat_map(|p| {
