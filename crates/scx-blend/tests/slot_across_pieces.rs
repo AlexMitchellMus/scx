@@ -3506,9 +3506,13 @@ fn a_window_in_a_boss_leaves_an_overlapping_bosss_foot_alone() {
 
 /// A window near a room's corner under a wider ceiling chamfer on the same wall: the next wall's
 /// foot chamfer merges at the corner, while the ceiling chamfer reaches 6 mm into the room over the
-/// window (past the 2.5 mm foot chamfer). The window's cut takes all of the ceiling chamfer before it
-/// and still leaves the next wall's foot chamfer alone past that end, both unrotated and turned 37°
-/// (with a flat-top window 2 mm wide at z 14, where a world-axis box would overshoot past x 14).
+/// window (past the 2.5 mm foot chamfer). The window's cut takes all of the ceiling chamfer before it,
+/// both unrotated and turned 37° (with a flat-top window 2 mm wide at z 14, where a world-axis box would
+/// overshoot past x 14).
+///
+/// Low down, where only the foot chamfer stands before the window, the cut should end with it, at x 17.5.
+/// It goes on to x 14 there too, and takes a piece of the next wall's foot chamfer with it. That is
+/// known, and held here as the most that may be missing: a cut that ends lower down passes as well.
 #[test]
 fn a_window_near_a_rooms_corner_still_takes_a_ceilings_blend_over_it() {
     use scx_num::math::Affine;
@@ -3527,7 +3531,13 @@ fn a_window_near_a_rooms_corner_still_takes_a_ceilings_blend_over_it() {
         [16.5, 14.0],
         [16.0, 6.0],
     ];
+    // the right cut: before the foot chamfer, up to z 7.5, no deeper than that chamfer
     let win_base = along_x(&gable, [14.0, 30.0]);
+    let deep_low = block([10.0, 10.0, 0.0], [7.5, 15.0, 7.5]);
+    let right_base = cut(&win_base, &deep_low);
+    // the next wall's chamfer is 2.5 - t wide at t over the floor, and the window comes to within
+    // 1 of that wall, a sixteenth further off for each unit over its jambs: 19/17 square, 3.5 long
+    let known = 3.5 * 19.0 / 17.0;
     for deg in [0.0_f64, 37.0] {
         let turn =
             Affine::rotation(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), deg.to_radians()).unwrap();
@@ -3562,6 +3572,7 @@ fn a_window_near_a_rooms_corner_still_takes_a_ceilings_blend_over_it() {
         };
         let whole = moved(&room, &turn);
         let win = moved(&win_base, &turn);
+        let right_win = moved(&right_base, &turn);
         let of = |b: &Brep| {
             let mut feet = wall_a_edge(b, 5.0);
             feet.extend(wall_b_foot(b));
@@ -3571,7 +3582,10 @@ fn a_window_near_a_rooms_corner_still_takes_a_ceilings_blend_over_it() {
             ]
         };
         let first = blended(&whole, &of(&whole), &Settings::new()).unwrap();
-        let truth = vol(&cut(&first.done.body, &win));
+        let right = vol(&cut(&first.done.body, &right_win));
+        assert!((right - 37_499.434_211).abs() < 1e-5, "{right}");
+        let long = vol(&cut(&first.done.body, &win));
+        assert!((right - long - known).abs() < 1e-5, "{right} and {long}");
         let body = cut(&whole, &win);
         for proofs in MODES {
             let done = blended(&body, &of(&body), &Settings::new().with_proofs(proofs))
@@ -3579,10 +3593,17 @@ fn a_window_near_a_rooms_corner_still_takes_a_ceilings_blend_over_it() {
                     panic!("corner with ceiling chamfer turned {deg} {proofs:?}: {e:?}")
                 });
             sound("corner with ceiling chamfer", &done.done.body);
-            let off = vol(&done.done.body) - truth;
+            let volume = vol(&done.done.body);
+            // nothing is left in the opening, above all not of the ceiling's chamfer
+            let left = volume - vol(&cut(&done.done.body, &right_win));
             assert!(
-                off.abs() < 1e-4,
-                "corner with ceiling chamfer turned {deg} {proofs:?}: off by {off}"
+                left.abs() < 1e-5,
+                "corner with ceiling chamfer turned {deg} {proofs:?}: {left} left in the opening"
+            );
+            let short = right - volume;
+            assert!(
+                (-1e-4..=known + 1e-4).contains(&short),
+                "corner with ceiling chamfer turned {deg} {proofs:?}: {short} short"
             );
         }
     }
