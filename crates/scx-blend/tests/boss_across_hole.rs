@@ -6,8 +6,9 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
-use scx_blend::BlendOptions;
+use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, Size};
 use scx_brep::op::Settings;
 use scx_brep::{Brep, Document};
 use scx_num::cert::Proofs;
@@ -15,6 +16,7 @@ use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::sc::b3::{
     block, close, cut, edge_near, fillet, frame, full_clean, mm, p3, round_ask, shells, union, vol,
@@ -807,6 +809,62 @@ fn a_round_along_a_wall_that_ends_over_a_hole_goes_round_the_boss_across_it() {
             };
             let what = format!("wall to {to}, boss {top} high");
             right_both_ways(&b, &[2.5, 4.5], false, volume, &what);
+        }
+    }
+}
+
+/// Rounds whose radius grows along the edge, over a hole with a boss across it (issue 3342): the envelope of
+/// the balls, and circles square to the edge. The volumes are sums of the fill's height over the plate, apart
+/// from the kernel.
+#[test]
+fn a_varying_round_goes_round_a_boss_across_a_hole() {
+    let wall = union(
+        &block([0.0, -40.0, -20.0], [60.0, 20.0, 0.0]),
+        &block([0.0, 0.0, -20.0], [60.0, 20.0, 12.0]),
+    );
+    let holed = cut(&wall, &post([30.0, -3.0], 2.5, [-30.0, 1.0], 0.0));
+    let b = union(&holed, &post([28.5, -4.0], 1.5, [0.0, 2.5], 0.0));
+    let (turned, to) = moved(&b, turn());
+    for (radii, want) in [
+        ([3.101999, 5.501999], [86260.9939, 86261.1164]),
+        ([4.201999, 6.601999], [86391.1125, 86391.3025]),
+        ([4.301999, 6.701999], [86404.3672, 86404.5640]),
+        ([4.401999, 6.801999], [86417.8606, 86418.0644]),
+        ([5.301999, 7.701999], [86550.1479, 86550.4206]),
+    ] {
+        let stands = |p: Point3| p;
+        let ways: [(&Brep, &dyn Fn(Point3) -> Point3); 2] = [(&b, &stands), (&turned, &to)];
+        // the turned part once: that takes the time
+        for (b, to) in ways.into_iter().take(if radii[0] < 4.0 { 2 } else { 1 }) {
+            for (round, want, proofs) in [
+                (LawRound::RollingBall, want[0], Proofs::Prove),
+                (LawRound::RollingBall, want[0], Proofs::Sample),
+                (LawRound::CrossSection, want[1], Proofs::Prove),
+                (LawRound::CrossSection, want[1], Proofs::Sample),
+            ] {
+                let what = format!("radii {radii:?}, {round:?}, {proofs:?}");
+                let edge = edge_near(b, to(p3(2.0, 0.0, 0.0)), 1e-6);
+                let from = (b.edge(edge).unwrap().ends().into_iter())
+                    .find(|&v| {
+                        (b.vertex(v).unwrap().point() - to(p3(0.0, 0.0, 0.0))).length() < 1e-6
+                    })
+                    .unwrap();
+                let law = EdgeLaw::new(Measure::Radius, round, &radii.map(mm), from);
+                let ask = BlendAsk {
+                    edges: vec![edge],
+                    size: Size::Law(Arc::new(law.unwrap())),
+                    section: Section::Circle,
+                };
+                let settings = Settings::new().with_proofs(proofs);
+                let made = with_settings(&settings, |cx| {
+                    scx_blend::blend_with(b, &[ask], &BlendOptions::default(), cx)
+                });
+                let made = made.unwrap_or_else(|e| panic!("{what}: {e}")).done.body;
+                full_clean(&made, &what);
+                assert_eq!(shells(&made), 1, "{what}");
+                let got = vol(&made);
+                assert!((got - want).abs() < 1e-4, "{what}: {got} against {want}");
+            }
         }
     }
 }
