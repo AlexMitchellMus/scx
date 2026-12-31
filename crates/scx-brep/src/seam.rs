@@ -79,6 +79,7 @@ use crate::record::{EdgeShape, FaceRecord};
 mod across;
 mod chain;
 mod lift;
+mod made;
 mod read;
 mod spline;
 mod split;
@@ -2299,6 +2300,9 @@ fn write_all_fitting(
             return Err(SeamError::Pcurves { face: f, cause });
         }
     }
+    if let Some((_, was)) = saved.faces.first().filter(|(f, _)| *f == face) {
+        made::carry(draft, face, was);
+    }
     Ok(())
 }
 
@@ -3288,6 +3292,7 @@ pub fn turn_back_past(
             Plan::Across(across) => {
                 // Written on a copy, kept once the exact writer takes every face.
                 let mut next = draft.clone();
+                let turned = next.face(t.face).map(|f| f.record().clone());
                 next.edit_face(t.face, |r| r.surface = t.was.clone());
                 for (id, shape) in &shapes {
                     if let Some(g) = next.edge_mut(*id) {
@@ -3303,6 +3308,9 @@ pub fn turn_back_past(
                 for &f in core::iter::once(&t.face).chain(&t.neighbours) {
                     next.write_pcurves(f, doc)
                         .map_err(|cause| SeamError::Pcurves { face: f, cause })?;
+                }
+                if let Some(turned) = &turned {
+                    made::carry(&mut next, t.face, turned);
                 }
                 chain::join_inner(&mut next, &left, *doc);
                 *draft = next;
