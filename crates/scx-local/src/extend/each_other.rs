@@ -615,62 +615,116 @@ pub(super) fn crosses_nothing_now(
     cut: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Result<(), LocalError> {
-    // one allowance for every meeting edge proved to lie along a shared one
+    // one allowance for the search and every meeting edge proved to lie along a shared one
     let mut budget = cx.budget();
-    let faces: Vec<FaceId> = out.faces().map(scx_brep::Face::id).collect();
+    crosses_within(out, free, cut, &mut budget, cx)
+}
+
+/// [`crosses_nothing_now`], its search and its copies charged to `budget`.
+fn crosses_within(
+    out: &Brep,
+    free: &BTreeSet<FaceId>,
+    cut: &BTreeSet<FaceId>,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(), LocalError> {
+    if out.faces().len() < 2 {
+        return Ok(());
+    }
     let mut alone: BTreeMap<FaceId, Brep> = BTreeMap::new();
-    let mut taken = |f: FaceId, cx: &mut Cx<'_>| -> Result<Brep, LocalError> {
-        if let Some(b) = alone.get(&f) {
-            return Ok(b.clone());
-        }
-        let others: Vec<FaceId> = faces.iter().copied().filter(|g| *g != f).collect();
-        let b = if others.is_empty() {
-            out.clone()
-        } else {
-            remove_faces(out, &others, cx)?.done.body
-        };
-        alone.insert(f, b.clone());
-        Ok(b)
-    };
     for &f in free.union(cut) {
-        let piece = taken(f, cx)?;
-        let face = out.face(f).ok_or(LocalDefect::Boundary)?;
-        // the box holds the face grown by its records and the resolution
-        let reach = face.bounding_box();
-        let mut corners = BTreeSet::new();
-        if cut.contains(&f) {
-            for u in face.uses() {
-                pay(&mut budget, cx.stop, 1)?;
-                corners.insert(u.start().id());
-            }
-        }
-        for &h in &faces {
-            if h == f {
-                continue;
-            }
-            pay(&mut budget, cx.stop, 1)?;
-            let beside = out.face(h).ok_or(LocalDefect::Boundary)?.bounding_box();
-            if let (Some(a), Some(b)) = (reach, beside)
-                && a.are_disjoint(&b, 0.0)
-            {
-                continue;
-            }
-            let other = taken(h, cx)?;
-            let shared = out.shared_edges(f, h);
+        take(&mut alone, out, f, budget, cx)?;
+        let stop = cx.stop;
+        let beside = Beside::of(out, f, &mut |units| pay(budget, stop, units))?;
+        for (h, shared) in &beside.near {
+            take(&mut alone, out, *h, budget, cx)?;
+            let (Some(piece), Some(other)) = (alone.get(&f), alone.get(h)) else {
+                return Err(LocalDefect::Boundary.into());
+            };
             let crosses = if cut.contains(&f) {
-                let sides = (&piece, &other);
-                touches_off_shared(out, sides, (&corners, h), &shared, &mut budget, cx)?
+                let corners = (&beside.corners, *h);
+                touches_off_shared(out, (piece, other), corners, shared, budget, cx)?
             } else if shared.is_empty() {
-                meeting(&piece, &other, cx)?
+                meeting(piece, other, cx)?
             } else {
-                meets_off_shared(out, &piece, &other, &shared, &mut budget, cx)?
+                meets_off_shared(out, piece, other, shared, budget, cx)?
             };
             if crosses {
-                return Err(super::ExtendRefusal::CrossesFace(h).into());
+                return Err(super::ExtendRefusal::CrossesFace(*h).into());
             }
         }
     }
     Ok(())
+}
+
+/// Puts face `f` of `out` taken alone into `alone`, once: a copy of the whole sheet less its other
+/// faces, so charged the sheet's faces, edges and vertices, before any is read.
+fn take(
+    alone: &mut BTreeMap<FaceId, Brep>,
+    out: &Brep,
+    f: FaceId,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(), LocalError> {
+    if alone.contains_key(&f) {
+        return Ok(());
+    }
+    pay(budget, cx.stop, size(out))?;
+    let ids = out.faces().map(scx_brep::Face::id);
+    let others: Vec<FaceId> = ids.filter(|g| *g != f).collect();
+    alone.insert(f, remove_faces(out, &others, cx)?.done.body);
+    Ok(())
+}
+
+/// How many faces, edges and vertices `body` has.
+fn size(body: &Brep) -> usize {
+    body.faces().len() + body.edges().len() + body.vertices().len()
+}
+
+/// What a face of a sheet may touch: its corners, and the other faces whose boxes meet its own,
+/// each with the edges the two share.
+struct Beside {
+    corners: BTreeSet<VertexId>,
+    near: Vec<(FaceId, Vec<EdgeId>)>,
+}
+
+impl Beside {
+    /// Face `f`'s of `out`. Its boundary is walked once, whatever the number of faces near it. Each
+    /// use with its edge's fins, and each face, is charged to `pay` before it is read.
+    fn of(
+        out: &Brep,
+        f: FaceId,
+        pay: &mut dyn FnMut(usize) -> Result<(), LocalError>,
+    ) -> Result<Self, LocalError> {
+        let face = out.face(f).ok_or(LocalDefect::Boundary)?;
+        let mut corners = BTreeSet::new();
+        let mut shared: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
+        for u in face.uses() {
+            let edge = u.edge();
+            pay(1 + edge.fins().len())?;
+            corners.insert(u.start().id());
+            for fin in edge.fins().filter(|x| x.face != f) {
+                shared.entry(fin.face).or_default().insert(edge.id());
+            }
+        }
+        // the box holds the face grown by its records and the resolution
+        let reach = face.bounding_box();
+        let mut near = Vec::new();
+        for h in out.faces() {
+            pay(1)?;
+            if h.id() == f {
+                continue;
+            }
+            if let (Some(a), Some(b)) = (reach, h.bounding_box())
+                && a.are_disjoint(&b, 0.0)
+            {
+                continue;
+            }
+            let edges = shared.remove(&h.id()).unwrap_or_default();
+            near.push((h.id(), edges.into_iter().collect()));
+        }
+        Ok(Self { corners, near })
+    }
 }
 
 /// The faces of `body` in groups joined by edges, each ascending, the groups by their least.
@@ -954,6 +1008,7 @@ fn any_off_shared(
     cx: &Cx<'_>,
 ) -> Result<bool, LocalError> {
     let tol = cx.doc.resolution().zone().mm();
+    pay(budget, cx.stop, shared.len())?;
     let segments = line_edges(sheet, shared.iter().copied());
     for (curve, [t0, t1]) in edges {
         pay(budget, cx.stop, 1 + shared.len())?;
@@ -1171,10 +1226,131 @@ mod tests {
     use scx_curve::{Circle, Line};
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Vec3;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_planar::{Region, Segment};
 
     use super::*;
+
+    /// The flat sheet of `outlines`, a face each.
+    fn flats(outlines: &[Vec<[f64; 2]>]) -> Brep {
+        let doc = scx_brep::Document::default();
+        let p = |q: &[f64; 2]| Point2::new(q[0], q[1]);
+        let regions: Vec<Region> = outlines
+            .iter()
+            .map(|o| {
+                let n = o.len();
+                let side = |i: usize| Segment::line(p(&o[i]), p(&o[(i + 1) % n]));
+                Region::new((0..n).map(side).collect(), vec![], doc.resolution()).unwrap()
+            })
+            .collect();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        scx_make::sheet(&regions, &frame, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    fn square(x: f64, y: f64) -> Vec<[f64; 2]> {
+        vec![[x, y], [x + 1.0, y], [x + 1.0, y + 1.0], [x, y + 1.0]]
+    }
+
+    /// A comb of `n` gaps 3 wide with a square in each, 1 clear of the comb: the squares' boxes meet
+    /// the comb's, and no edge is shared.
+    fn comb(n: usize) -> Brep {
+        let mut outline = vec![[0.0, 0.0], [4.0 * n as f64 + 1.0, 0.0]];
+        for x in (0..n).rev().map(|i| 4.0 * i as f64) {
+            outline.extend([
+                [x + 5.0, 9.0],
+                [x + 4.0, 9.0],
+                [x + 4.0, 1.0],
+                [x + 1.0, 1.0],
+            ]);
+        }
+        outline.extend([[1.0, 9.0], [0.0, 9.0]]);
+        let squares = (0..n).map(|i| square(4.0 * i as f64 + 2.0, 4.0));
+        flats(&core::iter::once(outline).chain(squares).collect::<Vec<_>>())
+    }
+
+    /// The search of the first face of `body`, of `uses` boundary edges, against the others costs
+    /// `want`: with that grant it finds no crossing, with one less it runs out, and a stop at any of its
+    /// payments ends it there.
+    fn costs(body: &Brep, uses: usize, near: usize, want: usize) {
+        let doc = scx_brep::Document::default();
+        let first = body.faces().max_by_key(|f| f.uses().count()).unwrap();
+        assert_eq!(first.uses().count(), uses);
+        let cut = BTreeSet::from([first.id()]);
+        let run = |grant: u64, stop: &Stop| {
+            let mut budget = Budget::new(grant);
+            let settings = scx_brep::op::Settings::new();
+            let mut scratch = scx_brep::op::Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &scx_brep::op::NoTrace);
+            let got = crosses_within(body, &BTreeSet::new(), &cut, &mut budget, &mut cx);
+            (got, budget.used())
+        };
+        let (got, used) = run(u64::MAX, &Stop::new());
+        assert_eq!((got, used), (Ok(()), want as u64));
+        assert_eq!(run(want as u64, &Stop::new()).0, Ok(()));
+        for grant in [0, uses as u64, want as u64 / 2, want as u64 - 1] {
+            let got = run(grant, &Stop::new()).0.unwrap_err();
+            assert_eq!(got.kind(), ErrorKind::Exhausted, "{grant}: {got:?}");
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert_eq!(run(u64::MAX, &stop), (Err(LocalError::Stopped), 0));
+
+        // the search alone, stopped at its payment number `at`: it pays no more
+        let steps = uses + body.faces().len();
+        for at in [1, uses / 2, uses, uses + 1, steps - 1, steps] {
+            let (stop, mut paid) = (Stop::new(), 0);
+            let got = Beside::of(body, first.id(), &mut |_| {
+                paid += 1;
+                if paid == at {
+                    stop.set();
+                }
+                stop.check().map_err(|_| LocalError::Stopped)
+            });
+            assert!(matches!(got, Err(LocalError::Stopped)), "{at}");
+            assert_eq!(paid, at);
+        }
+        let all = Beside::of(body, first.id(), &mut |_| Ok(())).unwrap();
+        assert_eq!(all.near.len(), near);
+        assert!(all.near.iter().all(|(_, shared)| shared.is_empty()));
+    }
+
+    /// Many faces far off: one copy of the sheet, one walk of the L's six edges and a look at each face.
+    #[test]
+    fn faces_far_off_cost_a_look_each() {
+        for n in [16, 64] {
+            let el = vec![
+                [0.0, 0.0],
+                [12.0, 0.0],
+                [12.0, 5.0],
+                [4.0, 5.0],
+                [4.0, 12.0],
+                [0.0, 12.0],
+            ];
+            let far = (0..n).map(|i| square(20.0 + 2.0 * i as f64, 0.0));
+            let body = flats(&core::iter::once(el).chain(far).collect::<Vec<_>>());
+            let whole = (1 + n) + 2 * (6 + 4 * n);
+            costs(&body, 6, 0, whole + 2 * 6 + (1 + n));
+        }
+    }
+
+    /// Many faces near a long boundary, none sharing an edge with it: the boundary is walked once, and
+    /// each of them costs its copy of the sheet and its own four corners.
+    #[test]
+    fn faces_near_a_long_boundary_do_not_walk_it_again() {
+        for n in [4, 16] {
+            let uses = 4 * n + 4;
+            let whole = (1 + n) + 2 * (uses + 4 * n);
+            costs(
+                &comb(n),
+                uses,
+                n,
+                whole + 2 * uses + (1 + n) + n * (whole + 4),
+            );
+        }
+    }
 
     /// A half disc of radius 10 in the world's x, y plane, y at least 0, and its arc.
     fn half_disc() -> (Brep, EdgeId) {
