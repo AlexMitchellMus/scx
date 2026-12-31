@@ -2,8 +2,9 @@
 //! What a chamfer takes of a flat beside an edge that bends, or whose other face does (row
 //! `PF13305`): no point of it further from the edge than the chamfer's foot there, so a piece of a
 //! ring along an arc. Past an end where the flat's next side leans outward the chamfer runs on to
-//! that side; what it takes there is held by the edge's own line or circle carried on. The spline copy of an arc is read as the arc. How another
-//! curve would run on is not read: such an edge is clear only where nothing lies past its ends.
+//! that side; what it takes there is held by the edge's own line or circle carried on. The spline
+//! copy of an arc is read as the arc. How another curve would run on is not read: such an edge is
+//! clear only where nothing lies past its ends.
 
 use scx_curve::{Circle, CurveError, Line};
 use scx_num::frame::{Frame, Sense};
