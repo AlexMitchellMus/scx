@@ -2910,9 +2910,9 @@ mod tests {
         assert_eq!(stopped, Err(Unread::Stopped));
     }
 
-    /// The rail of degree one through `pts`, `(u, v)` in zones, a knot step for each: the pcurve
+    /// The rail of degree one through `pts`, off the seam and up it in zones, a knot step for each: the pcurve
     /// unweighted, the curve with weights of 2 all along where `weighted`. The curve is on the wall to the
-    /// second order in `u`.
+    /// second order in how far it is off the seam.
     fn poly(pts: &[(f64, f64)], weighted: bool) -> (Curve, Curve2) {
         let n = pts.len() - 1;
         let knots = [
@@ -2923,7 +2923,12 @@ mod tests {
         .concat();
         let knots = || KnotVector::new(1, knots.clone()).unwrap();
         let three = pts.iter().map(|p| [1.0, p.0 * REACH, p.1 * REACH]);
-        let two = pts.iter().map(|p| [p.0 * REACH, p.1 * REACH]).collect();
+        // How fast the unit cylinder's `u` runs at 0.
+        let speed = 2.0 * std::f64::consts::SQRT_2 / std::f64::consts::PI;
+        let two = pts
+            .iter()
+            .map(|p| [p.0 * REACH / speed, p.1 * REACH])
+            .collect();
         let weights = weighted.then(|| vec![2.0; pts.len()]);
         (
             Curve::Nurbs(Arc::new(
