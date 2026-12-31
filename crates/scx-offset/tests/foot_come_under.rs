@@ -552,9 +552,10 @@ fn a_flat_lip_in_a_hollow_is_no_foot_left_hanging() {
 }
 
 /// An L-shaped hollow with a ceiling level at z = 60 that rises by half of x + y - 19 past the line x + y = 19, which
-/// cuts the level part in two at the inside corner. Both are raised at once by a face offset. By hand: the
-/// plan's 1200 mm2 by the level height, and half the integral of what x + y is over the fold, from the corners'
-/// cubes (row `PF13598`).
+/// cuts the level part in two at the inside corner. Both are raised at once by a face offset, past the corners
+/// (0, 20) and (40, -20), 1 beyond the line, and the move says that they run on there. By hand: the plan's 1200 mm2 by
+/// the level height; half the integral of what x + y is over the fold, from the corners' cubes; and at each of the
+/// two corners the lip's hollow, a tetrahedron of legs 2d - 1, 2d - 1 and half of that (row `PF13598`).
 #[test]
 fn two_flat_ceilings_raised_at_once_leave_no_foot_hanging() {
     let ell = polygon(&[
@@ -581,7 +582,10 @@ fn two_flat_ceilings_raised_at_once_leave_no_foot_hanging() {
     let mut wrong = Vec::new();
     for d in [1.0, 2.0, 3.0] {
         let k = 19.0 + 2.0 * d;
-        let want = 468_000.0 - 1200.0 * (60.0 + d) - (cube(60.0 - k) - 3.0 * cube(20.0 - k)) / 12.0;
+        let want = 468_000.0
+            - 1200.0 * (60.0 + d)
+            - (cube(60.0 - k) - 3.0 * cube(20.0 - k)) / 12.0
+            - 2.0 * cube(2.0 * d - 1.0) / 12.0;
         let faces = [[7.0, 7.0, 60.0], [30.0, -15.0, 60.0]].map(|q| face_at(&part, q));
         for proofs in [Proofs::Prove, Proofs::Sample] {
             for [a, b] in [faces, [faces[1], faces[0]]] {
