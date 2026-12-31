@@ -35,8 +35,7 @@ fn without(outline: &[[f64; 2]], a: [f64; 2], b: [f64; 2], corner: [f64; 2]) -> 
     let side = |p: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
     let gone = side(corner).signum();
     let mut left = Vec::new();
-    for (i, &p) in outline.iter().enumerate() {
-        let q = outline[(i + 1) % outline.len()];
+    for (&p, &q) in outline.iter().zip(outline.iter().cycle().skip(1)) {
         let (dp, dq) = (gone * side(p), gone * side(q));
         if dp <= 0.0 {
             left.push(p);
