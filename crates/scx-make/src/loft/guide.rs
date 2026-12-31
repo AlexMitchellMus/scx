@@ -1973,7 +1973,20 @@ pub(super) fn guided(
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    let stop = cx.stop;
+    let done = proved(plan, guides, tolerance, *cx.doc, budget, cx.stop)?;
+    skinned(plan, done, cx, budget)
+}
+
+/// The [module](self)'s loop on `plan`: its skin once every rail is proved within `tolerance` of it, not
+/// yet made a body ([`skinned`]).
+pub(super) fn proved(
+    plan: &Plan,
+    guides: &dyn Guides,
+    tolerance: Accuracy,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Rounds, LoftError> {
     let count = plan.v.len();
     let mut start = Vec::with_capacity(count);
     for (k, &v) in plan.v.iter().enumerate() {
@@ -1988,7 +2001,7 @@ pub(super) fn guided(
         };
         start.push(Start { curve, place, v });
     }
-    let zone = cx.doc.resolution().zone().mm();
+    let zone = doc.resolution().zone().mm();
     let skin = |wires: &CompatibleCurves<3>,
                 v: &[f64],
                 corners: &[usize],
@@ -2003,7 +2016,7 @@ pub(super) fn guided(
         plan.skin(wires, v, corners)
     };
     let spacing = |wires: &CompatibleCurves<3>| chord_lengths(wires, true, plan.rules, stop);
-    let done = rounds(
+    rounds(
         start,
         plan.walls() as f64,
         guides,
@@ -2015,7 +2028,17 @@ pub(super) fn guided(
         plan.rules.weighted_spacing.then_some(&spacing),
         budget,
         stop,
-    )?;
+    )
+}
+
+/// The loft of `plan` with the skin `done` that its rails are proved on ([`proved`]).
+pub(super) fn skinned(
+    plan: &Plan,
+    done: Rounds,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Made<LoftFaces>, MakeError> {
+    let stop = cx.stop;
     // The skin's flat walls are their planes, as a section loft's (the pin's railed skin goes
     // through `create_skin_primitive`, which runs `flat_walls_as_planes`, WR-782): a side a
     // rail keeps in its plane ([`rails`](super::rails)) is that plane.
