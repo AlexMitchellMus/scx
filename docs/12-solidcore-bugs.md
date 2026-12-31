@@ -872,10 +872,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 ### `thin-cap-of-a-ring-left-on`
 
-**A slab that leans by half a degree over a ring torus and reaches 0.001 or less into its top takes nothing off where the cap lies across from the ring's seam. What the two share is empty. With the cap over the seam, or the seam turned by 1 rad, the cap comes off.**
+**A slab that leans by 0.01 rad over a ring torus and reaches 0.001 or less into its top takes nothing off where the cap lies across from the ring's seam. What the two share is empty. With the cap over the seam, or the seam turned by 1 rad, the cap comes off.**
 
 - Input: the torus of radii 12 and 3.5 about z, its seam on +x; a slab 80 x 80 x 10 whose lower face leans by 0.01 rad about y and reaches 0.001 into the ring's top, on the +x side or on the -x side.
-- Truth, by an integral over the angle round the axis of the tube circle's segment past the plane: the cap is 0.00020425677, the ring without it 2901.6634896635.
+- Truth, by an integral over the angle round the axis of the tube circle's segment past the plane: the cap is 0.0002039600101, the ring without it 2901.66348996026.
 - solidcore (f6b321b9ce, since its #43947): on the -x side, across from the seam, the cut leaves the whole ring, 2901.6636939203, and the common part is empty. On the +x side both are right. The same at a depth of 0.0001, and on a ring of radii 20 and 4. Of 128 answers at leans from 0 to 0.01 rad and depths from 0.0001 to 0.1, 14 are off.
 - scx: right within 0.2 % of the cap in the 124 that gave an answer; in the other 4 the full check runs for minutes.
 - Evidence: scx-boolean `tests/sc_repin_c45_booleans.rs` `a_slab_takes_a_thin_cap_off_a_torus`.
