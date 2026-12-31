@@ -5,8 +5,12 @@
 use super::two_pass_tests::{Sheet, build, fan, knots, plane};
 use super::*;
 use crate::cross::{Found, Touching, bounds, pairs, run_pairs};
-use scx_brep::{Document, Use};
+use scx_brep::{Document, Draft, EdgeGeom, FaceRecord, RegionId, ShellRecord, Use, VertexRecord};
+use scx_curve::Circle;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::Sphere;
 
 /// Where the common side of [`plates`] is cut, past the vertex at the origin.
 const CUTS: [f64; 3] = [1e-4, 2e-4, 3e-4];
@@ -240,16 +244,16 @@ fn a_stop_on_the_way_ends_the_read() {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut walk = Walk::new(&body, &mut budget, &stop);
     let mut seen = 0;
-    let loops = a.loops().inspect(|_| {
+    let uses = a.uses().inspect(|_| {
         seen += 1;
-        if seen == 50 {
+        if seen == 200 {
             stop.set();
         }
     });
-    assert!(walk.gone_through(loops).is_none());
+    assert!(walk.gone_through(uses).is_none());
     assert!(matches!(walk.ended(), Err(Halt::Cancelled)));
-    // 249 loops and uses came before the 50th loop: three units, and no fourth in the 51st
-    assert_eq!((seen, budget.charged()), (51, 3));
+    // the 200th use is the 249th read, in the 49th loop: three units, and no fourth at the 256th read
+    assert_eq!((seen, budget.charged()), (205, 3));
 
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut walk = Walk::new(&body, &mut budget, &stop);
@@ -269,6 +273,122 @@ fn a_stop_on_the_way_ends_the_read() {
     assert_eq!(budget.charged(), 0);
     let found = run_pairs(&body, &pairs(&body), Touching::Unasked, &mut budget, &stop);
     assert!(matches!(found, Err(crate::CheckError::Cancelled)));
+}
+
+/// The part of a unit ball between two meridians, on a chart with its poles at the ball's: `n`
+/// collapsed edges one after another at the north pole and one at the south. The loop starts `from` uses
+/// on from the meridian that goes up.
+fn wedge(n: usize, from: usize) -> (Brep, VertexId) {
+    let (doc, mut d) = (Document::default(), Draft::new());
+    let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let [south, north] = [-1.0, 1.0].map(|z| {
+        let at = Point3::new(0.0, 0.0, z);
+        d.add_vertex(VertexRecord::new(at)).unwrap()
+    });
+    let one = Length::from_mm(1.0);
+    let mut meridian = |at: f64| {
+        let (s, c) = fmath::sin_cos(at);
+        let out = Vec3::new(c, s, 0.0);
+        let frame = Frame::new(Point3::ORIGIN, out.cross(Vec3::Z), out).unwrap();
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let shape = EdgeShape::Curve {
+            curve: Curve::Circle(Circle::new(frame, one, Sense::Forward).unwrap()),
+            interval: Extent1d::new(-quarter, quarter).unwrap(),
+        };
+        d.add_edge(EdgeGeom::new(shape, [south, north])).unwrap()
+    };
+    let (up, down) = (meridian(1.1), meridian(0.3));
+    let mut point = |v| {
+        let shape = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
+        (d.add_edge(shape).unwrap(), Sense::Forward)
+    };
+    let mut uses = vec![(up, Sense::Forward)];
+    uses.extend((0..n).map(|_| point(north)));
+    uses.extend([(down, Sense::Reversed), point(south)]);
+    uses.rotate_left(from);
+    let ball = Surface::Sphere(Sphere::new(Frame::WORLD, one, Sense::Forward).unwrap());
+    let loops = d.exact_loops(&ball, &[uses], &doc).unwrap();
+    d.add_face(FaceRecord::new(ball, [shell, shell], loops))
+        .unwrap();
+    let (body, _) = d.finish(&doc).map_err(|e| e.cause).unwrap();
+    (body, north)
+}
+
+/// A run of collapsed edges at a pole is paid for like other uses and read once, also where the loop
+/// starts inside it: a grant that ends in it or a stop set in it ends the read there, and the pass
+/// found is had again for nothing.
+#[test]
+fn a_run_of_collapsed_edges_at_a_pole_is_paid_for() {
+    let mut cut = 0;
+    for (n, units) in [(160, 2), (640, 10), (2560, 40)] {
+        // from the meridian; inside the run; from the meridian that goes down
+        for from in [0, 1 + n / 2, 1 + n] {
+            let (body, north) = wedge(n, from);
+            let f = body.faces().next().unwrap();
+            assert_eq!(f.uses().count(), n + 3);
+            let (kept, stop) = (std::sync::Arc::default(), Stop::new());
+            for grant in [0, units / 2, units - 1] {
+                let mut budget = Budget::new(grant);
+                let mut walk = Walk::over(&kept, &body, &mut budget, &stop);
+                assert!(walk.passes(f, north).is_none());
+                assert!(matches!(walk.ended(), Err(Halt::Exhausted)), "{n} {grant}");
+                assert_eq!(budget.charged(), grant + 1, "{n}");
+            }
+            for paid in [units, 0] {
+                let mut budget = Budget::new(paid);
+                let mut walk = Walk::over(&kept, &body, &mut budget, &stop);
+                let (w, u) = walk.pass_uses(f, north).unwrap();
+                assert!(walk.ended().is_ok());
+                let place = |k: usize| (k + n + 3 - from) % (n + 3);
+                assert_eq!((u.position(), w.position()), (place(0), place(n + 1)));
+                assert_eq!(budget.charged(), paid, "{n}");
+            }
+            let mut seen = 0;
+            let uses = f.uses().inspect(|_| {
+                seen += 1;
+                if seen == 100 {
+                    stop.set();
+                }
+            });
+            let mut budget = Budget::unlimited();
+            let mut walk = Walk::new(&body, &mut budget, &stop);
+            assert!(walk.gone_through(uses).is_none());
+            assert!(matches!(walk.ended(), Err(Halt::Cancelled)));
+            // the loop and 127 uses
+            assert_eq!((seen, budget.charged()), (127, 1));
+            cut += 1;
+        }
+    }
+    assert_eq!(cut, 9);
+}
+
+/// The use of an edge where 600 faces meet is looked for among its fins, 256 to a unit.
+#[test]
+fn an_edge_of_many_faces_is_paid_for() {
+    let page = |k: u32| {
+        let (s, c) = fmath::sin_cos(-core::f64::consts::TAU * f64::from(k) / 600.0);
+        let out = Vec3::new(c, s, 0.0);
+        // round the common side in the order of its fins: the first runs down it, the others up
+        let (n, low) = if k == 0 {
+            (out.cross(Vec3::Z), 0.0)
+        } else {
+            (Vec3::Z.cross(out), -1.0)
+        };
+        let ring = [(0.0, low), (1.0, low), (1.0, low + 1.0), (0.0, low + 1.0)];
+        sheet(plane(n, out), ring.to_vec(), Vec::new())
+    };
+    let (body, _) = build((0..600).map(page).collect());
+    let side = body.edges().find(|e| e.fins().len() == 600).unwrap();
+    let f = body.face(side.fins().last().unwrap().face).unwrap();
+    let stop = Stop::new();
+    for grant in [1, 2] {
+        let mut budget = Budget::new(grant);
+        let mut walk = Walk::new(&body, &mut budget, &stop);
+        let found = walk.use_of(f, side).map(|u| u.edge().id());
+        assert_eq!(found, (grant == 2).then_some(side.id()));
+        assert_eq!(walk.ended().is_ok(), grant == 2);
+        assert_eq!(budget.charged(), 2);
+    }
 }
 
 /// At a tip where many faces meet, a face's pass costs nothing for the others. A search of the tip for a

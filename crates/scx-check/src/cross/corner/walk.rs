@@ -5,15 +5,14 @@
 //! and where its uses are is kept for the run's other vertices and pairs. An ask after that costs
 //! the same however many holes the face has.
 
-use super::{Halt, collapsed, past_collapsed};
-use crate::cross::seam;
-use scx_brep::{Brep, Edge, EdgeId, Face, FaceId, Loop, Use, VertexId};
+use super::{Halt, collapsed};
+use scx_brep::{Brep, Edge, EdgeId, Face, FaceId, Use, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// How many edges at vertices one unit of work covers, as for the entries of a rim
+/// How many edges at vertices, and fins of one edge, one unit of work covers, as for the entries of a rim
 /// (`scx_brep`'s body).
 const LOOKS: u32 = 256;
 
@@ -39,13 +38,34 @@ impl KeptUses {
     }
 }
 
+/// A use, by its loop and its place there.
+type Place = [usize; 2];
+
+/// How many passes, up to three, and where the first two come in and go out.
+type Passing = (usize, [[Place; 2]; 2]);
+
 /// One face's uses, each by its loop and its place there.
 #[derive(Default)]
 pub(super) struct FaceUses {
-    /// The passes through each vertex: how many up to three, and where the first two come in.
-    passes: BTreeMap<VertexId, (usize, [[usize; 2]; 2])>,
+    /// The passes through each vertex.
+    passes: BTreeMap<VertexId, Passing>,
     /// The first use of each edge in each sense.
-    edges: BTreeMap<(EdgeId, bool), [usize; 2]>,
+    edges: BTreeMap<(EdgeId, bool), Place>,
+}
+
+impl FaceUses {
+    /// Takes in the pass that comes in by the use at `into`, which ends at `vertex`, and goes out by
+    /// `out`, the next use of the loop whose edge is not collapsed. One that starts elsewhere is none.
+    fn pass(&mut self, (into, vertex): (Place, VertexId), (out, start): (Place, VertexId)) {
+        if start != vertex {
+            return;
+        }
+        let (n, firsts) = self.passes.entry(vertex).or_default();
+        if let Some(first) = firsts.get_mut(*n) {
+            *first = [into, out];
+        }
+        *n = (*n + 1).min(3);
+    }
 }
 
 /// The reads of the edges about vertices on one budget and stop. One that ended answers nothing
@@ -58,6 +78,9 @@ pub(in crate::cross) struct Walk<'w, 'b> {
     looks: u32,
     ended: Option<Halt>,
 }
+
+/// A pass's out use and in use, and whether each is on a seam.
+type Seamed<'b> = ((Use<'b>, Use<'b>), (bool, bool));
 
 impl<'w, 'b> Walk<'w, 'b> {
     /// A walk that keeps where the faces' uses are in `uses`, the run's.
@@ -134,43 +157,72 @@ impl<'w, 'b> Walk<'w, 'b> {
         if let Some(kept) = self.uses.kept(f.id()) {
             return Some(kept);
         }
-        let read = Arc::new(self.gone_through(f.loops())?);
+        let read = Arc::new(self.gone_through(f.uses())?);
         self.uses.keep(f.id(), &read);
         Some(read)
     }
 
-    /// Where the uses of `loops` are; `None` where the walk ended on the way.
-    pub(super) fn gone_through(
-        &mut self,
-        loops: impl Iterator<Item = Loop<'b>>,
-    ) -> Option<FaceUses> {
+    /// Where `uses`, those of a face in the order of its loops, are; `None` where the walk ended on
+    /// the way. Each use is read once: a run of collapsed ones lies between the two uses of a pass,
+    /// and a loop's last pass goes out by its first use that is not collapsed.
+    pub(super) fn gone_through(&mut self, uses: impl Iterator<Item = Use<'b>>) -> Option<FaceUses> {
         let (mut read, mut looks) = (FaceUses::default(), 0);
-        for lp in loops {
-            self.count(&mut looks, USES)?;
-            for u in lp.uses() {
+        let mut lp = None;
+        // the loop's first use that is not collapsed, and the last so far
+        let (mut first, mut last) = (None, None);
+        for u in uses {
+            let at = [u.lp().index(), u.position()];
+            if lp != Some(at[0]) {
+                if let (Some(into), Some(out)) = (last.take(), first.take()) {
+                    read.pass(into, out);
+                }
+                lp = Some(at[0]);
                 self.count(&mut looks, USES)?;
-                let (e, at) = (u.edge(), [lp.index(), u.position()]);
-                let sense = u.sense() == Sense::Forward;
-                read.edges.entry((e.id(), sense)).or_insert(at);
-                let vertex = u.end().id();
-                if collapsed(e.shape()) || past_collapsed(u.next()).start().id() != vertex {
-                    continue;
-                }
-                let (n, firsts) = read.passes.entry(vertex).or_default();
-                if let Some(first) = firsts.get_mut(*n) {
-                    *first = at;
-                }
-                *n = (*n + 1).min(3);
             }
+            self.count(&mut looks, USES)?;
+            let e = u.edge();
+            let sense = u.sense() == Sense::Forward;
+            read.edges.entry((e.id(), sense)).or_insert(at);
+            if collapsed(e.shape()) {
+                continue;
+            }
+            let out = (at, u.start().id());
+            if let Some(into) = last.replace((at, u.end().id())) {
+                read.pass(into, out);
+            }
+            first.get_or_insert(out);
+        }
+        if let (Some(into), Some(out)) = (last, first) {
+            read.pass(into, out);
         }
         Some(read)
     }
 
     /// The use of `edge` on face `f`, the first in its radial order.
     pub(super) fn use_of(&mut self, f: Face<'b>, edge: Edge<'b>) -> Option<Use<'b>> {
-        let fin = edge.fins().find(|fin| fin.face == f.id())?;
-        let key = (edge.id(), fin.sense == Sense::Forward);
-        f.use_at(*self.uses(f)?.edges.get(&key)?)
+        let kept = self.uses(f)?;
+        for fin in edge.fins() {
+            self.look()?;
+            if fin.face == f.id() {
+                let key = (edge.id(), fin.sense == Sense::Forward);
+                return f.use_at(*kept.edges.get(&key)?);
+            }
+        }
+        None
+    }
+
+    /// Whether `edge` is a seam of face `f` ([`seam`](crate::cross::seam)): it has more than one fin
+    /// and all are `f`'s. The first two are read for nothing.
+    fn is_seam(&mut self, edge: Edge<'b>, f: Face<'b>) -> Option<bool> {
+        for (k, fin) in edge.fins().enumerate() {
+            if k > 1 {
+                self.look()?;
+            }
+            if fin.face != f.id() {
+                return Some(false);
+            }
+        }
+        Some(edge.fins().len() > 1)
     }
 
     /// Every pass of face `f` through `vertex`, in the order of its loops, each its out use and in
@@ -184,29 +236,24 @@ impl<'w, 'b> Walk<'w, 'b> {
     ) -> Option<Vec<(Use<'b>, Use<'b>)>> {
         let kept = self.uses(f)?;
         let &(n, firsts) = kept.passes.get(&vertex)?;
-        let passes: Vec<_> = (firsts.get(..n)?.iter())
-            .filter_map(|&at| f.use_at(at))
-            .map(|u| (past_collapsed(u.next()), u))
-            .collect();
-        let is_seam = |x: Use<'b>| seam(x.edge(), f);
-        if !passes.is_empty() && passes.iter().all(|&(w, u)| !is_seam(w) && !is_seam(u)) {
-            return Some(passes);
+        let mut passes = Vec::new();
+        for &[into, out] in firsts.get(..n)? {
+            let (w, u) = (f.use_at(out)?, f.use_at(into)?);
+            let seams = (self.is_seam(w.edge(), f)?, self.is_seam(u.edge(), f)?);
+            passes.push(((w, u), seams));
         }
-        let [(w1, u1), (w2, u2)] = *passes.as_slice() else {
+        if passes.iter().all(|(_, seams)| *seams == (false, false)) {
+            return Some(passes.into_iter().map(|(pass, _)| pass).collect());
+        }
+        let [p, q] = *passes.as_slice() else {
             return None;
         };
         // One pass leaves along the seam and the other comes back along it.
-        let crossing = |(w1, u1): (Use<'b>, Use<'b>), (w2, u2): (Use<'b>, Use<'b>)| {
-            (is_seam(w1)
-                && is_seam(u2)
-                && w1.edge().id() == u2.edge().id()
-                && !is_seam(u1)
-                && !is_seam(w2))
-            .then_some((w2, u1))
+        let crossing = |((w1, u1), out): Seamed<'b>, ((w2, u2), back): Seamed<'b>| {
+            (out == (true, false) && back == (false, true) && w1.edge().id() == u2.edge().id())
+                .then_some((w2, u1))
         };
-        crossing((w1, u1), (w2, u2))
-            .or_else(|| crossing((w2, u2), (w1, u1)))
-            .map(|p| vec![p])
+        crossing(p, q).or_else(|| crossing(q, p)).map(|p| vec![p])
     }
 
     /// The out use and the in use of face `f`'s one pass through `vertex` (module doc, "Each
@@ -265,7 +312,7 @@ impl<'w, 'b> Walk<'w, 'b> {
             .and_then(|()| {
                 for e in self.body.vertex(vertex)?.edges() {
                     self.look()?;
-                    if seam(e, f) {
+                    if self.is_seam(e, f)? {
                         return Some(true);
                     }
                 }
