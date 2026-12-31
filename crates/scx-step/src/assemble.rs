@@ -576,6 +576,8 @@ pub struct Assembler<'a> {
     copy_uses: Vec<(u64, usize, Sense)>,
     /// The file's edges read so far by their two vertices, as indices in `edges`.
     by_ends: BTreeMap<[VertexId; 2], Vec<usize>>,
+    /// The edges [`Self::runs_whole`] names.
+    whole: BTreeSet<u64>,
     faces: Vec<FaceIn>,
     recognized: Vec<Recognition>,
     /// The part of a spindle torus each such face is on, by the face's entity.
@@ -700,6 +702,7 @@ impl<'a> Assembler<'a> {
             edge_at: BTreeMap::new(),
             copies: Vec::new(),
             by_ends: BTreeMap::new(),
+            whole: BTreeSet::new(),
             copy_uses: Vec::new(),
             faces: Vec::new(),
             recognized: Vec::new(),
@@ -928,13 +931,9 @@ impl<'a> Assembler<'a> {
         [t0, t1]: [f64; 2],
         ends: [Point3; 2],
     ) -> bool {
-        let ParamDomain::Bounded(whole) = curve.domain() else {
+        let Some(whole) = self.gap_between(curve, ends).filter(|_| t1 < t0) else {
             return false;
         };
-        if t1 >= t0 {
-            return false;
-        }
-        let gap = (curve.point(whole.max()) - curve.point(whole.min())).length();
         let zone = self.resolution().zone().mm();
         let beside = |lo: f64, hi: f64| {
             hi - lo <= 1e-9 * whole.length()
@@ -943,20 +942,54 @@ impl<'a> Assembler<'a> {
                     matches!(short, Ok(Some(true)))
                 })
         };
-        gap <= self.allowance()
-            && (ends[1] - ends[0]).length() <= 2.0 * gap
-            && beside(t0, whole.max())
-            && beside(whole.min(), t1)
+        beside(t0, whole.max()) && beside(whole.min(), t1)
+    }
+
+    /// The domain of a bounded `curve` that closes within the allowance, where the two points are no
+    /// farther apart than twice the gap it leaves ([`Self::over_the_gap`]).
+    fn gap_between(&self, curve: &Curve, ends: [Point3; 2]) -> Option<Extent1d> {
+        let ParamDomain::Bounded(whole) = curve.domain() else {
+            return None;
+        };
+        let gap = (curve.point(whole.max()) - curve.point(whole.min())).length();
+        (gap <= self.allowance() && (ends[1] - ends[0]).length() <= 2.0 * gap).then_some(whole)
+    }
+
+    /// [`Self::over_the_gap`] of an edge from `ends[0]` to `ends[1]`, its feet charged to
+    /// `budget`: none is asked for where the curve or the two points already say no.
+    pub(crate) fn is_over_the_gap(
+        &self,
+        curve: &Curve,
+        ends: [Point3; 2],
+        curve_entity: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> bool {
+        if self.gap_between(curve, ends).is_none() {
+            return false;
+        }
+        let mut foot = |p| Self::foot(curve, p, curve_entity, budget, stop).ok();
+        let feet = foot(ends[0]).zip(foot(ends[1]));
+        feet.is_some_and(|(a, b)| self.over_the_gap(curve, [a, b], ends))
+    }
+
+    /// The edge `edge` is the whole of its curve, though it is written from the curve's end to its
+    /// start: another edge runs over the gap.
+    pub(crate) fn runs_whole(&mut self, edge: u64) {
+        self.whole.insert(edge);
+    }
+
+    /// Whether [`Self::runs_whole`] names `edge`.
+    pub(crate) fn is_whole(&self, edge: u64) -> bool {
+        self.whole.contains(&edge)
     }
 
     /// Whether `curve` from the foot of `ends[0]` to that of `ends[1]` (forward round a
     /// period; either way on an open curve) is certified no longer than `limit` (mm): the
     /// feet charged to `budget`, the length settled within the pin's `SEAM_PIECE_PIECES`
     /// pieces. `None` where a foot or the length is not settled. `curve_entity` names the
-    /// curve to a foot's error. An edge over the gap of a curve that closes only within the
-    /// allowance is as long as its two ends are apart.
+    /// curve to a foot's error.
     pub fn length_at_most(
-        &self,
         curve: &Curve,
         ends: [Point3; 2],
         limit: f64,
@@ -968,9 +1001,6 @@ impl<'a> Assembler<'a> {
         let mut t1 = Self::foot(curve, ends[1], curve_entity, budget, stop).ok()?;
         if let Some(period) = curve.domain().period() {
             t1 = t0 + (t1 - t0).rem_euclid(period);
-        }
-        if self.over_the_gap(curve, [t0, t1], ends) {
-            return Some((ends[1] - ends[0]).length() <= limit);
         }
         let piece = Extent1d::new(t0.min(t1), t0.max(t1))?;
         curve
@@ -1111,7 +1141,7 @@ impl<'a> Assembler<'a> {
                 // two passes through the vertex (the pin's `loop_on_open_curve`).
                 (t0, t1) = self.loop_on_open_curve(&curve, whole, s.1, [id, g], budget, stop)?;
             }
-        } else if self.over_the_gap(&curve, [t0, t1], [s.1, t.1]) {
+        } else if !self.is_whole(id) && self.over_the_gap(&curve, [t0, t1], [s.1, t.1]) {
             // From the end of a curve that closes only within the allowance to its start: the
             // edge is the gap between them, which the curve does not run over.
             curve = Curve::Line(Line::through(s.1, t.1).map_err(|e| BuildError::Geometry {

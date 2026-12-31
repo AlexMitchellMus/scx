@@ -12681,6 +12681,13 @@ fn a_rim_open_by_a_rounding_alone_is_read_with_healing_and_without() {
     for heal in [true, false] {
         let mut opts = ReadOptions::default();
         opts.heal = heal;
+        // `build` reads no options: as `import` does it
+        let try_built_with = |ex: &Exchange, opts: &ReadOptions| {
+            let r = read(ex, opts).unwrap();
+            let doc = Document::default();
+            let mut cx = scx_brep::op::PlainCx::new();
+            scx_step::build_body(ex, &r.bodies[0], opts, &mut cx.cx(&doc))
+        };
         for gap in [1e-7, 1e-9, 1e-11, 1e-12, 4e-13, 1e-14] {
             let what = format!("{gap}, healing {heal}");
             let disk = disk_in_a_ring_with_an_open_rim(gap, [[0.0; 3]; 2]);
@@ -12746,6 +12753,182 @@ fn a_closed_rim_between_two_vertices_at_its_joint_stays_whole() {
             near(sheet_area(&b), 9.0 * PI);
         }
     }
+}
+
+/// A rim written from the end of its curve to its start, the gap between them a line of its own: the
+/// edge is the rim, for the two would enclose nothing if it were the gap as well. The disk and the ring
+/// have their areas, whichever of the two edges the loop names first.
+#[test]
+fn a_rim_written_from_its_end_whose_gap_is_a_line_is_the_rim() {
+    for u in [1e-5, 0.01, 0.1] {
+        for part in [0.3, 0.9] {
+            for turned in [false, true] {
+                for line_first in [false, true] {
+                    let what = format!("{u}, {part}, {turned}, {line_first}");
+                    let gap = part * u;
+                    let b = try_built(&disk_with_a_line_over_the_gap(gap, u, turned, line_first))
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert_eq!(hairpins_of(&b), 0, "{what}: {:?}", b.notes);
+                    let areas = face_areas(&b);
+                    assert_eq!(areas.len(), 2, "{what}");
+                    for (got, want) in areas.into_iter().zip([9.0 * PI, 27.0 * PI]) {
+                        assert!(
+                            (got - want).abs() <= gap + gap * gap,
+                            "{what}: {got}, {want}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A disk of radius 3 in a ring of radius 6 in a file of uncertainty `u`. The rim between them is one
+/// edge from the end of its spline to its start (against the spline where `turned`), and a line back
+/// over the `gap`; the line is the first of the loop where `line_first`.
+fn disk_with_a_line_over_the_gap(gap: f64, u: f64, turned: bool, line_first: bool) -> Exchange {
+    let mut w = W::default();
+    let (r, up, x) = (3.0, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let ends = [[r, -gap, 0.0], [r, 0.0, 0.0]].map(|p| (w.vertex(p), p));
+    let [(a, _), (b, _)] = ends;
+    let on = oval_to(&mut w, r, 0.0, Some(0), 1.0, gap);
+    let around = if turned {
+        w.add(format!("EDGE_CURVE('',#{b},#{a},#{on},.F.)"))
+    } else {
+        w.add(format!("EDGE_CURVE('',#{a},#{b},#{on},.T.)"))
+    };
+    let line = w.line_edge(ends[1], ends[0], true);
+    let c = w.vertex([2.0 * r, 0.0, 0.0]);
+    let outer = w.circle([0.0; 3], up, x, 2.0 * r);
+    let outer = w.add(format!("EDGE_CURVE('',#{c},#{c},#{outer},.T.)"));
+    let plane = w.plane([0.0; 3], up, x);
+    let mut inside = vec![w.oe(around, !turned), w.oe(line, true)];
+    let mut hole = vec![w.oe(line, false), w.oe(around, turned)];
+    if line_first {
+        inside.reverse();
+        hole.reverse();
+    }
+    let disk = w.bound(&inside, true, true);
+    let hole = w.bound(&hole, false, true);
+    let edge = [w.oe(outer, true)];
+    let edge = w.bound(&edge, true, true);
+    let faces = [
+        w.face(&[disk], plane, true),
+        w.face(&[edge, hole], plane, true),
+    ];
+    let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
+    let sheet = w.add(format!("SHELL_BASED_SURFACE_MODEL('disk',(#{shell}))"));
+    w.file_in(&[sheet], u, false)
+}
+
+/// The edge over the gap is a line of its own in files of other uncertainties too, with the rim
+/// starting at other places and the edge written either way.
+#[test]
+fn an_open_rim_is_read_at_every_uncertainty_and_start() {
+    for u in [1e-5, 0.01, 0.1] {
+        for part in [0.3, 0.999] {
+            for at in [0.0, 0.613, 1.226, 1.9, PI] {
+                for turned in [false, true] {
+                    let what = format!("{u}, {part}, {at}, {turned}");
+                    let gap = part * u;
+                    let b = try_built(&disk_in_a_ring_turned(gap, u, at, turned))
+                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    assert!(b.findings.list.is_empty(), "{what}: {:?}", b.findings.list);
+                    let areas = face_areas(&b);
+                    assert_eq!(areas.len(), 2, "{what}");
+                    for (got, want) in areas.into_iter().zip([9.0 * PI, 27.0 * PI]) {
+                        assert!((got - want).abs() <= gap + 1e-6, "{what}: {got}, {want}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Two vertices a hair less than twice the gap apart are its two ends; a hair more, and the edge stays
+/// the whole rim, which the findings name.
+#[test]
+fn the_ends_of_a_gap_are_at_most_twice_as_far_apart() {
+    for gap in [0.001, 0.009] {
+        for (times, right) in [(2.0 - 1e-6, true), (2.0 + 1e-6, false)] {
+            let x = (times * times - 1.0_f64).sqrt();
+            let ex = disk_in_a_ring_with_an_open_rim(gap, [[0.0; 3], [x, 0.0, 0.0]]);
+            let b = try_built(&ex).unwrap_or_else(|e| panic!("{gap}, {times}: {e}"));
+            assert_eq!(b.findings.list.is_empty(), right, "{gap}, {times}");
+            assert_eq!(b.body.faces().len(), 2, "{gap}, {times}");
+            let disk = face_areas(&b)[0];
+            assert_eq!(
+                (disk - 9.0 * PI).abs() < 0.01,
+                right,
+                "{gap}, {times}: {disk}"
+            );
+        }
+    }
+}
+
+/// A short arc of a rim that runs over the rim's joint is that arc and no line, down to hardly more
+/// than the zone, on a rim that closes and on one open by less than the arc is long.
+#[test]
+fn a_short_arc_over_the_joint_of_a_rim_stays_an_arc() {
+    for (gap, long) in [(0.0, 3e-5), (0.0, 0.01), (0.0, 0.5), (0.001, 0.5)] {
+        let off = |s: f64| [3.0 * (fmath::cos(s / 3.0) - 1.0), 3.0 * fmath::sin(s / 3.0)];
+        let mut w = W::default();
+        let [a, b] = [0.5 * long, -0.5 * long].map(|s| {
+            let [x, y] = off(s);
+            w.vertex([3.0 + x, y, 0.0])
+        });
+        let on = oval_to(&mut w, 3.0, 0.0, Some(0), 1.0, gap);
+        let around = w.add(format!("EDGE_CURVE('',#{a},#{b},#{on},.T.)"));
+        let short = w.add(format!("EDGE_CURVE('',#{b},#{a},#{on},.T.)"));
+        let plane = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let uses = [w.oe(around, true), w.oe(short, true)];
+        let bound = w.bound(&uses, true, true);
+        let face = w.face(&[bound], plane, true);
+        let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let sheet = w.add(format!("SHELL_BASED_SURFACE_MODEL('disk',(#{shell}))"));
+        let b = try_built(&w.file_in(&[sheet], 0.01, false))
+            .unwrap_or_else(|e| panic!("{gap}, {long}: {e}"));
+        let lines = |n: &Note| matches!(n, Note::SegmentBetweenVertices { .. });
+        assert!(!b.notes.iter().any(lines), "{gap}, {long}: {:?}", b.notes);
+        assert_eq!(b.body.edges().len(), 2, "{gap}, {long}");
+        assert!(
+            (sheet_area(&b) - 9.0 * PI).abs() <= 1e-6 + 3.0 * gap,
+            "{gap}, {long}"
+        );
+    }
+}
+
+/// The search for such rims is paid for and stops when asked: with the work the read takes it is read,
+/// with less it ends as [`BuildError::Exhausted`], and stopped as [`BuildError::Cancelled`].
+#[test]
+fn a_rim_whose_gap_is_a_line_is_read_on_a_budget() {
+    let ex = disk_with_a_line_over_the_gap(0.003, 0.01, false, false);
+    let (made, all) = built_on(&ex, u64::MAX, false);
+    assert!(made.is_ok(), "{:?}", made.err());
+    // the least that is enough
+    let (mut less, mut enough) = (0, all);
+    while enough - less > 1 {
+        let mid = less + (enough - less) / 2;
+        if built_on(&ex, mid, false).0.is_ok() {
+            enough = mid;
+        } else {
+            less = mid;
+        }
+    }
+    assert!(less > 0);
+    for limit in (0..less.min(40)).chain([less]) {
+        let e = built_on(&ex, limit, false).0.map(|b| b.notes).unwrap_err();
+        assert_eq!(
+            e.kind(),
+            scx_num::error::ErrorKind::Exhausted,
+            "{limit}: {e}"
+        );
+    }
+    let e = built_on(&ex, u64::MAX, true)
+        .0
+        .map(|b| b.notes)
+        .unwrap_err();
+    assert!(matches!(e, BuildError::Cancelled), "{e}");
 }
 
 /// What is not a wall's end keeps the file's own fault: a ring marked as a face's outer bound

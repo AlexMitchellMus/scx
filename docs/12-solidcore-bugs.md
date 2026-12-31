@@ -11128,3 +11128,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin ad0b97bd24, `boundary_surface` run): 137.415 and 126.877 with the third curves, 131.283 held G1 and 127.996 held G2, with no word. The four lines alone give the flat face of 120: only a loop of sketch curves with nothing inside is made flat.
 - scx: a flat face of 120 in each case; a curve that leaves the loop is refused by name. The curve from (0, 4) was run between lines in solidcore and between cubics on the same points in scx, which refuses it between lines (`PastTolerance`).
 - Row: PF12690. Evidence: scx-surfacing `tests/flat_loops.rs`.
+
+### `step-edge-over-the-gap-of-an-open-rim-is-the-whole-rim`
+
+**A round rim whose spline closes only within the file's uncertainty, with a second edge on it over the gap, is read as two whole rims.**
+- Input: a disk of radius 3 in a ring of radius 6, uncertainty 0.01 mm. The rim between them is one spline from (3, 0) round to (3, -0.005), and a second edge on the same spline runs from its end to its start.
+- Truth: 9 pi and 27 pi mm2. The second edge is the gap, 0.005 mm long.
+- solidcore (ad0b97bd24, by reading, not run): `topology.rs` `open_or_closed` moves a foot at the spline's end to its start and one at its start to its end, so the second edge is the whole spline too.
+- scx (PR #3600): the line over the gap where the two vertices are at most twice the gap apart, 28.27 and 84.82 mm2.
+- Evidence: `crates/scx-step/tests/tp_step.rs` `the_edge_over_the_gap_of_an_open_rim_is_not_the_rim`.
+- Row: none.

@@ -74,6 +74,7 @@ mod turned;
 mod unread_tests;
 mod uses;
 mod voids;
+mod whole_rims;
 
 use ellipsoid::{Ellipsoid, Ruled};
 use voids::Voids;
@@ -2040,7 +2041,9 @@ impl Reading<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<()> {
-        for (edge, [a, z], same) in body_edges(self.ex, body) {
+        let edges = body_edges(self.ex, body);
+        self.whole_rims(&edges, budget, stop)?;
+        for (edge, [a, z], same) in edges {
             if a == z {
                 if no_length::on_line(self.ex, edge) {
                     self.joins.no_length.insert(edge);
@@ -2250,8 +2253,10 @@ impl Reading<'_> {
         let run = geom::trims::run(&read, &curve, ends, same, near, budget, stop);
         let same = run.ok()?.same;
         let [s, t] = if same { ends } else { [ends[1], ends[0]] };
-        self.asm
-            .length_at_most(&curve, [s, t], zone, g, budget, stop)
+        if !self.asm.is_whole(edge) && self.asm.is_over_the_gap(&curve, [s, t], g, budget, stop) {
+            return Some((s - t).length() <= zone);
+        }
+        Assembler::length_at_most(&curve, [s, t], zone, g, budget, stop)
     }
 
     fn vertex(&mut self, id: u64) -> Result<Corner> {
