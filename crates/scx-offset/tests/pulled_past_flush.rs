@@ -152,6 +152,9 @@ fn pulled_to(b: &Brep, picks: &[FaceId], by: f64, flush: f64) -> Made {
             }
             WarningKind::PieceGone { faces, .. } => used.push((None, faces)),
             WarningKind::LeftStanding { above, .. } => left.push(above.mm()),
+            // Between the post's end and the block, in the round at its foot, the round takes over from the
+            // wall. That it does is not decided beforehand.
+            WarningKind::EndNotDecided if by > 6. && by < flush => {}
             _ => panic!("by {by}: {w:?}"),
         }
     }

@@ -14,13 +14,14 @@
 //! the edges that begin at the ends of that edge. No other edge of the neighbour crosses one of these, for its outlines cross nowhere. So
 //! one that lies beside all of them, along the first edge, is not in what is swept ([`Beside`]). A straight side counts with the
 //! line it is on as far as both planes, and an arc with its circle, as the new edge may end on what continues them. What is swept is
-//! bounded by the two edges and the sides, so it reaches no farther along than these do. A circle that one of the planes misses bounds
+//! bounded by the two edges and the sides, so it reaches no farther along than these do. A circle that the new plane misses bounds
 //! nothing there, and then nothing is told sideways.
 
 mod rims;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::{Edge, FaceId, Flat, Goes, LocalError, Meter, Point3, Vec3};
 use scx_bodyq::BodyqError;
@@ -249,7 +250,10 @@ pub(super) struct Sweep<'a> {
     zone: f64,
     /// The moved pieces and their corners.
     faces: &'a BTreeSet<FaceId>,
-    ends: BTreeSet<VertexId>,
+    ends: Rc<BTreeSet<VertexId>>,
+    /// The faces beside them that are passed whole and count with them, and their corners.
+    rims: BTreeSet<FaceId>,
+    rim_ends: BTreeSet<VertexId>,
     /// How far each moved face goes at most; `None` for one that turns or isn't told.
     travels: &'a BTreeMap<FaceId, Option<f64>>,
 }
@@ -493,7 +497,9 @@ impl<'a> Sweep<'a> {
             way,
             zone: body.resolution().zone().mm(),
             faces,
-            ends,
+            ends: Rc::new(ends),
+            rims: BTreeSet::new(),
+            rim_ends: BTreeSet::new(),
             travels,
         })
     }
@@ -575,10 +581,7 @@ impl<'a> Sweep<'a> {
                 reach.add(q);
                 continue;
             }
-            if ![e.start(), e.end()]
-                .iter()
-                .any(|v| self.ends.contains(&v.id()))
-            {
+            if ![e.start(), e.end()].iter().any(|v| self.ends_at(v.id())) {
                 continue;
             }
             if e.fins().any(|x| self.travels.contains_key(&x.face)) {
@@ -603,13 +606,16 @@ impl<'a> Sweep<'a> {
                 let Some((middle, r)) = circle(hull) else {
                     return Ok(None);
                 };
-                // A circle that a plane misses has no corner with it, so the new edge ends elsewhere. Its plane is the
-                // neighbour's, over which a height changes by `slope` at most.
-                for (height, at) in planes {
-                    let slope = own.cross(height.axis).length();
-                    if (height.value(middle) - at).abs() > (r - self.zone) * slope {
-                        return Ok(None);
-                    }
+                // A circle that the new plane misses has no corner with it, so the new edge ends elsewhere. Its plane is the
+                // neighbour's, over which a height changes by `slope` at most. The first plane holds the edge that is there.
+                let [_, last] = planes;
+                let (height, at) = match self.way {
+                    Way::Heights { from, to, .. } if to <= -from => planes[0],
+                    _ => last,
+                };
+                let slope = own.cross(height.axis).length();
+                if (height.value(middle) - at).abs() > (r - self.zone) * slope {
+                    return Ok(None);
                 }
                 reach.add(middle + along * r);
                 reach.add(middle - along * r);
@@ -638,7 +644,7 @@ impl<'a> Sweep<'a> {
                 if self.on(e) {
                     continue;
                 }
-                if !self.passes(e, meter)? {
+                if !self.passes(e, -self.zone, meter)? {
                     return Ok(false);
                 }
                 for x in e.fins() {
@@ -653,7 +659,10 @@ impl<'a> Sweep<'a> {
                     return Ok(false);
                 };
                 let of = |p: Point3| [p.x, p.y, p.z, 1.];
-                if !self.short(&held.corners().iter().copied().map(of).collect()) {
+                if !self.short(
+                    &held.corners().iter().copied().map(of).collect(),
+                    -self.zone,
+                ) {
                     return Ok(false);
                 }
             }
@@ -661,9 +670,15 @@ impl<'a> Sweep<'a> {
         Ok(true)
     }
 
-    /// Whether `e` is of a moved piece.
+    /// Whether `e` is of a moved piece, or of a rim that counts with it.
     fn on(&self, e: Edge<'_>) -> bool {
-        e.fins().any(|x| self.faces.contains(&x.face))
+        e.fins()
+            .any(|x| self.faces.contains(&x.face) || self.rims.contains(&x.face))
+    }
+
+    /// Whether `v` is a corner of one.
+    fn ends_at(&self, v: VertexId) -> bool {
+        self.ends.contains(&v) || self.rim_ends.contains(&v)
     }
 
     fn lies(&self, hull: &Hull, more: f64) -> Lies {
@@ -690,16 +705,16 @@ impl<'a> Sweep<'a> {
         }
     }
 
-    /// Whether all of `hull` lies over what is swept, short of where the moved face goes by more than the resolution.
-    fn short(&self, hull: &Hull) -> bool {
+    /// Whether all of `hull` lies over what is swept, no farther on than where the moved face goes and `over`.
+    fn short(&self, hull: &Hull, over: f64) -> bool {
         let Way::Heights { height, from, to } = self.way else {
             return false;
         };
         let zone = self.zone;
         let (from, to) = if to > -from {
-            (from - zone, to - zone)
+            (from - zone, to + over)
         } else {
-            (from + zone, to + zone)
+            (from - over, to + zone)
         };
         (height.over(hull)).is_some_and(|[least, most]| least > from && most < to)
     }
@@ -729,7 +744,7 @@ impl<'a> Sweep<'a> {
     }
 
     /// Whether all of `e` is passed ([`Sweep::short`]).
-    fn passes(&self, e: Edge<'_>, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
+    fn passes(&self, e: Edge<'_>, over: f64, meter: &mut Meter<'_>) -> Result<bool, LocalError> {
         let Some(mut hulls) = Self::hulls(e, meter)? else {
             return Ok(false);
         };
@@ -738,7 +753,7 @@ impl<'a> Sweep<'a> {
                 return Ok(true);
             };
             meter.spend(hull.len())?;
-            if self.short(&hull) {
+            if self.short(&hull, over) {
                 continue;
             }
             // The bounds of a straight edge are exact.
@@ -768,7 +783,7 @@ impl<'a> Sweep<'a> {
         more: f64,
         meter: &mut Meter<'_>,
     ) -> Result<bool, LocalError> {
-        let held = [e.start(), e.end()].map(|v| self.ends.contains(&v.id()));
+        let held = [e.start(), e.end()].map(|v| self.ends_at(v.id()));
         let Some(mut hulls) = Self::hulls(e, meter)? else {
             return Ok(false);
         };

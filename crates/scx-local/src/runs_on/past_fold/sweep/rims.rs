@@ -5,7 +5,7 @@
 //! The faces beside the moved one that may end on the way are of two kinds here.
 //!
 //! **A rim piece** is passed whole: each of its edges, and any place where its surface turns back, lies short of where the
-//! moved face goes. All rim pieces end at one height, all at once, and there nothing is left past them: going in, the part does
+//! moved face goes, or no farther on by more than the resolution. All rim pieces end at one height, all at once, and there nothing is left past them: going in, the part does
 //! not come forward of the rim's surface, and going out it does not fall back from it. So the next face takes over, as past flat chamfers
 //! that ended all at once.
 //!
@@ -16,6 +16,7 @@
 //! Anything else stays undecided.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use scx_bodyq::{BodyqError, Convexity};
 use scx_brep::{Brep, Face};
@@ -69,9 +70,17 @@ impl Sweep<'_> {
             };
         }
         // What moves on past the rims, with their edges and corners for its own.
-        let mut faces = self.faces.clone();
-        faces.extend(&rims);
-        let past = Sweep::of(body, self.way, &faces, self.travels, meter)?;
+        let mut rim_ends = BTreeSet::new();
+        for u in (rims.iter().filter_map(|&f| body.face(f))).flat_map(Face::uses) {
+            meter.spend(1)?;
+            rim_ends.extend([u.start().id(), u.end().id()]);
+        }
+        let past = Sweep {
+            ends: Rc::clone(&self.ends),
+            rims: rims.clone(),
+            rim_ends,
+            ..*self
+        };
         let mut level: Option<[f64; 2]> = None;
         let mut next = BTreeSet::new();
         for u in (rims.iter().filter_map(|&f| body.face(f))).flat_map(Face::uses) {
@@ -161,7 +170,7 @@ impl Sweep<'_> {
 
     /// Whether all of `face` lies short of where the moved one goes. A flat, a cylinder and a cone stand out past their edges nowhere, as each point of
     /// them is on a straight line of theirs. A sphere, and a torus about the way, may at the one place where they turn back: no
-    /// edge gets that far, so the face holds all of that place or nothing of it, and it is asked at one point.
+    /// edge gets past it, so the face holds all of that place or nothing of it, and it is asked at one point.
     fn used_up(
         &self,
         body: &Brep,
@@ -176,7 +185,7 @@ impl Sweep<'_> {
         for u in face.uses() {
             meter.spend(1)?;
             let e = u.edge();
-            if !self.on(e) && !self.passes(e, meter)? {
+            if !self.on(e) && !self.passes(e, self.zone, meter)? {
                 return Ok(false);
             }
         }
@@ -194,7 +203,7 @@ impl Sweep<'_> {
                 own.at + axis.any_perp().as_vec() * major + way * own.base
             }
         };
-        if self.short(&vec![[turns.x, turns.y, turns.z, 1.]]) {
+        if self.short(&vec![[turns.x, turns.y, turns.z, 1.]], self.zone) {
             return Ok(true);
         }
         match scx_bodyq::face_contains_paid(body, face.id(), turns, meter.budget, meter.stop) {
@@ -207,9 +216,7 @@ impl Sweep<'_> {
 
     /// Whether `e` begins or ends at a corner of the moved face.
     fn leaves(&self, e: Edge<'_>) -> bool {
-        [e.start(), e.end()]
-            .iter()
-            .any(|v| self.ends.contains(&v.id()))
+        [e.start(), e.end()].iter().any(|v| self.ends_at(v.id()))
     }
 
     /// Whether `face` has an edge with the moved one.
@@ -282,12 +289,20 @@ impl Sweep<'_> {
             if self.on(e) {
                 continue;
             }
-            // Beside one that moves too, the edge isn't where it will be.
-            if e.fins().any(|x| self.travels.contains_key(&x.face)) {
-                return Ok(false);
+            // One that moves too may lie as far off as that goes.
+            let mut more = 0_f64;
+            for x in e.fins() {
+                match self.travels.get(&x.face) {
+                    Some(&Some(by)) => more = more.max(by),
+                    Some(None) => return Ok(false),
+                    None => {}
+                }
             }
-            if self.edge(e, None, 0., meter)? {
+            if self.edge(e, None, more, meter)? {
                 continue;
+            }
+            if more > 0. {
+                return Ok(false);
             }
             for x in e.fins().filter(|x| x.face != face.id()) {
                 meter.spend(1)?;

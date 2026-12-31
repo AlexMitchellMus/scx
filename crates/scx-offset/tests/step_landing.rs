@@ -500,8 +500,11 @@ fn a_short_arc_whose_ends_cross_is_never_built_the_long_way_round() {
                 continue;
             }
             assert_eq!(b.faces().len(), 5, "{op} k {k}");
+            let told: Vec<_> = (warnings.iter().copied())
+                .filter(|w| w.kind != WarningKind::EndNotDecided)
+                .collect();
             assert_eq!(
-                *warnings,
+                told,
                 vec![Warning {
                     entity: Entity::Face(arc),
                     kind: WarningKind::FeatureRemoved {

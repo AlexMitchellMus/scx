@@ -127,3 +127,67 @@ fn each_look_ends_with_its_grant_and_at_a_stop() {
         }
     }
 }
+
+/// A plate 10 thick with `n` holes in a row, each a rim of a cone 2 deep over a bore of 2.
+fn holed(n: u32, cx: &mut Cx<'_>) -> Brep {
+    let on = |x: f64, z: f64| Frame::new(Point3::new(x, 5., z), Vec3::Z, Vec3::X).unwrap();
+    let mm = Length::from_mm;
+    let size = [10. * f64::from(n), 10., 10.].map(mm);
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let mut b = scx_make::block(&at, size, cx).unwrap().body;
+    for i in 0..n {
+        let x = 10. * f64::from(i) + 5.;
+        let bore = scx_make::cylinder(&on(x, -5.), mm(2.), mm(20.), cx).unwrap();
+        let rim = scx_make::cone(&on(x, 8.), [mm(2.), mm(4.)], mm(2.), cx).unwrap();
+        for tool in [&bore.body, &rim.body] {
+            let op = scx_boolean::BooleanOp::Subtract;
+            b = scx_boolean::boolean(&b, tool, op, cx).unwrap().body;
+        }
+    }
+    b
+}
+
+/// The top lowered by 3 passes the rim of each hole. Decided, with work that grows as the holes do, and each grant short of it, and a
+/// stop at any time, end as such.
+#[test]
+fn passing_rims_is_paid_for_and_grows_with_them() {
+    let mut works = Vec::new();
+    for n in [2, 8] {
+        let body = on(u64::MAX, |cx| holed(n, cx));
+        let top =
+            |f: &scx_brep::Face<'_>| f.uses().all(|u| (u.start().point().z - 10.).abs() < 1e-9);
+        let top = body.faces().find(top).unwrap().id();
+        let asks = [(top, Goes::Out(-3.))];
+        let picks = BTreeSet::from([top]);
+        let look = |grant: u64, stop_after: Option<u64>| {
+            let (mut budget, stop) = (scx_num::budget::Budget::new(grant), Stop::new());
+            let mut meter = Meter::new(&mut budget, &stop);
+            meter.stop_after = stop_after;
+            let found = read(&body, (&asks, &picks), PastEnd::Stop, &mut meter);
+            (
+                found.map(|f| (f.places.len(), f.undecided.len())),
+                budget.used(),
+            )
+        };
+        let (found, whole) = look(u64::MAX, None);
+        assert_eq!(found, Ok((0, 0)), "{n}");
+        assert_eq!(look(whole, None).0, Ok((0, 0)));
+        for grant in (0..whole)
+            .step_by((whole / 97).max(1) as usize)
+            .chain([whole - 1])
+        {
+            let e = look(grant, None).0.unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Exhausted, "{n}, {grant} of {whole}");
+        }
+        for k in 0..8 {
+            let after = whole * k / 8;
+            assert_eq!(
+                look(u64::MAX, Some(after)).0,
+                Err(LocalError::Stopped),
+                "{n}, {after}"
+            );
+        }
+        works.push(whole);
+    }
+    assert!(works[1] < 5 * works[0], "{works:?}");
+}

@@ -1237,11 +1237,11 @@ fn the_turned_end_shares_one_budget_with_its_crossing_check() {
     }
     let prep = direct::prepare(&b, &[lid], &mut counter.cx(&d)).unwrap();
     let sample = prep
-        .apply(motion, &mut PlainCx::with_budget(used).cx(&d))
+        .apply_with(motion, past, &mut PlainCx::with_budget(used).cx(&d))
         .unwrap();
     assert_eq!(sample.report, done.report);
     assert!(
-        prep.apply(motion, &mut PlainCx::with_budget(used - 1).cx(&d))
+        prep.apply_with(motion, past, &mut PlainCx::with_budget(used - 1).cx(&d))
             .is_err()
     );
     let exact = run(&mut PlainCx::with_budget(used)).unwrap();
