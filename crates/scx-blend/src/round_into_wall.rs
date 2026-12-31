@@ -633,7 +633,8 @@ struct EndWall {
     /// given back, for over a corner that draws back from the wall's plane no wall stands (row
     /// PF6593). With it, whether that is the column's own run, whole.
     run: Option<(Region2, bool)>,
-    /// The wall's plane where it leans, as [`Leaning::walls`]; with it, where the run
+    /// The wall's plane where it leans, as [`Leaning::walls`]; `None` too for an earlier round at the
+    /// edge's end, which is one of `rounds` (issue 3880). With it, where the run
     /// bounds the opening ([`Bound::Across`]) and its walls are their half-spaces' common part, the
     /// planes of the others that do.
     plane: Option<(Point3, Vec3)>,
@@ -3499,8 +3500,10 @@ fn plan(
                 let read = feet_of_run(&feet, &beside_feet, &mut budget, cx.stop);
                 cx.scratch.note_charged(budget.used());
                 let (of_run, at_ends) = read?;
-                // a pick that ends on a round ends on no plane
-                if at_ends.iter().any(|&(i, _)| i >= run.len()) {
+                // a pick that ends on a round ends on no plane: on the run as a whole, or not here
+                let on_round = |i: usize| i >= run.len();
+                let ends_on_round = at_ends.iter().any(|&(i, _)| on_round(i));
+                if ends_on_round && !(walls.convex && opts.wall_foot == WallFoot::Stop) {
                     leant.extend(&feet);
                     continue;
                 }
@@ -3523,6 +3526,15 @@ fn plan(
                         }
                         ended.insert([g, q], end);
                     }
+                }
+                // (a round's foot that leads back bounds the blend with a part of its arc alone)
+                let whole = |&(i, at): &(usize, [EdgeId; 2])| {
+                    let end = ended.get(&at).and_then(Option::as_ref);
+                    !on_round(i) || matches!(end, Some((Bound::Across { until: None, .. }, _)))
+                };
+                if !at_ends.iter().all(whole) {
+                    leant.extend(&feet);
+                    continue;
                 }
                 let Some(rect_corners) = box_around(&spanned, GROW * size) else {
                     continue;
@@ -3569,9 +3581,10 @@ fn plan(
                 // the walls of the run that end a picked edge of the face
                 let mut ends = Vec::new();
                 for &(i, [g, q]) in &at_ends {
-                    let Some(&wall) = walls.walls.get(i) else {
+                    let wall = walls.walls.get(i).copied();
+                    if wall.is_none() && !on_round(i) {
                         continue;
-                    };
+                    }
                     let Some(on) = runs_on(body, [g, q], tolerance) else {
                         continue;
                     };
@@ -3614,7 +3627,7 @@ fn plan(
                         }
                     }
                     ends.push(EndWall {
-                        plane: Some(wall),
+                        plane: wall,
                         others,
                         rounds: beside_it,
                         ran,
@@ -6357,7 +6370,8 @@ fn all_into_walls(
         // edge of a gap narrower than the zone (row PF8927)
         // perf: PF8927: the same number of Booleans, one of them here on smaller bodies
         let covers = |r: &Reached| {
-            let ends_it = |w: &EndWall| w.pick == r.pick && w.plane.is_some();
+            let ends_it =
+                |w: &EndWall| w.pick == r.pick && (w.plane.is_some() || !w.rounds.is_empty());
             r.side == column.face
                 && column.feet.contains(&r.foot)
                 && column.ends.iter().any(ends_it)
