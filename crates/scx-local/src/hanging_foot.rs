@@ -14,6 +14,9 @@
 //! alike. Beside the flat it stands on it is tangent to it (a round) or leans up from it (a chamfer), and it
 //! ends up a wall that rises past it: tangent to it, or in a hollow edge. The wall of a post without a blend
 //! is upright or meets its top in an outer edge; a post left standing out over the edge is not refused here.
+//! A bevel turns from the flat to its wall about one line, so the two edges it has with them run side by side. A slope
+//! that lies across both, as the ceiling of a wedge-shaped hollow does between its two sides, is none, and a flat
+//! lip left over one of these sides is no underside of a foot (row `PF13598`).
 //! It goes on round its post: it bends along an edge, or its next piece leans up from the same flat. One straight
 //! round or bevel between two faces, a ramp or a gusset is a feature of its own, and where its wall ends beside it
 //! is no plate drawn from under a foot (row `PF8955`).
@@ -31,6 +34,10 @@ use crate::error::LocalError;
 
 /// Below this the sine between two normals counts as none: a net's normals are read to about 1e-8.
 const PARALLEL: f64 = 1.0e-6;
+
+/// The largest sine between the two edges of a bevel, with its flat and with its wall, that still run side by side: well
+/// over what the normals of an imported part are off by.
+const SIDE_BY_SIDE: f64 = 1.0e-3;
 
 /// One edge of a face with another across it, read at the middle of the edge.
 #[derive(Debug, Clone, Copy)]
@@ -65,7 +72,8 @@ impl Across {
     }
 
     /// Whether the face across is the wall a blend up from the flat across `p` ends in: above the flat, and tangent
-    /// to a round, or in a hollow edge with a bevel and steeper than it.
+    /// to a round, or in a hollow edge with a bevel and steeper than it, the bevel lying between the two
+    /// ([`Self::turns_from`]).
     fn is_wall(&self, p: &Self, zone: f64) -> bool {
         let hollow = self.other.dot(self.into);
         let round = p.own.cross(p.other).length() <= PARALLEL;
@@ -73,8 +81,23 @@ impl Across {
             && if round {
                 hollow > -PARALLEL
             } else {
-                hollow > PARALLEL && self.other.dot(p.other) < self.own.dot(p.other) - PARALLEL
+                hollow > PARALLEL
+                    && self.other.dot(p.other) < self.own.dot(p.other) - PARALLEL
+                    && self.turns_from(p)
             }
+    }
+
+    /// Whether the bevel itself turns from the flat across `p` to the face across: its edges with the two run side by
+    /// side, and it faces between them. Read from the three normals. One that bends along either edge is read
+    /// at two places that need not lie over each other, so that does not count against it.
+    fn turns_from(&self, p: &Self) -> bool {
+        if self.bends || p.bends {
+            return true;
+        }
+        let (low, high) = (p.other.cross(self.own), self.own.cross(self.other));
+        let turn = p.other.cross(self.other);
+        let most = SIDE_BY_SIDE * low.length() * high.length();
+        low.cross(high).length() <= most && low.dot(high) > 0.0 && low.dot(turn) > 0.0
     }
 }
 
