@@ -5481,14 +5481,6 @@ const fn loop_sense(k: Kept) -> BooleanError {
     })
 }
 
-/// Joins a face's loops that pass one vertex into one loop: the face's boundary there
-/// touches itself, so it is one walk passing the vertex twice (the loop that runs to the
-/// vertex, round the other loop from it, and on). The first loop stays first; a lone
-/// vertex's loop (one collapsed use) is left as it is. Two loops that meet at the vertex
-/// only in space, a gap in uv that whole periods do not close, are two faces: the other
-/// loop, with the holes inside it, goes to a new face on the surface, kept as `f` was.
-/// Each look at a face's loops charges `budget` a unit and polls `stop` (row `PF1443`).
-///
 /// Gives each kept piece of a face of `b` that was cut and keeps no box of its own the region of that
 /// face, as where it was made (row PF12617). The draft's finish does so for `a`'s
 /// ([`scx_brep::FaceRecord::made_box`]): it starts with them.
@@ -5528,6 +5520,14 @@ fn made_where_b_was(
     Ok(())
 }
 
+/// Joins a face's loops that pass one vertex into one loop: the face's boundary there
+/// touches itself, so it is one walk passing the vertex twice (the loop that runs to the
+/// vertex, round the other loop from it, and on). The first loop stays first; a lone
+/// vertex's loop (one collapsed use) is left as it is. Two loops that meet at the vertex
+/// only in space, a gap in uv that whole periods do not close, are two faces: the other
+/// loop, with the holes inside it, goes to a new face on the surface, kept as `f` was.
+/// Each look at a face's loops charges `budget` a unit and polls `stop` (row `PF1443`).
+///
 /// Two loops of one piece of a periodic face cut by its seam share the seam's pieces, each
 /// used once by each loop a period apart. Moved by whole periods to run on from the vertex,
 /// the other loop can bring such a piece's two uses to one place, where the face lies on
