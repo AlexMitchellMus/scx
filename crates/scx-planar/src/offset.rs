@@ -810,16 +810,19 @@ impl Offset {
         });
     }
 
-    /// The turn up to which two pieces on `cars` run on smoothly: the one that parts their moved
-    /// ends by the resolution over the draft asked for, as
-    /// [`smooth_joint_moved`](crate::smooth_joint_moved) reads a joint of any two curves, or over
-    /// the loop's own size where the draft goes further. Two lines meet exactly at any turn, and
-    /// are read over the loop's size alone.
+    /// The turn up to which two pieces on `cars` run on smoothly: the one that parts their ends
+    /// by the resolution over the loop's own size. A line meets a line or a circle in a seam of
+    /// closed form at any turn above it. Two circles that turn as little are all but one: read
+    /// over the draft asked for where that is less, as
+    /// [`smooth_joint_moved`](crate::smooth_joint_moved) reads a joint of any two curves, their
+    /// moved ends stay within the resolution of each other, and they run on as one.
     fn straight_on(&self, cars: [Carrier; 2]) -> f64 {
-        let moved = self.reach * self.slope.abs();
         let over = match cars {
-            [Carrier::Line { .. }, Carrier::Line { .. }] => self.scale,
-            _ => moved.max(self.tol).min(self.scale),
+            [Carrier::Circle { .. }, Carrier::Circle { .. }] => {
+                let moved = self.reach * self.slope.abs();
+                moved.max(self.tol).min(self.scale)
+            }
+            _ => self.scale,
         };
         self.tol / over
     }

@@ -958,7 +958,8 @@ fn round_in_two(turn: f64) -> Region {
 
 /// Two arcs run on smoothly as long as their moved ends are within the resolution of each other
 /// over the draft asked for, and part in a corner from there on: the same turn is smooth under a
-/// low draft and a corner under a high one.
+/// low draft and a corner under a high one. A line and an arc keep the corner at any turn, whose
+/// seam has a closed form.
 #[test]
 fn arcs_part_where_their_moved_ends_do() {
     let draft = draft(30.0);
