@@ -3566,7 +3566,7 @@ pub(crate) fn directed_regions(
     let (loops, pinched) = split_at_repeats(loops);
     let built = regions(
         &loops,
-        &single_exits(&kept),
+        &one_wall(&kept, single_exits(&kept), zone),
         Unplaced::Refuse,
         Touches::Decided,
         res,
@@ -3604,6 +3604,31 @@ pub(crate) fn directed_regions(
             (b.region, tags)
         })
         .collect())
+}
+
+/// Those of the vertices `exits` where the two arcs that meet, if there are two, can have one
+/// wall. It stands on one arc's circle and has the other's edges too, which must be within half
+/// the resolution of it, as an edge's exact form on its face is held to: no point of the one
+/// circle is further from the other than their centres are apart and their radii differ, and an
+/// arc's ends are as far off its own circle as they are. Arcs further apart stay two segments,
+/// each on its own wall.
+fn one_wall(kept: &[Kept], mut exits: BTreeSet<usize>, zone: f64) -> BTreeSet<usize> {
+    let into: BTreeMap<usize, &Kept> = kept.iter().map(|k| (k.to.id, k)).collect();
+    let off = |k: &Kept, c: Point2, r: f64| {
+        let ends = [k.from.at, k.to.at].map(|p| (dist(c, p) - r).abs());
+        ends[0].max(ends[1])
+    };
+    for next in kept {
+        if let Some(prev) = into.get(&next.from.id)
+            && let (Geo::Arc { c, r, .. }, Geo::Arc { c: c2, r: r2, .. }) = (prev.geo, next.geo)
+        {
+            let apart = dist(c, c2) + (r - r2).abs();
+            if apart > 0.0 && apart + off(prev, c, r) + off(next, c2, r2) > 0.5 * zone {
+                exits.remove(&next.from.id);
+            }
+        }
+    }
+    exits
 }
 
 /// Whether `p` lies on `seg` within `zone`, between its ends.
