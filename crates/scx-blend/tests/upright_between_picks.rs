@@ -616,6 +616,39 @@ fn chamfers_beside_a_chamfered_upright_at_a_nose() {
     }
 }
 
+/// What a run-on takes past an end on the nose's curved face starts at that face and not at the plane through the
+/// end (row `PF13367`): nothing is left between the two. Also with the upright chamfered.
+#[test]
+fn a_run_on_past_a_nose_leaves_no_wedge() {
+    let plate = nosed(0.4);
+    let body = plate.body();
+    for extension in [SurfaceExtension::Follow, SurfaceExtension::Tangent] {
+        let opts = BlendOptions {
+            surface_extension: extension,
+            ..styled(EndStyle::RunOn)
+        };
+        for (low, want) in [(round(0.8), 2.774_173), (chamfer(0.8), 5.065_773)] {
+            for proofs in PROOFS {
+                let what = format!("{low:?} {proofs:?} {extension:?}");
+                let picks = vec![plate.foot(&body, 0), plate.foot(&body, 1)];
+                for edges in [picks.clone(), picks.into_iter().rev().collect()] {
+                    let asks = [ask(edges, low.clone())];
+                    let made = under(proofs, |cx| blend_with(&body, &asks, &opts, cx)).unwrap();
+                    near(taken(&body, &made), want, 2e-5, &what);
+                }
+                // the upright's chamfer goes too, less what the picks took of it
+                let two = in_two(&plate, ([0.5; 2], &low), false, &opts, proofs).unwrap();
+                let (_, made) = at_once(&plate, ([0.5; 2], &low), false, &opts, proofs);
+                let one = taken(&body, &made.unwrap());
+                near(one, taken(&body, &two), 1e-6, &what);
+                let past = want - sum(&plate, [1e-9; 2], &low, [false; 2]);
+                let own = sum(&plate, [0.5; 2], &low, [false; 2]);
+                near(one, own + past, 4e-5, &what);
+            }
+        }
+    }
+}
+
 /// The rule before D166 is as it was, also at the ends that keep it in a request that asks another style at one
 /// end: the two meet.
 #[test]
