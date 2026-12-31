@@ -607,6 +607,11 @@ pub struct Assembler<'a> {
     /// the vertices made for the face being read.
     join: Option<f64>,
     local: Vec<(VertexId, Point3)>,
+    /// The vertices, by key, that no face makes one: for each the others, with the first
+    /// `EDGE_CURVE` between the two ([`Self::keep_apart`]).
+    apart: BTreeMap<u64, BTreeMap<u64, u64>>,
+    /// The pairs of [`Self::apart`] noted.
+    kept_apart: BTreeSet<[u64; 2]>,
     /// Each face's edges proved near its surface by the gaps, by index in `faces`.
     near: BTreeMap<usize, Vec<OnSurface>>,
     /// What the pcurve writer proved of the uses it wrote.
@@ -735,6 +740,8 @@ impl<'a> Assembler<'a> {
             raised: Vec::new(),
             join,
             local: Vec::new(),
+            apart: BTreeMap::new(),
+            kept_apart: BTreeSet::new(),
             near: BTreeMap::new(),
             proofs: Vec::new(),
             held: None,
@@ -881,10 +888,7 @@ impl<'a> Assembler<'a> {
             return Ok(c);
         }
         if let Some(join) = self.join
-            && let Some(&near) = self
-                .local
-                .iter()
-                .find(|(_, p)| (*p - point).length() <= join)
+            && let Some(near) = self.near_corner(key, point, join)
         {
             // Closing gaps: this face's other vertex within the allowance stands for it.
             self.vertex_at.insert(key, near);
@@ -898,6 +902,53 @@ impl<'a> Assembler<'a> {
         self.vertex_at.insert(key, (v, point));
         self.local.push((v, point));
         Ok(Corner { id: v, point })
+    }
+
+    /// The first vertex of this face within `join` of `point` that the vertex `key` is not kept apart
+    /// from; those passed over are noted.
+    fn near_corner(&mut self, key: u64, point: Point3, join: f64) -> Option<(VertexId, Point3)> {
+        let mut apart = BTreeMap::new();
+        for (&other, &edge) in self.apart.get(&key).into_iter().flatten() {
+            if let Some(&(v, _)) = self.vertex_at.get(&other) {
+                apart.entry(v).or_insert((other, edge));
+            }
+        }
+        for &(v, p) in &self.local {
+            if (p - point).length() > join {
+                continue;
+            }
+            let Some(&(other, edge)) = apart.get(&v) else {
+                return Some((v, p));
+            };
+            let vertices = [other.min(key), other.max(key)];
+            if self.kept_apart.insert(vertices) {
+                self.notes.push(Note::EndsKeptApart {
+                    edge,
+                    vertices,
+                    apart: (p - point).length(),
+                });
+            }
+        }
+        None
+    }
+
+    /// From how many others the vertex `key` is kept apart: what [`Self::add_vertex`] reads for it.
+    pub(crate) fn kept_from(&self, key: u64) -> usize {
+        self.apart.get(&key).map_or(0, BTreeMap::len)
+    }
+
+    /// Keeps the two `vertices` of `edge` two in every face, however near each other they are, each
+    /// pair noted once where a face would have made them one ([`Note::EndsKeptApart`]).
+    pub(crate) fn keep_apart(&mut self, edge: u64, [a, z]: [u64; 2]) {
+        for (one, other) in [(a, z), (z, a)] {
+            let first = self.apart.entry(one).or_default().entry(other);
+            first.and_modify(|e| *e = edge.min(*e)).or_insert(edge);
+        }
+    }
+
+    /// Whether a face's own vertices within the allowance are made one (face by face).
+    pub(crate) fn joins_near(&self) -> bool {
+        self.join.is_some()
     }
 
     /// The edge already made for `key`, and whether it runs the source's way
@@ -969,6 +1020,23 @@ impl<'a> Assembler<'a> {
             })
     }
 
+    /// Whether `curve` from `lo` to `hi` is only a rounding: next to nothing of its range, and proved no
+    /// longer than the zone. The range alone does not tell: a side of any length may take as little of it.
+    fn is_rounding(&self, curve: &Curve, [lo, hi]: [f64; 2]) -> bool {
+        if hi <= lo {
+            return true;
+        }
+        let ParamDomain::Bounded(whole) = curve.domain() else {
+            return false;
+        };
+        let zone = self.resolution().zone().mm();
+        hi - lo <= 1e-9 * whole.length()
+            && Extent1d::new(lo, hi).is_some_and(|piece| {
+                let short = curve.length_at_most(piece, zone, SEAM_PIECE_PIECES);
+                matches!(short, Ok(Some(true)))
+            })
+    }
+
     /// Whether an edge from `ends[0]`, its foot at `t0`, to `ends[1]`, its foot at `t1`, is the gap
     /// a bounded `curve` that closes within the allowance leaves between its end and its start,
     /// and not the curve: the feet are within the zone of those two ends, along the curve. Where
@@ -988,7 +1056,7 @@ impl<'a> Assembler<'a> {
         };
         let zone = self.resolution().zone().mm();
         let beside = |lo: f64, hi: f64| {
-            hi - lo <= 1e-9 * whole.length()
+            hi <= lo
                 || Extent1d::new(lo, hi).is_some_and(|piece| {
                     let short = curve.length_at_most(piece, zone, SEAM_PIECE_PIECES);
                     matches!(short, Ok(Some(true)))
@@ -1176,14 +1244,15 @@ impl<'a> Assembler<'a> {
                         .iter()
                         .copied()
                         .filter(|&k| (k - t0).abs() <= eps)
+                        .filter(|&k| self.is_rounding(&curve, [k.min(t0), k.max(t0)]))
                         .filter(|&k| (curve.point(k) - s.1).length() <= self.allowance())
                         .min_by(|x, y| (x - t0).abs().total_cmp(&(y - t0).abs()))
                 {
                     t0 = k;
                 }
                 if off
-                    && t0 - whole.min() > eps
-                    && whole.max() - t0 > eps
+                    && !self.is_rounding(&curve, [whole.min(), t0])
+                    && !self.is_rounding(&curve, [t0, whole.max()])
                     && let Curve::Nurbs(n) = &curve
                     && let Some(r) = restarted(n, t0, self.allowance())
                 {
@@ -1216,69 +1285,39 @@ impl<'a> Assembler<'a> {
             // its closing point: a vertex there stands at both ends of the domain, and the
             // piece runs forward from `t0` to the end or from the start to `t1`.
             let at_close = |p: Point3| (p - curve.point(whole.min())).length() <= self.allowance();
-            let eps = 1e-9 * whole.length();
-            let (start_at_end, end_at_start) = (whole.max() - t0 <= eps, t1 - whole.min() <= eps);
+            let start_at_end = self.is_rounding(&curve, [t0, whole.max()]);
+            let end_at_start = self.is_rounding(&curve, [whole.min(), t1]);
             let (start_near, end_near) =
                 (start_at_end || at_close(s.1), end_at_start || at_close(t.1));
-            // Two vertices at the closing point cut the curve into the few µm between them and
-            // the rest of it, and the edge is the one of the two it runs through: the rest (a
-            // rim written from a vertex a hair before the closing point round to another a
-            // hair before that one) is the curve from the one round to the other (below); the
-            // few µm across it are those few µm, on the curve restarted. Which, is
-            // read from the certified lengths of the edge's two pieces either side of the
-            // closing point, not from the parameter range a knot span of any length may take:
-            // both at most twice the allowance is the few µm (the pin's `open_or_closed`). A
-            // length the enclosures do not settle waits.
-            let short = start_near && end_near && {
-                let mut all = true;
-                for (lo, hi) in [(t0, whole.max()), (whole.min(), t1)] {
-                    let Some(piece) = Extent1d::new(lo, hi).filter(|_| hi - lo > eps) else {
-                        continue;
-                    };
-                    match curve
-                        .length_at_most(piece, 2.0 * self.allowance(), SEAM_PIECE_PIECES)
-                        .map_err(|e| BuildError::Geometry {
-                            entity: id,
-                            cause: GeomCause::Curve(e),
-                        })? {
-                        Some(true) => {}
-                        Some(false) => all = false,
-                        None => {
-                            return Err(BuildError::Pending {
-                                entity: id,
-                                waits: Waits::BSplineCurve,
-                            });
-                        }
-                    }
-                }
-                all
-            };
-            // Both vertices near the closing point, neither at its parameter, and the edge the
-            // rest of the curve between them (not the few µm): the curve restarted at the
-            // start's foot, running round to the end's, so both vertices stay on the edge, as
-            // far apart as the file has them. The pin takes both to the closing point (the
-            // whole curve), which leaves each vertex its gap to it as its accuracy, so that the
-            // larger ball holds the other vertex and the check refuses the two as one
-            // (`VerticesWithinCoincidence`); here no gap is made (truth over pin, PF94 #25024's
-            // `cylinder_rim_two_edges_at_spline_seam`). Decided from the vertices alone.
-            let rest_between = start_near
-                && end_near
-                && !short
+            // Two vertices near each other, one of them near the closing point and neither at its
+            // parameter: whether the edge is the few µm between them or the rest of the curve (a rim
+            // written from a vertex a hair before the closing point round to another a hair before
+            // that one), it is the curve restarted at the start's foot, running round to the end's.
+            // So both vertices stay on the edge, as far apart as the file has them. The pin takes
+            // both ends of the rest to the closing point (the whole curve), which leaves each vertex
+            // its gap to it as its accuracy, so that the larger ball holds the other vertex and the
+            // check refuses the two as one (`VerticesWithinCoincidence`); here no gap is made (truth
+            // over pin, PF94 #25024's `cylinder_rim_two_edges_at_spline_seam`). Decided from the
+            // vertices alone.
+            let beside = (start_near || end_near)
                 && !start_at_end
                 && !end_at_start
-                && matches!(curve, Curve::Nurbs(_));
-            if rest_between && let Curve::Nurbs(n) = &curve {
+                && (s.1 - t.1).length() <= 2.0 * self.allowance();
+            if beside && let Curve::Nurbs(n) = &curve {
                 let r = restarted(n, t0, self.allowance()).ok_or(BuildError::Pending {
                     entity: id,
                     waits: Waits::BSplineCurve,
                 })?;
                 t1 += whole.length();
                 curve = Curve::Nurbs(Arc::new(r));
-            } else if start_at_end || (start_near && !short) {
-                t0 = whole.min();
-            }
-            if !rest_between && (end_at_start || (end_near && !short)) {
-                t1 = whole.max();
+            } else {
+                // Where one of the two stands at the closing point, the other stays where it is.
+                if start_at_end || (start_near && !end_at_start) {
+                    t0 = whole.min();
+                }
+                if end_at_start || (end_near && !start_at_end) {
+                    t1 = whole.max();
+                }
             }
             if t1 <= t0 {
                 if let Curve::Nurbs(n) = &curve
