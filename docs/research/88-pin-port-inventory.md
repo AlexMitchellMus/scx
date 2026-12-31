@@ -181310,7 +181310,7 @@ The 804 held sheets of scx#3844 (rims of pipes, cones, balls and rings, exact an
 - **Flats that touch at a corner.** Two openings on one plane that share only a corner, or one flat whose loop passes a corner twice, are refused, as the cavity would touch itself along a line. With only one of the two open a solid exists, and the offset refuses it all the same, before the rim is chosen; so it does two openings on planes tilted apart.
 - Tests: `rounded_foot_open`. sampled: none new. retries: none.
 
-## PF12559 as built (12-31, issue #2630): a round on a hollowed oval post's crease, wherever the oval starts
+## PF12559 as built (12-31, issue #2630): a round on a hollowed oval post's crease, at the tested starts of the oval
 
 **Seen.** The round of PF12341 was still refused where the post's ellipse started at 90 degrees (`trace_stalled`, `trace_rail`), and in Sample at other starts too.
 
