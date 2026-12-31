@@ -15,7 +15,7 @@
 //! extrusion of the same region has. A piece whose two ends are one corner has no wall.
 //!
 //! Refused by name ([`TaperUnsupported::CornerParts`]): a chain of corners, each near the next,
-//! that no one place is within the resolution of; a piece's two ends at one corner with a corner
+//! whose mean is too far from one of them; a piece's two ends at one corner with a corner
 //! between them that is not; and a curved seam that goes further sideways than the resolution,
 //! as the straight edge would not be shown to stand for it.
 
