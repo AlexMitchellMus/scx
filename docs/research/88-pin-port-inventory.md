@@ -85258,12 +85258,13 @@ own resolution) times its least speed, down to `CONE_FINEST` (1/64) of the first
 length. The cone `end_arc` uses is the hull (`arc_hull`, the shorter way round, refused at a
 half turn or more) of the pieces' projected cones. This is sound because the chord from the
 vertex to any point of the run is a positive sum of derivatives over the pieces, so it lies in
-the conic hull of the pieces' cones. A straight or planar-in-the-plane edge is one piece, as
-before.
+the conic hull of the pieces' cones. A straight edge is one piece, as before; one that turns by
+more than the rim angle is cut, also where it lies in one plane.
 
-Constant: `CONE_FINEST = 64`, by choice of method. It bounds the halvings per run at six
-levels, so a run whose boxes never narrow (a cusp at the vertex) ends in at most 64 pieces,
-read no wider than its one box was before. It is not a tolerance: a coarser or finer cap changes only
+Constant: `CONE_FINEST = 64`, by choice of method. No piece is cut below 1/64 of the first
+piece's length. The run can have grown far past that first piece, so one whose boxes never narrow
+(a cusp at the vertex) ends in about 64 times the run's length over the first piece's, at most
+twice that, read no wider than its one box was before. It is not a tolerance: a coarser or finer cap changes only
 how tight a cone is, never whether a cone holds the edge.
 
 Results: at V49 the ball is now proved (edge bound 1.00000005e-5 within the allowance; the
