@@ -940,6 +940,7 @@ pub(crate) fn build(
             edge: side.edge,
             chain: 0,
             ask: side.ask,
+            wedge: None,
             blend: MadeBlend::Filled { round, size },
         });
     }
